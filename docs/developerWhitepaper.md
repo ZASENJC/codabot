@@ -156,7 +156,7 @@ bun run typecheck
 | `node` | `@coda/nodes-scaffold` · `packages/nodes/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/nodes/<name>.umd.js` | `data/nodes/<name>.umd.js` | Work 画布页面（WebView / 浏览器） |
 | `ext` | `@coda/ext-scaffold` · `packages/ext/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `id`: `/^ext-[a-z][a-zA-Z0-9]*$/` | `build/ext/<id>.umd.js` | `data/ext/<id>.umd.js` | Work 文档页（Dockview） |
 | `team` | `@coda/teams-scaffold` · `packages/teams/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁保留字） | `build/agents/<name>/` 与 `.agent.zip` | `data/agents/<name>/` | 桌面 `codaRuntime::delegation` |
-| `skill` | `packages/skills/*` | `SKILL.md` frontmatter | 小驼峰目录与 `name` | `build/skills/<name>/` | `data/skills/<name>/` 或工作区 `skill/` | 流程说明注入，不承载工具代码 |
+| `skill` | `packages/skills/*` | `SKILL.md` frontmatter | 小驼峰目录与 `name` | 安装包资源 `app/skills/<name>/`（由 `stage.ts` 复制，开发态直读源码） | `data/skills/<name>/` 或工作区 `skill/` | 流程说明注入，不承载工具代码 |
 
 - 文件名或目录名必须与清单中的 `name`（扩展为 `id`）逐字一致，不一致时拒绝构建或返回 HTTP `400`；自定义 v2 工具插件不得使用与任何内置原生工具相同的 `name` 或导出的工具名。
 - 单文件插件（`.tool.js`、`.umd.js`）最大 `20 MiB`；团队包（`.agent.zip`）与技能包单文件、压缩包及解压总大小均不超过 `20 MiB`，条目数不超过 `2000`。

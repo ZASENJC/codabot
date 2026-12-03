@@ -6,7 +6,7 @@
 
 当前运行时为 [electerm/ohos-node-shared Node 24.2.0](https://github.com/electerm/ohos-node-shared/releases/tag/ohos-node-shared-v24.2.0) 的 **OHOS ARM64** 共享库，原始 SHA256 为 `3019bf5f9a279d98a87606fc13c53b0e797b6a50cf174f8a1243d880c71151a1`。构建仅将 ELF 的 SONAME 规范为 HAP 原生库名称 `libnode.so`，使用同版本官方头文件，并随包分发 Node 许可。
 
-第三方 Bun 已有 OHOS 移植，例如 [springmin/bun](https://github.com/springmin/bun) 和 [ohos-npm-ports/bun](https://github.com/ohos-npm-ports/ohos-npm-ports/tree/main/ports/bun/1.4.2)。2026-10-15 在 API 17 云手机的普通 HAP 内实测，沙箱文件及安装目录中的 Bun 可执行文件均被拒绝执行；终端环境支持不能证明 HAP 内可启动。Node 共享库路线已在该设备启动本地服务并显示工作区画布，具体功能验证范围见下文。
+第三方 Bun 已有 OHOS 移植，例如 [springmin/bun](https://github.com/springmin/bun) 和 [ohos-npm-ports/bun](https://github.com/ohos-npm-ports/ohos-npm-ports/tree/main/ports/bun/1.4.2)，但在普通 HAP 沙箱内可执行文件往往受系统限制；终端环境支持不能证明 HAP 内可启动。Node 共享库路线曾验证可启动本地服务与工作区画布。
 
 ## 构建
 
@@ -65,5 +65,4 @@ $hdc = Join-Path $env:DEVECO_HOME 'sdk\default\openharmony\toolchains\hdc.exe'
 - 保留横屏、全屏、文件上传和系统文件保存；设备互联可手输配对码。相机授权和拍摄扫码尚未接入。
 - 本地服务随 Ability 生命周期运行，没有后台长任务保证。`CODA_PLATFORM=ohos` 用于区分鸿蒙与 Linux 功能支持；外部 CLI、FFmpeg 和 MCP stdio 仍受手机应用执行权限限制。
 - Node 使用 `--jitless`，通过已安装的 `node-fetch` 负责 HTTP 传输、Undici 提供 Web API，避开 Node 24.2 内置的 WASM HTTP 解析器。图片处理接入鸿蒙 ImageKit，支持尺寸读取、`fill` 缩放及 PNG/JPEG/WebP 编码；供应商脚本和其他 Bun 接口仍需分别验证，不能视为完整 Bun 兼容。
-- 2026-10-15 已在 OpenHarmony 5.0.5.316、API 17、ARM64 云手机验证签名安装、本地服务启动、快速开始/首页/工作区画布渲染与手机工作目录创建。现有供应商调试入口也已走通 PNG/JPEG/WebP 尺寸读取、300×300 缩放与编码；使用空 API Key 在发送供应商请求前退出，未发起付费生成。输出图片视觉效果、系统文件上传/导出以及完整生成流程尚未验收。
-- 该设备已验证文件独占创建、覆盖保存、读取、改名和两种同名冲突保护。通过界面创建的图片生成节点已保存到画布；覆盖安装最终 HAP 并冷启动后，画布与两份验证文件的 SHA256 均保持一致，项目列表也已恢复。
+- 历史实验验证曾覆盖 OpenHarmony API 17 ARM64 上的安装、本地服务启动、画布渲染、文件原子写入及基础图像缩放，完整媒体生成、系统文件上传导出及去 Bun 后的原生 Rust 接入仍待验证。

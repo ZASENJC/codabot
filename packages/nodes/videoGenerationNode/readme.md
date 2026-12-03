@@ -38,7 +38,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
 - 播放器与操作栏复用 `@coda/node-video/videoPlayer` 与 `@coda/node-video/videoActions`；视频画面截帧需启用 `imageNode` 插件。
 
 ## 构建与开发

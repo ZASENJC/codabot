@@ -1,6 +1,6 @@
 # 工作台节点插件集合（`packages/nodes`）
 
-本目录是工作台（Canvas）节点插件的容器目录，下辖 9 个基于 [`@coda/nodes-scaffold`](../nodeScaffold/readme.md) 与 [`@coda/node-shared`](../nodeShared/readme.md) 构建的独立节点子包。所有节点均遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单规范（`schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`），构建输出为 `build/nodes/<name>.umd.js`。线上 Web 工作台仅提供声明包含 `"web"` 环境的节点。
+本目录是工作台（Canvas）节点插件的容器目录，下辖 9 个基于 [`@coda/nodes-scaffold`](../nodeScaffold/readme.md) 与 [`@coda/node-shared`](../nodeShared/readme.md) 构建的独立节点子包。所有节点均遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单规范（`schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`），构建输出为 `build/nodes/<name>.umd.js`。`environments` 含 `"web"` 仅为清单兼容保留；线上 Web 已移除工作台，节点当前只在桌面加载。
 
 | 子目录 (`name`) | 包名 | 版本 | 运行环境 (`environments`) | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- |

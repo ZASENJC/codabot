@@ -6,6 +6,11 @@
 
 | 入口 | 源码 | 职责 |
 | --- | --- | --- |
+| `@coda/contracts/hostApi` | [src/hostApi.ts](./src/hostApi.ts) | C1 插件宿主能力门禁契约与参数校验 |
+| `@coda/contracts/ai` | [src/ai.ts](./src/ai.ts) | 模型、消息与上下文通用校验类型 |
+| `@coda/contracts/kernelEvent` | [src/kernelEvent.ts](./src/kernelEvent.ts) | C3 v2 内核命令、事件与正文安全处理工具 |
+| `@coda/contracts/sessionFile` | [src/sessionFile.ts](./src/sessionFile.ts) | C3 v2 JSONL 会话头与条目 Schema |
+| `@coda/contracts/apiInventory` | [src/apiInventory.ts](./src/apiInventory.ts) | C4 前后端路由清单 `frontendApi.json` 校验 Schema |
 | `@coda/contracts/agent/types` | [src/agent/types.ts](./src/agent/types.ts) | Agent 事件、引用、上下文和子 Agent 类型 |
 | `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布与素材引用的数据类型、查询和构造 |
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |

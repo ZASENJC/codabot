@@ -124,7 +124,7 @@ flowchart TB
   - `crates/codaWork` 运行时依赖严格保持单向，仅允许依赖下层 `coda-contracts` 与 `coda-core`（构建期 `[build-dependencies]` 可依赖 `coda-bundler`），**严禁反向依赖 `coda-runtime`、`coda-host` 或 `coda-plugin-host`**；全部原生 HTTP 路由与 `ToolCatalog` 装配在 `crates/codaRuntime` 的 `work` Cargo feature 下组合挂载。
   - `crates/codaWork/build.rs` 及所有客户端 crate **严禁调用 `Command::new("bun")` 或任何外部 JS 运行时**。
   - 桌面端一键部署所需的**预编译单文件 `apps/workspace` Worker Bundle**，在构建期由纯 Rust **`crates/codaBundler`（基于 `oxc`）** 在内存直接转译打包 `apps/workspace/src/*.ts` 与内联静态公开页资源，保证在无 Bun、无 Node 环境下执行纯 Rust `cargo check / clippy / build --workspace --locked` 一次通过。
-  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 6`）与 C4 路由清单校验统一收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
+  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 6`）与 C4 路由清单校验当前由 `apps/desktop/shell/scripts/packWorkbench.ts`（共用 `packModule.ts`）与 `packages/contracts/scripts/validateApiInventory.ts` 执行，R4 后收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
 
 ### 3.3 离线本地模式磁盘布局（`W-D1`、`W-D6`）
 

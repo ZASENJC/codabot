@@ -1,6 +1,6 @@
 # 内置技能目录（`packages/skills`）
 
-本目录存放随桌面服务端打包发布的内置 Agent 技能资源（构建时复制到 `build/skills/`），每个子目录通过 `SKILL.md` 与 `references/` 提供对应创作领域的分步规范（各子目录均无独立的 `readme.md`）。
+本目录存放内置 Agent 技能资源（由 `apps/desktop/shell/scripts/stage.ts` 复制到安装包资源 `app/skills/`，开发构建由 Rust 宿主直接读取 `packages/skills`），每个子目录通过 `SKILL.md` 与 `references/` 提供对应创作领域的分步规范（各子目录均无独立的 `readme.md`）。
 
 | 子目录 | 技能名 | 职责 |
 | --- | --- | --- |

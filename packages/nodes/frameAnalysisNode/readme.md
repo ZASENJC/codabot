@@ -33,7 +33,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop"]`：本地拉片解码（`rawvideo`、`segment`、`libx264`、`aac`）与 AI 参考帧提取强依赖 `useNodeFfmpeg()` 调用桌面宿主 `/api/ffmpeg/execute` 直接处理本地磁盘视频，因此仅在桌面端提供，线上 Web 后端（`apps/lite/server`）不列出且不允许读取本节点。
+- `environments` 声明为 `["desktop"]`：本地拉片解码（`rawvideo`、`segment`、`libx264`、`aac`）与 AI 参考帧提取强依赖 `useNodeFfmpeg()` 调用桌面宿主 `/api/ffmpeg/execute` 直接处理本地磁盘视频，因此仅在桌面端提供。
 - 生成独立素材节点需启用对应的 `imageNode`、`videoNode`、`audioNode` 插件。
 
 ## 构建与开发

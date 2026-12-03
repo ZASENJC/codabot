@@ -6,7 +6,7 @@
 
 ## 🧩 插件与模型扩展
 
-在线插件市场已关闭，客户端不再请求市场列表，也不提供网页版市场入口。设置侧栏将「模块」与「插件」各自单独成栏，其余扩展能力归入「扩展」：在「设置 → 模块」中管理 Coda for Work、Coda Harness 与 Coda for Science 等独立模块，并经模块卡片的「设置」按钮弹窗配置各模块专属设置（Coda for Work 的功能显示、画布与连线、节点菜单与快捷键；Coda for Science 的 OCR 与三审三校配置）；在「设置 → 插件」中通过本地文件安装，并启停、配置、导出或卸载已安装的节点、工具、文件扩展、技能与 Agent 团队；在「设置 → 扩展」中管理 FFmpeg 与音频转写（独立 Coda for Science 应用在无「模块」栏时仍于此处保留 OCR）；在「设置 → 连接 → MCP」中统一管理外部 MCP 服务接入与对外提供 MCP 服务。完整的清单契约、C1 宿主能力门禁、桌面 v2 与 Android v1 双轨构建、版本校验与宿主登记流程唯一详见 [开发者规则与架构白皮书](./developerWhitepaper.md)。
+在线插件市场已关闭，客户端不再请求市场列表，也不提供网页版市场入口。设置侧栏将「模块」与「插件」各自单独成栏，其余扩展能力归入「扩展」：在「设置 → 模块」中管理 Coda for Work、Coda Harness 与 Coda for Science 等独立模块，并经模块卡片的「设置」按钮弹窗配置各模块专属设置（Coda for Work 的功能显示、画布与连线、节点菜单与快捷键；Coda for Science 的 OCR 与三审三校配置）；在「设置 → 插件」中通过本地文件安装，并启停、配置、导出或卸载已安装的节点、工具、文件扩展、技能与 Agent 团队；在「设置 → 扩展」中管理 FFmpeg 与音频转写（独立 Coda for Science 应用在无「模块」栏时仍于此处保留 OCR）；在「设置 → 连接 → MCP」中统一管理外部 MCP 服务接入与对外提供 MCP 服务。完整的清单契约、C1 宿主能力门禁、v2 工具插件构建、版本校验与宿主登记流程唯一详见 [开发者规则与架构白皮书](./developerWhitepaper.md)。
 
 | 扩展类型 | 用途 | 开发入口 |
 | --- | --- | --- |
@@ -16,9 +16,9 @@
 | 文件扩展 | 为工作区增加可识别的文件格式与打开方式。 | [扩展脚手架](../packages/extScaffold/readme.md) · [内置扩展](../packages/ext) |
 | 团队 | 组织多成员协作提示词、技能、知识与私有工具，支持 `runTeam` 与 A2A 调用。 | [团队脚手架](../packages/teamScaffold/readme.md) · [内置团队](../packages/teams) |
 
-插件清单统一由 `@coda/contracts/pluginManifest` 严格校验（桌面 v2 工具与受限模块使用 `schemaVersion: 2, apiVersion: 2, backend: "esm", capabilities`；节点、文件扩展、团队及 Android v1 工具使用 `schemaVersion: 1, apiVersion: 1`；统一要求严格 SemVer 2.0.0 `version`、无凭据 `https://` `repository`、`license`）：单文件插件由脚手架在产物首行写入 `/*! codaTool:<JSON> */`、`/*! codaNode:<JSON> */` 或 `/*! codaExt:<JSON> */`，团队由包内 `team.json` 与 `readme.md` 声明，技能在 `SKILL.md` frontmatter 的 `metadata` 中声明 `version`、`displayName`、`author`、`repository` 与 `license`。旧 `github` 字段（含 `github:` 与技能 `metadata.github`）已移除、不兼容，系统也不再提供无文件头或旧版清单的自动兼容回退；旧格式、缺少文件头、头部损坏或 `schemaVersion` / `apiVersion` 高于宿主支持版本时直接加载失败（在已安装列表中显示 `loadError`）或拒绝安装并返回 HTTP `400`。
+插件清单统一由 `@coda/contracts/pluginManifest` 严格校验（桌面 v2 工具与受限模块使用 `schemaVersion: 2, apiVersion: 2, backend: "esm", capabilities`；节点、文件扩展与团队使用 `schemaVersion: 1, apiVersion: 1`；统一要求严格 SemVer 2.0.0 `version`、无凭据 `https://` `repository`、`license`）：单文件插件由脚手架在产物首行写入 `/*! codaTool:<JSON> */`、`/*! codaNode:<JSON> */` 或 `/*! codaExt:<JSON> */`，团队由包内 `team.json` 与 `readme.md` 声明，技能在 `SKILL.md` frontmatter 的 `metadata` 中声明 `version`、`displayName`、`author`、`repository` 与 `license`。旧 `github` 字段（含 `github:` 与技能 `metadata.github`）已移除、不兼容，系统也不再提供无文件头或旧版清单的自动兼容回退；旧格式、缺少文件头、头部损坏或 `schemaVersion` / `apiVersion` 高于宿主支持版本时直接加载失败（在已安装列表中显示 `loadError`）或拒绝安装并返回 HTTP `400`。
 
-节点与文件扩展通过 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`）声明运行环境，线上 Web 后端（`apps/lite/server`）只列出并只允许读取声明含 `"web"` 的内置节点与扩展；工具与团队固定只在客户端宿主运行，不在清单中声明 `environments`。列表接口的内置身份 `builtin` 直接根据宿主编译内置工具表及当前发行包内置节点/扩展目录的文件名集合判定，按 `author === "Coda Bot"` 判断内置的旧逻辑已移除、不兼容。桌面启动时，16 个内置工具组常驻 `codaRuntime::builtinTools` 原生实现（由 `migrateLegacyWorkspaceToolToFiles` 与 `reconcileStartup` 自动迁移旧 `workspace` 文件工具状态至 `files` 并清理 `data/toolsV2/` 中未改动的老版本内置 `.tool.js` 残留，`data/toolsV2/` 专供用户自定义 v2 工具插件），内置节点与扩展同步至 `data/{nodes,ext}/`（其中 `fishPet` 通过 `disabledOnFirstInstall` 仅在首次安装且无记录时默认写入 `fishPet.disabled`；已下线的旧内置插件如 `qqOnebot` 自动清理残留文件）；用户卸载插件时写入 `<name>.removed` 标记防止重启或升级自动恢复；不符合现行规范而无法解析的同名旧文件会先原样备份为 `<文件名>.<内容哈希>.invalid`，再替换为内置版本。
+节点与文件扩展通过 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`）声明运行环境，其中 `"web"` 仅为清单兼容保留（线上 Web 已移除工作台，节点与扩展当前只在桌面加载）；工具与团队固定只在客户端宿主运行，不在清单中声明 `environments`。列表接口的内置身份 `builtin` 直接根据宿主编译内置工具表及当前发行包内置节点/扩展目录的文件名集合判定，按 `author === "Coda Bot"` 判断内置的旧逻辑已移除、不兼容。桌面启动时，16 个内置工具组常驻 `codaRuntime::builtinTools` 原生实现（由 `migrateLegacyWorkspaceToolToFiles` 与 `reconcileStartup` 自动迁移旧 `workspace` 文件工具状态至 `files` 并清理 `data/toolsV2/` 中未改动的老版本内置 `.tool.js` 残留，`data/toolsV2/` 专供用户自定义 v2 工具插件），内置节点与扩展同步至 `data/{nodes,ext}/`（其中 `fishPet` 通过 `disabledOnFirstInstall` 仅在首次安装且无记录时默认写入 `fishPet.disabled`；已下线的旧内置插件如 `qqOnebot` 自动清理残留文件）；用户卸载插件时写入 `<name>.removed` 标记防止重启或升级自动恢复；不符合现行规范而无法解析的同名旧文件会先原样备份为 `<文件名>.<内容哈希>.invalid`，再替换为内置版本。
 
 节点、工具与文件扩展的配置表单统一使用 `@form-create/element-ui` 的规则；有必填项未填写时，配置按钮会显示红点。工具只接收自身配置，宿主不向工具直接传递完整应用设置。配置规则中标记 `sensitive: true`、`props.type === "password"` 或键名匹配敏感凭据（含 `cookie`、`token`、`apiKey`、`password`、`secret` 等）的字段，在管理接口与 MCP 输出中统一由 `redactSecrets` 脱敏为 `"[REDACTED]"`。
 
@@ -41,7 +41,7 @@ window.location.href = link.href;
 | `type` | 文件格式 | 安装位置 |
 | --- | --- | --- |
 | `node` | `.umd.js` | `data/nodes/` |
-| `tool` | `.tool.js` | `data/tools/` |
+| `tool` | `.tool.js` | `data/toolsV2/` |
 | `skill` | `SKILL.md`、`.zip`、`.tar`、`.tar.gz`、`.tgz` | `data/skills/<name>/` |
 | `ext` | `ext-*.umd.js` | `data/ext/` |
 | `agent` | `.agent.zip` | `data/agents/<name>/` |
@@ -78,7 +78,7 @@ git clone https://github.com/ZASENJC/codabot.git
 cd codabot
 bun install
 
-# 首次开发或修改插件后，构建工具、节点、扩展与团队
+# 首次开发或修改插件后，构建 musicAudio、节点、扩展与团队
 bun run dev:plugins
 
 # 打开 Tauri 开发窗口
@@ -103,17 +103,17 @@ Work 首页版式见[设计规范](./designSystem.md) §11.8：项目分排列�
 
 图片像素尺寸（如 `1024x1024`）已决定比例，节点只展示与当前尺寸相符的比例；服务端拒绝同时携带冲突尺寸和比例的请求。K 单位模型仍支持独立选比例。通用目录的图片默认比例与像素尺寸一致，明确的图片模型名称优先于视频或音乐计费分组，避免把图片模型送入视频接口。
 
-音频转文本通过同一个服务端接口选择系统或 Whisper 引擎。在“设置 → 扩展 → 音频转写”可选择自动、系统、Whisper 并配置程序/模型路径。Windows/Linux 共用 whisper.cpp + 已配置 FFmpeg 的本地 CPU 后端，macOS 自动模式优先 `SpeechAnalyzer` / `SpeechTranscriber`，也可显式改选 Whisper。引擎和模型是单独准备的本地运行依赖，启动及构建不自动安装。程序/模型路径只允许本机配置；接力客户端只调用执行设备已配置的引擎。显式选择引擎后不静默切换到浏览器或付费服务，详见 `packages/asr/readme.md`。
+音频转文本通过同一个服务端接口选择系统或 Whisper 引擎。在“设置 → 设备与工具 → 音频转写”可选择自动、系统、Whisper 并配置程序/模型路径。Windows/Linux 共用 whisper.cpp + 已配置 FFmpeg 的本地 CPU 后端，macOS 自动模式优先 `SpeechAnalyzer` / `SpeechTranscriber`，也可显式改选 Whisper。引擎和模型是单独准备的本地运行依赖，启动及构建不自动安装。程序/模型路径只允许本机配置；接力客户端只调用执行设备已配置的引擎。显式选择引擎后不静默切换到浏览器或付费服务，详见 `packages/asr/readme.md`。
 
 macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK；旧 macOS 仍可启动应用，并可配置 Whisper。系统语言模型在首次使用系统转写时安装。没有可用能力时入口禁用并说明原因，不录制麦克风替代音频文件。DuckDuckGo 上游限流以 429 标识，提示停止本轮重复检索及当前设置路径，不自动更换付费服务。
 
-模式选择页与 Work 首页共用字符潮汐背景，固定使用内置默认参数，不设调参入口。阵风云层使用独立于字符亮度的平滑密度遮罩，沿现有风向与速度移动；云心完全遮住字符、涟漪和拖尾辉光，边缘柔和渐隐。遮罩通过场纹理的 alpha 通道传递，在字符最终透明度计算后生效。
+Work 首页使用字符潮汐背景，固定使用内置默认参数，不设调参入口。阵风云层使用独立于字符亮度的平滑密度遮罩，沿现有风向与速度移动；云心完全遮住字符、涟漪和拖尾辉光，边缘柔和渐隐。遮罩通过场纹理的 alpha 通道传递，在字符最终透明度计算后生效。
 
 ### 本地测试与桌面落地
 
-何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在生产机。本地桌面直接使用上述服务。
+何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`，网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均为线上生产服务，本地桌面直接使用上述服务。
 
-执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载维护者本机的发布环境文件（不入库）使用 `androidRelease=1` 私有发布签名）。账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
+执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载维护者本机的发布环境文件（不入库）使用 `androidRelease=1` 私有发布签名）。OIDC issuer 为 `<SSO Origin>/oidc`，页面路径（如 `/sso/`）不能作为 Origin。
 
 ### 跨平台开发与 Windows 验证
 
@@ -131,7 +131,7 @@ bun run build:desktop
 
 需要验证安装包时再运行 `bun run package:desktop`。编译与打包通过不等于安装、启动和更新已验证；结果按实际情况报告。
 
-根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。 沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`；Electrobun 用户需手动安装 Tauri 版。
+根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。 沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`（独立 App 为 `stable-<product>-<平台>-<架构>-tauri-*`）；Electrobun 用户需手动安装 Tauri 版。
 
 ### 常用命令
 
@@ -157,7 +157,7 @@ bun run build:desktop
 
 构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
-音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增、移动或删除业务接口后，在 `apps/desktop/server` 执行 `bun run routes` 生成路由。
+音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增或修改桌面原生路由按[开发者规则与架构白皮书](./developerWhitepaper.md)第 2.5 节在 `crates/codaRuntime/src/routes/mod.rs` 登记并同步 `packages/contracts/frontendApi.json`；`apps/lite/server` 路由变更后执行 `bun run --cwd apps/lite/server routes`。
 
 ### 多语言维护
 
@@ -165,18 +165,7 @@ bun run build:desktop
 
 修改中文文案后，手动执行上面的 `extract` 命令，再补齐 `packages/i18n/src/locales/` 中各语言的同名键，保留占位符。开发启动和构建不会自动抽取，也不会自动生成译文。翻译仅用于显示，不改变用户数据、模型正文或业务判断值；内部模型协议、tools、nodes、节点脚手架子包及安装器不在翻译范围内。具体用法、语言回退规则和验证记录见[多语言维护说明](../packages/i18n/readme.md)。
 
-<details>
-<summary><strong>桌面与 Android 共用的业务服务</strong></summary>
-
-`createApp()` 由各自的宿主装配。桌面开发使用 Tauri 窗口访问 Rust 网关与原生路由（不再有 Bun sidecar）；`createApp()` 目前只供 Android 装配。
-
-桌面与安卓的同源下载由 `apps/desktop/web/src/lib/saveFile.ts` 统一拦截。Blob URL 在点击捕获阶段立即开始读取，拿到 Blob 后再打开保存流程，兼容 Markdown 等生产者在 `click()` 返回后立即释放 URL；HTTP 内容仍在用户选址后读取。取消选址不写文件，读取或保存失败继续显示错误。
-
-`createApp` 全局启用 `cors()`（`Access-Control-Allow-Origin: *`），桌面和安卓的本机入口会在外层拒绝跨源请求，工作区另有请求校验。服务器工作区目录列表 `/api/workspaces/list` 和所有经 `resolveWorkspace` 的工作区接口（`/api/workspaces/*`、`/api/agent/*`、`/api/ai/media/*`、`/api/ai/music/*`、`/api/ai/generate` 等）统一经 `assertWorkspaceRequest` 要求本应用页面请求（`assertAppRequest`）：`Origin` 或 `Referer` 的主机须与 `Host` 一致，且带 `x-coda-workspace: 1`。设备互联与 Web 接力请求已凭设备凭据鉴权，不受此限。前端新增调用这些接口时须带该请求头；经反向代理部署时须保留原始 `Host`（设置等接口已有同样要求）。2026-11-04 用临时数据目录实测安卓 WebView 同源读写均返回 200。
-
-全局素材库 `/api/assets/*` 在 `createApp` 的公共挂载点统一经 `assertAssetRequest`：非设备互联请求的 `Origin` 或 `Referer` 主机须与 `Host` 一致。这里不要求 `x-coda-workspace`，因为图片和音视频标签带不了自定义头；2026-11-05 用 macOS WKWebView 实测 `<img>`、`<video>`、`<audio>` 及其 Range 请求都带同源 `Referer`。这些都是来源校验，不是身份认证。
-
-</details>
+桌面与 Android 的来源与工作区守卫统一在 `crates/codaRuntime/src/routes/guard.rs`（`guard::appRequest`、`guard::devicePolicy`）与 `routes/workspace.rs`（`resolveWorkspace`），页面请求须带 `x-coda-workspace: 1`；同源下载拦截见 `apps/desktop/web/src/lib/saveFile.ts`。
 
 <details>
 <summary><strong>运行线上 Web 工作台（SSO + Lite Server）</strong></summary>
@@ -185,7 +174,7 @@ bun run build:desktop
 
 线上工作台必须有可用的 S3 兼容私有 Bucket，仓库不内置 MinIO，也不自动创建 Bucket、账号或凭据。主要目标是 Cloudflare R2：创建默认私有的 Bucket 和限定该 Bucket 的 `Object Read & Write` API Token，设置 Endpoint 为 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`、`CODA_S3_REGION=auto`，保持默认 path-style；R2 不需要 Bucket Policy。AWS 兼容服务才需要开启 Block Public Access 并配置只允许服务密钥的 Bucket Policy。应用不设置对象级 ACL，不会替未配置为私有的 Bucket 兜底。完整配置与官方链接见 [多用户后端](cloudRuntime.md#cloudflare-r2主要目标)。
 
-`CODA_CLOUD_SECRET` 与 R2 无关但同样必需：它必须是固定的 64 位十六进制密钥，可用 `openssl rand -hex 32` 生成一次并安全保管；不要复用 R2 密钥，也不要写进仓库、镜像或日志。`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN` 和 `CODA_WORKBENCH_CLIENT_SECRET` 也必须配置；网关使用独立域名时另设 `CODA_GATEWAY_ORIGIN`。`CODA_SITE_A_ORIGIN` / `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。`CODA_CLOUD_ORIGIN` 的取值按入口区分：开发模式填 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`），构建后由 Lite Server 提供网页时填其对外 Origin（本机默认 `http://127.0.0.1:3000`）。
+`CODA_CLOUD_SECRET` 与 R2 无关但同样必需：它必须是固定的 64 位十六进制密钥，可用 `openssl rand -hex 32` 生成一次并安全保管；不要复用 R2 密钥，也不要写进仓库、镜像或日志。`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN` 和 `CODA_WORKBENCH_CLIENT_SECRET` 也必须配置；网关使用独立域名时另设 `CODA_GATEWAY_ORIGIN`。`CODA_CLOUD_ORIGIN` 的取值按入口区分：开发模式填 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`），构建后由 Lite Server 提供网页时填其对外 Origin（本机默认 `http://127.0.0.1:3000`）。
 
 ```sh
 # 开发：Lite Server 与统一前端 Web 模式分别启动
@@ -231,7 +220,7 @@ bun run --cwd apps/lite/server start
 
 桌面构建目标为 Windows x64、macOS arm64、Linux x64。准备 Rust 工具链；Windows 使用 MSVC C++ 工具与 WebView2，macOS 系统音频助手需要 macOS 26 SDK，Linux 需要 GTK 与 WebKitGTK 4.1。在当前平台设置上文的桌面 Origin 后，从仓库根目录执行 `bun run build:desktop` 或 `bun run package`。
 
-本机默认生成未做 Developer ID 签名与公证的测试包；其中 Tauri 本机打包（`package:tauri`，未设 `macCodesign` 且非 CI）会自动改用本机已有的 `Developer ID Application` 或 `Apple Development` 证书固定签名（不公证），重装后签名要求不变，钥匙串的“始终允许”继续有效；临时签名（ad-hoc）每次编译都会换 CDHash，钥匙串会对每条凭据重新要求输入登录密码，详见 `apps/desktop/shell/readme.md`。GitHub Actions 的 macOS 包在配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
+本机默认生成未做 Developer ID 签名与公证的测试包；其中 Tauri 本机打包（`package:tauri`，未设 `macCodesign` 且非 CI）会自动改用本机已有的 `Developer ID Application` 或 `Apple Development` 证书固定签名（不公证），重装后签名要求不变，钥匙串的“始终允许”继续有效；临时签名（ad-hoc）每次编译都会换 CDHash，钥匙串会对每条凭据重新要求输入登录密码，详见 `apps/desktop/shell/readme.md`。自部署发布链路（`selfBuild.ts`）在维护者环境配置 Apple 签名凭据后自动签名并公证，未配置时生成未公证包。对于自己构建且确认来源的测试应用，若被隔离属性拦截，可仅移除该应用的隔离属性，路径按实际位置调整：
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
@@ -251,9 +240,9 @@ xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
 | 阶段 | 版本号格式 | 命令示例 | 发布与更新行为 |
 | --- | --- | --- | --- |
 | 开发版（Dev） | `0.Y.Z`（如 `0.1.0`、`0.1.1`）或 `X.Y.Z-dev.N` | `bun run version dev [--tag]` | 本机开发或内测构建，界面标识为“内测开发版”；`0.x.y` 迭代时 `bun run version dev` 直接递增末位（`0.1.0` → `0.1.1` → `0.1.2`）。发布时构建全平台、生成增量 `.patch`、签名更新清单与前端模块包，发布为 GitHub Pre-release（不设为正式版 `latest`）并推送到更新源。 |
-| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha [--tag]`<br>`bun run version beta [--tag]` | 进入 Beta 即功能冻结；推送标签或运行工作流时构建全平台安装包与增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
+| 内测 / 公测（Alpha / Beta） | `X.Y.Z-alpha.N`<br>`X.Y.Z-beta.N` | `bun run version alpha [--tag]`<br>`bun run version beta [--tag]` | 进入 Beta 即功能冻结；由自部署发布链路（`selfBuild.ts` → `publishRelease.ts`）构建全平台安装包与增量 `.patch`、签名更新清单，发布为 GitHub Pre-release 并推送到更新源。 |
 | 候选版（RC） | `X.Y.Z-rc.N` | `bun run version rc --tag` | 候选定型版，自动设为 GitHub Pre-release（`make_latest: false`），生成增量 `.patch`、签名更新清单并推送到更新源。 |
-| 正式版（Stable） | `X.Y.Z`（主版本号 `>= 1`） | `bun run version stable --tag` | 主版本号 `>= 1` 且无预发布后缀；托管 CI 自动基于上一版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
+| 正式版（Stable） | `X.Y.Z`（主版本号 `>= 1`） | `bun run version stable --tag` | 主版本号 `>= 1` 且无预发布后缀；由自部署发布链路自动基于上一版生成增量 `.patch`、签名更新清单，设为 `latest` Release，并推送到主更新源和 GitHub 备源。 |
 
 开启下一版本周期时，可执行 `bun run version patch`、`bun run version minor` 或 `bun run version major`（`0.x.y` 周期默认直接递增无后缀的 `0.Y.Z` 开发版，进入 `1.0.0` 及以上默认进入 `-dev.1`，也可追加 `stable` 等阶段名如 `bun run version major stable`）。
 
@@ -312,7 +301,7 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 旧版 Electrobun 与独立 Server 把登录凭据（`data/account/state*.json`）和离线供应商（`data/offlineProviders/state.json`）加密存在数据目录；Tauri 桌面建置默认将离线供应商 API Key 与桌面账号 SSO 凭据一并迁入 OS 钥匙串，并分别于独立指标文件 `data/offlineProviders/vaultState.json`、`data/account/vaultState<hash>.json` 仅存非机密 metadata 与 opaque handle（迁移前均先备份旧加密文件与 SHA-256 为 `.preVaultBackup.*`；离线供应商旧 `state.json`/`key` 保留不改写至用户明确同意清理；桌面账号在首次刷新令牌轮换、登出或覆盖登录后，会以原 `account/key` 将旧活动 `state<hash>.json` 重置为合法加密的 `{"version":1}` 以避免降回旧版重放已失效令牌，仅保留 `.preVaultBackup.*` 备份档不改写，重置失败时保留新刷新令牌并后续补偿重试）。更新不会替换数据目录，新版直接读旧版写下的记录。上次发版到本次发版之间，若改动了下面任一项，发版前必须处理：
 
-- 桌面 Rust `crates/codaCore/src/desktopAccount/` 与 `offlineProviders/`（及 Android `apps/desktop/server/src/utils/desktop/{accountSchemas,providers}.ts`）中的持久化结构与版本。
+- 桌面 Rust `crates/codaCore/src/desktopAccount/` 与 `offlineProviders/`（Android 同一 Rust 实现，凭据经 `crates/codaMobile` `androidVault` 密封）中的持久化结构与版本。
 - `clientId`、受众名、所需 scope、租户标识等写进记录的常量。
 
 处理方式：递增对应的结构版本（`accountStateVersion` / `providerStateVersion`），在 `accountStateSteps` / `providerStateSteps` 里补上"旧版本 → 新版本"的转换；只新增可选字段则不需要。读到转不了的账号记录时，会把旧文件改名为 `state<哈希>.json.stale-<时间戳>` 并按未登录处理，用户重新登录即可；离线供应商记录含用户手填的 API Key，转不了时报错并保留原文件，不自动丢弃。记录来自更新版本（用户降级）时两者都报错且不改动文件。发版说明里写明是否需要重新登录。
@@ -321,7 +310,7 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 需要只发部分平台时，可在维护者环境执行 `bun --env-file <发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本号> <平台,...>`（`windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个，英文逗号分隔）。
 
-**各平台与多产品更新互不影响**：同一主源目录里，Coda Bot 每个平台读写自己前缀的文件（`stable-win-x64-tauri-*`、`stable-macos-arm64-tauri-*` 等），独立桌面 App（`CODA_APP_PRODUCT=work|harness|science`）则各自读写带产品段的独立前缀（`stable-<product>-win-x64-tauri-*`、`stable-<product>-macos-arm64-tauri-*` 等），补丁也只基于同产品同平台上一次发布的清单生成，且独立 App 的更新包因 `AppTarget` 校验绑定 `identifier` 而无法跨 App 安装。独立 App 发布使用 `<product>-v<版本号>` 标签，不上传 Coda Bot 专属的按需模块包与 CLI 归档，也不覆盖 Coda Bot 的 GitHub `latest`。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。工作流允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
+**各平台与多产品更新互不影响**：同一主源目录里，Coda Bot 每个平台读写自己前缀的文件（`stable-win-x64-tauri-*`、`stable-macos-arm64-tauri-*` 等），独立桌面 App（`CODA_APP_PRODUCT=work|harness|science`）则各自读写带产品段的独立前缀（`stable-<product>-win-x64-tauri-*`、`stable-<product>-macos-arm64-tauri-*` 等），补丁也只基于同产品同平台上一次发布的清单生成，且独立 App 的更新包因 `AppTarget` 校验绑定 `identifier` 而无法跨 App 安装。独立 App 发布使用 `<product>-v<版本号>` 标签，不上传 Coda Bot 专属的按需模块包与 CLI 归档，也不覆盖 Coda Bot 的 GitHub `latest`。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。发布脚本允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
 
 只发部分平台时：GitHub Release 只附带所选平台的安装包，不设为 latest（正式版也一样）；发布说明从所选平台中最早的上一次发布算起；GitHub 备源不更新（备源经 `releases/latest/download` 只能指向一个发布）；只发 Android 时没有桌面更新清单，跳过签名与主源清单切换。
 
@@ -345,7 +334,7 @@ Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與通用 `Mo
 
 更新源是平铺的静态文件目录，客户端按 `stable-<平台>-<架构>-tauri-update.json` 及其引用的文件名读取。为了能从任意源或镜像下载，只有签名声明 `*-update.sig.json` 决定装什么：它记录应用标识、渠道、平台、架构、版本、构建 hash 和未压缩 tar 的 SHA-256（完整包解压与补丁链得到同一个 tar），由 Ed25519 私钥签名。客户端检查更新时，先由 SDK 读取清单，再用构建时写入的公钥验签并逐项核对清单；下载完成后、重启安装前都核对待安装 tar 的 SHA-256，不一致时丢弃该包。验签或核对失败都不会安装。
 
-构建时通过以下环境变量写入客户端（CI 使用同名仓库变量），未设置的源在客户端不可用：
+构建时通过以下环境变量写入客户端，未设置的源在客户端不可用：
 
 | 变量 | 说明 |
 | --- | --- |
@@ -398,13 +387,13 @@ GitHub 仓库与 Actions 不保存任何发布密钥，所有发布凭据与远�
 | `CODA_UPDATE_GITHUB_TOKEN` | 机密，可选 | 对备源仓库有 Contents 写权限的细粒度令牌。 |
 | `DEEPSEEK_API_KEY` | 机密，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域（`dl.codabot.app`），不复用 Web 工作台的私有桶；桶名与部署核验记录见维护者私有运维文档。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
 **ARM 签名与公证（可选）**
 
-在维护者本机发布环境文件中配置以下变量后，macOS 构建可自动使用 Developer ID 签名并提交公证：
+在维护者本机发布环境文件中配置以下变量（由 `selfBuild.ts` 注入，不存放在 GitHub）后，macOS 构建可自动使用 Developer ID 签名并提交公证：
 
-| Secret | 内容 |
+| 环境变量 | 内容 |
 | --- | --- |
 | `MACOS_CERTIFICATE_BASE64` | 包含一个有效 **Developer ID Application** 证书及其私钥的 `.p12` 文件，编码为 Base64。 |
 | `MACOS_CERTIFICATE_PASSWORD` | 导出该 `.p12` 时设置的非空密码。 |
@@ -412,35 +401,21 @@ GitHub 仓库与 Actions 不保存任何发布密钥，所有发布凭据与远�
 | `MACOS_NOTARIZATION_ISSUER_ID` | 该团队 API 密钥的完整 Issuer ID，不是 Team ID。 |
 | `MACOS_NOTARIZATION_KEY_BASE64` | 对应 API 密钥的 `.p8` 私钥文件，编码为 Base64。 |
 
-在 Windows PowerShell 中执行以下命令，把路径替换为本机证书路径。命令只复制到剪贴板，不打印证书内容，也不生成文件；随后粘贴到 `MACOS_CERTIFICATE_BASE64` 的 Secret 输入框：
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\证书目录\signing.p12')) | Set-Clipboard
-```
-
-然后单独执行下面的命令，把 `.p8` 路径替换为本机文件路径，将剪贴板内容保存到 `MACOS_NOTARIZATION_KEY_BASE64`：
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\证书目录\AuthKey_你的KeyID.p8')) | Set-Clipboard
-```
-
-粘贴保存后可执行 `Set-Clipboard -Value ''` 清空剪贴板。密码直接填写到 `MACOS_CERTIFICATE_PASSWORD`，不写进命令、源码或聊天记录。Base64 只是编码，不是加密；P12、P8、Base64、密码均不得提交到公开仓库或上传为构建产物。
+Base64 只是编码，不是加密；P12、P8、Base64 与密码均不得提交到公开仓库或上传为构建产物。
 
 公证使用 App Store Connect **团队 API 密钥**，Key ID、Issuer ID 与 P8 必须对应同一把有权限的密钥。更换签名 P12 不要求同时更换仍有效且有权限的公证 API 密钥。这种认证方式不需要 Apple ID 密码或 Team ID；P12 及其密码用于代码签名。
 
 配置后，Debug 与 Release 的 ARM 构建都会自动导入临时钥匙串，使用既有 Apple 签名身份签署应用内的原生代码、完整更新包中的应用、安装包装程序和 DMG，并分别提交 Apple 公证、等待通过、附加并验证公证票据。完整更新归档在应用公证后生成；上传前还会严格验证解压后的应用、DMG 及镜像内应用的签名和公证票据，并核对是否使用本次导入的 Developer ID 证书。
 
-缺少 Secret、没有唯一有效的 Developer ID Application 身份、Apple 拒绝公证或验收失败都会中止构建，不回退为未签名或未公证包。临时 P12 在导入步骤结束后删除；P8 与钥匙串在构建成功、失败或取消后的清理步骤中删除，均放在运行器临时目录。证书 Base64、密码和 P8 Base64 只注入凭据准备步骤，公证 API 标识只额外传给 ARM 构建步骤。公证等待计入工作流现有的 90 分钟超时，超时不会发布。
+缺少凭据、没有唯一有效的 Developer ID Application 身份、Apple 拒绝公证或验收失败都会中止构建，不回退为未签名或未公证包。临时 P12、P8 与临时钥匙串在构建或清理阶段从临时目录移除。
 
-公开仓库只在 `main` 分支的 `release.yml`（合入 `main` 自动触发或仓库所有者手动触发，绑定仅限 `main` 的 `release` 环境）触发签名，不接入 `pull_request` / `pull_request_target` 或 `v*` 标签推送。请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；签名构建会执行所选提交的代码，有权修改发布代码或工作流的人也处于 Secrets 的信任边界内。证书导入方式参见 [GitHub 官方说明](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
-
-ARM 的 CI 构建在配置签名 Secret 后强制同时签名与公证，本机构建默认不启用。公证无需上架 App Store，首次打开仍可能出现确认打开互联网下载应用的提示。CI 验收不代替实际 Mac 上从浏览器下载、安装、启动及升级的验证，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
+请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；自部署构建会执行所选提交的代码，本机构建默认不启用签名公证，公证通过后仍建议在实际 Mac 上核对下载、安装、启动及升级，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
 
 若凭据准备步骤提示“未找到唯一有效的 Developer ID Application 身份”，查看该步骤后续输出的证书类别、有效期和系统诊断。`Apple Development`、`Apple Distribution`、`Developer ID Installer` 均不能替代当前所需的 `Developer ID Application`。若类别正确，仍需检查是否含匹配私钥、是否过期，以及证书信任链；成功导入 P12 不等于存在有效的代码签名身份。诊断不会打印私钥、密码或证书姓名。
 
 **Android 发布签名：首次配置**
 
-Android 的 `release` 构建（`androidRelease=1` 与 **Release Coda Bot** 工作流）强制使用私有发布密钥，禁止回退到仓库内的调试密钥 `apps/desktop/mobile/native/defaultSigning.keystore`。首次配置时使用 JDK `keytool` 生成私有发布密钥：
+Android 的 `release` 构建（`androidRelease=1` 与 `selfBuild.ts` 发布的 `androidArm64`）强制使用私有发布密钥，禁止回退到仓库内的调试密钥 `apps/desktop/mobile/native/defaultSigning.keystore`。首次配置时使用 JDK `keytool` 生成私有发布密钥：
 
 ```sh
 keytool -genkeypair -v \
@@ -452,9 +427,9 @@ keytool -genkeypair -v \
 chmod 600 ~/codaAndroidRelease.jks
 ```
 
-生成后必须将 `~/codaAndroidRelease.jks` 与口令离线安全备份，严禁提交到仓库或写入日志（丢失后已安装用户将无法直接覆盖升级）。在 GitHub 仓库的 **Settings → Environments → `release` → Environment secrets** 添加：
+生成后必须将 `~/codaAndroidRelease.jks` 与口令离线安全备份，严禁提交到仓库或写入日志（丢失后已安装用户将无法直接覆盖升级），并把下列变量写入维护者本机发布环境文件（不入库）：
 
-| Secret | 内容 |
+| 环境变量 | 内容 |
 | --- | --- |
 | `CODA_ANDROID_KEYSTORE_BASE64` | 私有发布 Keystore 文件的 Base64 编码（macOS 可执行 `base64 -i ~/codaAndroidRelease.jks \| pbcopy` 复制到剪贴板）。 |
 | `CODA_ANDROID_KEYSTORE_PASSWORD` | Keystore 密码。 |
@@ -504,6 +479,9 @@ apps/
     server/            线上 Web 工作台后端（OIDC BFF）
   relay/               跨端接力中继服务（Cloudflare Worker）
   site/                官网 Worker
+  workspace/           用户自建协作空间模板（Cloudflare Worker，D1 / R2）
+  feedback/            问题反馈收集（Cloudflare Worker）
+  telemetry/           匿名使用统计（Cloudflare Worker）
 crates/                客户端原生 Rust 核心模块（codaContracts/Core/Host/Kernel/Mobile/PluginHost/Runtime 等）
 packages/              共享包、插件、脚手架与 Bot 本体（见 packages/readme.md）
 docs/                  开发文档与白皮书

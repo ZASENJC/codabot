@@ -38,7 +38,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
 - 生成结果保存至当前工作区 `assets/generated/<assetId>.<ext>`；局部重绘、宫格切分、打光、多角度与全景组件复用 `@coda/node-image` 的公开子路径导出。
 
 ## 构建与开发

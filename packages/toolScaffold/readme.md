@@ -127,13 +127,13 @@ export default plugin;
 `ToolPluginV2` 还可实现 `manage(action, input, signal)`（配置面板的管理动作）与 `dispose()`（卸载或重载时释放资源）。
 
 ```ts
-// buildV2.ts
+// buildV2.ts（自定义第三方 v2 工具插件位于独立插件目录，不放在已退役的 packages/tools/ 下）
 import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "exampleTool",
   entry: "src/v2.ts",
-  outDir: "../../../build/toolsV2",
+  outDir: "dist",
   capabilities: { kv: true },
   displayName: "示例工具",
   description: "在沙箱内执行示例操作并返回结构化结果。",

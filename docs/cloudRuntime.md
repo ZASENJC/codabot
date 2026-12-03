@@ -64,7 +64,7 @@ CODA_S3_REGION=auto \
 bun run --cwd apps/lite/server start
 ```
 
-上面是 Web 工作台 + R2 的启动变量示例：`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN`、`CODA_WORKBENCH_CLIENT_SECRET`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可；`CODA_GATEWAY_ORIGIN` 未设置时与 SSO 同源。`CODA_SITE_A_ORIGIN` 与 `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。这里不读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不使用 `CODA_SERVER_MODE` 或已移除的 `start:server`。
+上面是 Web 轻量版 + R2 的启动变量示例：`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN`、`CODA_WORKBENCH_CLIENT_SECRET`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可；`CODA_GATEWAY_ORIGIN` 未设置时与 SSO 同源。这里不读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不使用 `CODA_SERVER_MODE` 或已移除的 `start:server`。
 
 `CODA_CLOUD_ORIGIN` 的取值随入口变化：**开发模式**使用 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`，端口占用时以输出为准）；**构建后由 Lite Server 提供 Web 工作台**时使用其对外 Origin，本机默认可以是 `http://127.0.0.1:3000`。Origin 必须与实际访问地址完全一致。
 
@@ -117,9 +117,6 @@ bun run --cwd apps/lite/server start
 ### 反向代理要求
 
 - 反向代理必须保留原始 Host 与请求体语义，应用现有的 Host/Origin 校验不变。
-- 转发上传时必须保留 `Content-Length`：缺少或改写长度会让上传直接返回 411；请勿把 `Transfer-Encoding: chunked` 转成未知长度的请求。
-- 请求体上限至少 200 MB，且不要先把完整请求体缓存到磁盘再转发；服务端按声明的 `Content-Length` 边接收边写 S3，前置缓存只会额外增加延迟与磁盘占用。
-- 上传响应统一带 `Connection: close`。代理若自行复用上游连接，需保证该响应头生效，避免未消费的请求体字节被当作同一连接的下一个请求。
 
 `build:webWorkbench` 输出 `build/webWorkbench`，`build:liteServer` 输出 `build/liteServer`；Lite Server 只在 `/` 提供该 Web 工作台及其哈希资源。开发时分别启动 `dev:liteServer` 与 `dev:webWorkbench`，将 `CODA_CLOUD_ORIGIN` 配置为 Vite 实际地址（默认 `http://localhost:5173`）；自定义 `CODA_SERVER_PORT` 时两个进程要使用相同值。Vite 保留原 Host 代理 `/api`，不放宽来源校验。
 
@@ -133,16 +130,16 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 浏览器的 Cookie 由同一 Origin 的所有标签页共享，而页面内的身份与请求代数只存在于各自标签页。规则只有一条不变量：**每一页在转换完成后都从实际 Cookie 恢复，不让旧的异步结果决定身份。**
 
-- **跨标签页串行**：登录、双重验证和退出都在浏览器原生 Web Locks 的同一把锁（`coda.cloud.cookie`）内提交，锁是 Origin 级的。锁请求带 45 秒 `AbortSignal`，只限制“等待获取锁”的时长；取得锁之后的请求受客户端 30 秒超时约束，两者不是同一层保护。浏览器缺少 Web Locks、BroadcastChannel 或可用的 `localStorage` 时转换直接报错，不做静默降级。注册不建立或改写 Cookie，不进入该锁。
+- **跨标签页串行**：OIDC 登录回调提交（`/auth/commit`）与退出（`/auth/logout`）都在浏览器原生 Web Locks 的同一把锁（`coda.cloud.cookie`）内提交，锁是 Origin 级的。锁请求带 45 秒 `AbortSignal`，只限制“等待获取锁”的时长；取得锁之后的请求受客户端 30 秒超时约束，两者不是同一层保护。浏览器缺少 Web Locks、BroadcastChannel 或可用的 `localStorage` 时转换直接报错，不做静默降级。
 - **通知只带一个排序用的修订号**：`transition`/`changed` 各携带在锁内分配的单调 `revision`。它只用于丢弃迟到消息与判断是否需要重载，不含身份、结果、时间戳或凭据；Promise 的成败不能证明共享 Cookie 的实际状态，因此不据此推断，也不采信另一页发来的用户。
 - **`localStorage` 里的数字只代表“已完成”的转换**：锁内开始时只分配（不写），请求结束后先在锁内 `writeRevision` 提交、更新本页水位，再广播 `changed`。开始前会写一次相同的已完成值以确认存储可写；写失败则不执行 Cookie 请求。因此新打开或重载的页面不会把“已分配”当成“已应用”。
 - **启动身份读取与 Cookie 写锁协调**：`boot` 的 `/auth/me` 在同一把 `coda.cloud.cookie` 锁内执行（有界等待），不分配 revision、不广播；若另一页正在改写 Cookie，先等它提交完成再读。身份结果与其完成水位必须在**同一个锁回调内**成对取得并成对应用；锁外再次读取水位会把下一次转换的水位配给旧身份，导致后续 `changed` 被当成旧消息忽略。锁外只应用这组配对值，本地收尾时只有存在更新的 `pending` 才重载。主题等业务请求在锁外执行，避免被“账号正在切换”的保护拒绝。
 - **其他标签页只暂时只读，结束后整页重载**：收到 `transition` 时旧界面设为只读但保留，**不递增 epoch、不清表单、不丢弃已成功返回的结果**；比本页已应用修订号更旧的 `transition`/`changed`/计时器一律忽略。收到更新的 `changed` 后 `location.reload()`，由真实的 Cookie + `/auth/me` 恢复身份与用户主题。
 - **失联计时器复用同一路径**：45 秒计时器携带其 `transition` 的修订号并调用同一个 `changed` 处理函数；本页已持有或已应用更新修订号时旧计时器失效，本页正在等待锁或执行请求时只记录为待处理，不打断请求。
-- **本地完成后的重载判断**：本地成功结果（含 2FA challenge）保留；只有 `pendingRevision` 确实大于本页已应用的修订号（说明存在更新的远端结果）时才在本地结束后重载。
-- **当前页的成功与失败**：登录/2FA 成功仍由本页 `accept`/`authenticated` 处理（2FA 的 challenge 只在当前页显示，不重载）。退出成功由本页清空界面。**进入锁回调后**失败（网络错误、超时、响应解析失败、其他页先改 Cookie）时，把非敏感错误文本写入 `sessionStorage` 后整页重载；`boot` **读取但不删除**该提示，所以启动读取失败后必要的补偿重载不会让它丢失，身份与主题加载完成后**继续显示**；主题读取失败以「主题读取失败：…」**追加**到当前提示，恢复流程本身失败则以「恢复失败：…」追加，三者都不会互相覆盖。提示只在用户点击「关闭提示」（同时清 `error` 与 `sessionStorage`）或主动登录成功时清除。网络失败、409、超时都不会被伪造成“已退出”或“已登录”；还没拿到锁的超时只提示“账号正在其他标签页操作”，由后续真实 `changed` 协调。
+- **本地完成后的重载判断**：本地成功结果保留；只有 `pendingRevision` 确实大于本页已应用的修订号（说明存在更新的远端结果）时才在本地结束后重载。
+- **当前页的成功与失败**：登录成功仍由本页处理。退出成功由本页清空界面。**进入锁回调后**失败（网络错误、超时、响应解析失败、其他页先改 Cookie）时，把非敏感错误文本写入 `sessionStorage` 后整页重载；`boot` **读取但不删除**该提示，所以启动读取失败后必要的补偿重载不会让它丢失，身份与主题加载完成后**继续显示**；主题读取失败以「主题读取失败：…」**追加**到当前提示，恢复流程本身失败则以「恢复失败：…」追加，三者都不会互相覆盖。提示只在用户点击「关闭提示」（同时清 `error` 与 `sessionStorage`）或主动登录成功时清除。网络失败、409、超时都不会被伪造成“已退出”或“已登录”；还没拿到锁的超时只提示“账号正在其他标签页操作”，由后续真实 `changed` 协调。
 - **普通 401 不改写共享 Cookie**：`packages/identity/src/express.ts` 的 `authenticate` 失败路径只返回 401，不再清除 session/flow Cookie。失效 Cookie 留在浏览器里直到过期、被登录覆盖或被显式退出清理，期间任何请求仍持续返回 401；界面失效由前端处理，与 Cookie 生命周期分开。显式 `POST /auth/logout` 仍清 session+flow 两个 Cookie。
-- **公开入口的 401 不当作会话失效**：`login`/`verify`/`register`/`sendCode`/`options`/`device/start`/`device/poll` 返回 401 表示“这次操作失败”（例如密码错误），`sessionFetch` 不会据此触发全局登出；只有已认证业务请求的 401 才会让当前页重载并弹出登录框。
+- **公开入口不触发会话失效**：`GET /status`、`GET /auth/login`、`GET /auth/callback` 等公开入口不要求前置登录 Cookie；只有已认证业务请求的 401 才会让当前页重载并弹出登录框。
 - **未登录也可进入**：线上 Web 未登录时照常进入 Coda（可选择连接电脑接力或进入 Coda Cloud），设置只存本浏览器 `coda.guestSettings`，登录后改用账号设置（`/api/settings/{get,save}`）；Coda Cloud、接力、账号等发起请求的入口经 `requireLogin()` 弹出登录框（`components/webLogin.vue`），未登录期间后台请求的 401 不触发重载。
 - **退出期间不提前开放登录**：退出进行中即使收到业务 401 也不打开登录页，避免迟到的退出响应清掉新站点 Cookie。
 
@@ -152,7 +149,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 - 服务端在统一中间层认证完成后比较该头与 `session.userId`，不一致时返回 409 并附 `x-coda-identity: mismatch`，不执行项目、素材、任务、设置、设备批准等任何写操作；前端收到后立即作废旧界面。写请求（非 GET/HEAD/OPTIONS）**必须**带该头，缺少标记的旧页面写请求同样 409。
 - `GET /auth/me` 是身份探测端点（首屏与手动确认用），不受该头校验限制；其余读请求带错该头同样 409，避免旧身份读到新站数据。
 - 退出接口额外核对 Cookie 会话记录的本地 `userId`：旧标签页的迟到退出（预期身份是 A、Cookie 已是 B）返回 409 且不清 Cookie、不删 B 的会话。
-- 该头只是拒绝条件，不能用来登录或授权：Bearer 设备路径继续只由设备令牌鉴权，不读取该头；登录、注册、验证码、`options`、`sites/list`、`status` 等公开路径不受影响。读请求缺少该头仍按 Cookie 会话返回（向后兼容刷新后的首屏），带错该头则同样 409，避免旧身份读到新站数据。
+- 该头只是拒绝条件，不能用来登录或授权：Bearer 设备路径继续只由设备令牌鉴权，不读取该头；`status`、`auth/login`、`auth/callback` 等公开路径不受影响。读请求缺少该头仍按 Cookie 会话返回（向后兼容刷新后的首屏），带错该头则同样 409，避免旧身份读到新站数据。
 
 ## API 入口
 
@@ -176,9 +173,9 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ### 工程来源与能力矩阵
 
-`projects.origin` 在创建时确定且不可改：网页 Cookie 会话只能创建 `cloud`，设备 Bearer 会话只能创建 `desktop`，服务端不从请求体读取来源。`desktop` 来源工程在线只读——`read` 对网页和设备开放，`manage` 两端均拒绝，`produce`/`export` 仅设备开放；`cloud` 来源沿用个人工程规则。`POST /tasks/status` 是读语义（网页读取 `desktop` 工程的任务状态仍返回 200），不能按 HTTP 方法拦截。桌面客户端的 `POST /projects/create` 可携带客户端 UUID 做幂等补建：同用户同 ID/名称/来源返回原记录，冲突或其他用户记录返回 409/404，不泄露内容。
+`projects.origin` 在创建时确定且不可改：网页 Cookie 会话只能创建 `cloud`，设备 Bearer 会话只能创建 `desktop`，服务端不从请求体读取来源。`desktop` 来源工程在线只读——`read` 对网页和设备开放，`manage` 两端均拒绝，`produce`/`export` 仅设备开放；`cloud` 来源沿用个人工程规则。`POST /tasks/status` 是读语义（网页读取 `desktop` 工程的任务状态仍返回 200），不能按 HTTP 方法拦截。
 
-数据库 `user_version=4` 增加 `projects.origin`（默认 `cloud`）、`assets.kind`（默认 `input`，可选 `generated`/`export`）、`assets.clientRef` 以及部分唯一索引 `(userId, projectId, clientRef) WHERE clientRef IS NOT NULL`。`user_version=5` 增加独立的 `aiRequests` 表，保存流式文本与 Agent 请求的归属、摘要和密封会话/结果，不混入 `chatTurns` 历史。`user_version=6` 不可逆执行 `DROP TABLE IF EXISTS credentials`，不读取密封值；既有工程、素材、任务、对话和审计字段均保留。
+数据库 `user_version=4` 增加 `projects.origin`（默认 `cloud`）、`assets.kind`（默认 `input`，可选 `generated`/`export`）、`assets.clientRef` 以及部分唯一索引 `(userId, projectId, clientRef) WHERE clientRef IS NOT NULL`；`user_version=5` 增加 `aiRequests` 表；`user_version=6` 不可逆删除 `credentials` 表；版本 7–13 依次补齐 `taskCursors`、`taskSchedule`、清理旧设备表以及线上工作区/云端副本同步表的建表与撤回清理（当前版本为 `13`，以 `apps/lite/server/src/utils/cloud/database.ts` 与 `retireWorkspace.ts` 为准）。
 
 ### 任务请求格式
 
@@ -188,14 +185,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 元数据在 SQLite，字节在 S3 兼容私有 Bucket，二者由 `apps/lite/server/src/utils/cloud/assets.ts` 协调，S3 调用只经 `apps/lite/server/src/utils/cloud/objectStorage.ts`。
 
-### 上传
-
-1. 校验项目归属、内容类型白名单、文件名、声明大小、素材数量（每用户 10,000）和配额，写入 `reserved` 记录并预占配额。
-2. 按 `Content-Length` 累计实际字节；流中断或不足声明长度返回 400，超过类型上限返回 413，缺少 `Content-Length` 返回 411。
-3. 字节流式写入单一对象，`stat` 核对大小，并用前 64 字节识别真实媒体类型；无法识别、伪造 MIME 或 HTML/脚本返回 415。
-4. 成功后转为 `ready`；任一步失败先中止写入再删除对象，清理失败时保留 `deleting` 记录和配额，重启后重试。
-5. 每用户最多 3 个并发上传，进程内最多 3 个活动上传，两者同时生效；任一超限返回 429。第 4 个用户同时上传即使彼此不同账号也会被拒绝，释放后恢复。
-6. 上传响应统一带 `Connection: close`，避免尾随字节被当成下一请求；该头由 cloud 上传路由前的中间件设置，成功、失败和鉴权错误都覆盖。
+浏览器/桌面上传接口已移除；`assets.ts` 只经 `save()` 保存 Coda Cloud 生成结果与内部音乐提取写入，仍受类型白名单、大小上限与配额约束。
 
 内容类型白名单在 `packages/media/src/assets.ts` 统一维护：`storage.read` 使用 `isSupportedMediaMime` 判断。常见别名（`image/jpg`、`audio/mp3`、`audio/x-wav`、`audio/x-flac` 等）先归一到标准 MIME 再比较，BMP 与 TIFF 按魔法字节识别；无法可靠嗅探的格式（如原始 PCM）仍会被拒绝，生成结果路径不因此改变。
 
@@ -205,16 +195,10 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | 单张图片 | 20 MB |
 | 单个音频、视频或作品 | 200 MB |
 | 每用户素材记录 | 10,000 |
-| 每用户同时上传 | 3 |
-| 进程同时活动上传 | 3 |
 | 预览和模型引用签名有效期 | 600 秒 |
-| 未完成上传保留时间 | 24 小时 |
+| 生成产物与未完成写入保留时间 | 24 小时 |
 
-已完成素材不自动过期。`reserved`、清理失败和 `deleting` 都继续占用配额，只有对象删除成功且记录删除后才释放。单文件上限 200 MB；S3 写入由客户端按阈值选择单次 PUT 或分片上传，应用不自行实现分片协议，也不需要客户端拼接分片。
-
-进程级 3 个活动上传是容量上限，不随用户数增长：按 200 MB 上传实测 RSS 增量 434–654 MB 估算，3 个并发上传约增加 1.3–2.0 GB 常驻内存。建议至少 4 GB 总内存，并为系统、FFmpeg、生成任务和其他服务预留余量；内存更小或还需要并行生成时应下调允许同时上传的客户端数量。第 4 个上传（包括另一个用户）返回 429，需等待已有上传结束或连接断开。
-
-`save()` 与 `upload()` 的差异：生成结果由 `save()` 整块保存，字节已在生成任务内存中，占用生成任务的内存预算，不经 3 个上传槽，也不受全局并发限制影响；只有用户通过 HTTP 上传才走流式 `upload()` 和并发上限。两者的配额、类型白名单和大小上限一致。
+`reserved`、清理失败和 `deleting` 都继续占用配额，只有对象删除成功且记录删除后才释放。单文件上限 200 MB；S3 写入由客户端按阈值选择单次 PUT 或分片上传，应用不自行实现分片协议，也不需要客户端拼接分片。生成结果由 `save()` 整块保存，字节已在生成任务内存中，占用生成任务的内存预算。
 
 ### 预览与下载
 
@@ -240,8 +224,6 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 > **限定**：下面列出的“已验证”结果全部来自隔离 MinIO 与本地 stub，**真实 Cloudflare R2 和真实 AWS 都没有执行**。它们只证明应用在 S3 兼容实现上的行为，不构成 R2/AWS 验收。
 
 - 单进程运行；`runtime.close` 目前无调用方，正常退出依赖操作系统回收，进程信号不会主动停定时器或释放数据库句柄。若宿主需要优雅关闭，必须自行调用 `close()` 并等待在途任务，本阶段不提供 SIGTERM/SIGINT 编排。
-- S3 挂起时活动上传槽会一直占用到客户端断开或进程退出，当前没有总时长或闲置超时；全局 3 个活动上传也会一起被占满，此时新上传（含其他用户）返回 429 直到槽位释放。此时成功响应也不会到达客户端。
-- 实测 200 MB 上传时进程 RSS 增量在 434–654 MB 之间波动，超过一份文件大小。业务代码不整体缓存文件，但 Bun HTTP/S3 writer 的平台缓冲来源尚未定位，不能宣称流式上传等同低内存；并发容量须按实测评估，见上方全局 3 并发与 4 GB 内存建议。
 - 启动失败（缺少 `CODA_S3_*`、旧素材校验失败、迁移冲突等）只打印固定文案 `云端服务启动失败`，不带具体原因、配置项或数据目录。这是有意的排障边界：不把路径、URL 或密钥带回日志，也不按错误消息白名单分类。定位需依赖退出码（`1`）、外部编排和人工检查数据目录与 Bucket。端口占用时由 Bun 打印 `EADDRINUSE` 堆栈，含 bundle 文件路径但不含数据目录、密钥或签名地址。`[服务启动成功]` 只在监听回调中打印，可用于确认初始化和监听均已完成。
 - 已用真实 MinIO、隔离账号和真实浏览器验证：登录、项目、图片/音频/视频上传、预览、下载文件名、Range/206/416、删除、配额、S3 暂停与恢复、重启前后一致、跨用户 404、24 小时清理，以及迁移哈希一致和重启不重写对象；后续定向修复另验证了迁移冲突拒绝、空 Bucket 首次迁移、无对象 ACL、全局并发 429、别名与 BMP/TIFF 识别、缺失对象 409 与存储故障 503、点号路径下 Web 首页（当时为旧 cloudWeb）、上传 MIME 归一一致性和 local 启动隔离。MinIO 只作为 S3 兼容实现用于本机验证，不代表 Cloudflare R2：未验证真实 R2、真实 AWS、虚拟主机风格、临时会话令牌、HTTPS 生产 Endpoint 和真实付费生成。
 
@@ -258,13 +240,11 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## 文本会话与轻量网页
 
-文本对话与 Agent 不再读取 `accountText` 或单独配置的文本 Origin/模型列表。每次调用都按当前 `IdentitySession.profile.issuer` 定位站点，刷新会话与真实权益，取部署声明和 `modelIds` 的交集，并直接使用登录会话 Access Token 请求站点模型接口。凭据不进入页面、响应、日志、localStorage 或普通设置；旧手工 `credentials` 表已由 `user_version=6` 删除。退出登录会先中止该会话的在途请求。
+文本对话不再读取 `accountText` 或单独配置的文本 Origin/模型列表。每次调用都按当前登录会话刷新权益，取部署声明和 `modelIds` 的交集，并以登录会话 Access Token 请求在线模型网关 `/v1`（`CODA_GATEWAY_ORIGIN`）。凭据不进入页面、响应、日志、localStorage 或普通设置；旧手工 `credentials` 表已由 `user_version=6` 删除。退出登录会先中止该会话的在途请求。
 
 `POST /chat/send` 接收 `{ projectId, requestId, modelId, prompt }`，返回已持久化记录；`GET /chat/status` 按 projectId、requestId 查询。原请求、回复与 `sessionId` 使用服务端密钥加密，按用户和项目隔离。相同用户、requestId 和 requestHash 返回原记录，内容冲突返回 409；后台先验证提交者、工程归属和模型权益，再发送一次纯文本、非流式请求。跨过模型调用边界后的网络异常或进程中断保持 unknown，不自动重发，当前不会自动查询或找回未知文本结果。
 
-`POST /ai/generate` 使用独立 `aiRequests` 记录承载 OpenAI Completions SSE，支持声明的文本 delta、工具调用和 usage；`aiContextSchema` 最多支持 128 个工具，工具名匹配 `^[a-zA-Z0-9_-]{1,64}$`。重复 requestId 一律返回 409/`duplicate_request`，不重放流、不重新计费，新请求必须由用户明确发起。付费 POST 不自动重试。上游在产生任何文本、推理或工具调用增量前返回真实 HTTP 4xx（429 除外）时，`aiRequests` 记为 `failed`，保存脱敏拒绝原因并通过 SSE `error` 事件返回客户端；网络异常、超时、429、5xx 或已产生流式增量后的中断仍记为 `unknown`。图片与视频参考素材在读取前先核验文本生成开关、工程能力与模型权益；参考素材按引用次数合计不超过 20 MiB（重复引用同样计入，超过返回 413），同一素材只读取一次并复用同一份 Base64，读取并发最多 3，客户端断开时取消读取。
-
-桌面 `/api/ai/models` 与 `/api/ai/generate` 保留本机页面协议，内部只经设备 Bearer 的受限 `cloudFetch` 调 SaaS；`fetchDesktopAi` 在 4xx 时拼接服务端返回的最多前 3 条校验明细，并在流式 `error` 事件中透传具体拒绝原因。本地文件参考和 Agent 工具仍在桌面处理，不把绝对路径或本地工具执行能力发送到云端。
+`aiRequests` 表为历史保留；桌面文本生成直接经在线 `/v1` 网关。
 
 ACT：非流式对话每用户最多同时执行 1 条、保留 10000 条记录；上下文取当前项目最近 20 条成功记录，历史最多 64000 字符，输入最多 32000 字符，输出请求上限 4096 token。非流式 `chat/send` 仍不提供多模态、工具调用或流式分支，Agent SSE 能力以各文本模型的部署声明为准，未声明 `streaming`/`toolCalls` 时不从模型名反推，也不自动换模型。
 
@@ -280,7 +260,7 @@ SQLite 使用 WAL、FULL 同步提交和独立运行锁数据库；相同数据�
 
 全部媒体读写路径仍按“私有 Bucket + 服务端授权”设计：不依赖对象 ACL，也不假设 Bucket 已配置为私有之外的其他状态。R2 部署前确认 Bucket 未开启 Public Development URL 或公开自定义域名，并只使用限定该 Bucket 的 Token；AWS 部署前检查 Block Public Access 与 Bucket Policy。应用不会在启动时探测或修改这些设置。
 
-初始结构仍由原 user_version=1 的事务建立；版本 2 添加 chatTurns，版本 3 添加 deviceAuthorizations/deviceSessions，版本 4 添加工程来源与素材归属字段，版本 5 添加独立的 aiRequests 表，版本 6 不可逆删除旧手工 credentials 表。启动在验证密钥后按顺序执行事务迁移，当前版本为 6。清理不读取或打印密封值，既有用户、素材、任务、对话与审计字段均保留。旧版程序会拒绝更新后的数据库，回退时使用升级前的完整备份及旧密钥，或继续以前向修复版本恢复；不能直接下调版本号。回退程序时保留 cloud 目录，不把云端数据转换为旧单机配置。
+初始结构仍由原 `user_version=1` 建立；版本 2 添加 `chatTurns`，版本 3 添加 `deviceAuthorizations`/`deviceSessions`，版本 4 添加工程来源与素材归属字段，版本 5 添加 `aiRequests` 表，版本 6 不可逆删除旧 `credentials` 表，版本 7–13 依次补充任务游标与调度、删除旧设备表、以及线上工作区与云端副本同步表的建表与撤回清理。启动在验证密钥后按顺序执行事务迁移，当前版本为 13（以 `apps/lite/server/src/utils/cloud/database.ts` 与 `retireWorkspace.ts` 为准）。清理不读取或打印密封值，既有用户、素材、任务、对话与审计字段均保留。旧版程序会拒绝更新后的数据库，回退时使用升级前的完整备份及旧密钥，或继续以前向修复版本恢复；不能直接下调版本号。回退程序时保留 cloud 目录，不把云端数据转换为旧单机配置。
 
 备份时先停止该云端服务，再备份整个 cloud 目录，包括可能存在的 WAL/SHM 文件，并单独安全备份服务端密钥；S3 对象须同时备份，详见上方「素材迁移与备份」。不能只复制运行中的 state.sqlite。更换密钥前必须实现重加密迁移，直接改密钥会被启动校验拒绝。
 

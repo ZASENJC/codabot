@@ -51,11 +51,11 @@ const text = await transcribeBrowserAudio(audioUrl, { lang: "zh-CN", signal: con
 
 ## 运行边界
 
-音频节点复用 `/api/workspaces/audio/capabilities` 和 `/api/workspaces/audio/transcribe`。宿主支持两种本机引擎，在“设置 → 扩展 → 音频转写”选择：
+音频节点复用 `/api/workspaces/audio/capabilities` 和 `/api/workspaces/audio/transcribe`。宿主支持两种本机引擎，在“设置 → 设备与工具 → 音频转写”选择：
 
 - `auto`：优先可用的 macOS 系统转写，否则选择已配置的 Whisper；两者均不可用时才允许浏览器回退。
 - `native`：仅使用 macOS 26+ `SpeechAnalyzer` / `SpeechTranscriber`；缺少系统能力时明确报错。首次使用时系统会安装所需的语言模型。
-- `whisper`：Windows、Linux、macOS 共用 `apps/desktop/server/src/utils/audioTranscription/index.ts` 的 CLI 后端。FFmpeg 使用固定音频解码器，禁用网络协议，转为 16 kHz、单声道、16 位 WAV，再调用 whisper.cpp 输出全文。固定为 CPU 推理，最多 4 线程；未配置或执行失败时不自动改用系统、浏览器或付费服务。
+- `whisper`：Windows、Linux、macOS 共用 `crates/codaRuntime/src/executors/asr.rs`（路由 `crates/codaRuntime/src/routes/audio.rs`）的原生后端。FFmpeg 使用固定音频解码器，禁用网络协议，转为 16 kHz、单声道、16 位 WAV，再调用 whisper.cpp 输出全文。固定为 CPU 推理，最多 4 线程；未配置或执行失败时不自动改用系统、浏览器或付费服务。
 
 本机引擎保留工作区授权、100 MB 文件上限、20 分钟音频上限、单任务和 10 分钟总超时。Whisper 另外核对转换后的真实时长，防止损坏元数据造成静默截断；每次任务的中间音频与文本目录在结束或取消后清理。节点仅在完整结果返回后新建文本节点。模型权重属于运行依赖，不随任务清理。
 
@@ -67,7 +67,7 @@ const text = await transcribeBrowserAudio(audioUrl, { lang: "zh-CN", signal: con
 
 默认模型为多语言 `small-q5_1`，190,085,487 字节，SHA-256：`ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb`。中文不能使用仅英语的 `.en` 模型。已准备的参考程序版本为 whisper.cpp v1.9.5，使用 `--model`、`--file`、`--language`、`--threads`、`--no-gpu`、`--output-txt` 和 `--output-file` 参数。
 
-程序及模型路径只能由本机页面经 `/api/audioTranscription/config` 配置，保存于配置文件顶层 `audioTranscription`；与普通界面设置快照分开，接力客户端不能借完整设置保存覆盖可执行程序配置。Linux 独立后端可由部署环境指定路径，接力客户端继续使用实际执行设备的引擎。独立线上 Web 的浏览器本地目录不经服务器转写，仍沿用浏览器能力。
+程序及模型路径只能由本机页面经 `/api/audioTranscription/config` 配置，保存于配置文件顶层 `audioTranscription`；与普通界面设置快照分开，接力客户端不能借完整设置保存覆盖可执行程序配置，接力客户端继续使用实际执行设备的引擎。
 
 音频文件识别保守限定为具有识别 API、AudioContext 的桌面 Chromium 135+；Android、iOS、Safari 不支持该入口。版本门槛仅用于防止旧浏览器忽略轨道参数而转录麦克风，不能证明 WebView 或浏览器的识别服务可用。长音频或静音可能导致浏览器提前结束，本包明确报错，不自动重启或拼接部分结果。音频须能被浏览器解码，远程地址须允许跨域读取。
 

@@ -36,7 +36,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop"]`：音乐身份与来源操作调用桌面本机 `/api/desktop/account/*` 与 `/api/ai/music/*`，且视频无法在浏览器解码时回退使用宿主 FFmpeg 抽帧，因此仅在桌面端提供，线上 Web 后端（`apps/lite/server`）不列出且不允许读取本节点。
+- `environments` 声明为 `["desktop"]`：音乐身份与来源操作调用桌面本机 `/api/desktop/account/*` 与 `/api/ai/music/*`，且视频无法在浏览器解码时回退使用宿主 FFmpeg 抽帧，因此仅在桌面端提供。
 - Vue、`@vue-flow/core`、`element-plus` 从宿主 `window.codaNodeHost` 复用。
 
 ## 构建与开发

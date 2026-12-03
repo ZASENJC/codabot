@@ -1,6 +1,6 @@
 # `coda-bundler`（`crates/codaBundler`）
 
-客户端纯 Rust 编译期构建辅助库（仅作为 `[build-dependencies]` 由 `coda-plugin-host` 与 `coda-runtime` 的 `build.rs` 调用），基于 `oxc` 在进程内完成 TS 去类型转译与白名单受限多文件 ESM 打包，使 `cargo check` / `cargo clippy` / `cargo build` 在无 `bun` / `node` 的纯 Rust 环境下直接通过。开发规范与内嵌清单见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
+客户端纯 Rust 编译期构建辅助库（仅作为 `[build-dependencies]` 由 `coda-runtime` 与 `coda-work` 的 `build.rs`，以及 `coda-plugin-host` 使用的 `packages/bot/buildPolicy.rs` 调用），基于 `oxc` 在进程内完成 TS 去类型转译与白名单受限多文件 ESM 打包，使 `cargo check` / `cargo clippy` / `cargo build` 在无 `bun` / `node` 的纯 Rust 环境下直接通过。开发规范与内嵌清单见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 ## 公开接口
 

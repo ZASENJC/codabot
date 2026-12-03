@@ -35,7 +35,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
 - 文本编码识别（UTF-8 与带 BOM 的 UTF-16 LE/BE）、自动保存队列及外部文件冲突保护由文档宿主统一负责，扩展不直接调用 `context.files.write` 绕过保存队列。
 
 ## 构建与开发

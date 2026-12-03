@@ -4,9 +4,9 @@
 
 ## 1. 架构定位与职责边界
 
-四层架构依次为：**登录鉴权与站内计费层 → 本项目固定通用端口层（`fixedCanonicalPorts`） → 独立兼容层模块 `@coda/providers/compat` → 上游官方端口层（`officialEndpointRegistry`）**。兼容层负责上游地址解析、请求结构转换、上游鉴权注入、响应校验、状态映射和产物归一，不负责用户身份会话、站点扣费账本、S3 素材持久化或工作台节点 UI。
+四层架构依次为：**在线网关鉴权层（外部服务） → 本项目固定通用端口层（`fixedCanonicalPorts`） → 独立兼容层模块 `@coda/providers/compat` → 上游官方端口层**。兼容层负责上游地址解析、请求结构转换、上游鉴权注入、响应校验、状态映射和产物归一，不负责用户身份会话、S3 素材持久化或工作台节点 UI。
 
-- **在线模式（经模型网关）**：桌面与线上轻量 Web 的在线生成一律调用在线 `/v1` 网关（见 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)），不持有站点会话或上游 Key，也不直连上游站点；模型目录消费经 `modelCatalogEntrySchema` 校验的声明，视频参数预检与请求组装复用 `videoChannels/` 适配器，生成产物由桌面下载到本地工作区 `assets/generated/` 并登记 `.coda.json`。类型中保留的 `mode: "site"` 与 `defaultSiteBaseUrls` 目前在客户端没有调用方，不作为直连站点的依据。
+- **在线模式（经模型网关）**：桌面与线上轻量 Web 的在线生成一律调用在线 `/v1` 网关（见 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)），不持有站点会话或上游 Key，也不直连上游站点；模型目录消费经 `modelCatalogEntrySchema` 校验的声明，视频参数预检与请求组装复用 `videoChannels/` 适配器，生成产物由桌面下载到本地工作区 `assets/generated/` 并登记 `.coda.json`。类型中保留的 `mode: "site"` 目前在客户端没有调用方，不作为直连站点的依据。
 - **离线自定义 Provider 模式（`mode: "custom"`，桌面端已开放）**：兼容层 `CompatAuthContext` 原生支持传入 `{ mode: "custom", baseUrl, apiKey, endpointStyle, vendor }`。桌面端在任何登录状态下（未登录、已登录、断网、网关故障）都可直接使用已启用的自定义供应商。模型目录先列账号模型，再追加全部自定义模型；自定义模型的目录标识为 `custom:<供应商 ID>:<上游模型 ID>`（`@coda/contracts/customModel`），与网关模型 ID 互不重叠，同名模型并列显示、互不顶替，选中即决定路由与计费来源，网关故障时不会静默切换。选中自定义模型时只读本机供应商配置，不读取账号会话、不请求网关，也不受工程绑定限制；发往供应商的请求使用上游模型 ID，界面与图标也只显示上游模型 ID。旧媒体任务记录的是上游模型 ID，凭任务保存的 `customProviderId` 恢复。图片、视频、语音与音乐统一走同一媒体提交与任务流程；音频模型带音乐能力档案（`@coda/music`）时按音乐任务执行，否则按语音处理。为让目录标识落在请求校验的 256 字符内，新增模型 ID 上限为 200 字符。
 
 「设置 → 模型供应商」中新建与编辑自定义供应商在宽 520 的工作窗中进行（手机为底部弹层，页面不再展示 Magpie 推荐横幅）：「连接」区是名称、接口协议（下方说明所选协议的行为）、Base URL 与 API Key；「模型」区可手动添加，也可点击「获取模型」在带搜索与全选的勾选弹窗中拉取并静默补全上下文窗口与思考程度，已选模型可在行内改类型（仅文本协议下固定为文本）并支持经 `/api/desktop/providers/testModel` 执行单模型或批量连通测试。供应商未填 API Key 时，拉取模型列表、Agent 对话（OpenAI 兼容与 Anthropic Messages）与媒体请求都不带 `Authorization` / `x-api-key` 头；需要 Key 的上游会直接拒绝（如 HTTP 401），不会收到占位凭据。

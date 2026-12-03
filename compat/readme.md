@@ -4,4 +4,4 @@
 
 | 子目录 | 目标平台 | 当前状态与说明 |
 | --- | --- | --- |
-| [`ohos/`](./ohos/readme.md) | OpenHarmony / HarmonyOS NEXT（ARM64 HAP） | 复用 `apps/desktop/mobile/src/server.ts` 与嵌入式 Node 共享库运行；去 pi 后部分构建期传递依赖（`@babel/*`、`semver`、`mime-types`、`which`、`node-fetch`）待补齐显式声明并在 DevEco 验证 |
+| [`ohos/`](./ohos/readme.md) | OpenHarmony / HarmonyOS NEXT（ARM64 HAP） | 原设计复用已退役的 `apps/desktop/mobile/src/server.ts` 与嵌入式 Node 共享库运行；去 Bun 后当前无法打包，待对接 `crates/codaMobile` / `codaRuntime` |
