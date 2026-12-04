@@ -34,14 +34,14 @@
       <button
         type="button"
         class="metaPill"
-        :class="{ connected: zoteroStatus?.detected }"
+        :class="{ connected: displayZoteroStatus?.detected }"
         aria-haspopup="dialog"
         @click="zoteroDrawerOpen = true">
         <span class="statusDot" aria-hidden="true" />
         <icon-books :size="14" aria-hidden="true" />
-        <span v-if="zoteroStatus?.detected" class="pillLabel">
+        <span v-if="displayZoteroStatus?.detected" class="pillLabel">
           Zotero 只读已连接
-          <template v-if="zoteroStatus.itemCount !== undefined"> · {{ zoteroStatus.itemCount }} 条</template>
+          <template v-if="displayZoteroStatus.itemCount !== undefined"> · {{ displayZoteroStatus.itemCount }} 条</template>
         </span>
         <span v-else class="pillLabel">Zotero 只读未连接</span>
       </button>
@@ -60,7 +60,7 @@
       <div class="sectionBar">
         <h2 class="sectionHeading">最近论文工作区</h2>
         <div class="sectionRight">
-          <span v-if="projects.length" class="countBadge">{{ projects.length }} 个工作区</span>
+          <span v-if="displayProjects.length" class="countBadge">{{ displayProjects.length }} 个工作区</span>
           <actionButton variant="ghost" size="compact" compactTouch :loading="loadingProjects" @click="loadProjects">
             <icon-refresh v-if="!loadingProjects" :size="15" aria-hidden="true" />
             <span>刷新</span>
@@ -74,7 +74,7 @@
         <actionButton variant="secondary" size="medium" compactTouch @click="loadProjects">重试</actionButton>
       </div>
 
-      <div v-else-if="!loadingProjects && !projects.length" class="emptyState">
+      <div v-else-if="!loadingProjects && !displayProjects.length" class="emptyState">
         <div class="emptyHeroMark">
           <scienceBrandMark :size="48" />
         </div>
@@ -96,10 +96,11 @@
 
       <div v-else class="projectsGrid" role="list" aria-label="论文工作区卡片列表">
         <article
-          v-for="project in projects"
+          v-for="(project, idx) in displayProjects"
           :key="project.directory"
           class="projectCard"
           :class="{ missing: project.missing, opening: enteringDirectory === project.directory }"
+          :style="{ '--staggerIndex': Math.min(idx, 9) }"
           role="listitem">
           <button
             type="button"
@@ -154,6 +155,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -183,10 +185,52 @@ const {
 
 const emit = defineEmits<{ enterWorkspace: [project: ScienceProjectSummary] }>();
 
+const route = useRoute();
+const isGuidePreview = computed(() => route.query.guidePreview === "1");
+const previewScienceProjects: ScienceProjectSummary[] = [
+  {
+    directory: "~/Science/crossModalAlignment",
+    title: "Cross-Modal Evidence Alignment",
+    topicSeed: "多模态跨基准消融对照、PDF 三审 OCR 校对与异构三席位圆桌推演",
+    literatureCount: 48,
+    knowledgeCount: 16,
+    figureCount: 6,
+    updatedAt: Date.now() - 25 * 60_000,
+  },
+  {
+    directory: "~/Science/contextCalibration",
+    title: "Long-Context Retrieval Calibration",
+    topicSeed: "长上下文召回校准实验曲线与可复现绘图指纹归档",
+    literatureCount: 31,
+    knowledgeCount: 11,
+    figureCount: 4,
+    updatedAt: Date.now() - 3 * 3600_000,
+  },
+  {
+    directory: "~/Science/chartLineage",
+    title: "Reproducible Chart Lineage",
+    topicSeed: "统计显著性检验、Python 绘图脚本 Diff 与 SHA-256 资产溯源",
+    literatureCount: 24,
+    knowledgeCount: 9,
+    figureCount: 5,
+    updatedAt: Date.now() - 22 * 3600_000,
+  },
+];
+
 const projects = ref<ScienceProjectSummary[]>([]);
 const loadingProjects = ref(false);
 const projectsError = ref("");
 const zoteroStatus = ref<ZoteroStatus | null>(null);
+const displayProjects = computed(() =>
+  projects.value.length ? projects.value : isGuidePreview.value ? previewScienceProjects : [],
+);
+const displayZoteroStatus = computed<ZoteroStatus | null>(() =>
+  zoteroStatus.value?.detected
+    ? zoteroStatus.value
+    : isGuidePreview.value
+      ? { detected: true, itemCount: 48 }
+      : zoteroStatus.value,
+);
 const createDialogOpen = ref(false);
 const feedDrawerOpen = ref(false);
 const zoteroDrawerOpen = ref(false);
@@ -388,7 +432,12 @@ async function removeProject(project: ScienceProjectSummary) {
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
-        color var(--uiDurationFast) var(--uiEaseStandard);
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:active:not(:disabled) {
+        transform: scale(0.97);
+      }
 
       .statusDot {
         width: 6px;
@@ -532,10 +581,21 @@ async function removeProject(project: ScienceProjectSummary) {
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
         box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        animation:
+          sciCardRise var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--staggerIndex, 0) * 36ms) both,
+          sciCardFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(var(--staggerIndex, 0) * 36ms) both;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
         &:hover {
           background: var(--uiBgElevated);
+          transform: translateY(-3px);
+        }
+
+        &:active {
+          transform: scale(0.985);
+          transition-duration: var(--uiDurationInstant);
         }
 
         .cardPrimaryTrigger {
@@ -662,7 +722,12 @@ async function removeProject(project: ScienceProjectSummary) {
           transition:
             opacity var(--uiDurationFast) var(--uiEaseStandard),
             background-color var(--uiDurationFast) var(--uiEaseStandard),
-            color var(--uiDurationFast) var(--uiEaseStandard);
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+          &:active:not(:disabled) {
+            transform: scale(0.94);
+          }
 
           &:hover {
             background: var(--uiDangerTint);
@@ -696,6 +761,25 @@ async function removeProject(project: ScienceProjectSummary) {
   .scienceEntryPage {
     padding-right: max(var(--uiSpace16), var(--windowInsetRight, 0px));
     padding-left: max(var(--uiSpace16), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
+  }
+}
+
+@keyframes sciCardRise {
+  from { transform: translateY(10px); }
+  to { transform: translateY(0); }
+}
+
+@keyframes sciCardFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scienceEntryPage .entryMetaStrip .metaPill,
+  .scienceEntryPage .entryContent .projectsGrid .projectCard,
+  .scienceEntryPage .entryContent .projectsGrid .projectCard .removeBtn {
+    animation: none;
+    transition: none;
   }
 }
 </style>

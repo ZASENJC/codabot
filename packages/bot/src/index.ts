@@ -281,6 +281,7 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   literatureFeed: "正在拉取文献订阅更新",
   zoteroLibrary: "正在查询本地 Zotero 文献库",
   scienceKnowledge: "正在处理论文知识库与文献解析",
+  scienceManuscript: "正在处理论文文稿与修改建议",
   runScienceFigure: "正在运行科研绘图脚本",
   scienceOcrWorkflow: "正在执行 OCR 与三审三校工作流",
   workspaceList: "正在查看协作空间列表",
@@ -447,6 +448,7 @@ export const scienceTools = {
   listScienceProjects: "listScienceProjects",
   createScienceProject: "createScienceProject",
   scienceKnowledge: "scienceKnowledge",
+  scienceManuscript: "scienceManuscript",
   runScienceFigure: "runScienceFigure",
   scienceOcrWorkflow: "scienceOcrWorkflow",
   openInScience: "openInScience",
@@ -619,8 +621,8 @@ export const botToolGroups = [
   {
     name: "science",
     label: "学术科研",
-    description: "Search arXiv/bioRxiv/PubMed/OpenAlex & citation snowballing, incremental literature feeds, read-only local Zotero library, list/create Coda for Science paper workspaces, hybrid knowledge search/cards & multimodal PDF OCR, composable OCR/three-pass proofreading workflow, and open paper workspace in Science",
-    tools: ["literatureSearch", "literatureFeed", "zoteroLibrary", "listScienceProjects", "createScienceProject", "scienceKnowledge", "scienceOcrWorkflow", "openInScience"],
+    description: "Search arXiv/bioRxiv/PubMed/OpenAlex & citation snowballing, incremental literature feeds, read-only local Zotero library, list/create Coda for Science paper workspaces, hybrid knowledge search/cards & multimodal PDF OCR, manuscript reading & non-destructive tracked edit suggestions, composable OCR/three-pass proofreading workflow, and open paper workspace in Science",
+    tools: ["literatureSearch", "literatureFeed", "zoteroLibrary", "listScienceProjects", "createScienceProject", "scienceKnowledge", "scienceManuscript", "scienceOcrWorkflow", "openInScience"],
   },
   {
     name: "workspace",
@@ -1342,6 +1344,26 @@ function reviewScienceTool(
       return strict ? { allow: false, reason: "会将 OCR 审校定稿写入论文工作区文稿或知识库" } : { allow: true };
     }
     return { allow: false, reason: "会操作论文工作区 OCR 审校工作流" };
+  }
+  if (name === scienceTools.scienceManuscript) {
+    const msAction = String(args.action ?? "");
+    if (msAction === "read" || msAction === "listSuggestions") return { allow: true };
+    const { workspace, targetDirectory } = resolveScienceTarget(args, options);
+    const outside = Boolean(workspace && targetDirectory && isOutsideDirectory(targetDirectory, workspace));
+    if (outside) {
+      return { allow: false, reason: "会在当前工作区以外的论文工作区提交文稿修改建议或新建文稿" };
+    }
+    if (msAction === "proposeEdit") {
+      return strict
+        ? { allow: false, reason: "会在论文工作区内为文稿或知识卡写入待审阅的修改建议（不覆盖原文）" }
+        : { allow: true };
+    }
+    if (msAction === "create") {
+      return strict
+        ? { allow: false, reason: "会在论文工作区内新建文稿文件" }
+        : { allow: true };
+    }
+    return { allow: false, reason: "会操作论文工作区文稿与修改建议" };
   }
   if (name !== scienceTools.scienceKnowledge) return undefined;
   const action = String(args.action ?? "");

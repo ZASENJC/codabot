@@ -55,21 +55,23 @@
         </div>
 
         <!-- 双版本对比选择器 -->
-        <div v-if="compareMode && detail.versions.length >= 2" class="comparePickers">
-          <div class="pickerItem">
-            <span class="pickerLabel">基准版</span>
-            <selectBox v-model="baseVersion" size="small" ariaLabel="选择基准版本" @change="loadDetail">
-              <selectOption v-for="v in detail.versions" :key="v.version" :label="v.version" :value="v.version" />
-            </selectBox>
+        <transition name="sciPanelDown">
+          <div v-if="compareMode && detail.versions.length >= 2" class="comparePickers">
+            <div class="pickerItem">
+              <span class="pickerLabel">基准版</span>
+              <selectBox v-model="baseVersion" size="small" ariaLabel="选择基准版本" @change="loadDetail">
+                <selectOption v-for="v in detail.versions" :key="v.version" :label="v.version" :value="v.version" />
+              </selectBox>
+            </div>
+            <icon-arrow-right :size="14" class="compareArrow" aria-hidden="true" />
+            <div class="pickerItem">
+              <span class="pickerLabel">目标版</span>
+              <selectBox v-model="selectedVersion" size="small" ariaLabel="选择目标版本" @change="loadDetail">
+                <selectOption v-for="v in detail.versions" :key="v.version" :label="v.version" :value="v.version" />
+              </selectBox>
+            </div>
           </div>
-          <icon-arrow-right :size="14" class="compareArrow" aria-hidden="true" />
-          <div class="pickerItem">
-            <span class="pickerLabel">目标版</span>
-            <selectBox v-model="selectedVersion" size="small" ariaLabel="选择目标版本" @change="loadDetail">
-              <selectOption v-for="v in detail.versions" :key="v.version" :label="v.version" :value="v.version" />
-            </selectBox>
-          </div>
-        </div>
+        </transition>
 
         <!-- 源数据完整性徽章 -->
         <div class="integrityBanner" :data-integrity="activeIntegrity.status" role="status">
@@ -94,26 +96,28 @@
           </button>
         </div>
 
-        <div v-if="showIntegrityDetails && activeIntegrity.details?.length" class="integrityTableWrap">
-          <table class="integrityTable">
-            <thead>
-              <tr>
-                <th>文件路径</th>
-                <th>状态</th>
-                <th>预期 SHA-256</th>
-                <th>当前 SHA-256</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in activeIntegrity.details" :key="row.path">
-                <td class="mono">{{ row.path }}</td>
-                <td>{{ row.status === "verified" ? "一致" : row.status === "modified" ? "已变更" : "缺失" }}</td>
-                <td class="mono">{{ row.expectedSha256.slice(0, 12) }}</td>
-                <td class="mono">{{ row.actualSha256 ? row.actualSha256.slice(0, 12) : "—" }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <transition name="sciPanelDown">
+          <div v-if="showIntegrityDetails && activeIntegrity.details?.length" class="integrityTableWrap">
+            <table class="integrityTable">
+              <thead>
+                <tr>
+                  <th>文件路径</th>
+                  <th>状态</th>
+                  <th>预期 SHA-256</th>
+                  <th>当前 SHA-256</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in activeIntegrity.details" :key="row.path">
+                  <td class="mono">{{ row.path }}</td>
+                  <td>{{ row.status === "verified" ? "一致" : row.status === "modified" ? "已变更" : "缺失" }}</td>
+                  <td class="mono">{{ row.expectedSha256.slice(0, 12) }}</td>
+                  <td class="mono">{{ row.actualSha256 ? row.actualSha256.slice(0, 12) : "—" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </transition>
       </header>
 
       <div class="figureBody">
@@ -399,7 +403,7 @@ watch(diffLines, lines => {
 onBeforeUnmount(() => controller?.abort());
 
 async function loadDetail() {
-  if (!props.figId) return;
+  if (!props.figId || props.directory.startsWith("guidePreview://")) return;
   controller?.abort();
   controller = new AbortController();
   loading.value = true;
@@ -581,8 +585,13 @@ function openHarnessForWorkspace() {
           font-size: var(--uiFontCaption);
           font-weight: 500;
           cursor: pointer;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
 
           &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+          &:active:not(:disabled) { transform: scale(0.96); }
           &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
@@ -613,8 +622,13 @@ function openHarnessForWorkspace() {
         font-family: var(--uiFontMono);
         font-variant-numeric: tabular-nums slashed-zero;
         cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        &:active { transform: scale(0.96); }
         &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
 

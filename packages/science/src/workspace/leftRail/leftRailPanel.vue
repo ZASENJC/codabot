@@ -34,31 +34,33 @@
     </header>
 
     <!-- 固定参考上下文（Pinned References） -->
-    <section v-if="pinnedRefs.length" class="pinnedBar" aria-label="已固定的参考上下文">
-      <div class="pinnedHeader">
-        <span class="pinnedTitle">
-          <icon-pin :size="13" aria-hidden="true" />
-          <span>已固定参考 ({{ pinnedRefs.length }})</span>
-        </span>
-        <button type="button" class="clearPinnedBtn" @click="emit('clearPinned')">清空</button>
-      </div>
-      <div class="pinnedChips">
-        <div v-for="refItem in pinnedRefs" :key="`${refItem.kind}:${refItem.id}`" class="pinnedChip">
-          <button type="button" class="chipFocus" @click="openPinnedItem(refItem)">
-            <icon-book v-if="refItem.kind === 'paper'" :size="12" aria-hidden="true" />
-            <icon-notes v-else :size="12" aria-hidden="true" />
-            <span class="chipText">{{ refItem.title }}</span>
-          </button>
-          <button
-            type="button"
-            class="chipUnpin"
-            :aria-label="`取消固定 ${refItem.title}`"
-            @click="emit('togglePin', refItem)">
-            <icon-x :size="11" aria-hidden="true" />
-          </button>
+    <transition name="sciPanelDown">
+      <section v-if="pinnedRefs.length" class="pinnedBar" aria-label="已固定的参考上下文">
+        <div class="pinnedHeader">
+          <span class="pinnedTitle">
+            <icon-pin :size="13" aria-hidden="true" />
+            <span>已固定参考 ({{ pinnedRefs.length }})</span>
+          </span>
+          <button type="button" class="clearPinnedBtn" @click="emit('clearPinned')">清空</button>
         </div>
-      </div>
-    </section>
+        <div class="pinnedChips">
+          <div v-for="refItem in pinnedRefs" :key="`${refItem.kind}:${refItem.id}`" class="pinnedChip">
+            <button type="button" class="chipFocus" @click="openPinnedItem(refItem)">
+              <icon-book v-if="refItem.kind === 'paper'" :size="12" aria-hidden="true" />
+              <icon-notes v-else :size="12" aria-hidden="true" />
+              <span class="chipText">{{ refItem.title }}</span>
+            </button>
+            <button
+              type="button"
+              class="chipUnpin"
+              :aria-label="`取消固定 ${refItem.title}`"
+              @click="emit('togglePin', refItem)">
+              <icon-x :size="11" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </section>
+    </transition>
 
     <div class="railScroll" :aria-busy="loading">
       <!-- 1. 文献库 -->
@@ -112,7 +114,9 @@
               :aria-label="`固定文献 ${paper.title} 作为参考`"
               title="固定为研讨参考上下文"
               @click.stop="emit('togglePin', { kind: 'paper', id: paper.slug, slug: paper.slug, title: paper.title })">
-              <icon-check v-if="isPinned('paper', paper.slug)" :size="11" aria-hidden="true" />
+              <transition name="sciCheckPop">
+                <icon-check v-if="isPinned('paper', paper.slug)" :size="11" aria-hidden="true" />
+              </transition>
             </button>
             <button type="button" class="rowMainBtn" :title="paper.title" @click="emit('selectPaper', paper.slug)">
               <span class="rowTitle">{{ paper.title }}</span>
@@ -164,7 +168,9 @@
               :aria-label="`固定知识卡 ${card.title} 作为参考`"
               title="固定为研讨参考上下文"
               @click.stop="emit('togglePin', { kind: 'knowledge', id: card.path, path: card.path, title: card.title })">
-              <icon-check v-if="isPinned('knowledge', card.path)" :size="11" aria-hidden="true" />
+              <transition name="sciCheckPop">
+                <icon-check v-if="isPinned('knowledge', card.path)" :size="11" aria-hidden="true" />
+              </transition>
             </button>
             <button type="button" class="rowMainBtn" :title="card.path" @click="emit('selectMarkdown', card)">
               <span class="rowTitle">
@@ -187,6 +193,23 @@
             <span v-if="figuresAndManuscriptsCount" class="groupCount tabularNums">{{ figuresAndManuscriptsCount }}</span>
           </span>
           <div class="groupActions">
+            <input
+              ref="manuscriptFileInput"
+              type="file"
+              multiple
+              class="srOnlyInput"
+              :accept="readableFileAccept"
+              @change="onImportManuscriptFiles" />
+            <button
+              type="button"
+              class="groupIconBtn"
+              :disabled="importingManuscript"
+              aria-label="导入多格式文稿"
+              title="导入多格式文稿（.doc/.docx/.rtf/.odt/.pdf/.tex/.md/.txt/.html 等）"
+              @click="manuscriptFileInput?.click()">
+              <icon-loader-2 v-if="importingManuscript" :size="14" class="spin" aria-hidden="true" />
+              <icon-file-upload v-else :size="14" aria-hidden="true" />
+            </button>
             <button
               type="button"
               class="groupIconBtn"
@@ -251,7 +274,9 @@ import {
   IconChartLine,
   IconCheck,
   IconFileText,
+  IconFileUpload,
   IconLayoutSidebarLeftCollapse,
+  IconLoader2,
   IconNotes,
   IconPin,
   IconPlus,
@@ -261,6 +286,7 @@ import {
   IconSparkles,
   IconX,
 } from "@tabler/icons-vue";
+import { readableFileAccept } from "@coda/contracts/documentFormats";
 import {
   scienceApi,
   scienceErrorMessage,
@@ -300,6 +326,8 @@ const emit = defineEmits<{
 
 const importOpen = ref(false);
 const radarOpen = ref(false);
+const manuscriptFileInput = ref<HTMLInputElement>();
+const importingManuscript = ref(false);
 
 const fallbackTitle = computed(() => props.directory.split(/[\\/]/).filter(Boolean).at(-1) || "论文工作区");
 const figuresAndManuscriptsCount = computed(() => (props.tree?.figures.length ?? 0) + (props.tree?.manuscripts.length ?? 0));
@@ -341,13 +369,29 @@ function onImportedPaper(paper?: SciencePaper) {
   if (paper?.slug) emit("selectPaper", paper.slug);
 }
 
+const directCreateManuscriptExts = new Set([
+  "md",
+  "markdown",
+  "txt",
+  "text",
+  "tex",
+  "latex",
+  "docx",
+  "rtf",
+  "html",
+  "htm",
+]);
+
 async function createNote(kind: "knowledge" | "manuscript") {
   const result = await confirmDialog
     .prompt(
-      kind === "knowledge" ? "请输入新知识卡片标题" : "请输入新文稿草稿名称",
-      kind === "knowledge" ? "新建知识卡片" : "新建论文草稿",
+      kind === "knowledge" ? "请输入新知识卡片标题" : "请输入新文稿名称（可带扩展名）",
+      kind === "knowledge" ? "新建知识卡片" : "新建论文文稿",
       {
-        inputPlaceholder: kind === "knowledge" ? "例如：内生性工具变量备选汇总" : "例如：section2-literature-review",
+        inputPlaceholder:
+          kind === "knowledge"
+            ? "例如：内生性工具变量备选汇总"
+            : "例如：section2.md 或 journalDraft.docx（支持 .md/.docx/.tex/.rtf/.html/.txt）",
         confirmButtonText: "创建",
         cancelButtonText: "取消",
         inputValidator: value => Boolean(value?.trim()) || "标题不能为空",
@@ -355,9 +399,21 @@ async function createNote(kind: "knowledge" | "manuscript") {
     )
     .catch(() => null);
   if (!result) return;
-  const title = result.value.trim();
+  const rawInput = result.value.trim();
+  let title = rawInput;
+  let ext = "md";
+  if (kind === "manuscript") {
+    const dotIdx = rawInput.lastIndexOf(".");
+    if (dotIdx > 0 && dotIdx < rawInput.length - 1) {
+      const candidateExt = rawInput.slice(dotIdx + 1).trim().toLowerCase();
+      if (directCreateManuscriptExts.has(candidateExt)) {
+        ext = candidateExt;
+        title = rawInput.slice(0, dotIdx).trim() || "manuscript";
+      }
+    }
+  }
   const slug = sanitizeFolderSlug(title);
-  const path = `${kind}/${slug}.md`;
+  const path = `${kind}/${slug}.${ext}`;
   const template = kind === "knowledge"
     ? `---\ntitle: "${title.replaceAll("\"", "\\\"")}"\ncreatedAt: "${new Date().toISOString()}"\n---\n\n# ${title}\n\n`
     : `# ${title}\n\n`;
@@ -366,11 +422,61 @@ async function createNote(kind: "knowledge" | "manuscript") {
       directory: props.directory,
       path,
       content: template,
+      createOnly: true,
     });
     emit("refresh");
-    emit("selectMarkdown", { path, slug, title, kind });
+    emit("selectMarkdown", {
+      path,
+      slug,
+      title,
+      kind,
+      format: ext,
+      nativeRich: kind === "manuscript" && ["docx", "rtf", "html", "htm"].includes(ext),
+    });
   } catch (error) {
-    toast.error(scienceErrorMessage(error, "创建 Markdown 文件失败"));
+    toast.error(scienceErrorMessage(error, "创建文稿失败"));
+  }
+}
+
+function readFileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = raw.indexOf(",");
+      resolve(commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取本地文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function onImportManuscriptFiles(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const files = input?.files ? Array.from(input.files) : [];
+  if (!files.length || importingManuscript.value) return;
+  importingManuscript.value = true;
+  let lastImported: ScienceMarkdownItem | null = null;
+  try {
+    for (const file of files) {
+      const contentBase64 = await readFileBase64(file);
+      const res = await scienceApi.importManuscript({
+        directory: props.directory,
+        filename: file.name,
+        contentBase64,
+      });
+      lastImported = res.item;
+      toast.success(`已导入文稿「${res.item.title || res.item.slug}」（${res.sourceFormat.toUpperCase()}）`);
+    }
+    if (lastImported) {
+      emit("refresh");
+      emit("selectMarkdown", lastImported);
+    }
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "导入文稿失败"));
+  } finally {
+    importingManuscript.value = false;
+    if (input) input.value = "";
   }
 }
 </script>
@@ -430,9 +536,13 @@ async function createNote(kind: "knowledge" | "manuscript") {
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
@@ -581,6 +691,10 @@ async function createNote(kind: "knowledge" | "manuscript") {
         flex-shrink: 0;
       }
 
+      .srOnlyInput {
+        display: none;
+      }
+
       .groupIconBtn {
         display: grid;
         place-items: center;
@@ -592,9 +706,13 @@ async function createNote(kind: "knowledge" | "manuscript") {
         background: transparent;
         color: var(--uiTextSecondary);
         cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:active { transform: scale(0.94); }
         &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
       }
 
@@ -612,9 +730,12 @@ async function createNote(kind: "knowledge" | "manuscript") {
         line-height: var(--uiLineCaption);
         font-weight: 500;
         cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); }
+        &:active { transform: scale(0.96); }
         &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
       }
     }
@@ -670,9 +791,13 @@ async function createNote(kind: "knowledge" | "manuscript") {
           box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
           color: var(--uiTextOnBrand);
           cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+          transition:
+            background-color var(--uiDurationInstant) var(--uiEaseStandard),
+            box-shadow var(--uiDurationInstant) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
 
           &:hover { box-shadow: inset 0 0 0 1.5px var(--uiTextSecondary); }
+          &:active { transform: scale(0.92); }
           &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
           &.checked {
             background: var(--uiBrand);

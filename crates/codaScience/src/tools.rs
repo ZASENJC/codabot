@@ -5,6 +5,10 @@ use crate::{
         FigureLanguage, RollbackFigureRequest, RollbackMode, RunScienceFigureRequest,
         inspectFigure, listFigures, rollbackFigure, runScienceFigure,
     },
+    manuscript::{
+        ProposedHunkInput, createManuscriptDoc, listManuscriptSuggestions, proposeManuscriptEdit,
+        readManuscriptDoc,
+    },
     ocr::{
         ImportPaperOptions, OcrMode, PaperImportServices, PaperImportSource, ScienceVisionClient,
         importPaperIntoWorkspace,
@@ -464,6 +468,75 @@ fn scienceOcrWorkflowDescriptor(workspaceBound: bool) -> ToolDescriptor {
     )
 }
 
+fn scienceManuscriptDescriptor(workspaceBound: bool) -> ToolDescriptor {
+    let mut props = Map::new();
+    let mut required = vec!["action"];
+    if !workspaceBound {
+        props.insert(
+            "directory".to_owned(),
+            directorySchemaProp("Absolute path to the paper workspace directory."),
+        );
+        required.push("directory");
+    }
+    props.insert(
+        "action".to_owned(),
+        json!({ "type": "string", "enum": ["read", "listSuggestions", "proposeEdit", "create"] }),
+    );
+    props.insert(
+        "path".to_owned(),
+        json!({
+            "type": "string",
+            "maxLength": 512,
+            "description": "Relative path under manuscript/ or knowledge/ (e.g. manuscript/outline.md)."
+        }),
+    );
+    props.insert("startLine".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 200000 }));
+    props.insert("endLine".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 200000 }));
+    props.insert("heading".to_owned(), json!({ "type": "string", "maxLength": 240 }));
+    props.insert("includeResolved".to_owned(), json!({ "type": "boolean" }));
+    props.insert(
+        "edits".to_owned(),
+        json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "originalText": { "type": "string", "minLength": 1, "maxLength": 40000 },
+                    "replacement": { "type": "string", "maxLength": 60000 },
+                    "rationale": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                    "contextBefore": { "type": "string", "maxLength": 240 },
+                    "contextAfter": { "type": "string", "maxLength": 240 },
+                    "category": { "type": "string", "maxLength": 64 }
+                },
+                "required": ["originalText", "replacement", "rationale"],
+                "additionalProperties": false
+            }
+        }),
+    );
+    props.insert(
+        "source".to_owned(),
+        json!({ "type": "string", "enum": ["chat", "roundtable", "mcp", "bot"] }),
+    );
+    props.insert("sessionId".to_owned(), json!({ "type": "string", "maxLength": 96 }));
+    props.insert("title".to_owned(), json!({ "type": "string", "maxLength": 200 }));
+    props.insert("slug".to_owned(), json!({ "type": "string", "maxLength": 96 }));
+    props.insert("content".to_owned(), json!({ "type": "string", "maxLength": 500000 }));
+
+    buildDescriptor(
+        "scienceManuscript",
+        "Read paper manuscripts/knowledge cards, create a new manuscript file, list pending edit suggestions, or propose non-destructive tracked edit suggestions (diff hunks with rationale) without overwriting the original Markdown.",
+        json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": Value::Object(props),
+            "required": required,
+            "additionalProperties": false
+        }),
+    )
+}
+
 pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescriptor> {
     match mode {
         ToolCatalogMode::ScienceWorkspace => vec![
@@ -471,6 +544,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             literatureFeedDescriptor(true),
             zoteroLibraryDescriptor(),
             scienceKnowledgeDescriptor(true),
+            scienceManuscriptDescriptor(true),
             runScienceFigureDescriptor(true),
             scienceOcrWorkflowDescriptor(true),
         ],
@@ -481,6 +555,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             listScienceProjectsDescriptor(),
             createScienceProjectDescriptor(),
             scienceKnowledgeDescriptor(false),
+            scienceManuscriptDescriptor(false),
             scienceOcrWorkflowDescriptor(false),
             openInScienceDescriptor("openInScience"),
         ],
@@ -491,6 +566,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             listScienceProjectsDescriptor(),
             createScienceProjectDescriptor(),
             scienceKnowledgeDescriptor(false),
+            scienceManuscriptDescriptor(false),
             runScienceFigureDescriptor(false),
             scienceOcrWorkflowDescriptor(false),
             openInScienceDescriptor("openScienceProject"),
@@ -502,7 +578,7 @@ pub fn scienceBotToolGroupEntry() -> Value {
     json!({
         "name": "science",
         "label": "科研与文献工具",
-        "description": "检索 arXiv/bioRxiv/PubMed/OpenAlex 文献、同步 Zotero、管理论文工作区、文献知识库与可编排系统 OCR / 三审三校工作流",
+        "description": "检索 arXiv/bioRxiv/PubMed/OpenAlex 文献、同步 Zotero、管理论文工作区、文献知识库、文稿审阅修改建议与可编排系统 OCR / 三审三校工作流",
         "tools": [
             "literatureSearch",
             "literatureFeed",
@@ -510,6 +586,7 @@ pub fn scienceBotToolGroupEntry() -> Value {
             "listScienceProjects",
             "createScienceProject",
             "scienceKnowledge",
+            "scienceManuscript",
             "scienceOcrWorkflow",
             "openInScience"
         ],
@@ -600,6 +677,7 @@ pub async fn executeScienceTool(
         "listScienceProjects" => execListScienceProjects(ctx, args),
         "createScienceProject" => execCreateScienceProject(ctx, args),
         "scienceKnowledge" => execScienceKnowledge(ctx, mode, args, cancel).await,
+        "scienceManuscript" => execScienceManuscript(ctx, mode, args),
         "runScienceFigure" => execRunScienceFigure(ctx, mode, args, cancel).await,
         "scienceOcrWorkflow" => execScienceOcrWorkflow(ctx, mode, args, cancel).await,
         "openInScience" | "openScienceProject" => execOpenInScience(ctx, args, cancel).await,
@@ -1280,5 +1358,98 @@ async fn execScienceOcrWorkflow(
             Ok(serde_json::to_value(rec)?)
         }
         other => Err(ScienceError::bad(format!("未知 scienceOcrWorkflow 操作：{other}"))),
+    }
+}
+
+fn execScienceManuscript(
+    ctx: &ScienceToolContext,
+    mode: ToolCatalogMode,
+    args: &Value,
+) -> ScienceResult<Value> {
+    let workspace = resolveTargetWorkspace(ctx, mode, args)?;
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ScienceError::bad("缺少 scienceManuscript action 参数"))?;
+
+    match action {
+        "read" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ScienceError::bad("read 操作缺少 path 参数"))?;
+            let startLine = args.get("startLine").and_then(Value::as_u64).map(|n| n as usize);
+            let endLine = args.get("endLine").and_then(Value::as_u64).map(|n| n as usize);
+            let heading = args.get("heading").and_then(Value::as_str);
+            let res = readManuscriptDoc(&workspace, path, startLine, endLine, heading)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "listSuggestions" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ScienceError::bad("listSuggestions 操作缺少 path 参数"))?;
+            let includeResolved = args
+                .get("includeResolved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = listManuscriptSuggestions(&workspace, path, includeResolved)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "proposeEdit" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ScienceError::bad("proposeEdit 操作缺少 path 参数"))?;
+            let editsVal = args
+                .get("edits")
+                .cloned()
+                .ok_or_else(|| ScienceError::bad("proposeEdit 操作缺少 edits 参数"))?;
+            let edits: Vec<ProposedHunkInput> = serde_json::from_value(editsVal)?;
+            let defaultSource = match mode {
+                ToolCatalogMode::Mcp => Some("mcp"),
+                ToolCatalogMode::BotGroup => Some("bot"),
+                ToolCatalogMode::ScienceWorkspace => Some("chat"),
+            };
+            let source = args
+                .get("source")
+                .and_then(Value::as_str)
+                .or(defaultSource);
+            let sessionId = args.get("sessionId").and_then(Value::as_str);
+            let res = proposeManuscriptEdit(
+                &workspace,
+                ctx.clientId.as_deref(),
+                path,
+                edits,
+                source,
+                sessionId,
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "create" => {
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ScienceError::bad("create 操作缺少 title 参数"))?;
+            let slug = args.get("slug").and_then(Value::as_str);
+            let content = args.get("content").and_then(Value::as_str);
+            let res = createManuscriptDoc(
+                &workspace,
+                ctx.clientId.as_deref(),
+                title,
+                slug,
+                content,
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        other => Err(ScienceError::bad(format!("未知 scienceManuscript 操作：{other}"))),
     }
 }

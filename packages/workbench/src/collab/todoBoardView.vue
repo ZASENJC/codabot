@@ -647,6 +647,7 @@ const props = defineProps<{
   docs: WorkspaceDocument[];
   readOnly: boolean;
   focusTodoId?: string;
+  previewTodos?: WorkspaceTodo[];
 }>();
 
 const emit = defineEmits<{
@@ -806,6 +807,10 @@ const renderedBody = computed(() => {
 
 async function loadTodos() {
   if (!props.workspaceId) return;
+  if (props.previewTodos || props.workspaceId.startsWith("guidePreview-")) {
+    todos.value = props.previewTodos ?? [];
+    return;
+  }
   loading.value = true;
   try {
     const res = await listTodos({ workspaceId: props.workspaceId });

@@ -5,6 +5,8 @@ pub mod bibtex;
 pub mod error;
 pub mod feed;
 pub mod figures;
+pub mod manuscript;
+pub mod manuscriptFormat;
 pub mod ocr;
 pub mod ocrWorkflow;
 pub mod outbound;
@@ -28,6 +30,14 @@ pub use figures::{
     FigureInspectResponse, FigureLanguage, FigureManifest, FigureVersionRecord,
     RollbackFigureRequest, RollbackMode, RunScienceFigureRequest, checkFigureDataIntegrity,
     computeUnifiedDiff, inspectFigure, listFigures, rollbackFigure, runScienceFigure,
+};
+pub use manuscript::{
+    ApplyTrackChangesResult, DocumentHeading, ManuscriptCreateResult, ManuscriptReadResult,
+    ManuscriptSuggestion, ManuscriptSuggestionView, PaperPageExcerpt, ProposeEditResult,
+    ProposedHunkInput, SuggestionStatus, SuggestionsListResult, SuggestionsResolveResult,
+    applyPendingTrackChangesToDocx, createManuscriptDoc, listManuscriptSuggestions,
+    proposeManuscriptEdit, readManuscriptDoc, readPaperPageExcerpt, resolveManuscriptSuggestions,
+    validateEditableDocPath,
 };
 pub use ocr::{
     BoxFuture, ImportPaperOptions, ImportPaperResult, OcrMode, OcrProgressCallback,

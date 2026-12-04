@@ -12,7 +12,10 @@ bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["credentials", "storage"] }
+crc32fast = "1"
 dunce = "1"
+encoding_rs = "0.8"
+flate2 = "1"
 futures-util = "0.3"
 icu_normalizer = "2"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

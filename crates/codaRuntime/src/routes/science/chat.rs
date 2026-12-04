@@ -6,8 +6,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    isDesktopLocalOwner, mapScienceError, ndjsonResponse, parsePinnedRefs,
-    parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
+    deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
+    parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
     requireDirectoryField, requireModelAuthority, resolveAuthorizedDir, sendNdjsonEvent,
     sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
 };
@@ -286,6 +286,7 @@ pub(super) async fn stream(
     let modelId = trimmed(input, "modelId", 1, 256)?.to_owned();
     let thinkingLevel = parseThinkingLevelOpt(input.get("thinkingLevel"))?;
     let (pinnedUi, pinnedCore) = parsePinnedRefs(input.get("pinnedRefs"));
+    let attachedQuotes = parseAttachedQuotes(input.get("quotes"));
 
     let isLocal = isDesktopLocalOwner(caller);
     if modelId.starts_with("custom:") && !isLocal {
@@ -380,7 +381,7 @@ pub(super) async fn stream(
             format!("{pinnedContext}\n\n### 当前研究提问\n\n{prompt}")
         };
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献，以及运行和查看科研绘图快照。",
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。",
             scienceSystemPromptText()
         );
         let mut kernelMessages = buildHistoryMessages(&existingStored.messages, &composedPrompt);
@@ -704,13 +705,14 @@ pub(super) async fn stream(
 
         let mut stored = existingStored;
         if stored.session.title == "新科研研讨" || stored.session.title == "科研研讨" {
-            stored.session.title = prompt.chars().take(48).collect();
+            stored.session.title = deriveSessionTitle(&prompt, &attachedQuotes);
         }
         stored.messages.push(json!({
             "id": format!("u-{}", Uuid::new_v4()),
             "role": "user",
             "content": prompt,
             "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
+            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
             "createdAt": userCreatedAt,
         }));
         stored.messages.push(json!({
@@ -723,6 +725,7 @@ pub(super) async fn stream(
             "tools": (!recordedTools.is_empty()).then_some(&recordedTools),
             "modelId": modelId,
             "thinkingLevel": thinkingLevel,
+            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
             "cancelled": cancelled.then_some(true),
             "error": finalError.as_ref().map(|(m, _)| m),
             "createdAt": nowIsoUtc(),

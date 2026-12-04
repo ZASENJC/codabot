@@ -2,28 +2,39 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
+    manuscript::{editModeStr, extractManuscriptForView, maxManuscriptTextBytes, requireContentText},
     mapScienceError, parseMarkdownItemFromEntry, requireAuthorizedWriteLease,
     requireDirectoryField, resolveAuthorizedDir, syncIndexBestEffort,
 };
 use crate::{
-    routes::{Caller, Control, Fail, invalidField, text, trimmed, unavailable},
+    routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
     turn::TurnError,
 };
 use axum::http::StatusCode;
 use coda_core::storage::WriteMode;
 use coda_science::{
+    manuscriptFormat::{
+        ManuscriptEditMode, decodeTextWithGbFallback, ensureOriginalBackup, hasOriginalBackup,
+        inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, saveNativeManuscriptBytes,
+    },
     roundtable::{SaveKnowledgeCardRequest, saveKnowledgeCard},
     workspace::{
-        WorkspaceItemEntry, nowIsoUtc, readWorkspaceText, resolveSafeWorkspacePath, sha256Hex,
-        splitFrontmatter, validateRelativeSegments, writeWorkspaceText,
+        WorkspaceItemEntry, decodeSha256Hex, isDirectTextManuscriptExtension,
+        isDirectlyEditableManuscriptExtension, isNativeRichManuscriptExtension,
+        isSupportedManuscriptExtension, nowIsoUtc, readWorkspaceBytes, readWorkspaceText,
+        resolveSafeWorkspacePath, sanitizeSlug, sha256Hex, splitFrontmatter,
+        validateRelativeSegments, writeWorkspaceBytes, writeWorkspaceText,
     },
 };
 use serde_json::{Map, Value, json};
 use std::{fs, path::Path};
 
-const maxMarkdownBytes: usize = 8 * 1024 * 1024;
+const maxMarkdownBytes: usize = maxManuscriptTextBytes;
 
-fn validateKnowledgeOrManuscriptPath(relPath: &str) -> Result<&'static str, Fail> {
+fn validateKnowledgeOrManuscriptPath(
+    relPath: &str,
+    allowConvertibleRead: bool,
+) -> Result<(&'static str, String, String, bool), Fail> {
     let trimmed = relPath.trim();
     let parts = validateRelativeSegments(trimmed).map_err(mapScienceError)?;
     let kind = match parts.first().map(String::as_str) {
@@ -34,10 +45,32 @@ fn validateKnowledgeOrManuscriptPath(relPath: &str) -> Result<&'static str, Fail
         }
     };
     let file = parts.last().map(String::as_str).unwrap_or("");
-    if !file.ends_with(".md") && !(kind == "manuscript" && file.ends_with(".tex")) {
-        return Err(TurnError::bad("文档仅支持 .md 或 manuscript/*.tex 格式").into());
+    let ext = Path::new(file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if kind == "knowledge" {
+        if !matches!(ext.as_str(), "md" | "markdown") {
+            return Err(TurnError::bad("知识卡仅支持 .md 格式").into());
+        }
+        return Ok((kind, file.to_owned(), ext, true));
     }
-    Ok(kind)
+
+    let isDirectText = isDirectTextManuscriptExtension(&ext);
+    let isDirectlyEditable = isDirectlyEditableManuscriptExtension(&ext);
+    let allowed = isDirectlyEditable
+        || (allowConvertibleRead && isSupportedManuscriptExtension(&ext));
+    if !allowed {
+        return Err(TurnError::bad(if allowConvertibleRead {
+            "暂不支持该文稿文件格式"
+        } else {
+            "该文稿格式为只读原件，请先转为可编辑 .md 或 .docx"
+        })
+        .into());
+    }
+    Ok((kind, file.to_owned(), ext, isDirectText))
 }
 
 pub(super) async fn read(
@@ -47,22 +80,92 @@ pub(super) async fn read(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?;
-    let _kind = validateKnowledgeOrManuscriptPath(relPath)?;
+    let (kind, fileName, ext, isDirectText) = validateKnowledgeOrManuscriptPath(relPath, true)?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
     let relOwned = relPath.to_owned();
 
-    tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let content =
-            readWorkspaceText(&dir, &relOwned, maxMarkdownBytes).map_err(mapScienceError)?;
-        let revision = sha256Hex(content.as_bytes());
-        Ok(json!({
+    let rawBytes = tokio::task::spawn_blocking({
+        let dir = dir.clone();
+        let relOwned = relOwned.clone();
+        move || {
+            let limit = if isDirectText {
+                maxMarkdownBytes
+            } else {
+                maxManuscriptBinaryBytes
+            };
+            readWorkspaceBytes(&dir, &relOwned, limit).map_err(mapScienceError)
+        }
+    })
+    .await
+    .map_err(|_| unavailable())??;
+
+    let nextCandidatePath = |targetExt: &str| {
+        let rawStem = Path::new(&fileName)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("manuscript");
+        let targetSlug = sanitizeSlug(rawStem, "manuscript", 56);
+        let mut candidate = format!("manuscript/{targetSlug}.{targetExt}");
+        for idx in 2..=99usize {
+            if !dir.join(&candidate).exists() {
+                break;
+            }
+            candidate = format!("manuscript/{targetSlug}-{idx}.{targetExt}");
+        }
+        candidate
+    };
+
+    let revision = sha256Hex(&rawBytes);
+    if isDirectText || kind == "knowledge" {
+        let content = decodeTextWithGbFallback(&rawBytes).map_err(mapScienceError)?;
+        let editableTargetPath = if kind == "manuscript" && !matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+            Some(nextCandidatePath("md"))
+        } else {
+            None
+        };
+        return Ok(json!({
             "path": relOwned,
             "content": content,
             "revision": revision,
-        }))
-    })
-    .await
-    .map_err(|_| unavailable())?
+            "sourceFormat": ext,
+            "readOnlyOriginal": false,
+            "nativeRich": false,
+            "editMode": "text",
+            "hasBackup": false,
+            "editableTargetPath": editableTargetPath,
+        }));
+    }
+
+    let lossyBlockers: Vec<&'static str> = if !isDirectText && kind == "manuscript" {
+        inspectNativeRoundtripBlockers(&rawBytes, &ext).map_err(mapScienceError)?
+    } else {
+        Vec::new()
+    };
+    let (content, mode) = extractManuscriptForView(&fileName, rawBytes, &ext).await?;
+    let hasBackup = hasOriginalBackup(&dir, &relOwned);
+    let editableTargetPath = if matches!(mode, ManuscriptEditMode::ReadOnly | ManuscriptEditMode::Ole2Upgrade) {
+        Some(nextCandidatePath("md"))
+    } else {
+        None
+    };
+    let upgradeTargetPath = if matches!(mode, ManuscriptEditMode::ReadOnly | ManuscriptEditMode::Ole2Upgrade) {
+        Some(nextCandidatePath("docx"))
+    } else {
+        None
+    };
+    Ok(json!({
+        "path": relOwned,
+        "content": content,
+        "revision": revision,
+        "sourceFormat": ext,
+        "readOnlyOriginal": matches!(mode, ManuscriptEditMode::ReadOnly | ManuscriptEditMode::Ole2Upgrade),
+        "nativeRich": isNativeRichManuscriptExtension(&ext),
+        "editMode": editModeStr(mode),
+        "hasBackup": hasBackup,
+        "lossyBlockers": lossyBlockers,
+        "editableTargetPath": editableTargetPath,
+        "upgradeTargetPath": upgradeTargetPath,
+    }))
 }
 
 pub(super) async fn save(
@@ -73,25 +176,78 @@ pub(super) async fn save(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?;
-    let _kind = validateKnowledgeOrManuscriptPath(relPath)?;
-    let content = text(input, "content", 0, 2_000_000)?.to_owned();
+    let (kind, fileName, ext, isDirectText) = validateKnowledgeOrManuscriptPath(relPath, false)?;
+    let content = requireContentText(input, "content", maxManuscriptTextBytes)?;
+    let createOnly = input
+        .get("createOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let expectedRevision = input
         .get("expectedRevision")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if createOnly && expectedRevision.is_some() {
+        return Err(TurnError::bad("createOnly 与 expectedRevision 不能同时使用").into());
+    }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let relOwned = relPath.to_owned();
+    let titleHint = Path::new(&fileName)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("manuscript")
+        .to_owned();
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let existingHash = match readWorkspaceText(&dir, &relOwned, maxMarkdownBytes) {
-            Ok(existing) => Some(sha256Hex(existing.as_bytes())),
+        if createOnly {
+            let nextBytes = if isDirectText || kind == "knowledge" {
+                content.as_bytes().to_vec()
+            } else {
+                saveNativeManuscriptBytes(None, &ext, &titleHint, &content)
+                    .map_err(mapScienceError)?
+            };
+            if let Err(err) = writeWorkspaceBytes(
+                &dir,
+                leaseOwned.as_deref(),
+                &relOwned,
+                &nextBytes,
+                WriteMode::Exclusive,
+                None,
+            ) {
+                if err.code == "EEXIST" {
+                    return Err(TurnError {
+                        status: StatusCode::CONFLICT,
+                        message: format!("文档 {relOwned} 已存在，请更换名称"),
+                        code: Some("MANUSCRIPT_EXISTS".into()),
+                    }
+                    .into());
+                }
+                return Err(mapScienceError(err));
+            }
+            syncIndexBestEffort(&dir);
+            let revision = sha256Hex(&nextBytes);
+            return Ok(json!({
+                "path": relOwned,
+                "revision": revision,
+                "backupPath": Value::Null,
+            }));
+        }
+
+        let limit = if isDirectText || kind == "knowledge" {
+            maxMarkdownBytes
+        } else {
+            maxManuscriptBinaryBytes
+        };
+        let rawExisting = match readWorkspaceBytes(&dir, &relOwned, limit) {
+            Ok(existing) => Some(existing),
             Err(err) if err.code == "NOT_FOUND" => None,
             Err(err) => return Err(mapScienceError(err)),
         };
+        let existingHash = rawExisting.as_deref().map(sha256Hex);
 
         if let Some(expected) = expectedRevision.as_deref() {
             match existingHash.as_deref() {
@@ -115,38 +271,63 @@ pub(super) async fn save(
             }
         }
 
+        if kind == "manuscript"
+            && !isDirectText
+            && let Some(origBytes) = rawExisting.as_deref()
+        {
+            let blockers =
+                inspectNativeRoundtripBlockers(origBytes, &ext).map_err(mapScienceError)?;
+            if !blockers.is_empty() {
+                return Err(TurnError {
+                    status: StatusCode::CONFLICT,
+                    message: format!(
+                        "原稿包含{}，原位保存会丢失这些原生内容，请另存为 .md 或 .docx 副本",
+                        blockers.join("、")
+                    ),
+                    code: Some("LOSSY_ROUNDTRIP_BLOCKED".into()),
+                }
+                .into());
+            }
+        }
+
+        let backupPath = if kind == "manuscript" && !isDirectText {
+            if let Some(origBytes) = rawExisting.as_deref() {
+                ensureOriginalBackup(&dir, leaseOwned.as_deref(), &relOwned, origBytes)
+                    .map_err(mapScienceError)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let nextBytes = if isDirectText || kind == "knowledge" {
+            content.as_bytes().to_vec()
+        } else {
+            saveNativeManuscriptBytes(rawExisting.as_deref(), &ext, &titleHint, &content)
+                .map_err(mapScienceError)?
+        };
+
         let expectedArr: Option<[u8; 32]> = expectedRevision.as_deref().and_then(decodeSha256Hex);
-        writeWorkspaceText(
+        writeWorkspaceBytes(
             &dir,
             leaseOwned.as_deref(),
             &relOwned,
-            &content,
+            &nextBytes,
             WriteMode::Atomic,
             expectedArr.as_ref(),
         )
         .map_err(mapScienceError)?;
         syncIndexBestEffort(&dir);
-        let revision = sha256Hex(content.as_bytes());
+        let revision = sha256Hex(&nextBytes);
         Ok(json!({
             "path": relOwned,
             "revision": revision,
+            "backupPath": backupPath,
         }))
     })
     .await
     .map_err(|_| unavailable())?
-}
-
-fn decodeSha256Hex(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-    for (idx, chunk) in pairs.iter().enumerate() {
-        let s = std::str::from_utf8(chunk).ok()?;
-        out[idx] = u8::from_str_radix(s, 16).ok()?;
-    }
-    Some(out)
 }
 
 pub(super) async fn saveCard(

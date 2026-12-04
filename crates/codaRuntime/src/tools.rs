@@ -190,6 +190,7 @@ fn hostReserved(name: &str) -> bool {
                 | "listScienceProjects"
                 | "createScienceProject"
                 | "scienceKnowledge"
+                | "scienceManuscript"
                 | "runScienceFigure"
                 | "scienceOcrWorkflow"
                 | "openInScience"
@@ -270,6 +271,7 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         | "listScienceProjects"
         | "createScienceProject"
         | "scienceKnowledge"
+        | "scienceManuscript"
         | "scienceOcrWorkflow" => bot && profile.science() != ScienceState::Missing,
         "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
         "openInScience" => bot && profile.hasSciencePageBridge(),
@@ -303,6 +305,7 @@ fn mcpVisible(profile: &Profile, name: &str) -> bool {
             | "listScienceProjects"
             | "createScienceProject"
             | "scienceKnowledge"
+            | "scienceManuscript"
             | "runScienceFigure"
             | "scienceOcrWorkflow" => profile.science() != ScienceState::Missing,
             "zoteroLibrary" => {

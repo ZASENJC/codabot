@@ -150,28 +150,30 @@
             <span class="stepLabel">系统级快速识别（macOS 实况文本）</span>
             <span class="stepTag">{{ sourceKind === "paper" ? "离线极速" : "纯文本自动跳过" }}</span>
           </label>
-          <div v-if="runSystemOcr && sourceKind === 'paper'" class="stepBody">
-            <div class="stepRow">
-              <span class="fieldLabel">识别语言</span>
-              <selectBox
-                v-model="language"
-                size="small"
-                class="compactSelect"
-                ariaLabel="系统 OCR 识别语言"
-                :disabled="running">
-                <selectOption value="auto" label="自动检测（中英混排）" />
-                <selectOption value="zh-Hans" label="简体中文" />
-                <selectOption value="zh-Hant" label="繁體中文" />
-                <selectOption value="en-US" label="English" />
-                <selectOption value="ja-JP" label="日本語" />
-                <selectOption value="ko-KR" label="한국어" />
-              </selectBox>
+          <transition name="sciPanelDown">
+            <div v-if="runSystemOcr && sourceKind === 'paper'" class="stepBody">
+              <div class="stepRow">
+                <span class="fieldLabel">识别语言</span>
+                <selectBox
+                  v-model="language"
+                  size="small"
+                  class="compactSelect"
+                  ariaLabel="系统 OCR 识别语言"
+                  :disabled="running">
+                  <selectOption value="auto" label="自动检测（中英混排）" />
+                  <selectOption value="zh-Hans" label="简体中文" />
+                  <selectOption value="zh-Hant" label="繁體中文" />
+                  <selectOption value="en-US" label="English" />
+                  <selectOption value="ja-JP" label="日本語" />
+                  <selectOption value="ko-KR" label="한국어" />
+                </selectBox>
+              </div>
+              <label class="subCheck">
+                <input v-model="writePaperFulltext" type="checkbox" :disabled="running" />
+                <span>同时将识别底本写入该论文 fulltext.md 并更新索引</span>
+              </label>
             </div>
-            <label class="subCheck">
-              <input v-model="writePaperFulltext" type="checkbox" :disabled="running" />
-              <span>同时将识别底本写入该论文 fulltext.md 并更新索引</span>
-            </label>
-          </div>
+          </transition>
         </div>
 
         <!-- Step 2: 多模态模型中文标黄标红（基础流程） -->
@@ -182,31 +184,35 @@
             <span class="stepLabel">多模态中文标红标黄审校</span>
             <span class="stepTag base">基础流程</span>
           </label>
-          <div v-if="runMultimodalProofread" class="stepBody">
-            <div class="stepRow">
-              <span class="fieldLabel">多模态模型</span>
-              <selectBox
-                v-model="visionModelId"
-                size="small"
-                filterable
-                clearable
-                class="compactSelect"
-                placeholder="未配置（将弹出提醒）"
-                ariaLabel="选择多模态审校模型"
-                :disabled="running">
-                <selectOption value="" label="未配置（测试提醒 / 仅保留底本）" />
-                <selectOption
-                  v-for="m in availableModels"
-                  :key="m.id"
-                  :value="m.id"
-                  :label="m.supportsVision ? `${m.label}（视觉）` : m.label" />
-              </selectBox>
+          <transition name="sciPanelDown">
+            <div v-if="runMultimodalProofread" class="stepBody">
+              <div class="stepRow">
+                <span class="fieldLabel">多模态模型</span>
+                <selectBox
+                  v-model="visionModelId"
+                  size="small"
+                  filterable
+                  clearable
+                  class="compactSelect"
+                  placeholder="未配置（将弹出提醒）"
+                  ariaLabel="选择多模态审校模型"
+                  :disabled="running">
+                  <selectOption value="" label="未配置（测试提醒 / 仅保留底本）" />
+                  <selectOption
+                    v-for="m in availableModels"
+                    :key="m.id"
+                    :value="m.id"
+                    :label="m.supportsVision ? `${m.label}（视觉）` : m.label" />
+                </selectBox>
+              </div>
+              <transition name="sciPanelDown">
+                <div v-if="!visionModelId" class="warnBox" role="status">
+                  <icon-alert-triangle :size="14" aria-hidden="true" />
+                  <span>尚未配置多模态模型：运行后将保留系统快速识别底本并提示提醒，不会阻断流程。选择视觉模型后即可对错别字标红、遣词造句不合理处标黄。</span>
+                </div>
+              </transition>
             </div>
-            <div v-if="!visionModelId" class="warnBox" role="status">
-              <icon-alert-triangle :size="14" aria-hidden="true" />
-              <span>尚未配置多模态模型：运行后将保留系统快速识别底本并提示提醒，不会阻断流程。选择视觉模型后即可对错别字标红、遣词造句不合理处标黄。</span>
-            </div>
-          </div>
+          </transition>
         </div>
 
         <!-- Step 3: 三大模型三审三校一致表决（可选） -->
@@ -217,40 +223,42 @@
             <span class="stepLabel">三大模型三审三校一致表决</span>
             <span class="stepTag opt">可选高阶</span>
           </label>
-          <div v-if="runThreePassReview" class="stepBody">
-            <div class="stepRow">
-              <span class="fieldLabel">一致规则</span>
-              <selectBox
-                v-model="consensusRule"
-                size="small"
-                class="compactSelect"
-                ariaLabel="三审三校一致规则"
-                :disabled="running">
-                <selectOption value="majority" label="多数一致 (≥2/3 票自动合入)" />
-                <selectOption value="unanimous" label="全票一致 (3/3 票自动合入)" />
-              </selectBox>
-            </div>
-            <div class="seatList">
-              <div v-for="(seat, idx) in threePassSeats" :key="seat.seatId" class="seatConfigRow">
-                <span class="seatName">{{ seat.role }}</span>
+          <transition name="sciPanelDown">
+            <div v-if="runThreePassReview" class="stepBody">
+              <div class="stepRow">
+                <span class="fieldLabel">一致规则</span>
                 <selectBox
-                  :modelValue="seat.modelId"
+                  v-model="consensusRule"
                   size="small"
-                  filterable
-                  class="seatModelSelect"
-                  placeholder="选择大模型"
-                  :ariaLabel="`选择${seat.role}模型`"
-                  :disabled="running"
-                  @update:modelValue="(val: unknown) => updateSeatModel(idx, val)">
-                  <selectOption
-                    v-for="m in availableModels"
-                    :key="m.id"
-                    :value="m.id"
-                    :label="m.label" />
+                  class="compactSelect"
+                  ariaLabel="三审三校一致规则"
+                  :disabled="running">
+                  <selectOption value="majority" label="多数一致 (≥2/3 票自动合入)" />
+                  <selectOption value="unanimous" label="全票一致 (3/3 票自动合入)" />
                 </selectBox>
               </div>
+              <div class="seatList">
+                <div v-for="(seat, idx) in threePassSeats" :key="seat.seatId" class="seatConfigRow">
+                  <span class="seatName">{{ seat.role }}</span>
+                  <selectBox
+                    :modelValue="seat.modelId"
+                    size="small"
+                    filterable
+                    class="seatModelSelect"
+                    placeholder="选择大模型"
+                    :ariaLabel="`选择${seat.role}模型`"
+                    :disabled="running"
+                    @update:modelValue="(val: unknown) => updateSeatModel(idx, val)">
+                    <selectOption
+                      v-for="m in availableModels"
+                      :key="m.id"
+                      :value="m.id"
+                      :label="m.label" />
+                  </selectBox>
+                </div>
+              </div>
             </div>
-          </div>
+          </transition>
         </div>
 
         <!-- 操作按钮栏 -->
@@ -720,7 +728,7 @@ function openFromMarkdown(path: string) {
 defineExpose({ openFromPaper, openFromMarkdown });
 
 async function loadCapabilitiesAndHistory() {
-  if (!props.directory) return;
+  if (!props.directory || props.directory.startsWith("guidePreview://")) return;
   loading.value = true;
   try {
     const [capRes, listRes] = await Promise.all([

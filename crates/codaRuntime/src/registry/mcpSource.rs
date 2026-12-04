@@ -915,7 +915,7 @@ impl NativeMcpSource {
                 }));
                 targetWs = Some(dir);
             }
-            "scienceKnowledge" | "runScienceFigure" | "scienceOcrWorkflow" => {
+            "scienceKnowledge" | "scienceManuscript" | "runScienceFigure" | "scienceOcrWorkflow" => {
                 let statusOnly = name == "scienceOcrWorkflow"
                     && args.get("action").and_then(Value::as_str) == Some("status");
                 if statusOnly {
@@ -952,6 +952,11 @@ impl NativeMcpSource {
                             args.get("action").and_then(Value::as_str),
                             Some("saveCard" | "importPaper")
                         ))
+                        || (name == "scienceManuscript"
+                            && matches!(
+                                args.get("action").and_then(Value::as_str),
+                                Some("proposeEdit" | "create")
+                            ))
                         || (name == "runScienceFigure"
                             && matches!(
                                 args.get("action").and_then(Value::as_str),

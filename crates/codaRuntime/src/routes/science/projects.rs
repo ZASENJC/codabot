@@ -218,6 +218,7 @@ pub(super) async fn open(
                     ".coda/sessions",
                     ".coda/science",
                     ".coda/science/ocrCache",
+                    ".coda/science/suggestions",
                 ],
             )
             .map_err(mapScienceError)?;

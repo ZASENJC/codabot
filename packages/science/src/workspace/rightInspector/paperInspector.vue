@@ -99,115 +99,121 @@
           </div>
         </div>
 
-        <div v-if="showToolsTray" class="toolsTray">
-          <div class="snowballGroup">
-            <actionButton
-              variant="secondary"
-              size="compact"
-              compactTouch
-              :loading="snowballLoading === 'citedBy'"
-              :disabled="!canSnowball || Boolean(snowballLoading)"
-              @click="runSnowball('citedBy')">
-              <icon-arrow-up-right v-if="snowballLoading !== 'citedBy'" :size="13" aria-hidden="true" />
-              <span>施引文献</span>
-            </actionButton>
-            <actionButton
-              variant="secondary"
-              size="compact"
-              compactTouch
-              :loading="snowballLoading === 'references'"
-              :disabled="!canSnowball || Boolean(snowballLoading)"
-              @click="runSnowball('references')">
-              <icon-git-branch v-if="snowballLoading !== 'references'" :size="13" aria-hidden="true" />
-              <span>参考文献</span>
-            </actionButton>
-            <actionButton
-              variant="secondary"
-              size="compact"
-              compactTouch
-              :disabled="!hasPdf"
-              @click="emit('openOcrWorkflow', paper.slug)">
-              <icon-scan :size="13" aria-hidden="true" />
-              <span>审校工作流</span>
-            </actionButton>
-          </div>
-
-          <div class="ocrGroup">
-            <selectBox
-              v-model="visionModelId"
-              size="small"
-              filterable
-              class="visionModelSelect"
-              placeholder="选择视觉模型"
-              ariaLabel="选择多模态 OCR 模型"
-              :disabled="ocrRunning || !hasPdf">
-              <selectOption
-                v-for="m in visionModels"
-                :key="m.id"
-                :label="m.supportsVision ? `${m.label}（视觉）` : m.label"
-                :value="m.id" />
-            </selectBox>
-            <actionButton
-              v-if="!ocrRunning"
-              :variant="paper.parseStatus === 'ready' ? 'secondary' : 'ink'"
-              size="compact"
-              compactTouch
-              :disabled="!hasPdf || !visionModelId"
-              @click="startOcr">
-              <icon-scan :size="13" aria-hidden="true" />
-              <span>{{ paper.parseStatus === "ready" ? "重跑 OCR" : "分页 OCR" }}</span>
-            </actionButton>
-            <actionButton
-              v-else
-              variant="danger"
-              size="compact"
-              compactTouch
-              @click="cancelOcr">
-              <icon-player-stop-filled :size="12" aria-hidden="true" />
-              <span>取消</span>
-            </actionButton>
-          </div>
-        </div>
-
-        <div v-if="ocrRunning || ocrProgressText" class="ocrProgressBar" role="status">
-          <icon-loader-2 v-if="ocrRunning" :size="14" class="spin" aria-hidden="true" />
-          <span class="tabularNums">{{ ocrProgressText }}</span>
-          <div v-if="ocrTotal > 0" class="progressTrack">
-            <div class="progressFill" :style="{ width: `${Math.min(100, Math.round((ocrCurrent / ocrTotal) * 100))}%` }" />
-          </div>
-        </div>
-
-        <!-- 引文滚雪球结果面板 -->
-        <div v-if="snowballResults !== null" class="snowballDrawer">
-          <div class="snowballHeader">
-            <span>{{ snowballDirection === "citedBy" ? "正向施引文献" : "反向参考文献" }} ({{ snowballResults.length }})</span>
-            <button type="button" class="closeMiniBtn" aria-label="收起引文结果" @click="snowballResults = null">
-              <icon-x :size="14" aria-hidden="true" />
-            </button>
-          </div>
-          <p v-if="!snowballResults.length" class="snowballEmpty">未找到关联引文记录。</p>
-          <ul v-else class="snowballList">
-            <li v-for="item in snowballResults" :key="item.id" class="snowballItem">
-              <div class="snowballInfo">
-                <span class="snowballTitle">{{ item.title }}</span>
-                <span class="snowballMeta">
-                  <span v-if="item.authors.length">{{ item.authors[0] }}</span>
-                  <span v-if="item.year" class="tabularNums">{{ item.year }}</span>
-                  <span v-if="item.citedByCount !== undefined" class="tabularNums">被引 {{ item.citedByCount }}</span>
-                </span>
-              </div>
+        <transition name="sciPanelDown">
+          <div v-if="showToolsTray" class="toolsTray">
+            <div class="snowballGroup">
               <actionButton
                 variant="secondary"
                 size="compact"
                 compactTouch
-                :loading="importingSnowballIds.has(item.id)"
-                :disabled="importedSnowballIds.has(item.id)"
-                @click="importSnowballItem(item)">
-                {{ importedSnowballIds.has(item.id) ? "已入库" : "入库" }}
+                :loading="snowballLoading === 'citedBy'"
+                :disabled="!canSnowball || Boolean(snowballLoading)"
+                @click="runSnowball('citedBy')">
+                <icon-arrow-up-right v-if="snowballLoading !== 'citedBy'" :size="13" aria-hidden="true" />
+                <span>施引文献</span>
               </actionButton>
-            </li>
-          </ul>
-        </div>
+              <actionButton
+                variant="secondary"
+                size="compact"
+                compactTouch
+                :loading="snowballLoading === 'references'"
+                :disabled="!canSnowball || Boolean(snowballLoading)"
+                @click="runSnowball('references')">
+                <icon-git-branch v-if="snowballLoading !== 'references'" :size="13" aria-hidden="true" />
+                <span>参考文献</span>
+              </actionButton>
+              <actionButton
+                variant="secondary"
+                size="compact"
+                compactTouch
+                :disabled="!hasPdf"
+                @click="emit('openOcrWorkflow', paper.slug)">
+                <icon-scan :size="13" aria-hidden="true" />
+                <span>审校工作流</span>
+              </actionButton>
+            </div>
+
+            <div class="ocrGroup">
+              <selectBox
+                v-model="visionModelId"
+                size="small"
+                filterable
+                class="visionModelSelect"
+                placeholder="选择视觉模型"
+                ariaLabel="选择多模态 OCR 模型"
+                :disabled="ocrRunning || !hasPdf">
+                <selectOption
+                  v-for="m in visionModels"
+                  :key="m.id"
+                  :label="m.supportsVision ? `${m.label}（视觉）` : m.label"
+                  :value="m.id" />
+              </selectBox>
+              <actionButton
+                v-if="!ocrRunning"
+                :variant="paper.parseStatus === 'ready' ? 'secondary' : 'ink'"
+                size="compact"
+                compactTouch
+                :disabled="!hasPdf || !visionModelId"
+                @click="startOcr">
+                <icon-scan :size="13" aria-hidden="true" />
+                <span>{{ paper.parseStatus === "ready" ? "重跑 OCR" : "分页 OCR" }}</span>
+              </actionButton>
+              <actionButton
+                v-else
+                variant="danger"
+                size="compact"
+                compactTouch
+                @click="cancelOcr">
+                <icon-player-stop-filled :size="12" aria-hidden="true" />
+                <span>取消</span>
+              </actionButton>
+            </div>
+          </div>
+        </transition>
+
+        <transition name="sciPanelDown">
+          <div v-if="ocrRunning || ocrProgressText" class="ocrProgressBar" role="status">
+            <icon-loader-2 v-if="ocrRunning" :size="14" class="spin" aria-hidden="true" />
+            <span class="tabularNums">{{ ocrProgressText }}</span>
+            <div v-if="ocrTotal > 0" class="progressTrack">
+              <div class="progressFill" :style="{ width: `${Math.min(100, Math.round((ocrCurrent / ocrTotal) * 100))}%` }" />
+            </div>
+          </div>
+        </transition>
+
+        <!-- 引文滚雪球结果面板 -->
+        <transition name="sciPanelDown">
+          <div v-if="snowballResults !== null" class="snowballDrawer">
+            <div class="snowballHeader">
+              <span>{{ snowballDirection === "citedBy" ? "正向施引文献" : "反向参考文献" }} ({{ snowballResults.length }})</span>
+              <button type="button" class="closeMiniBtn" aria-label="收起引文结果" @click="snowballResults = null">
+                <icon-x :size="14" aria-hidden="true" />
+              </button>
+            </div>
+            <p v-if="!snowballResults.length" class="snowballEmpty">未找到关联引文记录。</p>
+            <ul v-else class="snowballList">
+              <li v-for="item in snowballResults" :key="item.id" class="snowballItem">
+                <div class="snowballInfo">
+                  <span class="snowballTitle">{{ item.title }}</span>
+                  <span class="snowballMeta">
+                    <span v-if="item.authors.length">{{ item.authors[0] }}</span>
+                    <span v-if="item.year" class="tabularNums">{{ item.year }}</span>
+                    <span v-if="item.citedByCount !== undefined" class="tabularNums">被引 {{ item.citedByCount }}</span>
+                  </span>
+                </div>
+                <actionButton
+                  variant="secondary"
+                  size="compact"
+                  compactTouch
+                  :loading="importingSnowballIds.has(item.id)"
+                  :disabled="importedSnowballIds.has(item.id)"
+                  @click="importSnowballItem(item)">
+                  {{ importedSnowballIds.has(item.id) ? "已入库" : "入库" }}
+                </actionButton>
+              </li>
+            </ul>
+          </div>
+        </transition>
       </header>
 
       <!-- 并排对照 / 原文 PDF / 转译 Markdown 主区 -->
@@ -325,6 +331,7 @@ const fulltext = ref("");
 const hasPdf = ref(false);
 const viewMode = ref<ViewMode>("split");
 const currentPage = ref(1);
+let pendingPage: number | null = null;
 const markdownPaneRef = ref<HTMLElement>();
 const toolsExpanded = ref(false);
 
@@ -395,7 +402,7 @@ onBeforeUnmount(() => {
 });
 
 async function loadPaper() {
-  if (!props.slug) return;
+  if (!props.slug || props.directory.startsWith("guidePreview://")) return;
   loadController?.abort();
   loadController = new AbortController();
   loading.value = true;
@@ -414,6 +421,11 @@ async function loadPaper() {
       }
     } else {
       ocrRunning.value = false;
+    }
+    if (pendingPage && pendingPage > 0) {
+      const targetPage = pendingPage;
+      pendingPage = null;
+      jumpToPage(targetPage);
     }
   } catch (error) {
     if (isAbortError(error)) return;
@@ -540,6 +552,19 @@ async function cancelOcr() {
   ocrRunning.value = false;
   ocrProgressText.value = "已取消 OCR";
 }
+
+function openPage(page?: number) {
+  if (!page || page < 1) return;
+  if (paper.value && !loading.value) {
+    jumpToPage(page);
+  } else {
+    pendingPage = page;
+  }
+}
+
+defineExpose({
+  openPage,
+});
 </script>
 
 <style scoped lang="scss">
@@ -739,8 +764,13 @@ async function cancelOcr() {
             background: transparent;
             color: var(--uiTextSecondary);
             cursor: pointer;
+            transition:
+              background-color var(--uiDurationFast) var(--uiEaseStandard),
+              color var(--uiDurationFast) var(--uiEaseStandard),
+              transform var(--uiDurationInstant) var(--uiEaseStandard);
 
             &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+            &:active:not(:disabled) { transform: scale(0.94); }
             &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.35; cursor: not-allowed; }
           }
@@ -766,13 +796,17 @@ async function cancelOcr() {
           font-size: var(--uiFontCaption);
           font-weight: 500;
           cursor: pointer;
-          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
 
           .chevronIcon {
-            transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+            transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
           }
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+          &:active { transform: scale(0.96); }
           &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
           &.open {
             background: var(--uiFillDefault);

@@ -3,8 +3,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    isDesktopLocalOwner, mapScienceError, ndjsonResponse, parsePinnedRefs,
-    parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
+    deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
+    parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
     requireDirectoryField, requireModelAuthority, resolveAuthorizedDir, sendNdjsonEvent,
     sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
 };
@@ -311,7 +311,11 @@ fn parseModeratorConfig(raw: Option<&Value>) -> Result<ModeratorConfig, Fail> {
     })
 }
 
-fn roundRecordToMessage(record: &RoundtableRoundRecord, sessionSeats: &[RoundtableSeatConfig]) -> Value {
+fn roundRecordToMessage(
+    record: &RoundtableRoundRecord,
+    sessionSeats: &[RoundtableSeatConfig],
+    attachedQuotes: &[Value],
+) -> Value {
     let seats: Vec<Value> = sessionSeats
         .iter()
         .map(|s| {
@@ -381,6 +385,7 @@ fn roundRecordToMessage(record: &RoundtableRoundRecord, sessionSeats: &[Roundtab
         "entryId": record.synthesisEntryId,
         "role": "roundtable",
         "content": record.synthesis,
+        "quotes": (!attachedQuotes.is_empty()).then_some(attachedQuotes),
         "roundtable": {
             "roundId": record.roundId,
             "entryId": record.synthesisEntryId,
@@ -471,7 +476,12 @@ impl PartialTurnTrack {
         }
     }
 
-    fn toFailedMessage(&self, finalStatus: &str, errMessage: Option<&str>) -> Value {
+    fn toFailedMessage(
+        &self,
+        finalStatus: &str,
+        errMessage: Option<&str>,
+        attachedQuotes: &[Value],
+    ) -> Value {
         let seats: Vec<Value> = self
             .seats
             .iter()
@@ -505,6 +515,7 @@ impl PartialTurnTrack {
             "entryId": self.entryId,
             "role": "roundtable",
             "content": self.modContent,
+            "quotes": (!attachedQuotes.is_empty()).then_some(attachedQuotes),
             "roundtable": {
                 "roundId": self.roundId,
                 "entryId": self.entryId,
@@ -549,6 +560,7 @@ pub(super) async fn start(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let (pinnedUi, pinnedCore) = parsePinnedRefs(input.get("pinnedRefs"));
+    let attachedQuotes = parseAttachedQuotes(input.get("quotes"));
 
     validateRoundtableConfig(&seats, &moderator).map_err(mapScienceError)?;
 
@@ -912,20 +924,21 @@ pub(super) async fn start(
 
         let mut stored = existingStored;
         if stored.session.title == "新圆桌研讨" || stored.session.title == "科研研讨" {
-            stored.session.title = prompt.chars().take(48).collect();
+            stored.session.title = deriveSessionTitle(&prompt, &attachedQuotes);
         }
         stored.messages.push(json!({
             "id": format!("u-{}", Uuid::new_v4()),
             "role": "user",
             "content": prompt,
             "pinnedRefs": (!pinnedUi.is_empty()).then_some(pinnedUi),
+            "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
             "createdAt": userCreatedAt,
         }));
 
         match runOutcome {
             Ok(record) => {
                 let entryId = record.synthesisEntryId.clone();
-                stored.messages.push(roundRecordToMessage(&record, &seats));
+                stored.messages.push(roundRecordToMessage(&record, &seats, &attachedQuotes));
                 let _ = tokio::task::spawn_blocking(move || {
                     saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                 })
@@ -937,7 +950,7 @@ pub(super) async fn start(
             }
             Err(err) if err.code == "CANCELLED" || taskCancel.is_cancelled() => {
                 if let Some(p) = partial {
-                    stored.messages.push(p.toFailedMessage("cancelled", None));
+                    stored.messages.push(p.toFailedMessage("cancelled", None, &attachedQuotes));
                     let _ = tokio::task::spawn_blocking(move || {
                         saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                     })
@@ -949,7 +962,7 @@ pub(super) async fn start(
                 if let Some(p) = partial {
                     stored
                         .messages
-                        .push(p.toFailedMessage("error", Some(&err.message)));
+                        .push(p.toFailedMessage("error", Some(&err.message), &attachedQuotes));
                     let _ = tokio::task::spawn_blocking(move || {
                         saveStoredSession(&dir, leaseOwned.as_deref(), &mut stored)
                     })
@@ -1032,6 +1045,7 @@ pub(super) async fn followUp(
         .to_owned();
     let prompt = trimmed(input, "prompt", 1, 128_000)?.to_owned();
     let (_, pinnedCore) = parsePinnedRefs(input.get("pinnedRefs"));
+    let attachedQuotes = parseAttachedQuotes(input.get("quotes"));
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
@@ -1106,6 +1120,7 @@ pub(super) async fn followUp(
                 let fuJson = json!({
                     "id": record.entryId,
                     "prompt": record.userPrompt,
+                    "quotes": (!attachedQuotes.is_empty()).then_some(&attachedQuotes),
                     "targetSeatId": record.seatId,
                     "targetSeatName": if record.label.is_empty() { targetSeatName } else { record.label },
                     "modelId": record.modelId,

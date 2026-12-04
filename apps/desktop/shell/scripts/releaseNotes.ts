@@ -115,7 +115,7 @@ async function translate(sections: Sections, productName = "Coda Bot"): Promise<
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify({
-        model: process.env.DEEPSEEK_MODEL || "deepseek-v4-pro",
+        model: process.env.DEEPSEEK_MODEL || "deepseek-flash",
         messages: [{ role: "user", content: prompt }],
         response_format: { type: "json_object" },
       }),

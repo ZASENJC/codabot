@@ -51,6 +51,15 @@ function parseInlineArray(raw: string): string[] {
   return inner.split(",").map(item => stripQuotes(item)).filter(Boolean);
 }
 
+export function splitRawFrontmatter(markdown: string): { prefix: string; body: string } {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n*/.exec(markdown);
+  if (!match) return { prefix: "", body: markdown };
+  return {
+    prefix: match[0],
+    body: markdown.slice(match[0].length),
+  };
+}
+
 export function parseMarkdownFrontmatter(markdown: string): { frontmatter: ParsedFrontmatter | null; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(markdown);
   if (!match) return { frontmatter: null, body: markdown };

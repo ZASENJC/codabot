@@ -1,149 +1,167 @@
 <template>
-  <div class="seatConfigBar">
-    <div class="presetRow">
-      <span class="barLabel">研讨预设</span>
-      <div class="presetButtons">
+  <div class="seatConfigBar" role="region" aria-label="圆桌席位配置">
+    <header class="configHeader">
+      <div class="presetScroll" role="list" aria-label="圆桌预设">
         <button
           v-for="preset in roundtablePresets"
           :key="preset.id"
           type="button"
-          class="presetBtn"
+          class="presetPill"
+          :class="{ active: activePresetId === preset.id }"
           :title="preset.description"
           :disabled="disabled"
-          @click="applyPreset(preset)">
+          @click="applyBuiltInPreset(preset)">
           {{ preset.label }}
         </button>
+
+        <div
+          v-for="preset in customPresets"
+          :key="preset.id"
+          class="customPresetPill"
+          :class="{ active: activePresetId === preset.id }">
+          <button
+            type="button"
+            class="customPresetApply"
+            :disabled="disabled"
+            :title="`套用自定义预设「${preset.label}」`"
+            @click="applyCustomPreset(preset)">
+            {{ preset.label }}
+          </button>
+          <button
+            type="button"
+            class="customPresetRemove"
+            :disabled="disabled"
+            :aria-label="`删除预设 ${preset.label}`"
+            title="删除此预设"
+            @click.stop="removeCustomPreset(preset)">
+            <icon-x :size="11" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
-      <div class="barRightControls">
-        <label class="reviewSwitchLabel">
-          <input v-model="enablePeerReview" type="checkbox" class="nativeToggle" :disabled="disabled" />
-          <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
-          <span>匿名互评表决</span>
-        </label>
+      <div class="headerActions">
         <button
           type="button"
-          class="toggleExpandBtn"
-          :aria-expanded="expanded"
-          @click="expanded = !expanded">
-          <span>{{ expanded ? "收起席位" : `展开配置 (${seats.length} 席 + 主持)` }}</span>
-          <icon-chevron-down class="chevronIcon" :class="{ open: expanded }" :size="14" aria-hidden="true" />
+          class="headerActionBtn"
+          :class="{ active: saveOpen }"
+          :disabled="disabled"
+          title="将当前席位、角色、模型与互评设置保存为自定义预设"
+          @click="toggleSaveBar">
+          <icon-bookmark-plus :size="13" aria-hidden="true" />
+          <span>保存预设</span>
+        </button>
+        <button
+          type="button"
+          class="headerActionBtn"
+          aria-label="收起圆桌配置"
+          title="收起配置"
+          @click="emit('collapse')">
+          <icon-chevron-up :size="14" aria-hidden="true" />
+          <span>收起</span>
         </button>
       </div>
-    </div>
+    </header>
 
-    <!-- 重复模型防同质化告警 -->
-    <div v-if="hasDuplicateModels" class="homogeneityWarning" role="alert">
-      <icon-alert-triangle :size="14" class="warnIcon" aria-hidden="true" />
-      <span>检测到重复模型：圆桌建议为 2–4 个研讨席位配置不同模型（避免同系同质化附和）</span>
-    </div>
+    <transition name="sciPanelDown">
+      <form v-if="saveOpen" class="savePresetBar" @submit.prevent="confirmSavePreset">
+        <input
+          ref="saveNameInputRef"
+          v-model="saveNameDraft"
+          type="text"
+          class="saveNameInput"
+          maxlength="24"
+          placeholder="输入预设名称（同名将覆盖已有自定义预设）"
+          aria-label="预设名称"
+          @keydown.esc.prevent="saveOpen = false" />
+        <button type="submit" class="saveConfirmBtn" :disabled="!saveNameDraft.trim()">保存</button>
+        <button type="button" class="saveCancelBtn" @click="saveOpen = false">取消</button>
+      </form>
+    </transition>
 
-    <!-- 紧凑摘要条（收起态仍透明展示模型与思考档位） -->
-    <div v-if="!expanded" class="compactSummaryRow">
-      <span v-for="(seat, idx) in seats" :key="seat.seatId" class="summaryChip">
-        <span class="seatDot" :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
-        <span class="chipRole">@{{ seat.roleName || `席位${idx + 1}` }}</span>
-        <modelIcon v-if="seat.modelId" :model="seat.modelId" :size="13" />
-        <span class="chipModel">{{ modelDisplayLabel(seat.modelId) }}</span>
-        <span class="chipThinking">思考:{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
-      </span>
-      <span class="summaryChip moderator">
-        <icon-gavel :size="12" aria-hidden="true" />
-        <span class="chipRole">主持</span>
-        <modelIcon v-if="moderator.modelId" :model="moderator.modelId" :size="13" />
-        <span class="chipModel">{{ modelDisplayLabel(moderator.modelId) }}</span>
-        <span class="chipThinking">思考:{{ thinkingLevelLabels[moderator.thinkingLevel] }}</span>
-      </span>
-    </div>
+    <transition name="sciPanelDown">
+      <div v-if="hasDuplicateModels" class="homogeneityWarning" role="alert">
+        <icon-alert-triangle :size="13" class="warnIcon" aria-hidden="true" />
+        <span>存在重复模型，建议各席位选择不同模型以防同质化</span>
+      </div>
+    </transition>
 
-    <!-- 展开详细配置 -->
-    <div v-else class="expandedSeatGrid">
-      <div v-for="(seat, idx) in seats" :key="seat.seatId" class="seatCard">
-        <div class="seatCardHead">
+    <div class="seatTable">
+      <div class="seatTableHeader" aria-hidden="true">
+        <span />
+        <span>角色</span>
+        <span>模型</span>
+        <span>思考</span>
+        <span />
+      </div>
+
+      <transition-group name="sciListItem" tag="div" class="seatRowsList">
+        <div v-for="(seat, idx) in seats" :key="seat.seatId" class="seatRow">
           <span
-            class="seatColorTag"
-            :style="{
-              background: `var(--uiNode${roundtableSeatColorIndex(idx)}Tint)`,
-              color: `var(--uiNode${roundtableSeatColorIndex(idx)}Text)`,
-            }">
-            席位 {{ idx + 1 }}
-          </span>
+            class="seatDot"
+            :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }"
+            aria-hidden="true" />
           <input
             v-model="seat.roleName"
             type="text"
             class="roleNameInput"
             maxlength="24"
-            placeholder="席位角色名"
+            placeholder="席位角色"
             :disabled="disabled"
             aria-label="席位角色名称" />
-          <button
-            v-if="seats.length > 2"
-            type="button"
-            class="removeSeatBtn"
-            :disabled="disabled"
-            :aria-label="`移除席位 ${seat.roleName}`"
-            @click="removeSeat(idx)">
-            <icon-x :size="13" aria-hidden="true" />
-          </button>
+          <div class="cellPick cellModel">
+            <selectBox
+              :modelValue="seat.modelId"
+              size="small"
+              filterable
+              class="modelPick"
+              placeholder="选择模型"
+              ariaLabel="选择席位模型"
+              :disabled="disabled"
+              @change="updateSeatModel(idx, String($event))">
+              <template #prefix>
+                <modelIcon v-if="seat.modelId" :model="seat.modelId" :size="14" />
+              </template>
+              <selectOption
+                v-for="m in availableModels"
+                :key="m.id"
+                :label="m.label"
+                :value="m.id" />
+            </selectBox>
+          </div>
+          <div class="cellPick cellThinking">
+            <selectBox
+              :modelValue="seat.thinkingLevel"
+              size="small"
+              class="thinkingPick"
+              ariaLabel="选择席位思考强度"
+              :disabled="disabled"
+              @change="seat.thinkingLevel = String($event) as ThinkingLevel">
+              <selectOption
+                v-for="lvl in thinkingOptionsFor(seat.modelId)"
+                :key="lvl"
+                :label="thinkingLevelLabels[lvl]"
+                :value="lvl" />
+            </selectBox>
+          </div>
+          <div class="cellRemove">
+            <button
+              v-if="seats.length > 2"
+              type="button"
+              class="removeSeatBtn"
+              :disabled="disabled"
+              :aria-label="`移除席位 ${seat.roleName || idx + 1}`"
+              title="移除此席位"
+              @click="removeSeat(idx)">
+              <icon-x :size="13" aria-hidden="true" />
+            </button>
+          </div>
         </div>
+      </transition-group>
 
-        <div class="seatSelectors">
-          <selectBox
-            :modelValue="seat.modelId"
-            size="small"
-            filterable
-            class="modelPick"
-            placeholder="选择异构模型"
-            ariaLabel="选择席位模型"
-            :disabled="disabled"
-            @change="updateSeatModel(idx, String($event))">
-            <template #prefix>
-              <modelIcon v-if="seat.modelId" :model="seat.modelId" :size="14" />
-            </template>
-            <selectOption
-              v-for="m in availableModels"
-              :key="m.id"
-              :label="m.label"
-              :value="m.id" />
-          </selectBox>
-
-          <selectBox
-            :modelValue="seat.thinkingLevel"
-            size="small"
-            class="thinkingPick"
-            ariaLabel="选择席位思考强度"
-            :disabled="disabled"
-            @change="seat.thinkingLevel = String($event) as ThinkingLevel">
-            <selectOption
-              v-for="lvl in thinkingOptionsFor(seat.modelId)"
-              :key="lvl"
-              :label="`思考:${thinkingLevelLabels[lvl]}`"
-              :value="lvl" />
-          </selectBox>
-        </div>
-      </div>
-
-      <!-- 添加席位按钮 (上限 4 席) -->
-      <button
-        v-if="seats.length < 4"
-        type="button"
-        class="addSeatCard"
-        :disabled="disabled"
-        @click="addSeat">
-        <icon-plus :size="16" aria-hidden="true" />
-        <span>添加研讨席位 ({{ seats.length }}/4)</span>
-      </button>
-
-      <!-- 主持收束席位 -->
-      <div class="seatCard moderatorCard">
-        <div class="seatCardHead">
-          <span class="moderatorBadge">
-            <icon-gavel :size="12" aria-hidden="true" />
-            <span>主持收束席位</span>
-          </span>
-          <span class="moderatorNote">负责综合盲答与表决</span>
-        </div>
-        <div class="seatSelectors">
+      <div class="seatRow moderatorRow">
+        <icon-gavel :size="14" class="moderatorIcon" aria-hidden="true" />
+        <span class="moderatorRoleLabel">主持收束</span>
+        <div class="cellPick cellModel">
           <selectBox
             :modelValue="moderator.modelId"
             size="small"
@@ -162,6 +180,8 @@
               :label="m.label"
               :value="m.id" />
           </selectBox>
+        </div>
+        <div class="cellPick cellThinking">
           <selectBox
             :modelValue="moderator.thinkingLevel"
             size="small"
@@ -172,29 +192,54 @@
             <selectOption
               v-for="lvl in thinkingOptionsFor(moderator.modelId)"
               :key="lvl"
-              :label="`思考:${thinkingLevelLabels[lvl]}`"
+              :label="thinkingLevelLabels[lvl]"
               :value="lvl" />
           </selectBox>
         </div>
+        <div class="cellRemove" />
       </div>
     </div>
+
+    <footer class="configFooter">
+      <button
+        v-if="seats.length < 4"
+        type="button"
+        class="addSeatBtn"
+        :disabled="disabled"
+        @click="addSeat">
+        <icon-plus :size="13" aria-hidden="true" />
+        <span>添加席位 ({{ seats.length }}/4)</span>
+      </button>
+      <span v-else class="seatCapHint tabularNums">已满 4 个研讨席位</span>
+
+      <label class="reviewSwitchLabel">
+        <input v-model="enablePeerReview" type="checkbox" class="nativeToggle" :disabled="disabled" />
+        <span class="toggleTrack" aria-hidden="true"><span class="toggleThumb" /></span>
+        <span>匿名互评表决</span>
+      </label>
+    </footer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { IconAlertTriangle, IconChevronDown, IconGavel, IconPlus, IconX } from "@tabler/icons-vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconX } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
 import { useScienceHost } from "../../host";
 import {
+  loadCustomRoundtablePresets,
+  maxCustomRoundtablePresets,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
+  resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
   roundtablePresets,
   roundtableSeatColorIndex,
+  saveCustomRoundtablePresets,
   thinkingLevelLabels,
+  type CustomRoundtablePreset,
   type RoundtablePreset,
 } from "../../presets";
 
@@ -203,16 +248,53 @@ const {
   defaultModelId,
   defaultThinkingLevel,
   toast,
+  confirmDialog,
   components: { selectBox, selectOption },
 } = useScienceHost();
 
 defineProps<{ disabled?: boolean }>();
 
+const emit = defineEmits<{ collapse: [] }>();
+
 const seats = defineModel<RoundtableSeatConfig[]>("seats", { required: true });
 const moderator = defineModel<RoundtableModeratorConfig>("moderator", { required: true });
 const enablePeerReview = defineModel<boolean>("enablePeerReview", { default: true });
+const presetLabel = defineModel<string>("presetLabel", { default: roundtablePresets[0]!.label });
 
-const expanded = ref(false);
+const customPresets = ref<CustomRoundtablePreset[]>(loadCustomRoundtablePresets());
+const saveOpen = ref(false);
+const saveNameDraft = ref("");
+const saveNameInputRef = ref<HTMLInputElement>();
+const lastCustomPresetName = ref("");
+
+function configSignature(
+  seatList: readonly RoundtableSeatConfig[],
+  mod: RoundtableModeratorConfig,
+  peerReview: boolean,
+): string {
+  return JSON.stringify({
+    seats: seatList.map(s => [s.roleName.trim(), s.modelId, s.thinkingLevel]),
+    moderator: [mod.modelId, mod.thinkingLevel],
+    enablePeerReview: peerReview,
+  });
+}
+
+const appliedPresetId = ref(roundtablePresets[0]!.id);
+const appliedPresetLabel = ref(roundtablePresets[0]!.label);
+const appliedSignature = ref(configSignature(seats.value, moderator.value, enablePeerReview.value));
+
+const currentSignature = computed(() => configSignature(seats.value, moderator.value, enablePeerReview.value));
+const activePresetId = computed(() =>
+  appliedPresetId.value && currentSignature.value === appliedSignature.value ? appliedPresetId.value : "",
+);
+
+watch(
+  activePresetId,
+  id => {
+    presetLabel.value = id ? appliedPresetLabel.value : "自定义圆桌";
+  },
+  { immediate: true },
+);
 
 const hasDuplicateModels = computed(() => {
   const chosen = seats.value.map(s => s.modelId).filter(Boolean);
@@ -221,10 +303,6 @@ const hasDuplicateModels = computed(() => {
 
 function findModel(modelId: string) {
   return availableModels.value.find(item => item.id === modelId);
-}
-
-function modelDisplayLabel(modelId: string): string {
-  return findModel(modelId)?.label || modelId || "未选择模型";
 }
 
 function thinkingOptionsFor(modelId: string) {
@@ -247,16 +325,127 @@ function updateModeratorModel(modelId: string) {
   );
 }
 
-function applyPreset(preset: RoundtablePreset) {
+function markApplied(id: string, label: string, nextSeats: RoundtableSeatConfig[], nextMod: RoundtableModeratorConfig, nextPeer: boolean) {
+  appliedPresetId.value = id;
+  appliedPresetLabel.value = label;
+  appliedSignature.value = configSignature(nextSeats, nextMod, nextPeer);
+  presetLabel.value = label;
+}
+
+function applyBuiltInPreset(preset: RoundtablePreset) {
   const result = pickDistinctModelsForPreset(preset, availableModels.value, defaultModelId.value, defaultThinkingLevel.value);
   seats.value = result.seats;
   moderator.value = result.moderator;
   enablePeerReview.value = result.enablePeerReview;
+  markApplied(preset.id, preset.label, result.seats, result.moderator, result.enablePeerReview);
   if (result.hasDuplicateModels) {
-    toast.warning(`已套用「${preset.label}」，但当前可用模型少于席位数，请补充或切换不同模型以防同质化`);
-  } else {
-    toast.success(`已套用「${preset.label}」`);
+    toast.warning(`已套用「${preset.label}」，可用模型少于席位数，请手动调整防同质化`);
   }
+}
+
+function applyCustomPreset(preset: CustomRoundtablePreset) {
+  const result = resolveCustomRoundtablePreset(preset, availableModels.value, defaultModelId.value, defaultThinkingLevel.value);
+  seats.value = result.seats;
+  moderator.value = result.moderator;
+  enablePeerReview.value = result.enablePeerReview;
+  lastCustomPresetName.value = preset.label;
+  markApplied(preset.id, preset.label, result.seats, result.moderator, result.enablePeerReview);
+  if (result.hasFallbackModels) {
+    toast.warning(`已套用「${preset.label}」，部分原模型已不可用并自动回退`);
+  } else if (result.hasDuplicateModels) {
+    toast.warning(`已套用「${preset.label}」（含重复模型）`);
+  }
+}
+
+async function toggleSaveBar() {
+  if (saveOpen.value) {
+    saveOpen.value = false;
+    return;
+  }
+  const activeCustom = customPresets.value.find(item => item.id === activePresetId.value);
+  saveNameDraft.value = activeCustom?.label || lastCustomPresetName.value || "";
+  saveOpen.value = true;
+  await nextTick();
+  saveNameInputRef.value?.focus();
+  saveNameInputRef.value?.select();
+}
+
+function confirmSavePreset() {
+  const name = saveNameDraft.value.trim();
+  if (!name) return;
+  if (roundtablePresets.some(p => p.label.toLowerCase() === name.toLowerCase())) {
+    toast.warning("该名称与内置预设冲突，请换一个自定义名称");
+    return;
+  }
+
+  const nextSeats = seats.value.map((s, idx) => ({
+    roleName: s.roleName.trim() || `席位${idx + 1}`,
+    modelId: s.modelId,
+    thinkingLevel: s.thinkingLevel,
+  }));
+  const nextMod = {
+    modelId: moderator.value.modelId,
+    thinkingLevel: moderator.value.thinkingLevel,
+  };
+
+  const existingIdx = customPresets.value.findIndex(p => p.label.toLowerCase() === name.toLowerCase());
+  const nextList = [...customPresets.value];
+  let savedPreset: CustomRoundtablePreset;
+  if (existingIdx >= 0) {
+    savedPreset = {
+      ...nextList[existingIdx]!,
+      label: name,
+      enablePeerReview: enablePeerReview.value,
+      seats: nextSeats,
+      moderator: nextMod,
+      updatedAt: Date.now(),
+    };
+    nextList[existingIdx] = savedPreset;
+  } else {
+    if (nextList.length >= maxCustomRoundtablePresets) {
+      toast.warning(`最多可保存 ${maxCustomRoundtablePresets} 个自定义预设，请先删除不常用的预设`);
+      return;
+    }
+    savedPreset = {
+      id: `custom-${Date.now().toString(36)}`,
+      label: name,
+      enablePeerReview: enablePeerReview.value,
+      seats: nextSeats,
+      moderator: nextMod,
+      updatedAt: Date.now(),
+    };
+    nextList.push(savedPreset);
+  }
+
+  customPresets.value = nextList;
+  saveCustomRoundtablePresets(nextList);
+  lastCustomPresetName.value = savedPreset.label;
+  markApplied(savedPreset.id, savedPreset.label, seats.value, moderator.value, enablePeerReview.value);
+  saveOpen.value = false;
+  toast.success(existingIdx >= 0 ? `已更新预设「${savedPreset.label}」` : `已保存预设「${savedPreset.label}」`);
+}
+
+async function removeCustomPreset(preset: CustomRoundtablePreset) {
+  const confirmed = await confirmDialog
+    .confirm(`确认删除自定义圆桌预设「${preset.label}」？`, "删除预设", {
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+      type: "warning",
+    })
+    .then(() => true)
+    .catch(() => false);
+  if (!confirmed) return;
+
+  const nextList = customPresets.value.filter(item => item.id !== preset.id);
+  customPresets.value = nextList;
+  saveCustomRoundtablePresets(nextList);
+  if (appliedPresetId.value === preset.id) {
+    appliedPresetId.value = "";
+    appliedPresetLabel.value = "";
+    appliedSignature.value = "";
+    presetLabel.value = "自定义圆桌";
+  }
+  toast.success(`已删除预设「${preset.label}」`);
 }
 
 function addSeat() {
@@ -282,102 +471,123 @@ function removeSeat(index: number) {
 
 <style scoped lang="scss">
 .seatConfigBar {
+  container-type: inline-size;
+  container-name: seatConfig;
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace6);
-  padding: var(--uiSpace8) var(--uiSpace12);
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
-  .presetRow {
+  .configHeader {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--uiSpace6);
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    min-width: 0;
 
-    .barLabel {
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontCaption);
-      font-weight: 500;
-    }
-
-    .presetButtons {
+    .presetScroll {
       display: flex;
-      flex-wrap: wrap;
+      align-items: center;
       gap: var(--uiSpace4);
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
 
-      .presetBtn {
+      &::-webkit-scrollbar { display: none; }
+
+      .presetPill,
+      .customPresetPill {
+        flex-shrink: 0;
         height: 24px;
-        padding: 0 var(--uiSpace8);
-        border: 0;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
+        background: var(--uiFillSubtle);
         color: var(--uiTextSecondary);
         font-size: var(--uiFontCaption);
         font-weight: 500;
-        cursor: pointer;
+        user-select: none;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      }
 
-        &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      .presetPill {
+        padding: 0 var(--uiSpace10);
+        border: 0;
+        cursor: pointer;
+        white-space: nowrap;
+
+        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:active:not(:disabled) { transform: scale(0.96); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
+        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
+      }
+
+      .customPresetPill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0 var(--uiSpace4) 0 var(--uiSpace10);
+        gap: var(--uiSpace2);
+
+        &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &.active {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-weight: 600;
+        }
+
+        .customPresetApply {
+          padding: 0;
+          border: 0;
+          background: transparent;
+          color: inherit;
+          font: inherit;
+          cursor: pointer;
+          white-space: nowrap;
+
+          &:focus-visible { outline: none; text-decoration: underline; }
+          &:disabled { opacity: 0.4; cursor: not-allowed; }
+        }
+
+        .customPresetRemove {
+          display: inline-grid;
+          place-items: center;
+          width: 16px;
+          height: 16px;
+          padding: 0;
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextTertiary);
+          cursor: pointer;
+          opacity: 0.7;
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover:not(:disabled) {
+            opacity: 1;
+            background: var(--uiDangerTint);
+            color: var(--uiDangerText);
+          }
+          &:focus-visible {
+            opacity: 1;
+            outline: none;
+            background: var(--uiDangerTintHover);
+            color: var(--uiDangerText);
+          }
+          &:disabled { opacity: 0.35; cursor: not-allowed; }
+        }
       }
     }
 
-    .barRightControls {
+    .headerActions {
       display: flex;
       align-items: center;
-      gap: var(--uiSpace8);
-      margin-left: auto;
+      gap: var(--uiSpace4);
+      flex-shrink: 0;
 
-      .reviewSwitchLabel {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontCaption);
-        cursor: pointer;
-        user-select: none;
-
-        .nativeToggle {
-          position: absolute;
-          opacity: 0;
-          width: 1px;
-          height: 1px;
-
-          &:focus-visible + .toggleTrack {
-            background: var(--uiBrandTintStrong);
-          }
-
-          &:checked + .toggleTrack {
-            background: var(--uiBrand);
-            box-shadow: none;
-            .toggleThumb { transform: translateX(11px); background: var(--uiTextOnBrand); }
-          }
-        }
-
-        .toggleTrack {
-          display: inline-flex;
-          align-items: center;
-          width: 28px;
-          height: 16px;
-          padding: 2px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiFillStrong);
-          box-shadow: inset 0 0 0 1px var(--uiBorderControl);
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
-
-          .toggleThumb {
-            width: 12px;
-            height: 12px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBorderControl);
-            transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-          }
-        }
-      }
-
-      .toggleExpandBtn {
+      .headerActionBtn {
         display: inline-flex;
         align-items: center;
         gap: var(--uiSpace4);
@@ -385,20 +595,85 @@ function removeSeat(index: number) {
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBgElevated);
-        color: var(--uiTextPrimary);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextSecondary);
         font-size: var(--uiFontCaption);
         font-weight: 500;
+        white-space: nowrap;
         cursor: pointer;
+        user-select: none;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationFast) var(--uiEaseStandard);
 
-        &:hover { background: var(--uiFillDefault); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-
-        .chevronIcon {
-          transition: transform var(--uiDurationFast) var(--uiEaseStandard);
-          &.open { transform: rotate(180deg); }
-        }
+        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:active:not(:disabled) { transform: scale(0.96); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:disabled { opacity: 0.4; cursor: not-allowed; }
+        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
       }
+    }
+  }
+
+  .savePresetBar {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace6);
+    border-radius: var(--uiRadiusControl);
+    background: var(--uiFillSubtle);
+
+    .saveNameInput {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 28px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      font-family: inherit;
+      font-size: var(--uiFontCaption);
+      caret-color: var(--uiBrand);
+
+      &::placeholder { color: var(--uiTextTertiary); }
+      &:focus {
+        outline: none;
+        background: var(--uiInputFocusBg);
+        box-shadow: var(--uiInputFocusShadow);
+      }
+    }
+
+    .saveConfirmBtn,
+    .saveCancelBtn {
+      flex-shrink: 0;
+      height: 26px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .saveConfirmBtn {
+      background: var(--uiInkFill);
+      color: var(--uiTextOnInk);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+      &:active:not(:disabled) { transform: scale(0.96); }
+      &:focus-visible { outline: none; background: var(--uiInkFillPressed); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
+    }
+
+    .saveCancelBtn {
+      background: transparent;
+      color: var(--uiTextSecondary);
+
+      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFillStrong); }
     }
   }
 
@@ -415,114 +690,108 @@ function removeSeat(index: number) {
     .warnIcon { flex-shrink: 0; color: var(--uiWarningIcon); }
   }
 
-  .compactSummaryRow {
+  .seatTable {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: var(--uiSpace6);
 
-    .summaryChip {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-      padding: var(--uiSpace2) var(--uiSpace8);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBgNode);
-      font-size: var(--uiFontCaption);
-      line-height: var(--uiLineCaption);
+    .seatRowsList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace6);
+    }
 
-      &.moderator {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-      }
+    .seatTableHeader,
+    .seatRow {
+      display: grid;
+      grid-template-columns: 18px minmax(88px, 116px) minmax(0, 1fr) 84px 24px;
+      align-items: center;
+      gap: var(--uiSpace6);
+    }
+
+    .seatTableHeader {
+      padding: 0 2px;
+      color: var(--uiTextTertiary);
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 500;
+      user-select: none;
+    }
+
+    .seatRow {
+      min-width: 0;
 
       .seatDot {
-        width: 7px;
-        height: 7px;
+        justify-self: center;
+        width: 8px;
+        height: 8px;
         border-radius: var(--uiRadiusFull);
       }
 
-      .chipRole { font-weight: 600; }
-      .chipModel { color: var(--uiTextSecondary); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .chipThinking { color: var(--uiTextTertiary); }
-    }
-  }
-
-  .expandedSeatGrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--uiSpace12);
-    margin-top: var(--uiSpace4);
-
-    .seatCard {
-      display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace8);
-      padding: var(--uiSpace12);
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-
-      &.moderatorCard {
-        background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      .moderatorIcon {
+        justify-self: center;
+        color: var(--uiBrandText);
       }
 
-      .seatCardHead {
-        display: flex;
+      .roleNameInput {
+        width: 100%;
+        min-width: 0;
+        height: 28px;
+        padding: 0 var(--uiSpace8);
+        box-sizing: border-box;
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        caret-color: var(--uiBrand);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) { background: var(--uiFillDefault); }
+        &:focus {
+          outline: none;
+          background: var(--uiInputFocusBg);
+          box-shadow: var(--uiInputFocusShadow);
+        }
+        &:disabled { opacity: 0.5; cursor: not-allowed; }
+      }
+
+      .moderatorRoleLabel {
+        display: inline-flex;
         align-items: center;
-        gap: var(--uiSpace6);
+        height: 28px;
+        padding: 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+        font-size: var(--uiFontCaption);
+        font-weight: 600;
+        white-space: nowrap;
+        user-select: none;
+      }
 
-        .seatColorTag,
-        .moderatorBadge {
-          display: inline-flex;
-          align-items: center;
-          gap: var(--uiSpace4);
-          flex-shrink: 0;
-          padding: 0 var(--uiSpace8);
-          height: 20px;
-          border-radius: var(--uiRadiusFull);
-          font-size: var(--uiFontCaption);
-          font-weight: 600;
-          font-variant-numeric: tabular-nums;
+      .cellPick {
+        min-width: 0;
+
+        :deep(.selectTrigger),
+        :deep(.modelPick),
+        :deep(.thinkingPick) {
+          width: 100%;
         }
+      }
 
-        .moderatorBadge {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-        }
-
-        .moderatorNote {
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontCaption);
-        }
-
-        .roleNameInput {
-          flex: 1;
-          min-width: 0;
-          height: 24px;
-          padding: 0 var(--uiSpace8);
-          border: 0;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiFillDefault);
-          color: var(--uiTextPrimary);
-          font-size: var(--uiFontCaption);
-          font-weight: 600;
-          caret-color: var(--uiBrand);
-          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-
-          &:hover:not(:disabled) { background: var(--uiFillStrong); }
-          &:focus {
-            outline: none;
-            background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-          }
-        }
+      .cellRemove {
+        display: flex;
+        justify-content: center;
+        width: 24px;
 
         .removeSeatBtn {
           display: inline-grid;
           place-items: center;
-          width: 20px;
-          height: 20px;
+          width: 22px;
+          height: 22px;
           padding: 0;
           border: 0;
           border-radius: var(--uiRadiusFull);
@@ -532,34 +801,152 @@ function removeSeat(index: number) {
 
           &:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerText); }
           &:focus-visible { outline: none; background: var(--uiDangerTintHover); color: var(--uiDangerText); }
+          &:disabled { opacity: 0.4; cursor: not-allowed; }
+        }
+      }
+    }
+  }
+
+  .configFooter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    padding-top: var(--uiSpace2);
+
+    .addSeatBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 24px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.96); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
+    }
+
+    .seatCapHint {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      user-select: none;
+    }
+
+    .reviewSwitchLabel {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      margin-left: auto;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      cursor: pointer;
+      user-select: none;
+
+      .nativeToggle {
+        position: absolute;
+        opacity: 0;
+        width: 1px;
+        height: 1px;
+
+        &:focus-visible + .toggleTrack {
+          background: var(--uiBrandTintStrong);
+        }
+
+        &:checked + .toggleTrack {
+          background: var(--uiBrand);
+          box-shadow: none;
+          .toggleThumb { transform: translateX(11px); background: var(--uiTextOnBrand); }
         }
       }
 
-      .seatSelectors {
-        display: grid;
-        grid-template-columns: 1fr 96px;
-        gap: var(--uiSpace6);
+      .toggleTrack {
+        display: inline-flex;
+        align-items: center;
+        width: 28px;
+        height: 16px;
+        padding: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillStrong);
+        box-shadow: inset 0 0 0 1px var(--uiBorderControl);
+        transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+
+        .toggleThumb {
+          width: 12px;
+          height: 12px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBorderControl);
+          transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+        }
       }
     }
+  }
 
-    .addSeatCard {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: var(--uiSpace6);
-      min-height: 70px;
-      border: 0;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillDefault);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontLabel);
-      font-weight: 500;
-      cursor: pointer;
+  @container seatConfig (max-width: 480px) {
+    .seatTable {
+      .seatTableHeader {
+        display: none;
+      }
 
-      &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-      &:disabled { opacity: 0.4; cursor: not-allowed; }
+      .seatRow {
+        grid-template-columns: 18px minmax(0, 1fr) 82px 24px;
+        grid-template-rows: auto auto;
+        gap: var(--uiSpace4) var(--uiSpace6);
+        padding: var(--uiSpace6);
+        border-radius: var(--uiRadiusControl);
+        background: var(--uiFillSubtle);
+
+        .seatDot,
+        .moderatorIcon {
+          grid-column: 1;
+          grid-row: 1;
+        }
+
+        .roleNameInput,
+        .moderatorRoleLabel {
+          grid-column: 2 / 4;
+          grid-row: 1;
+        }
+
+        .cellRemove {
+          grid-column: 4;
+          grid-row: 1;
+        }
+
+        .cellModel {
+          grid-column: 1 / 3;
+          grid-row: 2;
+        }
+
+        .cellThinking {
+          grid-column: 3 / 5;
+          grid-row: 2;
+        }
+      }
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seatConfigBar .configHeader .presetScroll .presetPill,
+  .seatConfigBar .configHeader .headerActions .headerActionBtn,
+  .seatConfigBar .savePresetBar .saveConfirmBtn,
+  .seatConfigBar .configFooter .addSeatBtn,
+  .seatConfigBar .configFooter .reviewSwitchLabel .toggleTrack .toggleThumb {
+    transition: none;
   }
 }
 </style>

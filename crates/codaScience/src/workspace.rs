@@ -180,16 +180,33 @@ pub fn nowIsoUtc() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub fn sha256Hex(bytes: &[u8]) -> String {
+pub fn sha256Bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let digest = hasher.finalize();
+    hasher.finalize().into()
+}
+
+pub fn sha256Hex(bytes: &[u8]) -> String {
+    let digest = sha256Bytes(bytes);
     let mut out = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+
+pub fn decodeSha256Hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (idx, chunk) in pairs.iter().enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
 }
 
 pub fn isSymlinkMeta(meta: &fs::Metadata) -> bool {
@@ -400,6 +417,42 @@ pub fn sanitizeSlug(input: &str, fallback: &str, maxLen: usize) -> String {
     } else {
         result
     }
+}
+
+pub const manuscriptDirectTextExts: &[&str] = &[
+    "md", "markdown", "mdx", "txt", "text", "tex", "latex", "rst", "adoc", "asciidoc", "org",
+];
+
+pub const manuscriptNativeRichExts: &[&str] = &[
+    "docx", "docm", "odt", "rtf", "html", "htm", "xhtml", "doc",
+];
+
+pub const manuscriptReadOnlyExts: &[&str] = &[
+    "pdf", "epub", "ppt", "pps", "pot", "pptx", "pptm", "ppsx", "ppsm", "xls", "xlsx", "xlsm",
+    "xlsb", "ods", "odp", "csv", "tsv",
+];
+
+pub fn isDirectTextManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    manuscriptDirectTextExts.contains(&lower.as_str())
+}
+
+pub fn isNativeRichManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    manuscriptNativeRichExts.contains(&lower.as_str())
+}
+
+pub fn isDirectlyEditableManuscriptExtension(ext: &str) -> bool {
+    isDirectTextManuscriptExtension(ext) || isNativeRichManuscriptExtension(ext)
+}
+
+pub fn isConvertibleManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    isNativeRichManuscriptExtension(&lower) || manuscriptReadOnlyExts.contains(&lower.as_str())
+}
+
+pub fn isSupportedManuscriptExtension(ext: &str) -> bool {
+    isDirectTextManuscriptExtension(ext) || isConvertibleManuscriptExtension(ext)
 }
 
 pub fn validateSlug(slug: &str, label: &str) -> ScienceResult<()> {
@@ -884,6 +937,7 @@ pub fn createScienceProject(
             ".coda/sessions",
             ".coda/science",
             ".coda/science/ocrCache",
+            ".coda/science/suggestions",
         ],
     )?;
 
@@ -1213,7 +1267,7 @@ fn inspectScienceProject(
     let paperCount = countSubdirManifests(&dir.join("literature"), "meta.json");
     let knowledgeCount = countExtFiles(&dir.join("knowledge"), &["md"]);
     let figureCount = countSubdirManifests(&dir.join("figures"), "manifest.json");
-    let manuscriptCount = countExtFiles(&dir.join("manuscript"), &["md", "tex"]);
+    let manuscriptCount = countSupportedManuscriptFiles(&dir.join("manuscript"));
 
     let mut latestMtime: Option<SystemTime> = None;
     for rel in [".coda.json", "literature", "knowledge", "figures", "manuscript"] {
@@ -1310,6 +1364,30 @@ fn countExtFiles(dir: &Path, extensions: &[&str]) -> usize {
     count
 }
 
+fn countSupportedManuscriptFiles(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if isSymlinkMeta(&meta) || !meta.is_file() {
+            continue;
+        }
+        let extOk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(isSupportedManuscriptExtension);
+        if extOk {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub fn readPaperMeta(workspace: &Path, paperSlug: &str) -> ScienceResult<PaperMeta> {
     validateSlug(paperSlug, "paperSlug")?;
     let rel = format!("literature/{paperSlug}/meta.json");
@@ -1385,17 +1463,27 @@ pub fn listMarkdownEntries(workspace: &Path, folder: &str) -> ScienceResult<Vec<
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let isMd = path
+        let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("tex"));
-        if !isMd {
+            .unwrap_or("");
+        let supported = if folder == "manuscript" {
+            isSupportedManuscriptExtension(ext)
+        } else {
+            ext.eq_ignore_ascii_case("md")
+        };
+        if !supported {
             continue;
         }
         let relPath = format!("{folder}/{name}");
-        let title = readWorkspaceText(&root, &relPath, 1024 * 1024)
-            .ok()
-            .and_then(|text| extractMarkdownTitle(&text));
+        let isDirectText = folder != "manuscript" || isDirectTextManuscriptExtension(ext);
+        let title = if isDirectText {
+            readWorkspaceText(&root, &relPath, 1024 * 1024)
+                .ok()
+                .and_then(|text| extractMarkdownTitle(&text))
+        } else {
+            None
+        };
         let modifiedAt = meta
             .modified()
             .map(systemTimeToIso)

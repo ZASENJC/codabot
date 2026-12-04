@@ -1,5 +1,32 @@
 <template>
   <article class="roundtableTurn" :aria-label="`异构圆桌回合 ${turn.roundId}`">
+    <div v-if="quotes?.length" class="roundtableBoundQuotes" aria-label="本轮圆桌绑定的引用与评论">
+      <span class="boundHeader">
+        <icon-link :size="12" aria-hidden="true" />
+        <span>圆桌绑定引用 ({{ quotes.length }})</span>
+      </span>
+      <div class="boundQuoteList">
+        <button
+          v-for="(q, qIdx) in quotes"
+          :key="q.id || qIdx"
+          type="button"
+          class="boundQuoteCard"
+          :title="formatQuoteTooltip(q)"
+          @click="emit('openQuote', q)">
+          <div class="boundCardTop">
+            <span v-if="quotes.length > 1" class="pillIdx tabularNums">#{{ qIdx + 1 }}</span>
+            <span class="pillSource">{{ quoteShortBadge(q) }}</span>
+            <span class="pillExcerpt">{{ plainSnippet(q.text, 48) }}</span>
+            <icon-arrow-up-right :size="11" class="pillArrow" aria-hidden="true" />
+          </div>
+          <div v-if="q.comment" class="boundCardComment">
+            <icon-corner-down-right :size="12" class="commentArrow" aria-hidden="true" />
+            <span class="commentText">{{ q.comment }}</span>
+          </div>
+        </button>
+      </div>
+    </div>
+
     <!-- 阶段一：并发独立盲答（默认折叠为精简卡片，点击通过弹窗查看完整回复） -->
     <section class="stageSection" aria-label="阶段一：并发独立盲答">
       <header class="stageHeader">
@@ -88,7 +115,8 @@
     </section>
 
     <!-- 阶段二：匿名交叉评议与表决（默认折叠行，点击通过弹窗查看完整评议） -->
-    <section v-if="turn.enablePeerReview && hasReviewPhase" class="stageSection" aria-label="阶段二：匿名交叉评议与表决">
+    <transition name="sciPanel">
+      <section v-if="turn.enablePeerReview && hasReviewPhase" class="stageSection" aria-label="阶段二：匿名交叉评议与表决">
       <header class="stageHeader">
         <span class="stageIndex">阶段 2</span>
         <h4 class="stageTitle">匿名交叉评议与表决</h4>
@@ -171,30 +199,52 @@
           <span class="pulseLabel">各席位正在交叉盲评与表决…</span>
         </div>
       </div>
-    </section>
+      </section>
+    </transition>
 
     <!-- 中途插话轨迹 -->
     <div v-if="turn.steers.length" class="steerTimeline" aria-label="回合中途插话记录">
       <div v-for="steer in turn.steers" :key="steer.id" class="steerPill">
-        <icon-message-forward :size="13" aria-hidden="true" />
-        <span class="steerKind">{{ steer.targetSeatName ? `定向插话 @${steer.targetSeatName}` : "全局插话" }}：</span>
-        <span class="steerText">{{ steerParts(steer.content).text }}</span>
-        <span v-if="steerParts(steer.content).quote" class="steerQuote" :title="steerParts(steer.content).quote">
-          {{ steerParts(steer.content).quote }}
-        </span>
+        <div class="steerMainRow">
+          <icon-message-forward :size="13" aria-hidden="true" />
+          <span class="steerKind">{{ steer.targetSeatName ? `定向插话 @${steer.targetSeatName}` : "全局插话" }}：</span>
+          <span v-if="steerParts(steer.content, steer.quotes?.length).text" class="steerText">
+            {{ steerParts(steer.content, steer.quotes?.length).text }}
+          </span>
+          <span
+            v-if="!steer.quotes?.length && steerParts(steer.content).quote"
+            class="steerQuote"
+            :title="steerParts(steer.content).quote">
+            {{ steerParts(steer.content).quote }}
+          </span>
+        </div>
+        <div v-if="steer.quotes?.length" class="steerQuotes">
+          <button
+            v-for="(q, qIdx) in steer.quotes"
+            :key="q.id || qIdx"
+            type="button"
+            class="steerQuoteChip"
+            :title="formatQuoteTooltip(q)"
+            @click="emit('openQuote', q)">
+            <span v-if="steer.quotes.length > 1" class="pillIdx tabularNums">#{{ qIdx + 1 }}</span>
+            <span class="pillSource">{{ quoteShortBadge(q) }}</span>
+            <span v-if="q.comment" class="steerQuoteComment">· {{ plainSnippet(q.comment, 36) }}</span>
+          </button>
+        </div>
       </div>
     </div>
 
     <!-- 阶段三：主持结构化收束卡片（默认折叠为摘要卡，点击弹窗查看完整收束） -->
-    <section
-      v-if="hasSynthesisPhase"
-      class="synthesisCard clickableCard"
-      role="button"
-      tabindex="0"
-      aria-label="弹窗查看主持结构化收束全文"
-      @click="openModal({ kind: 'synthesis' })"
-      @keydown.enter.prevent="openModal({ kind: 'synthesis' })"
-      @keydown.space.prevent="openModal({ kind: 'synthesis' })">
+    <transition name="sciPanel">
+      <section
+        v-if="hasSynthesisPhase"
+        class="synthesisCard clickableCard"
+        role="button"
+        tabindex="0"
+        aria-label="弹窗查看主持结构化收束全文"
+        @click="openModal({ kind: 'synthesis' })"
+        @keydown.enter.prevent="openModal({ kind: 'synthesis' })"
+        @keydown.space.prevent="openModal({ kind: 'synthesis' })">
       <header class="synthesisHeader">
         <div class="synthesisTitleCol">
           <div class="modIdentity">
@@ -206,15 +256,27 @@
           <h4 class="synthesisTitle">主持结构化收束</h4>
         </div>
 
-        <actionButton
-          v-if="turn.moderator.content || turn.moderator.consensus?.length"
-          variant="ink"
-          size="compact"
-          compactTouch
-          @click.stop="saveSynthesisCard">
-          <icon-bookmark-plus :size="13" aria-hidden="true" />
-          <span>沉淀为知识卡</span>
-        </actionButton>
+        <div class="synthesisHeadActions">
+          <actionButton
+            v-if="turn.status === 'done' && (turn.moderator.content || turn.moderator.consensus?.length)"
+            variant="secondary"
+            size="compact"
+            compactTouch
+            @click.stop="emitConvertToSuggestions">
+            <icon-git-compare :size="13" aria-hidden="true" />
+            <span>转为文稿修改建议</span>
+          </actionButton>
+
+          <actionButton
+            v-if="turn.moderator.content || turn.moderator.consensus?.length"
+            variant="ink"
+            size="compact"
+            compactTouch
+            @click.stop="saveSynthesisCard">
+            <icon-bookmark-plus :size="13" aria-hidden="true" />
+            <span>沉淀为知识卡</span>
+          </actionButton>
+        </div>
       </header>
 
       <div v-if="hasStructuredSynthesis" class="synthesisMetaPills tabularNums">
@@ -239,10 +301,12 @@
           <span>点击弹窗查看收束全文</span>
         </span>
       </div>
-    </section>
+      </section>
+    </transition>
 
     <!-- 圆桌收束后的定向 @席位续答（同样默认折叠，点击弹窗查看） -->
-    <section v-if="turn.followUps.length" class="followUpList" aria-label="定向席位续答">
+    <transition name="sciPanel">
+      <section v-if="turn.followUps.length" class="followUpList" aria-label="定向席位续答">
       <div
         v-for="fu in turn.followUps"
         :key="fu.id"
@@ -274,6 +338,20 @@
             <span>沉淀</span>
           </actionButton>
         </div>
+        <div v-if="fu.quotes?.length" class="fuBoundQuotes">
+          <button
+            v-for="(q, qIdx) in fu.quotes"
+            :key="q.id || qIdx"
+            type="button"
+            class="fuBoundPill"
+            :title="formatQuoteTooltip(q)"
+            @click.stop="emit('openQuote', q)">
+            <icon-link :size="11" aria-hidden="true" />
+            <span v-if="fu.quotes.length > 1" class="pillIdx tabularNums">#{{ qIdx + 1 }}</span>
+            <span class="pillSource">{{ quoteShortBadge(q) }}</span>
+            <span v-if="q.comment" class="fuComment">· {{ plainSnippet(q.comment, 32) }}</span>
+          </button>
+        </div>
         <p v-if="fu.content" class="cardPreviewText">{{ plainSnippet(fu.content, 160) }}</p>
         <div v-else-if="fu.status === 'streaming'" class="thinkingPulse" role="status">
           <span class="pulseCore" aria-hidden="true" />
@@ -287,7 +365,8 @@
           </span>
         </div>
       </div>
-    </section>
+      </section>
+    </transition>
 
     <div v-if="turn.status === 'cancelled'" class="roundCancelledNotice" role="status">本轮圆桌已停止</div>
     <div v-else-if="turn.error" class="seatError" role="alert">{{ turn.error }}</div>
@@ -512,6 +591,15 @@
           <span>复制</span>
         </actionButton>
         <actionButton
+          v-if="modalTarget?.kind === 'synthesis' && turn.status === 'done' && (turn.moderator.content || turn.moderator.consensus?.length)"
+          variant="secondary"
+          size="small"
+          compactTouch
+          @click="emitConvertToSuggestions">
+          <icon-git-compare :size="14" aria-hidden="true" />
+          <span>转为文稿修改建议</span>
+        </actionButton>
+        <actionButton
           v-if="canSaveFromModal"
           variant="ink"
           size="small"
@@ -534,12 +622,16 @@ import {
   IconAlertCircle,
   IconAlertTriangle,
   IconArrowsMaximize,
+  IconArrowUpRight,
   IconAtom,
   IconBookmarkPlus,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconCornerDownRight,
+  IconGitCompare,
+  IconLink,
   IconLoader2,
   IconMessageForward,
   IconX,
@@ -549,7 +641,13 @@ import { modelIcon } from "@coda/model-icons";
 import type { RoundtableSeatMeta, RoundtableSeatState, RoundtableTurnData, RoundtableVote } from "../../api";
 import { useScienceHost } from "../../host";
 import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
-import { splitTrailingQuote } from "../../quote";
+import {
+  formatQuoteTooltip,
+  quoteShortBadge,
+  splitTrailingQuote,
+  stripQuotedPromptTail,
+  type ScienceQuote,
+} from "../../quote";
 
 const {
   toast,
@@ -559,16 +657,22 @@ const {
 const props = defineProps<{
   directory: string;
   turn: RoundtableTurnData;
+  quotes?: readonly ScienceQuote[];
 }>();
 
 const emit = defineEmits<{
   mentionSeat: [seat: RoundtableSeatState];
+  openQuote: [quote: ScienceQuote];
   saveCard: [payload: {
     title: string;
     content: string;
     entryId?: string;
     seats: RoundtableSeatMeta[];
     voteSummary?: string;
+  }];
+  convertToSuggestions: [payload: {
+    synthesisContent: string;
+    entryId?: string;
   }];
 }>();
 
@@ -694,7 +798,10 @@ function saveFromModal() {
 }
 
 // 划词插话把引用拼在末尾，插话轨迹只显示问题，引用收成单行。
-function steerParts(content: string): { text: string; quote: string } {
+function steerParts(content: string, quoteCount?: number): { text: string; quote: string } {
+  if (quoteCount && quoteCount >= 1) {
+    return { text: stripQuotedPromptTail(content, quoteCount), quote: "" };
+  }
   return splitTrailingQuote(content) ?? { text: content, quote: "" };
 }
 
@@ -792,12 +899,7 @@ function voteLabel(vote: RoundtableVote): string {
   return "反对";
 }
 
-function saveSynthesisCard() {
-  const counts = voteCounts.value;
-  const voteSummary = props.turn.enablePeerReview
-    ? `赞成 ${counts.approve} / 保留 ${counts.reserve} / 反对 ${counts.reject}`
-    : "无互评表决";
-
+function buildSynthesisMarkdown(): string {
   const sections: string[] = [];
   if (props.turn.moderator.consensus?.length) {
     sections.push(`## 核心共识\n${props.turn.moderator.consensus.map(item => `- ${item}`).join("\n")}`);
@@ -815,10 +917,28 @@ function saveSynthesisCard() {
   if (props.turn.moderator.content) {
     sections.push(props.turn.moderator.content);
   }
+  return sections.join("\n\n");
+}
+
+function emitConvertToSuggestions() {
+  const synthesisContent = buildSynthesisMarkdown().trim();
+  if (!synthesisContent) return;
+  modalOpen.value = false;
+  emit("convertToSuggestions", {
+    synthesisContent,
+    entryId: props.turn.entryId,
+  });
+}
+
+function saveSynthesisCard() {
+  const counts = voteCounts.value;
+  const voteSummary = props.turn.enablePeerReview
+    ? `赞成 ${counts.approve} / 保留 ${counts.reserve} / 反对 ${counts.reject}`
+    : "无互评表决";
 
   emit("saveCard", {
     title: "圆桌收束结论卡",
-    content: sections.join("\n\n"),
+    content: buildSynthesisMarkdown(),
     entryId: props.turn.entryId,
     seats: props.turn.seats.map(s => ({
       seatId: s.seatId,
@@ -837,6 +957,132 @@ function saveSynthesisCard() {
   flex-direction: column;
   gap: var(--uiSpace24);
   width: 100%;
+
+  .roundtableBoundQuotes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    .boundHeader {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+    }
+
+    .boundQuoteList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+    }
+
+    .boundQuoteCard {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      width: 100%;
+      padding: var(--uiSpace6) var(--uiSpace8);
+      border: 0;
+      border-left: 2px solid var(--uiBrand);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontCaption);
+      text-align: left;
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover { background: var(--uiBrandTint); }
+      &:active { transform: scale(0.99); }
+
+      .boundCardTop {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        min-width: 0;
+      }
+
+      .pillIdx { flex-shrink: 0; font-weight: 600; color: var(--uiBrandText); }
+      .pillSource { flex-shrink: 0; font-weight: 500; color: var(--uiBrandText); white-space: nowrap; }
+      .pillExcerpt {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--uiTextSecondary);
+      }
+      .pillArrow { flex-shrink: 0; color: var(--uiTextTertiary); opacity: 0.75; }
+
+      .boundCardComment {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--uiSpace4);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+
+        .commentArrow {
+          flex-shrink: 0;
+          margin-top: 3px;
+          color: var(--uiBrandText);
+        }
+
+        .commentText {
+          display: -webkit-box;
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 2;
+        }
+      }
+    }
+  }
+
+  .fuBoundQuotes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace4);
+    margin-bottom: var(--uiSpace6);
+
+    .fuBoundPill {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      max-width: 100%;
+      height: 22px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiBrandText);
+      font-size: var(--uiFontCaption);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover { background: var(--uiBrandTint); }
+      &:active { transform: scale(0.97); }
+
+      .pillIdx { font-weight: 600; }
+      .pillSource { font-weight: 500; white-space: nowrap; }
+      .fuComment {
+        overflow: hidden;
+        color: var(--uiTextPrimary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
 
   .stageSection {
     display: flex;
@@ -902,10 +1148,18 @@ function saveSynthesisCard() {
 
   .clickableCard {
     cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
     &:hover {
       background: var(--uiBgElevated);
+      transform: translateY(-2px);
+    }
+
+    &:active {
+      transform: scale(0.985);
+      transition-duration: var(--uiDurationInstant);
     }
 
     &:focus-visible {
@@ -1361,14 +1615,21 @@ function saveSynthesisCard() {
 
     .steerPill {
       display: flex;
-      align-items: center;
-      gap: var(--uiSpace6);
+      flex-direction: column;
+      gap: var(--uiSpace4);
       padding: var(--uiSpace6) var(--uiSpace12);
-      border-radius: var(--uiRadiusFull);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiInfoTint);
       color: var(--uiInfoText);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
+
+      .steerMainRow {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        min-width: 0;
+      }
 
       .steerKind { font-weight: 600; flex-shrink: 0; }
       .steerText { min-width: 0; overflow-wrap: anywhere; }
@@ -1384,6 +1645,39 @@ function saveSynthesisCard() {
         opacity: 0.8;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .steerQuotes {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--uiSpace4);
+      }
+
+      .steerQuoteChip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        max-width: 100%;
+        height: 22px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontCaption);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+        &:hover { background: var(--uiBrandTint); }
+        &:active { transform: scale(0.97); }
+
+        .pillIdx { font-weight: 600; color: var(--uiBrandText); }
+        .pillSource { font-weight: 500; color: var(--uiBrandText); white-space: nowrap; }
+        .steerQuoteComment {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
       }
     }
   }
@@ -1421,6 +1715,13 @@ function saveSynthesisCard() {
           color: var(--uiTextPrimary);
           text-wrap: balance;
         }
+      }
+
+      .synthesisHeadActions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--uiSpace6);
       }
     }
 
@@ -1823,6 +2124,14 @@ function saveSynthesisCard() {
   .thinkingPulse .pulseCore::after,
   .thinkingPulse .pulseLabel {
     animation: none;
+  }
+
+  .clickableCard,
+  .seatMentionBtn,
+  .boundQuoteCard,
+  .fuBoundPill,
+  .steerQuoteChip {
+    transition: none;
   }
 
   .thinkingPulse .pulseLabel {
