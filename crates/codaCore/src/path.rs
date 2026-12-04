@@ -19,12 +19,15 @@ fn stripMatchingQuotes(raw: &str) -> &str {
     trimmed
 }
 
+fn stripAsciiPrefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = input.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &input[prefix.len()..])
+}
+
 #[cfg(windows)]
 fn normalizeWslUri(input: &str) -> Option<String> {
-    if input.len() < 6 || !input[..6].eq_ignore_ascii_case("wsl://") {
-        return None;
-    }
-    let rest = input[6..].trim_start_matches(['/', '\\']);
+    let rest = stripAsciiPrefix(input, "wsl://")?.trim_start_matches(['/', '\\']);
     if rest.is_empty() {
         return None;
     }
@@ -48,8 +51,7 @@ fn normalizeWslUri(input: &str) -> Option<String> {
 /// 在 Windows 上转换 `wsl://` 与 `//server/share` 正斜杠 UNC 路径。
 pub fn normalizeDirectoryInput(raw: &str) -> String {
     let cleaned = stripMatchingQuotes(raw);
-    if cleaned.len() >= 7
-        && cleaned[..7].eq_ignore_ascii_case("file://")
+    if stripAsciiPrefix(cleaned, "file://").is_some()
         && let Ok(parsed) = url::Url::parse(cleaned)
         && let Ok(local) = parsed.to_file_path()
     {
@@ -446,8 +448,31 @@ fn matchPrefix(a: Prefix<'_>, b: Prefix<'_>) -> Option<PrefixKindTag> {
     }
 }
 
-/// 在平台规则下剥离 `root` 前缀（Windows 折叠盘符/段大小写并将 `\\wsl$\` 与 `\\wsl.localhost\` 视为等价；
-/// macOS 折叠大小写；Linux 严格区分大小写）。
+#[cfg(windows)]
+fn samePhysicalDir(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+        return false;
+    };
+    if isSymlinkMeta(&ma) || isSymlinkMeta(&mb) || !ma.is_dir() || !mb.is_dir() {
+        return false;
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+#[cfg(target_os = "macos")]
+fn samePhysicalDir(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+        return false;
+    };
+    if isSymlinkMeta(&ma) || isSymlinkMeta(&mb) || !ma.is_dir() || !mb.is_dir() {
+        return false;
+    }
+    ma.ino() != 0 && ma.dev() == mb.dev() && ma.ino() == mb.ino()
+}
+
+/// 在平台规则下剥离 `root` 前缀：精确匹配目录段；仅当底层文件系统经真实目录身份确认
+/// 大小写别名指向同一非符号链接目录时才放行大小写差异（区分大小写的 WSL / APFS / NTFS 目录严格隔离）。
 pub fn stripLogicalPrefix(root: &Path, path: &Path) -> Option<PathBuf> {
     let sRoot = simplifyPath(root);
     let sPath = simplifyPath(path);
@@ -465,6 +490,8 @@ pub fn stripLogicalPrefix(root: &Path, path: &Path) -> Option<PathBuf> {
             return None;
         };
         let tag = matchPrefix(rp.kind(), pp.kind())?;
+        let mut rCur = PathBuf::from(Component::Prefix(rp).as_os_str());
+        let mut pCur = PathBuf::from(Component::Prefix(pp).as_os_str());
         match tag {
             PrefixKindTag::Disk | PrefixKindTag::Other => {
                 if !matches!(rComps.next(), Some(Component::RootDir))
@@ -472,6 +499,8 @@ pub fn stripLogicalPrefix(root: &Path, path: &Path) -> Option<PathBuf> {
                 {
                     return None;
                 }
+                rCur.push(Component::RootDir.as_os_str());
+                pCur.push(Component::RootDir.as_os_str());
             }
             PrefixKindTag::Unc => {
                 if matches!(rComps.peek(), Some(Component::RootDir)) {
@@ -480,13 +509,20 @@ pub fn stripLogicalPrefix(root: &Path, path: &Path) -> Option<PathBuf> {
                 if matches!(pComps.peek(), Some(Component::RootDir)) {
                     pComps.next();
                 }
+                rCur.push(Component::RootDir.as_os_str());
+                pCur.push(Component::RootDir.as_os_str());
             }
         }
         for rComp in rComps {
             let pComp = pComps.next()?;
             match (rComp, pComp) {
                 (Component::Normal(ra), Component::Normal(pa)) => {
-                    if ra.to_str()?.to_lowercase() != pa.to_str()?.to_lowercase() {
+                    rCur.push(ra);
+                    pCur.push(pa);
+                    if ra != pa
+                        && (ra.to_str()?.to_lowercase() != pa.to_str()?.to_lowercase()
+                            || !samePhysicalDir(&rCur, &pCur))
+                    {
                         return None;
                     }
                 }
@@ -502,13 +538,23 @@ pub fn stripLogicalPrefix(root: &Path, path: &Path) -> Option<PathBuf> {
 
     #[cfg(target_os = "macos")]
     {
+        let mut rCur = PathBuf::new();
+        let mut pCur = PathBuf::new();
         let mut pComps = sPath.components();
         for rComp in sRoot.components() {
             let pComp = pComps.next()?;
             match (rComp, pComp) {
-                (Component::RootDir, Component::RootDir) => {}
+                (Component::RootDir, Component::RootDir) => {
+                    rCur.push(Component::RootDir.as_os_str());
+                    pCur.push(Component::RootDir.as_os_str());
+                }
                 (Component::Normal(ra), Component::Normal(pa)) => {
-                    if ra.to_str()?.to_lowercase() != pa.to_str()?.to_lowercase() {
+                    rCur.push(ra);
+                    pCur.push(pa);
+                    if ra != pa
+                        && (ra.to_str()?.to_lowercase() != pa.to_str()?.to_lowercase()
+                            || !samePhysicalDir(&rCur, &pCur))
+                    {
                         return None;
                     }
                 }

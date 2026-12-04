@@ -3,10 +3,16 @@
 
 pub mod glob;
 pub mod queue;
+pub mod uncLock;
+#[cfg(windows)]
+mod winHandleOps;
 
 pub use queue::{
     LockKind, PathKey, WriteGuard, WriteQueue, defaultWaitTimeout, maxConcurrentReaders,
 };
+pub use uncLock::UncSqliteGuard;
+#[cfg(windows)]
+pub use uncLock::acquireUncSqliteLock;
 
 use crate::lease::Leases;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
@@ -66,6 +72,7 @@ fn installedData(
     _home: &Path,
     _xdg: Option<&Path>,
 ) -> Result<PathBuf, StorageError> {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_variables))]
     let product = crate::update::AppTarget::current()
         .map(|app| app.product())
         .unwrap_or("bot");
@@ -298,31 +305,13 @@ pub(crate) fn joinPartsToPath(base: &Path, parts: &[&str]) -> PathBuf {
     out
 }
 
-#[cfg(windows)]
-fn winDirPath(dir: &Dir, fallback: &Path) -> io::Result<PathBuf> {
-    let file = dir.try_clone()?.into_std_file();
-    match winx::file::get_file_path(&file) {
-        Ok(path) => Ok(path),
-        Err(err) if matches!(err.raw_os_error(), Some(1 | 50 | 87)) => {
-            Ok(fallback.to_path_buf())
-        }
-        Err(err) => Err(err),
-    }
-}
-
-pub(crate) fn dirEntryNames(dir: &Dir, dirPath: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+pub(crate) fn dirEntryNames(dir: &Dir) -> io::Result<Vec<std::ffi::OsString>> {
     #[cfg(windows)]
     {
-        let full = winDirPath(dir, dirPath)?;
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(full)? {
-            out.push(entry?.file_name());
-        }
-        Ok(out)
+        winHandleOps::winReadDirNames(dir)
     }
     #[cfg(not(windows))]
     {
-        let _ = dirPath;
         let mut out = Vec::new();
         for entry in dir.entries()? {
             out.push(entry?.file_name());
@@ -331,59 +320,51 @@ pub(crate) fn dirEntryNames(dir: &Dir, dirPath: &Path) -> io::Result<Vec<std::ff
     }
 }
 
-pub(crate) fn dirCreateDir(dir: &Dir, dirPath: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn dirCreateDir(dir: &Dir, name: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
-        std::fs::create_dir(winDirPath(dir, dirPath)?.join(name))
+        winHandleOps::winCreateDirAt(dir, name)
     }
     #[cfg(not(windows))]
     {
-        let _ = dirPath;
         dir.create_dir(name)
     }
 }
 
 pub(crate) fn dirRename(
     fromDir: &Dir,
-    fromPath: &Path,
     fromName: &str,
     toDir: &Dir,
-    toPath: &Path,
     toName: &str,
 ) -> io::Result<()> {
     #[cfg(windows)]
     {
-        let src = winDirPath(fromDir, fromPath)?.join(fromName);
-        let dst = winDirPath(toDir, toPath)?.join(toName);
-        std::fs::rename(src, dst)
+        winHandleOps::winRenameAt(fromDir, fromName, toDir, toName, true)
     }
     #[cfg(not(windows))]
     {
-        let _ = (fromPath, toPath);
         fromDir.rename(fromName, toDir, toName)
     }
 }
 
-pub(crate) fn dirRemoveFile(dir: &Dir, dirPath: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn dirRemoveFile(dir: &Dir, name: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
-        std::fs::remove_file(winDirPath(dir, dirPath)?.join(name))
+        winHandleOps::winRemoveAt(dir, name, false)
     }
     #[cfg(not(windows))]
     {
-        let _ = dirPath;
         dir.remove_file(name)
     }
 }
 
-pub(crate) fn dirRemoveDir(dir: &Dir, dirPath: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn dirRemoveDir(dir: &Dir, name: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
-        std::fs::remove_dir(winDirPath(dir, dirPath)?.join(name))
+        winHandleOps::winRemoveAt(dir, name, true)
     }
     #[cfg(not(windows))]
     {
-        let _ = dirPath;
         dir.remove_dir(name)
     }
 }
@@ -507,14 +488,13 @@ impl ScopedFiles {
             self.sessionQueueScope.as_deref(),
             None,
         )?;
-        let dirPath = joinPartsToPath(&self.canonPath, &parts);
         let dir = if parts.is_empty() {
             self.dir.try_clone()?
         } else {
             descend(&self.dir, &parts)?
         };
         let mut entries = Vec::new();
-        for entryName in dirEntryNames(&dir, &dirPath)? {
+        for entryName in dirEntryNames(&dir)? {
             let Some(name) = entryName.to_str().map(str::to_owned) else {
                 continue;
             };
@@ -562,13 +542,12 @@ impl ScopedFiles {
             self.sessionQueueScope.as_deref(),
             None,
         )?;
-        let basePath = joinPartsToPath(&self.canonPath, &parts);
         let dir = if parts.is_empty() {
             self.dir.try_clone()?
         } else {
             descend(&self.dir, &parts)?
         };
-        glob::globDir(&dir, &basePath, &parts, pattern, limit)
+        glob::globDir(&dir, &parts, pattern, limit)
     }
 
     /// `expected` is the optional SHA-256 of the previous bytes (not JSON or decoded text).
@@ -590,7 +569,6 @@ impl ScopedFiles {
             None,
         )?;
         self.allowWrite()?;
-        let parentPath = joinPartsToPath(&self.canonPath, parents);
         let dir = descend(&self.dir, parents)?;
 
         if let Some(revision) = expected {
@@ -635,14 +613,12 @@ impl ScopedFiles {
         let result = file.write_all(bytes);
         drop(file);
         let result = result.and_then(|()| match mode {
-            WriteMode::Exclusive => {
-                renameExclusive(&dir, &parentPath, &temp, &dir, &parentPath, name)
-            }
-            WriteMode::Atomic => dirRename(&dir, &parentPath, &temp, &dir, &parentPath, name),
+            WriteMode::Exclusive => renameExclusive(&dir, &temp, &dir, name),
+            WriteMode::Atomic => dirRename(&dir, &temp, &dir, name),
             WriteMode::Append => unreachable!(),
         });
         if result.is_err() {
-            let _ = dirRemoveFile(&dir, &parentPath, &temp);
+            let _ = dirRemoveFile(&dir, &temp);
         }
         Ok(result?)
     }
@@ -674,13 +650,12 @@ impl ScopedFiles {
 
         if !recursive {
             let (name, parents) = parts.split_last().expect("non-empty parts");
-            let parentPath = joinPartsToPath(&self.canonPath, parents);
             let parent = descend(&self.dir, parents)?;
             match parent.symlink_metadata(name) {
                 Ok(m) if isLink(&m) => return Err(StorageError::Forbidden),
                 Ok(_) => return Err(StorageError::AlreadyExists),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    dirCreateDir(&parent, &parentPath, name)?;
+                    dirCreateDir(&parent, name)?;
                     return Ok(());
                 }
                 Err(e) => return Err(e.into()),
@@ -688,7 +663,6 @@ impl ScopedFiles {
         }
 
         let mut dir = self.dir.try_clone()?;
-        let mut dirPath = self.canonPath.to_path_buf();
         for part in &parts {
             match dir.symlink_metadata(part) {
                 Ok(m) => {
@@ -699,12 +673,10 @@ impl ScopedFiles {
                         return Err(StorageError::Invalid);
                     }
                     dir = dir.open_dir_nofollow(part)?;
-                    dirPath.push(part);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    dirCreateDir(&dir, &dirPath, part)?;
+                    dirCreateDir(&dir, part)?;
                     dir = dir.open_dir_nofollow(part)?;
-                    dirPath.push(part);
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -735,8 +707,6 @@ impl ScopedFiles {
 
         let (fromName, fromParents) = fromParts.split_last().expect("non-empty from");
         let (toName, toParents) = toParts.split_last().expect("non-empty to");
-        let fromParentPath = joinPartsToPath(&self.canonPath, fromParents);
-        let toParentPath = joinPartsToPath(&self.canonPath, toParents);
         let fromParent = descend(&self.dir, fromParents)?;
         let toParent = descend(&self.dir, toParents)?;
 
@@ -762,14 +732,7 @@ impl ScopedFiles {
                 };
                 if sameEntity {
                     // Case-only rename of the same physical entity on a case-insensitive FS.
-                    dirRename(
-                        &fromParent,
-                        &fromParentPath,
-                        fromName,
-                        &toParent,
-                        &toParentPath,
-                        toName,
-                    )?;
+                    dirRename(&fromParent, fromName, &toParent, toName)?;
                     return Ok(());
                 }
                 if exclusive {
@@ -781,23 +744,9 @@ impl ScopedFiles {
         }
 
         if exclusive {
-            renameExclusive(
-                &fromParent,
-                &fromParentPath,
-                fromName,
-                &toParent,
-                &toParentPath,
-                toName,
-            )?;
+            renameExclusive(&fromParent, fromName, &toParent, toName)?;
         } else {
-            dirRename(
-                &fromParent,
-                &fromParentPath,
-                fromName,
-                &toParent,
-                &toParentPath,
-                toName,
-            )?;
+            dirRename(&fromParent, fromName, &toParent, toName)?;
         }
         Ok(())
     }
@@ -824,8 +773,6 @@ impl ScopedFiles {
 
         let (fromName, fromParents) = fromParts.split_last().expect("non-empty from");
         let (toName, toParents) = toParts.split_last().expect("non-empty to");
-        let fromParentPath = joinPartsToPath(&self.canonPath, fromParents);
-        let toParentPath = joinPartsToPath(&self.canonPath, toParents);
         let fromParent = descend(&self.dir, fromParents)?;
         let toParent = descend(&self.dir, toParents)?;
 
@@ -834,14 +781,7 @@ impl ScopedFiles {
             return Err(StorageError::Forbidden);
         }
         if fromMeta.is_file() {
-            return copySingleFile(
-                &fromParent,
-                fromName,
-                &toParent,
-                &toParentPath,
-                toName,
-                exclusive,
-            );
+            return copySingleFile(&fromParent, fromName, &toParent, toName, exclusive);
         }
         if !fromMeta.is_dir() {
             return Err(StorageError::Forbidden);
@@ -853,24 +793,18 @@ impl ScopedFiles {
             Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                dirCreateDir(&toParent, &toParentPath, toName)?;
+                dirCreateDir(&toParent, toName)?;
             }
             Err(e) => return Err(e.into()),
         }
 
         let srcRoot = fromParent.open_dir_nofollow(fromName)?;
         let dstRoot = toParent.open_dir_nofollow(toName)?;
-        let mut stack = vec![(
-            srcRoot,
-            fromParentPath.join(fromName),
-            dstRoot,
-            toParentPath.join(toName),
-            0usize,
-        )];
+        let mut stack = vec![(srcRoot, dstRoot, 0usize)];
         let mut nodes = 0usize;
 
-        while let Some((srcDir, srcPath, dstDir, dstPath, depth)) = stack.pop() {
-            for entryName in dirEntryNames(&srcDir, &srcPath)? {
+        while let Some((srcDir, dstDir, depth)) = stack.pop() {
+            for entryName in dirEntryNames(&srcDir)? {
                 let Some(name) = entryName.to_str().map(str::to_owned) else {
                     continue;
                 };
@@ -886,7 +820,7 @@ impl ScopedFiles {
                     return Err(StorageError::Forbidden);
                 }
                 if meta.is_file() {
-                    copySingleFile(&srcDir, &name, &dstDir, &dstPath, &name, exclusive)?;
+                    copySingleFile(&srcDir, &name, &dstDir, &name, exclusive)?;
                 } else if meta.is_dir() {
                     if depth >= maxTreeDepth {
                         return Err(StorageError::Invalid);
@@ -897,13 +831,13 @@ impl ScopedFiles {
                         Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            dirCreateDir(&dstDir, &dstPath, &name)?;
+                            dirCreateDir(&dstDir, &name)?;
                         }
                         Err(e) => return Err(e.into()),
                     }
                     let nextSrc = srcDir.open_dir_nofollow(&name)?;
                     let nextDst = dstDir.open_dir_nofollow(&name)?;
-                    stack.push((nextSrc, srcPath.join(&name), nextDst, dstPath.join(&name), depth + 1));
+                    stack.push((nextSrc, nextDst, depth + 1));
                 } else {
                     return Err(StorageError::Forbidden);
                 }
@@ -928,27 +862,25 @@ impl ScopedFiles {
         self.allowWrite()?;
 
         let (name, parents) = parts.split_last().expect("non-empty parts");
-        let parentPath = joinPartsToPath(&self.canonPath, parents);
         let parent = descend(&self.dir, parents)?;
         let meta = parent.symlink_metadata(name)?;
         if isLink(&meta) {
             return Err(StorageError::Forbidden);
         }
         if meta.is_file() {
-            dirRemoveFile(&parent, &parentPath, name)?;
+            dirRemoveFile(&parent, name)?;
             return Ok(());
         }
         if !meta.is_dir() {
             return Err(StorageError::Forbidden);
         }
         if !recursive {
-            dirRemoveDir(&parent, &parentPath, name)?;
+            dirRemoveDir(&parent, name)?;
             return Ok(());
         }
 
         struct RemoveFrame {
             dir: Dir,
-            dirPath: PathBuf,
             nameInParent: String,
             pendingDirs: Vec<String>,
             depth: usize,
@@ -958,7 +890,6 @@ impl ScopedFiles {
         let rootDir = parent.open_dir_nofollow(name)?;
         let mut stack = vec![RemoveFrame {
             dir: rootDir,
-            dirPath: parentPath.join(name),
             nameInParent: (*name).to_owned(),
             pendingDirs: Vec::new(),
             depth: 0,
@@ -968,7 +899,7 @@ impl ScopedFiles {
         while let Some(frame) = stack.last_mut() {
             if !frame.scanned {
                 frame.scanned = true;
-                for entryName in dirEntryNames(&frame.dir, &frame.dirPath)? {
+                for entryName in dirEntryNames(&frame.dir)? {
                     let childName = entryName
                         .to_str()
                         .ok_or(StorageError::Invalid)?
@@ -978,7 +909,7 @@ impl ScopedFiles {
                         return Err(StorageError::Forbidden);
                     }
                     if childMeta.is_file() {
-                        dirRemoveFile(&frame.dir, &frame.dirPath, &childName)?;
+                        dirRemoveFile(&frame.dir, &childName)?;
                     } else if childMeta.is_dir() {
                         if frame.depth >= maxTreeDepth {
                             return Err(StorageError::Invalid);
@@ -993,10 +924,8 @@ impl ScopedFiles {
             if let Some(subName) = frame.pendingDirs.pop() {
                 let nextDepth = frame.depth + 1;
                 let subDir = frame.dir.open_dir_nofollow(&subName)?;
-                let subPath = frame.dirPath.join(&subName);
                 stack.push(RemoveFrame {
                     dir: subDir,
-                    dirPath: subPath,
                     nameInParent: subName,
                     pendingDirs: Vec::new(),
                     depth: nextDepth,
@@ -1007,9 +936,9 @@ impl ScopedFiles {
                 // Drop directory handle before removing it (required on Windows).
                 drop(done.dir);
                 if let Some(parentFrame) = stack.last() {
-                    dirRemoveDir(&parentFrame.dir, &parentFrame.dirPath, &done.nameInParent)?;
+                    dirRemoveDir(&parentFrame.dir, &done.nameInParent)?;
                 } else {
-                    dirRemoveDir(&parent, &parentPath, &done.nameInParent)?;
+                    dirRemoveDir(&parent, &done.nameInParent)?;
                 }
             }
         }
@@ -1021,7 +950,6 @@ fn copySingleFile(
     srcDir: &Dir,
     srcName: &str,
     dstDir: &Dir,
-    dstPath: &Path,
     dstName: &str,
     exclusive: bool,
 ) -> Result<(), StorageError> {
@@ -1040,13 +968,13 @@ fn copySingleFile(
     drop(dstFile);
     let commitResult = copyResult.and_then(|()| {
         if exclusive {
-            renameExclusive(dstDir, dstPath, &temp, dstDir, dstPath, dstName)
+            renameExclusive(dstDir, &temp, dstDir, dstName)
         } else {
-            dirRename(dstDir, dstPath, &temp, dstDir, dstPath, dstName)
+            dirRename(dstDir, &temp, dstDir, dstName)
         }
     });
     if commitResult.is_err() {
-        let _ = dirRemoveFile(dstDir, dstPath, &temp);
+        let _ = dirRemoveFile(dstDir, &temp);
     }
     Ok(commitResult?)
 }
@@ -1054,10 +982,8 @@ fn copySingleFile(
 #[cfg(not(windows))]
 fn renameExclusive(
     fromDir: &Dir,
-    _fromPath: &Path,
     fromName: &str,
     toDir: &Dir,
-    _toPath: &Path,
     toName: &str,
 ) -> io::Result<()> {
     use rustix::fs::{RenameFlags, renameat_with};
@@ -1073,50 +999,16 @@ fn renameExclusive(
 #[cfg(windows)]
 fn renameExclusive(
     fromDir: &Dir,
-    fromPath: &Path,
     fromName: &str,
     toDir: &Dir,
-    toPath: &Path,
     toName: &str,
 ) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            lpExistingFileName: *const u16,
-            lpNewFileName: *const u16,
-            dwFlags: u32,
-        ) -> i32;
-    }
-
-    // cap-std opens directory handles without FILE_SHARE_DELETE; keep both
-    // parent handles pinned while MoveFileExW publishes without MOVEFILE_REPLACE_EXISTING.
-    let fromParent = winDirPath(fromDir, fromPath)?;
-    let toParent = winDirPath(toDir, toPath)?;
-    let src: Vec<u16> = fromParent
-        .join(fromName)
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let dst: Vec<u16> = toParent
-        .join(toName)
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `src` and `dst` are valid NUL-terminated UTF-16 strings for the call duration.
-    let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    winHandleOps::winRenameAt(fromDir, fromName, toDir, toName, false)
 }
 
 /// 把已写好的临时文件发布到 `to`，已有同名条目时失败而不覆盖。供自行持有写队列锁的进程内受信写者使用。
 pub fn renameExclusivePath(from: &Path, to: &Path) -> io::Result<()> {
-    let split = |path: &Path| -> io::Result<(Dir, PathBuf, String)> {
+    let split = |path: &Path| -> io::Result<(Dir, String)> {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let name = path
             .file_name()
@@ -1124,12 +1016,11 @@ pub fn renameExclusivePath(from: &Path, to: &Path) -> io::Result<()> {
             .ok_or(io::ErrorKind::InvalidInput)?;
         Ok((
             Dir::open_ambient_dir(parent, ambient_authority())?,
-            parent.to_path_buf(),
             name.to_owned(),
         ))
     };
-    let ((fromDir, fromParent, fromName), (toDir, toParent, toName)) = (split(from)?, split(to)?);
-    renameExclusive(&fromDir, &fromParent, &fromName, &toDir, &toParent, &toName)
+    let ((fromDir, fromName), (toDir, toName)) = (split(from)?, split(to)?);
+    renameExclusive(&fromDir, &fromName, &toDir, &toName)
 }
 
 fn options() -> OpenOptions {

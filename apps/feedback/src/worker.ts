@@ -81,6 +81,7 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
   if (!(await reserveDaily(env.DB, "reports", now))) return respond(429, { "Retry-After": "3600" });
   const id = crypto.randomUUID();
   const fingerprint = report.error ? await fingerprintOf(report.error) : null;
+  const syncState = report.publicIssueSync ? "pending" : "skipped";
   const statements = [];
   if (report.error && fingerprint) {
     statements.push(env.DB.prepare(
@@ -89,11 +90,12 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
     ).bind(fingerprint, problemTitle(report.error), now));
   }
   statements.push(env.DB.prepare(
-    `INSERT INTO reports (id, receivedAt, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs, syncState)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending')`,
+    `INSERT INTO reports (id, receivedAt, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs, publicIssueSync, syncState)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
   ).bind(
     id, now, fingerprint, report.description, report.steps, report.appVersion, report.client, report.platform, report.browser,
     report.language, report.route, report.error && JSON.stringify(report.error), JSON.stringify(report.logs),
+    report.publicIssueSync ? 1 : 0, syncState,
   ));
   for (const image of report.images) {
     statements.push(env.DB.prepare(
@@ -104,6 +106,7 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
     ));
   }
   await env.DB.batch(statements);
+  if (!report.publicIssueSync) return respond(204);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const syncTask = syncReport(env, id, now).catch(error => {
     console.error("feedback sync failed", id, error);

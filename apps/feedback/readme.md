@@ -17,12 +17,12 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 请求体是 JSON 文本，以 `text/plain` 发送（CORS 简单请求，没有预检），文本与日志部分上限 64 KB，可选附最多 4 张图片（单张解码 ≤ 512 KB、总图 ≤ 2 MB，校验 PNG/JPEG/WebP/GIF 魔数，请求体总上限 3 MB）。字段结构以 `src/report.ts` 的 `parseReport()` 为准，客户端在 `feedback.ts` 的 `buildFeedbackReport()` 里构造，两边同时改。
 
-入库成功后，Worker 优先在 5 秒窗口内等待 GitHub Issue 同步完成并返回 Issue 链接供客户端一键跳转；若 GitHub 响应超时、未配置令牌或触达当日建单/评论上限，则通过 `ctx.waitUntil()` 与定时任务在后台兜底处理。
+入库成功后，仅当客户端显式声明已知悉公开 Issue 同步（`publicIssueSync: true`）时，Worker 才在 5 秒窗口内等待 GitHub Issue 同步完成并返回 Issue 链接供客户端一键跳转；若 GitHub 响应超时或未配置令牌则保留 `pending` 交由 `ctx.waitUntil()` 与定时任务在后台补同步；若触达当日建单/评论上限，或来自未携带 `publicIssueSync: true` 的旧版客户端及升级前历史记录，则直接记为 `skipped` 仅留存私有 D1，不触发公开建单或定时补发。
 
 | 状态码 | 含义 |
 | --- | --- |
 | 200 | 已入库并关联到公开 GitHub Issue，返回 JSON `{ issueNumber, issueUrl }` |
-| 204 | 已入库；GitHub 同步超时或触达上限，转由后台异步或定时任务处理 |
+| 204 | 已入库；未启用公开同步、触达当日上限（记为 `skipped` 仅后台留存），或 GitHub 同步超时转由后台异步/定时任务处理 |
 | 400 | JSON 无法解析，或字段不符合 `schemaVersion: 1` 的结构（描述必填，1–4000 字；图片格式或魔数不符） |
 | 413 | 请求体超过 3 MB（或文本部分超过 64 KB、图片超过上限） |
 | 429 | 同一出口 IP 每分钟超过 5 次，或当天（北京时间）已收满 500 条 |
@@ -47,13 +47,13 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 - 带错误的反馈按错误指纹（错误名 + 规整后的消息取 SHA-256）归为一个问题：第一次在目标仓库建 issue（标签 `feedback`、`bug`），之后在该 issue 下评论。不带错误的反馈（从菜单发起）各建一个 issue（标签 `feedback`）。
 - 公开 issue 与评论正文只放脱敏后的描述、触发步骤、报错摘要与环境表格（附反馈编号，以及后台留存的附图张数、日志条数）；附图与运行日志原文绝不写入公开 issue。
-- 服务端 `redactPublicText()` 对将写入公开 issue 的标题、描述、步骤与错误文本统一做二次脱敏（隐藏认证头、密钥/令牌、JWT、常见 API Key 前缀、邮箱、链接查询参数与本机绝对路径），兼容尚未升级的旧版客户端。
+- 服务端 `redactPublicText()` 对将写入公开 issue 的标题、描述、步骤与错误文本统一做二次脱敏（整行/整值移除 `Cookie`、`Set-Cookie`、`Authorization` 等认证头及多段 Cookie，隐藏独立出现的 20 位 AWS/R2 Access Key ID、云厂商与 AI/Git/IM 密钥前缀、密钥/令牌赋值、JWT、URL 账密、邮箱、链接查询参数与本机绝对路径）。
 - 用户写的文字一律放进代码块（围栏比内容里最长的反引号串多一个），标题里的 `@` 换成全角，不会渲染外部链接、图片，也不会提及任何人。
 - 每日上限按北京时间切日；被拒绝的请求不占名额（已满时不再加一），但刷满后当天正常用户的反馈也会被拒绝，这是有意的取舍：宁可当天少收，也不让数据库和 issue 列表被刷爆。
 
 ## 数据
 
-- `reports`：每次反馈一行，含描述、步骤、环境、错误（JSON）、日志（JSON）与同步状态。`syncState` 为 `pending`（待同步）、`syncing`（正在同步，`syncClaimedAt` 是领取时间，超过 10 分钟视为中途终止、可重新领取）、`synced`（已建 issue 或已评论）、`skipped`（超出上限只入库）、`failed`（重试 5 次仍失败，或超过 3 天未同步）。同一条反馈先原子地从 `pending` 改成 `syncing` 才同步，不会被两边同时选中而重复建 issue。
+- `reports`：每次反馈一行，含描述、步骤、环境、错误（JSON）、日志（JSON）、公开同步标记 `publicIssueSync`（`m005ReportPublicSync.sql`，新版客户端提交 `true` 时持久化为 `1`，旧版客户端与升级前历史记录为 `0` 仅私有留存）与同步状态。`syncState` 为 `pending`（待同步，仅 `publicIssueSync = 1`）、`syncing`（正在同步，`syncClaimedAt` 是领取时间，超过 10 分钟视为中途终止、可重新领取）、`synced`（已建 issue 或已评论）、`skipped`（未声明公开同步或超出上限，只入库不补发）、`failed`（重试 5 次仍失败，或超过 3 天未同步）。同一条反馈先原子地从 `pending` 改成 `syncing` 才同步，不会被两边同时选中而重复建 issue。
 - `problems`：每个错误指纹一行，记录对应的 `issueNumber`、所属仓库 `issueRepo`（`m004ProblemIssueRepo.sql`）、累计次数与评论数；切换 `GITHUB_REPOSITORY` 后旧仓库编号不会跨仓复用，自动在新目标仓库重新建单；`issueClaimedAt` 是建 issue 时的占位，防止同一错误同时建出两个 issue。
 - `reportImages`：每张反馈附图一行，仅保存在私有 D1，满 180 天随报告清理。
 - `dailyCounters`：按北京时间每天的计数，保留 7 天。

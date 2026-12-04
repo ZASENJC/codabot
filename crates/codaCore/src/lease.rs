@@ -2,6 +2,11 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 #[cfg(not(unix))]
 use crate::storage::dirCreateDir;
+#[cfg(windows)]
+use crate::storage::{
+    LockKind, WriteGuard, WriteQueue,
+    uncLock::{WinNamedMutexGuard, wslLockKey},
+};
 use crate::storage::{
     DirectoryId, PathKey, ScopedFiles, StorageError, absolute, components, descend,
     dirRemoveFile, dirRename, directoryId, isLink, joinPartsToPath,
@@ -89,17 +94,21 @@ struct DiskLeaseState {
     revoked: Vec<DiskRevoked>,
 }
 
-struct FileLockGuard {
-    file: StdFile,
-    locked: bool,
+struct FileLockDropGuard(StdFile);
+
+impl Drop for FileLockDropGuard {
+    fn drop(&mut self) {
+        let _ = unlockFile(&self.0);
+    }
 }
 
-impl Drop for FileLockGuard {
-    fn drop(&mut self) {
-        if self.locked {
-            let _ = unlockFile(&self.file);
-        }
-    }
+enum LeaseLockGuard {
+    File(#[allow(dead_code)] FileLockDropGuard),
+    #[cfg(windows)]
+    Wsl {
+        _mutex: WinNamedMutexGuard,
+        _queue: WriteGuard,
+    },
 }
 
 static workspaces: LazyLock<Mutex<HashMap<WorkspaceId, Workspace>>> =
@@ -190,11 +199,7 @@ fn isCodaProject(dir: &Dir) -> Result<bool, StorageError> {
     }
 }
 
-fn openCodaDir(
-    dir: &Dir,
-    #[cfg_attr(unix, allow(unused_variables))] dirPath: &Path,
-    create: bool,
-) -> Result<Option<Dir>, StorageError> {
+fn openCodaDir(dir: &Dir, create: bool) -> Result<Option<Dir>, StorageError> {
     match dir.symlink_metadata(".coda") {
         Ok(meta) => {
             if isLink(&meta) || !meta.is_dir() {
@@ -214,7 +219,7 @@ fn openCodaDir(
                 dir.create_dir_with(".coda", &builder)
             };
             #[cfg(not(unix))]
-            let createRes = dirCreateDir(dir, dirPath, ".coda");
+            let createRes = dirCreateDir(dir, ".coda");
             #[cfg(not(unix))]
             let _ = DirBuilder::new;
             match createRes {
@@ -269,7 +274,10 @@ fn unlockFile(file: &StdFile) -> io::Result<()> {
     }
 }
 
-fn lockCodaLease(codaDir: &Dir) -> Result<FileLockGuard, StorageError> {
+fn lockCodaLease(
+    codaDir: &Dir,
+    #[cfg_attr(not(windows), allow(unused_variables))] codaCanonPath: &Path,
+) -> Result<LeaseLockGuard, StorageError> {
     match codaDir.symlink_metadata("lease.lock") {
         Ok(meta) if isLink(&meta) || !meta.is_file() => return Err(StorageError::Forbidden),
         Ok(_) => {}
@@ -296,16 +304,32 @@ fn lockCodaLease(codaDir: &Dir) -> Result<FileLockGuard, StorageError> {
         return Err(StorageError::Forbidden);
     }
     let stdFile = file.into_std();
-    let locked = match lockFileExclusive(&stdFile) {
-        Ok(()) => true,
+    match lockFileExclusive(&stdFile) {
+        Ok(()) => Ok(LeaseLockGuard::File(FileLockDropGuard(stdFile))),
         #[cfg(windows)]
-        Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => false,
-        Err(e) => return Err(e.into()),
-    };
-    Ok(FileLockGuard {
-        file: stdFile,
-        locked,
-    })
+        Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => {
+            let Some((distro, linuxPath)) = crate::path::parseWslUncPath(codaCanonPath) else {
+                return Err(StorageError::Io(e));
+            };
+            let lockKey = PathKey::resolve(&codaCanonPath.join("lease.lock"))?;
+            let queueGuard = WriteQueue::global().acquireLocal(
+                &[lockKey],
+                LockKind::Write,
+                false,
+                None,
+                Some(Duration::from_secs(15)),
+            )?;
+            let mutexGuard = WinNamedMutexGuard::acquire(
+                &wslLockKey("lease", &distro, &linuxPath),
+                Duration::from_secs(15),
+            )?;
+            Ok(LeaseLockGuard::Wsl {
+                _mutex: mutexGuard,
+                _queue: queueGuard,
+            })
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
@@ -341,9 +365,9 @@ fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
     Ok(serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-fn writeDiskLease(codaDir: &Dir, codaPath: &Path, state: &DiskLeaseState) -> Result<(), StorageError> {
+fn writeDiskLease(codaDir: &Dir, state: &DiskLeaseState) -> Result<(), StorageError> {
     if state.owner.is_none() && state.revoked.is_empty() {
-        return match dirRemoveFile(codaDir, codaPath, "lease.json") {
+        return match dirRemoveFile(codaDir, "lease.json") {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
@@ -362,10 +386,9 @@ fn writeDiskLease(codaDir: &Dir, codaPath: &Path, state: &DiskLeaseState) -> Res
     let mut file = codaDir.open_with(&temp, &opts)?;
     let writeResult = file.write_all(&bytes).and_then(|()| file.flush());
     drop(file);
-    let commitResult =
-        writeResult.and_then(|()| dirRename(codaDir, codaPath, &temp, codaDir, codaPath, "lease.json"));
+    let commitResult = writeResult.and_then(|()| dirRename(codaDir, &temp, codaDir, "lease.json"));
     if commitResult.is_err() {
-        let _ = dirRemoveFile(codaDir, codaPath, &temp);
+        let _ = dirRemoveFile(codaDir, &temp);
     }
     Ok(commitResult?)
 }
@@ -489,10 +512,11 @@ fn assertWriteByDir(
     let client = client.filter(|c| !c.is_empty());
     if isCodaProject(dir)? {
         let diskCheck = (|| -> Result<Option<()>, StorageError> {
-            let Some(codaDir) = openCodaDir(dir, dirPath, false)? else {
+            let Some(codaDir) = openCodaDir(dir, false)? else {
                 return Ok(None);
             };
-            let _lock = lockCodaLease(&codaDir)?;
+            let codaPath = dirPath.join(".coda");
+            let _lock = lockCodaLease(&codaDir, &codaPath)?;
             let disk = readDiskLease(&codaDir)?;
             let nowMs = currentTimeMs();
             if let Some(holder) = disk.owner.as_ref()
@@ -601,9 +625,9 @@ impl Leases {
     fn claimSync(&self, confirmed: bool) -> Result<LeaseOutcome, StorageError> {
         if isCodaProject(&self.dir)? {
             let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
-                let codaDir = openCodaDir(&self.dir, &self.canonPath, true)?.ok_or(StorageError::NotFound)?;
+                let codaDir = openCodaDir(&self.dir, true)?.ok_or(StorageError::NotFound)?;
                 let codaPath = self.canonPath.join(".coda");
-                let _lock = lockCodaLease(&codaDir)?;
+                let _lock = lockCodaLease(&codaDir, &codaPath)?;
                 let mut table = workspaces.lock();
                 let entry = table.entry(self.id.clone()).or_default();
                 entry.dir = Some((self.dir.clone(), self.canonPath.clone()));
@@ -656,7 +680,7 @@ impl Leases {
                     label: self.label.to_string(),
                     expiresAtMs: nextExpiresMs,
                 });
-                writeDiskLease(&codaDir, &codaPath, &disk)?;
+                writeDiskLease(&codaDir, &disk)?;
                 entry.owner = Some(LeaseHolder {
                     client: self.client.clone(),
                     label: self.label.clone(),
@@ -718,7 +742,7 @@ impl Leases {
     fn renewSync(&self) -> Result<LeaseOutcome, StorageError> {
         if isCodaProject(&self.dir)? {
             let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
-                let Some(codaDir) = openCodaDir(&self.dir, &self.canonPath, false)? else {
+                let Some(codaDir) = openCodaDir(&self.dir, false)? else {
                     let mut table = workspaces.lock();
                     if let Some(entry) = table.get_mut(&self.id)
                         && entry
@@ -731,7 +755,7 @@ impl Leases {
                     return Ok(LeaseOutcome::Lost { holderLabel: None });
                 };
                 let codaPath = self.canonPath.join(".coda");
-                let _lock = lockCodaLease(&codaDir)?;
+                let _lock = lockCodaLease(&codaDir, &codaPath)?;
                 let mut table = workspaces.lock();
                 let mut disk = readDiskLease(&codaDir)?;
                 let now = Instant::now();
@@ -764,7 +788,7 @@ impl Leases {
                 }
                 if isClientRevoked(&disk.revoked, &self.client, nowMs) {
                     disk.owner = None;
-                    let _ = writeDiskLease(&codaDir, &codaPath, &disk);
+                    let _ = writeDiskLease(&codaDir, &disk);
                     if let Some(entry) = table.get_mut(&self.id)
                         && entry
                             .owner
@@ -780,7 +804,7 @@ impl Leases {
                 holder.pid = std::process::id();
                 holder.appName = appName();
                 let holderLabel = holder.label.clone();
-                writeDiskLease(&codaDir, &codaPath, &disk)?;
+                writeDiskLease(&codaDir, &disk)?;
                 let entry = table.entry(self.id.clone()).or_default();
                 entry.dir = Some((self.dir.clone(), self.canonPath.clone()));
                 entry.revoked.remove(&self.client);
@@ -819,9 +843,10 @@ impl Leases {
     }
 
     pub fn release(&self) {
+        let codaPath = self.canonPath.join(".coda");
         if matches!(isCodaProject(&self.dir), Ok(true))
-            && let Ok(Some(codaDir)) = openCodaDir(&self.dir, &self.canonPath, false)
-            && let Ok(_lock) = lockCodaLease(&codaDir)
+            && let Ok(Some(codaDir)) = openCodaDir(&self.dir, false)
+            && let Ok(_lock) = lockCodaLease(&codaDir, &codaPath)
         {
             self.releaseMemory();
             if let Ok(mut disk) = readDiskLease(&codaDir)
@@ -832,8 +857,7 @@ impl Leases {
             {
                 disk.owner = None;
                 pruneRevoked(&mut disk.revoked, currentTimeMs());
-                let codaPath = self.canonPath.join(".coda");
-                let _ = writeDiskLease(&codaDir, &codaPath, &disk);
+                let _ = writeDiskLease(&codaDir, &disk);
             }
             return;
         }
@@ -870,10 +894,11 @@ impl Leases {
             if !matches!(isCodaProject(&dir), Ok(true)) {
                 continue;
             }
-            let Ok(Some(codaDir)) = openCodaDir(&dir, &dirPath, false) else {
+            let Ok(Some(codaDir)) = openCodaDir(&dir, false) else {
                 continue;
             };
-            let Ok(_lock) = lockCodaLease(&codaDir) else {
+            let codaPath = dirPath.join(".coda");
+            let Ok(_lock) = lockCodaLease(&codaDir, &codaPath) else {
                 continue;
             };
             let Ok(mut disk) = readDiskLease(&codaDir) else {
@@ -886,8 +911,7 @@ impl Leases {
             {
                 disk.owner = None;
                 pruneRevoked(&mut disk.revoked, currentTimeMs());
-                let codaPath = dirPath.join(".coda");
-                let _ = writeDiskLease(&codaDir, &codaPath, &disk);
+                let _ = writeDiskLease(&codaDir, &disk);
             }
         }
         count

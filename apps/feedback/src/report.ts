@@ -96,6 +96,10 @@ export function parseReport(body: unknown, now: number) {
   if (report.schemaVersion !== 1) fail("schemaVersion");
   const app = record(report.app, "app");
   const environment = record(report.environment, "environment");
+  if (report.publicIssueSync !== undefined && typeof report.publicIssueSync !== "boolean") {
+    fail("publicIssueSync");
+  }
+  const publicIssueSync = report.publicIssueSync === true;
   let error: { source: string; name: string; message: string; stack: string } | null = null;
   if (report.error !== undefined) {
     const source = record(report.error, "error");
@@ -134,6 +138,7 @@ export function parseReport(body: unknown, now: number) {
   }
 
   const parsedTextOnly = {
+    publicIssueSync,
     description: text(report.description, 4000, "description", 1),
     steps: text(report.steps ?? "", 4000, "steps"),
     appVersion: typeof app.version === "string" && versionPattern.test(app.version) ? app.version : fail("app.version"),

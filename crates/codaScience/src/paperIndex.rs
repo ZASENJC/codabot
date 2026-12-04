@@ -6,9 +6,7 @@ use crate::{
     },
 };
 use async_trait::async_trait;
-#[cfg(windows)]
-use coda_core::storage::{LockKind, PathKey, WriteQueue};
-use coda_core::storage::WriteGuard;
+use coda_core::storage::UncSqliteGuard;
 use icu_normalizer::ComposingNormalizer;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -200,7 +198,7 @@ fn buildSchemaSql() -> &'static str {
 
 struct IndexDbConn {
     conn: Connection,
-    _guard: Option<WriteGuard>,
+    _guard: Option<UncSqliteGuard>,
 }
 
 impl std::ops::Deref for IndexDbConn {
@@ -242,15 +240,8 @@ fn openIndexDb(workspace: &Path) -> ScienceResult<(IndexDbConn, bool)> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     #[cfg(windows)]
     let (mut db, guard) = if coda_core::path::isUncPath(&root) {
-        let dbKey = PathKey::resolve(&dbPath)?;
-        let guard = WriteQueue::global().acquireLocal(
-            &[dbKey],
-            LockKind::Write,
-            false,
-            None,
-            None,
-        )?;
-        let db = Connection::open_with_flags_and_vfs(&dbPath, flags, "win32-longpath-none")?;
+        let (vfs, guard) = coda_core::storage::acquireUncSqliteLock(&dbPath)?;
+        let db = Connection::open_with_flags_and_vfs(&dbPath, flags, vfs)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let mode: String = db.query_row("pragma journal_mode = delete", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("delete") && !mode.eq_ignore_ascii_case("wal") {

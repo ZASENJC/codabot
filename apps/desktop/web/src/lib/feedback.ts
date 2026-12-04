@@ -205,6 +205,7 @@ export function buildFeedbackReport(input: {
   const route = router.currentRoute.value.path;
   const report: {
     schemaVersion: number;
+    publicIssueSync: boolean;
     description: string;
     steps: string;
     app: { version: string; client: typeof clientKind };
@@ -215,6 +216,7 @@ export function buildFeedbackReport(input: {
     logs: FeedbackLog[];
   } = {
     schemaVersion: 1,
+    publicIssueSync: true,
     description: input.description.trim(),
     steps: input.steps.trim(),
     app: { version: /^[\w.+-]{1,40}$/.test(version) ? version : "unknown", client: clientKind },

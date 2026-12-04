@@ -11,7 +11,9 @@ use crate::{
     },
 };
 use chrono::Utc;
-use coda_core::storage::{LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue};
+use coda_core::storage::{
+    LockKind, PathKey, ScopedFiles, UncSqliteGuard, WriteMode, WriteQueue,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -151,7 +153,7 @@ fn readViaQueue(root: &Path, relPath: &str, limit: usize) -> WorkResult<Vec<u8>>
 
 struct WorkspaceDbConn {
     conn: Connection,
-    _guard: Option<coda_core::storage::WriteGuard>,
+    _guard: Option<UncSqliteGuard>,
 }
 
 impl std::ops::Deref for WorkspaceDbConn {
@@ -177,15 +179,8 @@ fn openWorkspaceDb(root: &Path) -> WorkResult<WorkspaceDbConn> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     #[cfg(windows)]
     if coda_core::path::isUncPath(&canonRoot) {
-        let dbKey = PathKey::resolve(&dbPath)?;
-        let guard = WriteQueue::global().acquireLocal(
-            &[dbKey],
-            LockKind::Write,
-            false,
-            None,
-            None,
-        )?;
-        let conn = Connection::open_with_flags_and_vfs(&dbPath, flags, "win32-longpath-none")?;
+        let (vfs, guard) = coda_core::storage::acquireUncSqliteLock(&dbPath)?;
+        let conn = Connection::open_with_flags_and_vfs(&dbPath, flags, vfs)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = DELETE;
@@ -592,8 +587,10 @@ impl LocalWorkspaceStore {
             Err(err) => return Err(err),
         };
 
-        let mut conn = openWorkspaceDb(&canonDir)?;
-        seedDefaultRows(&mut conn, &manifest.workspaceId)?;
+        {
+            let mut conn = openWorkspaceDb(&canonDir)?;
+            seedDefaultRows(&mut conn, &manifest.workspaceId)?;
+        }
 
         let now = nowEpochMs();
         upsertRegistry(
@@ -627,8 +624,10 @@ impl LocalWorkspaceStore {
         if manifest.mode != "local" {
             return Err(WorkError::bad("不是本地模式协作空间清单"));
         }
-        let mut conn = openWorkspaceDb(&canonDir)?;
-        seedDefaultRows(&mut conn, &manifest.workspaceId)?;
+        {
+            let mut conn = openWorkspaceDb(&canonDir)?;
+            seedDefaultRows(&mut conn, &manifest.workspaceId)?;
+        }
         Ok(Self {
             root: canonDir,
             manifest,
@@ -937,7 +936,7 @@ impl LocalWorkspaceStore {
             now,
         )?;
         tx.commit()?;
-        self.getDoc(&id)
+        Self::readDocFromConn(&conn, &id)
     }
 
     pub fn updateDoc(&self, docId: &str, input: UpdateDocInput) -> WorkResult<DocumentRecord> {
@@ -1019,7 +1018,7 @@ impl LocalWorkspaceStore {
             now,
         )?;
         tx.commit()?;
-        self.getDoc(docId)
+        Self::readDocFromConn(&conn, docId)
     }
 
     pub fn verifyDoc(
@@ -1835,8 +1834,7 @@ impl LocalWorkspaceStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn getSurvey(&self, surveyId: &str) -> WorkResult<SurveyRecord> {
-        let conn = self.conn()?;
+    fn readSurveyFromConn(conn: &Connection, surveyId: &str) -> WorkResult<SurveyRecord> {
         conn.query_row(
             "SELECT id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt FROM surveys WHERE id = ?1",
             params![surveyId],
@@ -1844,6 +1842,11 @@ impl LocalWorkspaceStore {
         )
         .optional()?
         .ok_or_else(|| WorkError::notFound("找不到目标调研表"))
+    }
+
+    pub fn getSurvey(&self, surveyId: &str) -> WorkResult<SurveyRecord> {
+        let conn = self.conn()?;
+        Self::readSurveyFromConn(&conn, surveyId)
     }
 
     pub fn createSurvey(&self, input: CreateSurveyInput) -> WorkResult<SurveyRecord> {
@@ -1879,7 +1882,7 @@ impl LocalWorkspaceStore {
                 now,
             ],
         )?;
-        self.getSurvey(&id)
+        Self::readSurveyFromConn(&conn, &id)
     }
 
     pub fn updateSurvey(&self, surveyId: &str, input: UpdateSurveyInput) -> WorkResult<SurveyRecord> {
@@ -1947,7 +1950,7 @@ impl LocalWorkspaceStore {
             return Err(WorkError::conflict("VERSION_CONFLICT", "调研表版本冲突"));
         }
         tx.commit()?;
-        self.getSurvey(surveyId)
+        Self::readSurveyFromConn(&conn, surveyId)
     }
 
     pub fn upsertSurvey(&self, input: UpsertSurveyInput) -> WorkResult<SurveyRecord> {
@@ -2228,9 +2231,9 @@ impl LocalWorkspaceStore {
     }
 
     pub fn readAttachment(&self, attachmentId: &str) -> WorkResult<(AttachmentRecord, Vec<u8>)> {
-        let conn = self.conn()?;
-        let rec = conn
-            .query_row(
+        let rec = {
+            let conn = self.conn()?;
+            conn.query_row(
                 "SELECT id, spaceId, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt FROM attachments WHERE id = ?1",
                 params![attachmentId],
                 |r| {
@@ -2250,7 +2253,8 @@ impl LocalWorkspaceStore {
                 },
             )
             .optional()?
-            .ok_or_else(|| WorkError::notFound("找不到目标附件"))?;
+            .ok_or_else(|| WorkError::notFound("找不到目标附件"))?
+        };
         let bytes = readViaQueue(&self.root, &rec.storageKey, maxAttachmentBytes)?;
         Ok((rec, bytes))
     }

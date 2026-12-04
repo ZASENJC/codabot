@@ -49,13 +49,21 @@ function lastPathSegment(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 
-// 服务端兜底脱敏：防止旧版客户端或用户在描述、复现步骤中误粘凭据、邮箱、带参链接或本机路径并同步到公开 Issue。
+// 服务端兜底脱敏：防止用户在描述、复现步骤或错误文本中误粘认证头、多段 Cookie、密钥标识、邮箱、带参链接或本机路径并同步到公开 Issue。
 const publicRedactionRules: [RegExp, string | ((match: string) => string)][] = [
   [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, "<已隐藏>"],
-  [/\b(bearer|basic|token|digest)\s+[\w.~+/-]{8,}=*/gi, "$1 <已隐藏>"],
-  [/\b(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|cookie)(["']?\s*[:=]\s*["']?)(?!\s*(?:bearer|basic|token|digest)\s)[^\s"',;&]{4,}/gi, "$1$2<已隐藏>"],
+  [/(["']?(?:authorization|proxy-authorization|set-cookie|cookie|x-api-key|x-auth-token|x-access-token|cf-access-client-secret|api[-_]?key|access[-_]?key(?:[-_]?id)?|secret[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|secret|password|passwd)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi, "$1\"<已隐藏>\""],
+  [/\b(authorization|proxy-authorization|set-cookie|cookie|x-api-key|x-auth-token|x-access-token|cf-access-client-secret)\s*:\s*[^\r\n]+/gi, "$1: <已隐藏>"],
+  [/(^|[\s;|&])(--cookie|-b)(\s+|=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)/gim, "$1$2$3<已隐藏>"],
+  [/\b(cookie\s*=\s*)[^\r\n"',]+/gi, "$1<已隐藏>"],
+  [/\b(bearer|basic|token|digest|apikey)\s+[\w.~+/-]{8,}=*/gi, "$1 <已隐藏>"],
+  [/\b(authorization|api[-_]?key|access[-_]?key(?:[-_]?id)?|secret[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|token|secret|password|passwd|cookie)(["']?\s*[:=]\s*["']?)(?!\s*(?:bearer|basic|token|digest|apikey)\s|<已隐藏>)[^\s"',;&]{4,}/gi, "$1$2<已隐藏>"],
+  [/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, "$1<已隐藏>@"],
+  [/\b(?:AKIA|ASIA|ABIA|ACCA|AIDA|AROA|AIPA|ANPA|ANVA|APKA)[A-Z0-9]{16}\b/g, "<已隐藏>"],
+  [/\b(?:LTAI[A-Za-z0-9]{12,24}|AKID[A-Za-z0-9]{13,32}|AIza[0-9A-Za-z_-]{35})\b/g, "<已隐藏>"],
   [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, "<已隐藏>"],
-  [/\b(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[abp]|coda_ws_agent)[-_][\w-]{12,}/gi, "<已隐藏>"],
+  [/\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[aboprs]|coda_ws_agent)[-_][\w-]{10,}/gi, "<已隐藏>"],
+  [/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g, "<已隐藏>"],
   [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<邮箱>"],
   [/(https?:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g, "$1?…"],
   [/(?:file:\/\/\/?)?(?:\b[A-Za-z]:[\\/](?![\\/])|\\\\|\/(?:Users|home|Volumes|private|var|tmp|mnt|media|opt|root|data|storage|sdcard)\/)[^\s"'<>|*?()]*/g, path => `…/${lastPathSegment(path)}`],
@@ -281,7 +289,7 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
   if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return null;
   const report = await env.DB.prepare(
     `UPDATE reports SET syncState = 'syncing', syncClaimedAt = ?2
-     WHERE id = ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?3))
+     WHERE id = ?1 AND publicIssueSync = 1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?3))
      RETURNING id, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs`,
   ).bind(id, now, now - claimTimeoutMs).first<ReportRow>();
   if (!report) return null;
@@ -315,11 +323,15 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
 // 补同步：GitHub 暂时失败或同类 issue 正在创建时留下的反馈，在 3 天内由每 30 分钟的定时任务补上（见 worker.ts）。
 // 只取一分钟前的，给刚入库那条的同步留出时间。Workers 免费套餐每次调用最多 50 次 D1 查询，每条同步最多用 7 次，所以每次最多 4 条。
 export async function retryPending(env: Env, now = Date.now()): Promise<void> {
-  await env.DB.prepare("UPDATE reports SET syncState = 'failed', syncClaimedAt = NULL WHERE syncState IN ('pending', 'syncing') AND receivedAt < ?1")
-    .bind(now - retryWindowMs).run();
+  await env.DB.prepare(
+    `UPDATE reports
+     SET syncState = CASE WHEN publicIssueSync = 0 THEN 'skipped' ELSE 'failed' END,
+         syncClaimedAt = NULL
+     WHERE syncState IN ('pending', 'syncing') AND (publicIssueSync = 0 OR receivedAt < ?1)`,
+  ).bind(now - retryWindowMs).run();
   if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return;
   const { results } = await env.DB.prepare(
-    `SELECT id FROM reports WHERE receivedAt < ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?2))
+    `SELECT id FROM reports WHERE publicIssueSync = 1 AND receivedAt < ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?2))
      ORDER BY receivedAt LIMIT ?3`,
   ).bind(now - retryDelayMs, now - claimTimeoutMs, retryBatch).all<{ id: string }>();
   for (const { id } of results) await syncReport(env, id, now);

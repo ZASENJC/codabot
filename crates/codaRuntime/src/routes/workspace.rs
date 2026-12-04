@@ -10,8 +10,7 @@ const unavailable: &str = "服务暂时不可用，请稍后再试";
 const windowsPosixPathHint: &str = "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径";
 
 fn within(root: &Path, dir: &Path) -> bool {
-    canonicalizePath(root).is_ok_and(|root| isSameOrWithinPath(&root, dir))
-        || isSameOrWithinPath(root, dir)
+    canonicalizePath(root).is_ok_and(|canonRoot| isSameOrWithinPath(&canonRoot, dir))
 }
 
 fn settingsRoots(data: &Path, relay: bool) -> Result<Vec<PathBuf>, TurnError> {

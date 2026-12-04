@@ -134,10 +134,11 @@ pub(super) fn check(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result
         Op::Clone | Op::FileCopy | Op::FileRename | Op::FileRemove
     );
     for item in targets {
-        let target = folded(&fsPath::resolve(&directory, item, true)?);
+        let resolved = fsPath::resolve(&directory, item, true)?;
+        let target = folded(&resolved);
         deviceBotFile(&root, &target)?;
         if changesTree && target.starts_with(&root) {
-            match std::fs::metadata(&target) {
+            match std::fs::metadata(&resolved) {
                 Ok(info) if info.is_dir() => return Err(forbidden(treeDenied)),
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}

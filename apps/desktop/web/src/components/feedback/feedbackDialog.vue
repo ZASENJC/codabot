@@ -382,7 +382,7 @@ async function submit() {
         },
       });
     } else {
-      toast.success("反馈已送达，稍后将自动同步至 GitHub Issue");
+      toast.success("反馈已收到");
     }
   } finally {
     sending.value = false;
