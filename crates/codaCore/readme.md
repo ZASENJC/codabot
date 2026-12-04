@@ -6,7 +6,7 @@
 
 ## 桌面外殼接線
 
-自 N5-B（`checkpoint/20261201/singleRustHost/01`）起桌面只運行單個 Rust 宿主，不再啟動 Bun sidecar。
+自 N5-B 起桌面只運行單個 Rust 宿主，不再啟動 Bun sidecar。
 
 1. 外殼 `apps/desktop/shell/src/native.rs` 經 `supervisor::runtime::GatewayHost::ensureStartedWith(handle, |g| g.withNativeRoutes(..).withStaticPage(..))` 以 `Gateway::bindDetached()` 長駐一個入口，作為 WebView 唯一公開入口，頁面一直導向這個 `http://127.0.0.1:<公開埠>`。原生路由（`coda_runtime` 的 `ControlRoutes`）與靜態頁（包內 `web/`）只在開始服務前注入一次；入口已在服務時呼叫會報錯，不沿用舊路由。
 2. 每個請求依宿主注入的 `ExecutionDevice`（`withNativeRoutes` 的設備選擇函式，由連接管理器提供）決定在本機執行或轉給所連電腦；公開請求頭不能改變執行設備或聲明接力身分。
