@@ -146,7 +146,7 @@
               <span v-else class="modelLabelMain">
                 <span class="modelLabelViewport"><span ref="selectedTextRef" class="modelScrollText">{{ label }}</span></span>
                 <span
-                  v-if="activeThinkingBadge"
+                  v-if="activeThinkingBadge && !hideEffortBadge"
                   class="modelEffortBadge"
                   :class="{ isExplicit: activeThinkingBadge.explicit }"
                   :title="activeThinkingBadge.title">
@@ -206,7 +206,7 @@
           </template>
         </selectBox>
       </div>
-      <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
+      <!-- 侧边详情卡保留按模型预览与调节思考强度；对话栏右侧另有共享思考滑块，可传 hideEffortBadge 避免重复展示标签。 -->
       <!-- 侧边详情直接挂载到 body（避免被带 backdrop-filter 与 overflow-y 的 selectPopper 形成 fixed 包含块并裁切），通过 isInsidePopper 通知 selectBox 保持下拉展开。 -->
       <popoverPanel
         v-if="modelOpen && hoveredDetail && activeRowEl"
@@ -260,7 +260,7 @@ type ModelPick = { modelId: string; thinkingLevel: string; contextWindow?: numbe
 const emit = defineEmits<{ picked: [pick: ModelPick] }>();
 // compact：平时只露出模型图标，指向或聚焦时向右展开显示当前模型，点击打开选择弹层。
 // fallback：当前模型不可用时优先换成的模型与思考强度，不算主人亲手选。
-const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; circle?: boolean; limits?: boolean; fallback?: { modelId: string; thinkingLevel: string } }>(), { active: true, disabled: false, compact: false, circle: false, limits: false, fallback: undefined });
+const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; circle?: boolean; limits?: boolean; hideEffortBadge?: boolean; fallback?: { modelId: string; thinkingLevel: string } }>(), { active: true, disabled: false, compact: false, circle: false, limits: false, hideEffortBadge: false, fallback: undefined });
 // 侧边详情与下拉弹层用唯一类名配对，便于 isInsidePopper 判断弹层内交互。
 const popperId = `codaModelPopper${useId().replace(/[^\w-]/g, "")}`;
 const tokenStep = 1024;

@@ -127,7 +127,7 @@ flowchart LR
 ### 3.2 包边界与 `ScienceHost` 契约
 
 - 包位置为 `packages/science`（`@coda/science`），公开入口仅保留 `.`（导出 `installScience(host)`、`loadSciencePage()`、`scienceHostVersion` 与契约类型），不开放深层私有路径，不导入 `apps/*` 或 `@coda/workbench`、`@coda/harness`。
-- 在 `@coda/contracts` 登记 `scienceHostVersion = 2`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
+- 在 `@coda/contracts` 登记 `scienceHostVersion = 3`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
 - 桌面开发模式（`CODA_WEB_SCIENCE=bundled`）由源码动态导入；桌面正式构建（`CODA_WEB_SCIENCE=installed`）经 `apps/desktop/web/src/lib/science.ts` 与 `moduleBundleInstalled.ts`（同时注入 `codaScienceHost` 与 `codaWorkbenchHost` 全局共享依赖桥）从 `/api/science/files` 加载 `<data>/science/<ver>-<uuid>/science.{js,css}`（验签 `kind: "science"`，共用官方 Ed25519 更新公钥），并通过 `ScienceHost.pendingDirectory` 承接 `openInScience` 目标工作区跳入。线上 Web（`--mode web`）打包映射 `scienceUnavailable.ts`，绝不打包或提供 `@coda/science`。
 
 ---

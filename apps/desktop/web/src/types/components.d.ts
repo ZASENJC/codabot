@@ -142,6 +142,7 @@ declare module 'vue' {
     SkillTreeNode: typeof import('./../components/settings/panels/pluginMarket/skillTreeNode.vue')['default']
     StatusTag: typeof import('./../components/ui/statusTag.vue')['default']
     TextInput: typeof import('./../components/ui/textInput.vue')['default']
+    ThinkingSlider: typeof import('./../components/thinkingSlider.vue')['default']
     ToastView: typeof import('./../components/ui/toastView.vue')['default']
     ToggleSwitch: typeof import('./../components/ui/toggleSwitch.vue')['default']
     ToolMessage: typeof import('./../components/agent/toolMessage.vue')['default']

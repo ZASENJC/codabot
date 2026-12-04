@@ -65,7 +65,7 @@ export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };
 
 // scienceHostVersion 是 Coda for Science 宿主注入接口（packages/science/src/host.ts 的 ScienceHost）的版本，接口变化时加一。
-export const scienceHostVersion = 2;
+export const scienceHostVersion = 3;
 export const scienceFileNames = ["science.js", "science.css"] as const;
 export type scienceFileName = typeof scienceFileNames[number];
 export const scienceFileLimits: Record<scienceFileName, number> = { "science.js": 32 * 1024 * 1024, "science.css": 8 * 1024 * 1024 };
