@@ -53,6 +53,7 @@
         <div class="mobileGroup">
           <button type="button" class="mobileRow" @click="emit('openPanel', 'permissions')"><icon-shield-check :size="22" /><span class="rowText">权限</span><span class="rowValue">{{ permissionModeLabels[mode].label }}</span><icon-chevron-right :size="20" /></button>
           <button type="button" class="mobileRow" @click="emit('openPanel', 'personalization')"><icon-mood-smile :size="22" /><span class="rowText">个性化</span><icon-chevron-right :size="20" /></button>
+          <button v-if="mobileConnection.mode === 'remote' && mobileConnection.kind === 'relay'" type="button" class="mobileRow" @click="emit('openPanel', 'memory')"><icon-brain :size="22" /><span class="rowText">记忆</span><icon-chevron-right :size="20" /></button>
         </div>
         <h2>通用</h2>
         <div class="mobileGroup">
@@ -75,6 +76,7 @@
           <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
           <providersPanel v-else-if="panel === 'providers'" />
           <personalizationPanel v-else-if="panel === 'personalization'" visible />
+          <memoryConfigPanel v-else-if="panel === 'memory'" visible />
           <div v-else-if="panel === 'permissions'" class="mobileGroup" role="radiogroup" aria-label="权限">
             <button v-for="value in permissionModes" :key="value" type="button" class="mobileRow" role="radio" :aria-checked="mode === value" :disabled="saving" :aria-busy="saving" @click="setPermission(value)">
               <span class="rowText"><strong>{{ permissionModeLabels[value].label }}</strong><small>{{ permissionModeLabels[value].description }}</small></span><icon-check v-if="mode === value" :size="20" />
@@ -92,7 +94,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
+import { IconBrain, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
@@ -108,8 +110,9 @@ const emit = defineEmits<{ back: []; close: []; openPanel: [panel: string]; conn
 const accountPanel = defineAsyncComponent(() => import("@/components/settings/panels/account.vue"));
 const providersPanel = defineAsyncComponent(() => import("@/components/settings/panels/providers.vue"));
 const personalizationPanel = defineAsyncComponent(() => import("@/components/settings/panels/personalization.vue"));
+const memoryConfigPanel = defineAsyncComponent(() => import("@/components/settings/panels/memory/config.vue"));
 const mobileAbout = defineAsyncComponent(() => import("./mobileAbout.vue"));
-const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", appearance: "外观", permissions: "权限", about: "关于 Coda" };
+const titles: Record<string, string> = { account: "账号", providers: "模型供应商", personalization: "个性化", memory: "记忆", appearance: "外观", permissions: "权限", about: "关于 Coda" };
 const themes = [{ value: "light", label: "浅色" }, { value: "dark", label: "深色" }, { value: "system", label: "跟随系统" }];
 const appVersion = String(import.meta.env.appVersion ?? "");
 const account = ref<DesktopAccount>({ enabled: true, signedIn: false });

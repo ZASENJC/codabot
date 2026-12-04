@@ -504,8 +504,10 @@ defineExpose({ canEvict, queueStarterPrompt });
   width: 100%;
   height: 100%;
   min-height: 0;
-  // 顶部没有标题，只避开 macOS 的窗口拖动带。
+  // 顶部没有标题，只避开 macOS 的窗口拖动带；右侧竖向详情展开时平滑留出空间避免重叠。
   padding-top: var(--windowInsetTop);
+  padding-inline-end: var(--chatRightReserve, 0px);
+  transition: padding-inline-end var(--uiDurationSlow) var(--uiEaseOutExpo);
 
   @media (max-width: 960px) {
     padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));

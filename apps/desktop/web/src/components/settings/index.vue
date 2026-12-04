@@ -109,6 +109,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
   IconBlocks,
+  IconBrain,
   IconInfoCircle,
   IconPlugConnected,
   IconPuzzle,
@@ -161,13 +162,25 @@ const settingsTabs: SettingsTab[] = ([
       ]
     : []),
   ...(hostCapabilities.agent
-    ? [{
-        id: "personalization",
-        group: "primary",
-        label: "个性化",
-        icon: IconUserCog,
-        parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
-      }]
+    ? [
+        {
+          id: "personalization",
+          group: "primary",
+          label: "个性化",
+          icon: IconUserCog,
+          parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
+        },
+        {
+          id: "memory",
+          group: "primary",
+          label: "记忆",
+          icon: IconBrain,
+          parts: [
+            part("config", "配置与调度", () => import("./panels/memory/config.vue"), true),
+            part("explorer", "记忆库总览", () => import("./panels/memory/explorer.vue"), true),
+          ],
+        },
+      ]
     : []),
   ...(hostCapabilities.modules
     ? [{
