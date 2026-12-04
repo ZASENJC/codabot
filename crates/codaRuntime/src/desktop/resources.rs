@@ -474,7 +474,19 @@ impl DesktopHost {
         .map_err(|e| anyhow::anyhow!(e.message))?
         .0)
     }
-    pub(super) fn prompt(
+    pub(crate) async fn currentUserName(&self) -> Option<String> {
+        let view = self.account()?.currentAccount().await.ok()?;
+        if !view.signedIn {
+            return None;
+        }
+        let user = view.user?;
+        [user.username.as_str(), user.displayName.as_str()]
+            .into_iter()
+            .map(str::trim)
+            .find(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(|s| s.chars().take(64).collect())
+    }
+    pub(super) async fn prompt(
         &self,
         cwd: &Path,
         profile: &Profile,
@@ -484,10 +496,16 @@ impl DesktopHost {
         hasTools: bool,
     ) -> Result<(String, Vec<String>)> {
         let (system, mut context) = if profile.channel().is_some() {
+            let userName = if !profile.restricted() && profile.sender().owner {
+                self.currentUserName().await
+            } else {
+                None
+            };
             let output = profile.botPrompt(
                 policy,
                 PromptInput {
                     sender: profile.sender(),
+                    userName,
                     identity,
                     persona: if profile.ownerContext() {
                         optionalText(&self.data, "persona.md")?

@@ -449,6 +449,9 @@ impl Profile {
         if self.restricted() {
             input.sender.owner = false;
         }
+        if self.restricted() || !input.sender.owner {
+            input.userName = None;
+        }
         let mut output = policy.prompt(&input, cancel)?;
         if self.restricted() {
             output.systemPrompt.push_str("\n\n# Restricted device\nThis turn comes from a locally paired restricted device. It belongs to the owner, but the device can only chat: there are no files, terminal, workbench, plugins, external MCP, memory or QQ capabilities, and it cannot change settings or authorization on the computer. If those are needed, ask the owner to do it on the computer itself; never claim you have done them.");

@@ -587,14 +587,17 @@ impl Execution {
             &signals.cancelled,
         )
         .await?;
-        let (system, sections) = self.host.prompt(
-            &self.workspace,
-            &resource.profile,
-            resource.identity,
-            resource.pinned,
-            &policy,
-            !catalog.descriptors.is_empty(),
-        )?;
+        let (system, sections) = self
+            .host
+            .prompt(
+                &self.workspace,
+                &resource.profile,
+                resource.identity,
+                resource.pinned,
+                &policy,
+                !catalog.descriptors.is_empty(),
+            )
+            .await?;
         let body = sections
             .into_iter()
             .filter(|s| !s.is_empty())
