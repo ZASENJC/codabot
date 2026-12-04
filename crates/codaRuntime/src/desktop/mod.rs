@@ -280,6 +280,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     if let Some(te) = error.downcast_ref::<TurnError>() {
         return te.clone();
     }
+    let proxy = coda_kernel::transport::proxyFailureStatus(&error);
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)
@@ -325,6 +326,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
                     .downcast_ref::<coda_core::offlineProviders::OfflineProviderError>()
                     .map(|e| e.status())
             })
+            .or_else(|| proxy.map(|(s, _)| s.as_u16()))
             .unwrap_or(503),
     };
     let message = match code {
@@ -337,7 +339,9 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
         message,
-        code: code.map(str::to_owned),
+        code: code
+            .or_else(|| proxy.and_then(|(_, c)| c))
+            .map(str::to_owned),
     }
 }
 fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8>>> {

@@ -248,20 +248,22 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
     return { ...part, id: old.id };
   });
   const at = previous.at ?? next.at;
+  const error = next.error ?? (!next.streaming && !previous.streaming ? previous.error : undefined);
+  const cancelled = next.cancelled || (!next.streaming && !previous.streaming && previous.cancelled) ? true : undefined;
   const unchanged = previous.entryId === next.entryId
     && previous.replyTo === next.replyTo
     && previous.content === next.content
     && previous.directTo?.file === next.directTo?.file
     && Boolean(previous.queued) === Boolean(next.queued)
     && Boolean(previous.streaming) === Boolean(next.streaming)
-    && previous.error === next.error
-    && Boolean(previous.cancelled) === Boolean(next.cancelled)
+    && previous.error === error
+    && Boolean(previous.cancelled) === Boolean(cancelled)
     && previous.at === at
     && (previous.attachments?.length ?? 0) === (next.attachments?.length ?? 0)
     && previousParts.length === (nextParts?.length ?? 0)
     && previousParts.every((part, index) => samePart(part, nextParts![index]!));
   if (unchanged) return previous;
-  return { ...next, id: previous.id, at, parts: nextParts };
+  return { ...next, id: previous.id, at, parts: nextParts, error, ...(cancelled ? { cancelled: true } : {}) };
 }
 
 // 后台进展（其他 bot 转达、例行任务）：本页不在发送、编辑或删除时，对齐服务端最新内容，复用已有消息与分段 ID 避免整行重建闪屏。
@@ -283,6 +285,16 @@ function refresh(session: AgentConversation) {
     used.add(matched);
     return mergeMessage(matched, item);
   });
+  // 保留本页尚未落盘但已带失败或取消状态的助手回复气泡，避免 settled -> sync() 刷掉错误提示。
+  for (const old of messages.value) {
+    if (used.has(old) || old.role !== "assistant" || old.entryId || old.streaming || old.report || !(old.error || old.cancelled) || !old.replyTo) continue;
+    const userIndex = next.findIndex(item => item.role === "user" && item.entryId === old.replyTo);
+    if (userIndex < 0) continue;
+    if (next.some(item => item.role === "assistant" && !item.report && item.replyTo === old.replyTo)) continue;
+    const nextUserIndex = next.findIndex((item, idx) => idx > userIndex && item.role === "user");
+    if (nextUserIndex < 0) next.push(old);
+    else next.splice(nextUserIndex, 0, old);
+  }
   // 本页发送或追加失败、没写进会话的主人消息（标着失败）留在末尾，刷新不把文字刷掉。
   next.push(...messages.value.filter(old => !used.has(old) && old.role === "user" && !old.entryId && old.error && !old.unconfirmed));
   next.push(...unresolved);
@@ -319,7 +331,10 @@ defineExpose({
     || deletingId.value !== undefined
     || Boolean(directTarget.value)
     || voiceActive.value
-    || messages.value.some(item => item.role === "user" && !item.entryId && Boolean(item.error)),
+    || messages.value.some(item => !item.entryId && (
+      (item.role === "user" && Boolean(item.error))
+      || (item.role === "assistant" && !item.report && Boolean(item.error || item.cancelled))
+    )),
 });
 
 // 启动推荐：点选后直接发送。
@@ -374,8 +389,9 @@ async function deleteMessage(item: AgentMessage) {
       contextUsage.value = data.data.contextUsage;
     }
     pendingSends.settle(item.id);
-    messages.value = messages.value.filter(message => message.id !== item.id &&
-      !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo));
+    messages.value = messages.value.filter(message => message.id !== item.id
+      && !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo)
+      && !(item.role === "user" && item.entryId && message.role === "assistant" && !message.entryId && !message.report && message.replyTo === item.entryId));
   } catch (error) {
     const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
     toast.error(message || (error instanceof Error ? error.message : "删除消息失败"));
@@ -649,8 +665,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       return;
     }
     if (requestController.signal.aborted) {
-      if ((source && !accepted) || !ownsStream) toast.info("已停止生成");
-      else currentReply.cancelled = true;
+      if (!accepted || !ownsStream) {
+        if (!accepted && ownsStream && !forwarded) {
+          messages.value = messages.value.filter(item => item !== reply && (Boolean(source) || item !== userMessage));
+        }
+        toast.info("已停止生成");
+      } else {
+        currentReply.cancelled = true;
+      }
       if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
         emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "done", cancelled: true } });
       }
@@ -658,8 +680,15 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     }
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     const message = responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
-    if ((source && !accepted) || !ownsStream) { userMessage.error = message; toast.error(message); }
-    else currentReply.error = message;
+    if (!accepted || !ownsStream) {
+      if (!accepted && ownsStream && !forwarded) {
+        messages.value = messages.value.filter(item => item !== reply);
+      }
+      userMessage.error = message;
+      toast.error(message);
+    } else {
+      currentReply.error = message;
+    }
     if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
       emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
     }

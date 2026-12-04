@@ -285,7 +285,7 @@ pub(super) fn botPersonaDescriptor() -> Value {
     json!({
         "name": "botPersona",
         "label": "角色人设",
-        "description": "View, set, or import from a character card file (PNG card image, JSON V1/V2/V3, Markdown, TXT) your own persona, optionally renaming you to the character name.",
+        "description": "View, set, or import from a persona preset file (PNG, JSON, Markdown, TXT) this session's persona, optionally renaming the session.",
         "executionMode": "sequential",
         "parameters": {
             "type": "object",
@@ -293,7 +293,7 @@ pub(super) fn botPersonaDescriptor() -> Value {
                 "action": {
                     "type": "string",
                     "enum": ["get", "set", "import", "reset"],
-                    "description": "get: view this Coda's persona; set: set or edit the persona text; import: parse a character card file into the persona; reset: clear the custom override"
+                    "description": "get: view this Coda's persona; set: set or edit the persona text; import: parse a preset file into the persona; reset: clear the custom override"
                 },
                 "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
                 "persona": { "type": "string", "maxLength": maxPersonaLength },
