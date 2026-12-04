@@ -616,7 +616,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 ### 15.2 自有 UI 原语清单（第一标准，位于 `apps/desktop/web/src/components/ui/`）
 
 桌面、独立 App、Work、Harness、Science 新界面统一消费以下自有原语，不再新增 Element Plus 依赖：
-- **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem`、`tooltipHint`
+- **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem` / `dropdownSubmenu`、`tooltipHint`
 - **数据录入**：`textInput`、`numberInput`、`selectBox` / `selectGroup` / `selectOption`、`checkBox`、`toggleSwitch`、`rangeSlider`、`formField`
 - **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`loadingMask`、`disclosureSection`、`imagePreview`
 
