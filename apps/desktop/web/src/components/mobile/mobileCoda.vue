@@ -852,10 +852,22 @@ onBeforeUnmount(() => {
     pointer-events: none;
     > * { pointer-events: auto; }
     > .botProgress {
+      justify-content: flex-end;
       height: 44px;
       margin: 0 var(--uiSpace16) calc(-44px - var(--uiSpace8));
-      padding-left: 56px;
+      padding: 0 var(--uiSpace6) 0 56px;
+      text-align: right;
       pointer-events: none;
+
+      .progressTextSlot {
+        flex: 0 1 auto;
+        justify-content: flex-end;
+      }
+
+      .progressSwap-leave-active {
+        inset-inline-start: auto;
+        inset-inline-end: 0;
+      }
     }
   }
   .botChat .chatBody {
