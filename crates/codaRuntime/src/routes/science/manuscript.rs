@@ -419,7 +419,7 @@ pub(super) async fn exportDoc(
     let relPath = trimmed(input, "path", 1, 512)?;
     let format = trimmed(input, "format", 1, 32)?;
     let inlineContent = match input.get("content") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(Value::String(s)) => {
             if s.len() > 8_000_000 {
                 return Err(TurnError::bad("content 长度超出 800 万字节限制").into());
@@ -558,7 +558,7 @@ pub(super) async fn applyTrackChanges(
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?.to_owned();
     let content = match input.get("content") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(Value::String(s)) => {
             if s.len() > 2_000_000 {
                 return Err(TurnError::bad("content 长度超出 200 万字节限制").into());

@@ -10,15 +10,15 @@ export function hasUnsupportedRichMarkdown(markdown: string): boolean {
     .replace(/(^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\2[ \t]*(?=\n|$)/g, "\n")
     .replace(/\$\$[\s\S]*?\$\$/g, " ")
     .replace(/(^|[^\\])\$[^$\n]+\$/g, "$1 ")
-    .replace(/`[^`\n]+`/g, " ");
+    .replace(/(`+)([^`\n]+?)\1/g, " ");
 
-  if (/(?:^|[^\\])!\[[^\]]*\]\s*(?:\([^)]*\)|\[[^\]]*\])/.test(stripped)) {
+  if (/(?:^|[^\\])(?:\\\\)*!\[/.test(stripped)) {
     return true;
   }
-  if (/(?:^|[^\\])\[\^[^\]\s]+\]/.test(stripped)) {
+  if (/(?:^|[^\\])(?:\\\\)*\[\^[^\]\s]+\]/.test(stripped)) {
     return true;
   }
-  if (/^[ \t]{0,3}\[[^\]]+\]:[ \t]+\S+/m.test(stripped)) {
+  if (/^[ \t]{0,3}\[(?:\\.|[^\]\n])+\]:[ \t]+\S+/m.test(stripped)) {
     return true;
   }
   if (/<!--[\s\S]*?-->/.test(stripped)) {

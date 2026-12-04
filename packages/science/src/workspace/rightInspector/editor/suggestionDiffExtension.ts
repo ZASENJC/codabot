@@ -268,28 +268,24 @@ export function matchSuggestionInDoc(
 
   const toPmRange = (startIdx: number, endIdx: number): MatchedSuggestionAnchor => {
     if (startIdx < 0 || endIdx <= startIdx || endIdx - 1 >= docMap.endPosAt.length) return miss;
+    if (!isAtomicBoundaryValid(docMap, startIdx, endIdx)) return miss;
     const from = docMap.posAt[startIdx]!;
     const to = docMap.endPosAt[endIdx - 1]!;
     if (to <= from) return miss;
     return { id: suggestion.id, matched: true, from, to };
   };
 
-  // 1) 直接在映射文本中查找精确原串（并拒绝跨原子节点内部边界的部分匹配）。
-  const exactRaw = findSpans(docMap.text, suggestion.originalText);
-  const exactSpans = exactRaw.filter(([s, e]) => isAtomicBoundaryValid(docMap, s, e));
+  // 1) 先用全部精确候选与上下文唯一确定目标，再校验是否跨越公式/引文等原子节点边界，防止过滤后误选别处文本。
+  const exactSpans = findSpans(docMap.text, suggestion.originalText);
   if (exactSpans.length > 0) {
     const picked = pickUniqueSpan(docMap.text, exactSpans, suggestion.contextBefore, suggestion.contextAfter);
     return picked.span ? toPmRange(picked.span[0], picked.span[1]) : { ...miss, ambiguous: picked.ambiguous };
-  }
-  if (exactRaw.length > 0) {
-    return miss;
   }
 
   // 2) 去 Markdown 格式标记匹配（处理 **加粗** / # 标题 / 引用前缀等）。
   const needleStripped = stripMarkdownSyntaxWithMap(suggestion.originalText).plain.trim();
   if (!needleStripped) return miss;
-  const plainSpans = findSpans(docMap.text, needleStripped)
-    .filter(([s, e]) => isAtomicBoundaryValid(docMap, s, e));
+  const plainSpans = findSpans(docMap.text, needleStripped);
   if (!plainSpans.length) return miss;
 
   const picked = pickUniqueSpan(docMap.text, plainSpans, suggestion.contextBefore, suggestion.contextAfter);

@@ -628,8 +628,6 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
         Regex::new(r"\\(?:bkmkstart|atnauthor|atnref|mmath|mmathPr|shppict|nonshppict)(?:[^A-Za-z]|$)")
             .expect("valid regex")
     });
-    static unicodeEscapeRe: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\\u(-?\d+)").expect("valid regex"));
 
     let text = String::from_utf8_lossy(bytes);
     let mut blockers = Vec::new();
@@ -658,55 +656,8 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
         pushUniqueBlocker(&mut blockers, "书签、公式或嵌入式图形对象");
     }
 
-    let mut pendingHighEnd: Option<usize> = None;
-    let mut hasUnpairedSurrogate = false;
-    for cap in unicodeEscapeRe.captures_iter(&text) {
-        let Some(fullMatch) = cap.get(0) else {
-            continue;
-        };
-        let Ok(val) = cap[1].parse::<i32>() else {
-            continue;
-        };
-        let code = if val < 0 {
-            (val + 65536) as u16
-        } else {
-            val as u16
-        };
-        if (0xD800..=0xDBFF).contains(&code) {
-            if pendingHighEnd.is_some() {
-                hasUnpairedSurrogate = true;
-                break;
-            }
-            pendingHighEnd = Some(fullMatch.end());
-        } else if (0xDC00..=0xDFFF).contains(&code) {
-            match pendingHighEnd.take() {
-                Some(prevEnd) => {
-                    let gap = &text[prevEnd..fullMatch.start()];
-                    let cleanGap = gap.len() <= 16
-                        && !gap.contains('{')
-                        && !gap.contains('}')
-                        && gap
-                            .match_indices('\\')
-                            .all(|(idx, _)| gap[idx + 1..].starts_with('\''));
-                    if !cleanGap {
-                        hasUnpairedSurrogate = true;
-                        break;
-                    }
-                }
-                None => {
-                    hasUnpairedSurrogate = true;
-                    break;
-                }
-            }
-        } else if pendingHighEnd.take().is_some() {
-            hasUnpairedSurrogate = true;
-            break;
-        }
-    }
-    if pendingHighEnd.is_some() {
-        hasUnpairedSurrogate = true;
-    }
-    if hasUnpairedSurrogate {
+    let (_, hadUnpairedSurrogate) = parseRtfToMarkdownTracked(bytes)?;
+    if hadUnpairedSurrogate {
         pushUniqueBlocker(&mut blockers, "无法无损转换的 Unicode 代理字符");
     }
     Ok(blockers)
@@ -1522,6 +1473,10 @@ pub fn parseOdtToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
 
 /// 纯 Rust 有界 RTF 解析器：支持 `\uN?` UTF-16 中文与符号、`\'hh` 字节编码、跳过元数据组、`\b`/`\i`/`\par`/`\fsN`。
 pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
+    Ok(parseRtfToMarkdownTracked(bytes)?.0)
+}
+
+fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
     if bytes.len() > maxManuscriptBinaryBytes {
         return Err(ScienceError::bad("RTF 文件大小不能超过 40 MB"));
     }
@@ -1553,6 +1508,14 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     let mut paraStartBold = false;
     let mut paraStartFs = 24u16;
     let mut pendingHighSurrogate: Option<u16> = None;
+    let mut hadUnpairedSurrogate = false;
+
+    let clearPendingSurrogate =
+        |pendingHighSurrogate: &mut Option<u16>, hadUnpairedSurrogate: &mut bool| {
+            if pendingHighSurrogate.take().is_some() {
+                *hadUnpairedSurrogate = true;
+            }
+        };
 
     let flushHex = |hexBuf: &mut Vec<u8>, curPara: &mut String, skip: bool| {
         if hexBuf.is_empty() {
@@ -1593,7 +1556,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
         let ch = chars[i];
         match ch {
             '{' => {
-                pendingHighSurrogate = None;
+                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let top = stack.last().cloned().unwrap();
                 flushHex(&mut hexBuf, &mut curPara, top.skip);
                 stack.push(top);
@@ -1601,7 +1564,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                 i += 1;
             }
             '}' => {
-                pendingHighSurrogate = None;
+                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let top = stack.last().cloned().unwrap();
                 flushHex(&mut hexBuf, &mut curPara, top.skip);
                 if stack.len() > 1 {
@@ -1626,6 +1589,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                         i += 1;
                     }
                     '\\' | '{' | '}' => {
+                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                         flushHex(&mut hexBuf, &mut curPara, skipNow);
                         if !skipNow {
                             curPara.push(next);
@@ -1633,6 +1597,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                         i += 1;
                     }
                     '~' => {
+                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                         flushHex(&mut hexBuf, &mut curPara, skipNow);
                         if !skipNow {
                             curPara.push(' ');
@@ -1640,11 +1605,12 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                         i += 1;
                     }
                     '-' | '_' => {
+                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                         flushHex(&mut hexBuf, &mut curPara, skipNow);
                         i += 1;
                     }
                     '\'' => {
-                        pendingHighSurrogate = None;
+                        clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                         if i + 2 < len
                             && let Ok(byteVal) = u8::from_str_radix(
                                 &chars[i + 1..i + 3].iter().collect::<String>(),
@@ -1753,6 +1719,10 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                                         val as u16
                                     };
                                     if (0xD800..=0xDBFF).contains(&code) {
+                                        clearPendingSurrogate(
+                                            &mut pendingHighSurrogate,
+                                            &mut hadUnpairedSurrogate,
+                                        );
                                         pendingHighSurrogate = Some(code);
                                     } else if (0xDC00..=0xDFFF).contains(&code) {
                                         if let Some(hi) = pendingHighSurrogate.take() {
@@ -1762,20 +1732,41 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                                             if let Some(c) = char::from_u32(cp) {
                                                 curPara.push(c);
                                             }
+                                        } else {
+                                            hadUnpairedSurrogate = true;
                                         }
                                     } else {
-                                        pendingHighSurrogate = None;
+                                        clearPendingSurrogate(
+                                            &mut pendingHighSurrogate,
+                                            &mut hadUnpairedSurrogate,
+                                        );
                                         if let Some(c) = char::from_u32(u32::from(code)) {
                                             curPara.push(c);
                                         }
                                     }
                                     let mut toSkip = stack.last().map(|s| s.uc).unwrap_or(1);
                                     while toSkip > 0 && i < len {
+                                        if chars[i] == '\r' || chars[i] == '\n' {
+                                            i += 1;
+                                            continue;
+                                        }
                                         if chars[i] == '}' || chars[i] == '{' {
                                             break;
                                         }
-                                        if chars[i] == '\\' && i + 3 < len && chars[i + 1] == '\'' {
-                                            i += 4;
+                                        if chars[i] == '\\' {
+                                            if i + 1 < len
+                                                && (chars[i + 1].is_ascii_alphabetic()
+                                                    || chars[i + 1] == '*')
+                                            {
+                                                break;
+                                            }
+                                            if i + 3 < len && chars[i + 1] == '\'' {
+                                                i += 4;
+                                            } else if i + 1 < len {
+                                                i += 2;
+                                            } else {
+                                                i += 1;
+                                            }
                                         } else {
                                             i += 1;
                                         }
@@ -1784,7 +1775,10 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                                 }
                             }
                             _ => {
-                                pendingHighSurrogate = None;
+                                clearPendingSurrogate(
+                                    &mut pendingHighSurrogate,
+                                    &mut hadUnpairedSurrogate,
+                                );
                                 if word == "pard" && curPara.trim().is_empty() {
                                     paraStartBold = false;
                                     paraStartFs = 24;
@@ -1798,7 +1792,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                 }
             }
             c => {
-                pendingHighSurrogate = None;
+                clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let skipNow = stack.last().is_some_and(|s| s.skip);
                 flushHex(&mut hexBuf, &mut curPara, skipNow);
                 pendingIgnorable = false;
@@ -1816,10 +1810,11 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
         }
     }
 
+    clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
     let skipTail = stack.last().is_some_and(|s| s.skip);
     flushHex(&mut hexBuf, &mut curPara, skipTail);
     flushPara(&mut curPara, &mut paras, &mut paraStartBold, &mut paraStartFs);
-    Ok(normalizeExtractedMarkdown(&paras.join("\n\n")))
+    Ok((normalizeExtractedMarkdown(&paras.join("\n\n")), hadUnpairedSurrogate))
 }
 
 fn normalizeExtractedMarkdown(raw: &str) -> String {
