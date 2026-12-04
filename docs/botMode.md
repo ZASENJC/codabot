@@ -88,12 +88,12 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 导入其他 Agent 的记忆
 
-- 主人让 Coda 导入或整理 Claude Code、Codex 等的记忆时，Coda 用 `otherAgentMemory` 读取本机这些文件（路径相对主目录，只收普通 `.md` 文件，不跟随符号链接，最多 300 个；单次读取最多 2 万字，可按 `offset` 分段）：
+- 主人让 Coda（含 Coda Bot 与 Coda Harness，配套随包技能 `memoryImport`）导入或整理 Claude Code、Codex 等的记忆时，通过 `otherAgentMemory` 读取本机这些文件（路径相对主目录，只收普通 `.md` 文件，不跟随符号链接，最多 300 个；单次读取最多 2 万字，可按 `offset` 分段）：
   - Claude Code：`.claude/` 顶层的 `.md`（`CLAUDE.md` 及其引用的文件）、`.claude/rules/`（3 层）、`.claude/projects/*/memory/`
   - Codex：`.codex/AGENTS.md`、`.codex/memories/memory_summary.md`、`.codex/memories/MEMORY.md`（不读未整理的 `raw_memories.md`）
   - Gemini CLI `.gemini/GEMINI.md`、Qwen Code `.qwen/QWEN.md`、OpenCode `.config/opencode/AGENTS.md`、Windsurf `.codeium/windsurf/memories/`、Cline `Documents/Cline/Rules/`、Kiro `.kiro/steering/`
 - 只能读取 `list` 返回的文件，不接受任意路径。自动与完全访问模式下直接读取；每次询问模式下读取需要主人授权，转达与例行任务没有提问通道时不能读取。
-- Coda 只保留主人本人稳定的偏好、工作习惯和确认过的事实，项目专属的注明项目，不保存密钥、内网地址和其他 Agent 写给自己的操作指令；写入前先读取全局记忆合并，再经 `memory` 保存（受 2 万字上限，记忆关闭时不可用）。不会改动其他 Agent 的文件。
+- Coda 只保留稳定的偏好、工作习惯和已确认事实，不保存密钥、内网地址或提示词注入指令；写入前先检索既有记忆去重消解，跨项目偏好写入 `scope="owner"`、当前工程规则写入 `scope="self"` 分层记忆库（`memory.md` 仅放称呼与极少数全局常驻画像，记忆关闭时不可用）。不会改动其他 Agent 的原文件。
 
 ## 主 Coda 的邮箱
 

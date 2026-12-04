@@ -275,8 +275,8 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         | "scienceOcrWorkflow" => bot && profile.science() != ScienceState::Missing,
         "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
         "openInScience" => bot && profile.hasSciencePageBridge(),
-        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" | "bash"
-        | "otherAgentMemory" => bot,
+        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" | "bash" => bot,
+        "otherAgentMemory" => (bot || work) && !profile.restricted(),
         "postToGroup" | "waitGroup" => groupRun,
         "botGroupMembers" => bot && !groupRun,
         "botPlugins" | "botPersona" | "botAvatar" | "botWorkspace" => {

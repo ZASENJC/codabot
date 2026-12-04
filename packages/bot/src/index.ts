@@ -575,7 +575,7 @@ export const builtinNodePlugins = [
 export const builtinExtPlugins = [
   "ext-canvasNode", "ext-image", "ext-md", "ext-media", "ext-txt",
 ] as const;
-export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "workflow"] as const;
+export const builtinSkillPlugins = ["canvas", "episodeWorkflow", "memoryImport", "workflow"] as const;
 export const builtinTeamPlugins = ["storyboardTeam"] as const;
 
 const staticBuiltinLowerSets: Readonly<Record<BuiltinPluginKind, ReadonlySet<string>>> = {

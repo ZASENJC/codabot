@@ -356,7 +356,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 节点（`packages/nodes/*`，9 个，基于 `nodeScaffold` + `nodeShared`） | audioGenerationNode、audioNode、director3dNode、frameAnalysisNode、imageGenerationNode、imageNode、textNode、videoGenerationNode、videoNode |
 | 扩展（`packages/ext/*`，5 个，基于 `extScaffold`） | canvasNode、image、md、media、txt（文档页的预览与编辑器） |
 | 团队（`packages/teams/*`，基于 `teamScaffold`） | storyboardTeam（director 委派 writer、reviewer） |
-| 技能（`packages/skills`） | canvas、episodeWorkflow、workflow |
+| 技能（`packages/skills`） | canvas、episodeWorkflow、memoryImport、workflow |
 | 脚手架 | `toolScaffold`（`@coda/tools-scaffold`）、`nodeScaffold`、`extScaffold`、`teamScaffold`（含 A2A） |
 
 ### 6.4 其他 Agent 相关包

@@ -80,7 +80,12 @@ pub(crate) const staticBuiltinTools: &[&str] = &[
     "qqOnebot",
 ];
 
-pub(crate) const staticBuiltinSkills: &[&str] = &["canvas", "episodeWorkflow", "workflow"];
+pub(crate) const staticBuiltinSkills: &[&str] = &[
+    "canvas",
+    "episodeWorkflow",
+    "memoryImport",
+    "workflow",
+];
 const coreBotTools: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
 
 const reservedPluginNames: &[&str] = &[
