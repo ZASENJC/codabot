@@ -3,6 +3,7 @@ const parameters = new URLSearchParams(window.location.search);
 
 export const isMobile = parameters.get("mobile") === "1";
 export const isDesktop = parameters.get("desktop") === "1";
+export const isTauriShell = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isRemoteConnection = (isMobile || isDesktop) && parameters.get("remote") === "1";
 export const isRemoteMobile = isMobile && isRemoteConnection;
 // 云端接力：线上 Web 经中继打开桌面本机的工作台，页面由桌面提供，项目文件留在桌面。

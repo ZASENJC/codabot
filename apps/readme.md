@@ -11,7 +11,7 @@
 | `relay/` | 跨端接力中继 | Cloudflare Worker + Durable Object（仅依赖 SSO 验签，不保存工程副本） | [relay/readme.md](./relay/readme.md) |
 | `site/` | 官网与下载分发 | Cloudflare Worker（静态页、语言分流、只读 R2 更新包下载） | [site/readme.md](./site/readme.md) |
 | `workspace/` | 自建协作空间模板 | 用户自部署 Cloudflare Worker（D1 + 可选 R2，零 `@coda/*` 依赖，提供 TODO/文档/知识库/调研与 `/mcp`） | [workspace/readme.md](./workspace/readme.md) |
-| `feedback/` | 问题反馈收集 | Cloudflare Worker + D1，按错误同步私有仓库 Issue | [feedback/readme.md](./feedback/readme.md) |
+| `feedback/` | 问题反馈收集 | Cloudflare Worker + D1，脱敏摘要由 `codabot-app` 同步公开仓库 Issue，附图与日志留存私有 D1 | [feedback/readme.md](./feedback/readme.md) |
 | `telemetry/` | 匿名使用统计 | Cloudflare Worker + D1（可在隐私设置中关闭） | [telemetry/readme.md](./telemetry/readme.md) |
 
 ## 硬性边界摘要

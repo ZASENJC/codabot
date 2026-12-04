@@ -1,6 +1,6 @@
 # Coda Bot Desktop Shell (`@coda/desktop`)
 
-`@coda/desktop` 是 Coda Bot 的 Tauri 2 桌面外壳。自 N5-B（`checkpoint/20261201/singleRustHost/01`）起桌面只运行一个 Rust 宿主，安装包不含 Bun：外壳管理窗口、本机回环网关、全部原生业务资源（`crates/codaRuntime`）的生命周期与更新交接。
+`@coda/desktop` 是 Coda Bot 的 Tauri 2 桌面外壳。自 N5-B 起桌面只运行一个 Rust 宿主，安装包不含 Bun：外壳管理窗口、本机回环网关、全部原生业务资源（`crates/codaRuntime`）的生命周期与更新交接。
 
 ## 目录结构
 

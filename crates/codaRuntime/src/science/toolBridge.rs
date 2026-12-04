@@ -251,7 +251,13 @@ pub struct ScienceHostExecutor {
 impl ScienceHostExecutor {
     fn effectiveClientForDir(&self, targetDir: &Path) -> Option<String> {
         let sameWorkspace = self.workspace.as_deref().is_some_and(|ws| {
-            dunce::canonicalize(ws).ok() == dunce::canonicalize(targetDir).ok()
+            coda_core::path::canonicalizePath(ws)
+                .ok()
+                .zip(coda_core::path::canonicalizePath(targetDir).ok())
+                .is_some_and(|(a, b)| {
+                    coda_core::path::isSameOrWithinPath(&a, &b)
+                        && coda_core::path::isSameOrWithinPath(&b, &a)
+                })
         });
         if sameWorkspace {
             self.clientId

@@ -633,7 +633,7 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
             .and_then(|raw| raw.lines().next().map(str::to_owned))
             .and_then(|line| serde_json::from_str::<Value>(&line).ok())
             .and_then(|header| header["id"].as_str().map(str::to_owned));
-        let homeReal = dunce::canonicalize(&home)
+        let homeReal = coda_core::path::canonicalizePath(&home)
             .unwrap_or_else(|_| home.clone())
             .to_string_lossy()
             .into_owned();

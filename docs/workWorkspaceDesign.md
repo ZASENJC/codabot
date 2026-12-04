@@ -1,6 +1,6 @@
 # Coda for Work 协作空间（Workspace）立项与架构设计
 
-> 状态（2026-12-02，标签 `checkpoint/20261202/workWorkspace/01`）：W1a + W1b + W2 离线本地 SQLite、本地 `wrangler dev` Worker、双通道 MCP、便携归档（`.codaWorkspace.zip`）与宿主/前端全链路已完成本地实测（同步完成匿名附件扩展名与 MIME 安全白名单、自动随机持久化 `ipHashSalt` 与 `limitPerIp` 单条 SQL 原子防超额加固）；**连接真实公网 Cloudflare 账号的一键部署待实测验收**（决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约；W3 按需演进待后续立项）。
+> 状态（2026-12-02）：W1a + W1b + W2 离线本地 SQLite、本地 `wrangler dev` Worker、双通道 MCP、便携归档（`.codaWorkspace.zip`）与宿主/前端全链路已完成本地实测（同步完成匿名附件扩展名与 MIME 安全白名单、自动随机持久化 `ipHashSalt` 与 `limitPerIp` 单条 SQL 原子防超额加固）；**连接真实公网 Cloudflare 账号的一键部署待实测验收**（决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约；W3 按需演进待后续立项）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、原生内置工具与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，内置工具原生化与客户端构建链去 Bun 路线服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，三租户在线身份隔离红线服从 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda for Work 协作空间（Workspace）** 立项范围、路由重构、离线/自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、统一数据模型、MCP 体系与 W1–W3 分期路线的唯一设计文档。
 
 ---

@@ -180,7 +180,7 @@ impl DesktopModelProxy {
             self.router.clone().oneshot(request),
         )
         .await??;
-        let response = checked(response)?;
+        let response = checkedResponse(response).await?;
         let result: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await?)?;
         ensure!(result["ok"] == true, "模型预检失败");
@@ -189,18 +189,34 @@ impl DesktopModelProxy {
 }
 
 #[derive(Debug)]
-struct ProxyFailure(StatusCode);
+struct ProxyFailure {
+    status: StatusCode,
+    code: Option<String>,
+    message: Option<String>,
+}
 impl std::fmt::Display for ProxyFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "模型代理返回 HTTP {}", self.0.as_u16())
+        if self.status.is_client_error()
+            && let Some(msg) = &self.message
+        {
+            return f.write_str(msg);
+        }
+        write!(f, "模型代理返回 HTTP {}", self.status.as_u16())
     }
 }
 impl std::error::Error for ProxyFailure {}
 
+/// 读取由受信 B4 代理返回的 HTTP 状态码与错误码，供宿主映射非 5xx 业务提示。
+pub fn proxyFailureStatus(error: &anyhow::Error) -> Option<(StatusCode, Option<&str>)> {
+    error
+        .downcast_ref::<ProxyFailure>()
+        .map(|failure| (failure.status, failure.code.as_deref()))
+}
+
 /// 对受信代理响应仅暴露状态和固定错误码。
 pub fn preflightFailure(error: &anyhow::Error) -> (StatusCode, &'static str) {
     let status = if let Some(failure) = error.downcast_ref::<ProxyFailure>() {
-        failure.0
+        failure.status
     } else if let Some(failure) = error.downcast_ref::<coda_core::model::ModelError>() {
         return (
             StatusCode::from_u16(failure.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
@@ -224,12 +240,39 @@ pub fn preflightFailure(error: &anyhow::Error) -> (StatusCode, &'static str) {
     (status, code)
 }
 
-fn checked(response: Response) -> Result<Response> {
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(ProxyFailure(response.status()).into())
+async fn checkedResponse(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
     }
+    let mut code = None;
+    let mut message = None;
+    if let Ok(bytes) = to_bytes(response.into_body(), 8192).await
+        && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
+    {
+        code = parsed
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .or_else(|| parsed.get("code"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect());
+        message = parsed
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .or_else(|| parsed.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(200).collect());
+    }
+    Err(ProxyFailure {
+        status,
+        code,
+        message,
+    }
+    .into())
 }
 
 /// 每个运行独占一个实例。Messages 的签名思考块只供本轮工具续调使用。
@@ -697,7 +740,7 @@ impl ModelTransport for DesktopModelTransport {
     ) -> BoxFuture<'a, Result<ModelReply>> {
         Box::pin(async move {
             let request = self.prepare(req)?;
-            let mut response = tokio::select! { biased; _ = cancel.cancelled() => bail!("已取消"), r = self.proxy.router.clone().oneshot(request) => checked(r?)? };
+            let mut response = tokio::select! { biased; _ = cancel.cancelled() => bail!("已取消"), r = self.proxy.router.clone().oneshot(request) => checkedResponse(r?).await? };
             let finished = response.extensions_mut().remove::<ModelStreamFinished>();
             let read = async move {
                 ensure!(

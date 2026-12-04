@@ -111,7 +111,7 @@ Work 首页使用字符潮汐背景，固定使用内置默认参数，不设调
 
 ### 本地测试与桌面落地
 
-何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`，网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均为线上生产服务，本地桌面直接使用上述服务。
+测试与构建按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：默认在仓库外临时目录建立当前工作树的本地副本，装好依赖后在副本内执行 `bun run dev` 验证（数据落在副本的 `.tauriDev/`），结束后结束全部测试进程、清掉测试中写入的钥匙串条目并删除副本；只有用户明确要求时才移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证，工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`，网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均为线上生产服务，本地桌面直接使用上述服务。
 
 执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载维护者本机的发布环境文件（不入库）使用 `androidRelease=1` 私有发布签名）。OIDC issuer 为 `<SSO Origin>/oidc`，页面路径（如 `/sso/`）不能作为 Origin。
 

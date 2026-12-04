@@ -52,7 +52,7 @@ fn list(scope: &Scope, requested: &str) -> Result<Out, Fail> {
     if !fsPath::isWithin(&root, &target) {
         return Err(outside());
     }
-    let actual = dunce::canonicalize(&target).map_err(unreadable)?;
+    let actual = coda_core::path::canonicalizePath(&target).map_err(unreadable)?;
     let directory = workspace::resolveWorkspace(
         &scope.data,
         &scope.bots,

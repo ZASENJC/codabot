@@ -1,7 +1,7 @@
 //! Pure-Rust ReDoS-free glob matcher and bounded iterative `cap_std::fs::Dir` walker.
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::storage::{StorageError, isInternalTempName, isLink};
+use crate::storage::{StorageError, dirEntryNames, isInternalTempName, isLink};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use std::collections::BTreeSet;
@@ -356,9 +356,8 @@ pub(crate) fn globDir(
             break;
         }
         let mut names = Vec::new();
-        for entry in frame.dir.entries()? {
-            let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        for entryName in dirEntryNames(&frame.dir)? {
+            let Some(name) = entryName.to_str().map(str::to_owned) else {
                 continue;
             };
             if isInternalTempName(&name) {

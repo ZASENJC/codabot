@@ -3,6 +3,7 @@ import { onToastError } from "@/components/ui/toast";
 import router from "@/router";
 import { browserLabel, clientKind } from "./anonymousData";
 import { clip, describeError, joinArguments, redact } from "./feedbackRedact";
+import { isTauriShell } from "./platform";
 
 // 问题反馈：运行中把错误、警告、失败请求、错误提示和页面切换（均已脱敏）记在本机内存里，只在用户点击提交时发出。
 // 未捕获异常、Vue 组件错误和本机接口 5xx 会弹出报错通知；4xx 与普通错误提示只记日志。
@@ -21,6 +22,10 @@ export type PreparedFeedbackImage = FeedbackImage & {
   previewUrl: string;
   byteLength: number;
 };
+export type FeedbackSubmitResult = {
+  issueNumber?: number;
+  issueUrl?: string;
+};
 type LogLevel = "error" | "warn" | "request" | "toast" | "route";
 type FeedbackLog = { at: number; level: LogLevel; message: string };
 
@@ -29,6 +34,7 @@ const maxSingleImageBytes = 512 * 1024;
 const maxTotalImageBytes = 2 * 1024 * 1024;
 const maxImageDimension = 1600;
 const reportUrl = "https://feedback.codabot.app/report";
+const githubIssueUrlPattern = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/([1-9]\d*)$/;
 const maxLogs = 200;
 // 文本与日志部分的收集端上限 64 KB，留 2 KB 余量。
 const maxReportBytes = 62 * 1024;
@@ -199,6 +205,7 @@ export function buildFeedbackReport(input: {
   const route = router.currentRoute.value.path;
   const report: {
     schemaVersion: number;
+    publicIssueSync: boolean;
     description: string;
     steps: string;
     app: { version: string; client: typeof clientKind };
@@ -209,6 +216,7 @@ export function buildFeedbackReport(input: {
     logs: FeedbackLog[];
   } = {
     schemaVersion: 1,
+    publicIssueSync: true,
     description: input.description.trim(),
     steps: input.steps.trim(),
     app: { version: /^[\w.+-]{1,40}$/.test(version) ? version : "unknown", client: clientKind },
@@ -261,7 +269,7 @@ const failureMessages: Record<number, string> = {
   429: "提交得太频繁了，请过一会儿再试",
 };
 
-export async function submitFeedback(report: FeedbackReport): Promise<void> {
+export async function submitFeedback(report: FeedbackReport): Promise<FeedbackSubmitResult> {
   let response: Response;
   const timeoutMs = report.images?.length ? 30_000 : 15_000;
   try {
@@ -273,6 +281,35 @@ export async function submitFeedback(report: FeedbackReport): Promise<void> {
     throw new Error("网络连接失败，反馈没有发出，请稍后重试");
   }
   if (!response.ok) throw new Error(failureMessages[response.status] ?? "反馈服务暂时不可用，请稍后再试");
+  if (response.status === 204) return {};
+  const body = (await response.json().catch(() => null)) as { issueNumber?: unknown; issueUrl?: unknown } | null;
+  const rawUrl = typeof body?.issueUrl === "string" ? body.issueUrl.trim() : "";
+  const match = githubIssueUrlPattern.exec(rawUrl);
+  if (!match) return {};
+  const parsedNumber = Number(match[1]);
+  const issueNumber = typeof body?.issueNumber === "number" && Number.isSafeInteger(body.issueNumber) && body.issueNumber > 0
+    ? body.issueNumber
+    : Number.isSafeInteger(parsedNumber) && parsedNumber > 0
+      ? parsedNumber
+      : undefined;
+  return { issueNumber, issueUrl: rawUrl };
+}
+
+export async function openFeedbackIssueUrl(url: string): Promise<"opened" | "copied" | "blocked"> {
+  if (!githubIssueUrlPattern.test(url)) return "blocked";
+  const opened = window.open(url, "_blank");
+  if (opened) {
+    opened.opener = null;
+    return "opened";
+  }
+  if (isTauriShell) return "opened";
+  if (!navigator.clipboard?.writeText) return "blocked";
+  try {
+    await navigator.clipboard.writeText(url);
+    return "copied";
+  } catch {
+    return "blocked";
+  }
 }
 
 function serverMessage(body: unknown): string {

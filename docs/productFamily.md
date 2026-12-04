@@ -84,7 +84,7 @@ flowchart TB
 
 1. **同一套源码，按构建档组装。** 独立 App 与 Coda Bot 共用 Tauri 外壳源码与第 2 节的共用 Rust 核心，按构建档选择链接的产品后端与打包的前端：Coda Bot 链接全部产品后端，产品前端按需下载；独立 App 只链接本产品的后端，本产品前端随包打包。不为独立 App 另写宿主、账号、工具审查或更新实现。
 2. **共用能力。** 账号登录（同一 SSO，沿用三租户规则）、模型网关与离线自定义供应商、工具注册与 `reviewToolCall()` 审查、对外 MCP、插件与更新，都与 Coda Bot 是同一份实现。Coda Bot 独有的能力（Coda 对话与人设、记忆、社交插件、Bot 协作与例行任务）缺省不进独立 App，需要时由该产品立项决定。
-3. **身份与数据。** 每个 App 有自己的应用名、bundle ID、图标与数据目录（位置规则同 `AGENTS.md`“线上工作台与云端 Bun 服务端”中的数据目录条，即 `coda_core::storage::DataRoots::resolve`），设置、会话与凭据各自独立，各自登录。Coda Bot 沿用现有的应用名、bundle ID `local.coda.desktop`、签名与安装位置；独立 App 的 bundle ID 在 7.6 确定，发布后不改。
+3. **身份与数据。** 每个 App 有自己的应用名、bundle ID、图标与数据目录（位置规则同 `AGENTS.md`“模块边界 · 文件、数据与凭据”中的数据目录条，即 `coda_core::storage::DataRoots::resolve`），设置、会话与凭据各自独立，各自登录。Coda Bot 沿用现有的应用名、bundle ID `local.coda.desktop`、签名与安装位置；独立 App 的 bundle ID 在 7.6 确定，发布后不改。
 4. **同机共存。** 同一台机器可以同时装 Coda Bot 与独立 App，二者可能打开同一个工程文件夹（工程身份仍是 `.coda.json`）。`coda_core::lease::Leases` 已对含 `.coda.json` 的工程目录经 `.coda/lease.{lock,json}` 跨进程与跨 App 互斥（M6A）；他端接管仍须用户确认。
 5. **更新。** 独立 App 使用同一把更新密钥，签名内容须绑定 App 身份，不同 App 的更新包不能互相冒用。独立 App 使用带产品段的前缀 `stable-<product>-<平台>-<架构>-tauri-*`，由 `coda_core::update::AppTarget` 绑定 App 身份验签；Coda Bot 的现有前缀（`<channel>-<平台>-<架构>-tauri-*`）与清单不变。版本号沿用仓库统一版本。
 6. **平台。** 独立 App 只有桌面版（Windows x64、macOS arm64、Linux x64）。

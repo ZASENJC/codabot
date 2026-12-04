@@ -1,5 +1,5 @@
 // 问题反馈收集 Worker（feedback.codabot.app）。只接收 apps/desktop/web/src/lib/feedback.ts 在用户点击提交后发来的反馈：
-//   POST /report → 校验后写入 D1，再在后台同步到 GitHub issue；成功返回 204
+//   POST /report → 校验后写入 D1，优先等待同步到 GitHub issue 并返回 200 `{ issueNumber, issueUrl }`（超时或限流回退后台补同步并返回 204）
 //   定时任务（每 30 分钟）→ 补同步积压的反馈；北京时间每天第一次运行时清理超过保留期的数据
 // 反馈不带账号信息，日志已在客户端脱敏。不记录 IP、User-Agent 原文或任何请求头；IP 只用于限流。
 
@@ -9,6 +9,7 @@ import { reserveDaily } from "./limits";
 import { beijingDay, fingerprintOf, InvalidReport, parseReport } from "./report";
 
 const maxBodyBytes = 3 * 1024 * 1024;
+const syncWaitMs = 5_000;
 const retentionDays = 180;
 const dayMs = 86_400_000;
 const allowedImageMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -34,6 +35,13 @@ function timingSafeStringMatch(left: string, right: string): boolean {
 
 function respond(status: number, extra: Record<string, string> = {}): Response {
   return new Response(null, { status, headers: { ...corsHeaders, ...extra } });
+}
+
+function respondJson(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" },
+  });
 }
 
 // 超过上限返回 undefined；按实际读到的字节计数，不只信任 Content-Length。
@@ -73,19 +81,21 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
   if (!(await reserveDaily(env.DB, "reports", now))) return respond(429, { "Retry-After": "3600" });
   const id = crypto.randomUUID();
   const fingerprint = report.error ? await fingerprintOf(report.error) : null;
+  const syncState = report.publicIssueSync ? "pending" : "skipped";
   const statements = [];
   if (report.error && fingerprint) {
     statements.push(env.DB.prepare(
       `INSERT INTO problems (fingerprint, title, reportCount, firstReceivedAt, lastReceivedAt) VALUES (?1, ?2, 1, ?3, ?3)
-       ON CONFLICT (fingerprint) DO UPDATE SET reportCount = reportCount + 1, lastReceivedAt = excluded.lastReceivedAt`,
+       ON CONFLICT (fingerprint) DO UPDATE SET title = excluded.title, reportCount = reportCount + 1, lastReceivedAt = excluded.lastReceivedAt`,
     ).bind(fingerprint, problemTitle(report.error), now));
   }
   statements.push(env.DB.prepare(
-    `INSERT INTO reports (id, receivedAt, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs, syncState)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending')`,
+    `INSERT INTO reports (id, receivedAt, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs, publicIssueSync, syncState)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
   ).bind(
     id, now, fingerprint, report.description, report.steps, report.appVersion, report.client, report.platform, report.browser,
     report.language, report.route, report.error && JSON.stringify(report.error), JSON.stringify(report.logs),
+    report.publicIssueSync ? 1 : 0, syncState,
   ));
   for (const image of report.images) {
     statements.push(env.DB.prepare(
@@ -96,7 +106,20 @@ async function handleReport(request: Request, env: Env, ctx: ExecutionContext): 
     ));
   }
   await env.DB.batch(statements);
-  ctx.waitUntil(syncReport(env, id, now).catch(error => console.error("feedback sync failed", id, error)));
+  if (!report.publicIssueSync) return respond(204);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const syncTask = syncReport(env, id, now).catch(error => {
+    console.error("feedback sync failed", id, error);
+    return null;
+  });
+  ctx.waitUntil(syncTask);
+  const synced = await Promise.race([
+    syncTask,
+    new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), syncWaitMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (synced) return respondJson(200, synced);
   return respond(204);
 }
 

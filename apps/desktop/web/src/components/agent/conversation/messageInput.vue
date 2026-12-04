@@ -737,8 +737,40 @@ watch(senderElement, (element, _previous, onCleanup) => {
 });
 
 
+type DraftSnapshot = {
+  model: AnyTagProps[][] | undefined;
+  mentions: AgentMention[];
+  attachments: AgentAttachment[];
+};
+
 function getDraft() {
   return { prompt: getDraftContent(), attachments: draftAttachments.value, mentions: draftMentions.value, mentionedIds: sender?.getTagData().mention.map(mention => mention.id) ?? [] };
+}
+
+function snapshotDraft(): DraftSnapshot {
+  return {
+    model: sender?.getModel(),
+    mentions: draftMentions.value.map(item => ({ ...item })),
+    attachments: draftAttachments.value.map(item => ({ ...item })),
+  };
+}
+
+function hasUserDraft(): boolean {
+  const liveText = sender?.chatElement.richText.textContent?.replace(/[\ufeff\u200b]/g, "").trim();
+  return Boolean(getDraftContent().trim() || liveText || draftAttachments.value.length || draftMentions.value.length);
+}
+
+async function restoreDraft(draft: DraftSnapshot) {
+  historyIndex = -1;
+  draftMentions.value = draft.mentions.map(item => ({ ...item }));
+  draftAttachments.value = draft.attachments.map(item => ({ ...item }));
+  if (sender) {
+    const instance = sender;
+    await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+      hasDraft.value = Boolean(getDraftContent().trim());
+      if (sender === instance) instance.focus("last");
+    });
+  }
 }
 
 async function clearDraft() {
@@ -749,7 +781,7 @@ async function clearDraft() {
   hasDraft.value = false;
 }
 
-defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restoreEditingDraft, focus: () => sender?.focus("last") });
+defineExpose({ getDraft, snapshotDraft, hasUserDraft, restoreDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restoreEditingDraft, focus: () => sender?.focus("last") });
 </script>
 
 <style lang="scss">

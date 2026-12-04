@@ -52,7 +52,7 @@ fn normalizeRelSubpath(raw: &str) -> Result<PathBuf> {
 }
 
 fn ensureWithinRoot(root: &Path, candidate: &Path) -> Result<()> {
-    let realRoot = dunce::canonicalize(root).context("工作区目录不可用")?;
+    let realRoot = coda_core::path::canonicalizePath(root).context("工作区目录不可用")?;
     let mut probe = candidate.to_path_buf();
     while !probe.exists() {
         let Some(parent) = probe.parent() else {
@@ -60,15 +60,15 @@ fn ensureWithinRoot(root: &Path, candidate: &Path) -> Result<()> {
         };
         probe = parent.to_path_buf();
     }
-    let realProbe = dunce::canonicalize(&probe).context("无法解析目标路径")?;
-    if !realProbe.starts_with(&realRoot) {
+    let realProbe = coda_core::path::canonicalizePath(&probe).context("无法解析目标路径")?;
+    if !coda_core::path::isSameOrWithinPath(&realRoot, &realProbe) {
         bail!("只能操作当前工作区内的文件");
     }
     Ok(())
 }
 
 fn isProtectedEntry(root: &Path, target: &Path) -> bool {
-    let Ok(rel) = target.strip_prefix(root) else {
+    let Some(rel) = coda_core::path::stripLogicalPrefix(root, target) else {
         return false;
     };
     let s = rel.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -206,19 +206,26 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
         let (sourceRoot, source) = if let Some(bound) = sourceWorkspace {
             let candidate = bound.join(&srcRel);
             if candidate.exists() && ensureWithinRoot(&bound, &candidate).is_ok() {
-                (bound, dunce::canonicalize(&candidate)?)
+                (bound, coda_core::path::canonicalizePath(&candidate)?)
             } else {
                 let c = defaultSourceRoot.join(&srcRel);
                 ensureWithinRoot(&defaultSourceRoot, &c)?;
-                (defaultSourceRoot, dunce::canonicalize(&c).context("找不到源文件")?)
+                (
+                    defaultSourceRoot,
+                    coda_core::path::canonicalizePath(&c).context("找不到源文件")?,
+                )
             }
         } else {
             let c = defaultSourceRoot.join(&srcRel);
             ensureWithinRoot(&defaultSourceRoot, &c)?;
-            (defaultSourceRoot, dunce::canonicalize(&c).context("找不到源文件")?)
+            (
+                defaultSourceRoot,
+                coda_core::path::canonicalizePath(&c).context("找不到源文件")?,
+            )
         };
-        let realHome = dunce::canonicalize(&home).unwrap_or_else(|_| home.clone());
-        let realSourceRoot = dunce::canonicalize(&sourceRoot).unwrap_or(sourceRoot.clone());
+        let realHome = coda_core::path::canonicalizePath(&home).unwrap_or_else(|_| home.clone());
+        let realSourceRoot =
+            coda_core::path::canonicalizePath(&sourceRoot).unwrap_or(sourceRoot.clone());
         if isProtectedEntry(&realSourceRoot, &source) || isProtectedEntry(&realHome, &source) {
             bail!("不能复制受保护的内部文件");
         }
@@ -254,7 +261,7 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
         };
         let dstRel = normalizeRelSubpath(&cleanTarget).context("请指定有效的目标文件名或相对路径")?;
         fs::create_dir_all(&targetRoot)?;
-        let realTargetRoot = dunce::canonicalize(&targetRoot)?;
+        let realTargetRoot = coda_core::path::canonicalizePath(&targetRoot)?;
         let destination = realTargetRoot.join(&dstRel);
         ensureWithinRoot(&realTargetRoot, &destination)?;
         if isProtectedEntry(&realTargetRoot, &destination)
@@ -1137,7 +1144,7 @@ pub(super) async fn execBotWorkspace(ctx: &CollabContext, args: &Value) -> Resul
     if action == "get" {
         let bound = me.get("workspace").and_then(Value::as_str).map(str::to_owned);
         let exists = match &bound {
-            Some(b) => dunce::canonicalize(b).is_ok_and(|p| p.is_dir()),
+            Some(b) => coda_core::path::canonicalizePath(Path::new(b)).is_ok_and(|p| p.is_dir()),
             None => true,
         };
         let activeDirectory = match (&bound, exists) {

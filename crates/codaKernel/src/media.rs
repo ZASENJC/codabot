@@ -268,16 +268,16 @@ fn blockPath(block: &Block) -> Option<&str> {
 /// 尚不存在的尾段没有链接可跟，按字面拼接。悬空链接一律拒绝，以免目标日后出现在区外。
 fn checkPath(root: &Path, path: &str) -> Result<()> {
     validate_media_path(path).map_err(|_| invalidPath)?;
-    let root = fs::canonicalize(root).map_err(|_| invalidPath)?;
+    let root = coda_core::path::canonicalizePath(root).map_err(|_| invalidPath)?;
     let mut probe: PathBuf = root.join(path);
     loop {
-        match fs::canonicalize(&probe) {
-            Ok(real) if real.starts_with(&root) => return Ok(()),
+        match coda_core::path::canonicalizePath(&probe) {
+            Ok(real) if coda_core::path::isSameOrWithinPath(&root, &real) => return Ok(()),
             Ok(_) => return Err(invalidPath),
             Err(e)
                 if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&probe).is_err() =>
             {
-                if !probe.pop() || !probe.starts_with(&root) {
+                if !probe.pop() || !coda_core::path::isSameOrWithinPath(&root, &probe) {
                     return Err(invalidPath);
                 }
             }

@@ -94,16 +94,7 @@ fn agentDirectory() -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn environment(command: &mut Command) -> io::Result<()> {
-    let bin = agentDirectory()?.join("bin");
-    let path = env::var_os("PATH").unwrap_or_default();
-    if !env::split_paths(&path).any(|p| p == bin) {
-        let mut dirs = vec![bin];
-        if !path.is_empty() {
-            dirs.extend(env::split_paths(&path));
-        }
-        command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
-    }
+fn clearInternalEnv(command: &mut Command) {
     for key in [
         "PI_SESSION_ID",
         "PI_SESSION_FILE",
@@ -117,7 +108,76 @@ fn environment(command: &mut Command) -> io::Result<()> {
     ] {
         command.env_remove(key);
     }
+}
+
+fn environment(command: &mut Command) -> io::Result<()> {
+    let bin = agentDirectory()?.join("bin");
+    let path = env::var_os("PATH").unwrap_or_default();
+    if !env::split_paths(&path).any(|p| p == bin) {
+        let mut dirs = vec![bin];
+        if !path.is_empty() {
+            dirs.extend(env::split_paths(&path));
+        }
+        command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
+    }
+    clearInternalEnv(command);
     Ok(())
+}
+
+#[cfg(windows)]
+fn resolveWslExe() -> io::Result<PathBuf> {
+    let root = PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+    ["System32", "Sysnative"]
+        .into_iter()
+        .map(|dir| root.join(dir).join("wsl.exe"))
+        .find(|p| p.is_file())
+        .or_else(|| onPath("wsl.exe"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "WSL runner (wsl.exe) not found on Windows host.",
+            )
+        })
+}
+
+#[cfg(windows)]
+fn startWsl(
+    request: &ShellRequest<'_>,
+    distro: &str,
+    linuxCwd: &str,
+) -> io::Result<(ShellChild, io::PipeReader)> {
+    use std::io::{Seek, Write};
+    let wslExe = resolveWslExe()?;
+    let mut stdin = tempfile::tempfile()?;
+    stdin.write_all(request.command.as_bytes())?;
+    stdin.rewind()?;
+
+    let (reader, writer) = io::pipe()?;
+    let systemRoot =
+        PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+    let hostCwd = if systemRoot.is_dir() {
+        systemRoot
+    } else {
+        PathBuf::from("C:\\")
+    };
+    let mut command = Command::new(wslExe);
+    clearInternalEnv(&mut command);
+    command
+        .arg("-d")
+        .arg(distro)
+        .arg("--cd")
+        .arg(linuxCwd)
+        .arg("--")
+        .arg("sh")
+        .arg("-c")
+        .arg("if command -v bash >/dev/null 2>&1; then exec bash -s; else exec sh -s; fi")
+        .stdin(stdin)
+        .current_dir(hostCwd)
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let child = ShellChild::spawn(&mut command)?;
+    super::windows::resumeShell(child.id())?;
+    Ok((child, reader))
 }
 
 fn arguments(command: &mut Command, script: &str) -> io::Result<()> {
@@ -148,7 +208,6 @@ fn arguments(command: &mut Command, script: &str) -> io::Result<()> {
 }
 
 pub(super) fn start(request: &ShellRequest<'_>) -> io::Result<(ShellChild, io::PipeReader)> {
-    let shell = resolveShell(request.shellPath)?;
     if !request.cwd.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -158,6 +217,16 @@ pub(super) fn start(request: &ShellRequest<'_>) -> io::Result<(ShellChild, io::P
             ),
         ));
     }
+    #[cfg(windows)]
+    if request
+        .shellPath
+        .filter(|p| !p.as_os_str().is_empty())
+        .is_none()
+        && let Some((distro, linuxCwd)) = coda_core::path::parseWslUncPath(request.cwd)
+    {
+        return startWsl(request, &distro, &linuxCwd);
+    }
+    let shell = resolveShell(request.shellPath)?;
     let (reader, writer) = io::pipe()?;
     #[cfg(unix)]
     {

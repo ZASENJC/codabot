@@ -102,21 +102,23 @@ pub(in crate::routes) fn lstat(path: &Path) -> Result<Option<fs::Metadata>, Fail
 }
 
 pub(in crate::routes) fn canonical(path: &Path) -> Result<PathBuf, Fail> {
-    dunce::canonicalize(path).map_err(ioFail)
+    coda_core::path::canonicalizePath(path).map_err(ioFail)
 }
 
-/// Windows 上忽略大小写比较，其他平台逐段比较，对应 node `path.relative` 的判定。
+/// Windows 上忽略大小写比较（含 WSL UNC 与盘符前缀规范化），其他平台逐段比较，对应 node `path.relative` 的判定。
 pub(in crate::routes) fn isWithin(root: &Path, path: &Path) -> bool {
-    if cfg!(windows) {
-        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        fold(path).starts_with(fold(root))
-    } else {
-        path.starts_with(root)
-    }
+    coda_core::path::isSameOrWithinPath(root, path)
 }
 
 /// `root` 之下的相对路径，用 `/` 连接。
 pub(super) fn relative(root: &Path, path: &Path) -> String {
+    if let Some(rel) = coda_core::path::stripLogicalPrefix(root, path) {
+        return rel
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+    }
     path.components()
         .skip(root.components().count())
         .map(|part| part.as_os_str().to_string_lossy())
@@ -172,7 +174,7 @@ pub(in crate::routes) fn resolve(root: &Path, path: &str, allowMissingParents: b
     let mut target = root.to_path_buf();
     target.extend(normalize(path)?);
     let info = lstat(&target)?;
-    if info.as_ref().is_some_and(|m| m.is_symlink()) {
+    if info.as_ref().is_some_and(coda_core::path::isSymlinkMeta) {
         return Err(linkDenied());
     }
     let actual = if info.is_some() {
@@ -185,7 +187,7 @@ pub(in crate::routes) fn resolve(root: &Path, path: &str, allowMissingParents: b
             parent = next.to_path_buf();
             parentInfo = lstat(&parent)?;
         }
-        if parentInfo.is_some_and(|m| m.is_symlink()) {
+        if parentInfo.as_ref().is_some_and(coda_core::path::isSymlinkMeta) {
             return Err(linkDenied());
         }
         let rest = target.strip_prefix(&parent).map_err(|_| linkDenied())?;

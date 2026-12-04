@@ -763,10 +763,17 @@ impl NativeLink {
             let mut seen = HashSet::new();
             let mut out = Vec::new();
             for raw in rawDirectories {
-                if !Path::new(&raw).is_absolute() {
+                let cleaned = coda_core::path::normalizeDirectoryInput(&raw);
+                if coda_core::path::isWindowsPosixPath(&cleaned) {
+                    return Err(TurnError::bad(
+                        "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径",
+                    )
+                    .into());
+                }
+                if !Path::new(&cleaned).is_absolute() {
                     return Err(TurnError::bad("共享目录必须是绝对路径").into());
                 }
-                let canonical = dunce::canonicalize(&raw)
+                let canonical = coda_core::path::canonicalizePath(Path::new(&cleaned))
                     .map_err(|_| TurnError::bad("共享路径必须是文件夹"))?;
                 if !canonical.is_dir() {
                     return Err(TurnError::bad("共享路径必须是文件夹").into());
@@ -1459,10 +1466,17 @@ impl NativeLink {
 
             let mut addKnownDir = None;
             if (nextPrimaryWs || primaryDirectory.is_some()) && !nextPrimaryDir.is_empty() {
+                nextPrimaryDir = coda_core::path::normalizeDirectoryInput(&nextPrimaryDir);
+                if coda_core::path::isWindowsPosixPath(&nextPrimaryDir) {
+                    return Err(TurnError::bad(
+                        "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径",
+                    )
+                    .into());
+                }
                 if !Path::new(&nextPrimaryDir).is_absolute() {
                     return Err(TurnError::bad("主工作区目录必须是绝对路径").into());
                 }
-                let canonical = dunce::canonicalize(&nextPrimaryDir)
+                let canonical = coda_core::path::canonicalizePath(Path::new(&nextPrimaryDir))
                     .map_err(|_| TurnError::bad("主工作区目录不存在或不是有效的文件夹"))?;
                 if !canonical.is_dir() {
                     return Err(TurnError::bad("主工作区目录不存在或不是有效的文件夹").into());

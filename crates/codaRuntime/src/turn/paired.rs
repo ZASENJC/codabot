@@ -20,7 +20,7 @@ impl PairedRoots {
         }
         match request.entry {
             Entry::Work => {
-                if cwd.starts_with(&self.botHome) {
+                if coda_core::path::isSameOrWithinPath(&self.botHome, cwd) {
                     return Err(TurnError::forbidden(
                         "共享连接不能在 Coda 内部目录运行 Agent",
                     ));
@@ -28,13 +28,16 @@ impl PairedRoots {
                 if !self
                     .shared
                     .iter()
-                    .any(|root| canonicalRoot(root) && cwd.starts_with(root))
+                    .any(|root| canonicalRoot(root) && coda_core::path::isSameOrWithinPath(root, cwd))
                 {
                     return Err(TurnError::forbidden("共享连接只能访问已共享的工作目录"));
                 }
             }
             Entry::Bot => {
-                if cwd != &self.botHome || request.botThread.as_deref() != Some(&prepared.file) {
+                if !coda_core::path::isSameOrWithinPath(&self.botHome, cwd)
+                    || !coda_core::path::isSameOrWithinPath(cwd, &self.botHome)
+                    || request.botThread.as_deref() != Some(&prepared.file)
+                {
                     return Err(TurnError::forbidden("共享连接只能使用设备线程"));
                 }
                 // 真实路径、软链接和文件大小由 preflight/文件能力校验，入口另限制可见顶层和内部名称。

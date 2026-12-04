@@ -228,7 +228,7 @@ fn ensureVaultDir(dataRoot: &Path) -> WorkResult<PathBuf> {
     let dir = root.join("workspaces");
     match fs::symlink_metadata(&dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if coda_core::path::isSymlinkMeta(&meta) {
                 return Err(WorkError::forbidden("拒绝访问符号链接目录"));
             }
             if !meta.is_dir() {
@@ -240,7 +240,7 @@ fn ensureVaultDir(dataRoot: &Path) -> WorkResult<PathBuf> {
         }
         Err(err) => return Err(err.into()),
     }
-    Ok(dunce::canonicalize(dir)?)
+    Ok(coda_core::path::canonicalizePath(&dir)?)
 }
 
 /// 在线协作空间凭据与元数据仓库：

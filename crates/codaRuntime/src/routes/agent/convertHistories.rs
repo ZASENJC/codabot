@@ -100,14 +100,18 @@ fn scan(workspace: &Path, subdir: &str, items: &mut Vec<Value>, bot: bool) {
             return;
         }
     };
-    let canonical = match dunce::canonicalize(&dir) {
+    let canonical = match coda_core::path::canonicalizePath(&dir) {
         Ok(path) => path,
         Err(error) => {
             items.push(failureFromCode(&workspaceStr, label, Some(ioErrorCode(&error)), false));
             return;
         }
     };
-    if !meta.is_dir() || meta.file_type().is_symlink() || canonical != dir {
+    if !meta.is_dir()
+        || coda_core::path::isSymlinkMeta(&meta)
+        || !coda_core::path::isSameOrWithinPath(&dir, &canonical)
+        || !coda_core::path::isSameOrWithinPath(&canonical, &dir)
+    {
         items.push(itemJson(
             &workspaceStr,
             label,
@@ -271,7 +275,7 @@ pub(super) async fn handle(
         let mut seen: HashSet<PathBuf> = HashSet::new();
         for root in rootOrder {
             let isHome = root == home;
-            match dunce::canonicalize(&root) {
+            match coda_core::path::canonicalizePath(&root) {
                 Ok(workspace) => {
                     if !seen.insert(workspace.clone()) {
                         continue;

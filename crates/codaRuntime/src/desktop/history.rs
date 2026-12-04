@@ -26,14 +26,18 @@ impl ManagementHost for DesktopHost {
         file: Option<&str>,
     ) -> Result<HistoryTarget, TurnError> {
         let workspace = self.resolveWorkspace(context, directory)?;
-        let isHome = dunce::canonicalize(&self.bots).ok().as_ref() == Some(&workspace);
+        let homeCanon = coda_core::path::canonicalizePath(&self.bots).ok();
+        let isHome = homeCanon.as_ref().is_some_and(|h| {
+            coda_core::path::isSameOrWithinPath(h, &workspace)
+                && coda_core::path::isSameOrWithinPath(&workspace, h)
+        });
         let paired = matches!(context.source, RequestSource::Paired(_));
         let mut subdir = ".agent/sessions";
         if paired
             && !isHome
-            && dunce::canonicalize(&self.bots)
-                .ok()
-                .is_some_and(|h| workspace.starts_with(h))
+            && homeCanon
+                .as_ref()
+                .is_some_and(|h| coda_core::path::isSameOrWithinPath(h, &workspace))
         {
             return Err(TurnError::forbidden("共享连接不能访问 Coda 内部目录"));
         }

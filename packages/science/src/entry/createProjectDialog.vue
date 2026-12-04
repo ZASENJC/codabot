@@ -91,7 +91,7 @@
 import { computed, ref } from "vue";
 import { IconAlertCircle, IconCheck, IconFlask, IconFolder } from "@tabler/icons-vue";
 import { scienceApi, scienceErrorMessage, type ScienceProjectSummary } from "../api";
-import { joinWorkspacePath, sanitizeFolderSlug } from "../format";
+import { joinWorkspacePath, sanitizeFolderSlug, stripPathQuotes } from "../format";
 import { useScienceHost } from "../host";
 
 const {
@@ -112,7 +112,7 @@ const creating = ref(false);
 const errorMessage = ref("");
 
 const resolvedDirectory = computed(() => {
-  const base = selectedPath.value.trim();
+  const base = stripPathQuotes(selectedPath.value);
   if (!base) return "";
   if (!createSubfolder.value) return base;
   return joinWorkspacePath(base, sanitizeFolderSlug(title.value));
@@ -149,7 +149,7 @@ async function submitCreate() {
   try {
     const project = await scienceApi.createProject({
       directory: resolvedDirectory.value,
-      parentDirectory: createSubfolder.value ? selectedPath.value.trim() : undefined,
+      parentDirectory: createSubfolder.value ? stripPathQuotes(selectedPath.value) : undefined,
       title: title.value.trim(),
       topicSeed: topicSeed.value.trim() || undefined,
     });

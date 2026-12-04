@@ -164,7 +164,7 @@ pub fn writeZipAtomic(targetPath: &Path, bytes: &[u8]) -> WorkResult<()> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| WorkError::bad("导出文件名无效"))?;
     fs::create_dir_all(parent)?;
-    let canonParent = dunce::canonicalize(parent)?;
+    let canonParent = coda_core::path::canonicalizePath(parent)?;
     let key = PathKey::resolve(&canonParent.join(fileName))?;
     let scopeId = format!("work-zip-{}", Uuid::new_v4().simple());
     let _guard = WriteQueue::global().acquireLocal(
@@ -190,7 +190,7 @@ pub fn readZipBounded(sourcePath: &Path) -> WorkResult<Vec<u8>> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| WorkError::bad("导入文件名无效"))?;
-    let canonParent = dunce::canonicalize(parent)?;
+    let canonParent = coda_core::path::canonicalizePath(parent)?;
     let scoped = ScopedFiles::openUnleased(&canonParent)?;
     Ok(scoped.read(fileName, maxArchiveBytes)?)
 }

@@ -250,6 +250,23 @@ fn parseIntroViaPolicy(text: &str) -> Result<BotIntro, TurnError> {
     Ok(intro)
 }
 
+fn expandPersonaMacrosViaPolicy(text: &str, charName: &str, userName: Option<String>) -> String {
+    let Ok(policy) = BotPolicy::start() else {
+        return text.to_owned();
+    };
+    match policy.callBot(
+        PolicyInput::ReplaceCardMacros {
+            text: text.to_owned(),
+            charName: Some(charName.to_owned()),
+            userName,
+        },
+        Cancellation::new(),
+    ) {
+        Ok(PolicyOutput::ReplaceCardMacros(expanded)) => expanded,
+        _ => text.to_owned(),
+    }
+}
+
 fn ndjsonLine(val: &Value) -> Bytes {
     Bytes::from(format!("{val}\n"))
 }
@@ -270,6 +287,7 @@ pub(super) async fn handle(
     let modelId = text(input, "modelId", 1, 256)?.to_owned();
 
     let host = control.desktopHost.clone();
+    let introHost = control.desktopHost.clone();
     let fileCheck = file.clone();
     let (home, botName, personaSnapshot, members, existingFiles, membersSnapshot) =
         tokio::task::spawn_blocking(move || -> Result<_, TurnError> {
@@ -330,6 +348,7 @@ pub(super) async fn handle(
         .clone()
         .ok_or_else(|| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "模型网关未就绪"))?;
     let localOwner = matches!(caller.source, RequestSource::Local) && caller.localOwner;
+    let allowOwnerName = !matches!(caller.source, RequestSource::Paired(_));
     let store = control.botRegistry.clone();
     let settings = control.settings.clone();
     let bgGuard = if matches!(caller.source, RequestSource::Local) {
@@ -367,7 +386,23 @@ pub(super) async fn handle(
                 .await
                 .map_err(|e| TurnError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
             let desc = bound.description().clone();
-            let task = buildIntroPrompt(&botName, members.as_deref(), personaSnapshot.as_deref());
+            let expandedPersona = match personaSnapshot.clone() {
+                Some(raw) => {
+                    let userName = if allowOwnerName {
+                        introHost.currentUserName().await
+                    } else {
+                        None
+                    };
+                    let nameForMacro = botName.clone();
+                    tokio::task::spawn_blocking(move || {
+                        expandPersonaMacrosViaPolicy(&raw, &nameForMacro, userName)
+                    })
+                    .await
+                    .ok()
+                }
+                None => None,
+            };
+            let task = buildIntroPrompt(&botName, members.as_deref(), expandedPersona.as_deref());
             let reqId = Uuid::new_v4().to_string();
             let modelRequest = ModelRequest {
                 purpose: RequestPurpose::Generation,

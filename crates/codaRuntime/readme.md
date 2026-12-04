@@ -19,14 +19,14 @@
 | **对话回合与历史** | `src/turn/`、`src/driver/`、`src/events/`、`src/steering.rs`、`src/profile.rs`、`src/history/`、`src/management/` | Coda / Work / Harness / 临时会话共用的回合驱动、NDJSON 事件流、插话队列、C3 v2 历史树（`LockKind::Owner` 会话占有锁 + 原文件 SHA-256 CAS + 旧会话转换） |
 | **权限审查与页面交互** | `src/policy/`、`src/approval/`、`src/interactions.rs` | 调用 `PolicyWorker` 执行 `reviewToolCall`、签发一次性执行许可 `TurnApproval`、结算主人授权卡/提问卡/模型选择卡与工作台页面桥调用 |
 | **模型、上下文与记忆** | `src/model/`、`src/context/`、`src/memory/` | `ModelAuthority` 逐次复核模型授权并记录 `dailyUsage.json`；请求前消息裁剪投影、Token 估算与压缩；基于 `rusqlite` 的作用域隔离记忆库 `MemoryStore` 与向量混合检索 |
-| **工具注册、原生内置工具与执行器** | `src/tools.rs`、`src/builtinTools/`、`src/registry/`、`src/files/`、`src/shell/`、`src/executors/` | 统一 `ToolCatalog`（供 Coda、Work/Harness/Science 与对外 `/mcp` 共用）、`PageControl`、原生内置工具宿主框架（`BuiltinToolPlugin`、`BuiltinToolRegistry`、`BuiltinToolExecutor` 与启动期对账，共 16 个原生内置工具组：含 R3a 改名迁移后的 `builtinTools::files`（`id = "files"`，`migrateLegacyWorkspaceToolToFiles` 一次性幂等启动迁移）与 `builtinTools::workspace`（`id = "workspace"`，12 小驼峰工具 + MCP 资源 `coda://workspace/ops-kb-skill`）以及其余 14 个原生工具）、进程组/Job 托管终端命令与原生浏览器 CDP、FFmpeg、ASR 及科研工具执行器 `ScienceHostExecutor` |
+| **工具注册、原生内置工具与执行器** | `src/tools.rs`、`src/builtinTools/`、`src/registry/`、`src/files/`、`src/shell/`、`src/executors/` | 统一 `ToolCatalog`（供 Coda、Work/Harness/Science 与对外 `/mcp` 共用）、`PageControl`、原生内置工具宿主框架（`BuiltinToolPlugin`、`BuiltinToolRegistry`、`BuiltinToolExecutor` 与启动期对账，共 16 个原生内置工具组：含 R3a 改名迁移后的 `builtinTools::files`（`id = "files"`，`migrateLegacyWorkspaceToolToFiles` 一次性幂等启动迁移）与 `builtinTools::workspace`（`id = "workspace"`，12 小驼峰工具 + MCP 资源 `coda://workspace/ops-kb-skill`）以及其余 14 个原生工具）、进程组/Job 托管终端命令（Windows 下当工作区位于 WSL UNC 且未指定 `shellPath` 时自动经 `wsl.exe -d <Distro> --cd <linuxPath>` 执行）与原生浏览器 CDP、FFmpeg、ASR 及科研工具执行器 `ScienceHostExecutor` |
 | **自定义 v2 插件与后台连接器** | `src/plugins/` | `PluginRuntime`、`PluginServices`、受 `bot` feature 门控的 `BackgroundPlugins`（`mailbox`/`qqOfficial`/`fishPet`）、`oxc` 隔离子进程编译器与安装器（`<data>/toolsV2` 专供用户自定义 v2 工具插件；原 `packages/tools/*` 15 个内置工具已按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入 `src/builtinTools/` 并退役删除） |
 | **MCP 与多智能体协作** | `src/mcpClient/`、`src/mcpServer/`、`src/delegation/` | 外部 MCP 客户端 `McpClients`（stdio/HTTP/SSE/DXT）；对外 `McpHost`（`/mcp`、独立回环端口与 `--coda-mcp-stdio`）；`runTeam`、子任务与远端 A2A（凭据仅存系统钥匙串） |
 | **媒体任务与辅助模块** | `src/media/`、`src/docExtract.rs` | `MediaTaskEngine`（`.coda/tasks.json` 单一写者）、二进制参考文档抽取工作进程 |
 
 ## 路由与编译期内嵌要点
 
-- **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`）及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。
+- **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`，统一借助 `coda_core::path` 规范化并兼容 WSL UNC）、`routes/files/fsPath.rs` 及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。
 - **构建期内嵌（`build.rs`）**：严禁新增 `Command::new("bun")` 调用；`build.rs` 已完全去 Bun 化，统一通过 `coda-bundler`（`oxc`）编译期转译内嵌脚本并校验读取静态 `.json` 真相源（`canvasOperations.json`、`mediaSchemas.json` 位于 `crates/codaRuntime/data/`），完整映射见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)，修改任一内嵌源后必须重编本 crate。
 
 ## 常用命令

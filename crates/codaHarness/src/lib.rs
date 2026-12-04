@@ -15,17 +15,22 @@ pub const harnessSpec: ModuleSpec<'static> = ModuleSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceDirError {
     NotAbsolute,
+    WindowsPosixPath,
     NotFound,
     NotDirectory,
 }
 
 /// 校验编程工作区路径为存在的绝对目录，并返回规范化路径。
 pub fn validateCodingDirectory(path: &str) -> Result<PathBuf, WorkspaceDirError> {
-    let raw = Path::new(path);
+    let cleaned = coda_core::path::normalizeDirectoryInput(path);
+    if coda_core::path::isWindowsPosixPath(&cleaned) {
+        return Err(WorkspaceDirError::WindowsPosixPath);
+    }
+    let raw = Path::new(&cleaned);
     if !raw.is_absolute() {
         return Err(WorkspaceDirError::NotAbsolute);
     }
-    let dir = dunce::canonicalize(raw).map_err(|_| WorkspaceDirError::NotFound)?;
+    let dir = coda_core::path::canonicalizePath(raw).map_err(|_| WorkspaceDirError::NotFound)?;
     if !dir.is_dir() {
         return Err(WorkspaceDirError::NotDirectory);
     }

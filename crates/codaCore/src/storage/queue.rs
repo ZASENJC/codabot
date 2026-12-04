@@ -38,7 +38,12 @@ fn canonToSegments(canon: &Path) -> Result<Vec<String>, StorageError> {
                     Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => {
                         let s = server.to_str().ok_or(StorageError::Invalid)?;
                         let sh = share.to_str().ok_or(StorageError::Invalid)?;
-                        format!("\\\\{}\\{}", foldSegment(s), foldSegment(sh))
+                        let normServer = if s.eq_ignore_ascii_case("wsl$") {
+                            "wsl.localhost"
+                        } else {
+                            s
+                        };
+                        format!("\\\\{}\\{}", foldSegment(normServer), foldSegment(sh))
                     }
                     Prefix::Verbatim(rest) => {
                         let r = rest.to_str().ok_or(StorageError::Invalid)?;
@@ -99,7 +104,7 @@ impl PathKey {
             for comp in &comps[..i] {
                 candidate.push(comp.as_os_str());
             }
-            match std::fs::canonicalize(&candidate) {
+            match crate::path::canonicalizePath(&candidate) {
                 Ok(canon) => {
                     let mut segments = canonToSegments(&canon)?;
                     let minRootLen = 1usize;

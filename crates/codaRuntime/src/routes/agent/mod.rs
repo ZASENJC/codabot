@@ -63,7 +63,8 @@ pub(super) fn resolveAgentWorkspace(
     workspace::avatarDirectoryGuard(&control.bots, caller, directory)?;
     let cwd = workspace::resolveWorkspace(&control.data, &control.bots, caller, directory)?;
     if matches!(caller.source, RequestSource::Paired(_))
-        && dunce::canonicalize(&control.bots).is_ok_and(|home| fsPath::isWithin(&home, &cwd))
+        && coda_core::path::canonicalizePath(&control.bots)
+            .is_ok_and(|home| fsPath::isWithin(&home, &cwd))
     {
         return Err(TurnError::forbidden("共享连接不能在 Coda 内部目录运行 Agent").into());
     }

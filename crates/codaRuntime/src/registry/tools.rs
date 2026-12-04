@@ -652,9 +652,11 @@ impl ApprovedExecutor for HarnessExecutor {
                 let matched = known.iter().any(|p| {
                     p["directory"]
                         .as_str()
-                        .and_then(|d| dunce::canonicalize(d).ok())
-                        .as_ref()
-                        == Some(&resolved)
+                        .and_then(|d| coda_core::path::canonicalizePath(Path::new(d)).ok())
+                        .is_some_and(|dir| {
+                            coda_core::path::isSameOrWithinPath(&dir, &resolved)
+                                && coda_core::path::isSameOrWithinPath(&resolved, &dir)
+                        })
                 });
                 if !matched {
                     return jsonErrResult(
@@ -945,11 +947,18 @@ pub fn resolveCanonicalDirectory(directory: Option<&str>) -> Result<PathBuf, Str
     let Some(dir) = directory.filter(|d| !d.is_empty()) else {
         return Err("请在 target.directory 指定绝对工作目录，或先打开项目".into());
     };
-    let path = Path::new(dir);
+    let cleaned = coda_core::path::normalizeDirectoryInput(dir);
+    if coda_core::path::isWindowsPosixPath(&cleaned) {
+        return Err(
+            "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径"
+                .into(),
+        );
+    }
+    let path = Path::new(&cleaned);
     if !path.is_absolute() {
         return Err("请在 target.directory 指定绝对工作目录，或先打开项目".into());
     }
-    let canonical = dunce::canonicalize(path)
+    let canonical = coda_core::path::canonicalizePath(path)
         .map_err(|_| "工作目录不存在或无法访问".to_owned())?;
     if !canonical.is_dir() {
         return Err("工作目录不是文件夹".into());

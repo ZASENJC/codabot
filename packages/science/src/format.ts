@@ -176,9 +176,30 @@ export function sanitizeFolderSlug(title: string): string {
   return cleaned.slice(0, 48) || "paperWorkspace";
 }
 
+export function stripPathQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function joinWorkspacePath(base: string, child: string): string {
-  if (!base) return "";
-  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
-  const trimmed = base.replace(/[\\/]+$/, "");
-  return `${trimmed}${sep}${child}`;
+  const cleaned = stripPathQuotes(base);
+  if (!cleaned) return "";
+  const isWindowsOrUnc =
+    cleaned.startsWith("\\\\") ||
+    cleaned.startsWith("//") ||
+    /^[a-zA-Z]:[\\/]/.test(cleaned) ||
+    (cleaned.includes("\\") && !cleaned.includes("/"));
+  if (!isWindowsOrUnc) {
+    const trimmed = cleaned.replace(/[\\/]+$/, "");
+    return `${trimmed}/${child}`;
+  }
+  const normalized = cleaned.replaceAll("/", "\\").replace(/\\+$/, "");
+  return `${normalized}\\${child}`;
 }

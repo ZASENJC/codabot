@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | [`coda-bundler`](../crates/codaBundler/readme.md)（`crates/codaBundler`） | `oxc`、`serde_json` | 编译期纯 Rust 构建辅助库（仅作 `build-dependencies`）：TS 去类型转译、浏览器预检函数提取与 `@coda/bot` 白名单受限 ESM 打包 |
 | [`coda-contracts`](../crates/codaContracts/readme.md)（`crates/codaContracts`） | `serde`、`serde_json` | C1–C4 跨语言线上传输与存档生成类型（`HostCall`、`KernelEvent`、`SessionEntry`、`PluginManifestV2`、`ApiInventory` 等） |
-| [`coda-core`](../crates/codaCore/readme.md)（`crates/codaCore`） | `coda-contracts`（可选 `model`） | 基础权威原语：`DataRoots`、`ScopedFiles`、`WriteQueue`、`Leases`、OS 钥匙串 `Vault`、`DesktopAccountAuthority`、`RelayAgent`、`OfflineProviderStore`、`LanTlsManager`、`Gateway`/`GatewayHost`、`processGroup`、Ed25519 更新验签与 `updateLayout` |
+| [`coda-core`](../crates/codaCore/readme.md)（`crates/codaCore`） | `coda-contracts`（可选 `model`） | 基础权威原语：`path`（跨平台规范化与 WSL UNC 回退）、`DataRoots`、`ScopedFiles`、`WriteQueue`、`Leases`、OS 钥匙串 `Vault`、`DesktopAccountAuthority`、`RelayAgent`、`OfflineProviderStore`、`LanTlsManager`、`Gateway`/`GatewayHost`、`processGroup`、Ed25519 更新验签与 `updateLayout` |
 | [`coda-host`](../crates/codaHost/readme.md)（`crates/codaHost`） | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁：`Invocation::new(&declared, &granted)`、`Dispatcher`、`FsMounts`、`kv`、`lease`、`secret`、`ws`、`fetch`、`routes` 及 `BrowserBridge`/`FfmpegBridge`/`AsrBridge`/`ServiceBridge` trait |
 | [`coda-kernel`](../crates/codaKernel/readme.md)（`crates/codaKernel`） | `coda-contracts`、`coda-core`、`NoHumanCode` | 进程内链接 `codacli` 的 `EmbeddedEngine`，适配 C3 v2 会话树（`SessionFile`、`SessionStore` SHA-256 CAS）、`codaKernel/1.1` 媒体引用块与 `DesktopModelTransport` |
 | [`coda-plugin-host`](../crates/codaPluginHost/readme.md)（`crates/codaPluginHost`） | `coda-contracts`、`coda-host` | 基于 `rquickjs` 的自定义 v2 ESM 工具插件沙箱（`PluginHost`、`PluginSession`），以及编译期内嵌执行 `@coda/bot` 纯策略的 `PolicyWorker` |
@@ -280,5 +280,5 @@ bun run typecheck
    - TS 前端与共享包：执行前端与受影响包 `typecheck`
 3. **前端与扩展资源构建验证**：
    - 构建受影响的前端包、画布节点、文档扩展与团队包（原 `build:tools` 与 `build/toolsV2` 已随 R3 退役移除）
-4. **运行与桌面落地验证**：使用临时隔离数据目录（`CODA_DEV_ROOT`）验证启动、接口状态码（`400`/`403`/`409`）、权限审查与 `redactSecrets` 脱敏；涉及客户端交付收尾时，按 [`AGENTS.md`「本地测试与桌面落地」](../AGENTS.md#本地测试与桌面落地) 先征询用户同意再执行桌面构建安装。
-5. **文档实时收口**：核对受影响的主文件夹 `readme.md`、模块 `readme.md`、本白皮书与版本检查点记录（维护者私有运维文档）已同步更新，且无残留死链或重复规则文档。
+4. **运行与桌面落地验证**：按 [`AGENTS.md`「本地测试与桌面落地」](../AGENTS.md#本地测试与桌面落地) 在仓库外本地副本中另起开发进程（数据默认隔离在副本的 `.tauriDev/`），验证启动、接口状态码（`400`/`403`/`409`）、权限审查与 `redactSecrets` 脱敏，结束后清理进程与残留文件；桌面构建安装仅在用户明确要求时执行。
+5. **文档实时收口**：核对受影响的主文件夹 `readme.md`、模块 `readme.md`、本白皮书与文档索引已同步更新，且无残留死链或重复规则文档。

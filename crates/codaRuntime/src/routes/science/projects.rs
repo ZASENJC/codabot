@@ -23,6 +23,8 @@ use coda_science::{
 use serde_json::{Map, Value, json};
 use std::path::{Component, Path, PathBuf};
 
+const windowsPosixPathHint: &str = "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径";
+
 fn resolveCreateTargetDirectory(
     control: &Control,
     caller: &Caller,
@@ -31,6 +33,9 @@ fn resolveCreateTargetDirectory(
     title: &str,
 ) -> Result<PathBuf, Fail> {
     let authorizeAncestor = |target: &Path| -> Result<PathBuf, Fail> {
+        if coda_core::path::isWindowsPosixPath(&target.to_string_lossy()) {
+            return Err(TurnError::bad(windowsPosixPathHint).into());
+        }
         if !target.is_absolute() {
             return Err(invalidField("directory"));
         }
@@ -54,18 +59,24 @@ fn resolveCreateTargetDirectory(
         Ok(authAnchor.join(tail))
     };
 
-    if let Some(parentStr) = parentRaw.map(str::trim).filter(|s| !s.is_empty()) {
-        let authParent = resolveAuthorizedDir(control, caller, parentStr)?;
-        let dirTrimmed = rawDir.trim();
-        let childPath = if dirTrimmed.is_empty() {
+    let dirCleaned = coda_core::path::normalizeDirectoryInput(rawDir);
+    if let Some(parentStr) = parentRaw
+        .map(coda_core::path::normalizeDirectoryInput)
+        .filter(|s| !s.is_empty())
+    {
+        if coda_core::path::isWindowsPosixPath(&parentStr) {
+            return Err(TurnError::bad(windowsPosixPathHint).into());
+        }
+        let authParent = resolveAuthorizedDir(control, caller, &parentStr)?;
+        let childPath = if dirCleaned.is_empty() {
             PathBuf::from(sanitizeSlug(title, "science-project", 64))
         } else {
-            let p = Path::new(dirTrimmed);
-            if p.is_absolute() {
-                if let Ok(rel) = p.strip_prefix(parentStr)
+            let p = Path::new(&dirCleaned);
+            if p.is_absolute() || coda_core::path::isWindowsPosixPath(&dirCleaned) {
+                if let Some(rel) = coda_core::path::stripLogicalPrefix(Path::new(&parentStr), p)
                     && !rel.as_os_str().is_empty()
                 {
-                    rel.to_path_buf()
+                    rel
                 } else {
                     return authorizeAncestor(p);
                 }
@@ -83,10 +94,10 @@ fn resolveCreateTargetDirectory(
         return Ok(finalPath);
     }
 
-    if rawDir.trim().is_empty() {
+    if dirCleaned.is_empty() {
         return Err(invalidField("directory"));
     }
-    authorizeAncestor(Path::new(rawDir.trim()))
+    authorizeAncestor(Path::new(&dirCleaned))
 }
 
 pub(super) async fn list(control: &Control, caller: &Caller) -> Result<Value, Fail> {
@@ -255,7 +266,7 @@ pub(super) async fn remove(
     if matches!(caller.source, RequestSource::Paired(_)) {
         return Err(TurnError::forbidden("配对设备不可修改桌面工作区列表").into());
     }
-    let rawDir = requireDirectoryField(input, "directory")?;
+    let rawDir = coda_core::path::normalizeDirectoryInput(requireDirectoryField(input, "directory")?);
     let rawPath = PathBuf::from(rawDir);
     if !rawPath.is_absolute() {
         return Err(invalidField("directory"));

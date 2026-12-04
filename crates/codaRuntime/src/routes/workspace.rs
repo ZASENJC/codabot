@@ -2,13 +2,15 @@
 use super::Caller;
 use crate::{desktop::readJson, dispatch::RequestSource, turn::TurnError};
 use axum::http::StatusCode;
+use coda_core::path::{canonicalizePath, isSameOrWithinPath, normalizeDirectoryInput};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const unavailable: &str = "服务暂时不可用，请稍后再试";
+const windowsPosixPathHint: &str = "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径";
 
 fn within(root: &Path, dir: &Path) -> bool {
-    dunce::canonicalize(root).is_ok_and(|root| dir.starts_with(root)) || dir.starts_with(root)
+    canonicalizePath(root).is_ok_and(|canonRoot| isSameOrWithinPath(&canonRoot, dir))
 }
 
 fn settingsRoots(data: &Path, relay: bool) -> Result<Vec<PathBuf>, TurnError> {
@@ -63,6 +65,7 @@ pub fn resolveWorkspace(
     #[cfg(feature = "harness")]
     let dir = coda_harness::validateCodingDirectory(path).map_err(|err| match err {
         coda_harness::WorkspaceDirError::NotAbsolute => TurnError::bad("工作目录必须是绝对路径"),
+        coda_harness::WorkspaceDirError::WindowsPosixPath => TurnError::bad(windowsPosixPathHint),
         coda_harness::WorkspaceDirError::NotFound => {
             TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹")
         }
@@ -72,11 +75,15 @@ pub fn resolveWorkspace(
     })?;
     #[cfg(not(feature = "harness"))]
     let dir = {
-        let raw = Path::new(path);
+        let cleaned = normalizeDirectoryInput(path);
+        if coda_core::path::isWindowsPosixPath(&cleaned) {
+            return Err(TurnError::bad(windowsPosixPathHint));
+        }
+        let raw = Path::new(&cleaned);
         if !raw.is_absolute() {
             return Err(TurnError::bad("工作目录必须是绝对路径"));
         }
-        let dir = dunce::canonicalize(raw)
+        let dir = canonicalizePath(raw)
             .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹"))?;
         if !dir.is_dir() {
             return Err(TurnError::new(
@@ -90,7 +97,7 @@ pub fn resolveWorkspace(
     if context.localOwner && !paired {
         return Ok(dir);
     }
-    if dunce::canonicalize(bots).is_ok_and(|home| dir.starts_with(home)) {
+    if canonicalizePath(bots).is_ok_and(|home| isSameOrWithinPath(&home, &dir)) {
         return Ok(dir);
     }
     match &context.source {
@@ -122,16 +129,16 @@ pub fn avatarDirectoryGuard(
     context: &Caller,
     directory: &str,
 ) -> Result<(), TurnError> {
-    if !matches!(context.source, RequestSource::Paired(_)) || !Path::new(directory).is_absolute() {
+    let cleaned = normalizeDirectoryInput(directory);
+    if !matches!(context.source, RequestSource::Paired(_)) || !Path::new(&cleaned).is_absolute() {
         return Ok(());
     }
-    let Ok(home) = dunce::canonicalize(bots) else {
+    let Ok(home) = canonicalizePath(bots) else {
         return Ok(());
     };
     let avatars = home.join("assets").join("avatars");
-    let folded = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-    match dunce::canonicalize(directory) {
-        Ok(dir) if folded(&dir).starts_with(folded(&avatars)) => Err(TurnError::forbidden(
+    match canonicalizePath(Path::new(&cleaned)) {
+        Ok(dir) if isSameOrWithinPath(&avatars, &dir) => Err(TurnError::forbidden(
             "头像只能在电脑本机或登录同一账号的接力设备上更换",
         )),
         _ => Ok(()),

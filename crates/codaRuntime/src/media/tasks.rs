@@ -277,7 +277,7 @@ fn envelopeError(code: u16, message: &str) -> Value {
 }
 
 fn canonicalDir(directory: &Path) -> Result<PathBuf, MediaFailure> {
-    dunce::canonicalize(directory)
+    coda_core::path::canonicalizePath(directory)
         .map_err(|_| MediaFailure::new(404, "工作目录不存在，请重新选择文件夹"))
 }
 

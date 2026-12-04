@@ -81,6 +81,8 @@ pub struct PinnedMemory {
 #[serde(deny_unknown_fields)]
 pub struct PromptInput {
     pub sender: Sender,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub userName: Option<String>,
     pub persona: Option<String>,
     pub identity: Option<BotIdentity>,
     pub pinned: Option<PinnedMemory>,

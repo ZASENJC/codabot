@@ -99,8 +99,8 @@ pub(crate) struct Root(PathBuf);
 
 impl Root {
     pub fn open(directory: &Path) -> Result<Self, HostFailure> {
-        let real =
-            dunce::canonicalize(directory).map_err(|_| forbidden("授权根目录不存在或不可访问"))?;
+        let real = coda_core::path::canonicalizePath(directory)
+            .map_err(|_| forbidden("授权根目录不存在或不可访问"))?;
         if !real.is_dir() {
             return Err(forbidden("授权根目录必须是目录"));
         }

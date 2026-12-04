@@ -3,10 +3,16 @@
 
 pub mod glob;
 pub mod queue;
+pub mod uncLock;
+#[cfg(windows)]
+mod winHandleOps;
 
 pub use queue::{
     LockKind, PathKey, WriteGuard, WriteQueue, defaultWaitTimeout, maxConcurrentReaders,
 };
+pub use uncLock::UncSqliteGuard;
+#[cfg(windows)]
+pub use uncLock::acquireUncSqliteLock;
 
 use crate::lease::Leases;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
@@ -66,6 +72,7 @@ fn installedData(
     _home: &Path,
     _xdg: Option<&Path>,
 ) -> Result<PathBuf, StorageError> {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_variables))]
     let product = crate::update::AppTarget::current()
         .map(|app| app.product())
         .unwrap_or("bot");
@@ -290,9 +297,82 @@ pub struct FileEntry {
     pub modifiedMs: u64,
 }
 
+pub(crate) fn joinPartsToPath(base: &Path, parts: &[&str]) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for part in parts {
+        out.push(part);
+    }
+    out
+}
+
+pub(crate) fn dirEntryNames(dir: &Dir) -> io::Result<Vec<std::ffi::OsString>> {
+    #[cfg(windows)]
+    {
+        winHandleOps::winReadDirNames(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = Vec::new();
+        for entry in dir.entries()? {
+            out.push(entry?.file_name());
+        }
+        Ok(out)
+    }
+}
+
+pub(crate) fn dirCreateDir(dir: &Dir, name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        winHandleOps::winCreateDirAt(dir, name)
+    }
+    #[cfg(not(windows))]
+    {
+        dir.create_dir(name)
+    }
+}
+
+pub(crate) fn dirRename(
+    fromDir: &Dir,
+    fromName: &str,
+    toDir: &Dir,
+    toName: &str,
+) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        winHandleOps::winRenameAt(fromDir, fromName, toDir, toName, true)
+    }
+    #[cfg(not(windows))]
+    {
+        fromDir.rename(fromName, toDir, toName)
+    }
+}
+
+pub(crate) fn dirRemoveFile(dir: &Dir, name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        winHandleOps::winRemoveAt(dir, name, false)
+    }
+    #[cfg(not(windows))]
+    {
+        dir.remove_file(name)
+    }
+}
+
+pub(crate) fn dirRemoveDir(dir: &Dir, name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        winHandleOps::winRemoveAt(dir, name, true)
+    }
+    #[cfg(not(windows))]
+    {
+        dir.remove_dir(name)
+    }
+}
+
 #[derive(Clone)]
 pub struct ScopedFiles {
     pub(crate) dir: Arc<Dir>,
+    pub(crate) canonPath: Arc<Path>,
     pub(crate) rootKey: PathKey,
     pub(crate) lease: Option<Leases>,
     pub(crate) sessionQueueScope: Option<Arc<str>>,
@@ -303,11 +383,12 @@ impl ScopedFiles {
     /// Still enforces `cap_std::fs::Dir` boundary, no-symlink traversal, and the unified `WriteQueue`.
     pub fn openUnleased(grantedDirectory: &Path) -> Result<Self, StorageError> {
         let abs = absolute(grantedDirectory)?;
-        let canon = std::fs::canonicalize(abs)?;
+        let canon = crate::path::canonicalizePath(abs)?;
         let rootKey = PathKey::resolve(&canon)?;
         let dir = Dir::open_ambient_dir(&canon, ambient_authority())?;
         Ok(Self {
             dir: Arc::new(dir),
+            canonPath: Arc::from(canon.as_path()),
             rootKey,
             lease: None,
             sessionQueueScope: None,
@@ -413,9 +494,8 @@ impl ScopedFiles {
             descend(&self.dir, &parts)?
         };
         let mut entries = Vec::new();
-        for entry in dir.entries()? {
-            let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        for entryName in dirEntryNames(&dir)? {
+            let Some(name) = entryName.to_str().map(str::to_owned) else {
                 continue;
             };
             if isInternalTempName(&name) {
@@ -534,11 +614,11 @@ impl ScopedFiles {
         drop(file);
         let result = result.and_then(|()| match mode {
             WriteMode::Exclusive => renameExclusive(&dir, &temp, &dir, name),
-            WriteMode::Atomic => dir.rename(&temp, &dir, name),
+            WriteMode::Atomic => dirRename(&dir, &temp, &dir, name),
             WriteMode::Append => unreachable!(),
         });
         if result.is_err() {
-            let _ = dir.remove_file(&temp);
+            let _ = dirRemoveFile(&dir, &temp);
         }
         Ok(result?)
     }
@@ -575,7 +655,7 @@ impl ScopedFiles {
                 Ok(m) if isLink(&m) => return Err(StorageError::Forbidden),
                 Ok(_) => return Err(StorageError::AlreadyExists),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    parent.create_dir(name)?;
+                    dirCreateDir(&parent, name)?;
                     return Ok(());
                 }
                 Err(e) => return Err(e.into()),
@@ -595,7 +675,7 @@ impl ScopedFiles {
                     dir = dir.open_dir_nofollow(part)?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    dir.create_dir(part)?;
+                    dirCreateDir(&dir, part)?;
                     dir = dir.open_dir_nofollow(part)?;
                 }
                 Err(e) => return Err(e.into()),
@@ -640,10 +720,19 @@ impl ScopedFiles {
                 if isLink(&toMeta) {
                     return Err(StorageError::Forbidden);
                 }
-                let sameEntity = fromMeta.dev() == toMeta.dev() && fromMeta.ino() == toMeta.ino();
+                let dev = fromMeta.dev();
+                let ino = fromMeta.ino();
+                let sameEntity = if dev != 0 || ino != 0 {
+                    dev == toMeta.dev() && ino == toMeta.ino()
+                } else {
+                    cfg!(windows)
+                        && !crate::path::isUncPath(&self.canonPath)
+                        && fromParents == toParents
+                        && fromName.to_lowercase() == toName.to_lowercase()
+                };
                 if sameEntity {
                     // Case-only rename of the same physical entity on a case-insensitive FS.
-                    fromParent.rename(fromName, &toParent, toName)?;
+                    dirRename(&fromParent, fromName, &toParent, toName)?;
                     return Ok(());
                 }
                 if exclusive {
@@ -657,7 +746,7 @@ impl ScopedFiles {
         if exclusive {
             renameExclusive(&fromParent, fromName, &toParent, toName)?;
         } else {
-            fromParent.rename(fromName, &toParent, toName)?;
+            dirRename(&fromParent, fromName, &toParent, toName)?;
         }
         Ok(())
     }
@@ -704,7 +793,7 @@ impl ScopedFiles {
             Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                toParent.create_dir(toName)?;
+                dirCreateDir(&toParent, toName)?;
             }
             Err(e) => return Err(e.into()),
         }
@@ -715,9 +804,8 @@ impl ScopedFiles {
         let mut nodes = 0usize;
 
         while let Some((srcDir, dstDir, depth)) = stack.pop() {
-            for entry in srcDir.entries()? {
-                let entry = entry?;
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            for entryName in dirEntryNames(&srcDir)? {
+                let Some(name) = entryName.to_str().map(str::to_owned) else {
                     continue;
                 };
                 if isInternalTempName(&name) {
@@ -743,7 +831,7 @@ impl ScopedFiles {
                         Ok(m) if !m.is_dir() => return Err(StorageError::Invalid),
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            dstDir.create_dir(&name)?;
+                            dirCreateDir(&dstDir, &name)?;
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -780,14 +868,14 @@ impl ScopedFiles {
             return Err(StorageError::Forbidden);
         }
         if meta.is_file() {
-            parent.remove_file(name)?;
+            dirRemoveFile(&parent, name)?;
             return Ok(());
         }
         if !meta.is_dir() {
             return Err(StorageError::Forbidden);
         }
         if !recursive {
-            parent.remove_dir(name)?;
+            dirRemoveDir(&parent, name)?;
             return Ok(());
         }
 
@@ -811,10 +899,8 @@ impl ScopedFiles {
         while let Some(frame) = stack.last_mut() {
             if !frame.scanned {
                 frame.scanned = true;
-                for entry in frame.dir.entries()? {
-                    let entry = entry?;
-                    let childName = entry
-                        .file_name()
+                for entryName in dirEntryNames(&frame.dir)? {
+                    let childName = entryName
                         .to_str()
                         .ok_or(StorageError::Invalid)?
                         .to_owned();
@@ -823,7 +909,7 @@ impl ScopedFiles {
                         return Err(StorageError::Forbidden);
                     }
                     if childMeta.is_file() {
-                        frame.dir.remove_file(&childName)?;
+                        dirRemoveFile(&frame.dir, &childName)?;
                     } else if childMeta.is_dir() {
                         if frame.depth >= maxTreeDepth {
                             return Err(StorageError::Invalid);
@@ -850,9 +936,9 @@ impl ScopedFiles {
                 // Drop directory handle before removing it (required on Windows).
                 drop(done.dir);
                 if let Some(parentFrame) = stack.last() {
-                    parentFrame.dir.remove_dir(&done.nameInParent)?;
+                    dirRemoveDir(&parentFrame.dir, &done.nameInParent)?;
                 } else {
-                    parent.remove_dir(&done.nameInParent)?;
+                    dirRemoveDir(&parent, &done.nameInParent)?;
                 }
             }
         }
@@ -884,17 +970,22 @@ fn copySingleFile(
         if exclusive {
             renameExclusive(dstDir, &temp, dstDir, dstName)
         } else {
-            dstDir.rename(&temp, dstDir, dstName)
+            dirRename(dstDir, &temp, dstDir, dstName)
         }
     });
     if commitResult.is_err() {
-        let _ = dstDir.remove_file(&temp);
+        let _ = dirRemoveFile(dstDir, &temp);
     }
     Ok(commitResult?)
 }
 
 #[cfg(not(windows))]
-fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> io::Result<()> {
+fn renameExclusive(
+    fromDir: &Dir,
+    fromName: &str,
+    toDir: &Dir,
+    toName: &str,
+) -> io::Result<()> {
     use rustix::fs::{RenameFlags, renameat_with};
     Ok(renameat_with(
         fromDir,
@@ -906,40 +997,13 @@ fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> 
 }
 
 #[cfg(windows)]
-fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            lpExistingFileName: *const u16,
-            lpNewFileName: *const u16,
-            dwFlags: u32,
-        ) -> i32;
-    }
-
-    // cap-std opens directory handles without FILE_SHARE_DELETE; keep both
-    // parent handles pinned while MoveFileExW publishes without MOVEFILE_REPLACE_EXISTING.
-    let fromParent = winx::file::get_file_path(&fromDir.try_clone()?.into_std_file())?;
-    let toParent = winx::file::get_file_path(&toDir.try_clone()?.into_std_file())?;
-    let src: Vec<u16> = fromParent
-        .join(fromName)
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let dst: Vec<u16> = toParent
-        .join(toName)
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `src` and `dst` are valid NUL-terminated UTF-16 strings for the call duration.
-    let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+fn renameExclusive(
+    fromDir: &Dir,
+    fromName: &str,
+    toDir: &Dir,
+    toName: &str,
+) -> io::Result<()> {
+    winHandleOps::winRenameAt(fromDir, fromName, toDir, toName, false)
 }
 
 /// 把已写好的临时文件发布到 `to`，已有同名条目时失败而不覆盖。供自行持有写队列锁的进程内受信写者使用。
@@ -991,7 +1055,11 @@ fn openFile(dir: &Dir, name: &str, append: bool) -> Result<File, StorageError> {
         },
     )?;
     let meta = file.metadata()?;
-    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+    #[cfg(unix)]
+    let multiLink = meta.nlink() != 1;
+    #[cfg(not(unix))]
+    let multiLink = meta.nlink() > 1;
+    if !meta.is_file() || isLink(&meta) || multiLink {
         return Err(StorageError::Forbidden);
     }
     Ok(file)

@@ -98,7 +98,7 @@ pub struct ScienceRunRegistry {
 }
 
 fn canonicalKey(dir: &Path) -> PathBuf {
-    dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+    coda_core::path::canonicalizePath(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 impl ScienceRunRegistry {
