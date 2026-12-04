@@ -1546,6 +1546,27 @@ fn rtfCodepageEncoding(cpg: u32) -> Option<&'static encoding_rs::Encoding> {
     }
 }
 
+fn rtfFcharsetToCodepage(charset: i32) -> Option<u32> {
+    match charset {
+        0 => Some(1252),
+        1 => None,
+        128 => Some(932),
+        129 => Some(949),
+        134 => Some(936),
+        136 => Some(950),
+        161 => Some(1253),
+        162 => Some(1254),
+        163 => Some(1258),
+        177 => Some(1255),
+        178 => Some(1256),
+        186 => Some(1257),
+        204 => Some(1251),
+        222 => Some(874),
+        238 => Some(1250),
+        _ => Some(0),
+    }
+}
+
 /// 纯 Rust 有界 RTF 解析器：支持 `\uN?` UTF-16 中文与符号、`\'hh` 字节编码、跳过元数据组、`\b`/`\i`/`\par`/`\fsN`。
 pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     Ok(parseRtfToMarkdownTracked(bytes)?.0)
@@ -1566,6 +1587,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
         italic: bool,
         fs: u16,
         uc: usize,
+        fontId: i32,
+        inFontTbl: bool,
         skip: bool,
     }
 
@@ -1574,6 +1597,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
         italic: false,
         fs: 24,
         uc: 1,
+        fontId: 0,
+        inFontTbl: false,
         skip: false,
     }];
     let mut paras: Vec<String> = Vec::new();
@@ -1587,6 +1612,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
     let mut declaredCpg: Option<u32> = None;
     let mut hadUnsupportedCharset = false;
     let mut hasPerFontCpg = false;
+    let mut fontCpgMap: HashMap<i32, u32> = HashMap::new();
+    let mut currentFontEntryId: Option<i32> = None;
     let mut hadLossyCodepage = false;
 
     let clearPendingSurrogate =
@@ -1599,6 +1626,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
     let flushHex = |hexBuf: &mut Vec<u8>,
                     curPara: &mut String,
                     skip: bool,
+                    activeFontId: i32,
+                    fontCpgMap: &HashMap<i32, u32>,
                     declaredCpg: Option<u32>,
                     hadUnsupportedCharset: bool,
                     hasPerFontCpg: bool,
@@ -1611,10 +1640,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
             return;
         }
         let hasNonAscii = raw.iter().any(|&b| b >= 0x80);
-        if hasNonAscii && (hadUnsupportedCharset || hasPerFontCpg) {
+        let activeFontCpg = fontCpgMap.get(&activeFontId).copied();
+        let effectiveCpg = activeFontCpg.or(declaredCpg);
+        let hasMismatchedFontCharset = fontCpgMap
+            .values()
+            .any(|&cpg| declaredCpg != Some(cpg));
+        if hasNonAscii && (hadUnsupportedCharset || hasPerFontCpg || hasMismatchedFontCharset) {
             *hadLossyCodepage = true;
         }
-        if let Some(cpg) = declaredCpg {
+        if let Some(cpg) = effectiveCpg {
             if let Some(enc) = rtfCodepageEncoding(cpg) {
                 if cpg == 1252
                     && raw
@@ -1669,6 +1703,7 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
 
     while i < len {
         let ch = chars[i];
+        let activeFontId = stack.last().map(|s| s.fontId).unwrap_or(0);
         match ch {
             '{' => {
                 clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
@@ -1677,6 +1712,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                     &mut hexBuf,
                     &mut curPara,
                     top.skip,
+                    activeFontId,
+                    &fontCpgMap,
                     declaredCpg,
                     hadUnsupportedCharset,
                     hasPerFontCpg,
@@ -1693,11 +1730,16 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                     &mut hexBuf,
                     &mut curPara,
                     top.skip,
+                    activeFontId,
+                    &fontCpgMap,
                     declaredCpg,
                     hadUnsupportedCharset,
                     hasPerFontCpg,
                     &mut hadLossyCodepage,
                 );
+                if top.inFontTbl {
+                    currentFontEntryId = None;
+                }
                 if stack.len() > 1 {
                     stack.pop();
                 }
@@ -1725,6 +1767,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             &mut hexBuf,
                             &mut curPara,
                             skipNow,
+                            activeFontId,
+                            &fontCpgMap,
                             declaredCpg,
                             hadUnsupportedCharset,
                             hasPerFontCpg,
@@ -1741,6 +1785,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             &mut hexBuf,
                             &mut curPara,
                             skipNow,
+                            activeFontId,
+                            &fontCpgMap,
                             declaredCpg,
                             hadUnsupportedCharset,
                             hasPerFontCpg,
@@ -1757,6 +1803,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             &mut hexBuf,
                             &mut curPara,
                             skipNow,
+                            activeFontId,
+                            &fontCpgMap,
                             declaredCpg,
                             hadUnsupportedCharset,
                             hasPerFontCpg,
@@ -1785,6 +1833,8 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             &mut hexBuf,
                             &mut curPara,
                             skipNow,
+                            activeFontId,
+                            &fontCpgMap,
                             declaredCpg,
                             hadUnsupportedCharset,
                             hasPerFontCpg,
@@ -1830,14 +1880,59 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             hadUnsupportedCharset = true;
                             continue;
                         }
-                        if word == "cpg" {
+                        if word == "deff" && !stack.last().is_some_and(|s| s.inFontTbl) {
+                            if let Some(fid) = param {
+                                if let Some(rootState) = stack.first_mut() {
+                                    rootState.fontId = fid;
+                                }
+                                if let Some(top) = stack.last_mut() {
+                                    top.fontId = fid;
+                                }
+                            }
+                            continue;
+                        }
+                        if word == "fonttbl" {
+                            if let Some(top) = stack.last_mut() {
+                                top.skip = true;
+                                top.inFontTbl = true;
+                            }
+                            currentFontEntryId = None;
+                            continue;
+                        }
+                        if stack.last().is_some_and(|s| s.inFontTbl) {
+                            if word == "f" {
+                                currentFontEntryId = param;
+                                continue;
+                            }
+                            if word == "fcharset" {
+                                if let Some(cs) = param
+                                    && let Some(cpg) = rtfFcharsetToCodepage(cs)
+                                    && let Some(fid) = currentFontEntryId
+                                {
+                                    fontCpgMap.entry(fid).or_insert(cpg);
+                                }
+                                continue;
+                            }
+                            if word == "cpg" {
+                                hasPerFontCpg = true;
+                                if let Some(cpg) = param.and_then(|v| u32::try_from(v).ok())
+                                    && let Some(fid) = currentFontEntryId
+                                {
+                                    fontCpgMap.insert(fid, cpg);
+                                }
+                                continue;
+                            }
+                        } else if word == "cpg" {
                             hasPerFontCpg = true;
+                            continue;
+                        } else if word == "fcharset" {
+                            hadUnsupportedCharset = true;
                             continue;
                         }
 
                         if matches!(
                             word.as_str(),
-                            "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "fldinst" | "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf"
+                            "colortbl" | "stylesheet" | "info" | "pict" | "object" | "fldinst" | "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf"
                         ) {
                             if let Some(top) = stack.last_mut() {
                                 top.skip = true;
@@ -1861,6 +1956,13 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
                             "emdash" => curPara.push('—'),
                             "endash" => curPara.push('–'),
                             "bullet" => curPara.push('•'),
+                            "f" => {
+                                if let Some(fid) = param
+                                    && let Some(top) = stack.last_mut()
+                                {
+                                    top.fontId = fid;
+                                }
+                            }
                             "b" => {
                                 if let Some(top) = stack.last_mut() {
                                     top.bold = param != Some(0);
@@ -1969,11 +2071,16 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
             }
             c => {
                 clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
+                if c == ';' && stack.last().is_some_and(|s| s.inFontTbl) {
+                    currentFontEntryId = None;
+                }
                 let skipNow = stack.last().is_some_and(|s| s.skip);
                 flushHex(
                     &mut hexBuf,
                     &mut curPara,
                     skipNow,
+                    activeFontId,
+                    &fontCpgMap,
                     declaredCpg,
                     hadUnsupportedCharset,
                     hasPerFontCpg,
@@ -1996,10 +2103,13 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)
 
     clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
     let skipTail = stack.last().is_some_and(|s| s.skip);
+    let tailFontId = stack.last().map(|s| s.fontId).unwrap_or(0);
     flushHex(
         &mut hexBuf,
         &mut curPara,
         skipTail,
+        tailFontId,
+        &fontCpgMap,
         declaredCpg,
         hadUnsupportedCharset,
         hasPerFontCpg,
