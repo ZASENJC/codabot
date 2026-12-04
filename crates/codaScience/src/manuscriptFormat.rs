@@ -236,11 +236,16 @@ fn inspectDocxRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
     let mut blockers = Vec::new();
     let mut inPpr = false;
     let mut tableDepth = 0usize;
+    let mut inCell = false;
+    let mut cellParaCount = 0usize;
+    let mut inText = false;
 
     fn checkDocxTag(
         blockers: &mut Vec<&'static str>,
         inPpr: &mut bool,
         tableDepth: &mut usize,
+        inCell: &mut bool,
+        cellParaCount: &mut usize,
         local: &str,
         isStart: bool,
     ) {
@@ -250,6 +255,19 @@ fn inspectDocxRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
                 if *tableDepth > 1 {
                     pushUniqueBlocker(blockers, "合并单元格或嵌套表格");
                 }
+            }
+            "tc" if isStart && *tableDepth == 1 => {
+                *inCell = true;
+                *cellParaCount = 0;
+            }
+            "p" if *inCell && *tableDepth == 1 => {
+                *cellParaCount += 1;
+                if *cellParaCount > 1 {
+                    pushUniqueBlocker(blockers, "包含竖线符号或多段落的复杂表格");
+                }
+            }
+            "br" | "cr" if *inCell && *tableDepth == 1 => {
+                pushUniqueBlocker(blockers, "包含竖线符号或多段落的复杂表格");
             }
             "pPr" if isStart => {
                 *inPpr = true;
@@ -288,13 +306,53 @@ fn inspectDocxRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 let localName = e.local_name();
-                checkDocxTag(&mut blockers, &mut inPpr, &mut tableDepth, localName.as_ref(), true);
+                let local = localName.as_ref();
+                checkDocxTag(
+                    &mut blockers,
+                    &mut inPpr,
+                    &mut tableDepth,
+                    &mut inCell,
+                    &mut cellParaCount,
+                    local,
+                    true,
+                );
+                if local == "t" && inCell {
+                    inText = true;
+                }
             }
             Ok(Event::Empty(ref e)) => {
                 let localName = e.local_name();
-                checkDocxTag(&mut blockers, &mut inPpr, &mut tableDepth, localName.as_ref(), false);
+                checkDocxTag(
+                    &mut blockers,
+                    &mut inPpr,
+                    &mut tableDepth,
+                    &mut inCell,
+                    &mut cellParaCount,
+                    localName.as_ref(),
+                    false,
+                );
+            }
+            Ok(Event::Text(ref t)) if inText && inCell => {
+                if t.xml10_content().contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                }
+            }
+            Ok(Event::CData(ref t)) if inText && inCell => {
+                if t.xml10_content().contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) if inText && inCell => {
+                if decodeXmlEntityRef(r).contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                }
             }
             Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                "t" => inText = false,
+                "tc" if tableDepth == 1 => {
+                    inCell = false;
+                    inText = false;
+                }
                 "tbl" => tableDepth = tableDepth.saturating_sub(1),
                 "pPr" => inPpr = false,
                 _ => {}
@@ -324,6 +382,9 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
     let mut inTextBody = false;
     let mut inPara = false;
     let mut tableDepth = 0usize;
+    let mut inCell = false;
+    let mut cellParaCount = 0usize;
+    let mut listDepth = 0usize;
 
     loop {
         match reader.read_event() {
@@ -344,7 +405,21 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                             pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                         }
                     }
-                    "h" | "p" => inPara = true,
+                    "list" => {
+                        listDepth += 1;
+                        if listDepth > 1 {
+                            pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                        }
+                    }
+                    "h" | "p" => {
+                        inPara = true;
+                        if inCell && tableDepth == 1 {
+                            cellParaCount += 1;
+                            if cellParaCount > 1 {
+                                pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                            }
+                        }
+                    }
                     "frame" | "image" | "object" | "object-ole" | "g" | "custom-shape"
                     | "rect" | "line" | "polygon" => {
                         pushUniqueBlocker(&mut blockers, "插图或图形对象");
@@ -363,6 +438,10 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                         pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                     }
                     "table-cell" => {
+                        if tableDepth == 1 {
+                            inCell = true;
+                            cellParaCount = 0;
+                        }
                         for attr in e.attributes().flatten() {
                             if matches!(
                                 attr.key.local_name().as_ref(),
@@ -395,6 +474,10 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                         pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                     }
                     "table-cell" => {
+                        if tableDepth == 1 {
+                            inCell = true;
+                            cellParaCount = 0;
+                        }
                         for attr in e.attributes().flatten() {
                             if matches!(
                                 attr.key.local_name().as_ref(),
@@ -404,7 +487,31 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                             }
                         }
                     }
+                    "h" | "p" if inCell && tableDepth == 1 => {
+                        cellParaCount += 1;
+                        if cellParaCount > 1 {
+                            pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                        }
+                    }
+                    "line-break" if inCell && tableDepth == 1 => {
+                        pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                    }
                     _ => {}
+                }
+            }
+            Ok(Event::Text(ref t)) if inPara && inCell => {
+                if t.xml10_content().contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                }
+            }
+            Ok(Event::CData(ref t)) if inPara && inCell => {
+                if t.xml10_content().contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) if inPara && inCell => {
+                if decodeXmlEntityRef(r).contains('|') {
+                    pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
                 }
             }
             Ok(Event::End(ref e)) => {
@@ -412,8 +519,12 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                 let local = localName.as_ref();
                 if local == "text" && e.name().as_ref().starts_with("office:") {
                     inTextBody = false;
+                } else if local == "table-cell" && tableDepth == 1 {
+                    inCell = false;
                 } else if local == "table" {
                     tableDepth = tableDepth.saturating_sub(1);
+                } else if local == "list" {
+                    listDepth = listDepth.saturating_sub(1);
                 } else if matches!(local, "h" | "p") {
                     inPara = false;
                 }
@@ -448,6 +559,12 @@ fn inspectHtmlRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
         LazyLock::new(|| Regex::new(r"(?i)\b(?:colspan|rowspan)\s*=").expect("valid regex"));
     static insRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)<ins\b").expect("valid regex"));
+    static cellRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>").expect("valid regex"));
+    static pipeEntityRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:&#124;|&#x7c;)").expect("valid regex"));
+    static cellBreakOrParaRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<\s*(?:br|p)\b").expect("valid regex"));
 
     let bodySlice = if let Some(open) = bodyOpenRe.find(&text)
         && let Some(close) = bodyCloseRe.find_at(&text, open.end())
@@ -470,6 +587,16 @@ fn inspectHtmlRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
     if spanRe.is_match(bodySlice) {
         pushUniqueBlocker(&mut blockers, "合并单元格表格");
     }
+    for cap in cellRe.captures_iter(bodySlice) {
+        let cellHtml = &cap[1];
+        if cellHtml.contains('|')
+            || pipeEntityRe.is_match(cellHtml)
+            || cellBreakOrParaRe.is_match(cellHtml)
+        {
+            pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+            break;
+        }
+    }
     if insRe.is_match(bodySlice) {
         pushUniqueBlocker(&mut blockers, "既有修订标记");
     }
@@ -482,6 +609,9 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
     }
     static mediaRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\\(?:pict|object|shp)(?:[^A-Za-z]|$)").expect("valid regex"));
+    static headerFooterRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:header[lrf]?|footer[lrf]?)(?:[^A-Za-z]|$)").expect("valid regex")
+    });
     static fieldRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\\field(?:[^A-Za-z]|$)").expect("valid regex"));
     static noteRe: LazyLock<Regex> =
@@ -490,11 +620,24 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
         LazyLock::new(|| Regex::new(r"\\(?:revised|deleted)(?:[^A-Za-z]|$)").expect("valid regex"));
     static tableRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\\trowd(?:[^A-Za-z]|$)").expect("valid regex"));
+    static richStyleRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:ul|ulnone|super|sub|strike|highlight|listtext|pntext|qc|qr|qj|tab)(?:[^A-Za-z]|$)")
+            .expect("valid regex")
+    });
+    static skippedDestRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:bkmkstart|atnauthor|atnref|mmath|mmathPr|shppict|nonshppict)(?:[^A-Za-z]|$)")
+            .expect("valid regex")
+    });
+    static unicodeEscapeRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\u(-?\d+)").expect("valid regex"));
 
     let text = String::from_utf8_lossy(bytes);
     let mut blockers = Vec::new();
     if mediaRe.is_match(&text) {
         pushUniqueBlocker(&mut blockers, "插图或嵌入式图形对象");
+    }
+    if headerFooterRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "页眉或页脚");
     }
     if fieldRe.is_match(&text) {
         pushUniqueBlocker(&mut blockers, "RTF 域代码或超链接");
@@ -507,6 +650,64 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
     }
     if tableRe.is_match(&text) {
         pushUniqueBlocker(&mut blockers, "原生表格版式");
+    }
+    if richStyleRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "复杂 RTF 样式、列表或制表位");
+    }
+    if skippedDestRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "书签、公式或嵌入式图形对象");
+    }
+
+    let mut pendingHighEnd: Option<usize> = None;
+    let mut hasUnpairedSurrogate = false;
+    for cap in unicodeEscapeRe.captures_iter(&text) {
+        let Some(fullMatch) = cap.get(0) else {
+            continue;
+        };
+        let Ok(val) = cap[1].parse::<i32>() else {
+            continue;
+        };
+        let code = if val < 0 {
+            (val + 65536) as u16
+        } else {
+            val as u16
+        };
+        if (0xD800..=0xDBFF).contains(&code) {
+            if pendingHighEnd.is_some() {
+                hasUnpairedSurrogate = true;
+                break;
+            }
+            pendingHighEnd = Some(fullMatch.end());
+        } else if (0xDC00..=0xDFFF).contains(&code) {
+            match pendingHighEnd.take() {
+                Some(prevEnd) => {
+                    let gap = &text[prevEnd..fullMatch.start()];
+                    let cleanGap = gap.len() <= 16
+                        && !gap.contains('{')
+                        && !gap.contains('}')
+                        && gap
+                            .match_indices('\\')
+                            .all(|(idx, _)| gap[idx + 1..].starts_with('\''));
+                    if !cleanGap {
+                        hasUnpairedSurrogate = true;
+                        break;
+                    }
+                }
+                None => {
+                    hasUnpairedSurrogate = true;
+                    break;
+                }
+            }
+        } else if pendingHighEnd.take().is_some() {
+            hasUnpairedSurrogate = true;
+            break;
+        }
+    }
+    if pendingHighEnd.is_some() {
+        hasUnpairedSurrogate = true;
+    }
+    if hasUnpairedSurrogate {
+        pushUniqueBlocker(&mut blockers, "无法无损转换的 Unicode 代理字符");
     }
     Ok(blockers)
 }
@@ -1351,6 +1552,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     let mut pendingIgnorable = false;
     let mut paraStartBold = false;
     let mut paraStartFs = 24u16;
+    let mut pendingHighSurrogate: Option<u16> = None;
 
     let flushHex = |hexBuf: &mut Vec<u8>, curPara: &mut String, skip: bool| {
         if hexBuf.is_empty() {
@@ -1391,6 +1593,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
         let ch = chars[i];
         match ch {
             '{' => {
+                pendingHighSurrogate = None;
                 let top = stack.last().cloned().unwrap();
                 flushHex(&mut hexBuf, &mut curPara, top.skip);
                 stack.push(top);
@@ -1398,6 +1601,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                 i += 1;
             }
             '}' => {
+                pendingHighSurrogate = None;
                 let top = stack.last().cloned().unwrap();
                 flushHex(&mut hexBuf, &mut curPara, top.skip);
                 if stack.len() > 1 {
@@ -1440,6 +1644,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                         i += 1;
                     }
                     '\'' => {
+                        pendingHighSurrogate = None;
                         if i + 2 < len
                             && let Ok(byteVal) = u8::from_str_radix(
                                 &chars[i + 1..i + 3].iter().collect::<String>(),
@@ -1547,8 +1752,22 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                                     } else {
                                         val as u16
                                     };
-                                    if let Some(c) = char::from_u32(u32::from(code)) {
-                                        curPara.push(c);
+                                    if (0xD800..=0xDBFF).contains(&code) {
+                                        pendingHighSurrogate = Some(code);
+                                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                                        if let Some(hi) = pendingHighSurrogate.take() {
+                                            let cp = 0x10000
+                                                + ((u32::from(hi) - 0xD800) << 10)
+                                                + (u32::from(code) - 0xDC00);
+                                            if let Some(c) = char::from_u32(cp) {
+                                                curPara.push(c);
+                                            }
+                                        }
+                                    } else {
+                                        pendingHighSurrogate = None;
+                                        if let Some(c) = char::from_u32(u32::from(code)) {
+                                            curPara.push(c);
+                                        }
                                     }
                                     let mut toSkip = stack.last().map(|s| s.uc).unwrap_or(1);
                                     while toSkip > 0 && i < len {
@@ -1564,11 +1783,13 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                                     }
                                 }
                             }
-                            "pard" if curPara.trim().is_empty() => {
-                                paraStartBold = false;
-                                paraStartFs = 24;
+                            _ => {
+                                pendingHighSurrogate = None;
+                                if word == "pard" && curPara.trim().is_empty() {
+                                    paraStartBold = false;
+                                    paraStartFs = 24;
+                                }
                             }
-                            _ => {}
                         }
                     }
                     _ => {
@@ -1577,6 +1798,7 @@ pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
                 }
             }
             c => {
+                pendingHighSurrogate = None;
                 let skipNow = stack.last().is_some_and(|s| s.skip);
                 flushHex(&mut hexBuf, &mut curPara, skipNow);
                 pendingIgnorable = false;
@@ -1973,11 +2195,29 @@ fn isTableSeparatorRow(line: &str) -> bool {
 }
 
 fn parseTableCells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_matches('|')
-        .split('|')
-        .map(|s| s.trim().to_owned())
-        .collect()
+    let mut trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('|') {
+        trimmed = rest;
+    }
+    if trimmed.ends_with('|') && !trimmed.ends_with("\\|") {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            current.push('|');
+        } else if ch == '|' {
+            cells.push(current.trim().to_owned());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    cells.push(current.trim().to_owned());
+    cells
 }
 
 fn parseOrderedPrefix(line: &str) -> Option<&str> {
@@ -4136,7 +4376,7 @@ fn buildPlainText(blocks: &[BlockNode]) -> String {
     out
 }
 
-fn sanitizeDownloadStem(raw: &str) -> String {
+pub fn sanitizeDownloadStem(raw: &str) -> String {
     let clean: String = raw
         .chars()
         .map(|c| {

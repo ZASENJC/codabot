@@ -47,13 +47,13 @@
                 type="button"
                 class="pinBtn"
                 :class="{ active: exportMenuOpen }"
-                :disabled="exportingFormat !== null"
+                :disabled="exportingFormat !== null || applyingTrackChanges"
                 aria-haspopup="menu"
                 :aria-expanded="exportMenuOpen"
-                title="导出为 .docx / .doc / .rtf / .tex / .html / .md / .txt"
+                title="导出为 .docx / 修订版 .docx / .doc / .rtf / .tex / .html / .md / .txt"
                 @click="exportMenuOpen = !exportMenuOpen">
                 <icon-download :size="13" aria-hidden="true" />
-                <span>{{ exportingFormat ? `导出 ${exportingFormat.toUpperCase()}…` : "导出" }}</span>
+                <span>{{ exportingFormat === "docxTrackChanges" ? "导出修订…" : exportingFormat ? `导出 ${exportingFormat.toUpperCase()}…` : "导出" }}</span>
               </button>
               <transition name="sciPopover">
                 <div v-if="exportMenuOpen" class="exportDropdown" data-placement="bottom" role="menu" aria-label="选择导出格式">
@@ -65,7 +65,7 @@
                     role="menuitem"
                     @click="exportAs(opt.format)">
                     <span class="exportLabel">{{ opt.label }}</span>
-                    <span class="exportExt">.{{ opt.format }}</span>
+                    <span class="exportExt">{{ opt.extLabel }}</span>
                   </button>
                 </div>
               </transition>
@@ -77,7 +77,7 @@
               size="compact"
               compactTouch
               :loading="saving"
-              :disabled="!dirty || saving"
+              :disabled="!dirty || saving || applyingTrackChanges"
               @click="saveFile">
               <icon-device-floppy v-if="!saving" :size="13" aria-hidden="true" />
               <span>{{ dirty ? "保存" : "已保存" }}</span>
@@ -89,13 +89,13 @@
           <div v-if="editMode === 'ole2Upgrade'" key="ole2" class="compatOriginBanner" role="status">
             <span class="compatText">旧版 .doc 格式，建议转换为 .md 或升级为 .docx 以支持样式保留与 Word 修订</span>
             <div class="bannerBtnGroup">
-              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
+              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx || applyingTrackChanges" @click="convertOriginalToMarkdown">
                 转为 .md
               </button>
               <button
                 type="button"
                 class="convertMdBtn"
-                :disabled="saving || upgradingDocx"
+                :disabled="saving || upgradingDocx || applyingTrackChanges"
                 @click="upgradeToDocx">
                 {{ upgradingDocx ? "升级中…" : "升级为 .docx" }}
               </button>
@@ -107,10 +107,10 @@
               {{ lossyBlockers.length ? `原稿包含${lossyBlockers.join("、")}，为避免丢失原生内容已设为只读；转换副本后可编辑` : "只读原件，转换后可编辑" }}
             </span>
             <div class="bannerBtnGroup">
-              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
+              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx || applyingTrackChanges" @click="convertOriginalToMarkdown">
                 转为 .md
               </button>
-              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="upgradeToDocx">
+              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx || applyingTrackChanges" @click="upgradeToDocx">
                 {{ upgradingDocx ? "转换中…" : "转为 .docx" }}
               </button>
             </div>
@@ -118,9 +118,13 @@
 
           <div v-else-if="isNonMarkdownSource" key="sourceOnly" class="compatOriginBanner" role="status">
             <span class="compatText">非 Markdown 文稿默认以源码直编以保留原始字符；如需富文本排版，可另存为 .md 副本</span>
-            <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
+            <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx || applyingTrackChanges" @click="convertOriginalToMarkdown">
               {{ saving ? "另存中…" : "另存为 .md 副本" }}
             </button>
+          </div>
+
+          <div v-else-if="hasLossyRichMarkdown" key="lossyMarkdown" class="compatOriginBanner" role="status">
+            <span class="compatText">当前正文包含图片、脚注、链接引用定义或原生 HTML，已自动启用源码保护以防富文本切换丢内容</span>
           </div>
         </transition>
 
@@ -164,8 +168,8 @@
           :suggestions="suggestions"
           :maximized="maximized"
           :loading="loading"
-          :editable="!loading && !readOnlyOriginal && !loadError"
-          :forceSourceOnly="isNonMarkdownSource"
+          :editable="!loading && !readOnlyOriginal && !loadError && !applyingTrackChanges"
+          :forceSourceOnly="forceSourceOnlyEditor"
           @save="saveFile()"
           @acceptSuggestions="onAcceptSuggestions"
           @resolveSuggestions="onResolveSuggestions"
@@ -215,6 +219,7 @@ import {
 } from "../../api";
 import { formatScienceTime, parseMarkdownFrontmatter, splitRawFrontmatter } from "../../format";
 import { useScienceHost } from "../../host";
+import { hasUnsupportedRichMarkdown } from "./editor/markdownSupport";
 import manuscriptEditor from "./editor/manuscriptEditor.vue";
 
 const {
@@ -264,22 +269,28 @@ const suggestions = ref<ManuscriptSuggestion[]>([]);
 let controller: AbortController | undefined;
 let suggestionsController: AbortController | undefined;
 let loadSeq = 0;
+let suggestionsSeq = 0;
 const pendingInserts = ref<string[]>([]);
 
 const nonMarkdownSourceExts = new Set(["txt", "text", "tex", "latex", "rst", "adoc", "asciidoc", "org"]);
 
-const exportFormatOptions: readonly { format: ManuscriptExportFormat; label: string }[] = [
-  { format: "docx", label: "Word 文档" },
-  { format: "doc", label: "Word 兼容版" },
-  { format: "rtf", label: "RTF 富文本" },
-  { format: "tex", label: "学术 LaTeX" },
-  { format: "html", label: "网页单文件" },
-  { format: "md", label: "Markdown 原文" },
-  { format: "txt", label: "纯文本" },
+const exportFormatOptions: readonly { format: ManuscriptExportFormat; label: string; extLabel: string }[] = [
+  { format: "docx", label: "Word 文档", extLabel: ".docx" },
+  { format: "docxTrackChanges", label: "Word 修订版", extLabel: ".docx" },
+  { format: "doc", label: "Word 兼容版", extLabel: ".doc" },
+  { format: "rtf", label: "RTF 富文本", extLabel: ".rtf" },
+  { format: "tex", label: "学术 LaTeX", extLabel: ".tex" },
+  { format: "html", label: "网页单文件", extLabel: ".html" },
+  { format: "md", label: "Markdown 原文", extLabel: ".md" },
+  { format: "txt", label: "纯文本", extLabel: ".txt" },
 ];
 
 const isDocxExt = computed(() => /^(docx|docm)$/i.test(sourceFormat.value));
 const isNonMarkdownSource = computed(() => nonMarkdownSourceExts.has(sourceFormat.value.toLowerCase()));
+const hasLossyRichMarkdown = computed(() =>
+  !isNonMarkdownSource.value && !readOnlyOriginal.value && hasUnsupportedRichMarkdown(bodyContent.value),
+);
+const forceSourceOnlyEditor = computed(() => isNonMarkdownSource.value || hasLossyRichMarkdown.value);
 
 const fullContent = computed(() => `${frontmatterPrefix.value}${bodyContent.value}`);
 const editableBody = computed({
@@ -331,6 +342,8 @@ watch(
     suggestions.value = [];
     loadError.value = "";
     sourceMode.value = false;
+    pendingInserts.value = [];
+    suggestionsSeq += 1;
     if (path) {
       loading.value = true;
       void loadFile();
@@ -405,7 +418,7 @@ async function loadFile() {
       const split = splitRawFrontmatter(res.content);
       frontmatterPrefix.value = split.prefix;
       bodyContent.value = split.body;
-      sourceMode.value = false;
+      sourceMode.value = !res.readOnlyOriginal && hasUnsupportedRichMarkdown(split.body);
     }
     savedFullContent.value = res.content;
     revision.value = res.revision;
@@ -414,11 +427,7 @@ async function loadFile() {
     sourceFormat.value = res.sourceFormat ?? "";
     lossyBlockers.value = res.lossyBlockers ?? [];
     editableTargetPath.value = res.editableTargetPath ?? "";
-    if (readOnlyOriginal.value) {
-      suggestions.value = [];
-    } else {
-      void loadSuggestions();
-    }
+    void loadSuggestions();
     if (pendingInserts.value.length) {
       const queued = pendingInserts.value.splice(0, pendingInserts.value.length);
       await nextTick();
@@ -437,28 +446,33 @@ async function loadFile() {
 }
 
 async function loadSuggestions() {
-  if (!props.item || !props.directory || props.directory.startsWith("guidePreview://")) {
+  const targetDir = props.directory;
+  const targetPath = props.item?.path;
+  if (!targetPath || !targetDir || targetDir.startsWith("guidePreview://")) {
+    suggestionsSeq += 1;
     suggestions.value = [];
     return;
   }
+  const seq = ++suggestionsSeq;
   suggestionsController?.abort();
   suggestionsController = new AbortController();
   try {
     const res = await scienceApi.listManuscriptSuggestions(
-      props.directory,
-      props.item.path,
+      targetDir,
+      targetPath,
       false,
       suggestionsController.signal,
     );
+    if (seq !== suggestionsSeq || props.directory !== targetDir || props.item?.path !== targetPath) return;
     suggestions.value = res.suggestions;
   } catch (error) {
-    if (isAbortError(error)) return;
+    if (isAbortError(error) || seq !== suggestionsSeq) return;
     suggestions.value = [];
   }
 }
 
 async function onAcceptSuggestions(ids: string[]) {
-  if (!props.item || !ids.length) return;
+  if (!props.item || !ids.length || applyingTrackChanges.value) return;
   await nextTick();
   if (dirty.value) {
     const ok = await saveFile(true);
@@ -471,16 +485,20 @@ async function onAcceptSuggestions(ids: string[]) {
 }
 
 async function onResolveSuggestions(ids: string[], status: "accepted" | "rejected") {
-  if (!props.item || !ids.length) return;
+  if (!props.item || !ids.length || applyingTrackChanges.value) return;
+  const targetDir = props.directory;
+  const targetPath = props.item.path;
   try {
     await scienceApi.resolveManuscriptSuggestions({
-      directory: props.directory,
-      path: props.item.path,
+      directory: targetDir,
+      path: targetPath,
       ids,
       status,
     });
-    const resolvedSet = new Set(ids);
-    suggestions.value = suggestions.value.filter(item => !resolvedSet.has(item.id));
+    if (props.directory === targetDir && props.item?.path === targetPath) {
+      const resolvedSet = new Set(ids);
+      suggestions.value = suggestions.value.filter(item => !resolvedSet.has(item.id));
+    }
     if (status === "accepted") toast.success(`已接受 ${ids.length} 条修改建议`);
     else toast.info(`已拒绝 ${ids.length} 条修改建议`);
   } catch (error) {
@@ -489,7 +507,7 @@ async function onResolveSuggestions(ids: string[], status: "accepted" | "rejecte
 }
 
 async function convertOriginalToMarkdown(): Promise<boolean> {
-  if (!props.item || saving.value) return false;
+  if (!props.item || saving.value || applyingTrackChanges.value) return false;
   const targetPath = editableTargetPath.value || `manuscript/${props.item.slug || "manuscript"}.md`;
   saving.value = true;
   const snapshot = fullContent.value;
@@ -520,22 +538,27 @@ async function convertOriginalToMarkdown(): Promise<boolean> {
 }
 
 async function saveFile(silent = false): Promise<boolean> {
-  if (!props.item || saving.value) return false;
+  if (!props.item || saving.value || applyingTrackChanges.value) return false;
   if (readOnlyOriginal.value) {
     return convertOriginalToMarkdown();
   }
   if (!dirty.value) return true;
   saving.value = true;
+  const targetDir = props.directory;
+  const targetPath = props.item.path;
+  const snapshotLoadSeq = loadSeq;
   const snapshot = fullContent.value;
   try {
     const res = await scienceApi.saveKnowledge({
-      directory: props.directory,
-      path: props.item.path,
+      directory: targetDir,
+      path: targetPath,
       content: snapshot,
       expectedRevision: revision.value,
     });
-    savedFullContent.value = snapshot;
-    revision.value = res.revision;
+    if (props.directory === targetDir && props.item?.path === targetPath && loadSeq === snapshotLoadSeq) {
+      savedFullContent.value = snapshot;
+      revision.value = res.revision;
+    }
     if (res.backupPath) {
       if (!silent) toast.success("已保存至原文件（首次写入已自动留存原件备份）");
     } else if (!silent) {
@@ -552,19 +575,32 @@ async function saveFile(silent = false): Promise<boolean> {
 }
 
 async function applyTrackChangesToWord() {
-  if (!props.item || applyingTrackChanges.value || saving.value || !isDocxExt.value) return;
+  if (!props.item || applyingTrackChanges.value || saving.value || !isDocxExt.value || readOnlyOriginal.value) return;
+  const targetDir = props.directory;
+  const targetPath = props.item.path;
+  const snapshotContent = fullContent.value;
+  const snapshotRevision = revision.value;
+  const snapshotLoadSeq = loadSeq;
   applyingTrackChanges.value = true;
   try {
     const res = await scienceApi.applyManuscriptTrackChanges({
-      directory: props.directory,
-      path: props.item.path,
-      content: fullContent.value,
-      expectedRevision: revision.value,
+      directory: targetDir,
+      path: targetPath,
+      content: snapshotContent,
+      expectedRevision: snapshotRevision,
       markResolved: true,
     });
-    await loadFile();
     emit("saved");
     toast.success(`已将 ${res.appliedCount} 条 AI 修改建议以 Word 原生修订与批注写入原稿`);
+    if (props.directory !== targetDir || props.item?.path !== targetPath || loadSeq !== snapshotLoadSeq) {
+      return;
+    }
+    if (fullContent.value === snapshotContent) {
+      await loadFile();
+    } else {
+      revision.value = res.revision;
+      void loadSuggestions();
+    }
   } catch (error) {
     toast.error(scienceErrorMessage(error, "写入 Word 原生修订失败"));
   } finally {
@@ -573,7 +609,7 @@ async function applyTrackChangesToWord() {
 }
 
 async function upgradeToDocx(): Promise<boolean> {
-  if (!props.item || upgradingDocx.value || saving.value) return false;
+  if (!props.item || upgradingDocx.value || saving.value || applyingTrackChanges.value) return false;
   upgradingDocx.value = true;
   try {
     const res = await scienceApi.upgradeManuscriptToDocx({
@@ -594,7 +630,7 @@ async function upgradeToDocx(): Promise<boolean> {
 }
 
 async function exportAs(format: ManuscriptExportFormat) {
-  if (!props.item || exportingFormat.value) return;
+  if (!props.item || exportingFormat.value || applyingTrackChanges.value) return;
   exportMenuOpen.value = false;
   exportingFormat.value = format;
   try {

@@ -174,10 +174,10 @@
 
       <div class="toolbarRight">
         <span
-          v-if="forceSourceOnly"
+          v-if="effectiveSourceOnly"
           class="sourceOnlyTag"
-          title="非 Markdown 文稿默认以源码直编以保留原始字符；如需富文本排版请先另存为 .md 副本">
-          源码直编
+          :title="forceSourceOnly ? '非 Markdown 文稿默认以源码直编以保留原始字符；如需富文本排版请先另存为 .md 副本' : '正文包含图片、脚注、引用定义或原生 HTML，已启用源码保护以防富文本序列化丢内容'">
+          {{ forceSourceOnly ? "源码直编" : "源码保护" }}
         </span>
         <button
           v-else
@@ -229,7 +229,14 @@
             {{ showDriftedDrawer ? "收起冲突" : "查看冲突" }}
           </button>
           <button
-            v-if="anchoredSuggestions.length && !effectiveSourceMode"
+            v-if="effectiveSourceMode && anchoredSuggestions.length"
+            type="button"
+            class="bannerBtn"
+            @click="showSourceSuggestions = !showSourceSuggestions">
+            {{ showSourceSuggestions ? "收起建议" : "查看建议" }}
+          </button>
+          <button
+            v-if="anchoredSuggestions.length && editable !== false && !loading"
             type="button"
             class="bannerBtn accept"
             @click="acceptAllAnchored">
@@ -242,6 +249,46 @@
             全部拒绝
           </button>
           <slot name="suggestionActions" />
+        </div>
+      </div>
+    </transition>
+
+    <!-- 源码模式可定位建议对照面板（用于 .tex / .txt / 源码保护文档的逐条定位与接受） -->
+    <transition name="sciPanelDown">
+      <div
+        v-if="effectiveSourceMode && showSourceSuggestions && anchoredSuggestions.length"
+        class="sourceSuggestionsPanel"
+        role="region"
+        aria-label="源码模式待审建议对照">
+        <div
+          v-for="item in anchoredSuggestions"
+          :key="item.id"
+          class="sourceSuggestionCard"
+          :class="{ active: activeSuggestionId === item.id }">
+          <div class="sourceSuggestionHead">
+            <span class="sourceBadge">{{ sourceBadgeLabel(item.source) }}</span>
+            <span class="sourceRationale" :title="item.rationale">{{ item.rationale }}</span>
+            <div class="sourceCardBtns">
+              <button type="button" class="miniBtn" @click="focusSourceSuggestion(item.id)">定位</button>
+              <button
+                v-if="editable !== false && !loading"
+                type="button"
+                class="miniBtn accept"
+                @click="acceptSingleSourceSuggestion(item.id)">
+                接受
+              </button>
+              <button
+                type="button"
+                class="miniBtn danger"
+                @click="emit('resolveSuggestions', [item.id], 'rejected')">
+                拒绝
+              </button>
+            </div>
+          </div>
+          <div class="sourceCompare">
+            <div class="diffCol old"><strong>原文：</strong>{{ item.originalText }}</div>
+            <div class="diffCol new"><strong>建议改写：</strong>{{ item.replacement.trim() ? item.replacement : "（建议删除此段）" }}</div>
+          </div>
         </div>
       </div>
     </transition>
@@ -389,9 +436,11 @@ import {
   type CitationHoverDetail,
 } from "./citationExtension";
 import { blockMathExtension, inlineMathExtension } from "./mathExtension";
+import { hasUnsupportedRichMarkdown } from "./markdownSupport";
 import {
   buildDocTextMap,
   matchSuggestionInDoc,
+  matchSuggestionInText,
   suggestionDiffExtension,
   suggestionDiffPluginKey,
 } from "./suggestionDiffExtension";
@@ -422,7 +471,11 @@ const props = withDefaults(defineProps<{
   forceSourceOnly: false,
 });
 
-const effectiveSourceMode = computed(() => Boolean(props.forceSourceOnly || props.sourceMode));
+const hasLossyMarkdown = computed(() =>
+  !props.forceSourceOnly && hasUnsupportedRichMarkdown(props.modelValue),
+);
+const effectiveSourceOnly = computed(() => Boolean(props.forceSourceOnly || hasLossyMarkdown.value));
+const effectiveSourceMode = computed(() => Boolean(effectiveSourceOnly.value || props.sourceMode));
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
@@ -444,6 +497,7 @@ const citationPickerRef = ref<InstanceType<typeof citationPickerMenu>>();
 
 const outlineOpen = ref(Boolean(props.maximized));
 const showDriftedDrawer = ref(false);
+const showSourceSuggestions = ref(true);
 const activeSuggestionId = ref<string | null>(null);
 const outlineHeadings = ref<OutlineHeading[]>([]);
 
@@ -497,11 +551,23 @@ const pendingSuggestions = computed(() =>
 );
 
 const suggestionMatchMap = computed(() => {
-  const map = new Map<string, { matched: boolean; ambiguous: boolean }>();
-  const current = editor.value;
-  if (!current || effectiveSourceMode.value) {
+  const map = new Map<string, { matched: boolean; ambiguous: boolean; start?: number; end?: number }>();
+  if (effectiveSourceMode.value) {
     for (const item of pendingSuggestions.value) {
-      map.set(item.id, { matched: item.anchorStatus === "matched", ambiguous: false });
+      const res = matchSuggestionInText(props.modelValue, item);
+      map.set(item.id, {
+        matched: res.matched,
+        ambiguous: Boolean(res.ambiguous),
+        start: res.start,
+        end: res.end,
+      });
+    }
+    return map;
+  }
+  const current = editor.value;
+  if (!current) {
+    for (const item of pendingSuggestions.value) {
+      map.set(item.id, { matched: false, ambiguous: false });
     }
     return map;
   }
@@ -737,6 +803,7 @@ function buildEditor() {
         },
       }),
       suggestionDiffExtension.configure({
+        canAccept: () => props.editable !== false && !props.loading,
         onAccept: suggestionId => {
           acceptSingleSuggestion(suggestionId);
         },
@@ -850,6 +917,7 @@ watch(
   () => props.editable,
   next => {
     editor.value?.setEditable(next !== false);
+    syncDiffDecorations();
   },
 );
 
@@ -887,8 +955,15 @@ function onSourceInput(event: Event) {
 }
 
 function toggleSourceMode() {
-  if (props.forceSourceOnly) return;
+  if (effectiveSourceOnly.value) return;
   emit("update:sourceMode", !props.sourceMode);
+}
+
+function sourceBadgeLabel(source?: string): string {
+  if (source === "roundtable") return "圆桌审校";
+  if (source === "mcp") return "MCP 建议";
+  if (source === "bot") return "Coda 建议";
+  return "AI 修改建议";
 }
 
 function runCmd(cmd: string) {
@@ -973,6 +1048,48 @@ function scrollToHeading(h: OutlineHeading) {
   cur.chain().focus().setTextSelection(h.pos + 1).scrollIntoView().run();
 }
 
+function focusSourceSuggestion(suggestionId: string) {
+  const suggestion = pendingSuggestions.value.find(item => item.id === suggestionId);
+  if (!suggestion) return;
+  const matched = matchSuggestionInText(props.modelValue, suggestion);
+  if (!matched.matched) {
+    toast.warning(
+      matched.ambiguous
+        ? "文稿中存在多处相同原文，无法唯一定位，请手动核对"
+        : "该建议对应原文已被修改，无法在当前源码中定位",
+    );
+    return;
+  }
+  activeSuggestionId.value = suggestionId;
+  const area = sourceAreaRef.value;
+  if (!area) return;
+  const before = props.modelValue.slice(0, matched.start);
+  const lineIndex = before.split(/\r?\n/).length - 1;
+  const totalLines = Math.max(1, props.modelValue.split(/\r?\n/).length);
+  area.focus();
+  area.setSelectionRange(matched.start, matched.end);
+  area.scrollTop = Math.max(0, Math.round((lineIndex / totalLines) * area.scrollHeight) - area.clientHeight / 3);
+}
+
+function acceptSingleSourceSuggestion(suggestionId: string) {
+  if (props.editable === false || props.loading || !effectiveSourceMode.value) return;
+  const suggestion = pendingSuggestions.value.find(item => item.id === suggestionId);
+  if (!suggestion) return;
+  const matched = matchSuggestionInText(props.modelValue, suggestion);
+  if (!matched.matched) {
+    toast.warning(
+      matched.ambiguous
+        ? "文稿中存在多处相同原文，无法唯一定位，请先手动核对或补充上下文"
+        : "该建议对应原文已被修改，请先核对冲突内容",
+    );
+    return;
+  }
+  const nextText = `${props.modelValue.slice(0, matched.start)}${suggestion.replacement}${props.modelValue.slice(matched.end)}`;
+  lastEmittedMd = nextText;
+  emit("update:modelValue", nextText);
+  emit("acceptSuggestions", [suggestion.id]);
+}
+
 function acceptSingleSuggestion(suggestionId: string) {
   const cur = editor.value;
   if (!cur || props.editable === false || props.loading || effectiveSourceMode.value) return;
@@ -998,6 +1115,29 @@ function acceptSingleSuggestion(suggestionId: string) {
 }
 
 function acceptAllAnchored() {
+  if (props.editable === false || props.loading) return;
+  if (effectiveSourceMode.value) {
+    const targets = anchoredSuggestions.value
+      .map(item => ({ item, anchor: matchSuggestionInText(props.modelValue, item) }))
+      .filter(x => x.anchor.matched)
+      .sort((a, b) => b.anchor.start - a.anchor.start);
+    if (!targets.length) return;
+    let nextText = props.modelValue;
+    const acceptedIds: string[] = [];
+    let prevStart = Number.POSITIVE_INFINITY;
+    for (const { item, anchor } of targets) {
+      if (anchor.end > prevStart) continue;
+      nextText = `${nextText.slice(0, anchor.start)}${item.replacement}${nextText.slice(anchor.end)}`;
+      prevStart = anchor.start;
+      acceptedIds.push(item.id);
+    }
+    if (acceptedIds.length) {
+      lastEmittedMd = nextText;
+      emit("update:modelValue", nextText);
+      emit("acceptSuggestions", acceptedIds);
+    }
+    return;
+  }
   const cur = editor.value;
   if (!cur) return;
   const docMap = buildDocTextMap(cur.state.doc);
@@ -1036,6 +1176,10 @@ function stepSuggestion(delta: number) {
   const idx = list.findIndex(item => item.id === activeSuggestionId.value);
   const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
   const chosen = list[nextIdx]!;
+  if (effectiveSourceMode.value) {
+    focusSourceSuggestion(chosen.id);
+    return;
+  }
   activeSuggestionId.value = chosen.id;
   syncDiffDecorations();
   void nextTick(() => {
@@ -1294,6 +1438,105 @@ defineExpose({
         &.reject {
           background: var(--uiDangerTint);
           color: var(--uiDangerText);
+        }
+      }
+    }
+  }
+
+  .sourceSuggestionsPanel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    max-height: 210px;
+    overflow-y: auto;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
+
+    .sourceSuggestionCard {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      padding: var(--uiSpace8);
+      border: 1px solid var(--uiBorderSubtle);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgElevated);
+      font-size: var(--uiFontCaption);
+
+      &.active {
+        border-color: var(--uiSuccessIcon);
+        box-shadow: 0 0 0 1px var(--uiSuccessIcon);
+      }
+
+      .sourceSuggestionHead {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+
+        .sourceBadge {
+          flex-shrink: 0;
+          padding: 1px var(--uiSpace6);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
+          font-weight: 600;
+        }
+
+        .sourceRationale {
+          flex: 1;
+          min-width: 0;
+          color: var(--uiTextSecondary);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .sourceCardBtns {
+          display: flex;
+          flex-shrink: 0;
+          gap: var(--uiSpace4);
+
+          .miniBtn {
+            height: 22px;
+            padding: 0 var(--uiSpace8);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontCaption);
+            cursor: pointer;
+
+            &.accept {
+              background: var(--uiSuccessIcon);
+              color: #fff;
+            }
+
+            &.danger {
+              background: var(--uiDangerTint);
+              color: var(--uiDangerText);
+            }
+          }
+        }
+      }
+
+      .sourceCompare {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: var(--uiSpace6);
+
+        .diffCol {
+          padding: var(--uiSpace6);
+          border-radius: var(--uiRadiusSm);
+          line-height: 1.45;
+          word-break: break-word;
+
+          &.old {
+            background: var(--uiDangerTint);
+          }
+
+          &.new {
+            background: var(--uiSuccessTint);
+          }
         }
       }
     }

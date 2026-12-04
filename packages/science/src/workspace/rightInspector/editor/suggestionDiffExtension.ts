@@ -17,6 +17,7 @@ export type DocTextMap = {
   text: string;
   posAt: number[];
   endPosAt: number[];
+  atomicGroup: number[];
 };
 
 export type MatchedSuggestionAnchor = {
@@ -27,15 +28,32 @@ export type MatchedSuggestionAnchor = {
   to: number;
 };
 
+export type MatchedSourceSuggestionAnchor = {
+  id: string;
+  matched: boolean;
+  ambiguous?: boolean;
+  start: number;
+  end: number;
+};
+
 export type SuggestionDiffHandlers = {
   onAccept: (suggestionId: string) => void;
   onReject: (suggestion: ManuscriptSuggestion) => void;
   onFocus?: (suggestion: ManuscriptSuggestion) => void;
+  canAccept?: () => boolean;
 };
 
-function appendMapped(map: DocTextMap, text: string, startPos: number, endPos: number, uniformStep: boolean) {
+function appendMapped(
+  map: DocTextMap,
+  text: string,
+  startPos: number,
+  endPos: number,
+  uniformStep: boolean,
+  atomicGroupId = 0,
+) {
   for (let i = 0; i < text.length; i++) {
     map.text += text[i]!;
+    map.atomicGroup.push(atomicGroupId);
     if (uniformStep) {
       map.posAt.push(startPos + i);
       map.endPosAt.push(startPos + i + 1);
@@ -47,7 +65,8 @@ function appendMapped(map: DocTextMap, text: string, startPos: number, endPos: n
 }
 
 export function buildDocTextMap(doc: PmNode): DocTextMap {
-  const map: DocTextMap = { text: "", posAt: [], endPosAt: [] };
+  const map: DocTextMap = { text: "", posAt: [], endPosAt: [], atomicGroup: [] };
+  let nextAtomicGroup = 1;
 
   const walkBlock = (node: PmNode, startPos: number, isTopLevel: boolean) => {
     if (node.isText) {
@@ -55,7 +74,7 @@ export function buildDocTextMap(doc: PmNode): DocTextMap {
       return;
     }
     if (node.type.name === "hardBreak") {
-      appendMapped(map, "\n", startPos, startPos + node.nodeSize, false);
+      appendMapped(map, "\n", startPos, startPos + node.nodeSize, false, nextAtomicGroup++);
       return;
     }
     if (node.type.name === "scienceCitation") {
@@ -63,12 +82,12 @@ export function buildDocTextMap(doc: PmNode): DocTextMap {
         String(node.attrs.citeKey ?? ""),
         String(node.attrs.locator ?? ""),
       );
-      appendMapped(map, md, startPos, startPos + node.nodeSize, false);
+      appendMapped(map, md, startPos, startPos + node.nodeSize, false, nextAtomicGroup++);
       return;
     }
     if (node.type.name === "inlineMath") {
       const latex = String(node.attrs.latex ?? "").trim();
-      appendMapped(map, latex ? `$${latex}$` : "", startPos, startPos + node.nodeSize, false);
+      appendMapped(map, latex ? `$${latex}$` : "", startPos, startPos + node.nodeSize, false, nextAtomicGroup++);
       return;
     }
     if (node.type.name === "blockMath") {
@@ -76,7 +95,7 @@ export function buildDocTextMap(doc: PmNode): DocTextMap {
       if (map.text && !map.text.endsWith("\n")) {
         appendMapped(map, "\n\n", startPos, startPos, false);
       }
-      appendMapped(map, latex ? `$$\n${latex}\n$$` : "", startPos, startPos + node.nodeSize, false);
+      appendMapped(map, latex ? `$$\n${latex}\n$$` : "", startPos, startPos + node.nodeSize, false, nextAtomicGroup++);
       return;
     }
 
@@ -148,9 +167,42 @@ function findSpans(haystack: string, needle: string): Array<[number, number]> {
     const hit = haystack.indexOf(needle, idx);
     if (hit < 0) break;
     spans.push([hit, hit + needle.length]);
-    idx = hit + needle.length;
+    idx = hit + 1;
   }
   return spans;
+}
+
+function isAtomicBoundaryValid(docMap: DocTextMap, startIdx: number, endIdx: number): boolean {
+  if (startIdx < 0 || endIdx <= startIdx || endIdx > docMap.atomicGroup.length) return false;
+  if (
+    startIdx > 0
+    && docMap.atomicGroup[startIdx]! !== 0
+    && docMap.atomicGroup[startIdx - 1] === docMap.atomicGroup[startIdx]
+  ) {
+    return false;
+  }
+  if (
+    endIdx < docMap.atomicGroup.length
+    && docMap.atomicGroup[endIdx - 1]! !== 0
+    && docMap.atomicGroup[endIdx] === docMap.atomicGroup[endIdx - 1]
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function scoreContextSnippet(window: string, rawCtx: string | undefined, fromEnd: boolean): number {
+  const raw = rawCtx?.trim() ?? "";
+  if (raw) {
+    if (fromEnd ? window.endsWith(raw) : window.startsWith(raw)) return 4;
+    if (window.includes(raw)) return 2;
+  }
+  const clean = rawCtx ? stripMarkdownSyntaxWithMap(rawCtx).plain.trim() : "";
+  if (clean) {
+    if (fromEnd ? window.endsWith(clean) : window.startsWith(clean)) return 4;
+    if (window.includes(clean)) return 2;
+  }
+  return 0;
 }
 
 function scoreContextMatch(
@@ -161,17 +213,15 @@ function scoreContextMatch(
   ctxAfter?: string,
 ): number {
   let score = 0;
-  const beforeClean = ctxBefore ? stripMarkdownSyntaxWithMap(ctxBefore).plain.trim() : "";
-  const afterClean = ctxAfter ? stripMarkdownSyntaxWithMap(ctxAfter).plain.trim() : "";
-  if (beforeClean) {
-    const window = docText.slice(Math.max(0, startIdx - beforeClean.length - 24), startIdx);
-    if (window.endsWith(beforeClean)) score += 4;
-    else if (window.includes(beforeClean)) score += 2;
+  const beforeLen = Math.max(ctxBefore?.trim().length ?? 0, 0);
+  const afterLen = Math.max(ctxAfter?.trim().length ?? 0, 0);
+  if (beforeLen > 0) {
+    const window = docText.slice(Math.max(0, startIdx - beforeLen - 24), startIdx);
+    score += scoreContextSnippet(window, ctxBefore, true);
   }
-  if (afterClean) {
-    const window = docText.slice(endIdx, Math.min(docText.length, endIdx + afterClean.length + 24));
-    if (window.startsWith(afterClean)) score += 4;
-    else if (window.includes(afterClean)) score += 2;
+  if (afterLen > 0) {
+    const window = docText.slice(endIdx, Math.min(docText.length, endIdx + afterLen + 24));
+    score += scoreContextSnippet(window, ctxAfter, false);
   }
   return score;
 }
@@ -196,6 +246,19 @@ function pickUniqueSpan(
   return { span: null, ambiguous: true };
 }
 
+export function matchSuggestionInText(
+  text: string,
+  suggestion: ManuscriptSuggestion,
+): MatchedSourceSuggestionAnchor {
+  const miss: MatchedSourceSuggestionAnchor = { id: suggestion.id, matched: false, start: 0, end: 0 };
+  if (!text || !suggestion.originalText) return miss;
+  const spans = findSpans(text, suggestion.originalText);
+  if (!spans.length) return miss;
+  const picked = pickUniqueSpan(text, spans, suggestion.contextBefore, suggestion.contextAfter);
+  if (!picked.span) return { ...miss, ambiguous: picked.ambiguous };
+  return { id: suggestion.id, matched: true, start: picked.span[0], end: picked.span[1] };
+}
+
 export function matchSuggestionInDoc(
   docMap: DocTextMap,
   suggestion: ManuscriptSuggestion,
@@ -211,17 +274,22 @@ export function matchSuggestionInDoc(
     return { id: suggestion.id, matched: true, from, to };
   };
 
-  // 1) 直接在映射文本中查找精确原串（无格式差异时最精准）。
-  const exactSpans = findSpans(docMap.text, suggestion.originalText);
+  // 1) 直接在映射文本中查找精确原串（并拒绝跨原子节点内部边界的部分匹配）。
+  const exactRaw = findSpans(docMap.text, suggestion.originalText);
+  const exactSpans = exactRaw.filter(([s, e]) => isAtomicBoundaryValid(docMap, s, e));
   if (exactSpans.length > 0) {
     const picked = pickUniqueSpan(docMap.text, exactSpans, suggestion.contextBefore, suggestion.contextAfter);
     return picked.span ? toPmRange(picked.span[0], picked.span[1]) : { ...miss, ambiguous: picked.ambiguous };
+  }
+  if (exactRaw.length > 0) {
+    return miss;
   }
 
   // 2) 去 Markdown 格式标记匹配（处理 **加粗** / # 标题 / 引用前缀等）。
   const needleStripped = stripMarkdownSyntaxWithMap(suggestion.originalText).plain.trim();
   if (!needleStripped) return miss;
-  const plainSpans = findSpans(docMap.text, needleStripped);
+  const plainSpans = findSpans(docMap.text, needleStripped)
+    .filter(([s, e]) => isAtomicBoundaryValid(docMap, s, e));
   if (!plainSpans.length) return miss;
 
   const picked = pickUniqueSpan(docMap.text, plainSpans, suggestion.contextBefore, suggestion.contextAfter);
@@ -284,21 +352,6 @@ function buildDiffDecorations(
           rationale.textContent = item.rationale;
           rationale.title = item.rationale;
 
-          const acceptBtn = document.createElement("button");
-          acceptBtn.type = "button";
-          acceptBtn.className = "diffActionBtn accept";
-          acceptBtn.textContent = "接受";
-          acceptBtn.title = "接受此条修改建议并写入文稿";
-          acceptBtn.addEventListener("mousedown", e => {
-            e.preventDefault();
-            e.stopPropagation();
-          });
-          acceptBtn.addEventListener("click", e => {
-            e.preventDefault();
-            e.stopPropagation();
-            handlers.onAccept(item.id);
-          });
-
           const rejectBtn = document.createElement("button");
           rejectBtn.type = "button";
           rejectBtn.className = "diffActionBtn reject";
@@ -314,14 +367,33 @@ function buildDiffDecorations(
             handlers.onReject(item);
           });
 
-          bar.append(badge, rationale, acceptBtn, rejectBtn);
+          const allowAccept = handlers.canAccept ? handlers.canAccept() : true;
+          if (allowAccept) {
+            const acceptBtn = document.createElement("button");
+            acceptBtn.type = "button";
+            acceptBtn.className = "diffActionBtn accept";
+            acceptBtn.textContent = "接受";
+            acceptBtn.title = "接受此条修改建议并写入文稿";
+            acceptBtn.addEventListener("mousedown", e => {
+              e.preventDefault();
+              e.stopPropagation();
+            });
+            acceptBtn.addEventListener("click", e => {
+              e.preventDefault();
+              e.stopPropagation();
+              handlers.onAccept(item.id);
+            });
+            bar.append(badge, rationale, acceptBtn, rejectBtn);
+          } else {
+            bar.append(badge, rationale, rejectBtn);
+          }
           card.append(ins, bar);
           card.addEventListener("click", () => handlers.onFocus?.(item));
           return card;
         },
         {
           side: 1,
-          key: `diff-widget-${item.id}-${isActive ? "1" : "0"}`,
+          key: `diff-widget-${item.id}-${isActive ? "1" : "0"}-${handlers.canAccept ? (handlers.canAccept() ? "1" : "0") : "1"}`,
           stopEvent: () => true,
           ignoreSelection: true,
         },

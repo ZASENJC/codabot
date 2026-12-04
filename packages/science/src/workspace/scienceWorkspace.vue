@@ -985,10 +985,10 @@ function onSelectPaper(slug: string, page?: number) {
   }
 }
 
-async function onSelectMarkdown(item: ScienceMarkdownItem) {
+async function onSelectMarkdown(item: ScienceMarkdownItem): Promise<boolean> {
   if (selectedMarkdown.value && selectedMarkdown.value.path !== item.path) {
     const ok = await ensureMarkdownFlushed();
-    if (!ok) return;
+    if (!ok) return false;
   }
   selectedMarkdown.value = item;
   inspectorTab.value = "markdown";
@@ -998,6 +998,7 @@ async function onSelectMarkdown(item: ScienceMarkdownItem) {
   } else {
     rightCollapsed.value = false;
   }
+  return true;
 }
 
 function onSelectFigure(figId: string) {
@@ -1044,7 +1045,8 @@ function resolveCiteKeyForQuote(quote: ScienceQuote): string | undefined {
 }
 
 async function applyInsertToManuscript(doc: ScienceMarkdownItem, block: string) {
-  await onSelectMarkdown(doc);
+  const switched = await onSelectMarkdown(doc);
+  if (!switched || selectedMarkdown.value?.path !== doc.path) return;
   await nextTick();
   rightInspectorRef.value?.insertIntoManuscript(block);
   toast.success(`已插入到「${doc.title || doc.slug}」`);

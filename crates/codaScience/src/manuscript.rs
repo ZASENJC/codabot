@@ -280,6 +280,32 @@ fn ledgerLockFor(root: &Path, docRelPath: &str) -> Arc<Mutex<()>> {
         .clone()
 }
 
+fn readLedgerWithHash(
+    root: &Path,
+    docRelPath: &str,
+) -> ScienceResult<(ManuscriptSuggestionLedger, Option<[u8; 32]>)> {
+    let rel = ledgerRelPath(docRelPath);
+    match readWorkspaceBytes(root, &rel, maxLedgerBytes) {
+        Ok(raw) => {
+            let hash = sha256Bytes(&raw);
+            let mut parsed: ManuscriptSuggestionLedger = serde_json::from_slice(&raw)?;
+            if parsed.path.is_empty() {
+                parsed.path = docRelPath.to_owned();
+            }
+            Ok((parsed, Some(hash)))
+        }
+        Err(err) if err.code == "NOT_FOUND" => Ok((
+            ManuscriptSuggestionLedger {
+                path: docRelPath.to_owned(),
+                updatedAt: nowIsoUtc(),
+                suggestions: Vec::new(),
+            },
+            None,
+        )),
+        Err(err) => Err(err),
+    }
+}
+
 fn trimAndWriteLedger(
     root: &Path,
     clientId: Option<&str>,
@@ -298,13 +324,28 @@ fn trimAndWriteLedger(
             }
         });
         if ledger.suggestions.len() > maxSuggestionsPerDoc {
-            let dropCount = ledger.suggestions.len() - maxSuggestionsPerDoc;
-            ledger.suggestions.drain(0..dropCount);
+            return Err(ScienceError::conflict(
+                "LEDGER_FULL",
+                format!("该文稿待审建议已达 {maxSuggestionsPerDoc} 条上限，请先接受或拒绝部分建议后再试"),
+            ));
         }
     }
     ledger.updatedAt = nowIsoUtc();
     let rel = ledgerRelPath(&ledger.path);
-    let jsonStr = serde_json::to_string_pretty(ledger)?;
+    let mut jsonStr = serde_json::to_string_pretty(ledger)?;
+    while jsonStr.len() > maxLedgerBytes {
+        let Some(pos) = ledger
+            .suggestions
+            .iter()
+            .position(|item| item.status != SuggestionStatus::Pending)
+        else {
+            return Err(ScienceError::tooLarge(
+                "该文稿修改建议账本体积超出 8 MiB 上限，请先接受、拒绝或精简部分建议后再试",
+            ));
+        };
+        ledger.suggestions.remove(pos);
+        jsonStr = serde_json::to_string_pretty(ledger)?;
+    }
     let mode = if expectedHash.is_some() {
         WriteMode::Atomic
     } else {
@@ -327,26 +368,7 @@ fn mutateLedger<T>(
 ) -> ScienceResult<T> {
     let lock = ledgerLockFor(root, docRelPath);
     let _guard = lock.lock();
-    let rel = ledgerRelPath(docRelPath);
-    let (mut ledger, expectedHash) = match readWorkspaceBytes(root, &rel, maxLedgerBytes) {
-        Ok(raw) => {
-            let hash = sha256Bytes(&raw);
-            let mut parsed: ManuscriptSuggestionLedger = serde_json::from_slice(&raw)?;
-            if parsed.path.is_empty() {
-                parsed.path = docRelPath.to_owned();
-            }
-            (parsed, Some(hash))
-        }
-        Err(err) if err.code == "NOT_FOUND" => (
-            ManuscriptSuggestionLedger {
-                path: docRelPath.to_owned(),
-                updatedAt: nowIsoUtc(),
-                suggestions: Vec::new(),
-            },
-            None,
-        ),
-        Err(err) => return Err(err),
-    };
+    let (mut ledger, expectedHash) = readLedgerWithHash(root, docRelPath)?;
     let (changed, result) = mutator(&mut ledger)?;
     if changed {
         trimAndWriteLedger(root, clientId, &mut ledger, expectedHash.as_ref())?;
@@ -886,11 +908,13 @@ pub fn applyPendingTrackChangesToDocx(
     }
 
     let baseMarkdown = match currentContent {
-        Some(c) if !c.is_empty() => c.to_owned(),
-        _ => parseDocxToMarkdown(&origBytes)?,
+        Some(c) => c.to_owned(),
+        None => parseDocxToMarkdown(&origBytes)?,
     };
 
-    let ledger = loadLedger(&root, &canonPath)?;
+    let ledgerLock = ledgerLockFor(&root, &canonPath);
+    let ledgerGuard = ledgerLock.lock();
+    let (mut ledger, ledgerExpectedHash) = readLedgerWithHash(&root, &canonPath)?;
     let selected: Vec<ManuscriptSuggestion> = ledger
         .suggestions
         .iter()
@@ -958,33 +982,34 @@ pub fn applyPendingTrackChangesToDocx(
 
     let (resolvedIds, pendingCount) = if markResolved && !appliedIds.is_empty() {
         let now = nowIsoUtc();
-        let idsSnapshot = appliedIds.clone();
-        mutateLedger(&root, clientId, &canonPath, |latestLedger| {
-            let mut updated = Vec::new();
-            for item in &mut latestLedger.suggestions {
-                if idsSnapshot.iter().any(|id| id == &item.id)
-                    && item.status != SuggestionStatus::Accepted
-                {
-                    item.status = SuggestionStatus::Accepted;
-                    item.resolvedAt = Some(now.clone());
-                    updated.push(item.id.clone());
-                }
+        let mut updated = Vec::new();
+        for item in &mut ledger.suggestions {
+            if appliedIds.iter().any(|id| id == &item.id)
+                && item.status == SuggestionStatus::Pending
+            {
+                item.status = SuggestionStatus::Accepted;
+                item.resolvedAt = Some(now.clone());
+                updated.push(item.id.clone());
             }
-            let pending = latestLedger
-                .suggestions
-                .iter()
-                .filter(|s| s.status == SuggestionStatus::Pending)
-                .count();
-            Ok((!updated.is_empty(), (updated, pending)))
-        })?
+        }
+        if !updated.is_empty() {
+            trimAndWriteLedger(&root, clientId, &mut ledger, ledgerExpectedHash.as_ref())?;
+        }
+        let pending = ledger
+            .suggestions
+            .iter()
+            .filter(|s| s.status == SuggestionStatus::Pending)
+            .count();
+        (updated, pending)
     } else {
-        let pending = loadLedger(&root, &canonPath)?
+        let pending = ledger
             .suggestions
             .iter()
             .filter(|s| s.status == SuggestionStatus::Pending)
             .count();
         (appliedIds, pending)
     };
+    drop(ledgerGuard);
 
     let _ = syncWorkspaceIndex(&root);
 

@@ -74,7 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { IconArrowUpRight, IconBook, IconLoader2 } from "@tabler/icons-vue";
 import { scienceApi, scienceErrorMessage, type SciencePaper, type SciencePaperExcerpt } from "../../../api";
 import { parseCitationLocatorPages, type CitationHoverDetail } from "./citationExtension";
@@ -128,12 +128,25 @@ const boxStyle = computed(() => {
 });
 
 let loadController: AbortController | undefined;
+let requestSeq = 0;
+
+onBeforeUnmount(() => {
+  requestSeq += 1;
+  loadController?.abort();
+  loadController = undefined;
+});
 
 watch(
   () => [props.visible, props.directory, props.detail?.citeKey, props.detail?.locator] as const,
   async ([visible, dir, citeKey, locator]) => {
+    const seq = ++requestSeq;
+    loadController?.abort();
+    loadController = undefined;
     locatorDraft.value = locator ?? "";
-    if (!visible || !dir || !citeKey) return;
+    if (!visible || !dir || !citeKey) {
+      loading.value = false;
+      return;
+    }
     const { page, pageEnd } = parseCitationLocatorPages(locator ?? "");
     const cacheKey = `${dir}::${citeKey.toLowerCase()}::${page ?? 0}::${pageEnd ?? 0}`;
     const cached = cache.get(cacheKey);
@@ -144,23 +157,36 @@ watch(
       return;
     }
 
-    loadController?.abort();
-    loadController = new AbortController();
+    const ctrl = new AbortController();
+    loadController = ctrl;
+    excerpt.value = null;
     loading.value = true;
     loadError.value = "";
     try {
       const res = await scienceApi.getPaperExcerpt(
         dir,
         { citeKey, page, pageEnd },
-        loadController.signal,
+        ctrl.signal,
       );
       cache.set(cacheKey, res);
+      if (seq !== requestSeq || !props.visible || props.directory !== dir) return;
+      const curKey = props.detail?.citeKey?.toLowerCase();
+      const curPages = parseCitationLocatorPages(props.detail?.locator ?? "");
+      if (
+        curKey !== citeKey.toLowerCase()
+        || curPages.page !== page
+        || curPages.pageEnd !== pageEnd
+      ) {
+        return;
+      }
       excerpt.value = res;
     } catch (err) {
-      if ((err as { name?: string })?.name === "AbortError") return;
+      if (seq !== requestSeq || (err as { name?: string })?.name === "AbortError") return;
       loadError.value = scienceErrorMessage(err, "加载文献页摘录失败");
     } finally {
-      loading.value = false;
+      if (seq === requestSeq) {
+        loading.value = false;
+      }
     }
   },
   { immediate: true },

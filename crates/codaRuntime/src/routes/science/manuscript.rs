@@ -23,7 +23,7 @@ use coda_science::{
         detectDocVariant, ensureOriginalBackup, exportManuscriptDocument,
         extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
         inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, parseDocxToMarkdown,
-        parseRtfToMarkdown, saveNativeManuscriptBytes, tsvToMarkdown,
+        parseRtfToMarkdown, sanitizeDownloadStem, saveNativeManuscriptBytes, tsvToMarkdown,
     },
     workspace::{
         WorkspaceItemEntry, ensureWorkspaceDirs, isDirectTextManuscriptExtension,
@@ -418,7 +418,16 @@ pub(super) async fn exportDoc(
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?;
     let format = trimmed(input, "format", 1, 32)?;
-    let inlineContent = text(input, "content", 0, 8_000_000).ok().map(str::to_owned);
+    let inlineContent = match input.get("content") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if s.len() > 8_000_000 {
+                return Err(TurnError::bad("content 长度超出 800 万字节限制").into());
+            }
+            Some(s.clone())
+        }
+        Some(_) => return Err(invalidField("content")),
+    };
 
     let parts = validateRelativeSegments(relPath).map_err(mapScienceError)?;
     let kind = parts.first().map(String::as_str).unwrap_or("");
@@ -463,6 +472,27 @@ pub(super) async fn exportDoc(
         extractManuscriptForView(&fileName, rawBytes, &ext).await?.0
     };
     let originalDocx = if wantsDocxShell { rawBytesOpt } else { None };
+
+    if matches!(ext.as_str(), "tex" | "latex") && format.eq_ignore_ascii_case("tex") {
+        let safeStem = sanitizeDownloadStem(&stem);
+        let bytes = markdown.as_bytes();
+        return Ok(json!({
+            "filename": format!("{safeStem}.tex"),
+            "mimeType": "application/x-tex",
+            "contentBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "bytes": bytes.len(),
+        }));
+    }
+    if matches!(ext.as_str(), "txt" | "text") && format.eq_ignore_ascii_case("txt") {
+        let safeStem = sanitizeDownloadStem(&stem);
+        let bytes = markdown.as_bytes();
+        return Ok(json!({
+            "filename": format!("{safeStem}.txt"),
+            "mimeType": "text/plain; charset=utf-8",
+            "contentBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "bytes": bytes.len(),
+        }));
+    }
 
     let trackChanges: Vec<TrackChangeItem> = if format.eq_ignore_ascii_case("docxTrackChanges") {
         let dirClone = dir.clone();
@@ -527,13 +557,28 @@ pub(super) async fn applyTrackChanges(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?.to_owned();
-    let content = text(input, "content", 0, 2_000_000).ok().map(str::to_owned);
-    let expectedRevision = input
-        .get("expectedRevision")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let content = match input.get("content") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if s.len() > 2_000_000 {
+                return Err(TurnError::bad("content 长度超出 200 万字节限制").into());
+            }
+            Some(s.clone())
+        }
+        Some(_) => return Err(invalidField("content")),
+    };
+    let expectedRevision = match input.get("expectedRevision") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmedRev = s.trim();
+            if trimmedRev.is_empty() {
+                None
+            } else {
+                Some(trimmedRev.to_owned())
+            }
+        }
+        Some(_) => return Err(invalidField("expectedRevision")),
+    };
     if content.is_some() && expectedRevision.is_none() {
         return Err(TurnError::bad("提供正文快照写入 Word 修订时必须传入 expectedRevision").into());
     }
