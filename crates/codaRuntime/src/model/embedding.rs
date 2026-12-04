@@ -18,10 +18,17 @@ struct AccountEmbedding {
     router: Router,
     token: String,
 }
-struct Unavailable(u16, &'static str);
+struct Unavailable(u16, String);
+impl Unavailable {
+    fn new(status: u16, message: impl Into<String>) -> Self {
+        Self(status, message.into())
+    }
+}
 impl MemoryEmbedder for Unavailable {
     fn embed<'a>(&'a self, _: &'a str, _: &'a [String], _: usize) -> MemoryEmbeddingFuture<'a> {
-        Box::pin(async move { Err(MemoryError::new(self.0, self.1)) })
+        let message = self.1.clone();
+        let status = self.0;
+        Box::pin(async move { Err(MemoryError::new(status, message)) })
     }
 }
 impl BoundModel {
@@ -34,15 +41,19 @@ impl BoundModel {
             return Ok(None);
         };
         if modelId.starts_with("custom:") {
-            let reason = if self.selection.device == DeviceAccess::LocalOwner {
-                "当前供应商代理无法绑定向量模型与地址修订"
-            } else {
-                "远端设备不能调用自定义向量模型"
+            if self.selection.device != DeviceAccess::LocalOwner {
+                return Ok(Some(Arc::new(Unavailable::new(
+                    403,
+                    "远端设备不能调用自定义向量模型",
+                ))));
+            }
+            return match self.authority.customEmbedder(&modelId).await {
+                Ok(embedder) => Ok(Some(embedder)),
+                Err(err) => Ok(Some(Arc::new(Unavailable::new(err.status, err.message)))),
             };
-            return Ok(Some(Arc::new(Unavailable(403, reason))));
         }
         if !routes::isEmbedding(&modelId) {
-            return Ok(Some(Arc::new(Unavailable(
+            return Ok(Some(Arc::new(Unavailable::new(
                 409,
                 "所选模型不属于向量模型目录",
             ))));
@@ -53,7 +64,7 @@ impl BoundModel {
             _ => match account.currentAccount().await {
                 Ok(view) => view.snapshot,
                 Err(_) => {
-                    return Ok(Some(Arc::new(Unavailable(
+                    return Ok(Some(Arc::new(Unavailable::new(
                         503,
                         "无法读取向量模型的账号状态",
                     ))));
@@ -61,14 +72,17 @@ impl BoundModel {
             },
         };
         let Some(snapshot) = snapshot else {
-            return Ok(Some(Arc::new(Unavailable(401, "账号向量模型需要登录"))));
+            return Ok(Some(Arc::new(Unavailable::new(401, "账号向量模型需要登录"))));
         };
         let project = &self.selection.project;
         if project.cloud
             && (project.siteId != Some(snapshot.tenant)
                 || project.userId.as_ref() != Some(&snapshot.userId))
         {
-            return Ok(Some(Arc::new(Unavailable(403, "账号与工程绑定不一致"))));
+            return Ok(Some(Arc::new(Unavailable::new(
+                403,
+                "账号与工程绑定不一致",
+            ))));
         }
         let token = Uuid::new_v4().to_string();
         // 此 router 只在进程内发送下方固定请求，不挂载中继控制面。
@@ -184,13 +198,11 @@ impl MemoryEmbedder for BackgroundAccountEmbedding {
 }
 
 struct BackgroundCustomEmbedding {
+    providers: Arc<OfflineProviderStore>,
     modelId: String,
     upstreamModelId: String,
     providerId: String,
     baseUrl: String,
-    updatedAt: u64,
-    router: Router,
-    token: String,
 }
 
 impl MemoryEmbedder for BackgroundCustomEmbedding {
@@ -204,36 +216,90 @@ impl MemoryEmbedder for BackgroundCustomEmbedding {
             if model != self.modelId {
                 return Err(MemoryError::new(409, "所选向量模型已变更"));
             }
-            let request = Request::post(format!("/p/{}/v1/embeddings", self.providerId))
-                .header("x-coda-vault-proxy-token", &self.token)
-                .header("x-coda-provider-base-url", &self.baseUrl)
-                .header("x-coda-provider-updated-at", self.updatedAt.to_string())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": self.upstreamModelId,
-                        "input": texts,
-                        "encoding_format": "float",
-                    })
-                    .to_string(),
-                ))
-                .map_err(|_| MemoryError::new(400, "向量请求无效"))?;
-            let response = coda_core::gateway::callLocal(self.router.clone(), request).await;
-            if !response.status().is_success() {
-                return Err(MemoryError::new(
-                    response.status().as_u16(),
-                    "自定义向量请求失败",
-                ));
-            }
-            let bytes = to_bytes(response.into_body(), maxBytes)
+            self.providers
+                .requestEmbeddings(
+                    &self.providerId,
+                    &self.baseUrl,
+                    &self.upstreamModelId,
+                    texts,
+                    maxBytes,
+                )
                 .await
-                .map_err(|_| MemoryError::new(502, "向量响应无效或超限"))?;
-            Ok(bytes.to_vec())
+                .map_err(|err| MemoryError::new(err.status(), err.message()))
         })
     }
 }
 
 impl ModelAuthority {
+    pub(crate) async fn customEmbedder(&self, modelId: &str) -> MemoryResult<Arc<dyn MemoryEmbedder>> {
+        let rest = modelId
+            .strip_prefix("custom:")
+            .ok_or_else(|| MemoryError::new(400, "自定义向量模型标识格式无效"))?;
+        let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
+            return Err(MemoryError::new(400, "自定义向量模型标识格式无效"));
+        };
+        if providerId.is_empty() || upstreamModelId.is_empty() {
+            return Err(MemoryError::new(400, "自定义向量模型标识不完整"));
+        }
+        let list = self
+            .providers
+            .list()
+            .await
+            .map_err(|e| MemoryError::new(e.status(), "无法读取离线自定义供应商列表"))?;
+        let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled) else {
+            return Err(MemoryError::new(403, "所选自定义供应商不存在或已禁用"));
+        };
+        if provider.protocol == coda_core::offlineProviders::OfflineProviderProtocol::Anthropic {
+            return Err(MemoryError::new(400, "Anthropic 协议供应商不支持向量模型"));
+        }
+        Ok(Arc::new(BackgroundCustomEmbedding {
+            providers: self.providers.clone(),
+            modelId: modelId.to_owned(),
+            upstreamModelId: upstreamModelId.to_owned(),
+            providerId: provider.id,
+            baseUrl: provider.baseUrl,
+        }))
+    }
+
+    pub(crate) async fn backgroundEmbedder(
+        &self,
+        modelId: &str,
+        allowLocalCustom: bool,
+    ) -> Option<Arc<dyn MemoryEmbedder>> {
+        if modelId.starts_with("custom:") {
+            if !allowLocalCustom {
+                return None;
+            }
+            match self.customEmbedder(modelId).await {
+                Ok(embedder) => Some(embedder),
+                Err(err) => {
+                    eprintln!("[memory] 后台记忆向量索引跳过：{}", err.message);
+                    None
+                }
+            }
+        } else if routes::isEmbedding(modelId) {
+            let current = match self.account.currentAccount().await {
+                Ok(current) => current,
+                Err(_) => {
+                    eprintln!("[memory] 后台记忆向量索引失败：无法读取账号状态");
+                    return None;
+                }
+            };
+            let snapshot = current.snapshot?;
+            let token = Uuid::new_v4().to_string();
+            let router = proxy::router(self.account.clone(), Arc::new(token.clone().into()));
+            Some(Arc::new(BackgroundAccountEmbedding {
+                account: self.account.clone(),
+                modelId: modelId.to_owned(),
+                snapshot,
+                router,
+                token,
+            }))
+        } else {
+            None
+        }
+    }
+
     /// 单飞后台补齐记忆向量（同时支持账号网关向量模型与本机离线自定义供应商向量模型）。
     /// 直接复用 `MemoryStore` 自身的单飞与退避状态；失败时输出不含凭据的诊断日志。
     pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>) {
@@ -247,66 +313,7 @@ impl ModelAuthority {
         };
         let authority = self.clone();
         tokio::spawn(async move {
-            let embedder: Option<Arc<dyn MemoryEmbedder>> = if let Some(rest) =
-                modelId.strip_prefix("custom:")
-            {
-                let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
-                    eprintln!("[memory] 后台记忆向量索引跳过：自定义向量模型标识格式无效");
-                    return;
-                };
-                if providerId.is_empty() || upstreamModelId.is_empty() {
-                    eprintln!("[memory] 后台记忆向量索引跳过：自定义向量模型标识不完整");
-                    return;
-                }
-                let list = match authority.providers.list().await {
-                    Ok(list) => list,
-                    Err(_) => {
-                        eprintln!("[memory] 后台记忆向量索引失败：无法读取离线自定义供应商列表");
-                        return;
-                    }
-                };
-                let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled)
-                else {
-                    eprintln!("[memory] 后台记忆向量索引跳过：所选自定义供应商不存在或已禁用");
-                    return;
-                };
-                let token = Uuid::new_v4().to_string();
-                let router = customRouter(authority.providers.clone(), token.clone());
-                let upstreamId = upstreamModelId.to_owned();
-                Some(Arc::new(BackgroundCustomEmbedding {
-                    modelId,
-                    upstreamModelId: upstreamId,
-                    providerId: provider.id,
-                    baseUrl: provider.baseUrl,
-                    updatedAt: provider.updatedAt,
-                    router,
-                    token,
-                }))
-            } else if routes::isEmbedding(&modelId) {
-                let current = match authority.account.currentAccount().await {
-                    Ok(current) => current,
-                    Err(_) => {
-                        eprintln!("[memory] 后台记忆向量索引失败：无法读取账号状态");
-                        return;
-                    }
-                };
-                let Some(snapshot) = current.snapshot else {
-                    return;
-                };
-                let token = Uuid::new_v4().to_string();
-                let router =
-                    proxy::router(authority.account.clone(), Arc::new(token.clone().into()));
-                Some(Arc::new(BackgroundAccountEmbedding {
-                    account: authority.account.clone(),
-                    modelId,
-                    snapshot,
-                    router,
-                    token,
-                }))
-            } else {
-                None
-            };
-            if let Some(embedder) = embedder
+            if let Some(embedder) = authority.backgroundEmbedder(&modelId, true).await
                 && let Err(err) = store.indexMemories(embedder)
             {
                 eprintln!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);
@@ -368,38 +375,14 @@ pub(crate) async fn embedTexts(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(rest) = modelId.strip_prefix("custom:") {
+    if modelId.starts_with("custom:") {
         if !localOwner {
             return Err((403, "远端连接不能调用本机自定义向量模型".to_owned()));
         }
-        let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
-            return Err((400, "自定义向量模型标识格式无效".to_owned()));
-        };
-        if providerId.is_empty() || upstreamModelId.is_empty() {
-            return Err((400, "自定义向量模型标识不完整".to_owned()));
-        }
-        let list = authority
-            .providers
-            .list()
+        let embedder = authority
+            .customEmbedder(modelId)
             .await
-            .map_err(|e| (e.status(), "无法读取自定义供应商列表".to_owned()))?;
-        let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled) else {
-            return Err((403, "所选自定义供应商不存在或已禁用".to_owned()));
-        };
-        if provider.protocol == coda_core::offlineProviders::OfflineProviderProtocol::Anthropic {
-            return Err((400, "Anthropic 协议供应商不支持向量模型".to_owned()));
-        }
-        let token = Uuid::new_v4().to_string();
-        let router = customRouter(authority.providers.clone(), token.clone());
-        let embedder = BackgroundCustomEmbedding {
-            modelId: modelId.to_owned(),
-            upstreamModelId: upstreamModelId.to_owned(),
-            providerId: provider.id,
-            baseUrl: provider.baseUrl,
-            updatedAt: provider.updatedAt,
-            router,
-            token,
-        };
+            .map_err(|e| (e.status, e.message))?;
         let bytes = embedder
             .embed(modelId, texts, maxBytes)
             .await

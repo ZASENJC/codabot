@@ -87,6 +87,22 @@ impl OfflineProviderError {
         }
     }
 
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: 409,
+            code: "CONFLICT",
+            message: message.into(),
+        }
+    }
+
+    fn upstreamStatus(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code: "UPSTREAM_ERROR",
+            message: message.into(),
+        }
+    }
+
     pub fn fromVault(err: VaultError) -> Self {
         let message = match err {
             VaultError::Invalid => "供应商凭据参数无效",
@@ -2681,6 +2697,67 @@ impl OfflineProviderStore {
             xPartnerNoCharge,
             body,
         })
+    }
+
+    /// 经由已绑定的离线自定义供应商发起 OpenAI 兼容 `/v1/embeddings` 请求；
+    /// 凭据不出本模块，禁止重定向，并复用 `buildPinnedProbeClient` 的 SSRF/HTTPS 校验。
+    pub async fn requestEmbeddings(
+        &self,
+        providerId: &str,
+        expectedBaseUrl: &str,
+        upstreamModelId: &str,
+        texts: &[String],
+        maxBytes: usize,
+    ) -> Result<Vec<u8>, OfflineProviderError> {
+        let (view, secret) = self.resolveForProxy(providerId, None).await?;
+        if !view.enabled {
+            return Err(OfflineProviderError::forbidden("目标供应商已停用"));
+        }
+        if view.protocol == OfflineProviderProtocol::Anthropic {
+            return Err(OfflineProviderError::badRequest(
+                "Anthropic 协议供应商不支持向量模型",
+            ));
+        }
+        let normalizedBase = normalizeProviderBaseUrl(&view.baseUrl)?;
+        if normalizedBase != normalizeProviderBaseUrl(expectedBaseUrl)? {
+            return Err(OfflineProviderError::conflict("自定义供应商地址已变更"));
+        }
+        let key: Option<Zeroizing<String>> = match secret {
+            Some(bytes) if !bytes.is_empty() => {
+                let raw = String::from_utf8(bytes.to_vec()).map_err(|_| {
+                    OfflineProviderError::unavailable(
+                        "KEY_ENCODING",
+                        "服务暂时不可用，请稍后再试",
+                    )
+                })?;
+                let trimmed = raw.trim().to_owned();
+                (!trimmed.is_empty()).then_some(Zeroizing::new(trimmed))
+            }
+            _ => None,
+        };
+        let v1Base = toOpenAiV1BaseUrl(&normalizedBase)?;
+        let url = format!("{v1Base}/embeddings");
+        let pinned =
+            buildPinnedProbeClient(&normalizedBase, std::time::Duration::from_secs(30)).await?;
+        let payload = serde_json::json!({
+            "model": upstreamModelId,
+            "input": texts,
+            "encoding_format": "float",
+        });
+        let (status, body) =
+            sendJsonProbe(&pinned, &url, false, key.as_ref(), &payload, maxBytes).await?;
+        if !(200..300).contains(&status) {
+            return Err(OfflineProviderError::upstreamStatus(
+                status,
+                formatProbeFailure(status, &body, maxBytes, "向量接口"),
+            ));
+        }
+        match body {
+            BoundedBody::Complete(text) => Ok(text.into_bytes()),
+            BoundedBody::TooLarge => {
+                Err(OfflineProviderError::badGateway("向量响应体积超出限制"))
+            }
+        }
     }
 }
 

@@ -12,6 +12,8 @@ pub(crate) mod avatar;
 pub(crate) mod crud;
 #[cfg(feature = "bot")]
 mod intro;
+#[cfg(feature = "bot")]
+mod memory;
 #[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub mod registry;
 pub mod scheduler;
@@ -37,9 +39,13 @@ pub(super) enum Op {
     FolderSave,
     Intro,
     MembersSave,
+    MemoryGet,
+    MemorySave,
     ModelSave,
     PersonaSave,
     Remove,
+    RemovePreview,
+    SkillCopyGlobal,
     TimerRemove,
     TimerSave,
     WorkspaceSave,
@@ -49,7 +55,9 @@ pub(super) enum Op {
 impl Op {
     /// `path` 已去掉末尾斜杠并转小写。
     pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        let get = *method == Method::GET;
         let post = *method == Method::POST;
+        let put = *method == Method::PUT;
         let delete = *method == Method::DELETE;
         Some(match path {
             "/api/bot/avatar/save" if post => Self::AvatarSave,
@@ -60,9 +68,13 @@ impl Op {
             "/api/bot/folder/save" if post => Self::FolderSave,
             "/api/bot/intro" if post => Self::Intro,
             "/api/bot/members/save" if post => Self::MembersSave,
+            "/api/bot/memory" if get => Self::MemoryGet,
+            "/api/bot/memory" if put => Self::MemorySave,
             "/api/bot/model/save" if post => Self::ModelSave,
             "/api/bot/persona/save" if post => Self::PersonaSave,
             "/api/bot/remove" if delete => Self::Remove,
+            "/api/bot/removepreview" if get => Self::RemovePreview,
+            "/api/bot/skill/copyglobal" if post => Self::SkillCopyGlobal,
             "/api/bot/timer/remove" if delete => Self::TimerRemove,
             "/api/bot/timer/save" if post => Self::TimerSave,
             "/api/bot/workspace/save" if post => Self::WorkspaceSave,
@@ -71,7 +83,7 @@ impl Op {
     }
 
     pub(super) fn noStore(self) -> bool {
-        false
+        matches!(self, Self::MemoryGet | Self::MemorySave | Self::RemovePreview)
     }
 }
 
@@ -94,9 +106,13 @@ pub(super) async fn handle(
         Op::FolderRemove => crud::folderRemove(control, input).await?,
         Op::FolderSave => crud::folderSave(control, input).await?,
         Op::MembersSave => crud::membersSave(control, input).await?,
+        Op::MemoryGet => memory::getSessionMemory(control, input).await?,
+        Op::MemorySave => memory::saveSessionMemory(control, input).await?,
         Op::ModelSave => crud::modelSave(control, caller, input).await?,
         Op::PersonaSave => crud::personaSave(control, input).await?,
         Op::Remove => crud::remove(control, input).await?,
+        Op::RemovePreview => memory::removePreview(control, input).await?,
+        Op::SkillCopyGlobal => memory::copySessionSkillGlobal(control, input).await?,
         Op::TimerRemove => crud::timerRemove(control, input).await?,
         Op::TimerSave => crud::timerSave(control, caller, input).await?,
         Op::WorkspaceSave => crud::workspaceSave(control, caller, input).await?,

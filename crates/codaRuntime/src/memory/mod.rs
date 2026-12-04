@@ -1,25 +1,33 @@
 //! 本机记忆的单一写者。每个数据根由宿主持有一个实例，模型请求期间不占数据库锁。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod archive;
+pub mod consolidate;
 mod context;
 mod document;
+mod ephemeral;
 mod extraction;
 mod search;
 mod store;
 mod tool;
 mod vector;
 
+pub use archive::{SessionSkillView, listSessionSkillsFromDisk, migrateSessionSkillsToGlobal};
+pub use consolidate::{
+    ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation, tickIfDue,
+};
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
+pub use ephemeral::{EphemeralEntry, retentionAt};
 pub use extraction::MemoryExtraction;
-pub use search::searchTerms;
-pub use store::{MemoryEntry, MemoryWrite};
+pub use search::{SearchOptions, searchTerms};
+pub use store::{HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest};
 pub use vector::{EmbeddingStats, MemoryEmbedder, MemoryEmbeddingFuture};
 
 use coda_core::storage::{ScopedFiles, StorageError};
 use rusqlite::{Connection, TransactionBehavior};
 use std::{
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::Instant,
 };
@@ -63,9 +71,94 @@ impl From<StorageError> for MemoryError {
 }
 pub type MemoryResult<T> = Result<T, MemoryError>;
 
+#[derive(Clone, Debug)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+    pub embeddingModel: Option<String>,
+    pub consolidationModel: Option<String>,
+    pub consolidationInterval: String,
+    pub ephemeralRetentionDays: u32,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            embeddingModel: None,
+            consolidationModel: None,
+            consolidationInterval: "weekly".to_owned(),
+            ephemeralRetentionDays: 30,
+        }
+    }
+}
+
+pub fn normalizeInterval(raw: Option<&str>) -> &'static str {
+    match raw.map(jsTrim) {
+        Some("daily") => "daily",
+        Some("every3d") => "every3d",
+        Some("weekly") => "weekly",
+        Some("biweekly") => "biweekly",
+        Some("manual") => "manual",
+        _ => "weekly",
+    }
+}
+
+pub fn normalizeRetentionDays(raw: Option<u64>) -> u32 {
+    match raw {
+        Some(14) => 14,
+        Some(30) => 30,
+        Some(90) => 90,
+        _ => 30,
+    }
+}
+
+/// 从 `settings.json` 解析记忆配置，自动兼容旧版 `settings.personalization` 字段。
+pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
+    let settingsObj = &settingsRoot["settings"];
+    let mem = &settingsObj["memory"];
+    let prefs = &settingsObj["personalization"];
+    let enabled = mem
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| prefs.get("memoryEnabled").and_then(serde_json::Value::as_bool))
+        .unwrap_or(true);
+    let embeddingModel = mem
+        .get("embeddingModelId")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| prefs.get("embeddingModelId").and_then(serde_json::Value::as_str))
+        .map(jsTrim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let consolidationModel = mem
+        .get("consolidationModelId")
+        .and_then(serde_json::Value::as_str)
+        .map(jsTrim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let consolidationInterval = normalizeInterval(
+        mem.get("consolidationInterval")
+            .and_then(serde_json::Value::as_str),
+    )
+    .to_owned();
+    let ephemeralRetentionDays = normalizeRetentionDays(
+        mem.get("ephemeralRetentionDays")
+            .and_then(serde_json::Value::as_u64),
+    );
+    MemoryConfig {
+        enabled,
+        embeddingModel,
+        consolidationModel,
+        consolidationInterval,
+        ephemeralRetentionDays,
+    }
+}
+
 struct Settings {
     enabled: bool,
     model: Option<String>,
+    consolidationModel: Option<String>,
+    consolidationInterval: String,
+    ephemeralRetentionDays: u32,
     generation: u64,
 }
 impl Settings {
@@ -82,6 +175,7 @@ impl Settings {
 }
 struct State {
     db: Option<Connection>,
+    ephDb: Option<Connection>,
     settings: Settings,
     indexTask: Option<JoinHandle<()>>,
     indexAgain: bool,
@@ -91,6 +185,9 @@ impl State {
     fn db(&self) -> MemoryResult<&Connection> {
         self.db.as_ref().ok_or_else(closed)
     }
+    fn ephDb(&self) -> MemoryResult<&Connection> {
+        self.ephDb.as_ref().ok_or_else(closed)
+    }
 }
 fn closed() -> MemoryError {
     MemoryError::new(503, "记忆库已交接")
@@ -98,6 +195,7 @@ fn closed() -> MemoryError {
 
 pub struct MemoryStore {
     identity: Uuid,
+    memoryDir: PathBuf,
     documents: ScopedFiles,
     state: Mutex<State>,
 }
@@ -109,15 +207,20 @@ impl MemoryStore {
         drainLegacy: impl FnOnce() -> MemoryResult<()>,
     ) -> MemoryResult<Self> {
         drainLegacy()?;
-        let (db, documents) = store::open(dataRoot)?;
+        let (db, ephDb, documents, memoryDir) = store::open(dataRoot)?;
         Ok(Self {
             identity: Uuid::new_v4(),
+            memoryDir,
             documents,
             state: Mutex::new(State {
                 db: Some(db),
+                ephDb: Some(ephDb),
                 settings: Settings {
                     enabled: true,
                     model: None,
+                    consolidationModel: None,
+                    consolidationInterval: "weekly".to_owned(),
+                    ephemeralRetentionDays: 30,
                     generation: 0,
                 },
                 indexTask: None,
@@ -127,10 +230,26 @@ impl MemoryStore {
         })
     }
 
+    pub fn memoryDirectory(&self) -> &Path {
+        &self.memoryDir
+    }
+
     pub(crate) fn embeddingModel(&self) -> MemoryResult<Option<String>> {
         let state = self.lock()?;
         state.db()?;
         Ok(state.settings.model.clone().filter(|_| state.settings.enabled))
+    }
+
+    pub fn currentConfig(&self) -> MemoryResult<MemoryConfig> {
+        let state = self.lock()?;
+        state.db()?;
+        Ok(MemoryConfig {
+            enabled: state.settings.enabled,
+            embeddingModel: state.settings.model.clone(),
+            consolidationModel: state.settings.consolidationModel.clone(),
+            consolidationInterval: state.settings.consolidationInterval.clone(),
+            ephemeralRetentionDays: state.settings.ephemeralRetentionDays,
+        })
     }
 
     fn lock(&self) -> MemoryResult<MutexGuard<'_, State>> {
@@ -154,38 +273,55 @@ impl MemoryStore {
         Ok(())
     }
 
-    fn transaction<T>(
-        &self,
-        run: impl FnOnce(&Connection, &Settings) -> MemoryResult<T>,
-    ) -> MemoryResult<T> {
-        self.transactionIfOpen(run)?.ok_or_else(closed)
+    pub fn configureFull(&self, config: MemoryConfig) -> MemoryResult<()> {
+        let mut state = self.lock()?;
+        state.db()?;
+        let nextModel = config
+            .embeddingModel
+            .as_deref()
+            .map(jsTrim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        if (state.settings.enabled && !config.enabled) || state.settings.model != nextModel {
+            state.settings.generation += 1;
+            state.failedAt = None;
+        }
+        state.settings.enabled = config.enabled;
+        state.settings.model = nextModel;
+        state.settings.consolidationModel = config
+            .consolidationModel
+            .as_deref()
+            .map(jsTrim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        state.settings.consolidationInterval =
+            normalizeInterval(Some(&config.consolidationInterval)).to_owned();
+        state.settings.ephemeralRetentionDays =
+            normalizeRetentionDays(Some(u64::from(config.ephemeralRetentionDays)));
+        Ok(())
     }
 
-    fn transactionIfOpen<T>(
-        &self,
-        run: impl FnOnce(&Connection, &Settings) -> MemoryResult<T>,
-    ) -> MemoryResult<Option<T>> {
-        let mut state = self.lock()?;
-        let State { db, settings, .. } = &mut *state;
-        let Some(db) = db.as_mut() else {
-            return Ok(None);
-        };
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = run(&tx, settings)?;
-        tx.commit()?;
-        Ok(Some(value))
+    pub fn pruneExpiredEphemeral(&self) -> MemoryResult<usize> {
+        let state = self.lock()?;
+        let days = state.settings.ephemeralRetentionDays;
+        ephemeral::pruneExpired(state.ephDb()?, days)
     }
 
     /// 拒绝新操作并等待已经发出的后台请求结束。返回后可安全打开下一任写者。
     pub async fn closeForHandoff(&self) -> MemoryResult<()> {
-        let (db, task) = {
+        let (db, ephDb, task) = {
             let mut state = self.lock()?;
-            (state.db.take().ok_or_else(closed)?, state.indexTask.take())
+            (
+                state.db.take().ok_or_else(closed)?,
+                state.ephDb.take().ok_or_else(closed)?,
+                state.indexTask.take(),
+            )
         };
         if let Some(task) = task {
             task.await
                 .map_err(|e| MemoryError::new(500, format!("排空记忆索引失败：{e}")))?;
         }
+        ephDb.close().map_err(|(_, error)| MemoryError::from(error))?;
         db.close().map_err(|(_, error)| MemoryError::from(error))
     }
 }

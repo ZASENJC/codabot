@@ -160,14 +160,16 @@ impl DesktopHost {
         self.model.as_ref().map(ModelAuthority::account)
     }
 
-    #[cfg(feature = "science")]
     pub(crate) fn model(&self) -> Option<&ModelAuthority> {
         self.model.as_ref()
     }
 
-    #[cfg(feature = "science")]
     pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryStore> {
         &self.memory
+    }
+
+    pub(crate) fn dataDir(&self) -> &Path {
+        &self.data
     }
 
     #[cfg(feature = "science")]
@@ -462,6 +464,10 @@ impl DesktopHost {
         self.active(home, file).is_some()
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
+    pub(crate) fn hasAnyActiveRuns(&self) -> bool {
+        self.runs.lock().values().any(|weak| weak.upgrade().is_some())
+    }
+
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
         if self.groupBus.isMemberInGroupRun(home, file) {
             return true;

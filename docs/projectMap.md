@@ -169,7 +169,7 @@ flowchart BT
 | 移动端 | `mobile` | Android 单进程 Rust 宿主、`Platform::Phone` 纯聊天、本机回环网关与 `/api/mobile/*` |
 | 回合 | `turn`、`driver`、`events`、`steering`、`profile` | `Turns`/`SingleSessions` 持有回合；`Driver` 执行单个 C3 回合；NDJSON 事件流；插话队列；回合来源与身份 |
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
-| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
+| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
 | 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；16 个原生内置工具组（含 `files.rs` 与 `workspace.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
@@ -180,7 +180,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 311 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 326 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |

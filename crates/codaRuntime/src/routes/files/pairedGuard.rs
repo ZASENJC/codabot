@@ -17,7 +17,7 @@ use std::{
 const avatarDenied: &str = "头像只能在电脑本机或登录同一账号的接力设备上更换";
 const internalDenied: &str = "共享连接不能访问 Coda 内部文件或未共享目录";
 const treeDenied: &str = "共享连接不能整体复制、移动或删除 Coda 文件夹，请逐个操作普通文件";
-const internalNames: &[&str] = &[".agent", ".coda.json", "bots.json", "skill"];
+const internalNames: &[&str] = &[".agent", ".memory", ".coda.json", "bots.json", "skill"];
 
 fn folded(path: &Path) -> PathBuf {
     let simplified = coda_core::path::simplifyPath(path);

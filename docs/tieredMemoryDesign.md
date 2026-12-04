@@ -1,0 +1,278 @@
+# Coda Bot 分层记忆、周期整理与遗忘系统立项设计
+
+> 状态（2026-12-04）：M0 立项定稿（决策 `M-D1`～`M-D9` 已拍板）；M1–M3 全链路代码已在独立工作树落地并通过全仓 `typecheck`、`frontendApi.json`（326 条路由）校验、Web 构建、`cargo check --workspace`、`cargo clippy` 及本机原生宿主端到端链路实测；连接真实在线网关向量模型与线上大模型长周期睡眠整理效果随日常使用持续观察。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
+> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一立项设计文档。
+
+---
+
+## 1. 立项背景与已拍板决策（M0）
+
+### 1.1 现行记忆体系的痛点
+
+现行记忆系统（`crates/codaRuntime/src/memory/`）虽已完成单库 SQLite FTS5、基础向量混合检索与上下文压缩顺带提取，但在长期重度使用下存在五处明显短板：
+
+1. **高低熵不分流、条目完全平权**：缺少量化的信息价值定级与时间衰减，几个月前随口提过一次的边缘情境与反复依赖的核心约束在检索时同权竞争，随时间推移产生上下文干扰（Context Pollution）。
+2. **黑盒不可见、缺少独立配置入口**：记忆开关与向量模型挤在「设置 → 个性化」中，无专用记忆整理模型选择，也无法在界面查看、编辑或锁定 SQLite 中的记忆条目。
+3. **缺少跨轮周期性深度归并（Consolidation）**：仅在单次上下文压缩时做最多 5 条增量提取，缺少默认按周运行的跨条目去重、冲突消解与结构化沉淀。
+4. **删会话即全删，高价值沉淀流失**：删除 `cd-<uuid>` 会话时，`DELETE /api/bot/remove` 直接清空 `agent:<file>` 作用域全部记忆，用户在该会话中明确立下的全局规则与沉淀经验随之丢失。
+5. **自定义供应商向量检索存在断点**：`BoundModel::embedding` 尚未接通 `custom:` 离线自定义向量模型，导致本地向量模型在对话检索时退回纯关键词匹配。
+
+### 1.2 设计参考来源（按本仓规范原生重写）
+
+遵循 `AGENTS.md`「外部项目只作参考」原则，吸收以下开源架构思想并在 `crates/codaRuntime`（`rusqlite` + FTS5 + Float32 向量）内原生实现，**不引入外部向量数据库进程或非跨平台动态扩展**：
+
+- **OpenViking（`volcengine/OpenViking`）**：借鉴其 **`L0 / L1 / L2` 渐进式披露分层**（L0 百字摘要供跨会话快速向量初筛、L1 结构化档案供规划决策、L2 原始对话按需精读），以及将日常轻量提取与周期性原位归并（`compile memory`）解耦的双阶段流水线。
+- **Magpie（`yetone/magpie` 记忆模块）**：借鉴其按认知性质划分记忆 `kind`（陈述性 `rule / preference / fact`、程序性 `procedure`、情景性 `episode`）、强制记录证据锚点 `why`（用户何时、如何表达），以及后台静默蒸馏合并（Dream / Distill Sweep）。
+- **MemoryBank / Letta（Sleep-Time Compute）**：借鉴艾宾浩斯指数遗忘曲线与检索命中强化机制（越用半衰期越长，长期未用自然淡出，高频命中的低熵记忆逆向晋升为长期记忆）。
+
+### 1.3 M0 已拍板关键决策（2026-12-04）
+
+| 编号 | 议题 | 已定方案 | 落实章节 |
+| --- | --- | --- | --- |
+| `M-D1` | 讨论与作用范围 | 聚焦 **Coda Bot 单会话与跨会话共享记忆治理**；群聊（`room:*` 与外部连接器群记忆）维持现行隔离逻辑不变，不在本次改造范围内扩写 | §2.1 |
+| `M-D2` | 设置独立菜单 | 在设置主导航新增独立一级菜单 **「记忆」**（含专用记忆整理模型、专用向量模型、整理周期默认每周一次、低熵遗忘周期默认 30 天及全局记忆总览），原「个性化」中的记忆项平滑迁入并保持 `settings.json` 向后兼容 | §6.1 |
+| `M-D3` | 高熵记忆呈现与落盘（兼得方案） | 采用 **「磁盘可读 Markdown + SQLite 向量镜像 + 会话详情可视化」兼得架构**：每个会话的高熵沉淀落地为 `~/.coda/cd-<uuid>/.memory/MEMORY.md`（分 L0 摘要与 L1 分类条目，与 SQLite 双向哈希同步并逐块向量化），在会话详情新增 **「记忆」Tab** 直接展示与编辑；**不将零散事实注册为 Skill** 以免污染技能触发目录，仅当提炼出可复用多步 SOP（`procedure`）时才在 `cd-<uuid>/skill/<slug>/SKILL.md` 生成标准技能并同栏展示 | §3.2、§6.2 |
+| `M-D4` | 高熵 / 低熵评分机制 | 不依赖模型自由拍脑袋打浮点数，采用 **「写入时 4 档离散价值定级（S / A / B / 0）+ 向量新颖度校验 + 运行时指数衰减与命中强化公式」** | §3.1、§4.2 |
+| `M-D5` | 快慢双通道整理 | **平时对话/压缩走快通道**（实时单条入库打标 + 单条向量化，消除一周内的跨会话检索盲区）；**周期任务走慢通道**（默认每周一次，应用启动或空闲时由专用整理模型对脏会话做去重消解、重写 `.memory/MEMORY.md` 与 `SKILL.md`、执行晋升与遗忘清理） | §4.1 |
+| `M-D6` | 低熵独立库与月度遗忘 | 低熵记忆（B 级）物理隔离存入独立的 `<data>/memories/ephemeral.db`，按半衰期公式动态计算留存度 $R(t)$：默认 30 天未命中自动过期物理清理并 `VACUUM`；累计检索命中 $\ge 3$ 次的条目在周期整理时**逆向晋升**入高熵档案 | §3.3、§4.2 |
+| `M-D7` | 无向量模型开箱降级 | 未配置向量模型时，高低熵定级、周期整理、`.memory/MEMORY.md` 同步与月度遗忘**全功能照常运行**，检索自动退回 SQLite FTS5（中文双字滑窗 + `unicode61` BM25）；后续选定向量模型后后台单飞自动补齐全部存量条目与档案分块向量 | §5.1、§5.2 |
+| `M-D8` | 删会话遗产收口（单弹窗） | 删除会话时**严禁双重弹窗**：改造现有删除确认弹窗，在同一弹窗内预览并默认勾选该会话的 **S 级最高熵记忆**（用户明确要求记住 / 手动星标）及沉淀的 `SKILL.md`；确认删除后原子并入全局共享记忆（`~/.coda/shared/.memory/MEMORY.md` + `owner` 作用域）与全局技能目录，其余私有与临时记忆随会话销毁 | §4.3、§6.3 |
+| `M-D9` | 修复自定义向量模型断点 | 在 M1 阶段打通 `BoundModel::embedding` 对本机离线自定义供应商（`custom:<providerId>:<modelId>`）的代理调用，使对话检索、实时入库与周期整理共用同一套安全凭据边界 | §5.1 |
+
+---
+
+## 2. 总体架构与存储拓扑
+
+### 2.1 数据流与分层全景
+
+```mermaid
+flowchart TB
+  subgraph turn["日常对话与上下文压缩（快通道）"]
+    chat["Coda 会话轮次 / 第 2 层摘要压缩"]
+    gate["4 档熵定级门禁（S / A / B / 0）+ why 证据提取"]
+  end
+
+  subgraph highTier["高熵长期层（跨会话可读 · 持久保留）"]
+    pinned["全局常驻置顶<br/>data/memories/memory.md（≤1500 字）"]
+    sessionMd["会话记忆档案（L0 + L1）<br/>~/.coda/cd-uuid/.memory/MEMORY.md"]
+    sharedMd["全局共享档案（遗产收口与全局沉淀）<br/>~/.coda/shared/.memory/MEMORY.md"]
+    procSkill["程序性流程技能（可选晋升）<br/>~/.coda/cd-uuid/skill/slug/SKILL.md"]
+    mainDb["主记忆与向量镜像库<br/>data/memories/memory.db（FTS5 + Float32）"]
+  end
+
+  subgraph lowTier["低熵临时层（滑动衰减 · 按月遗忘）"]
+    ephDb["独立临时记忆库<br/>data/memories/ephemeral.db（R(t) 衰减 + VACUUM）"]
+  end
+
+  subgraph sleep["周期睡眠整理器 MemoryConsolidator（慢通道 · 默认每周）"]
+    consolidate["专用整理模型<br/>去重消解 · 重绘 L0/L1 · 提炼 SOP · 清理过期"]
+  end
+
+  chat --> gate
+  gate -- "S / A 级（高信息增量）" --> mainDb
+  gate -- "B 级（短期情境 episode）" --> ephDb
+  mainDb <-->|"SHA-256 revision 双向同步"| sessionMd & sharedMd
+  consolidate -->|"扫描 dirty 会话"| mainDb & ephDb
+  consolidate -->|"重写档案 / 产出 SOP"| sessionMd & procSkill
+  ephDb -. "hitCount ≥ 3 自动逆向晋升" .-> mainDb
+```
+
+### 2.2 磁盘文件与数据库职责边界
+
+| 存储载体 | 路径 | 职责与上限 | 访问与保护规则 |
+| --- | --- | --- | --- |
+| **全局常驻置顶** | `<data>/memories/memory.md` | 仅存称呼行与最核心全局偏好（Agent 写入上限 `1500` 字），随 `<system-reminder>` 快照按需注入，保住前缀缓存 | 沿用 `WriteQueue` + `revision` CAS |
+| **会话高熵档案** | `~/.coda/cd-<uuid>/.memory/MEMORY.md` | 深度绑定对应会话的结构化高熵记忆（含 YAML 元数据、L0 摘要、L1 的 S/A 级分类列表）；即使该 Coda 绑定了外部项目文件夹，档案仍固定落在其 `~/.coda/cd-<uuid>/.memory/` 内，不污染外部业务仓库 | 列入宿主受保护内部目录（与 `.agent/` 同级：禁止受限设备访问，禁止 Agent 用普通 `write`/`bash` 绕过校验直改；允许本机主人在会话详情页编辑或用外部编辑器查看修改） |
+| **全局共享档案** | `~/.coda/shared/.memory/MEMORY.md` | 承接跨会话通用高熵事实，以及已删除会话归并而来的 S 级记忆遗产（按需检索，不每轮全量塞入提示词） | 同上，镜像至 `memory.db` 的 `owner` 作用域 |
+| **会话沉淀技能** | `~/.coda/cd-<uuid>/skill/<slug>/SKILL.md` | 仅存放周期整理提炼出的**可复用多步工作流 SOP**，遵循现有 `SKILL.md` frontmatter 规范 | 复用现有 `SkillService`，默认仅本会话工作区可见，可一键或删会话时迁入 `<data>/skills/` |
+| **高熵主索引库** | `<data>/memories/memory.db` | 存储 S/A 级结构化条目、各会话 L0 摘要块、文件同步哈希与归一化 `Float32` 向量 | `rusqlite` WAL + FTS5 |
+| **低熵临时库** | `<data>/memories/ephemeral.db` | 独立单文件存储全部 B 级短期/低熵记忆、命中计数、衰减参数与临时向量 | 独立连接与锁；月度清理大批量向量 blob 后直接执行增量/全量 `VACUUM`，零阻塞主库 |
+
+---
+
+## 3. 高低熵评分模型与双库结构
+
+### 3.1 写入时 4 档离散定级（`S / A / B / 0`）
+
+为消除不同大模型打连续分数的尺度漂移，熵值评估拆分为**「模型输出结构化定性类别 + 原生 Rust 硬规则核验计算初始分 $S_0$」**：
+
+| 档位 | 标识 | 判定条件 | 初始分 $S_0$ | 落库目标 |
+| --- | --- | --- | --- | --- |
+| **最高熵** | `S`（`explicit`） | 1. 用户原话含显式长期指令（如“记住”、“以后都按这个来”、“别再犯”）、对 Agent 的明确纠偏；或<br/>2. 用户在会话详情/设置界面手动点亮星标。<br/>**硬校验**：模型提取评 `S` 时必须附非空 `why`（摘录用户原话依据，≤ 120 字），缺省自动降为 `A` | `1.0` | `memory.db` + 会话/全局 `.memory/MEMORY.md`（豁免衰减，删会话默认保留） |
+| **高熵** | `A`（`durable`） | 跨会话/跨周仍成立的技术架构决策、环境与项目事实（`fact`）、长期偏好（`preference`）、固定职责或已跑通的排障流程（`procedure`）。<br/>**新颖度校验**：启用向量时，若同作用域已有记忆最大余弦相似度 `≥ 0.92` 则视为重复不新增（转为提示 `update`）；相似度在 `[0.75, 0.92)` 提示合并；`< 0.75` 确认为高信息增益新知 | `0.8` | `memory.db` + 周期归并入 `.memory/MEMORY.md`（`procedure` 达标时另生 `SKILL.md`） |
+| **低熵** | `B`（`ephemeral`） | 近期对话脉络、尚未定案的讨论倾向、阶段性排期或短期上下文背景（`episode`），未来一两周可能用到但长期留存会造成干扰 | `0.4` | 独立临时库 `ephemeral.db`（参与检索，受遗忘曲线约束） |
+| **零价值噪音** | `0`（`noise`） | 社交寒暄、单次工具调用过程日志、一次性指令（如“把上面这段翻译成英文”）、模型未经证实的猜测、网页/命令原始输出及任何疑似密钥/Token | `0.0` | 直接丢弃 |
+
+### 3.2 会话记忆档案 `.memory/MEMORY.md` 格式契约（L0 / L1）
+
+每个 Coda 会话的 `.memory/MEMORY.md` 采用确定性 Markdown 结构，兼顾人类直接阅读编辑与 Rust 解析器无损往返（Round-trip）：
+
+```markdown
+---
+botFile: <sessionFileId>
+updatedAt: 2026-12-04T21:30:00.000Z
+consolidatedAt: 2026-12-04T21:30:00.000Z
+---
+
+# 会话记忆档案
+
+## L0 摘要
+一句话概括本会话的核心职责、绑定工程背景与已沉淀的关键领域结论（控制在 120 字以内，独立生成一条会话级检索向量）。
+
+## 核心规则与纠偏（S 级 · 最高熵）
+- [mem_0193xxxx] 编写客户端脚本严禁新增 Bun API，统一走原生 Rust。（依据：用户明确要求）
+
+## 事实与关键决策（A 级 · 高熵）
+- [mem_0193yyyy] 向量记忆采用内置 SQLite Float32 余弦加 FTS5 BM25 的 RRF 混合排序，不引入外部扩展。
+```
+
+- **双向同步规则**：
+  - 系统写入（对话 `memory` 工具或周期整理）时，在同一事务内更新 `memory.db` 并经 `WriteQueue` 原子重写 `.memory/MEMORY.md`，记录文件字节 SHA-256。
+  - 用户在会话详情页保存或用外部编辑器直接改了 `.memory/MEMORY.md` 时，读取或下次整理前检测到 SHA-256 变化，自动按 `[mem_<id>]` 锚点对齐更新 `memory.db`：新增无 ID 的列表项自动分配新 ID（列在「核心规则与纠偏」下的默认标为 `S` 级锁定），被用户删掉的行自动在库内标记 `invalidate(reason = "用户编辑档案移除")`，并触发增量向量重算。
+
+### 3.3 数据库表结构演进
+
+1. **主库 `<data>/memories/memory.db`**（在现有 `memories` 表基础上平滑 `ALTER TABLE` 补列，旧数据默认归为 `tier = 'A'`、`score = 0.8`）：
+   - `memories` 表新增列：
+     - `tier text not null default 'A'`（取值 `'S' | 'A'`；原 `pinned = 1` 自动映射为 `'S'`）
+     - `kind text not null default 'fact'`（取值 `'rule' | 'preference' | 'fact' | 'procedure'`）
+     - `why text`（S 级用户原话依据或来源说明）
+     - `hitCount integer not null default 0`、`lastHitAt text`
+   - 新增 `sessionDigests` 表（承载 OpenViking 式跨会话 L0 索引）：
+     - `botFile text primary key`、`botName text not null`、`l0Abstract text not null`、`fileSha256 text not null`、`dirtySince text`、`consolidatedAt text`、`embedding blob`、`embeddingModel text`
+2. **独立临时库 `<data>/memories/ephemeral.db`**（全新独立库）：
+   - `ephemeralMemories` 表 + 配套 `ephemeralFts`（`unicode61` 双字滑窗全文索引）：
+     - `id text primary key`、`scope text not null`（`owner` 或 `agent:<botFile>`）、`content text not null`、`terms text not null`
+     - `initialScore real not null default 0.4`、`hitCount integer not null default 0`
+     - `createdAt text not null`、`lastHitAt text`、`expiresAt text not null`
+     - `embedding blob`、`embeddingModel text`
+
+---
+
+## 4. 生命周期闭环：周期整理、动态遗忘与删会话遗产
+
+### 4.1 周期整理调度器（`MemoryConsolidator`）
+
+- **配置项**（存于 `settings.json` 的 `settings.memory`）：
+  - `consolidationModelId`：`""`（默认跟随当前可用主模型）| `<gatewayModelId>` | `custom:<providerId>:<modelId>`
+  - `consolidationInterval`：`"daily"` | `"every3d"` | `"weekly"`（**默认一周一次**）| `"biweekly"` | `"manual"`
+  - `ephemeralRetentionDays`：`14` | `30`（**默认月度 30 天**）| `90`
+- **非侵入式触发时机（Sleep-Time Compute）**：
+  - 宿主在 `<data>/memories/consolidatorState.json` 记录 `lastRunAt`、上次整理会话数与失败退避时间。
+  - 每 5 分钟轻量检查一次：当满足 `now - lastRunAt >= interval` **且** 当前没有任何正在运行的对话回合、且距最近一次用户消息已空闲 `≥ 10 分钟`（或应用刚启动满 2 分钟空闲）时，在后台单飞启动整理任务；用户在设置页点击「立即整理」时跳过空闲等待直接执行（若某会话正忙则仅跳过该忙会话）。
+- **单次周期整理的四步流水线（仅处理 `dirtySince != null` 的有变动会话，空闲会话零 Token 消耗）**：
+  1. **逆向晋升检查**：将 `ephemeral.db` 中 `hitCount >= 3` 的高频临时条目提取出来，作为候选升级输入。
+  2. **调用专用整理模型归并**：将目标会话当前的 `.memory/MEMORY.md`（L0 + L1）、本周期新增/未归并的 S/A 条目、以及达标晋升的临时条目一并送入整理模型（强制剥离任何疑似密钥，单次输入上限 `16000` 字）：
+     - 合并同义重复项、消解前后矛盾（以时间更新或用户明确纠偏为准，旧条目标记 `supersededBy`）；
+     - 重新生成精炼的 **L0 一句话摘要** 与 **L1 结构化列表**，写回 `.memory/MEMORY.md` 与 `sessionDigests`；
+     - **SOP 技能孵化判定**：若同一领域的操作步骤与排障规律已形成完整可复现的多步闭环（`kind = 'procedure'` 且具备明确触发条件与 3 步以上确定性流程），在 `~/.coda/cd-<uuid>/skill/<slug>/SKILL.md` 生成或更新会话专属技能（单会话最多维护 5 个自动沉淀技能，避免泛滥）。
+  3. **增量向量刷新**：对变更过的 L0 摘要、高熵条目及会话沉淀 `SKILL.md` 的摘要头与章节重算向量。
+  4. **低熵库月度遗忘清扫**：扫描 `ephemeral.db` 清理衰减过期的记录，并在删除行数占比超过 `20%` 或距上次整理满 30 天时执行 `PRAGMA incremental_vacuum` / `VACUUM`。
+
+### 4.2 低熵临时库的动态遗忘曲线
+
+临时记忆在時刻 $t$ 的有效留存度 $R(t)$ 定义为：
+
+\[
+R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{hitCount}))}\right)
+\]
+
+- 其中 $S_0 = 0.4$，$\Delta t$ 为距最近一次检索命中时间 `lastHitAt`（未命中过则取 `createdAt`）的天数。
+- 基础半衰期 $\tau$ 与用户设定的遗忘周期 $D$（默认 $D = 30$ 天）联动：取 $\tau = D / \ln(4) \approx 0.721 D$（当 $D = 30$ 天时 $\tau \approx 21.6$ 天，0 命中条目满 30 天时 $R(30) = 0.4 \times 0.25 = 0.10$ 恰好跌至淘汰线 `0.10`）。
+- **强化续命与晋升**：
+  - 每当某条临时记忆在 `memory` 工具 `search` 中进入最终返回的 Top-8 结果时，异步原子执行 `hitCount = hitCount + 1, lastHitAt = now`；
+  - 命中 1 次有效留存周期延长约 `35%`，命中 2 次延长约 `55%`，命中满 `3` 次直接在下轮整理时迁入主库升级为 `A` 级长期记忆并从临时库移除。
+
+### 4.3 跨会话读取与删会话「单弹窗」遗产归并
+
+1. **会话存续期间的跨会话读取**：
+   - 当会话 B 需要跨会话回忆其他会话沉淀过的结论时，`memory` 工具 `search` 扩展支持跨会话检索（默认检索 `全局共享 owner ∪ 当前会话 self ∪ 所有存活会话的高熵层（sessionDigests L0 + S/A 条目） ∪ 当前会话与全局的未过期临时层`）：
+   - 先用查询词匹配 `sessionDigests` 的 L0 向量与全库高熵索引，按 `RRF 分数 × 档位权重（S=1.25, A=1.0, B=0.6 + 0.4*R(t)）` 加权排序，返回结果注明来源会话名（如 `来自会话「后端重构」`）；若命中了其他会话自动沉淀的 `SKILL.md` 向量摘要，一并返回技能路径提示模型按需只读参考。
+2. **删除会话时的遗产收口（合并进单一删除确认弹窗，零双重弹窗）**：
+   - 新增预览接口 `GET /api/bot/removePreview?file=<botFile>`（批量删除时支持传 `files` 数组汇总）：统计该会话名下的 **S 级最高熵记忆列表**（用户明确要求记住 + 手动星标）以及 `cd-<uuid>/skill/` 下沉淀的技能包。
+   - 改造 `botMode.vue`（及移动端删除入口）确认弹窗为统一组件 `botRemoveDialog.vue`：
+     - 若无 S 级记忆与沉淀技能，保持极简的一句话警告确认；
+     - 若存在遗产项，在**同一个确认弹窗**中部展示紧凑勾选项（默认全选）：
+       - `☑ 保留 N 条核心记忆并入全局共享记忆`（可展开查看每条内容并单独取消勾选）
+       - `☑ 保留 M 个会话沉淀技能至全局技能库`（同名冲突时自动加会话前缀或提示跳过）
+     - 用户点击「删除」后，`DELETE /api/bot/remove` 在同一把会话锁内先将勾选的 S 级记忆去重归并写入 `owner` 作用域及 `~/.coda/shared/.memory/MEMORY.md`、迁移勾选的 `SKILL.md`，随后干净删除 `cd-<uuid>` 目录、`sessionDigests` 行、`memory.db` 与 `ephemeral.db` 中剩余的 `agent:<botFile>` 记录。
+
+---
+
+## 5. 向量检索全链路打通与无向量降级
+
+### 5.1 打通自定义向量供应商与多粒度向量化
+
+1. **修复 `BoundModel::embedding` 自定义模型断点（`M-D9`）**：
+   - 在 `crates/codaCore/src/offlineProviders.rs` 中新增 `OfflineProviderStore::requestEmbeddings`（沿用凭据不出 Rust、目标 Origin 修订校验与禁止重定向约束），并在 `crates/codaRuntime/src/model/embedding.rs` 中抽取统一的 `buildCustomEmbedder` 直接调用该原生出站接口。
+   - 本机主人回合（`DeviceAccess::LocalOwner`）调用 `memory` 工具检索、写入补齐、压缩提炼与周期整理全部无缝走通本地/自定义向量模型；远端配对受限设备仍按安全红线拒绝直调本机自定义供应商，自动退回关键词检索。
+2. **三类向量化对象（共用同一向量模型与维度校验）**：
+   - 高熵记忆单条记录（`memory.db` 的 `memories.embedding`）；
+   - 会话记忆档案 L0 摘要与会话沉淀 `SKILL.md` 概览（`memory.db` 的 `sessionDigests.embedding` 与新增 `skillIndex` 表，支撑跨会话快速定位会话档案与技能）；
+   - 低熵临时记忆单条记录（`ephemeral.db` 的 `ephemeralMemories.embedding`）。
+
+### 5.2 无向量模型时的完整降级保证（`M-D7`）
+
+- 当 `settings.memory.embeddingModelId` 为空、所选模型离线或请求超时（8 秒上限）时：
+  - 写入定级的新颖度去重自动改用 FTS5 二字滑窗 BM25 相似度粗筛；
+  - 跨会话检索（含 `sessionDigests`、`.memory/MEMORY.md` 条目、沉淀 `SKILL.md` 与 `ephemeral.db`）全部走 SQLite FTS5 全文索引并叠加档位权重与 $R(t)$ 衰减系数排序；
+  - 一旦用户在「设置 → 记忆」选定或更换向量模型，后台单飞索引器按优先级依次补齐：`sessionDigests` 与沉淀技能 → `memory.db`（S/A 级） → `ephemeral.db`（未过期 B 级）。
+
+---
+
+## 6. 前端交互与原生接口规划
+
+### 6.1 设置新增一级菜单「记忆」（`apps/desktop/web/src/components/settings/`）
+
+在 `settings/index.vue` 的 `primary` 主导航组（「个性化」下方）新增独立入口 **「记忆」**（桌面与连接电脑的同账号接力可见；原 `personalization.vue` 移除本地记忆与向量检索区块，仅保留 `Coda Bot 说明` 与 `Coda 人设`），内部按顶部下划线分为两个子面板：
+
+1. **「配置与调度」（`panels/memory/config.vue`）**
+   - **长期记忆总开关**：关闭后停用自动注入、对话 `memory` 工具、周期整理与跨会话检索（保留已有磁盘数据不误删）。
+   - **专用记忆整理模型**：下拉选择 `跟随当前会话模型（默认）`、在线账号文本模型或已启用的自定义供应商文本模型。
+   - **专用向量检索模型**：下拉选择 `不启用（仅关键词检索）`、在线账号向量模型或自定义供应商“向量”类型模型；实时展示 `高熵库 X/Y · 临时库 M/N 已生成向量` 与异常诊断提示。
+   - **整理与遗忘周期**：
+     - 高熵档案整理周期：`每天` / `每 3 天` / `每周（默认）` / `每两周` / `仅手动`，旁附上次整理时间与 **「立即整理」** 按钮（运行中展示进度状态）。
+     - 低熵临时记忆遗忘周期：`14 天` / `30 天（默认，按月度渐进清理）` / `90 天`。
+   - **全局常驻置顶记忆（`memory.md`）**：保留现行 1500/20000 字编辑器与冲突保护。
+2. **「记忆库总览」（`panels/memory/explorer.vue`）**
+   - 顶部提供搜索框与三个筛选视图：`全局共享高熵`、`各会话档案`、`临时低熵池`；
+   - 每条记忆展示档位徽标（`S 锁定` / `A 长期` / `B 临时` + 剩余留存度条）、来源会话、`why` 依据与命中次数；
+   - 支持单条**点亮/取消星标**（`B` 点星标直接迁入高熵库升为 `S`；`A ↔ S` 一键切换）、单条内联编辑、单条删除，以及带 `revision` 校验的「清空全部记忆」。
+
+### 6.2 会话详情右侧竖栏与「记忆」小卡片面板（`apps/desktop/web/src/components/bot/{botDetail,botDetailBody,botMemoryPanel}.vue`）
+
+- **布局与响应式回落**：桌面页面右侧空白足够容纳时（`stageWidth >= 1100px`，含 1280px 默认窗口），会话详情以 `340px` 宽的**无外底板**竖向流直接呈现在对话区右侧空白画布上（顶端对齐对话定位条、避开右上角用量胶囊、纵向铺满至底部卡牌栏上方，各内容项以 `--uiBgNode` 独立浮卡呈现）；视口宽度不足以舒适容纳时自动切换为 `540px` 宽松弹窗（`.detailDialog`），不挤成窄条；两种形态内部滚动区均隐藏原生滚动条（`scrollbar-width: none` / `::-webkit-scrollbar { display: none }`）并保持顺滑滚动。
+- **三页切换**：详情顶部的「记忆 / 例行任务 / 资料库」（群聊为「成员 / 例行任务 / 资料库」）采用设计规范 §11.4 的下划线小横条 Tab（高 `36px`，激活态配 `2px --uiBrand` 圆头短条，无通栏分隔细线），支持方向键与 `Home`/`End` 键盘切换。
+- **记忆小卡片展示**：
+  - **顶部工具栏**：单行展示上次整理时间与「整理」「档案」两个操作按钮。
+  - **L0 摘要卡与高熵记忆小卡片**：每条记忆以统一 `12px` 圆角无硬框小卡片展示（右侧竖栏单列、回落弹窗自适应双列网格），点击任意高熵或低熵小卡片可直接就地编辑正文、依据与星标档位（支持 `⌘⏎`/`Ctrl+Enter` 保存、`Esc` 取消并同步回写档案与增量重算向量）。
+  - **本会话沉淀技能小卡片**：列出 `~/.coda/cd-<uuid>/skill/` 下自动提炼或手工创建的 `SKILL.md`，支持点击卡片展开 Markdown 预览与一键「全局」复制至全局共享技能。
+  - **关联临时记忆折叠区**：默认折叠展示本会话未过期 B 级临时记忆小卡片，内嵌 `3px` 圆角留存度进度条、命中次数与一键星标提拔。
+
+### 6.3 新增与调整的原生路由及工具契约（C4 / C1）
+
+所有新增路由统一在 `crates/codaRuntime/src/routes/` 原生实现，并同步登记至 `packages/contracts/frontendApi.json`：
+
+| 方法与路径 | 用途 | 权限边界 |
+| --- | --- | --- |
+| `GET /api/settings/memory/status` | 读取记忆配置、可选整理模型与向量模型列表、双库向量统计、上次周期整理状态（兼容原 `/api/settings/personalization/embeddingModels`） | `appRequest`（本机主人与同账号接力；配对受限设备不可调） |
+| `POST /api/settings/memory/consolidate` | 手动触发全局或指定 `botFile` 的立即整理（单飞互斥，正在整理返回 `202/200` 状态） | 本机主人与同账号接力（若配置了本机自定义模型，远端接力触发时安全跳过或报错 `403`） |
+| `GET /api/settings/memory/entries` | 分页/搜索读取全局高熵库、各会话摘要或临时低熵库条目（含计算后的实时留存度 `retention`） | 本机主人与同账号接力 |
+| `POST /api/settings/memory/promote` | 手动切换星标档位（`B → S` 跨库晋升、`A ↔ S` 切换）或单条编辑/失效 | 本机主人与同账号接力 |
+| `GET /api/bot/memory` / `PUT /api/bot/memory` | 读取或按 `revision` CAS 保存指定会话 `.memory/MEMORY.md` 及关联沉淀技能列表 | 本机主人与同账号接力 |
+| `GET /api/bot/removePreview` | 删除 Coda 前预览待归并的 S 级核心记忆与会话沉淀技能 | 本机主人与同账号接力 |
+| `DELETE /api/bot/remove`（扩展参数） | 新增可选 `retainMemoryIds` 与 `retainSkills`，在单次删除事务内完成遗产归并与目录清理 | 本机主人与同账号接力 |
+
+- **对话与对外 MCP 工具对齐（`AGENTS.md`「工具化与 MCP」）**：
+  - 升级内置 `memory` 工具参数（保持向后兼容）：`add` 新增可选 `tier`（`"explicit" | "durable" | "ephemeral"`，缺省按规则归 `durable`）、`kind` 与 `why`；`search` 新增可选 `includeCrossSession`（默认 `true`）与 `includeEphemeral`（默认 `true`）。
+  - 在 `packages/bot` 的 `reviewToolCall()` 中保持现有风险边界：`search` / `read` 为只读；写入与整理仅开放给有可写作用域的主人会话，受限配对设备与访客回合严禁读写主人记忆。
+
+---
+
+## 7. 分阶段实施与验证路线（M1–M3）
+
+| 阶段 | 范围 | 交付与验收标准 |
+| --- | --- | --- |
+| **M1：存储底座、4 档熵定级与自定义向量打通** | 1. 修复 `BoundModel::embedding` 自定义供应商向量调用；<br/>2. 落地 `memory.db` 扩列（`tier / kind / why / hitCount`、`sessionDigests`）与独立 `ephemeral.db`（含 $R(t)$ 衰减计算、检索命中强化与过期清理）；<br/>3. 升级 `memory` 工具与上下文压缩提取提示词支持 S/A/B/0 四档分流及无向量 FTS5 完整降级 | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；在临时副本验证本机自定义向量模型（如 Ollama / LM Studio）对话检索返回 `retrieval: "hybrid"`，无向量模型时正常分流并按 FTS5 召回 |
+| **M2：`.memory/MEMORY.md` 双向同步与周期整理器** | 1. 实现 `~/.coda/cd-<uuid>/.memory/MEMORY.md` 及 `shared/.memory/MEMORY.md` 的解析、生成、`WriteQueue` CAS 双向同步与内部路径保护；<br/>2. 实现 `MemoryConsolidator` 后台空闲调度、专用整理模型路由、跨会话 L0/L1 向量检索与 `procedure → SKILL.md` 自动沉淀；<br/>3. 实现删会话遗产归并后端（`removePreview` + 扩展 `remove`） | 临时副本实测：修改 `.memory/MEMORY.md` 与库内状态双向一致；手动与到期触发整理可合并同义项、产出符合契约的会话档案与 `SKILL.md`；删会话原子保留勾选的 S 级记忆进入全局共享层 |
+| **M3：「设置 → 记忆」独立菜单与会话详情前端闭环** | 1. 新增设置一级菜单「记忆」（配置调度 + 记忆库总览）并精简「个性化」面板，平滑迁移旧 `settings.personalization` 字段；<br/>2. 在 `botDetailBody.vue` 新增「记忆」Tab（档案查看编辑、星标切换、沉淀技能展示与立即整理）；<br/>3. 落地单弹窗 `botRemoveDialog.vue` 删除确认与遗产勾选；<br/>4. 同步重生成 `frontendApi.json` 并更新 `memoryAndContext.md`、`botMode.md`、`projectMap.md` | 前端类型检查与构建通过；桌面端实机副本走通设置配置、会话详情编辑星标、单弹窗删会话保留记忆及旧配置升级兼容 |

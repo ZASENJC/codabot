@@ -1,3 +1,4 @@
+use super::search::{SearchItem, SearchOptions};
 use super::*;
 use rusqlite::params;
 use serde::Serialize;
@@ -26,11 +27,24 @@ pub trait MemoryEmbedder: Send + Sync {
 pub struct EmbeddingStats {
     pub total: usize,
     pub indexed: Option<usize>,
+    pub ephemeralTotal: usize,
+    pub ephemeralIndexed: usize,
 }
+
+#[derive(Clone, Copy)]
+enum PendingTarget {
+    Digest,
+    Skill,
+    High,
+    Ephemeral,
+}
+
+type PendingItem = (PendingTarget, String, String);
 
 fn invalidResponse() -> MemoryError {
     MemoryError::new(502, "向量模型返回的结果无效")
 }
+
 fn parseVectors(bytes: &[u8], count: usize) -> MemoryResult<Vec<Vec<f32>>> {
     if bytes.len() > maxResponseBytes {
         return Err(invalidResponse());
@@ -76,7 +90,7 @@ fn parseVectors(bytes: &[u8], count: usize) -> MemoryResult<Vec<Vec<f32>>> {
         .collect()
 }
 
-async fn embed(
+pub(super) async fn embed(
     embedder: &dyn MemoryEmbedder,
     model: &str,
     texts: &[String],
@@ -88,26 +102,106 @@ async fn embed(
     parseVectors(&bytes, texts.len())
 }
 
-type Pending = (String, String);
 impl MemoryStore {
     pub fn embeddingStats(&self, model: &str) -> MemoryResult<EmbeddingStats> {
-        Ok(self.lock()?.db()?.query_row("select count(*), sum(case when embeddingModel = ? then 1 else 0 end) from memories where invalidAt is null", [model], |r| Ok(EmbeddingStats {total:r.get(0)?, indexed:r.get(1)?}))?)
+        let state = self.lock()?;
+        let db = state.db()?;
+        let (memTotal, memIndexed): (usize, Option<usize>) = db.query_row(
+            "select count(*), sum(case when embeddingModel = ? then 1 else 0 end) from memories where invalidAt is null",
+            [model],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (digestTotal, digestIndexed): (usize, Option<usize>) = db.query_row(
+            "select count(*), sum(case when embeddingModel = ? then 1 else 0 end) from sessionDigests where l0Abstract != '' and botFile != '__shared__'",
+            [model],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (skillTotal, skillIndexed): (usize, Option<usize>) = db.query_row(
+            "select count(*), sum(case when embeddingModel = ? then 1 else 0 end) from skillIndex where abstractText != ''",
+            [model],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (ephemeralTotal, ephemeralIndexed) = ephemeral::embeddingStats(
+            state.ephDb()?,
+            model,
+            state.settings.ephemeralRetentionDays,
+        )?;
+        let total = memTotal + digestTotal + skillTotal;
+        let indexed = memIndexed.unwrap_or(0) + digestIndexed.unwrap_or(0) + skillIndexed.unwrap_or(0);
+        Ok(EmbeddingStats {
+            total,
+            indexed: Some(indexed),
+            ephemeralTotal,
+            ephemeralIndexed,
+        })
     }
 
-    pub(super) fn pending(&self, model: &str) -> MemoryResult<(u64, Vec<Pending>)> {
+    fn pending(&self, model: &str) -> MemoryResult<(u64, Vec<PendingItem>)> {
         let state = self.lock()?;
         let generation = state.settings.generation;
         if !state.settings.enabled
             || state.settings.model.as_deref() != Some(model)
             || state.db.is_none()
+            || state.ephDb.is_none()
         {
             return Ok((generation, vec![]));
         }
-        let mut stmt = state.db()?.prepare("select id, content from memories where invalidAt is null and (embeddingModel is null or embeddingModel != ?) order by seq limit ?")?;
-        let rows = stmt
-            .query_map(params![model, indexBatch], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok((generation, rows))
+        let db = state.db()?;
+        let mut items: Vec<PendingItem> = Vec::with_capacity(indexBatch);
+
+        // 1. 会话 L0 摘要优先索引
+        {
+            let mut stmt = db.prepare(
+                "select botFile, l0Abstract from sessionDigests where l0Abstract != '' and botFile != '__shared__' and (embeddingModel is null or embeddingModel != ?) limit ?",
+            )?;
+            for row in stmt.query_map(params![model, indexBatch as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (id, text) = row?;
+                items.push((PendingTarget::Digest, id, text));
+            }
+        }
+        // 2. 沉淀技能摘要索引
+        if items.len() < indexBatch {
+            let rem = indexBatch - items.len();
+            let mut stmt = db.prepare(
+                "select id, skillName || char(10) || abstractText from skillIndex where abstractText != '' and (embeddingModel is null or embeddingModel != ?) limit ?",
+            )?;
+            for row in stmt.query_map(params![model, rem as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (id, text) = row?;
+                items.push((PendingTarget::Skill, id, text));
+            }
+        }
+        // 3. 高熵记忆主表
+        if items.len() < indexBatch {
+            let rem = indexBatch - items.len();
+            let mut stmt = db.prepare(
+                "select id, content from memories where invalidAt is null and (embeddingModel is null or embeddingModel != ?) order by case when tier = 'S' then 0 else 1 end, seq limit ?",
+            )?;
+            for row in stmt.query_map(params![model, rem as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (id, text) = row?;
+                items.push((PendingTarget::High, id, text));
+            }
+        }
+        // 4. 低熵未过期临时记忆
+        if items.len() < indexBatch {
+            let rem = indexBatch - items.len();
+            let ephRows = ephemeral::pendingEmbeddings(
+                state.ephDb()?,
+                model,
+                state.settings.ephemeralRetentionDays,
+                rem,
+            )?;
+            for (id, text) in ephRows {
+                items.push((PendingTarget::Ephemeral, id, text));
+            }
+        }
+
+        Ok((generation, items))
     }
 
     async fn indexRound(&self, model: &str, embedder: &dyn MemoryEmbedder) -> MemoryResult<bool> {
@@ -115,19 +209,63 @@ impl MemoryStore {
         if rows.is_empty() {
             return Ok(false);
         }
-        let (ids, texts): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let texts: Vec<String> = rows.iter().map(|(_, _, t)| t.clone()).collect();
         let vectors = embed(embedder, model, &texts, Duration::from_secs(60)).await?;
-        self.transaction(|db, settings| {
-            if !settings.enabled || settings.model.as_deref() != Some(model) { return Ok(false); }
-            if generation == settings.generation {
-                let mut update = db.prepare("update memories set embedding = ?, embeddingModel = ? where id = ? and invalidAt is null")?;
-                for (id, vector) in ids.iter().zip(vectors) {
-                    let bytes: Vec<_> = vector.iter().flat_map(|v| v.to_ne_bytes()).collect();
-                    update.execute(params![bytes,model,id])?;
+
+        let mut state = self.lock()?;
+        if !state.settings.enabled
+            || state.settings.model.as_deref() != Some(model)
+            || state.settings.generation != generation
+        {
+            return Ok(false);
+        }
+        let Some(mut db) = state.db.take() else {
+            return Ok(false);
+        };
+        let Some(mut ephDb) = state.ephDb.take() else {
+            state.db = Some(db);
+            return Ok(false);
+        };
+        let writeRes = (|| -> MemoryResult<()> {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let ephTx = ephDb.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for ((target, id, _), vector) in rows.iter().zip(vectors) {
+                let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                match target {
+                    PendingTarget::Digest => {
+                        tx.execute(
+                            "update sessionDigests set embedding = ?, embeddingModel = ? where botFile = ?",
+                            params![bytes, model, id],
+                        )?;
+                    }
+                    PendingTarget::Skill => {
+                        tx.execute(
+                            "update skillIndex set embedding = ?, embeddingModel = ? where id = ?",
+                            params![bytes, model, id],
+                        )?;
+                    }
+                    PendingTarget::High => {
+                        tx.execute(
+                            "update memories set embedding = ?, embeddingModel = ? where id = ? and invalidAt is null",
+                            params![bytes, model, id],
+                        )?;
+                    }
+                    PendingTarget::Ephemeral => {
+                        ephTx.execute(
+                            "update ephemeralMemories set embedding = ?, embeddingModel = ? where id = ?",
+                            params![bytes, model, id],
+                        )?;
+                    }
                 }
             }
-            Ok(true)
-        })
+            tx.commit()?;
+            ephTx.commit()?;
+            Ok(())
+        })();
+        state.db = Some(db);
+        state.ephDb = Some(ephDb);
+        writeRes?;
+        Ok(true)
     }
 
     /// 在构建向量客户端前先复用 `MemoryStore` 自身单飞状态判断：
@@ -205,12 +343,14 @@ impl MemoryStore {
         }
     }
 
-    pub(super) async fn searchHybrid(
+    pub(super) async fn searchHybridItems(
         self: &Arc<Self>,
         scopes: &[String],
+        selfBotFile: Option<&str>,
         query: &str,
+        options: SearchOptions,
         embedder: Option<Arc<dyn MemoryEmbedder>>,
-    ) -> MemoryResult<(Vec<MemoryEntry>, &'static str, Option<String>)> {
+    ) -> MemoryResult<(Vec<SearchItem>, &'static str, Option<String>)> {
         let model = {
             let state = self.lock()?;
             state.settings.requireEnabled()?;
@@ -218,8 +358,13 @@ impl MemoryStore {
             state.settings.model.clone()
         };
         let text = jsTrim(query);
-        let Some(model) = model.filter(|_| !text.is_empty() && !scopes.is_empty()) else {
-            return Ok((self.searchMemories(scopes, query)?, "keyword", None));
+        let Some(model) = model.filter(|_| !text.is_empty() && (!scopes.is_empty() || options.crossSession))
+        else {
+            return Ok((
+                self.searchCombined(scopes, selfBotFile, query, options, None)?,
+                "keyword",
+                None,
+            ));
         };
         let found = async {
             let embedder = embedder.ok_or_else(|| MemoryError::new(503, "向量模型不可用"))?;
@@ -231,13 +376,19 @@ impl MemoryStore {
                 Duration::from_secs(8),
             )
             .await?;
-            self.hybridSearch(scopes, query, &model, &vectors[0])
+            self.searchCombined(
+                scopes,
+                selfBotFile,
+                query,
+                options,
+                Some((&model, &vectors[0])),
+            )
         }
         .await;
         match found {
             Ok(rows) => Ok((rows, "hybrid", None)),
             Err(error) => Ok((
-                self.searchMemories(scopes, query)?,
+                self.searchCombined(scopes, selfBotFile, query, options, None)?,
                 "keyword",
                 Some(format!("向量检索暂不可用（{error}），已改用关键词检索")),
             )),

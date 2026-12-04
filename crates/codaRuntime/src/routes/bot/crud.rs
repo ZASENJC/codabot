@@ -171,7 +171,7 @@ fn ensureBotDirectorySync(home: &Path, file: &str) -> Result<(String, PathBuf), 
     Ok((sid, dir))
 }
 
-fn findBotSync(
+pub(super) fn findBotSync(
     host: &DesktopHost,
     home: &Path,
     file: &str,
@@ -581,100 +581,203 @@ fn disableFishPetMarker(dataDir: &Path) {
 
 pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Result<Value, Fail> {
     let file = reqBotFile(input, "file")?;
+    let retainMemSet: Option<HashSet<String>> = match input.get("retainMemoryIds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            let mut set = HashSet::new();
+            for item in arr.iter().take(500) {
+                let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64) else {
+                    return Err(invalidField("retainMemoryIds"));
+                };
+                set.insert(s.to_owned());
+            }
+            Some(set)
+        }
+        Some(_) => return Err(invalidField("retainMemoryIds")),
+    };
+    let retainSkillSet: Option<HashSet<String>> = match input.get("retainSkills") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            let mut set = HashSet::new();
+            for item in arr.iter().take(50) {
+                let Some(s) = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric()))
+                else {
+                    return Err(invalidField("retainSkills"));
+                };
+                set.insert(s.to_owned());
+            }
+            Some(set)
+        }
+        Some(_) => return Err(invalidField("retainSkills")),
+    };
+
     let host = control.desktopHost.clone();
     let store = control.botRegistry.clone();
     let memory = control.memory.clone();
     let dataDir = control.data.clone();
 
-    let removed = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), TurnError> {
-        let home = host.ensureBotHome()?;
-        let (bot, _) = findBotSync(&host, &home, &file)?;
-        if bot["isDefault"].as_bool() == Some(true) {
-            return Err(TurnError::forbidden("默认 Coda 无法删除"));
-        }
-        let sessionPath = home.join(".agent").join("sessions").join(&file);
-        let sid = bot["storeId"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| storeId(&file));
-        let botDir = home.join(&sid);
-        if host.isSessionActive(&home, &file) || host.hasActiveBotThreads(&home, &file) {
-            return Err(TurnError::new(
-                StatusCode::CONFLICT,
-                "它正在回复，请等回复结束后再删除",
-            ));
-        }
+    let (homeReal, sessionOwnerId, retainedMemories) =
+        tokio::task::spawn_blocking(move || -> Result<(String, Option<String>, usize), TurnError> {
+            let home = host.ensureBotHome()?;
+            let (bot, _) = findBotSync(&host, &home, &file)?;
+            if bot["isDefault"].as_bool() == Some(true) {
+                return Err(TurnError::forbidden("默认 Coda 无法删除"));
+            }
+            if bot.get("members").is_none() && retainMemSet.is_some() {
+                let _ = memory.reconcileArchiveFromDisk(
+                    &home,
+                    Some(&file),
+                    bot["name"].as_str().unwrap_or("对话"),
+                );
+            }
+            let sessionPath = home.join(".agent").join("sessions").join(&file);
+            let sid = bot["storeId"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| storeId(&file));
+            let botDir = home.join(&sid);
+            if host.isSessionActive(&home, &file) || host.hasActiveBotThreads(&home, &file) {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "它正在回复，请等回复结束后再删除",
+                ));
+            }
 
-        let keys = [
-            PathKey::resolve(&sessionPath).map_err(|e| {
-                TurnError::new(
-                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                    e.to_string(),
-                )
-            })?,
-            PathKey::resolve(&botDir).map_err(|e| {
-                TurnError::new(
-                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                    e.to_string(),
-                )
-            })?,
-        ];
-        let _lock = WriteQueue::global()
-            .acquireLocal(&keys, LockKind::Write, true, None, None)
-            .map_err(|e| {
-                TurnError::new(
-                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
-                    e.to_string(),
-                )
+            let keys = [
+                PathKey::resolve(&sessionPath).map_err(|e| {
+                    TurnError::new(
+                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
+                        e.to_string(),
+                    )
+                })?,
+                PathKey::resolve(&botDir).map_err(|e| {
+                    TurnError::new(
+                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
+                        e.to_string(),
+                    )
+                })?,
+            ];
+            let lock = WriteQueue::global()
+                .acquireLocal(&keys, LockKind::Write, true, None, None)
+                .map_err(|e| {
+                    TurnError::new(
+                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
+                        e.to_string(),
+                    )
+                })?;
+
+            let mut pendingSkills: Vec<(String, String)> = Vec::new();
+            if let Some(ref slugs) = retainSkillSet {
+                for slug in slugs {
+                    let skillFile = botDir.join("skill").join(slug).join("SKILL.md");
+                    if let Ok(meta) = fs::symlink_metadata(&skillFile)
+                        && !meta.file_type().is_symlink()
+                        && meta.len() <= 256 * 1024
+                        && let Ok(raw) = fs::read_to_string(&skillFile)
+                    {
+                        pendingSkills.push((slug.clone(), raw));
+                    }
+                }
+            }
+
+            let sessionOwnerId = fs::read_to_string(&sessionPath)
+                .ok()
+                .and_then(|raw| raw.lines().next().map(str::to_owned))
+                .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                .and_then(|header| header["id"].as_str().map(str::to_owned));
+            let homeReal = coda_core::path::canonicalizePath(&home)
+                .unwrap_or_else(|_| home.clone())
+                .to_string_lossy()
+                .into_owned();
+
+            removeGroupThreadsSync(&home, &file)?;
+            if let Err(e) = fs::remove_file(&sessionPath)
+                && e.kind() != ErrorKind::NotFound
+            {
+                return Err(TurnError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("删除会话文件失败：{e}"),
+                ));
+            }
+            if let Err(e) = fs::remove_dir_all(&botDir)
+                && e.kind() != ErrorKind::NotFound
+            {
+                return Err(TurnError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("删除 Coda 专属目录失败：{e}"),
+                ));
+            }
+            let (retainedCount, _) = memory
+                .retainAndRemoveBotScopes(&file, retainMemSet.as_ref())
+                .unwrap_or((0, 0));
+            drop(lock);
+
+            if retainedCount > 0 {
+                let _ = memory.exportArchiveToDisk(&home, None, "全局共享");
+            }
+            if !pendingSkills.is_empty()
+                && let Ok(globalScoped) = coda_core::storage::ScopedFiles::openUnleased(&dataDir)
+            {
+                let suffix: String = file
+                    .strip_suffix(".jsonl")
+                    .unwrap_or(&file)
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(6)
+                    .collect();
+                for (slug, content) in pendingSkills {
+                    let mut target = slug.clone();
+                    if globalScoped.stat(&format!("skills/{target}/SKILL.md")).is_ok() {
+                        target = format!("{slug}Saved{suffix}");
+                    }
+                    let destDir = format!("skills/{target}");
+                    let dest = format!("{destDir}/SKILL.md");
+                    if globalScoped.stat(&dest).is_err() {
+                        if !globalScoped.directoryExists(&destDir).unwrap_or(false) {
+                            let _ = globalScoped.mkdir(&destDir, true);
+                        }
+                        let finalText = if target != slug {
+                            content.replacen(&format!("name: {slug}"), &format!("name: {target}"), 1)
+                        } else {
+                            content
+                        };
+                        let _ = globalScoped.write(
+                            &dest,
+                            finalText.as_bytes(),
+                            coda_core::storage::WriteMode::Exclusive,
+                            None,
+                        );
+                    }
+                }
+            }
+
+            let (hasRemainingFish, _) = store.updateAndPruneAvatars(|_, _, registry| {
+                forgetBot(registry, &file);
+                Ok(registry
+                    .bots
+                    .values()
+                    .any(|meta| meta.preset.as_deref() == Some("fish")))
             })?;
+            if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
+                disableFishPetMarker(&dataDir);
+            }
+            Ok((homeReal, sessionOwnerId, retainedCount))
+        })
+        .await
+        .map_err(|_| super::super::unavailable())?
+        .map_err(Fail::from)?;
 
-        let sessionOwnerId = fs::read_to_string(&sessionPath)
-            .ok()
-            .and_then(|raw| raw.lines().next().map(str::to_owned))
-            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
-            .and_then(|header| header["id"].as_str().map(str::to_owned));
-        let homeReal = coda_core::path::canonicalizePath(&home)
-            .unwrap_or_else(|_| home.clone())
-            .to_string_lossy()
-            .into_owned();
-
-        removeGroupThreadsSync(&home, &file)?;
-        if let Err(e) = fs::remove_file(&sessionPath)
-            && e.kind() != ErrorKind::NotFound
-        {
-            return Err(TurnError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("删除会话文件失败：{e}"),
-            ));
-        }
-        if let Err(e) = fs::remove_dir_all(&botDir)
-            && e.kind() != ErrorKind::NotFound
-        {
-            return Err(TurnError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("删除 Coda 专属目录失败：{e}"),
-            ));
-        }
-        let _ = memory.removeMemoryScopes(&[format!("agent:{file}"), format!("room:{file}")]);
-        let (hasRemainingFish, _) = store.updateAndPruneAvatars(|_, _, registry| {
-            forgetBot(registry, &file);
-            Ok(registry
-                .bots
-                .values()
-                .any(|meta| meta.preset.as_deref() == Some("fish")))
-        })?;
-        if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
-            disableFishPetMarker(&dataDir);
-        }
-        Ok((homeReal, sessionOwnerId))
-    })
-    .await
-    .map_err(|_| super::super::unavailable())?
-    .map_err(Fail::from)?;
+    if retainedMemories > 0
+        && let Some(ref model) = control.model
+    {
+        model.spawnIndexMemories(control.memory.clone());
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        let (homeReal, sessionOwnerId) = removed;
         if let Some(ownerSessionId) = sessionOwnerId
             && let Some(browser) = control.browser.get()
         {
@@ -687,7 +790,7 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let _ = removed;
+    let _ = (homeReal, sessionOwnerId);
 
     Ok(Value::Null)
 }

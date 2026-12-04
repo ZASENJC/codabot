@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{OpenFlags, OptionalExtension, Row, params};
 use serde::Serialize;
-use std::{fs, io::ErrorKind, time::Duration};
+use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, time::Duration};
 
 // 与旧库共用表、外部内容 FTS5 索引和触发器。失效属于历史记录，不从 FTS 单独删除。
 const schema: &str = "
@@ -28,9 +28,36 @@ create trigger if not exists memoriesInsert after insert on memories begin
 end;
 create trigger if not exists memoriesDelete after delete on memories begin
   insert into memoriesFts (memoriesFts, rowid, terms) values ('delete', old.seq, old.terms);
-end;";
+end;
+create trigger if not exists memoriesUpdateTerms after update of terms on memories begin
+  insert into memoriesFts (memoriesFts, rowid, terms) values ('delete', old.seq, old.terms);
+  insert into memoriesFts (rowid, terms) values (new.seq, new.terms);
+end;
+create table if not exists sessionDigests (
+  botFile text primary key,
+  botName text not null default '',
+  l0Abstract text not null default '',
+  fileSha256 text not null default '',
+  dirtySince text,
+  consolidatedAt text,
+  embedding blob,
+  embeddingModel text
+);
+create table if not exists skillIndex (
+  id text primary key,
+  botFile text,
+  skillName text not null,
+  skillPath text not null,
+  abstractText text not null,
+  terms text not null default '',
+  fileSha256 text not null,
+  updatedAt text not null,
+  embedding blob,
+  embeddingModel text
+);
+create index if not exists skillIndexBot on skillIndex (botFile);";
 
-fn rejectLink(path: &Path) -> MemoryResult<()> {
+pub(super) fn rejectLink(path: &Path) -> MemoryResult<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             #[cfg(windows)]
@@ -51,7 +78,7 @@ fn rejectLink(path: &Path) -> MemoryResult<()> {
     }
 }
 
-pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, ScopedFiles)> {
+pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, ScopedFiles, PathBuf)> {
     if !dataRoot.is_absolute() {
         return Err(MemoryError::new(400, "记忆数据目录必须是绝对路径"));
     }
@@ -90,6 +117,7 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, ScopedFiles)> {
         .prepare("select name from pragma_table_info('memories')")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut addedTier = false;
     for (name, ddl) in [
         (
             "embedding",
@@ -99,10 +127,30 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, ScopedFiles)> {
             "embeddingModel",
             "alter table memories add column embeddingModel text",
         ),
+        (
+            "tier",
+            "alter table memories add column tier text not null default 'A'",
+        ),
+        (
+            "kind",
+            "alter table memories add column kind text not null default 'fact'",
+        ),
+        ("why", "alter table memories add column why text"),
+        (
+            "hitCount",
+            "alter table memories add column hitCount integer not null default 0",
+        ),
+        ("lastHitAt", "alter table memories add column lastHitAt text"),
     ] {
         if !existingColumns.iter().any(|column| column == name) {
             tx.execute_batch(ddl)?;
+            if name == "tier" {
+                addedTier = true;
+            }
         }
+    }
+    if addedTier {
+        tx.execute("update memories set tier = 'S' where pinned = 1", [])?;
     }
     if !hadIndex {
         tx.execute(
@@ -111,7 +159,8 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, ScopedFiles)> {
         )?;
     }
     tx.commit()?;
-    Ok((db, ScopedFiles::openUnleased(&root)?))
+    let ephDb = super::ephemeral::open(&directory)?;
+    Ok((db, ephDb, ScopedFiles::openUnleased(&root)?, directory))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +169,11 @@ pub struct MemoryEntry {
     pub scope: String,
     pub content: String,
     pub pinned: bool,
+    pub tier: String,
+    pub kind: String,
+    pub why: Option<String>,
+    pub hitCount: i64,
+    pub lastHitAt: Option<String>,
     pub speaker: Option<String>,
     pub writer: String,
     pub source: Option<String>,
@@ -127,8 +181,28 @@ pub struct MemoryEntry {
     pub updatedAt: String,
 }
 
-pub(super) const columns: &str =
-    "m.id, m.scope, m.content, m.pinned, m.speaker, m.writer, m.source, m.createdAt, m.updatedAt";
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionDigest {
+    pub botFile: String,
+    pub botName: String,
+    pub l0Abstract: String,
+    pub fileSha256: String,
+    pub dirtySince: Option<String>,
+    pub consolidatedAt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillDigest {
+    pub id: String,
+    pub botFile: Option<String>,
+    pub skillName: String,
+    pub skillPath: String,
+    pub abstractText: String,
+    pub fileSha256: String,
+    pub updatedAt: String,
+}
+
+pub(super) const columns: &str = "m.id, m.scope, m.content, m.pinned, m.tier, m.kind, m.why, m.hitCount, m.lastHitAt, m.speaker, m.writer, m.source, m.createdAt, m.updatedAt";
 
 pub(super) fn entry(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     Ok(MemoryEntry {
@@ -136,19 +210,59 @@ pub(super) fn entry(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
         scope: row.get(1)?,
         content: row.get(2)?,
         pinned: row.get(3)?,
-        speaker: row.get(4)?,
-        writer: row.get(5)?,
-        source: row.get(6)?,
-        createdAt: row.get(7)?,
-        updatedAt: row.get(8)?,
+        tier: row.get(4)?,
+        kind: row.get(5)?,
+        why: row.get(6)?,
+        hitCount: row.get(7)?,
+        lastHitAt: row.get(8)?,
+        speaker: row.get(9)?,
+        writer: row.get(10)?,
+        source: row.get(11)?,
+        createdAt: row.get(12)?,
+        updatedAt: row.get(13)?,
     })
 }
 
+#[derive(Clone, Copy)]
 pub struct MemoryWrite<'a> {
     pub writer: &'a str,
     pub speaker: Option<&'a str>,
     pub source: Option<&'a str>,
     pub content: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub struct HighTierMeta<'a> {
+    pub tier: &'a str,
+    pub kind: &'a str,
+    pub why: Option<&'a str>,
+}
+
+impl<'a> Default for HighTierMeta<'a> {
+    fn default() -> Self {
+        Self {
+            tier: "A",
+            kind: "fact",
+            why: None,
+        }
+    }
+}
+
+pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
+    let target = if let Some(botFile) = scope.strip_prefix("agent:") {
+        Some(botFile)
+    } else if scope == "owner" {
+        Some("__shared__")
+    } else {
+        None
+    };
+    if let Some(botFile) = target {
+        db.execute(
+            "insert into sessionDigests (botFile, dirtySince) values (?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(botFile) do update set dirtySince = coalesce(sessionDigests.dirtySince, excluded.dirtySince)",
+            [botFile],
+        )?;
+    }
+    Ok(())
 }
 
 fn active(db: &Connection, id: &str, scopes: &[String]) -> MemoryResult<MemoryEntry> {
@@ -167,7 +281,9 @@ fn checkBudget(
     content: &str,
     except: Option<&str>,
 ) -> MemoryResult<()> {
-    let mut stmt = db.prepare("select content from memories where scope = ? and pinned = 1 and invalidAt is null and id is not ?")?;
+    let mut stmt = db.prepare(
+        "select content from memories where scope = ? and pinned = 1 and invalidAt is null and id is not ?",
+    )?;
     let used = stmt
         .query_map(params![scope, except], |row| row.get::<_, String>(0))?
         .try_fold(0, |sum, row| row.map(|s| sum + jsLength(&s)))?;
@@ -182,28 +298,78 @@ fn checkBudget(
     Ok(())
 }
 
-pub(super) fn add(
+pub(super) fn addWithMeta(
     db: &Connection,
     scope: &str,
     pinned: bool,
+    meta: HighTierMeta<'_>,
     write: MemoryWrite<'_>,
     except: Option<&str>,
 ) -> MemoryResult<MemoryEntry> {
-    if jsTrim(write.content).is_empty() {
+    let trimmed = jsTrim(write.content);
+    if trimmed.is_empty() {
         return Err(MemoryError::new(400, "记忆内容不能为空"));
     }
-    if jsLength(write.content) > 500 {
+    if jsLength(trimmed) > 500 {
         return Err(MemoryError::new(
             413,
             "每条记忆最多 500 字，请拆成几条或写得更精炼",
         ));
     }
+    let effectiveTier = if pinned || meta.tier == "S" { "S" } else { "A" };
+    // 同作用域同正文去重：若已存在有效记录，直接强化命中并在需要时提升至 S 级，避免堆积重复行。
+    if except.is_none()
+        && let Some(existing) = db
+            .query_row(
+                &format!(
+                    "select {columns} from memories m where scope = ? and content = ? and invalidAt is null limit 1"
+                ),
+                params![scope, trimmed],
+                entry,
+            )
+            .optional()?
+    {
+        let nextTier = if effectiveTier == "S" || existing.tier == "S" {
+            "S"
+        } else {
+            "A"
+        };
+        let nextPinned = pinned || existing.pinned;
+        if nextPinned && !existing.pinned {
+            checkBudget(db, scope, trimmed, Some(&existing.id))?;
+        }
+        db.execute(
+            "update memories set tier = ?, pinned = ?, why = coalesce(?, why), hitCount = hitCount + 1, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), lastHitAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id = ?",
+            params![nextTier, nextPinned, meta.why, existing.id],
+        )?;
+        markDirtyForScope(db, scope)?;
+        return Ok(db.query_row(
+            &format!("select {columns} from memories m where id = ?"),
+            [existing.id],
+            entry,
+        )?);
+    }
     if pinned {
-        checkBudget(db, scope, write.content, except)?;
+        checkBudget(db, scope, trimmed, except)?;
     }
     let id = Uuid::new_v4().to_string();
-    db.execute("insert into memories (id, scope, content, terms, pinned, speaker, writer, source, createdAt, updatedAt) values (?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        params![id, scope, write.content, searchTerms(write.content).join(" "), pinned, write.speaker, write.writer, write.source])?;
+    db.execute(
+        "insert into memories (id, scope, content, terms, pinned, tier, kind, why, hitCount, speaker, writer, source, createdAt, updatedAt) values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        params![
+            id,
+            scope,
+            trimmed,
+            searchTerms(trimmed).join(" "),
+            pinned,
+            effectiveTier,
+            meta.kind,
+            meta.why,
+            write.speaker,
+            write.writer,
+            write.source,
+        ],
+    )?;
+    markDirtyForScope(db, scope)?;
     Ok(db.query_row(
         &format!("select {columns} from memories m where id = ?"),
         [id],
@@ -211,19 +377,40 @@ pub(super) fn add(
     )?)
 }
 
-pub(super) fn update(
+pub(super) fn updateWithMeta(
     db: &Connection,
     id: &str,
     scopes: &[String],
+    tierOverride: Option<&str>,
+    whyOverride: Option<&str>,
     write: MemoryWrite<'_>,
 ) -> MemoryResult<MemoryEntry> {
     let old = active(db, id, scopes)?;
-    let new = add(db, &old.scope, old.pinned, write, Some(id))?;
+    let tier = match tierOverride {
+        Some("S") => "S",
+        Some("A") if !old.pinned => "A",
+        _ => old.tier.as_str(),
+    };
+    let meta = HighTierMeta {
+        tier,
+        kind: &old.kind,
+        why: whyOverride.or(old.why.as_deref()),
+    };
+    let new = addWithMeta(db, &old.scope, old.pinned, meta, write, Some(id))?;
+    db.execute(
+        "update memories set hitCount = ? where id = ?",
+        params![old.hitCount, new.id],
+    )?;
     db.execute(
         "update memories set invalidAt = ?, invalidReason = '更新', supersededBy = ? where id = ?",
         params![new.createdAt, new.id, id],
     )?;
-    Ok(new)
+    markDirtyForScope(db, &old.scope)?;
+    Ok(db.query_row(
+        &format!("select {columns} from memories m where id = ?"),
+        [new.id],
+        entry,
+    )?)
 }
 
 pub(super) fn invalidate(
@@ -232,8 +419,23 @@ pub(super) fn invalidate(
     scopes: &[String],
     reason: &str,
 ) -> MemoryResult<()> {
-    active(db, id, scopes)?;
-    db.execute("update memories set invalidAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), invalidReason = ? where id = ?", params![reason, id])?;
+    let old = active(db, id, scopes)?;
+    db.execute(
+        "update memories set invalidAt = strftime('%Y-%m-%dT%H:%M:%fZ','now'), invalidReason = ? where id = ?",
+        params![reason, id],
+    )?;
+    markDirtyForScope(db, &old.scope)?;
+    Ok(())
+}
+
+pub(super) fn recordHits(db: &Connection, ids: &[String]) -> MemoryResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    db.execute(
+        "update memories set hitCount = hitCount + 1, lastHitAt = strftime('%Y-%m-%dT%H:%M:%fZ','now') where id in (select value from json_each(?)) and invalidAt is null",
+        [serde_json::json!(ids).to_string()],
+    )?;
     Ok(())
 }
 
@@ -241,40 +443,171 @@ impl MemoryStore {
     pub fn pinnedMemories(&self, scope: &str) -> MemoryResult<Vec<String>> {
         let state = self.lock()?;
         state.settings.requireEnabled()?;
-        let mut stmt = state.db()?.prepare("select content from memories where scope = ? and pinned = 1 and invalidAt is null order by createdAt")?;
+        let mut stmt = state.db()?.prepare(
+            "select content from memories where scope = ? and pinned = 1 and invalidAt is null order by createdAt",
+        )?;
         Ok(stmt
             .query_map([scope], |r| r.get(0))?
             .collect::<Result<_, _>>()?)
     }
+
     pub fn countMemories(&self) -> MemoryResult<usize> {
-        Ok(self
-            .lock()?
+        let state = self.lock()?;
+        let main: usize = state
             .db()?
-            .query_row("select count(*) from memories", [], |r| r.get(0))?)
+            .query_row("select count(*) from memories", [], |r| r.get(0))?;
+        let eph: usize = state
+            .ephDb()?
+            .query_row("select count(*) from ephemeralMemories", [], |r| r.get(0))?;
+        Ok(main + eph)
     }
+
+    pub fn countActiveByTier(&self) -> MemoryResult<(usize, usize, usize)> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        let explicitCount: usize = db.query_row(
+            "select count(*) from memories where invalidAt is null and tier = 'S'",
+            [],
+            |r| r.get(0),
+        )?;
+        let durableCount: usize = db.query_row(
+            "select count(*) from memories where invalidAt is null and tier != 'S'",
+            [],
+            |r| r.get(0),
+        )?;
+        let ephCount =
+            super::ephemeral::countActive(state.ephDb()?, state.settings.ephemeralRetentionDays)?;
+        Ok((explicitCount, durableCount, ephCount))
+    }
+
     pub fn removeMemoryScopes(&self, scopes: &[String]) -> MemoryResult<usize> {
         self.delete(Some(scopes))
     }
+
+    /// 预览指定会话（单个或批量）可归并至全局共享层的 S 级最高熵记忆。
+    pub fn retainableMemoriesForBots(&self, botFiles: &[String]) -> MemoryResult<Vec<MemoryEntry>> {
+        if botFiles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scopes: Vec<String> = botFiles.iter().map(|f| format!("agent:{f}")).collect();
+        let state = self.lock()?;
+        let sql = format!(
+            "select {columns} from memories m where invalidAt is null and tier = 'S' and scope in (select value from json_each(?)) order by updatedAt desc"
+        );
+        let mut stmt = state.db()?.prepare(&sql)?;
+        let rows = stmt
+            .query_map([serde_json::json!(scopes).to_string()], entry)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 删除会话时原子保留已勾选的 S 级核心记忆至 `owner` 全局共享层，并彻底清理该会话剩余私有与临时记忆。
+    pub fn retainAndRemoveBotScopes(
+        &self,
+        botFile: &str,
+        retainMemoryIds: Option<&HashSet<String>>,
+    ) -> MemoryResult<(usize, usize)> {
+        let mut state = self.lock()?;
+        let agentScope = format!("agent:{botFile}");
+        let roomScope = format!("room:{botFile}");
+        let mut retained = 0usize;
+        let removedMain = {
+            let db = state.db.as_mut().ok_or_else(closed)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(keepIds) = retainMemoryIds
+                && !keepIds.is_empty()
+            {
+                let sql = format!(
+                    "select {columns} from memories m where scope = ? and invalidAt is null and tier = 'S'"
+                );
+                let candidates: Vec<MemoryEntry> = {
+                    let mut stmt = tx.prepare(&sql)?;
+                    stmt.query_map([&agentScope], entry)?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                for item in candidates {
+                    if keepIds.contains(&item.id) {
+                        addWithMeta(
+                            &tx,
+                            "owner",
+                            false,
+                            HighTierMeta {
+                                tier: "S",
+                                kind: &item.kind,
+                                why: item.why.as_deref(),
+                            },
+                            MemoryWrite {
+                                writer: &format!("{}（删会话遗产归并）", item.writer),
+                                speaker: item.speaker.as_deref(),
+                                source: item.source.as_deref(),
+                                content: &item.content,
+                            },
+                            None,
+                        )?;
+                        retained += 1;
+                    }
+                }
+            }
+            let scopesJson = serde_json::json!([agentScope, roomScope]).to_string();
+            let removed = tx.execute(
+                "delete from memories where scope in (select value from json_each(?))",
+                [&scopesJson],
+            )?;
+            tx.execute("delete from sessionDigests where botFile = ?", [botFile])?;
+            tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
+            tx.commit()?;
+            removed
+        };
+        let removedEph = {
+            let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
+            super::ephemeral::removeScopes(ephDb, &[agentScope, roomScope])?
+        };
+        state.settings.generation += 1;
+        Ok((retained, removedMain + removedEph))
+    }
+
     pub fn clearMemories(&self) -> MemoryResult<usize> {
         self.delete(None)
     }
 
     fn delete(&self, scopes: Option<&[String]>) -> MemoryResult<usize> {
         let mut state = self.lock()?;
-        let tx = state
-            .db
-            .as_mut()
-            .ok_or_else(closed)?
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let removed = match scopes {
-            Some(scopes) => tx.execute(
-                "delete from memories where scope in (select value from json_each(?))",
-                [serde_json::json!(scopes).to_string()],
-            )?,
-            None => tx.execute("delete from memories", [])?,
+        let removedMain = {
+            let tx = state
+                .db
+                .as_mut()
+                .ok_or_else(closed)?
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let removed = match scopes {
+                Some(scopes) => {
+                    for scope in scopes {
+                        if let Some(botFile) = scope.strip_prefix("agent:") {
+                            tx.execute("delete from sessionDigests where botFile = ?", [botFile])?;
+                            tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
+                        }
+                    }
+                    tx.execute(
+                        "delete from memories where scope in (select value from json_each(?))",
+                        [serde_json::json!(scopes).to_string()],
+                    )?
+                }
+                None => {
+                    tx.execute("delete from sessionDigests", [])?;
+                    tx.execute("delete from skillIndex", [])?;
+                    tx.execute("delete from memories", [])?
+                }
+            };
+            tx.commit()?;
+            removed
         };
-        tx.commit()?;
+        let removedEph = {
+            let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
+            match scopes {
+                Some(scopes) => super::ephemeral::removeScopes(ephDb, scopes)?,
+                None => super::ephemeral::clear(ephDb)?,
+            }
+        };
         state.settings.generation += 1;
-        Ok(removed)
+        Ok(removedMain + removedEph)
     }
 }

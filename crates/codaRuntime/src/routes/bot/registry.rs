@@ -1410,6 +1410,7 @@ pub(crate) fn normalizeBotWorkspace(
             .and_then(|c| c.as_os_str().to_str())
             .unwrap_or("");
         if top.eq_ignore_ascii_case(".agent")
+            || top.eq_ignore_ascii_case(".memory")
             || (isBotStoreId(top) && !top.eq_ignore_ascii_case(&sid))
         {
             return Err(TurnError::bad(

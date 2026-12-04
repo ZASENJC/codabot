@@ -279,6 +279,12 @@ impl WorkspaceFiles {
         {
             return Err("不能修改工作区根目录".into());
         }
+        if t.relative
+            .split('/')
+            .any(|seg| seg.eq_ignore_ascii_case(".memory"))
+        {
+            return Err("这是内部记忆档案目录，请通过记忆工具或记忆面板维护".into());
+        }
         let key = PathKey::resolve(&t.absolute).map_err(error)?;
         checkProtectedPathKey(&key, policy.protectedPaths)?;
         checkProtectedPathKey(&key, policy.openDocuments)?;

@@ -773,7 +773,10 @@ async fn assemble(
     }
     if !input.profile.chatOnly()
         && let Some((store, context)) = input.memory
-        && conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false))
+        && conf
+            .pointer("/settings/memory/enabled")
+            .or_else(|| conf.pointer("/settings/personalization/memoryEnabled"))
+            != Some(&Value::Bool(false))
     {
         native(
             &mut discovered.catalog,

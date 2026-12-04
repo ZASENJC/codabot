@@ -115,10 +115,28 @@ pub(super) fn inputLimit(input: &PolicyInput) -> Result<usize> {
 pub(super) fn validMemoryOperations(operations: &[MemoryOperation]) -> bool {
     // TS 的 length 按 UTF-16 码元计，emoji 等补充平面字符占两个。
     let valid = |s: &str, max: usize| !s.is_empty() && s.encode_utf16().count() <= max;
+    let optValid = |v: &Option<String>, max: usize| v.as_deref().is_none_or(|s| valid(s, max));
     operations.len() <= 5
         && operations.iter().all(|item| match item {
-            MemoryOperation::Add { scope, content } => valid(scope, 20) && valid(content, 500),
-            MemoryOperation::Update { id, content } => valid(id, 64) && valid(content, 500),
+            MemoryOperation::Add {
+                scope,
+                content,
+                tier,
+                kind,
+                why,
+            } => {
+                valid(scope, 20)
+                    && valid(content, 500)
+                    && optValid(tier, 20)
+                    && optValid(kind, 20)
+                    && optValid(why, 200)
+            }
+            MemoryOperation::Update {
+                id,
+                content,
+                tier,
+                why,
+            } => valid(id, 64) && valid(content, 500) && optValid(tier, 20) && optValid(why, 200),
             MemoryOperation::Invalidate { id, reason } => valid(id, 64) && valid(reason, 200),
         })
 }

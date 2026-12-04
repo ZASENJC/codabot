@@ -1,3 +1,4 @@
+use super::ephemeral::EphemeralEntry;
 use super::{MemoryEntry, MemoryError, MemoryResult, MemoryWrite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -108,9 +109,19 @@ impl MemoryContext {
             .flat_map(|(_, keys)| keys.iter().cloned())
             .collect()
     }
+
+    pub(super) fn canReadCrossSession(&self, scope: Option<MemoryScope>) -> bool {
+        scope.is_none()
+            && self
+                .read
+                .iter()
+                .any(|(s, keys)| *s == MemoryScope::Owner && keys.iter().any(|k| k == "owner"))
+    }
+
     pub(super) fn writable(&self) -> Vec<String> {
         self.write.iter().map(|(_, k)| k.clone()).collect()
     }
+
     pub(super) fn key(&self, scope: Option<MemoryScope>) -> MemoryResult<&str> {
         self.write
             .iter()
@@ -131,6 +142,7 @@ impl MemoryContext {
                 )
             })
     }
+
     pub(super) fn bind<'a>(&'a self, content: &'a str) -> MemoryWrite<'a> {
         MemoryWrite {
             content,
@@ -139,16 +151,64 @@ impl MemoryContext {
             source: self.source.as_deref(),
         }
     }
+
+    fn labelFor<'a>(&'a self, scopeKey: &'a str, writer: &'a str) -> String {
+        if let Some((_, label)) = self.labels.iter().find(|(k, _)| k == scopeKey) {
+            return label.clone();
+        }
+        if scopeKey.starts_with("agent:") {
+            let cleanWriter = writer.split("（").next().unwrap_or(writer).trim();
+            if !cleanWriter.is_empty() {
+                return format!("跨会话「{cleanWriter}」");
+            }
+            return "跨会话".to_owned();
+        }
+        scopeKey.to_owned()
+    }
+
     pub(super) fn show(&self, row: &MemoryEntry) -> Value {
-        let name = self
-            .labels
-            .iter()
-            .find(|(k, _)| k == &row.scope)
-            .map_or(&row.scope, |(_, v)| v);
-        let mut value = json!({ "id": row.id, "scope": name, "content": row.content, "writer": row.writer, "updatedAt": row.updatedAt });
+        let name = self.labelFor(&row.scope, &row.writer);
+        let tierName = if row.tier == "S" {
+            "explicit"
+        } else {
+            "durable"
+        };
+        let mut value = json!({
+            "id": row.id,
+            "scope": name,
+            "tier": tierName,
+            "kind": row.kind,
+            "content": row.content,
+            "writer": row.writer,
+            "updatedAt": row.updatedAt,
+        });
         if row.pinned {
             value["pinned"] = json!(true);
         }
+        if let Some(why) = &row.why
+            && !why.is_empty()
+        {
+            value["why"] = json!(why);
+        }
+        if let Some(speaker) = &row.speaker {
+            value["speaker"] = json!(speaker);
+        }
+        value
+    }
+
+    pub(super) fn showEphemeral(&self, row: &EphemeralEntry) -> Value {
+        let name = self.labelFor(&row.scope, &row.writer);
+        let roundedRetention = (row.retention * 100.0).round() / 100.0;
+        let mut value = json!({
+            "id": row.id,
+            "scope": name,
+            "tier": "ephemeral",
+            "kind": row.kind,
+            "content": row.content,
+            "writer": row.writer,
+            "retention": roundedRetention,
+            "updatedAt": row.updatedAt,
+        });
         if let Some(speaker) = &row.speaker {
             value["speaker"] = json!(speaker);
         }

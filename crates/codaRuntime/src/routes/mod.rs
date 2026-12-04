@@ -613,6 +613,10 @@ impl Route {
             "/api/settings/personalization/embeddingmodels" if get => {
                 Self::Settings(S::PersonalizationEmbeddingModels)
             }
+            "/api/settings/memory/status" if get => Self::Settings(S::MemoryStatus),
+            "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
+            "/api/settings/memory/entries" if get => Self::Settings(S::MemoryEntries),
+            "/api/settings/memory/promote" if post => Self::Settings(S::MemoryPromote),
             "/api/audiotranscription/config" if post => {
                 Self::Settings(S::AudioTranscriptionConfig)
             }
