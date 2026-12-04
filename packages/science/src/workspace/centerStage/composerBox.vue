@@ -12,27 +12,10 @@
         @collapse="roundtableConfigOpen = false" />
     </transition>
 
-    <!-- 运行中实时插话 / 收束后 @席位提示条 -->
+    <!-- 对话思考/加载/工具/流式动画状态条或收束后 @席位续答提示条（位于输入框正上方） -->
     <transition name="sciPanel" mode="out-in">
-      <div v-if="streaming" key="steer" class="steerHintBar" role="status">
-        <span class="pulseDot" aria-hidden="true" />
-        <span class="steerBannerText">
-          {{
-            mode === "roundtable"
-              ? "圆桌运行中：发送消息即全局插话，或 @席位名 定向插话"
-              : "模型生成中：可随时输入追加指令或点击停止"
-          }}
-        </span>
-        <div v-if="mode === 'roundtable'" class="quickMentionChips">
-          <button
-            v-for="seat in activeMentionSeats"
-            :key="seat.seatId"
-            type="button"
-            class="quickMentionBtn"
-            @click="insertSeatMention(seat.roleName)">
-            @{{ seat.roleName }}
-          </button>
-        </div>
+      <div v-if="statusActive && $slots.status" key="status" class="statusBannerSlot">
+        <slot name="status" />
       </div>
 
       <div v-else-if="detectedTargetSeat" key="followUp" class="followUpBanner" role="status">
@@ -359,6 +342,7 @@ const {
 
 const props = defineProps<{
   streaming: boolean;
+  statusActive?: boolean;
   pinnedCount: number;
   lastRoundtableSeats?: readonly { seatId: string; roleName: string; modelId: string }[];
   canFollowUpLastRound?: boolean;
@@ -925,61 +909,8 @@ defineExpose({
     padding-bottom: calc(var(--uiSpace12) + env(safe-area-inset-bottom));
   }
 
-  .steerHintBar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-
-    .pulseDot {
-      position: relative;
-      flex-shrink: 0;
-      width: 6px;
-      height: 6px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
-      animation: composerPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-      &::after {
-        position: absolute;
-        inset: -4px;
-        border-radius: var(--uiRadiusFull);
-        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-        animation: composerPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-        content: "";
-      }
-    }
-
-    .steerBannerText {
-      flex: 1 1 200px;
-    }
-
-    .quickMentionChips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--uiSpace4);
-
-      .quickMentionBtn {
-        height: 22px;
-        padding: 0 var(--uiSpace8);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontCaption);
-        font-weight: 600;
-        cursor: pointer;
-        &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
-      }
-    }
+  .statusBannerSlot {
+    min-width: 0;
   }
 
   .followUpBanner {
@@ -1460,22 +1391,7 @@ defineExpose({
   }
 }
 
-@keyframes composerPulseCore {
-  0%, 100% { transform: scale(0.9); opacity: 0.8; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-
-@keyframes composerPulseHalo {
-  0% { transform: scale(0.7); opacity: 0.55; }
-  100% { transform: scale(2.1); opacity: 0; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .composerDock .steerHintBar .pulseDot,
-  .composerDock .steerHintBar .pulseDot::after {
-    animation: none;
-  }
-
   .composerDock .inputShell .composerBottomActions .composerControls .modeSegmented .modeSlider,
   .composerDock .inputShell .composerBottomActions .composerControls .roundtableTriggerBtn,
   .composerDock .inputShell .composerBottomActions .composerControls .iconPickerBtn {
