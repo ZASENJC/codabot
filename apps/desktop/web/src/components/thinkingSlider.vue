@@ -498,7 +498,7 @@ const bayer4 = [
 ] as const;
 
 // 采样自参考视频的冷色虹彩光谱：紫兰 → 电靛 → 钴蓝 → 湖青 → 薄荷翠绿（循环衔接）。
-const paletteStops: readonly (readonly [number, number, number, number])[] = [
+const darkPaletteStops: readonly (readonly [number, number, number, number])[] = [
   [0.0, 158, 92, 234],
   [0.22, 104, 86, 224],
   [0.46, 78, 122, 224],
@@ -506,6 +506,22 @@ const paletteStops: readonly (readonly [number, number, number, number])[] = [
   [0.88, 82, 216, 166],
   [1.0, 158, 92, 234],
 ];
+
+// 浅色瓷白底专用高饱和同色相虹彩光谱，确保浅底上每个 Bayer 像素同样清脆通透。
+const lightPaletteStops: readonly (readonly [number, number, number, number])[] = [
+  [0.0, 126, 56, 214],
+  [0.22, 74, 62, 210],
+  [0.46, 38, 102, 216],
+  [0.7, 18, 158, 192],
+  [0.88, 22, 174, 128],
+  [1.0, 126, 56, 214],
+];
+
+function isDarkTheme() {
+  if (typeof document === "undefined") return false;
+  const root = document.documentElement;
+  return root.classList.contains("dark") || root.getAttribute("data-theme") === "dark";
+}
 
 function clamp01(value: number) {
   return value < 0 ? 0 : value > 1 ? 1 : value;
@@ -517,11 +533,12 @@ function smoothstep(edge0: number, edge1: number, x: number) {
   return t * t * (3 - 2 * t);
 }
 
-function sampleIridescentRgb(t: number): [number, number, number] {
+function sampleIridescentRgb(t: number, dark: boolean): [number, number, number] {
+  const stops = dark ? darkPaletteStops : lightPaletteStops;
   const wrapped = ((t % 1) + 1) % 1;
-  for (let i = 0; i < paletteStops.length - 1; i++) {
-    const a = paletteStops[i]!;
-    const b = paletteStops[i + 1]!;
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i]!;
+    const b = stops[i + 1]!;
     if (wrapped >= a[0] && wrapped <= b[0]) {
       const f = (wrapped - a[0]) / Math.max(1e-6, b[0] - a[0]);
       return [
@@ -531,12 +548,13 @@ function sampleIridescentRgb(t: number): [number, number, number] {
       ];
     }
   }
-  return [82, 216, 166];
+  return dark ? [82, 216, 166] : [22, 174, 128];
 }
 
 let rafId = 0;
 let fadeOutTimer: ReturnType<typeof setTimeout> | undefined;
 let canvasResizeObserver: ResizeObserver | undefined;
+let themeObserver: MutationObserver | undefined;
 let igniteAtMs = 0;
 let loopOriginMs = 0;
 let lastFrameMs = 0;
@@ -571,6 +589,7 @@ function renderPixelFrame(nowMs: number, staticFallback = false) {
   const w = canvasWidth;
   const h = canvasHeight;
   const dpr = canvasDpr;
+  const dark = isDarkTheme();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -669,17 +688,22 @@ function renderPixelFrame(nowMs: number, staticFallback = false) {
       const excess = clamp01((intensity - bayer) / 0.5);
 
       const colorPhase = xNorm * 0.88 + (yNorm - 0.5) * 0.16 + Math.sin(sec * 0.65 + xNorm * 3.2) * 0.07;
-      const [baseR, baseG, baseB] = sampleIridescentRgb(colorPhase);
+      const [baseR, baseG, baseB] = sampleIridescentRgb(colorPhase, dark);
 
       const crestBoost = sweepIntensity > 0.78 ? (sweepIntensity - 0.78) * 1.45 : 0;
       const edgeWhite = distFromEdge < 2.05 ? 0.28 + rimShimmer * 0.34 : 0;
       const sparkWhite = sparkIntensity > 0.35 ? clamp01((sparkIntensity - 0.35) * 1.2) : 0;
-      const whiteMix = clamp01(Math.max(crestBoost, edgeWhite, sparkWhite) * 0.86);
+      const peak = Math.max(crestBoost, edgeWhite, sparkWhite);
 
-      const r = Math.round(baseR + (236 - baseR) * whiteMix);
-      const g = Math.round(baseG + (248 - baseG) * whiteMix);
-      const b = Math.round(baseB + (252 - baseB) * whiteMix);
-      const alpha = (0.84 + excess * 0.16).toFixed(2);
+      const mix = clamp01(peak * (dark ? 0.86 : 0.42));
+      const targetR = dark ? 236 : 48;
+      const targetG = dark ? 248 : 96;
+      const targetB = dark ? 252 : 232;
+
+      const r = Math.round(baseR + (targetR - baseR) * mix);
+      const g = Math.round(baseG + (targetG - baseG) * mix);
+      const b = Math.round(baseB + (targetB - baseB) * mix);
+      const alpha = (dark ? 0.84 + excess * 0.16 : 0.74 + excess * 0.22).toFixed(2);
 
       ctx.fillStyle = `rgba(${r},${g},${b},${alpha})`;
       ctx.fillRect(px, py, dotPx, dotPx);
@@ -810,6 +834,17 @@ function syncPopperPosition() {
 onMounted(() => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("coda:viewport-resize", syncPopperPosition);
+  if (typeof MutationObserver !== "undefined") {
+    themeObserver = new MutationObserver(() => {
+      if (open.value && isMaxLevel.value) {
+        renderPixelFrame(performance.now(), reducedMotion());
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+  }
 });
 
 onBeforeUnmount(() => {
@@ -818,6 +853,8 @@ onBeforeUnmount(() => {
   clearChromaticPulse();
   stopPixelLoop();
   disconnectCanvasObserver();
+  themeObserver?.disconnect();
+  themeObserver = undefined;
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   window.removeEventListener("coda:viewport-resize", syncPopperPosition);
 });
@@ -908,13 +945,23 @@ onBeforeUnmount(() => {
   }
 
   &.isMax {
+    --maxTriggerBg: rgba(255, 255, 255, 0.94);
+    --maxTriggerColor: #1b2230;
+    --maxTriggerShadow:
+      inset 0 0 0 1px rgba(74, 148, 214, 0.28),
+      0 1px 6px rgba(78, 122, 224, 0.16);
+    --maxTriggerHoverBg: #ffffff;
+    --maxTriggerHoverColor: #111622;
+    --maxTriggerHoverShadow:
+      inset 0 0 0 1px rgba(74, 152, 222, 0.44),
+      0 2px 10px rgba(84, 114, 228, 0.24);
+    --maxTriggerFocusBg: #f3f7fc;
+
     isolation: isolate;
     overflow: hidden;
-    background: #17171a;
-    color: #eef6f8;
-    box-shadow:
-      inset 0 0 0 1px rgba(104, 198, 214, 0.36),
-      0 1px 6px rgba(78, 122, 224, 0.22);
+    background: var(--maxTriggerBg);
+    color: var(--maxTriggerColor);
+    box-shadow: var(--maxTriggerShadow);
 
     &::before {
       content: "";
@@ -925,11 +972,11 @@ onBeforeUnmount(() => {
       padding: 1px;
       background: linear-gradient(
         105deg,
-        rgba(82, 216, 166, 0.85),
-        rgba(68, 192, 218, 0.82),
-        rgba(78, 122, 224, 0.88),
-        rgba(158, 92, 234, 0.88),
-        rgba(82, 216, 166, 0.85)
+        rgba(32, 186, 138, 0.9),
+        rgba(28, 166, 204, 0.88),
+        rgba(56, 108, 224, 0.9),
+        rgba(136, 68, 224, 0.9),
+        rgba(32, 186, 138, 0.9)
       );
       background-size: 240% 100%;
       mask:
@@ -946,16 +993,14 @@ onBeforeUnmount(() => {
 
     &:hover:not(:disabled),
     &.isOpen:not(:disabled) {
-      background: #1d1d22;
-      color: #ffffff;
-      box-shadow:
-        inset 0 0 0 1px rgba(130, 224, 216, 0.5),
-        0 2px 10px rgba(96, 108, 228, 0.32);
+      background: var(--maxTriggerHoverBg);
+      color: var(--maxTriggerHoverColor);
+      box-shadow: var(--maxTriggerHoverShadow);
     }
 
     &:focus-visible {
-      background: #23232a;
-      color: #ffffff;
+      background: var(--maxTriggerFocusBg);
+      color: var(--maxTriggerHoverColor);
     }
 
     .triggerLabel {
@@ -977,13 +1022,26 @@ onBeforeUnmount(() => {
     }
 
     &.isMax {
-      background: #17171a;
-      color: #eef6f8;
-      box-shadow:
-        inset 0 0 0 1px rgba(104, 198, 214, 0.42),
-        var(--uiShadowFloat);
+      background: var(--maxTriggerBg);
+      color: var(--maxTriggerColor);
+      box-shadow: var(--maxTriggerShadow), var(--uiShadowFloat);
     }
   }
+}
+
+:global(html.dark .thinkingTrigger.isMax),
+:global(html[data-theme="dark"] .thinkingTrigger.isMax) {
+  --maxTriggerBg: #17171a;
+  --maxTriggerColor: #eef6f8;
+  --maxTriggerShadow:
+    inset 0 0 0 1px rgba(104, 198, 214, 0.36),
+    0 1px 6px rgba(78, 122, 224, 0.22);
+  --maxTriggerHoverBg: #1d1d22;
+  --maxTriggerHoverColor: #ffffff;
+  --maxTriggerHoverShadow:
+    inset 0 0 0 1px rgba(130, 224, 216, 0.5),
+    0 2px 10px rgba(96, 108, 228, 0.32);
+  --maxTriggerFocusBg: #23232a;
 }
 
 // 无多余外层底板：点击直接浮出单一横向胶囊滑块本体，默认居中对齐触发按钮。
@@ -1016,6 +1074,24 @@ onBeforeUnmount(() => {
     inset 0 0 0 0.5px rgba(25, 24, 22, 0.07),
     0 1.5px 5px rgba(25, 24, 22, 0.09);
   --sliderThumbFilter: blur(4px) saturate(160%) brightness(1.03);
+  --maxCapsuleBg: rgba(255, 255, 255, 0.94);
+  --maxCapsuleFocusBg: #f7faff;
+  --maxCapsuleShadow:
+    inset 0 0.75px 0 rgba(255, 255, 255, 0.95),
+    inset 0 0 0 0.75px rgba(72, 142, 218, 0.28),
+    0 4px 18px rgba(42, 62, 118, 0.12),
+    0 2px 14px -2px rgba(84, 118, 226, 0.22);
+  --maxThumbBg: rgba(255, 255, 255, 0.76);
+  --maxThumbShadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -0.75px 1px rgba(68, 122, 216, 0.14),
+    inset 0 0 0 0.6px rgba(72, 152, 214, 0.34),
+    0 2px 8px rgba(42, 62, 118, 0.14);
+  --maxThumbFilter: blur(5px) saturate(155%) brightness(1.03);
+  --maxDimmedColor: rgba(25, 30, 42, 0.56);
+  --maxDimmedShadow: 0 0 6px rgba(255, 255, 255, 0.92);
+  --maxActiveColor: #141926;
+  --maxActiveShadow: 0 0 6px rgba(255, 255, 255, 0.85);
 
   position: relative;
   isolation: isolate;
@@ -1040,15 +1116,11 @@ onBeforeUnmount(() => {
   }
 
   &.isMax {
-    background: #141416;
-    box-shadow:
-      inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
-      inset 0 0 0 0.5px rgba(105, 212, 192, 0.24),
-      0 8px 26px rgba(0, 0, 0, 0.42),
-      0 2px 18px -2px rgba(78, 122, 224, 0.34);
+    background: var(--maxCapsuleBg);
+    box-shadow: var(--maxCapsuleShadow);
 
     &:focus-visible {
-      background: #18181c;
+      background: var(--maxCapsuleFocusBg);
     }
 
     .capsuleFill {
@@ -1135,14 +1207,10 @@ onBeforeUnmount(() => {
     }
 
     &.isMax {
-      background: rgba(44, 44, 50, 0.74);
-      box-shadow:
-        inset 0 0.75px 0 rgba(255, 255, 255, 0.24),
-        inset 0 -0.75px 1px rgba(124, 218, 206, 0.1),
-        inset 0 0 0 0.5px rgba(124, 218, 206, 0.34),
-        0 2px 10px rgba(0, 0, 0, 0.45);
-      -webkit-backdrop-filter: blur(5px) saturate(145%) brightness(1.06);
-      backdrop-filter: blur(5px) saturate(145%) brightness(1.06);
+      background: var(--maxThumbBg);
+      box-shadow: var(--maxThumbShadow);
+      -webkit-backdrop-filter: var(--maxThumbFilter);
+      backdrop-filter: var(--maxThumbFilter);
     }
   }
 
@@ -1181,14 +1249,14 @@ onBeforeUnmount(() => {
       }
 
       &.isMaxDimmed {
-        color: rgba(226, 232, 242, 0.44);
-        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
+        color: var(--maxDimmedColor);
+        text-shadow: var(--maxDimmedShadow);
       }
 
       &.isMaxActive {
-        color: #ffffff;
+        color: var(--maxActiveColor);
         font-weight: 600;
-        text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+        text-shadow: var(--maxActiveShadow);
       }
 
       &.isChromatic {
@@ -1215,6 +1283,24 @@ onBeforeUnmount(() => {
     inset 0 0 0 0.5px rgba(255, 252, 245, 0.1),
     0 1.5px 5px rgba(0, 0, 0, 0.34);
   --sliderThumbFilter: blur(4px) saturate(165%) brightness(1.09);
+  --maxCapsuleBg: #141416;
+  --maxCapsuleFocusBg: #18181c;
+  --maxCapsuleShadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 0.5px rgba(105, 212, 192, 0.24),
+    0 8px 26px rgba(0, 0, 0, 0.42),
+    0 2px 18px -2px rgba(78, 122, 224, 0.34);
+  --maxThumbBg: rgba(44, 44, 50, 0.74);
+  --maxThumbShadow:
+    inset 0 0.75px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -0.75px 1px rgba(124, 218, 206, 0.1),
+    inset 0 0 0 0.5px rgba(124, 218, 206, 0.34),
+    0 2px 10px rgba(0, 0, 0, 0.45);
+  --maxThumbFilter: blur(5px) saturate(145%) brightness(1.06);
+  --maxDimmedColor: rgba(226, 232, 242, 0.44);
+  --maxDimmedShadow: 0 1px 6px rgba(0, 0, 0, 0.88);
+  --maxActiveColor: #ffffff;
+  --maxActiveShadow: 0 1px 6px rgba(0, 0, 0, 0.55);
 }
 
 @media (max-width: 640px), (pointer: coarse) {
