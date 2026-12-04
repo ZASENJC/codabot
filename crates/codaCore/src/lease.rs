@@ -1,8 +1,10 @@
 //! One workspace authority across processes for `.coda.json` projects, and in-process for plain folders.
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(not(unix))]
+use crate::storage::dirCreateDir;
 use crate::storage::{
-    DirectoryId, PathKey, ScopedFiles, StorageError, absolute, components, descend, directoryId,
-    isLink,
+    DirectoryId, PathKey, ScopedFiles, StorageError, absolute, components, descend,
+    dirRemoveFile, dirRename, directoryId, isLink, joinPartsToPath,
 };
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::{
@@ -24,6 +26,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct Leases {
     dir: Arc<Dir>,
+    canonPath: Arc<Path>,
     rootKey: PathKey,
     id: WorkspaceId,
     client: Arc<str>,
@@ -37,7 +40,11 @@ pub enum LeaseOutcome {
     Lost { holderLabel: Option<String> },
 }
 
-type WorkspaceId = (DirectoryId, Option<cap_std::time::SystemTime>);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum WorkspaceId {
+    Physical(DirectoryId, Option<cap_std::time::SystemTime>),
+    Logical(PathKey),
+}
 
 struct LeaseHolder {
     client: Arc<str>,
@@ -47,7 +54,7 @@ struct LeaseHolder {
 
 #[derive(Default)]
 struct Workspace {
-    dir: Option<Arc<Dir>>,
+    dir: Option<(Arc<Dir>, Arc<Path>)>,
     owner: Option<LeaseHolder>,
     revoked: HashSet<Arc<str>>,
 }
@@ -82,11 +89,16 @@ struct DiskLeaseState {
     revoked: Vec<DiskRevoked>,
 }
 
-struct FileLockGuard(StdFile);
+struct FileLockGuard {
+    file: StdFile,
+    locked: bool,
+}
 
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
-        let _ = unlockFile(&self.0);
+        if self.locked {
+            let _ = unlockFile(&self.file);
+        }
     }
 }
 
@@ -131,13 +143,20 @@ pub fn processInstanceId() -> &'static str {
     &currentProcessInstanceId
 }
 
-fn openWorkspaceDir(workspace: &Path) -> Result<(Arc<Dir>, PathKey, WorkspaceId), StorageError> {
+fn openWorkspaceDir(
+    workspace: &Path,
+) -> Result<(Arc<Dir>, Arc<Path>, PathKey, WorkspaceId), StorageError> {
     let abs = absolute(workspace)?;
-    let canon = std::fs::canonicalize(abs)?;
+    let canon = crate::path::canonicalizePath(abs)?;
     let rootKey = PathKey::resolve(&canon)?;
     let dir = Arc::new(Dir::open_ambient_dir(&canon, ambient_authority())?);
-    let id = (directoryId(&dir)?, dir.dir_metadata()?.created().ok());
-    Ok((dir, rootKey, id))
+    let dirId = directoryId(&dir)?;
+    let id = if dirId == (0, 0) || crate::path::isUncPath(&canon) {
+        WorkspaceId::Logical(rootKey.clone())
+    } else {
+        WorkspaceId::Physical(dirId, dir.dir_metadata()?.created().ok())
+    };
+    Ok((dir, Arc::from(canon.as_path()), rootKey, id))
 }
 
 fn nonEmptyLabel(label: &str) -> Option<String> {
@@ -171,7 +190,11 @@ fn isCodaProject(dir: &Dir) -> Result<bool, StorageError> {
     }
 }
 
-fn openCodaDir(dir: &Dir, create: bool) -> Result<Option<Dir>, StorageError> {
+fn openCodaDir(
+    dir: &Dir,
+    #[cfg_attr(unix, allow(unused_variables))] dirPath: &Path,
+    create: bool,
+) -> Result<Option<Dir>, StorageError> {
     match dir.symlink_metadata(".coda") {
         Ok(meta) => {
             if isLink(&meta) || !meta.is_dir() {
@@ -183,13 +206,18 @@ fn openCodaDir(dir: &Dir, create: bool) -> Result<Option<Dir>, StorageError> {
             if !create {
                 return Ok(None);
             }
-            let mut builder = DirBuilder::new();
             #[cfg(unix)]
-            {
+            let createRes = {
                 use cap_std::fs::DirBuilderExt;
+                let mut builder = DirBuilder::new();
                 builder.mode(0o700);
-            }
-            match dir.create_dir_with(".coda", &builder) {
+                dir.create_dir_with(".coda", &builder)
+            };
+            #[cfg(not(unix))]
+            let createRes = dirCreateDir(dir, dirPath, ".coda");
+            #[cfg(not(unix))]
+            let _ = DirBuilder::new;
+            match createRes {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err.into()),
@@ -260,12 +288,24 @@ fn lockCodaLease(codaDir: &Dir) -> Result<FileLockGuard, StorageError> {
     }
     let file = codaDir.open_with("lease.lock", &opts)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+    #[cfg(unix)]
+    let multiLink = meta.nlink() != 1;
+    #[cfg(not(unix))]
+    let multiLink = meta.nlink() > 1;
+    if !meta.is_file() || isLink(&meta) || multiLink {
         return Err(StorageError::Forbidden);
     }
     let stdFile = file.into_std();
-    lockFileExclusive(&stdFile)?;
-    Ok(FileLockGuard(stdFile))
+    let locked = match lockFileExclusive(&stdFile) {
+        Ok(()) => true,
+        #[cfg(windows)]
+        Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => false,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(FileLockGuard {
+        file: stdFile,
+        locked,
+    })
 }
 
 fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
@@ -285,7 +325,11 @@ fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
     opts.follow(FollowSymlinks::No).read(true);
     let file = codaDir.open_with("lease.json", &opts)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+    #[cfg(unix)]
+    let multiLink = meta.nlink() != 1;
+    #[cfg(not(unix))]
+    let multiLink = meta.nlink() > 1;
+    if !meta.is_file() || isLink(&meta) || multiLink {
         return Err(StorageError::Forbidden);
     }
     let mut bytes = Vec::new();
@@ -297,9 +341,9 @@ fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
     Ok(serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-fn writeDiskLease(codaDir: &Dir, state: &DiskLeaseState) -> Result<(), StorageError> {
+fn writeDiskLease(codaDir: &Dir, codaPath: &Path, state: &DiskLeaseState) -> Result<(), StorageError> {
     if state.owner.is_none() && state.revoked.is_empty() {
-        return match codaDir.remove_file("lease.json") {
+        return match dirRemoveFile(codaDir, codaPath, "lease.json") {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
@@ -318,9 +362,10 @@ fn writeDiskLease(codaDir: &Dir, state: &DiskLeaseState) -> Result<(), StorageEr
     let mut file = codaDir.open_with(&temp, &opts)?;
     let writeResult = file.write_all(&bytes).and_then(|()| file.flush());
     drop(file);
-    let commitResult = writeResult.and_then(|()| codaDir.rename(&temp, codaDir, "lease.json"));
+    let commitResult =
+        writeResult.and_then(|()| dirRename(codaDir, codaPath, &temp, codaDir, codaPath, "lease.json"));
     if commitResult.is_err() {
-        let _ = codaDir.remove_file(&temp);
+        let _ = dirRemoveFile(codaDir, codaPath, &temp);
     }
     Ok(commitResult?)
 }
@@ -435,11 +480,16 @@ fn assertWriteInMemory(id: &WorkspaceId, client: Option<&str>) -> Result<(), Sto
     Ok(())
 }
 
-fn assertWriteByDir(dir: &Dir, id: &WorkspaceId, client: Option<&str>) -> Result<(), StorageError> {
+fn assertWriteByDir(
+    dir: &Dir,
+    dirPath: &Path,
+    id: &WorkspaceId,
+    client: Option<&str>,
+) -> Result<(), StorageError> {
     let client = client.filter(|c| !c.is_empty());
     if isCodaProject(dir)? {
         let diskCheck = (|| -> Result<Option<()>, StorageError> {
-            let Some(codaDir) = openCodaDir(dir, false)? else {
+            let Some(codaDir) = openCodaDir(dir, dirPath, false)? else {
                 return Ok(None);
             };
             let _lock = lockCodaLease(&codaDir)?;
@@ -482,9 +532,10 @@ impl Leases {
         if trustedClient.is_empty() || !validLabel(label) {
             return Err(StorageError::Invalid);
         }
-        let (dir, rootKey, id) = openWorkspaceDir(workspace)?;
+        let (dir, canonPath, rootKey, id) = openWorkspaceDir(workspace)?;
         Ok(Self {
             dir,
+            canonPath,
             rootKey,
             id,
             client: trustedClient.into(),
@@ -496,8 +547,8 @@ impl Leases {
     /// allows writes without a `clientId` when no other client holds an active lease;
     /// rejects writes when another client holds an active lease or this `clientId` was revoked.
     pub fn assertWrite(workspace: &Path, clientId: Option<&str>) -> Result<(), StorageError> {
-        let (dir, _, id) = openWorkspaceDir(workspace)?;
-        assertWriteByDir(&dir, &id, clientId)
+        let (dir, canonPath, _, id) = openWorkspaceDir(workspace)?;
+        assertWriteByDir(&dir, &canonPath, &id, clientId)
     }
 
     /// Derive the granted subdirectory from this workspace, not from a caller's path or client ID.
@@ -513,9 +564,11 @@ impl Leases {
     ) -> Result<ScopedFiles, StorageError> {
         let parts = components(grantedDirectory)?;
         let dir = descend(&self.dir, &parts)?;
+        let canonPath = Arc::from(joinPartsToPath(&self.canonPath, &parts));
         let rootKey = self.rootKey.joinParts(&parts);
         Ok(ScopedFiles {
             dir: Arc::new(dir),
+            canonPath,
             rootKey,
             lease: Some(self.clone()),
             sessionQueueScope: scope.map(Arc::from),
@@ -548,11 +601,12 @@ impl Leases {
     fn claimSync(&self, confirmed: bool) -> Result<LeaseOutcome, StorageError> {
         if isCodaProject(&self.dir)? {
             let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
-                let codaDir = openCodaDir(&self.dir, true)?.ok_or(StorageError::NotFound)?;
+                let codaDir = openCodaDir(&self.dir, &self.canonPath, true)?.ok_or(StorageError::NotFound)?;
+                let codaPath = self.canonPath.join(".coda");
                 let _lock = lockCodaLease(&codaDir)?;
                 let mut table = workspaces.lock();
-                let entry = table.entry(self.id).or_default();
-                entry.dir = Some(self.dir.clone());
+                let entry = table.entry(self.id.clone()).or_default();
+                entry.dir = Some((self.dir.clone(), self.canonPath.clone()));
                 let mut disk = readDiskLease(&codaDir)?;
                 let now = Instant::now();
                 let nowMs = currentTimeMs();
@@ -602,7 +656,7 @@ impl Leases {
                     label: self.label.to_string(),
                     expiresAtMs: nextExpiresMs,
                 });
-                writeDiskLease(&codaDir, &disk)?;
+                writeDiskLease(&codaDir, &codaPath, &disk)?;
                 entry.owner = Some(LeaseHolder {
                     client: self.client.clone(),
                     label: self.label.clone(),
@@ -623,8 +677,8 @@ impl Leases {
 
     fn claimMemory(&self, confirmed: bool) -> LeaseOutcome {
         let mut table = workspaces.lock();
-        let entry = table.entry(self.id).or_default();
-        entry.dir = Some(self.dir.clone());
+        let entry = table.entry(self.id.clone()).or_default();
+        entry.dir = Some((self.dir.clone(), self.canonPath.clone()));
         let now = Instant::now();
         if let Some(holder) = &entry.owner
             && holder.client != self.client
@@ -664,7 +718,7 @@ impl Leases {
     fn renewSync(&self) -> Result<LeaseOutcome, StorageError> {
         if isCodaProject(&self.dir)? {
             let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
-                let Some(codaDir) = openCodaDir(&self.dir, false)? else {
+                let Some(codaDir) = openCodaDir(&self.dir, &self.canonPath, false)? else {
                     let mut table = workspaces.lock();
                     if let Some(entry) = table.get_mut(&self.id)
                         && entry
@@ -676,6 +730,7 @@ impl Leases {
                     }
                     return Ok(LeaseOutcome::Lost { holderLabel: None });
                 };
+                let codaPath = self.canonPath.join(".coda");
                 let _lock = lockCodaLease(&codaDir)?;
                 let mut table = workspaces.lock();
                 let mut disk = readDiskLease(&codaDir)?;
@@ -709,7 +764,7 @@ impl Leases {
                 }
                 if isClientRevoked(&disk.revoked, &self.client, nowMs) {
                     disk.owner = None;
-                    let _ = writeDiskLease(&codaDir, &disk);
+                    let _ = writeDiskLease(&codaDir, &codaPath, &disk);
                     if let Some(entry) = table.get_mut(&self.id)
                         && entry
                             .owner
@@ -725,9 +780,9 @@ impl Leases {
                 holder.pid = std::process::id();
                 holder.appName = appName();
                 let holderLabel = holder.label.clone();
-                writeDiskLease(&codaDir, &disk)?;
-                let entry = table.entry(self.id).or_default();
-                entry.dir = Some(self.dir.clone());
+                writeDiskLease(&codaDir, &codaPath, &disk)?;
+                let entry = table.entry(self.id.clone()).or_default();
+                entry.dir = Some((self.dir.clone(), self.canonPath.clone()));
                 entry.revoked.remove(&self.client);
                 entry.owner = Some(LeaseHolder {
                     client: self.client.clone(),
@@ -765,7 +820,7 @@ impl Leases {
 
     pub fn release(&self) {
         if matches!(isCodaProject(&self.dir), Ok(true))
-            && let Ok(Some(codaDir)) = openCodaDir(&self.dir, false)
+            && let Ok(Some(codaDir)) = openCodaDir(&self.dir, &self.canonPath, false)
             && let Ok(_lock) = lockCodaLease(&codaDir)
         {
             self.releaseMemory();
@@ -777,7 +832,8 @@ impl Leases {
             {
                 disk.owner = None;
                 pruneRevoked(&mut disk.revoked, currentTimeMs());
-                let _ = writeDiskLease(&codaDir, &disk);
+                let codaPath = self.canonPath.join(".coda");
+                let _ = writeDiskLease(&codaDir, &codaPath, &disk);
             }
             return;
         }
@@ -804,17 +860,17 @@ impl Leases {
         let (count, dirs) = {
             let mut table = workspaces.lock();
             let count = table.len();
-            let dirs: Vec<Arc<Dir>> = table
+            let dirs: Vec<(Arc<Dir>, Arc<Path>)> = table
                 .drain()
                 .filter_map(|(_, entry)| entry.owner.and(entry.dir))
                 .collect();
             (count, dirs)
         };
-        for dir in dirs {
+        for (dir, dirPath) in dirs {
             if !matches!(isCodaProject(&dir), Ok(true)) {
                 continue;
             }
-            let Ok(Some(codaDir)) = openCodaDir(&dir, false) else {
+            let Ok(Some(codaDir)) = openCodaDir(&dir, &dirPath, false) else {
                 continue;
             };
             let Ok(_lock) = lockCodaLease(&codaDir) else {
@@ -830,13 +886,14 @@ impl Leases {
             {
                 disk.owner = None;
                 pruneRevoked(&mut disk.revoked, currentTimeMs());
-                let _ = writeDiskLease(&codaDir, &disk);
+                let codaPath = dirPath.join(".coda");
+                let _ = writeDiskLease(&codaDir, &codaPath, &disk);
             }
         }
         count
     }
 
     pub(crate) fn allowWrite(&self) -> Result<(), StorageError> {
-        assertWriteByDir(&self.dir, &self.id, Some(&self.client))
+        assertWriteByDir(&self.dir, &self.canonPath, &self.id, Some(&self.client))
     }
 }

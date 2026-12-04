@@ -169,7 +169,7 @@ fn wakeIfStalled(room: &mut Room) {
 }
 
 fn homeKey(path: &Path) -> String {
-    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = coda_core::path::canonicalizePath(path).unwrap_or_else(|_| path.to_path_buf());
     let s = resolved.to_string_lossy().into_owned();
     if cfg!(windows) {
         s.to_ascii_lowercase()

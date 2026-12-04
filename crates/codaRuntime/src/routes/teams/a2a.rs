@@ -163,11 +163,17 @@ fn buildA2aResponse(
 
 #[cfg(feature = "work")]
 fn resolveA2aWorkspace(raw: &str) -> Result<String, Fail> {
-    let path = Path::new(raw);
+    let cleaned = coda_core::path::normalizeDirectoryInput(raw);
+    if coda_core::path::isWindowsPosixPath(&cleaned) {
+        return Err(badRequest(
+            "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径",
+        ));
+    }
+    let path = Path::new(&cleaned);
     if !path.is_absolute() {
         return Err(badRequest("请配置 A2A 工作目录的绝对路径"));
     }
-    let resolved = dunce::canonicalize(path).map_err(|err| {
+    let resolved = coda_core::path::canonicalizePath(path).map_err(|err| {
         if matches!(
             err.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -395,12 +401,14 @@ pub(super) async fn a2aWorkspaceAndModel(
             return Err("未配置 A2A 模型".to_owned());
         }
         let dirPath = Path::new(&stored.directory);
-        let canonical = dunce::canonicalize(dirPath)
+        let canonical = coda_core::path::canonicalizePath(dirPath)
             .map_err(|_| "A2A 工作目录不存在或无法访问".to_owned())?;
         if !canonical.is_dir() {
             return Err("A2A 工作目录不存在或无法访问".to_owned());
         }
-        if canonical.to_string_lossy() != stored.directory {
+        if !coda_core::path::isSameOrWithinPath(&canonical, dirPath)
+            || !coda_core::path::isSameOrWithinPath(dirPath, &canonical)
+        {
             return Err("A2A 工作目录已变化，请在设置中重新授权".to_owned());
         }
         Ok((canonical, stored.modelId, stored.thinkingLevel))

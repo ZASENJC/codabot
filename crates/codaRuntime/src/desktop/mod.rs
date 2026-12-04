@@ -361,10 +361,15 @@ pub(crate) fn readJson(dir: &Path, name: &str) -> Result<Value> {
         )
 }
 fn canonicalDirectory(path: &Path) -> Result<PathBuf, TurnError> {
+    if coda_core::path::isWindowsPosixPath(&path.to_string_lossy()) {
+        return Err(TurnError::bad(
+            "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径",
+        ));
+    }
     if !path.is_absolute() {
         return Err(TurnError::bad("工作目录必须是绝对路径"));
     }
-    let dir = dunce::canonicalize(path)
+    let dir = coda_core::path::canonicalizePath(path)
         .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹"))?;
     if !dir.is_dir() {
         return Err(TurnError::new(
@@ -395,20 +400,24 @@ impl DesktopHost {
             .collect())
     }
     fn resolveWorkspace(&self, context: &RequestContext, path: &str) -> Result<PathBuf, TurnError> {
-        let dir = canonicalDirectory(Path::new(path))?;
+        let cleaned = coda_core::path::normalizeDirectoryInput(path);
+        let dir = canonicalDirectory(Path::new(&cleaned))?;
         if context.localOwner && !matches!(context.source, RequestSource::Paired(_)) {
             return Ok(dir);
         }
-        let permitted = dunce::canonicalize(&self.bots)
+        let permitted = coda_core::path::canonicalizePath(&self.bots)
             .ok()
-            .is_some_and(|p| dir.starts_with(p))
+            .is_some_and(|p| coda_core::path::isSameOrWithinPath(&p, &dir))
             || match &context.source {
-                RequestSource::Paired(_) | RequestSource::Relay(_) => {
-                    self.shared()?.iter().any(|p| dir.starts_with(p))
+                RequestSource::Paired(_) | RequestSource::Relay(_) => self
+                    .shared()?
+                    .iter()
+                    .any(|p| coda_core::path::isSameOrWithinPath(p, &dir)),
+                RequestSource::Local => {
+                    coda_core::path::canonicalizePath(&self.data.join("workspaces"))
+                        .ok()
+                        .is_some_and(|p| coda_core::path::isSameOrWithinPath(&p, &dir))
                 }
-                RequestSource::Local => dunce::canonicalize(self.data.join("workspaces"))
-                    .ok()
-                    .is_some_and(|p| dir.starts_with(p)),
             };
         permitted
             .then_some(dir)
@@ -422,10 +431,13 @@ impl DesktopHost {
             .unwrap_or(&self.sessionClient)
     }
     fn isBotHome(&self, dir: &Path) -> bool {
-        dunce::canonicalize(&self.bots)
+        coda_core::path::canonicalizePath(&self.bots)
             .ok()
-            .zip(dunce::canonicalize(dir).ok())
-            .is_some_and(|(home, target)| home == target)
+            .zip(coda_core::path::canonicalizePath(dir).ok())
+            .is_some_and(|(home, target)| {
+                coda_core::path::isSameOrWithinPath(&home, &target)
+                    && coda_core::path::isSameOrWithinPath(&target, &home)
+            })
     }
     /// `~/.coda` 由本进程各 Coda 会话、后台任务与附件上传共用，固定使用宿主级 `sessionClient`；
     /// Work 工程仍使用页面传入的 `x-coda-lease`（`clientId()`）与单端占用保持一致。

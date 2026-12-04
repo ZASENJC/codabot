@@ -609,7 +609,7 @@ impl BotRegistryStore {
     }
 
     fn canonicalHome(&self) -> Result<PathBuf, TurnError> {
-        dunce::canonicalize(&self.bots)
+        coda_core::path::canonicalizePath(&self.bots)
             .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("无法解析 Coda 目录：{e}")))
     }
 
@@ -656,7 +656,7 @@ impl BotRegistryStore {
 
     /// 读当前 `bots.json` 快照（目录或文件不存在时返回空登记，不创建目录）。须在阻塞线程调用。
     pub fn read(&self) -> Result<BotRegistry, TurnError> {
-        let home = match dunce::canonicalize(&self.bots) {
+        let home = match coda_core::path::canonicalizePath(&self.bots) {
             Ok(path) => path,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BotRegistry::default()),
             Err(e) => {
@@ -1353,9 +1353,9 @@ impl BotRegistryStore {
 
 /// 展开 `~` 目录前缀（对齐 `expandTildeDirectory`）。
 pub(crate) fn expandTildeDirectory(rawPath: &str) -> String {
-    let trimmed = rawPath.trim();
+    let trimmed = coda_core::path::normalizeDirectoryInput(rawPath);
     let Some(home) = std::env::home_dir() else {
-        return trimmed.to_owned();
+        return trimmed;
     };
     if trimmed == "~" {
         return home.to_string_lossy().into_owned();
@@ -1366,7 +1366,7 @@ pub(crate) fn expandTildeDirectory(rawPath: &str) -> String {
     {
         return home.join(rest).to_string_lossy().into_owned();
     }
-    trimmed.to_owned()
+    trimmed
 }
 
 /// 校验并规范化单个 Coda 绑定的外部文件夹工作区（对齐 `normalizeBotWorkspace`）。
@@ -1387,15 +1387,21 @@ pub(crate) fn normalizeBotWorkspace(
             "不能将文件系统根目录直接绑定为工作区，请选择具体文件夹",
         ));
     }
-    let canonicalHome = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    if resolved == canonicalHome {
+    let canonicalHome =
+        coda_core::path::canonicalizePath(home).unwrap_or_else(|_| home.to_path_buf());
+    if coda_core::path::isSameOrWithinPath(&canonicalHome, &resolved)
+        && coda_core::path::isSameOrWithinPath(&resolved, &canonicalHome)
+    {
         return Err(TurnError::bad(
             "不能绑定 ~/.coda 顶层目录，请选择具体工作文件夹",
         ));
     }
-    if let Ok(rel) = resolved.strip_prefix(&canonicalHome) {
+    if let Some(rel) = coda_core::path::stripLogicalPrefix(&canonicalHome, &resolved) {
         let sid = storeId(file);
-        if resolved == canonicalHome.join(&sid) {
+        let storeRoot = canonicalHome.join(&sid);
+        if coda_core::path::isSameOrWithinPath(&storeRoot, &resolved)
+            && coda_core::path::isSameOrWithinPath(&resolved, &storeRoot)
+        {
             return Ok(None);
         }
         let top = rel

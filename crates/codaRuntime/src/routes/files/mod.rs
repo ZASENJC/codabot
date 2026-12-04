@@ -116,7 +116,13 @@ impl Scope {
     /// `~/.coda` 由宿主级 `sessionClient` 持有，页面附件上传等写操作在同一进程内复用该身份；
     /// Work / Science 工程目录仍按请求头 `x-coda-lease` 校验单端独占租约。
     fn leaseFor<'a>(&'a self, root: &std::path::Path) -> Option<&'a str> {
-        if dunce::canonicalize(&self.bots).ok().as_deref() == Some(root) {
+        if coda_core::path::canonicalizePath(&self.bots)
+            .ok()
+            .is_some_and(|home| {
+                coda_core::path::isSameOrWithinPath(&home, root)
+                    && coda_core::path::isSameOrWithinPath(root, &home)
+            })
+        {
             Some(&self.botSessionClient)
         } else {
             self.lease.as_deref()

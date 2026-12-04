@@ -589,11 +589,19 @@ pub(crate) fn sameDirectory(actual: Option<&str>, expected: &str) -> bool {
     let Some(actual) = actual else {
         return false;
     };
-    if actual == expected {
+    let cleanActual = coda_core::path::normalizeDirectoryInput(actual);
+    let cleanExpected = coda_core::path::normalizeDirectoryInput(expected);
+    if cleanActual == cleanExpected {
         return true;
     }
-    match (dunce::canonicalize(actual), dunce::canonicalize(expected)) {
-        (Ok(a), Ok(b)) => a == b,
+    match (
+        coda_core::path::canonicalizePath(Path::new(&cleanActual)),
+        coda_core::path::canonicalizePath(Path::new(&cleanExpected)),
+    ) {
+        (Ok(a), Ok(b)) => {
+            coda_core::path::isSameOrWithinPath(&a, &b)
+                && coda_core::path::isSameOrWithinPath(&b, &a)
+        }
         _ => false,
     }
 }

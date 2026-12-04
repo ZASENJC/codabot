@@ -293,7 +293,7 @@ pub(crate) fn collectProtectedPaths(
         while !existing.try_exists()? {
             existing = existing.parent().context("保护路径无法解析")?;
         }
-        let real = dunce::canonicalize(existing)?.join(path.strip_prefix(existing)?);
+        let real = coda_core::path::canonicalizePath(existing)?.join(path.strip_prefix(existing)?);
         for p in [real, path] {
             let text = p.to_str().context("保护路径不是 UTF-8")?;
             expanded.insert(text.to_owned());

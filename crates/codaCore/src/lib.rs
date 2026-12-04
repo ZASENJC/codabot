@@ -24,6 +24,7 @@ pub mod offlineProviders;
 pub mod oidc;
 #[cfg(feature = "credentials")]
 pub mod origin;
+pub mod path;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "supervisor")]

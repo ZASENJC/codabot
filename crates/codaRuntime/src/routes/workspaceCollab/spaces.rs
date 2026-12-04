@@ -20,11 +20,18 @@ fn resolveCreateTargetDir(
     caller: &Caller,
     rawDir: &str,
 ) -> Result<PathBuf, Fail> {
-    let target = Path::new(rawDir);
+    let cleaned = coda_core::path::normalizeDirectoryInput(rawDir);
+    if coda_core::path::isWindowsPosixPath(&cleaned) {
+        return Err(TurnError::bad(
+            "Windows 下请点击「选择文件夹」从左侧 Linux 选择 WSL 目录，或填写 \\\\wsl.localhost\\<发行版>\\... 格式的完整路径",
+        )
+        .into());
+    }
+    let target = Path::new(&cleaned);
     if !target.is_absolute() {
         return Err(invalidField("directory"));
     }
-    avatarDirectoryGuard(&control.bots, caller, rawDir)?;
+    avatarDirectoryGuard(&control.bots, caller, &cleaned)?;
     let mut cur = target;
     while !cur.exists() {
         cur = cur
@@ -68,9 +75,9 @@ pub(super) async fn handle(
             ok(json!({ "workspace": workspace }))
         }
         Op::OpenLocal => {
-            let dirRaw = reqStr(input, "directory", 4096)?;
-            avatarDirectoryGuard(&control.bots, caller, dirRaw)?;
-            let canon = resolveWorkspace(&control.data, &control.bots, caller, dirRaw)?;
+            let dirRaw = coda_core::path::normalizeDirectoryInput(reqStr(input, "directory", 4096)?);
+            avatarDirectoryGuard(&control.bots, caller, &dirRaw)?;
+            let canon = resolveWorkspace(&control.data, &control.bots, caller, &dirRaw)?;
             let workspace = adapter.openLocalWorkspace(&canon).map_err(mapWorkError)?;
             ok(json!({ "workspace": workspace }))
         }

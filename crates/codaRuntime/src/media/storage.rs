@@ -493,7 +493,7 @@ pub async fn decodeMediaAsset(
 
 /// 解析工作区内安全路径（拒绝越界与软链接逃逸）。
 pub fn resolveSafePath(root: &Path, relative: &str, allowMissing: bool) -> Result<PathBuf, MediaFailure> {
-    let canonicalRoot = dunce::canonicalize(root)
+    let canonicalRoot = coda_core::path::canonicalizePath(root)
         .map_err(|_| MediaFailure::new(404, "工作目录不存在，请重新选择文件夹"))?;
     if relative.starts_with(['/', '\\']) || Path::new(relative).is_absolute() {
         return Err(MediaFailure::bad("文件路径无效"));
@@ -513,7 +513,8 @@ pub fn resolveSafePath(root: &Path, relative: &str, allowMissing: bool) -> Resul
         let next = current.join(part);
         match fs::symlink_metadata(&next) {
             Ok(_) => {
-                let real = dunce::canonicalize(&next).map_err(|_| MediaFailure::bad("文件路径无效"))?;
+                let real = coda_core::path::canonicalizePath(&next)
+                    .map_err(|_| MediaFailure::bad("文件路径无效"))?;
                 if !isWithin(&canonicalRoot, &real) {
                     return Err(MediaFailure::forbidden("路径越出工作区边界"));
                 }
@@ -539,12 +540,7 @@ pub fn resolveSafePath(root: &Path, relative: &str, allowMissing: bool) -> Resul
 }
 
 fn isWithin(root: &Path, path: &Path) -> bool {
-    if cfg!(windows) {
-        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        fold(path).starts_with(fold(root))
-    } else {
-        path.starts_with(root)
-    }
+    coda_core::path::isSameOrWithinPath(root, path)
 }
 
 pub fn writeAtomicFile(path: &Path, data: &[u8], exclusive: bool, mode: u32) -> Result<(), MediaFailure> {

@@ -98,7 +98,7 @@ pub struct CatalogSelection {
 fn readHomeFile(
     path: &std::path::Path,
 ) -> Result<((u64, u64), Vec<u8>), crate::storage::StorageError> {
-    use crate::storage::{ScopedFiles, StorageError, components, descend, directoryId};
+    use crate::storage::{ScopedFiles, StorageError, components, descend, directoryId, joinPartsToPath};
     use std::path::Component;
     if !path.is_absolute() {
         return Err(StorageError::Invalid);
@@ -122,8 +122,10 @@ fn readHomeFile(
     // 从卷根逐段 nofollow，目录身份与文件读取使用同一个新打开的目录句柄。
     let dir = descend(&root.dir, &parts)?;
     let id = directoryId(&dir)?;
+    let canonPath = Arc::from(joinPartsToPath(&root.canonPath, &parts));
     let scope = ScopedFiles {
         dir: Arc::new(dir),
+        canonPath,
         rootKey: root.rootKey.joinParts(&parts),
         lease: None,
         sessionQueueScope: None,

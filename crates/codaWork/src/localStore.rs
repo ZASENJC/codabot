@@ -76,7 +76,7 @@ fn ensureSafeDir(dir: &Path) -> WorkResult<PathBuf> {
     }
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if coda_core::path::isSymlinkMeta(&meta) {
                 return Err(WorkError::forbidden("拒绝访问符号链接目录"));
             }
             if !meta.is_dir() {
@@ -88,7 +88,7 @@ fn ensureSafeDir(dir: &Path) -> WorkResult<PathBuf> {
         }
         Err(err) => return Err(err.into()),
     }
-    Ok(dunce::canonicalize(dir)?)
+    Ok(coda_core::path::canonicalizePath(dir)?)
 }
 
 fn validateRelativeSafe(rel: &str) -> WorkResult<Vec<String>> {
@@ -107,7 +107,7 @@ fn validateRelativeSafe(rel: &str) -> WorkResult<Vec<String>> {
 
 fn checkNotSymlink(path: &Path) -> WorkResult<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
+        Ok(meta) if coda_core::path::isSymlinkMeta(&meta) => {
             Err(WorkError::forbidden("拒绝访问符号链接文件"))
         }
         Ok(_) => Ok(()),
@@ -149,13 +149,57 @@ fn readViaQueue(root: &Path, relPath: &str, limit: usize) -> WorkResult<Vec<u8>>
     Ok(scoped.read(relPath, limit)?)
 }
 
-fn openWorkspaceDb(root: &Path) -> WorkResult<Connection> {
+struct WorkspaceDbConn {
+    conn: Connection,
+    _guard: Option<coda_core::storage::WriteGuard>,
+}
+
+impl std::ops::Deref for WorkspaceDbConn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for WorkspaceDbConn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+fn openWorkspaceDb(root: &Path) -> WorkResult<WorkspaceDbConn> {
     let canonRoot = ensureSafeDir(root)?;
     let dbPath = canonRoot.join(dbFileName);
     checkNotSymlink(&dbPath)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    #[cfg(windows)]
+    if coda_core::path::isUncPath(&canonRoot) {
+        let dbKey = PathKey::resolve(&dbPath)?;
+        let guard = WriteQueue::global().acquireLocal(
+            &[dbKey],
+            LockKind::Write,
+            false,
+            None,
+            None,
+        )?;
+        let conn = Connection::open_with_flags_and_vfs(&dbPath, flags, "win32-longpath-none")?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = DELETE;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA foreign_keys = ON;
+            ",
+        )?;
+        applySchema(&conn)?;
+        return Ok(WorkspaceDbConn {
+            conn,
+            _guard: Some(guard),
+        });
+    }
     let conn = Connection::open_with_flags(&dbPath, flags)?;
     conn.execute_batch(
         "
@@ -166,7 +210,7 @@ fn openWorkspaceDb(root: &Path) -> WorkResult<Connection> {
         ",
     )?;
     applySchema(&conn)?;
-    Ok(conn)
+    Ok(WorkspaceDbConn { conn, _guard: None })
 }
 
 fn seedDefaultRows(conn: &mut Connection, workspaceId: &str) -> WorkResult<()> {
@@ -609,7 +653,7 @@ impl LocalWorkspaceStore {
         &self.manifest
     }
 
-    fn conn(&self) -> WorkResult<Connection> {
+    fn conn(&self) -> WorkResult<WorkspaceDbConn> {
         openWorkspaceDb(&self.root)
     }
 
@@ -661,6 +705,10 @@ impl LocalWorkspaceStore {
 
     pub fn listSpaces(&self) -> WorkResult<Vec<SpaceRecord>> {
         let conn = self.conn()?;
+        Self::listSpacesFromConn(&conn)
+    }
+
+    fn listSpacesFromConn(conn: &Connection) -> WorkResult<Vec<SpaceRecord>> {
         let mut stmt = conn.prepare(
             "SELECT id, name, kind, description, sortOrder, createdAt FROM spaces ORDER BY sortOrder ASC, createdAt ASC",
         )?;
@@ -795,6 +843,14 @@ impl LocalWorkspaceStore {
         docType: Option<&str>,
     ) -> WorkResult<Vec<DocumentRecord>> {
         let conn = self.conn()?;
+        Self::listDocsFromConn(&conn, spaceId, docType)
+    }
+
+    fn listDocsFromConn(
+        conn: &Connection,
+        spaceId: Option<&str>,
+        docType: Option<&str>,
+    ) -> WorkResult<Vec<DocumentRecord>> {
         let mut sql = String::from(
             "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt FROM documents WHERE deletedAt IS NULL",
         );
@@ -1226,6 +1282,14 @@ impl LocalWorkspaceStore {
         status: Option<&str>,
     ) -> WorkResult<Vec<KbProposalRecord>> {
         let conn = self.conn()?;
+        Self::kbListProposalsFromConn(&conn, spaceId, status)
+    }
+
+    fn kbListProposalsFromConn(
+        conn: &Connection,
+        spaceId: Option<&str>,
+        status: Option<&str>,
+    ) -> WorkResult<Vec<KbProposalRecord>> {
         let mut sql = String::from(
             "SELECT id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE 1=1",
         );
@@ -1510,6 +1574,16 @@ impl LocalWorkspaceStore {
         tag: Option<&str>,
     ) -> WorkResult<Vec<TodoRecord>> {
         let conn = self.conn()?;
+        Self::listTodosFromConn(&conn, spaceId, status, assigneeId, tag)
+    }
+
+    fn listTodosFromConn(
+        conn: &Connection,
+        spaceId: Option<&str>,
+        status: Option<&str>,
+        assigneeId: Option<&str>,
+        tag: Option<&str>,
+    ) -> WorkResult<Vec<TodoRecord>> {
         let mut sql = String::from(
             "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE 1=1",
         );
@@ -1741,6 +1815,13 @@ impl LocalWorkspaceStore {
 
     pub fn listSurveys(&self, spaceId: Option<&str>) -> WorkResult<Vec<SurveyRecord>> {
         let conn = self.conn()?;
+        Self::listSurveysFromConn(&conn, spaceId)
+    }
+
+    fn listSurveysFromConn(
+        conn: &Connection,
+        spaceId: Option<&str>,
+    ) -> WorkResult<Vec<SurveyRecord>> {
         let mut sql = String::from(
             "SELECT id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt FROM surveys",
         );
@@ -2176,8 +2257,8 @@ impl LocalWorkspaceStore {
 
     pub fn exportSnapshot(&self) -> WorkResult<WorkspaceExportSnapshot> {
         let conn = self.conn()?;
-        let spaces = self.listSpaces()?;
-        let documents = self.listDocs(None, None)?;
+        let spaces = Self::listSpacesFromConn(&conn)?;
+        let documents = Self::listDocsFromConn(&conn, None, None)?;
 
         let mut revStmt = conn.prepare(
             "SELECT id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt FROM docRevisions ORDER BY createdAt ASC",
@@ -2198,9 +2279,9 @@ impl LocalWorkspaceStore {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let kbProposals = self.kbListProposals(None, None)?;
-        let todos = self.listTodos(None, None, None, None)?;
-        let surveys = self.listSurveys(None)?;
+        let kbProposals = Self::kbListProposalsFromConn(&conn, None, None)?;
+        let todos = Self::listTodosFromConn(&conn, None, None, None, None)?;
+        let surveys = Self::listSurveysFromConn(&conn, None)?;
 
         let mut respStmt = conn.prepare(
             "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, isInvalid, submittedAt FROM surveyResponses ORDER BY submittedAt ASC",

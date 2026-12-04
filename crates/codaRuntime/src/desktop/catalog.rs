@@ -226,9 +226,12 @@ async fn assemble(
     let _ = roots.review(&home, &cwd, store.is_some())?;
     let claims = roots.claims(input.file.as_deref())?;
     if let Some(file) = input.file.as_deref() {
+        let canonWorkspace = coda_core::path::canonicalizePath(&workspace)?;
+        let canonBots = coda_core::path::canonicalizePath(&roots.bots)?;
         ensure!(
             store.as_deref() == Some(crate::desktop::reads::storeId(file).as_str())
-                && dunce::canonicalize(&workspace)? == dunce::canonicalize(&roots.bots)?,
+                && coda_core::path::isSameOrWithinPath(&canonBots, &canonWorkspace)
+                && coda_core::path::isSameOrWithinPath(&canonWorkspace, &canonBots),
             "Bot 文件授权与登记身份不符"
         );
     }
@@ -237,8 +240,11 @@ async fn assemble(
             .workspace
             .as_deref()
             .context("Bot 的目录绑定已撤销")?;
+        let canonReg = coda_core::path::canonicalizePath(std::path::Path::new(registered))?;
+        let canonBound = coda_core::path::canonicalizePath(bound)?;
         ensure!(
-            dunce::canonicalize(registered)? == dunce::canonicalize(bound)?,
+            coda_core::path::isSameOrWithinPath(&canonBound, &canonReg)
+                && coda_core::path::isSameOrWithinPath(&canonReg, &canonBound),
             "Bot 的目录绑定已变更"
         );
     }
@@ -647,7 +653,8 @@ async fn assemble(
             && let Some(selfStoreId) = store.clone()
             && let Some(resolveDir) = input.resolveDirectory.clone()
         {
-            let botsHome = dunce::canonicalize(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
+            let botsHome =
+                coda_core::path::canonicalizePath(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
             let roomFileOpt = collab
                 .get("room")
                 .filter(|r| r.is_object() && r["direct"] != true)

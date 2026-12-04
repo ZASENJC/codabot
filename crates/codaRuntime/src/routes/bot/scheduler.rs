@@ -472,10 +472,10 @@ fn pruneDirOlderThan(dir: &Path, rootReal: &Path, cutoffMs: u128, removeSelf: bo
     if isSymlinkMeta(&meta) || !meta.is_dir() {
         return false;
     }
-    let Ok(realDir) = dunce::canonicalize(dir) else {
+    let Ok(realDir) = coda_core::path::canonicalizePath(dir) else {
         return false;
     };
-    if !realDir.starts_with(rootReal) {
+    if !coda_core::path::isSameOrWithinPath(rootReal, &realDir) {
         return false;
     }
     let Ok(entries) = fs::read_dir(&realDir) else {
@@ -524,7 +524,7 @@ fn pruneDirOlderThan(dir: &Path, rootReal: &Path, cutoffMs: u128, removeSelf: bo
 
 /// 24 小时滚动清理 `~/.coda/tmp` 与各 `cd-<uuid>/tmp`（拒绝跟随符号链接）。
 pub(crate) fn cleanExpiredBotTmp(home: &Path) {
-    let Ok(realHome) = dunce::canonicalize(home) else {
+    let Ok(realHome) = coda_core::path::canonicalizePath(home) else {
         return;
     };
     let nowMs = SystemTime::now()
@@ -545,8 +545,8 @@ pub(crate) fn cleanExpiredBotTmp(home: &Path) {
         }
     }
     for dir in targets {
-        if let Ok(realTarget) = dunce::canonicalize(&dir)
-            && realTarget.starts_with(&realHome)
+        if let Ok(realTarget) = coda_core::path::canonicalizePath(&dir)
+            && coda_core::path::isSameOrWithinPath(&realHome, &realTarget)
         {
             let _ = pruneDirOlderThan(&realTarget, &realTarget, cutoffMs, false);
         }

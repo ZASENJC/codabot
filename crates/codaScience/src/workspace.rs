@@ -242,7 +242,7 @@ pub fn resolveExistingDirectory(dir: &Path) -> ScienceResult<PathBuf> {
         return Err(ScienceError::bad("工作区路径包含非法空字符"));
     }
     rejectLink(dir)?;
-    let canon = dunce::canonicalize(dir).map_err(|err| match err.kind() {
+    let canon = coda_core::path::canonicalizePath(dir).map_err(|err| match err.kind() {
         io::ErrorKind::NotFound => ScienceError::notFound("工作区目录不存在"),
         io::ErrorKind::PermissionDenied => ScienceError::forbidden("没有权限访问工作区目录"),
         _ => ScienceError::from(err),
@@ -1111,7 +1111,7 @@ pub fn registerScienceProject(
         if item.directory == dirStr {
             return false;
         }
-        dunce::canonicalize(&item.directory)
+        coda_core::path::canonicalizePath(Path::new(&item.directory))
             .map(|p| p != canonDir)
             .unwrap_or(true)
     });
@@ -1210,7 +1210,7 @@ pub fn listScienceProjects(
 
 pub fn removeScienceProject(dataRoot: &Path, directory: &Path) -> ScienceResult<bool> {
     let rawDir = directory.to_string_lossy().into_owned();
-    let canonDir = dunce::canonicalize(directory).ok();
+    let canonDir = coda_core::path::canonicalizePath(directory).ok();
     let mut ledger: KnownScienceProjectsLedger =
         readDataRootJson(dataRoot, "science/projects.json")?.unwrap_or(KnownScienceProjectsLedger {
             formatVersion: 1,
@@ -1225,7 +1225,7 @@ pub fn removeScienceProject(dataRoot: &Path, directory: &Path) -> ScienceResult<
             if Path::new(&item.directory) == canon {
                 return false;
             }
-            if dunce::canonicalize(&item.directory).ok().as_ref() == Some(canon) {
+            if coda_core::path::canonicalizePath(Path::new(&item.directory)).ok().as_ref() == Some(canon) {
                 return false;
             }
         }

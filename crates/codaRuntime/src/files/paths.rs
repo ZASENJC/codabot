@@ -28,7 +28,7 @@ impl Root {
         if !path.is_absolute() {
             return Err("工作区需要绝对路径".into());
         }
-        let path = dunce::canonicalize(path).map_err(error)?;
+        let path = coda_core::path::canonicalizePath(path).map_err(error)?;
         let scope = Leases::open(&path, client)
             .and_then(|l| l.scope(""))
             .map_err(error)?;
@@ -122,13 +122,13 @@ fn native(input: &str, userHome: Option<&Path>) -> FileResult<PathBuf> {
 }
 
 fn relative(root: &Path, path: &Path) -> Option<PathBuf> {
-    // 授权目录与输入可能分别使用普通盘符和 Windows verbatim 前缀。
-    let root = dunce::simplified(root);
-    let path = dunce::simplified(path);
+    if cfg!(windows) {
+        return coda_core::path::stripLogicalPrefix(root, path);
+    }
     if let Ok(suffix) = path.strip_prefix(root) {
         return Some(suffix.to_owned());
     }
-    if !cfg!(any(windows, target_os = "macos")) {
+    if !cfg!(target_os = "macos") {
         return None;
     }
     let mut parts = path.components();

@@ -20,7 +20,14 @@ const treeDenied: &str = "共享连接不能整体复制、移动或删除 Coda 
 const internalNames: &[&str] = &[".agent", ".coda.json", "bots.json", "skill"];
 
 fn folded(path: &Path) -> PathBuf {
-    PathBuf::from(path.to_string_lossy().to_lowercase())
+    let simplified = coda_core::path::simplifyPath(path);
+    let text = simplified.to_string_lossy().to_lowercase();
+    if cfg!(windows)
+        && let Some(rest) = text.strip_prefix(r"\\wsl$\")
+    {
+        return PathBuf::from(format!(r"\\wsl.localhost\{rest}"));
+    }
+    PathBuf::from(text)
 }
 
 /// `cd-<uuid>`：39 个字符，后 36 个只含十六进制与连字符。
@@ -70,7 +77,7 @@ pub(super) fn check(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result
     let Some(Value::String(requested)) = input.get("directory") else {
         return Ok(());
     };
-    let home = match dunce::canonicalize(&scope.bots) {
+    let home = match coda_core::path::canonicalizePath(&scope.bots) {
         Ok(home) => home,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(ioFail(error)),
@@ -80,7 +87,7 @@ pub(super) fn check(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result
 
     // 头像目录作为工作目录时只放行读文件与列目录；工作目录在别处时，另按下面的写入目标判断。
     if Path::new(requested).is_absolute() && !matches!(op, Op::FileRead | Op::FileList) {
-        match dunce::canonicalize(requested) {
+        match coda_core::path::canonicalizePath(Path::new(requested)) {
             Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
             Ok(_) => {}
             Err(error)
@@ -177,7 +184,7 @@ pub(in crate::routes) fn checkMusic(
     let Some(Value::String(requested)) = input.get("directory") else {
         return Ok(());
     };
-    let home = match dunce::canonicalize(bots) {
+    let home = match coda_core::path::canonicalizePath(bots) {
         Ok(home) => home,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(ioFail(error)),
@@ -185,7 +192,7 @@ pub(in crate::routes) fn checkMusic(
     let root = folded(&home);
     let avatars = root.join("assets").join("avatars");
     if Path::new(requested).is_absolute() {
-        match dunce::canonicalize(requested) {
+        match coda_core::path::canonicalizePath(Path::new(requested)) {
             Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
             Ok(_) => {}
             Err(error)
@@ -239,7 +246,7 @@ pub(in crate::routes) fn checkAiOrMedia(
     let Some(Value::String(requested)) = input.get("directory") else {
         return Ok(());
     };
-    let home = match dunce::canonicalize(bots) {
+    let home = match coda_core::path::canonicalizePath(bots) {
         Ok(home) => home,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(ioFail(error)),
@@ -247,7 +254,7 @@ pub(in crate::routes) fn checkAiOrMedia(
     let root = folded(&home);
     let avatars = root.join("assets").join("avatars");
     if Path::new(requested).is_absolute() {
-        match dunce::canonicalize(requested) {
+        match coda_core::path::canonicalizePath(Path::new(requested)) {
             Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
             Ok(_) => {}
             Err(error)

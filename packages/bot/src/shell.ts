@@ -67,26 +67,85 @@ function normalizeWorkspacePrefix(workspace?: string): string | undefined {
   return cleaned || undefined;
 }
 
+function normalizeWslUnc(prefix: string): string {
+  return prefix.replace(/^\/\/wsl\$\//i, "//wsl.localhost/");
+}
+
+function wslLinuxWorkspacePrefix(workspace?: string): string | undefined {
+  const cleaned = normalizeWorkspacePrefix(workspace);
+  if (!cleaned) return undefined;
+  const match = /^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)?$/i.exec(cleaned);
+  if (!match) return undefined;
+  return match[1] || "/";
+}
+
 function isInsideBoundWorkspace(rawPath: string, workspace?: string): boolean {
-  const prefix = normalizeWorkspacePrefix(workspace);
-  if (!prefix) return false;
-  const value = rawPath.replace(/^(?:--\w[\w-]*=|-\w)/, "").replaceAll("\\", "/");
+  const rawPrefix = normalizeWorkspacePrefix(workspace);
+  if (!rawPrefix) return false;
+  const prefix = normalizeWslUnc(rawPrefix);
+  let value = rawPath.replace(/^(?:--\w[\w-]*=|-\w)/, "").replaceAll("\\", "/");
+  if (value.length > 1) value = value.replace(/\/+$/, "");
   if (!value || value.includes("~") || /(?:^|\/)\.\.(?:\/|$)/.test(value)) return false;
-  const caseInsensitive = /^[a-z]:\//i.test(prefix);
-  const normalizedValue = caseInsensitive ? value.toLowerCase() : value;
-  const normalizedPrefix = caseInsensitive ? prefix.toLowerCase() : prefix;
-  return normalizedValue === normalizedPrefix || normalizedValue.startsWith(`${normalizedPrefix}/`);
+
+  const isWindowsOrUnc = /^[a-z]:\//i.test(prefix) || prefix.startsWith("//");
+  if (isWindowsOrUnc) {
+    const normalizedValue = normalizeWslUnc(value).toLowerCase();
+    const normalizedPrefix = prefix.toLowerCase();
+    if (normalizedValue === normalizedPrefix || normalizedValue.startsWith(`${normalizedPrefix}/`)) {
+      return true;
+    }
+  } else if (value === prefix || value.startsWith(`${prefix}/`)) {
+    return true;
+  }
+
+  const wslLinux = wslLinuxWorkspacePrefix(workspace);
+  if (wslLinux && wslLinux !== "/" && (value === wslLinux || value.startsWith(`${wslLinux}/`))) {
+    return true;
+  }
+  return false;
+}
+
+function applyMaskPattern(
+  input: string,
+  patternBody: string,
+  caseInsensitive: boolean,
+  acceptSlashOrBackslash: boolean,
+): string {
+  const flags = caseInsensitive ? "gi" : "g";
+  const sepPattern = acceptSlashOrBackslash
+    ? String.raw`(?:[/\\][^\s|;&<>()'"` + "`" + String.raw`]*)?`
+    : String.raw`(?:\/[^\s|;&<>()'"` + "`" + String.raw`]*)?`;
+  const pattern = new RegExp(
+    String.raw`(^|[\s=])(${patternBody}${sepPattern})(?=[\s|;&<>)]|$)`,
+    flags,
+  );
+  return input.replace(pattern, (full, lead: string, candidate: string) =>
+    /(?:^|[\\/])\.\.(?:[\\/]|$)|[~`$%]/.test(candidate) ? full : `${lead}workspaceTarget`,
+  );
 }
 
 function maskBoundWorkspacePaths(text: string, workspace?: string): string {
   const prefix = normalizeWorkspacePrefix(workspace);
   if (!prefix) return text;
-  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const flags = /^[a-z]:\//i.test(prefix) ? "gi" : "g";
-  const pattern = new RegExp(String.raw`(^|[\s=])(${escaped}(?:\/[^\s|;&<>()'"` + "`" + String.raw`]*)?)(?=[\s|;&<>)]|$)`, flags);
-  return text.replace(pattern, (full, lead: string, candidate: string) =>
-    /(?:^|\/)\.\.(?:\/|$)|[~`$%]/.test(candidate) ? full : `${lead}workspaceTarget`,
-  );
+  const isWindowsOrUnc = /^[a-z]:\//i.test(prefix) || prefix.startsWith("//");
+  const wslMatch = /^\/\/(?:wsl\.localhost|wsl\$)\/(.+)$/i.exec(prefix);
+  const patternBody = wslMatch
+    ? String.raw`[/\\][/\\](?:wsl\.localhost|wsl\$)[/\\]${wslMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("/", "[/\\\\]")}`
+    : isWindowsOrUnc
+      ? prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("/", "[/\\\\]")
+      : prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  let out = applyMaskPattern(text, patternBody, isWindowsOrUnc, isWindowsOrUnc);
+  const wslLinux = wslLinuxWorkspacePrefix(workspace);
+  if (wslLinux && wslLinux !== "/") {
+    out = applyMaskPattern(
+      out,
+      wslLinux.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      false,
+      false,
+    );
+  }
+  return out;
 }
 
 function outside(arg: Word, workspace?: string) {
@@ -177,30 +236,40 @@ export function remoteHosts(command: string): string[] | undefined {
 const normalized = (command: string) => command.replace(/["'\\]/g, "");
 // 反斜杠既是转义也是 Windows 路径分隔符：两种读法都匹配，C:\Users\me 才不会被读成 C:Usersme。
 // 第二种读法只把后面紧跟路径字符的反斜杠换成 /，\; 与空格前的转义照旧去掉。
-const readings = (command: string) => [normalized(command), command.replace(/["']/g, "").replace(/\\+(?=[\w.*~$%{-])/g, "/").replace(/(?<=[a-z]:)\\+/gi, "/").replace(/\\/g, "")];
+const readings = (command: string) => [
+  normalized(command),
+  command
+    .replace(/["']/g, "")
+    .replace(/(^|[\s=;|&\(<>\n])\\{2,}(?=[a-z0-9])/gi, "$1//")
+    .replace(/\\+(?=[\w.*~$%{-])/g, "/")
+    .replace(/(?<=[a-z]:)\\+/gi, "/")
+    .replace(/\\/g, ""),
+];
 
 const deletionCommands = new Set(["rm", "rmdir", "unlink", "shred", "srm", "trash", "rd", "del", "erase", "remove-item", "ri"]);
 const deletionSyntax = /\b(rm|rmdir|unlink|shred|srm|trash|rd|del|erase|remove-item|ri)(\.exe)?\b|\bfind\b[^;|\n]*\s-delete\b/i;
 const personalDirectories = /^(desktop|documents|downloads|pictures|music|videos|library|appdata)$/i;
 
 function cleanDeletionPath(path: string): string {
-  // Git Bash、WSL 与 Cygwin 的盘符挂载写法统一为 C:/，和宿主给出的主目录比较。
+  // Git Bash、WSL 与 Cygwin 的盘符挂载写法统一为 C:/，并保留 UNC 双斜杠前缀以便和宿主主目录/WSL 路径比较。
   path = path.replaceAll("\\", "/").replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?=\/|$)/i, "$1:");
   const parts: string[] = [];
-  for (const part of path.replaceAll("\\", "/").split("/")) {
+  for (const part of path.split("/")) {
     if (!part || part === ".") continue;
     if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
     else parts.push(part);
   }
-  return `${path.startsWith("/") ? "/" : ""}${parts.join("/")}`;
+  const prefix = path.startsWith("//") ? "//" : path.startsWith("/") ? "/" : "";
+  return `${prefix}${parts.join("/")}`.replace(/^\/\/wsl\$(?=\/|$)/i, "//wsl.localhost");
 }
 
 function protectedDeletionTarget(raw: string, home?: string): boolean {
   // 只去掉末尾的通配段，不把 ~/project/*.tmp 当成删除整个主目录。
   const path = cleanDeletionPath(raw).replace(/\/(?:\*|\*\.\*|\.[*?])$/, "").replace(/\/$/, "").toLowerCase();
-  if (!path || /^~[^/]*$/.test(path) || /^[a-z]:$/.test(path) || /^\/(?:mnt\/|cygdrive\/)?[a-z]$/.test(path)) return true;
-  if (/^\/(users|home)(?:\/[^/]+)?$/.test(path) || /^[a-z]:\/users(?:\/[^/]+)?$/.test(path)) return true;
-  const match = path.match(/^(?:~[^/]*|\/(?:users|home)\/[^/]+|[a-z]:\/users\/[^/]+)\/([^/]+)$/);
+  const effectivePath = path.replace(/^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+/, "");
+  if (!path || !effectivePath || /^~[^/]*$/.test(path) || /^[a-z]:$/.test(path) || /^\/(?:mnt\/|cygdrive\/)?[a-z]$/.test(path)) return true;
+  if (/^\/(users|home)(?:\/[^/]+)?$/.test(effectivePath) || /^[a-z]:\/users(?:\/[^/]+)?$/.test(path)) return true;
+  const match = effectivePath.match(/^(?:~[^/]*|\/(?:users|home)\/[^/]+|[a-z]:\/users\/[^/]+)\/([^/]+)$/);
   if (match && personalDirectories.test(match[1]!)) return true;
   const actualHome = home && cleanDeletionPath(home).replace(/\/$/, "").toLowerCase();
   return Boolean(actualHome && (path === actualHome || (path.startsWith(`${actualHome}/`) && personalDirectories.test(path.slice(actualHome.length + 1)))));

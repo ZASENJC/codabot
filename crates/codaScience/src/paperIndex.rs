@@ -6,6 +6,9 @@ use crate::{
     },
 };
 use async_trait::async_trait;
+#[cfg(windows)]
+use coda_core::storage::{LockKind, PathKey, WriteQueue};
+use coda_core::storage::WriteGuard;
 use icu_normalizer::ComposingNormalizer;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -195,7 +198,26 @@ fn buildSchemaSql() -> &'static str {
     "
 }
 
-fn openIndexDb(workspace: &Path) -> ScienceResult<(Connection, bool)> {
+struct IndexDbConn {
+    conn: Connection,
+    _guard: Option<WriteGuard>,
+}
+
+impl std::ops::Deref for IndexDbConn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for IndexDbConn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+fn openIndexDb(workspace: &Path) -> ScienceResult<(IndexDbConn, bool)> {
     let root = resolveExistingDirectory(workspace)?;
     let codaDir = root.join(".coda");
     let scienceDir = codaDir.join("science");
@@ -218,12 +240,42 @@ fn openIndexDb(workspace: &Path) -> ScienceResult<(Connection, bool)> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db = Connection::open_with_flags(&dbPath, flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(ScienceError::internal("科研索引库无法启用 WAL 模式"));
-    }
+    #[cfg(windows)]
+    let (mut db, guard) = if coda_core::path::isUncPath(&root) {
+        let dbKey = PathKey::resolve(&dbPath)?;
+        let guard = WriteQueue::global().acquireLocal(
+            &[dbKey],
+            LockKind::Write,
+            false,
+            None,
+            None,
+        )?;
+        let db = Connection::open_with_flags_and_vfs(&dbPath, flags, "win32-longpath-none")?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mode: String = db.query_row("pragma journal_mode = delete", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") && !mode.eq_ignore_ascii_case("wal") {
+            return Err(ScienceError::internal("科研索引库无法设置日志模式"));
+        }
+        (db, Some(guard))
+    } else {
+        let db = Connection::open_with_flags(&dbPath, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(ScienceError::internal("科研索引库无法启用 WAL 模式"));
+        }
+        (db, None)
+    };
+    #[cfg(not(windows))]
+    let (mut db, guard) = {
+        let db = Connection::open_with_flags(&dbPath, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(ScienceError::internal("科研索引库无法启用 WAL 模式"));
+        }
+        (db, None)
+    };
 
     let mut rebuilt = false;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -264,7 +316,7 @@ fn openIndexDb(workspace: &Path) -> ScienceResult<(Connection, bool)> {
         tx.execute_batch(buildSchemaSql())?;
     }
     tx.commit()?;
-    Ok((db, rebuilt))
+    Ok((IndexDbConn { conn: db, _guard: guard }, rebuilt))
 }
 
 struct WorkspaceSourceFile {

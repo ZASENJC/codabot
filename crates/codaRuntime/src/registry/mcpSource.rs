@@ -103,10 +103,11 @@ fn matchedConnectionLease(conn: Option<&ConnectionSnapshot>, canon: &Path) -> Op
         .state
         .directory
         .as_deref()
-        .and_then(|d| dunce::canonicalize(d).ok())?;
-    (connDir == canon)
-        .then(|| conn.leaseClient.clone())
-        .flatten()
+        .and_then(|d| coda_core::path::canonicalizePath(Path::new(d)).ok())?;
+    (coda_core::path::isSameOrWithinPath(&connDir, canon)
+        && coda_core::path::isSameOrWithinPath(canon, &connDir))
+    .then(|| conn.leaseClient.clone())
+    .flatten()
 }
 
 impl NativeMcpSource {

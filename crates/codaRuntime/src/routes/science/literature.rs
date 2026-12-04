@@ -134,7 +134,8 @@ fn validateExternalPdfPath(rawPath: &str) -> Result<PathBuf, Fail> {
     if isSymlinkMeta(&meta) || !meta.is_file() {
         return Err(TurnError::forbidden("PDF 文件不能是符号链接").into());
     }
-    dunce::canonicalize(p).map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "PDF 文件不存在").into())
+    coda_core::path::canonicalizePath(p)
+        .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "PDF 文件不存在").into())
 }
 
 pub(super) async fn feed(

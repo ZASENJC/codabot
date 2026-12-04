@@ -352,9 +352,11 @@ pub fn convertHistoryFile(
     if !dirMeta.is_dir() || dirMeta.file_type().is_symlink() {
         return Err(KernelError("ELOOP"));
     }
-    let canonicalDir = dunce::canonicalize(&sessionDir)
+    let canonicalDir = coda_core::path::canonicalizePath(&sessionDir)
         .map_err(|e| KernelError(coda_core::storage::StorageError::from(e).code()))?;
-    if canonicalDir != sessionDir {
+    if !coda_core::path::isSameOrWithinPath(&sessionDir, &canonicalDir)
+        || !coda_core::path::isSameOrWithinPath(&canonicalDir, &sessionDir)
+    {
         return Err(KernelError("ELOOP"));
     }
 

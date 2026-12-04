@@ -123,8 +123,8 @@ impl WorkspaceAdapter {
             .dataRoot
             .join("workspaceCache")
             .join(workspaceId);
-        let resolvedDir = dunce::canonicalize(&rawDir).unwrap_or_else(|_| {
-            dunce::canonicalize(&self.dataRoot)
+        let resolvedDir = coda_core::path::canonicalizePath(&rawDir).unwrap_or_else(|_| {
+            coda_core::path::canonicalizePath(&self.dataRoot)
                 .unwrap_or_else(|_| self.dataRoot.clone())
                 .join("workspaceCache")
                 .join(workspaceId)

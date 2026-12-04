@@ -565,15 +565,16 @@ pub(super) async fn handle(
             })?;
             let directory = match selected {
                 Some(path) => {
-                    let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(path))
-                        .await
-                        .map_err(|_| super::unavailable())?
-                        .map_err(|_| {
-                            TurnError::new(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "无法打开本机文件夹选择器，请重试",
-                            )
-                        })?;
+                    let canonical =
+                        tokio::task::spawn_blocking(move || coda_core::path::canonicalizePath(&path))
+                            .await
+                            .map_err(|_| super::unavailable())?
+                            .map_err(|_| {
+                                TurnError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "无法打开本机文件夹选择器，请重试",
+                                )
+                            })?;
                     Some(canonical.to_string_lossy().into_owned())
                 }
                 None => None,
@@ -767,15 +768,16 @@ pub(super) async fn handle(
             })?;
             let directory = match selected {
                 Some(path) => {
-                    let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(path))
-                        .await
-                        .map_err(|_| super::unavailable())?
-                        .map_err(|_| {
-                            TurnError::new(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "无法打开本机文件夹选择器，请重试",
-                            )
-                        })?;
+                    let canonical =
+                        tokio::task::spawn_blocking(move || coda_core::path::canonicalizePath(&path))
+                            .await
+                            .map_err(|_| super::unavailable())?
+                            .map_err(|_| {
+                                TurnError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "无法打开本机文件夹选择器，请重试",
+                                )
+                            })?;
                     Some(canonical.to_string_lossy().into_owned())
                 }
                 None => None,

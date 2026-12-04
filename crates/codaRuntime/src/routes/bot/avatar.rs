@@ -398,8 +398,14 @@ fn ensureSafeSubdirectory(
         })?);
     }
     let m = meta.unwrap();
-    let realTarget = dunce::canonicalize(&target).ok();
-    if !m.is_dir() || isSymlinkMeta(&m) || realTarget.as_deref() != Some(target.as_path()) {
+    let realTarget = coda_core::path::canonicalizePath(&target).ok();
+    if !m.is_dir()
+        || isSymlinkMeta(&m)
+        || !realTarget.as_deref().is_some_and(|real| {
+            coda_core::path::isSameOrWithinPath(real, &target)
+                && coda_core::path::isSameOrWithinPath(&target, real)
+        })
+    {
         if create {
             return Err(TurnError::forbidden("不能通过符号链接访问头像目录"));
         }
@@ -441,7 +447,7 @@ pub(crate) fn writePreparedBotAvatar(
     home: &Path,
     prepared: &PreparedBotAvatar,
 ) -> Result<(), TurnError> {
-    let realHome = dunce::canonicalize(home)
+    let realHome = coda_core::path::canonicalizePath(home)
         .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let avatarsDir = resolveSafeAvatarsDir(&realHome, true)?
         .ok_or_else(|| TurnError::forbidden("不能通过符号链接访问头像目录"))?;
@@ -465,7 +471,7 @@ fn isAvatarFileName(name: &str) -> bool {
 
 /// 清理 `~/.coda/assets/avatars` 下已不被任何 Coda 引用的内容寻址头像文件。
 pub(crate) fn pruneUnusedBotAvatars(home: &Path, registry: &BotRegistry) -> Result<(), TurnError> {
-    let realHome = match dunce::canonicalize(home) {
+    let realHome = match coda_core::path::canonicalizePath(home) {
         Ok(p) => p,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -583,18 +589,7 @@ pub(crate) fn saveBotAvatarValue(
 }
 
 fn relativeWithinRoot(root: &Path, target: &Path) -> Option<PathBuf> {
-    if let Ok(rel) = target.strip_prefix(root) {
-        return Some(rel.to_path_buf());
-    }
-    #[cfg(windows)]
-    {
-        let rootLower = root.to_string_lossy().to_lowercase();
-        let targetLower = target.to_string_lossy().to_lowercase();
-        if let Ok(rel) = Path::new(&targetLower).strip_prefix(Path::new(&rootLower)) {
-            return Some(rel.to_path_buf());
-        }
-    }
-    None
+    coda_core::path::stripLogicalPrefix(root, target)
 }
 
 fn resolveWithinSafe(root: &Path, rel: &Path) -> Result<PathBuf, TurnError> {
@@ -608,7 +603,7 @@ fn resolveWithinSafe(root: &Path, rel: &Path) -> Result<PathBuf, TurnError> {
             }
         }
     }
-    let realTarget = match dunce::canonicalize(&joined) {
+    let realTarget = match coda_core::path::canonicalizePath(&joined) {
         Ok(p) => p,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(joined),
         Err(e) => return Err(TurnError::bad(&format!("无法解析文件路径：{e}"))),
@@ -624,7 +619,7 @@ fn assertNotProtectedBotFile(
     targetPath: &Path,
     label: &str,
 ) -> Result<(), TurnError> {
-    let realTarget = dunce::canonicalize(targetPath)
+    let realTarget = coda_core::path::canonicalizePath(targetPath)
         .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, format!("找不到{label}文件")))?;
     let Some(rel) = relativeWithinRoot(realHome, &realTarget) else {
         return Ok(());
@@ -652,14 +647,18 @@ pub(crate) fn resolveBotInputFile(
     maxBytes: usize,
     maxLabel: &str,
 ) -> Result<(PathBuf, Vec<u8>), TurnError> {
-    let realHome = dunce::canonicalize(home)
+    let realHome = coda_core::path::canonicalizePath(home)
         .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let realWorkspace = workspace.and_then(|w| dunce::canonicalize(w).ok());
+    let realWorkspace = workspace.and_then(|w| {
+        let cleaned = coda_core::path::normalizeDirectoryInput(w);
+        coda_core::path::canonicalizePath(Path::new(&cleaned)).ok()
+    });
     let trimmed = expandTildeDirectory(rawPath);
     let candidatePath = Path::new(&trimmed);
 
     let resolvedPath = if candidatePath.is_absolute() {
-        let absTarget = dunce::canonicalize(candidatePath).unwrap_or_else(|_| candidatePath.to_path_buf());
+        let absTarget = coda_core::path::canonicalizePath(candidatePath)
+            .unwrap_or_else(|_| candidatePath.to_path_buf());
         if let Some(ws) = &realWorkspace
             && let Some(wsRel) = relativeWithinRoot(ws, &absTarget)
         {
@@ -698,7 +697,7 @@ pub(crate) fn resolveBotInputFile(
         if found.is_none()
             && !isHomeRelative
             && let Some(sid) = storeId
-            && let Ok(storeRoot) = dunce::canonicalize(realHome.join(sid))
+            && let Ok(storeRoot) = coda_core::path::canonicalizePath(&realHome.join(sid))
             && let Ok(cand) = resolveWithinSafe(&storeRoot, relPath)
             && fs::metadata(&cand).is_ok_and(|m| m.is_file())
         {

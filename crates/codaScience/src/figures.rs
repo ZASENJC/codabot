@@ -267,18 +267,22 @@ fn nextFigureVersionNumber(figDir: &Path, existing: Option<&FigureManifest>) -> 
 }
 
 fn isInsideDir(candidate: &Path, root: &Path, canonRoot: &Path) -> bool {
-    if candidate.starts_with(root) || candidate.starts_with(canonRoot) {
+    if coda_core::path::isSameOrWithinPath(root, candidate)
+        || coda_core::path::isSameOrWithinPath(canonRoot, candidate)
+    {
         return true;
     }
-    if let Ok(canonCand) = dunce::canonicalize(candidate) {
-        return canonCand.starts_with(canonRoot) || canonCand.starts_with(root);
+    if let Ok(canonCand) = coda_core::path::canonicalizePath(candidate) {
+        return coda_core::path::isSameOrWithinPath(canonRoot, &canonCand)
+            || coda_core::path::isSameOrWithinPath(root, &canonCand);
     }
     false
 }
 
 fn filteredSystemPath(workspace: &Path) -> Option<std::ffi::OsString> {
     let pathEnv = std::env::var_os("PATH")?;
-    let canonRoot = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let canonRoot =
+        coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let safeDirs: Vec<PathBuf> = std::env::split_paths(&pathEnv)
         .filter(|dir| dir.is_absolute() && !isInsideDir(dir, workspace, &canonRoot))
         .collect();
@@ -333,7 +337,8 @@ fn resolveInterpreter(workspace: &Path, lang: FigureLanguage) -> ScienceResult<(
 
 fn findInPath(workspace: &Path, binName: &str) -> Option<PathBuf> {
     let pathEnv = std::env::var_os("PATH")?;
-    let canonRoot = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let canonRoot =
+        coda_core::path::canonicalizePath(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     for dir in std::env::split_paths(&pathEnv) {
         if !dir.is_absolute() || isInsideDir(&dir, workspace, &canonRoot) {
             continue;

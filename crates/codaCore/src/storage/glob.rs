@@ -1,10 +1,13 @@
 //! Pure-Rust ReDoS-free glob matcher and bounded iterative `cap_std::fs::Dir` walker.
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::storage::{StorageError, isInternalTempName, isLink};
+use crate::storage::{StorageError, dirEntryNames, isInternalTempName, isLink};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 const maxPatternUtf16: usize = 4096;
 const maxBraceExpansions: usize = 64;
@@ -327,12 +330,14 @@ impl PathPattern {
 
 struct WalkFrame {
     dir: Dir,
+    dirPath: PathBuf,
     relSegs: Vec<String>,
     depth: usize,
 }
 
 pub(crate) fn globDir(
     baseDir: &Dir,
+    basePath: &Path,
     basePrefixParts: &[&str],
     pattern: &str,
     limit: usize,
@@ -345,6 +350,7 @@ pub(crate) fn globDir(
 
     let mut stack = vec![WalkFrame {
         dir: baseDir.try_clone()?,
+        dirPath: basePath.to_path_buf(),
         relSegs: Vec::new(),
         depth: 0,
     }];
@@ -356,9 +362,8 @@ pub(crate) fn globDir(
             break;
         }
         let mut names = Vec::new();
-        for entry in frame.dir.entries()? {
-            let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        for entryName in dirEntryNames(&frame.dir, &frame.dirPath)? {
+            let Some(name) = entryName.to_str().map(str::to_owned) else {
                 continue;
             };
             if isInternalTempName(&name) {
@@ -409,6 +414,7 @@ pub(crate) fn globDir(
             match frame.dir.open_dir_nofollow(&name) {
                 Ok(sub) => stack.push(WalkFrame {
                     dir: sub,
+                    dirPath: frame.dirPath.join(&name),
                     relSegs: nextRel,
                     depth: frame.depth + 1,
                 }),

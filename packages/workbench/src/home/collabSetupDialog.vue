@@ -748,9 +748,21 @@ async function launchAiGuide() {
   }
 }
 
+function stripPathQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 async function submitLocal() {
   if (busy.value) return;
-  const dir = localDirectory.value.trim();
+  const dir = stripPathQuotes(localDirectory.value);
   if (!dir) return;
   busy.value = true;
   errorMessage.value = "";
@@ -877,13 +889,14 @@ function onSelectZip(event: Event) {
 }
 
 async function submitImport() {
-  if (busy.value || !archiveFile.value || !importDirectory.value.trim()) return;
+  const dir = stripPathQuotes(importDirectory.value);
+  if (busy.value || !archiveFile.value || !dir) return;
   busy.value = true;
   errorMessage.value = "";
   try {
     const zipBase64 = await fileToBase64(archiveFile.value);
     const res = await importArchive({
-      directory: importDirectory.value.trim(),
+      directory: dir,
       ...(importNameOverride.value.trim() ? { name: importNameOverride.value.trim() } : {}),
       zipBase64,
     });

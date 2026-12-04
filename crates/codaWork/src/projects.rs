@@ -86,7 +86,7 @@ pub fn normalizeSavedProjects(mut projects: Vec<Value>) -> Vec<Value> {
         if !path.is_absolute() {
             continue;
         }
-        let Ok(canonical) = dunce::canonicalize(path) else {
+        let Ok(canonical) = coda_core::path::canonicalizePath(path) else {
             continue;
         };
         if !fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {

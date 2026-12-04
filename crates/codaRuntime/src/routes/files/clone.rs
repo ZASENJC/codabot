@@ -137,12 +137,13 @@ fn createDirectory(parent: &Path, name: &str) -> Result<PathBuf, Fail> {
 /// 只删除仍是本次建出、且确在所选位置内的目录。
 fn cleanup(parent: &Path, directory: &Path, created: (u64, u64)) -> Result<(), String> {
     let current = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
-    let actual = dunce::canonicalize(directory).map_err(|e| e.to_string())?;
-    if current.is_symlink()
+    let actual = coda_core::path::canonicalizePath(directory).map_err(|e| e.to_string())?;
+    if coda_core::path::isSymlinkMeta(&current)
         || identity(&current) != created
-        || actual != directory
+        || !coda_core::path::isSameOrWithinPath(directory, &actual)
+        || !coda_core::path::isSameOrWithinPath(&actual, directory)
         || !fsPath::isWithin(parent, &actual)
-        || directory == parent
+        || coda_core::path::isSameOrWithinPath(directory, parent)
     {
         return Err("项目目录已变更，未自动删除".into());
     }

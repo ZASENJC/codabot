@@ -779,12 +779,7 @@ fn lexicalResolve(root: &Path, raw: &str) -> PathBuf {
 }
 
 fn isWithinRoot(root: &Path, target: &Path) -> bool {
-    if cfg!(windows) {
-        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        fold(target).starts_with(fold(root))
-    } else {
-        target.starts_with(root)
-    }
+    coda_core::path::isSameOrWithinPath(root, target)
 }
 
 struct WorkspacePaths {
@@ -815,7 +810,7 @@ impl WorkspacePaths {
         }
         let mut parent = target.clone();
         let actual = loop {
-            match dunce::canonicalize(&parent) {
+            match coda_core::path::canonicalizePath(&parent) {
                 Ok(realParent) => {
                     let rest = target
                         .strip_prefix(&parent)
@@ -824,7 +819,7 @@ impl WorkspacePaths {
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     if std::fs::symlink_metadata(&parent)
-                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                        .is_ok_and(|meta| coda_core::path::isSymlinkMeta(&meta))
                     {
                         return Err(invalid("FFmpeg 不能操作悬空符号链接"));
                     }

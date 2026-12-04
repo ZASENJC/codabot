@@ -196,9 +196,11 @@ impl Execution {
                 entries.iter().any(|p| {
                     p["directory"]
                         .as_str()
-                        .and_then(|d| dunce::canonicalize(d).ok())
-                        .as_ref()
-                        == Some(&cwd)
+                        .and_then(|d| coda_core::path::canonicalizePath(Path::new(d)).ok())
+                        .is_some_and(|real| {
+                            coda_core::path::isSameOrWithinPath(&cwd, &real)
+                                && coda_core::path::isSameOrWithinPath(&real, &cwd)
+                        })
                 })
             });
             if !known {
