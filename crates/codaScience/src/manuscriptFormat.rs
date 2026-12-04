@@ -292,6 +292,9 @@ fn inspectDocxRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
             "oMath" | "oMathPara" => {
                 pushUniqueBlocker(blockers, "原生 Word 数学公式");
             }
+            "numPr" => {
+                pushUniqueBlocker(blockers, "原生编号或项目符号列表");
+            }
             "hyperlink" | "fldSimple" | "fldChar" | "sdt" | "ffData" => {
                 pushUniqueBlocker(blockers, "超链接、域代码或内容控件");
             }
@@ -386,6 +389,12 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
     let mut cellParaCount = 0usize;
     let mut listDepth = 0usize;
 
+    fn hasOdtStyleName(e: &quick_xml::events::BytesStart<'_>) -> bool {
+        e.attributes().flatten().any(|attr| {
+            attr.key.local_name().as_ref() == "style-name" && !attr.value.trim_ascii().is_empty()
+        })
+    }
+
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) => {
@@ -404,20 +413,29 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                         if tableDepth > 1 {
                             pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                         }
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
+                    }
+                    "h" | "p" => {
+                        inPara = true;
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
+                        if inCell && tableDepth == 1 {
+                            cellParaCount += 1;
+                            if cellParaCount > 1 {
+                                pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                            }
+                        }
                     }
                     "list" => {
                         listDepth += 1;
                         if listDepth > 1 {
                             pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                         }
-                    }
-                    "h" | "p" => {
-                        inPara = true;
-                        if inCell && tableDepth == 1 {
-                            cellParaCount += 1;
-                            if cellParaCount > 1 {
-                                pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
-                            }
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
                         }
                     }
                     "frame" | "image" | "object" | "object-ole" | "g" | "custom-shape"
@@ -437,6 +455,11 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                     "span" if inPara => {
                         pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                     }
+                    "list-item" | "table-row" => {
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
+                    }
                     "table-cell" => {
                         if tableDepth == 1 {
                             inCell = true;
@@ -449,6 +472,9 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                             ) {
                                 pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                             }
+                        }
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
                         }
                     }
                     _ => {}
@@ -473,6 +499,11 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                     "span" if inPara => {
                         pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                     }
+                    "list-item" | "table-row" => {
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
+                    }
                     "table-cell" => {
                         if tableDepth == 1 {
                             inCell = true;
@@ -486,11 +517,22 @@ fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
                                 pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
                             }
                         }
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
                     }
                     "h" | "p" if inCell && tableDepth == 1 => {
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
+                        }
                         cellParaCount += 1;
                         if cellParaCount > 1 {
                             pushUniqueBlocker(&mut blockers, "包含竖线符号或多段落的复杂表格");
+                        }
+                    }
+                    "h" | "p" | "list" | "table" => {
+                        if hasOdtStyleName(e) {
+                            pushUniqueBlocker(&mut blockers, "自定义 ODT 段落或版式样式");
                         }
                     }
                     "line-break" if inCell && tableDepth == 1 => {
@@ -559,6 +601,12 @@ fn inspectHtmlRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
         LazyLock::new(|| Regex::new(r"(?i)\b(?:colspan|rowspan)\s*=").expect("valid regex"));
     static insRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)<ins\b").expect("valid regex"));
+    static richTagRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(?:sup|sub|u|mark|small|big|font|abbr|cite|q|kbd|samp|var|dl|dt|dd|details|summary|ruby|rt|rp|caption|colgroup|col|tfoot|time|address)\b")
+            .expect("valid regex")
+    });
+    static inlineStyleRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bstyle\s*=").expect("valid regex"));
     static cellRe: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>").expect("valid regex"));
     static pipeEntityRe: LazyLock<Regex> =
@@ -583,6 +631,9 @@ fn inspectHtmlRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>
     }
     if linkRe.is_match(bodySlice) {
         pushUniqueBlocker(&mut blockers, "超链接");
+    }
+    if richTagRe.is_match(bodySlice) || inlineStyleRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "上下标、内联样式或复杂 HTML 标签");
     }
     if spanRe.is_match(bodySlice) {
         pushUniqueBlocker(&mut blockers, "合并单元格表格");
@@ -656,9 +707,12 @@ fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>>
         pushUniqueBlocker(&mut blockers, "书签、公式或嵌入式图形对象");
     }
 
-    let (_, hadUnpairedSurrogate) = parseRtfToMarkdownTracked(bytes)?;
+    let (_, hadUnpairedSurrogate, hadLossyCodepage) = parseRtfToMarkdownTracked(bytes)?;
     if hadUnpairedSurrogate {
         pushUniqueBlocker(&mut blockers, "无法无损转换的 Unicode 代理字符");
+    }
+    if hadLossyCodepage {
+        pushUniqueBlocker(&mut blockers, "非标准或混用代码页的 RTF 字符编码");
     }
     Ok(blockers)
 }
@@ -1471,12 +1525,33 @@ pub fn parseOdtToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     Ok(normalizeExtractedMarkdown(&blocks.join("\n\n")))
 }
 
+fn rtfCodepageEncoding(cpg: u32) -> Option<&'static encoding_rs::Encoding> {
+    match cpg {
+        65001 => Some(encoding_rs::UTF_8),
+        1252 => Some(encoding_rs::WINDOWS_1252),
+        1250 => Some(encoding_rs::WINDOWS_1250),
+        1251 => Some(encoding_rs::WINDOWS_1251),
+        1253 => Some(encoding_rs::WINDOWS_1253),
+        1254 => Some(encoding_rs::WINDOWS_1254),
+        1255 => Some(encoding_rs::WINDOWS_1255),
+        1256 => Some(encoding_rs::WINDOWS_1256),
+        1257 => Some(encoding_rs::WINDOWS_1257),
+        1258 => Some(encoding_rs::WINDOWS_1258),
+        874 => Some(encoding_rs::WINDOWS_874),
+        932 => Some(encoding_rs::SHIFT_JIS),
+        936 | 54936 => Some(encoding_rs::GB18030),
+        949 => Some(encoding_rs::EUC_KR),
+        950 => Some(encoding_rs::BIG5),
+        _ => None,
+    }
+}
+
 /// 纯 Rust 有界 RTF 解析器：支持 `\uN?` UTF-16 中文与符号、`\'hh` 字节编码、跳过元数据组、`\b`/`\i`/`\par`/`\fsN`。
 pub fn parseRtfToMarkdown(bytes: &[u8]) -> ScienceResult<String> {
     Ok(parseRtfToMarkdownTracked(bytes)?.0)
 }
 
-fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
+fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool, bool)> {
     if bytes.len() > maxManuscriptBinaryBytes {
         return Err(ScienceError::bad("RTF 文件大小不能超过 40 MB"));
     }
@@ -1509,6 +1584,10 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
     let mut paraStartFs = 24u16;
     let mut pendingHighSurrogate: Option<u16> = None;
     let mut hadUnpairedSurrogate = false;
+    let mut declaredCpg: Option<u32> = None;
+    let mut hadUnsupportedCharset = false;
+    let mut hasPerFontCpg = false;
+    let mut hadLossyCodepage = false;
 
     let clearPendingSurrogate =
         |pendingHighSurrogate: &mut Option<u16>, hadUnpairedSurrogate: &mut bool| {
@@ -1517,7 +1596,13 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
             }
         };
 
-    let flushHex = |hexBuf: &mut Vec<u8>, curPara: &mut String, skip: bool| {
+    let flushHex = |hexBuf: &mut Vec<u8>,
+                    curPara: &mut String,
+                    skip: bool,
+                    declaredCpg: Option<u32>,
+                    hadUnsupportedCharset: bool,
+                    hasPerFontCpg: bool,
+                    hadLossyCodepage: &mut bool| {
         if hexBuf.is_empty() {
             return;
         }
@@ -1525,9 +1610,39 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
         if skip {
             return;
         }
-        if let Ok(s) = std::str::from_utf8(&raw) {
+        let hasNonAscii = raw.iter().any(|&b| b >= 0x80);
+        if hasNonAscii && (hadUnsupportedCharset || hasPerFontCpg) {
+            *hadLossyCodepage = true;
+        }
+        if let Some(cpg) = declaredCpg {
+            if let Some(enc) = rtfCodepageEncoding(cpg) {
+                if cpg == 1252
+                    && raw
+                        .iter()
+                        .any(|&b| matches!(b, 0x81 | 0x8D | 0x8F | 0x90 | 0x9D))
+                {
+                    *hadLossyCodepage = true;
+                }
+                let (decoded, _, hadErrors) = enc.decode(&raw);
+                if hadErrors {
+                    *hadLossyCodepage = true;
+                }
+                curPara.push_str(&decoded);
+            } else {
+                if hasNonAscii {
+                    *hadLossyCodepage = true;
+                }
+                if let Ok(s) = std::str::from_utf8(&raw) {
+                    curPara.push_str(s);
+                } else {
+                    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(&raw);
+                    curPara.push_str(&decoded);
+                }
+            }
+        } else if let Ok(s) = std::str::from_utf8(&raw) {
             curPara.push_str(s);
         } else {
+            *hadLossyCodepage = true;
             let (decoded, _, _) = encoding_rs::GB18030.decode(&raw);
             curPara.push_str(&decoded);
         }
@@ -1558,7 +1673,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
             '{' => {
                 clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let top = stack.last().cloned().unwrap();
-                flushHex(&mut hexBuf, &mut curPara, top.skip);
+                flushHex(
+                    &mut hexBuf,
+                    &mut curPara,
+                    top.skip,
+                    declaredCpg,
+                    hadUnsupportedCharset,
+                    hasPerFontCpg,
+                    &mut hadLossyCodepage,
+                );
                 stack.push(top);
                 pendingIgnorable = false;
                 i += 1;
@@ -1566,7 +1689,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
             '}' => {
                 clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let top = stack.last().cloned().unwrap();
-                flushHex(&mut hexBuf, &mut curPara, top.skip);
+                flushHex(
+                    &mut hexBuf,
+                    &mut curPara,
+                    top.skip,
+                    declaredCpg,
+                    hadUnsupportedCharset,
+                    hasPerFontCpg,
+                    &mut hadLossyCodepage,
+                );
                 if stack.len() > 1 {
                     stack.pop();
                 }
@@ -1590,7 +1721,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                     }
                     '\\' | '{' | '}' => {
                         clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(&mut hexBuf, &mut curPara, skipNow);
+                        flushHex(
+                            &mut hexBuf,
+                            &mut curPara,
+                            skipNow,
+                            declaredCpg,
+                            hadUnsupportedCharset,
+                            hasPerFontCpg,
+                            &mut hadLossyCodepage,
+                        );
                         if !skipNow {
                             curPara.push(next);
                         }
@@ -1598,7 +1737,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                     }
                     '~' => {
                         clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(&mut hexBuf, &mut curPara, skipNow);
+                        flushHex(
+                            &mut hexBuf,
+                            &mut curPara,
+                            skipNow,
+                            declaredCpg,
+                            hadUnsupportedCharset,
+                            hasPerFontCpg,
+                            &mut hadLossyCodepage,
+                        );
                         if !skipNow {
                             curPara.push(' ');
                         }
@@ -1606,7 +1753,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                     }
                     '-' | '_' => {
                         clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
-                        flushHex(&mut hexBuf, &mut curPara, skipNow);
+                        flushHex(
+                            &mut hexBuf,
+                            &mut curPara,
+                            skipNow,
+                            declaredCpg,
+                            hadUnsupportedCharset,
+                            hasPerFontCpg,
+                            &mut hadLossyCodepage,
+                        );
                         i += 1;
                     }
                     '\'' => {
@@ -1626,7 +1781,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                         }
                     }
                     c if c.is_ascii_alphabetic() => {
-                        flushHex(&mut hexBuf, &mut curPara, skipNow);
+                        flushHex(
+                            &mut hexBuf,
+                            &mut curPara,
+                            skipNow,
+                            declaredCpg,
+                            hadUnsupportedCharset,
+                            hasPerFontCpg,
+                            &mut hadLossyCodepage,
+                        );
                         let wordStart = i;
                         while i < len && chars[i].is_ascii_alphabetic() {
                             i += 1;
@@ -1659,6 +1822,19 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                             continue;
                         }
 
+                        if word == "ansicpg" {
+                            declaredCpg = param.and_then(|v| u32::try_from(v).ok());
+                            continue;
+                        }
+                        if matches!(word.as_str(), "mac" | "pc" | "pca") {
+                            hadUnsupportedCharset = true;
+                            continue;
+                        }
+                        if word == "cpg" {
+                            hasPerFontCpg = true;
+                            continue;
+                        }
+
                         if matches!(
                             word.as_str(),
                             "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "fldinst" | "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf"
@@ -1672,6 +1848,10 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                         let stateSkip = stack.last().is_some_and(|s| s.skip);
                         if stateSkip {
                             continue;
+                        }
+
+                        if word != "u" {
+                            clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                         }
 
                         match word.as_str() {
@@ -1775,10 +1955,6 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
                                 }
                             }
                             _ => {
-                                clearPendingSurrogate(
-                                    &mut pendingHighSurrogate,
-                                    &mut hadUnpairedSurrogate,
-                                );
                                 if word == "pard" && curPara.trim().is_empty() {
                                     paraStartBold = false;
                                     paraStartFs = 24;
@@ -1794,7 +1970,15 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
             c => {
                 clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
                 let skipNow = stack.last().is_some_and(|s| s.skip);
-                flushHex(&mut hexBuf, &mut curPara, skipNow);
+                flushHex(
+                    &mut hexBuf,
+                    &mut curPara,
+                    skipNow,
+                    declaredCpg,
+                    hadUnsupportedCharset,
+                    hasPerFontCpg,
+                    &mut hadLossyCodepage,
+                );
                 pendingIgnorable = false;
                 if !skipNow {
                     if curPara.trim().is_empty()
@@ -1812,9 +1996,21 @@ fn parseRtfToMarkdownTracked(bytes: &[u8]) -> ScienceResult<(String, bool)> {
 
     clearPendingSurrogate(&mut pendingHighSurrogate, &mut hadUnpairedSurrogate);
     let skipTail = stack.last().is_some_and(|s| s.skip);
-    flushHex(&mut hexBuf, &mut curPara, skipTail);
+    flushHex(
+        &mut hexBuf,
+        &mut curPara,
+        skipTail,
+        declaredCpg,
+        hadUnsupportedCharset,
+        hasPerFontCpg,
+        &mut hadLossyCodepage,
+    );
     flushPara(&mut curPara, &mut paras, &mut paraStartBold, &mut paraStartFs);
-    Ok((normalizeExtractedMarkdown(&paras.join("\n\n")), hadUnpairedSurrogate))
+    Ok((
+        normalizeExtractedMarkdown(&paras.join("\n\n")),
+        hadUnpairedSurrogate,
+        hadLossyCodepage,
+    ))
 }
 
 fn normalizeExtractedMarkdown(raw: &str) -> String {
@@ -2464,7 +2660,12 @@ fn injectTrackChangeSentinels(
     let mut located: Vec<(usize, usize, usize)> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         let needle = item.originalText.as_str();
-        if needle.trim().is_empty() {
+        if needle.trim().is_empty()
+            || needle.contains('\n')
+            || needle.contains('\r')
+            || item.replacement.contains('\n')
+            || item.replacement.contains('\r')
+        {
             continue;
         }
         let mut hits = Vec::new();
@@ -2473,7 +2674,8 @@ fn injectTrackChangeSentinels(
             let s = pos + rel;
             let e = s + needle.len();
             hits.push((s, e));
-            pos = e;
+            let step = body[s..].chars().next().map_or(1, char::len_utf8);
+            pos = s + step;
         }
         if hits.is_empty() {
             continue;
@@ -3314,7 +3516,19 @@ fn injectTrackRevisionsIntoSettings(existingXml: Option<&str>) -> String {
         if let Some(start) = orig.find("<w:settings")
             && let Some(endRel) = orig[start..].find('>')
         {
-            let insertPos = start + endRel + 1;
+            let tagEnd = start + endRel;
+            let tagText = &orig[start..=tagEnd];
+            if tagText.trim_end().ends_with("/>")
+                && let Some(slashRel) = tagText.rfind('/')
+            {
+                let slashPos = start + slashRel;
+                return format!(
+                    "{}>\n  <w:trackRevisions/>\n</w:settings>{}",
+                    &orig[..slashPos],
+                    &orig[tagEnd + 1..]
+                );
+            }
+            let insertPos = tagEnd + 1;
             return format!(
                 "{}<w:trackRevisions/>{}",
                 &orig[..insertPos],

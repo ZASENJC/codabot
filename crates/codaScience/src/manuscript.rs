@@ -219,7 +219,7 @@ pub fn validateEditableDocPath(relPath: &str) -> ScienceResult<&'static str> {
     Ok(kind)
 }
 
-fn readEditableManuscriptText(root: &Path, canonPath: &str) -> ScienceResult<(String, String)> {
+pub(crate) fn readEditableManuscriptText(root: &Path, canonPath: &str) -> ScienceResult<(String, String)> {
     let ext = Path::new(canonPath)
         .extension()
         .and_then(|e| e.to_str())
@@ -240,7 +240,7 @@ fn readEditableManuscriptText(root: &Path, canonPath: &str) -> ScienceResult<(St
     Ok((md, rev))
 }
 
-fn canonicalRelativePath(relPath: &str) -> ScienceResult<String> {
+pub(crate) fn canonicalRelativePath(relPath: &str) -> ScienceResult<String> {
     let _ = validateEditableDocPath(relPath)?;
     Ok(validateRelativeSegments(relPath.trim())?.join("/"))
 }
@@ -449,7 +449,8 @@ fn findAllOccurrences(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
         let absStart = start + pos;
         let absEnd = absStart + needle.len();
         spans.push((absStart, absEnd));
-        start = absEnd;
+        let step = haystack[absStart..].chars().next().map_or(1, char::len_utf8);
+        start = absStart + step;
     }
     spans
 }
@@ -949,7 +950,7 @@ pub fn applyPendingTrackChangesToDocx(
     if report.appliedCount == 0 {
         return Err(ScienceError::conflict(
             "ANCHOR_MISMATCH",
-            "待审修改建议未能在当前正文中定位（可能原文已被手动修改），请刷新建议后再试",
+            "待审修改建议未能在当前单段正文中定位（可能原文已被修改或仅含跨段建议，跨段建议请在编辑器中接受），请核对后再试",
         ));
     }
 

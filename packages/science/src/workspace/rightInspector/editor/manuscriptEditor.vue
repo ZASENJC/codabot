@@ -503,6 +503,7 @@ const outlineHeadings = ref<OutlineHeading[]>([]);
 
 let lastEmittedMd = props.modelValue;
 let suppressDocUpdate = false;
+let serializeErrorNotified = false;
 let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined;
 let selectionSyncTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -603,11 +604,13 @@ watch(
   },
 );
 
-function serializeEditor(instance: CoreEditor): string {
+function serializeEditor(instance: CoreEditor): string | null {
   try {
-    return instance.getMarkdown();
+    const md = instance.getMarkdown();
+    serializeErrorNotified = false;
+    return md;
   } catch {
-    return instance.getText();
+    return null;
   }
 }
 
@@ -764,6 +767,7 @@ function scheduleHoverClose() {
 function buildEditor() {
   editor.value?.destroy();
   editor.value = undefined;
+  serializeErrorNotified = false;
   if (props.loading || effectiveSourceMode.value) {
     refreshOutline();
     return;
@@ -859,6 +863,13 @@ function buildEditor() {
     onUpdate: ({ editor: cur }) => {
       if (suppressDocUpdate) return;
       const md = serializeEditor(cur);
+      if (md === null) {
+        if (!serializeErrorNotified) {
+          serializeErrorNotified = true;
+          toast.error("Markdown 序列化异常，已保留上一次内容以防格式丢失，建议切换至源码模式编辑");
+        }
+        return;
+      }
       lastEmittedMd = md;
       emit("update:modelValue", md);
       refreshOutline();

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     docExtract::{DocFormat, FileKind, classifyFile, extractDocumentText},
-    routes::{Caller, Control, Fail, invalidField, text, trimmed, unavailable},
+    routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
     turn::TurnError,
 };
 use axum::http::StatusCode;
@@ -34,6 +34,37 @@ use coda_science::{
 };
 use serde_json::{Map, Value, json};
 use std::path::Path;
+
+pub(super) const maxManuscriptTextBytes: usize = 8 * 1024 * 1024;
+
+pub(super) fn optionalContentText(
+    input: &Map<String, Value>,
+    key: &str,
+    maxBytes: usize,
+) -> Result<Option<String>, Fail> {
+    match input.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => {
+            if s.len() > maxBytes {
+                return Err(TurnError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("{key} 长度超出 {} MB 字节限制", maxBytes / (1024 * 1024)),
+                )
+                .into());
+            }
+            Ok(Some(s.clone()))
+        }
+        Some(_) => Err(invalidField(key)),
+    }
+}
+
+pub(super) fn requireContentText(
+    input: &Map<String, Value>,
+    key: &str,
+    maxBytes: usize,
+) -> Result<String, Fail> {
+    optionalContentText(input, key, maxBytes)?.ok_or_else(|| invalidField(key))
+}
 
 pub(super) fn editModeStr(mode: ManuscriptEditMode) -> &'static str {
     match mode {
@@ -418,16 +449,7 @@ pub(super) async fn exportDoc(
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?;
     let format = trimmed(input, "format", 1, 32)?;
-    let inlineContent = match input.get("content") {
-        None => None,
-        Some(Value::String(s)) => {
-            if s.len() > 8_000_000 {
-                return Err(TurnError::bad("content 长度超出 800 万字节限制").into());
-            }
-            Some(s.clone())
-        }
-        Some(_) => return Err(invalidField("content")),
-    };
+    let inlineContent = optionalContentText(input, "content", maxManuscriptTextBytes)?;
 
     let parts = validateRelativeSegments(relPath).map_err(mapScienceError)?;
     let kind = parts.first().map(String::as_str).unwrap_or("");
@@ -557,16 +579,7 @@ pub(super) async fn applyTrackChanges(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?.to_owned();
-    let content = match input.get("content") {
-        None => None,
-        Some(Value::String(s)) => {
-            if s.len() > 2_000_000 {
-                return Err(TurnError::bad("content 长度超出 200 万字节限制").into());
-            }
-            Some(s.clone())
-        }
-        Some(_) => return Err(invalidField("content")),
-    };
+    let content = optionalContentText(input, "content", maxManuscriptTextBytes)?;
     let expectedRevision = match input.get("expectedRevision") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => {
@@ -628,7 +641,7 @@ pub(super) async fn upgradeDocx(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?.to_owned();
-    let inlineContent = text(input, "content", 0, 2_000_000).ok().map(str::to_owned);
+    let inlineContent = optionalContentText(input, "content", maxManuscriptTextBytes)?;
 
     let parts = validateRelativeSegments(&relPath).map_err(mapScienceError)?;
     if parts.first().map(String::as_str) != Some("manuscript") {

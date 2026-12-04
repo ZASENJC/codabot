@@ -2,12 +2,12 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    manuscript::{editModeStr, extractManuscriptForView},
+    manuscript::{editModeStr, extractManuscriptForView, maxManuscriptTextBytes, requireContentText},
     mapScienceError, parseMarkdownItemFromEntry, requireAuthorizedWriteLease,
     requireDirectoryField, resolveAuthorizedDir, syncIndexBestEffort,
 };
 use crate::{
-    routes::{Caller, Control, Fail, invalidField, text, trimmed, unavailable},
+    routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
     turn::TurnError,
 };
 use axum::http::StatusCode;
@@ -29,7 +29,7 @@ use coda_science::{
 use serde_json::{Map, Value, json};
 use std::{fs, path::Path};
 
-const maxMarkdownBytes: usize = 8 * 1024 * 1024;
+const maxMarkdownBytes: usize = maxManuscriptTextBytes;
 
 fn validateKnowledgeOrManuscriptPath(
     relPath: &str,
@@ -177,7 +177,7 @@ pub(super) async fn save(
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?;
     let (kind, fileName, ext, isDirectText) = validateKnowledgeOrManuscriptPath(relPath, false)?;
-    let content = text(input, "content", 0, 2_000_000)?.to_owned();
+    let content = requireContentText(input, "content", maxManuscriptTextBytes)?;
     let createOnly = input
         .get("createOnly")
         .and_then(Value::as_bool)

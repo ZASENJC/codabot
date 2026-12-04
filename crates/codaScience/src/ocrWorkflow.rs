@@ -956,7 +956,11 @@ pub async fn runOcrWorkflow(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ScienceError::bad("缺少工作区文稿或知识卡片路径"))?;
-                let content = readWorkspaceText(&root, rel, maxWorkspaceReadBytes)?;
+                let content = if let Ok(canon) = crate::manuscript::canonicalRelativePath(rel) {
+                    crate::manuscript::readEditableManuscriptText(&root, &canon)?.0
+                } else {
+                    readWorkspaceText(&root, rel, maxWorkspaceReadBytes)?
+                };
                 record.relativePath = Some(rel.to_owned());
                 record.baseText = content;
             }
