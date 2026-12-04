@@ -497,7 +497,7 @@ type AppendResend = { message: AgentMessage; accepted: boolean; uncertain?: bool
 async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   const instance = input.value;
   const draft = instance?.getDraft();
-  const editing = source && editingId.value === source.id;
+  const editing = Boolean(source && editingId.value === source.id);
   const prompt = (resend ? resend.message.content : source && !editing ? source.content : (draft?.prompt ?? "")).trim();
   const attachments = reactive((resend ? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
   const mentionedIds = resend ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
@@ -508,7 +508,12 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   if (!source && !resend && editingId.value !== undefined) return;
   const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
   if (source && (source.role !== "user" || resendIndex < 0)) return;
-  const resendFrom = source ? source.entryId ?? (source.unconfirmed ? undefined : messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId) : undefined;
+  const localFailedSource = Boolean(source && !editing && !source.entryId && !source.unconfirmed);
+  const directResendSource = Boolean(source && !editing && !source.entryId);
+  const previousSourceError = source?.error;
+  const resendFrom = source && !localFailedSource
+    ? source.entryId ?? (source.unconfirmed ? undefined : messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId)
+    : undefined;
   if (locked.value || !instance || (!prompt && !attachments.length)) return;
   const model = selectedModelChoice.value;
   if (!directory) return toast.warning("请先打开项目");
@@ -518,7 +523,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   if (directTo && !prompt) return;
 
   const savedDraft = !source && !resend ? instance.snapshotDraft() : undefined;
-  const localFailedSource = Boolean(source && !editing && !source.entryId && !source.unconfirmed);
   const requestController = new AbortController();
   const canvasContext = createCanvasContext?.();
   // Coda 页没有提供 canvas：它的工作台调用另走 workbenchCall，在后台的 Work 工作台执行。
@@ -537,7 +541,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
   if (!source) {
     if (!messages.value.includes(userMessage)) messages.value.push(userMessage);
     if (ownsStream) messages.value.push(reply);
-  } else if (localFailedSource && source) {
+  } else if (directResendSource && source) {
     source.error = undefined;
     if (ownsStream) messages.value.push(reply);
   }
@@ -606,8 +610,12 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       switch (event.type) {
         case "accepted":
           forwarded = true;
-          if (source?.unconfirmed) {
-            messages.value.splice(resendIndex, 1, userMessage);
+          if (source && (source.unconfirmed || localFailedSource || !resendFrom)) {
+            const currentIndex = messages.value.indexOf(source);
+            if (currentIndex >= 0) messages.value.splice(currentIndex, 1);
+            if (!messages.value.includes(userMessage)) messages.value.push(userMessage);
+            if (editing) await instance.restoreEditingDraft();
+          } else if (editing) {
             await instance.restoreEditingDraft();
           }
           if (ownsStream) {
@@ -629,16 +637,21 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
           userMessage.entryId = event.id;
           reply.replyTo = event.id;
           if (source && !accepted) {
-            if (source.unconfirmed) {
-              messages.value.splice(resendIndex, 1);
+            messages.value = messages.value.filter(message => message !== reply);
+            const currentIndex = messages.value.indexOf(source);
+            if (source.unconfirmed || localFailedSource || !resendFrom) {
+              if (currentIndex >= 0) messages.value.splice(currentIndex, 1);
               messages.value.push(userMessage, reply);
             } else {
-              messages.value = messages.value.filter(message => message !== reply);
-              messages.value.splice(resendIndex, messages.value.length - resendIndex, userMessage, reply);
+              if (currentIndex >= 0) {
+                messages.value.splice(currentIndex, messages.value.length - currentIndex, userMessage, reply);
+              } else {
+                messages.value.push(userMessage, reply);
+              }
+              stats.value = undefined;
+              contextUsage.value = undefined;
             }
-            stats.value = undefined;
-            contextUsage.value = undefined;
-            await instance.restoreEditingDraft();
+            if (editing) await instance.restoreEditingDraft();
           }
           accepted = true;
           ownsStream = true;
@@ -660,7 +673,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (scope.kind === "bot" && posted && !stopRequested && (requestController.signal.aborted || isStreamDetached(error))) {
       if (!accepted && !forwarded && !requestController.signal.aborted) {
         if (resend) resend.uncertain = true;
-        reconcileSend(clientRequestId, source?.unconfirmed ? source : userMessage);
+        messages.value = messages.value.filter(item => item !== reply);
+        reconcileSend(clientRequestId, source && (source.unconfirmed || directResendSource) ? source : userMessage);
       } else emit("reconnect");
       detached = true;
       if (editing && !accepted && !forwarded && input.value === instance) await instance.restoreEditingDraft();
@@ -690,8 +704,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
             } else {
               userMessage.error = "已取消发送";
             }
-          } else if (localFailedSource && source) {
-            source.error = "已取消发送";
+          } else if (directResendSource && source) {
+            source.error = source.unconfirmed ? (previousSourceError || "发送状态待确认") : "已取消发送";
           }
         }
         toast.info("已停止生成");
@@ -709,7 +723,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       if (!accepted && !forwarded) {
         messages.value = messages.value.filter(item => item !== reply);
       }
-      if (localFailedSource && source) source.error = message;
+      if (directResendSource && source) source.error = message;
       else userMessage.error = message;
       toast.error(message);
     } else {

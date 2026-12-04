@@ -47,7 +47,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 - 带错误的反馈按错误指纹（错误名 + 规整后的消息取 SHA-256）归为一个问题：第一次在目标仓库建 issue（标签 `feedback`、`bug`），之后在该 issue 下评论。不带错误的反馈（从菜单发起）各建一个 issue（标签 `feedback`）。
 - 公开 issue 与评论正文只放脱敏后的描述、触发步骤、报错摘要与环境表格（附反馈编号，以及后台留存的附图张数、日志条数）；附图与运行日志原文绝不写入公开 issue。
-- 服务端 `redactPublicText()` 对将写入公开 issue 的标题、描述、步骤与错误文本统一做二次脱敏（整行/整值移除 `Cookie`、`Set-Cookie`、`Authorization` 等认证头及多段 Cookie，隐藏独立出现的 20 位 AWS/R2 Access Key ID、云厂商与 AI/Git/IM 密钥前缀、密钥/令牌赋值、JWT、URL 账密、邮箱、链接查询参数与本机绝对路径）。
+- 服务端 `redactPublicText()` 对将写入公开 issue 的标题、描述、步骤与错误文本统一做二次脱敏（整行/整值移除 `Cookie`、`Set-Cookie`、`Authorization` 等认证头及多段 Cookie，隐藏独立出现的 20 位 AWS Access Key ID、云厂商与 AI/Git/IM 密钥前缀、密钥/令牌赋值、JWT、URL 账密、邮箱、链接查询参数与本机绝对路径）。
 - 用户写的文字一律放进代码块（围栏比内容里最长的反引号串多一个），标题里的 `@` 换成全角，不会渲染外部链接、图片，也不会提及任何人。
 - 每日上限按北京时间切日；被拒绝的请求不占名额（已满时不再加一），但刷满后当天正常用户的反馈也会被拒绝，这是有意的取舍：宁可当天少收，也不让数据库和 issue 列表被刷爆。
 
