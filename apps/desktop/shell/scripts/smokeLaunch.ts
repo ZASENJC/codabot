@@ -2,7 +2,7 @@
 // 用法：bun apps/desktop/shell/scripts/smokeLaunch.ts <发布目录>          解压目录内的完整更新包后启动
 //       bun apps/desktop/shell/scripts/smokeLaunch.ts --installed <应用目录> --version <版本>
 //         检查已安装的应用（Linux 先装 deb，应用目录为 /opt/codaBot）
-// 数据目录与助手工作区用临时目录，不读写本机已有数据；结束后结束整个进程树并清理临时目录。
+// 数据目录、助手工作区、单实例锁与 WebView 存储均与本机日常实例隔离；结束后结束整个进程树并清理临时目录。
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "@coda/file";
 import { file, write } from "@coda/file/bun";
@@ -81,6 +81,7 @@ async function launch() {
       ...buildEnvironment(),
       CODA_DATA_DIR: join(workDir, "data"),
       CODA_BOT_HOME: join(workDir, "bot"),
+      CODA_SMOKE_ISOLATED: "1",
     },
   });
   let exitCode: number | null | undefined;

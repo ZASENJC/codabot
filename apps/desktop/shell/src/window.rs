@@ -232,7 +232,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 let opener = app.clone();
                 let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                     .title(crate::native::currentAppName())
-                    .incognito(cfg!(debug_assertions))
+                    .incognito(cfg!(debug_assertions) || crate::desktop::isSmoke())
                     .on_page_load(|window, payload| {
                         if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                             let nav = window.state::<Navigation>();
@@ -271,7 +271,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 {
                     use tauri::window::{Effect, EffectsBuilder};
                     let layout = crate::layout::Layout::load()?;
-                    let profile = if cfg!(debug_assertions) {
+                    let profile = if cfg!(debug_assertions) || crate::desktop::isSmoke() {
                         layout.resolve_data_roots()?.0.data
                     } else {
                         layout.install

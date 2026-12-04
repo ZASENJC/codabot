@@ -1,8 +1,16 @@
+#![allow(non_snake_case, non_upper_case_globals)]
 use crate::{child, layout, update, window};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, RunEvent};
 #[cfg(not(debug_assertions))]
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+static smokeMode: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn isSmoke() -> bool {
+    smokeMode.load(Ordering::Acquire)
+}
 
 /// 啟動時安裝在背景執行緒進行，不阻塞事件迴圈（macOS 啟動字標照常顯示）；未能交接時照常啟動原生服務。
 fn install_or_start(app: &AppHandle, staged: &update::Staged, layout: layout::Layout) {
@@ -30,37 +38,52 @@ pub(crate) fn run() {
     let transaction = std::env::var("CODA_UPDATE_TRANSACTION")
         .ok()
         .filter(|id| update::valid_transaction(id));
-    // 主執行緒在 Tauri 或其他執行緒、子程序啟動前移除；交易不進入 Bun、opener 或第三方程序。
+    let dataDir = std::env::var("CODA_DATA_DIR")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let smoke = std::env::var("CODA_SMOKE_ISOLATED")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+        && dataDir.is_some();
+    smokeMode.store(smoke, Ordering::Release);
+    // 主執行緒在 Tauri 或其他執行緒、子程序啟動前移除；交易與啟動檢查標記不進入 opener 或第三方程序。
     unsafe {
         std::env::remove_var("CODA_UPDATE_TRANSACTION");
+        std::env::remove_var("CODA_SMOKE_ISOLATED");
     }
     let layout = layout::Layout::load().expect("無法辨識桌面安裝位置");
     let mut context = tauri::generate_context!();
-    if cfg!(debug_assertions) {
-        context.config_mut().identifier.push_str(".dev");
-        if let Ok(data_dir) = std::env::var("CODA_DATA_DIR") {
-            let trimmed = data_dir.trim();
-            if !trimmed.is_empty() {
-                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for &b in trimmed.as_bytes() {
-                    hash ^= u64::from(b);
-                    hash = hash.wrapping_mul(0x0100_0000_01b3);
-                }
-                context
-                    .config_mut()
-                    .identifier
-                    .push_str(&format!(".{hash:016x}"));
+    if cfg!(debug_assertions) || smoke {
+        context.config_mut().identifier.push_str(if cfg!(debug_assertions) {
+            ".dev"
+        } else {
+            ".smoke"
+        });
+        if let Some(trimmed) = dataDir.as_deref() {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for &b in trimmed.as_bytes() {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
+            context
+                .config_mut()
+                .identifier
+                .push_str(&format!(".{hash:016x}"));
         }
     }
     let builder = tauri::Builder::default()
         .manage(child::Backend::new())
         .manage(window::Navigation::default())
         .manage(window::splash::Splash::default())
-        .manage(update::Updater::new(&layout, transaction))
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .manage(update::Updater::new(&layout, transaction));
+    let builder = if smoke {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::activate(app)
-        }));
+        }))
+    };
     #[cfg(not(debug_assertions))]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     let app = builder
@@ -96,7 +119,7 @@ pub(crate) fn run() {
                 .start(handle, &layout);
             // 上次已在背景下載好更新但未重啟就退出：單實例已確立、原生服務尚未啟動，直接交給更新助手安裝。
             // 經 coda:// 連結開啟時先照常處理連結，更新留給頁面提示。
-            if !opened_by_url && let Some(staged) = handle.state::<update::Updater>().staged() {
+            if !smoke && !opened_by_url && let Some(staged) = handle.state::<update::Updater>().staged() {
                 let app = handle.clone();
                 std::thread::spawn(move || install_or_start(&app, &staged, layout));
                 return Ok(());
