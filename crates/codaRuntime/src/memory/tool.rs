@@ -138,8 +138,16 @@ impl MemoryContext {
         } else {
             writable.join("、")
         };
-        serde_json::from_str(&include_str!("toolDescriptor.json").replace("{canWrite}", &writable))
-            .expect("内置的记忆工具声明必须是有效 JSON")
+        let mut desc: Value =
+            serde_json::from_str(&include_str!("toolDescriptor.json").replace("{canWrite}", &writable))
+                .expect("内置的记忆工具声明必须是有效 JSON");
+        if self.isolated {
+            desc["description"] = Value::String(
+                "读写本论文工作区专属的分层记忆（仅垂直存在于当前论文工作区，不与个人记忆库或其他论文工作区共享）。优先用 search/add/update/invalidate 维护课题假设、研究规范、核心结论（durable/explicit）与阶段进展（ephemeral）；read/save 读写本工作区 .memory/MEMORY.md 档案。"
+                    .to_owned(),
+            );
+        }
+        desc
     }
 }
 
@@ -158,25 +166,57 @@ impl MemoryStore {
         }
         let args = Args::parse(args)?;
         let details = match args.action {
-            Action::Read => self.readDocument(false)?,
-            Action::Save | Action::Nickname => {
-                context.key(Some(MemoryScope::Owner)).map_err(|_| {
-                    MemoryError::new(
-                        403,
-                        "这一轮不能改主人的置顶记忆；需要时在回复里说明，等主人在对话里让你记",
-                    )
-                })?;
-                if matches!(args.action, Action::Nickname) {
-                    self.saveNickname(
-                        args.nickname
-                            .as_deref()
-                            .ok_or_else(|| bad("设置称呼需要提供 nickname"))?,
-                    )?
+            Action::Read => {
+                if context.isolated
+                    && let Some(ref target) = context.archiveTarget
+                {
+                    let view = self.readTargetMemoryView(target)?;
+                    json!({
+                        "content": view["content"],
+                        "revision": view["revision"],
+                    })
                 } else {
-                    let (Some(content), Some(revision)) = (args.content, args.revision) else {
-                        return Err(bad("保存记忆需要提供 content 和最近读取的 revision"));
+                    self.readDocument(false)?
+                }
+            }
+            Action::Save | Action::Nickname => {
+                if context.isolated {
+                    if matches!(args.action, Action::Nickname) {
+                        return Err(MemoryError::new(
+                            403,
+                            "论文工作区记忆与个人资料隔离，不支持修改个人称呼",
+                        ));
+                    }
+                    let Some(ref target) = context.archiveTarget else {
+                        return Err(bad("当前工作区未绑定记忆档案"));
                     };
-                    self.saveDocument(&content, &revision, true, false)?
+                    let (Some(content), Some(revision)) = (args.content, args.revision) else {
+                        return Err(bad("保存记忆档案需要提供 content 和最近读取的 revision"));
+                    };
+                    let saved = self.saveTargetMemoryDocument(target, &content, &revision)?;
+                    json!({
+                        "content": saved["content"],
+                        "revision": saved["revision"],
+                    })
+                } else {
+                    context.key(Some(MemoryScope::Owner)).map_err(|_| {
+                        MemoryError::new(
+                            403,
+                            "这一轮不能改主人的置顶记忆；需要时在回复里说明，等主人在对话里让你记",
+                        )
+                    })?;
+                    if matches!(args.action, Action::Nickname) {
+                        self.saveNickname(
+                            args.nickname
+                                .as_deref()
+                                .ok_or_else(|| bad("设置称呼需要提供 nickname"))?,
+                        )?
+                    } else {
+                        let (Some(content), Some(revision)) = (args.content, args.revision) else {
+                            return Err(bad("保存记忆需要提供 content 和最近读取的 revision"));
+                        };
+                        self.saveDocument(&content, &revision, true, false)?
+                    }
                 }
             }
             Action::Search => {
@@ -221,6 +261,7 @@ impl MemoryStore {
                     None
                 };
                 let details = self.writeAction(context, &args, probeVec.as_ref())?;
+                self.syncContextArchives(context);
                 if needsIndex && let Some(embedder) = embedder {
                     self.indexMemories(embedder)?;
                 }
@@ -230,6 +271,32 @@ impl MemoryStore {
         Ok(
             json!({ "content": [{ "type": "text", "text": details.to_string() }], "details": details }),
         )
+    }
+
+    pub(crate) fn syncContextArchives(&self, context: &MemoryContext) {
+        if let Some(ref target) = context.archiveTarget {
+            let hasAny = self
+                .lock()
+                .ok()
+                .and_then(|st| st.db().ok().and_then(|db| Self::listScopeActive(db, &target.scope).ok()))
+                .is_some_and(|rows| !rows.is_empty());
+            let diskExists = ScopedFiles::openUnleased(&target.rootDir)
+                .ok()
+                .is_some_and(|sc| sc.stat(&target.archiveRelPath).is_ok());
+            if hasAny || diskExists {
+                let _ = self.exportTargetArchive(target);
+            }
+        }
+        if let Some(ref shared) = context.sharedArchiveTarget {
+            let hasAny = self
+                .lock()
+                .ok()
+                .and_then(|st| st.db().ok().and_then(|db| Self::listScopeActive(db, "owner").ok()))
+                .is_some_and(|rows| !rows.is_empty());
+            if hasAny {
+                let _ = self.exportTargetArchive(shared);
+            }
+        }
     }
 
     fn writeAction(

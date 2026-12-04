@@ -251,6 +251,10 @@ impl<'a> Default for HighTierMeta<'a> {
 pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
     let target = if let Some(botFile) = scope.strip_prefix("agent:") {
         Some(botFile)
+    } else if scope.starts_with("workspace:") {
+        Some(scope)
+    } else if scope == "science:workspace" {
+        Some("__science__")
     } else if scope == "owner" {
         Some("__shared__")
     } else {
@@ -444,7 +448,7 @@ impl MemoryStore {
         let state = self.lock()?;
         state.settings.requireEnabled()?;
         let mut stmt = state.db()?.prepare(
-            "select content from memories where scope = ? and pinned = 1 and invalidAt is null order by createdAt",
+            "select content from memories where scope = ? and (pinned = 1 or tier = 'S') and invalidAt is null order by case when pinned = 1 then 0 else 1 end, createdAt limit 30",
         )?;
         Ok(stmt
             .query_map([scope], |r| r.get(0))?

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     files::FileGrant,
     history::History,
-    memory::{BotMemoryBinding, MemoryContext, MemoryScope},
+    memory::{ArchiveTarget, BotMemoryBinding, MemoryContext, MemoryScope, workspaceMemoryIdentity},
     policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, RoomMember, Sender, WorkPromptInput},
     profile::{
         BotChannel, BotSeat, Device, Entry as ProfileEntry, MemberTurn, PageBridges, Platform,
@@ -179,8 +179,7 @@ impl DesktopHost {
         child: bool,
     ) -> Result<Resources> {
         let conf = self.settings()?;
-        let memoryEnabled =
-            conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
+        let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let workbench = self.workbench()?;
         let bot = request.filter(|r| r.entry == Entry::Bot);
         let file = bot.and_then(|r| r.input.sessionFile.as_deref());
@@ -282,7 +281,25 @@ impl DesktopHost {
             None
         };
         let storeId = file.map(reads::storeId);
-        let mut memory = profile.ownerMemory().then(MemoryContext::work);
+        let wsMemoryIdentity = if bot.is_none() && profile.ownerMemory() {
+            workspaceMemoryIdentity(cwd).ok()
+        } else {
+            None
+        };
+        let mut memory = if let Some((ref wsId, ref wsName)) = wsMemoryIdentity {
+            self.memory.registerWorkspace(wsId, cwd, wsName);
+            let _ = self
+                .memory
+                .reconcileTargetIfPresent(&ArchiveTarget::harnessWorkspace(cwd, wsId, wsName));
+            Some(MemoryContext::forWorkspace(
+                wsId,
+                wsName,
+                cwd,
+                Some(&self.bots),
+            ))
+        } else {
+            profile.ownerMemory().then(MemoryContext::work)
+        };
         let mut pinned = None;
         let identity = if let Some(file) = file {
             let work = history.work()?;
@@ -353,8 +370,16 @@ impl DesktopHost {
                         &convert(access.read),
                         &convert(access.write),
                     )
+                    .withBotHome(&self.bots, file, &name, memberFiles.is_some())
                 });
             if profile.ownerMemory() {
+                if memberFiles.is_none() {
+                    let _ = self.memory.reconcileTargetIfPresent(&ArchiveTarget::botSession(
+                        &self.bots,
+                        file,
+                        &name,
+                    ));
+                }
                 pinned = Some(PinnedMemory {
                     selfItems: self.memory.pinnedMemories(&format!("agent:{file}"))?,
                     room: rooms
@@ -574,6 +599,28 @@ impl DesktopHost {
                     context.push(format!(
                         "<{tag}{attr}>\n{info}\n\n{}\n</{tag}>",
                         text.trim()
+                    ));
+                }
+            }
+            if profile.channel().is_none()
+                && profile.ownerMemory()
+                && let Ok((wsId, wsName)) = workspaceMemoryIdentity(cwd)
+            {
+                let wsScope = format!("workspace:{wsId}");
+                let l0 = self.memory.digestAbstract(&wsScope).ok().flatten();
+                let sItems = self.memory.pinnedMemories(&wsScope).unwrap_or_default();
+                if l0.is_some() || !sItems.is_empty() {
+                    let mut lines = Vec::new();
+                    if let Some(abs) = l0 {
+                        lines.push(format!("Summary: {abs}"));
+                    }
+                    for item in sItems {
+                        lines.push(format!("- {item}"));
+                    }
+                    context.push(format!(
+                        "<workspace_memory workspace={}>\nLocked high-entropy rules and summary for this coding workspace (from .memory/MEMORY.md); the user's current request wins.\n{}\n</workspace_memory>",
+                        serde_json::json!(wsName),
+                        lines.join("\n")
                     ));
                 }
             }

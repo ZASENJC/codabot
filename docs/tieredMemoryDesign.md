@@ -183,12 +183,18 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
   - 每当某条临时记忆在 `memory` 工具 `search` 中进入最终返回的 Top-8 结果时，异步原子执行 `hitCount = hitCount + 1, lastHitAt = now`；
   - 命中 1 次有效留存周期延长约 `35%`，命中 2 次延长约 `55%`，命中满 `3` 次直接在下轮整理时迁入主库升级为 `A` 级长期记忆并从临时库移除。
 
-### 4.3 跨会话读取与删会话「单弹窗」遗产归并
+### 4.3 跨会话/跨工作区共享与 Science 论文工作区垂直隔离（统一 `ArchiveTarget` 引擎）
 
-1. **会话存续期间的跨会话读取**：
-   - 当会话 B 需要跨会话回忆其他会话沉淀过的结论时，`memory` 工具 `search` 扩展支持跨会话检索（默认检索 `全局共享 owner ∪ 当前会话 self ∪ 所有存活会话的高熵层（sessionDigests L0 + S/A 条目） ∪ 当前会话与全局的未过期临时层`）：
-   - 先用查询词匹配 `sessionDigests` 的 L0 向量与全库高熵索引，按 `RRF 分数 × 档位权重（S=1.25, A=1.0, B=0.6 + 0.4*R(t)）` 加权排序，返回结果注明来源会话名（如 `来自会话「后端重构」`）；若命中了其他会话自动沉淀的 `SKILL.md` 向量摘要，一并返回技能路径提示模型按需只读参考。
-2. **删除会话时的遗产收口（合并进单一删除确认弹窗，零双重弹窗）**：
+三端（**Coda Bot**、**Coda Harness**、**Coda for Science**）共用同一套原生 Rust `MemoryStore`、`ArchiveTarget`、`.memory/MEMORY.md` 双向 SHA-256 同步、睡眠整理器（`MemoryConsolidator`）、向量索引器与前端共用组件 `apps/desktop/web/src/components/memory/memoryPanel.vue`（经 `HarnessHost` v2 与 `ScienceHost` v2 注入模块包），修改记忆核心引擎或卡片组件时三端同步生效：
+
+1. **Coda Bot 与 Coda Harness（共用 `<data>/memories/{memory.db, ephemeral.db}`，双向互通）**：
+   - **Coda Bot** 单会话作用域为 `agent:<botFile>`，档案位于 `<botHome>/cd-<uuid>/.memory/MEMORY.md`。
+   - **Coda Harness**（含嵌入 Work 的编程工作区）按规范化目录派生稳定作用域 `workspace:<wsId>`，档案直接位于工程目录 `<workspace>/.memory/MEMORY.md`（沉淀技能位于 `<workspace>/.memory/skill/<slug>/SKILL.md`）；若工程处于 Git 仓库或 Git Worktree 中，落盘时自动将 `/.memory/` 写入 `$GIT_DIR/info/exclude`（默认不追踪，且绝不改动用户仓库的 `.gitignore`）。
+   - **跨会话与跨工作区检索**：`memory` 工具 `search` 在 Bot 与 Harness 中默认开启 `crossSession`（检索 `全局共享 owner ∪ 当前会话/工作区 self ∪ 所有存活 Bot 会话的高熵层（agent:*） ∪ 所有已登记 Harness 工程的高熵层（workspace:*） ∪ sessionDigests L0 摘要与沉淀 SKILL.md ∪ 当前作用域未过期临时层`），返回结果清晰标注来源（如 `跨会话「...」`、`跨工作区「...」`）。
+2. **Coda for Science（一论文一独立库，严格垂直隔离）**：
+   - 每个论文工作区由 `DesktopHost::scienceMemoryStore` 在 `<paperWorkspace>/.coda/science/memories/{memory.db, ephemeral.db}` 打开完全独立的 `MemoryStore` 实例（仅继承全局记忆开关、向量模型与整理模型配置），档案位于 `<paperWorkspace>/.memory/MEMORY.md`（处于 Git 仓库时同样自动写入 `$GIT_DIR/info/exclude`）。
+   - 作用域锁定为单一 `science:workspace` 且强制关闭 `crossSession`：**绝不读取也不写入个人全局记忆库（`owner` / `memory.md`），不同论文工作区之间物理零共享**；单模型研讨（`/api/science/chat/stream`）与异构圆桌（`/api/science/roundtable/start`）自动注入本课题 L0 摘要与 S 级锁定结论，单模型研讨挂载同一内置 `memory` 工具。
+3. **删除 Bot 会话时的遗产收口（合并进单一删除确认弹窗，零双重弹窗）**：
    - 新增预览接口 `GET /api/bot/removePreview?file=<botFile>`（批量删除时支持传 `files` 数组汇总）：统计该会话名下的 **S 级最高熵记忆列表**（用户明确要求记住 + 手动星标）以及 `cd-<uuid>/skill/` 下沉淀的技能包。
    - 改造 `botMode.vue`（及移动端删除入口）确认弹窗为统一组件 `botRemoveDialog.vue`：
      - 若无 S 级记忆与沉淀技能，保持极简的一句话警告确认；
@@ -239,15 +245,16 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
    - 每条记忆展示档位徽标（`S 锁定` / `A 长期` / `B 临时` + 剩余留存度条）、来源会话、`why` 依据与命中次数；
    - 支持单条**点亮/取消星标**（`B` 点星标直接迁入高熵库升为 `S`；`A ↔ S` 一键切换）、单条内联编辑、单条删除，以及带 `revision` 校验的「清空全部记忆」。
 
-### 6.2 会话详情右侧竖栏与「记忆」小卡片面板（`apps/desktop/web/src/components/bot/{botDetail,botDetailBody,botMemoryPanel}.vue`）
+### 6.2 三端共用的记忆小卡片面板（`apps/desktop/web/src/components/memory/memoryPanel.vue`）
 
-- **布局与响应式回落**：桌面页面右侧空白足够容纳时（`stageWidth >= 1100px`，含 1280px 默认窗口），会话详情以 `340px` 宽的**无外底板**竖向流直接呈现在对话区右侧空白画布上（顶端对齐对话定位条、避开右上角用量胶囊、纵向铺满至底部卡牌栏上方，各内容项以 `--uiBgNode` 独立浮卡呈现）；视口宽度不足以舒适容纳时自动切换为 `540px` 宽松弹窗（`.detailDialog`），不挤成窄条；两种形态内部滚动区均隐藏原生滚动条（`scrollbar-width: none` / `::-webkit-scrollbar { display: none }`）并保持顺滑滚动。
-- **三页切换**：详情顶部的「记忆 / 例行任务 / 资料库」（群聊为「成员 / 例行任务 / 资料库」）采用设计规范 §11.4 的下划线小横条 Tab（高 `36px`，激活态配 `2px --uiBrand` 圆头短条，无通栏分隔细线），支持方向键与 `Home`/`End` 键盘切换。
+- **单组件多端复用**：`memoryPanel.vue` 按 `target`（`{ kind: "bot" | "workspace" | "science", ... }`）统一承载 **Coda Bot** 右侧会话详情「记忆」Tab、**Coda Harness** 工程记忆侧栏/弹窗（顶栏大脑按钮切换，宽屏 `>= 1060px` 为右侧 `340px` 无底板竖栏，窄屏回落为 `540px` 弹窗）与 **Coda for Science** 右栏检视器新增的「记忆」Tab（文献 / 文稿 / 图表 / 审校 / 记忆）。
+- **布局与响应式回落**：桌面页面右侧空白足够容纳时，Bot 与 Harness 详情均以 `340px` 宽的**无外底板**竖向流直接呈现，窄屏自动回落为 `540px` 宽松弹窗；内部滚动区均隐藏原生滚动条（`scrollbar-width: none` / `::-webkit-scrollbar { display: none }`）。
+- **三页切换**：Bot 详情顶部的「记忆 / 例行任务 / 资料库」（群聊为「成员 / 例行任务 / 资料库」）采用设计规范 §11.4 的下划线小横条 Tab（高 `36px`，激活态配 `2px --uiBrand` 圆头短条，无通栏分隔细线）。
 - **记忆小卡片展示**：
   - **顶部工具栏**：单行展示上次整理时间与「整理」「档案」两个操作按钮。
-  - **L0 摘要卡与高熵记忆小卡片**：每条记忆以统一 `12px` 圆角无硬框小卡片展示（右侧竖栏单列、回落弹窗自适应双列网格），点击任意高熵或低熵小卡片可直接就地编辑正文、依据与星标档位（支持 `⌘⏎`/`Ctrl+Enter` 保存、`Esc` 取消并同步回写档案与增量重算向量）。
-  - **本会话沉淀技能小卡片**：列出 `~/.coda/cd-<uuid>/skill/` 下自动提炼或手工创建的 `SKILL.md`，支持点击卡片展开 Markdown 预览与一键「全局」复制至全局共享技能。
-  - **关联临时记忆折叠区**：默认折叠展示本会话未过期 B 级临时记忆小卡片，内嵌 `3px` 圆角留存度进度条、命中次数与一键星标提拔。
+  - **L0 摘要卡与高熵记忆小卡片**：每条记忆以统一 `12px` 圆角无硬框小卡片展示，点击任意高熵或低熵小卡片可直接就地编辑正文、依据与星标档位（支持 `⌘⏎`/`Ctrl+Enter` 保存、`Esc` 取消并同步回写 `.memory/MEMORY.md` 与增量重算向量）。
+  - **沉淀技能小卡片**：列出自动提炼或手工创建的 `SKILL.md`，支持点击卡片展开预览；Bot 与 Harness 支持一键「全局」复制至全局共享技能，Science 严格隐藏全局分享入口以维持论文工作区垂直隔离。
+  - **关联临时记忆折叠区**：默认折叠展示未过期 B 级临时记忆小卡片，内嵌 `3px` 圆角留存度进度条、命中次数与一键星标提拔。
 
 ### 6.3 新增与调整的原生路由及工具契约（C4 / C1）
 
@@ -256,10 +263,12 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 | 方法与路径 | 用途 | 权限边界 |
 | --- | --- | --- |
 | `GET /api/settings/memory/status` | 读取记忆配置、可选整理模型与向量模型列表、双库向量统计、上次周期整理状态（兼容原 `/api/settings/personalization/embeddingModels`） | `appRequest`（本机主人与同账号接力；配对受限设备不可调） |
-| `POST /api/settings/memory/consolidate` | 手动触发全局或指定 `botFile` 的立即整理（单飞互斥，正在整理返回 `202/200` 状态） | 本机主人与同账号接力（若配置了本机自定义模型，远端接力触发时安全跳过或报错 `403`） |
-| `GET /api/settings/memory/entries` | 分页/搜索读取全局高熵库、各会话摘要或临时低熵库条目（含计算后的实时留存度 `retention`） | 本机主人与同账号接力 |
-| `POST /api/settings/memory/promote` | 手动切换星标档位（`B → S` 跨库晋升、`A ↔ S` 切换）或单条编辑/失效 | 本机主人与同账号接力 |
-| `GET /api/bot/memory` / `PUT /api/bot/memory` | 读取或按 `revision` CAS 保存指定会话 `.memory/MEMORY.md` 及关联沉淀技能列表 | 本机主人与同账号接力 |
+| `GET /api/settings/memory/archive` / `PUT /api/settings/memory/archive` | 按 `kind`（`"bot" \| "workspace" \| "science"`）统一读取或按 `revision` CAS 保存目标 `.memory/MEMORY.md`、高/低熵卡片列表与沉淀技能（兼容原 `/api/bot/memory`） | 本机主人与同账号接力（`directory` 经 `resolveWorkspace` 授权校验） |
+| `POST /api/settings/memory/skillCopy` | 将 Bot 会话或 Harness 工作区沉淀技能复制到全局技能库（拒绝 `kind: "science"` 以保持论文工作区隔离；兼容原 `/api/bot/skill/copyGlobal`） | 本机主人与同账号接力 |
+| `POST /api/settings/memory/consolidate` | 手动触发全局、指定 `botFile`、指定 Harness 工作区或指定 Science 论文工作区的立即整理（单飞互斥） | 本机主人与同账号接力 |
+| `GET /api/settings/memory/entries` | 分页/搜索读取全局高熵库、各会话与 Harness 工作区摘要或临时低熵库条目（含实时留存度 `retention`） | 本机主人与同账号接力 |
+| `POST /api/settings/memory/promote` | 手动切换星标档位（`B → S` 跨库晋升、`A ↔ S` 切换）或单条编辑/失效（支持可选 `kind: "science" \| "workspace"` + `directory`） | 本机主人与同账号接力 |
+| `GET /api/bot/memory` / `PUT /api/bot/memory` | Bot 单会话兼容别名路由 | 本机主人与同账号接力 |
 | `GET /api/bot/removePreview` | 删除 Coda 前预览待归并的 S 级核心记忆与会话沉淀技能 | 本机主人与同账号接力 |
 | `DELETE /api/bot/remove`（扩展参数） | 新增可选 `retainMemoryIds` 与 `retainSkills`，在单次删除事务内完成遗产归并与目录清理 | 本机主人与同账号接力 |
 

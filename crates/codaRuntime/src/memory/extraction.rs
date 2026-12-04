@@ -17,9 +17,15 @@ impl MemoryExtraction {
         self.context
             .write
             .iter()
-            .map(|(scope, _)| {
+            .map(|(scope, key)| {
                 let (scope, meaning) = match scope {
-                    MemoryScope::Owner => (Scope::Owner, "主人的偏好与事实，所有 Coda 都能看到"),
+                    MemoryScope::Owner => (Scope::Owner, "主人的通用偏好与事实，跨会话与工作区共享"),
+                    MemoryScope::Agent if key.starts_with("workspace:") => {
+                        (Scope::SelfMemory, "本工程工作区专属的架构约定、规范与事实")
+                    }
+                    MemoryScope::Agent if key == "science:workspace" => {
+                        (Scope::SelfMemory, "本论文工作区专属的研究结论、假设与规范")
+                    }
                     MemoryScope::Agent => (Scope::SelfMemory, "这个 Coda 自己长期负责的事"),
                     MemoryScope::Room => (Scope::Room, "本群的决议与共同约定"),
                 };
@@ -260,10 +266,11 @@ impl MemoryStore {
             runRes?
         };
 
-        if changed > 0
-            && let Some(embedder) = embedder
-        {
-            self.indexMemories(embedder)?;
+        if changed > 0 {
+            self.syncContextArchives(&context);
+            if let Some(embedder) = embedder {
+                self.indexMemories(embedder)?;
+            }
         }
         Ok(changed)
     }

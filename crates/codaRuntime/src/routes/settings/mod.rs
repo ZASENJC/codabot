@@ -13,6 +13,8 @@ mod store;
 mod validate;
 mod zod;
 
+#[cfg(feature = "science")]
+pub(crate) use memory::readProjectDisplayName as readWorkspaceDisplayName;
 pub use store::{SettingsStore, StoreError};
 
 use super::{Caller, Control, Fail, Reply, guard};
@@ -42,6 +44,9 @@ pub(super) enum Op {
     PersonalizationClearMemories,
     PersonalizationEmbeddingModels,
     MemoryStatus,
+    MemoryArchiveGet,
+    MemoryArchiveSave,
+    MemorySkillCopy,
     MemoryConsolidate,
     MemoryEntries,
     MemoryPromote,
@@ -60,6 +65,9 @@ impl Op {
                 | Self::PersonalizationClearMemories
                 | Self::PersonalizationEmbeddingModels
                 | Self::MemoryStatus
+                | Self::MemoryArchiveGet
+                | Self::MemoryArchiveSave
+                | Self::MemorySkillCopy
                 | Self::MemoryConsolidate
                 | Self::MemoryEntries
                 | Self::MemoryPromote
@@ -102,6 +110,9 @@ pub(super) async fn handle(
             personalization::embeddingModels(control, caller).await
         }
         Op::MemoryStatus => memory::status(control, caller).await,
+        Op::MemoryArchiveGet => memory::archiveGet(control, caller, input).await,
+        Op::MemoryArchiveSave => memory::archiveSave(control, caller, input).await,
+        Op::MemorySkillCopy => memory::skillCopy(control, caller, input).await,
         Op::MemoryConsolidate => memory::consolidate(control, caller, input).await,
         Op::MemoryEntries => memory::entries(control, caller, input).await,
         Op::MemoryPromote => memory::promote(control, caller, input).await,
@@ -171,7 +182,8 @@ async fn saveSettings(
     let store = control.settings.clone();
     let memory = control.memory.clone();
 
-    let nodeMenu = tokio::task::spawn_blocking(move || -> Result<Value, StoreError> {
+    let nodeMenu =
+        tokio::task::spawn_blocking(move || -> Result<(Value, crate::memory::MemoryConfig), StoreError> {
         let (memoryConfig, nodeMenu) = store.update(|map| {
             let currentStored = map
                 .get("settings")
@@ -246,17 +258,23 @@ async fn saveSettings(
             let memoryConfig = crate::memory::parseSettingsConfig(&Value::Object(map.clone()));
             Ok((memoryConfig, nodeMenu))
         })?;
-        store::removeLegacyProvidersDir(store.dataDir())?;
-        memory.configureFull(memoryConfig).map_err(|err| StoreError {
-            status: err.status,
-            code: None,
-            message: err.message,
-        })?;
-        Ok(nodeMenu)
-    })
-    .await
-    .map_err(|_| super::unavailable())?
-    .map_err(storeFail)?;
+            store::removeLegacyProvidersDir(store.dataDir())?;
+            memory
+                .configureFull(memoryConfig.clone())
+                .map_err(|err| StoreError {
+                    status: err.status,
+                    code: None,
+                    message: err.message,
+                })?;
+            Ok((nodeMenu, memoryConfig))
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(storeFail)?;
+    let (nodeMenu, savedMemoryConfig) = nodeMenu;
+    let scienceStores = control
+        .desktopHost
+        .refreshScienceMemoryStores(&savedMemoryConfig);
 
     // 写成功后按旧时点对账：原生 mcpServer / mcpAccess / mcpClients（若开关开启）+ Bun MCP 运行时。
     if let Some(mcpServer) = &control.mcpServer {
@@ -283,6 +301,9 @@ async fn saveSettings(
 
     if let Some(ref model) = control.model {
         model.spawnIndexMemories(control.memory.clone());
+        for st in scienceStores {
+            model.spawnIndexMemories(st);
+        }
     }
 
     Ok((json!({ "nodeMenu": nodeMenu }), "设置已保存"))

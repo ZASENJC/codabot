@@ -73,9 +73,18 @@ impl SearchItem {
                 } else {
                     botName.as_str()
                 };
+                let label = if botFile.starts_with("workspace:") {
+                    if title.starts_with("工程「") {
+                        format!("{title}档案")
+                    } else {
+                        format!("工作区档案「{title}」")
+                    }
+                } else {
+                    format!("会话档案「{title}」")
+                };
                 json!({
                     "id": format!("digest:{botFile}"),
-                    "scope": format!("会话档案「{title}」"),
+                    "scope": label,
                     "tier": "digest",
                     "kind": "summary",
                     "content": l0Abstract,
@@ -88,7 +97,12 @@ impl SearchItem {
                 abstractText,
             } => json!({
                 "id": format!("skill:{skillPath}"),
-                "scope": if botFile.is_some() { "会话沉淀技能" } else { "全局共享技能" },
+                "scope": match botFile.as_deref() {
+                    Some(k) if k.starts_with("workspace:") => "工作区沉淀技能",
+                    Some("__science__") => "本论文工作区沉淀技能",
+                    Some(_) => "会话沉淀技能",
+                    None => "全局共享技能",
+                },
                 "tier": "skill",
                 "kind": "procedure",
                 "skillName": skillName,
@@ -155,7 +169,7 @@ fn keywordRowsWithCross(
     let scopesJson = serde_json::json!(scopes).to_string();
     let terms = buildFtsMatch(query);
     let scopeWhere = if crossSession {
-        "(m.scope in (select value from json_each(?)) or m.scope like 'agent:%')"
+        "(m.scope in (select value from json_each(?)) or m.scope like 'agent:%' or m.scope like 'workspace:%')"
     } else {
         "m.scope in (select value from json_each(?))"
     };
@@ -251,7 +265,7 @@ fn vectorCandidates(
     vector: &[f32],
 ) -> MemoryResult<Vec<(String, f64)>> {
     let scopeWhere = if crossSession {
-        "(scope in (select value from json_each(?)) or scope like 'agent:%')"
+        "(scope in (select value from json_each(?)) or scope like 'agent:%' or scope like 'workspace:%')"
     } else {
         "scope in (select value from json_each(?))"
     };

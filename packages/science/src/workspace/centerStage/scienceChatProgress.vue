@@ -303,6 +303,14 @@ function resolveToolActivity(tool: ScienceToolCall): { kind: ScienceActivityKind
       return { kind: "bookFlip", label: withHint("正在检索 Zotero 本地文献库", q) };
     }
 
+    case "memory": {
+      const q = readStringArg(tool.args, "query");
+      if (action === "search" || action === "read") {
+        return { kind: "bookFlip", label: withHint("正在检索论文工作区记忆", q) };
+      }
+      return { kind: "bookFlip", label: "正在记录论文工作区记忆…" };
+    }
+
     case "scienceKnowledge": {
       const ocrMode = readStringArg(tool.args, "ocrMode");
       if (action === "importPaper") {

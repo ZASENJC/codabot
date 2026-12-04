@@ -1,8 +1,21 @@
-use super::super::{Caller, Control, Fail, Reply, guard, invalidField, providers, unavailable};
-use crate::{dispatch::RequestSource, memory::MemoryError, tools::trimJs, turn::TurnError};
+use super::super::{
+    Caller, Control, Fail, Reply, guard, invalidField, providers, unavailable,
+    workspace::{avatarDirectoryGuard, resolveWorkspace},
+};
+use crate::{
+    dispatch::RequestSource,
+    memory::{
+        ArchiveTarget, MemoryError, MemoryStore, migrateTargetSkillsToGlobal,
+        workspaceMemoryIdentity,
+    },
+    routes::bot::{crud::findBotSync, registry::isValidBotFile},
+    tools::trimJs,
+    turn::TurnError,
+};
 use axum::http::StatusCode;
 use coda_core::offlineProviders::{OfflineModelType, OfflineProviderProtocol};
 use serde_json::{Map, Value, json};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 fn memFail(err: MemoryError) -> Fail {
     TurnError {
@@ -15,6 +28,104 @@ fn memFail(err: MemoryError) -> Fail {
         code: None,
     }
     .into()
+}
+
+pub(crate) fn readProjectDisplayName(dir: &Path) -> String {
+    if let Ok(scoped) = coda_core::storage::ScopedFiles::openUnleased(dir) {
+        for rel in [".coda/science/project.json", ".coda.json"] {
+            if let Ok(bytes) = scoped.read(rel, 64 * 1024)
+                && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(name) = val["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                return name.to_owned();
+            }
+        }
+    }
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("工作区")
+        .to_owned()
+}
+
+/// 统一解析请求指向的目标记忆库与 `ArchiveTarget`（Bot 会话、Harness 工程工作区或垂直隔离的 Science 论文工作区）。
+fn resolveTargetAndStore(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Result<(Arc<MemoryStore>, ArchiveTarget), Fail> {
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(trimJs)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bot");
+
+    match kind {
+        "bot" => {
+            let file = input
+                .get("file")
+                .or_else(|| input.get("botFile"))
+                .and_then(Value::as_str)
+                .map(trimJs)
+                .filter(|s| isValidBotFile(s))
+                .ok_or_else(|| invalidField("file"))?;
+            let home = control.desktopHost.ensureBotHome()?;
+            let (bot, _) = findBotSync(&control.desktopHost, &home, file)?;
+            if bot.get("members").is_some() {
+                return Err(TurnError::bad("群聊不支持单会话记忆档案").into());
+            }
+            let botName = bot["name"].as_str().unwrap_or("对话");
+            Ok((
+                control.memory.clone(),
+                ArchiveTarget::botSession(&home, file, botName),
+            ))
+        }
+        "workspace" => {
+            let rawDir = input
+                .get("directory")
+                .and_then(Value::as_str)
+                .map(trimJs)
+                .filter(|s| !s.is_empty() && s.len() <= 4096)
+                .ok_or_else(|| invalidField("directory"))?;
+            avatarDirectoryGuard(&control.bots, caller, rawDir)?;
+            let dir = resolveWorkspace(&control.data, &control.bots, caller, rawDir)?;
+            let (wsId, fallbackName) = workspaceMemoryIdentity(&dir).map_err(memFail)?;
+            let displayName = {
+                let manifestName = readProjectDisplayName(&dir);
+                if manifestName.is_empty() {
+                    fallbackName
+                } else {
+                    manifestName
+                }
+            };
+            control.memory.registerWorkspace(&wsId, &dir, &displayName);
+            Ok((
+                control.memory.clone(),
+                ArchiveTarget::harnessWorkspace(&dir, &wsId, &displayName),
+            ))
+        }
+        "science" => {
+            let rawDir = input
+                .get("directory")
+                .and_then(Value::as_str)
+                .map(trimJs)
+                .filter(|s| !s.is_empty() && s.len() <= 4096)
+                .ok_or_else(|| invalidField("directory"))?;
+            avatarDirectoryGuard(&control.bots, caller, rawDir)?;
+            let dir = resolveWorkspace(&control.data, &control.bots, caller, rawDir)?;
+            let displayName = readProjectDisplayName(&dir);
+            let sciStore = control
+                .desktopHost
+                .scienceMemoryStore(&dir)
+                .map_err(|e| TurnError::bad(&e.to_string()))?;
+            Ok((
+                sciStore,
+                ArchiveTarget::scienceWorkspace(&dir, &displayName),
+            ))
+        }
+        _ => Err(invalidField("kind")),
+    }
 }
 
 pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
@@ -152,20 +263,129 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
     Ok((data, "获取成功"))
 }
 
+pub(super) async fn archiveGet(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Reply {
+    guard::appRequest(caller)?;
+    let (store, target) = resolveTargetAndStore(control, caller, input)?;
+    let storeForRead = store.clone();
+    let view = tokio::task::spawn_blocking(move || storeForRead.readTargetMemoryView(&target))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(memFail)?;
+    if let Some(ref model) = control.model {
+        model.spawnIndexMemories(store);
+    }
+    Ok((view, "获取成功"))
+}
+
+pub(super) async fn archiveSave(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Reply {
+    guard::appRequest(caller)?;
+    super::super::strictObject(input, &["kind", "file", "directory", "content", "revision"])?;
+    let content = input
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|s| s.encode_utf16().count() <= 40_000)
+        .ok_or_else(|| invalidField("content"))?
+        .to_owned();
+    let revision = input
+        .get("revision")
+        .and_then(Value::as_str)
+        .map(trimJs)
+        .filter(|s| {
+            s.is_empty() || (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .ok_or_else(|| invalidField("revision"))?
+        .to_owned();
+
+    let (store, target) = resolveTargetAndStore(control, caller, input)?;
+    let storeForWrite = store.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        storeForWrite.saveTargetMemoryDocument(&target, &content, &revision)
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(memFail)?;
+
+    if let Some(ref model) = control.model {
+        model.spawnIndexMemories(store);
+    }
+    Ok((saved, "记忆档案已保存"))
+}
+
+pub(super) async fn skillCopy(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Reply {
+    guard::appRequest(caller)?;
+    super::super::strictObject(input, &["kind", "file", "directory", "slug"])?;
+    let slug = input
+        .get("slug")
+        .and_then(Value::as_str)
+        .map(trimJs)
+        .filter(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric()))
+        .ok_or_else(|| invalidField("slug"))?
+        .to_owned();
+    let (_, target) = resolveTargetAndStore(control, caller, input)?;
+    if target.isScience {
+        return Err(TurnError::forbidden("论文工作区记忆严格垂直隔离，不支持跨出本工作区共享").into());
+    }
+    let dataDir = control.data.clone();
+    let copied = tokio::task::spawn_blocking(move || {
+        let mut slugs = HashSet::new();
+        slugs.insert(slug);
+        migrateTargetSkillsToGlobal(&target, &dataDir, &slugs)
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(memFail)?;
+    Ok((json!({ "copied": copied }), "操作成功"))
+}
+
 pub(super) async fn consolidate(
     control: &Control,
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
-    super::super::strictObject(input, &["botFile"])?;
-    let botFile = match input.get("botFile") {
+    super::super::strictObject(input, &["kind", "botFile", "file", "directory"])?;
+    let localOwner = !matches!(caller.source, RequestSource::Relay(_));
+
+    let kindOpt = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(trimJs)
+        .filter(|s| !s.is_empty());
+
+    if matches!(kindOpt, Some("workspace" | "science")) {
+        let (store, target) = resolveTargetAndStore(control, caller, input)?;
+        let out = crate::memory::runTargetConsolidation(
+            control.desktopHost.clone(),
+            store,
+            target,
+            localOwner,
+        )
+        .await
+        .map_err(memFail)?;
+        return Ok((out, "记忆整理已完成"));
+    }
+
+    let botFile = match input.get("botFile").or_else(|| input.get("file")) {
         None | Some(Value::Null) => None,
         Some(Value::String(raw)) => {
             let trimmed = trimJs(raw);
             if trimmed.is_empty() {
                 None
-            } else if trimmed == "__shared__" || crate::routes::bot::registry::isValidBotFile(trimmed)
+            } else if trimmed == "__shared__"
+                || trimmed.starts_with("workspace:ws-")
+                || isValidBotFile(trimmed)
             {
                 Some(trimmed.to_owned())
             } else {
@@ -174,7 +394,6 @@ pub(super) async fn consolidate(
         }
         _ => return Err(invalidField("botFile")),
     };
-    let localOwner = !matches!(caller.source, RequestSource::Relay(_));
     let out = crate::memory::runConsolidation(control.desktopHost.clone(), botFile, localOwner)
         .await
         .map_err(memFail)?;
@@ -231,7 +450,10 @@ pub(super) async fn promote(
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
-    super::super::strictObject(input, &["action", "id", "tier", "content", "why"])?;
+    super::super::strictObject(
+        input,
+        &["action", "id", "tier", "content", "why", "kind", "directory"],
+    )?;
     let action = input
         .get("action")
         .and_then(Value::as_str)
@@ -281,10 +503,21 @@ pub(super) async fn promote(
         _ => return Err(invalidField("why")),
     };
 
+    let explicitTarget = match input.get("kind").and_then(Value::as_str).map(trimJs) {
+        Some("science" | "workspace") => Some(resolveTargetAndStore(control, caller, input)?),
+        Some("bot" | "") | None => None,
+        Some(_) => return Err(invalidField("kind")),
+    };
+
     let host = control.desktopHost.clone();
-    let memory = control.memory.clone();
+    let (targetStore, explicitArchive) = match explicitTarget {
+        Some((st, tgt)) => (st, Some(tgt)),
+        None => (control.memory.clone(), None),
+    };
+    let storeForMut = targetStore.clone();
+
     let data = tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let (affectedScope, out) = memory
+        let (affectedScope, out) = storeForMut
             .mutateEntryByAdmin(
                 &action,
                 &id,
@@ -293,22 +526,30 @@ pub(super) async fn promote(
                 why.as_deref(),
             )
             .map_err(memFail)?;
-        if let Some(scope) = affectedScope
-            && let Ok(home) = host.ensureBotHome()
-        {
-            if scope == "owner" {
-                let _ = memory.exportArchiveToDisk(&home, None, "全局共享");
-            } else if let Some(botFile) = scope.strip_prefix("agent:") {
-                let botName = host
-                    .listBotSummariesSync(&home, false)
-                    .ok()
-                    .and_then(|list| {
-                        list.into_iter()
-                            .find(|b| b["file"].as_str() == Some(botFile))
-                            .and_then(|b| b["name"].as_str().map(str::to_owned))
-                    })
-                    .unwrap_or_default();
-                let _ = memory.exportArchiveToDisk(&home, Some(botFile), &botName);
+        if let Some(ref tgt) = explicitArchive {
+            if affectedScope.is_some() {
+                let _ = storeForMut.exportTargetArchive(tgt);
+            }
+        } else if let Some(scope) = affectedScope {
+            if scope.starts_with("workspace:") {
+                if let Some(wsTarget) = storeForMut.resolveWorkspaceArchiveTarget(&scope) {
+                    let _ = storeForMut.exportTargetArchive(&wsTarget);
+                }
+            } else if let Ok(home) = host.ensureBotHome() {
+                if scope == "owner" {
+                    let _ = storeForMut.exportArchiveToDisk(&home, None, "全局共享");
+                } else if let Some(botFile) = scope.strip_prefix("agent:") {
+                    let botName = host
+                        .listBotSummariesSync(&home, false)
+                        .ok()
+                        .and_then(|list| {
+                            list.into_iter()
+                                .find(|b| b["file"].as_str() == Some(botFile))
+                                .and_then(|b| b["name"].as_str().map(str::to_owned))
+                        })
+                        .unwrap_or_default();
+                    let _ = storeForMut.exportArchiveToDisk(&home, Some(botFile), &botName);
+                }
             }
         }
         Ok(out)
@@ -317,7 +558,7 @@ pub(super) async fn promote(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(targetStore);
     }
     Ok((data, "操作成功"))
 }

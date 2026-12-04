@@ -1,5 +1,5 @@
 <template>
-  <div class="botMemoryPanel">
+  <div class="memoryPanel">
     <div class="memoryHeaderBar">
       <span class="consolidateMeta">
         {{ view.consolidatedAt ? `整理于 ${formatTime(view.consolidatedAt)}` : "尚未整理" }}
@@ -11,8 +11,8 @@
           compactTouch
           :loading="consolidating"
           :disabled="loading"
-          aria-label="立即整理本会话记忆"
-          @click="consolidateSession">
+          :aria-label="`立即整理${targetLabel}记忆`"
+          @click="consolidateNow">
           <icon-sparkles v-if="!consolidating" :size="14" aria-hidden="true" />
           <span>整理</span>
         </actionButton>
@@ -21,7 +21,7 @@
           size="small"
           compactTouch
           :disabled="loading || !view.loaded"
-          aria-label="编辑会话记忆档案"
+          :aria-label="`编辑${targetLabel}记忆档案`"
           @click="openEditor">
           <icon-edit :size="14" aria-hidden="true" />
           <span>档案</span>
@@ -70,8 +70,8 @@
                   iconOnly
                   compactTouch
                   :loading="actingId === item.id"
-                  :title="(cardEdit.id === item.id ? cardEdit.tier : item.tier) === 'S' ? '取消锁定（转为 A 级）' : '锁定为最高熵（删会话时保留）'"
-                  :aria-label="(cardEdit.id === item.id ? cardEdit.tier : item.tier) === 'S' ? '取消锁定（转为 A 级）' : '锁定为最高熵（删会话时保留）'"
+                  :title="(cardEdit.id === item.id ? cardEdit.tier : item.tier) === 'S' ? '取消锁定（转为 A 级）' : starLockHint"
+                  :aria-label="(cardEdit.id === item.id ? cardEdit.tier : item.tier) === 'S' ? '取消锁定（转为 A 级）' : starLockHint"
                   @click.stop="cardEdit.id === item.id ? toggleEditingTier() : toggleStar(item)">
                   <icon-star-filled v-if="(cardEdit.id === item.id ? cardEdit.tier : item.tier) === 'S'" :size="14" class="starOn" aria-hidden="true" />
                   <icon-star v-else :size="14" aria-hidden="true" />
@@ -133,7 +133,7 @@
           </article>
         </div>
       </section>
-      <p v-else class="panelEmpty">本会话还没有沉淀高熵记忆。</p>
+      <p v-else class="panelEmpty">{{ emptyHint }}</p>
 
       <section v-if="view.skills.length" class="cardSection" aria-label="沉淀流程技能">
         <div class="sectionHead">
@@ -155,6 +155,7 @@
                 <span class="skillDesc">{{ skill.description || skill.relativePath }}</span>
               </button>
               <actionButton
+                v-if="target.kind !== 'science'"
                 variant="secondary"
                 size="small"
                 compactTouch
@@ -254,7 +255,7 @@
     <modalDialog v-model="editor.visible" class="workDialog" width="600px" alignCenter>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="info"><icon-edit aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">编辑会话记忆档案（MEMORY.md）</span>
+        <span :id="titleId" :class="titleClass">{{ editorTitle }}</span>
       </template>
       <div class="archiveEditorBody">
         <inlineAlert v-if="editor.error" :title="editor.error" type="error" showIcon />
@@ -264,8 +265,8 @@
           :autosize="{ minRows: 12, maxRows: 18 }"
           :maxlength="40000"
           resize="none"
-          aria-label="会话记忆档案 Markdown 内容" />
-        <span class="archiveHint">可直接增删列表项或调整 L0 摘要，保存后自动与本地向量记忆库同步。</span>
+          :aria-label="`${targetLabel}记忆档案 Markdown 内容`" />
+        <span class="archiveHint">{{ archiveHint }}</span>
       </div>
       <template #footer>
         <actionButton variant="secondary" size="medium" compactTouch :disabled="editor.saving" @click="editor.visible = false">
@@ -288,7 +289,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   IconBook2,
   IconDeviceFloppy,
@@ -306,7 +307,12 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import statusTag from "@/components/ui/statusTag.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
-import { botRequest, errorMessage, type BotSummary } from "./botState";
+
+// Coda Bot、Coda Harness 与 Coda for Science 三端共用的分层记忆卡片与 MEMORY.md 档案面板。
+export type MemoryPanelTarget =
+  | { kind: "bot"; file: string; refreshKey?: string }
+  | { kind: "workspace"; directory: string; refreshKey?: string }
+  | { kind: "science"; directory: string; refreshKey?: string };
 
 type SessionMemoryEntry = {
   id: string;
@@ -341,8 +347,41 @@ type SessionMemoryPayload = {
   skills: SessionSkillItem[];
 };
 
-const props = defineProps<{ bot: BotSummary }>();
+const props = defineProps<{ target: MemoryPanelTarget }>();
 const headers = { "x-coda-workspace": "1" };
+
+const targetIdentity = computed(() =>
+  props.target.kind === "bot"
+    ? `bot:${props.target.file}`
+    : `${props.target.kind}:${props.target.directory}`,
+);
+const targetLabel = computed(() =>
+  props.target.kind === "science"
+    ? "本论文工作区"
+    : props.target.kind === "workspace"
+      ? "本工程工作区"
+      : "本会话",
+);
+const emptyHint = computed(() => `${targetLabel.value}还没有沉淀高熵记忆。`);
+const starLockHint = computed(() =>
+  props.target.kind === "bot"
+    ? "锁定为最高熵（常驻提示且删会话可选保留）"
+    : "锁定为最高熵（常驻注入工作区上下文）",
+);
+const editorTitle = computed(() =>
+  props.target.kind === "science"
+    ? "编辑论文工作区记忆档案（.memory/MEMORY.md）"
+    : props.target.kind === "workspace"
+      ? "编辑工程记忆档案（.memory/MEMORY.md）"
+      : "编辑会话记忆档案（MEMORY.md）",
+);
+const archiveHint = computed(() =>
+  props.target.kind === "science"
+    ? "可直接增删列表项或调整 L0 摘要，仅垂直保存在本论文工作区，不跨工作区或个人记忆库共享。"
+    : props.target.kind === "workspace"
+      ? "保存在工作区 .memory/MEMORY.md（Git 仓库默认加入 info/exclude 不追踪），保存后与本地向量记忆库同步。"
+      : "可直接增删列表项或调整 L0 摘要，保存后自动与本地向量记忆库同步。",
+);
 
 const loading = ref(false);
 const consolidating = ref(false);
@@ -387,6 +426,21 @@ const editor = reactive({
   saving: false,
   error: "",
 });
+
+function extractError(err: unknown, fallback: string) {
+  return axios.isAxiosError<{ message?: string }>(err)
+    ? err.response?.data?.message || fallback
+    : err instanceof Error && err.message
+      ? err.message
+      : fallback;
+}
+
+function targetParams(): Record<string, string> {
+  if (props.target.kind === "bot") {
+    return { kind: "bot", file: props.target.file };
+  }
+  return { kind: props.target.kind, directory: props.target.directory };
+}
 
 function kindLabel(kind: string) {
   const map: Record<string, string> = {
@@ -443,13 +497,23 @@ function cancelCardEdit() {
   cardEdit.why = "";
 }
 
+function promoteScopePayload(): Record<string, unknown> {
+  if (props.target.kind === "bot") return { kind: "bot" };
+  return { kind: props.target.kind, directory: props.target.directory };
+}
+
 async function saveCardEdit() {
   const id = cardEdit.id;
   const content = cardEdit.content.trim();
   if (!id || !content || cardEdit.saving) return;
   cardEdit.saving = true;
   try {
-    const payload: Record<string, unknown> = { action: "edit", id, content };
+    const payload: Record<string, unknown> = {
+      ...promoteScopePayload(),
+      action: "edit",
+      id,
+      content,
+    };
     if (!cardEdit.ephemeral) {
       payload.tier = cardEdit.tier;
       const why = cardEdit.why.trim();
@@ -462,35 +526,39 @@ async function saveCardEdit() {
     await loadMemory();
   } catch (err) {
     cardEdit.saving = false;
-    toast.error(errorMessage(err, "保存记忆失败"));
+    toast.error(extractError(err, "保存记忆失败"));
   }
 }
 
 async function loadMemory() {
-  const file = props.bot.file;
-  if (!file || props.bot.members) return;
+  const snapKey = targetIdentity.value;
+  if (props.target.kind === "bot" && !props.target.file) return;
+  if (props.target.kind !== "bot" && !props.target.directory) return;
   loading.value = true;
   errorText.value = "";
   try {
-    const res = await botRequest<SessionMemoryPayload>("get", "/api/bot/memory", { file });
-    if (props.bot.file !== file) return;
-    Object.assign(view, res, { loaded: true });
+    const { data } = await axios.get<{ code: number; data: SessionMemoryPayload }>(
+      "/api/settings/memory/archive",
+      { params: targetParams(), headers },
+    );
+    if (targetIdentity.value !== snapKey) return;
+    Object.assign(view, data.data, { loaded: true });
   } catch (err) {
-    if (props.bot.file === file) errorText.value = errorMessage(err, "读取会话记忆失败");
+    if (targetIdentity.value === snapKey) errorText.value = extractError(err, "读取记忆失败");
   } finally {
-    if (props.bot.file === file) loading.value = false;
+    if (targetIdentity.value === snapKey) loading.value = false;
   }
 }
 
-async function consolidateSession() {
+async function consolidateNow() {
   if (consolidating.value) return;
   consolidating.value = true;
   try {
-    await axios.post("/api/settings/memory/consolidate", { botFile: props.bot.file }, { headers });
-    toast.success("本会话记忆档案已更新");
+    await axios.post("/api/settings/memory/consolidate", targetParams(), { headers });
+    toast.success(`${targetLabel.value}记忆档案已更新`);
     await loadMemory();
   } catch (err) {
-    toast.error(errorMessage(err, "整理会话记忆失败"));
+    toast.error(extractError(err, "整理记忆失败"));
   } finally {
     consolidating.value = false;
   }
@@ -509,15 +577,15 @@ async function saveArchive() {
   editor.error = "";
   try {
     const { data } = await axios.put<{ code: number; data: SessionMemoryPayload }>(
-      "/api/bot/memory",
-      { file: props.bot.file, content: editor.content, revision: editor.revision },
+      "/api/settings/memory/archive",
+      { ...targetParams(), content: editor.content, revision: editor.revision },
       { headers },
     );
     Object.assign(view, data.data, { loaded: true });
     editor.visible = false;
-    toast.success("会话记忆档案已保存");
+    toast.success("记忆档案已保存");
   } catch (err) {
-    editor.error = errorMessage(err, "保存记忆档案失败");
+    editor.error = extractError(err, "保存记忆档案失败");
   } finally {
     editor.saving = false;
   }
@@ -528,10 +596,14 @@ async function toggleStar(item: SessionMemoryEntry) {
   actingId.value = item.id;
   const nextTier = item.tier === "S" ? "A" : "S";
   try {
-    await axios.post("/api/settings/memory/promote", { action: "promote", id: item.id, tier: nextTier }, { headers });
+    await axios.post(
+      "/api/settings/memory/promote",
+      { ...promoteScopePayload(), action: "promote", id: item.id, tier: nextTier },
+      { headers },
+    );
     await loadMemory();
   } catch (err) {
-    toast.error(errorMessage(err, "切换锁定状态失败"));
+    toast.error(extractError(err, "切换锁定状态失败"));
   } finally {
     actingId.value = "";
   }
@@ -541,11 +613,15 @@ async function promoteEphemeral(id: string) {
   if (actingId.value) return;
   actingId.value = id;
   try {
-    await axios.post("/api/settings/memory/promote", { action: "promote", id, tier: "S" }, { headers });
-    toast.success("已提拔为本会话核心高熵记忆");
+    await axios.post(
+      "/api/settings/memory/promote",
+      { ...promoteScopePayload(), action: "promote", id, tier: "S" },
+      { headers },
+    );
+    toast.success(`已提拔为${targetLabel.value}核心高熵记忆`);
     await loadMemory();
   } catch (err) {
-    toast.error(errorMessage(err, "提拔记忆失败"));
+    toast.error(extractError(err, "提拔记忆失败"));
   } finally {
     actingId.value = "";
   }
@@ -555,37 +631,42 @@ async function deleteItem(id: string) {
   if (actingId.value) return;
   actingId.value = id;
   try {
-    await axios.post("/api/settings/memory/promote", { action: "delete", id }, { headers });
+    await axios.post(
+      "/api/settings/memory/promote",
+      { ...promoteScopePayload(), action: "delete", id },
+      { headers },
+    );
     if (cardEdit.id === id) cancelCardEdit();
     await loadMemory();
   } catch (err) {
-    toast.error(errorMessage(err, "移除记忆失败"));
+    toast.error(extractError(err, "移除记忆失败"));
   } finally {
     actingId.value = "";
   }
 }
 
 async function copySkillGlobal(slug: string) {
-  if (copyingSlug.value) return;
+  if (copyingSlug.value || props.target.kind === "science") return;
   copyingSlug.value = slug;
   try {
-    const res = await botRequest<{ copied: number }>("post", "/api/bot/skill/copyGlobal", {
-      file: props.bot.file,
-      slug,
-    });
-    if (res.copied > 0) toast.success("已复制到全局共享技能库");
+    const { data } = await axios.post<{ code: number; data: { copied: number } }>(
+      "/api/settings/memory/skillCopy",
+      { ...targetParams(), slug },
+      { headers },
+    );
+    if (data.data.copied > 0) toast.success("已复制到全局共享技能库");
     else toast.info("全局技能库中已存在同名技能");
   } catch (err) {
-    toast.error(errorMessage(err, "复制技能失败"));
+    toast.error(extractError(err, "复制技能失败"));
   } finally {
     copyingSlug.value = "";
   }
 }
 
 watch(
-  () => [props.bot.file, props.bot.modified] as const,
-  ([file], prev) => {
-    if (prev && prev[0] !== file) {
+  () => [targetIdentity.value, props.target.refreshKey] as const,
+  ([ident], prev) => {
+    if (prev && prev[0] !== ident) {
       view.loaded = false;
       view.entries = [];
       view.ephemeralEntries = [];
@@ -598,10 +679,12 @@ watch(
   },
   { immediate: true },
 );
+
+defineExpose({ reload: loadMemory });
 </script>
 
 <style scoped lang="scss">
-.botMemoryPanel {
+.memoryPanel {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace16);
@@ -688,7 +771,7 @@ watch(
     }
   }
 
-  // 右侧 340px 竖栏自动呈单列小卡片，宽度不足回落至 540px 弹窗时自动舒展为双列小卡片网格。
+  // 右侧窄栏自动呈单列小卡片，宽屏面板或回落弹窗自动舒展为双列小卡片网格。
   .memoryGrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -708,7 +791,7 @@ watch(
     min-width: 0;
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--detailCardBg, var(--uiFillSubtle));
+    background: var(--detailCardBg, var(--uiChatBubbleAssistant, var(--uiBgNode)));
     box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 

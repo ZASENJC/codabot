@@ -235,7 +235,7 @@ const props = defineProps<{ visible?: boolean }>();
 const headers = { "x-coda-workspace": "1" };
 const viewOptions: SegmentedRadioOption<ViewMode>[] = [
   { value: "high", label: "高熵长期记忆" },
-  { value: "sessions", label: "各会话档案" },
+  { value: "sessions", label: "会话与工作区档案" },
   { value: "ephemeral", label: "临时低熵池" },
 ];
 
@@ -280,9 +280,12 @@ function kindLabel(kind: string) {
 
 function scopeLabel(scope: string, writer: string) {
   if (scope === "owner") return "全局共享";
+  const clean = writer.split("（")[0]?.trim();
   if (scope.startsWith("agent:")) {
-    const clean = writer.split("（")[0]?.trim();
     return clean ? `会话「${clean}」` : "单会话";
+  }
+  if (scope.startsWith("workspace:")) {
+    return clean ? `工程「${clean}」` : "工程工作区";
   }
   return scope;
 }

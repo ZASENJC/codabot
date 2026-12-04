@@ -78,7 +78,7 @@
       </div>
     </template>
     <template v-else-if="tab === 'memory' && !bot.members && canEditMembers">
-      <botMemoryPanel :bot="bot" />
+      <memoryPanel :target="{ kind: 'bot', file: bot.file, refreshKey: bot.modified }" />
     </template>
       <template v-else-if="tab === 'timers'">
         <div v-if="canEditMembers" class="timerBar">
@@ -156,7 +156,7 @@ import { isRemoteConnection } from "@/lib/platform";
 import { copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import botAvatar from "./botAvatar.vue";
-import botMemoryPanel from "./botMemoryPanel.vue";
+import memoryPanel from "@/components/memory/memoryPanel.vue";
 import { libraryActionLabel, libraryOf, type LibraryFile } from "./botLibrary";
 import { addGroupMembers, botMood, botRequest, bots, byCreation, describeTimer, errorMessage, findBot, isBotRunning, liveBotActivityLabel, maxMembers, updateBotWorkspace, type BotSummary } from "./botState";
 

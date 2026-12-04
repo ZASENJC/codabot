@@ -5,7 +5,9 @@ import settingsPanel from "@/components/settings/index.vue";
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
 import workspacePicker from "@/components/workspacePicker.vue";
+import memoryPanel from "@/components/memory/memoryPanel.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
@@ -35,8 +37,10 @@ function createHarnessHost(): HarnessHost {
       settings: settingsPanel,
       workspacePicker,
       actionButton,
+      modalDialog,
       selectBox,
       selectOption,
+      memoryPanel,
       harnessMark,
     },
   };

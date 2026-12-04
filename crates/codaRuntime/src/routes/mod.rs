@@ -614,6 +614,9 @@ impl Route {
                 Self::Settings(S::PersonalizationEmbeddingModels)
             }
             "/api/settings/memory/status" if get => Self::Settings(S::MemoryStatus),
+            "/api/settings/memory/archive" if get => Self::Settings(S::MemoryArchiveGet),
+            "/api/settings/memory/archive" if put => Self::Settings(S::MemoryArchiveSave),
+            "/api/settings/memory/skillcopy" if post => Self::Settings(S::MemorySkillCopy),
             "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
             "/api/settings/memory/entries" if get => Self::Settings(S::MemoryEntries),
             "/api/settings/memory/promote" if post => Self::Settings(S::MemoryPromote),

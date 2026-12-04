@@ -37,7 +37,9 @@
 | 会话态 | 各自的会话文件 | 运行时 | 本会话（窗口 + 压缩摘要），不进记忆库 |
 | 主人置顶 | `memory.md`（含称呼行） | 主人原话 | 所有主人会话的会话信息（`<system-reminder>`），模型写入时受置顶上限约束 |
 | 主人记忆 | `owner` | 主人在场的对话 | 按需检索 |
-| Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶的少量条目进它的提示词，其余按需检索 |
+| Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶与 S 级锁定条目进它的提示词，其余按需检索（可跨会话/跨工作区检索） |
+| Harness 工程工作区 | `workspace:<wsId>` | 该工程内的对话 | L0 摘要与 S 级锁定条目注入 `<workspace_memory>`，档案存 `<工程>/.memory/MEMORY.md`（Git 仓库自动写入 `$GIT_DIR/info/exclude` 不追踪），可与 Coda Bot 双向跨工作区/跨会话检索 |
+| Science 论文工作区 | `science:workspace`（独立库 `<论文工作区>/.coda/science/memories/`） | 仅该论文工作区自身 | L0 摘要与 S 级结论注入单聊与圆桌 `<science_workspace_memory>`，档案存 `<论文工作区>/.memory/MEMORY.md`；**物理隔离，不与个人记忆库或其他论文工作区共享** |
 | 群聊 | `room:<群聊会话文件>` | 群里的主持与成员 | 群内按需检索；成员单聊时也能查自己所在的群 |
 | 人设 | `persona.md` + 名字 | 主人在设置里改 | 所有会话，只读 |
 

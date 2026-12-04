@@ -196,11 +196,7 @@ impl Live {
         }
         if name == "memory" {
             ensure!(
-                self.probe
-                    .roots
-                    .conf()?
-                    .pointer("/settings/personalization/memoryEnabled")
-                    != Some(&Value::Bool(false)),
+                crate::memory::parseSettingsConfig(&self.probe.roots.conf()?).enabled,
                 "记忆已停用"
             );
         }

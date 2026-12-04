@@ -12,9 +12,14 @@ mod store;
 mod tool;
 mod vector;
 
-pub use archive::{SessionSkillView, listSessionSkillsFromDisk, migrateSessionSkillsToGlobal};
+pub use archive::{
+    ArchiveTarget, SessionSkillView, ensureGitExclude, listSessionSkillsFromDisk,
+    listTargetSkillsFromDisk, migrateSessionSkillsToGlobal, migrateTargetSkillsToGlobal,
+    workspaceMemoryIdentity,
+};
 pub use consolidate::{
-    ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation, tickIfDue,
+    ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation,
+    runTargetConsolidation, tickIfDue,
 };
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};

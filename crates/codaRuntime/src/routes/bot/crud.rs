@@ -171,7 +171,7 @@ fn ensureBotDirectorySync(home: &Path, file: &str) -> Result<(String, PathBuf), 
     Ok((sid, dir))
 }
 
-pub(super) fn findBotSync(
+pub(crate) fn findBotSync(
     host: &DesktopHost,
     home: &Path,
     file: &str,

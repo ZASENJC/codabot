@@ -352,8 +352,7 @@ impl DesktopHost {
         let workbench = self.workbench()?;
         let science = self.science()?;
         let conf = self.settings()?;
-        let memoryEnabled =
-            conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
+        let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
         resources.profile = Profile::new(
             Platform::Desktop,
@@ -484,8 +483,7 @@ impl DesktopHost {
         let workbench = self.workbench()?;
         let science = self.science()?;
         let conf = self.settings()?;
-        let memoryEnabled =
-            conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
+        let memoryEnabled = crate::memory::parseSettingsConfig(&conf).enabled;
         let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
         resources.profile = Profile::new(
             Platform::Desktop,

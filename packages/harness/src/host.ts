@@ -49,8 +49,10 @@ export type HarnessHost = {
     settings: Component;
     workspacePicker: Component;
     actionButton: Component;
+    modalDialog: Component;
     selectBox: Component;
     selectOption: Component;
+    memoryPanel: Component;
     harnessMark?: Component;
   };
 };
