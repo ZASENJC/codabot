@@ -336,6 +336,8 @@ impl Updater {
             handoff,
             on_failed: None,
         });
+        self.unconfirmed.store(false, Ordering::SeqCst);
+        self.exit_ready.store(true, Ordering::SeqCst);
         app.exit(0);
         Ok(())
     }
@@ -577,6 +579,8 @@ impl Updater {
             }
             // 收到 armed 后继续持有 worker 私有 stdin，直到原 GUI 进程退出。
             entry.id.clear();
+            state.unconfirmed.store(false, Ordering::SeqCst);
+            state.exit_ready.store(true, Ordering::SeqCst);
             state.reserved.store(false, Ordering::SeqCst);
             drop(active);
             app.exit(0);

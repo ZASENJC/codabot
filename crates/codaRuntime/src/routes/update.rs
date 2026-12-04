@@ -7,11 +7,12 @@ use super::{
 };
 use crate::turn::TurnError;
 use axum::{
-    body::{Body, Bytes},
+    body::{Body, Bytes, HttpBody},
     http::{HeaderValue, StatusCode, header, request::Parts},
     response::Response,
 };
 use coda_core::update::compareVersions;
+use hyper::body::{Frame, SizeHint};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +20,9 @@ use std::{
     cmp::Ordering,
     collections::HashSet,
     path::Path,
+    pin::Pin,
     sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 use url::Url;
@@ -76,12 +79,18 @@ struct ProgressSnapshot {
     total: Option<u64>,
 }
 
+const cancelledHandoffMessage: &str = "更新交接取消，未退出外壳";
+const legacyCancelledHandoffMessage: &str = "更新交接取消，未退出外殼";
+
+fn isCancelledHandoffMessage(msg: &str) -> bool {
+    msg == cancelledHandoffMessage || msg == legacyCancelledHandoffMessage
+}
+
 struct State {
     runtimeId: String,
     checkingUpdate: bool,
     downloadingUpdate: bool,
     applyingUpdate: bool,
-    updateHandoffComplete: bool,
     updateError: String,
     applyError: String,
     updateProgress: Option<ProgressSnapshot>,
@@ -106,7 +115,6 @@ impl Default for UpdateManager {
                 checkingUpdate: false,
                 downloadingUpdate: false,
                 applyingUpdate: false,
-                updateHandoffComplete: false,
                 updateError: String::new(),
                 applyError: String::new(),
                 updateProgress: None,
@@ -318,6 +326,28 @@ fn parseAttempt(raw: &Value) -> Option<UpdateAttempt> {
     })
 }
 
+fn deleteAttemptSync(
+    store: &super::SettingsStore,
+    targetId: Option<&str>,
+) -> Result<(), super::StoreError> {
+    store.updateIf(|map| {
+        let matches = match targetId {
+            None => map.contains_key("desktopUpdateAttempt"),
+            Some(id) => map
+                .get("desktopUpdateAttempt")
+                .and_then(|v| v.get("attemptId"))
+                .and_then(Value::as_str)
+                == Some(id),
+        };
+        if matches {
+            map.remove("desktopUpdateAttempt");
+            Ok(((), true))
+        } else {
+            Ok(((), false))
+        }
+    })
+}
+
 async fn writeAttempt(
     control: &Control,
     _language: &str,
@@ -326,44 +356,27 @@ async fn writeAttempt(
     let store = control.settings.clone();
     tokio::task::spawn_blocking(move || -> Result<(), super::BackendError> {
         let action = payload["action"].as_str().unwrap_or_default();
-        store
-            .updateIf(|map| match action {
-                "set" => {
-                    let Some(attemptRaw) = payload.get("attempt") else {
-                        return Ok(((), false));
-                    };
-                    let Some(validated) = parseAttempt(attemptRaw) else {
-                        return Err(super::StoreError::bad("更新记录参数无效"));
-                    };
-                    let value = serde_json::to_value(validated)
-                        .map_err(|_| super::StoreError::bad("更新记录参数无效"))?;
-                    map.insert("desktopUpdateAttempt".into(), value);
-                    Ok(((), true))
-                }
-                "delete" => {
-                    let targetId = payload.get("attemptId").and_then(Value::as_str);
-                    let matches = match targetId {
-                        None => map.contains_key("desktopUpdateAttempt"),
-                        Some(id) => map
-                            .get("desktopUpdateAttempt")
-                            .and_then(|v| v.get("attemptId"))
-                            .and_then(Value::as_str)
-                            == Some(id),
-                    };
-                    if matches {
-                        map.remove("desktopUpdateAttempt");
-                        Ok(((), true))
-                    } else {
-                        Ok(((), false))
-                    }
-                }
-                _ => Ok(((), false)),
-            })
-            .map_err(|err| super::BackendError {
-                status: err.status,
-                message: err.message,
-                code: err.code.map(str::to_owned),
-            })
+        match action {
+            "set" => store.updateIf(|map| {
+                let Some(attemptRaw) = payload.get("attempt") else {
+                    return Ok(((), false));
+                };
+                let Some(validated) = parseAttempt(attemptRaw) else {
+                    return Err(super::StoreError::bad("更新记录参数无效"));
+                };
+                let value = serde_json::to_value(validated)
+                    .map_err(|_| super::StoreError::bad("更新记录参数无效"))?;
+                map.insert("desktopUpdateAttempt".into(), value);
+                Ok(((), true))
+            }),
+            "delete" => deleteAttemptSync(&store, payload.get("attemptId").and_then(Value::as_str)),
+            _ => Ok(()),
+        }
+        .map_err(|err| super::BackendError {
+            status: err.status,
+            message: err.message,
+            code: err.code.map(str::to_owned),
+        })
     })
     .await
     .map_err(|_| super::BackendError {
@@ -378,7 +391,6 @@ async fn resolveInstallFailure(
     local: &LocalUpdateInfo,
     runtimeId: &str,
     cancelledAttempt: Option<&str>,
-    applyError: Option<&str>,
     language: &str,
 ) -> Option<Value> {
     if local.channel == "dev" {
@@ -393,7 +405,9 @@ async fn resolveInstallFailure(
         let _ = writeAttempt(control, language, json!({ "action": "delete" })).await;
         return None;
     };
-    if cancelledAttempt.is_some_and(|id| id == attempt.attemptId) {
+    if cancelledAttempt.is_some_and(|id| id == attempt.attemptId)
+        || attempt.failure.as_deref().is_some_and(isCancelledHandoffMessage)
+    {
         let _ = writeAttempt(
             control,
             language,
@@ -403,7 +417,7 @@ async fn resolveInstallFailure(
         return None;
     }
     // ACT: 页面刷新不算重启；由进程内标识区分交接中与下一次实际启动。
-    if attempt.runtimeId == runtimeId && attempt.failure.is_none() && applyError.is_none() {
+    if attempt.runtimeId == runtimeId && attempt.failure.is_none() {
         return None;
     }
     if compareVersions(&attempt.targetVersion, &attempt.targetVersion).is_none() {
@@ -428,7 +442,6 @@ async fn resolveInstallFailure(
         .failure
         .clone()
         .filter(|s| !s.is_empty())
-        .or_else(|| applyError.filter(|s| !s.is_empty()).map(str::to_owned))
         .unwrap_or_else(|| {
             "更新重启后的版本或构建号与目标不一致，请下载完整安装包重新安装。".into()
         });
@@ -469,18 +482,9 @@ async fn snapshot(control: &Control, language: &str) -> Value {
         None
     };
 
-    let (runtimeId, cancelled, applyError) = {
+    let (runtimeId, cancelled) = {
         let st = control.update.state.lock();
-        let ae = if st.applyingUpdate && st.updateHandoffComplete && !st.applyError.is_empty() {
-            Some(st.applyError.clone())
-        } else {
-            None
-        };
-        (
-            st.runtimeId.clone(),
-            st.cancelledUpdateAttempt.clone(),
-            ae,
-        )
+        (st.runtimeId.clone(), st.cancelledUpdateAttempt.clone())
     };
 
     let installFailure = resolveInstallFailure(
@@ -488,15 +492,11 @@ async fn snapshot(control: &Control, language: &str) -> Value {
         &local,
         &runtimeId,
         cancelled.as_deref(),
-        applyError.as_deref(),
         language,
     )
     .await;
 
-    let mut st = control.update.state.lock();
-    if applyError.is_some() {
-        st.applyingUpdate = false;
-    }
+    let st = control.update.state.lock();
     let validUpdate = st.checkedSource.as_deref() == Some(source.key.as_str());
     let target = st.target.as_ref();
     let fallbackError = if st.lastSource.as_deref() == Some(source.key.as_str()) {
@@ -612,7 +612,7 @@ fn aggregateFailures(failures: &[(String, UpdateFault)]) -> Fail {
     .into()
 }
 
-/// 在 HTTP 200 响应体完全发送后再触发外壳更新交接；连接中断未写完则取消交接。
+/// 在 HTTP 200 响应体完全交出后再触发外壳更新交接；连接在写响应体前中断则立即取消交接。
 struct ApplyGuard {
     sentAll: bool,
     handoffId: Option<String>,
@@ -627,25 +627,45 @@ impl Drop for ApplyGuard {
     }
 }
 
-fn applyResponseBody(payload: Vec<u8>, handoffId: String, shell: Arc<dyn Shell>) -> Body {
-    let guard = ApplyGuard {
-        sentAll: false,
-        handoffId: Some(handoffId),
-        shell,
-    };
-    let stream = futures_util::stream::unfold(
-        (Some(Bytes::from(payload)), guard),
-        |(chunk, mut guard)| async move {
-            if let Some(bytes) = chunk {
-                Some((Ok::<Bytes, std::convert::Infallible>(bytes), (None, guard)))
-            } else {
-                guard.sentAll = true;
-                drop(guard);
-                None
+struct ApplyBody {
+    payload: Option<Bytes>,
+    guard: ApplyGuard,
+}
+
+impl HttpBody for ApplyBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        match this.payload.take() {
+            Some(bytes) => {
+                // 声明了精确 Content-Length 时，Hyper 在交出完整首帧且 is_end_stream() == true 后
+                // 不再发起第二次 poll_frame；在此标为已发送并由 Drop 触发 finishUpdateApply(id, true)。
+                this.guard.sentAll = true;
+                Poll::Ready(Some(Ok(Frame::data(bytes))))
             }
-        },
-    );
-    Body::from_stream(stream)
+            None => Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.payload.is_none()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.payload.as_ref().map_or(0, |b| b.len() as u64))
+    }
+}
+
+fn applyResponseBody(payload: Vec<u8>, guard: ApplyGuard) -> Body {
+    Body::new(ApplyBody {
+        payload: Some(Bytes::from(payload)),
+        guard,
+    })
 }
 
 /// 防止客户端中途断连取消 future 时更新互斥位永久卡住。
@@ -819,6 +839,7 @@ async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> 
         }
         st.downloadingUpdate = true;
         st.updateError.clear();
+        st.applyError.clear();
         st.updateProgress = Some(ProgressSnapshot {
             phase: "downloading",
             received: 0,
@@ -982,7 +1003,6 @@ async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {
             return Err(TurnError::bad("请先下载更新。").into());
         }
         st.applyingUpdate = true;
-        st.updateHandoffComplete = false;
         st.updateError.clear();
         st.applyError.clear();
         (release, st.runtimeId.clone())
@@ -1034,10 +1054,24 @@ async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {
         attemptRecorded = true;
 
         let manager = control.update.clone();
+        let settingsStore = control.settings.clone();
+        let attemptForCancel = attemptId.clone();
         let onHandoffFailed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let mut st = manager.state.lock();
-            // 与旧处理器一致：保留 applyingUpdate，由下一次 snapshot 记录失败原因并复位。
-            st.applyError = "更新交接取消，未退出外殼".into();
+            {
+                let mut st = manager.state.lock();
+                st.applyError = cancelledHandoffMessage.into();
+                st.cancelledUpdateAttempt = Some(attemptForCancel.clone());
+                st.applyingUpdate = false;
+            }
+            // 释放 state 锁后再写盘：退出前已取消交接，必须清掉待重启核验记录，否则会永久阻塞后续更新。
+            for retry in 0..2 {
+                if deleteAttemptSync(&settingsStore, Some(&attemptForCancel)).is_ok() {
+                    break;
+                }
+                if retry == 0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
         });
 
         let handoffId = control
@@ -1051,9 +1085,12 @@ async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {
 
     match applyResult {
         Ok(handoffId) => {
-            // ACT: 成功后宿主即将退出，保持互斥直到进程结束。
-            busy.defuse();
-            control.update.state.lock().updateHandoffComplete = true;
+            // 尽早挂上响应体守卫：若后续读取快照或序列化期间客户端断连，Drop 会立即取消交接。
+            let guard = ApplyGuard {
+                sentAll: false,
+                handoffId: Some(handoffId),
+                shell: control.shell.clone(),
+            };
             let data = snapshot(control, language).await;
             let message =
                 crate::dispatch::LocaleService::translate(&crate::desktop::Language, language, "成功");
@@ -1063,8 +1100,10 @@ async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {
                 "message": message,
             }))
             .map_err(|_| super::unavailable())?;
+            // ACT: 成功后宿主即将退出，保持互斥直到进程结束（或由 onHandoffFailed 复位）。
+            busy.defuse();
             let len = payload.len();
-            let body = applyResponseBody(payload, handoffId, control.shell.clone());
+            let body = applyResponseBody(payload, guard);
             let mut response = Response::new(body);
             let headers = response.headers_mut();
             headers.insert(
