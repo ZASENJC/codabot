@@ -98,7 +98,7 @@
         <summary>查看将发送的内容</summary>
         <pre v-if="preview">{{ formatFeedbackPreview(preview) }}</pre>
       </details>
-      <p class="privacyNote">反馈不含账号信息；日志里的本机路径、链接参数和密钥已隐藏。</p>
+      <p class="privacyNote">描述、步骤与报错摘要脱敏后将公开同步至 GitHub Issue；截图与运行日志仅留存后台排查，不含账号信息。</p>
       <inlineAlert v-if="failure" :title="failure" type="error" showIcon />
     </form>
     <!-- 提交时弹窗缩成卡片后显出的卡面；整个弹窗缩小一半，所以卡面用大一档的尺寸。 -->
@@ -118,7 +118,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
-import { toast } from "@/components/ui/toast";
+import { toast, type ToastHandle } from "@/components/ui/toast";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
@@ -133,6 +133,7 @@ import {
   closeFeedback,
   formatFeedbackPreview,
   maxFeedbackImages,
+  openFeedbackIssueUrl,
   prepareFeedbackImage,
   submitFeedback,
   type FeedbackError,
@@ -344,6 +345,12 @@ onBeforeUnmount(() => {
   revokeAllImages();
 });
 
+async function jumpToIssue(url: string) {
+  const status = await openFeedbackIssueUrl(url);
+  if (status === "copied") toast.info("已复制 GitHub Issue 链接，请在浏览器中粘贴打开");
+  else if (status === "blocked") toast.info(`请在浏览器中打开：${url}`);
+}
+
 async function submit() {
   if (sending.value || processingImages.value || !description.value.trim()) return;
   sending.value = true;
@@ -357,10 +364,26 @@ async function submit() {
       failure.value = result.reason instanceof Error ? result.reason.message : "反馈没有发出，请稍后重试";
       return;
     }
+    const { issueNumber, issueUrl } = result.value;
     sent.value = true;
     await motion?.slideOut();
     visible.value = false;
-    toast.success("反馈已送达，谢谢你！");
+    if (issueUrl) {
+      let handle: ToastHandle | undefined;
+      const suffix = issueNumber ? ` #${issueNumber}` : "";
+      handle = toast.success({
+        title: `反馈已同步至 GitHub Issue${suffix}`,
+        message: `点击查看：${issueUrl}`,
+        duration: 12_000,
+        showClose: true,
+        onClick: () => {
+          handle?.close();
+          void jumpToIssue(issueUrl);
+        },
+      });
+    } else {
+      toast.success("反馈已送达，稍后将自动同步至 GitHub Issue");
+    }
   } finally {
     sending.value = false;
   }

@@ -15,10 +15,10 @@ export interface ExecutionContext { waitUntil(promise: Promise<unknown>): void }
 export interface Env {
   DB: D1Database;
   IP_LIMIT: RateLimit;
-  // 建 issue 的仓库，形如 owner/name，写在 wrangler.jsonc 的 vars 里。
+  // 建 issue 的目标公开仓库，形如 owner/name，写在 wrangler.jsonc 的 vars 里。
   GITHUB_REPOSITORY: string;
-  // 对外可访问的反馈服务根地址，默认 https://feedback.codabot.app。
-  PUBLIC_ORIGIN?: string;
-  // 只授予该仓库 Issues 读写的细粒度令牌，用 `wrangler secret put GITHUB_TOKEN` 写入；未配置时反馈只入库。
+  // 反馈机器人账号（codabot-app）的令牌，用 `wrangler secret put GITHUB_TOKEN` 写入；未配置时反馈只入库。
   GITHUB_TOKEN?: string;
+  // 可选：仅授予目标仓库 Issues 读写的细粒度令牌，用于在反馈账号无仓库协作者权限时补打标签。
+  GITHUB_LABEL_TOKEN?: string;
 }

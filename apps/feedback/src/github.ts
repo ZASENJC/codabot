@@ -1,6 +1,6 @@
-// 把已入库的反馈同步到 GitHub：带错误的反馈按错误指纹一类一个 issue，同类后续反馈只评论；不带错误的反馈各建一个 issue。
-// 正文包括用户描述、触发步骤、错误、环境与完整运行日志（与 D1 里是同一份）；超出 GitHub 正文上限时省略最早的日志。
-// 用户写的文字与日志一律放进代码块，不渲染链接、图片，也不会 @ 到任何人。
+// 把已入库的反馈同步到 GitHub 公开仓库 Issue：带错误的反馈按错误指纹一类一个 issue，同类后续反馈只评论；不带错误的反馈各建一个 issue。
+// 公开 Issue 只放脱敏后的用户描述、触发步骤、报错摘要与环境表格；附图与完整运行日志仅留存私有 D1，不在公开 Issue 暴露。
+// 用户写的文字一律放进代码块，不渲染链接、图片，也不会 @ 到任何人。
 
 import type { Env } from "./bindings";
 import { commentsPerProblem, releaseDaily, reserveDaily } from "./limits";
@@ -15,7 +15,6 @@ const requestTimeoutMs = 8_000;
 const repositoryPattern = /^[\w.-]+\/[\w.-]+$/;
 // GitHub 的 issue 正文与评论都限 65,536 个字符，留出余量。
 const maxBodyLength = 65_000;
-const beijingOffsetMs = 8 * 3_600_000;
 
 type ReportRow = {
   id: string;
@@ -31,10 +30,46 @@ type ReportRow = {
   error: string | null;
   logs: string;
 };
-type LogEntry = { at: number; level: string; message: string };
-type ImageMetaRow = { id: string; token: string; width: number; height: number };
-type ProblemRow = { fingerprint: string; title: string; reportCount: number; issueNumber: number | null };
+type ProblemRow = {
+  fingerprint: string;
+  title: string;
+  reportCount: number;
+  issueNumber: number | null;
+  issueRepo: string | null;
+};
 type Outcome = { state: "synced" | "skipped"; issueNumber?: number };
+type GitHubIssueResponse = { number?: number; labels?: unknown[] };
+
+export type SyncedIssue = {
+  issueNumber: number;
+  issueUrl: string;
+};
+
+function lastPathSegment(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+
+// 服务端兜底脱敏：防止旧版客户端或用户在描述、复现步骤中误粘凭据、邮箱、带参链接或本机路径并同步到公开 Issue。
+const publicRedactionRules: [RegExp, string | ((match: string) => string)][] = [
+  [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, "<已隐藏>"],
+  [/\b(bearer|basic|token|digest)\s+[\w.~+/-]{8,}=*/gi, "$1 <已隐藏>"],
+  [/\b(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|cookie)(["']?\s*[:=]\s*["']?)(?!\s*(?:bearer|basic|token|digest)\s)[^\s"',;&]{4,}/gi, "$1$2<已隐藏>"],
+  [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, "<已隐藏>"],
+  [/\b(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[abp]|coda_ws_agent)[-_][\w-]{12,}/gi, "<已隐藏>"],
+  [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<邮箱>"],
+  [/(https?:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g, "$1?…"],
+  [/(?:file:\/\/\/?)?(?:\b[A-Za-z]:[\\/](?![\\/])|\\\\|\/(?:Users|home|Volumes|private|var|tmp|mnt|media|opt|root|data|storage|sdcard)\/)[^\s"'<>|*?()]*/g, path => `…/${lastPathSegment(path)}`],
+  [/\b[A-Za-z0-9+_-]{40,}={0,2}/g, "<已隐藏>"],
+  [/[A-Za-z0-9+/]{38,}={1,2}/g, "<已隐藏>"],
+];
+
+export function redactPublicText(text: string): string {
+  return publicRedactionRules.reduce(
+    (value, [pattern, replacement]) =>
+      typeof replacement === "string" ? value.replace(pattern, replacement) : value.replace(pattern, replacement),
+    text,
+  );
+}
 
 // 围栏比内容里最长的一串反引号多一个，内容里的反引号不会提前结束代码块。
 function fence(value: string): string {
@@ -47,83 +82,62 @@ function fenced(value: string): string {
   return `${marks}text\n${value}\n${marks}`;
 }
 
-// 标题不在代码块里：去掉换行，@ 换成全角，避免误提及。
+// 标题不在代码块里：先脱敏，去掉换行，@ 换成全角，避免误提及。
 function plainTitle(value: string, max: number): string {
-  const line = value.replace(/\s+/g, " ").replace(/@/g, "＠").trim();
+  const line = redactPublicText(value).replace(/\s+/g, " ").replace(/@/g, "＠").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 export function problemTitle(error: { name: string; message: string }): string {
-  return plainTitle(`[报错] ${error.name}: ${normalizeMessage(error.message)}`, 100);
+  const safeName = redactPublicText(error.name);
+  const safeMessage = normalizeMessage(redactPublicText(error.message));
+  return plainTitle(`[报错] ${safeName}: ${safeMessage}`, 100);
 }
 
 function errorText(report: ReportRow): string | null {
   if (!report.error) return null;
   const error = JSON.parse(report.error) as { source: string; name: string; message: string; stack: string };
-  return [`${error.name}: ${error.message}`, error.stack].filter(Boolean).join("\n");
+  return redactPublicText([`${error.name}: ${error.message}`, error.stack].filter(Boolean).join("\n"));
 }
 
-// 表格里的值都已按格式校验，不含反引号和竖线。
-function details(report: ReportRow): string {
-  const rows = [
-    ["版本", report.appVersion], ["客户端", report.client], ["系统", report.platform], ["浏览器", report.browser],
-    ["语言", report.language], ["页面", report.route], ["反馈编号", report.id],
+// 表格里的值都已按格式校验，不含反引号和竖线；附图与运行日志仅汇报数量，原件留存私有 D1。
+function details(report: ReportRow, imageCount: number, logCount: number): string {
+  const rows: [string, string][] = [
+    ["版本", report.appVersion],
+    ["客户端", report.client],
+    ["系统", report.platform],
+    ["浏览器", report.browser],
+    ["语言", report.language],
+    ["页面", report.route],
+    ["反馈编号", report.id],
   ];
   if (report.fingerprint) rows.push(["错误指纹", report.fingerprint]);
+  if (imageCount > 0) rows.push(["附图", `${imageCount} 张（仅后台留存）`]);
+  if (logCount > 0) rows.push(["运行日志", `${logCount} 条（仅后台留存）`]);
   return ["| 项目 | 内容 |", "| --- | --- |", ...rows.map(([name, value]) => `| ${name} | \`${value || "-"}\` |`)].join("\n");
 }
 
-function publicOriginOf(env: Env): string {
-  const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/$/, "");
-  return configured && /^https:\/\/[^/?#]+$/.test(configured) ? configured : "https://feedback.codabot.app";
-}
-
-function imagesSection(images: ImageMetaRow[], origin: string): string[] {
-  if (!images.length) return [];
-  const lines = images.map((img, idx) => `![附图 ${idx + 1} (${img.width}×${img.height})](${origin}/images/${img.id}/${img.token})`);
-  return ["**附图**", lines.join("\n\n")];
-}
-
-function reportSections(report: ReportRow, images: ImageMetaRow[], origin: string): string[] {
+function reportBody(report: ReportRow, imageCount: number, logCount: number, intro?: string): string {
   const error = errorText(report);
-  return [
-    "**描述**", fenced(report.description),
-    "**怎么触发的**", report.steps ? fenced(report.steps) : "未填写",
-    ...imagesSection(images, origin),
+  const description = redactPublicText(report.description);
+  const steps = report.steps ? redactPublicText(report.steps) : "";
+  const body = [
+    ...(intro ? [intro] : []),
+    "**描述**",
+    fenced(description),
+    "**怎么触发的**",
+    steps ? fenced(steps) : "未填写",
     ...(error ? ["**错误**", fenced(error)] : []),
-    details(report),
-  ];
+    details(report, imageCount, logCount),
+  ].join("\n\n");
+  return body.length > maxBodyLength ? `${body.slice(0, maxBodyLength - 1)}…` : body;
 }
 
-// 每条一行：北京时间、级别、内容；多行内容（调用栈）缩进接在后面。
-function logLine(entry: LogEntry): string {
-  const time = new Date(entry.at + beijingOffsetMs).toISOString().slice(5, 19).replace("T", " ");
-  return `${time} ${`[${entry.level}]`.padEnd(9)} ${entry.message.replace(/\n/g, "\n    ")}`;
-}
-
-// room 是正文还剩的长度；放不下时从最早的日志按整行省略，并在开头注明。
-function logsSection(logs: LogEntry[], room: number): string {
-  if (!logs.length) return "**运行日志**\n\n无（未附带或没有记录）";
-  let text = logs.map(logLine).join("\n");
-  const marks = fence(text);
-  const budget = room - marks.length * 2 - 160;
-  if (text.length > budget) {
-    const cut = text.indexOf("\n", text.length - budget);
-    text = `…较早的日志超出 GitHub 正文长度上限，已省略；完整日志在 D1 按反馈编号查询\n${cut < 0 ? "" : text.slice(cut + 1)}`;
-  }
-  return `**运行日志**（北京时间）\n\n${marks}text\n${text}\n${marks}`;
-}
-
-function reportBody(report: ReportRow, images: ImageMetaRow[], origin: string, intro?: string): string {
-  const head = [...(intro ? [intro] : []), ...reportSections(report, images, origin)].join("\n\n");
-  return `${head}\n\n${logsSection(JSON.parse(report.logs) as LogEntry[], maxBodyLength - head.length - 2)}`;
-}
-
-async function github(env: Env, path: string, payload: unknown): Promise<{ number?: number }> {
+async function github<T = GitHubIssueResponse>(env: Env, path: string, payload: unknown, token = env.GITHUB_TOKEN): Promise<T> {
   const response = await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "Content-Type": "application/json",
       "User-Agent": "coda-feedback",
@@ -134,39 +148,77 @@ async function github(env: Env, path: string, payload: unknown): Promise<{ numbe
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
   if (!response.ok) throw new Error(`GitHub ${response.status}: ${(await response.text().catch(() => "")).slice(0, 300)}`);
-  return response.json();
+  return response.json() as Promise<T>;
+}
+
+async function applyLabelsIfNeeded(env: Env, issueNumber: number, labels: string[], existingLabels: unknown[] | undefined): Promise<void> {
+  if (!env.GITHUB_LABEL_TOKEN || (Array.isArray(existingLabels) && existingLabels.length > 0)) return;
+  try {
+    await github(env, `/issues/${issueNumber}/labels`, { labels }, env.GITHUB_LABEL_TOKEN);
+  } catch (error) {
+    console.warn("feedback issue label failed", issueNumber, error);
+  }
 }
 
 // 名额都是先占后用：GitHub 请求失败时退回，留到下次重试；当天名额或评论上限已满时不发送，记为只入库。
-async function createIssue(env: Env, report: ReportRow, images: ImageMetaRow[], problem: ProblemRow | null, now: number): Promise<Outcome> {
+async function createIssue(
+  env: Env,
+  report: ReportRow,
+  imageCount: number,
+  logCount: number,
+  problem: ProblemRow | null,
+  now: number,
+): Promise<Outcome> {
   if (!(await reserveDaily(env.DB, "issues", now))) return { state: "skipped" };
+  const labels = problem ? ["feedback", "bug"] : ["feedback"];
+  const parsedError = report.error ? (JSON.parse(report.error) as { name: string; message: string }) : null;
+  const title = problem
+    ? parsedError
+      ? problemTitle(parsedError)
+      : plainTitle(problem.title, 100)
+    : plainTitle(`[反馈] ${report.description}`, 60);
+  let createdNumber: number;
+  let createdLabels: unknown[] | undefined;
   try {
     const issue = await github(env, "/issues", {
-      title: problem ? problem.title : plainTitle(`[反馈] ${report.description}`, 60),
-      body: reportBody(report, images, publicOriginOf(env)),
-      labels: problem ? ["feedback", "bug"] : ["feedback"],
+      title,
+      body: reportBody(report, imageCount, logCount),
+      labels,
     });
-    if (!Number.isSafeInteger(issue.number)) throw new Error("GitHub 没有返回 issue 编号");
-    return { state: "synced", issueNumber: issue.number };
+    if (typeof issue.number !== "number" || !Number.isSafeInteger(issue.number) || issue.number < 1) {
+      throw new Error("GitHub 没有返回有效的 issue 编号");
+    }
+    createdNumber = issue.number;
+    createdLabels = issue.labels;
   } catch (error) {
     await releaseDaily(env.DB, "issues", now);
     throw error;
   }
+  await applyLabelsIfNeeded(env, createdNumber, labels, createdLabels);
+  return { state: "synced", issueNumber: createdNumber };
 }
 
-async function addComment(env: Env, report: ReportRow, images: ImageMetaRow[], problem: ProblemRow & { issueNumber: number }, now: number): Promise<Outcome> {
+async function addComment(
+  env: Env,
+  report: ReportRow,
+  imageCount: number,
+  logCount: number,
+  problem: ProblemRow & { issueNumber: number },
+  now: number,
+): Promise<Outcome> {
   const skipped: Outcome = { state: "skipped", issueNumber: problem.issueNumber };
-  const slot = await env.DB.prepare("UPDATE problems SET commentCount = commentCount + 1 WHERE fingerprint = ?1 AND commentCount < ?2")
-    .bind(problem.fingerprint, commentsPerProblem).run();
+  const slot = await env.DB.prepare("UPDATE problems SET commentCount = commentCount + 1 WHERE fingerprint = ?1 AND issueRepo = ?2 AND commentCount < ?3")
+    .bind(problem.fingerprint, env.GITHUB_REPOSITORY, commentsPerProblem).run();
   if (!slot.meta.changes) return skipped;
-  const releaseSlot = env.DB.prepare("UPDATE problems SET commentCount = commentCount - 1 WHERE fingerprint = ?1 AND commentCount > 0").bind(problem.fingerprint);
+  const releaseSlot = env.DB.prepare("UPDATE problems SET commentCount = commentCount - 1 WHERE fingerprint = ?1 AND issueRepo = ?2 AND commentCount > 0")
+    .bind(problem.fingerprint, env.GITHUB_REPOSITORY);
   if (!(await reserveDaily(env.DB, "comments", now))) {
     await releaseSlot.run();
     return skipped;
   }
   try {
     await github(env, `/issues/${problem.issueNumber}/comments`, {
-      body: reportBody(report, images, publicOriginOf(env), `又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`),
+      body: reportBody(report, imageCount, logCount, `又收到一次同类反馈，这个错误累计 ${problem.reportCount} 次。`),
     });
     return { state: "synced", issueNumber: problem.issueNumber };
   } catch (error) {
@@ -175,22 +227,38 @@ async function addComment(env: Env, report: ReportRow, images: ImageMetaRow[], p
   }
 }
 
-async function syncProblem(env: Env, report: ReportRow, images: ImageMetaRow[], now: number): Promise<Outcome | "wait"> {
+async function syncProblem(
+  env: Env,
+  report: ReportRow,
+  imageCount: number,
+  logCount: number,
+  now: number,
+): Promise<Outcome | "wait"> {
   const fingerprint = report.fingerprint!;
-  const problem = await env.DB.prepare("SELECT fingerprint, title, reportCount, issueNumber FROM problems WHERE fingerprint = ?1")
+  const problem = await env.DB.prepare("SELECT fingerprint, title, reportCount, issueNumber, issueRepo FROM problems WHERE fingerprint = ?1")
     .bind(fingerprint).first<ProblemRow>();
   if (!problem) return { state: "skipped" };
-  if (problem.issueNumber) return addComment(env, report, images, { ...problem, issueNumber: problem.issueNumber }, now);
-  // 先占位再建 issue；另一条同类反馈正在建时这条留在 pending，之后补成评论。
+  if (problem.issueNumber && problem.issueRepo === env.GITHUB_REPOSITORY) {
+    return addComment(env, report, imageCount, logCount, { ...problem, issueNumber: problem.issueNumber }, now);
+  }
+  // 先占位再建 issue；若已有旧仓库遗留的 issueNumber（issueRepo 不同），原子清空旧编号与评论计数并在当前仓库重新建单。
   const claim = await env.DB.prepare(
-    "UPDATE problems SET issueClaimedAt = ?2 WHERE fingerprint = ?1 AND issueNumber IS NULL AND (issueClaimedAt IS NULL OR issueClaimedAt < ?3)",
-  ).bind(fingerprint, now, now - claimTimeoutMs).run();
+    `UPDATE problems
+     SET issueNumber = CASE WHEN issueRepo = ?4 THEN issueNumber ELSE NULL END,
+         commentCount = CASE WHEN issueRepo = ?4 THEN commentCount ELSE 0 END,
+         issueRepo = CASE WHEN issueRepo = ?4 THEN issueRepo ELSE NULL END,
+         issueClaimedAt = ?2
+     WHERE fingerprint = ?1
+       AND (issueNumber IS NULL OR issueRepo IS NOT ?4)
+       AND (issueClaimedAt IS NULL OR issueClaimedAt < ?3)`,
+  ).bind(fingerprint, now, now - claimTimeoutMs, env.GITHUB_REPOSITORY).run();
   if (!claim.meta.changes) return "wait";
   const release = env.DB.prepare("UPDATE problems SET issueClaimedAt = NULL WHERE fingerprint = ?1").bind(fingerprint);
   try {
-    const outcome = await createIssue(env, report, images, problem, now);
+    const outcome = await createIssue(env, report, imageCount, logCount, problem, now);
     if (outcome.issueNumber) {
-      await env.DB.prepare("UPDATE problems SET issueNumber = ?2, issueClaimedAt = NULL WHERE fingerprint = ?1").bind(fingerprint, outcome.issueNumber).run();
+      await env.DB.prepare("UPDATE problems SET issueNumber = ?2, issueRepo = ?3, issueClaimedAt = NULL WHERE fingerprint = ?1")
+        .bind(fingerprint, outcome.issueNumber, env.GITHUB_REPOSITORY).run();
     } else await release.run();
     return outcome;
   } catch (error) {
@@ -199,33 +267,48 @@ async function syncProblem(env: Env, report: ReportRow, images: ImageMetaRow[], 
   }
 }
 
+function toSyncedIssue(repository: string, issueNumber: number | undefined): SyncedIssue | null {
+  if (!issueNumber || !Number.isSafeInteger(issueNumber) || issueNumber < 1) return null;
+  return {
+    issueNumber,
+    issueUrl: `https://github.com/${repository}/issues/${issueNumber}`,
+  };
+}
+
 // 同一条反馈可能同时被入库后的同步与之后的补同步选中：先把它从 pending 原子地改成 syncing，抢到的一方才往下走。
 // syncing 超过领取时限仍未结束（Worker 中途被终止）的视为放弃，可以重新领取。
-export async function syncReport(env: Env, id: string, now = Date.now()): Promise<void> {
-  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return;
+export async function syncReport(env: Env, id: string, now = Date.now()): Promise<SyncedIssue | null> {
+  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return null;
   const report = await env.DB.prepare(
     `UPDATE reports SET syncState = 'syncing', syncClaimedAt = ?2
      WHERE id = ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?3))
      RETURNING id, fingerprint, description, steps, appVersion, client, platform, browser, language, route, error, logs`,
   ).bind(id, now, now - claimTimeoutMs).first<ReportRow>();
-  if (!report) return;
+  if (!report) return null;
   try {
-    const imagesResult = await env.DB.prepare(
-      "SELECT id, token, width, height FROM reportImages WHERE reportId = ?1 ORDER BY rowid ASC",
-    ).bind(id).all<ImageMetaRow>();
-    const images = imagesResult.results;
-    const outcome = report.fingerprint ? await syncProblem(env, report, images, now) : await createIssue(env, report, images, null, now);
+    const imageRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM reportImages WHERE reportId = ?1",
+    ).bind(id).first<{ count: number }>();
+    const imageCount = Number(imageRow?.count ?? 0);
+    const parsedLogs = JSON.parse(report.logs) as unknown[];
+    const logCount = Array.isArray(parsedLogs) ? parsedLogs.length : 0;
+    const outcome = report.fingerprint
+      ? await syncProblem(env, report, imageCount, logCount, now)
+      : await createIssue(env, report, imageCount, logCount, null, now);
     if (outcome === "wait") {
       await env.DB.prepare("UPDATE reports SET syncState = 'pending', syncClaimedAt = NULL WHERE id = ?1").bind(id).run();
-      return;
+      return null;
     }
-    await env.DB.prepare("UPDATE reports SET syncState = ?2, syncClaimedAt = NULL, issueNumber = ?3 WHERE id = ?1").bind(id, outcome.state, outcome.issueNumber ?? null).run();
+    await env.DB.prepare("UPDATE reports SET syncState = ?2, syncClaimedAt = NULL, issueNumber = ?3 WHERE id = ?1")
+      .bind(id, outcome.state, outcome.issueNumber ?? null).run();
+    return toSyncedIssue(env.GITHUB_REPOSITORY, outcome.issueNumber);
   } catch (error) {
     console.error("feedback sync failed", id, error);
     await env.DB.prepare(
       `UPDATE reports SET syncAttempts = syncAttempts + 1, syncClaimedAt = NULL,
          syncState = CASE WHEN syncAttempts + 1 >= ?2 THEN 'failed' ELSE 'pending' END WHERE id = ?1`,
     ).bind(id, maxAttempts).run();
+    return null;
   }
 }
 
@@ -234,7 +317,7 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
 export async function retryPending(env: Env, now = Date.now()): Promise<void> {
   await env.DB.prepare("UPDATE reports SET syncState = 'failed', syncClaimedAt = NULL WHERE syncState IN ('pending', 'syncing') AND receivedAt < ?1")
     .bind(now - retryWindowMs).run();
-  if (!env.GITHUB_TOKEN) return;
+  if (!env.GITHUB_TOKEN || !repositoryPattern.test(env.GITHUB_REPOSITORY)) return;
   const { results } = await env.DB.prepare(
     `SELECT id FROM reports WHERE receivedAt < ?1 AND (syncState = 'pending' OR (syncState = 'syncing' AND syncClaimedAt < ?2))
      ORDER BY receivedAt LIMIT ?3`,
