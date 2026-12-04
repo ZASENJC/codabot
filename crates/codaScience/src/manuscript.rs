@@ -6,20 +6,27 @@ use crate::{
     error::{ScienceError, ScienceResult},
     figures::computeUnifiedDiff,
     manuscriptFormat::{
-        TrackChangeItem, ensureOriginalBackup, extractNativeEditableBytesToMarkdown,
-        extractOle2DocFallback, maxManuscriptBinaryBytes, patchDocxWithMarkdown,
+        TrackChangeItem, decodeTextWithGbFallback, ensureOriginalBackup,
+        extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
+        inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, patchDocxWithMarkdown,
+        parseDocxToMarkdown,
     },
     paperIndex::syncWorkspaceIndex,
     workspace::{
-        ensureWorkspaceDirs, isDirectTextManuscriptExtension, isDirectlyEditableManuscriptExtension,
-        listPaperMetas, nowIsoUtc, readWorkspaceBytes, readWorkspaceText, resolveExistingDirectory,
-        resolveSafeWorkspacePath, sanitizeSlug, sha256Hex, splitFrontmatter,
-        validateRelativeSegments, writeWorkspaceBytes, writeWorkspaceText,
+        decodeSha256Hex, ensureWorkspaceDirs, isDirectTextManuscriptExtension,
+        isDirectlyEditableManuscriptExtension, listPaperMetas, nowIsoUtc, readWorkspaceBytes,
+        readWorkspaceText, resolveExistingDirectory, sanitizeSlug, sha256Bytes, sha256Hex,
+        splitFrontmatter, validateRelativeSegments, writeWorkspaceBytes, writeWorkspaceText,
     },
 };
 use coda_core::storage::WriteMode;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+};
 use uuid::Uuid;
 
 const maxDocBytes: usize = 8 * 1024 * 1024;
@@ -219,9 +226,10 @@ fn readEditableManuscriptText(root: &Path, canonPath: &str) -> ScienceResult<(St
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     if isDirectTextManuscriptExtension(&ext) || canonPath.starts_with("knowledge/") {
-        let raw = readWorkspaceText(root, canonPath, maxDocBytes)?;
-        let rev = sha256Hex(raw.as_bytes());
-        return Ok((raw, rev));
+        let rawBytes = readWorkspaceBytes(root, canonPath, maxDocBytes)?;
+        let rev = sha256Hex(&rawBytes);
+        let decoded = decodeTextWithGbFallback(&rawBytes)?;
+        return Ok((decoded, rev));
     }
     let rawBytes = readWorkspaceBytes(root, canonPath, maxManuscriptBinaryBytes)?;
     let rev = sha256Hex(&rawBytes);
@@ -261,10 +269,22 @@ fn loadLedger(root: &Path, docRelPath: &str) -> ScienceResult<ManuscriptSuggesti
     }
 }
 
-fn saveLedger(
+static ledgerLocks: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn ledgerLockFor(root: &Path, docRelPath: &str) -> Arc<Mutex<()>> {
+    let key = root.join(ledgerRelPath(docRelPath));
+    let mut map = ledgerLocks.lock();
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn trimAndWriteLedger(
     root: &Path,
     clientId: Option<&str>,
     ledger: &mut ManuscriptSuggestionLedger,
+    expectedHash: Option<&[u8; 32]>,
 ) -> ScienceResult<()> {
     ensureWorkspaceDirs(root, clientId, &[".coda/science/suggestions"])?;
     if ledger.suggestions.len() > maxSuggestionsPerDoc {
@@ -285,7 +305,53 @@ fn saveLedger(
     ledger.updatedAt = nowIsoUtc();
     let rel = ledgerRelPath(&ledger.path);
     let jsonStr = serde_json::to_string_pretty(ledger)?;
-    writeWorkspaceText(root, clientId, &rel, &jsonStr, WriteMode::Atomic, None)
+    let mode = if expectedHash.is_some() {
+        WriteMode::Atomic
+    } else {
+        WriteMode::Exclusive
+    };
+    writeWorkspaceText(root, clientId, &rel, &jsonStr, mode, expectedHash).map_err(|err| {
+        if err.code == "ESTALE" || err.code == "EEXIST" {
+            ScienceError::conflict("LEDGER_CONFLICT", "修改建议账本发生并发更新，请重试")
+        } else {
+            err
+        }
+    })
+}
+
+fn mutateLedger<T>(
+    root: &Path,
+    clientId: Option<&str>,
+    docRelPath: &str,
+    mutator: impl FnOnce(&mut ManuscriptSuggestionLedger) -> ScienceResult<(bool, T)>,
+) -> ScienceResult<T> {
+    let lock = ledgerLockFor(root, docRelPath);
+    let _guard = lock.lock();
+    let rel = ledgerRelPath(docRelPath);
+    let (mut ledger, expectedHash) = match readWorkspaceBytes(root, &rel, maxLedgerBytes) {
+        Ok(raw) => {
+            let hash = sha256Bytes(&raw);
+            let mut parsed: ManuscriptSuggestionLedger = serde_json::from_slice(&raw)?;
+            if parsed.path.is_empty() {
+                parsed.path = docRelPath.to_owned();
+            }
+            (parsed, Some(hash))
+        }
+        Err(err) if err.code == "NOT_FOUND" => (
+            ManuscriptSuggestionLedger {
+                path: docRelPath.to_owned(),
+                updatedAt: nowIsoUtc(),
+                suggestions: Vec::new(),
+            },
+            None,
+        ),
+        Err(err) => return Err(err),
+    };
+    let (changed, result) = mutator(&mut ledger)?;
+    if changed {
+        trimAndWriteLedger(root, clientId, &mut ledger, expectedHash.as_ref())?;
+    }
+    Ok(result)
 }
 
 fn extractHeadings(markdown: &str) -> Vec<DocumentHeading> {
@@ -544,19 +610,22 @@ pub fn createManuscriptDoc(
         72,
     );
     let relPath = format!("manuscript/{cleanSlug}.md");
-    let full = resolveSafeWorkspacePath(&root, &relPath, true)?;
-    if full.exists() {
-        return Err(ScienceError::conflict(
-            "MANUSCRIPT_EXISTS",
-            format!("文稿 {relPath} 已存在，请更换名称或使用 proposeEdit 提交修改建议"),
-        ));
-    }
     ensureWorkspaceDirs(&root, clientId, &["manuscript"])?;
     let initialText = match content {
         Some(c) if !c.trim().is_empty() => c.to_owned(),
         _ => format!("# {trimmedTitle}\n\n"),
     };
-    writeWorkspaceText(&root, clientId, &relPath, &initialText, WriteMode::Atomic, None)?;
+    writeWorkspaceText(&root, clientId, &relPath, &initialText, WriteMode::Exclusive, None)
+        .map_err(|err| {
+            if err.code == "EEXIST" {
+                ScienceError::conflict(
+                    "MANUSCRIPT_EXISTS",
+                    format!("文稿 {relPath} 已存在，请更换名称或使用 proposeEdit 提交修改建议"),
+                )
+            } else {
+                err
+            }
+        })?;
     let _ = syncWorkspaceIndex(&root);
     Ok(ManuscriptCreateResult {
         path: relPath,
@@ -604,7 +673,6 @@ pub fn proposeManuscriptEdit(
         matchedSpans.push((start, end, hunk.replacement.clone()));
     }
 
-    let mut ledger = loadLedger(&root, &canonPath)?;
     let now = nowIsoUtc();
     let cleanSource = source
         .map(str::trim)
@@ -615,6 +683,7 @@ pub fn proposeManuscriptEdit(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    let mut newEntries = Vec::with_capacity(edits.len());
     let mut createdViews = Vec::with_capacity(edits.len());
     for (idx, hunk) in edits.into_iter().enumerate() {
         let (start, end, _) = &matchedSpans[idx];
@@ -646,10 +715,18 @@ pub fn proposeManuscriptEdit(
             suggestion: entry.clone(),
             anchorStatus: "matched".to_owned(),
         });
-        ledger.suggestions.push(entry);
+        newEntries.push(entry);
     }
 
-    saveLedger(&root, clientId, &mut ledger)?;
+    let pendingSuggestionCount = mutateLedger(&root, clientId, &canonPath, |ledger| {
+        ledger.suggestions.extend(newEntries);
+        let pending = ledger
+            .suggestions
+            .iter()
+            .filter(|s| s.status == SuggestionStatus::Pending)
+            .count();
+        Ok((true, pending))
+    })?;
 
     // 合成预览 diff（仅作展示，原文件本身保持未改动）。
     let mut previewBody = body.clone();
@@ -663,11 +740,6 @@ pub fn proposeManuscriptEdit(
         }
     }
     let unifiedDiff = computeUnifiedDiff(&canonPath, &body, &format!("{canonPath} (建议稿)"), &previewBody);
-    let pendingSuggestionCount = ledger
-        .suggestions
-        .iter()
-        .filter(|s| s.status == SuggestionStatus::Pending)
-        .count();
 
     Ok(ProposeEditResult {
         path: canonPath,
@@ -743,27 +815,23 @@ pub fn resolveManuscriptSuggestions(
 
     let root = resolveExistingDirectory(workspace)?;
     let canonPath = canonicalRelativePath(relPath)?;
-    let mut ledger = loadLedger(&root, &canonPath)?;
     let now = nowIsoUtc();
-    let mut updatedIds = Vec::new();
-
-    for item in &mut ledger.suggestions {
-        if ids.iter().any(|id| id == &item.id) && item.status != status {
-            item.status = status;
-            item.resolvedAt = Some(now.clone());
-            updatedIds.push(item.id.clone());
+    let (updatedIds, pendingCount) = mutateLedger(&root, clientId, &canonPath, |ledger| {
+        let mut updatedIds = Vec::new();
+        for item in &mut ledger.suggestions {
+            if ids.iter().any(|id| id == &item.id) && item.status != status {
+                item.status = status;
+                item.resolvedAt = Some(now.clone());
+                updatedIds.push(item.id.clone());
+            }
         }
-    }
-
-    if !updatedIds.is_empty() {
-        saveLedger(&root, clientId, &mut ledger)?;
-    }
-
-    let pendingCount = ledger
-        .suggestions
-        .iter()
-        .filter(|s| s.status == SuggestionStatus::Pending)
-        .count();
+        let pendingCount = ledger
+            .suggestions
+            .iter()
+            .filter(|s| s.status == SuggestionStatus::Pending)
+            .count();
+        Ok((!updatedIds.is_empty(), (updatedIds, pendingCount)))
+    })?;
 
     Ok(SuggestionsResolveResult {
         path: canonPath,
@@ -777,6 +845,7 @@ pub fn applyPendingTrackChangesToDocx(
     clientId: Option<&str>,
     relPath: &str,
     currentContent: Option<&str>,
+    expectedRevision: Option<&str>,
     suggestionIds: Option<&[String]>,
     markResolved: bool,
 ) -> ScienceResult<ApplyTrackChangesResult> {
@@ -791,13 +860,37 @@ pub fn applyPendingTrackChangesToDocx(
         return Err(ScienceError::bad("仅支持将 Word 原生修订追踪写回 manuscript/*.docx 或 .docm 文稿"));
     }
 
-    let origBytes = readWorkspaceBytes(&root, &canonPath, maxManuscriptBinaryBytes)?;
-    let baseMarkdown = match currentContent {
-        Some(c) if !c.is_empty() => c.to_owned(),
-        _ => readEditableManuscriptText(&root, &canonPath)?.0,
+    let expectedHash = match expectedRevision.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rev) => Some(decodeSha256Hex(rev).ok_or_else(|| ScienceError::bad("expectedRevision 格式无效"))?),
+        None => None,
     };
 
-    let mut ledger = loadLedger(&root, &canonPath)?;
+    let origBytes = readWorkspaceBytes(&root, &canonPath, maxManuscriptBinaryBytes)?;
+    let actualHash = sha256Bytes(&origBytes);
+    if expectedHash.is_some_and(|exp| exp != actualHash) {
+        return Err(ScienceError::conflict(
+            "REVISION_CONFLICT",
+            "Word 原稿已被外部或较新操作修改，请刷新后再写入修订",
+        ));
+    }
+
+    let blockers = inspectNativeRoundtripBlockers(&origBytes, &ext)?;
+    if !blockers.is_empty() {
+        return Err(ScienceError::conflict(
+            "LOSSY_ROUNDTRIP_BLOCKED",
+            format!(
+                "原稿包含{}，原位写入会丢失这些原生内容，请改用「导出 Word 修订」生成副本",
+                blockers.join("、")
+            ),
+        ));
+    }
+
+    let baseMarkdown = match currentContent {
+        Some(c) if !c.is_empty() => c.to_owned(),
+        _ => parseDocxToMarkdown(&origBytes)?,
+    };
+
+    let ledger = loadLedger(&root, &canonPath)?;
     let selected: Vec<ManuscriptSuggestion> = ledger
         .suggestions
         .iter()
@@ -828,7 +921,7 @@ pub fn applyPendingTrackChangesToDocx(
         })
         .collect();
 
-    let report = patchDocxWithMarkdown(Some(&origBytes), &baseMarkdown, &tcItems, true)?;
+    let report = patchDocxWithMarkdown(Some(&origBytes), &baseMarkdown, &tcItems, true, ext == "docx")?;
     if report.appliedCount == 0 {
         return Err(ScienceError::conflict(
             "ANCHOR_MISMATCH",
@@ -837,7 +930,25 @@ pub fn applyPendingTrackChangesToDocx(
     }
 
     let backupPath = ensureOriginalBackup(&root, clientId, &canonPath, &origBytes)?;
-    writeWorkspaceBytes(&root, clientId, &canonPath, &report.bytes, WriteMode::Atomic, None)?;
+    let casHash = expectedHash.unwrap_or(actualHash);
+    writeWorkspaceBytes(
+        &root,
+        clientId,
+        &canonPath,
+        &report.bytes,
+        WriteMode::Atomic,
+        Some(&casHash),
+    )
+    .map_err(|err| {
+        if err.code == "ESTALE" {
+            ScienceError::conflict(
+                "REVISION_CONFLICT",
+                "Word 原稿在写入期间发生变化，已保留磁盘内容与待审建议",
+            )
+        } else {
+            err
+        }
+    })?;
 
     let appliedIds: Vec<String> = report
         .appliedIndices
@@ -845,28 +956,42 @@ pub fn applyPendingTrackChangesToDocx(
         .filter_map(|&idx| selected.get(idx).map(|s| s.id.clone()))
         .collect();
 
-    if markResolved && !appliedIds.is_empty() {
+    let (resolvedIds, pendingCount) = if markResolved && !appliedIds.is_empty() {
         let now = nowIsoUtc();
-        for item in &mut ledger.suggestions {
-            if appliedIds.iter().any(|id| id == &item.id) {
-                item.status = SuggestionStatus::Accepted;
-                item.resolvedAt = Some(now.clone());
+        let idsSnapshot = appliedIds.clone();
+        mutateLedger(&root, clientId, &canonPath, |latestLedger| {
+            let mut updated = Vec::new();
+            for item in &mut latestLedger.suggestions {
+                if idsSnapshot.iter().any(|id| id == &item.id)
+                    && item.status != SuggestionStatus::Accepted
+                {
+                    item.status = SuggestionStatus::Accepted;
+                    item.resolvedAt = Some(now.clone());
+                    updated.push(item.id.clone());
+                }
             }
-        }
-        saveLedger(&root, clientId, &mut ledger)?;
-    }
+            let pending = latestLedger
+                .suggestions
+                .iter()
+                .filter(|s| s.status == SuggestionStatus::Pending)
+                .count();
+            Ok((!updated.is_empty(), (updated, pending)))
+        })?
+    } else {
+        let pending = loadLedger(&root, &canonPath)?
+            .suggestions
+            .iter()
+            .filter(|s| s.status == SuggestionStatus::Pending)
+            .count();
+        (appliedIds, pending)
+    };
 
     let _ = syncWorkspaceIndex(&root);
-    let pendingCount = ledger
-        .suggestions
-        .iter()
-        .filter(|s| s.status == SuggestionStatus::Pending)
-        .count();
 
     Ok(ApplyTrackChangesResult {
         path: canonPath,
         appliedCount: report.appliedCount,
-        resolvedIds: appliedIds,
+        resolvedIds,
         pendingCount,
         revision: sha256Hex(&report.bytes),
         backupPath,

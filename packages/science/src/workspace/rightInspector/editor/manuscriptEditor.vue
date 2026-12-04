@@ -15,7 +15,7 @@
           <span class="btnLabel">大纲</span>
         </button>
 
-        <template v-if="!sourceMode">
+        <template v-if="!effectiveSourceMode">
           <span class="toolSep" aria-hidden="true" />
           <button
             type="button"
@@ -173,7 +173,14 @@
       </div>
 
       <div class="toolbarRight">
+        <span
+          v-if="forceSourceOnly"
+          class="sourceOnlyTag"
+          title="非 Markdown 文稿默认以源码直编以保留原始字符；如需富文本排版请先另存为 .md 副本">
+          源码直编
+        </span>
         <button
+          v-else
           type="button"
           class="toolChipBtn"
           :class="{ active: sourceMode }"
@@ -222,7 +229,7 @@
             {{ showDriftedDrawer ? "收起冲突" : "查看冲突" }}
           </button>
           <button
-            v-if="anchoredSuggestions.length && !sourceMode"
+            v-if="anchoredSuggestions.length && !effectiveSourceMode"
             type="button"
             class="bannerBtn accept"
             @click="acceptAllAnchored">
@@ -244,7 +251,9 @@
       <div v-if="showDriftedDrawer && driftedSuggestions.length" class="driftedPanel">
         <div v-for="item in driftedSuggestions" :key="item.id" class="driftedCard">
           <div class="driftedHead">
-            <span class="driftTag">正文已变更 · 需人工核对</span>
+            <span class="driftTag">
+              {{ ambiguousSuggestionIds.has(item.id) ? "存在多处相同原文 · 无法唯一定位" : "正文已变更 · 需人工核对" }}
+            </span>
             <span class="driftRationale">{{ item.rationale }}</span>
             <div class="driftBtns">
               <button type="button" class="miniBtn" @click="copyReplacement(item.replacement)">复制建议</button>
@@ -286,12 +295,14 @@
 
       <div ref="surfaceWrapRef" class="editorMainPane">
         <textarea
-          v-if="sourceMode"
+          v-if="effectiveSourceMode"
+          :key="`${directory}\0${path}`"
           ref="sourceAreaRef"
           :value="modelValue"
+          :readonly="Boolean(loading) || editable === false"
           class="markdownSourceArea"
           spellcheck="false"
-          aria-label="Markdown 源码编辑"
+          aria-label="文稿源码编辑"
           @input="onSourceInput"
           @keydown.meta.s.prevent="emit('save')"
           @keydown.ctrl.s.prevent="emit('save')" />
@@ -394,7 +405,7 @@ type OutlineHeading = {
 
 const { toast } = useScienceHost();
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   directory: string;
   path: string;
   modelValue: string;
@@ -402,7 +413,16 @@ const props = defineProps<{
   suggestions: readonly ManuscriptSuggestion[];
   maximized?: boolean;
   sourceMode: boolean;
-}>();
+  editable?: boolean;
+  loading?: boolean;
+  forceSourceOnly?: boolean;
+}>(), {
+  editable: true,
+  loading: false,
+  forceSourceOnly: false,
+});
+
+const effectiveSourceMode = computed(() => Boolean(props.forceSourceOnly || props.sourceMode));
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
@@ -476,13 +496,33 @@ const pendingSuggestions = computed(() =>
   props.suggestions.filter(item => item.status === "pending"),
 );
 
-const anchoredSuggestions = computed(() => {
+const suggestionMatchMap = computed(() => {
+  const map = new Map<string, { matched: boolean; ambiguous: boolean }>();
   const current = editor.value;
-  if (!current || props.sourceMode) {
-    return pendingSuggestions.value.filter(item => item.anchorStatus === "matched");
+  if (!current || effectiveSourceMode.value) {
+    for (const item of pendingSuggestions.value) {
+      map.set(item.id, { matched: item.anchorStatus === "matched", ambiguous: false });
+    }
+    return map;
   }
   const docMap = buildDocTextMap(current.state.doc);
-  return pendingSuggestions.value.filter(item => matchSuggestionInDoc(docMap, item).matched);
+  for (const item of pendingSuggestions.value) {
+    const res = matchSuggestionInDoc(docMap, item);
+    map.set(item.id, { matched: res.matched, ambiguous: Boolean(res.ambiguous) });
+  }
+  return map;
+});
+
+const anchoredSuggestions = computed(() =>
+  pendingSuggestions.value.filter(item => suggestionMatchMap.value.get(item.id)?.matched),
+);
+
+const ambiguousSuggestionIds = computed(() => {
+  const ids = new Set<string>();
+  for (const [id, st] of suggestionMatchMap.value.entries()) {
+    if (!st.matched && st.ambiguous) ids.add(id);
+  }
+  return ids;
 });
 
 const driftedSuggestions = computed(() => {
@@ -506,7 +546,7 @@ function serializeEditor(instance: CoreEditor): string {
 }
 
 function refreshOutline() {
-  if (props.sourceMode || !editor.value) {
+  if (effectiveSourceMode.value || !editor.value) {
     const headings: OutlineHeading[] = [];
     let inFence = false;
     const lines = props.modelValue.split(/\r?\n/);
@@ -588,7 +628,7 @@ function updateCitationAutocomplete(instance: CoreEditor) {
 
 function syncSelectionMenu() {
   const current = editor.value;
-  if (!current || props.sourceMode) {
+  if (!current || effectiveSourceMode.value) {
     clearSelectionBar();
     return;
   }
@@ -658,12 +698,13 @@ function scheduleHoverClose() {
 function buildEditor() {
   editor.value?.destroy();
   editor.value = undefined;
-  if (props.sourceMode) {
+  if (props.loading || effectiveSourceMode.value) {
     refreshOutline();
     return;
   }
 
   const instance = new Editor({
+    editable: props.editable !== false,
     extensions: [
       StarterKit.configure({
         link: { openOnClick: false },
@@ -696,8 +737,8 @@ function buildEditor() {
         },
       }),
       suggestionDiffExtension.configure({
-        onAccept: (suggestion, range) => {
-          void acceptSingleSuggestion(suggestion, range);
+        onAccept: suggestionId => {
+          acceptSingleSuggestion(suggestionId);
         },
         onReject: suggestion => {
           emit("resolveSuggestions", [suggestion.id], "rejected");
@@ -793,29 +834,22 @@ function onGlobalPointerDown(event: PointerEvent) {
 }
 
 watch(
-  () => props.sourceMode,
-  () => {
+  () => [props.directory, props.path, props.loading, effectiveSourceMode.value] as const,
+  ([nextDir, nextPath], oldVal) => {
     clearSelectionBar();
     citationPicker.open = false;
+    citationHover.open = false;
+    if (!oldVal || oldVal[0] !== nextDir || oldVal[1] !== nextPath) {
+      activeSuggestionId.value = null;
+    }
     buildEditor();
   },
 );
 
 watch(
-  () => props.path,
-  () => {
-    clearSelectionBar();
-    citationPicker.open = false;
-    citationHover.open = false;
-    activeSuggestionId.value = null;
-    if (!props.sourceMode && editor.value) {
-      suppressDocUpdate = true;
-      editor.value.commands.setContent(props.modelValue || "", { contentType: "markdown" });
-      lastEmittedMd = props.modelValue;
-      suppressDocUpdate = false;
-      refreshOutline();
-      syncDiffDecorations();
-    }
+  () => props.editable,
+  next => {
+    editor.value?.setEditable(next !== false);
   },
 );
 
@@ -827,7 +861,7 @@ watch(
       return;
     }
     lastEmittedMd = next;
-    if (!props.sourceMode && editor.value) {
+    if (!props.loading && !effectiveSourceMode.value && editor.value) {
       suppressDocUpdate = true;
       editor.value.commands.setContent(next || "", { contentType: "markdown" });
       suppressDocUpdate = false;
@@ -853,6 +887,7 @@ function onSourceInput(event: Event) {
 }
 
 function toggleSourceMode() {
+  if (props.forceSourceOnly) return;
   emit("update:sourceMode", !props.sourceMode);
 }
 
@@ -925,7 +960,7 @@ function onOpenPaperFromPopover(slug: string, page?: number) {
 }
 
 function scrollToHeading(h: OutlineHeading) {
-  if (props.sourceMode) {
+  if (effectiveSourceMode.value) {
     const area = sourceAreaRef.value;
     if (!area || !h.line) return;
     const total = Math.max(1, props.modelValue.split(/\r?\n/).length);
@@ -938,19 +973,22 @@ function scrollToHeading(h: OutlineHeading) {
   cur.chain().focus().setTextSelection(h.pos + 1).scrollIntoView().run();
 }
 
-function acceptSingleSuggestion(suggestion: ManuscriptSuggestion, range?: { from: number; to: number }) {
+function acceptSingleSuggestion(suggestionId: string) {
   const cur = editor.value;
-  if (!cur) return;
-  let targetRange = range;
-  if (!targetRange) {
-    const docMap = buildDocTextMap(cur.state.doc);
-    const matched = matchSuggestionInDoc(docMap, suggestion);
-    if (!matched.matched) {
-      toast.warning("该建议对应原文已被修改，请先核对冲突内容");
-      return;
-    }
-    targetRange = { from: matched.from, to: matched.to };
+  if (!cur || props.editable === false || props.loading || effectiveSourceMode.value) return;
+  const suggestion = pendingSuggestions.value.find(item => item.id === suggestionId);
+  if (!suggestion) return;
+  const docMap = buildDocTextMap(cur.state.doc);
+  const matched = matchSuggestionInDoc(docMap, suggestion);
+  if (!matched.matched) {
+    toast.warning(
+      matched.ambiguous
+        ? "文稿中存在多处相同原文，无法唯一定位，请先手动核对或补充上下文"
+        : "该建议对应原文已被修改，请先核对冲突内容",
+    );
+    return;
   }
+  const targetRange = { from: matched.from, to: matched.to };
   const chain = cur.chain().focus().deleteRange(targetRange);
   if (suggestion.replacement) {
     chain.insertContentAt(targetRange.from, suggestion.replacement, { contentType: "markdown" });
@@ -1042,7 +1080,7 @@ function insertMarkdownAtEnd(markdown: string) {
   const cur = editor.value;
   const trimmed = markdown.trim();
   if (!trimmed) return;
-  if (props.sourceMode || !cur) {
+  if (effectiveSourceMode.value || !cur) {
     const base = props.modelValue.trimEnd();
     const next = base ? `${base}\n\n${trimmed}\n` : `${trimmed}\n`;
     lastEmittedMd = next;
@@ -1065,7 +1103,7 @@ function insertMarkdownAtEnd(markdown: string) {
 function insertCitationAtCursor(citeKey: string, locator?: string) {
   const md = formatPandocCitation(citeKey, locator);
   const cur = editor.value;
-  if (props.sourceMode || !cur) {
+  if (effectiveSourceMode.value || !cur) {
     insertMarkdownAtEnd(md);
     return;
   }
@@ -1173,6 +1211,18 @@ defineExpose({
       padding: 0 var(--uiSpace8);
       border-radius: var(--uiRadiusFull);
       background: var(--uiFillSubtle);
+    }
+
+    .sourceOnlyTag {
+      display: inline-flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
     }
   }
 

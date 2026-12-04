@@ -87,18 +87,25 @@
 
         <transition name="sciPanelDown" mode="out-in">
           <div v-if="editMode === 'ole2Upgrade'" key="ole2" class="compatOriginBanner" role="status">
-            <span class="compatText">旧版 .doc 格式，建议升级为 .docx 以支持样式保留与 Word 修订</span>
-            <button
-              type="button"
-              class="convertMdBtn"
-              :disabled="saving || upgradingDocx"
-              @click="upgradeToDocx">
-              {{ upgradingDocx ? "升级中…" : "升级为 .docx" }}
-            </button>
+            <span class="compatText">旧版 .doc 格式，建议转换为 .md 或升级为 .docx 以支持样式保留与 Word 修订</span>
+            <div class="bannerBtnGroup">
+              <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
+                转为 .md
+              </button>
+              <button
+                type="button"
+                class="convertMdBtn"
+                :disabled="saving || upgradingDocx"
+                @click="upgradeToDocx">
+                {{ upgradingDocx ? "升级中…" : "升级为 .docx" }}
+              </button>
+            </div>
           </div>
 
           <div v-else-if="readOnlyOriginal" key="readonly" class="compatOriginBanner" role="status">
-            <span class="compatText">只读原件，转换后可编辑</span>
+            <span class="compatText">
+              {{ lossyBlockers.length ? `原稿包含${lossyBlockers.join("、")}，为避免丢失原生内容已设为只读；转换副本后可编辑` : "只读原件，转换后可编辑" }}
+            </span>
             <div class="bannerBtnGroup">
               <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
                 转为 .md
@@ -107,6 +114,13 @@
                 {{ upgradingDocx ? "转换中…" : "转为 .docx" }}
               </button>
             </div>
+          </div>
+
+          <div v-else-if="isNonMarkdownSource" key="sourceOnly" class="compatOriginBanner" role="status">
+            <span class="compatText">非 Markdown 文稿默认以源码直编以保留原始字符；如需富文本排版，可另存为 .md 副本</span>
+            <button type="button" class="convertMdBtn" :disabled="saving || upgradingDocx" @click="convertOriginalToMarkdown">
+              {{ saving ? "另存中…" : "另存为 .md 副本" }}
+            </button>
           </div>
         </transition>
 
@@ -149,6 +163,9 @@
           :papers="papers"
           :suggestions="suggestions"
           :maximized="maximized"
+          :loading="loading"
+          :editable="!loading && !readOnlyOriginal && !loadError"
+          :forceSourceOnly="isNonMarkdownSource"
           @save="saveFile()"
           @acceptSuggestions="onAcceptSuggestions"
           @resolveSuggestions="onResolveSuggestions"
@@ -158,7 +175,7 @@
           @quoteSelection="payload => emit('quoteSelection', { path: item!.path, kind: item!.kind, title: parsed.frontmatter?.title || item!.title || item!.slug, text: payload.text })">
           <template #suggestionActions>
             <button
-              v-if="isDocxExt"
+              v-if="isDocxExt && !readOnlyOriginal"
               type="button"
               class="wordTrackBtn"
               :disabled="applyingTrackChanges || saving"
@@ -236,6 +253,7 @@ const revision = ref<string | undefined>();
 const readOnlyOriginal = ref(false);
 const editMode = ref<ManuscriptEditMode>("text");
 const sourceFormat = ref("");
+const lossyBlockers = ref<string[]>([]);
 const editableTargetPath = ref("");
 const exportMenuOpen = ref(false);
 const exportingFormat = ref<ManuscriptExportFormat | null>(null);
@@ -245,7 +263,10 @@ const exportMenuWrapRef = ref<HTMLElement>();
 const suggestions = ref<ManuscriptSuggestion[]>([]);
 let controller: AbortController | undefined;
 let suggestionsController: AbortController | undefined;
+let loadSeq = 0;
 const pendingInserts = ref<string[]>([]);
+
+const nonMarkdownSourceExts = new Set(["txt", "text", "tex", "latex", "rst", "adoc", "asciidoc", "org"]);
 
 const exportFormatOptions: readonly { format: ManuscriptExportFormat; label: string }[] = [
   { format: "docx", label: "Word 文档" },
@@ -258,6 +279,7 @@ const exportFormatOptions: readonly { format: ManuscriptExportFormat; label: str
 ];
 
 const isDocxExt = computed(() => /^(docx|docm)$/i.test(sourceFormat.value));
+const isNonMarkdownSource = computed(() => nonMarkdownSourceExts.has(sourceFormat.value.toLowerCase()));
 
 const fullContent = computed(() => `${frontmatterPrefix.value}${bodyContent.value}`);
 const editableBody = computed({
@@ -295,18 +317,26 @@ watch(
   () => [props.directory, props.item?.path] as const,
   ([, path]) => {
     exportMenuOpen.value = false;
+    controller?.abort();
+    suggestionsController?.abort();
+    frontmatterPrefix.value = "";
+    bodyContent.value = "";
+    savedFullContent.value = "";
+    revision.value = undefined;
+    readOnlyOriginal.value = false;
+    editMode.value = "text";
+    sourceFormat.value = "";
+    lossyBlockers.value = [];
+    editableTargetPath.value = "";
+    suggestions.value = [];
+    loadError.value = "";
+    sourceMode.value = false;
     if (path) {
+      loading.value = true;
       void loadFile();
     } else {
-      frontmatterPrefix.value = "";
-      bodyContent.value = "";
-      savedFullContent.value = "";
-      revision.value = undefined;
-      readOnlyOriginal.value = false;
-      editMode.value = "text";
-      sourceFormat.value = "";
-      editableTargetPath.value = "";
-      suggestions.value = [];
+      loadSeq += 1;
+      loading.value = false;
     }
   },
   { immediate: true },
@@ -331,6 +361,7 @@ onBeforeUnmount(() => {
 
 async function loadFile() {
   if (!props.item) return;
+  const seq = ++loadSeq;
   if (props.directory.startsWith("guidePreview://")) {
     const previewMd = [
       "# 表 2 消融实验三席位共识结论卡",
@@ -349,6 +380,8 @@ async function loadFile() {
     readOnlyOriginal.value = false;
     editMode.value = "text";
     sourceFormat.value = "md";
+    lossyBlockers.value = [];
+    sourceMode.value = false;
     editableTargetPath.value = "";
     suggestions.value = [];
     loading.value = false;
@@ -361,14 +394,25 @@ async function loadFile() {
   loadError.value = "";
   try {
     const res = await scienceApi.readKnowledge(props.directory, props.item.path, controller.signal);
-    const split = splitRawFrontmatter(res.content);
-    frontmatterPrefix.value = split.prefix;
-    bodyContent.value = split.body;
+    if (seq !== loadSeq) return;
+    const formatLower = (res.sourceFormat ?? "").toLowerCase();
+    const isNonMdText = nonMarkdownSourceExts.has(formatLower);
+    if (isNonMdText) {
+      frontmatterPrefix.value = "";
+      bodyContent.value = res.content;
+      sourceMode.value = true;
+    } else {
+      const split = splitRawFrontmatter(res.content);
+      frontmatterPrefix.value = split.prefix;
+      bodyContent.value = split.body;
+      sourceMode.value = false;
+    }
     savedFullContent.value = res.content;
     revision.value = res.revision;
     readOnlyOriginal.value = Boolean(res.readOnlyOriginal);
     editMode.value = res.editMode ?? (res.readOnlyOriginal ? "readOnly" : "text");
     sourceFormat.value = res.sourceFormat ?? "";
+    lossyBlockers.value = res.lossyBlockers ?? [];
     editableTargetPath.value = res.editableTargetPath ?? "";
     if (readOnlyOriginal.value) {
       suggestions.value = [];
@@ -383,10 +427,12 @@ async function loadFile() {
       }
     }
   } catch (error) {
-    if (isAbortError(error)) return;
+    if (isAbortError(error) || seq !== loadSeq) return;
     loadError.value = scienceErrorMessage(error, "读取文稿文件失败");
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -452,9 +498,9 @@ async function convertOriginalToMarkdown(): Promise<boolean> {
       directory: props.directory,
       path: targetPath,
       content: snapshot,
+      createOnly: true,
     });
     savedFullContent.value = snapshot;
-    readOnlyOriginal.value = false;
     toast.success(`已另存为可编辑文稿「${targetPath}」`);
     emit("saved");
     emit("switchDocument", {
@@ -513,6 +559,7 @@ async function applyTrackChangesToWord() {
       directory: props.directory,
       path: props.item.path,
       content: fullContent.value,
+      expectedRevision: revision.value,
       markResolved: true,
     });
     await loadFile();

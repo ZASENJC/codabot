@@ -21,14 +21,15 @@ use coda_science::{
     manuscriptFormat::{
         DocVariant, ManuscriptEditMode, TrackChangeItem, decodeTextWithGbFallback,
         detectDocVariant, ensureOriginalBackup, exportManuscriptDocument,
-        extractNativeEditableBytesToMarkdown, extractOle2DocFallback, maxManuscriptBinaryBytes,
-        parseDocxToMarkdown, parseRtfToMarkdown, saveNativeManuscriptBytes, tsvToMarkdown,
+        extractNativeEditableBytesToMarkdown, extractOle2DocFallback,
+        inspectNativeRoundtripBlockers, maxManuscriptBinaryBytes, parseDocxToMarkdown,
+        parseRtfToMarkdown, saveNativeManuscriptBytes, tsvToMarkdown,
     },
     workspace::{
         WorkspaceItemEntry, ensureWorkspaceDirs, isDirectTextManuscriptExtension,
         isDirectlyEditableManuscriptExtension, isNativeRichManuscriptExtension,
         isSupportedManuscriptExtension, nowIsoUtc, readWorkspaceBytes, sanitizeSlug, sha256Hex,
-        splitFrontmatter, validateRelativeSegments, writeWorkspaceBytes, writeWorkspaceText,
+        splitFrontmatter, validateRelativeSegments, writeWorkspaceBytes,
     },
 };
 use serde_json::{Map, Value, json};
@@ -61,23 +62,44 @@ pub(super) async fn extractManuscriptForView(
                     extractNativeEditableBytesToMarkdown(&bytes, "doc").map_err(mapScienceError)?
                     && !md.trim().is_empty()
                 {
-                    return Ok((md, ManuscriptEditMode::NativeRich));
+                    let blockers =
+                        inspectNativeRoundtripBlockers(&bytes, "doc").map_err(mapScienceError)?;
+                    let mode = if blockers.is_empty() {
+                        ManuscriptEditMode::NativeRich
+                    } else {
+                        ManuscriptEditMode::ReadOnly
+                    };
+                    return Ok((md, mode));
                 }
             }
             DocVariant::Rtf => {
+                let blockers =
+                    inspectNativeRoundtripBlockers(&bytes, "doc").map_err(mapScienceError)?;
+                let mode = if blockers.is_empty() {
+                    ManuscriptEditMode::NativeRich
+                } else {
+                    ManuscriptEditMode::ReadOnly
+                };
                 if let Ok(md) = parseRtfToMarkdown(&bytes)
                     && !md.trim().is_empty()
                 {
-                    return Ok((md, ManuscriptEditMode::NativeRich));
+                    return Ok((md, mode));
                 }
                 let text = extractDocumentText(fileName, bytes, DocFormat::Rtf)
                     .await
                     .map_err(|e| TurnError::new(e.status, e.message))?;
-                return Ok((text, ManuscriptEditMode::NativeRich));
+                return Ok((text, mode));
             }
             DocVariant::DocxZip => {
+                let blockers =
+                    inspectNativeRoundtripBlockers(&bytes, "doc").map_err(mapScienceError)?;
+                let mode = if blockers.is_empty() {
+                    ManuscriptEditMode::NativeRich
+                } else {
+                    ManuscriptEditMode::ReadOnly
+                };
                 let md = parseDocxToMarkdown(&bytes).map_err(mapScienceError)?;
-                return Ok((md, ManuscriptEditMode::NativeRich));
+                return Ok((md, mode));
             }
             DocVariant::Ole2Binary => {}
         }
@@ -97,16 +119,22 @@ pub(super) async fn extractManuscriptForView(
     }
 
     if isNativeRichManuscriptExtension(&lower) {
+        let blockers = inspectNativeRoundtripBlockers(&bytes, &lower).map_err(mapScienceError)?;
+        let mode = if blockers.is_empty() {
+            ManuscriptEditMode::NativeRich
+        } else {
+            ManuscriptEditMode::ReadOnly
+        };
         if lower == "rtf" {
             if let Ok(md) = parseRtfToMarkdown(&bytes)
                 && !md.trim().is_empty()
             {
-                return Ok((md, ManuscriptEditMode::NativeRich));
+                return Ok((md, mode));
             }
             let text = extractDocumentText(fileName, bytes, DocFormat::Rtf)
                 .await
                 .map_err(|e| TurnError::new(e.status, e.message))?;
-            return Ok((text, ManuscriptEditMode::NativeRich));
+            return Ok((text, mode));
         }
         let md = extractNativeEditableBytesToMarkdown(&bytes, &lower)
             .map_err(mapScienceError)?
@@ -116,7 +144,7 @@ pub(super) async fn extractManuscriptForView(
                     format!("暂不支持直编 .{lower} 格式文稿"),
                 )
             })?;
-        return Ok((md, ManuscriptEditMode::NativeRich));
+        return Ok((md, mode));
     }
 
     if lower == "tsv" {
@@ -223,15 +251,31 @@ fn yamlQuote(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"manuscript\"".to_owned())
 }
 
-fn nextAvailableManuscriptPath(dir: &Path, slugBase: &str, ext: &str) -> String {
-    let mut candidate = format!("manuscript/{slugBase}.{ext}");
-    for idx in 2..=99usize {
-        if !dir.join(&candidate).exists() {
-            break;
+fn writeNextAvailableManuscriptBytes(
+    dir: &Path,
+    lease: Option<&str>,
+    slugBase: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<String, Fail> {
+    for idx in 1..=99usize {
+        let candidate = if idx == 1 {
+            format!("manuscript/{slugBase}.{ext}")
+        } else {
+            format!("manuscript/{slugBase}-{idx}.{ext}")
+        };
+        match writeWorkspaceBytes(dir, lease, &candidate, bytes, WriteMode::Exclusive, None) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.code == "EEXIST" => continue,
+            Err(err) => return Err(mapScienceError(err)),
         }
-        candidate = format!("manuscript/{slugBase}-{idx}.{ext}");
     }
-    candidate
+    Err(TurnError {
+        status: StatusCode::CONFLICT,
+        message: "同名文稿副本已达上限（99 个），请先重命名或清理后再试".into(),
+        code: Some("MANUSCRIPT_EXISTS".into()),
+    }
+    .into())
 }
 
 pub(super) async fn importDoc(
@@ -273,6 +317,9 @@ pub(super) async fn importDoc(
     if bytes.len() > maxManuscriptBinaryBytes {
         return Err(TurnError::new(StatusCode::PAYLOAD_TOO_LARGE, "导入文稿大小不能超过 40 MB").into());
     }
+    if isDirectTextManuscriptExtension(&ext) && bytes.len() > 8 * 1024 * 1024 {
+        return Err(TurnError::new(StatusCode::PAYLOAD_TOO_LARGE, "文本类文稿大小不能超过 8 MB").into());
+    }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
@@ -307,32 +354,35 @@ pub(super) async fn importDoc(
         .unwrap_or(&extracted)
         .chars()
         .count();
+    if extractedChars > 2_000_000 {
+        return Err(TurnError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "文稿正文超过 200 万字符编辑上限，请拆分后再导入",
+        )
+        .into());
+    }
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         ensureWorkspaceDirs(&dir, leaseOwned.as_deref(), &["manuscript"]).map_err(mapScienceError)?;
-        let targetRel = nextAvailableManuscriptPath(&dir, &slugBase, &targetExt);
-        let sizeBytes = if let Some(mdText) = convertedContent {
-            writeWorkspaceText(
+        let (targetRel, sizeBytes) = if let Some(mdText) = convertedContent {
+            let payload = mdText.as_bytes();
+            let rel = writeNextAvailableManuscriptBytes(
                 &dir,
                 leaseOwned.as_deref(),
-                &targetRel,
-                &mdText,
-                WriteMode::Atomic,
-                None,
-            )
-            .map_err(mapScienceError)?;
-            mdText.len() as u64
+                &slugBase,
+                &targetExt,
+                payload,
+            )?;
+            (rel, payload.len() as u64)
         } else {
-            writeWorkspaceBytes(
+            let rel = writeNextAvailableManuscriptBytes(
                 &dir,
                 leaseOwned.as_deref(),
-                &targetRel,
+                &slugBase,
+                &targetExt,
                 &bytes,
-                WriteMode::Atomic,
-                None,
-            )
-            .map_err(mapScienceError)?;
-            bytes.len() as u64
+            )?;
+            (rel, bytes.len() as u64)
         };
         syncIndexBestEffort(&dir);
         let fileName = Path::new(&targetRel)
@@ -478,6 +528,15 @@ pub(super) async fn applyTrackChanges(
     let rawDir = requireDirectoryField(input, "directory")?;
     let relPath = trimmed(input, "path", 1, 512)?.to_owned();
     let content = text(input, "content", 0, 2_000_000).ok().map(str::to_owned);
+    let expectedRevision = input
+        .get("expectedRevision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if content.is_some() && expectedRevision.is_none() {
+        return Err(TurnError::bad("提供正文快照写入 Word 修订时必须传入 expectedRevision").into());
+    }
     let idsOpt: Option<Vec<String>> = input
         .get("ids")
         .and_then(Value::as_array)
@@ -504,6 +563,7 @@ pub(super) async fn applyTrackChanges(
             leaseOwned.as_deref(),
             &relPath,
             content.as_deref(),
+            expectedRevision.as_deref(),
             idsOpt.as_deref(),
             markResolved,
         )
@@ -569,16 +629,13 @@ pub(super) async fn upgradeDocx(
             .map_err(mapScienceError)?;
         let docxBytes = saveNativeManuscriptBytes(None, "docx", &rawStem, &markdown)
             .map_err(mapScienceError)?;
-        let targetRel = nextAvailableManuscriptPath(&dir, &targetSlug, "docx");
-        writeWorkspaceBytes(
+        let targetRel = writeNextAvailableManuscriptBytes(
             &dir,
             leaseOwned.as_deref(),
-            &targetRel,
+            &targetSlug,
+            "docx",
             &docxBytes,
-            WriteMode::Atomic,
-            None,
-        )
-        .map_err(mapScienceError)?;
+        )?;
         syncIndexBestEffort(&dir);
         let nextFileName = Path::new(&targetRel)
             .file_name()

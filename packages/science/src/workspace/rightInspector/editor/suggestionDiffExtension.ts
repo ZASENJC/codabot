@@ -22,12 +22,13 @@ export type DocTextMap = {
 export type MatchedSuggestionAnchor = {
   id: string;
   matched: boolean;
+  ambiguous?: boolean;
   from: number;
   to: number;
 };
 
 export type SuggestionDiffHandlers = {
-  onAccept: (suggestion: ManuscriptSuggestion, range: { from: number; to: number }) => void;
+  onAccept: (suggestionId: string) => void;
   onReject: (suggestion: ManuscriptSuggestion) => void;
   onFocus?: (suggestion: ManuscriptSuggestion) => void;
 };
@@ -175,6 +176,26 @@ function scoreContextMatch(
   return score;
 }
 
+function pickUniqueSpan(
+  docText: string,
+  spans: Array<[number, number]>,
+  ctxBefore?: string,
+  ctxAfter?: string,
+): { span: [number, number] | null; ambiguous: boolean } {
+  if (!spans.length) return { span: null, ambiguous: false };
+  if (spans.length === 1) return { span: spans[0]!, ambiguous: false };
+  const scored = spans
+    .map(span => ({
+      span,
+      score: scoreContextMatch(docText, span[0], span[1], ctxBefore, ctxAfter),
+    }))
+    .sort((a, b) => b.score - a.score);
+  if (scored[0]!.score > 0 && scored[0]!.score > scored[1]!.score) {
+    return { span: scored[0]!.span, ambiguous: false };
+  }
+  return { span: null, ambiguous: true };
+}
+
 export function matchSuggestionInDoc(
   docMap: DocTextMap,
   suggestion: ManuscriptSuggestion,
@@ -192,20 +213,9 @@ export function matchSuggestionInDoc(
 
   // 1) 直接在映射文本中查找精确原串（无格式差异时最精准）。
   const exactSpans = findSpans(docMap.text, suggestion.originalText);
-  if (exactSpans.length === 1) {
-    return toPmRange(exactSpans[0]![0], exactSpans[0]![1]);
-  }
-  if (exactSpans.length > 1) {
-    let best = exactSpans[0]!;
-    let bestScore = -1;
-    for (const span of exactSpans) {
-      const s = scoreContextMatch(docMap.text, span[0], span[1], suggestion.contextBefore, suggestion.contextAfter);
-      if (s > bestScore) {
-        bestScore = s;
-        best = span;
-      }
-    }
-    return toPmRange(best[0], best[1]);
+  if (exactSpans.length > 0) {
+    const picked = pickUniqueSpan(docMap.text, exactSpans, suggestion.contextBefore, suggestion.contextAfter);
+    return picked.span ? toPmRange(picked.span[0], picked.span[1]) : { ...miss, ambiguous: picked.ambiguous };
   }
 
   // 2) 去 Markdown 格式标记匹配（处理 **加粗** / # 标题 / 引用前缀等）。
@@ -214,16 +224,8 @@ export function matchSuggestionInDoc(
   const plainSpans = findSpans(docMap.text, needleStripped);
   if (!plainSpans.length) return miss;
 
-  let best = plainSpans[0]!;
-  let bestScore = -1;
-  for (const span of plainSpans) {
-    const s = scoreContextMatch(docMap.text, span[0], span[1], suggestion.contextBefore, suggestion.contextAfter);
-    if (s > bestScore) {
-      bestScore = s;
-      best = span;
-    }
-  }
-  return toPmRange(best[0], best[1]);
+  const picked = pickUniqueSpan(docMap.text, plainSpans, suggestion.contextBefore, suggestion.contextAfter);
+  return picked.span ? toPmRange(picked.span[0], picked.span[1]) : { ...miss, ambiguous: picked.ambiguous };
 }
 
 function sourceBadgeLabel(source?: string): string {
@@ -294,7 +296,7 @@ function buildDiffDecorations(
           acceptBtn.addEventListener("click", e => {
             e.preventDefault();
             e.stopPropagation();
-            handlers.onAccept(item, { from: anchor.from, to: anchor.to });
+            handlers.onAccept(item.id);
           });
 
           const rejectBtn = document.createElement("button");

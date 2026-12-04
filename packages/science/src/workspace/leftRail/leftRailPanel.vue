@@ -422,6 +422,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
       directory: props.directory,
       path,
       content: template,
+      createOnly: true,
     });
     emit("refresh");
     emit("selectMarkdown", {

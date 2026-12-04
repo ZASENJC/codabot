@@ -1082,6 +1082,7 @@ async function createAndPickManuscript() {
       directory: props.directory,
       path,
       content: `# ${title}\n\n`,
+      createOnly: true,
     });
     await loadTree();
     const created: ScienceMarkdownItem = tree.value?.manuscripts.find(m => m.path === path) ?? {

@@ -22,7 +22,7 @@ use quick_xml::{Reader, XmlVersion, events::Event};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, VecDeque},
     fmt::Write as _,
     io::{Read as _, Write as _},
     path::Path,
@@ -33,8 +33,6 @@ pub const maxManuscriptBinaryBytes: usize = 40 * 1024 * 1024;
 const maxZipEntries: usize = 2000;
 const maxZipEntryBytes: usize = 32 * 1024 * 1024;
 const maxZipTotalBytes: usize = 64 * 1024 * 1024;
-const trackChangeSentinelStart: char = '\u{E000}';
-const trackChangeSentinelEnd: char = '\u{E001}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,8 +211,327 @@ pub fn ensureOriginalBackup(
         None,
     ) {
         Ok(()) => Ok(Some(rel)),
-        Err(err) if err.code == "CONFLICT" => Ok(None),
+        Err(err) if err.code == "CONFLICT" || err.code == "EEXIST" => Ok(None),
         Err(err) => Err(err),
+    }
+}
+
+fn pushUniqueBlocker(blockers: &mut Vec<&'static str>, label: &'static str) {
+    if !blockers.contains(&label) {
+        blockers.push(label);
+    }
+}
+
+fn inspectDocxRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>> {
+    let entries = readZipEntries(bytes)?;
+    let docEntry = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case("word/document.xml"))
+        .ok_or_else(|| ScienceError::bad("DOCX 中缺少正文 word/document.xml"))?;
+    let xmlStr = std::str::from_utf8(&docEntry.data)
+        .map_err(|_| ScienceError::bad("word/document.xml 不是有效 UTF-8"))?;
+
+    let mut reader = Reader::from_str(xmlStr);
+    reader.config_mut().trim_text(false);
+    let mut blockers = Vec::new();
+    let mut inPpr = false;
+    let mut tableDepth = 0usize;
+
+    fn checkDocxTag(
+        blockers: &mut Vec<&'static str>,
+        inPpr: &mut bool,
+        tableDepth: &mut usize,
+        local: &str,
+        isStart: bool,
+    ) {
+        match local {
+            "tbl" if isStart => {
+                *tableDepth += 1;
+                if *tableDepth > 1 {
+                    pushUniqueBlocker(blockers, "合并单元格或嵌套表格");
+                }
+            }
+            "pPr" if isStart => {
+                *inPpr = true;
+            }
+            "sectPr" if *inPpr => {
+                pushUniqueBlocker(blockers, "多节页面版式");
+            }
+            "drawing" | "pict" | "object" | "oleObject" | "AlternateContent" | "txbxContent"
+            | "chart" | "blip" => {
+                pushUniqueBlocker(blockers, "插图或嵌入式绘图对象");
+            }
+            "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange" | "tblPrChange"
+            | "sectPrChange" => {
+                pushUniqueBlocker(blockers, "既有 Word 修订记录");
+            }
+            "commentRangeStart" | "commentRangeEnd" | "commentReference" => {
+                pushUniqueBlocker(blockers, "批注锚点");
+            }
+            "footnoteReference" | "endnoteReference" => {
+                pushUniqueBlocker(blockers, "脚注或尾注");
+            }
+            "oMath" | "oMathPara" => {
+                pushUniqueBlocker(blockers, "原生 Word 数学公式");
+            }
+            "hyperlink" | "fldSimple" | "fldChar" | "sdt" | "ffData" => {
+                pushUniqueBlocker(blockers, "超链接、域代码或内容控件");
+            }
+            "gridSpan" | "vMerge" => {
+                pushUniqueBlocker(blockers, "合并单元格或嵌套表格");
+            }
+            _ => {}
+        }
+    }
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                let localName = e.local_name();
+                checkDocxTag(&mut blockers, &mut inPpr, &mut tableDepth, localName.as_ref(), true);
+            }
+            Ok(Event::Empty(ref e)) => {
+                let localName = e.local_name();
+                checkDocxTag(&mut blockers, &mut inPpr, &mut tableDepth, localName.as_ref(), false);
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                "tbl" => tableDepth = tableDepth.saturating_sub(1),
+                "pPr" => inPpr = false,
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(ScienceError::bad(format!("解析 DOCX XML 失败：{err}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(blockers)
+}
+
+fn inspectOdtRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>> {
+    let entries = readZipEntries(bytes)?;
+    let contentEntry = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case("content.xml"))
+        .ok_or_else(|| ScienceError::bad("ODT 中缺少正文 content.xml"))?;
+    let xmlStr = std::str::from_utf8(&contentEntry.data)
+        .map_err(|_| ScienceError::bad("ODT content.xml 不是有效 UTF-8"))?;
+
+    let mut reader = Reader::from_str(xmlStr);
+    reader.config_mut().trim_text(false);
+    let mut blockers = Vec::new();
+    let mut inTextBody = false;
+    let mut inPara = false;
+    let mut tableDepth = 0usize;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                let localName = e.local_name();
+                let local = localName.as_ref();
+                if local == "text" && e.name().as_ref().starts_with("office:") {
+                    inTextBody = true;
+                    continue;
+                }
+                if !inTextBody {
+                    continue;
+                }
+                match local {
+                    "table" => {
+                        tableDepth += 1;
+                        if tableDepth > 1 {
+                            pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                        }
+                    }
+                    "h" | "p" => inPara = true,
+                    "frame" | "image" | "object" | "object-ole" | "g" | "custom-shape"
+                    | "rect" | "line" | "polygon" => {
+                        pushUniqueBlocker(&mut blockers, "插图或图形对象");
+                    }
+                    "tracked-changes" | "change" | "change-start" | "change-end"
+                    | "changed-region" => {
+                        pushUniqueBlocker(&mut blockers, "既有修订记录");
+                    }
+                    "annotation" | "note" => {
+                        pushUniqueBlocker(&mut blockers, "批注、脚注或尾注");
+                    }
+                    "math" | "a" | "section" | "covered-table-cell" => {
+                        pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                    }
+                    "span" if inPara => {
+                        pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                    }
+                    "table-cell" => {
+                        for attr in e.attributes().flatten() {
+                            if matches!(
+                                attr.key.local_name().as_ref(),
+                                "number-columns-spanned" | "number-rows-spanned"
+                            ) {
+                                pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(ref e)) if inTextBody => {
+                match e.local_name().as_ref() {
+                    "frame" | "image" | "object" | "object-ole" | "g" | "custom-shape"
+                    | "rect" | "line" | "polygon" => {
+                        pushUniqueBlocker(&mut blockers, "插图或图形对象");
+                    }
+                    "tracked-changes" | "change" | "change-start" | "change-end"
+                    | "changed-region" => {
+                        pushUniqueBlocker(&mut blockers, "既有修订记录");
+                    }
+                    "annotation" | "note" => {
+                        pushUniqueBlocker(&mut blockers, "批注、脚注或尾注");
+                    }
+                    "math" | "a" | "section" | "covered-table-cell" => {
+                        pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                    }
+                    "span" if inPara => {
+                        pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                    }
+                    "table-cell" => {
+                        for attr in e.attributes().flatten() {
+                            if matches!(
+                                attr.key.local_name().as_ref(),
+                                "number-columns-spanned" | "number-rows-spanned"
+                            ) {
+                                pushUniqueBlocker(&mut blockers, "富文本样式、超链接、公式或复杂表格");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let localName = e.local_name();
+                let local = localName.as_ref();
+                if local == "text" && e.name().as_ref().starts_with("office:") {
+                    inTextBody = false;
+                } else if local == "table" {
+                    tableDepth = tableDepth.saturating_sub(1);
+                } else if matches!(local, "h" | "p") {
+                    inPara = false;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(ScienceError::bad(format!("解析 ODT XML 失败：{err}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(blockers)
+}
+
+fn inspectHtmlRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>> {
+    let text = decodeTextWithGbFallback(bytes)?;
+    static bodyOpenRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<body\b[^>]*>").expect("valid regex"));
+    static bodyCloseRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)</body>").expect("valid regex"));
+    static mediaRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(?:img|svg|canvas|picture|figure|video|audio|iframe|object|embed)\b")
+            .expect("valid regex")
+    });
+    static interactiveRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(?:form|input|select|textarea|button|script|math)\b")
+            .expect("valid regex")
+    });
+    static linkRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<a\b[^>]*\bhref\s*=").expect("valid regex"));
+    static spanRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:colspan|rowspan)\s*=").expect("valid regex"));
+    static insRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<ins\b").expect("valid regex"));
+
+    let bodySlice = if let Some(open) = bodyOpenRe.find(&text)
+        && let Some(close) = bodyCloseRe.find_at(&text, open.end())
+    {
+        &text[open.end()..close.start()]
+    } else {
+        text.as_str()
+    };
+
+    let mut blockers = Vec::new();
+    if mediaRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "插图或嵌入式媒体");
+    }
+    if interactiveRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "交互表单、脚本或公式");
+    }
+    if linkRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "超链接");
+    }
+    if spanRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "合并单元格表格");
+    }
+    if insRe.is_match(bodySlice) {
+        pushUniqueBlocker(&mut blockers, "既有修订标记");
+    }
+    Ok(blockers)
+}
+
+fn inspectRtfRoundtripBlockers(bytes: &[u8]) -> ScienceResult<Vec<&'static str>> {
+    if bytes.len() > maxManuscriptBinaryBytes {
+        return Err(ScienceError::bad("RTF 文件大小不能超过 40 MB"));
+    }
+    static mediaRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\(?:pict|object|shp)(?:[^A-Za-z]|$)").expect("valid regex"));
+    static fieldRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\field(?:[^A-Za-z]|$)").expect("valid regex"));
+    static noteRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\(?:footnote|atnid)(?:[^A-Za-z]|$)").expect("valid regex"));
+    static revRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\(?:revised|deleted)(?:[^A-Za-z]|$)").expect("valid regex"));
+    static tableRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\trowd(?:[^A-Za-z]|$)").expect("valid regex"));
+
+    let text = String::from_utf8_lossy(bytes);
+    let mut blockers = Vec::new();
+    if mediaRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "插图或嵌入式图形对象");
+    }
+    if fieldRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "RTF 域代码或超链接");
+    }
+    if noteRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "脚注或批注");
+    }
+    if revRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "既有修订记录");
+    }
+    if tableRe.is_match(&text) {
+        pushUniqueBlocker(&mut blockers, "原生表格版式");
+    }
+    Ok(blockers)
+}
+
+/// 检测原生富文本文稿是否包含无法经 Markdown 往返无损保留的原生内容。
+pub fn inspectNativeRoundtripBlockers(bytes: &[u8], ext: &str) -> ScienceResult<Vec<&'static str>> {
+    if bytes.len() > maxManuscriptBinaryBytes {
+        return Err(ScienceError::bad("文稿文件大小不能超过 40 MB"));
+    }
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if isDirectTextManuscriptExtension(&lower) {
+        return Ok(Vec::new());
+    }
+    match lower.as_str() {
+        "docx" | "docm" => inspectDocxRoundtripBlockers(bytes),
+        "odt" => inspectOdtRoundtripBlockers(bytes),
+        "html" | "htm" | "xhtml" => inspectHtmlRoundtripBlockers(bytes),
+        "rtf" => inspectRtfRoundtripBlockers(bytes),
+        "doc" => match detectDocVariant(bytes) {
+            DocVariant::DocxZip => inspectDocxRoundtripBlockers(bytes),
+            DocVariant::Rtf => inspectRtfRoundtripBlockers(bytes),
+            DocVariant::HtmlWord => inspectHtmlRoundtripBlockers(bytes),
+            DocVariant::Ole2Binary => Ok(vec!["旧版二进制 .doc 格式"]),
+        },
+        _ => Ok(vec!["非原生可直编格式"]),
     }
 }
 
@@ -1539,12 +1856,18 @@ enum BlockNode {
     ThematicBreak,
 }
 
-fn parseInlines(input: &str) -> Vec<InlineSpan> {
+fn parseInlinesWithDelimiters(
+    input: &str,
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> Vec<InlineSpan> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let chars: Vec<char> = input.chars().collect();
     let len = chars.len();
     let mut i = 0usize;
+    let prefixChars: Vec<char> = sentinelPrefix.chars().collect();
+    let suffixChars: Vec<char> = sentinelSuffix.chars().collect();
 
     let flushBuf = |buf: &mut String, out: &mut Vec<InlineSpan>| {
         if !buf.is_empty() {
@@ -1553,18 +1876,24 @@ fn parseInlines(input: &str) -> Vec<InlineSpan> {
     };
 
     while i < len {
-        if chars[i] == trackChangeSentinelStart
-            && i + 3 < len
-            && chars[i + 1] == 'T'
-            && chars[i + 2] == 'C'
-            && chars[i + 3] == ':'
-            && let Some(endRel) = chars[i + 4..].iter().position(|&c| c == trackChangeSentinelEnd)
+        if !prefixChars.is_empty()
+            && !suffixChars.is_empty()
+            && i + prefixChars.len() < len
+            && chars[i..].starts_with(&prefixChars)
+            && let Some(endRel) = chars[i + prefixChars.len()..]
+                .windows(suffixChars.len())
+                .position(|w| w == suffixChars.as_slice())
         {
-            let idxStr: String = chars[i + 4..i + 4 + endRel].iter().collect();
-            if let Ok(tcIdx) = idxStr.parse::<usize>() {
+            let idxStr: String = chars[i + prefixChars.len()..i + prefixChars.len() + endRel]
+                .iter()
+                .collect();
+            if !idxStr.is_empty()
+                && idxStr.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(tcIdx) = idxStr.parse::<usize>()
+            {
                 flushBuf(&mut buf, &mut out);
                 out.push(InlineSpan::TrackChange(tcIdx));
-                i += 5 + endRel;
+                i += prefixChars.len() + endRel + suffixChars.len();
                 continue;
             }
         }
@@ -1629,6 +1958,10 @@ fn parseInlines(input: &str) -> Vec<InlineSpan> {
     out
 }
 
+fn parseInlines(input: &str) -> Vec<InlineSpan> {
+    parseInlinesWithDelimiters(input, "\u{E000}TC:", "\u{E001}")
+}
+
 fn isTableSeparatorRow(line: &str) -> bool {
     let t = line.trim();
     if !t.contains('|') || !t.contains('-') {
@@ -1659,6 +1992,15 @@ fn parseOrderedPrefix(line: &str) -> Option<&str> {
 }
 
 fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
+    parseMarkdownBlocksWithDelimiters(body, "\u{E000}TC:", "\u{E001}")
+}
+
+fn parseMarkdownBlocksWithDelimiters(
+    body: &str,
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> Vec<BlockNode> {
+    let parseSpan = |text: &str| parseInlinesWithDelimiters(text, sentinelPrefix, sentinelSuffix);
     let lines: Vec<&str> = body.lines().collect();
     let mut blocks = Vec::new();
     let mut i = 0usize;
@@ -1695,7 +2037,7 @@ fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
         let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
         if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes).is_some_and(|b| b.is_ascii_whitespace()) {
             let text = trimmed[hashes..].trim();
-            blocks.push(BlockNode::Heading(hashes.min(4) as u8, parseInlines(text)));
+            blocks.push(BlockNode::Heading(hashes.min(4) as u8, parseSpan(text)));
             i += 1;
             continue;
         }
@@ -1717,7 +2059,7 @@ fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
             while i < lines.len() && lines[i].trim().starts_with('>') {
                 let inner = lines[i].trim().trim_start_matches('>').trim();
                 if !inner.is_empty() {
-                    quoteParas.push(parseInlines(inner));
+                    quoteParas.push(parseSpan(inner));
                 }
                 i += 1;
             }
@@ -1728,12 +2070,12 @@ fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
         }
 
         if let Some(first) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-            let mut items = vec![parseInlines(first.trim())];
+            let mut items = vec![parseSpan(first.trim())];
             i += 1;
             while i < lines.len() {
                 let t = lines[i].trim();
                 if let Some(nextItem) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-                    items.push(parseInlines(nextItem.trim()));
+                    items.push(parseSpan(nextItem.trim()));
                     i += 1;
                 } else {
                     break;
@@ -1744,11 +2086,11 @@ fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
         }
 
         if let Some(first) = parseOrderedPrefix(trimmed) {
-            let mut items = vec![parseInlines(first)];
+            let mut items = vec![parseSpan(first)];
             i += 1;
             while i < lines.len() {
                 if let Some(nextItem) = parseOrderedPrefix(lines[i].trim()) {
-                    items.push(parseInlines(nextItem));
+                    items.push(parseSpan(nextItem));
                     i += 1;
                 } else {
                     break;
@@ -1778,7 +2120,7 @@ fn parseMarkdownBlocks(body: &str) -> Vec<BlockNode> {
             paraLines.push(next);
             i += 1;
         }
-        blocks.push(BlockNode::Paragraph(parseInlines(&paraLines.join(" "))));
+        blocks.push(BlockNode::Paragraph(parseSpan(&paraLines.join(" "))));
     }
 
     blocks
@@ -1817,12 +2159,72 @@ fn formatCitationReadable(raw: &str) -> String {
     }
 }
 
+fn tailCharsLocal(s: &str, maxChars: usize) -> String {
+    let count = s.chars().count();
+    if count <= maxChars {
+        return s.to_owned();
+    }
+    s.chars().skip(count - maxChars).collect()
+}
+
+fn headCharsLocal(s: &str, maxChars: usize) -> String {
+    s.chars().take(maxChars).collect()
+}
+
+fn scoreTrackCandidate(
+    body: &str,
+    start: usize,
+    end: usize,
+    ctxBefore: Option<&str>,
+    ctxAfter: Option<&str>,
+) -> usize {
+    let mut score = 0usize;
+    if let Some(before) = ctxBefore.map(str::trim).filter(|s| !s.is_empty()) {
+        let sliceBefore = tailCharsLocal(&body[..start], before.chars().count().saturating_add(16));
+        if sliceBefore.ends_with(before) {
+            score += 4;
+        } else if sliceBefore.contains(before) {
+            score += 2;
+        }
+    }
+    if let Some(after) = ctxAfter.map(str::trim).filter(|s| !s.is_empty()) {
+        let sliceAfter = headCharsLocal(&body[end..], after.chars().count().saturating_add(16));
+        if sliceAfter.starts_with(after) {
+            score += 4;
+        } else if sliceAfter.contains(after) {
+            score += 2;
+        }
+    }
+    score
+}
+
+fn chooseTrackChangeDelimiters(body: &str) -> (String, String) {
+    let mut seq = 0usize;
+    loop {
+        let prefix = if seq == 0 {
+            "\u{E000}TC:".to_owned()
+        } else {
+            format!("\u{E000}TC_{seq}:")
+        };
+        let suffix = if seq == 0 {
+            "\u{E001}".to_owned()
+        } else {
+            format!("_{seq}\u{E001}")
+        };
+        if !body.contains(&prefix) && !body.contains(&suffix) {
+            return (prefix, suffix);
+        }
+        seq += 1;
+    }
+}
+
 fn injectTrackChangeSentinels(
     body: &str,
     items: &[TrackChangeItem],
-) -> (String, Vec<usize>, Vec<TrackChangeItem>) {
+) -> (String, String, String, Vec<TrackChangeItem>) {
+    let (sentinelPrefix, sentinelSuffix) = chooseTrackChangeDelimiters(body);
     if items.is_empty() {
-        return (body.to_owned(), Vec::new(), Vec::new());
+        return (body.to_owned(), sentinelPrefix, sentinelSuffix, Vec::new());
     }
     let mut located: Vec<(usize, usize, usize)> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
@@ -1844,46 +2246,51 @@ fn injectTrackChangeSentinels(
         let chosen = if hits.len() == 1 {
             hits[0]
         } else {
-            hits.into_iter()
-                .max_by_key(|&(s, e)| {
-                    let mut sc = 0usize;
-                    if let Some(b) = item.contextBefore.as_deref().map(str::trim).filter(|v| !v.is_empty())
-                        && body[..s].ends_with(b)
-                    {
-                        sc += 4;
-                    }
-                    if let Some(a) = item.contextAfter.as_deref().map(str::trim).filter(|v| !v.is_empty())
-                        && body[e..].starts_with(a)
-                    {
-                        sc += 4;
-                    }
-                    sc
+            let mut scored: Vec<(usize, (usize, usize))> = hits
+                .into_iter()
+                .map(|(s, e)| {
+                    (
+                        scoreTrackCandidate(
+                            body,
+                            s,
+                            e,
+                            item.contextBefore.as_deref(),
+                            item.contextAfter.as_deref(),
+                        ),
+                        (s, e),
+                    )
                 })
-                .unwrap()
+                .collect();
+            scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+            if scored[0].0 > scored[1].0 && scored[0].0 > 0 {
+                scored[0].1
+            } else {
+                continue;
+            }
         };
         located.push((chosen.0, chosen.1, idx));
     }
 
     located.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut out = body.to_owned();
-    let mut appliedIndices = Vec::new();
     let mut prevStart = usize::MAX;
     for (s, e, idx) in located {
         if e <= prevStart {
-            let marker = format!("{trackChangeSentinelStart}TC:{idx}{trackChangeSentinelEnd}");
+            let marker = format!("{sentinelPrefix}{idx}{sentinelSuffix}");
             out.replace_range(s..e, &marker);
             prevStart = s;
-            appliedIndices.push(idx);
         }
     }
-    appliedIndices.sort();
-    (out, appliedIndices, items.to_vec())
+    (out, sentinelPrefix, sentinelSuffix, items.to_vec())
 }
 
 struct DocxRenderCtx<'a> {
     trackItems: &'a [TrackChangeItem],
+    sentinelPrefix: &'a str,
+    sentinelSuffix: &'a str,
     nextId: u64,
     comments: Vec<(u64, TrackChangeItem)>,
+    renderedIndices: BTreeSet<usize>,
 }
 
 impl<'a> DocxRenderCtx<'a> {
@@ -1894,7 +2301,82 @@ impl<'a> DocxRenderCtx<'a> {
     }
 }
 
-fn plainTextOfInlines(spans: &[InlineSpan], trackItems: &[TrackChangeItem]) -> String {
+enum SentinelSegment<'a> {
+    Text(&'a str),
+    TrackChange(usize),
+}
+
+fn splitSentinels<'a>(
+    text: &'a str,
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> Vec<SentinelSegment<'a>> {
+    if sentinelPrefix.is_empty() || sentinelSuffix.is_empty() || !text.contains(sentinelPrefix) {
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![SentinelSegment::Text(text)]
+        };
+    }
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some(relStart) = text[cursor..].find(sentinelPrefix) else {
+            let tail = &text[cursor..];
+            if !tail.is_empty() {
+                segments.push(SentinelSegment::Text(tail));
+            }
+            break;
+        };
+        let start = cursor + relStart;
+        let numStart = start + sentinelPrefix.len();
+        if let Some(relEnd) = text[numStart..].find(sentinelSuffix) {
+            let idxStr = &text[numStart..numStart + relEnd];
+            if !idxStr.is_empty()
+                && idxStr.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(idx) = idxStr.parse::<usize>()
+            {
+                if start > cursor {
+                    segments.push(SentinelSegment::Text(&text[cursor..start]));
+                }
+                segments.push(SentinelSegment::TrackChange(idx));
+                cursor = numStart + relEnd + sentinelSuffix.len();
+                continue;
+            }
+        }
+        let nextCursor = numStart.min(text.len());
+        segments.push(SentinelSegment::Text(&text[cursor..nextCursor]));
+        cursor = nextCursor;
+    }
+    segments
+}
+
+fn restoreSentinelsToOriginal(
+    text: &str,
+    trackItems: &[TrackChangeItem],
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    for seg in splitSentinels(text, sentinelPrefix, sentinelSuffix) {
+        match seg {
+            SentinelSegment::Text(t) => out.push_str(t),
+            SentinelSegment::TrackChange(idx) => {
+                if let Some(item) = trackItems.get(idx) {
+                    out.push_str(&item.originalText);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn plainTextOfInlines(
+    spans: &[InlineSpan],
+    trackItems: &[TrackChangeItem],
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> String {
     let mut out = String::new();
     for sp in spans {
         match sp {
@@ -1902,8 +2384,18 @@ fn plainTextOfInlines(spans: &[InlineSpan], trackItems: &[TrackChangeItem]) -> S
             | InlineSpan::Bold(t)
             | InlineSpan::Italic(t)
             | InlineSpan::Code(t)
-            | InlineSpan::Strike(t) => out.push_str(t),
-            InlineSpan::Cite(c) => out.push_str(&formatCitationKeepPandoc(c)),
+            | InlineSpan::Strike(t) => {
+                out.push_str(&restoreSentinelsToOriginal(
+                    t,
+                    trackItems,
+                    sentinelPrefix,
+                    sentinelSuffix,
+                ));
+            }
+            InlineSpan::Cite(c) => {
+                let clean = restoreSentinelsToOriginal(c, trackItems, sentinelPrefix, sentinelSuffix);
+                out.push_str(&formatCitationKeepPandoc(&clean));
+            }
             InlineSpan::TrackChange(idx) => {
                 if let Some(tc) = trackItems.get(*idx) {
                     out.push_str(&tc.replacement);
@@ -1914,78 +2406,105 @@ fn plainTextOfInlines(spans: &[InlineSpan], trackItems: &[TrackChangeItem]) -> S
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn renderTrackChangeXml(idx: usize, rprXml: &str, ctx: &mut DocxRenderCtx<'_>) -> String {
+    let Some(item) = ctx.trackItems.get(idx).cloned() else {
+        return String::new();
+    };
+    if item.originalText.is_empty() && item.replacement.is_empty() {
+        return String::new();
+    }
+    let mut xml = String::new();
+    let hasComment = !item.rationale.trim().is_empty();
+    let commentId = if hasComment { Some(ctx.allocId()) } else { None };
+    if let Some(cid) = commentId {
+        let _ = write!(xml, "<w:commentRangeStart w:id=\"{cid}\"/>");
+    }
+    let mut emittedChange = false;
+    if !item.originalText.is_empty() {
+        let delId = ctx.allocId();
+        let _ = write!(
+            xml,
+            "<w:del w:id=\"{delId}\" w:author=\"{}\" w:date=\"{}\"><w:r>{rprXml}<w:delText xml:space=\"preserve\">{}</w:delText></w:r></w:del>",
+            escapeXml(&item.author),
+            escapeXml(&item.dateIso),
+            escapeXml(&item.originalText)
+        );
+        emittedChange = true;
+    }
+    if !item.replacement.is_empty() {
+        let insId = ctx.allocId();
+        let _ = write!(
+            xml,
+            "<w:ins w:id=\"{insId}\" w:author=\"{}\" w:date=\"{}\"><w:r>{rprXml}<w:t xml:space=\"preserve\">{}</w:t></w:r></w:ins>",
+            escapeXml(&item.author),
+            escapeXml(&item.dateIso),
+            escapeXml(&item.replacement)
+        );
+        emittedChange = true;
+    }
+    if emittedChange {
+        ctx.renderedIndices.insert(idx);
+    }
+    if let Some(cid) = commentId {
+        let _ = write!(
+            xml,
+            "<w:commentRangeEnd w:id=\"{cid}\"/><w:r><w:commentReference w:id=\"{cid}\"/></w:r>"
+        );
+        ctx.comments.push((cid, item));
+    }
+    xml
+}
+
+fn renderDocxRunsWithRpr(text: &str, rprXml: &str, ctx: &mut DocxRenderCtx<'_>) -> String {
+    let mut xml = String::new();
+    for seg in splitSentinels(text, ctx.sentinelPrefix, ctx.sentinelSuffix) {
+        match seg {
+            SentinelSegment::Text(t) => {
+                if !t.is_empty() {
+                    let _ = write!(
+                        xml,
+                        "<w:r>{rprXml}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                        escapeXml(t)
+                    );
+                }
+            }
+            SentinelSegment::TrackChange(idx) => {
+                xml.push_str(&renderTrackChangeXml(idx, rprXml, ctx));
+            }
+        }
+    }
+    xml
+}
+
 fn renderDocxRunWithCtx(span: &InlineSpan, ctx: &mut DocxRenderCtx<'_>, keepPandocCite: bool) -> String {
     match span {
-        InlineSpan::Text(t) => format!(
-            "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            escapeXml(t)
-        ),
-        InlineSpan::Bold(t) => format!(
-            "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            escapeXml(t)
-        ),
-        InlineSpan::Italic(t) => format!(
-            "<w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            escapeXml(t)
-        ),
-        InlineSpan::Strike(t) => format!(
-            "<w:r><w:rPr><w:strike/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            escapeXml(t)
-        ),
-        InlineSpan::Code(t) => format!(
-            "<w:r><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F4F6\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            escapeXml(t)
+        InlineSpan::Text(t) => renderDocxRunsWithRpr(t, "", ctx),
+        InlineSpan::Bold(t) => renderDocxRunsWithRpr(t, "<w:rPr><w:b/></w:rPr>", ctx),
+        InlineSpan::Italic(t) => renderDocxRunsWithRpr(t, "<w:rPr><w:i/></w:rPr>", ctx),
+        InlineSpan::Strike(t) => renderDocxRunsWithRpr(t, "<w:rPr><w:strike/></w:rPr>", ctx),
+        InlineSpan::Code(t) => renderDocxRunsWithRpr(
+            t,
+            "<w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F4F6\"/></w:rPr>",
+            ctx,
         ),
         InlineSpan::Cite(c) => {
+            let restored = restoreSentinelsToOriginal(
+                c,
+                ctx.trackItems,
+                ctx.sentinelPrefix,
+                ctx.sentinelSuffix,
+            );
             let text = if keepPandocCite {
-                formatCitationKeepPandoc(c)
+                formatCitationKeepPandoc(&restored)
             } else {
-                format!(" {}", formatCitationReadable(c))
+                format!(" {}", formatCitationReadable(&restored))
             };
             format!(
                 "<w:r><w:rPr><w:color w:val=\"1D4ED8\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
                 escapeXml(&text)
             )
         }
-        InlineSpan::TrackChange(idx) => {
-            let Some(item) = ctx.trackItems.get(*idx).cloned() else {
-                return String::new();
-            };
-            let mut xml = String::new();
-            let hasComment = !item.rationale.trim().is_empty();
-            let commentId = if hasComment { Some(ctx.allocId()) } else { None };
-            if let Some(cid) = commentId {
-                let _ = write!(xml, "<w:commentRangeStart w:id=\"{cid}\"/>");
-            }
-            if !item.originalText.is_empty() {
-                let delId = ctx.allocId();
-                let _ = write!(
-                    xml,
-                    "<w:del w:id=\"{delId}\" w:author=\"{}\" w:date=\"{}\"><w:r><w:delText xml:space=\"preserve\">{}</w:delText></w:r></w:del>",
-                    escapeXml(&item.author),
-                    escapeXml(&item.dateIso),
-                    escapeXml(&item.originalText)
-                );
-            }
-            if !item.replacement.is_empty() {
-                let insId = ctx.allocId();
-                let _ = write!(
-                    xml,
-                    "<w:ins w:id=\"{insId}\" w:author=\"{}\" w:date=\"{}\"><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:ins>",
-                    escapeXml(&item.author),
-                    escapeXml(&item.dateIso),
-                    escapeXml(&item.replacement)
-                );
-            }
-            if let Some(cid) = commentId {
-                let _ = write!(
-                    xml,
-                    "<w:commentRangeEnd w:id=\"{cid}\"/><w:r><w:commentReference w:id=\"{cid}\"/></w:r>"
-                );
-                ctx.comments.push((cid, item));
-            }
-            xml
-        }
+        InlineSpan::TrackChange(idx) => renderTrackChangeXml(*idx, "", ctx),
     }
 }
 
@@ -2019,7 +2538,328 @@ struct DocxShellInfo {
     docOpenTag: String,
     sectPrXml: String,
     paraPprByText: HashMap<String, String>,
+    paraXmlByMarkdown: HashMap<String, VecDeque<String>>,
     maxExistingId: u64,
+}
+
+fn parseSingleDocxParagraphKey(pXml: &str) -> Option<String> {
+    let mut reader = Reader::from_str(pXml);
+    reader.config_mut().trim_text(false);
+    let mut inPara = false;
+    let mut paraStyle = String::new();
+    let mut paraIsList = false;
+    let mut paraIsQuote = false;
+    let mut paraChunks: Vec<StyledChunk> = Vec::new();
+    let mut inRun = false;
+    let mut delDepth = 0usize;
+    let mut inRpr = false;
+    let mut inText = false;
+    let mut runStyle = RunStyle {
+        bold: false,
+        italic: false,
+        strike: false,
+        code: false,
+    };
+    let mut runText = String::new();
+
+    let flushRun = |inRun: &mut bool,
+                    runText: &mut String,
+                    runStyle: &mut RunStyle,
+                    paraChunks: &mut Vec<StyledChunk>| {
+        if *inRun && !runText.is_empty() {
+            paraChunks.push(StyledChunk {
+                style: runStyle.clone(),
+                text: std::mem::take(runText),
+            });
+        }
+        *inRun = false;
+        runText.clear();
+        *runStyle = RunStyle {
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+        };
+    };
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
+                "p" => inPara = true,
+                "pStyle" if inPara => {
+                    if let Some(v) = attrVal(e, "val") {
+                        paraStyle = v;
+                    }
+                }
+                "numPr" if inPara => paraIsList = true,
+                "pBdr" if inPara && !inRun => paraIsQuote = true,
+                "del" => delDepth += 1,
+                "r" if inPara && delDepth == 0 => {
+                    inRun = true;
+                    runText.clear();
+                    runStyle = RunStyle {
+                        bold: false,
+                        italic: false,
+                        strike: false,
+                        code: false,
+                    };
+                }
+                "rPr" if inRun => inRpr = true,
+                "b" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.bold = !off;
+                }
+                "i" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.italic = !off;
+                }
+                "strike" | "dstrike" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.strike = !off;
+                }
+                "rFonts" if inRpr => {
+                    if let Some(font) = attrVal(e, "ascii")
+                        && matches!(
+                            font.to_ascii_lowercase().as_str(),
+                            "consolas" | "courier new" | "menlo" | "monaco" | "jetbrains mono"
+                        )
+                    {
+                        runStyle.code = true;
+                    }
+                }
+                "shd" if inRpr => {
+                    if attrVal(e, "fill").is_some_and(|f| f.eq_ignore_ascii_case("F3F4F6")) {
+                        runStyle.code = true;
+                    }
+                }
+                "t" if inRun && delDepth == 0 => inText = true,
+                _ => {}
+            },
+            Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
+                "pStyle" if inPara => {
+                    if let Some(v) = attrVal(e, "val") {
+                        paraStyle = v;
+                    }
+                }
+                "numPr" if inPara => paraIsList = true,
+                "b" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.bold = !off;
+                }
+                "i" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.italic = !off;
+                }
+                "strike" | "dstrike" if inRpr => {
+                    let off = attrVal(e, "val").is_some_and(|v| matches!(v.as_str(), "0" | "false"));
+                    runStyle.strike = !off;
+                }
+                "rFonts" if inRpr => {
+                    if let Some(font) = attrVal(e, "ascii")
+                        && matches!(
+                            font.to_ascii_lowercase().as_str(),
+                            "consolas" | "courier new" | "menlo" | "monaco" | "jetbrains mono"
+                        )
+                    {
+                        runStyle.code = true;
+                    }
+                }
+                "shd" if inRpr => {
+                    if attrVal(e, "fill").is_some_and(|f| f.eq_ignore_ascii_case("F3F4F6")) {
+                        runStyle.code = true;
+                    }
+                }
+                "br" | "cr" if inPara && delDepth == 0 => runText.push('\n'),
+                "tab" if inPara && delDepth == 0 => runText.push(' '),
+                _ => {}
+            },
+            Ok(Event::Text(ref t)) if inText && delDepth == 0 => {
+                runText.push_str(&t.xml10_content());
+            }
+            Ok(Event::CData(ref t)) if inText && delDepth == 0 => {
+                runText.push_str(&t.xml10_content());
+            }
+            Ok(Event::GeneralRef(ref r)) if inText && delDepth == 0 => {
+                runText.push_str(&decodeXmlEntityRef(r));
+            }
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                "t" => inText = false,
+                "rPr" => inRpr = false,
+                "r" if inRun => flushRun(&mut inRun, &mut runText, &mut runStyle, &mut paraChunks),
+                "del" if delDepth > 0 => delDepth -= 1,
+                "p" if inPara => {
+                    flushRun(&mut inRun, &mut runText, &mut runStyle, &mut paraChunks);
+                    break;
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+
+    let rendered = chunksToMarkdown(paraChunks);
+    if rendered.is_empty() {
+        return None;
+    }
+    if let Some(lvl) = headingLevelFromDocxStyle(&paraStyle) {
+        let headingText = chunksToPlainText(&[StyledChunk {
+            style: RunStyle {
+                bold: false,
+                italic: false,
+                strike: false,
+                code: false,
+            },
+            text: rendered.trim_matches('*').to_owned(),
+        }]);
+        return Some(format!("{} {headingText}", "#".repeat(usize::from(lvl))));
+    }
+    if paraIsQuote
+        || isQuoteDocxStyle(&paraStyle)
+        || paraIsList
+        || rendered.starts_with("• ")
+        || rendered.starts_with("•  ")
+    {
+        return None;
+    }
+    Some(rendered)
+}
+
+fn extractBodyParagraphXmlMap(docXml: &str) -> HashMap<String, VecDeque<String>> {
+    let mut map: HashMap<String, VecDeque<String>> = HashMap::new();
+    let Some(bodyOpenIdx) = docXml.find("<w:body") else {
+        return map;
+    };
+    let Some(bodyOpenEndRel) = docXml[bodyOpenIdx..].find('>') else {
+        return map;
+    };
+    let bodyStart = bodyOpenIdx + bodyOpenEndRel + 1;
+    let Some(bodyEnd) = docXml[bodyStart..].rfind("</w:body>").map(|r| bodyStart + r) else {
+        return map;
+    };
+    let bodySlice = &docXml[bodyStart..bodyEnd];
+
+    let mut reader = Reader::from_str(bodySlice);
+    reader.config_mut().trim_text(false);
+    let mut depth = 0usize;
+    let mut paraStart: Option<usize> = None;
+
+    loop {
+        let cursorBefore = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                if depth == 0 && e.local_name().as_ref() == "p" {
+                    paraStart = bodySlice[cursorBefore..]
+                        .find('<')
+                        .map(|rel| cursorBefore + rel);
+                }
+                depth += 1;
+            }
+            Ok(Event::End(ref e)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && e.local_name().as_ref() == "p"
+                    && let Some(start) = paraStart.take()
+                {
+                    let endPos = (reader.buffer_position() as usize).min(bodySlice.len());
+                    if endPos > start {
+                        let pXml = &bodySlice[start..endPos];
+                        if let Some(key) = parseSingleDocxParagraphKey(pXml) {
+                            map.entry(key).or_default().push_back(pXml.to_owned());
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    map
+}
+
+fn canonicalInlinesMarkdown(spans: &[InlineSpan]) -> String {
+    let mut chunks = Vec::with_capacity(spans.len());
+    for sp in spans {
+        match sp {
+            InlineSpan::Text(t) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: false,
+                    italic: false,
+                    strike: false,
+                    code: false,
+                },
+                text: t.clone(),
+            }),
+            InlineSpan::Bold(t) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: true,
+                    italic: false,
+                    strike: false,
+                    code: false,
+                },
+                text: t.clone(),
+            }),
+            InlineSpan::Italic(t) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: false,
+                    italic: true,
+                    strike: false,
+                    code: false,
+                },
+                text: t.clone(),
+            }),
+            InlineSpan::Code(t) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: false,
+                    italic: false,
+                    strike: false,
+                    code: true,
+                },
+                text: t.clone(),
+            }),
+            InlineSpan::Strike(t) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: false,
+                    italic: false,
+                    strike: true,
+                    code: false,
+                },
+                text: t.clone(),
+            }),
+            InlineSpan::Cite(c) => chunks.push(StyledChunk {
+                style: RunStyle {
+                    bold: false,
+                    italic: false,
+                    strike: false,
+                    code: false,
+                },
+                text: formatCitationKeepPandoc(c),
+            }),
+            InlineSpan::TrackChange(_) => {}
+        }
+    }
+    chunksToMarkdown(chunks)
+}
+
+fn spansContainTrackOrSentinel(
+    spans: &[InlineSpan],
+    sentinelPrefix: &str,
+    sentinelSuffix: &str,
+) -> bool {
+    spans.iter().any(|sp| match sp {
+        InlineSpan::TrackChange(_) => true,
+        InlineSpan::Text(t)
+        | InlineSpan::Bold(t)
+        | InlineSpan::Italic(t)
+        | InlineSpan::Code(t)
+        | InlineSpan::Strike(t)
+        | InlineSpan::Cite(t) => {
+            !sentinelPrefix.is_empty()
+                && !sentinelSuffix.is_empty()
+                && t.contains(sentinelPrefix)
+                && t.contains(sentinelSuffix)
+        }
+    })
 }
 
 fn extractMaxWId(xml: &str) -> u64 {
@@ -2080,7 +2920,94 @@ fn inspectDocxShell(docXml: &str) -> DocxShellInfo {
         docOpenTag,
         sectPrXml,
         paraPprByText,
+        paraXmlByMarkdown: extractBodyParagraphXmlMap(docXml),
         maxExistingId: extractMaxWId(docXml),
+    }
+}
+
+fn stripMacrosFromDocxEntries(entries: &mut Vec<ZipEntryData>) {
+    entries.retain(|entry| {
+        let lower = entry.name.to_ascii_lowercase();
+        !lower.starts_with("word/vba")
+            && !lower.starts_with("word/_rels/vba")
+            && !lower.starts_with("word/activex/")
+    });
+
+    static macroMainTypeRe: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)application/vnd\.ms-word\.(?:document|template)\.macroEnabled(?:Template)?\.(?:main\+xml|12)")
+            .expect("valid regex")
+    });
+    static overrideTagRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<Override\b[^>]*/>").expect("valid regex"));
+    static defaultTagRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<Default\b[^>]*/>").expect("valid regex"));
+    static relTagRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<Relationship\b[^>]*/>").expect("valid regex"));
+
+    if let Some(ctEntry) = entries
+        .iter_mut()
+        .find(|e| e.name.eq_ignore_ascii_case("[Content_Types].xml"))
+    {
+        let ct = String::from_utf8_lossy(&ctEntry.data).into_owned();
+        let replacedMain = macroMainTypeRe
+            .replace_all(
+                &ct,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+            )
+            .into_owned();
+        let cleanedOverrides = overrideTagRe
+            .replace_all(&replacedMain, |caps: &regex::Captures<'_>| {
+                let tag = &caps[0];
+                let lower = tag.to_ascii_lowercase();
+                if lower.contains("/word/vba")
+                    || lower.contains("/word/activex")
+                    || lower.contains("vbaproject")
+                    || lower.contains("vbadata")
+                    || lower.contains("macroenabled")
+                {
+                    String::new()
+                } else {
+                    tag.to_owned()
+                }
+            })
+            .into_owned();
+        let cleanedDefaults = defaultTagRe
+            .replace_all(&cleanedOverrides, |caps: &regex::Captures<'_>| {
+                let tag = &caps[0];
+                let lower = tag.to_ascii_lowercase();
+                if lower.contains("vbaproject")
+                    || lower.contains("vbadata")
+                    || lower.contains("macroenabled")
+                {
+                    String::new()
+                } else {
+                    tag.to_owned()
+                }
+            })
+            .into_owned();
+        ctEntry.data = cleanedDefaults.into_bytes();
+    }
+
+    if let Some(relsEntry) = entries
+        .iter_mut()
+        .find(|e| e.name.eq_ignore_ascii_case("word/_rels/document.xml.rels"))
+    {
+        let rels = String::from_utf8_lossy(&relsEntry.data).into_owned();
+        let cleaned = relTagRe
+            .replace_all(&rels, |caps: &regex::Captures<'_>| {
+                let tag = &caps[0];
+                let lower = tag.to_ascii_lowercase();
+                if lower.contains("vbaproject")
+                    || lower.contains("vbadata")
+                    || lower.contains("activex")
+                {
+                    String::new()
+                } else {
+                    tag.to_owned()
+                }
+            })
+            .into_owned();
+        relsEntry.data = cleaned.into_bytes();
     }
 }
 
@@ -2175,6 +3102,7 @@ pub fn patchDocxWithMarkdown(
     markdown: &str,
     trackChanges: &[TrackChangeItem],
     keepPandocCite: bool,
+    stripMacros: bool,
 ) -> ScienceResult<TrackChangeApplyReport> {
     const defaultContentTypesXml: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -2237,6 +3165,10 @@ pub fn patchDocxWithMarkdown(
         ]
     };
 
+    if stripMacros {
+        stripMacrosFromDocxEntries(&mut entries);
+    }
+
     let existingDocXml = entries
         .iter()
         .find(|e| e.name.eq_ignore_ascii_case("word/document.xml"))
@@ -2253,17 +3185,21 @@ pub fn patchDocxWithMarkdown(
         .and_then(|e| std::str::from_utf8(&e.data).ok())
         .map(str::to_owned);
 
-    let shell = inspectDocxShell(existingDocXml);
+    let mut shell = inspectDocxShell(existingDocXml);
     let maxCommentId = existingCommentsXml.as_deref().map(extractMaxWId).unwrap_or(0);
 
     let (_, bodySlice) = splitFrontmatter(markdown);
-    let (markedBody, appliedIndices, itemsOwned) = injectTrackChangeSentinels(bodySlice, trackChanges);
-    let blocks = parseMarkdownBlocks(&markedBody);
+    let (markedBody, sentinelPrefix, sentinelSuffix, itemsOwned) =
+        injectTrackChangeSentinels(bodySlice, trackChanges);
+    let blocks = parseMarkdownBlocksWithDelimiters(&markedBody, &sentinelPrefix, &sentinelSuffix);
 
     let mut ctx = DocxRenderCtx {
         trackItems: &itemsOwned,
+        sentinelPrefix: &sentinelPrefix,
+        sentinelSuffix: &sentinelSuffix,
         nextId: shell.maxExistingId.max(maxCommentId) + 1,
         comments: Vec::new(),
+        renderedIndices: BTreeSet::new(),
     };
 
     let mut bodyXml = String::new();
@@ -2276,7 +3212,29 @@ pub fn patchDocxWithMarkdown(
                     3 => "Heading3",
                     _ => "Heading4",
                 };
-                let plain = plainTextOfInlines(spans, ctx.trackItems);
+                let canReuse = (keepPandocCite
+                    || !spans.iter().any(|s| matches!(s, InlineSpan::Cite(_))))
+                    && !spansContainTrackOrSentinel(spans, ctx.sentinelPrefix, ctx.sentinelSuffix);
+                let headingKey = format!(
+                    "{} {}",
+                    "#".repeat(usize::from(*level)),
+                    canonicalInlinesMarkdown(spans)
+                );
+                if canReuse
+                    && let Some(origPara) = shell
+                        .paraXmlByMarkdown
+                        .get_mut(&headingKey)
+                        .and_then(VecDeque::pop_front)
+                {
+                    bodyXml.push_str(&origPara);
+                    continue;
+                }
+                let plain = plainTextOfInlines(
+                    spans,
+                    ctx.trackItems,
+                    ctx.sentinelPrefix,
+                    ctx.sentinelSuffix,
+                );
                 let matchedPpr = shell
                     .paraPprByText
                     .get(&plain)
@@ -2292,7 +3250,25 @@ pub fn patchDocxWithMarkdown(
                 ));
             }
             BlockNode::Paragraph(spans) => {
-                let plain = plainTextOfInlines(spans, ctx.trackItems);
+                let canReuse = (keepPandocCite
+                    || !spans.iter().any(|s| matches!(s, InlineSpan::Cite(_))))
+                    && !spansContainTrackOrSentinel(spans, ctx.sentinelPrefix, ctx.sentinelSuffix);
+                let paraKey = canonicalInlinesMarkdown(spans);
+                if canReuse
+                    && let Some(origPara) = shell
+                        .paraXmlByMarkdown
+                        .get_mut(&paraKey)
+                        .and_then(VecDeque::pop_front)
+                {
+                    bodyXml.push_str(&origPara);
+                    continue;
+                }
+                let plain = plainTextOfInlines(
+                    spans,
+                    ctx.trackItems,
+                    ctx.sentinelPrefix,
+                    ctx.sentinelSuffix,
+                );
                 let matchedPpr = shell
                     .paraPprByText
                     .get(&plain)
@@ -2384,7 +3360,7 @@ pub fn patchDocxWithMarkdown(
                         let p = renderDocxParagraphWithCtx(
                             Some("Normal"),
                             None,
-                            &parseInlines(cell),
+                            &parseInlinesWithDelimiters(cell, ctx.sentinelPrefix, ctx.sentinelSuffix),
                             "",
                             &mut ctx,
                             keepPandocCite,
@@ -2400,6 +3376,8 @@ pub fn patchDocxWithMarkdown(
             }
         }
     }
+
+    let appliedIndices: Vec<usize> = ctx.renderedIndices.iter().copied().collect();
 
     let docXml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{}\n<w:body>\n{bodyXml}\n{}\n</w:body>\n</w:document>",
@@ -3192,9 +4170,24 @@ pub fn saveNativeManuscriptBytes(
     if isDirectTextManuscriptExtension(&lower) {
         return Ok(markdown.as_bytes().to_vec());
     }
+    if let Some(orig) = originalBytes {
+        let blockers = inspectNativeRoundtripBlockers(orig, &lower)?;
+        if !blockers.is_empty() {
+            return Err(ScienceError::conflict(
+                "LOSSY_ROUNDTRIP_BLOCKED",
+                format!(
+                    "原稿包含{}，原位保存会丢失这些原生内容，请另存为 .md 或 .docx 副本",
+                    blockers.join("、")
+                ),
+            ));
+        }
+    }
     match lower.as_str() {
-        "docx" | "docm" => {
-            Ok(patchDocxWithMarkdown(originalBytes, markdown, &[], true)?.bytes)
+        "docx" => {
+            Ok(patchDocxWithMarkdown(originalBytes, markdown, &[], true, true)?.bytes)
+        }
+        "docm" => {
+            Ok(patchDocxWithMarkdown(originalBytes, markdown, &[], true, false)?.bytes)
         }
         "odt" => {
             if let Some(orig) = originalBytes {
@@ -3215,7 +4208,7 @@ pub fn saveNativeManuscriptBytes(
             let variant = originalBytes.map(detectDocVariant).unwrap_or(DocVariant::HtmlWord);
             match variant {
                 DocVariant::DocxZip => {
-                    Ok(patchDocxWithMarkdown(originalBytes, markdown, &[], true)?.bytes)
+                    Ok(patchDocxWithMarkdown(originalBytes, markdown, &[], true, false)?.bytes)
                 }
                 DocVariant::Rtf => {
                     let (_, body) = splitFrontmatter(markdown);
@@ -3289,7 +4282,7 @@ pub fn exportManuscriptDocument(
             })
         }
         "docx" => {
-            let report = patchDocxWithMarkdown(originalDocx, rawContent, &[], false)?;
+            let report = patchDocxWithMarkdown(originalDocx, rawContent, &[], false, true)?;
             Ok(ExportedDocument {
                 filename: format!("{safeStem}.docx"),
                 mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -3298,7 +4291,7 @@ pub fn exportManuscriptDocument(
             })
         }
         "docxtrackchanges" => {
-            let report = patchDocxWithMarkdown(originalDocx, rawContent, trackChanges, false)?;
+            let report = patchDocxWithMarkdown(originalDocx, rawContent, trackChanges, false, true)?;
             Ok(ExportedDocument {
                 filename: format!("{safeStem}-修订版.docx"),
                 mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

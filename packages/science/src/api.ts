@@ -965,10 +965,14 @@ export const scienceApi = {
       nativeRich?: boolean;
       editMode?: ManuscriptEditMode;
       hasBackup?: boolean;
+      lossyBlockers?: string[];
       editableTargetPath?: string;
       upgradeTargetPath?: string;
     }>("/api/science/knowledge/read", { directory, path }, signal),
-  saveKnowledge: (payload: { directory: string; path: string; content: string; expectedRevision?: string }, signal?: AbortSignal) =>
+  saveKnowledge: (
+    payload: { directory: string; path: string; content: string; expectedRevision?: string; createOnly?: boolean },
+    signal?: AbortSignal,
+  ) =>
     sciencePost<{ path: string; revision?: string; backupPath?: string | null }>("/api/science/knowledge/save", payload, signal),
   saveKnowledgeCard: (payload: SaveKnowledgeCardRequest, signal?: AbortSignal) =>
     sciencePost<{ item: ScienceMarkdownItem; path: string }>("/api/science/knowledge/saveCard", payload, signal),
@@ -999,6 +1003,7 @@ export const scienceApi = {
       directory: string;
       path: string;
       content?: string;
+      expectedRevision?: string;
       ids?: string[];
       markResolved?: boolean;
     },

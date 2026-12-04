@@ -180,16 +180,33 @@ pub fn nowIsoUtc() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub fn sha256Hex(bytes: &[u8]) -> String {
+pub fn sha256Bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let digest = hasher.finalize();
+    hasher.finalize().into()
+}
+
+pub fn sha256Hex(bytes: &[u8]) -> String {
+    let digest = sha256Bytes(bytes);
     let mut out = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+
+pub fn decodeSha256Hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (idx, chunk) in pairs.iter().enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
 }
 
 pub fn isSymlinkMeta(meta: &fs::Metadata) -> bool {
