@@ -214,6 +214,7 @@ impl RemoteHub {
             filter: input.filter.clone(),
             limits: input.limits.clone().unwrap_or_default(),
             delivery: SyncDelivery::Mirror,
+            writer: SyncSide::Remote,
             buildPresets: normalizePresets(input.buildPresets),
             autoResume: input.autoResume,
             createdAt: nowMs(),
@@ -276,6 +277,9 @@ impl RemoteHub {
 
     pub(crate) async fn updateBindingImpl(self: &Arc<Self>, bindingId: &str, patch: SyncBindingPatch) -> Result<SyncStatus, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
+        if let Some(delivery) = patch.delivery {
+            super::writer::switchDelivery(self, &rt, delivery).await?;
+        }
         let mut binding = rt.binding();
         let filterChanged = patch.filter.is_some();
         if let Some(filter) = patch.filter {
@@ -457,7 +461,7 @@ impl RemoteHub {
         Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
     }
 
-    fn bindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
+    pub(crate) fn bindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
         self.sync.all().into_iter().find(|rt| containsDirectory(&rt.binding.lock().localDirectory, directory))
     }
 }

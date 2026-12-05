@@ -12,6 +12,14 @@ export const toneTexts: Record<SyncTone, string> = {
   error: "同步出错",
 };
 
+export const deliveryTexts = { mirror: "单向镜像", live: "实时双向" } as const;
+
+/** 写者标记：只有实时双向模式才有（单写者令牌）。 */
+export function writerText(status: HarnessSyncStatus) {
+  if (status.binding.delivery !== "live") return "";
+  return status.binding.writer === "local" ? "本机写" : "远端写";
+}
+
 export function syncTone(status: HarnessSyncStatus): SyncTone {
   if (status.state === "offline") return "offline";
   if (status.state === "error") return "error";

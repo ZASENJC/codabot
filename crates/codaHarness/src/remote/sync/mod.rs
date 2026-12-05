@@ -9,6 +9,7 @@ pub(crate) mod handoff;
 pub(crate) mod heads;
 pub(crate) mod history;
 pub(crate) mod landing;
+pub(crate) mod live;
 pub(crate) mod lifecycle;
 pub(crate) mod localScan;
 pub(crate) mod localWatch;
@@ -25,6 +26,7 @@ pub(crate) mod rules;
 pub(crate) mod runtime;
 pub(crate) mod store;
 pub(crate) mod trash;
+pub(crate) mod writer;
 
 use super::RemoteHub;
 use parking_lot::{Mutex, RwLock};

@@ -147,6 +147,9 @@ pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
 }
 
 async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Result<SyncHandoffResult, RemoteError> {
+    if super::live::isLive(rt) {
+        return super::writer::liveBarrier(hub, rt, to).await;
+    }
     let _op = rt.op.lock().await;
     rt.requestFull();
     let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: false }).await?;
@@ -161,11 +164,11 @@ async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Resul
         (pushed, verified) = (p.pushed, verified && p.verified);
     }
     verified &= conflicts.is_empty() && verifyPulled(hub, rt, &report.touched).await?;
-    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0 })
+    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0, writer: rt.binding.lock().writer })
 }
 
 /// 核对本轮拉取的文件两端摘要一致。
-async fn verifyPulled(hub: &RemoteHub, rt: &Arc<Runtime>, touched: &[String]) -> Result<bool, RemoteError> {
+pub(crate) async fn verifyPulled(hub: &RemoteHub, rt: &Arc<Runtime>, touched: &[String]) -> Result<bool, RemoteError> {
     if touched.is_empty() {
         return Ok(true);
     }

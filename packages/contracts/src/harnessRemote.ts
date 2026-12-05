@@ -504,6 +504,8 @@ export interface HarnessSyncBuildPreset {
   command: string;
 }
 
+export type HarnessSyncDelivery = "mirror" | "live";
+
 export interface HarnessSyncBinding {
   bindingId: string;
   hostId: string;
@@ -512,8 +514,10 @@ export interface HarnessSyncBinding {
   landing: HarnessSyncLanding;
   filter: HarnessSyncFilter;
   limits: HarnessSyncLimits;
-  /** H2a 只有远端 → 本机单向镜像。 */
-  delivery: "mirror";
+  /** `mirror`：远端 → 本机单向镜像，本机改动进入待推回；`live`：实时双向同步（由单写者令牌标明预期写入方）。 */
+  delivery: HarnessSyncDelivery;
+  /** 单写者令牌：实时双向模式下预期的写入方；非写者一侧的写入照常同步但记为越权写。镜像模式下恒为 `remote`。 */
+  writer: HarnessSyncSide;
   buildPresets: HarnessSyncBuildPreset[];
   autoResume: boolean;
   /** Unix 毫秒。 */
@@ -541,12 +545,16 @@ export interface HarnessSyncBindingPatch {
   limits?: HarnessSyncLimits;
   buildPresets?: HarnessSyncBuildPreset[];
   autoResume?: boolean;
+  /** 切换同步方式；镜像 → 实时双向会先跑一次同步屏障（推完待推回改动，有冲突则不切换）。 */
+  delivery?: HarnessSyncDelivery;
 }
 
 export type HarnessSyncState = "initializing" | "syncing" | "idle" | "paused" | "offline" | "error";
 export type HarnessSyncPauseKind = "burst" | "head" | "user" | "lock" | "attention";
 
 export interface HarnessSyncBurst {
+  /** 触发熔断的一侧：`remote` 为远端改动（拉取），`local` 为本机改动（实时双向模式下的推送）。 */
+  side: HarnessSyncSide;
   kind: "add" | "delete";
   files: number;
   bytes: number;
@@ -566,6 +574,22 @@ export interface HarnessSyncPause {
   head?: { side: HarnessSyncSide; from?: HarnessGitHead; to?: HarnessGitHead };
 }
 
+/** 非写者一侧的一次写入（越权写）。 */
+export interface HarnessSyncOverreachSample {
+  relPath: string;
+  kind: HarnessSyncChangeKind;
+  /** 发生写入的一侧（非当前写者）。 */
+  side: HarnessSyncSide;
+  at: number;
+}
+
+/** 自上次交接写者以来的越权写统计。 */
+export interface HarnessSyncOverreach {
+  count: number;
+  /** 最近的样本（最多 20 条，新的在后）。 */
+  samples: HarnessSyncOverreachSample[];
+}
+
 export interface HarnessSyncStatus {
   binding: HarnessSyncBinding;
   hostAlias: string;
@@ -579,6 +603,10 @@ export interface HarnessSyncStatus {
   /** 远端有而本机没有的提交数（可经 `historyPull` 回流）。 */
   newRemoteCommits: number;
   error?: string;
+  /** 实时双向模式下的越权写统计（镜像模式恒为空）。 */
+  overreach: HarnessSyncOverreach;
+  /** 写者在本机而远端终端正在工作：提示「把写者交回远端？」（不会自动交回）。 */
+  handBackHint: boolean;
 }
 
 export interface HarnessSyncPreflightRequest {
@@ -641,7 +669,7 @@ export interface HarnessSyncPending {
   truncated: boolean;
 }
 
-/** `to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。 */
+/** 镜像模式：`to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。实时双向模式：把 `to` 设为写者，两端排空并核对一致后才交接。 */
 export interface HarnessSyncHandoffRequest {
   to?: HarnessSyncSide;
   timeoutMs?: number;
@@ -663,6 +691,8 @@ export interface HarnessSyncHandoffResult {
   verified: boolean;
   conflicts: HarnessSyncConflict[];
   durationMs: number;
+  /** 交接后的写者（实时双向模式下仅在核对一致且无冲突时才会变更）。 */
+  writer: HarnessSyncSide;
 }
 
 export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "preferRemote" | "preferLocal" | "stayPaused";

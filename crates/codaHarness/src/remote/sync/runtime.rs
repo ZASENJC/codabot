@@ -59,6 +59,11 @@ pub(crate) struct RtState {
     pub heldBatch: Vec<super::cycle::Held>,
     pub lastEmit: Option<Instant>,
     pub emitScheduled: bool,
+    /// 越权写计数与样本（自上次交接写者起）。
+    pub overreachCount: u32,
+    pub overreachSamples: Vec<SyncOverreachSample>,
+    /// 与本绑定匹配、正在工作的远端终端（用于「交回远端」提示）。
+    pub remoteWorking: HashSet<String>,
 }
 
 pub(crate) struct Rules {
@@ -115,6 +120,9 @@ impl Runtime {
                 heldBatch: Vec::new(),
                 lastEmit: None,
                 emitScheduled: false,
+                overreachCount: 0,
+                overreachSamples: Vec::new(),
+                remoteWorking: HashSet::new(),
             }),
             op: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
@@ -235,6 +243,7 @@ impl Runtime {
             let etaMs = (rate > 0 && t.bytes > done).then(|| ((t.bytes - done) as f64 / rate as f64 * 1000.0) as u64);
             SyncTransfer { direction: t.direction, files: t.files, bytes: t.bytes, doneBytes: done, rateBps: rate, etaMs }
         });
+        let handBackHint = binding.delivery == SyncDelivery::Live && binding.writer == SyncSide::Local && !st.remoteWorking.is_empty();
         SyncStatus {
             binding,
             hostAlias: self.alias.lock().clone(),
@@ -247,6 +256,8 @@ impl Runtime {
             remoteHead: st.remoteHead.clone(),
             newRemoteCommits: st.newRemoteCommits,
             error: st.error.clone(),
+            overreach: SyncOverreach { count: st.overreachCount, samples: st.overreachSamples.clone() },
+            handBackHint,
         }
     }
 

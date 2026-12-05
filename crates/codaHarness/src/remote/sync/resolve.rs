@@ -36,7 +36,12 @@ pub(crate) async fn resolvePause(hub: &RemoteHub, rt: &Arc<Runtime>, request: Sy
             rt.clearPause();
             rt.requestFull();
         }
-        SyncPauseAction::Undo => undoHeld(rt)?,
+        SyncPauseAction::Undo => {
+            if super::live::isLocalBurst(rt) {
+                return Err(RemoteError::bad("本机侧熔断无法撤销：请在本机处理这批改动后继续，或把它们加入排除"));
+            }
+            undoHeld(rt)?
+        }
         SyncPauseAction::PreferRemote | SyncPauseAction::PreferLocal => {
             rt.st.lock().prefer = Some(if request.action == SyncPauseAction::PreferRemote { SyncSide::Remote } else { SyncSide::Local });
             rt.clearPause();

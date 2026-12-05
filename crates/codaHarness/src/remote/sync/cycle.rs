@@ -50,6 +50,9 @@ pub(crate) struct CycleReport {
     pub retry: u32,
     /// 本轮落盘（含内容已一致）的路径，供屏障后核对两端摘要。
     pub touched: Vec<String>,
+    /// 实时双向模式下本轮自动推回的路径数，以及其中摘要核对未通过的情况。
+    pub pushed: u32,
+    pub pushUnverified: bool,
 }
 
 /// 本机回合读过的文件的远端改动延迟落盘的挂钩（设计 §6.5 第 6 项）。
@@ -156,11 +159,11 @@ pub(crate) async fn toolsFor(hub: &RemoteHub, hostId: &str) -> Result<super::rem
     Ok(tools)
 }
 
-fn summarize(kind: SyncBurstKind, rels: &[String], bytes: u64) -> SyncBurst {
+pub(crate) fn summarize(side: SyncSide, kind: SyncBurstKind, rels: &[String], bytes: u64) -> SyncBurst {
     let dirOf = |r: &String| r.split('/').next().filter(|_| r.contains('/')).map(str::to_owned);
     let first = rels.first().and_then(dirOf);
     let common = first.filter(|d| rels.iter().all(|r| dirOf(r).as_deref() == Some(d.as_str())));
-    SyncBurst { kind, files: rels.len() as u32, bytes, samples: rels.iter().take(20).cloned().collect(), dir: common }
+    SyncBurst { side, kind, files: rels.len() as u32, bytes, samples: rels.iter().take(20).cloned().collect(), dir: common }
 }
 
 fn burstOf(rt: &Runtime, plan: &Plan) -> Option<SyncBurst> {
@@ -171,14 +174,14 @@ fn burstOf(rt: &Runtime, plan: &Plan) -> Option<SyncBurst> {
     let bytes: u64 = plan.pulls.iter().map(|p| p.entry.size).sum();
     if plan.pulls.len() as u32 > limits.addFiles || bytes > limits.addBytes {
         let rels: Vec<String> = plan.pulls.iter().map(|p| p.rel.clone()).collect();
-        return Some(summarize(SyncBurstKind::Add, &rels, bytes));
+        return Some(summarize(SyncSide::Remote, SyncBurstKind::Add, &rels, bytes));
     }
     let n = plan.deletes.len() as f64;
     let tracked = rt.db.count("WHERE remoteMtime IS NOT NULL") as f64;
     if plan.deletes.len() as u32 > limits.deleteFiles || (n >= 20.0 && n > limits.deleteRatio * tracked) {
         let rels: Vec<String> = plan.deletes.iter().map(|r| r.relPath.clone()).collect();
         let bytes = plan.deletes.iter().map(|r| r.size.max(0) as u64).sum();
-        return Some(summarize(SyncBurstKind::Delete, &rels, bytes));
+        return Some(summarize(SyncSide::Remote, SyncBurstKind::Delete, &rels, bytes));
     }
     None
 }
@@ -313,15 +316,19 @@ struct Applied {
     pulled: u32,
     deleted: u32,
     touched: Vec<String>,
+    /// 实际改变了本机内容的远端改动（供越权写记录）。
+    changed: Vec<(String, SyncChangeKind)>,
 }
 
 fn collect(rt: &Runtime, items: &[PullItem], mut results: HashMap<String, Outcome>) -> Applied {
-    let mut a = Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new() };
+    let mut a = Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new(), changed: Vec::new() };
     for item in items {
         match results.remove(&item.rel) {
             Some(Outcome::Landed(l)) => {
                 a.pulled += 1;
                 a.touched.push(item.rel.clone());
+                let existed = item.row.as_ref().is_some_and(|b| b.baseSha.is_some());
+                a.changed.push((item.rel.clone(), if existed { SyncChangeKind::Modified } else { SyncChangeKind::Added }));
                 a.rows.push(landedRow(item, &l, rt));
             }
             Some(Outcome::Same(l)) => {
@@ -395,6 +402,7 @@ async fn applyDeletes(rt: &Arc<Runtime>, ctx: &Arc<LandCtx>, deletes: &[FileRow]
         match outcome {
             Outcome::Landed(_) | Outcome::Same(_) => {
                 applied.deleted += 1;
+                applied.changed.push((rel.clone(), SyncChangeKind::Deleted));
                 match rt.trust.classify(&rel) {
                     Some(category) => {
                         let mut t = FileRow::new(&rel, &row.kind);
@@ -444,7 +452,9 @@ pub(crate) async fn runCycle(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, opts: Cycl
     }
     rt.setState(if rt.st.lock().lastSyncAt.is_none() { SyncState::Initializing } else { SyncState::Syncing });
     // 有远端改动要落地时一律先核对 HEAD，避免分支切换带来的文件抢在暂停之前落地
-    let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote;
+    // 实时双向模式下本机改动同样要先核对 HEAD，免得本机切分支的文件被当成改动推到远端
+    let liveLocal = super::live::isLive(rt) && (!dirty.local.is_empty() || dirty.fullLocal);
+    let forceCheck = wantHeads || !dirty.remote.is_empty() || dirty.fullRemote || liveLocal;
     if checkHeads(hub, rt, &hostId, forceCheck).await? {
         rt.requestFull();
         return Ok(CycleReport { paused: true, ..Default::default() });
@@ -521,7 +531,7 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
         rowsOut.push(pushRow(&rel, kind, &local, row));
     }
     let mut applied = if plan.pulls.is_empty() && plan.deletes.is_empty() {
-        Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new() }
+        Applied { rows: Vec::new(), removes: Vec::new(), retry: Vec::new(), errors: Vec::new(), conflicts: Vec::new(), pulled: 0, deleted: 0, touched: Vec::new(), changed: Vec::new() }
     } else {
         applyPulls(hub, rt, hostId, root, &mut plan, tools).await?
     };
@@ -534,6 +544,7 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     removes.append(&mut applied.removes);
     rt.db.removeMany(&removes)?;
     finish(rt, &applied, &mut report);
+    super::live::afterApply(hub, rt, &applied.changed, bypass, &mut report).await?;
     Ok(report)
 }
 

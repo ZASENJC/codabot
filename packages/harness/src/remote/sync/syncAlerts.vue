@@ -7,6 +7,7 @@
     <div v-if="status.pause?.kind === 'burst' && status.pause.burst" class="alertCard warn" role="alert">
       <p class="alertText">{{ status.pause.message }}</p>
       <p class="alertMeta">{{ burstText(status.pause.burst) }}</p>
+      <p v-if="status.pause.burst.side === 'local'" class="alertMeta">这是本机一侧的改动，继续后才会推送到远端。</p>
       <ul v-if="status.pause.burst.samples.length" class="sampleList">
         <li v-for="item in status.pause.burst.samples.slice(0, 5)" :key="item" dir="ltr">{{ item }}</li>
       </ul>
@@ -16,9 +17,9 @@
         <button type="button" class="chip" @click="excluding = false">取消</button>
       </div>
       <div v-else class="alertActions">
-        <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('continue')">继续同步</button>
+        <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('continue')">{{ status.pause.burst.side === "local" ? "继续推送" : "继续同步" }}</button>
         <button type="button" class="chip" :disabled="Boolean(busy)" @click="startExclude">加入排除规则</button>
-        <button type="button" class="chip danger" :disabled="Boolean(busy)" title="从回收目录恢复本批改动" @click="resolve('undo')">撤销本批</button>
+        <button v-if="status.pause.burst.side !== 'local'" type="button" class="chip danger" :disabled="Boolean(busy)" title="从回收目录恢复本批改动" @click="resolve('undo')">撤销本批</button>
       </div>
     </div>
 
@@ -36,6 +37,25 @@
       <p class="alertText">{{ status.pause.message }}</p>
       <div v-if="status.pause.kind === 'attention'" class="alertActions">
         <button type="button" class="chip" @click="store.openDetail(id, status.counts.conflicts ? 'conflict' : 'review')">查看</button>
+      </div>
+    </div>
+
+    <div v-if="status.handBackHint && !hintDismissed" class="alertCard info" role="status">
+      <p class="alertText">远端终端正在工作，把写者交回远端？</p>
+      <p class="alertMeta">当前写者在本机；远端的写入会被记为越权写。交回前会先排空两端并核对一致，不会自动交回。</p>
+      <div class="alertActions">
+        <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="handBack">{{ busy === "handBack" ? "交接中…" : "交回远端" }}</button>
+        <button type="button" class="chip" @click="hintDismissed = true">暂不</button>
+      </div>
+    </div>
+
+    <div v-if="overreachOpen && status.overreach.count > 0" class="alertCard warn" role="status">
+      <p class="alertText">自上次交接写者以来，非写者一侧（{{ nonWriterSide }}）写入了 {{ status.overreach.count }} 处，已照常同步</p>
+      <ul class="sampleList">
+        <li v-for="item in status.overreach.samples.slice(-8)" :key="`${item.relPath}-${item.at}`" dir="ltr">{{ item.side === "local" ? "本机" : "远端" }} · {{ kindText[item.kind] }} · {{ item.relPath }}</li>
+      </ul>
+      <div class="alertActions">
+        <button type="button" class="chip" @click="overreachOpen = false">收起</button>
       </div>
     </div>
 
@@ -68,10 +88,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
-import { pullHistory, resolvePause } from "./syncApi";
+import { handoff, pullHistory, resolvePause } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import { formatBytes, formatDuration } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
@@ -84,18 +104,22 @@ const { busy, run } = useSyncAction();
 const id = computed(() => props.status.binding.bindingId);
 const build = computed(() => store.buildProgress.value[id.value]);
 const handoffResult = computed(() => store.lastHandoff.value[id.value]);
+const overreachOpen = defineModel<boolean>("overreachOpen", { default: false });
+const hintDismissed = ref(false);
+const kindText = { added: "新增", modified: "修改", deleted: "删除" } as const;
+const nonWriterSide = computed(() => (props.status.binding.writer === "local" ? "远端" : "本机"));
 const excluding = ref(false);
 const excludeRule = ref("");
 
 const hasAny = computed(() => {
   const status = props.status;
   const pausedCard = status.pause && status.pause.kind !== "user";
-  return Boolean(status.state === "error" || status.error || pausedCard || status.newRemoteCommits > 0 || build.value || handoffResult.value);
+  return Boolean(status.state === "error" || status.error || pausedCard || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
 });
 
 function burstText(burst: HarnessSyncBurst) {
   const action = burst.kind === "add" ? "新增或变更" : "删除";
-  return `${burst.dir ? `${burst.dir} ` : ""}${action} ${burst.files} 个文件（${formatBytes(burst.bytes)}）`;
+  return `${burst.side === "local" ? "本机 " : "远端 "}${burst.dir ? `${burst.dir} ` : ""}${action} ${burst.files} 个文件（${formatBytes(burst.bytes)}）`;
 }
 
 const headText = computed(() => {
@@ -105,6 +129,17 @@ const headText = computed(() => {
   const target = head.to?.branch ?? head.to?.commit.slice(0, 7) ?? "新的提交";
   return `${side}切换到 ${target}`;
 });
+
+// 提示被忽略后，下一次出现新提示（远端终端再次进入工作）时重新显示。
+watch(() => props.status.handBackHint, value => { if (!value) hintDismissed.value = false; });
+
+async function handBack() {
+  const result = await run("handBack", () => handoff(id.value, { to: "remote" }), "交回写者失败");
+  if (!result) return;
+  store.setRecord(store.lastHandoff, id.value, result);
+  if (result.writer === "remote") toast.success("写者已交回远端");
+  else toast.warning(result.conflicts.length ? "存在未决冲突，写者未交回" : "两端未能核对一致，写者未交回");
+}
 
 function startExclude() {
   excludeRule.value = props.status.pause?.burst?.dir ? `${props.status.pause.burst.dir.replace(/\/+$/, "")}/` : "";

@@ -56,6 +56,11 @@ impl RemoteHub {
         handoff::handoff(&self.arcSelf()?, &rt, request).await
     }
 
+    /// 写者请求（运行时在本机 Harness 回合首次写入镜像目录时调用）：目录位于实时双向绑定内且写者在远端时，跑同步屏障并把写者交给本机。
+    pub async fn requestLocalWriter(&self, directory: &str) -> Result<SyncStatus, RemoteError> {
+        super::sync::writer::requestLocalWriter(&self.arcSelf()?, directory).await
+    }
+
     pub async fn resolvePause(&self, bindingId: &str, request: SyncResolvePauseRequest) -> Result<SyncStatus, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
         resolve::resolvePause(self, &rt, request).await?;
