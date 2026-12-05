@@ -2,7 +2,7 @@
 //! 以及 `~/.ssh/config` 只读导入与 `~/.ssh/known_hosts` 只读参考（设计 §3.1）。
 //! 凭据只经 [`SecretStore`] 存取，JSON 里只记不透明句柄（`vaultHandle`），绝不落明文。
 
-use super::api::{AuthKind, HostInput, HostPatch, HostView};
+use super::api::{AuthKind, HostInput, HostPatch, HostView, PersistencePreference};
 use super::{RemoteError, SecretStore};
 use coda_core::storage::{ScopedFiles, WriteMode};
 use serde::de::DeserializeOwned;
@@ -36,6 +36,11 @@ pub(crate) struct HostRecord {
     pub keyPath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaultRemoteDir: Option<String>,
+    /// 单跳跳板主机（H1a-2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumpHostId: Option<String>,
+    #[serde(default)]
+    pub persistencePreference: PersistencePreference,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -302,6 +307,8 @@ fn viewOf(r: &HostRecord, known: Option<&KnownEntry>) -> HostView {
         hasSecret: r.vaultHandle.is_some(),
         defaultRemoteDir: r.defaultRemoteDir.clone(),
         fingerprint: known.map(|k| k.fingerprint.clone()),
+        jumpHostId: r.jumpHostId.clone(),
+        persistencePreference: r.persistencePreference,
     }
 }
 
@@ -325,6 +332,8 @@ fn recordFromInput(input: HostInput) -> Result<HostRecord, RemoteError> {
         vaultHandle: None,
         keyPath,
         defaultRemoteDir: validRemoteDir(input.defaultRemoteDir)?,
+        jumpHostId: input.jumpHostId,
+        persistencePreference: input.persistencePreference.unwrap_or_default(),
         extra: Map::new(),
     })
 }
@@ -346,6 +355,8 @@ fn applyPatch(old: &HostRecord, patch: HostPatch) -> Result<HostRecord, RemoteEr
         vaultHandle: old.vaultHandle.clone(),
         keyPath: normalizeKeyPath(authKind, keyPath)?,
         defaultRemoteDir: remoteDir,
+        jumpHostId: if patch.clearJumpHost { None } else { patch.jumpHostId.or_else(|| old.jumpHostId.clone()) },
+        persistencePreference: patch.persistencePreference.unwrap_or(old.persistencePreference),
         extra: old.extra.clone(),
     })
 }

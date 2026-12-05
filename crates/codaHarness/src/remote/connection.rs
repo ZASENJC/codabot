@@ -7,17 +7,19 @@ use super::auth::{self, AuthStep, KiPrompt};
 use super::hosts::{HostRecord, HostStore};
 use super::knownHosts::{UserKnownHosts, checkUserKnownHosts};
 use super::ptyChannel::{self, OpenFail};
+use super::remoteExec::{self, ExecOptions, ExecOutput, execTimeout};
 use super::pty::{PtyIo, PtySpec};
 use super::stream::StreamRegistry;
 use super::transport::{self, ClientHandler, DialError, Presented};
 use super::{RemoteError, SecretStore};
 use parking_lot::Mutex;
 use russh::Disconnect;
-use russh::client::Handle;
+use russh::Channel;
+use russh::client::{Handle, Msg};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 
 /// OpenSSH 服务端默认的每连接会话数（`MaxSessions`）。
@@ -29,6 +31,47 @@ const promptTtl: Duration = Duration::from_secs(120);
 const reconnectFirst: Duration = Duration::from_secs(1);
 const reconnectMax: Duration = Duration::from_secs(60);
 const rttInterval: Duration = Duration::from_secs(30);
+/// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用且同时最多 2 个）。
+const shortCommandsMax: usize = 2;
+/// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
+#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
+const auxMax: u32 = 2;
+
+/// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // H1a-2 地基：工作包 E 接入后移除
+pub(crate) enum PoolEvent {
+    /// 认证完成、连接可用（含自动重连成功）。
+    Connected { hostId: String },
+    /// 连接意外中断；`retrying` 为正在自动重连，`false` 表示已放弃（需用户手动重连）。
+    Lost { hostId: String, retrying: bool },
+    /// 用户断开或删除主机。
+    Disconnected { hostId: String },
+}
+
+/// 长驻辅助会话通道（如常驻 SFTP）；丢弃时归还配额。连接代次变化后该通道随旧连接失效。
+#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
+pub(crate) struct AuxChannel {
+    pub channel: Channel<Msg>,
+    /// 打开时的连接代次，供调用方判断缓存是否属于当前连接。
+    pub epoch: u64,
+    _guard: AuxGuard,
+}
+
+#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
+struct AuxGuard {
+    conn: Arc<HostConn>,
+    epoch: u64,
+}
+
+impl Drop for AuxGuard {
+    fn drop(&mut self) {
+        let mut d = self.conn.data.lock();
+        if d.epoch == self.epoch {
+            d.aux = d.aux.saturating_sub(1);
+        }
+    }
+}
 
 type SshHandle = Handle<ClientHandler>;
 
@@ -43,17 +86,23 @@ struct PoolInner {
     streams: Arc<StreamRegistry>,
     conns: Mutex<HashMap<String, Arc<HostConn>>>,
     attempts: Mutex<HashMap<String, Attempt>>,
+    events: broadcast::Sender<PoolEvent>,
 }
 
 struct HostConn {
     hostId: String,
     data: Mutex<ConnData>,
+    /// 短命令并发配额（跨连接代次共用）。
+    #[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
+    shortCommands: Arc<Semaphore>,
 }
 
 struct ConnData {
     status: ConnectionStatus,
     error: Option<String>,
     used: u32,
+    /// 已占用的长驻辅助通道数（不计入终端配额）。
+    aux: u32,
     limit: u32,
     /// 服务器曾拒绝开通道：`limit` 已是实测上限，不再扣预留。
     limitLearned: bool,
@@ -73,6 +122,7 @@ impl ConnData {
             status: ConnectionStatus::Disconnected,
             error: None,
             used: 0,
+            aux: 0,
             limit: sessionsDefault,
             limitLearned: false,
             rttMs: None,
@@ -129,14 +179,15 @@ fn sessionLimit(terminals: u32) -> RemoteError {
 
 impl ConnectionPool {
     pub(crate) fn new(secrets: Arc<dyn SecretStore>, streams: Arc<StreamRegistry>) -> Self {
-        Self { inner: Arc::new(PoolInner { _secrets: secrets, streams, conns: Mutex::new(HashMap::new()), attempts: Mutex::new(HashMap::new()) }) }
+        let (events, _) = broadcast::channel(64);
+        Self { inner: Arc::new(PoolInner { _secrets: secrets, streams, conns: Mutex::new(HashMap::new()), attempts: Mutex::new(HashMap::new()), events }) }
     }
 
     // ---- 状态 ----
 
     fn conn(&self, hostId: &str) -> Arc<HostConn> {
         let mut conns = self.inner.conns.lock();
-        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()) })).clone()
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)) })).clone()
     }
 
     fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
@@ -363,6 +414,7 @@ impl ConnectionPool {
         };
         self.inner.streams.broadcast(Event::HostState { state: state.clone() });
         tokio::spawn(self.clone().monitor(conn.clone(), handle, closed, newEpoch));
+        let _ = self.inner.events.send(PoolEvent::Connected { hostId: conn.hostId.clone() });
         Ok(ConnectResult::Connected { host: state })
     }
 
@@ -414,6 +466,7 @@ impl ConnectionPool {
             d.epoch += 1;
             d.handle = None;
             d.used = 0;
+            d.aux = 0;
             d.rttMs = None;
             let store = d.store.clone().filter(|_| !d.interactive);
             match &store {
@@ -429,6 +482,7 @@ impl ConnectionPool {
             store.map(|s| (s, d.epoch))
         };
         self.publish(conn);
+        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: retry.is_some() });
         if let Some((store, epoch)) = retry {
             let task = tokio::spawn(self.clone().reconnectLoop(conn.clone(), store, epoch));
             let mut d = conn.data.lock();
@@ -451,7 +505,9 @@ impl ConnectionPool {
                 Ok(()) => return,
                 Err(Retry::Again) => delay = (delay * 2).min(reconnectMax),
                 Err(Retry::Stop(message)) => {
-                    self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(message));
+                    if self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(message)) {
+                        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
+                    }
                     return;
                 }
             }
@@ -499,12 +555,14 @@ impl ConnectionPool {
             d.status = ConnectionStatus::Disconnected;
             d.error = None;
             d.used = 0;
+            d.aux = 0;
             d.limit = sessionsDefault;
             d.limitLearned = false;
             d.rttMs = None;
             d.handle.take()
         };
         self.publish(&conn);
+        let _ = self.inner.events.send(PoolEvent::Disconnected { hostId: hostId.to_owned() });
         if let Some(h) = handle {
             closeHandle(&h).await;
         }
@@ -585,6 +643,76 @@ impl ConnectionPool {
         d.limit = inUse;
         d.limitLearned = true;
         sessionLimit(inUse)
+    }
+}
+
+#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
+impl ConnectionPool {
+    // ---- 短命令、辅助通道与转发通道 ----
+
+    /// 订阅连接池对内事件。
+    pub(crate) fn events(&self) -> broadcast::Receiver<PoolEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// 当前已连接时的连接代次；未连接为 `None`。
+    pub(crate) fn epoch(&self, hostId: &str) -> Option<u64> {
+        let conn = self.existing(hostId)?;
+        let d = conn.data.lock();
+        (d.status == ConnectionStatus::Connected).then_some(d.epoch)
+    }
+
+    fn liveHandle(conn: &HostConn) -> Result<(Arc<SshHandle>, u64), RemoteError> {
+        let d = conn.data.lock();
+        match (&d.handle, d.status) {
+            (Some(h), ConnectionStatus::Connected) if !h.is_closed() => Ok((h.clone(), d.epoch)),
+            _ => Err(notConnected()),
+        }
+    }
+
+    /// 执行一条远端短命令（同一主机同时最多 2 条，其余排队；排队时间计入 `options.timeout`）。
+    pub(crate) async fn exec(&self, hostId: &str, command: &str, options: ExecOptions) -> Result<ExecOutput, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let started = Instant::now();
+        let permit = tokio::time::timeout(options.timeout, conn.shortCommands.clone().acquire_owned()).await.map_err(|_| execTimeout())?;
+        let _permit = permit.map_err(|_| notConnected())?;
+        let (handle, _) = Self::liveHandle(&conn)?;
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        let remaining = options.timeout.saturating_sub(started.elapsed());
+        remoteExec::run(channel, command, &options, remaining).await
+    }
+
+    /// 打开长驻辅助会话通道（如常驻 SFTP 子系统），不占终端配额；同一主机同时最多 2 个。
+    pub(crate) async fn openAux(&self, hostId: &str) -> Result<AuxChannel, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let (handle, epoch) = {
+            let (handle, epoch) = Self::liveHandle(&conn)?;
+            let mut d = conn.data.lock();
+            if d.epoch != epoch || d.aux >= auxMax {
+                return Err(RemoteError::conflict("SESSION_LIMIT", "辅助通道已达上限"));
+            }
+            d.aux += 1;
+            (handle, epoch)
+        };
+        let guard = AuxGuard { conn: conn.clone(), epoch };
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        Ok(AuxChannel { channel, epoch, _guard: guard })
+    }
+
+    /// 打开 `direct-tcpip` 通道（本机正向转发或跳板第二段），不占会话配额。
+    pub(crate) async fn openDirectTcpip(&self, hostId: &str, host: &str, port: u16, originPort: u16) -> Result<Channel<Msg>, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let (handle, _) = Self::liveHandle(&conn)?;
+        handle
+            .channel_open_direct_tcpip(host.to_owned(), u32::from(port), "127.0.0.1".to_owned(), u32::from(originPort))
+            .await
+            .map_err(|_| RemoteError::new(502, Some("FORWARD_FAILED"), format!("远端拒绝连接 {host}:{port}")))
     }
 }
 

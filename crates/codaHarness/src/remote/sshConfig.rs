@@ -46,6 +46,8 @@ pub(crate) fn inputsFor(preview: &ImportPreview, aliases: &[String]) -> Vec<Host
             keyPath: e.keyPath.clone(),
             secret: None,
             defaultRemoteDir: None,
+            jumpHostId: None,
+            persistencePreference: None,
         })
         .collect()
 }

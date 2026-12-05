@@ -124,6 +124,7 @@ impl Terminal {
             status: st.status,
             exitCode: st.exitCode,
             createdAt: self.createdAt,
+            sessionName: None,
         }
     }
 

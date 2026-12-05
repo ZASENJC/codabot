@@ -18,8 +18,8 @@ use axum::{
 use coda_harness::remote::{
     RemoteError,
     api::{
-        ConnectRequest, HostInput, HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe,
-        TerminalInput,
+        CloseMode, ConnectRequest, ForwardRequest, HostInput, HostPatch, ImportRequest,
+        OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -30,6 +30,8 @@ const routeBase: &str = "/api/harness/remote";
 const maxBodyBytes: usize = 64 * 1024;
 /// 终端输入正文上限（大段粘贴）。
 const maxInputBytes: usize = 1536 * 1024;
+/// 文件上传正文上限（粘贴图片等内存内容以 base64 内联；拖入的本机文件只传路径，由 Rust 流式读取）。
+const maxUploadBytes: usize = 40 * 1024 * 1024;
 const maxIdLength: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,14 @@ pub(super) enum Op {
     TerminalClose,
     TerminalInput,
     TerminalResize,
+    HostProbe,
+    Footprint,
+    FootprintClear,
+    Forwards,
+    ForwardOpen,
+    ForwardClose,
+    TerminalHistory,
+    TerminalFiles,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -85,6 +95,14 @@ impl Op {
             ("DELETE", ["terminals", id]) if validId(id) => Self::TerminalClose,
             ("POST", ["terminals", id, "input"]) if validId(id) => Self::TerminalInput,
             ("POST", ["terminals", id, "resize"]) if validId(id) => Self::TerminalResize,
+            ("GET", ["terminals", id, "history"]) if validId(id) => Self::TerminalHistory,
+            ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
+            ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
+            ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
+            ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
+            ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
+            ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
+            ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             _ => return None,
         })
     }
@@ -95,10 +113,10 @@ impl Op {
     }
 
     fn bodyLimit(self) -> usize {
-        if self == Self::TerminalInput {
-            maxInputBytes
-        } else {
-            maxBodyBytes
+        match self {
+            Self::TerminalInput => maxInputBytes,
+            Self::TerminalFiles => maxUploadBytes,
+            _ => maxBodyBytes,
         }
     }
 }
@@ -198,6 +216,23 @@ fn idAt(parts: &Parts, index: usize) -> Result<String, Fail> {
         .ok_or_else(invalidBody)
 }
 
+/// 读取查询参数（值只允许固定枚举，无需百分号解码）。
+fn queryParam<'a>(parts: &'a Parts, key: &str) -> Option<&'a str> {
+    parts.uri.query()?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (k == key).then_some(v)
+    })
+}
+
+fn closeMode(parts: &Parts) -> Result<Option<CloseMode>, Fail> {
+    match queryParam(parts, "mode") {
+        None => Ok(None),
+        Some("detach") => Ok(Some(CloseMode::Detach)),
+        Some("kill") => Ok(Some(CloseMode::Kill)),
+        Some(_) => Err(invalidBody()),
+    }
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -256,7 +291,10 @@ pub(super) async fn handle(
             data(&hub.openTerminal(request).await.map_err(remoteFail)?)
         }
         Op::TerminalClose => {
-            hub.closeTerminal(&idAt(parts, 1)?).await.map_err(remoteFail)?;
+            let mode = closeMode(parts)?;
+            hub.closeTerminal(&idAt(parts, 1)?, mode)
+                .await
+                .map_err(remoteFail)?;
             ok()
         }
         Op::TerminalInput => {
@@ -267,6 +305,29 @@ pub(super) async fn handle(
         Op::TerminalResize => {
             let size: Resize = required(op, parts, body).await?;
             hub.resize(&idAt(parts, 1)?, size).await.map_err(remoteFail)?;
+            ok()
+        }
+        Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::TerminalFiles => {
+            let request: UploadRequest = required(op, parts, body).await?;
+            let terminalId = idAt(parts, 1)?;
+            data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
+        }
+        Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::Footprint => data(&hub.footprint(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::FootprintClear => {
+            let killSessions = queryParam(parts, "sessions") == Some("kill");
+            let hostId = idAt(parts, 1)?;
+            data(&hub.clearFootprint(&hostId, killSessions).await.map_err(remoteFail)?)
+        }
+        Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::ForwardOpen => {
+            let request: ForwardRequest = required(op, parts, body).await?;
+            let hostId = idAt(parts, 1)?;
+            data(&hub.openForward(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::ForwardClose => {
+            hub.closeForward(&idAt(parts, 1)?).await.map_err(remoteFail)?;
             ok()
         }
     }

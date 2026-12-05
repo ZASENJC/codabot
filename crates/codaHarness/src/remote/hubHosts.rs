@@ -1,6 +1,6 @@
 //! [`RemoteHub`] 的主机与连接方法（路由 `/hosts*`）。
 
-use super::api::{ConnectRequest, ConnectResult, HostInput, HostList, HostPatch, HostView, ImportPreview, ImportRequest};
+use super::api::{ConnectRequest, ConnectResult, HostInput, HostList, HostPatch, HostView, ImportPreview, ImportRequest, Probe};
 use super::sshConfig;
 use super::{RemoteError, RemoteHub};
 
@@ -69,4 +69,11 @@ impl RemoteHub {
         self.connections.disconnect(hostId).await;
         Ok(())
     }
+
+    /// `GET /hosts/:hostId/probe`：连接后的只读探针（H1a-2 工作包 E 实现）。
+    pub async fn probe(&self, hostId: &str) -> Result<Probe, RemoteError> {
+        let _ = hostId;
+        todo!("H1a-2 工作包 E")
+    }
 }
+

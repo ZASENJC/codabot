@@ -1,7 +1,7 @@
 //! [`RemoteHub`] 的终端与事件流方法（路由 `/terminals*`、`/events*`）。
 
 use super::api::{
-    InputAck, OpenTerminal, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalView,
+    CloseMode, History, InputAck, OpenTerminal, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalView,
 };
 use super::pty::PtySpec;
 use super::terminal::{TerminalSpec, validateSize};
@@ -48,9 +48,16 @@ impl RemoteHub {
         Ok(terminal.view())
     }
 
-    /// 关闭并移除终端（H1a-1 普通终端：结束远端进程）。
-    pub async fn closeTerminal(&self, terminalId: &str) -> Result<(), RemoteError> {
+    /// 关闭并移除终端：普通终端结束远端进程；tmux 终端 `detach`（缺省）只断开侧边栏，`kill` 结束远端会话（H1a-2 工作包 E 实现 tmux 分支）。
+    pub async fn closeTerminal(&self, terminalId: &str, mode: Option<CloseMode>) -> Result<(), RemoteError> {
+        let _ = mode;
         self.terminals.remove(terminalId).await
+    }
+
+    /// `GET /terminals/:terminalId/history`：tmux 可见屏幕之上的历史（H1a-2 工作包 E 实现）。
+    pub async fn history(&self, terminalId: &str) -> Result<History, RemoteError> {
+        let _ = terminalId;
+        todo!("H1a-2 工作包 E")
     }
 
     pub async fn input(&self, terminalId: &str, input: TerminalInput) -> Result<InputAck, RemoteError> {

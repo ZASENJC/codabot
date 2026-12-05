@@ -7,11 +7,17 @@ pub mod api;
 mod auth;
 mod connection;
 mod hosts;
+mod hubFiles;
+mod hubForwards;
 mod hubHosts;
 mod hubTerminals;
 mod knownHosts;
 pub mod pty;
 mod ptyChannel;
+#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
+mod remoteExec;
+#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
+mod remoteShell;
 mod screen;
 mod sshConfig;
 pub mod stream;

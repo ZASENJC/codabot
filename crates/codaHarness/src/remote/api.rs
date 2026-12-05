@@ -11,6 +11,16 @@ pub enum AuthKind {
     Password,
 }
 
+/// 新建终端的持久化偏好（`ask` 每次按探针结果弹确认）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PersistencePreference {
+    #[default]
+    Ask,
+    Tmux,
+    Plain,
+}
+
 /// 主机档案（非机密字段）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +38,10 @@ pub struct HostView {
     pub defaultRemoteDir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// 单跳跳板主机。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jumpHostId: Option<String>,
+    pub persistencePreference: PersistencePreference,
 }
 
 /// 新增主机（`secret` 只写，交由 [`super::SecretStore`] 存入钥匙串）。
@@ -45,6 +59,10 @@ pub struct HostInput {
     pub secret: Option<String>,
     #[serde(default)]
     pub defaultRemoteDir: Option<String>,
+    #[serde(default)]
+    pub jumpHostId: Option<String>,
+    #[serde(default)]
+    pub persistencePreference: Option<PersistencePreference>,
 }
 
 /// 修改主机（字段缺省表示保持原值）。
@@ -68,9 +86,15 @@ pub struct HostPatch {
     #[serde(default)]
     pub defaultRemoteDir: Option<String>,
     #[serde(default)]
+    pub jumpHostId: Option<String>,
+    #[serde(default)]
+    pub persistencePreference: Option<PersistencePreference>,
+    #[serde(default)]
     pub clearSecret: bool,
     #[serde(default)]
     pub forgetFingerprint: bool,
+    #[serde(default)]
+    pub clearJumpHost: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +164,9 @@ pub struct ConnectRequest {
     pub attemptId: Option<String>,
     #[serde(default)]
     pub answers: Option<Vec<String>>,
+    /// 已连接时先核实连接仍可用，失效则立即重连。
+    #[serde(default)]
+    pub verify: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -198,6 +225,8 @@ pub enum Persistence {
 pub enum TerminalStatus {
     Starting,
     Running,
+    /// tmux 终端所在连接中断，重连后自动接回同一会话。
+    Reconnecting,
     Ended,
 }
 
@@ -215,6 +244,8 @@ pub struct TerminalView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exitCode: Option<u32>,
     pub createdAt: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessionName: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -230,6 +261,27 @@ pub struct OpenTerminal {
     pub rows: u16,
     #[serde(default)]
     pub title: Option<String>,
+    /// 接入已存在的受管 tmux 会话（须 `persistence: tmux`）。
+    #[serde(default)]
+    pub attachSession: Option<String>,
+}
+
+/// 关闭终端的方式（`DELETE /terminals/:terminalId?mode=`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseMode {
+    /// 断开侧边栏，远端 tmux 会话继续运行（tmux 默认）。
+    Detach,
+    /// 彻底结束远端会话并清理上传目录（普通终端只有此方式）。
+    Kill,
+}
+
+/// tmux 可见屏幕之上的历史（base64，行以 CRLF 结尾）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    pub data: String,
+    pub lines: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -286,6 +338,138 @@ pub struct Subscribe {
     pub sync: bool,
 }
 
+/// 受管 tmux 会话。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TmuxSession {
+    pub name: String,
+    pub createdAt: u64,
+    pub lastActivity: u64,
+    pub attachedClients: u32,
+    pub local: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminalId: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TmuxInfo {
+    pub installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub usable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Terminfo {
+    #[serde(rename = "tmux-256color")]
+    Tmux256,
+    #[serde(rename = "screen-256color")]
+    Screen256,
+}
+
+/// 连接后的只读探针结果。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Probe {
+    pub hostId: String,
+    pub system: String,
+    pub tmux: TmuxInfo,
+    pub terminfo: Terminfo,
+    pub killsUserProcesses: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lingerCommand: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installCommand: Option<String>,
+    pub sessions: Vec<TmuxSession>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UploadBlob {
+    pub name: String,
+    /// base64
+    pub data: String,
+}
+
+/// `POST /terminals/:terminalId/files`
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UploadRequest {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub blobs: Vec<UploadBlob>,
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default)]
+    pub paste: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedFile {
+    pub name: String,
+    pub remotePath: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadResult {
+    pub files: Vec<UploadedFile>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UploadStatus {
+    Running,
+    Done,
+    Failed,
+}
+
+/// 本机正向端口转发（只绑定 `127.0.0.1`）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forward {
+    pub forwardId: String,
+    pub hostId: String,
+    pub remoteHost: String,
+    pub remotePort: u16,
+    pub localPort: u16,
+    pub url: String,
+    pub connections: u32,
+    pub createdAt: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForwardRequest {
+    pub remotePort: u16,
+    #[serde(default)]
+    pub remoteHost: Option<String>,
+    #[serde(default)]
+    pub localPort: Option<u16>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardList {
+    pub forwards: Vec<Forward>,
+}
+
+/// Coda 在远端缓存目录与受管 tmux 的痕迹。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Footprint {
+    pub uploadsBytes: u64,
+    pub uploadsFiles: u64,
+    pub trashBytes: u64,
+    pub managedSessions: u32,
+}
+
 /// `GET /events` 的 NDJSON 事件。
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
@@ -312,6 +496,28 @@ pub enum Event {
     TermState { terminal: TerminalView },
     #[serde(rename = "term.removed", rename_all = "camelCase")]
     TermRemoved { terminalId: String },
+    #[serde(rename = "term.portHint", rename_all = "camelCase")]
+    TermPortHint {
+        terminalId: String,
+        hostId: String,
+        port: u16,
+        text: String,
+    },
+    #[serde(rename = "upload.progress", rename_all = "camelCase")]
+    UploadProgress {
+        terminalId: String,
+        uploadId: String,
+        name: String,
+        sent: u64,
+        total: u64,
+        status: UploadStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    #[serde(rename = "forward.state")]
+    ForwardState { forward: Forward },
+    #[serde(rename = "forward.removed", rename_all = "camelCase")]
+    ForwardRemoved { forwardId: String, hostId: String },
     #[serde(rename = "host.state")]
     HostState { state: HostState },
 }

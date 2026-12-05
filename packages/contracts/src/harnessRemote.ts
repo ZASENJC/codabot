@@ -1,10 +1,14 @@
 // Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，与 `crates/codaHarness/src/remote/api.rs` 逐字段对应。
-// H1a-1 覆盖主机档案、连接认证、普通 PTY 终端与单条多路复用事件流；后续阶段只追加字段与路由（见 docs/harnessRemoteDesign.md）。
+// H1a-1 覆盖主机档案、连接认证、普通 PTY 终端与单条多路复用事件流；H1a-2 追加 tmux 持久会话、单跳跳板、
+// 文件与截图上传、本机端口转发与远端痕迹；后续阶段只追加字段与路由（见 docs/harnessRemoteDesign.md）。
 
 export const harnessRemoteApiBase = "/api/harness/remote";
 
 /** 认证方式：本机 ssh-agent / 本机私钥文件 / 导入钥匙串的私钥 / 密码；keyboard-interactive 在连接时按服务器要求弹窗作答。 */
 export type HarnessRemoteAuthKind = "agent" | "keyFile" | "vaultKey" | "password";
+
+/** 新建终端的持久化偏好：`ask` 每次按探针结果弹确认；`tmux` / `plain` 为「记住此主机的选择」。 */
+export type HarnessRemotePersistencePreference = "ask" | "tmux" | "plain";
 
 /** 主机档案（非机密字段；凭据只在系统钥匙串，绝不回传明文）。 */
 export interface HarnessRemoteHost {
@@ -22,6 +26,9 @@ export interface HarnessRemoteHost {
   defaultRemoteDir?: string;
   /** 已确认的主机公钥，如 `SHA256:...`；未确认时缺省。 */
   fingerprint?: string;
+  /** 单跳 `ProxyJump`：经另一台已保存主机（其自身不得再有跳板）连接。 */
+  jumpHostId?: string;
+  persistencePreference: HarnessRemotePersistencePreference;
 }
 
 /** 新增主机，或 PATCH 时的可选字段。 */
@@ -35,6 +42,8 @@ export interface HarnessRemoteHostInput {
   /** 只写：`vaultKey` 私钥正文 / `keyFile` 口令 / `password` 密码；PATCH 时缺省表示保持原值。 */
   secret?: string;
   defaultRemoteDir?: string;
+  jumpHostId?: string;
+  persistencePreference?: HarnessRemotePersistencePreference;
 }
 
 export interface HarnessRemoteHostPatch extends Partial<HarnessRemoteHostInput> {
@@ -42,6 +51,8 @@ export interface HarnessRemoteHostPatch extends Partial<HarnessRemoteHostInput> 
   clearSecret?: boolean;
   /** 移除已确认的指纹（如 VPS 重装），下次连接重新确认。 */
   forgetFingerprint?: boolean;
+  /** 去掉跳板，改为直连。 */
+  clearJumpHost?: boolean;
 }
 
 export type HarnessRemoteConnectionStatus = "disconnected" | "connecting" | "connected" | "reconnecting" | "failed";
@@ -95,6 +106,11 @@ export interface HarnessRemoteConnectRequest {
   /** keyboard-interactive 续答。 */
   attemptId?: string;
   answers?: string[];
+  /**
+   * 已连接时先以 3 秒 keepalive 核实连接仍然可用；失效则立即断开并按正常流程重连。
+   * 前端在窗口重新可见、系统网络恢复时发送，使休眠或切换网络后秒级恢复。
+   */
+  verify?: boolean;
 }
 
 export interface HarnessRemotePrompt {
@@ -123,10 +139,11 @@ export type HarnessRemoteConnectResult =
 /** 终端启动内容：登录 shell，或在登录 shell 中直接运行远端 CLI（程序退出即终端结束）。 */
 export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex";
 
-/** H1a-1 只有 `plain`；`tmux` 在 H1a-2 加入。 */
+/** `plain`：普通 PTY，断线即结束；`tmux`：受管 `tmux -L coda-harness -f /dev/null` 会话，断线后自动接回。 */
 export type HarnessRemotePersistence = "plain" | "tmux";
 
-export type HarnessRemoteTerminalStatus = "starting" | "running" | "ended";
+/** `reconnecting`：tmux 终端所在连接中断，重连后自动接回同一会话。 */
+export type HarnessRemoteTerminalStatus = "starting" | "running" | "reconnecting" | "ended";
 
 export interface HarnessRemoteTerminal {
   /** 小写十六进制，16 位。 */
@@ -141,6 +158,8 @@ export interface HarnessRemoteTerminal {
   exitCode?: number;
   /** Unix 毫秒。 */
   createdAt: number;
+  /** `tmux` 时的受管会话名（含本机短标识）。 */
+  sessionName?: string;
 }
 
 /** `POST /terminals` */
@@ -152,6 +171,17 @@ export interface HarnessRemoteOpenTerminal {
   cols: number;
   rows: number;
   title?: string;
+  /** 接入已存在的受管 tmux 会话（含其他电脑创建的）；须 `persistence: "tmux"`，此时忽略 `launch` 与 `cwd`。 */
+  attachSession?: string;
+}
+
+/** `DELETE /terminals/:terminalId?mode=`：`detach` 断开侧边栏、远端会话继续（tmux 默认）；`kill` 彻底结束远端会话并清理上传目录（普通终端只有此方式）。 */
+export type HarnessRemoteCloseMode = "detach" | "kill";
+
+/** `GET /terminals/:terminalId/history`：tmux 可见屏幕之上的历史（`capture-pane -e`，至多 50000 行），`data` 为 base64，行以 CRLF 结尾。 */
+export interface HarnessRemoteHistory {
+  data: string;
+  lines: number;
 }
 
 /** `GET /terminals` */
@@ -183,6 +213,101 @@ export interface HarnessRemoteResize {
   rows: number;
 }
 
+/** 受管 tmux 会话（`tmux -L coda-harness list-sessions`）。 */
+export interface HarnessRemoteTmuxSession {
+  name: string;
+  /** Unix 毫秒。 */
+  createdAt: number;
+  lastActivity: number;
+  /** 当前接入的客户端数（含其他电脑）。 */
+  attachedClients: number;
+  /** 会话名中的本机短标识与本机一致。 */
+  local: boolean;
+  /** 本机已有终端接入该会话。 */
+  terminalId?: string;
+  /** 活动窗格当前运行的命令。 */
+  command?: string;
+}
+
+/** `GET /hosts/:hostId/probe`：连接后的只读探针（不写文件、不改配置），供首次持久化确认弹窗使用。 */
+export interface HarnessRemoteProbe {
+  hostId: string;
+  /** `uname -sm`。 */
+  system: string;
+  tmux: {
+    installed: boolean;
+    version?: string;
+    /** 版本满足受管选项要求。 */
+    usable: boolean;
+  };
+  /** 受管会话使用的终端类型（缺 `tmux-256color` 时回退）。 */
+  terminfo: "tmux-256color" | "screen-256color";
+  /** SSH 退出会结束用户进程且未开启 linger：tmux 也无法保活，弹窗说明并给出 `lingerCommand`。 */
+  killsUserProcesses: boolean;
+  lingerCommand?: string;
+  /** 未安装 tmux 时按发行版给出的安装命令（用户可编辑并确认后在可见终端执行）。 */
+  installCommand?: string;
+  sessions: HarnessRemoteTmuxSession[];
+}
+
+/** `POST /terminals/:terminalId/files`：上传到远端并以粘贴方式插入路径（应用开启 bracketed paste 时包裹）。 */
+export interface HarnessRemoteUploadRequest {
+  /** 拖放得到的本机绝对路径（只限普通文件，单个上限 200 MiB）。 */
+  paths?: string[];
+  /** 粘贴的图片等内存内容，`data` 为 base64。 */
+  blobs?: { name: string; data: string }[];
+  /** 按住 Option / Alt：放进终端当前目录作为正式文件（不参与自动清理，仅 tmux 终端）。 */
+  keep?: boolean;
+  /** 上传后把远端路径粘贴进终端，默认 `true`。 */
+  paste?: boolean;
+}
+
+export interface HarnessRemoteUploadedFile {
+  name: string;
+  remotePath: string;
+  size: number;
+}
+
+export interface HarnessRemoteUploadResult {
+  files: HarnessRemoteUploadedFile[];
+}
+
+/** 本机正向端口转发（`-L`，只绑定 `127.0.0.1`）。 */
+export interface HarnessRemoteForward {
+  forwardId: string;
+  hostId: string;
+  remoteHost: string;
+  remotePort: number;
+  localPort: number;
+  /** `http://127.0.0.1:<localPort>/` */
+  url: string;
+  /** 当前经该转发的连接数。 */
+  connections: number;
+  createdAt: number;
+}
+
+/** `POST /hosts/:hostId/forwards` */
+export interface HarnessRemoteForwardRequest {
+  remotePort: number;
+  /** 缺省 `127.0.0.1`（远端回环）。 */
+  remoteHost?: string;
+  /** 缺省优先与远端端口相同，被占用时由系统分配。 */
+  localPort?: number;
+}
+
+/** `GET /hosts/:hostId/forwards` */
+export interface HarnessRemoteForwardList {
+  forwards: HarnessRemoteForward[];
+}
+
+/** `GET /hosts/:hostId/footprint`：Coda 在远端 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/` 与受管 tmux 的痕迹。 */
+export interface HarnessRemoteFootprint {
+  uploadsBytes: number;
+  uploadsFiles: number;
+  trashBytes: number;
+  managedSessions: number;
+}
+
 /** `POST /events/:streamId/subscribe`：订阅终端输出；主机与终端列表事件对所有流广播。 */
 export interface HarnessRemoteSubscribe {
   terminals: string[];
@@ -195,6 +320,8 @@ export interface HarnessRemoteSubscribe {
  * - `term.snapshot`：订阅或背压重同步时先发；`data` 为 base64，写入已 `reset()` 且尺寸为 `cols×rows` 的终端即可还原画面、光标与输入模式；
  * - `term.output`：base64 原始字节，约 16ms 合批；`seq` 为该终端输出字节累计偏移（本事件结束处），用于发现缺口；
  * - `term.state`：终端新建、状态或尺寸变化；`term.removed`：终端已移除；
+ * - `term.portHint`：终端输出出现 `localhost:<port>` / `127.0.0.1:<port>` / `0.0.0.0:<port>`（每终端每端口只提示一次），侧边栏提议转发；
+ * - `upload.progress`：上传进度；`forward.state` / `forward.removed`：端口转发变化；
  * - `host.state`：主机连接状态变化。
  */
 export type HarnessRemoteEvent =
@@ -203,6 +330,10 @@ export type HarnessRemoteEvent =
   | { type: "term.output"; terminalId: string; seq: number; data: string }
   | { type: "term.state"; terminal: HarnessRemoteTerminal }
   | { type: "term.removed"; terminalId: string }
+  | { type: "term.portHint"; terminalId: string; hostId: string; port: number; text: string }
+  | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
+  | { type: "forward.state"; forward: HarnessRemoteForward }
+  | { type: "forward.removed"; forwardId: string; hostId: string }
   | { type: "host.state"; state: HarnessRemoteHostState };
 
 /** 路由错误码（`{ code, data, message }` 信封中的 `code` 字段）。 */
@@ -219,4 +350,11 @@ export type HarnessRemoteErrorCode =
   | "TERMINAL_NOT_FOUND"
   | "TERMINAL_ENDED"
   | "STREAM_NOT_FOUND"
-  | "VAULT_UNAVAILABLE";
+  | "VAULT_UNAVAILABLE"
+  | "JUMP_HOST_INVALID"
+  | "TMUX_UNAVAILABLE"
+  | "SESSION_NOT_FOUND"
+  | "UPLOAD_TOO_LARGE"
+  | "UPLOAD_FAILED"
+  | "FORWARD_FAILED"
+  | "FORWARD_NOT_FOUND";

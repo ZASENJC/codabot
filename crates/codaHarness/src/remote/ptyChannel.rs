@@ -2,6 +2,7 @@
 //! 写入、改尺寸与关闭经 [`PtyControl`]。
 
 use super::api::Launch;
+use super::remoteShell::shellQuote;
 use super::pty::{BoxFuture, PtyControl, PtyEvent, PtyIo, PtySpec};
 use super::transport::ClientHandler;
 use super::RemoteError;
@@ -26,11 +27,6 @@ pub(super) enum OpenFail {
 
 fn failed(message: &str) -> OpenFail {
     OpenFail::Other(RemoteError::new(502, Some("CONNECT_FAILED"), message))
-}
-
-/// 单引号转义：`'` → `'\''`，使任意路径作为单个 shell 词安全传递。
-pub(super) fn shellQuote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// 起始目录的 shell 片段：`~`、`~/x` 依赖远端 `$HOME` 展开，其余整体加引号。
