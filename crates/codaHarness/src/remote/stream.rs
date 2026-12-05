@@ -12,8 +12,6 @@ impl StreamRegistry {
         Self {}
     }
 
-    /// 向所有流广播（`host.state`、`term.state`、`term.removed`）。
-    pub(crate) fn broadcast(&self, event: Event) {
-        todo!("H1a-1 工作包 B")
-    }
+    /// 向所有流广播（`host.state`、`term.state`、`term.removed`）。骨架阶段为空操作，便于连接层先行自测。
+    pub(crate) fn broadcast(&self, event: Event) {}
 }
