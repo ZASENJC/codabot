@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿并落地 Science 前端宿主加载、Bot 工具组/预设与签名打包链路，详见 [`scienceDesign.md`](./scienceDesign.md)；同日完成 Coda for Work 协作空间 W0 立项定稿，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)；2026-12-05 完成 Coda Harness 远程 VPS 侧边栏与双向工作区 H0 立项定稿，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿并落地 Science 前端宿主加载、Bot 工具组/预设与签名打包链路，详见 [`scienceDesign.md`](./scienceDesign.md)；同日完成 Coda for Work 协作空间 W0 立项定稿，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)；2026-12-05 完成 Coda Harness 远程 VPS 侧边栏与双向工作区 H0 立项定稿并于同日完成 H0.1 源码对照修订、H0.2 愿景对齐修订与 H0.3 传输性能修订，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -162,7 +162,7 @@ flowchart TB
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
   - 三种形态：Coda Bot 模块（已完成 M2）、独立 App Coda Harness（共用构建档与 `coda-harness` 底座已在 M6 就绪，产品本身待后续单独立项开发，7.6）、终端 CLI（codacli 终端程序，7.5）。
-  - 远程 VPS 侧边栏与本地双向镜像（H0 已立项，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 与 7.11）：在侧边栏提供纯 Rust SSH 真实 TUI（支持运行远端 Claude Code / Codex 与本地 Harness 真实操控 TUI）、零驱动双向实时本地镜像同步（支持本机快速构建安装测试、拖拽文件与本地 Harness 接力开发）以及严格单向隔离边界（禁止远端触碰本机环境）。
+  - 远程 VPS 侧边栏与本地工作树镜像（H0 已立项、H0.3 已修订，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 与 7.11）：在侧边栏提供纯 Rust SSH 真实 TUI（运行远端 Claude Code / Codex，文件与截图可直接拖入远端 TUI；人机同控：真人直接操作，或经授权交给本地 Harness 接管并随时立即收回，Harness 只经远端 CLI 的原生交互 TUI 操控它，不做无头委派）、零驱动工作树镜像同步（不做 OS 级挂盘；支持本机快速构建安装测试、文件栏拖进拖出与本地 Harness 接力开发）以及严格单向隔离边界（禁止远端触碰本机环境，同步内容在本机执行前经主人确认）。
   - 不进线上 Web（D7，已落实）。
 
 ### 4.5 Coda for Science
@@ -223,7 +223,7 @@ flowchart TB
 | S1 | Coda for Science 首期 MVP（前端宿主、原生后端、9 工具/MCP/审查闭环、绘图隔离与打包发布链路） | S0 完成 | `@coda/science` 前端包、`crates/codaScience` 可选原生后端（`science` feature）、9 个工具（含 `scienceOcrWorkflow`）宿主/MCP 统一注册与 `TurnApproval`/`reviewToolCall()` 审查闭环、绘图环境隔离及 macOS arm64 独立桌面 App 本机共存验证已落地；线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3） |
 | W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
 | W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | **宿主与前端双线落地中**（W1a/W1b 宿主全链路：`files` 改名与启动迁移、52 条 `/api/workspace/*` 路由、`"workspace"` 12 工具组、`workspaceDeployer` 预设、`cfDeployCard.vue`/`openWorkspaceCard.vue` 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 已完成，实机与 CF 真部署待整合并验收） |
-| H0 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项 | 用户拍板 `H-D1`～`H-D12` | **已完成**（2026-12-05，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)），后续按 H1a–H3 推进；见 7.11 |
+| H0 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项 | 用户拍板 `H-D1`～`H-D20`（含同日 H0.1～H0.3 修订） | **已完成**（2026-12-05，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)），后续按 H1a-1 → H1a-2 → H1b → H2a → H2b → H3 推进；见 7.11 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 
@@ -345,11 +345,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### 7.11 H0：Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项摘要
 
-完整立项边界、三层配置与工作区切换逻辑、纯 Rust SSH/`vt100` 双消费架构、零驱动双向同步引擎、工具契约与单向隔离红线唯一以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，摘要如下：
+完整立项边界（含 2026-12-05 H0.1 源码对照修订、H0.2 愿景对齐修订与 H0.3 传输性能修订）、三层配置与工作区切换逻辑、SSH 与终端管线、原生 TUI 操控、工作树镜像引擎、工具契约与单向隔离红线唯一以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，摘要如下：
 
-1. **核心定位与平台边界（`H-D1`～`H-D4`）**：仅桌面端（Coda Bot 的 Harness 模块与独立 `Coda Harness` App 共用，重点保障 macOS arm64 与 Windows x64 零驱动开箱即用，不进线上 Web 与移动端）。在 `crates/codaHarness` 构建纯 Rust SSH 多路复用栈（`russh` + `russh-sftp` + `vt100` + `notify`，走 `ring` 加密路线），以「单 PTY 双消费」同时驱动前端侧边栏 `xterm.js` 真实 TUI 与本地 Harness 对真实 TUI 的读屏、粘贴输入与按键操控（带真人敲键自动让权防撞）；持久化采用独立 socket `tmux -L coda-harness`，首次配置或安装前必须弹窗经用户确认。
-2. **本地双向实时镜像与优雅切换（`H-D5`～`H-D9`）**：主力以零驱动双向实时本地镜像同步替代强制内核挂盘，使 macOS/Windows 本机以 SSD 原生速度执行构建、安装、临时测试、拖文件及本地 Harness 接力开发（补充侧边栏 SFTP 拖拽文件栏，OS 挂盘留作 H3 按需增强）；同步提供「跟随 `.gitignore`（默认，源码共享、各端保留本机 `node_modules/` 与 `target/` 实现跨 OS 同工作区共存）」「全量直同步」「自定义规则」三档模式加突发熔断弹窗。VPS 档案与同步元数据统一落本机 `<data>/harness/`（凭据全入系统钥匙串），开启同步支持「独立本地目录（方式 A）」与「绑定当前已打开工作区（方式 B，双边差异强制三选一）」；同步目录统一纳管进顶栏工程下拉框并支持首页空态直连，右侧 SSH 连接池应用级常驻，切换左侧工作区不断线。
-3. **严格单向隔离与宿主边界（`H-D10`～`H-D12`）**：允许本地 Harness 同时操控本机与远端，物理与协议层彻底禁止远端触碰本机（禁 `-A`/`-R`/X11、禁 OSC 52 读剪贴板、同步层硬隔离 `.git/hooks/*`、高危 `.git/config`、目录外 symlink、`.coda/` 与锁文件）；终端流式下行遵守 `codaCore::gateway` 禁升级铁律采用本机回环 SSE + `POST`；7 个 `harnessRemote` 原生工具全部经 `reviewToolCall()` 审查，且全部 `/api/harness/remote/*` 路由仅限本机桌面主人（`localOwner && localClient`）调用。
+1. **平台、SSH、终端与传输（`H-D1`～`H-D4`、`H-D11`、`H-D17`、`H-D20`）**：仅桌面端（Coda Bot 的 Harness 模块与独立 `Coda Harness` App 共用，重点保障 macOS arm64 与 Windows x64 零驱动开箱即用，不进线上 Web 与移动端）。`crates/codaHarness` 以 `russh`（关闭默认 `aws-lc-rs`、显式启用 `ring`）+ `russh-sftp` 构建单连接多路复用栈，认证支持本机 ssh-agent（只认证不转发）并可导入 `~/.ssh/config`；`PtyHub` 是唯一终端应答者，前端每页只开一条多路复用事件流（回环网关为 HTTP/1.1）。持久化采用 `tmux -L coda-harness -f /dev/null`（`prefix None`、`mouse off`，不读不改 `~/.tmux.conf`），首次配置或安装前弹窗确认；`-L` 仅本机回环并可对 `localhost:<port>` 自动提议转发。终端与传输共用一条连接：开启 `nodelay`，按 OpenSSH `MaxSessions` 管理会话通道配额（终端优先），上传并发用满服务端窗口、下载与大文件多通道并行，增量改动超过阈值改走 `tar` + `zstd` 打包流，终端有输入时批量传输自动降档，可按主机限速。
+2. **原生 TUI 操控、人机同控与文件拖入（`H-D13`、`H-D14`、`H-D18`）**：本地 Harness 只经远端 CLI Agent 的原生交互 TUI 操控它，不使用 `-p`、`exec --json` 等无头委派；参照 Magpie（`yetone/magpie`）的 `tuidrive` / `claudetui` 以 Rust 重写 CLI 适配器（就绪与对话框判定、清洗后分段粘贴、回显确认、回车重试至会话记录出现、从会话记录读回答），信任、登录、权限类对话框只由真人或主人授权卡作答。每个终端默认「我控制」，Harness 单次发送须逐次弹授权卡；经授权卡交给 Harness 接管或开新会话后可连续操作，真人按任意键或点「收回」立即收回控制权且不中断远端正在运行的任务，接管随发起回合结束自动交还。拖入的任意文件或粘贴的截图经 SFTP 上传到远端 `~/.cache/coda-harness/uploads/` 后粘贴路径，按「CLI 已读入会话即删 → 会话结束即删（tmux 钩子远端兜底）→ 孤儿与超期清扫」三级自动清理。
+3. **工作树镜像、拖出与本地构建（`H-D5`～`H-D9`、`H-D15`、`H-D16`、`H-D19`）**：零驱动工作树镜像（不做任何 OS 级挂盘），`.git/` 两端独立、永不同步（历史经 `git bundle` 回流）；H2a 先交付远端 → 本机单向镜像加显式推回，H2b 再开放实时双向与单写者令牌、基准内容三方自动合并与可选会话级远端助手。三档过滤（默认跟随 `.gitignore`）两端规则对称，新增、删除与分支切换均可熔断暂停，覆盖与删除先入回收目录，冲突副本不进工作树，不跨端传播 mtime。主机档案与同步元数据存本机 `<data>/harness/`（凭据只进钥匙串），同一目录的同步绑定经跨 App 绑定锁互斥；落点支持方式 A / B，镜像目录纳入顶栏工程下拉框，SSH 连接池应用级常驻。SFTP 文件栏可浏览整台 VPS，支持拖进上传与经本机拖拽缓存拖出到桌面；每个镜像可保存本地构建命令，「同步并在本地构建」先拉齐再交由左侧 Harness 在本机执行。
+4. **单向隔离与宿主边界（`H-D10`、`H-D12`）**：不实现并显式拒绝 `-A` / `-R` / X11 通道，OSC 52 读永久禁用、写默认禁用；同步过来的可执行配置与 Agent 指令文件进入待审，本地构建、执行与指令加载前经主人确认；回合污点护栏与外传闸门（阻止被诱导把镜像目录以外的本机内容发往远端）默认开启。10 个 `harnessRemote` 工具以折叠组按需展开、全部经 `reviewToolCall()` 审查，只对本机桌面主人开放、不进对外 MCP（`AGENTS.md` 已登记例外）；`/api/harness/remote` 列入 `relayLocalOnly` 与 `pairedLocalOnly`，路由（含 GET 与事件流）要求严格本机守卫。
 
 ## 8. 已定决策
 

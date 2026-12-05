@@ -34,6 +34,6 @@
 ## 相关规范
 
 - [产品系列与模块架构](../../docs/productFamily.md)
-- [Harness 远程 VPS 侧边栏与双向镜像立项设计（H0 规划中）](../../docs/harnessRemoteDesign.md)
+- [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3 规划中）](../../docs/harnessRemoteDesign.md)
 - [仓库模块边界](../../AGENTS.md#模块边界)
 - [Work 工作台说明](../workbench/readme.md)
