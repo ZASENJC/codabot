@@ -7,7 +7,7 @@
 - 默认 feature 为 `default = ["bot", "work", "harness", "science"]`（供 Coda Bot 桌面全能力使用，保持全部路由与 `packages/contracts/frontendApi.json` 一致）。
 - `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）、Bot 定时调度挂载，以及内置个人伴侣与社交连接器（`fishPet`、`mailbox`、`qqOfficial`）和 `BackgroundPlugins` 后台协调器。
 - `work = ["dep:coda-work"]`：链接 `coda-work`，控制 `/api/workbench/*`、52 条 `/api/workspace/*`（`src/routes/workspaceCollab/`）、`/api/nodes/*`、`/api/ext/*`、`/api/agents/*`、`/a2a/*`、`/api/workspaces/projects/{list,save}` 及原生内置协作空间工具组 `"workspace"`（`src/builtinTools/workspace.rs`、`src/workspaceCollab/`）。
-- `harness = ["dep:coda-harness"]`：链接 `coda-harness`，控制 `/api/harness/*` 与 `coda_harness::validateCodingDirectory`。
+- `harness = ["dep:coda-harness", "coda-core/harnessSsh"]`：链接 `coda-harness`，控制 `/api/harness/*`、`/api/harness/remote/*`（远程 VPS 主机、终端与事件流，`src/routes/harnessRemote/`）与 `coda_harness::validateCodingDirectory`，并启用 `coda-core` 的 Harness SSH 钥匙串作用域；Android 与移动端不启用该 feature，移动端宿主不创建、也不关闭远程中枢。
 - `science = ["dep:coda-science"]`：链接 `coda-science`，控制 `/api/science/*`（含 4 条签名包管理路由与 49 条科研工作区业务路由，共 53 条前端登记路由；含 `routes/science/manuscript.rs` 复用 `coda_science::manuscriptFormat` 与 `docExtract` 实现 36 种格式分层直编/兼容预览、`.coda/science/backups/` 首写备份、`upgradeDocx` 升级、`applyTrackChanges` 原生修订写回与 8 种导出）及 Coda for Science 三态门控（未启用时 `DesktopHost::science()` 固定返回 `ScienceState::Missing`）。
 
 ## 模块分区
@@ -27,6 +27,8 @@
 ## 路由与编译期内嵌要点
 
 - **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`，统一借助 `coda_core::path` 规范化并兼容 WSL UNC）、`routes/files/fsPath.rs` 及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。
+- **远程 VPS 路由（`/api/harness/remote/*`，14 条，仅 `harness` feature）**：`src/routes/harnessRemote/mod.rs` 的 `Op::lookup` 只在 `coda_harness::isHarnessRoutePath` 判定为 Harness 路径时匹配，未编入 `harness` 的构建不编译该模块，该前缀与其他未知路径同样落入未接管分支。路由先过 `devicePolicy`（`/api/harness/remote` 已列入 `relayLocalOnly` 与 `pairedLocalOnly`），再过 `guard::strictLocal`（要求 `RequestSource::Local` 且 `appPage && desktop && localClient && localOwner`，GET 与事件流同样适用，不复用对非本机来源放行的 `localClient`）；正文反序列化为 `coda_harness::remote::api` 类型，非空正文须为 `application/json`，普通请求上限 64 KiB、终端输入上限 1.5 MiB，解析错误不回显 serde 文本；`RemoteError` 映射为 `{ code, data: { code }, message }` 信封并带原 HTTP 状态；`GET /events` 以 `events::pipe`（`StreamKind::Persistent` 心跳与响应头）输出 `RemoteHub::openStream` 的 NDJSON，响应体被丢弃时调用 `closeStream`。`Control` 在首次使用时创建 `RemoteHub`（目录 `<data>/harness/`），桌面停服路径经 `Control::shutdownHarness()` 关闭全部终端与 SSH 连接。
+- **Harness SSH 凭据（`SecretStore`）**：`routes/harnessRemote/secrets.rs` 的 `VaultSecrets` 以 `Control::vaultProfile()` 为作用域，经 `coda_core::credentials::Vault::harnessSsh` 的分片存储（单条上限 16 KiB）保存私钥正文、密码与口令，磁盘只见 43 字符随机句柄；钥匙串不可用时返回 `503 VAULT_UNAVAILABLE`，绝不降级为明文。
 - **构建期内嵌（`build.rs`）**：严禁新增 `Command::new("bun")` 调用；`build.rs` 已完全去 Bun 化，统一通过 `coda-bundler`（`oxc`）编译期转译内嵌脚本并校验读取静态 `.json` 真相源（`canvasOperations.json`、`mediaSchemas.json` 位于 `crates/codaRuntime/data/`），完整映射见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)，修改任一内嵌源后必须重编本 crate。
 
 ## 常用命令

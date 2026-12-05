@@ -23,27 +23,33 @@ const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob w
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
-    feature = "lanTls"
+    feature = "lanTls",
+    feature = "harnessSsh"
 ))]
 const maxChunkParts: u8 = 8;
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
-    feature = "lanTls"
+    feature = "lanTls",
+    feature = "harnessSsh"
 ))]
 const chunkPayloadLimit: usize = 2048;
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
-    feature = "lanTls"
+    feature = "lanTls",
+    feature = "harnessSsh"
 ))]
 const chunkedSecretLimit: usize = 16384; // 8 * 2048 B
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
-    feature = "lanTls"
+    feature = "lanTls",
+    feature = "harnessSsh"
 ))]
 const chunkedManifestMagic: &[u8; 16] = b"\x00CODA_CHUNKED_V1";
+#[cfg(feature = "harnessSsh")]
+const harnessSshBinding: &str = "harnessSsh";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
 
@@ -238,7 +244,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn a2a(profile: &str, name: &str) -> Result<Self, VaultError> {
         Ok(Self {
@@ -249,7 +256,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn bindA2aSecret(
         &self,
@@ -262,7 +270,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn hasA2aSecret(
         &self,
@@ -279,7 +288,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn verifyA2aSecret(
         &self,
@@ -306,7 +316,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn loadA2aSecret(
         &self,
@@ -321,9 +332,37 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub fn removeA2aSecret(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.removeChunked(handle)
+    }
+    /// Harness 远程 SSH 凭据（导入私钥正文、登录密码、密钥口令）专用作用域。
+    #[cfg(feature = "harnessSsh")]
+    pub fn harnessSsh(profile: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["harnessSsh", profile])?,
+        })
+    }
+    /// 存入一条 SSH 凭据（透明分片，上限 16 KiB），返回 43 字符随机句柄；明文只存于系统钥匙串。
+    #[cfg(feature = "harnessSsh")]
+    pub fn bindHarnessSecret(&self, secret: &str) -> Result<CredentialHandle, VaultError> {
+        self.bindRecordChunked(harnessSshBinding, secret)
+    }
+    /// 仅在 Rust 进程内短暂解封 SSH 凭据用于认证，严禁写入日志或回传前端。
+    #[cfg(feature = "harnessSsh")]
+    pub fn loadHarnessSecret(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.loadChunked(handle, harnessSshBinding)?;
+        let text = String::from_utf8(raw.to_vec()).map_err(|_| VaultError::Unavailable)?;
+        Ok(Zeroizing::new(text))
+    }
+    /// 删除 SSH 凭据句柄及其分片。
+    #[cfg(feature = "harnessSsh")]
+    pub fn removeHarnessSecret(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         self.removeChunked(handle)
     }
     fn entry(&self, handle: &CredentialHandle) -> Result<Entry, VaultError> {
@@ -600,7 +639,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     fn entryPart(&self, handle: &CredentialHandle, index: u8) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
@@ -613,7 +653,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) fn bindRecordChunked(
         &self,
@@ -679,7 +720,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) fn loadChunked(
         &self,
@@ -729,7 +771,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) fn authorizeRecordChunked(
         &self,
@@ -741,7 +784,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         let mut firstErr: Option<VaultError> = None;
@@ -786,7 +830,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) async fn bindRecordChunkedAsync(
         &self,
@@ -805,7 +850,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) async fn loadChunkedAsync(
         &self,
@@ -824,7 +870,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) async fn authorizeRecordChunkedAsync(
         &self,
@@ -843,7 +890,8 @@ impl Vault {
     #[cfg(any(
         feature = "offlineProviders",
         feature = "desktopAccount",
-        feature = "lanTls"
+        feature = "lanTls",
+        feature = "harnessSsh"
     ))]
     pub(crate) async fn removeChunkedAsync(
         &self,

@@ -32,6 +32,8 @@ pub(crate) mod usage;
 pub(crate) mod workbench;
 #[cfg(feature = "work")]
 mod workspaceCollab;
+#[cfg(feature = "harness")]
+mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
 mod settings;
@@ -220,6 +222,9 @@ pub struct Control {
     workbench: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "harness")]
     harness: Arc<workbench::ModuleBundleManager>,
+    /// 远程 VPS 中枢：首次使用时创建（钥匙串 profile 由启动期注入），应用退出时由 `shutdownHarness` 关闭。
+    #[cfg(feature = "harness")]
+    harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
@@ -295,6 +300,8 @@ impl Control {
             workbench: Default::default(),
             #[cfg(feature = "harness")]
             harness: Default::default(),
+            #[cfg(feature = "harness")]
+            harnessRemote: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             science: Default::default(),
             #[cfg(feature = "science")]
@@ -326,6 +333,26 @@ impl Control {
     pub fn shutdownA2a(&self) {
         #[cfg(feature = "work")]
         self.a2aServer.shutdown();
+    }
+
+    /// 优雅关闭远程 VPS 的全部终端与 SSH 连接；未启用 Harness 或中枢尚未创建时无事可做。
+    pub async fn shutdownHarness(&self) {
+        #[cfg(feature = "harness")]
+        if let Some(hub) = self.harnessRemote.get() {
+            hub.shutdown().await;
+        }
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessHub(&self) -> Arc<coda_harness::remote::RemoteHub> {
+        self.harnessRemote
+            .get_or_init(|| {
+                coda_harness::remote::RemoteHub::new(
+                    self.data.join("harness"),
+                    Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
+                )
+            })
+            .clone()
     }
 
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
@@ -573,6 +600,9 @@ enum Route {
     Browser(browser::Op),
     /// N4-H1 / N2-E：插件、节点与扩展管理路由（桌面缺省启用）。
     Plugins(plugins::Op),
+    /// H1a-1：Harness 远程 VPS 主机、终端与事件流（仅 `harness` feature，仅本机桌面主人）。
+    #[cfg(feature = "harness")]
+    HarnessRemote(harnessRemote::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
     /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
@@ -685,6 +715,10 @@ impl Route {
                     if let Some(op) = browser::Op::lookup(method, other) {
                         return Some(Self::Browser(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessRemote::Op::lookup(method, other) {
+                        return Some(Self::HarnessRemote(op));
+                    }
                     if let Some(op) = plugins::Op::lookup(method, other) {
                         return Some(Self::Plugins(op));
                     }
@@ -722,6 +756,11 @@ impl Route {
         }
         #[cfg(feature = "bot")]
         if matches!(self, Self::Bot(_)) {
+            return false;
+        }
+        // 远程 VPS 路由在自己的处理函数里用更严的守卫，不走 `run` 的桌面分支。
+        #[cfg(feature = "harness")]
+        if matches!(self, Self::HarnessRemote(_)) {
             return false;
         }
         !matches!(
@@ -771,6 +810,8 @@ impl Route {
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
+            #[cfg(feature = "harness")]
+            Self::HarnessRemote(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
@@ -955,6 +996,11 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Plugins(op) => self
                 .pluginsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(op) => self
+                .harnessRemoteRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             Route::Agent(op) => self
@@ -1237,6 +1283,23 @@ impl ControlRoutes {
         plugins::handle(op, &self.control, caller, parts, body).await
     }
 
+    #[cfg(feature = "harness")]
+    async fn harnessRemoteRoute(
+        &self,
+        op: harnessRemote::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        harnessRemote::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn agentRoute(
         &self,
         op: agent::Op,
@@ -1350,6 +1413,8 @@ impl ControlRoutes {
             | Route::Plugins(_)
             | Route::Agent(_)
             | Route::Connection(_) => Err(unavailable()),
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(_) => Err(unavailable()),
         }
     }
 }

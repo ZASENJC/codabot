@@ -9,7 +9,7 @@ license.workspace = true
 default = ["bot", "work", "harness", "science"]
 bot = []
 work = ["dep:coda-work"]
-harness = ["dep:coda-harness"]
+harness = ["dep:coda-harness", "coda-core/harnessSsh"]
 science = ["dep:coda-science"]
 
 [build-dependencies]

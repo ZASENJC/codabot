@@ -8,6 +8,7 @@ license.workspace = true
 [features]
 credentials = ["dep:apple-native-keyring-store", "dep:keyring", "dep:keyring-core", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]
 desktopAccount = ["credentials", "model", "oidc", "dep:axum", "dep:bytes", "dep:futures-util", "dep:hyper", "dep:hyper-util", "dep:reqwest", "dep:rustls", "dep:rustls-pki-types", "dep:rustls-webpki", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "dep:tokio-util", "dep:uuid", "dep:zeroize"]
+harnessSsh = ["credentials"]
 gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio"]
 lanTls = ["credentials", "dep:axum", "dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:rcgen", "dep:rustls", "dep:rustls-pki-types", "dep:rustls-webpki", "dep:time", "dep:tokio", "dep:tokio-rustls", "dep:uuid", "dep:zeroize"]
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]

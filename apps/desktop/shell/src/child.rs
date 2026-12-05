@@ -88,6 +88,7 @@ impl Backend {
                     scheduler.stop();
                 }
                 native.control.control().shutdownA2a();
+                runtime.block_on(native.control.control().shutdownHarness());
                 if let Err(err) = runtime.block_on(native.routes.shutdown()) {
                     shutdownErr = Some(io::Error::other(err.message));
                 }
