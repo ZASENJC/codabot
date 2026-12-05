@@ -1,86 +1,109 @@
-//! 工作树镜像同步（设计 §3.1～§3.3、§6）：绑定管理、预检、状态、暂停与恢复、同步屏障、熔断与冲突处理、待审、回收目录与历史回流。
-//! H2a 地基：方法签名已定，实现由同步引擎工作包补齐。
+//! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、暂停与恢复、同步屏障、
+//! 熔断与冲突处理、待审、回收目录与历史回流。引擎在 `sync/` 下，此处只做参数校验与转发。
 
-use super::hubBrowse::notImplemented;
+use super::sync::{handoff, history, preflight, resolve};
 use super::syncApi::{
-    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncDiff, SyncDiffRequest, SyncHandoffRequest, SyncHandoffResult,
-    SyncHistoryRequest, SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest,
-    SyncRestoreRequest, SyncRestoreResult, SyncStatus, SyncTrashBatch,
+    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
+    SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
+    SyncTrashBatch,
 };
 use super::{RemoteError, RemoteHub};
+use std::sync::Arc;
 
-#[allow(unused_variables)] // H2a 地基：同步引擎工作包实现后移除
 impl RemoteHub {
+    fn arcSelf(&self) -> Result<Arc<RemoteHub>, RemoteError> {
+        self.sync.weak.get().and_then(|w| w.upgrade()).ok_or_else(|| RemoteError::new(503, None, "同步引擎尚未就绪"))
+    }
+
     pub async fn listBindings(&self) -> Result<Vec<SyncStatus>, RemoteError> {
-        Ok(Vec::new())
+        Ok(self.bindingList().await)
     }
 
     pub async fn preflight(&self, request: SyncPreflightRequest) -> Result<SyncPreflight, RemoteError> {
-        Err(notImplemented())
+        preflight::preflight(self, request).await
     }
 
     pub async fn createBinding(&self, input: SyncBindingInput) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        self.arcSelf()?.createBindingImpl(input).await
     }
 
     pub async fn bindingStatus(&self, bindingId: &str) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        self.bindingStatusOf(bindingId).await
     }
 
     pub async fn updateBinding(&self, bindingId: &str, patch: SyncBindingPatch) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        self.arcSelf()?.updateBindingImpl(bindingId, patch).await
     }
 
     /// 删除绑定只停止同步并释放绑定锁，从不删除任一端的文件。
     pub async fn deleteBinding(&self, bindingId: &str) -> Result<(), RemoteError> {
-        Err(notImplemented())
+        self.deleteBindingImpl(bindingId).await
     }
 
     pub async fn pauseBinding(&self, bindingId: &str) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        self.pauseBindingImpl(bindingId).await
     }
 
     pub async fn resumeBinding(&self, bindingId: &str) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        self.arcSelf()?.resumeBindingImpl(bindingId).await
     }
 
     pub async fn handoff(&self, bindingId: &str, request: SyncHandoffRequest) -> Result<SyncHandoffResult, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        if self.connections.epoch(&rt.binding().hostId).is_none() {
+            return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
+        }
+        handoff::handoff(&self.arcSelf()?, &rt, request).await
     }
 
     pub async fn resolvePause(&self, bindingId: &str, request: SyncResolvePauseRequest) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        resolve::resolvePause(self, &rt, request).await?;
+        Ok(rt.snapshot())
     }
 
     pub async fn resolveConflict(&self, bindingId: &str, request: SyncResolveConflictRequest) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        resolve::resolveConflict(&self.arcSelf()?, &rt, request).await?;
+        Ok(rt.snapshot())
     }
 
     pub async fn approveReview(&self, bindingId: &str, request: SyncApproveRequest) -> Result<SyncStatus, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        resolve::approve(&rt, request)?;
+        Ok(rt.snapshot())
     }
 
     pub async fn restoreTrash(&self, bindingId: &str, request: SyncRestoreRequest) -> Result<SyncRestoreResult, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        Ok(SyncRestoreResult { restored: resolve::restoreTrash(self, &rt, &request.batchId).await? })
     }
 
     pub async fn listConflicts(&self, bindingId: &str) -> Result<Vec<SyncConflict>, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        Ok(handoff::listConflicts(&rt))
     }
 
     pub async fn listTrash(&self, bindingId: &str) -> Result<Vec<SyncTrashBatch>, RemoteError> {
-        Err(notImplemented())
+        resolve::listTrash(self, &self.runtimeFor(bindingId)?).await
     }
 
     pub async fn pendingChanges(&self, bindingId: &str) -> Result<SyncPending, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        Ok(resolve::pending(&rt))
     }
 
     pub async fn syncDiff(&self, bindingId: &str, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
-        Err(notImplemented())
+        resolve::diff(self, &self.runtimeFor(bindingId)?, request).await
     }
 
     pub async fn historyPull(&self, bindingId: &str, request: SyncHistoryRequest) -> Result<SyncHistoryResult, RemoteError> {
-        Err(notImplemented())
+        let rt = self.runtimeFor(bindingId)?;
+        let hub = self.arcSelf()?;
+        let _op = rt.op.lock().await;
+        match request.direction {
+            SyncDirection::Pull => history::historyPull(&hub, &rt).await,
+            SyncDirection::Push => history::historyPush(&hub, &rt).await,
+        }
     }
 }

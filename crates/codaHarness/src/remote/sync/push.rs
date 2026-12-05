@@ -1,0 +1,321 @@
+//! 推回传输（设计 §6.5、§6.6、§6.12）：本机待推回改动先送到远端缓存目录的暂存区，再由一条提交脚本逐个改名就位；
+//! 被覆盖或删除的远端旧版本先移入远端回收目录 `<cacheRoot>/trash/<bindingId>/<日期>/<批次>/`。
+//! 小批量走 SFTP 流水线，大批量走本机打包的 `tar` 流（远端解包到暂存区，不直接写工作树）。
+
+use super::super::execStream::{StreamClass, StreamItem};
+use super::super::remoteShell::{cacheRootExpr, shellQuote};
+use super::super::sftp::{Governor, Piece, writeFile};
+use super::super::syncApi::SyncTrashReason;
+use super::super::{RemoteError, RemoteHub};
+use super::model::{Entry, EntryKind, dateDir, nowMs};
+use super::pack::{Compression, Progress, chooseCompression, smallBytes, smallFiles};
+use super::remoteScan::runSh;
+use super::remoteWatch::Tools;
+use super::trash::reasonText;
+use bytes::Bytes;
+use russh_sftp::protocol::OpenFlags;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const segmentRawBytes: u64 = 8 << 20;
+const commitChunk: usize = 400;
+
+#[derive(Clone)]
+pub(crate) struct PushItem {
+    pub rel: String,
+    pub entry: Entry,
+    /// 远端目标应有的可执行位（来自本机或 `state.db`）。
+    pub exec: bool,
+}
+
+pub(crate) struct PushEnv<'a> {
+    pub hub: &'a RemoteHub,
+    pub hostId: &'a str,
+    pub root: &'a str,
+    pub localRoot: PathBuf,
+    pub bindingId: &'a str,
+    pub tools: Tools,
+    pub progress: &'a Progress,
+    pub reason: SyncTrashReason,
+}
+
+fn stageExpr(bindingId: &str, batch: &str) -> String {
+    format!("\"{cacheRootExpr}/sync/{bindingId}/stage/{batch}\"")
+}
+
+fn trashExpr(bindingId: &str, batch: &str) -> String {
+    format!("\"{cacheRootExpr}/trash/{bindingId}/{}/{batch}\"", dateDir(nowMs()))
+}
+
+/// 推送文件与删除；返回本批的远端回收批次号。
+pub(crate) async fn pushItems(env: &PushEnv<'_>, files: Vec<PushItem>, deletes: Vec<String>) -> Result<String, RemoteError> {
+    let batch = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    let stage = stageExpr(env.bindingId, &batch);
+    let (links, regular): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.entry.kind == EntryKind::Link);
+    if !regular.is_empty() {
+        prepareStage(env, &stage, &regular).await?;
+        let total: u64 = regular.iter().map(|f| f.entry.size).sum();
+        if regular.len() <= smallFiles && total <= smallBytes {
+            uploadSftp(env, &batch, &regular).await?;
+        } else {
+            uploadPack(env, &stage, regular.clone()).await?;
+        }
+    }
+    commit(env, &batch, &stage, &files, &links, &deletes).await?;
+    let _ = runSh(env.hub, env.hostId, &format!("rm -rf -- {stage}\nexit 0\n"), None, Duration::from_secs(60)).await;
+    Ok(batch)
+}
+
+async fn prepareStage(env: &PushEnv<'_>, stage: &str, files: &[PushItem]) -> Result<(), RemoteError> {
+    let mut dirs = BTreeSet::new();
+    for f in files {
+        if let Some((dir, _)) = f.rel.rsplit_once('/') {
+            dirs.insert(dir.to_owned());
+        }
+    }
+    let mut list = Vec::new();
+    for d in dirs {
+        list.extend_from_slice(d.as_bytes());
+        list.push(0);
+    }
+    let script = format!("S={stage}\nmkdir -p \"$S\" || exit 1\ncd \"$S\" || exit 1\nxargs -0 -r mkdir -p --\nexit 0\n");
+    runSh(env.hub, env.hostId, &script, Some(list), Duration::from_secs(60)).await.map(|_| ())
+}
+
+async fn stageAbsolute(env: &PushEnv<'_>, batch: &str) -> Result<String, RemoteError> {
+    let root = super::super::sweep::resolveRoot(env.hub, env.hostId).await?;
+    Ok(format!("{root}/sync/{}/stage/{batch}", env.bindingId))
+}
+
+async fn uploadSftp(env: &PushEnv<'_>, batch: &str, files: &[PushItem]) -> Result<(), RemoteError> {
+    let link = env.hub.sftpLink(env.hostId).await?;
+    let stage = stageAbsolute(env, batch).await?;
+    let gate = Arc::new(tokio::sync::Semaphore::new(32));
+    let foreground = Arc::new(std::sync::atomic::AtomicBool::new(env.hub.humanActive(env.hostId)));
+    let mut set = tokio::task::JoinSet::new();
+    for f in files {
+        let (link, gate) = (link.clone(), gate.clone());
+        let local = env.localRoot.join(&f.rel);
+        let path = format!("{stage}/{}", f.rel);
+        let foreground = foreground.clone();
+        let progress = f.entry.size;
+        set.spawn(async move {
+            let _p = gate.acquire_owned().await;
+            let data = tokio::task::spawn_blocking(move || std::fs::read(local)).await.map_err(|_| RemoteError::bad("读取本机文件失败"))?.map_err(|_| RemoteError::bad("读取本机文件失败"))?;
+            let (tx, mut rx) = mpsc::channel(2);
+            let sha = super::localScan::sha256Bytes(&data);
+            let size = data.len() as u64;
+            tx.send(Piece::Data(Bytes::from(data))).await.ok();
+            tx.send(Piece::End { sha, size }).await.ok();
+            let mut governor = Governor::new(move || foreground.load(Ordering::Relaxed));
+            writeFile(&link, &path, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE, Some(0o644), &mut rx, &mut governor, |_| {}).await?;
+            Ok::<u64, RemoteError>(progress)
+        });
+    }
+    let mut failure = None;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(n)) => {
+                env.progress.doneBytes.fetch_add(n, Ordering::Relaxed);
+            }
+            Ok(Err(e)) => failure = Some(e),
+            Err(_) => failure = Some(RemoteError::new(500, None, "上传任务异常")),
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+struct ChanWriter(mpsc::Sender<Bytes>);
+
+impl Write for ChanWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.blocking_send(Bytes::copy_from_slice(buf)).map_err(|_| std::io::Error::other("通道已关闭"))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn buildTar(localRoot: PathBuf, files: Vec<PushItem>, comp: Compression, tx: mpsc::Sender<Bytes>) -> std::io::Result<()> {
+    let sink = std::io::BufWriter::with_capacity(64 * 1024, ChanWriter(tx));
+    match comp {
+        Compression::Zstd => {
+            let enc = zstd::stream::write::Encoder::new(sink, 3)?;
+            let mut builder = tar::Builder::new(enc);
+            appendAll(&mut builder, &localRoot, &files)?;
+            builder.into_inner()?.finish()?.flush()
+        }
+        Compression::Gzip => {
+            let enc = flate2::write::GzEncoder::new(sink, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+            appendAll(&mut builder, &localRoot, &files)?;
+            builder.into_inner()?.finish()?.flush()
+        }
+        Compression::None => {
+            let mut builder = tar::Builder::new(sink);
+            appendAll(&mut builder, &localRoot, &files)?;
+            builder.into_inner()?.flush()
+        }
+    }
+}
+
+fn appendAll<W: Write>(builder: &mut tar::Builder<W>, root: &std::path::Path, files: &[PushItem]) -> std::io::Result<()> {
+    // 不跟随符号链接：扫描后被换成链接的路径只按链接本身打包，绝不把同步根外的文件内容带到远端
+    builder.follow_symlinks(false);
+    for f in files {
+        builder.append_path_with_name(root.join(&f.rel), &f.rel)?;
+    }
+    Ok(())
+}
+
+fn segments(files: Vec<PushItem>) -> Vec<Vec<PushItem>> {
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    let mut bytes = 0u64;
+    for f in files {
+        if !cur.is_empty() && bytes + f.entry.size > segmentRawBytes {
+            out.push(std::mem::take(&mut cur));
+            bytes = 0;
+        }
+        bytes += f.entry.size;
+        cur.push(f);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+async fn uploadPack(env: &PushEnv<'_>, stage: &str, files: Vec<PushItem>) -> Result<(), RemoteError> {
+    let comp = chooseCompression(&env.tools);
+    let decode = match comp {
+        Compression::Zstd => "zstd -d -q -c | ",
+        Compression::Gzip => "gzip -d -c | ",
+        Compression::None => "",
+    };
+    for segment in segments(files) {
+        let started = std::time::Instant::now();
+        while env.hub.humanActive(env.hostId) && started.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let size: u64 = segment.iter().map(|f| f.entry.size).sum();
+        let script = format!("cd {stage} || exit 3\n{decode}tar -x --no-same-owner --no-same-permissions -f -\n");
+        let mut stream = env.hub.connections.openStream(env.hostId, &script, StreamClass::Bulk, Duration::from_secs(30)).await?;
+        let input = stream.input();
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let (root, seg) = (env.localRoot.clone(), segment);
+        let builder = tokio::task::spawn_blocking(move || buildTar(root, seg, comp, tx));
+        let pump = tokio::spawn(async move {
+            while let Some(chunk) = rx.recv().await {
+                if input.write(chunk).await.is_err() {
+                    return;
+                }
+            }
+            input.finish().await;
+        });
+        let mut exit = None;
+        while let Some(item) = stream.items.recv().await {
+            if let StreamItem::Exit(code) = item {
+                exit = code;
+                break;
+            }
+        }
+        let built = builder.await.map_err(|_| RemoteError::new(500, None, "打包任务异常"))?;
+        let _ = pump.await;
+        if built.is_err() || exit != Some(0) {
+            return Err(RemoteError::new(502, Some("UPLOAD_FAILED"), "推回打包传输失败"));
+        }
+        env.progress.doneBytes.fetch_add(size, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// 提交脚本：旧版本先入远端回收目录，再把暂存文件改名就位；删除同样先入回收目录。
+async fn commit(env: &PushEnv<'_>, batch: &str, stage: &str, files: &[PushItem], links: &[PushItem], deletes: &[String]) -> Result<(), RemoteError> {
+    let trash = trashExpr(env.bindingId, batch);
+    let mut lines: Vec<String> = Vec::new();
+    for f in files.iter().filter(|f| f.entry.kind == EntryKind::File) {
+        let rel = shellQuote(&f.rel);
+        lines.push(format!(
+            "keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; mv -f \"$S\"/{rel} \"$R\"/{rel} && chmod {} \"$R\"/{rel}",
+            if f.exec { "755" } else { "644" }
+        ));
+    }
+    for f in links {
+        let rel = shellQuote(&f.rel);
+        let target = shellQuote(f.entry.linkTarget.as_deref().unwrap_or(""));
+        lines.push(format!("keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; ln -s {target} \"$R\"/{rel}.codaSync-tmp && mv -fT \"$R\"/{rel}.codaSync-tmp \"$R\"/{rel}"));
+    }
+    for rel in deletes {
+        let q = shellQuote(rel);
+        lines.push(format!("keep {q}; rm -f -- \"$R\"/{q}"));
+    }
+    let header = format!(
+        "R={root}\nS={stage}\nT={trash}\nmkdir -p \"$T\" && printf '%s' {reason} > \"$T/.reason\"\nkeep() {{ if [ -e \"$R\"/\"$1\" ] || [ -L \"$R\"/\"$1\" ]; then mkdir -p \"$(dirname \"$T\"/\"$1\")\"; ln \"$R\"/\"$1\" \"$T\"/\"$1\" 2>/dev/null || cp -a \"$R\"/\"$1\" \"$T\"/\"$1\"; fi; }}\n",
+        root = shellQuote(env.root),
+        reason = shellQuote(reasonText(env.reason))
+    );
+    for chunk in lines.chunks(commitChunk) {
+        let script = format!("{header}set -e\n{}\nexit 0\n", chunk.join("\n"));
+        runSh(env.hub, env.hostId, &script, None, Duration::from_secs(180)).await?;
+    }
+    Ok(())
+}
+
+/// 远端回收批次（供 `listTrash`）：`(批次号, 时间, 原因, 文件数, 字节数, 样本)`。
+pub(crate) type RemoteTrashBatch = (String, i64, String, u32, u64, Vec<String>);
+
+pub(crate) async fn listRemoteTrash(hub: &RemoteHub, hostId: &str, bindingId: &str) -> Result<Vec<RemoteTrashBatch>, RemoteError> {
+    let script = format!(
+        "T=\"{cacheRootExpr}/trash/{bindingId}\"\n[ -d \"$T\" ] || exit 0\ncd \"$T\" || exit 0\nfind . -mindepth 3 -type f -not -name .reason -printf '%P\\0%s\\0%T@\\0' 2>/dev/null\nfor r in */*/.reason; do [ -f \"$r\" ] && printf 'R\\0%s\\0%s\\0' \"$r\" \"$(cat \"$r\")\"; done\nexit 0\n"
+    );
+    let out = runSh(hub, hostId, &script, None, Duration::from_secs(60)).await?;
+    Ok(parseRemoteTrash(&out))
+}
+
+fn parseRemoteTrash(data: &[u8]) -> Vec<RemoteTrashBatch> {
+    let parts: Vec<String> = data.split(|b| *b == 0).map(|f| String::from_utf8_lossy(f).into_owned()).collect();
+    let mut batches: std::collections::BTreeMap<String, RemoteTrashBatch> = Default::default();
+    let mut reasons = std::collections::HashMap::new();
+    let mut i = 0;
+    while i + 2 < parts.len() {
+        if parts[i] == "R" {
+            reasons.insert(parts[i + 1].trim_end_matches("/.reason").to_owned(), parts[i + 2].clone());
+        } else {
+            let (path, size, mtime) = (&parts[i], parts[i + 1].parse::<u64>().unwrap_or(0), parts[i + 2].parse::<f64>().unwrap_or(0.0));
+            let mut seg = path.splitn(3, '/');
+            let (date, id, rest) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""), seg.next().unwrap_or(""));
+            let entry = batches.entry(format!("{date}/{id}")).or_insert_with(|| (id.to_owned(), (mtime * 1000.0) as i64, String::new(), 0, 0, Vec::new()));
+            entry.3 += 1;
+            entry.4 += size;
+            if entry.5.len() < 20 {
+                entry.5.push(rest.to_owned());
+            }
+        }
+        i += 3;
+    }
+    batches.into_iter().map(|(key, mut b)| {
+        b.2 = reasons.get(&key).cloned().unwrap_or_else(|| "overwrite".to_owned());
+        b
+    }).collect()
+}
+
+/// 把远端回收批次恢复到原位（目标已存在的先覆盖，覆盖前不再二次回收：恢复本身即撤销）。
+pub(crate) async fn restoreRemoteBatch(hub: &RemoteHub, hostId: &str, root: &str, bindingId: &str, batchId: &str) -> Result<u32, RemoteError> {
+    if !batchId.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(RemoteError::bad("批次号无效"));
+    }
+    let script = format!(
+        "R={root}\nn=0\nfor d in \"{cacheRootExpr}/trash/{bindingId}\"/*/{batchId}; do\n  [ -d \"$d\" ] || continue\n  cd \"$d\" || continue\n  find . -type f -not -name .reason -print0 | xargs -0 -r sh -c 'for f; do mkdir -p \"$(dirname \"$0/$f\")\"; cp -a \"$f\" \"$0/$f\"; done' \"$R\"\n  n=$((n + $(find . -type f -not -name .reason | wc -l)))\n  cd /; rm -rf \"$d\"\ndone\necho $n\nexit 0\n",
+        root = shellQuote(root)
+    );
+    let out = runSh(hub, hostId, &script, None, Duration::from_secs(300)).await?;
+    Ok(String::from_utf8_lossy(&out).trim().parse().unwrap_or(0))
+}

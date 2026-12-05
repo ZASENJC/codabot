@@ -1,0 +1,259 @@
+//! 本机落盘（设计 §6.5、§6.7）：临时文件 + 原子改名，旧版本先入回收目录，本机 mtime 用当前时间，
+//! 可执行位按远端 mode，非法名与大小写、Unicode 碰撞记为冲突而不写入。
+
+use super::super::syncApi::SyncConflictReason;
+use super::db::FileRow;
+use super::localScan::entryOf;
+use super::model::hex;
+use super::names::{collidesWith, localInvalid};
+use super::rules::tempPrefix;
+use super::trash::LocalTrash;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// 落盘环境。
+pub(crate) struct LandCtx {
+    pub root: PathBuf,
+    pub conflictsDir: PathBuf,
+    pub trash: LocalTrash,
+    pub caseInsensitive: bool,
+    pub windows: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Landed {
+    pub sha: String,
+    pub size: u64,
+    pub mtimeMs: i64,
+}
+
+pub(crate) enum Outcome {
+    /// 已写入。
+    Landed(Landed),
+    /// 内容与本机相同，未写入（只更新记录）。
+    Same(Landed),
+    Conflict(SyncConflictReason),
+    Skipped,
+    Failed(String),
+}
+
+fn failed(error: impl std::fmt::Display) -> Outcome {
+    Outcome::Failed(error.to_string())
+}
+
+/// 逐级确认父目录是真实目录（不穿过符号链接），缺失则创建。
+fn ensureParents(root: &Path, rel: &str) -> Result<(), &'static str> {
+    let mut cur = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        cur.push(part);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err("本机路径的上级不是普通目录"),
+            Err(_) => std::fs::create_dir(&cur).map_err(|_| "无法创建本机目录")?,
+        }
+    }
+    Ok(())
+}
+
+fn siblingNames(abs: &Path) -> Vec<String> {
+    abs.parent().and_then(|p| std::fs::read_dir(p).ok()).map(|r| r.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
+impl LandCtx {
+    /// 落盘前检查：名称合法、无碰撞、本机文件自上次同步后未被改动。
+    fn precheck(&self, rel: &str, row: Option<&FileRow>, incomingSha: Option<&str>, force: bool) -> Result<Option<LocalState>, Outcome> {
+        if localInvalid(rel, self.windows) {
+            return Err(Outcome::Conflict(SyncConflictReason::InvalidName));
+        }
+        let abs = self.root.join(rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if let Some(reason) = collidesWith(name, &siblingNames(&abs), self.caseInsensitive) {
+            return Err(Outcome::Conflict(reason));
+        }
+        let meta = match std::fs::symlink_metadata(&abs) {
+            Ok(m) => m,
+            Err(_) => return Ok(None),
+        };
+        if meta.is_dir() {
+            return Err(Outcome::Skipped);
+        }
+        let Ok(entry) = entryOf(&meta, &abs, rel) else { return Err(Outcome::Skipped) };
+        let sha = super::localScan::hashEntry(&self.root, rel, &entry);
+        let unchanged = match row {
+            Some(r) if r.pushState == "none" => {
+                (r.localSize == Some(entry.size as i64) && r.localMtime == Some(entry.mtimeMs)) || (sha.is_some() && sha == r.baseSha)
+            }
+            Some(_) => false,
+            None => false,
+        };
+        if !unchanged && !force && sha.as_deref() != incomingSha {
+            return Err(Outcome::Conflict(SyncConflictReason::BothModified));
+        }
+        Ok(Some(LocalState { sha, entry }))
+    }
+
+    /// 把一个远端文件的内容流落盘；`expectSha` 为已知的内容摘要（可空），`reader` 提供内容。
+    pub(crate) fn landFile(&self, rel: &str, row: Option<&FileRow>, mode: u32, force: bool, reader: &mut dyn Read) -> Outcome {
+        if localInvalid(rel, self.windows) {
+            return Outcome::Conflict(SyncConflictReason::InvalidName);
+        }
+        if ensureParents(&self.root, rel).is_err() {
+            return Outcome::Skipped;
+        }
+        let abs = self.root.join(rel);
+        let temp = abs.with_file_name(format!("{tempPrefix}{}", uuid::Uuid::new_v4().simple()));
+        let (sha, size) = match writeTemp(&temp, reader, mode) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                return failed(e);
+            }
+        };
+        let state = match self.precheck(rel, row, Some(&sha), force) {
+            Ok(s) => s,
+            Err(outcome) => {
+                if matches!(outcome, Outcome::Conflict(SyncConflictReason::BothModified)) {
+                    self.saveConflict(rel, &temp);
+                }
+                let _ = std::fs::remove_file(&temp);
+                return outcome;
+            }
+        };
+        let landed = |mtimeMs: i64| Landed { sha: sha.clone(), size, mtimeMs };
+        if let Some(state) = &state {
+            if state.sha.as_deref() == Some(sha.as_str()) {
+                let _ = std::fs::remove_file(&temp);
+                return Outcome::Same(landed(state.entry.mtimeMs));
+            }
+            if let Err(e) = self.trash.keep(rel, &abs) {
+                let _ = std::fs::remove_file(&temp);
+                return failed(e);
+            }
+        } else {
+            self.trash.noteAdded(rel);
+        }
+        if let Err(e) = std::fs::rename(&temp, &abs) {
+            let _ = std::fs::remove_file(&temp);
+            return failed(e);
+        }
+        let mtimeMs = std::fs::symlink_metadata(&abs).ok().and_then(|m| entryOf(&m, &abs, rel).ok()).map(|e| e.mtimeMs).unwrap_or_else(super::model::nowMs);
+        Outcome::Landed(landed(mtimeMs))
+    }
+
+    /// 落盘符号链接（先临时链接再改名替换）。
+    pub(crate) fn landLink(&self, rel: &str, row: Option<&FileRow>, target: &str, force: bool) -> Outcome {
+        if localInvalid(rel, self.windows) {
+            return Outcome::Conflict(SyncConflictReason::InvalidName);
+        }
+        if !super::names::linkTargetInside(rel, target) {
+            return Outcome::Skipped;
+        }
+        if ensureParents(&self.root, rel).is_err() {
+            return Outcome::Skipped;
+        }
+        let abs = self.root.join(rel);
+        let sha = hex(&Sha256::digest(format!("link:{target}").as_bytes()));
+        let state = match self.precheck(rel, row, Some(&sha), force) {
+            Ok(s) => s,
+            Err(o) => return o,
+        };
+        let landed = |mtimeMs| Landed { sha: sha.clone(), size: target.len() as u64, mtimeMs };
+        if let Some(state) = &state {
+            if state.sha.as_deref() == Some(sha.as_str()) {
+                return Outcome::Same(landed(state.entry.mtimeMs));
+            }
+            if let Err(e) = self.trash.keep(rel, &abs) {
+                return failed(e);
+            }
+        } else {
+            self.trash.noteAdded(rel);
+        }
+        let temp = abs.with_file_name(format!("{tempPrefix}{}", uuid::Uuid::new_v4().simple()));
+        if makeSymlink(target, &temp).is_err() {
+            return Outcome::Skipped;
+        }
+        if let Err(e) = std::fs::rename(&temp, &abs) {
+            let _ = std::fs::remove_file(&temp);
+            return failed(e);
+        }
+        Outcome::Landed(landed(super::model::nowMs()))
+    }
+
+    /// 远端已删除：本机文件入回收目录后删除（本机已改动则返回冲突）。
+    pub(crate) fn deleteFile(&self, rel: &str, row: &FileRow) -> Outcome {
+        let abs = self.root.join(rel);
+        let Ok(meta) = std::fs::symlink_metadata(&abs) else {
+            return Outcome::Same(Landed { sha: String::new(), size: 0, mtimeMs: 0 });
+        };
+        let Ok(entry) = entryOf(&meta, &abs, rel) else { return Outcome::Skipped };
+        let sha = super::localScan::hashEntry(&self.root, rel, &entry);
+        let unchanged = (row.localSize == Some(entry.size as i64) && row.localMtime == Some(entry.mtimeMs)) || (sha.is_some() && sha == row.baseSha);
+        if !unchanged {
+            return Outcome::Conflict(SyncConflictReason::ModifiedDeleted);
+        }
+        match self.trash.remove(rel, &abs) {
+            Ok(()) => Outcome::Landed(Landed { sha: String::new(), size: 0, mtimeMs: 0 }),
+            Err(e) => failed(e),
+        }
+    }
+
+    /// 把冲突一方的远端版本存入 `conflicts/`（不进工作树）。
+    pub(crate) fn saveConflict(&self, rel: &str, source: &Path) {
+        let target = self.conflictsDir.join(rel);
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(source, &target).is_err() {
+            let _ = std::fs::remove_file(&target);
+        }
+    }
+}
+
+struct LocalState {
+    sha: Option<String>,
+    entry: super::model::Entry,
+}
+
+fn makeSymlink(target: &str, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        Err(std::io::Error::other("不支持符号链接"))
+    }
+}
+
+fn writeTemp(temp: &Path, reader: &mut dyn Read, mode: u32) -> std::io::Result<(String, u64)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if mode & 0o111 != 0 { 0o755 } else { 0o644 });
+    }
+    let _ = mode;
+    let mut file = options.open(temp)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+    file.flush()?;
+    Ok((hex(&hasher.finalize()), total))
+}

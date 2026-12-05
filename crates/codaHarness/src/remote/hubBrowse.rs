@@ -12,11 +12,6 @@ use super::syncApi::{
 use super::{RemoteError, RemoteHub};
 use std::path::PathBuf;
 
-/// 尚未实现的接口返回 501，不让开发期间的调用崩溃。
-pub(super) fn notImplemented() -> RemoteError {
-    RemoteError::new(501, Some("NOT_IMPLEMENTED"), "该功能尚未实现")
-}
-
 impl RemoteHub {
     /// 传输类失败（超时、连接中断）后丢弃缓存的 SFTP 会话，下次操作时重建。
     async fn keepLink<T>(&self, hostId: &str, result: Result<T, RemoteError>) -> Result<T, RemoteError> {

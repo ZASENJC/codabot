@@ -91,7 +91,12 @@ fn observeNow(term: &Terminal) -> (bool, u64) {
 
 /// 一次判定；返回被节流的进程探测应再试的时间。
 async fn step(hub: &RemoteHub, term: &Terminal) -> Option<Duration> {
+    let before = term.agentView().state;
     let (recognized, frameSeq) = observeNow(term);
+    if before == AgentState::Working && term.agentView().state == AgentState::Idle {
+        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次同步（设计 §6.5 第 3 步）
+        hub.nudgeSync(term.hostId());
+    }
     let adapter = term.agentView().adapter;
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
         return None;

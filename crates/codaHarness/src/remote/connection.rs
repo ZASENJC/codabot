@@ -7,6 +7,7 @@ use super::auth::{self, AuthStep, KiPrompt};
 use super::hosts::{HostRecord, HostStore};
 use super::knownHosts::{UserKnownHosts, checkUserKnownHosts};
 use super::ptyChannel::{self, OpenFail};
+use super::execStream::{ExecStream, StreamClass};
 use super::remoteExec::{self, ExecOptions, ExecOutput, execTimeout};
 use super::pty::{PtyIo, PtySpec};
 use super::stream::StreamRegistry;
@@ -37,6 +38,9 @@ const verifyTimeout: Duration = Duration::from_secs(3);
 const shortCommandsMax: usize = 2;
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
 const auxMax: u32 = 2;
+/// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
+const watchStreamsMax: usize = 2;
+const bulkStreamsMax: usize = 2;
 
 /// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
 #[derive(Clone, Debug)]
@@ -92,6 +96,9 @@ struct HostConn {
     data: Mutex<ConnData>,
     /// 短命令并发配额（跨连接代次共用）。
     shortCommands: Arc<Semaphore>,
+    /// 同步引擎的流式通道配额：常驻改动监听与批量传输各自独立。
+    watchSlots: Arc<Semaphore>,
+    bulkSlots: Arc<Semaphore>,
 }
 
 struct ConnData {
@@ -184,7 +191,7 @@ impl ConnectionPool {
 
     fn conn(&self, hostId: &str) -> Arc<HostConn> {
         let mut conns = self.inner.conns.lock();
-        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)) })).clone()
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)) })).clone()
     }
 
     fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
@@ -813,6 +820,23 @@ impl ConnectionPool {
             _ => connectFailed("打开远端会话通道失败"),
         })?;
         Ok(AuxChannel { channel, epoch, _guard: guard })
+    }
+
+    /// 打开流式 `exec`：命令经 `/bin/sh -c` 执行，输出以事件流送出，丢弃返回值即取消。
+    /// 批量类最多等待 `wait`（配额被占满时），监听类不等待。
+    pub(crate) async fn openStream(&self, hostId: &str, script: &str, class: StreamClass, wait: Duration) -> Result<ExecStream, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let slots = if class == StreamClass::Watch { conn.watchSlots.clone() } else { conn.bulkSlots.clone() };
+        let permit = match tokio::time::timeout(wait, slots.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),
+        };
+        let (handle, _) = Self::liveHandle(&conn)?;
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        Ok(ExecStream::start(channel, permit, format!("/bin/sh -c {}", super::remoteShell::shellQuote(script))))
     }
 
     /// 打开 `direct-tcpip` 通道（本机正向转发或跳板第二段），不占会话配额。
