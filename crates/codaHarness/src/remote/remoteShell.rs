@@ -1,10 +1,7 @@
 //! 远端 shell 约定：引号转义、Coda 在远端唯一可写的缓存目录与受管 tmux socket（设计 §4.4、§4.6）。
 //! 所有发往远端的命令只经这里拼接路径，避免各处各写一套转义与目录规则。
 
-/// 受管 tmux server 的 socket 名（`tmux -L coda-harness -f /dev/null`），与用户自己的 tmux 服务互不影响。
-pub(crate) const tmuxSocket: &str = "coda-harness";
-
-/// 受管 tmux 的固定前缀：独立 socket，不读取任何配置文件（不读取、不修改 `~/.tmux.conf`）。
+/// 受管 tmux 的固定前缀：独立 socket（与用户自己的 tmux 服务互不影响），不读取、不修改 `~/.tmux.conf`。
 pub(crate) const tmuxBase: &str = "tmux -L coda-harness -f /dev/null";
 
 /// Coda 在远端的缓存根目录（shell 表达式，须放在双引号内或直接作为单词展开）。
@@ -24,14 +21,4 @@ pub(crate) fn validUploadKey(key: &str) -> bool {
 pub(crate) fn uploadsDirExpr(key: &str) -> String {
     debug_assert!(validUploadKey(key));
     format!("\"{cacheRootExpr}/uploads/{key}\"")
-}
-
-/// 上传根目录（shell 表达式，已加双引号）。
-pub(crate) fn uploadsRootExpr() -> String {
-    format!("\"{cacheRootExpr}/uploads\"")
-}
-
-/// 远端回收目录（shell 表达式，已加双引号）。
-pub(crate) fn trashRootExpr() -> String {
-    format!("\"{cacheRootExpr}/trash\"")
 }

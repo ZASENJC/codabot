@@ -7,15 +7,17 @@ use super::api::{
     TerminalView,
 };
 use super::pty::{PtyControl, PtyEvent, PtyIo};
+use super::tmux::{TmuxBinding, TmuxTarget};
 use super::portHints::PortHintScanner;
 use super::screen::{Screen, ScreenNow};
 use super::stream::{SnapshotData, StreamRegistry};
 use bytes::Bytes;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout_at;
 
@@ -26,8 +28,15 @@ const replyWriteLimit: Duration = Duration::from_secs(2);
 /// 单次输入上限。
 const maxInputBytes: usize = 1024 * 1024;
 
-/// 接管一个已打开 PTY 所需的终端属性。
+/// 短时间内连续接回的次数上限：超过说明接回后立刻又被关闭（如 tmux 无法附着），不再无限重试。
+const rebindBurstMax: usize = 5;
+const rebindBurstWindow: Duration = Duration::from_secs(30);
+
+/// 接管一个已打开 PTY 所需的终端属性（`terminalId` 须由 [`TerminalRegistry::newTerminalId`] 在打开 PTY 前取得）。
 pub struct TerminalSpec {
+    pub terminalId: String,
+    /// tmux 终端绑定的受管会话；普通终端为 `None`。
+    pub(crate) tmux: Option<TmuxBinding>,
     pub hostId: String,
     pub launch: Launch,
     pub persistence: Persistence,
@@ -54,8 +63,15 @@ pub struct Terminal {
     launch: Launch,
     persistence: Persistence,
     createdAt: u64,
+    tmux: Option<TmuxBinding>,
     state: Mutex<TermState>,
-    control: Arc<dyn PtyControl>,
+    control: Mutex<Arc<dyn PtyControl>>,
+    /// 本地正在关闭（`detach` / `kill`）：接回任务据此放弃。
+    closing: AtomicBool,
+    /// 最近几次接回的时间，用于识别「接回即被关」的循环。
+    rebinds: Mutex<VecDeque<Instant>>,
+    /// tmux 终端通道关闭时通知接回任务（普通终端为 `None`，通道关闭即结束）。
+    closedTx: Option<mpsc::UnboundedSender<String>>,
     frame: watch::Sender<u64>,
     streams: Arc<StreamRegistry>,
     inputGate: tokio::sync::Mutex<()>,
@@ -109,6 +125,35 @@ impl Terminal {
         &self.terminalId
     }
 
+    pub fn hostId(&self) -> &str {
+        &self.hostId
+    }
+
+    pub fn launch(&self) -> Launch {
+        self.launch
+    }
+
+    pub(crate) fn tmux(&self) -> Option<&TmuxBinding> {
+        self.tmux.as_ref()
+    }
+
+    /// 当前 PTY 通道的控制句柄（接回后会换成新通道）。
+    pub(crate) fn control(&self) -> Arc<dyn PtyControl> {
+        self.control.lock().clone()
+    }
+
+    pub fn status(&self) -> TerminalStatus {
+        self.state.lock().status
+    }
+
+    pub(crate) fn isClosing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn setClosing(&self, closing: bool) {
+        self.closing.store(closing, Ordering::SeqCst);
+    }
+
     pub fn view(&self) -> TerminalView {
         self.viewOf(&self.state.lock())
     }
@@ -126,7 +171,7 @@ impl Terminal {
             status: st.status,
             exitCode: st.exitCode,
             createdAt: self.createdAt,
-            sessionName: None,
+            sessionName: self.tmux.as_ref().map(|t| t.sessionName.clone()),
         }
     }
 
@@ -211,7 +256,7 @@ impl Terminal {
         if bracketed {
             bytes.extend_from_slice(b"\x1b[201~");
         }
-        self.control.write(Bytes::from(bytes)).await?;
+        self.control().write(Bytes::from(bytes)).await?;
         self.state.lock().lastHumanInput = Some(Instant::now());
         Ok(())
     }
@@ -220,14 +265,15 @@ impl Terminal {
         if replies.is_empty() {
             return;
         }
-        let _ = tokio::time::timeout(replyWriteLimit, self.control.write(Bytes::from(replies))).await;
+        let control = self.control();
+        let _ = tokio::time::timeout(replyWriteLimit, control.write(Bytes::from(replies))).await;
     }
 
     fn setExit(&self, code: Option<u32>) {
         self.state.lock().exitCode = code;
     }
 
-    async fn markEnded(&self) {
+    pub(crate) async fn markEnded(&self) {
         let view = {
             let mut st = self.state.lock();
             if st.status == TerminalStatus::Ended {
@@ -239,7 +285,59 @@ impl Terminal {
             self.viewOf(&st)
         };
         self.broadcastState(view);
-        self.control.close().await;
+        self.control().close().await;
+    }
+
+    /// 连接中断：tmux 终端进入「重连中」，重连后接回同一会话。
+    pub(crate) fn setReconnecting(&self) {
+        let view = {
+            let mut st = self.state.lock();
+            if st.status != TerminalStatus::Running && st.status != TerminalStatus::Starting {
+                return;
+            }
+            st.status = TerminalStatus::Reconnecting;
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
+    /// 是否在短时间内已接回过太多次。
+    pub(crate) fn rebindStorm(&self) -> bool {
+        let mut recent = self.rebinds.lock();
+        while recent.front().is_some_and(|t| t.elapsed() > rebindBurstWindow) {
+            recent.pop_front();
+        }
+        recent.len() >= rebindBurstMax
+    }
+
+    /// 把终端接到新打开的 PTY（同一 `terminalId`、`seq` 继续增长）：换掉通道、启动读取任务、状态回到 `running`。
+    /// 新通道以终端当前的列行数打开，tmux 附着后会重绘整屏。
+    pub(crate) fn rebind(self: &Arc<Self>, io: PtyIo) {
+        *self.control.lock() = io.control;
+        self.rebinds.lock().push_back(Instant::now());
+        let view = {
+            let mut st = self.state.lock();
+            st.status = TerminalStatus::Running;
+            st.screen.bump();
+            self.publishFrame(&st);
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+        let task = tokio::spawn(runTask(self.clone(), io.events));
+        if let Some(old) = self.task.lock().replace(task) {
+            old.abort();
+        }
+    }
+
+    /// 当前屏幕尺寸（接回时按它重新打开 PTY）。
+    pub(crate) fn size(&self) -> (u16, u16) {
+        self.state.lock().screen.size()
+    }
+
+    /// 强制关闭当前通道（连接已失效时让读取任务立即收尾），最多等 1 秒。
+    pub(crate) async fn forceClose(&self) {
+        let control = self.control();
+        let _ = tokio::time::timeout(Duration::from_secs(1), control.close()).await;
     }
 
     /// 为某条流送出该终端的快照并进入实时推送。
@@ -262,7 +360,7 @@ impl Terminal {
             }
         }
         if !bytes.is_empty() {
-            self.control.write(Bytes::from(bytes)).await?;
+            self.control().write(Bytes::from(bytes)).await?;
         }
         let mut st = self.state.lock();
         st.lastApplied = Some(input.inputSeq);
@@ -278,7 +376,7 @@ impl Terminal {
         if self.state.lock().status == TerminalStatus::Ended {
             return Err(endedError());
         }
-        self.control.resize(cols, rows).await?;
+        self.control().resize(cols, rows).await?;
         let view = {
             let mut st = self.state.lock();
             st.screen.resize(cols, rows);
@@ -290,7 +388,7 @@ impl Terminal {
     }
 
     async fn close(&self) {
-        self.control.close().await;
+        self.control().close().await;
         if let Some(task) = self.task.lock().take() {
             task.abort();
         }
@@ -304,7 +402,7 @@ pub(crate) fn validateSize(cols: u16, rows: u16) -> Result<(), RemoteError> {
     Ok(())
 }
 
-/// 读取任务：始终及时读空 PTY 事件；远端退出后最多再等 2 秒收尾输出，然后标记 `ended`。
+/// 读取任务：始终及时读空 PTY 事件；远端退出后最多再等 2 秒收尾输出，然后标记 `ended`（tmux 终端改为通知接回任务）。
 async fn runTask(term: Arc<Terminal>, mut events: tokio::sync::mpsc::Receiver<PtyEvent>) {
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -320,11 +418,19 @@ async fn runTask(term: Arc<Terminal>, mut events: tokio::sync::mpsc::Receiver<Pt
                 tokio::task::yield_now().await;
             }
             Some(PtyEvent::Exit(code)) => {
-                term.setExit(code);
+                // tmux 终端的退出码只是 tmux 客户端的，不代表远端程序
+                if term.tmux.is_none() {
+                    term.setExit(code);
+                }
                 deadline.get_or_insert_with(|| tokio::time::Instant::now() + exitDrainLimit);
             }
             Some(PtyEvent::Closed) | None => break,
         }
+    }
+    // tmux 终端通道关闭不等于结束：交给接回任务判断是连接中断、被分离还是会话已退出
+    if let Some(tx) = term.closedTx.as_ref().filter(|_| term.status() != TerminalStatus::Ended) {
+        let _ = tx.send(term.terminalId.clone());
+        return;
     }
     term.markEnded().await;
 }
@@ -333,16 +439,53 @@ async fn runTask(term: Arc<Terminal>, mut events: tokio::sync::mpsc::Receiver<Pt
 pub struct TerminalRegistry {
     streams: Arc<StreamRegistry>,
     terminals: Mutex<HashMap<String, Arc<Terminal>>>,
+    closedTx: mpsc::UnboundedSender<String>,
+    closedRx: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    /// 各主机已探明可用的 tmux 环境（按连接代次，连接变化即失效）。
+    tmuxTargets: Mutex<HashMap<String, (u64, TmuxTarget)>>,
 }
 
 impl TerminalRegistry {
     pub fn new(streams: Arc<StreamRegistry>) -> Self {
-        Self { streams, terminals: Mutex::new(HashMap::new()) }
+        let (closedTx, closedRx) = mpsc::unbounded_channel();
+        Self { streams, terminals: Mutex::new(HashMap::new()), closedTx, closedRx: Mutex::new(Some(closedRx)), tmuxTargets: Mutex::new(HashMap::new()) }
+    }
+
+    /// 打开 PTY 之前先取得终端 id（普通终端的上传目录清理要用它）。
+    pub fn newTerminalId(&self) -> String {
+        newTerminalId()
+    }
+
+    /// 取走 tmux 终端「通道关闭」通知的接收端（只会成功一次，由接回任务持有）。
+    pub(crate) fn takeClosedRx(&self) -> Option<mpsc::UnboundedReceiver<String>> {
+        self.closedRx.lock().take()
+    }
+
+    pub(crate) fn cachedTmuxTarget(&self, hostId: &str, epoch: u64) -> Option<TmuxTarget> {
+        self.tmuxTargets.lock().get(hostId).filter(|(e, _)| *e == epoch).map(|(_, t)| *t)
+    }
+
+    pub(crate) fn cacheTmuxTarget(&self, hostId: &str, epoch: u64, target: TmuxTarget) {
+        self.tmuxTargets.lock().insert(hostId.to_owned(), (epoch, target));
+    }
+
+    /// 某主机上的全部终端。
+    pub(crate) fn ofHost(&self, hostId: &str) -> Vec<Arc<Terminal>> {
+        self.terminals.lock().values().filter(|t| t.hostId == hostId).cloned().collect()
+    }
+
+    /// 某主机上仍在使用的 tmux 终端：会话名 → 终端 id。
+    pub(crate) fn sessionTerminals(&self, hostId: &str) -> HashMap<String, String> {
+        self.ofHost(hostId)
+            .into_iter()
+            .filter(|t| t.status() != TerminalStatus::Ended)
+            .filter_map(|t| t.tmux.as_ref().map(|b| (b.sessionName.clone(), t.terminalId.clone())))
+            .collect()
     }
 
     /// 接管一个已打开的 PTY：登记终端、广播 `term.state`、派生读取任务。须在 tokio 运行时内调用。
     pub fn adopt(&self, spec: TerminalSpec, io: PtyIo) -> Arc<Terminal> {
-        let terminalId = newTerminalId();
+        let terminalId = spec.terminalId;
         let title = spec
             .title
             .map(|t| t.trim().chars().take(80).collect::<String>())
@@ -363,8 +506,12 @@ impl TerminalRegistry {
             launch: spec.launch,
             persistence: spec.persistence,
             createdAt: nowMillis(),
+            closedTx: spec.tmux.is_some().then(|| self.closedTx.clone()),
+            tmux: spec.tmux,
             state: Mutex::new(state),
-            control: io.control,
+            control: Mutex::new(io.control),
+            closing: AtomicBool::new(false),
+            rebinds: Mutex::new(VecDeque::new()),
             frame: watch::channel(0).0,
             streams: self.streams.clone(),
             inputGate: tokio::sync::Mutex::new(()),

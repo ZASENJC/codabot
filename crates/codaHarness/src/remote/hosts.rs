@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 const hostsFile: &str = "sshHosts.json";
 const knownFile: &str = "knownHosts.json";
+const localIdFile: &str = "localId.json";
 /// 两个 JSON 文件的读取上限（正常只有几十 KiB）。
 const fileLimit: usize = 4 * 1024 * 1024;
 
@@ -72,6 +73,15 @@ struct KnownFile {
     hosts: BTreeMap<String, KnownEntry>,
 }
 
+/// 本机短标识文件：每个安装固定一个 6 位十六进制 id，用于给受管 tmux 会话命名（设计 §4.4 第 3 点）。
+#[derive(Default, Serialize, Deserialize)]
+struct LocalIdFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    id: String,
+}
+
 /// 主机档案存储；可廉价克隆（断线重连任务需要独立持有）。
 #[derive(Clone)]
 pub(crate) struct HostStore {
@@ -83,11 +93,36 @@ struct StoreInner {
     secrets: Arc<dyn SecretStore>,
     /// 串行化「读 - 改 - 写」；`ScopedFiles` 只保证单次读写的原子性。
     gate: Mutex<()>,
+    /// 本机短标识（首次读取时从磁盘载入或生成）。
+    localId: tokio::sync::OnceCell<String>,
 }
 
 impl HostStore {
     pub(crate) fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { inner: Arc::new(StoreInner { dir: harnessDir, secrets, gate: Mutex::new(()) }) }
+        Self { inner: Arc::new(StoreInner { dir: harnessDir, secrets, gate: Mutex::new(()), localId: tokio::sync::OnceCell::new() }) }
+    }
+
+    /// 本机短标识（6 位小写十六进制，每个安装固定）；文件缺失或损坏时重新生成并落盘。
+    pub(crate) async fn localId(&self) -> Result<String, RemoteError> {
+        let id = self.inner.localId.get_or_try_init(|| async { self.loadOrCreateLocalId().await }).await?;
+        Ok(id.clone())
+    }
+
+    async fn loadOrCreateLocalId(&self) -> Result<String, RemoteError> {
+        let stored: LocalIdFile = self.read(localIdFile).await.unwrap_or_default();
+        if validLocalId(&stored.id) {
+            return Ok(stored.id);
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_owned();
+        self.write(localIdFile, &LocalIdFile { version: 1, id: id.clone() }).await?;
+        Ok(id)
+    }
+
+    /// 有其他主机把它用作跳板时拒绝（删除或改成带跳板的主机前调用）。
+    pub(crate) async fn ensureNotJump(&self, hostId: &str) -> Result<(), RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let hosts: HostsFile = self.read(hostsFile).await?;
+        ensureNotUsedAsJump(&hosts.hosts, hostId)
     }
 
     pub(crate) async fn views(&self) -> Result<Vec<HostView>, RemoteError> {
@@ -115,6 +150,7 @@ impl HostStore {
         let mut record = recordFromInput(input)?;
         let mut file: HostsFile = self.read(hostsFile).await?;
         ensureAliasFree(&file.hosts, &record.alias, None)?;
+        checkJump(&file.hosts, None, record.jumpHostId.as_deref())?;
         checkSecret(record.authKind, secret.as_deref().map(String::as_str), true)?;
         if let Some(s) = &secret {
             record.vaultHandle = Some(self.storeSecret(s.clone()).await?);
@@ -141,6 +177,7 @@ impl HostStore {
         let clear = patch.clearSecret;
         let mut next = applyPatch(&old, patch)?;
         ensureAliasFree(&file.hosts, &next.alias, Some(hostId))?;
+        checkJump(&file.hosts, Some(hostId), next.jumpHostId.as_deref())?;
         let kindChanged = next.authKind != old.authKind;
         checkSecret(next.authKind, secret.as_deref().map(String::as_str), kindChanged)?;
         // 认证方式变化后旧凭据含义不同，一并作废。
@@ -176,6 +213,7 @@ impl HostStore {
         let mut file: HostsFile = self.read(hostsFile).await?;
         let index = file.hosts.iter().position(|r| r.hostId == hostId).ok_or_else(notFound)?;
         let record = file.hosts[index].clone();
+        ensureNotUsedAsJump(&file.hosts, hostId)?;
         if let Some(handle) = &record.vaultHandle {
             self.removeSecret(handle.clone()).await?;
         }
@@ -313,7 +351,7 @@ fn viewOf(r: &HostRecord, known: Option<&KnownEntry>) -> HostView {
 }
 
 fn connectionChanged(a: &HostRecord, b: &HostRecord) -> bool {
-    a.host != b.host || a.port != b.port || a.username != b.username || a.authKind != b.authKind || a.keyPath != b.keyPath || a.vaultHandle != b.vaultHandle
+    a.host != b.host || a.port != b.port || a.username != b.username || a.authKind != b.authKind || a.keyPath != b.keyPath || a.vaultHandle != b.vaultHandle || a.jumpHostId != b.jumpHostId
 }
 
 fn newHostId() -> String {
@@ -426,6 +464,37 @@ pub(crate) fn expandHome(path: &str) -> Option<String> {
     };
     let home = std::env::home_dir()?;
     Some(if rest.is_empty() { home } else { home.join(rest) }.to_string_lossy().into_owned())
+}
+
+fn validLocalId(id: &str) -> bool {
+    id.len() == 6 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn jumpInvalid(message: &str) -> RemoteError {
+    RemoteError::new(400, Some("JUMP_HOST_INVALID"), message)
+}
+
+/// 单跳校验：跳板须存在、不是自己、自身没有跳板；自己已被别的主机当跳板时不能再配置跳板（否则成为两跳）。
+fn checkJump(hosts: &[HostRecord], selfId: Option<&str>, jump: Option<&str>) -> Result<(), RemoteError> {
+    let Some(jumpId) = jump else { return Ok(()) };
+    if selfId == Some(jumpId) {
+        return Err(jumpInvalid("主机不能把自己设为跳板"));
+    }
+    let record = hosts.iter().find(|r| r.hostId == jumpId).ok_or_else(|| jumpInvalid("跳板主机不存在"))?;
+    if record.jumpHostId.is_some() {
+        return Err(jumpInvalid("跳板主机自身已配置跳板，目前只支持单跳"));
+    }
+    if selfId.is_some_and(|me| hosts.iter().any(|r| r.jumpHostId.as_deref() == Some(me))) {
+        return Err(jumpInvalid("该主机已被其他主机用作跳板，不能再为它配置跳板（目前只支持单跳）"));
+    }
+    Ok(())
+}
+
+fn ensureNotUsedAsJump(hosts: &[HostRecord], hostId: &str) -> Result<(), RemoteError> {
+    if hosts.iter().any(|r| r.hostId != hostId && r.jumpHostId.as_deref() == Some(hostId)) {
+        return Err(RemoteError::conflict("JUMP_HOST_INVALID", "该主机正被其他主机用作跳板，请先解除那些主机的跳板设置"));
+    }
+    Ok(())
 }
 
 fn ensureAliasFree(hosts: &[HostRecord], alias: &str, except: Option<&str>) -> Result<(), RemoteError> {

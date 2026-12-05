@@ -14,11 +14,12 @@ mod hubHosts;
 mod hubTerminals;
 mod housekeeping;
 mod knownHosts;
+mod persist;
 mod portHints;
+mod probe;
 pub mod pty;
 mod ptyChannel;
 mod remoteExec;
-#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
 mod remoteShell;
 mod screen;
 mod sftp;
@@ -26,6 +27,7 @@ mod sshConfig;
 pub mod stream;
 mod sweep;
 pub mod terminal;
+mod tmux;
 mod transport;
 mod uploads;
 

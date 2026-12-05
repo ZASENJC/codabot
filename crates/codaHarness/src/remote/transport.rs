@@ -8,6 +8,7 @@ use russh::{Channel, ChannelId, ChannelOpenFailure};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
@@ -63,17 +64,36 @@ fn clientConfig() -> Arc<Config> {
     })
 }
 
-/// 连接并完成密钥交换。`confirmed` 为已确认指纹，`trust` 为用户本次明确信任的指纹。
-pub(super) async fn dial(host: &str, port: u16, confirmed: Option<String>, trust: Option<String>) -> Result<Dialed, DialError> {
+/// 第一段承载方式：直连 TCP，或经跳板主机的 `direct-tcpip` 通道（单跳 `ProxyJump`，设计 §4.1）。
+pub(super) enum Via {
+    Direct,
+    Jump(Channel<Msg>),
+}
+
+/// 连接并完成密钥交换。`confirmed` 为已确认指纹，`trust` 为用户本次明确信任的指纹；
+/// 经跳板时公钥校验与直连完全相同（目标主机的指纹仍须首次确认）。
+pub(super) async fn dial(host: &str, port: u16, confirmed: Option<String>, trust: Option<String>, via: Via) -> Result<Dialed, DialError> {
+    match via {
+        Via::Direct => {
+            let stream = match tokio::time::timeout(tcpTimeout, TcpStream::connect((host, port))).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => return Err(DialError::Failed(format!("无法连接到 {host}:{port}（{e}）"))),
+                Err(_) => return Err(DialError::Failed(format!("连接 {host}:{port} 超时"))),
+            };
+            let _ = stream.set_nodelay(true);
+            handshake(stream, confirmed, trust).await
+        }
+        Via::Jump(channel) => handshake(channel.into_stream(), confirmed, trust).await,
+    }
+}
+
+async fn handshake<S>(stream: S, confirmed: Option<String>, trust: Option<String>) -> Result<Dialed, DialError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let policy = Arc::new(KeyPolicy { confirmed: confirmed.clone(), trust, presented: Mutex::new(None), accepted: AtomicBool::new(false) });
     let (closedTx, closedRx) = watch::channel(false);
     let handler = ClientHandler { policy: policy.clone(), closed: closedTx };
-    let stream = match tokio::time::timeout(tcpTimeout, TcpStream::connect((host, port))).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(DialError::Failed(format!("无法连接到 {host}:{port}（{e}）"))),
-        Err(_) => return Err(DialError::Failed(format!("连接 {host}:{port} 超时"))),
-    };
-    let _ = stream.set_nodelay(true);
     let result = tokio::time::timeout(handshakeTimeout, client::connect_stream(clientConfig(), stream, handler)).await;
     let presented = policy.presented.lock().clone();
     match result {

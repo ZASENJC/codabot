@@ -31,25 +31,43 @@ pub(crate) fn previewFromDisk(existing: &[String]) -> ImportPreview {
     buildPreview(parsed, existing)
 }
 
+/// 待导入的一项：创建输入，以及它的单跳 `ProxyJump` 别名（多跳或非别名写法不映射）。
+pub(crate) struct ImportItem {
+    pub input: HostInput,
+    pub jumpAlias: Option<String>,
+}
+
 /// 把选中的预览条目转换为创建输入（有 `IdentityFile` 用私钥文件，否则用 ssh-agent）。
-pub(crate) fn inputsFor(preview: &ImportPreview, aliases: &[String]) -> Vec<HostInput> {
-    preview
-        .entries
-        .iter()
-        .filter(|e| !e.exists && aliases.contains(&e.alias))
-        .map(|e| HostInput {
-            alias: e.alias.clone(),
-            host: e.host.clone(),
-            port: e.port,
-            username: e.username.clone(),
-            authKind: if e.keyPath.is_some() { AuthKind::KeyFile } else { AuthKind::Agent },
-            keyPath: e.keyPath.clone(),
-            secret: None,
-            defaultRemoteDir: None,
-            jumpHostId: None,
-            persistencePreference: None,
-        })
-        .collect()
+/// 顺序保证被同批引用的跳板排在引用它的条目之前。
+pub(crate) fn importOrder(preview: &ImportPreview, aliases: &[String]) -> Vec<ImportItem> {
+    let picked: Vec<&ImportEntry> = preview.entries.iter().filter(|e| !e.exists && aliases.contains(&e.alias)).collect();
+    let items: Vec<ImportItem> = picked.iter().map(|e| itemOf(e)).collect();
+    let inBatch = |alias: &str| picked.iter().any(|e| e.alias.eq_ignore_ascii_case(alias));
+    let (waiting, ready): (Vec<ImportItem>, Vec<ImportItem>) = items.into_iter().partition(|i| i.jumpAlias.as_deref().is_some_and(inBatch));
+    ready.into_iter().chain(waiting).collect()
+}
+
+fn itemOf(e: &ImportEntry) -> ImportItem {
+    let input = HostInput {
+        alias: e.alias.clone(),
+        host: e.host.clone(),
+        port: e.port,
+        username: e.username.clone(),
+        authKind: if e.keyPath.is_some() { AuthKind::KeyFile } else { AuthKind::Agent },
+        keyPath: e.keyPath.clone(),
+        secret: None,
+        defaultRemoteDir: None,
+        jumpHostId: None,
+        persistencePreference: None,
+    };
+    ImportItem { input, jumpAlias: singleJumpAlias(e.proxyJump.as_deref()) }
+}
+
+/// 单跳且写法就是一个别名（不含逗号、`@`、`:`、`/`）才视为可映射的跳板别名。
+fn singleJumpAlias(proxyJump: Option<&str>) -> Option<String> {
+    let value = proxyJump?.trim();
+    let plain = !value.is_empty() && !value.contains([',', '@', ':', '/']) && !value.chars().any(char::is_whitespace);
+    plain.then(|| value.to_owned())
 }
 
 fn parseFile(path: &Path, baseDir: &Path, depth: usize, out: &mut Parsed) {

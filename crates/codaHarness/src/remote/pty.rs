@@ -11,6 +11,15 @@ use tokio::sync::mpsc;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// 远端要运行的程序。
+#[derive(Clone, Debug)]
+pub enum PtyProgram {
+    /// 普通终端：运行在小型 `sh` 包装里，程序退出或挂断时删除该终端的上传目录并保留程序退出码。
+    Plain { terminalId: String },
+    /// 已拼好的整条远端命令（受管 tmux 的新建或接入命令）。
+    Command(String),
+}
+
 /// 打开 PTY 的参数。
 #[derive(Clone, Debug)]
 pub struct PtySpec {
@@ -18,10 +27,11 @@ pub struct PtySpec {
     pub rows: u16,
     /// `shell`：登录 shell；`claudeCode` / `codex`：在登录 shell 中运行对应 CLI，程序退出即通道结束。
     pub launch: Launch,
-    /// 远端起始目录（缺省为登录目录）。
+    /// 远端起始目录（缺省为登录目录；`Command` 程序已自带，忽略此项）。
     pub cwd: Option<String>,
     /// `TERM` 取值，固定 `xterm-256color`。
     pub term: &'static str,
+    pub program: PtyProgram,
 }
 
 /// 远端 PTY 通道的输出事件（连接层须始终及时读空 SSH 通道，不得因终端层慢而阻塞连接读循环）。

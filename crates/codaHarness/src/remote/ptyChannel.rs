@@ -2,8 +2,8 @@
 //! 写入、改尺寸与关闭经 [`PtyControl`]。
 
 use super::api::Launch;
-use super::remoteShell::shellQuote;
-use super::pty::{BoxFuture, PtyControl, PtyEvent, PtyIo, PtySpec};
+use super::remoteShell::{shellQuote, uploadsDirExpr, validUploadKey};
+use super::pty::{BoxFuture, PtyControl, PtyEvent, PtyIo, PtyProgram, PtySpec};
 use super::transport::ClientHandler;
 use super::RemoteError;
 use bytes::Bytes;
@@ -39,21 +39,41 @@ fn cdPart(cwd: &str) -> String {
     format!("cd -- {target} 2>/dev/null || printf '无法进入目录，已停留在登录目录\\r\\n' >&2; ")
 }
 
-/// `shell` 且无起始目录时直接 `request_shell`；否则返回要 `exec` 的命令。
-/// `claudeCode` / `codex` 经登录且交互式的 shell 运行，使 rc 文件里的 PATH 生效；程序退出即 shell 退出、通道结束。
-fn launchCommand(spec: &PtySpec) -> Result<Option<String>, RemoteError> {
-    let cwd = spec.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty());
+/// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
+/// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool) -> Result<String, RemoteError> {
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
     }
     let cd = cwd.map(cdPart).unwrap_or_default();
-    let sh = "exec \"${SHELL:-/bin/sh}\" -l";
-    Ok(match spec.launch {
-        Launch::Shell if cwd.is_none() => None,
-        Launch::Shell => Some(format!("{cd}{sh}")),
-        Launch::ClaudeCode => Some(format!("{cd}{sh} -i -c claude")),
-        Launch::Codex => Some(format!("{cd}{sh} -i -c codex")),
+    let exec = if replace { "exec " } else { "" };
+    let sh = "\"${SHELL:-/bin/sh}\" -l";
+    Ok(match launch {
+        Launch::Shell => format!("{cd}{exec}{sh}"),
+        Launch::ClaudeCode => format!("{cd}{exec}{sh} -i -c claude"),
+        Launch::Codex => format!("{cd}{exec}{sh} -i -c codex"),
     })
+}
+
+/// 普通终端的 `sh` 包装：`EXIT` 与 `HUP` / `TERM`（通道关闭、连接断开时 PTY 挂断）时删除该终端的上传目录，
+/// 内层登录 shell 的退出码原样作为包装的退出码（设计 §5.7 第 2 级）。
+fn plainCommand(spec: &PtySpec, terminalId: &str) -> Result<String, RemoteError> {
+    if !validUploadKey(terminalId) {
+        return Err(RemoteError::bad("终端标识无效"));
+    }
+    let script = launchScript(spec.launch, spec.cwd.as_deref(), false)?;
+    let uploads = uploadsDirExpr(terminalId);
+    // `trap : INT QUIT`：包装自身不被 Ctrl+C 杀死，而子进程仍按默认处理这些信号。
+    let wrapper = format!("d={uploads}; trap 'rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 143' TERM; trap : INT QUIT; {script}; exit $?");
+    Ok(format!("/bin/sh -c {}", shellQuote(&wrapper)))
+}
+
+fn programCommand(spec: &PtySpec) -> Result<String, RemoteError> {
+    match &spec.program {
+        PtyProgram::Plain { terminalId } => plainCommand(spec, terminalId),
+        PtyProgram::Command(command) => Ok(command.clone()),
+    }
 }
 
 struct ChannelControl {
@@ -77,16 +97,17 @@ impl PtyControl for ChannelControl {
             if self.closed.swap(true, Ordering::SeqCst) {
                 return;
             }
+            // 先通知读循环收尾：连接已半死时 eof/close 可能写不出去，读循环不能被它们拖住。
+            let _ = self.closeSignal.send(true);
             let _ = self.write.eof().await;
             let _ = self.write.close().await;
-            let _ = self.closeSignal.send(true);
         })
     }
 }
 
 /// 打开会话通道、申请 PTY 并启动程序。`onClose` 在通道结束时调用一次（释放会话配额）。
 pub(super) async fn open(handle: &Handle<ClientHandler>, spec: &PtySpec, onClose: Box<dyn FnOnce() + Send>) -> Result<PtyIo, OpenFail> {
-    let command = launchCommand(spec).map_err(OpenFail::Other)?;
+    let command = programCommand(spec).map_err(OpenFail::Other)?;
     let channel = handle.channel_open_session().await.map_err(|e| match e {
         russh::Error::ChannelOpenFailure(_) => OpenFail::Refused,
         _ => failed("打开远端会话通道失败"),
@@ -95,11 +116,7 @@ pub(super) async fn open(handle: &Handle<ClientHandler>, spec: &PtySpec, onClose
     let mut early = Vec::new();
     write.request_pty(true, spec.term, u32::from(spec.cols), u32::from(spec.rows), 0, 0, &[]).await.map_err(|_| failed("申请远端终端失败"))?;
     awaitReply(&mut read, &mut early, "服务器拒绝分配终端").await?;
-    match command {
-        Some(cmd) => write.exec(true, cmd).await,
-        None => write.request_shell(true).await,
-    }
-    .map_err(|_| failed("启动远端程序失败"))?;
+    write.exec(true, command).await.map_err(|_| failed("启动远端程序失败"))?;
     awaitReply(&mut read, &mut early, "服务器拒绝启动程序").await?;
     let (closeSignal, closeRx) = watch::channel(false);
     let control = Arc::new(ChannelControl { write, closed: AtomicBool::new(false), closeSignal });

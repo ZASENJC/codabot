@@ -10,7 +10,7 @@ use super::ptyChannel::{self, OpenFail};
 use super::remoteExec::{self, ExecOptions, ExecOutput, execTimeout};
 use super::pty::{PtyIo, PtySpec};
 use super::stream::StreamRegistry;
-use super::transport::{self, ClientHandler, DialError, Presented};
+use super::transport::{self, ClientHandler, DialError, Presented, Via};
 use super::{RemoteError, SecretStore};
 use parking_lot::Mutex;
 use russh::Disconnect;
@@ -31,6 +31,8 @@ const promptTtl: Duration = Duration::from_secs(120);
 const reconnectFirst: Duration = Duration::from_secs(1);
 const reconnectMax: Duration = Duration::from_secs(60);
 const rttInterval: Duration = Duration::from_secs(30);
+/// `verify` 探活的等待上限：睡眠唤醒或切换网络后，半死连接须在此时间内被识别并重连。
+const verifyTimeout: Duration = Duration::from_secs(3);
 /// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用且同时最多 2 个）。
 const shortCommandsMax: usize = 2;
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
@@ -89,7 +91,7 @@ struct HostConn {
     hostId: String,
     data: Mutex<ConnData>,
     /// 短命令并发配额（跨连接代次共用）。
-        shortCommands: Arc<Semaphore>,
+    shortCommands: Arc<Semaphore>,
 }
 
 struct ConnData {
@@ -189,6 +191,11 @@ impl ConnectionPool {
         self.inner.conns.lock().get(hostId).cloned()
     }
 
+    /// 某主机当前的连接状态；从未连接过为 `None`。
+    pub(crate) fn status(&self, hostId: &str) -> Option<ConnectionStatus> {
+        self.existing(hostId).map(|conn| conn.data.lock().status)
+    }
+
     fn snapshot(conn: &HostConn) -> HostState {
         Self::stateOf(&conn.hostId, &conn.data.lock())
     }
@@ -233,6 +240,17 @@ impl ConnectionPool {
             return self.resume(&record.hostId, &attemptId, request.answers).await;
         }
         let conn = self.conn(&record.hostId);
+        let torn = request.verify && self.verifyConnection(&conn).await;
+        let result = self.connectFresh(&conn, store, record, request).await;
+        // 探活失败拆除了旧连接而新连接又没建成：旧连接上的 tmux 终端不必再等，随即结束。
+        if torn && !matches!(result, Ok(ConnectResult::Connected { .. })) {
+            let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
+        }
+        result
+    }
+
+    async fn connectFresh(&self, conn: &Arc<HostConn>, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
+        let conn = conn.clone();
         let epoch = match self.begin(&conn, store)? {
             Begin::AlreadyConnected(state) => return Ok(ConnectResult::Connected { host: state }),
             Begin::Go(epoch) => epoch,
@@ -281,7 +299,8 @@ impl ConnectionPool {
 
     async fn runConnect(&self, conn: &Arc<HostConn>, store: &HostStore, record: &HostRecord, trust: Option<String>, epoch: u64) -> Result<ConnectResult, RemoteError> {
         let confirmed = store.knownGet(&record.host, record.port).await?.map(|k| k.fingerprint);
-        let dialed = match transport::dial(&record.host, record.port, confirmed.clone(), trust).await {
+        let via = self.openVia(store, record).await?;
+        let dialed = match transport::dial(&record.host, record.port, confirmed.clone(), trust, via).await {
             Ok(d) => d,
             Err(DialError::Untrusted(p)) => return untrusted(record, *p).await,
             Err(DialError::Changed(p)) => return Err(keyChanged(record, &p)),
@@ -413,6 +432,102 @@ impl ConnectionPool {
         Ok(ConnectResult::Connected { host: state })
     }
 
+    // ---- 探活与单跳 ProxyJump ----
+
+    /// `verify`：已连接时 ping（3 秒）；失败则就地拆除旧连接（返回 `true`），使随后的连接流程立即重连、不等退避。
+    async fn verifyConnection(&self, conn: &Arc<HostConn>) -> bool {
+        let live = {
+            let d = conn.data.lock();
+            match (&d.handle, d.status) {
+                (Some(h), ConnectionStatus::Connected) => Some((h.clone(), d.epoch)),
+                _ => None,
+            }
+        };
+        let Some((handle, epoch)) = live else { return false };
+        // `send_ping` 在会话结束时也会返回成功，故再核对一次 `is_closed`。
+        let replied = tokio::time::timeout(verifyTimeout, handle.send_ping()).await;
+        if matches!(replied, Ok(Ok(()))) && !handle.is_closed() {
+            return false;
+        }
+        if !self.tearDown(conn, epoch) {
+            return false;
+        }
+        tokio::spawn(async move { closeHandle(&handle).await });
+        true
+    }
+
+    /// 把一条失效的连接标记为「重连中」并广播中断（旧代次随之失效）；代次已变则不处理。
+    fn tearDown(&self, conn: &Arc<HostConn>, epoch: u64) -> bool {
+        {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return false;
+            }
+            d.epoch += 1;
+            d.handle = None;
+            d.used = 0;
+            d.aux = 0;
+            d.rttMs = None;
+            d.status = ConnectionStatus::Reconnecting;
+            d.error = Some("连接已失效，正在重新连接".to_owned());
+        }
+        self.publish(conn);
+        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: true });
+        true
+    }
+
+    /// 第一段承载：无跳板直连；有跳板则先确保跳板已连接，再经其 `direct-tcpip` 通道到达目标。
+    async fn openVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, RemoteError> {
+        let Some(jumpId) = record.jumpHostId.as_deref() else { return Ok(Via::Direct) };
+        self.ensureJump(store, jumpId).await?;
+        let channel = self.openDirectTcpip(jumpId, &record.host, record.port, 0).await.map_err(|e| connectFailed(format!("经跳板主机连接 {}:{} 失败（{}）", record.host, record.port, e.message)))?;
+        Ok(Via::Jump(channel))
+    }
+
+    /// 重连路径同样经跳板：跳板自己在重连则稍后再试；用户已断开跳板则停止；其余按需无交互地连接跳板。
+    async fn reconnectVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, Retry> {
+        if let Some(jumpId) = record.jumpHostId.as_deref() {
+            match self.status(jumpId) {
+                Some(ConnectionStatus::Connected) => {}
+                Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again),
+                Some(ConnectionStatus::Disconnected) => return Err(Retry::Stop("跳板主机已断开".to_owned())),
+                _ => match self.ensureJump(store, jumpId).await {
+                    Ok(()) => {}
+                    Err(e) if e.code == Some("CONNECT_FAILED") => return Err(Retry::Again),
+                    Err(e) => return Err(Retry::Stop(e.message)),
+                },
+            }
+        }
+        self.openVia(store, record).await.map_err(|e| if e.code == Some("JUMP_HOST_INVALID") { Retry::Stop(e.message) } else { Retry::Again })
+    }
+
+    /// 确保跳板主机已连接：未连接时，仅当其指纹已确认且认证无需交互才自动连接，否则请用户先单独连接一次。
+    async fn ensureJump(&self, store: &HostStore, jumpId: &str) -> Result<(), RemoteError> {
+        let invalid = |message: &str| RemoteError::conflict("JUMP_HOST_INVALID", message.to_owned());
+        let jump = store.get(jumpId).await.map_err(|_| invalid("跳板主机已不存在"))?;
+        if jump.jumpHostId.is_some() {
+            return Err(invalid("跳板主机自身已配置跳板，目前只支持单跳"));
+        }
+        if self.status(jumpId) == Some(ConnectionStatus::Connected) {
+            return Ok(());
+        }
+        if store.knownGet(&jump.host, jump.port).await?.is_none() {
+            return Err(invalid("请先单独连接一次跳板主机并确认其指纹，再连接经它跳转的主机"));
+        }
+        match Box::pin(self.connect(store, jump, ConnectRequest::default())).await {
+            Ok(ConnectResult::Connected { .. }) => Ok(()),
+            Ok(ConnectResult::Prompt { .. }) => {
+                self.dropAttempts(jumpId);
+                if let Some(conn) = self.existing(jumpId) {
+                    self.setStatus(&conn, None, ConnectionStatus::Disconnected, None);
+                }
+                Err(invalid("跳板主机需要交互验证，请先单独连接它"))
+            }
+            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid("跳板主机的指纹尚未确认，请先单独连接它")),
+            Err(e) => Err(connectFailed(format!("跳板主机连接失败：{}", e.message))),
+        }
+    }
+
     // ---- 监控与重连 ----
 
     /// 定期测量往返延迟，并在连接结束时触发断线处理。
@@ -515,7 +630,8 @@ impl ConnectionPool {
         let Some(confirmed) = confirmed else {
             return Err(Retry::Stop("服务器公钥尚未确认，请手动重新连接".to_owned()));
         };
-        let dialed = match transport::dial(&record.host, record.port, Some(confirmed), None).await {
+        let via = self.reconnectVia(store, &record).await?;
+        let dialed = match transport::dial(&record.host, record.port, Some(confirmed), None, via).await {
             Ok(d) => d,
             Err(DialError::Failed(_)) => return Err(Retry::Again),
             Err(_) => return Err(Retry::Stop("服务器公钥已变化，已阻断重连".to_owned())),
