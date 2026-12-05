@@ -5,7 +5,13 @@
     <button type="button" class="memberAvatar" :data-member-file="target!.file" :aria-label="`打开和 ${target!.name} 的对话`" :title="`左键打开对话，右键 @${target!.name} 或查看详情`">
       <botAvatar :file="target!.file" :size="28" />
     </button>
-    <div class="memberBody">
+    <div v-if="replyBubbles.length" class="memberBubbles">
+      <div v-for="(segment, index) in replyBubbles" :key="index" class="memberBody" :style="{ '--bubbleIndex': Math.min(index, 8) }">
+        <span v-if="index === 0" class="memberName">{{ target!.name }}</span>
+        <messageMarkdown :content="segment" :directory="directory" :workspace="targetBot?.workspace" :storeId="targetBot?.storeId" />
+      </div>
+    </div>
+    <div v-else class="memberBody">
       <span class="memberName">{{ target!.name }}</span>
       <messageMarkdown v-if="reply" :content="reply" :directory="directory" :workspace="targetBot?.workspace" :storeId="targetBot?.storeId" />
       <p v-else class="memberStatus" role="alert">{{ errorText }}</p>
@@ -44,6 +50,7 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import { toast } from "@/components/ui/toast";
 import { fileDataset, openDialogFile, resolveDialogFile } from "@/lib/codaFiles";
 import botAvatar from "./botAvatar.vue";
+import { splitBotReplyBubbles } from "./botReplyBubbles";
 import { findBotByRef } from "./botState";
 import { formatElapsed, latestToolOutputLine, toolActionFromArgs, toolLabel } from "./botToolLabels";
 
@@ -87,6 +94,7 @@ const details = computed(() => {
 });
 const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
 const reply = computed(() => text(details.value.reply));
+const replyBubbles = computed(() => (reply.value ? splitBotReplyBubbles(reply.value, false) : []));
 const failed = computed(() => tool.status === "error" || tool.status === "interrupted");
 const errorText = computed(() => tool.status === "interrupted" ? "已中断" : text(tool.result) ?? "未完成");
 const targetBot = computed(() => {
@@ -325,15 +333,30 @@ async function onLineClick() {
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
   }
 
+  .memberBubbles {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--uiSpace8);
+    min-width: 0;
+    max-width: 85%;
+
+    > .memberBody {
+      max-width: 100%;
+    }
+  }
+
   .memberBody {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
     min-width: 0;
     max-width: 85%;
+    box-sizing: border-box;
     padding: 8px 12px;
     border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
+    box-shadow: var(--uiGlassRim, none);
   }
 
   .memberName {

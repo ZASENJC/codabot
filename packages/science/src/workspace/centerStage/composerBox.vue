@@ -12,27 +12,10 @@
         @collapse="roundtableConfigOpen = false" />
     </transition>
 
-    <!-- 运行中实时插话 / 收束后 @席位提示条 -->
+    <!-- 对话思考/加载/工具/流式动画状态条或收束后 @席位续答提示条（位于输入框正上方） -->
     <transition name="sciPanel" mode="out-in">
-      <div v-if="streaming" key="steer" class="steerHintBar" role="status">
-        <span class="pulseDot" aria-hidden="true" />
-        <span class="steerBannerText">
-          {{
-            mode === "roundtable"
-              ? "圆桌运行中：发送消息即全局插话，或 @席位名 定向插话"
-              : "模型生成中：可随时输入追加指令或点击停止"
-          }}
-        </span>
-        <div v-if="mode === 'roundtable'" class="quickMentionChips">
-          <button
-            v-for="seat in activeMentionSeats"
-            :key="seat.seatId"
-            type="button"
-            class="quickMentionBtn"
-            @click="insertSeatMention(seat.roleName)">
-            @{{ seat.roleName }}
-          </button>
-        </div>
+      <div v-if="statusActive && $slots.status" key="status" class="statusBannerSlot">
+        <slot name="status" />
       </div>
 
       <div v-else-if="detectedTargetSeat" key="followUp" class="followUpBanner" role="status">
@@ -61,11 +44,11 @@
         </div>
       </transition>
 
-      <!-- 模型选择与思考强度浮层（Teleport 至 body 并按按钮精确锚定） -->
+      <!-- 模型选择浮层（Teleport 至 body 并按按钮精确锚定） -->
       <teleport to="body">
         <transition name="sciPopover" mode="out-in">
           <div
-            v-if="activePopover === 'model' && mode === 'single'"
+            v-if="modelPopoverOpen && mode === 'single'"
             key="model"
             ref="popoverRef"
             class="scienceComposerPopover modelPopoverPanel"
@@ -107,32 +90,6 @@
                 <modelIcon :model="m.id" :size="15" />
                 <span class="optionLabel">{{ m.label }}</span>
                 <icon-check v-if="m.id === singleModelId" :size="14" class="optionCheck" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            v-else-if="activePopover === 'thinking' && mode === 'single'"
-            key="thinking"
-            ref="popoverRef"
-            class="scienceComposerPopover thinkingPopoverPanel"
-            :data-placement="popoverPlacement"
-            role="listbox"
-            aria-label="思考强度档位"
-            :style="popoverStyle">
-            <div class="popoverHeader">思考强度</div>
-            <div class="popoverList">
-              <button
-                v-for="lvl in activeModelThinkingLevels"
-                :key="lvl"
-                type="button"
-                role="option"
-                class="popoverOption"
-                :class="{ active: singleThinkingLevel === lvl }"
-                :aria-selected="singleThinkingLevel === lvl"
-                @click="pickThinkingLevel(lvl)">
-                <span class="optionLabel">{{ thinkingLevelLabels[lvl] }}</span>
-                <icon-check v-if="singleThinkingLevel === lvl" :size="14" class="optionCheck" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -222,29 +179,15 @@
               ref="modelBtnRef"
               type="button"
               class="iconPickerBtn"
-              :class="{ open: activePopover === 'model' }"
+              :class="{ open: modelPopoverOpen }"
               :disabled="streaming"
               aria-haspopup="listbox"
-              :aria-expanded="activePopover === 'model'"
+              :aria-expanded="modelPopoverOpen"
               :aria-label="`当前模型：${selectedModelLabel}，点击切换模型`"
               :title="`模型：${selectedModelLabel}`"
-              @click="togglePopover('model')">
+              @click="toggleModelPopover">
               <modelIcon v-if="singleModelId" :model="singleModelId" :size="16" />
               <icon-sparkles v-else :size="15" aria-hidden="true" />
-            </button>
-
-            <button
-              ref="thinkingBtnRef"
-              type="button"
-              class="iconPickerBtn"
-              :class="{ open: activePopover === 'thinking', active: singleThinkingLevel !== 'off' }"
-              :disabled="streaming"
-              aria-haspopup="listbox"
-              :aria-expanded="activePopover === 'thinking'"
-              :aria-label="`思考强度：${thinkingLevelLabels[singleThinkingLevel]}，点击切换思考强度`"
-              :title="`思考强度：${thinkingLevelLabels[singleThinkingLevel]}`"
-              @click="togglePopover('thinking')">
-              <icon-atom :size="15" aria-hidden="true" />
             </button>
           </template>
 
@@ -283,6 +226,15 @@
         </div>
 
         <div class="sendButtons">
+          <thinkingSlider
+            v-if="mode === 'single' && showSingleThinkingSlider"
+            :modelValue="singleThinkingLevel"
+            :levels="activeModelThinkingLevels"
+            :allowDefault="false"
+            :active="mode === 'single'"
+            :disabled="streaming"
+            @update:modelValue="onThinkingLevelChange" />
+
           <actionButton
             v-if="streaming"
             variant="danger"
@@ -315,7 +267,6 @@ import {
   IconAlertTriangle,
   IconArrowUp,
   IconAt,
-  IconAtom,
   IconCheck,
   IconChevronDown,
   IconCornerDownRight,
@@ -345,7 +296,6 @@ import {
   resolveModelThinkingLevels,
   roundtablePresets,
   roundtableSeatColorIndex,
-  thinkingLevelLabels,
 } from "../../presets";
 import seatConfigBar from "./seatConfigBar.vue";
 
@@ -354,11 +304,12 @@ const {
   defaultModelId,
   defaultThinkingLevel,
   toast,
-  components: { actionButton },
+  components: { actionButton, thinkingSlider },
 } = useScienceHost();
 
 const props = defineProps<{
   streaming: boolean;
+  statusActive?: boolean;
   pinnedCount: number;
   lastRoundtableSeats?: readonly { seatId: string; roleName: string; modelId: string }[];
   canFollowUpLastRound?: boolean;
@@ -388,12 +339,11 @@ const inputShellRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const modelSearchRef = ref<HTMLInputElement>();
 const modelBtnRef = ref<HTMLButtonElement>();
-const thinkingBtnRef = ref<HTMLButtonElement>();
 const popoverRef = ref<HTMLElement>();
 
 const singleModelId = ref("");
 const singleThinkingLevel = ref<ThinkingLevel>("medium");
-const activePopover = ref<"model" | "thinking" | null>(null);
+const modelPopoverOpen = ref(false);
 const popoverPlacement = ref<"top" | "bottom">("top");
 const popoverStyle = ref<Record<string, string>>({});
 const modelSearchQuery = ref("");
@@ -423,6 +373,10 @@ const selectedModelLabel = computed(
   () => selectedSingleModel.value?.label || (singleModelId.value ? displayModelId(singleModelId.value) : "选择模型"),
 );
 const activeModelThinkingLevels = computed(() => resolveModelThinkingLevels(selectedSingleModel.value));
+const showSingleThinkingSlider = computed(() => {
+  const levels = activeModelThinkingLevels.value;
+  return levels.length > 0 && !(levels.length === 1 && levels[0] === "off");
+});
 const filteredModels = computed(() => {
   const q = modelSearchQuery.value.trim().toLowerCase();
   if (!q) return availableModels.value;
@@ -451,17 +405,16 @@ watch(
 
 watch([mode, () => props.streaming, mentionMenuOpen], ([nextMode, isStreaming, mentionOpen]) => {
   if (nextMode !== "single" || isStreaming || mentionOpen) {
-    activePopover.value = null;
+    modelPopoverOpen.value = false;
   }
 });
 
 function updatePopoverPosition() {
-  if (typeof window === "undefined" || !activePopover.value) return;
-  const anchor = activePopover.value === "model" ? modelBtnRef.value : thinkingBtnRef.value;
+  if (typeof window === "undefined" || !modelPopoverOpen.value) return;
+  const anchor = modelBtnRef.value;
   if (!anchor) return;
   const rect = anchor.getBoundingClientRect();
-  const preferredWidth = activePopover.value === "model" ? 280 : 176;
-  const width = Math.min(preferredWidth, window.innerWidth - 16);
+  const width = Math.min(280, window.innerWidth - 16);
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   const spaceAbove = rect.top - 16;
   const spaceBelow = window.innerHeight - rect.bottom - 16;
@@ -483,7 +436,7 @@ function updatePopoverPosition() {
   popoverStyle.value = nextStyle;
 }
 
-watch(activePopover, (open, _, onCleanup) => {
+watch(modelPopoverOpen, (open, _, onCleanup) => {
   if (!open || typeof window === "undefined") return;
   const onViewportChange = () => updatePopoverPosition();
   window.addEventListener("resize", onViewportChange, { passive: true });
@@ -494,20 +447,18 @@ watch(activePopover, (open, _, onCleanup) => {
   });
 });
 
-function togglePopover(kind: "model" | "thinking") {
+function toggleModelPopover() {
   if (props.streaming) return;
-  if (activePopover.value === kind) {
-    activePopover.value = null;
+  if (modelPopoverOpen.value) {
+    modelPopoverOpen.value = false;
     return;
   }
-  activePopover.value = kind;
+  modelPopoverOpen.value = true;
+  modelSearchQuery.value = "";
   updatePopoverPosition();
-  if (kind === "model") {
-    modelSearchQuery.value = "";
-  }
   void nextTick(() => {
     updatePopoverPosition();
-    if (kind === "model") modelSearchRef.value?.focus();
+    modelSearchRef.value?.focus();
   });
 }
 
@@ -522,31 +473,30 @@ function selectSingleModel(modelId: string) {
 
 function pickSingleModel(modelId: string) {
   selectSingleModel(modelId);
-  activePopover.value = null;
+  modelPopoverOpen.value = false;
 }
 
-function pickThinkingLevel(level: ThinkingLevel) {
-  singleThinkingLevel.value = level;
-  activePopover.value = null;
+function onThinkingLevelChange(value: unknown) {
+  if (typeof value === "string" && value) {
+    singleThinkingLevel.value = value as ThinkingLevel;
+  }
 }
 
 function onDocumentPointerDown(event: PointerEvent) {
-  if (!activePopover.value) return;
+  if (!modelPopoverOpen.value) return;
   const target = event.target as Node | null;
   if (
     target &&
-    (popoverRef.value?.contains(target) ||
-      modelBtnRef.value?.contains(target) ||
-      thinkingBtnRef.value?.contains(target))
+    (popoverRef.value?.contains(target) || modelBtnRef.value?.contains(target))
   ) {
     return;
   }
-  activePopover.value = null;
+  modelPopoverOpen.value = false;
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && activePopover.value) {
-    activePopover.value = null;
+  if (event.key === "Escape" && modelPopoverOpen.value) {
+    modelPopoverOpen.value = false;
   }
 }
 
@@ -925,61 +875,8 @@ defineExpose({
     padding-bottom: calc(var(--uiSpace12) + env(safe-area-inset-bottom));
   }
 
-  .steerHintBar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-
-    .pulseDot {
-      position: relative;
-      flex-shrink: 0;
-      width: 6px;
-      height: 6px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
-      animation: composerPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-      &::after {
-        position: absolute;
-        inset: -4px;
-        border-radius: var(--uiRadiusFull);
-        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-        animation: composerPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-        content: "";
-      }
-    }
-
-    .steerBannerText {
-      flex: 1 1 200px;
-    }
-
-    .quickMentionChips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--uiSpace4);
-
-      .quickMentionBtn {
-        height: 22px;
-        padding: 0 var(--uiSpace8);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontCaption);
-        font-weight: 600;
-        cursor: pointer;
-        &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
-      }
-    }
+  .statusBannerSlot {
+    min-width: 0;
   }
 
   .followUpBanner {
@@ -1460,22 +1357,7 @@ defineExpose({
   }
 }
 
-@keyframes composerPulseCore {
-  0%, 100% { transform: scale(0.9); opacity: 0.8; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-
-@keyframes composerPulseHalo {
-  0% { transform: scale(0.7); opacity: 0.55; }
-  100% { transform: scale(2.1); opacity: 0; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .composerDock .steerHintBar .pulseDot,
-  .composerDock .steerHintBar .pulseDot::after {
-    animation: none;
-  }
-
   .composerDock .inputShell .composerBottomActions .composerControls .modeSegmented .modeSlider,
   .composerDock .inputShell .composerBottomActions .composerControls .roundtableTriggerBtn,
   .composerDock .inputShell .composerBottomActions .composerControls .iconPickerBtn {
@@ -1496,15 +1378,6 @@ defineExpose({
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
-
-  .popoverHeader {
-    flex-shrink: 0;
-    padding: var(--uiSpace2) var(--uiSpace8);
-    color: var(--uiTextTertiary);
-    font-size: var(--uiFontCaption);
-    line-height: var(--uiLineCaption);
-    font-weight: 500;
-  }
 
   .popoverSearchRow {
     display: flex;

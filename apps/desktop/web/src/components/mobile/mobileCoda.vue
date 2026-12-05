@@ -154,6 +154,7 @@
       :draftAvatar="createDraftAvatarPreview"
       @pickDraft="choice => { newAvatarDraft = choice ?? undefined; }"
       @close="createAvatarPickerVisible = false" />
+    <botRemoveDialog ref="removeDialogRef" />
   </main>
 </template>
 
@@ -175,6 +176,7 @@ import { registerMobileBack } from "@/lib/viewport";
 import botAvatar from "@/components/bot/botAvatar.vue";
 import botAvatarPicker, { type AvatarDraftChoice } from "@/components/bot/botAvatarPicker.vue";
 import botChat from "@/components/bot/botChat.vue";
+import botRemoveDialog from "@/components/bot/botRemoveDialog.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -201,6 +203,7 @@ const settingsPanel = computed(() => typeof route.query.panel === "string" ? rou
 const directory = ref<string>();
 // 昨日用量胶囊与「打印我今天的用量小票」口令：与桌面 Coda 页同一个组件，口令在页面里处理、不发给模型。
 const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
+const removeDialogRef = ref<InstanceType<typeof botRemoveDialog>>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
 const { running: studioRunning } = useStudioMonitor({
   directory, studioOpen: () => screen.value === "studio",
@@ -494,8 +497,13 @@ async function runCommand(command: string) {
       const answer = await confirmDialog.prompt("", "重命名", { inputValue: bot.name, confirmButtonText: "保存", cancelButtonText: "取消", inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符" });
       await renameBot(directory.value, bot.file, answer.value.trim());
     } else if (command === "remove" && !bot.isDefault) {
-      await confirmDialog.confirm(`删除「${bot.name}」及其聊天记录？`, "删除会话", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
-      await botRequest("delete", "/api/bot/remove", { file: bot.file });
+      const selection = await removeDialogRef.value?.open([bot]);
+      if (!selection) return;
+      await botRequest("delete", "/api/bot/remove", {
+        file: bot.file,
+        retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
+        retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
+      });
       await loadBots();
       removed();
     }
@@ -852,16 +860,43 @@ onBeforeUnmount(() => {
     pointer-events: none;
     > * { pointer-events: auto; }
     > .botProgress {
+      justify-content: flex-end;
       height: 44px;
       margin: 0 var(--uiSpace16) calc(-44px - var(--uiSpace8));
-      padding-left: 56px;
+      padding: 0 var(--uiSpace6) 0 56px;
+      text-align: right;
       pointer-events: none;
+
+      .progressTextSlot {
+        flex: 0 1 auto;
+        justify-content: flex-end;
+      }
+
+      .progressSwap-leave-active {
+        inset-inline-start: auto;
+        inset-inline-end: 0;
+      }
     }
   }
   .botChat .chatBody {
     width: 100%;
     .messageContent .messageMarkdown, .messageContent .messageText { font-size: var(--uiFontTitle); line-height: 1.65; }
-    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown { max-width: 94%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiFillDefault); }
+    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown {
+      max-width: 94%;
+      padding: var(--uiSpace12) var(--uiSpace16);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillDefault);
+
+      & + .messageMarkdown { margin-top: var(--uiSpace2); }
+    }
+    .messageContent .memberBubbles {
+      max-width: 94%;
+      .memberBody { background: var(--uiFillDefault); }
+    }
+    .messageContent .memberMessage > .memberBody {
+      max-width: 94%;
+      background: var(--uiFillDefault);
+    }
     .chatEntry.user .chatDetail {
       max-width: 88%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiInkFill); color: var(--uiTextOnInk);
       .messageText, .messageMarkdown { color: var(--uiTextOnInk); }

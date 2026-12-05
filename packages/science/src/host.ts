@@ -66,6 +66,8 @@ export type ScienceHostComponents = {
   userMenu: Component;
   settings: Component;
   messageMarkdown: Component;
+  memoryPanel: Component;
+  thinkingSlider: Component;
   actionButton: Component;
   modalDialog: Component;
   selectBox: Component;

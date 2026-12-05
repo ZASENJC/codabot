@@ -145,7 +145,9 @@ export function useMessageMotion(options: {
 
   function adaptBubble(row: HTMLDivElement) {
     if (!options.animated() || !row.classList.contains("streamingMessage")) return;
-    const bubble = row.querySelector<HTMLElement>(":scope > .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown:last-of-type") ?? undefined;
+    const bubble = row.querySelector<HTMLElement>(":scope > .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown[data-streaming-bubble]")
+      ?? row.querySelector<HTMLElement>(":scope > .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown:last-of-type")
+      ?? undefined;
     if (!bubble) return;
     const width = bubble.offsetWidth;
     const height = bubble.offsetHeight;

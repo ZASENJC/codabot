@@ -513,7 +513,7 @@ async fn assemble(
             .checkScience
             .clone()
             .unwrap_or_else(|| Arc::new(move || Ok(sci)));
-        if input.profile.channel().is_some() {
+        if !input.profile.restricted() {
             native(
                 &mut discovered.catalog,
                 Source::Host,
@@ -524,6 +524,8 @@ async fn assemble(
                 &mut executors,
                 &mut metadata,
             )?;
+        }
+        if input.profile.channel().is_some() {
             #[cfg(feature = "science")]
             if sci != ScienceState::Missing
                 && let Some(resolveDirectory) = input.resolveDirectory.clone()
@@ -773,7 +775,10 @@ async fn assemble(
     }
     if !input.profile.chatOnly()
         && let Some((store, context)) = input.memory
-        && conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false))
+        && conf
+            .pointer("/settings/memory/enabled")
+            .or_else(|| conf.pointer("/settings/personalization/memoryEnabled"))
+            != Some(&Value::Bool(false))
     {
         native(
             &mut discovered.catalog,

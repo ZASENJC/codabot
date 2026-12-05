@@ -49,6 +49,8 @@ pub struct MemoryCandidate {
     pub id: String,
     pub scope: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -62,9 +64,28 @@ pub struct PromptPair {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MemoryOperation {
-    Add { scope: String, content: String },
-    Update { id: String, content: String },
-    Invalidate { id: String, reason: String },
+    Add {
+        scope: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    Update {
+        id: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    Invalidate {
+        id: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

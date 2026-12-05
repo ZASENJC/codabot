@@ -110,13 +110,14 @@ flowchart LR
      - 支持勾选若干文献或知识卡固定为当前会话的参考上下文（Pinned References）；提供「导入文献（搜公开信源 / 从 Zotero 同步 / 拖入 PDF）」与「本课题文献雷达」按钮。
    - **中栏（强对话与异构圆桌）**：
      - 复用宿主注入的流式 Markdown（含 KaTeX 数学公式）、附件引用、思考强度选择器与工具审查授权卡。
-     - 输入框上方提供**「单模型 / 圆桌研讨」模式切换**：开启圆桌时展示已选异构模型席位胶囊（支持一键套用「社科思辨组」「方法论挑刺组」等分层选模组合）；运行期间消息区实时分栏或按席位卡片展示并发流式输出，支持点击任意席位头像快捷带出 `@席位名 ` 进行定向打断/追问。
+     - 输入框内提供**「单模型 / 圆桌研讨」模式切换**，开启圆桌时输入框上方展示可折叠异构模型席位配置表（支持一键套用「社科思辨组」「方法论挑刺组」等分层选模组合）；会话加载与模型运行期间，输入框正上方展示**情境化五态矢量动画状态条**（`点阵下落` 对应深度思考与多步推理、`书本翻页` 对应文献/Zotero/知识库查阅检索与文稿研读、`像素扫描` 对应科研绘图与多模态视觉 OCR、`地球自转` 对应公开信源拉取/外部联网检索与圆桌并发盲答及匿名互评、`流式文本` 对应回复正文输出与文稿修改建议撰写），圆桌运行期间同时内嵌 `@席位名` 快捷插话胶囊；消息区按折叠席位卡片展示并发流式输出，支持点击任意席位快捷带出 `@席位名 ` 进行定向打断/追问。
      - 每轮圆桌收束卡片及单条深度回复右上角均带**「沉淀至知识库」**按钮，一键生成带来源溯源的 Markdown 卡片。
    - **右栏（上下文检视、文稿写作与图表留痕抽屉，支持一键放大）**：
      - **文献对照态**：上方或并排对照原 PDF 页与转译后的 Markdown 段落（按页码锚点同步滚动，支持外部 `openPage(page)` 精准定位）。
      - **文稿与知识卡写作态**：统一采用 **TipTap 3 所见即所得富文本编辑器**（保留 YAML frontmatter 无损溯源徽章与「富文本 / Markdown 源码」一键切换），内置 KaTeX 行内/块级公式节点、H1–H4 大纲导航、输入 `[@` 触发工作区文献 Pandoc 引文（`[@citeKey]` / `[@citeKey, p. N]`）并支持悬停回看原文页摘录与编辑页码、AI 修改建议内联 diff 逐条接受/拒绝与防漂移冲突提示、**分层多格式原生直编与壳层保留**（覆盖 36 种扩展名：工作区已有或导入的无损 `.docx`/`.docm`/`.odt`/`.rtf`/`.html`/`.doc` 与文本格式直接可编辑且 `.docx`/`.docm`/`.odt`/`.html` 保留原样式/页眉页脚/媒体壳层，首次保存自动在 `.coda/science/backups/` 留存原件备份；工作区已有的旧版 `.doc` 或含不可往返结构的原件设为只读并支持一键「转为 `.md`」或「升级/转为 `.docx`」；界面导入 `.pdf`/`.epub`/`.pptx`/`.xlsx` 等格式则直接抽取为 `manuscript/<slug>.md`）、无损 `.docx/.docm` 一键「写入 Word 原生修订与批注」，以及含「Word 修订版（`修订.docx`）」在内的 8 种学术/办公格式导出。
      - **一键放大与伴随 Coda 抽屉**：右栏顶栏提供「一键放大 / 还原」（`Cmd/Ctrl+Shift+M`），放大态下左栏隐藏、大纲默认展开、写作区居中限宽，同时支持从右上角一键在右侧滑出/收起 Coda 对话与圆桌抽屉（保活同一个会话容器不中断流式生成）。
      - **科研绘图时间轴态**：展示当前图表的 `v001 → v002 → ...` 缩略图时间轴、高清矢量/位图预览、源数据哈希校验徽章（正常 / 源数据已变更告警）、**只读源码 `diff` 视图**、「回滚至此版重跑」按钮，以及（Harness 可用时）「在 Harness 中打开」入口。
+     - **论文工作区记忆态（「记忆」Tab）**：复用宿主注入的共享记忆面板 `memoryPanel.vue`，以 `12px` 小卡片展示本论文工作区垂直隔离的 L0 课题摘要、S/A 级高熵研究结论与假设（支持点击卡片就地编辑、星标切换、「整理」与 `.coda/science/memories/MEMORY.md` 档案编辑）、沉淀流程技能及可折叠 B 级临时记忆；记忆完全独立于 Harness `.memory/`、个人全局记忆库与其他论文工作区。
    - **划词多引用与回复绑定（跨栏通用）**：
      - 在右栏文献转译 Markdown、知识卡、文稿及中栏助手回复中选中文字，选区上方/下方浮现**紧凑图标化悬浮工具条**（默认仅显示圆形图标，鼠标悬停或键盘聚焦时向上/下平滑浮现文字标签）：支持「引用提问」「解释」「翻译」「存为知识卡」以及**「插入文稿」**（默认按 Markdown 引用块插入，文献自动附带 `[@citeKey, p. N]`；未打开文稿时弹出文稿选择器支持选用或新建文稿）。
      - 支持在输入框多引用托盘**收集并叠加最多 8 条跨来源引用**（自动去重、单条可删、超过 1 条时带 `#1..#N` 编号与一键清空）；发送单模型研讨、异构圆桌或定向续答时，所附 `quotes` 同步持久化到 `sci-<sessionId>.json` 的用户消息及对应助手/圆桌/续答回复上，回复顶部显式渲染「回复绑定引用」胶囊（点击直接跳回原文献页、原文档或对话中被引用消息并闪烁高亮），单模型回复右上角亦提供「引用」快捷按钮。
@@ -126,7 +127,7 @@ flowchart LR
 ### 3.2 包边界与 `ScienceHost` 契约
 
 - 包位置为 `packages/science`（`@coda/science`），公开入口仅保留 `.`（导出 `installScience(host)`、`loadSciencePage()`、`scienceHostVersion` 与契约类型），不开放深层私有路径，不导入 `apps/*` 或 `@coda/workbench`、`@coda/harness`。
-- 在 `@coda/contracts` 登记 `scienceHostVersion = 1`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
+- 在 `@coda/contracts` 登记 `scienceHostVersion = 3`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
 - 桌面开发模式（`CODA_WEB_SCIENCE=bundled`）由源码动态导入；桌面正式构建（`CODA_WEB_SCIENCE=installed`）经 `apps/desktop/web/src/lib/science.ts` 与 `moduleBundleInstalled.ts`（同时注入 `codaScienceHost` 与 `codaWorkbenchHost` 全局共享依赖桥）从 `/api/science/files` 加载 `<data>/science/<ver>-<uuid>/science.{js,css}`（验签 `kind: "science"`，共用官方 Ed25519 更新公钥），并通过 `ScienceHost.pendingDirectory` 承接 `openInScience` 目标工作区跳入。线上 Web（`--mode web`）打包映射 `scienceUnavailable.ts`，绝不打包或提供 `@coda/science`。
 
 ---
@@ -156,11 +157,17 @@ flowchart LR
         output.svg                # 主矢量产物（及可选 output.pdf）
         preview.png               # 界面快速预览位图
   manuscript/                     # 论文正文草稿目录（文本与 .docx/.odt/.rtf/.html/.doc 直接编辑、壳层保留与只读原件转换，共覆盖 36 种格式）
+    memories/
+      memory.db                   # 本论文工作区垂直隔离的高熵主库（含 L0 摘要、S/A 条目与向量）
+      ephemeral.db                # 本论文工作区独立低熵临时库
+      MEMORY.md                   # 本论文工作区专属分层记忆档案（与 Harness .memory/ 物理隔离，Git 仓库自动写入公共 $GIT_COMMON_DIR/info/exclude）
+      skill/                      # 本论文工作区沉淀 SOP 技能（不跨工作区共享）
   .coda/
     sessions/
       sci-<sessionId>.json        # 经 WriteQueue 与 Leases::assertWrite 原子落盘单模型与异构多模型圆桌混合历史
     science/
       index.db                    # rusqlite 派生索引库（删除后可从 literature/ 与 knowledge/ 及可编辑 manuscript/ 完整重建）
+      memories/                   # 本论文工作区垂直隔离的双库记忆存储（memory.db + ephemeral.db，与个人库及其他课题物理隔离）
       backups/                    # 首次覆盖非纯文本文稿前自动写入的只读原件原子备份（<sha256[..16]>-<name>.orig）
 ```
 

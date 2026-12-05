@@ -352,7 +352,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "ext-media",
             "ext-txt",
         ],
-        BuiltinKind::Skill => &["canvas", "episodeWorkflow", "workflow"],
+        BuiltinKind::Skill => &["canvas", "episodeWorkflow", "memoryImport", "workflow"],
         BuiltinKind::Agent => &["storyboardTeam"],
     };
     names.iter().map(|name| (*name).to_owned()).collect()

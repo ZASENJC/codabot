@@ -37,6 +37,7 @@ export type DropdownContext = {
   setActiveFromPointer: (id: string | null, event?: MouseEvent | PointerEvent) => void;
   select: (command: any) => void;
   close: () => void;
+  registerSubmenuEl: (el: HTMLElement) => () => void;
 };
 
 export const dropdownContextKey: InjectionKey<DropdownContext> = Symbol("dropdownMenu");
@@ -180,6 +181,23 @@ function restoreTriggerFocus() {
   (focusable ?? triggerRef.value)?.focus();
 }
 
+const submenuElements = new Set<HTMLElement>();
+
+function registerSubmenuEl(el: HTMLElement): () => void {
+  submenuElements.add(el);
+  return () => {
+    submenuElements.delete(el);
+  };
+}
+
+function isInsideMenu(target: Node): boolean {
+  if (menuRef.value?.contains(target)) return true;
+  for (const el of submenuElements) {
+    if (el.contains(target)) return true;
+  }
+  return false;
+}
+
 function isOwnTriggerPointer(event: PointerEvent): boolean {
   if (props.trigger === "click") return event.button === 0;
   return event.button === 2 || (event.ctrlKey && event.button === 0);
@@ -188,7 +206,7 @@ function isOwnTriggerPointer(event: PointerEvent): boolean {
 function handleOutsidePointerDown(event: PointerEvent) {
   const target = event.target as Node | null;
   if (!target) return;
-  if (menuRef.value?.contains(target)) return;
+  if (isInsideMenu(target)) return;
   if (!props.virtualTriggering && triggerRef.value?.contains(target) && isOwnTriggerPointer(event)) return;
   closeMenu(false);
 }
@@ -196,7 +214,7 @@ function handleOutsidePointerDown(event: PointerEvent) {
 function handleOutsideContextMenu(event: MouseEvent) {
   const target = event.target as Node | null;
   if (!target) return;
-  if (menuRef.value?.contains(target)) return;
+  if (isInsideMenu(target)) return;
   if (!props.virtualTriggering && props.trigger === "contextmenu" && triggerRef.value?.contains(target)) return;
   closeMenu(false);
 }
@@ -382,6 +400,7 @@ provide(dropdownContextKey, {
     emit("command", command);
   },
   close: handleClose,
+  registerSubmenuEl,
 });
 
 watch(

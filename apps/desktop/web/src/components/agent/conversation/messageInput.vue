@@ -28,20 +28,21 @@
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
     <div v-if="mobileChat" class="mobileModelBar">
       <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
-      <span
-        v-if="compactThinkingBadge"
-        class="mobileThinkingChip"
-        :class="{ isExplicit: compactThinkingBadge.explicit }"
-        :title="compactThinkingBadge.title">
-        思考 · {{ compactThinkingBadge.label }}
-      </span>
+      <thinkingSlider
+        v-if="showThinkingSlider"
+        v-model="reasoningEffort"
+        :levels="thinkingLevelsForModel"
+        :active="active"
+        :disabled="thinkingDisabled"
+        variant="mobile"
+        @commit="commitThinkingEffort" />
     </div>
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
       <actionButton v-if="mobileChat" class="mobileAddButton" iconOnly compactTouch aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
         <icon-plus :size="23" aria-hidden="true" />
       </actionButton>
-      <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
+      <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
       <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
         <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
         <div v-if="voiceActive" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
@@ -54,31 +55,24 @@
       </div>
       <div class="senderActions">
         <div v-if="harnessSurface && !compact" class="harnessLeadingControls">
-          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
-          <span
-            v-if="compactThinkingBadge"
-            class="compactThinkingTag"
-            :class="{ isExplicit: compactThinkingBadge.explicit }"
-            :title="compactThinkingBadge.title">
-            思考 · {{ compactThinkingBadge.label }}
-          </span>
+          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
           <permissionMode capsule :disabled="disabled || voiceActive" />
         </div>
         <template v-else-if="!compact">
-          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
+          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
         </template>
         <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
         <actionButton v-if="!mobileChat && (!compact || touchInput || narrowScreen)" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" aria-hidden="true" /></actionButton>
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
-        <span
-          v-if="compact && !mobileChat && compactThinkingBadge"
-          class="compactThinkingTag"
-          :class="{ isExplicit: compactThinkingBadge.explicit }"
-          :title="compactThinkingBadge.title">
-          思考 · {{ compactThinkingBadge.label }}
-        </span>
+        <thinkingSlider
+          v-if="!mobileChat && showThinkingSlider"
+          v-model="reasoningEffort"
+          :levels="thinkingLevelsForModel"
+          :active="active"
+          :disabled="thinkingDisabled"
+          @commit="commitThinkingEffort" />
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
@@ -107,8 +101,9 @@ import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/age
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { modelChoices } from "@/stores/settings";
-import { resolveThinkingBadge } from "@/lib/thinkingLevel";
+import { supportsThinkingAdjustment } from "@/lib/thinkingLevel";
 import modelPopover from "@/components/modelPopover.vue";
+import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import skillMenu from "../skillMenu.vue";
 import mentionMenu from "../mentionMenu.vue";
@@ -149,10 +144,9 @@ const mobileChat = isMobile && compact;
 const selectedModelChoice = computed(() =>
   modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)),
 );
-const compactThinkingBadge = computed(() =>
-  (compact || harnessSurface) && selectedModelChoice.value
-    ? resolveThinkingBadge(selectedModelChoice.value.reasoningLevels, reasoningEffort.value)
-    : undefined,
+const thinkingLevelsForModel = computed(() => selectedModelChoice.value?.reasoningLevels);
+const showThinkingSlider = computed(() =>
+  Boolean(selectedModelChoice.value && supportsThinkingAdjustment(thinkingLevelsForModel.value)),
 );
 const mobileActionsVisible = ref(false);
 const draftAttachments = ref<AgentAttachment[]>([]);
@@ -203,6 +197,17 @@ let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
 const running = computed(() => props.busy || props.remoteRunning);
 const modelDisabled = computed(() => props.disabled || props.modelSaving || voiceActive.value || (compact && running.value));
+const thinkingDisabled = computed(() => (compact ? modelDisabled.value : props.disabled || voiceActive.value));
+function commitThinkingEffort(value: string) {
+  const modelId = selectedModelChoice.value?.modelId ?? readNodeModelId(selectedModel.value);
+  if (!modelId) return;
+  emit("modelPicked", {
+    modelId,
+    thinkingLevel: value,
+    contextWindow: contextLimit.value,
+    maxOutputTokens: outputLimit.value,
+  });
+}
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
 const locked = computed(() => props.disabled || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
 const attachmentLocked = computed(() => locked.value || running.value);
@@ -1015,24 +1020,6 @@ defineExpose({ getDraft, snapshotDraft, hasUserDraft, restoreDraft, clearDraft, 
         margin-right: auto;
       }
 
-      .compactThinkingTag {
-        flex-shrink: 0;
-        padding: 0 var(--uiSpace6);
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontCaption);
-        line-height: 20px;
-        font-weight: 500;
-        white-space: nowrap;
-        user-select: none;
-
-        &.isExplicit {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-        }
-      }
-
       .contextButton {
         width: 24px;
         height: 24px;
@@ -1141,23 +1128,6 @@ defineExpose({ getDraft, snapshotDraft, hasUserDraft, restoreDraft, clearDraft, 
         pointer-events: none;
 
         > * { pointer-events: auto; }
-
-        .mobileThinkingChip {
-          padding: var(--uiSpace4) var(--uiSpace12);
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiBgElevated);
-          color: var(--uiTextSecondary);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
-          font-size: var(--uiFontCaption);
-          line-height: var(--uiLineCaption);
-          font-weight: 500;
-          white-space: nowrap;
-
-          &.isExplicit {
-            background: var(--uiBrandTint);
-            color: var(--uiBrandText);
-          }
-        }
       }
 
       .draftAttachments {

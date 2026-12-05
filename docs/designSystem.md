@@ -17,6 +17,8 @@
 - **全局零 Emoji 与四大产品家族（D50–D52、D54、D56）**：**全局严禁任何 Emoji 图标**，统一使用 Tabler 单色线性 SVG；Coda Bot 沿用现有二次元圆形头像（`codaAvatar.svg`），**重绘 Coda for Work**（双节点贝塞尔工作流 Mark），新增 `harnessMark`、`scienceMark` 与**左侧垂直居中竖向一级入口胶囊**（Y 轴共享滑动高亮与 `--modeSwitchRailOffset` 避让契约，D56）；新增 **§11.11 Coda Harness**（`dense 28px` 密度与 Diff 语义色）与 **§11.12 Coda for Science**（入口减噪、衬线阅读与无顶线三阶段圆桌）；正式收录 `components/ui/` 自有 UI 原语，Element Plus 降为兼容映射层，补齐 `--uiSpace10` 与模式层 z-index token，落地 `@coda/tokens` 单一真值包。
 
 - **输入框深色聚焦态修订（2026-12-03）**：新增语义 token `--uiInputFocusBg`（浅 `#FFFFFF` / 深 `#3C3B38`，对 `#282726` 弹窗底亮度比 `1.33`，正文对比度 `7.01:1 AAA`、占位符 `3.04:1`）与 `--uiInputFocusShadow`（浅 `--uiSurfaceRim, --uiShadowNode` / 深增强受光棱线 + `--uiShadowNode`），修复深色浮层/弹窗中聚焦输入框切回 `--uiBgElevated` 时反而比未聚焦态更暗并塌入背景的层级倒挂，继续保持无外环（D15）与 `--uiBrand` 光标。
+- **Science 对话框上方情境化五态矢量进度条（2026-12-04）**：在 Coda for Science 输入浮岛正上方引入 `md 12` `bgNode` 状态条，以 `24×24`（`stroke-width: 2`、`textPrimary`）单色几何矢量动画对应当前实时阶段（`点阵下落` 思考推演、`书本翻页` 论文检索与文稿研读、`像素扫描` 科研绘图与视觉 OCR、`地球自转` 信源拉取与圆桌并发互评、`流式文本` 回复输出与改稿撰写），支持 `prefers-reduced-motion` 静态定格与后台零开销停转。
+- **四产品共用对话栏思考强度横向滑块与最高档像素虹彩动效（2026-12-05）**：新增 `apps/desktop/web/src/components/thinkingSlider.vue`（经 `messageInput.vue` 服务 Coda Bot 桌面/移动端、Coda for Work 与 Coda Harness，并经 `ScienceHost` v3 注入 `@coda/science` 的 `composerBox.vue`）。点击对话栏右侧思考胶囊无多余外层底板、默认居中对齐按钮并在其上方 `24px` 处弹出紧凑型单一横向胶囊滑块（`38px` 高、`38px` 槽宽，弹出后通过 `popoverPanel` 的 `lockPosition` 锁定位置、不随触发胶囊文字增减或滑块拖动而移动；仅含模型实际档位、去除「默认」项，思考程度内嵌显示在滑块内，拖动带每档机械卡扣吸附、紧绷微拉蓄力、过界清脆脱扣回弹与端点内壁微压缩反馈）；内缩置底的进度颜色条（四边内缩 `6px`、`26px` 高）自左向右由暗到亮平滑过渡，常规各档滑块延续「关闭」态中性基调并覆盖在颜色条之上，以克制的光学折射与微弧高光呈现真实透叠层次；滑至模型最高思考档位时自动适配双色主题（浅色保持瓷白玻璃底 + 高饱和同色相 Bayer 像素点阵与深墨文字，深色切换为墨底 + 亮色 Bayer 像素点阵），触发 4×4 有序 Bayer 像素矩阵自右向左的翠绿→湖青→钴蓝→电紫虹彩扫光、短暂色差脉冲与沿胶囊轮廓流动的像素微光边（`prefers-reduced-motion` 定格单帧静态像素边，后台零开销停帧）。
 
 ### v1.2（2026-11-06）
 
@@ -507,7 +509,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 - **页面结构**：对话区宽 `min(100%, 820px)` 居中、正文 `14/22`；底部卡牌栏左右 `mask-image` 渐隐、卡牌 `76×96`（`≤ 760px` 为 `62×80`）圆角统一 `md 12`、`bgElevated + surfaceRim + eNode`、头像 `40`（窄屏 `32`）、分组牌 135° / 展开 90° 渐变改为 `oklch` 混色、展开用 `OutExpo` / 收起用 `InOut`（`--uiDurationFold`）。
 - **悬浮按钮（用户菜单、版本更新，D25 保留）**：左下角 `44` 圆形（用户菜单固定距底 `16`，有更新时在其上方显示 `--uiBrand` 云下载图标按钮），`--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`，图标 `20`，距视口 `16` 并适配安全区；**悬停保持 `fillDefault + scale(1.08)`，按下 `scale(0.94)`**；一级入口胶囊独立位于左侧垂直居中（§11.2、D56）。
 - **报错通知、昨日用量胶囊、打印口与小票（D38–D39）**：沿用 v1.2 完整交互与尺寸——右上角独立玻璃胶囊（`--uiZNotification`）；小票宽 `320` 固定白纸 `.uiPaperSurface`、`mono 12/16`、`tabular-nums`、四段 `OutExpo` 出纸 + Web Audio 现场合成走纸/撕纸音效、撕下 `--uiSpringPlayful` FLIP 居中 + 分享图（含线稿圆形 `logoMark` 与字符画底纹）；反馈弹窗提交缩卡并滑出。
-- **消息与输入区**：主人消息右对齐 `fillDefault` 圆角 `md 12`、Coda 回复左对齐 `fillSubtle` 圆角 `md 12`（群聊配左侧 28 头像）；代码块禁 sticky 工具栏；思考中改 §9.4 油墨红呼吸微脉冲；主动停止显示 `role="status"`「已停止生成」；工具调用行居中 `full` 胶囊，详情块 `fillSubtle` 圆角 `md 12`；内嵌授权/规划/打开 Work 卡统一 `md 12`（每卡最多一主钮）。底部独立输入条 `fillDefault`（`macGlass` 下通透玻璃 + `--uiSurfaceRim`），圆角 `lg 18`，单行高 `48`、最高 `50vh`，发送按钮常规用 **`ink` 圆形主按钮**，语音输入整条换 `brandTint`；实色模式下输入区不透明盖住消息流，`macGlass` 下消息列表底部 `18px` `mask-image` 渐隐。
+- **消息与输入区**：主人消息右对齐 `fillDefault` 圆角 `md 12`、Coda 回复左对齐 `fillSubtle` 圆角 `md 12`（多段回复按语义分段拆分为多条连续气泡逐句弹出，同轮气泡间距 `8px`，群聊配左侧 28 头像且首泡显示成员名）；代码块禁 sticky 工具栏；输入框上方左侧状态进度行（`botProgress.vue` + `pixelStatusIcon.vue`）左右分别与输入框行内最靠边控件对齐，使用 5 组 5×5 像素矩阵状态动画（思考 / 搜索 / 编写 / 运行 / 询问，浅深色双套 5 阶色板）+ 左向右扫光状态短语且不露出思考链内容，其他对话流的思考态沿用 §9.4 油墨红呼吸微脉冲；主动停止显示 `role="status"`「已停止生成」；工具调用行居中 `full` 胶囊，详情块 `fillSubtle` 圆角 `md 12`；内嵌授权/规划/打开 Work 卡统一 `md 12`（每卡最多一主钮）。底部独立输入条 `fillDefault`（`macGlass` 下通透玻璃 + `--uiSurfaceRim`），圆角 `lg 18`，单行高 `48`、最高 `50vh`，发送按钮常规用 **`ink` 圆形主按钮**，语音输入整条换 `brandTint`；实色模式下输入区不透明盖住消息流，`macGlass` 下消息列表底部 `18px` `mask-image` 渐隐。
 - **状态例外（D25）**：卡牌悬停上浮 6 展开牌背、当前会话上浮 14 + e1 + 底部 16×4 `--uiBrand` 指示条；多选/拖放目标用 `2px --uiBrand` 选区环；头像沿用 `codaAvatar.svg` 与 10 款内置形象（圆形裁切 + 眨眼张望）。
 
 ### 11.7 设置面板版式
@@ -561,7 +563,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | 部位 | 规格 |
 |---|---|
 | 论文工作区入口（减噪） | 左置 `scienceMark` + 标题，右侧收敛为 **`ink` 主按钮「新建论文工作区」** 与「打开已有工作区」次要钮；Zotero 只读状态与信源收件箱收敛为紧凑轻胶囊条，取消大面积常驻说明横幅；最近论文工作区卡片统一 `md 12` 圆角、间距 `12px`、叠 `--uiSurfaceRim`，指标改纯文字分隔 |
-| 三栏学术工作区 | 整屏统一继承根部 `bgApp`（与 Bot 一致，`macGlass` 下直接透出原生液态玻璃不额外叠底）；左栏（默认 `248px`，可拖拽调宽 `200–420px`）与右栏（默认 `440px`，可拖拽调宽 `320–760px`）采用 `md 12` 圆角 `bgSurface` 悬浮停靠面板卡（叠 `--uiSurfaceRim, --uiShadowNode`），三栏间以 `12px` 透明呼吸间距承载隐形列宽拖拽手柄（悬停/拖拽时居中浮现 `3×36px` 圆角胶囊指示，支持双击复位、方向键/`Home` 键盘微调与 `localStorage` 记忆，拖拽期间屏蔽内嵌 PDF/`iframe` 指针抢占）；中栏（最小宽度 `≥ 360px`）保持通透阅读列（限宽 `760px`、上下 `14px` 滚动渐隐）与底部 `lg 18` 玻璃浮岛输入区（内嵌模式/模型/思考档位与发送钮）；左栏去原始目录路径噪音并支持两行标题；右栏顶部分段精简为「文献 / 文稿 / 图表 / 审校」四枚短标签，文献头收敛为标题 + 单行元信息 + 阅读模式/翻页/可折叠「工具」抽屉（已解析默认收起、未解析或 OCR 中自动展开，OCR 动作改用 `ink`/`secondary` 不滥用品牌红）；`≤ 1100px` 左右栏退化为带 `--uiScrim` 的侧滑抽屉 |
+| 三栏学术工作区 | 整屏统一继承根部 `bgApp`（与 Bot 一致，`macGlass` 下直接透出原生液态玻璃不额外叠底）；左栏（默认 `248px`，可拖拽调宽 `200–420px`）与右栏（默认 `440px`，可拖拽调宽 `320–760px`）采用 `md 12` 圆角 `bgSurface` 悬浮停靠面板卡（叠 `--uiSurfaceRim, --uiShadowNode`），三栏间以 `12px` 透明呼吸间距承载隐形列宽拖拽手柄（悬停/拖拽时居中浮现 `3×36px` 圆角胶囊指示，支持双击复位、方向键/`Home` 键盘微调与 `localStorage` 记忆，拖拽期间屏蔽内嵌 PDF/`iframe` 指针抢占）；中栏（最小宽度 `≥ 360px`）保持通透阅读列（限宽 `760px`、上下 `14px` 滚动渐隐）、输入框正上方 `md 12` `bgNode` 情境化五态单色矢量状态条（`24×24` `textPrimary` 线性图标按思考推演/文献检索翻阅/图表像素扫描/信源与圆桌地球自转/流式文本输出自动切换，配流光状态文案、步数耗时与圆桌 `@席位` 快捷胶囊）及底部 `lg 18` 玻璃浮岛输入区（内嵌模式/模型/思考档位与发送钮）；左栏去原始目录路径噪音并支持两行标题；右栏顶部分段精简为「文献 / 文稿 / 图表 / 审校」四枚短标签，文献头收敛为标题 + 单行元信息 + 阅读模式/翻页/可折叠「工具」抽屉（已解析默认收起、未解析或 OCR 中自动展开，OCR 动作改用 `ink`/`secondary` 不滥用品牌红）；`≤ 1100px` 左右栏退化为带 `--uiScrim` 的侧滑抽屉 |
 | 学术阅读排版 | 论文摘要、知识卡、右栏 Markdown 阅读与圆桌收束正文采用 `--uiFontProse (15/25)`，主标题与引用导语使用 **`--uiFontSerif`** |
 | 异构多模型圆桌（严禁标题细线与卡片顶线） | **标题栏与下方席位卡之间不加横线，留白 `16px`；所有卡片圆角统一 `12px`、卡片间距 `12px`、严禁任何卡片顶沿细线；中栏会话左侧垂直居中配备与 Bot 同源的对话定位刻度条（自左向右驼峰伸长、右侧气泡预览）**：<br>1. **并发盲答（默认折叠卡片 + 弹窗查看）**：2–4 席位默认折叠为紧凑可点击 `bgNode` 摘要卡（3 行预览 + 节点色 `@席位` 徽章 + 卡内 `3px` 进度槽），点击以 `modalDialog` 弹窗展开查看完整回复并支持弹窗内一键切换席位/互评/收束/续答；<br>2. **匿名互评表决**：横向比例分布条（赞成 `success` / 保留 `warning` / 反对 `danger`）+ 单行评审列表，点击弹窗查看完整评议；<br>3. **主持结构化收束**：默认折叠为高一级表面 `bgElevated` 摘要卡（展示共识/分歧/待查证计数与 3 行摘要，配 `ink`「沉淀为知识卡」按钮），点击弹窗查看完整结构化共识/分歧表与收束正文；<br>4. **会话表格**：采用自然列宽 + 横向滚动（不压成超长窄条），右上角功能按钮在表格范围内粘性固定于右上角，点击展开以居中弹窗（`lg 18` + `--uiScrim`）展示而非最大化全屏 |
 | 右栏检视与绘图留痕 | 顶部轻量下划线标签页（文献对照 / 知识卡 / 图表留痕）；PDF 与 OCR 分页对照区清晰页码锚点；图表留痕时间轴用等宽 `tabular-nums slashed-zero` 展示 SHA-256 指纹与版本号，脚本 diff 复用 §2.4 `--uiDiff*` |
@@ -615,7 +617,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 ### 15.2 自有 UI 原语清单（第一标准，位于 `apps/desktop/web/src/components/ui/`）
 
 桌面、独立 App、Work、Harness、Science 新界面统一消费以下自有原语，不再新增 Element Plus 依赖：
-- **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem`、`tooltipHint`
+- **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem` / `dropdownSubmenu`、`tooltipHint`
 - **数据录入**：`textInput`、`numberInput`、`selectBox` / `selectGroup` / `selectOption`、`checkBox`、`toggleSwitch`、`rangeSlider`、`formField`
 - **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`loadingMask`、`disclosureSection`、`imagePreview`
 

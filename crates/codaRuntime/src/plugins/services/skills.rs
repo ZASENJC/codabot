@@ -17,7 +17,7 @@ use std::{
 };
 
 const maxFileBytes: usize = 20 * 1024 * 1024;
-const staticBuiltin: &[&str] = &["canvas", "episodeWorkflow", "workflow"];
+const staticBuiltin: &[&str] = &["canvas", "episodeWorkflow", "memoryImport", "workflow"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Scope {

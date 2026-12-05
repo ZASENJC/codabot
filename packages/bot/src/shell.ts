@@ -454,7 +454,7 @@ function hasBoundedPathSubstring(haystack: string, target: string): boolean {
 }
 
 function isBotInternalProtectedTarget(target: string): boolean {
-  return /\/(?:\.agent|bots\.json|\.coda\.json)$/.test(target);
+  return /\/(?:\.agent|\.memory|bots\.json|\.coda\.json)$/.test(target) || target.includes("/.memory/");
 }
 
 function blockedBuiltinPluginShellTarget(

@@ -12,8 +12,27 @@
       </div>
     </div>
     <workspacePicker v-if="!bot.members && !libraryOnly && !membersOnly && hostCapabilities.agentTools" ref="pickerRef" hideTrigger />
-    <segmentedRadio v-if="!libraryOnly && !membersOnly" v-model="tab" :options="tabOptions" aria-label="详情分类" />
-    <template v-if="tab === 'members' && bot.members">
+    <div
+      v-if="!libraryOnly && !membersOnly"
+      ref="tabsRef"
+      class="detailTabs"
+      role="tablist"
+      aria-label="详情分类">
+      <button
+        v-for="(option, index) in tabOptions"
+        :key="option.value"
+        type="button"
+        role="tab"
+        class="detailTab"
+        :aria-selected="tab === option.value"
+        :tabindex="tab === option.value ? 0 : -1"
+        @click="tab = option.value"
+        @keydown="onTabKeydown($event, index)">
+        {{ option.label }}
+      </button>
+    </div>
+    <div class="detailScroll">
+      <template v-if="tab === 'members' && bot.members">
       <ul v-if="groupMembers.length" class="detailList">
         <li v-for="member in groupMembers" :key="member.file" class="detailItem memberItem">
           <botAvatar :file="member.file" :mood="botMood(member)" :animate="isBotRunning(member)" :size="24" />
@@ -58,19 +77,28 @@
         <p v-else class="detailEmpty">其他 Coda 都已在群里。</p>
       </div>
     </template>
-    <template v-else-if="tab === 'timers'">
-      <ul v-if="bot.timers.length" class="detailList">
-        <li v-for="timer in bot.timers" :key="timer.id" class="detailItem">
-          <component :is="timer.schedule.kind === 'interval' ? IconRadar : IconClock" class="itemIcon" :size="18" aria-hidden="true" />
-          <div class="itemText">
-            <strong>{{ timer.title }}</strong>
-            <span>{{ describeTimer(timer) }}</span>
-            <span v-if="timer.lastError" class="itemError">上次失败：{{ timer.lastError }}</span>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="detailEmpty">还没有例行任务。</p>
+    <template v-else-if="tab === 'memory' && !bot.members && canEditMembers">
+      <memoryPanel :target="{ kind: 'bot', file: bot.file, refreshKey: bot.modified }" />
     </template>
+      <template v-else-if="tab === 'timers'">
+        <div v-if="canEditMembers" class="timerBar">
+          <actionButton variant="secondary" size="small" compactTouch @click="emit('timers', bot.file)">
+            <icon-clock :size="14" aria-hidden="true" />
+            <span>{{ bot.timers.length ? "管理例行任务" : "新建例行任务" }}</span>
+          </actionButton>
+        </div>
+        <ul v-if="bot.timers.length" class="detailList">
+          <li v-for="timer in bot.timers" :key="timer.id" class="detailItem">
+            <component :is="timer.schedule.kind === 'interval' ? IconRadar : IconClock" class="itemIcon" :size="18" aria-hidden="true" />
+            <div class="itemText">
+              <strong>{{ timer.title }}</strong>
+              <span>{{ describeTimer(timer) }}</span>
+              <span v-if="timer.lastError" class="itemError">上次失败：{{ timer.lastError }}</span>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="detailEmpty">还没有例行任务。</p>
+      </template>
     <template v-else>
       <ul v-if="files.length" class="detailList">
         <li v-for="file in files" :key="file.key" class="detailItem fileItem" v-bind="fileDataset(file.resolved)" :title="file.resolved?.absolutePath">
@@ -97,7 +125,8 @@
       <p v-else-if="loading" class="detailEmpty" role="status" aria-busy="true">正在读取…</p>
       <p v-else-if="loadError" class="itemError" role="alert">{{ loadError }}</p>
       <p v-else class="detailEmpty">对话里还没有文件。</p>
-    </template>
+      </template>
+    </div>
     <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
         <template v-if="menuFile">
@@ -118,7 +147,6 @@ import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
-import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
@@ -128,11 +156,13 @@ import { isRemoteConnection } from "@/lib/platform";
 import { copyDialogFilePath, fileDataset, joinNativePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
 import botAvatar from "./botAvatar.vue";
+import memoryPanel from "@/components/memory/memoryPanel.vue";
 import { libraryActionLabel, libraryOf, type LibraryFile } from "./botLibrary";
 import { addGroupMembers, botMood, botRequest, bots, byCreation, describeTimer, errorMessage, findBot, isBotRunning, liveBotActivityLabel, maxMembers, updateBotWorkspace, type BotSummary } from "./botState";
 
-// Coda 的详情内容：群聊成员管理、工作区绑定、例行任务（只读，编辑走卡牌菜单的「例行任务」）和资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
+// Coda 的详情内容：群聊成员管理、工作区绑定、会话记忆、例行任务与资料库（该 Coda 对话里出现过的文件，点开看图片、播放音视频或看开头的文本）。
 const { bot, libraryOnly = false, membersOnly = false } = defineProps<{ bot: BotSummary; libraryOnly?: boolean; membersOnly?: boolean }>();
+const emit = defineEmits<{ timers: [file: string] }>();
 const scope = useAgentScope();
 const pickerRef = ref<InstanceType<typeof workspacePicker>>();
 const workspaceSaving = ref(false);
@@ -140,27 +170,63 @@ type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const fileMenu = ref<DropdownMenuHandle>();
 const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuFile = shallowRef<ResolvedDialogFile>();
-const tab = ref<"members" | "timers" | "library">(
-  membersOnly ? "members" : libraryOnly ? "library" : bot.members ? "members" : "timers",
-);
-const addingMembers = ref(false);
-const pickedToAdd = ref<string[]>([]);
-const addingSaving = ref(false);
+type DetailTab = "members" | "memory" | "timers" | "library";
+type DetailTabOption = { value: DetailTab; label: string };
+const tabsRef = ref<HTMLElement>();
 const canEditMembers = computed(() =>
   (mobileConnection.value.mode === "local" || mobileConnection.value.kind === "relay")
   && (!isRemoteConnection || mobileConnection.value.kind === "relay"),
 );
+const tab = ref<DetailTab>(
+  membersOnly
+    ? "members"
+    : libraryOnly
+      ? "library"
+      : bot.members
+        ? "members"
+        : canEditMembers.value
+          ? "memory"
+          : "timers",
+);
+const addingMembers = ref(false);
+const pickedToAdd = ref<string[]>([]);
+const addingSaving = ref(false);
 const groupMembers = computed(() =>
   (bot.members ?? []).flatMap(file => {
     const matched = findBot(file);
     return matched && !matched.members ? [matched] : [];
   }),
 );
-const tabOptions = computed<SegmentedRadioOption<"members" | "timers" | "library">[]>(() => [
+const tabOptions = computed<DetailTabOption[]>(() => [
   ...(bot.members ? [{ value: "members" as const, label: `成员（${groupMembers.value.length}）` }] : []),
+  ...(!bot.members && canEditMembers.value ? [{ value: "memory" as const, label: "记忆" }] : []),
   { value: "timers", label: `例行任务${bot.timers.length ? `（${bot.timers.length}）` : ""}` },
   { value: "library", label: "资料库" },
 ]);
+
+watch(tabOptions, options => {
+  if (libraryOnly || membersOnly || !options.length) return;
+  if (!options.some(opt => opt.value === tab.value)) {
+    tab.value = options[0]!.value;
+  }
+});
+
+function onTabKeydown(event: KeyboardEvent, currentIndex: number) {
+  const options = tabOptions.value;
+  if (!options.length) return;
+  let nextIndex = -1;
+  if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % options.length;
+  else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + options.length) % options.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = options.length - 1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  const nextOption = options[nextIndex];
+  if (!nextOption) return;
+  tab.value = nextOption.value;
+  const buttons = tabsRef.value?.querySelectorAll<HTMLButtonElement>("[role='tab']");
+  buttons?.[nextIndex]?.focus();
+}
 const remainingMemberSlots = computed(() => Math.max(0, maxMembers - groupMembers.value.length));
 const candidateBots = computed(() => {
   const memberSet = new Set(bot.members ?? []);
@@ -260,8 +326,8 @@ watch(() => [bot.file, Boolean(bot.members)] as const, ([, isGroup], previous) =
   addingMembers.value = false;
   pickedToAdd.value = [];
   if (!libraryOnly && !membersOnly) {
-    if (!isGroup && tab.value === "members") tab.value = "timers";
-    else if (isGroup && previous && !previous[1]) tab.value = "members";
+    if (!isGroup && tab.value === "members") tab.value = canEditMembers.value ? "memory" : "timers";
+    else if (isGroup && (tab.value === "memory" || (previous && !previous[1]))) tab.value = "members";
   }
   if (previous && previous[0] === bot.file) return;
   files.value = [];
@@ -347,17 +413,21 @@ async function runFileCommand(command: unknown) {
 <style scoped lang="scss">
 .detailBody {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: var(--uiSpace12);
   min-height: 0;
+  overflow: visible;
 
   .workspaceCard {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
+    padding: var(--uiSpace10) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    background: var(--detailCardBg, var(--uiFillSubtle));
+    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
 
     .workspaceActions {
       display: flex;
@@ -373,13 +443,98 @@ async function runFileCommand(command: unknown) {
     }
   }
 
+  // 设计规范 §11.4 下划线小横条切换：高 36、无多余底部通栏细线，激活态配 2px --uiBrand 圆头短条。
+  .detailTabs {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace20);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-user-select: none;
+    user-select: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    .detailTab {
+      position: relative;
+      flex: 0 0 auto;
+      height: 36px;
+      padding: 0 var(--uiSpace2);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      white-space: nowrap;
+      cursor: pointer;
+      transition: color var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &::after {
+        content: "";
+        position: absolute;
+        right: var(--uiSpace2);
+        bottom: 2px;
+        left: var(--uiSpace2);
+        height: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        opacity: 0;
+        transform: scaleX(0.4);
+        transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy), opacity var(--uiDurationFast) var(--uiEaseStandard);
+      }
+
+      &:hover {
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &[aria-selected="true"] {
+        color: var(--uiTextPrimary);
+
+        &::after {
+          opacity: 1;
+          transform: scaleX(1);
+        }
+      }
+    }
+  }
+
+  .detailScroll {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+    min-height: 0;
+    margin: 0 calc(var(--uiSpace12) * -1);
+    padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace20);
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
   .detailList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace4);
+    gap: var(--uiSpace10);
     margin: 0;
     padding: 0;
-    overflow: auto;
+    overflow: visible;
     list-style: none;
   }
 
@@ -387,9 +542,10 @@ async function runFileCommand(command: unknown) {
     display: flex;
     align-items: center;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
+    padding: var(--uiSpace10) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    background: var(--detailCardBg, var(--uiFillSubtle));
+    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
   }
 
   .fileItem {
@@ -442,6 +598,16 @@ async function runFileCommand(command: unknown) {
     font-size: var(--uiFontLabel);
     white-space: pre-wrap;
     word-break: break-all;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .timerBar {
+    display: flex;
+    justify-content: flex-end;
   }
 
   .detailEmpty {

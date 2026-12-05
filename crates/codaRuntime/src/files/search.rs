@@ -99,7 +99,10 @@ fn collect(
                     modified: entry.modifiedMs,
                 });
             } else if depth < 32
-                && !matches!(entry.name.as_str(), ".git" | ".agent" | "node_modules")
+                && !matches!(
+                    entry.name.as_str(),
+                    ".git" | ".agent" | ".memory" | "node_modules"
+                )
             {
                 dirs.push_back((sub, depth + 1));
             }

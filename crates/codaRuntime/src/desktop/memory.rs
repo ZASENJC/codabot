@@ -9,7 +9,6 @@ use coda_kernel::embedded::{
     RequestPurpose,
 };
 use coda_plugin_host::Cancellation;
-use serde_json::Value;
 use std::{path::Path, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -17,11 +16,8 @@ use uuid::Uuid;
 pub fn open(data: &Path) -> Result<Arc<MemoryStore>> {
     let store = MemoryStore::openAfterDrain(data, || Ok(()))?;
     let settings = super::readJson(data, "settings.json")?;
-    let prefs = &settings["settings"]["personalization"];
-    store.configure(
-        prefs["memoryEnabled"] != Value::Bool(false),
-        prefs["embeddingModelId"].as_str(),
-    )?;
+    store.configureFull(crate::memory::parseSettingsConfig(&settings))?;
+    let _ = store.pruneExpiredEphemeral();
     Ok(Arc::new(store))
 }
 

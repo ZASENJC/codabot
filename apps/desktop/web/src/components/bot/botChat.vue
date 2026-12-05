@@ -504,8 +504,10 @@ defineExpose({ canEvict, queueStarterPrompt });
   width: 100%;
   height: 100%;
   min-height: 0;
-  // 顶部没有标题，只避开 macOS 的窗口拖动带。
+  // 顶部没有标题，只避开 macOS 的窗口拖动带；右侧竖向详情展开时平滑留出空间避免重叠。
   padding-top: var(--windowInsetTop);
+  padding-inline-end: var(--chatRightReserve, 0px);
+  transition: padding-inline-end var(--uiDurationSlow) var(--uiEaseOutExpo);
 
   @media (max-width: 960px) {
     padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));
@@ -532,7 +534,7 @@ defineExpose({ canEvict, queueStarterPrompt });
       }
     }
 
-    // bot 的回复正文是气泡；工具状态行、任务卡和群成员消息保持各自样式。
+    // bot 的回复正文是气泡（分段时每段独立弹出一个气泡）；工具状态行、任务卡和群成员消息保持各自样式。
     :deep(.chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown) {
       align-self: flex-start;
       box-sizing: border-box;
@@ -541,6 +543,10 @@ defineExpose({ canEvict, queueStarterPrompt });
       border-radius: var(--uiRadiusMd);
       background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
       box-shadow: var(--uiGlassRim, none);
+
+      & + .messageMarkdown {
+        margin-top: var(--uiSpace2);
+      }
     }
 
     :deep(.messageContent .messageMarkdown),

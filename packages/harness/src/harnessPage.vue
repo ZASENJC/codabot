@@ -47,6 +47,17 @@
           </selectBox>
         </div>
         <div class="headerRight">
+          <button
+            v-if="currentDirectory"
+            class="iconActionButton"
+            :class="{ active: memoryOpen }"
+            type="button"
+            aria-label="工程记忆"
+            :aria-pressed="memoryOpen"
+            title="工程记忆（.memory/MEMORY.md）"
+            @click="memoryOpen = !memoryOpen">
+            <icon-brain :size="16" aria-hidden="true" />
+          </button>
           <template v-if="!embedded">
             <button
               class="iconActionButton"
@@ -72,9 +83,32 @@
           </span>
         </div>
       </header>
-      <div class="piBody">
-        <div v-if="currentDirectory" class="piStage">
-          <agent ref="agentView" v-model="agentVisible" />
+      <div ref="bodyRef" class="piBody">
+        <div v-if="currentDirectory" class="piWorkspaceRow" :class="{ withMemory: memoryOpen && inlineMemory }">
+          <div class="piStage">
+            <agent ref="agentView" v-model="agentVisible" />
+          </div>
+          <aside v-if="memoryOpen && inlineMemory" class="harnessMemorySide" aria-label="工程工作区记忆">
+            <header class="memorySideHeader">
+              <div class="memorySideTitle">
+                <icon-brain :size="16" aria-hidden="true" />
+                <span>工程记忆</span>
+              </div>
+              <button
+                type="button"
+                class="memoryCloseBtn"
+                aria-label="关闭工程记忆面板"
+                @click="memoryOpen = false">
+                <icon-x :size="16" aria-hidden="true" />
+              </button>
+            </header>
+            <div class="memorySideBody">
+              <component
+                :is="memoryPanel"
+                ref="memoryPanelRef"
+                :target="{ kind: 'workspace', directory: currentDirectory, refreshKey: memoryRefreshKey }" />
+            </div>
+          </aside>
         </div>
         <div v-else-if="isGuidePreview" class="harnessPreviewStage" aria-hidden="true">
           <div class="previewTimelineRail">
@@ -161,14 +195,33 @@
       </div>
       <workspacePicker ref="directoryPickerRef" hideTrigger />
     </div>
+    <component
+      :is="modalDialog"
+      v-if="currentDirectory && memoryOpen && !inlineMemory"
+      :modelValue="true"
+      class="workDialog harnessMemoryDialog"
+      width="540px"
+      alignCenter
+      @update:modelValue="(val: boolean) => { if (!val) memoryOpen = false; }">
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="info"><icon-brain :size="16" aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">工程记忆 · {{ currentProjectName }}</span>
+      </template>
+      <div class="harnessMemoryDialogBody">
+        <component
+          :is="memoryPanel"
+          ref="memoryPanelRef"
+          :target="{ kind: 'workspace', directory: currentDirectory, refreshKey: memoryRefreshKey }" />
+      </div>
+    </component>
     <settings v-if="!embedded && appMode === 'harness'" v-model="settingsVisible" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, toRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, toRef, watch } from "vue";
 import { useRoute } from "vue-router";
-import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings } from "@tabler/icons-vue";
+import { IconArrowLeft, IconBrain, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 
 const {
@@ -180,7 +233,7 @@ const {
   agentScopeKey,
   toast,
   exitHarness,
-  components: { agent, settings, actionButton, selectBox, selectOption, workspacePicker, harnessMark },
+  components: { agent, settings, actionButton, modalDialog, selectBox, selectOption, workspacePicker, memoryPanel, harnessMark },
 } = useHost();
 
 // ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
@@ -201,6 +254,13 @@ const switchingDirectory = ref(false);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 const settingsVisible = ref(false);
+const memoryOpen = ref(false);
+const bodyRef = ref<HTMLElement>();
+const bodyWidth = ref(0);
+const inlineMemory = computed(() => bodyWidth.value >= 1060);
+const memoryPanelRef = ref<{ reload?: () => Promise<void> }>();
+const memoryRefreshKey = ref("0");
+let memoryRefreshSeq = 0;
 const activeRecentDirectory = ref<string | null>(null);
 defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 
@@ -296,8 +356,27 @@ async function pickProjectDirectory() {
   if (chosen) await activateDirectory(chosen);
 }
 
+const bodyObserver = new ResizeObserver(([entry]) => {
+  if (entry) bodyWidth.value = entry.contentRect.width;
+});
+let busyPoll: ReturnType<typeof setInterval> | undefined;
+let wasAgentBusy = false;
+
 onMounted(() => {
+  if (bodyRef.value) bodyObserver.observe(bodyRef.value);
+  busyPoll = setInterval(() => {
+    const nowBusy = agentView.value?.isBusy() ?? false;
+    if (wasAgentBusy && !nowBusy && memoryOpen.value) {
+      memoryRefreshKey.value = String(++memoryRefreshSeq);
+    }
+    wasAgentBusy = nowBusy;
+  }, 1500);
   if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
+});
+
+onBeforeUnmount(() => {
+  bodyObserver.disconnect();
+  if (busyPoll) clearInterval(busyPoll);
 });
 </script>
 
@@ -433,6 +512,11 @@ onMounted(() => {
           background: var(--uiBrandTintStrong);
           color: var(--uiTextPrimary);
         }
+
+        &.active {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+        }
       }
 
       .iconActionButton {
@@ -475,6 +559,11 @@ onMounted(() => {
           outline: none;
           background: var(--uiBrandTintStrong);
           color: var(--uiTextPrimary);
+        }
+
+        &.active {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
         }
       }
 
@@ -540,14 +629,91 @@ onMounted(() => {
         padding-left: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
       }
 
-      .piStage {
+      .piWorkspaceRow {
         display: flex;
         flex: 1;
-        flex-direction: column;
-        align-self: center;
-        width: min(100%, 880px);
+        align-items: stretch;
+        justify-content: center;
+        gap: var(--uiSpace24);
+        width: 100%;
         min-height: 0;
         overflow: hidden;
+
+        .piStage {
+          display: flex;
+          flex: 1 1 auto;
+          flex-direction: column;
+          width: min(100%, 880px);
+          max-width: 880px;
+          min-width: 0;
+          min-height: 0;
+          overflow: hidden;
+        }
+
+        .harnessMemorySide {
+          display: flex;
+          flex: 0 0 340px;
+          flex-direction: column;
+          gap: var(--uiSpace12);
+          width: 340px;
+          min-width: 0;
+          min-height: 0;
+          overflow: hidden;
+
+          .memorySideHeader {
+            display: flex;
+            flex-shrink: 0;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--uiSpace8);
+            height: 32px;
+
+            .memorySideTitle {
+              display: inline-flex;
+              align-items: center;
+              gap: var(--uiSpace6);
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontBodySm);
+              font-weight: 600;
+            }
+
+            .memoryCloseBtn {
+              display: grid;
+              place-items: center;
+              width: 28px;
+              height: 28px;
+              border: 0;
+              border-radius: var(--uiRadiusFull);
+              background: transparent;
+              color: var(--uiTextSecondary);
+              cursor: pointer;
+
+              &:hover {
+                background: var(--uiFillDefault);
+                color: var(--uiTextPrimary);
+              }
+
+              &:focus-visible {
+                outline: none;
+                background: var(--uiBrandTintStrong);
+                color: var(--uiTextPrimary);
+              }
+            }
+          }
+
+          .memorySideBody {
+            flex: 1;
+            min-height: 0;
+            padding-bottom: var(--uiSpace16);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-width: none;
+
+            &::-webkit-scrollbar {
+              display: none;
+            }
+          }
+        }
       }
 
       .harnessPreviewStage {
@@ -841,5 +1007,16 @@ onMounted(() => {
   font-family: var(--uiFontMono);
   font-size: var(--uiFontLabel);
   font-variant-numeric: tabular-nums slashed-zero;
+}
+
+.harnessMemoryDialogBody {
+  max-height: min(68vh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 </style>

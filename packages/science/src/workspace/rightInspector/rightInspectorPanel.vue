@@ -118,17 +118,24 @@
         :initialPaperSlug="selectedPaperSlug"
         :initialMarkdownPath="selectedMarkdown?.path ?? null"
         @treeRefresh="emit('treeRefresh')" />
+      <div v-show="activeTab === 'memory'" class="memoryInspectorPane">
+        <component
+          :is="memoryPanel"
+          ref="memoryPanelRef"
+          :target="{ kind: 'science', directory, refreshKey: memoryRefreshKey }" />
+      </div>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import {
   IconArrowsExchange,
   IconArrowsMaximize,
   IconArrowsMinimize,
   IconBook,
+  IconBrain,
   IconChartLine,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
@@ -137,21 +144,23 @@ import {
   IconScan,
 } from "@tabler/icons-vue";
 import type { PinnedReference, ScienceMarkdownItem, ScienceWorkspaceTree } from "../../api";
+import { useScienceHost } from "../../host";
 import figureInspector from "./figureInspector.vue";
 import markdownInspector from "./markdownInspector.vue";
 import ocrWorkflowInspector from "./ocrWorkflowInspector.vue";
 import paperInspector from "./paperInspector.vue";
 
-export type InspectorTab = "paper" | "markdown" | "figure" | "ocrWorkflow";
+export type InspectorTab = "paper" | "markdown" | "figure" | "ocrWorkflow" | "memory";
 
 const tabs: readonly { id: InspectorTab; label: string; title: string; icon: typeof IconBook }[] = [
   { id: "paper", label: "文献", title: "文献对照阅读", icon: IconBook },
   { id: "markdown", label: "文稿", title: "知识卡片与文稿", icon: IconNotes },
   { id: "figure", label: "图表", title: "科研图表留痕", icon: IconChartLine },
   { id: "ocrWorkflow", label: "审校", title: "OCR 与三审三校工作流", icon: IconScan },
+  { id: "memory", label: "记忆", title: "本论文工作区专属记忆卡片", icon: IconBrain },
 ];
 
-defineProps<{
+const props = defineProps<{
   directory: string;
   tree: ScienceWorkspaceTree | null;
   activeTab: InspectorTab;
@@ -186,9 +195,31 @@ const emit = defineEmits<{
   treeRefresh: [];
 }>();
 
+const { components: { memoryPanel } } = useScienceHost();
 const paperRef = ref<InstanceType<typeof paperInspector>>();
 const markdownRef = ref<InstanceType<typeof markdownInspector>>();
 const ocrWorkflowRef = ref<InstanceType<typeof ocrWorkflowInspector>>();
+const memoryPanelRef = ref<{ reload?: () => Promise<void> }>();
+const memoryRefreshKey = ref("0");
+let refreshCounter = 0;
+
+watch(
+  () => props.activeTab,
+  next => {
+    if (next === "memory") {
+      memoryRefreshKey.value = String(++refreshCounter);
+    }
+  },
+);
+
+watch(
+  () => props.streaming,
+  (isStreaming, wasStreaming) => {
+    if (wasStreaming && !isStreaming && props.activeTab === "memory") {
+      memoryRefreshKey.value = String(++refreshCounter);
+    }
+  },
+);
 
 defineExpose({
   isMarkdownDirty: () => markdownRef.value?.isDirty() ?? false,
@@ -198,6 +229,7 @@ defineExpose({
   openPaperPage: (page?: number) => paperRef.value?.openPage(page),
   openOcrFromPaper: (slug: string) => ocrWorkflowRef.value?.openFromPaper(slug),
   openOcrFromMarkdown: (path: string) => ocrWorkflowRef.value?.openFromMarkdown(path),
+  reloadMemory: () => memoryPanelRef.value?.reload?.() ?? Promise.resolve(),
 });
 </script>
 
@@ -216,10 +248,10 @@ defineExpose({
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--uiSpace6);
+    gap: var(--uiSpace4);
     flex-shrink: 0;
-    height: 44px;
-    padding: var(--uiSpace4) var(--uiSpace12) 0;
+    height: 42px;
+    padding: var(--uiSpace4) var(--uiSpace8) 0;
 
     .tabRow {
       display: flex;
@@ -245,10 +277,10 @@ defineExpose({
         position: relative;
         display: inline-flex;
         align-items: center;
-        gap: var(--uiSpace4);
+        gap: 3px;
         flex-shrink: 0;
-        height: 34px;
-        padding: 0 var(--uiSpace10);
+        height: 30px;
+        padding: 0 var(--uiSpace6);
         border: 0;
         border-radius: var(--uiRadiusSm);
         background: transparent;
@@ -303,7 +335,7 @@ defineExpose({
     .inspectorActions {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace4);
+      gap: var(--uiSpace2);
       flex-shrink: 0;
     }
 
@@ -383,6 +415,19 @@ defineExpose({
     flex: 1;
     min-height: 0;
     overflow: hidden;
+
+    .memoryInspectorPane {
+      box-sizing: border-box;
+      height: 100%;
+      padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace24);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: none;
+
+      &::-webkit-scrollbar {
+        display: none;
+      }
+    }
   }
 }
 

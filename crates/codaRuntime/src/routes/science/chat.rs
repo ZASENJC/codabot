@@ -184,7 +184,10 @@ impl Asker for ScienceChatAsker {
     }
 }
 
-fn buildWorkspaceScienceTools(isLocal: bool) -> Vec<ToolDefinition> {
+fn buildWorkspaceScienceTools(
+    isLocal: bool,
+    scienceMemoryCtx: Option<&crate::memory::MemoryContext>,
+) -> Vec<ToolDefinition> {
     let mut tools = Vec::new();
     for desc in scienceToolDescriptorsForMode(ToolCatalogMode::ScienceWorkspace) {
         if !isLocal && desc.name.as_str() == "zoteroLibrary" {
@@ -198,7 +201,62 @@ fn buildWorkspaceScienceTools(isLocal: bool) -> Vec<ToolDefinition> {
             });
         }
     }
+    if let Some(memCtx) = scienceMemoryCtx {
+        let desc = memCtx.descriptor();
+        if let (Some(description), Some(params)) = (
+            desc.get("description").and_then(Value::as_str),
+            desc.get("parameters").and_then(Value::as_object),
+        ) {
+            tools.push(ToolDefinition {
+                name: "memory".to_owned(),
+                description: description.to_owned(),
+                parameters: params.clone(),
+            });
+        }
+    }
     tools
+}
+
+pub(super) fn prepareScienceWorkspaceMemorySync(
+    host: &crate::desktop::DesktopHost,
+    dir: &std::path::Path,
+    leaseClient: Option<&str>,
+) -> Option<(
+    Arc<crate::memory::MemoryStore>,
+    crate::memory::MemoryContext,
+    String,
+)> {
+    let conf = host.settings().ok()?;
+    let memCfg = crate::memory::parseSettingsConfig(&conf);
+    if !memCfg.enabled {
+        return None;
+    }
+    let store = host.scienceMemoryStore(dir).ok()?;
+    let wsName = crate::routes::settings::readWorkspaceDisplayName(dir);
+    let leaseOwned = leaseClient.map(str::to_owned);
+    let target =
+        crate::memory::ArchiveTarget::scienceWorkspace(dir, &wsName).withLease(leaseOwned.clone());
+    let _ = store.reconcileTargetIfPresent(&target);
+    let ctx =
+        crate::memory::MemoryContext::forScienceWorkspace(&wsName, dir).withLease(leaseOwned);
+
+    let l0 = store.digestAbstract("__science__").ok().flatten();
+    let sItems = store.pinnedMemories("science:workspace").unwrap_or_default();
+    let mut block = String::new();
+    if l0.is_some() || !sItems.is_empty() {
+        let mut lines = Vec::new();
+        if let Some(abs) = l0 {
+            lines.push(format!("课题摘要：{abs}"));
+        }
+        for item in sItems {
+            lines.push(format!("- {item}"));
+        }
+        block = format!(
+            "<science_workspace_memory>\n以下为本论文工作区沉淀的核心假设、研究规范与锁定结论（来自本工作区 .coda/science/memories/MEMORY.md，与其他工作区及个人记忆完全隔离）；研究者本轮提问优先：\n{}\n</science_workspace_memory>",
+            lines.join("\n")
+        );
+    }
+    Some((store, ctx, block))
 }
 
 fn pushConversationMessage(out: &mut Vec<Message>, msg: Message) {
@@ -307,6 +365,7 @@ pub(super) async fn stream(
     let settingsStore = control.settings().clone();
     let scienceState = control.scienceState();
     let memoryStore = control.memory.clone();
+    let hostForSciMem = control.desktopHost.clone();
     let outbound = control.scienceOutbound()?;
 
     let existingStored = tokio::task::spawn_blocking({
@@ -374,20 +433,51 @@ pub(super) async fn stream(
             }
         });
 
+        let sciWorkspaceMemory = if isOwner {
+            let dirForMem = dir.clone();
+            let hostClone = hostForSciMem.clone();
+            let leaseForMem = leaseOwned.clone();
+            tokio::task::spawn_blocking(move || {
+                prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem, leaseForMem.as_deref())
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let memoryEnabled = sciWorkspaceMemory.is_some();
+
         let pinnedContext = buildPinnedContext(&dir, &pinnedCore);
         let composedPrompt = if pinnedContext.is_empty() {
             prompt.clone()
         } else {
             format!("{pinnedContext}\n\n### 当前研究提问\n\n{prompt}")
         };
+        let memSystemAddon = sciWorkspaceMemory
+            .as_ref()
+            .map(|(_, _, block)| {
+                if block.is_empty() {
+                    "\n\n你可使用 `memory` 工具检索或记录本论文工作区的重要研究假设、口径规范、关键文献结论与阶段进展（记忆仅垂直保存在当前论文工作区，不跨工作区共享）。".to_owned()
+                } else {
+                    format!(
+                        "\n\n你可使用 `memory` 工具检索或记录本论文工作区的重要研究假设、口径规范、关键文献结论与阶段进展（记忆仅垂直保存在当前论文工作区，不跨工作区共享）。\n\n{block}"
+                    )
+                }
+            })
+            .unwrap_or_default();
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。",
-            scienceSystemPromptText()
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。{}",
+            scienceSystemPromptText(),
+            memSystemAddon
         );
         let mut kernelMessages = buildHistoryMessages(&existingStored.messages, &composedPrompt);
 
         let tools = if bound.description().toolCalls {
-            buildWorkspaceScienceTools(isLocal)
+            buildWorkspaceScienceTools(
+                isLocal,
+                sciWorkspaceMemory.as_ref().map(|(_, ctx, _)| ctx),
+            )
         } else {
             Vec::new()
         };
@@ -470,8 +560,13 @@ pub(super) async fn stream(
             } else {
                 Vec::new()
             },
-            profile: Profile::new(Platform::Desktop, profileEntry, Workbench::Missing, false)
-                .withScience(scienceState),
+            profile: Profile::new(
+                Platform::Desktop,
+                profileEntry,
+                Workbench::Missing,
+                memoryEnabled,
+            )
+            .withScience(scienceState),
         });
 
         let accum = Arc::new(Mutex::new((String::new(), String::new())));
@@ -622,16 +717,38 @@ pub(super) async fn stream(
                                 recordedTools.push(toolEntry);
                                 break 'turns;
                             }
-                            executeScienceTool(
-                                ctx,
-                                ToolCatalogMode::ScienceWorkspace,
-                                &tc.name,
-                                approved.params(),
-                                &taskCancel,
-                            )
-                            .await
-                            .map(|val| redactSecrets(&val))
-                            .map_err(|e| e.message)
+                            if tc.name == "memory" {
+                                if let Some((ref sciStore, ref sciMemCtx, _)) = sciWorkspaceMemory {
+                                    let memEmbedder = bound.embedding(sciStore).await.ok().flatten();
+                                    let res = sciStore
+                                        .execute(sciMemCtx, approved.params().clone(), memEmbedder)
+                                        .await
+                                        .map(|val| redactSecrets(&val["details"]))
+                                        .map_err(|e| e.message);
+                                    if res.is_ok() {
+                                        let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
+                                        authority.spawnIndexMemoriesWithLease(
+                                            sciStore.clone(),
+                                            isLocal,
+                                            sciLease,
+                                        );
+                                    }
+                                    res
+                                } else {
+                                    Err("当前论文工作区记忆未启用".into())
+                                }
+                            } else {
+                                executeScienceTool(
+                                    ctx,
+                                    ToolCatalogMode::ScienceWorkspace,
+                                    &tc.name,
+                                    approved.params(),
+                                    &taskCancel,
+                                )
+                                .await
+                                .map(|val| redactSecrets(&val))
+                                .map_err(|e| e.message)
+                            }
                         }
                         Err(denied) if denied.isToolError() => Err(denied.to_string()),
                         Err(denied) => {

@@ -1,6 +1,6 @@
 # 上下文压缩与记忆系统
 
-本文是 Coda 与 Work 的上下文管理和长期记忆的设计与落地说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面与 Android（进程内单 Rust 宿主）以及连接电脑的设备互联与 Web 接力统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载。各阶段的落地状态见文末。
+本文是 Coda 与 Work 当前已落地的上下文管理和长期记忆说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面与 Android（进程内单 Rust 宿主）以及连接电脑的设备互联与 Web 接力统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载。各阶段的落地状态见文末；下一阶段高低熵分层、会话记忆档案、周期整理与独立临时库遗忘机制见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)。
 
 ## 设计依据
 
@@ -37,7 +37,9 @@
 | 会话态 | 各自的会话文件 | 运行时 | 本会话（窗口 + 压缩摘要），不进记忆库 |
 | 主人置顶 | `memory.md`（含称呼行） | 主人原话 | 所有主人会话的会话信息（`<system-reminder>`），模型写入时受置顶上限约束 |
 | 主人记忆 | `owner` | 主人在场的对话 | 按需检索 |
-| Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶的少量条目进它的提示词，其余按需检索 |
+| Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶与 S 级锁定条目进它的提示词，其余按需检索（可跨会话/跨工作区检索） |
+| Harness 工程工作区 | `workspace:<wsId>` | 该工程内的对话 | L0 摘要与 S 级锁定条目注入 `<workspace_memory>`，档案存 `<工程>/.memory/MEMORY.md`（Git 仓库自动写入公共 `$GIT_COMMON_DIR/info/exclude` 不追踪），可与 Coda Bot 双向跨工作区/跨会话检索 |
+| Science 论文工作区 | `science:workspace`（独立库 `<论文工作区>/.coda/science/memories/`） | 仅该论文工作区自身 | L0 摘要与 S 级结论注入单聊与圆桌 `<science_workspace_memory>`，档案与技能隔离存 `<论文工作区>/.coda/science/memories/{MEMORY.md,skill/}`；**与 Harness `.memory/`、个人记忆库及其他论文工作区物理隔离** |
 | 群聊 | `room:<群聊会话文件>` | 群里的主持与成员 | 群内按需检索；成员单聊时也能查自己所在的群 |
 | 人设 | `persona.md` + 名字 | 主人在设置里改 | 所有会话，只读 |
 
@@ -61,9 +63,21 @@
 
 - 在第 2 层压缩时顺带提取（不额外每轮调用模型）：只处理主人在场的对话，跳过例行任务与转达；剥掉图片 base64 和大段工具输出；提取结果按上面的规则写入，写前先检索同作用域的候选，按 id 更新或失效。
 
+## 高低熵四档分层与周期整理（M1–M3 已落地，详见 [`tieredMemoryDesign.md`](./tieredMemoryDesign.md)）
+
+- **四档信息价值定级（`S / A / B / 0`）**：
+  - `S`（`explicit`，权重 `1.0`）：主人明确要求记住、直接纠偏或在界面点亮星标锁定的核心规则（模型自动提取时须带 `why` 原话依据，缺省自动降为 `A`），豁免遗忘，删除会话时默认保留并入全局共享记忆。
+  - `A`（`durable`，权重 `0.8`）：跨周仍成立的项目事实、架构决策、稳定偏好与可复用流程（`procedure`），存入主库 `<data>/memories/memory.db`。
+  - `B`（`ephemeral`，初始权重 `0.4`）：短期情境与未定案脉络（`episode`），物理隔离存入独立临时库 `<data>/memories/ephemeral.db`，按指数遗忘曲线 $R(t)$（默认月度 30 天，检索命中自动延长半衰期，累计命中满 3 次自动逆向晋升入高熵主库）动态衰减并做 `incremental_vacuum` 清理。
+  - `0`（噪音）：寒暄、一次性指令与原始长工具输出不落库。
+- **会话记忆档案兼得同步与睡眠整理器（`MemoryConsolidator`）**：
+  - 每个单会话 Coda 的高熵记忆双向同步为 `~/.coda/cd-<uuid>/.memory/MEMORY.md`（全局共享为 `~/.coda/shared/.memory/MEMORY.md`，均受内部路径写保护防 Agent 普通文件工具误改），包含 L0 一句话摘要与 L1 分类列表，并在会话详情「记忆」Tab 可视化展示与编辑；仅当形成可复现多步 SOP 时才在 `cd-<uuid>/skill/<slug>/SKILL.md` 产出标准技能。
+  - `BotScheduler` 在应用空闲时按设定周期（默认每周一次，可在「设置 → 记忆」调节或点击「立即整理」，支持指定专用记忆整理模型）对脏会话执行去重消解、更新 L0/L1 档案与向量索引、清理过期临时记忆。
+  - 删除会话采用单弹窗 `botRemoveDialog.vue` 预览勾选 S 级核心记忆与沉淀技能，确认后原子归并入全局共享层。
+
 ## 向量检索
 
-- 默认关闭：主人在「设置 → 个性化 → 向量检索」选了模型才启用（应用设置 `personalization.embeddingModelId`），选项是当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。选了之后记忆条目会发给该模型生成向量，设置页显示已生成向量的条数。
+- 默认关闭：主人在「设置 → 记忆」选了专用向量检索模型才启用（应用设置 `settings.memory.embeddingModelId`，向后兼容 `personalization.embeddingModelId`），选项是当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。未选模型时高低熵分层、周期整理与跨会话检索均以 SQLite FTS5 完整运行。
 - 向量模型按名称识别（`@coda/providers/compat` 的 `isEmbeddingModelId`：含 `embed`，或 `bge-`、`gte-`、`e5-`、`voyage-` 开头，不含 `rerank`），不进聊天模型列表；自定义供应商获取模型列表时自动标成“向量”类型，也可以手动改。在线模型目录未单独标注向量类型时按名称识别，返回显式类型时优先使用目录字段。
 - 在线网关 `POST /v1/embeddings`：客户端经该接口（鉴权同其他 `/v1`）发送文本输入与 `float` 编码，并在本机校验返回条数、下标与维度。
 - 客户端（桌面与 Android 统一在 `crates/codaRuntime/src/memory/`）：账号模型经网关调用（带 `request_id`），自定义供应商直接请求它的 `/v1/embeddings`（不带 `request_id`），都禁止重定向；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
@@ -77,10 +91,11 @@
 |---|---|---|
 | 1 | 压缩：入口限流、旧工具输出裁剪、摘要触发 | 已实现 |
 | 2 | 群聊回合隔离与单聊报告 | 已实现 |
-| 3 | 记忆库与 `memory` 工具升级、置顶上限 | 已实现（记忆库条目暂无设置页面查看入口，可让 Coda 检索） |
+| 3 | 记忆库与 `memory` 工具升级、置顶上限 | 已实现（「设置 → 记忆 → 记忆库总览」与会话详情「记忆」Tab 支持查看、星标锁定、编辑与删除） |
 | 4 | 工具按组展开 | 已实现（仅 Coda 会话；Work 以工作台与生成为主，保持全部工具常驻） |
-| 5 | 压缩时自动整理记忆 | 已实现 |
-| 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现。自定义供应商（本机 LM Studio）实测可用；在线账号模型的向量调用取决于当前目录是否开放向量模型，尚未完成端到端实测 |
+| 5 | 压缩时自动整理记忆 | 已实现（支持 S/A/B 四档分流） |
+| 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
+| 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
 
 ### 实现位置
 

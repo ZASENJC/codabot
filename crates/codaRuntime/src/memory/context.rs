@@ -1,6 +1,9 @@
+use super::archive::ArchiveTarget;
+use super::ephemeral::EphemeralEntry;
 use super::{MemoryEntry, MemoryError, MemoryResult, MemoryWrite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +40,9 @@ pub struct MemoryContext {
     pub(super) speaker: String,
     pub(super) source: Option<String>,
     pub(super) allowPinned: bool,
+    pub(super) isolated: bool,
+    pub(super) archiveTarget: Option<ArchiveTarget>,
+    pub(super) sharedArchiveTarget: Option<ArchiveTarget>,
     read: Vec<(MemoryScope, Vec<String>)>,
     pub(super) write: Vec<(MemoryScope, String)>,
     labels: Vec<(String, String)>,
@@ -49,9 +55,72 @@ impl MemoryContext {
             speaker: "主人".into(),
             source: None,
             allowPinned: true,
+            isolated: false,
+            archiveTarget: None,
+            sharedArchiveTarget: None,
             read: vec![(MemoryScope::Owner, vec!["owner".into()])],
             write: vec![(MemoryScope::Owner, "owner".into())],
             labels: vec![("owner".into(), "主人".into())],
+        }
+    }
+
+    /// Coda Harness / Work 工程工作区记忆上下文：同时支持工程专属 `self`（`workspace:<wsId>`，落盘 `<workspace>/.memory/MEMORY.md`）与全局 `owner`，并可跨工作区及跨 Coda Bot 会话检索。
+    pub fn forWorkspace(
+        wsId: &str,
+        wsName: &str,
+        workspaceDir: &Path,
+        botHome: Option<&Path>,
+    ) -> Self {
+        let wsScope = format!("workspace:{wsId}");
+        let cleanName = if wsName.is_empty() { "工作区" } else { wsName };
+        Self {
+            writer: cleanName.to_owned(),
+            speaker: "主人".into(),
+            source: Some(wsScope.clone()),
+            allowPinned: true,
+            isolated: false,
+            archiveTarget: Some(ArchiveTarget::harnessWorkspace(
+                workspaceDir,
+                wsId,
+                cleanName,
+            )),
+            sharedArchiveTarget: botHome.map(ArchiveTarget::sharedOwner),
+            read: vec![
+                (MemoryScope::Owner, vec!["owner".into()]),
+                (MemoryScope::Agent, vec![wsScope.clone()]),
+            ],
+            write: vec![
+                (MemoryScope::Owner, "owner".into()),
+                (MemoryScope::Agent, wsScope.clone()),
+            ],
+            labels: vec![
+                ("owner".into(), "主人".into()),
+                (wsScope, format!("自己（工程「{cleanName}」）")),
+            ],
+        }
+    }
+
+    /// Coda for Science 论文工作区垂直隔离上下文：绑定该论文工作区独立记忆库，不读取也不写入个人全局库或其他论文工作区。
+    pub fn forScienceWorkspace(wsName: &str, workspaceDir: &Path) -> Self {
+        let cleanName = if wsName.is_empty() {
+            "论文工作区"
+        } else {
+            wsName
+        };
+        Self {
+            writer: cleanName.to_owned(),
+            speaker: "研究者".into(),
+            source: Some("__science__".into()),
+            allowPinned: true,
+            isolated: true,
+            archiveTarget: Some(ArchiveTarget::scienceWorkspace(workspaceDir, cleanName)),
+            sharedArchiveTarget: None,
+            read: vec![(MemoryScope::Agent, vec!["science:workspace".into()])],
+            write: vec![(MemoryScope::Agent, "science:workspace".into())],
+            labels: vec![(
+                "science:workspace".into(),
+                format!("本论文工作区「{cleanName}」"),
+            )],
         }
     }
 
@@ -88,6 +157,9 @@ impl MemoryContext {
             speaker: binding.speaker.into(),
             source: Some(binding.botFile.into()),
             allowPinned: binding.allowPinned,
+            isolated: false,
+            archiveTarget: None,
+            sharedArchiveTarget: None,
             read: read.iter().map(|&scope| (scope, keys(scope))).collect(),
             write: write
                 .iter()
@@ -101,20 +173,66 @@ impl MemoryContext {
         }
     }
 
+    /// 为绑定的工作区记忆档案附加当前请求租约，确保对话内 `memory` 工具写入同步校验 `Leases::assertWrite`。
+    pub fn withLease(mut self, leaseClient: Option<String>) -> Self {
+        if let Some(ref mut target) = self.archiveTarget {
+            target.leaseClient = leaseClient;
+        }
+        self
+    }
+
+    pub fn leaseClient(&self) -> Option<&str> {
+        self.archiveTarget
+            .as_ref()
+            .and_then(|target| target.leaseClient.as_deref())
+    }
+
+    pub fn withBotHome(mut self, botHome: &Path, botFile: &str, botName: &str, isGroup: bool) -> Self {
+        self.sharedArchiveTarget = Some(ArchiveTarget::sharedOwner(botHome));
+        if !isGroup {
+            self.archiveTarget = Some(ArchiveTarget::botSession(botHome, botFile, botName));
+        }
+        self
+    }
+
     pub(super) fn readable(&self, scope: Option<MemoryScope>) -> Vec<String> {
+        if self.isolated {
+            return vec!["science:workspace".to_owned()];
+        }
         self.read
             .iter()
             .filter(|(s, _)| scope.is_none_or(|k| k == *s))
             .flat_map(|(_, keys)| keys.iter().cloned())
             .collect()
     }
+
+    pub(super) fn canReadCrossSession(&self, scope: Option<MemoryScope>) -> bool {
+        !self.isolated
+            && scope.is_none()
+            && self
+                .read
+                .iter()
+                .any(|(s, keys)| *s == MemoryScope::Owner && keys.iter().any(|k| k == "owner"))
+    }
+
     pub(super) fn writable(&self) -> Vec<String> {
         self.write.iter().map(|(_, k)| k.clone()).collect()
     }
+
     pub(super) fn key(&self, scope: Option<MemoryScope>) -> MemoryResult<&str> {
+        if self.isolated {
+            return Ok("science:workspace");
+        }
+        let targetScope = scope.or_else(|| {
+            if self.write.iter().any(|(s, _)| *s == MemoryScope::Agent) {
+                Some(MemoryScope::Agent)
+            } else {
+                self.write.first().map(|(s, _)| *s)
+            }
+        });
         self.write
             .iter()
-            .find(|(s, _)| Some(*s) == scope)
+            .find(|(s, _)| Some(*s) == targetScope)
             .map(|(_, k)| k.as_str())
             .ok_or_else(|| {
                 let names: Vec<_> = self.write.iter().map(|(s, _)| s.name()).collect();
@@ -131,6 +249,7 @@ impl MemoryContext {
                 )
             })
     }
+
     pub(super) fn bind<'a>(&'a self, content: &'a str) -> MemoryWrite<'a> {
         MemoryWrite {
             content,
@@ -139,16 +258,70 @@ impl MemoryContext {
             source: self.source.as_deref(),
         }
     }
+
+    fn labelFor<'a>(&'a self, scopeKey: &'a str, writer: &'a str) -> String {
+        if let Some((_, label)) = self.labels.iter().find(|(k, _)| k == scopeKey) {
+            return label.clone();
+        }
+        let cleanWriter = writer.split("（").next().unwrap_or(writer).trim();
+        if scopeKey.starts_with("agent:") {
+            if !cleanWriter.is_empty() {
+                return format!("跨会话「{cleanWriter}」");
+            }
+            return "跨会话".to_owned();
+        }
+        if scopeKey.starts_with("workspace:") {
+            if !cleanWriter.is_empty() {
+                return format!("跨工作区「{cleanWriter}」");
+            }
+            return "跨工作区".to_owned();
+        }
+        scopeKey.to_owned()
+    }
+
     pub(super) fn show(&self, row: &MemoryEntry) -> Value {
-        let name = self
-            .labels
-            .iter()
-            .find(|(k, _)| k == &row.scope)
-            .map_or(&row.scope, |(_, v)| v);
-        let mut value = json!({ "id": row.id, "scope": name, "content": row.content, "writer": row.writer, "updatedAt": row.updatedAt });
+        let name = self.labelFor(&row.scope, &row.writer);
+        let tierName = if row.tier == "S" {
+            "explicit"
+        } else {
+            "durable"
+        };
+        let mut value = json!({
+            "id": row.id,
+            "scope": name,
+            "tier": tierName,
+            "kind": row.kind,
+            "content": row.content,
+            "writer": row.writer,
+            "updatedAt": row.updatedAt,
+        });
         if row.pinned {
             value["pinned"] = json!(true);
         }
+        if let Some(why) = &row.why
+            && !why.is_empty()
+        {
+            value["why"] = json!(why);
+        }
+        if let Some(speaker) = &row.speaker {
+            value["speaker"] = json!(speaker);
+        }
+        value
+    }
+
+    pub(super) fn showEphemeral(&self, row: &EphemeralEntry) -> Value {
+        let name = self.labelFor(&row.scope, &row.writer);
+        let roundedRetention = (row.retention * 100.0).round() / 100.0;
+        let mut value = json!({
+            "id": row.id,
+            "scope": name,
+            "tier": "ephemeral",
+            "kind": row.kind,
+            "content": row.content,
+            "writer": row.writer,
+            "retention": roundedRetention,
+            "updatedAt": row.updatedAt,
+        });
         if let Some(speaker) = &row.speaker {
             value["speaker"] = json!(speaker);
         }

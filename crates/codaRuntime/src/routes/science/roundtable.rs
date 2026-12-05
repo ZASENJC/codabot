@@ -580,6 +580,8 @@ pub(super) async fn start(
 
     let authority = requireModelAuthority(control)?.clone();
     let relayId = relayIdentityFor(caller);
+    let isOwner = isLocal || relayId.is_some();
+    let hostForSciMem = control.desktopHost.clone();
 
     let existingStored = tokio::task::spawn_blocking({
         let dir = dir.clone();
@@ -909,9 +911,34 @@ pub(super) async fn start(
             partial
         });
 
+        let memBlock = if isOwner {
+            let dirForMem = dir.clone();
+            let hostClone = hostForSciMem.clone();
+            let leaseForMem = leaseOwned.clone();
+            tokio::task::spawn_blocking(move || {
+                super::chat::prepareScienceWorkspaceMemorySync(
+                    &hostClone,
+                    &dirForMem,
+                    leaseForMem.as_deref(),
+                )
+                .map(|(_, _, b)| b)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let promptForRoundtable = if memBlock.is_empty() {
+            prompt.clone()
+        } else {
+            format!("{memBlock}\n\n{prompt}")
+        };
+
         let req = RoundtableRunRequest {
             sessionId: Some(sessionId.clone()),
-            prompt: prompt.clone(),
+            prompt: promptForRoundtable,
             seats: seats.clone(),
             moderator,
             enablePeerReview,

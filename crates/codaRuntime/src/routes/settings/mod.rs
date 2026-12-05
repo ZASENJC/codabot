@@ -6,12 +6,15 @@
 //! - `GET /api/settings/personalization/get`、`PUT /api/settings/personalization/save`
 //! - `POST /api/settings/personalization/clearMemories`、`GET /api/settings/personalization/embeddingModels`
 //! - `POST /api/audioTranscription/config`
+mod memory;
 mod personalization;
 mod restricted;
 mod store;
 mod validate;
 mod zod;
 
+#[cfg(feature = "science")]
+pub(crate) use memory::readProjectDisplayName as readWorkspaceDisplayName;
 pub use store::{SettingsStore, StoreError};
 
 use super::{Caller, Control, Fail, Reply, guard};
@@ -21,7 +24,7 @@ use crate::{
     tools::trimJs,
     turn::TurnError,
 };
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
@@ -40,6 +43,13 @@ pub(super) enum Op {
     PersonalizationSave,
     PersonalizationClearMemories,
     PersonalizationEmbeddingModels,
+    MemoryStatus,
+    MemoryArchiveGet,
+    MemoryArchiveSave,
+    MemorySkillCopy,
+    MemoryConsolidate,
+    MemoryEntries,
+    MemoryPromote,
     AudioTranscriptionConfig,
 }
 
@@ -54,6 +64,13 @@ impl Op {
                 | Self::PersonalizationSave
                 | Self::PersonalizationClearMemories
                 | Self::PersonalizationEmbeddingModels
+                | Self::MemoryStatus
+                | Self::MemoryArchiveGet
+                | Self::MemoryArchiveSave
+                | Self::MemorySkillCopy
+                | Self::MemoryConsolidate
+                | Self::MemoryEntries
+                | Self::MemoryPromote
         )
     }
 }
@@ -72,26 +89,43 @@ pub(super) fn storeFail(error: StoreError) -> Fail {
     .into()
 }
 
+fn extractLease(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-coda-lease")
+        .and_then(|v| v.to_str().ok())
+        .map(trimJs)
+        .filter(|s| !s.is_empty())
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
     caller: &Caller,
+    headers: &HeaderMap,
     locale: &dyn LocaleService,
     input: &Map<String, Value>,
 ) -> Reply {
+    let lease = extractLease(headers);
     match op {
         Op::Get => getSettings(control, caller).await,
-        Op::Save => saveSettings(control, caller, locale, input).await,
+        Op::Save => saveSettings(control, caller, lease, locale, input).await,
         Op::KernelStatus => kernelStatus(caller),
         Op::SystemPrompt => systemPrompt(caller),
         Op::PersonalizationGet => personalization::get(control, caller, locale, input).await,
         Op::PersonalizationSave => personalization::save(control, caller, locale, input).await,
         Op::PersonalizationClearMemories => {
-            personalization::clearMemories(control, caller, locale, input).await
+            personalization::clearMemories(control, caller, lease, locale, input).await
         }
         Op::PersonalizationEmbeddingModels => {
             personalization::embeddingModels(control, caller).await
         }
+        Op::MemoryStatus => memory::status(control, caller).await,
+        Op::MemoryArchiveGet => memory::archiveGet(control, caller, lease, input).await,
+        Op::MemoryArchiveSave => memory::archiveSave(control, caller, lease, input).await,
+        Op::MemorySkillCopy => memory::skillCopy(control, caller, lease, input).await,
+        Op::MemoryConsolidate => memory::consolidate(control, caller, lease, input).await,
+        Op::MemoryEntries => memory::entries(control, caller, input).await,
+        Op::MemoryPromote => memory::promote(control, caller, lease, input).await,
         Op::AudioTranscriptionConfig => {
             audioTranscriptionConfig(control, caller, locale, input).await
         }
@@ -149,6 +183,7 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
 async fn saveSettings(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     locale: &dyn LocaleService,
     input: &Map<String, Value>,
 ) -> Reply {
@@ -158,8 +193,9 @@ async fn saveSettings(
     let store = control.settings.clone();
     let memory = control.memory.clone();
 
-    let nodeMenu = tokio::task::spawn_blocking(move || -> Result<Value, StoreError> {
-        let (memoryEnabled, embeddingModel, nodeMenu) = store.update(|map| {
+    let nodeMenu =
+        tokio::task::spawn_blocking(move || -> Result<(Value, crate::memory::MemoryConfig), StoreError> {
+        let (memoryConfig, nodeMenu) = store.update(|map| {
             let currentStored = map
                 .get("settings")
                 .and_then(Value::as_object)
@@ -171,23 +207,57 @@ async fn saveSettings(
                     restricted::protectDeviceSettings(&incoming, &currentStored)?
                 }
                 RequestSource::Relay(_) => {
-                    restricted::keepDeviceSecrets(&incoming, &currentStored)?
+                    let restored = restricted::keepDeviceSecrets(&incoming, &currentStored)?;
+                    for (section, field) in [
+                        ("memory", "embeddingModelId"),
+                        ("memory", "consolidationModelId"),
+                        ("personalization", "embeddingModelId"),
+                    ] {
+                        let nextId = restored
+                            .get(section)
+                            .and_then(|v| v.get(field))
+                            .and_then(Value::as_str)
+                            .map(trimJs);
+                        let curId = currentStored
+                            .get(section)
+                            .and_then(|v| v.get(field))
+                            .and_then(Value::as_str)
+                            .map(trimJs);
+                        if let Some(id) = nextId
+                            && id.starts_with("custom:")
+                            && Some(id) != curId
+                        {
+                            return Err(StoreError::forbidden(
+                                "远端连接不能新选择本机离线自定义模型",
+                            ));
+                        }
+                    }
+                    restored
                 }
             };
             restricted::sanitizePersistedBotLastModel(&mut next, &currentStored);
             store::stripLegacyKeys(&mut next);
             restricted::cleanNodeMenu(&mut next, store.dataDir())?;
 
-            let personalization = next.get("personalization").and_then(Value::as_object);
-            let memoryEnabled = personalization
-                .and_then(|p| p.get("memoryEnabled"))
-                .is_none_or(|v| v != &Value::Bool(false));
-            let embeddingModel = personalization
-                .and_then(|p| p.get("embeddingModelId"))
-                .and_then(Value::as_str)
-                .map(trimJs)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+            // 双写同步个性化中的兼容键，防止旧前端入口读写冲突。
+            if let Some(memObj) = next.get("memory").and_then(Value::as_object).cloned() {
+                let pers = next
+                    .entry("personalization")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(persObj) = pers.as_object_mut() {
+                    if let Some(enabled) = memObj.get("enabled").and_then(Value::as_bool) {
+                        persObj.insert("memoryEnabled".into(), Value::Bool(enabled));
+                    }
+                    if let Some(emb) = memObj.get("embeddingModelId") {
+                        if emb.as_str().is_some_and(|s| !trimJs(s).is_empty()) {
+                            persObj.insert("embeddingModelId".into(), emb.clone());
+                        } else {
+                            persObj.remove("embeddingModelId");
+                        }
+                    }
+                }
+            }
+
             let nodeMenu = next
                 .get("general")
                 .and_then(Value::as_object)
@@ -196,21 +266,26 @@ async fn saveSettings(
                 .unwrap_or(Value::Null);
 
             map.insert("settings".into(), Value::Object(next));
-            Ok((memoryEnabled, embeddingModel, nodeMenu))
+            let memoryConfig = crate::memory::parseSettingsConfig(&Value::Object(map.clone()));
+            Ok((memoryConfig, nodeMenu))
         })?;
-        store::removeLegacyProvidersDir(store.dataDir())?;
-        memory
-            .configure(memoryEnabled, embeddingModel.as_deref())
-            .map_err(|err| StoreError {
-                status: err.status,
-                code: None,
-                message: err.message,
-            })?;
-        Ok(nodeMenu)
-    })
-    .await
-    .map_err(|_| super::unavailable())?
-    .map_err(storeFail)?;
+            store::removeLegacyProvidersDir(store.dataDir())?;
+            memory
+                .configureFull(memoryConfig.clone())
+                .map_err(|err| StoreError {
+                    status: err.status,
+                    code: None,
+                    message: err.message,
+                })?;
+            Ok((nodeMenu, memoryConfig))
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(storeFail)?;
+    let (nodeMenu, savedMemoryConfig) = nodeMenu;
+    let scienceStores = control
+        .desktopHost
+        .refreshScienceMemoryStores(&savedMemoryConfig);
 
     // 写成功后按旧时点对账：原生 mcpServer / mcpAccess / mcpClients（若开关开启）+ Bun MCP 运行时。
     if let Some(mcpServer) = &control.mcpServer {
@@ -233,6 +308,15 @@ async fn saveSettings(
             }
             .into()
         })?;
+    }
+
+    if let Some(ref model) = control.model {
+        let allowLocalCustom = caller.allowLocalCustom();
+        let leaseOwned = lease.map(str::to_owned);
+        model.spawnIndexMemories(control.memory.clone(), allowLocalCustom);
+        for st in scienceStores {
+            model.spawnIndexMemoriesWithLease(st, allowLocalCustom, leaseOwned.clone());
+        }
     }
 
     Ok((json!({ "nodeMenu": nodeMenu }), "设置已保存"))

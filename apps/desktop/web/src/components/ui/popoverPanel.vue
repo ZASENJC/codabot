@@ -65,6 +65,7 @@ const props = withDefaults(
     popperClass?: string;
     popperStyle?: CSSProperties;
     disabled?: boolean;
+    lockPosition?: boolean;
     panelLabel?: string;
     panelRole?: string;
   }>(),
@@ -83,6 +84,7 @@ const props = withDefaults(
     popperClass: undefined,
     popperStyle: undefined,
     disabled: false,
+    lockPosition: false,
     panelLabel: undefined,
     panelRole: "dialog",
   },
@@ -305,7 +307,9 @@ function bindObserver() {
   }
   if (!panelRef.value) return;
   updatePosition();
-  stopObserving = observeFloating(anchor, panelRef.value, updatePosition);
+  if (!props.lockPosition) {
+    stopObserving = observeFloating(anchor, panelRef.value, updatePosition);
+  }
 }
 
 async function activateOverlay() {
@@ -436,7 +440,7 @@ watch(
 );
 
 watch(
-  () => [props.placement, props.fallbackPlacements, props.offset, props.width, props.virtualRef, isVirtual.value],
+  () => [props.placement, props.fallbackPlacements, props.offset, props.width, props.lockPosition, props.virtualRef, isVirtual.value],
   () => {
     syncTriggerAria();
     if (!isOpen.value) return;

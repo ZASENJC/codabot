@@ -1,5 +1,14 @@
 <template>
-  <main ref="root" class="botMode" tabindex="-1" aria-label="Coda" :style="{ '--detailWidth': `${detailWidth}px`, '--chatLocatorRight': detailTarget && roomForDetail ? 'calc(var(--detailWidth) + var(--uiSpace20))' : undefined }">
+  <main
+    ref="root"
+    class="botMode"
+    tabindex="-1"
+    aria-label="Coda"
+    :style="{
+      '--detailWidth': `${detailWidth}px`,
+      '--chatRightReserve': `${chatRightReserve}px`,
+      '--chatLocatorRight': detailTarget && roomForDetail ? 'calc(var(--detailWidth) + var(--uiSpace24))' : undefined,
+    }">
     <div v-if="hasInsetTitlebar" class="dragStrip electrobun-webkit-app-region-drag" aria-hidden="true" />
     <section ref="stage" class="botStage">
       <template v-if="directory">
@@ -13,7 +22,7 @@
           :active="appMode === 'bot' && !showCreate && bot.file === current"
           @open="select"
           @detail="showDetail" />
-        <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @avatar="avatarBot = $event" @close="detailBot = undefined" />
+        <botDetail v-if="detailTarget" :bot="detailTarget" :inline="roomForDetail" @avatar="avatarBot = $event" @timers="timerBot = $event" @close="detailBot = undefined" />
         <botTimers v-if="timerTarget" :bot="timerTarget" @close="timerBot = undefined" />
         <botAvatarPicker v-if="avatarTarget" :bot="avatarTarget" @close="avatarBot = undefined" />
       </template>
@@ -69,19 +78,27 @@
     <dropdownMenu ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :menuLabel="menuBot ? menuBot.name : menuTarget?.kind === 'bots' ? `已选 ${menuTarget.files.length} 项` : menuTarget?.kind === 'folder' ? menuTarget.folder.name : undefined" @command="runCommand" @visibleChange="menuOpen = $event">
       <template #dropdown>
         <template v-if="menuBot">
-          <dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem>
           <dropdownItem command="detail" :icon="IconInfoCircle">详情</dropdownItem>
-          <dropdownItem v-if="!menuBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</dropdownItem>
-          <dropdownItem command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</dropdownItem>
+          <dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem>
           <dropdownItem v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</dropdownItem>
           <dropdownItem v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</dropdownItem>
-          <dropdownItem v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</dropdownItem>
+          <dropdownSubmenu v-if="otherFolders.length" :icon="IconFolderShare" label="移动到分组" menuLabel="移动到分组" divided>
+            <dropdownItem v-for="folder in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolder">
+              <span class="folderMenuName">{{ folder.name }}</span>
+              <span class="folderMenuCount">{{ folder.items.length }}</span>
+            </dropdownItem>
+          </dropdownSubmenu>
           <dropdownItem command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</dropdownItem>
           <dropdownItem v-if="menuFolder" command="leaveFolder" :icon="IconFolderMinus">移出「{{ menuFolder.name }}」</dropdownItem>
           <dropdownItem v-if="!menuBot.isDefault" command="remove" :icon="IconTrash" divided danger>删除</dropdownItem>
         </template>
         <template v-else-if="menuTarget?.kind === 'bots'">
-          <dropdownItem v-for="folder in folders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare">移到「{{ folder.name }}」</dropdownItem>
+          <dropdownSubmenu v-if="folders.length" :icon="IconFolderShare" label="移动到分组" menuLabel="移动到分组">
+            <dropdownItem v-for="folder in folders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolder">
+              <span class="folderMenuName">{{ folder.name }}</span>
+              <span class="folderMenuCount">{{ folder.items.length }}</span>
+            </dropdownItem>
+          </dropdownSubmenu>
           <dropdownItem command="newFolder" :icon="IconFolderPlus">新建分组</dropdownItem>
           <dropdownItem v-if="menuTarget.files.some(folderOf)" command="leaveFolder" :icon="IconFolderMinus">移出分组</dropdownItem>
           <dropdownItem v-if="batchRemovable.length" command="remove" :icon="IconTrash" divided danger>删除 {{ batchRemovable.length }} 项</dropdownItem>
@@ -92,19 +109,19 @@
         </template>
       </template>
     </dropdownMenu>
+    <botRemoveDialog ref="removeDialogRef" />
   </main>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconPhoto, IconTrash } from "@tabler/icons-vue";
+import { IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconTrash } from "@tabler/icons-vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
-import { mobileConnection } from "@/lib/mobile";
-import { hasInsetTitlebar, isRemoteConnection } from "@/lib/platform";
+import { hasInsetTitlebar } from "@/lib/platform";
 import { appMode, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/components/relayDialog.vue";
@@ -113,6 +130,7 @@ import botAvatar from "./botAvatar.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownSubmenu from "@/components/ui/dropdownSubmenu.vue";
 import botAvatarPicker from "./botAvatarPicker.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
@@ -121,6 +139,7 @@ import botCard from "./botCard.vue";
 import botDock, { type DockMenuTarget } from "./botDock.vue";
 import liteCoda from "./liteCoda.vue";
 import botTimers from "./botTimers.vue";
+import botRemoveDialog from "./botRemoveDialog.vue";
 import dailyUsage from "./dailyUsage.vue";
 import userMenu from "./userMenu.vue";
 import {
@@ -129,9 +148,9 @@ import {
 } from "./botState";
 
 // bot 模式：上方是直接嵌在背景上的对话（或正中一个头像用来新建），下方是所有 bot、群聊与分组排成的一手牌；点一张牌直接切到它。
-const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.value.kind === "relay");
 const directory = ref<string>();
 const workspacePickerRef = ref<InstanceType<typeof workspacePicker>>();
+const removeDialogRef = ref<InstanceType<typeof botRemoveDialog>>();
 const error = ref("");
 const loading = ref(false);
 const relayVisible = ref(false);
@@ -174,13 +193,21 @@ watch(() => appMode.value === "bot", async active => {
 const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
 
-// 详情：对话区居中 820px（见 botChat），两侧各有一块空白；右侧空白放得下面板时贴在对话右边，放不下就弹窗。
+// 详情：对话区居中 820px（见 botChat），右侧空白足够时竖向停靠在对话右侧；宽度不足以舒适容纳时改用宽松弹窗。
 const chatWidth = 820;
-const detailWidth = 300;
+const minChatWidth = 680;
+const detailWidth = 340;
 const detailGap = 16;
+const detailReserve = detailWidth + detailGap * 2;
 const stage = ref<HTMLElement>();
 const stageWidth = ref(0);
-const roomForDetail = computed(() => stageWidth.value >= chatWidth + 2 * (detailWidth + detailGap));
+const roomForDetail = computed(() => stageWidth.value >= minChatWidth + detailReserve + 48);
+const chatRightReserve = computed(() => {
+  if (!detailTarget.value || !roomForDetail.value) return 0;
+  const naturalRightBlank = Math.max(0, (stageWidth.value - chatWidth) / 2);
+  const extraNeeded = Math.max(0, detailReserve - naturalRightBlank);
+  return Math.min(detailReserve, Math.round(extraNeeded * 2));
+});
 const detailTarget = computed(() => detailBot.value ? findBot(detailBot.value) : undefined);
 const timerBot = ref<string>();
 const timerTarget = computed(() => timerBot.value ? findBot(timerBot.value) : undefined);
@@ -333,24 +360,33 @@ async function promptName(title: string, initial: string) {
 async function removeBot(file: string) {
   const bot = findBot(file);
   if (!bot || bot.isDefault) return;
-  try {
-    await confirmDialog.confirm(`删除后「${bot.name}」的对话记录和例行任务都会删除，无法恢复。`, bot.members ? "删除群聊" : "删除 Coda", {
-      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
-    });
-  } catch { return; }
-  await botRequest("delete", "/api/bot/remove", { file: bot.file });
+  const selection = await removeDialogRef.value?.open([bot]);
+  if (!selection) return;
+  await botRequest("delete", "/api/bot/remove", {
+    file: bot.file,
+    retainMemoryIds: selection.retainMemoryIdsByBot[bot.file] ?? [],
+    retainSkills: selection.retainSkillsByBot[bot.file] ?? [],
+  });
   await loadBots();
 }
 
 // 批量删除逐个进行：正在回复的会被服务端拒绝（409），其余照常删除，最后一起提示。
 async function removeBots(files: string[]) {
-  try {
-    await confirmDialog.confirm(`删除后这 ${files.length} 项的对话记录和例行任务都会删除，无法恢复。`, `删除 ${files.length} 项`, {
-      type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
-    });
-  } catch { return; }
+  const targets = files.flatMap(file => {
+    const found = findBot(file);
+    return found && !found.isDefault ? [found] : [];
+  });
+  if (!targets.length) return;
+  const selection = await removeDialogRef.value?.open(targets);
+  if (!selection) return;
   const failures: unknown[] = [];
-  for (const file of files) await botRequest("delete", "/api/bot/remove", { file }).catch(err => failures.push(err));
+  for (const target of targets) {
+    await botRequest("delete", "/api/bot/remove", {
+      file: target.file,
+      retainMemoryIds: selection.retainMemoryIdsByBot[target.file] ?? [],
+      retainSkills: selection.retainSkillsByBot[target.file] ?? [],
+    }).catch(err => failures.push(err));
+  }
   await loadBots();
   if (failures.length) toast.error(`${failures.length} 项未删除：${errorMessage(failures[0], "请稍后重试")}`);
 }
@@ -358,7 +394,7 @@ async function removeBots(files: string[]) {
 async function runBatchCommand(command: string, files: string[]) {
   selectedCards.value = [];
   if (command === "remove") await removeBots(files.filter(file => !isDefaultBot(file)));
-  else if (command.startsWith("move:")) await moveToFolder(files, command.slice("move:".length));
+  else if (command.startsWith("move:")) await moveToFolder(files, command.slice(5));
   else if (command === "leaveFolder") await moveToFolder(files, null);
   else if (command === "newFolder") {
     const name = await promptName("新建分组", nextFolderName());
@@ -379,10 +415,8 @@ async function runCommand(command: unknown) {
       return;
     }
     const { file } = target;
-    if (command === "rename") renamingCard.value = `bot:${file}`;
-    else if (command === "detail") showDetail(file);
-    else if (command === "avatar") avatarBot.value = file;
-    else if (command === "timers") timerBot.value = file;
+    if (command === "detail") showDetail(file);
+    else if (command === "rename") renamingCard.value = `bot:${file}`;
     else if (command === "bindWorkspace") {
       const chosen = await workspacePickerRef.value?.chooseDirectory();
       if (chosen) {
@@ -393,7 +427,7 @@ async function runCommand(command: unknown) {
       await updateBotWorkspace(file, null);
       toast.success("已恢复默认专属工作区");
     } else if (command === "remove") await removeBot(file);
-    else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
+    else if (command.startsWith("move:")) await moveToFolder([file], command.slice(5));
     else if (command === "leaveFolder") await moveToFolder([file], null);
     else if (command === "newFolder") {
       const name = await promptName("新建分组", nextFolderName());
@@ -549,5 +583,22 @@ onBeforeUnmount(() => clearInterval(poll));
       .actions { display: flex; flex-wrap: wrap; gap: var(--uiSpace8); margin-top: auto; }
     }
   }
+}
+
+// 菜单弹层挂载至 body，分组项样式置于顶层作用域以匹配 Teleport 节点。
+.folderMenuName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderMenuCount {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
 }
 </style>

@@ -104,6 +104,13 @@ pub struct Caller {
     pub language: String,
 }
 
+impl Caller {
+    /// 仅本机客户端主人请求允许触发本机离线自定义供应商；接力与配对设备一律禁用。
+    pub(crate) fn allowLocalCustom(&self) -> bool {
+        matches!(self.source, RequestSource::Local) && self.localClient && self.localOwner
+    }
+}
+
 pub(crate) struct Shared<'a> {
     pub context: &'a Caller,
 }
@@ -613,6 +620,13 @@ impl Route {
             "/api/settings/personalization/embeddingmodels" if get => {
                 Self::Settings(S::PersonalizationEmbeddingModels)
             }
+            "/api/settings/memory/status" if get => Self::Settings(S::MemoryStatus),
+            "/api/settings/memory/archive" if get => Self::Settings(S::MemoryArchiveGet),
+            "/api/settings/memory/archive" if put => Self::Settings(S::MemoryArchiveSave),
+            "/api/settings/memory/skillcopy" if post => Self::Settings(S::MemorySkillCopy),
+            "/api/settings/memory/consolidate" if post => Self::Settings(S::MemoryConsolidate),
+            "/api/settings/memory/entries" if get => Self::Settings(S::MemoryEntries),
+            "/api/settings/memory/promote" if post => Self::Settings(S::MemoryPromote),
             "/api/audiotranscription/config" if post => {
                 Self::Settings(S::AudioTranscriptionConfig)
             }
@@ -1303,7 +1317,7 @@ impl ControlRoutes {
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
             Route::Settings(op) => {
-                settings::handle(op, control, caller, &*self.locale, &input).await
+                settings::handle(op, control, caller, &parts.headers, &*self.locale, &input).await
             }
             Route::MobileLink(op) => {
                 mobileLink::handle(op, control, caller, &parts.headers, &input).await

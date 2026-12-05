@@ -80,9 +80,15 @@
                       :title="`左键打开对话，右键 @${item.memberSpeaker.name} 或查看详情`">
                       <botAvatar :file="item.memberSpeaker.file" :size="28" />
                     </button>
-                    <div class="memberBody">
-                      <span class="memberName">{{ item.memberSpeaker.name }}</span>
-                      <messageMarkdown :content="item.content" :directory="directory" :workspace="resolveMemberBot(item.memberSpeaker.file)?.workspace" :storeId="resolveMemberBot(item.memberSpeaker.file)?.storeId" />
+                    <div class="memberBubbles">
+                      <div
+                        v-for="(segment, segIndex) in splitMemberBubbles(item)"
+                        :key="segIndex"
+                        class="memberBody"
+                        :style="{ '--bubbleIndex': Math.min(segIndex, 8) }">
+                        <span v-if="segIndex === 0" class="memberName">{{ item.memberSpeaker.name }}</span>
+                        <messageMarkdown :content="segment" :directory="directory" :workspace="resolveMemberBot(item.memberSpeaker.file)?.workspace" :storeId="resolveMemberBot(item.memberSpeaker.file)?.storeId" />
+                      </div>
                     </div>
                   </div>
                   <template v-else>
@@ -168,6 +174,17 @@
                           </div>
                         </div>
                       </div>
+                      <messageMarkdown
+                        v-else-if="block.kind === 'textBubble'"
+                        class="botReplyBubble"
+                        :class="{ livePopBubble: block.livePop }"
+                        :content="block.content"
+                        :streaming="block.streaming"
+                        :directory="directory"
+                        :generatedImage="singleGeneratedImage(item, block.partId)"
+                        :data-streaming-bubble="block.streaming ? '1' : undefined"
+                        :style="block.enterDelayMs ? { '--bubbleIndex': Math.min(block.bubbleIndex, 8), '--bubbleDelay': `${block.enterDelayMs}ms` } : { '--bubbleIndex': Math.min(block.bubbleIndex, 8) }"
+                        @animationend.self="onBubbleAnimationEnd(item.id, block.key, $event)" />
                       <template v-else>
                         <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning">
                           <button
@@ -263,6 +280,7 @@ import botAvatar from "@/components/bot/botAvatar.vue";
 import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
+import { splitBotReplyBubbles } from "@/components/bot/botReplyBubbles";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
@@ -302,10 +320,19 @@ const browserMessages = computed(() => {
 function isNoticeMessage(message: AgentMessage) {
   return Boolean(message.parts?.length && message.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));
 }
+function isActiveStreamingTextPart(message: AgentMessage, partId: string) {
+  if (!message.streaming || message.cancelled || message.error || !message.parts?.length) return false;
+  return finalTexts(message).at(-1)?.id === partId;
+}
+function hasVisibleBotText(message: AgentMessage, part: AgentMessagePart) {
+  if (part.type !== "text" || !part.content || !shownText(message, part.id)) return false;
+  if (scope.kind !== "bot" || message.role !== "assistant" || message.report) return true;
+  return splitBotReplyBubbles(part.content, isActiveStreamingTextPart(message, part.id)).length > 0;
+}
 // bot 的思考只在输入框上方显示一行进度，不进消息流；还没有可见内容的回复不占一行。工具调用显示为对话里的状态行。
 function emptyBotReply(message: AgentMessage) {
   return scope.kind === "bot" && message.role === "assistant" && !message.error && !message.cancelled && !message.report && !message.relay && !message.attachments?.length
-    && !message.parts?.some(part => (part.type === "tool" && !isHiddenGroupMessageTool(part.tool)) || (part.type === "text" && part.content && shownText(message, part.id)));
+    && !message.parts?.some(part => (part.type === "tool" && !isHiddenGroupMessageTool(part.tool)) || hasVisibleBotText(message, part));
 }
 // bot 每轮只显示最终回复：最后一次工具调用之前的正文是干活过程（模型常把推理写进正文），不进消息流，会话里仍完整保存。
 // 回复已结束、最后一次工具调用后没有正文时（例如答完再记记忆），单聊显示最后一段正文；群聊主持已调用 messageBot 交接时不回显交接前的过渡推理文本。
@@ -368,8 +395,51 @@ type HarnessTimelineSummary = {
 };
 type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
+  | { kind: "textBubble"; key: string; partId: string; content: string; streaming: boolean; bubbleIndex: number; enterDelayMs: number; livePop: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
   | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary };
+
+type BubblePopState = { delay: number; done: boolean };
+const bubblePopSchedule = new Map<string, { lastAt: number; entries: Map<string, BubblePopState> }>();
+const minBubblePopGapMs = 110;
+
+function resolveStreamingBubbleState(messageId: string, bubbleKey: string, canStart: boolean): { livePop: boolean; delay: number } {
+  const existingGroup = bubblePopSchedule.get(messageId);
+  const existing = existingGroup?.entries.get(bubbleKey);
+  if (existing) {
+    return { livePop: !existing.done, delay: existing.delay };
+  }
+  if (!canStart) {
+    return { livePop: false, delay: 0 };
+  }
+  let group = existingGroup;
+  if (!group) {
+    if (bubblePopSchedule.size >= 24) {
+      const oldest = bubblePopSchedule.keys().next().value;
+      if (oldest !== undefined) bubblePopSchedule.delete(oldest);
+    }
+    group = { lastAt: 0, entries: new Map() };
+    bubblePopSchedule.set(messageId, group);
+  }
+  const now = performance.now();
+  const startAt = group.lastAt > 0 ? Math.max(now, group.lastAt + minBubblePopGapMs) : now;
+  const delay = Math.min(Math.round(startAt - now), 600);
+  group.lastAt = startAt;
+  group.entries.set(bubbleKey, { delay, done: false });
+  return { livePop: true, delay };
+}
+
+function onBubbleAnimationEnd(messageId: string, bubbleKey: string, event: AnimationEvent) {
+  if (event.animationName !== "bubblePopTransform") return;
+  const state = bubblePopSchedule.get(messageId)?.entries.get(bubbleKey);
+  if (state) state.done = true;
+}
+
+function settleAllPoppingBubbles() {
+  for (const group of bubblePopSchedule.values()) {
+    for (const state of group.entries.values()) state.done = true;
+  }
+}
 
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
@@ -453,6 +523,11 @@ function resolveMemberBot(file: string) {
   return findBot(file);
 }
 
+function splitMemberBubbles(message: AgentMessage): readonly string[] {
+  const segments = splitBotReplyBubbles(message.content, Boolean(message.streaming));
+  return segments.length ? segments : (message.content ? [message.content] : []);
+}
+
 function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
   if (scope.kind !== "bot" || message.role !== "assistant") return false;
   if (message.streaming || message.statusReply || message.memberSpeaker || message.error || message.cancelled || message.report || message.relay || message.directTo || message.attachments?.length) return false;
@@ -482,6 +557,9 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   const blocks: VisibleMessageBlock[] = [];
   let noticeBuffer: ToolPart[] = [];
   let timelineBuffer: ToolPart[] = [];
+  let bubbleIndex = 0;
+  let seenTools = 0;
+  let seenTextSlots = 0;
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
 
@@ -534,13 +612,41 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     }
     if (part.type === "text") {
       if (part.content && shownText(message, part.id)) {
-        flushNotices();
-        flushTimeline();
-        blocks.push({ kind: "single", key: part.id, part });
+        if (scope.kind === "bot" && message.role === "assistant" && !message.report) {
+          const textSlot = seenTextSlots;
+          seenTextSlots += 1;
+          const partStreaming = isActiveStreamingTextPart(message, part.id);
+          const bubbles = splitBotReplyBubbles(part.content, partStreaming);
+          if (bubbles.length) {
+            flushNotices();
+            flushTimeline();
+            const canStartPop = messageStreaming && motionReady && !reducedMotion.matches;
+            for (const [segIndex, segment] of bubbles.entries()) {
+              const key = `${message.id}:t${seenTools}:p${textSlot}:b${segIndex}`;
+              const popState = resolveStreamingBubbleState(message.id, key, canStartPop);
+              blocks.push({
+                kind: "textBubble",
+                key,
+                partId: part.id,
+                content: segment,
+                streaming: partStreaming && segIndex === bubbles.length - 1,
+                bubbleIndex,
+                enterDelayMs: popState.delay,
+                livePop: popState.livePop,
+              });
+              bubbleIndex += 1;
+            }
+          }
+        } else {
+          flushNotices();
+          flushTimeline();
+          blocks.push({ kind: "single", key: part.id, part });
+        }
       }
       continue;
     }
     if (part.type === "tool") {
+      seenTools += 1;
       if (isHiddenGroupMessageTool(part.tool)) continue;
       if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
       if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
@@ -887,6 +993,7 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
   }
   if (!active || !element) {
     motionReady = false;
+    settleAllPoppingBubbles();
     return;
   }
   const syncScroll = () => {
@@ -1290,6 +1397,13 @@ const welcomeSuggestions = [
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {
         .chatEntry { animation: messageRise var(--uiDurationSpringGentle) var(--uiSpringGentle) both; }
+        .chatEntry.assistant > .chatDetail > .messageContent > .botReplyBubble + .botReplyBubble,
+        .memberBubbles > .memberBody + .memberBody {
+          transform-origin: left bottom;
+          animation:
+            bubblePopOpacity var(--uiDurationBase) var(--uiEaseOutExpo) calc(var(--bubbleIndex, 0) * 55ms) both,
+            bubblePopTransform var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--bubbleIndex, 0) * 55ms) both;
+        }
         .messageTime { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
         .messageActions { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) 160ms both; }
       }
@@ -1297,14 +1411,24 @@ const welcomeSuggestions = [
       // 本页发出的消息先隐藏一帧，由 messageMotion.ts 从输入框弹出飞上去。
       &.flyingMessage .chatEntry { opacity: 0; }
 
-      // 回复进行中，每段内容（工具行、正文、卡片）出现时各自弹入；流式正文气泡持续增长，只做轻量淡入上移避免缩放抖动。
-      &.streamingMessage .messageContent > * {
+      // 回复进行中，每段内容（工具行、卡片）出现时各自弹入；分段正文气泡由独立 livePopBubble 驱动，流式刚结束时仍完整走完错峰弹出动画。
+      &.streamingMessage .messageContent > *:not(.botReplyBubble) {
         transform-origin: left top;
         animation: partRise var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
       }
 
-      &.streamingMessage .messageContent > .messageMarkdown {
-        animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
+      .messageContent > .botReplyBubble.livePopBubble {
+        transform-origin: left bottom;
+        animation:
+          bubblePopOpacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--bubbleDelay, 0ms) both,
+          bubblePopTransform var(--uiDurationSpringGentle) var(--uiSpringGentle) var(--bubbleDelay, 0ms) both;
+      }
+
+      &.streamingMessage .memberBubbles > .memberBody + .memberBody {
+        transform-origin: left bottom;
+        animation:
+          bubblePopOpacity var(--uiDurationBase) var(--uiEaseOutExpo) calc(var(--bubbleIndex, 0) * 55ms) both,
+          bubblePopTransform var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--bubbleIndex, 0) * 55ms) both;
       }
 
       // 工具行：状态变化时图标重新挂载并弹一下，失败时整行轻轻一晃。只在回复进行中，历史消息重新挂载时不播放。
@@ -1538,15 +1662,26 @@ const welcomeSuggestions = [
           &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
         }
 
+        .memberBubbles {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: var(--uiSpace8);
+          min-width: 0;
+          max-width: 85%;
+        }
+
         .memberBody {
           display: flex;
           flex-direction: column;
           gap: var(--uiSpace4);
           min-width: 0;
-          max-width: 85%;
+          max-width: 100%;
+          box-sizing: border-box;
           padding: 8px 12px;
           border-radius: var(--uiRadiusMd);
-          background: var(--uiFillSubtle);
+          background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
+          box-shadow: var(--uiGlassRim, none);
         }
 
         .memberName {
@@ -1899,6 +2034,16 @@ const welcomeSuggestions = [
   from { opacity: 0; transform: translateY(4px); }
 }
 
+@keyframes bubblePopOpacity {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes bubblePopTransform {
+  from { transform: translateY(10px) scale(0.97); }
+  to { transform: none; }
+}
+
 @keyframes iconPop {
   from { opacity: 0; transform: scale(0.4) rotate(-20deg); }
 }
@@ -1926,7 +2071,11 @@ const welcomeSuggestions = [
 
 @media (prefers-reduced-motion: reduce) {
   .agentConversation {
-    .messageRow.streamingMessage .botToolLine[data-status="error"] .lineToggle { animation: none; }
+    .messageRow.streamingMessage .botToolLine[data-status="error"] .lineToggle,
+    .messageRow .messageContent > .botReplyBubble.livePopBubble,
+    .messageRow.streamingMessage .memberBubbles > .memberBody + .memberBody,
+    .messageRow.enteringMessage .chatEntry.assistant > .chatDetail > .messageContent > .botReplyBubble + .botReplyBubble,
+    .messageRow.enteringMessage .memberBubbles > .memberBody + .memberBody { animation: none; }
 
     .streamingIndicator {
       .pulseDot,

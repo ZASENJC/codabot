@@ -74,6 +74,9 @@ pub struct DesktopHost {
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
     vaultProfile: Arc<std::sync::OnceLock<String>>,
+    scienceMemories: Arc<
+        parking_lot::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::MemoryStore>>>,
+    >,
     #[cfg(feature = "science")]
     scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
     #[cfg(feature = "work")]
@@ -160,14 +163,71 @@ impl DesktopHost {
         self.model.as_ref().map(ModelAuthority::account)
     }
 
-    #[cfg(feature = "science")]
     pub(crate) fn model(&self) -> Option<&ModelAuthority> {
         self.model.as_ref()
     }
 
-    #[cfg(feature = "science")]
     pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryStore> {
         &self.memory
+    }
+
+    /// 打开并缓存指定论文工作区垂直隔离的 `MemoryStore`（落盘 `<workspaceDir>/.coda/science/memories/`，绝不与个人全局库或其他论文工作区共享）。
+    pub fn scienceMemoryStore(
+        &self,
+        workspaceDir: &Path,
+    ) -> Result<Arc<crate::memory::MemoryStore>> {
+        let canonical = coda_core::path::canonicalizePath(workspaceDir)
+            .map_err(|_| anyhow::anyhow!("论文工作区目录不存在或无法访问"))?;
+        let conf = self.settings()?;
+        let memCfg = crate::memory::parseSettingsConfig(&conf);
+        {
+            let map = self.scienceMemories.lock();
+            if let Some(existing) = map.get(&canonical) {
+                let _ = existing.configureFull(memCfg);
+                return Ok(existing.clone());
+            }
+        }
+        let dotCoda = canonical.join(".coda");
+        if std::fs::symlink_metadata(&dotCoda).is_ok_and(|m| m.is_symlink()) {
+            anyhow::bail!("论文工作区内部目录不能是符号链接");
+        }
+        let sciRoot = dotCoda.join("science");
+        if std::fs::symlink_metadata(&sciRoot).is_ok_and(|m| m.is_symlink()) {
+            anyhow::bail!("论文工作区科研目录不能是符号链接");
+        }
+        let store = Arc::new(
+            crate::memory::MemoryStore::openWorkspaceAfterDrain(&sciRoot, canonical.clone(), || {
+                Ok(())
+            })
+            .map_err(|e| anyhow::anyhow!(e.message))?,
+        );
+        store
+            .configureFull(memCfg)
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        crate::memory::ensureGitExclude(&canonical, true);
+        let mut map = self.scienceMemories.lock();
+        if let Some(raced) = map.get(&canonical) {
+            return Ok(raced.clone());
+        }
+        map.insert(canonical, store.clone());
+        Ok(store)
+    }
+
+    /// 当全局记忆配置更新时，同步刷新所有已打开的论文工作区记忆库配置并返回其实例列表以便触发后台向量补齐。
+    pub fn refreshScienceMemoryStores(
+        &self,
+        config: &crate::memory::MemoryConfig,
+    ) -> Vec<Arc<crate::memory::MemoryStore>> {
+        let stores: Vec<Arc<crate::memory::MemoryStore>> =
+            self.scienceMemories.lock().values().cloned().collect();
+        for st in &stores {
+            let _ = st.configureFull(config.clone());
+        }
+        stores
+    }
+
+    pub(crate) fn dataDir(&self) -> &Path {
+        &self.data
     }
 
     #[cfg(feature = "science")]
@@ -251,6 +311,7 @@ pub fn routesWithRegistry(
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
         vaultProfile: Arc::new(std::sync::OnceLock::new()),
+        scienceMemories: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
         #[cfg(feature = "science")]
         scienceOutbound: Arc::new(std::sync::OnceLock::new()),
         #[cfg(feature = "work")]
@@ -384,7 +445,7 @@ fn canonicalDirectory(path: &Path) -> Result<PathBuf, TurnError> {
     Ok(dir)
 }
 impl DesktopHost {
-    fn settings(&self) -> Result<Value> {
+    pub(crate) fn settings(&self) -> Result<Value> {
         readJson(&self.data, "settings.json")
     }
     fn active(&self, workspace: &Path, file: &str) -> Option<Arc<Execution>> {
@@ -462,6 +523,10 @@ impl DesktopHost {
         self.active(home, file).is_some()
     }
     #[cfg_attr(not(feature = "bot"), allow(dead_code))]
+    pub(crate) fn hasAnyActiveRuns(&self) -> bool {
+        self.runs.lock().values().any(|weak| weak.upgrade().is_some())
+    }
+
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
         if self.groupBus.isMemberInGroupRun(home, file) {
             return true;

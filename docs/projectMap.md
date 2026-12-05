@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-03（已含纯 Rust + Tauri 单宿主、16 个原生内置工具、Coda for Work 协作空间、Coda for Science、设计规范 v2.0 与桌面静默更新） |
-| 版本 | `0.1.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.4`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 去 Bun 的 N0–N5-B、N1-H/N5-C（Android 单 Rust 宿主）与客户端 Bun 清理已完成：桌面与 Android 均切为进程内单 Rust 宿主，彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建，Android APK 构建移除 `libbun.so` 与 `server.js`（因本机缺 Android NDK，`aarch64-linux-android` 的 `.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证） |
 
 ## 1. 全景
@@ -169,7 +169,7 @@ flowchart BT
 | 移动端 | `mobile` | Android 单进程 Rust 宿主、`Platform::Phone` 纯聊天、本机回环网关与 `/api/mobile/*` |
 | 回合 | `turn`、`driver`、`events`、`steering`、`profile` | `Turns`/`SingleSessions` 持有回合；`Driver` 执行单个 C3 回合；NDJSON 事件流；插话队列；回合来源与身份 |
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
-| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
+| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
 | 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；16 个原生内置工具组（含 `files.rs` 与 `workspace.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
@@ -180,7 +180,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 311 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 326 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
@@ -272,8 +272,8 @@ sequenceDiagram
 ### 4.2 `packages/workbench`（`@coda/workbench`）与 `packages/harness`（`@coda/harness`）
 
 - `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadAssetLibraryDialog`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 6`，含 `isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard` 及宿主转接 `embeddedHarness`）。
-- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含 `harnessPage.vue` 与 `host.ts`（`HarnessHost`，`harnessHostVersion = 1`）。
-- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 6`、`harnessHostVersion = 1`、`scienceHostVersion = 1`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
+- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含 `harnessPage.vue` 与 `host.ts`（`HarnessHost`，`harnessHostVersion = 2`）。
+- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 6`、`harnessHostVersion = 2`、`scienceHostVersion = 3`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
 
 ### 4.3 页面与后端的连接方式
 
@@ -356,7 +356,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 节点（`packages/nodes/*`，9 个，基于 `nodeScaffold` + `nodeShared`） | audioGenerationNode、audioNode、director3dNode、frameAnalysisNode、imageGenerationNode、imageNode、textNode、videoGenerationNode、videoNode |
 | 扩展（`packages/ext/*`，5 个，基于 `extScaffold`） | canvasNode、image、md、media、txt（文档页的预览与编辑器） |
 | 团队（`packages/teams/*`，基于 `teamScaffold`） | storyboardTeam（director 委派 writer、reviewer） |
-| 技能（`packages/skills`） | canvas、episodeWorkflow、workflow |
+| 技能（`packages/skills`） | canvas、episodeWorkflow、memoryImport、workflow |
 | 脚手架 | `toolScaffold`（`@coda/tools-scaffold`）、`nodeScaffold`、`extScaffold`、`teamScaffold`（含 A2A） |
 
 ### 6.4 其他 Agent 相关包

@@ -330,6 +330,7 @@
     <composerBox
       ref="composerRef"
       :streaming="streaming"
+      :statusActive="streaming || loadingHistory"
       :pinnedCount="pinnedRefs.length"
       :lastRoundtableSeats="lastRoundtableSeats"
       :canFollowUpLastRound="Boolean(lastRoundtableRound)"
@@ -337,7 +338,17 @@
       @sendRoundtable="handleSendRoundtable"
       @steer="handleSteer"
       @followUp="handleFollowUp"
-      @stop="stopActiveStream" />
+      @stop="stopActiveStream">
+      <template #status>
+        <scienceChatProgress
+          :messages="messages"
+          :streaming="streaming"
+          :loadingHistory="loadingHistory"
+          :activeStreamKind="activeStreamKind"
+          :singleStreamPhase="singleStreamPhase"
+          @mentionSeat="roleName => composerRef?.fillSeatMention(roleName)" />
+      </template>
+    </composerBox>
 
     <!-- 沉淀至知识库标题确认弹窗 -->
     <modalDialog v-model="saveCardOpen" width="420px" alignCenter>
@@ -429,6 +440,7 @@ import {
 import composerBox from "./composerBox.vue";
 import roundtableTurnView from "./roundtableTurnView.vue";
 import scienceChatLocator, { type ScienceLocatorItem } from "./scienceChatLocator.vue";
+import scienceChatProgress, { type SingleStreamPhase } from "./scienceChatProgress.vue";
 
 const {
   availableModels,
@@ -463,6 +475,7 @@ const messages = ref<ScienceChatMessage[]>([]);
 const loadingHistory = ref(false);
 const streaming = ref(false);
 const activeStreamKind = ref<"single" | "roundtable" | null>(null);
+const singleStreamPhase = ref<SingleStreamPhase>("thinking");
 const scrollViewportRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof composerBox>>();
 const activeLocatorId = ref<string>();
@@ -781,6 +794,7 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
   streamController = new AbortController();
   streaming.value = true;
   activeStreamKind.value = "single";
+  singleStreamPhase.value = "thinking";
   const thinkingStarted = performance.now();
 
   try {
@@ -802,10 +816,13 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
       } else if (event.type === "entry") {
         assistantMsg.entryId = event.entryId;
       } else if (event.type === "thinking") {
+        if (!event.done) singleStreamPhase.value = "thinking";
         assistantMsg.thinking = event.content ?? `${assistantMsg.thinking ?? ""}${event.delta ?? ""}`;
         assistantMsg.thinkingDuration = (performance.now() - thinkingStarted) / 1000;
         if (event.done) assistantMsg.thinkingCollapsed = true;
       } else if (event.type === "text") {
+        const piece = event.delta ?? event.content ?? "";
+        if (piece.trim().length > 0) singleStreamPhase.value = "text";
         assistantMsg.thinkingCollapsed = true;
         assistantMsg.content = event.content ?? `${assistantMsg.content}${event.delta ?? ""}`;
         scrollToBottom();
@@ -818,6 +835,10 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
         } else {
           assistantMsg.tools.push(event.tool);
         }
+        const hasActiveTool = assistantMsg.tools.some(
+          t => t.status === "running" || t.status === "awaitingApproval",
+        );
+        singleStreamPhase.value = hasActiveTool ? "tool" : "thinking";
         if (event.tool.status === "success") {
           emit("treeRefresh");
           if (event.tool.name === "scienceManuscript") {
@@ -832,6 +853,7 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
           }
         }
       } else if (event.type === "approval") {
+        singleStreamPhase.value = "tool";
         assistantMsg.tools ??= [];
         const existing = assistantMsg.tools.find(t => t.id === event.approval.toolCallId);
         const approvalState = {
@@ -867,6 +889,7 @@ async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote
     assistantMsg.thinkingCollapsed = true;
     streaming.value = false;
     activeStreamKind.value = null;
+    singleStreamPhase.value = "thinking";
     emit("treeRefresh");
   }
 }
@@ -1177,6 +1200,7 @@ async function submitToolApproval(tool: ScienceToolCall, choice: string) {
     if (tool.approval?.toolCallId === approval.toolCallId) {
       tool.approval = undefined;
       tool.status = choice === "拒绝" ? "error" : "running";
+      singleStreamPhase.value = choice === "拒绝" ? "thinking" : "tool";
     }
   } catch (error) {
     toast.error(scienceErrorMessage(error, "提交工具授权失败"));

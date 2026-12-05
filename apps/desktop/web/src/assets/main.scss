@@ -154,8 +154,7 @@ html {
       }
     }
 
-    .botCard:where(:not(.add):not(.open)) .surface,
-    .detailSlot .detailPanel {
+    .botCard:where(:not(.add):not(.open)) .surface {
       background: var(--uiGlassSurface);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
@@ -265,7 +264,6 @@ html {
       }
 
       .botCard:where(:not(.add):not(.open)) .surface,
-      .detailSlot .detailPanel,
       .popoverSurface,
       .dropdownMenuSurface,
       .selectPopper,
@@ -299,7 +297,6 @@ html {
     .floatButton,
     .agentConversation .messageInput,
     .botCard .surface,
-    .detailSlot .detailPanel,
     .popoverSurface,
     .dropdownMenuSurface,
     .selectPopper,

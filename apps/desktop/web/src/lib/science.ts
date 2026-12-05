@@ -8,6 +8,8 @@ import userMenu from "@/components/bot/userMenu.vue";
 import { botLastModel } from "@/components/bot/botState";
 import settingsPanel from "@/components/settings/index.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import memoryPanel from "@/components/memory/memoryPanel.vue";
+import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
@@ -129,6 +131,8 @@ function createScienceHost(): ScienceHost {
       userMenu,
       settings: settingsPanel,
       messageMarkdown,
+      memoryPanel,
+      thinkingSlider,
       actionButton,
       modalDialog,
       selectBox,
