@@ -9,8 +9,9 @@ mod hosts;
 mod hubHosts;
 mod hubTerminals;
 pub mod pty;
-mod stream;
-mod terminal;
+mod screen;
+pub mod stream;
+pub mod terminal;
 
 use std::path::PathBuf;
 use std::sync::Arc;

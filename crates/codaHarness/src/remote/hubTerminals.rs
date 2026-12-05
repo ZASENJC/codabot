@@ -1,8 +1,10 @@
 //! [`RemoteHub`] 的终端与事件流方法（路由 `/terminals*`、`/events*`）。
-//! 骨架：由 H1a-1 工作包 B 实现（实现时删除下一行的 allow）。
-#![allow(unused_variables)]
 
-use super::api::{InputAck, OpenTerminal, Resize, Subscribe, TerminalInput, TerminalList, TerminalView};
+use super::api::{
+    InputAck, OpenTerminal, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalView,
+};
+use super::pty::PtySpec;
+use super::terminal::{TerminalSpec, validateSize};
 use super::{RemoteError, RemoteHub};
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -16,35 +18,59 @@ pub struct EventStream {
 
 impl RemoteHub {
     pub async fn listTerminals(&self) -> TerminalList {
-        todo!("H1a-1 工作包 B")
+        TerminalList { terminals: self.terminals.list() }
     }
 
     pub async fn openTerminal(&self, request: OpenTerminal) -> Result<TerminalView, RemoteError> {
-        todo!("H1a-1 工作包 B")
+        if request.persistence == Persistence::Tmux {
+            return Err(RemoteError::bad("tmux 持久会话需 H1a-2 才支持，请先使用普通终端"));
+        }
+        validateSize(request.cols, request.rows)?;
+        let spec = PtySpec {
+            cols: request.cols,
+            rows: request.rows,
+            launch: request.launch,
+            cwd: request.cwd,
+            term: "xterm-256color",
+        };
+        let io = self.connections.openPty(&request.hostId, spec).await?;
+        let terminal = self.terminals.adopt(
+            TerminalSpec {
+                hostId: request.hostId,
+                launch: request.launch,
+                persistence: request.persistence,
+                cols: request.cols,
+                rows: request.rows,
+                title: request.title,
+            },
+            io,
+        );
+        Ok(terminal.view())
     }
 
     /// 关闭并移除终端（H1a-1 普通终端：结束远端进程）。
     pub async fn closeTerminal(&self, terminalId: &str) -> Result<(), RemoteError> {
-        todo!("H1a-1 工作包 B")
+        self.terminals.remove(terminalId).await
     }
 
     pub async fn input(&self, terminalId: &str, input: TerminalInput) -> Result<InputAck, RemoteError> {
-        todo!("H1a-1 工作包 B")
+        self.terminals.get(terminalId)?.input(input).await
     }
 
     pub async fn resize(&self, terminalId: &str, size: Resize) -> Result<(), RemoteError> {
-        todo!("H1a-1 工作包 B")
+        self.terminals.get(terminalId)?.resize(size.cols, size.rows).await
     }
 
     pub fn openStream(&self) -> EventStream {
-        todo!("H1a-1 工作包 B")
+        let (streamId, lines) = self.streams.openStream();
+        EventStream { streamId, lines }
     }
 
     pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
-        todo!("H1a-1 工作包 B")
+        self.terminals.subscribe(streamId, request)
     }
 
     pub fn closeStream(&self, streamId: &str) {
-        todo!("H1a-1 工作包 B")
+        self.streams.closeStream(streamId);
     }
 }
