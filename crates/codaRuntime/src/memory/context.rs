@@ -181,6 +181,12 @@ impl MemoryContext {
         self
     }
 
+    pub fn leaseClient(&self) -> Option<&str> {
+        self.archiveTarget
+            .as_ref()
+            .and_then(|target| target.leaseClient.as_deref())
+    }
+
     pub fn withBotHome(mut self, botHome: &Path, botFile: &str, botName: &str, isGroup: bool) -> Self {
         self.sharedArchiveTarget = Some(ArchiveTarget::sharedOwner(botHome));
         if !isGroup {

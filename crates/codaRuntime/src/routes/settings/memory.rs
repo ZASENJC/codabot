@@ -285,7 +285,11 @@ pub(super) async fn archiveGet(
         .map_err(|_| unavailable())?
         .map_err(memFail)?;
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(store, caller.allowLocalCustom());
+        model.spawnIndexMemoriesWithLease(
+            store,
+            caller.allowLocalCustom(),
+            lease.map(str::to_owned),
+        );
     }
     Ok((view, "获取成功"))
 }
@@ -324,7 +328,11 @@ pub(super) async fn archiveSave(
     .map_err(memFail)?;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(store, caller.allowLocalCustom());
+        model.spawnIndexMemoriesWithLease(
+            store,
+            caller.allowLocalCustom(),
+            lease.map(str::to_owned),
+        );
     }
     Ok((saved, "记忆档案已保存"))
 }
@@ -590,7 +598,11 @@ pub(super) async fn promote(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(targetStore, caller.allowLocalCustom());
+        model.spawnIndexMemoriesWithLease(
+            targetStore,
+            caller.allowLocalCustom(),
+            lease.map(str::to_owned),
+        );
     }
     Ok((data, "操作成功"))
 }

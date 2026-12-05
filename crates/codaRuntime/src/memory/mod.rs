@@ -184,7 +184,7 @@ struct State {
     ephDb: Option<Connection>,
     settings: Settings,
     indexTask: Option<JoinHandle<()>>,
-    indexAgain: bool,
+    pendingIndex: Option<(std::sync::Arc<dyn MemoryEmbedder>, Option<String>)>,
     failedAt: Option<Instant>,
 }
 impl State {
@@ -202,6 +202,7 @@ fn closed() -> MemoryError {
 pub struct MemoryStore {
     identity: Uuid,
     memoryDir: PathBuf,
+    workspaceLeaseDir: Option<PathBuf>,
     documents: ScopedFiles,
     state: Mutex<State>,
 }
@@ -212,11 +213,30 @@ impl MemoryStore {
         dataRoot: &Path,
         drainLegacy: impl FnOnce() -> MemoryResult<()>,
     ) -> MemoryResult<Self> {
+        Self::openInternal(dataRoot, None, drainLegacy)
+    }
+
+    /// 打开绑定到特定工程工作区租约目录的独立 `MemoryStore`（如 Coda for Science 一论文一库），
+    /// 后台向量索引、过期清理与整理写回均受同一工作区租约约束。
+    pub fn openWorkspaceAfterDrain(
+        dataRoot: &Path,
+        workspaceLeaseDir: PathBuf,
+        drainLegacy: impl FnOnce() -> MemoryResult<()>,
+    ) -> MemoryResult<Self> {
+        Self::openInternal(dataRoot, Some(workspaceLeaseDir), drainLegacy)
+    }
+
+    fn openInternal(
+        dataRoot: &Path,
+        workspaceLeaseDir: Option<PathBuf>,
+        drainLegacy: impl FnOnce() -> MemoryResult<()>,
+    ) -> MemoryResult<Self> {
         drainLegacy()?;
         let (db, ephDb, documents, memoryDir) = store::open(dataRoot)?;
         Ok(Self {
             identity: Uuid::new_v4(),
             memoryDir,
+            workspaceLeaseDir,
             documents,
             state: Mutex::new(State {
                 db: Some(db),
@@ -231,9 +251,21 @@ impl MemoryStore {
                     disableOrClearGeneration: 0,
                 },
                 indexTask: None,
-                indexAgain: false,
+                pendingIndex: None,
                 failedAt: None,
             }),
+        })
+    }
+
+    pub fn assertWorkspaceLease(&self, leaseClient: Option<&str>) -> MemoryResult<()> {
+        let Some(ref wsDir) = self.workspaceLeaseDir else {
+            return Ok(());
+        };
+        coda_core::lease::Leases::assertWrite(wsDir, leaseClient).map_err(|err| match err {
+            StorageError::Lost | StorageError::Held => {
+                MemoryError::new(409, "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目")
+            }
+            other => other.into(),
         })
     }
 
@@ -313,7 +345,12 @@ impl MemoryStore {
     }
 
     pub fn pruneExpiredEphemeral(&self) -> MemoryResult<usize> {
+        self.pruneExpiredEphemeralWithLease(None)
+    }
+
+    pub fn pruneExpiredEphemeralWithLease(&self, leaseClient: Option<&str>) -> MemoryResult<usize> {
         let state = self.lock()?;
+        self.assertWorkspaceLease(leaseClient)?;
         let days = state.settings.ephemeralRetentionDays;
         ephemeral::pruneExpired(state.ephDb()?, days)
     }

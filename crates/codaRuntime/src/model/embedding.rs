@@ -303,14 +303,26 @@ impl ModelAuthority {
     /// 单飞后台补齐记忆向量（同时支持账号网关向量模型与本机离线自定义供应商向量模型）。
     /// `allowLocalCustom` 必须取自真实请求来源：接力或远端配对请求触发时跳过本机离线自定义向量供应商。
     pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>, allowLocalCustom: bool) {
+        self.spawnIndexMemoriesWithLease(store, allowLocalCustom, None);
+    }
+
+    /// 带工作区租约凭据的后台向量补齐：对绑定了工程租约的库（如 Science 一论文一库），
+    /// 启动前与每轮写库前均核验同一租约，接管后立即停止写入。
+    pub(crate) fn spawnIndexMemoriesWithLease(
+        &self,
+        store: Arc<MemoryStore>,
+        allowLocalCustom: bool,
+        leaseClient: Option<String>,
+    ) {
         if !allowLocalCustom
             && matches!(store.embeddingModel(), Ok(Some(ref id)) if id.starts_with("custom:"))
         {
             return;
         }
-        let modelId = match store.prepareBackgroundIndex() {
+        let modelId = match store.prepareBackgroundIndex(leaseClient.as_deref()) {
             Ok(Some(id)) => id,
             Ok(None) => return,
+            Err(err) if err.status == 409 => return,
             Err(err) => {
                 eprintln!("[memory] 后台记忆向量索引预检查失败 (status={}): {}", err.status, err.message);
                 return;
@@ -321,8 +333,13 @@ impl ModelAuthority {
         }
         let authority = self.clone();
         tokio::spawn(async move {
+            if store.assertWorkspaceLease(leaseClient.as_deref()).is_err() {
+                return;
+            }
             if let Some(embedder) = authority.backgroundEmbedder(&modelId, allowLocalCustom).await
-                && let Err(err) = store.indexMemories(embedder)
+                && store.assertWorkspaceLease(leaseClient.as_deref()).is_ok()
+                && let Err(err) = store.indexMemoriesWithLease(embedder, leaseClient)
+                && err.status != 409
             {
                 eprintln!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);
             }

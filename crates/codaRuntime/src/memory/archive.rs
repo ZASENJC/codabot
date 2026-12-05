@@ -344,8 +344,22 @@ fn resolveGitInfoDir(repoRoot: &Path) -> Option<PathBuf> {
     None
 }
 
+/// 检测论文工作区根目录是否保留了旧版 Science 记忆档案（`.memory/MEMORY.md` 且元数据确认为 `botFile: __science__`）。
+fn hasLegacyScienceArchive(workspaceDir: &Path) -> bool {
+    let Ok(scoped) = ScopedFiles::openUnleased(workspaceDir) else {
+        return false;
+    };
+    let Ok(bytes) = scoped.read(".memory/MEMORY.md", maxArchiveReadBytes) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    parseArchiveMarkdownStrict(&text, true, true)
+        .is_ok_and(|parsed| parsed.botFile.as_deref() == Some("__science__"))
+}
+
 /// 若工作区处于 Git 仓库（含子目录、linked worktree 或 submodule）中，将本地记忆路径写入公共 `$GIT_COMMON_DIR/info/exclude`，
-/// 默认不追踪 `.memory/`（Science 仅写入 `.coda/science/memories/`），且绝不改动用户仓库的 `.gitignore`。
+/// 默认不追踪 `.memory/`（Science 写入 `.coda/science/memories/`，若仍保留已确认归属 Science 的旧版 `.memory/` 档案与技能则一并排除），
+/// 且绝不改动用户仓库的 `.gitignore`。
 pub fn ensureGitExclude(workspaceDir: &Path, includeScienceStore: bool) {
     let Ok(canonicalWs) = coda_core::path::canonicalizePath(workspaceDir) else {
         return;
@@ -375,11 +389,15 @@ pub fn ensureGitExclude(workspaceDir: &Path, includeScienceStore: bool) {
         })
         .unwrap_or_default();
 
-    let desired = if includeScienceStore {
+    let mut desired = if includeScienceStore {
         vec![format!("{relPrefix}/.coda/science/memories/")]
     } else {
         vec![format!("{relPrefix}/.memory/")]
     };
+    if includeScienceStore && hasLegacyScienceArchive(&canonicalWs) {
+        desired.push(format!("{relPrefix}/.memory/MEMORY.md"));
+        desired.push(format!("{relPrefix}/.memory/skill/"));
+    }
 
     if fs::symlink_metadata(&infoDir).is_ok_and(|m| isLinkMeta(&m)) {
         return;
@@ -1074,10 +1092,17 @@ pub(super) fn openArchiveLocked(
         .split('/')
         .filter(|s| !s.is_empty())
         .collect();
-    let archiveKey = PathKey::resolve(&canonRoot)?.joinParts(&parts);
+    // 锁住档案父目录（如 `.memory`、`cd-xxx/.memory` 或 `.coda/science/memories`），
+    // 确保同作用域内首次 `mkdir(parentDir)` 与排他写入 `MEMORY.md` 均被外层写锁覆盖，避免 WriteQueue::classifyScope 报 Busy。
+    let lockParts = if parts.len() > 1 {
+        &parts[..parts.len() - 1]
+    } else {
+        &parts[..]
+    };
+    let archiveLockKey = PathKey::resolve(&canonRoot)?.joinParts(lockParts);
     let scopeId = Uuid::new_v4().to_string();
     let guard = WriteQueue::global().acquireLocal(
-        std::slice::from_ref(&archiveKey),
+        std::slice::from_ref(&archiveLockKey),
         LockKind::Write,
         false,
         Some(&scopeId),
@@ -1460,16 +1485,29 @@ impl MemoryStore {
             .map(|(id, dir, name)| ArchiveTarget::harnessWorkspace(&dir, &id, &name))
     }
 
-    /// 清空全部数据库记录并递增 `clearEpoch`，同时尽力移除本机可访问且确认为 Coda 格式的 Bot / 共享 / Harness 记忆档案，
-    /// 彻底防止已清空的旧档案在重新打开会话或工程时被静默回灌。
+    /// 清空全部数据库记录并按本机清空时已知目标记录清空版本（`clearedTargets`），
+    /// 同时尽力移除本机可访问且确认为 Coda 格式的 Bot / 共享 / Harness 旧档案，
+    /// 既防止已清空的旧档案在重新打开时静默回灌，又保留之后首次从其他设备带来的外部工程档案。
     pub fn clearAllMemoriesAndArchives(
         &self,
         botHome: Option<&Path>,
         leaseClient: Option<&str>,
     ) -> MemoryResult<usize> {
         let mut targets: Vec<ArchiveTarget> = Vec::new();
+        let mut knownTargets: Vec<String> = vec!["__shared__".to_owned()];
         if let Some(home) = botHome {
             targets.push(ArchiveTarget::sharedOwner(home));
+            let sessionsDir = home.join(".agent").join("sessions");
+            if let Ok(entries) = fs::read_dir(&sessionsDir) {
+                for entry in entries.flatten() {
+                    if entry.file_type().is_ok_and(|t| t.is_file())
+                        && let Ok(name) = entry.file_name().into_string()
+                        && name.ends_with(".jsonl")
+                    {
+                        knownTargets.push(name);
+                    }
+                }
+            }
             if let Ok(entries) = fs::read_dir(home) {
                 for entry in entries.flatten() {
                     if let Ok(meta) = entry.metadata()
@@ -1478,10 +1516,16 @@ impl MemoryStore {
                         && crate::routes::bot::registry::isBotStoreId(&name)
                     {
                         let rel = format!("{name}/.memory/MEMORY.md");
-                        if isRegularFile(&home.join(&rel)) {
+                        let fullPath = home.join(&rel);
+                        if isRegularFile(&fullPath) {
+                            let parsedKey = readSmallRegularText(&fullPath, maxArchiveReadBytes as u64)
+                                .and_then(|text| parseArchiveMarkdownStrict(&text, false, true).ok())
+                                .and_then(|p| p.botFile);
+                            let digestKey = parsedKey.unwrap_or_else(|| name.clone());
+                            knownTargets.push(digestKey.clone());
                             targets.push(ArchiveTarget {
-                                scope: format!("agent:{name}"),
-                                digestKey: name,
+                                scope: format!("agent:{digestKey}"),
+                                digestKey,
                                 displayName: String::new(),
                                 rootDir: home.to_path_buf(),
                                 archiveRelPath: rel,
@@ -1497,13 +1541,14 @@ impl MemoryStore {
             }
         }
         for (wsId, wsDir, wsName) in self.listRegisteredWorkspaces() {
+            knownTargets.push(format!("workspace:{wsId}"));
             targets.push(
                 ArchiveTarget::harnessWorkspace(&wsDir, &wsId, &wsName)
                     .withLease(leaseClient.map(str::to_owned)),
             );
         }
 
-        let (removed, newEpoch) = self.clearMemoriesWithEpoch()?;
+        let (removed, newEpoch) = self.clearMemoriesWithTargets(&knownTargets)?;
 
         for target in targets {
             let Ok((_guard, scoped)) = openArchiveLocked(&target, true) else {
@@ -1710,9 +1755,13 @@ impl MemoryStore {
             }
         };
 
-        let storeClearEpoch = store::readClearEpoch(&tx)?;
-        if !target.isScience && parsed.clearEpoch < storeClearEpoch {
-            // 早于最近一次“清空全部记忆”的旧档案，禁止重新入库并覆写为最新 clearEpoch 模板。
+        if !target.isScience
+            && let Some(targetClearedEpoch) =
+                store::readTargetClearedEpoch(&tx, &target.digestKey)?
+            && parsed.clearEpoch < targetClearedEpoch
+        {
+            // 仅对本机清空时已记录在册的目标阻止早于其清空版本的旧档案回灌，
+            // 首次从其他设备打开的新工程不在 clearedTargets 中，完整保留并导入其有效档案。
             let (md, rev) = renderAndWriteInTx(&tx, &scoped, target, Some(&diskHash))?;
             tx.commit()?;
             return Ok(Some((md, rev)));
@@ -1755,6 +1804,7 @@ impl MemoryStore {
     ) -> MemoryResult<Vec<SessionSkillView>> {
         let skills = listTargetSkillsFromDisk(target)?;
         let mut state = self.lock()?;
+        self.assertWorkspaceLease(target.leaseClient.as_deref())?;
         let db = state.db.as_mut().ok_or_else(closed)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut activeIds = HashSet::new();

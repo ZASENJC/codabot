@@ -196,8 +196,10 @@ impl DesktopHost {
             anyhow::bail!("论文工作区科研目录不能是符号链接");
         }
         let store = Arc::new(
-            crate::memory::MemoryStore::openAfterDrain(&sciRoot, || Ok(()))
-                .map_err(|e| anyhow::anyhow!(e.message))?,
+            crate::memory::MemoryStore::openWorkspaceAfterDrain(&sciRoot, canonical.clone(), || {
+                Ok(())
+            })
+            .map_err(|e| anyhow::anyhow!(e.message))?,
         );
         store
             .configureFull(memCfg)

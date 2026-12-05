@@ -726,7 +726,12 @@ pub(super) async fn stream(
                                         .map(|val| redactSecrets(&val["details"]))
                                         .map_err(|e| e.message);
                                     if res.is_ok() {
-                                        authority.spawnIndexMemories(sciStore.clone(), isLocal);
+                                        let sciLease = sciMemCtx.leaseClient().map(str::to_owned);
+                                        authority.spawnIndexMemoriesWithLease(
+                                            sciStore.clone(),
+                                            isLocal,
+                                            sciLease,
+                                        );
                                     }
                                     res
                                 } else {

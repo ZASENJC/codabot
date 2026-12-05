@@ -227,6 +227,10 @@ impl MemoryStore {
                         && context.canReadCrossSession(args.scope),
                     includeEphemeral: args.includeEphemeral.unwrap_or(true),
                 };
+                let leaseClient = context
+                    .archiveTarget
+                    .as_ref()
+                    .and_then(|t| t.leaseClient.as_deref());
                 let (items, retrieval, degraded) = self
                     .searchHybridItems(
                         &context.readable(args.scope),
@@ -234,6 +238,7 @@ impl MemoryStore {
                         args.query.as_deref().unwrap_or_default(),
                         options,
                         embedder,
+                        leaseClient,
                     )
                     .await?;
                 let mut details = json!({
@@ -266,10 +271,19 @@ impl MemoryStore {
                 } else {
                     None
                 };
+                if let Some(ref target) = context.archiveTarget
+                    && target.requiresWorkspaceLease()
+                {
+                    target.assertWriteLease()?;
+                }
                 let details = self.writeAction(context, &args, probeVec.as_ref())?;
                 self.syncContextArchives(context);
                 if needsIndex && let Some(embedder) = embedder {
-                    self.indexMemories(embedder)?;
+                    let leaseClient = context
+                        .archiveTarget
+                        .as_ref()
+                        .and_then(|t| t.leaseClient.clone());
+                    let _ = self.indexMemoriesWithLease(embedder, leaseClient);
                 }
                 details
             }

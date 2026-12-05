@@ -204,7 +204,13 @@ impl MemoryStore {
         Ok((generation, items))
     }
 
-    async fn indexRound(&self, model: &str, embedder: &dyn MemoryEmbedder) -> MemoryResult<bool> {
+    async fn indexRound(
+        &self,
+        model: &str,
+        embedder: &dyn MemoryEmbedder,
+        leaseClient: Option<&str>,
+    ) -> MemoryResult<bool> {
+        self.assertWorkspaceLease(leaseClient)?;
         let (generation, rows) = self.pending(model)?;
         if rows.is_empty() {
             return Ok(false);
@@ -219,6 +225,7 @@ impl MemoryStore {
         {
             return Ok(false);
         }
+        self.assertWorkspaceLease(leaseClient)?;
         let Some(mut db) = state.db.take() else {
             return Ok(false);
         };
@@ -269,9 +276,10 @@ impl MemoryStore {
     }
 
     /// 在构建向量客户端前先复用 `MemoryStore` 自身单飞状态判断：
-    /// 若已有索引任务在跑则直接标记 `indexAgain` 并返回 `None`；若未启用或在退避期内也返回 `None`。
-    pub fn prepareBackgroundIndex(&self) -> MemoryResult<Option<String>> {
-        let mut state = self.lock()?;
+    /// 若未启用、在退避期内或工作区租约无效则返回 `None`；已有任务运行且租约不同时由调用方经 `indexMemoriesWithLease` 排队接力。
+    pub fn prepareBackgroundIndex(&self, leaseClient: Option<&str>) -> MemoryResult<Option<String>> {
+        self.assertWorkspaceLease(leaseClient)?;
+        let state = self.lock()?;
         state.db()?;
         if !state.settings.enabled
             || state.settings.model.is_none()
@@ -279,15 +287,22 @@ impl MemoryStore {
         {
             return Ok(None);
         }
-        if state.indexTask.as_ref().is_some_and(|t| !t.is_finished()) {
-            state.indexAgain = true;
+        if state.indexTask.as_ref().is_some_and(|t| !t.is_finished())
+            && self.workspaceLeaseDir.is_none()
+            && state.pendingIndex.is_some()
+        {
             return Ok(None);
         }
         Ok(state.settings.model.clone())
     }
 
-    /// 搜索/新增触发后台补齐。索引互斥，正在执行时只记录一次补扫请求。
-    pub fn indexMemories(self: &Arc<Self>, embedder: Arc<dyn MemoryEmbedder>) -> MemoryResult<()> {
+    /// 搜索/新增触发后台补齐。索引互斥，正在执行时记录最新一轮补扫及其租约凭据。
+    pub fn indexMemoriesWithLease(
+        self: &Arc<Self>,
+        embedder: Arc<dyn MemoryEmbedder>,
+        leaseClient: Option<String>,
+    ) -> MemoryResult<()> {
+        self.assertWorkspaceLease(leaseClient.as_deref())?;
         let mut state = self.lock()?;
         state.db()?;
         if !state.settings.enabled
@@ -297,28 +312,37 @@ impl MemoryStore {
             return Ok(());
         }
         if state.indexTask.as_ref().is_some_and(|t| !t.is_finished()) {
-            state.indexAgain = true;
+            state.pendingIndex = Some((embedder, leaseClient));
             return Ok(());
         }
-        state.indexAgain = false;
+        state.pendingIndex = None;
         let store = self.clone();
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| MemoryError::new(503, "记忆索引缺少运行时"))?;
         state.indexTask = Some(runtime.spawn(async move {
-            store.runIndex(embedder).await;
+            store.runIndex(embedder, leaseClient).await;
         }));
         Ok(())
     }
 
-    async fn runIndex(&self, embedder: Arc<dyn MemoryEmbedder>) {
+    async fn runIndex(&self, mut embedder: Arc<dyn MemoryEmbedder>, mut leaseClient: Option<String>) {
         loop {
             let model = self.lock().ok().and_then(|s| s.settings.model.clone());
             let mut failed = None;
             if let Some(model) = model {
                 for _ in 0..indexRounds {
-                    match self.indexRound(&model, &*embedder).await {
+                    match self
+                        .indexRound(&model, &*embedder, leaseClient.as_deref())
+                        .await
+                    {
                         Ok(true) => {}
                         Ok(false) => break,
+                        Err(error)
+                            if error.status == 409 && self.workspaceLeaseDir.is_some() =>
+                        {
+                            // 工作区已被其他客户端接管，立刻停止当前租约的后台写库，不惩罚新持有者的退避窗口。
+                            break;
+                        }
                         Err(error) => {
                             failed = Some(error);
                             break;
@@ -334,8 +358,10 @@ impl MemoryStore {
                 }
             } else if state.db.is_some()
                 && state.settings.enabled
-                && std::mem::take(&mut state.indexAgain)
+                && let Some((nextEmbedder, nextLease)) = state.pendingIndex.take()
             {
+                embedder = nextEmbedder;
+                leaseClient = nextLease;
                 continue;
             }
             state.indexTask.take();
@@ -350,6 +376,7 @@ impl MemoryStore {
         query: &str,
         options: SearchOptions,
         embedder: Option<Arc<dyn MemoryEmbedder>>,
+        leaseClient: Option<&str>,
     ) -> MemoryResult<(Vec<SearchItem>, &'static str, Option<String>)> {
         let model = {
             let state = self.lock()?;
@@ -368,7 +395,7 @@ impl MemoryStore {
         };
         let found = async {
             let embedder = embedder.ok_or_else(|| MemoryError::new(503, "向量模型不可用"))?;
-            self.indexMemories(embedder.clone())?;
+            let _ = self.indexMemoriesWithLease(embedder.clone(), leaseClient.map(str::to_owned));
             let vectors = embed(
                 &*embedder,
                 &model,

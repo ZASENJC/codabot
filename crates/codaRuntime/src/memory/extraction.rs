@@ -132,8 +132,20 @@ impl MemoryStore {
         let writer = format!("{}（压缩时整理）", context.writer);
 
         let changed = {
+            if let Some(ref target) = context.archiveTarget
+                && target.requiresWorkspaceLease()
+                && target.assertWriteLease().is_err()
+            {
+                return Ok(0);
+            }
             let mut state = self.lock()?;
             if !state.settings.enabled || snapshot.generation != state.settings.generation {
+                return Ok(0);
+            }
+            if let Some(ref target) = context.archiveTarget
+                && target.requiresWorkspaceLease()
+                && target.assertWriteLease().is_err()
+            {
                 return Ok(0);
             }
             let retentionDays = state.settings.ephemeralRetentionDays;
@@ -269,7 +281,11 @@ impl MemoryStore {
         if changed > 0 {
             self.syncContextArchives(&context);
             if let Some(embedder) = embedder {
-                self.indexMemories(embedder)?;
+                let leaseClient = context
+                    .archiveTarget
+                    .as_ref()
+                    .and_then(|t| t.leaseClient.clone());
+                let _ = self.indexMemoriesWithLease(embedder, leaseClient);
             }
         }
         Ok(changed)

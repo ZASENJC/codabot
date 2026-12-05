@@ -48,6 +48,10 @@ create table if not exists memoryMeta (
   key text primary key,
   value text not null
 );
+create table if not exists clearedTargets (
+  botFile text primary key,
+  clearedEpoch integer not null
+);
 create table if not exists skillIndex (
   id text primary key,
   botFile text,
@@ -281,6 +285,29 @@ pub(super) fn bumpClearEpoch(db: &Connection) -> MemoryResult<u64> {
         [next.to_string()],
     )?;
     Ok(next)
+}
+
+pub(super) fn readTargetClearedEpoch(db: &Connection, botFile: &str) -> MemoryResult<Option<u64>> {
+    let raw: Option<i64> = db
+        .query_row(
+            "select clearedEpoch from clearedTargets where botFile = ?",
+            [botFile],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|n| u64::try_from(n).ok()))
+}
+
+fn scopeToDigestKey(scope: &str) -> Option<String> {
+    if scope == "owner" {
+        Some("__shared__".to_owned())
+    } else if let Some(botFile) = scope.strip_prefix("agent:") {
+        (!botFile.is_empty()).then(|| botFile.to_owned())
+    } else if scope.starts_with("workspace:") {
+        Some(scope.to_owned())
+    } else {
+        None
+    }
 }
 
 pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
@@ -520,7 +547,7 @@ impl MemoryStore {
     }
 
     pub fn removeMemoryScopes(&self, scopes: &[String]) -> MemoryResult<usize> {
-        Ok(self.delete(Some(scopes))?.0)
+        Ok(self.delete(Some(scopes), &[])?.0)
     }
 
     /// 预览指定会话（单个或批量）可归并至全局共享层的 S 级最高熵记忆。
@@ -670,13 +697,25 @@ impl MemoryStore {
         Ok((retained, removed))
     }
 
-    pub fn clearMemoriesWithEpoch(&self) -> MemoryResult<(usize, u64)> {
-        self.delete(None)
+    pub fn clearMemoriesWithTargets(&self, knownTargets: &[String]) -> MemoryResult<(usize, u64)> {
+        self.delete(None, knownTargets)
     }
 
-    fn delete(&self, scopes: Option<&[String]>) -> MemoryResult<(usize, u64)> {
+    fn delete(
+        &self,
+        scopes: Option<&[String]>,
+        knownTargets: &[String],
+    ) -> MemoryResult<(usize, u64)> {
         let mut state = self.lock()?;
         let isFullClear = scopes.is_none();
+        let ephScopes: Vec<String> = if isFullClear {
+            let ephDb = state.ephDb()?;
+            let mut stmt = ephDb.prepare("select distinct scope from ephemeralMemories")?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
         let (removedMain, clearEpoch) = {
             let tx = state
                 .db
@@ -698,10 +737,58 @@ impl MemoryStore {
                     (count, readClearEpoch(&tx)?)
                 }
                 None => {
+                    let mut targetKeys: HashSet<String> = knownTargets
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    targetKeys.insert("__shared__".to_owned());
+                    {
+                        let mut stmt = tx.prepare("select distinct botFile from sessionDigests")?;
+                        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                            let key = row?;
+                            if !key.is_empty() {
+                                targetKeys.insert(key);
+                            }
+                        }
+                    }
+                    {
+                        let mut stmt = tx.prepare(
+                            "select distinct botFile from skillIndex where botFile is not null",
+                        )?;
+                        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                            let key = row?;
+                            if !key.is_empty() {
+                                targetKeys.insert(key);
+                            }
+                        }
+                    }
+                    {
+                        let mut stmt = tx.prepare("select distinct scope from memories")?;
+                        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                            if let Some(key) = scopeToDigestKey(&row?) {
+                                targetKeys.insert(key);
+                            }
+                        }
+                    }
+                    for sc in &ephScopes {
+                        if let Some(key) = scopeToDigestKey(sc) {
+                            targetKeys.insert(key);
+                        }
+                    }
+
                     tx.execute("delete from sessionDigests", [])?;
                     tx.execute("delete from skillIndex", [])?;
                     let count = tx.execute("delete from memories", [])?;
                     let nextEpoch = bumpClearEpoch(&tx)?;
+                    let epochI64 = i64::try_from(nextEpoch).unwrap_or(i64::MAX);
+                    for key in targetKeys {
+                        tx.execute(
+                            "insert into clearedTargets (botFile, clearedEpoch) values (?, ?) on conflict(botFile) do update set clearedEpoch = excluded.clearedEpoch",
+                            params![key, epochI64],
+                        )?;
+                    }
                     (count, nextEpoch)
                 }
             };

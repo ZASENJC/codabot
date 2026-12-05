@@ -108,7 +108,7 @@ pub(super) async fn handle(
     let lease = extractLease(headers);
     match op {
         Op::Get => getSettings(control, caller).await,
-        Op::Save => saveSettings(control, caller, locale, input).await,
+        Op::Save => saveSettings(control, caller, lease, locale, input).await,
         Op::KernelStatus => kernelStatus(caller),
         Op::SystemPrompt => systemPrompt(caller),
         Op::PersonalizationGet => personalization::get(control, caller, locale, input).await,
@@ -183,6 +183,7 @@ async fn getSettings(control: &Control, caller: &Caller) -> Reply {
 async fn saveSettings(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     locale: &dyn LocaleService,
     input: &Map<String, Value>,
 ) -> Reply {
@@ -311,9 +312,10 @@ async fn saveSettings(
 
     if let Some(ref model) = control.model {
         let allowLocalCustom = caller.allowLocalCustom();
+        let leaseOwned = lease.map(str::to_owned);
         model.spawnIndexMemories(control.memory.clone(), allowLocalCustom);
         for st in scienceStores {
-            model.spawnIndexMemories(st, allowLocalCustom);
+            model.spawnIndexMemoriesWithLease(st, allowLocalCustom, leaseOwned.clone());
         }
     }
 

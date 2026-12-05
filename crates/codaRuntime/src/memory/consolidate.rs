@@ -78,19 +78,46 @@ pub fn readConsolidatorStatus(memoryDir: &Path) -> ConsolidatorStatus {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-fn writeConsolidatorStatus(memoryDir: &Path, status: &ConsolidatorStatus) {
-    let Ok(scoped) = ScopedFiles::openUnleased(memoryDir) else {
-        return;
-    };
-    let Ok(bytes) = serde_json::to_vec_pretty(status) else {
-        return;
+fn writeConsolidatorStatus(
+    memoryDir: &Path,
+    target: Option<&ArchiveTarget>,
+    status: &ConsolidatorStatus,
+) -> MemoryResult<()> {
+    let bytes = serde_json::to_vec_pretty(status)
+        .map_err(|e| MemoryError::new(500, format!("序列化整理状态失败：{e}")))?;
+    let scoped = if let Some(tgt) = target
+        && tgt.isScience
+    {
+        tgt.assertWriteLease()?;
+        if let Some(ref client) = tgt.leaseClient {
+            let canonRoot = coda_core::path::canonicalizePath(&tgt.rootDir)?;
+            Leases::open(&canonRoot, client)?
+                .scope(".coda/science/memories")
+                .map_err(|err| match err {
+                    StorageError::Lost | StorageError::Held => MemoryError::new(
+                        409,
+                        "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目",
+                    ),
+                    other => other.into(),
+                })?
+        } else {
+            ScopedFiles::openUnleased(memoryDir)?
+        }
+    } else {
+        ScopedFiles::openUnleased(memoryDir)?
     };
     let mode = if scoped.stat(stateFileName).is_ok() {
         WriteMode::Atomic
     } else {
         WriteMode::Exclusive
     };
-    let _ = scoped.write(stateFileName, &bytes, mode, None);
+    scoped.write(stateFileName, &bytes, mode, None).map_err(|err| match err {
+        StorageError::Lost | StorageError::Held => {
+            MemoryError::new(409, "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目")
+        }
+        other => other.into(),
+    })?;
+    Ok(())
 }
 
 fn intervalDuration(interval: &str) -> Option<chrono::Duration> {
@@ -474,11 +501,16 @@ fn maybeWriteTargetSopSkill(
 
 impl MemoryStore {
     /// 将 `ephemeral.db` 中累计检索命中 `>= 3` 次的高频条目逆向晋升入 `memory.db`（A 级）。
-    pub fn promoteFrequentEphemerals(&self, scopeFilter: Option<&str>) -> MemoryResult<usize> {
+    pub fn promoteFrequentEphemerals(
+        &self,
+        scopeFilter: Option<&str>,
+        leaseClient: Option<&str>,
+    ) -> MemoryResult<usize> {
         let mut state = self.lock()?;
         if !state.settings.enabled {
             return Ok(0);
         }
+        self.assertWorkspaceLease(leaseClient)?;
         let retentionDays = state.settings.ephemeralRetentionDays;
         let candidates = ephemeral::promotable(
             state.ephDb()?,
@@ -530,70 +562,83 @@ impl MemoryStore {
         bots: &[(String, String)],
     ) -> MemoryResult<Vec<ArchiveTarget>> {
         let workspaces = self.listRegisteredWorkspaces();
-        let scopedHome = ScopedFiles::openUnleased(botHome)?;
-        let state = self.lock()?;
-        let db = state.db()?;
-        let mut targets = Vec::new();
 
-        // 1. 全局共享档案
-        let sharedDirty: bool = db
-            .query_row(
-                "select dirtySince is not null from sessionDigests where botFile = '__shared__'",
+        // 仅在记忆库互斥锁内查询数据库状态，绝不持库锁访问磁盘或 WriteQueue，避免与面板保存发生锁序反转。
+        let candidates: Vec<(ArchiveTarget, bool, bool)> = {
+            let state = self.lock()?;
+            let db = state.db()?;
+            let mut list = Vec::with_capacity(1 + bots.len() + workspaces.len());
+
+            // 1. 全局共享档案
+            let sharedDirty: bool = db
+                .query_row(
+                    "select dirtySince is not null from sessionDigests where botFile = '__shared__'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            let ownerHasRows: bool = db.query_row(
+                "select exists(select 1 from memories where scope = 'owner' and invalidAt is null)",
                 [],
                 |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(false);
-        let ownerHasRows: bool = db.query_row(
-            "select exists(select 1 from memories where scope = 'owner' and invalidAt is null)",
-            [],
-            |r| r.get(0),
-        )?;
-        if sharedDirty || (ownerHasRows && scopedHome.stat("shared/.memory/MEMORY.md").is_err()) {
-            targets.push(ArchiveTarget::sharedOwner(botHome));
-        }
-
-        // 2. 各单会话 Coda
-        for (file, name) in bots {
-            let target = ArchiveTarget::botSession(botHome, file, name);
-            let isDirty: bool = db
-                .query_row(
-                    "select dirtySince is not null from sessionDigests where botFile = ?",
-                    [&target.digestKey],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(false);
-            let hasRows: bool = db.query_row(
-                "select exists(select 1 from memories where scope = ? and invalidAt is null)",
-                [&target.scope],
-                |r| r.get(0),
             )?;
-            if isDirty || (hasRows && scopedHome.stat(&target.archiveRelPath).is_err()) {
-                targets.push(target);
+            list.push((ArchiveTarget::sharedOwner(botHome), sharedDirty, ownerHasRows));
+
+            // 2. 各单会话 Coda
+            for (file, name) in bots {
+                let target = ArchiveTarget::botSession(botHome, file, name);
+                let isDirty: bool = db
+                    .query_row(
+                        "select dirtySince is not null from sessionDigests where botFile = ?",
+                        [&target.digestKey],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                let hasRows: bool = db.query_row(
+                    "select exists(select 1 from memories where scope = ? and invalidAt is null)",
+                    [&target.scope],
+                    |r| r.get(0),
+                )?;
+                list.push((target, isDirty, hasRows));
             }
-        }
 
-        // 3. 已登记的 Coda Harness 工程工作区
-        for (wsId, wsDir, wsName) in workspaces {
-            let target = ArchiveTarget::harnessWorkspace(&wsDir, &wsId, &wsName);
-            let isDirty: bool = db
-                .query_row(
-                    "select dirtySince is not null from sessionDigests where botFile = ?",
-                    [&target.digestKey],
+            // 3. 已登记的 Coda Harness 工程工作区
+            for (wsId, wsDir, wsName) in workspaces {
+                let target = ArchiveTarget::harnessWorkspace(&wsDir, &wsId, &wsName);
+                let isDirty: bool = db
+                    .query_row(
+                        "select dirtySince is not null from sessionDigests where botFile = ?",
+                        [&target.digestKey],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                let hasRows: bool = db.query_row(
+                    "select exists(select 1 from memories where scope = ? and invalidAt is null)",
+                    [&target.scope],
                     |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(false);
-            let hasRows: bool = db.query_row(
-                "select exists(select 1 from memories where scope = ? and invalidAt is null)",
-                [&target.scope],
-                |r| r.get(0),
-            )?;
-            let missingDisk = ScopedFiles::openUnleased(&wsDir)
-                .ok()
-                .is_none_or(|sc| sc.stat(&target.archiveRelPath).is_err());
-            if isDirty || (hasRows && missingDisk) {
+                )?;
+                list.push((target, isDirty, hasRows));
+            }
+
+            list
+        };
+
+        let mut targets = Vec::new();
+        for (target, isDirty, hasRows) in candidates {
+            if isDirty {
+                targets.push(target);
+                continue;
+            }
+            if !hasRows {
+                continue;
+            }
+            let missingDisk = ScopedFiles::openUnleased(&target.rootDir)
+                .and_then(|sc| sc.stat(&target.archiveRelPath))
+                .is_err_and(|err| err.code() == "ENOENT");
+            if missingDisk {
                 targets.push(target);
             }
         }
@@ -863,11 +908,17 @@ async fn consolidateSingleTarget(
         && store.matchesConsolidationSnapshot(&snapshot)
         && let Some(ref out) = llmOut
         && let Some(ref skillDraft) = out.skill
+        && let Err(err) = maybeWriteTargetSopSkill(target, skillDraft)
+        && target.requiresWorkspaceLease()
+        && target.assertWriteLease().is_err()
     {
-        let _ = maybeWriteTargetSopSkill(target, skillDraft);
+        return Err(err);
     }
 
     if !cancel.is_cancelled() && targetStillExistsOnDisk(target, botHome) {
+        if target.requiresWorkspaceLease() {
+            target.assertWriteLease()?;
+        }
         let _ = store.syncSkillIndexForTarget(target);
     }
     Ok(true)
@@ -929,7 +980,8 @@ pub async fn runTargetConsolidation(
     let config = store.currentConfig()?;
     configCheck(&config)?;
 
-    let promotedCount = store.promoteFrequentEphemerals(Some(&target.scope))?;
+    let promotedCount =
+        store.promoteFrequentEphemerals(Some(&target.scope), target.leaseClient.as_deref())?;
     let modelId =
         resolveConsolidationModelId(&host, config.consolidationModel.as_deref(), localOwner).await?;
     let manifestDir = target.rootDir.clone();
@@ -951,14 +1003,32 @@ pub async fn runTargetConsolidation(
     {
         Ok(true) => consolidatedSessions = 1,
         Ok(false) => {}
-        Err(err) => lastError = Some(err.message),
+        Err(err) => {
+            if target.requiresWorkspaceLease() && target.assertWriteLease().is_err() {
+                return Err(err);
+            }
+            lastError = Some(err.message);
+        }
     }
 
-    let prunedCount = store.pruneExpiredEphemeral()?;
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
+    let prunedCount = store.pruneExpiredEphemeralWithLease(target.leaseClient.as_deref())?;
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
     if let Some(authority) = host.model() {
-        authority.spawnIndexMemories(store.clone(), localOwner);
+        authority.spawnIndexMemoriesWithLease(
+            store.clone(),
+            localOwner,
+            target.leaseClient.clone(),
+        );
     }
 
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
     let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut nextStatus = readConsolidatorStatus(store.memoryDirectory());
     if target.isScience || nextStatus.lastRunAt.is_none() {
@@ -968,7 +1038,7 @@ pub async fn runTargetConsolidation(
     nextStatus.lastPromotedCount = promotedCount;
     nextStatus.lastPrunedCount = prunedCount;
     nextStatus.lastError = lastError;
-    writeConsolidatorStatus(store.memoryDirectory(), &nextStatus);
+    writeConsolidatorStatus(store.memoryDirectory(), Some(&target), &nextStatus)?;
 
     Ok(json!({
         "running": false,
@@ -1047,7 +1117,8 @@ async fn runConsolidationWithCancel(
             format!("agent:{f}")
         }
     });
-    let promotedCount = store.promoteFrequentEphemerals(scopeFilter.as_deref())?;
+    let promotedCount =
+        store.promoteFrequentEphemerals(scopeFilter.as_deref(), leaseClient.as_deref())?;
 
     let targets: Vec<ArchiveTarget> = if let Some(ref onlyFile) = targetBotFile {
         if onlyFile == "__shared__" {
@@ -1120,7 +1191,15 @@ async fn runConsolidationWithCancel(
         {
             Ok(true) => consolidatedSessions += 1,
             Ok(false) => {}
-            Err(err) => lastError = Some(err.message),
+            Err(err) => {
+                if targetBotFile.is_some()
+                    && target.requiresWorkspaceLease()
+                    && target.assertWriteLease().is_err()
+                {
+                    return Err(err);
+                }
+                lastError = Some(err.message);
+            }
         }
     }
 
@@ -1139,7 +1218,7 @@ async fn runConsolidationWithCancel(
     nextStatus.lastPromotedCount = promotedCount;
     nextStatus.lastPrunedCount = prunedCount;
     nextStatus.lastError = lastError;
-    writeConsolidatorStatus(store.memoryDirectory(), &nextStatus);
+    let _ = writeConsolidatorStatus(store.memoryDirectory(), None, &nextStatus);
 
     Ok(json!({
         "running": false,
