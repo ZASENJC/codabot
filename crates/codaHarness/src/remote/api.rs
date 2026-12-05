@@ -246,6 +246,99 @@ pub struct TerminalView {
     pub createdAt: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessionName: Option<String>,
+    pub agent: AgentView,
+    pub control: ControlView,
+    pub openedBy: OpenedBy,
+}
+
+/// 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Adapter {
+    ClaudeCode,
+    Codex,
+    Generic,
+}
+
+impl Adapter {
+    /// 按启动方式给出初始适配器（手动启动的 CLI 由适配器识别后再切换）。
+    pub fn ofLaunch(launch: Launch) -> Self {
+        match launch {
+            Launch::Shell => Self::Generic,
+            Launch::ClaudeCode => Self::ClaudeCode,
+            Launch::Codex => Self::Codex,
+        }
+    }
+}
+
+/// 远端 CLI 等待真人的对话框种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DialogKind {
+    Trust,
+    SignIn,
+    Onboarding,
+    Resume,
+    Permission,
+    UnknownDialog,
+}
+
+impl DialogKind {
+    /// 确认类按键在这些对话框上一律须主人授权卡（设计 §5.6）。
+    pub fn needsOwner(self) -> bool {
+        matches!(self, Self::Trust | Self::SignIn | Self::Permission)
+    }
+}
+
+/// 适配器状态：`unknown` 为屏幕特征未能匹配（`generic` 恒为 `unknown`，结束后为 `ended`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentState {
+    Starting,
+    Idle,
+    Working,
+    AwaitingHuman,
+    Unknown,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentView {
+    pub adapter: Adapter,
+    pub state: AgentState,
+    /// `awaitingHuman` 时的对话框种类。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<DialogKind>,
+}
+
+impl AgentView {
+    pub fn initial(adapter: Adapter) -> Self {
+        let state = if adapter == Adapter::Generic { AgentState::Unknown } else { AgentState::Starting };
+        Self { adapter, state, dialog: None }
+    }
+}
+
+/// 控制权（设计 §5.5）：`human` 我控制（默认）；`harness` Harness 接管中（`borrowed` 为单次借用发送期间）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ControlView {
+    Human,
+    Harness {
+        goal: String,
+        /// Unix 毫秒。
+        since: u64,
+        borrowed: bool,
+    },
+}
+
+/// 终端由谁打开：`harness` 为本地 Harness 经授权开的新会话（侧边栏不抢焦点并加标记）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenedBy {
+    #[default]
+    Human,
+    Harness,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -321,6 +414,9 @@ pub struct TerminalInput {
 #[serde(rename_all = "camelCase")]
 pub struct InputAck {
     pub applied: u64,
+    /// 本次输入只用于从 Harness 收回控制权，未写入远端（设计 §5.5）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reclaimed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

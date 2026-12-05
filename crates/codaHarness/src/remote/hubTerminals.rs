@@ -1,7 +1,7 @@
 //! [`RemoteHub`] 的终端与事件流方法（路由 `/terminals*`、`/events*`）。
 
 use super::api::{
-    CloseMode, History, InputAck, OpenTerminal, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalStatus, TerminalView,
+    CloseMode, History, InputAck, OpenTerminal, OpenedBy, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalStatus, TerminalView,
 };
 use super::pty::{PtyProgram, PtySpec};
 use super::remoteExec::ExecOptions;
@@ -23,7 +23,7 @@ fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram) -> 
     PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program }
 }
 
-fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal) -> TerminalSpec {
+fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy) -> TerminalSpec {
     TerminalSpec {
         terminalId,
         tmux,
@@ -33,6 +33,7 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         cols: request.cols,
         rows: request.rows,
         title: request.title,
+        openedBy,
     }
 }
 
@@ -62,25 +63,29 @@ impl RemoteHub {
 
     /// 打开终端：普通终端运行在带上传目录清理的 `sh` 包装里；tmux 终端新建或接入受管会话，断线后自动接回。
     pub async fn openTerminal(self: &Arc<Self>, request: OpenTerminal) -> Result<TerminalView, RemoteError> {
+        self.openTerminalAs(request, OpenedBy::Human).await
+    }
+
+    pub(crate) async fn openTerminalAs(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         validateSize(request.cols, request.rows)?;
         if request.attachSession.is_some() && request.persistence != Persistence::Tmux {
             return Err(RemoteError::bad("接入已有会话须使用 tmux 持久会话"));
         }
         persist::ensureStarted(self);
         match request.persistence {
-            Persistence::Plain => self.openPlain(request).await,
-            Persistence::Tmux => self.openTmux(request).await,
+            Persistence::Plain => self.openPlain(request, openedBy).await,
+            Persistence::Tmux => self.openTmux(request, openedBy).await,
         }
     }
 
-    async fn openPlain(&self, request: OpenTerminal) -> Result<TerminalView, RemoteError> {
+    async fn openPlain(&self, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let terminalId = self.terminals.newTerminalId();
         let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() });
         let io = self.connections.openPty(&request.hostId, spec).await?;
-        Ok(self.terminals.adopt(terminalSpec(terminalId, None, request), io).view())
+        Ok(self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy), io).view())
     }
 
-    async fn openTmux(&self, request: OpenTerminal) -> Result<TerminalView, RemoteError> {
+    async fn openTmux(&self, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let target = self.tmuxTarget(&request.hostId).await?;
         let (sessionName, command) = match request.attachSession.as_deref() {
             Some(name) => (name.to_owned(), self.attachExisting(&request.hostId, name, target).await?),
@@ -93,7 +98,7 @@ impl RemoteHub {
         let terminalId = self.terminals.newTerminalId();
         let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command))).await?;
         let binding = TmuxBinding { sessionName, target };
-        Ok(self.terminals.adopt(terminalSpec(terminalId, Some(binding), request), io).view())
+        Ok(self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy), io).view())
     }
 
     /// 接入已有会话：名字合法且会话确实存在，返回附着命令。

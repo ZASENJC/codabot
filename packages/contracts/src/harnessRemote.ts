@@ -160,7 +160,37 @@ export interface HarnessRemoteTerminal {
   createdAt: number;
   /** `tmux` 时的受管会话名（含本机短标识）。 */
   sessionName?: string;
+  agent: HarnessRemoteAgent;
+  control: HarnessRemoteControl;
+  openedBy: HarnessRemoteOpenedBy;
 }
+
+/** 适配器（设计 §5.3）：按启动方式或前台进程识别，未识别为 `generic`（只读屏与原始按键）。 */
+export type HarnessRemoteAdapter = "claudeCode" | "codex" | "generic";
+
+/** 远端 CLI 等待真人的对话框种类；`trust`、`signIn`、`permission` 上的确认类按键一律须主人授权卡。 */
+export type HarnessRemoteDialogKind = "trust" | "signIn" | "onboarding" | "resume" | "permission" | "unknownDialog";
+
+/** 适配器状态：`unknown` 为屏幕特征未能匹配（`generic` 恒为 `unknown`，结束后为 `ended`）。 */
+export type HarnessRemoteAgentState = "starting" | "idle" | "working" | "awaitingHuman" | "unknown" | "ended";
+
+export interface HarnessRemoteAgent {
+  adapter: HarnessRemoteAdapter;
+  state: HarnessRemoteAgentState;
+  /** `awaitingHuman` 时的对话框种类。 */
+  dialog?: HarnessRemoteDialogKind;
+}
+
+/**
+ * 控制权（设计 §5.5）：`human` 我控制（默认）；`harness` Harness 接管中，`borrowed` 为单次借用发送期间。
+ * 接管期间真人按任意键（`key` / `paste` 输入）或调用 `reclaim` 即收回，触发收回的那次输入不发往远端。
+ */
+export type HarnessRemoteControl =
+  | { kind: "human" }
+  | { kind: "harness"; goal: string; /** Unix 毫秒。 */ since: number; borrowed: boolean };
+
+/** 终端由谁打开：`harness` 为本地 Harness 经授权开的新会话（侧边栏不抢焦点并加标记）。 */
+export type HarnessRemoteOpenedBy = "human" | "harness";
 
 /** `POST /terminals` */
 export interface HarnessRemoteOpenTerminal {
@@ -205,7 +235,11 @@ export interface HarnessRemoteInput {
 export interface HarnessRemoteInputAck {
   /** 已写入 PTY 的最大 `inputSeq`。 */
   applied: number;
+  /** 本次输入只用于从 Harness 收回控制权，未写入远端；其后的输入照常送达。 */
+  reclaimed?: boolean;
 }
+
+/** `POST /terminals/:terminalId/reclaim`：真人收回控制权（侧边栏「收回」），返回 `HarnessRemoteTerminal`。 */
 
 /** `POST /terminals/:terminalId/resize` */
 export interface HarnessRemoteResize {
@@ -357,4 +391,12 @@ export type HarnessRemoteErrorCode =
   | "UPLOAD_TOO_LARGE"
   | "UPLOAD_FAILED"
   | "FORWARD_FAILED"
-  | "FORWARD_NOT_FOUND";
+  | "FORWARD_NOT_FOUND"
+  | "CONTROL_RECLAIMED"
+  | "CONTROL_BUSY"
+  | "PROMPT_NOT_EMPTY"
+  | "AGENT_BUSY"
+  | "MESSAGE_NOT_SHOWN"
+  | "MESSAGE_MANGLED"
+  | "DIALOG_CHANGED"
+  | "TRANSCRIPT_UNAVAILABLE";

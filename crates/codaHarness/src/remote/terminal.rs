@@ -3,8 +3,8 @@
 
 use super::RemoteError;
 use super::api::{
-    Event, InputAck, InputEncoding, InputOrigin, Launch, Persistence, Subscribe, TerminalInput, TerminalStatus,
-    TerminalView,
+    Adapter, AgentState, AgentView, ControlView, Event, InputAck, InputEncoding, InputOrigin, Launch, OpenedBy,
+    Persistence, Subscribe, TerminalInput, TerminalStatus, TerminalView,
 };
 use super::pty::{PtyControl, PtyEvent, PtyIo};
 use super::tmux::{TmuxBinding, TmuxTarget};
@@ -43,6 +43,14 @@ pub struct TerminalSpec {
     pub cols: u16,
     pub rows: u16,
     pub title: Option<String>,
+    pub openedBy: OpenedBy,
+}
+
+/// 控制权持有方（设计 §5.5）：`Harness` 绑定发起接管或借用的对话回合（`runId`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holder {
+    Human,
+    Harness { runId: String, goal: String, since: u64, borrowed: bool },
 }
 
 struct TermState {
@@ -54,6 +62,32 @@ struct TermState {
     title: String,
     lastApplied: Option<u64>,
     lastHumanInput: Option<Instant>,
+    holder: Holder,
+    agent: AgentView,
+}
+
+/// 一次接管或借用的控制权凭据：控制权一旦变化（真人收回、交还、终端结束）即失效。
+/// 发送流水线每一步写入前都经 [`Terminal::writeAsHarness`] 校验，并可 `select!` 在 [`ControlLease::lost`] 上立即停下。
+pub struct ControlLease {
+    term: Arc<Terminal>,
+    epoch: u64,
+}
+
+impl ControlLease {
+    pub fn terminal(&self) -> &Arc<Terminal> {
+        &self.term
+    }
+
+    /// 控制权仍是这次取得时的那一份。
+    pub fn valid(&self) -> bool {
+        *self.term.controlEpoch.borrow() == self.epoch
+    }
+
+    /// 控制权变化时完成（真人收回、交还或终端结束）。
+    pub async fn lost(&self) {
+        let mut rx = self.term.controlEpoch.subscribe();
+        let _ = rx.wait_for(|epoch| *epoch != self.epoch).await;
+    }
 }
 
 /// 一个终端：屏幕视图、输入与尺寸的公开入口（后续阶段的工具直接使用）。
@@ -77,6 +111,9 @@ pub struct Terminal {
     inputGate: tokio::sync::Mutex<()>,
     task: Mutex<Option<JoinHandle<()>>>,
     portHints: Mutex<PortHintScanner>,
+    openedBy: OpenedBy,
+    /// 控制权代次：每次换手加一，[`ControlLease`] 据此判断是否仍有效。
+    controlEpoch: watch::Sender<u64>,
 }
 
 fn launchLabel(launch: Launch) -> &'static str {
@@ -118,6 +155,17 @@ fn decodeInput(input: &TerminalInput) -> Result<Vec<u8>, RemoteError> {
 
 fn endedError() -> RemoteError {
     RemoteError::conflict("TERMINAL_ENDED", "终端已结束")
+}
+
+pub(crate) fn reclaimedError() -> RemoteError {
+    RemoteError::conflict("CONTROL_RECLAIMED", "真人已收回该终端的控制权")
+}
+
+fn holderView(holder: &Holder) -> ControlView {
+    match holder {
+        Holder::Human => ControlView::Human,
+        Holder::Harness { goal, since, borrowed, .. } => ControlView::Harness { goal: goal.clone(), since: *since, borrowed: *borrowed },
+    }
 }
 
 impl Terminal {
@@ -172,7 +220,113 @@ impl Terminal {
             exitCode: st.exitCode,
             createdAt: self.createdAt,
             sessionName: self.tmux.as_ref().map(|t| t.sessionName.clone()),
+            agent: st.agent,
+            control: holderView(&st.holder),
+            openedBy: self.openedBy,
         }
+    }
+
+    pub fn openedBy(&self) -> OpenedBy {
+        self.openedBy
+    }
+
+    /// 适配器与其状态。
+    pub fn agentView(&self) -> AgentView {
+        self.state.lock().agent
+    }
+
+    /// 更新适配器状态（由适配器跟踪任务调用）；有变化时广播 `term.state`。终端结束后不再变化。
+    #[allow(dead_code)] // H1b 地基：工作包 H 接入后移除
+    pub(crate) fn setAgent(&self, agent: AgentView) {
+        let view = {
+            let mut st = self.state.lock();
+            if st.agent == agent || st.status == TerminalStatus::Ended {
+                return;
+            }
+            st.agent = agent;
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
+    /// 当前控制权。
+    pub fn controlView(&self) -> ControlView {
+        holderView(&self.state.lock().holder)
+    }
+
+    /// 持有控制权的回合（我控制时为 `None`）。
+    pub fn controllingRun(&self) -> Option<String> {
+        match &self.state.lock().holder {
+            Holder::Human => None,
+            Holder::Harness { runId, .. } => Some(runId.clone()),
+        }
+    }
+
+    /// 换手：`change` 返回新的持有方（`None` 表示不变）；变化时代次加一并广播 `term.state`。返回换手后的代次。
+    fn changeHolder(&self, change: impl FnOnce(&Holder) -> Option<Holder>) -> (bool, u64) {
+        let view = {
+            let mut st = self.state.lock();
+            let Some(next) = change(&st.holder) else { return (false, *self.controlEpoch.borrow()) };
+            st.holder = next;
+            self.controlEpoch.send_modify(|epoch| *epoch += 1);
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+        (true, *self.controlEpoch.borrow())
+    }
+
+    /// Harness 取得控制权：`borrowed` 为单次借用发送，否则为接管。已被另一回合持有时 409 `CONTROL_BUSY`；
+    /// 同一回合已接管时再借用或再次接管只沿用现有控制权（目标随新的接管更新）。
+    pub fn takeControl(self: &Arc<Self>, runId: &str, goal: &str, borrowed: bool) -> Result<ControlLease, RemoteError> {
+        if self.status() == TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        let goal: String = goal.trim().chars().take(200).collect();
+        let mut busy = false;
+        let (_, epoch) = self.changeHolder(|holder| match holder {
+            Holder::Harness { runId: held, .. } if held != runId => {
+                busy = true;
+                None
+            }
+            Holder::Harness { borrowed: false, goal: current, since, .. } => {
+                (!borrowed && *current != goal).then(|| Holder::Harness { runId: runId.to_owned(), goal: goal.clone(), since: *since, borrowed: false })
+            }
+            _ => Some(Holder::Harness { runId: runId.to_owned(), goal: goal.clone(), since: nowMillis(), borrowed }),
+        });
+        if busy {
+            return Err(RemoteError::conflict("CONTROL_BUSY", "该终端正由另一个对话回合接管"));
+        }
+        Ok(ControlLease { term: self.clone(), epoch })
+    }
+
+    /// 交还控制权：仅当由该回合持有时生效。
+    pub fn releaseControl(&self, runId: &str) -> bool {
+        self.changeHolder(|holder| matches!(holder, Holder::Harness { runId: held, .. } if held == runId).then_some(Holder::Human)).0
+    }
+
+    /// 结束一次借用：借用期间控制权未被换手时回到「我控制」（接管不受影响）。
+    pub fn endBorrow(&self, lease: &ControlLease) {
+        if !lease.valid() {
+            return;
+        }
+        self.changeHolder(|holder| matches!(holder, Holder::Harness { borrowed: true, .. }).then_some(Holder::Human));
+    }
+
+    /// 真人收回控制权（点「收回」或在接管期间按键）：Harness 尚未执行的动作随凭据失效而取消。
+    pub fn reclaim(&self) -> bool {
+        self.changeHolder(|holder| matches!(holder, Holder::Harness { .. }).then_some(Holder::Human)).0
+    }
+
+    /// 以 Harness 身份写入：持有输入闸门，写入前确认控制权仍在（否则 409 `CONTROL_RECLAIMED`）；不计为真人输入。
+    pub async fn writeAsHarness(&self, lease: &ControlLease, bytes: &[u8]) -> Result<(), RemoteError> {
+        let _gate = self.inputGate.lock().await;
+        if !lease.valid() {
+            return Err(reclaimedError());
+        }
+        if self.status() == TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        self.control().write(Bytes::copy_from_slice(bytes)).await
     }
 
     fn snapshotOf(st: &TermState) -> SnapshotData {
@@ -280,6 +434,12 @@ impl Terminal {
                 return;
             }
             st.status = TerminalStatus::Ended;
+            st.agent.state = AgentState::Ended;
+            st.agent.dialog = None;
+            if st.holder != Holder::Human {
+                st.holder = Holder::Human;
+                self.controlEpoch.send_modify(|epoch| *epoch += 1);
+            }
             st.screen.bump();
             self.publishFrame(&st);
             self.viewOf(&st)
@@ -356,18 +516,26 @@ impl Terminal {
                 return Err(endedError());
             }
             if let Some(last) = st.lastApplied.filter(|last| input.inputSeq <= *last) {
-                return Ok(InputAck { applied: last });
+                return Ok(InputAck { applied: last, reclaimed: false });
             }
+        }
+        // 接管期间真人的按键或粘贴：只用于收回控制权，这一次输入不发往远端，也不发送任何中断
+        let human = matches!(input.origin, InputOrigin::Key | InputOrigin::Paste);
+        if human && self.reclaim() {
+            let mut st = self.state.lock();
+            st.lastApplied = Some(input.inputSeq);
+            st.lastHumanInput = Some(Instant::now());
+            return Ok(InputAck { applied: input.inputSeq, reclaimed: true });
         }
         if !bytes.is_empty() {
             self.control().write(Bytes::from(bytes)).await?;
         }
         let mut st = self.state.lock();
         st.lastApplied = Some(input.inputSeq);
-        if matches!(input.origin, InputOrigin::Key | InputOrigin::Paste) {
+        if human {
             st.lastHumanInput = Some(Instant::now());
         }
-        Ok(InputAck { applied: input.inputSeq })
+        Ok(InputAck { applied: input.inputSeq, reclaimed: false })
     }
 
     /// 同步调整远端 PTY 与本地网格尺寸，并广播 `term.state`。
@@ -499,6 +667,8 @@ impl TerminalRegistry {
             title,
             lastApplied: None,
             lastHumanInput: None,
+            holder: Holder::Human,
+            agent: AgentView::initial(Adapter::ofLaunch(spec.launch)),
         };
         let term = Arc::new(Terminal {
             terminalId: terminalId.clone(),
@@ -517,6 +687,8 @@ impl TerminalRegistry {
             inputGate: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             portHints: Mutex::new(PortHintScanner::new()),
+            openedBy: spec.openedBy,
+            controlEpoch: watch::channel(0).0,
         });
         self.terminals.lock().insert(terminalId, term.clone());
         term.broadcastState(term.view());
@@ -530,6 +702,18 @@ impl TerminalRegistry {
 
     pub fn get(&self, terminalId: &str) -> Result<Arc<Terminal>, RemoteError> {
         self.find(terminalId).ok_or_else(|| RemoteError::notFound("TERMINAL_NOT_FOUND", "终端不存在"))
+    }
+
+    pub(crate) fn all(&self) -> Vec<Arc<Terminal>> {
+        self.terminals.lock().values().cloned().collect()
+    }
+
+    /// 回合结束（完成、出错或主人点停止）：交还该回合持有的全部控制权，远端任务照常运行。
+    pub fn releaseRun(&self, runId: &str) {
+        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().cloned().collect();
+        for term in terms {
+            term.releaseControl(runId);
+        }
     }
 
     pub fn list(&self) -> Vec<TerminalView> {

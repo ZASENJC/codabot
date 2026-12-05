@@ -58,6 +58,7 @@ pub(super) enum Op {
     ForwardClose,
     TerminalHistory,
     TerminalFiles,
+    TerminalReclaim,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -97,6 +98,7 @@ impl Op {
             ("POST", ["terminals", id, "resize"]) if validId(id) => Self::TerminalResize,
             ("GET", ["terminals", id, "history"]) if validId(id) => Self::TerminalHistory,
             ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
+            ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
@@ -308,6 +310,7 @@ pub(super) async fn handle(
             ok()
         }
         Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::TerminalReclaim => data(&hub.reclaim(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::TerminalFiles => {
             let request: UploadRequest = required(op, parts, body).await?;
             let terminalId = idAt(parts, 1)?;

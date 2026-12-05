@@ -3,11 +3,13 @@
 //! 分层：`hosts` / `connection`（主机档案、认证、指纹与连接）向 `terminal` / `stream`（`PtyHub` 与事件分发）
 //! 只经 [`pty`] 中的 PTY 接口交互；路由层（`crates/codaRuntime/src/routes/harnessRemote/`）只调用 [`RemoteHub`] 的公开方法。
 
+pub mod agentApi;
 pub mod api;
 mod auth;
 mod connection;
 mod forwards;
 mod hosts;
+mod hubAgent;
 mod hubFiles;
 mod hubForwards;
 mod hubHosts;
@@ -89,6 +91,7 @@ pub struct RemoteHub {
     pub(crate) streams: Arc<stream::StreamRegistry>,
     pub(crate) files: uploads::FilesState,
     pub(crate) forwards: forwards::ForwardRegistry,
+    pub(crate) borrows: hubAgent::BorrowBook,
 }
 
 impl RemoteHub {
@@ -102,6 +105,7 @@ impl RemoteHub {
             streams,
             files: uploads::FilesState::new(),
             forwards: forwards::ForwardRegistry::new(),
+            borrows: hubAgent::BorrowBook::default(),
         });
         housekeeping::start(&hub);
         hub
