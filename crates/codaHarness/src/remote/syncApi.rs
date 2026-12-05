@@ -1,0 +1,784 @@
+//! H2a 远端文件栏与工作树镜像同步的路由类型，与 `packages/contracts/src/harnessRemote.ts` 逐字段对应。
+
+use super::api::UploadStatus;
+use serde::{Deserialize, Serialize};
+
+// ---- 远端文件栏（设计 §6.9） ----
+
+/// 单次列目录最多返回的条目数，超出时 `truncated`。
+pub const fileListMax: usize = 5000;
+/// 文本预览上限；图片预览上限为 [`imagePreviewMax`]。
+pub const textPreviewMax: u64 = 1 << 20;
+pub const imagePreviewMax: u64 = 8 << 20;
+/// 拖出到本机的合计上限，超出时改为「下载到…」。
+pub const stageBytesMax: u64 = 50 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteFileKind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileEntry {
+    pub name: String,
+    pub kind: RemoteFileKind,
+    pub size: u64,
+    /// Unix 秒。
+    pub mtime: i64,
+    /// 权限位（如 `0o755`）。
+    pub mode: u32,
+    /// 符号链接的指向（原样，不解析）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileListRequest {
+    /// 绝对路径或以 `~` 开头；缺省为主机默认目录，再缺省为家目录。
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub showHidden: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileList {
+    pub hostId: String,
+    /// 解析后的绝对路径。
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub entries: Vec<RemoteFileEntry>,
+    /// 超过 [`fileListMax`] 被截断。
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilePreviewRequest {
+    pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewKind {
+    Text,
+    Image,
+    Binary,
+    TooLarge,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreview {
+    pub path: String,
+    pub kind: PreviewKind,
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 图片内容（base64）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataBase64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    pub truncated: bool,
+}
+
+/// 从本机拖到文件栏某个目录：上传本机文件或目录（递归，跳过符号链接）。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileUploadRequest {
+    /// 远端目标目录（绝对路径或以 `~` 开头）。
+    pub dir: String,
+    pub localPaths: Vec<String>,
+    /// 同名时覆盖；为 `false` 时同名项列入 `skipped`（`exists`），由界面确认后再带 `true` 重发。
+    #[serde(default)]
+    pub overwrite: bool,
+    /// 进度事件 `files.progress` 的操作标识（前端生成）。
+    #[serde(default)]
+    pub opId: Option<String>,
+}
+
+/// 「下载到…」：把远端文件或目录保存到本机目录。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileDownloadRequest {
+    pub paths: Vec<String>,
+    pub localDir: String,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub opId: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTransferItem {
+    pub localPath: String,
+    pub remotePath: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileSkipReason {
+    Exists,
+    NotFound,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSkip {
+    /// 被跳过的源路径（上传为本机路径，下载为远端路径）。
+    pub path: String,
+    pub reason: FileSkipReason,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTransferResult {
+    pub done: Vec<FileTransferItem>,
+    pub skipped: Vec<FileSkip>,
+}
+
+/// 拖出：先下载到本机拖拽缓存 `<data>/harness/dragCache/<stageId>/`，再由宿主发起系统拖拽。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileStageRequest {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub opId: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStage {
+    pub stageId: String,
+    /// 缓存中的本机路径，交给 `startFileDrag`。
+    pub localPaths: Vec<String>,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileMkdirRequest {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileDeleteRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDeleteResult {
+    pub deleted: Vec<String>,
+}
+
+// ---- 工作树镜像同步（设计 §3.1～§3.3、§6） ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncLanding {
+    /// 方式 A：新建或指定独立本地目录。
+    Dedicated,
+    /// 方式 B：绑定到当前已打开的工作区。
+    Current,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncFilterMode {
+    Gitignore,
+    All,
+    Custom,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncFilter {
+    pub mode: SyncFilterMode,
+    /// 跟随 `.gitignore` 时仍同步 `.env*`。
+    #[serde(default)]
+    pub syncEnv: bool,
+    /// 同步 `.memory/`（默认隔离）。
+    #[serde(default)]
+    pub syncMemory: bool,
+    /// 自定义模式的规则（`.gitignore` 语法）。
+    #[serde(default)]
+    pub rules: Vec<String>,
+    /// 例外：强制同步（`.gitignore` 语法）。
+    #[serde(default)]
+    pub forceInclude: Vec<String>,
+    /// 例外：排除同步（`.gitignore` 语法）。
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// 熔断阈值（设计 §6.4）；`enabled: false` 关闭熔断（分支切换暂停不受影响）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncLimits {
+    pub enabled: bool,
+    pub addFiles: u32,
+    pub addBytes: u64,
+    pub deleteFiles: u32,
+    /// 删除占已跟踪文件的比例上限（0～1）。
+    pub deleteRatio: f64,
+}
+
+impl Default for SyncLimits {
+    fn default() -> Self {
+        Self { enabled: true, addFiles: 2000, addBytes: 500 << 20, deleteFiles: 200, deleteRatio: 0.05 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildPreset {
+    /// 新建时可留空，由宿主生成。
+    #[serde(default)]
+    pub presetId: String,
+    pub name: String,
+    /// 在本机工作区执行的命令（经左侧 Harness 对话与 `reviewToolCall()`，不由同步引擎直接执行）。
+    pub command: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncDelivery {
+    /// H2a：远端 → 本机单向镜像，本机改动进入「待推回」。
+    Mirror,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncSide {
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncDirection {
+    Pull,
+    Push,
+}
+
+/// `syncBindings/index.json` 中的一条绑定。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBinding {
+    pub bindingId: String,
+    pub hostId: String,
+    /// 远端绝对路径。
+    pub remotePath: String,
+    /// 本机绝对路径。
+    pub localDirectory: String,
+    pub landing: SyncLanding,
+    pub filter: SyncFilter,
+    #[serde(default)]
+    pub limits: SyncLimits,
+    pub delivery: SyncDelivery,
+    #[serde(default)]
+    pub buildPresets: Vec<BuildPreset>,
+    /// 连接恢复后自动继续同步。
+    #[serde(default)]
+    pub autoResume: bool,
+    /// Unix 毫秒。
+    pub createdAt: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncInitial {
+    /// 以远端为准覆盖本机差异（被覆盖的本机版本先入回收目录）。
+    Remote,
+    /// 以本机为准覆盖远端差异（被覆盖的远端版本先入远端回收目录）。
+    Local,
+    /// 双向合并：只有一端有的补到另一端，两端不同的进入冲突列表。
+    Merge,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncBindingInput {
+    pub hostId: String,
+    pub remotePath: String,
+    pub localDirectory: String,
+    pub landing: SyncLanding,
+    pub filter: SyncFilter,
+    #[serde(default)]
+    pub limits: Option<SyncLimits>,
+    /// 预检 `needsChoice` 时必填；一方为空或两端一致时可省略（按单向补齐）。
+    #[serde(default)]
+    pub initial: Option<SyncInitial>,
+    #[serde(default)]
+    pub buildPresets: Vec<BuildPreset>,
+    #[serde(default)]
+    pub autoResume: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncBindingPatch {
+    #[serde(default)]
+    pub filter: Option<SyncFilter>,
+    #[serde(default)]
+    pub limits: Option<SyncLimits>,
+    #[serde(default)]
+    pub buildPresets: Option<Vec<BuildPreset>>,
+    #[serde(default)]
+    pub autoResume: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncState {
+    /// 首次镜像进行中。
+    Initializing,
+    /// 正在传输一批改动。
+    Syncing,
+    /// 已一致，等待新改动。
+    Idle,
+    Paused,
+    /// 主机未连接。
+    Offline,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPauseKind {
+    /// 熔断（单批新增 / 变更或删除过多）。
+    Burst,
+    /// 任一端 `.git/HEAD` 变化。
+    Head,
+    /// 主人手动暂停。
+    User,
+    /// 目录被其他 Coda App 的同步绑定占用。
+    Lock,
+    /// 大小写或 Unicode 形式冲突等需要主人处理的情况。
+    Attention,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncBurstKind {
+    Add,
+    Delete,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBurst {
+    pub kind: SyncBurstKind,
+    pub files: u32,
+    pub bytes: u64,
+    /// 样本路径（最多 20 条）。
+    pub samples: Vec<String>,
+    /// 改动集中所在的目录（能归纳时）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHead {
+    pub commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncHeadChange {
+    pub side: SyncSide,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<GitHead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<GitHead>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPause {
+    pub kind: SyncPauseKind,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub burst: Option<SyncBurst>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<SyncHeadChange>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncCounts {
+    pub tracked: u32,
+    pub pendingPush: u32,
+    pub pendingReview: u32,
+    pub conflicts: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTransfer {
+    pub direction: SyncDirection,
+    pub files: u32,
+    pub bytes: u64,
+    pub doneBytes: u64,
+    pub rateBps: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etaMs: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub binding: SyncBinding,
+    pub hostAlias: String,
+    pub state: SyncState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<SyncPause>,
+    pub counts: SyncCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<SyncTransfer>,
+    /// Unix 毫秒。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lastSyncAt: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localHead: Option<GitHead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteHead: Option<GitHead>,
+    /// 远端有而本机没有的提交数（可经 `historyPull` 回流）。
+    pub newRemoteCommits: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncPreflightRequest {
+    pub hostId: String,
+    pub remotePath: String,
+    pub localDirectory: String,
+    pub landing: SyncLanding,
+    /// 预检按此过滤规则统计差异；缺省为跟随 `.gitignore`。
+    #[serde(default)]
+    pub filter: Option<SyncFilter>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidePreflight {
+    pub exists: bool,
+    pub empty: bool,
+    pub isGit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<GitHead>,
+    /// `git status` 中的改动文件数。
+    pub dirtyFiles: u32,
+    /// 过滤后的文件数与字节数。
+    pub files: u32,
+    pub bytes: u64,
+    /// `uname -s` / `uname -m`（远端）或本机平台。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncRelation {
+    BothEmpty,
+    LocalEmpty,
+    RemoteEmpty,
+    Identical,
+    /// 两端是同一提交的 git 仓库，只有工作区改动不同。
+    SameCommit,
+    /// 两端是 git 仓库但 `HEAD` 不同：建议先经 `git bundle` 对齐历史。
+    DifferentCommit,
+    /// 两端非空且内容不同（非 git 或无法按提交比较）。
+    Diverged,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDifferences {
+    pub onlyLocal: u32,
+    pub onlyRemote: u32,
+    pub differing: u32,
+    /// 样本路径（最多 20 条）。
+    pub samples: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreflight {
+    pub local: SidePreflight,
+    pub remote: SidePreflight,
+    pub relation: SyncRelation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differences: Option<SyncDifferences>,
+    /// 两端非空且有差异：必须三选一（`SyncInitial`）。
+    pub needsChoice: bool,
+    /// 目录已被另一个 Coda App 的同步绑定占用（App 名）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lockedBy: Option<String>,
+    /// 目录已有本 App 的同步绑定。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existingBindingId: Option<String>,
+    /// 风险提示（如全量直同步时两端系统或架构不同、大小写不敏感文件系统上的同名文件）。
+    pub warnings: Vec<String>,
+    /// 方式 A 的建议目录（`~/CodaRemote/<hostAlias>/<远端目录名>`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestedLocalDirectory: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChange {
+    pub relPath: String,
+    pub kind: SyncChangeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Unix 毫秒。
+    pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncReviewCategory {
+    /// 可执行配置（`package.json`、`build.rs`、`.cargo/config*` 等）。
+    Exec,
+    /// Agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`.claude/**` 等）。
+    Agent,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReviewItem {
+    pub relPath: String,
+    pub category: SyncReviewCategory,
+    pub kind: SyncChangeKind,
+    pub at: i64,
+}
+
+/// 待推回（本机改动）与待审（远端改动命中信任门清单）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPending {
+    pub pushes: Vec<SyncChange>,
+    pub reviews: Vec<SyncReviewItem>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncHandoffRequest {
+    /// `remote`（默认）：拉齐远端最新改动后推回本机待推回改动；`local`：只拉齐并核对一致（「同步并在本地构建」）。
+    #[serde(default)]
+    pub to: Option<SyncSide>,
+    #[serde(default)]
+    pub timeoutMs: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncConflictReason {
+    /// 本机待推回的文件在远端也被改动。
+    BothModified,
+    /// 一端改动、另一端删除。
+    ModifiedDeleted,
+    /// 大小写不敏感文件系统上仅大小写不同的两个文件。
+    CaseCollision,
+    /// Unicode NFC / NFD 形式不同但显示相同的文件名。
+    UnicodeCollision,
+    /// 本机系统不允许的文件名（如 Windows 保留名）。
+    InvalidName,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConflict {
+    pub relPath: String,
+    pub reason: SyncConflictReason,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localSize: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteSize: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncHandoffResult {
+    pub pushed: u32,
+    pub pulled: u32,
+    /// 屏障后两端哈希核对一致。
+    pub verified: bool,
+    /// 存在未决冲突时不覆写，列出冲突。
+    pub conflicts: Vec<SyncConflict>,
+    pub durationMs: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPauseAction {
+    /// 熔断：照常同步这一批。
+    Continue,
+    /// 熔断：把 `rules` 加入排除规则后继续。
+    Exclude,
+    /// 熔断：撤销本批（从回收目录恢复）并保持暂停。
+    Undo,
+    /// 分支切换：以远端为准继续镜像。
+    PreferRemote,
+    /// 分支切换：以本机为准（本机差异进入待推回）。
+    PreferLocal,
+    StayPaused,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncResolvePauseRequest {
+    pub action: SyncPauseAction,
+    #[serde(default)]
+    pub rules: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncConflictAction {
+    KeepLocal,
+    TakeRemote,
+    /// 主人已手动合并完成（以本机当前内容为准）。
+    Resolved,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncResolveConflictRequest {
+    pub relPath: String,
+    pub action: SyncConflictAction,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncApproveRequest {
+    #[serde(default)]
+    pub relPaths: Vec<String>,
+    /// 一次确认全部待审项。
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncDiffSource {
+    Review,
+    Conflict,
+    Push,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncDiffRequest {
+    pub relPath: String,
+    pub source: SyncDiffSource,
+}
+
+/// 文本对比的两侧（各截至 256 KiB）；二进制只给大小。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDiff {
+    pub relPath: String,
+    pub beforeLabel: String,
+    pub afterLabel: String,
+    pub binary: bool,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncTrashReason {
+    Overwrite,
+    Delete,
+    /// 首次初始化按所选方向覆盖。
+    Initial,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTrashBatch {
+    pub batchId: String,
+    pub side: SyncSide,
+    pub at: i64,
+    pub reason: SyncTrashReason,
+    pub files: u32,
+    pub bytes: u64,
+    pub samples: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncRestoreRequest {
+    pub batchId: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncRestoreResult {
+    pub restored: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncHistoryRequest {
+    pub direction: SyncDirection,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncHistoryResult {
+    pub commits: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message: String,
+}
+
+/// 文件栏传输进度（`files.progress`）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgress {
+    pub hostId: String,
+    pub opId: String,
+    pub name: String,
+    pub done: u64,
+    pub total: u64,
+    pub status: UploadStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

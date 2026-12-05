@@ -358,6 +358,374 @@ export interface HarnessRemoteSubscribe {
  * - `upload.progress`：上传进度；`forward.state` / `forward.removed`：端口转发变化；
  * - `host.state`：主机连接状态变化。
  */
+// ---- H2a：远端文件栏（设计 §6.9，均为 `POST /hosts/:hostId/files/<action>`） ----
+
+/** 单次列目录最多返回的条目数。 */
+export const harnessRemoteFileListMax = 5000;
+/** 拖出到本机的合计上限（字节），超出时改为「下载到…」。 */
+export const harnessRemoteStageBytesMax = 50 * 1024 * 1024;
+
+export type HarnessRemoteFileKind = "file" | "dir" | "symlink" | "other";
+
+export interface HarnessRemoteFileEntry {
+  name: string;
+  kind: HarnessRemoteFileKind;
+  size: number;
+  /** Unix 秒。 */
+  mtime: number;
+  /** 权限位（如 `0o755`）。 */
+  mode: number;
+  /** 符号链接的指向（原样，不解析）。 */
+  target?: string;
+}
+
+/** `files/list`：`path` 为绝对路径或以 `~` 开头，缺省为主机默认目录，再缺省为家目录。 */
+export interface HarnessRemoteFileListRequest {
+  path?: string;
+  showHidden?: boolean;
+}
+
+export interface HarnessRemoteFileList {
+  hostId: string;
+  path: string;
+  parent?: string;
+  entries: HarnessRemoteFileEntry[];
+  truncated: boolean;
+}
+
+export interface HarnessRemoteFilePreviewRequest {
+  path: string;
+}
+
+export interface HarnessRemoteFilePreview {
+  path: string;
+  kind: "text" | "image" | "binary" | "tooLarge";
+  size: number;
+  text?: string;
+  dataBase64?: string;
+  mime?: string;
+  truncated: boolean;
+}
+
+/** `files/upload`：从本机拖到文件栏某个目录（目录递归上传，跳过符号链接）。同名项在 `overwrite` 为假时列入 `skipped`。 */
+export interface HarnessRemoteFileUploadRequest {
+  dir: string;
+  localPaths: string[];
+  overwrite?: boolean;
+  /** 进度事件 `files.progress` 的操作标识。 */
+  opId?: string;
+}
+
+/** `files/download`：「下载到…」本机目录。 */
+export interface HarnessRemoteFileDownloadRequest {
+  paths: string[];
+  localDir: string;
+  overwrite?: boolean;
+  opId?: string;
+}
+
+export interface HarnessRemoteFileTransferItem {
+  localPath: string;
+  remotePath: string;
+  size: number;
+}
+
+export interface HarnessRemoteFileTransferResult {
+  done: HarnessRemoteFileTransferItem[];
+  skipped: Array<{ path: string; reason: "exists" | "notFound" | "unsupported" }>;
+}
+
+/** `files/stage`：拖出前先下载到本机拖拽缓存；拖拽结束后 `DELETE /stages/:stageId`。 */
+export interface HarnessRemoteFileStageRequest {
+  paths: string[];
+  opId?: string;
+}
+
+export interface HarnessRemoteFileStage {
+  stageId: string;
+  localPaths: string[];
+  bytes: number;
+}
+
+export interface HarnessRemoteFileMkdirRequest {
+  path: string;
+}
+
+export interface HarnessRemoteFileDeleteRequest {
+  paths: string[];
+}
+
+export interface HarnessRemoteFileDeleteResult {
+  deleted: string[];
+}
+
+export interface HarnessRemoteFileProgress {
+  hostId: string;
+  opId: string;
+  name: string;
+  done: number;
+  total: number;
+  status: "running" | "done" | "failed";
+  error?: string;
+}
+
+// ---- H2a：工作树镜像同步（设计 §3、§6，`/sync/*`） ----
+
+export type HarnessSyncLanding = "dedicated" | "current";
+export type HarnessSyncFilterMode = "gitignore" | "all" | "custom";
+export type HarnessSyncSide = "local" | "remote";
+export type HarnessSyncDirection = "pull" | "push";
+
+export interface HarnessSyncFilter {
+  mode: HarnessSyncFilterMode;
+  /** 跟随 `.gitignore` 时仍同步 `.env*`。 */
+  syncEnv?: boolean;
+  /** 同步 `.memory/`（默认隔离）。 */
+  syncMemory?: boolean;
+  /** 自定义模式的规则（`.gitignore` 语法）。 */
+  rules?: string[];
+  forceInclude?: string[];
+  exclude?: string[];
+}
+
+/** 熔断阈值；`enabled: false` 关闭熔断（分支切换暂停不受影响）。 */
+export interface HarnessSyncLimits {
+  enabled: boolean;
+  addFiles: number;
+  addBytes: number;
+  deleteFiles: number;
+  deleteRatio: number;
+}
+
+export interface HarnessSyncBuildPreset {
+  /** 新建时可留空，由宿主生成。 */
+  presetId: string;
+  name: string;
+  command: string;
+}
+
+export interface HarnessSyncBinding {
+  bindingId: string;
+  hostId: string;
+  remotePath: string;
+  localDirectory: string;
+  landing: HarnessSyncLanding;
+  filter: HarnessSyncFilter;
+  limits: HarnessSyncLimits;
+  /** H2a 只有远端 → 本机单向镜像。 */
+  delivery: "mirror";
+  buildPresets: HarnessSyncBuildPreset[];
+  autoResume: boolean;
+  /** Unix 毫秒。 */
+  createdAt: number;
+}
+
+/** 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）。 */
+export type HarnessSyncInitial = "remote" | "local" | "merge";
+
+export interface HarnessSyncBindingInput {
+  hostId: string;
+  remotePath: string;
+  localDirectory: string;
+  landing: HarnessSyncLanding;
+  filter: HarnessSyncFilter;
+  limits?: HarnessSyncLimits;
+  /** 预检 `needsChoice` 时必填。 */
+  initial?: HarnessSyncInitial;
+  buildPresets?: HarnessSyncBuildPreset[];
+  autoResume?: boolean;
+}
+
+export interface HarnessSyncBindingPatch {
+  filter?: HarnessSyncFilter;
+  limits?: HarnessSyncLimits;
+  buildPresets?: HarnessSyncBuildPreset[];
+  autoResume?: boolean;
+}
+
+export type HarnessSyncState = "initializing" | "syncing" | "idle" | "paused" | "offline" | "error";
+export type HarnessSyncPauseKind = "burst" | "head" | "user" | "lock" | "attention";
+
+export interface HarnessSyncBurst {
+  kind: "add" | "delete";
+  files: number;
+  bytes: number;
+  samples: string[];
+  dir?: string;
+}
+
+export interface HarnessGitHead {
+  commit: string;
+  branch?: string;
+}
+
+export interface HarnessSyncPause {
+  kind: HarnessSyncPauseKind;
+  message: string;
+  burst?: HarnessSyncBurst;
+  head?: { side: HarnessSyncSide; from?: HarnessGitHead; to?: HarnessGitHead };
+}
+
+export interface HarnessSyncStatus {
+  binding: HarnessSyncBinding;
+  hostAlias: string;
+  state: HarnessSyncState;
+  pause?: HarnessSyncPause;
+  counts: { tracked: number; pendingPush: number; pendingReview: number; conflicts: number };
+  transfer?: { direction: HarnessSyncDirection; files: number; bytes: number; doneBytes: number; rateBps: number; etaMs?: number };
+  lastSyncAt?: number;
+  localHead?: HarnessGitHead;
+  remoteHead?: HarnessGitHead;
+  /** 远端有而本机没有的提交数（可经 `historyPull` 回流）。 */
+  newRemoteCommits: number;
+  error?: string;
+}
+
+export interface HarnessSyncPreflightRequest {
+  hostId: string;
+  remotePath: string;
+  localDirectory: string;
+  landing: HarnessSyncLanding;
+  filter?: HarnessSyncFilter;
+}
+
+export interface HarnessSyncSidePreflight {
+  exists: boolean;
+  empty: boolean;
+  isGit: boolean;
+  head?: HarnessGitHead;
+  dirtyFiles: number;
+  files: number;
+  bytes: number;
+  os?: string;
+  arch?: string;
+}
+
+export type HarnessSyncRelation = "bothEmpty" | "localEmpty" | "remoteEmpty" | "identical" | "sameCommit" | "differentCommit" | "diverged";
+
+export interface HarnessSyncPreflight {
+  local: HarnessSyncSidePreflight;
+  remote: HarnessSyncSidePreflight;
+  relation: HarnessSyncRelation;
+  differences?: { onlyLocal: number; onlyRemote: number; differing: number; samples: string[] };
+  /** 两端非空且有差异：必须三选一。 */
+  needsChoice: boolean;
+  /** 目录已被另一个 Coda App 的同步绑定占用（App 名）。 */
+  lockedBy?: string;
+  existingBindingId?: string;
+  warnings: string[];
+  /** 方式 A 的建议目录。 */
+  suggestedLocalDirectory?: string;
+}
+
+export type HarnessSyncChangeKind = "added" | "modified" | "deleted";
+
+export interface HarnessSyncChange {
+  relPath: string;
+  kind: HarnessSyncChangeKind;
+  size?: number;
+  at: number;
+}
+
+export interface HarnessSyncReviewItem {
+  relPath: string;
+  /** `exec`：可执行配置；`agent`：Agent 指令文件。 */
+  category: "exec" | "agent";
+  kind: HarnessSyncChangeKind;
+  at: number;
+}
+
+export interface HarnessSyncPending {
+  pushes: HarnessSyncChange[];
+  reviews: HarnessSyncReviewItem[];
+  truncated: boolean;
+}
+
+/** `to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。 */
+export interface HarnessSyncHandoffRequest {
+  to?: HarnessSyncSide;
+  timeoutMs?: number;
+}
+
+export type HarnessSyncConflictReason = "bothModified" | "modifiedDeleted" | "caseCollision" | "unicodeCollision" | "invalidName";
+
+export interface HarnessSyncConflict {
+  relPath: string;
+  reason: HarnessSyncConflictReason;
+  at: number;
+  localSize?: number;
+  remoteSize?: number;
+}
+
+export interface HarnessSyncHandoffResult {
+  pushed: number;
+  pulled: number;
+  verified: boolean;
+  conflicts: HarnessSyncConflict[];
+  durationMs: number;
+}
+
+export type HarnessSyncPauseAction = "continue" | "exclude" | "undo" | "preferRemote" | "preferLocal" | "stayPaused";
+
+export interface HarnessSyncResolvePauseRequest {
+  action: HarnessSyncPauseAction;
+  rules?: string[];
+}
+
+export interface HarnessSyncResolveConflictRequest {
+  relPath: string;
+  action: "keepLocal" | "takeRemote" | "resolved";
+}
+
+export interface HarnessSyncApproveRequest {
+  relPaths?: string[];
+  all?: boolean;
+}
+
+export interface HarnessSyncDiffRequest {
+  relPath: string;
+  source: "review" | "conflict" | "push";
+}
+
+/** 文本对比两侧（各截至 256 KiB）；二进制只给标记。 */
+export interface HarnessSyncDiff {
+  relPath: string;
+  beforeLabel: string;
+  afterLabel: string;
+  binary: boolean;
+  truncated: boolean;
+  before?: string;
+  after?: string;
+}
+
+export interface HarnessSyncTrashBatch {
+  batchId: string;
+  side: HarnessSyncSide;
+  at: number;
+  reason: "overwrite" | "delete" | "initial";
+  files: number;
+  bytes: number;
+  samples: string[];
+}
+
+export interface HarnessSyncRestoreRequest {
+  batchId: string;
+}
+
+export interface HarnessSyncRestoreResult {
+  restored: number;
+}
+
+export interface HarnessSyncHistoryRequest {
+  direction: HarnessSyncDirection;
+}
+
+export interface HarnessSyncHistoryResult {
+  commits: number;
+  branch?: string;
+  message: string;
+}
+
 export type HarnessRemoteEvent =
   | { type: "hello"; streamId: string }
   | { type: "term.snapshot"; terminalId: string; seq: number; cols: number; rows: number; data: string }
@@ -368,7 +736,10 @@ export type HarnessRemoteEvent =
   | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
   | { type: "forward.state"; forward: HarnessRemoteForward }
   | { type: "forward.removed"; forwardId: string; hostId: string }
-  | { type: "host.state"; state: HarnessRemoteHostState };
+  | { type: "host.state"; state: HarnessRemoteHostState }
+  | { type: "files.progress"; progress: HarnessRemoteFileProgress }
+  | { type: "sync.status"; status: HarnessSyncStatus }
+  | { type: "sync.removed"; bindingId: string };
 
 /** 路由错误码（`{ code, data, message }` 信封中的 `code` 字段）。 */
 export type HarnessRemoteErrorCode =
@@ -401,4 +772,21 @@ export type HarnessRemoteErrorCode =
   | "MESSAGE_MANGLED"
   | "DIALOG_CHANGED"
   | "TRANSCRIPT_UNAVAILABLE"
-  | "OWNER_DENIED";
+  | "OWNER_DENIED"
+  | "NOT_IMPLEMENTED"
+  | "PATH_INVALID"
+  | "FILE_EXISTS"
+  | "FILE_NOT_FOUND"
+  | "STAGE_TOO_LARGE"
+  | "STAGE_NOT_FOUND"
+  | "BINDING_NOT_FOUND"
+  | "BINDING_EXISTS"
+  | "BINDING_LOCKED"
+  | "DIRECTORY_NOT_EMPTY"
+  | "INITIAL_REQUIRED"
+  | "SYNC_PAUSED"
+  | "SYNC_BUSY"
+  | "SYNC_CONFLICT"
+  | "CONFLICT_NOT_FOUND"
+  | "TRASH_NOT_FOUND"
+  | "HISTORY_UNAVAILABLE";

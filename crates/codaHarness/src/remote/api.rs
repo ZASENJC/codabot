@@ -616,4 +616,10 @@ pub enum Event {
     ForwardRemoved { forwardId: String, hostId: String },
     #[serde(rename = "host.state")]
     HostState { state: HostState },
+    #[serde(rename = "files.progress")]
+    FilesProgress { progress: super::syncApi::FileProgress },
+    #[serde(rename = "sync.status")]
+    SyncStatus { status: Box<super::syncApi::SyncStatus> },
+    #[serde(rename = "sync.removed", rename_all = "camelCase")]
+    SyncRemoved { bindingId: String },
 }

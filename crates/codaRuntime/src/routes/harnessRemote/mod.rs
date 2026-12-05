@@ -1,4 +1,4 @@
-//! H1a-1：Harness 远程 VPS 原生路由（`/api/harness/remote/*`，主机档案、连接、终端与单条多路复用事件流）。
+//! Harness 远程 VPS 原生路由（`/api/harness/remote/*`：主机档案、连接、终端、单条多路复用事件流、远端文件栏与工作树镜像同步）。
 //!
 //! 仅在 `harness` feature 下编译；路由只做守卫、正文解析与错误映射，业务全在 `coda_harness::remote::RemoteHub`。
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
@@ -16,10 +16,17 @@ use axum::{
     http::{Method, StatusCode, header, request::Parts},
 };
 use coda_harness::remote::{
-    RemoteError,
+    RemoteError, RemoteHub,
     api::{
         CloseMode, ConnectRequest, ForwardRequest, HostInput, HostPatch, ImportRequest,
         OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
+    },
+    syncApi::{
+        FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
+        FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
+        SyncBindingInput, SyncBindingPatch, SyncDiffRequest, SyncHandoffRequest,
+        SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
+        SyncResolvePauseRequest, SyncRestoreRequest,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -59,6 +66,32 @@ pub(super) enum Op {
     TerminalHistory,
     TerminalFiles,
     TerminalReclaim,
+    FileList,
+    FilePreview,
+    FileUpload,
+    FileDownload,
+    FileStage,
+    StageDrop,
+    FileMkdir,
+    FileDelete,
+    Bindings,
+    BindingCreate,
+    Preflight,
+    BindingStatus,
+    BindingUpdate,
+    BindingDelete,
+    BindingPause,
+    BindingResume,
+    BindingHandoff,
+    BindingResolvePause,
+    BindingResolveConflict,
+    BindingApproveReview,
+    BindingRestore,
+    BindingConflicts,
+    BindingTrash,
+    BindingPending,
+    BindingDiff,
+    BindingHistoryPull,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -105,6 +138,58 @@ impl Op {
             ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
+            ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
+            ("DELETE", ["stages", id]) if validId(id) => Self::StageDrop,
+            ("GET", ["sync", "bindings"]) => Self::Bindings,
+            ("POST", ["sync", "bindings"]) => Self::BindingCreate,
+            ("POST", ["sync", "preflight"]) => Self::Preflight,
+            ("GET", ["sync", "bindings", id]) if validId(id) => Self::BindingStatus,
+            ("PATCH", ["sync", "bindings", id]) if validId(id) => Self::BindingUpdate,
+            ("DELETE", ["sync", "bindings", id]) if validId(id) => Self::BindingDelete,
+            ("GET", ["sync", "bindings", id, view]) if validId(id) => Self::bindingView(view)?,
+            ("POST", ["sync", "bindings", id, action]) if validId(id) => {
+                Self::bindingAction(action)?
+            }
+            _ => return None,
+        })
+    }
+
+    /// `POST /hosts/:hostId/files/<action>`（路径已转小写）。
+    fn fileOp(action: &str) -> Option<Self> {
+        Some(match action {
+            "list" => Self::FileList,
+            "preview" => Self::FilePreview,
+            "upload" => Self::FileUpload,
+            "download" => Self::FileDownload,
+            "stage" => Self::FileStage,
+            "mkdir" => Self::FileMkdir,
+            "delete" => Self::FileDelete,
+            _ => return None,
+        })
+    }
+
+    /// `GET /sync/bindings/:bindingId/<view>`。
+    fn bindingView(view: &str) -> Option<Self> {
+        Some(match view {
+            "conflicts" => Self::BindingConflicts,
+            "trash" => Self::BindingTrash,
+            "pending" => Self::BindingPending,
+            _ => return None,
+        })
+    }
+
+    /// `POST /sync/bindings/:bindingId/<action>`（路径已转小写，驼峰动作名按小写匹配）。
+    fn bindingAction(action: &str) -> Option<Self> {
+        Some(match action {
+            "pause" => Self::BindingPause,
+            "resume" => Self::BindingResume,
+            "handoff" => Self::BindingHandoff,
+            "resolvepause" => Self::BindingResolvePause,
+            "resolveconflict" => Self::BindingResolveConflict,
+            "approvereview" => Self::BindingApproveReview,
+            "restore" => Self::BindingRestore,
+            "diff" => Self::BindingDiff,
+            "historypull" => Self::BindingHistoryPull,
             _ => return None,
         })
     }
@@ -333,6 +418,132 @@ pub(super) async fn handle(
             hub.closeForward(&idAt(parts, 1)?).await.map_err(remoteFail)?;
             ok()
         }
+        Op::FileList
+        | Op::FilePreview
+        | Op::FileUpload
+        | Op::FileDownload
+        | Op::FileStage
+        | Op::FileMkdir
+        | Op::FileDelete => handleFiles(op, &hub, parts, body).await,
+        Op::StageDrop => {
+            hub.dropStage(&idAt(parts, 1)?).await.map_err(remoteFail)?;
+            ok()
+        }
+        _ => handleSync(op, &hub, parts, body).await,
+    }
+}
+
+/// 远端文件栏：`POST /hosts/:hostId/files/<action>`。
+async fn handleFiles(
+    op: Op,
+    hub: &RemoteHub,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    let hostId = idAt(parts, 1)?;
+    match op {
+        Op::FileList => {
+            let request: FileListRequest = optional(op, parts, body).await?;
+            data(&hub.listFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FilePreview => {
+            let request: FilePreviewRequest = required(op, parts, body).await?;
+            data(&hub.previewFile(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileUpload => {
+            let request: FileUploadRequest = required(op, parts, body).await?;
+            data(&hub.uploadFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileDownload => {
+            let request: FileDownloadRequest = required(op, parts, body).await?;
+            data(&hub.downloadFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileStage => {
+            let request: FileStageRequest = required(op, parts, body).await?;
+            data(&hub.stageFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileMkdir => {
+            let request: FileMkdirRequest = required(op, parts, body).await?;
+            data(&hub.makeDir(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileDelete => {
+            let request: FileDeleteRequest = required(op, parts, body).await?;
+            data(&hub.deleteFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        _ => Err(invalidBody()),
+    }
+}
+
+/// 工作树镜像同步：`/sync/*`。
+async fn handleSync(op: Op, hub: &RemoteHub, parts: &Parts, body: Body) -> Result<Out, Fail> {
+    let fail = remoteFail;
+    match op {
+        Op::Bindings => data(&hub.listBindings().await.map_err(fail)?),
+        Op::BindingCreate => {
+            let input: SyncBindingInput = required(op, parts, body).await?;
+            data(&hub.createBinding(input).await.map_err(fail)?)
+        }
+        Op::Preflight => {
+            let request: SyncPreflightRequest = required(op, parts, body).await?;
+            data(&hub.preflight(request).await.map_err(fail)?)
+        }
+        _ => handleBinding(op, hub, &idAt(parts, 2)?, parts, body).await,
+    }
+}
+
+/// 单个绑定：`/sync/bindings/:bindingId[/<action>]`。
+async fn handleBinding(
+    op: Op,
+    hub: &RemoteHub,
+    id: &str,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    let fail = remoteFail;
+    match op {
+        Op::BindingStatus => data(&hub.bindingStatus(id).await.map_err(fail)?),
+        Op::BindingUpdate => {
+            let patch: SyncBindingPatch = required(op, parts, body).await?;
+            data(&hub.updateBinding(id, patch).await.map_err(fail)?)
+        }
+        Op::BindingDelete => {
+            hub.deleteBinding(id).await.map_err(fail)?;
+            ok()
+        }
+        Op::BindingPause => data(&hub.pauseBinding(id).await.map_err(fail)?),
+        Op::BindingResume => data(&hub.resumeBinding(id).await.map_err(fail)?),
+        Op::BindingHandoff => {
+            let request: SyncHandoffRequest = optional(op, parts, body).await?;
+            data(&hub.handoff(id, request).await.map_err(fail)?)
+        }
+        Op::BindingResolvePause => {
+            let request: SyncResolvePauseRequest = required(op, parts, body).await?;
+            data(&hub.resolvePause(id, request).await.map_err(fail)?)
+        }
+        Op::BindingResolveConflict => {
+            let request: SyncResolveConflictRequest = required(op, parts, body).await?;
+            data(&hub.resolveConflict(id, request).await.map_err(fail)?)
+        }
+        Op::BindingApproveReview => {
+            let request: SyncApproveRequest = required(op, parts, body).await?;
+            data(&hub.approveReview(id, request).await.map_err(fail)?)
+        }
+        Op::BindingRestore => {
+            let request: SyncRestoreRequest = required(op, parts, body).await?;
+            data(&hub.restoreTrash(id, request).await.map_err(fail)?)
+        }
+        Op::BindingConflicts => data(&hub.listConflicts(id).await.map_err(fail)?),
+        Op::BindingTrash => data(&hub.listTrash(id).await.map_err(fail)?),
+        Op::BindingPending => data(&hub.pendingChanges(id).await.map_err(fail)?),
+        Op::BindingDiff => {
+            let request: SyncDiffRequest = required(op, parts, body).await?;
+            data(&hub.syncDiff(id, request).await.map_err(fail)?)
+        }
+        Op::BindingHistoryPull => {
+            let request: SyncHistoryRequest = required(op, parts, body).await?;
+            data(&hub.historyPull(id, request).await.map_err(fail)?)
+        }
+        _ => Err(invalidBody()),
     }
 }
 
