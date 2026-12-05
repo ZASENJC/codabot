@@ -158,6 +158,7 @@ flowchart TB
   - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 3`，签名 `kind: "harness"`）已拆出，通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行）。
+  - 远程 VPS 侧边栏 H1a-1 已合入 `dev`：`crates/codaHarness/src/remote/`（`russh` + `ring` 连接池、`PtyHub`、单条多路复用事件流）、`/api/harness/remote/*` 严格本机路由、系统钥匙串 `harnessSsh` 凭据作用域与 `HarnessHost` v3 `remote` 桥；入口仍藏在本机预览开关后，待 macOS arm64 / Windows x64 实机验收后开放；H1a-2（tmux 持久化与断线接回、单跳 `ProxyJump`、转发、文件拖入与自动清理）已合入 `dev`；H1b（原生 TUI 操控与人机同控）实施中。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
@@ -181,7 +182,7 @@ flowchart TB
 | Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
 | Coda Bot 本体与扩展 | `packages/{bot,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、自定义工具插件、团队、技能、插件宿主契约（原 `packages/tools/*` 15 个内置工具已按 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/`（原工作区文件工具已改名为 `"files"`）后整目录退役） |
 | Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
-| Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
+| Coda Harness | `packages/harness`（前端包，含 `src/remote/` 远程侧边栏）、`crates/codaHarness`（后端：`harnessSpec`、目录校验与 `remote/` 远程 VPS 中枢）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/harnessRemote/`（`/api/harness/remote/*` 共 23 条严格本机路由，仅 `harness` feature）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,tokens}` | 契约、文件、模型与媒体协议、通用身份与 OIDC、多语言与设计 Token |
@@ -224,6 +225,9 @@ flowchart TB
 | W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
 | W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | **宿主与前端双线落地中**（W1a/W1b 宿主全链路：`files` 改名与启动迁移、52 条 `/api/workspace/*` 路由、`"workspace"` 12 工具组、`workspaceDeployer` 预设、`cfDeployCard.vue`/`openWorkspaceCard.vue` 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 已完成，实机与 CF 真部署待整合并验收） |
 | H0 | Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项 | 用户拍板 `H-D1`～`H-D20`（含同日 H0.1～H0.3 修订） | **已完成**（2026-12-05，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)），后续按 H1a-1 → H1a-2 → H1b → H2a → H2b → H3 推进；见 7.11 |
+| H1a-1 | 远程 VPS：SSH 引擎与终端侧边栏 | H0 完成 | **已合入 `dev`**，入口暂藏于本机预览开关；待 macOS arm64 / Windows x64 编译与真实 VPS TUI 流畅度实机验收 |
+| H1a-2 | 远程 VPS：tmux 持久会话、`-L` 转发、文件与截图拖入 | H1a-1 合入 | **已合入 `dev`**；待实机验收：真实线路上传期间输入流畅度、systemd linger 提示、外壳拖放转发编译 |
+| H1b | 远程 VPS：原生 TUI 操控与人机同控 | H1a-2 合入 | **实施中**（契约、控制权与收回、前端控制权展示、回合污点护栏与外传闸门已合入；适配器、发送流水线与 8 个工具在开发） |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 

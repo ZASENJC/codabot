@@ -57,6 +57,7 @@
 - **关闭与删除**：三模块均可在「设置 → 模块」下载、删除与关闭（`settings.workbench.enabled`、`settings.harness.enabled`、`settings.science.enabled`，缺省开启），其他 Coda 与 Work 能力不受影响。
   - Work：后端 `isWorkbenchInstalled()` / `workbenchInstalled` 与前端 `workbenchAvailable` 语义沿用；开关只管 Work 界面，关闭前先按工作台离开守卫保存并释放占用；关闭后已下载的工作台仍供 Coda 后台操作，未下载或删除后不提供。
   - Harness：关闭或删除前先离开 `/harness`（工作区里打开了嵌入 Harness 覆盖层时自动切回原面板），只隐藏入口并保留工程与会话。
+  - Harness 远程 VPS 侧边栏（`crates/codaHarness/src/remote/`、`packages/harness/src/remote/`，设计见 `docs/harnessRemoteDesign.md`）：`/api/harness/remote/*` 全部路由（含 GET 与事件流）经 `routes/guard.rs` 的 `strictLocal` 严格本机守卫，接力与配对设备一律 `403`，不进对外 `/mcp`；连接层显式拒绝服务端发起的转发、agent 与 X11 通道，不实现 `-A` / `-R`；指纹变更硬阻断。远程入口现由本机预览开关 `localStorage.codaHarnessRemotePreview` 控制，待 macOS / Windows 实机验收后删除开关。
   - Science：关闭或删除前先经 `registerScienceLeaveGuard` 保存状态并释放工程租约后离开 `/science`；关闭界面后已安装的 `"science"` 折叠工具组仍保留后台数据能力，删除后完全停用。
 
 ### 内置工具与插件
@@ -74,6 +75,7 @@
   - **数据目录与配置**：数据目录统一由 `coda_core::storage::DataRoots::resolve` 解析：桌面开发默认用工作树 `.tauriDev/`（可用 `CODA_DEV_ROOT` 整体切换）；生产用安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，独立 App 在 macOS 同目录共存时按产品用 `data-work` / `data-harness` / `data-science`，Linux 系统只读安装回退 XDG 数据目录）。不写入会被更新替换的位置，也不依赖当前工作目录。客户端配置保存在数据目录的 `settings.json`（`0o600`），保存为完整覆盖，未经需求不改成合并。
   - **占用与写入**：`coda_core::lease::Leases` 是工作区占用的唯一权威（含 `.coda.json` 的工程目录经 `.coda/lease.{lock,json}` 跨进程、跨独立桌面 App 互斥）；文件写入队列以 `coda_core::storage::WriteQueue` 为唯一权威（统一 `ScopedFiles` 与 v2 插件 `fs.*` 写入）。原格式 pi JSONL 由宿主校验并保留原件后转换；Coda v2 会话的宿主与原生写入由会话锁串行，`SessionStore` 附带原文件 SHA-256 做 CAS。行动端维持原有本机队列。
   - **凭据不出 Rust**：离线自定义供应商 API Key（`coda_core::offlineProviders` 与 `modelProxy`）、桌面账号 SSO 凭据（`coda_core::desktopAccount`）与局域网自签 TLS 证书私钥（`coda_core::lanTls`）一律存入系统钥匙串，磁盘只留非机密元数据与 opaque handle；带凭据的出站请求、出站 `/__relay/agent` WebSocket（`RelayAgent`）与 `0.0.0.0` 本机 HTTPS 终结均在 Rust 进程内完成。严禁提供 `getToken`，明文凭据与私钥绝不离开 Rust。旧加密文件备份保留到用户同意清理；Tauri 下钥匙串或授权错误一律直接报错（503/401/403/409 等），绝不静默降级回旧加密文件（行动端维持不变）。
+  - **Harness 远程 SSH 凭据**：私钥正文、密码与口令只存系统钥匙串作用域 `harnessSsh`（`coda_core::credentials::Vault::harnessSsh`），磁盘只留不透明句柄（`<data>/harness/sshHosts.json`）与服务器指纹（`knownHosts.json`）；钥匙串不可用时直接报错，不降级为明文。`~/.ssh/config` 与 `~/.ssh/known_hosts` 只读参考，绝不写入。远端写入范围仅限 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/` 与受管 tmux socket（`tmux -L coda-harness -f /dev/null`），不读取或修改用户的 `~/.tmux.conf` 与其他远端文件。
   - **唯一入口**：`coda_core::supervisor`（`GatewayHost` 与跨平台进程组 / Windows Job Object）与常驻 `coda_core::gateway` 是 WebView 唯一公开回环入口；正式版直连进程内原生路由与随包静态页，开发构建可附挂 Vite 上游。
 
 ## 多语言（后续执行，详见 `packages/i18n/readme.md`）

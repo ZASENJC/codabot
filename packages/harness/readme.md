@@ -30,6 +30,9 @@
 - `remotePanel.vue`：主机选择与连接状态、终端标签页、新建终端（Shell / Claude Code / Codex）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（`~/.ssh/config` 导入预览）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
 - `terminalView.vue`、`terminalGuards.ts`、`terminalInput.ts`：xterm.js 终端（Unicode 11、WebGL 可回退），按 `term.snapshot` / `term.output` 的 `seq` 还原画面并在缺口时重订阅；吞掉光标位置、设备属性等回读查询与 OSC 52，由后端 `PtyHub` 作为唯一应答者；输入按终端单飞队列合并发送，附单调 `inputSeq` 与来源（`key` / `paste` / `mouse` / `focus`）；链接只允许 http(s) 并经宿主 `openExternal` 打开。
 
+- 预览开关：远程入口在 H1a-1 实机验收（macOS arm64 / Windows x64）完成前默认隐藏，开发者可在开发者工具执行 `localStorage.setItem("codaHarnessRemotePreview", "1")` 后重新打开 Harness 页面启用（见 `remoteSession.ts`）；验收通过后将删除该开关，入口随之正式开放。
+- 宿主契约版本为 `harnessHostVersion = 3`（通用 `remote` 桥）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求复用同一 `request` / `stream` 桥，不再升版本。
+
 ## 构建与签名包
 
 - **打包（开发模式）**：桌面开发模式直接以源码打包本包，宿主 `lib/harnessSource.ts` 动态导入 `@coda/harness`；线上 Web（`--mode web`）绝不打包或提供本包（`lib/harnessUnavailable.ts`）。
@@ -44,6 +47,6 @@
 ## 相关规范
 
 - [产品系列与模块架构](../../docs/productFamily.md)
-- [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3 规划中）](../../docs/harnessRemoteDesign.md)
+- [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3；H1a-1、H1a-2 已合入，H1b 实施中）](../../docs/harnessRemoteDesign.md)
 - [仓库模块边界](../../AGENTS.md#模块边界)
 - [Work 工作台说明](../workbench/readme.md)
