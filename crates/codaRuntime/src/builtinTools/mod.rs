@@ -100,6 +100,12 @@ pub struct BuiltinCallContext<'a> {
     pub workspaceAccess: Option<&'a WorkspaceAccess>,
     pub callKind: CallKind,
     pub toolCallId: &'a str,
+    /// 所属对话回合；后台与管理调用为空串。
+    pub runId: &'a str,
+    /// 回合结束时取消（后台与管理调用为永不取消的新令牌）。
+    pub runEnd: CancellationToken,
+    /// 回合安全护栏（后台与管理调用为 `None`）。
+    pub turnGuard: Option<crate::approval::TurnGuard>,
     pub capabilityConfirmer: Option<&'a CapabilityConfirmer>,
     pub update: Option<&'a UpdateSink>,
     pub cancel: CancellationToken,
@@ -640,6 +646,9 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             workspaceAccess: self.workspaceAccess.as_ref(),
             callKind: CallKind::Tool,
             toolCallId: approved.toolCallId(),
+            runId: approved.runId(),
+            runEnd: approved.runEnd(),
+            turnGuard: Some(approved.turnGuard()),
             capabilityConfirmer: Some(&capabilityConfirmer),
             update: Some(&guardedUpdate),
             cancel: callCancel.clone(),

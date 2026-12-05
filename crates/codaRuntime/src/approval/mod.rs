@@ -703,6 +703,22 @@ impl CapabilityConfirmer {
     }
 }
 
+/// 回合级安全护栏的只读句柄（设计 harnessRemoteDesign §9 第 6、10 项）：执行器据此做外传闸门比对。
+/// 回合污点与本机内容指纹由 `ApprovedCall::finish` 按工具名统一记录（H1b 工作包 I2 实现）。
+#[derive(Clone)]
+pub struct TurnGuard {
+    #[allow(dead_code)] // H1b 地基：工作包 I2 实现指纹比对后移除
+    state: Arc<Mutex<State>>,
+}
+
+impl TurnGuard {
+    /// 待发往远端的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
+    pub fn localContentHits(&self, text: &str) -> Vec<String> {
+        let _ = text;
+        Vec::new()
+    }
+}
+
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。
 pub struct ApprovedCall {
     ownerIntent: bool,
@@ -740,6 +756,13 @@ impl ApprovedCall {
     }
     pub fn runId(&self) -> &str {
         &self.target.runId
+    }
+    /// 回合结束（完成、出错或主人点停止）时取消的令牌：回合级资源（如远端终端接管）据此交还。
+    pub fn runEnd(&self) -> CancellationToken {
+        self.end.clone()
+    }
+    pub fn turnGuard(&self) -> TurnGuard {
+        TurnGuard { state: self.state.clone() }
     }
     pub fn toolCallId(&self) -> &str {
         &self.toolCallId
