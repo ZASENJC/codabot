@@ -534,7 +534,7 @@ defineExpose({ canEvict, queueStarterPrompt });
       }
     }
 
-    // bot 的回复正文是气泡；工具状态行、任务卡和群成员消息保持各自样式。
+    // bot 的回复正文是气泡（分段时每段独立弹出一个气泡）；工具状态行、任务卡和群成员消息保持各自样式。
     :deep(.chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown) {
       align-self: flex-start;
       box-sizing: border-box;
@@ -543,6 +543,10 @@ defineExpose({ canEvict, queueStarterPrompt });
       border-radius: var(--uiRadiusMd);
       background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
       box-shadow: var(--uiGlassRim, none);
+
+      & + .messageMarkdown {
+        margin-top: var(--uiSpace2);
+      }
     }
 
     :deep(.messageContent .messageMarkdown),

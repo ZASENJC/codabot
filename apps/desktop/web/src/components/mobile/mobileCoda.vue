@@ -881,7 +881,22 @@ onBeforeUnmount(() => {
   .botChat .chatBody {
     width: 100%;
     .messageContent .messageMarkdown, .messageContent .messageText { font-size: var(--uiFontTitle); line-height: 1.65; }
-    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown { max-width: 94%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiFillDefault); }
+    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown {
+      max-width: 94%;
+      padding: var(--uiSpace12) var(--uiSpace16);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillDefault);
+
+      & + .messageMarkdown { margin-top: var(--uiSpace2); }
+    }
+    .messageContent .memberBubbles {
+      max-width: 94%;
+      .memberBody { background: var(--uiFillDefault); }
+    }
+    .messageContent .memberMessage > .memberBody {
+      max-width: 94%;
+      background: var(--uiFillDefault);
+    }
     .chatEntry.user .chatDetail {
       max-width: 88%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiInkFill); color: var(--uiTextOnInk);
       .messageText, .messageMarkdown { color: var(--uiTextOnInk); }
