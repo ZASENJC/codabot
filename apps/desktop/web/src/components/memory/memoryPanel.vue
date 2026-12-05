@@ -307,6 +307,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import statusTag from "@/components/ui/statusTag.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
+import { clientId } from "@/lib/projectLease";
 
 // Coda Bot、Coda Harness 与 Coda for Science 三端共用的分层记忆卡片与 MEMORY.md 档案面板。
 export type MemoryPanelTarget =
@@ -348,7 +349,9 @@ type SessionMemoryPayload = {
 };
 
 const props = defineProps<{ target: MemoryPanelTarget }>();
-const headers = { "x-coda-workspace": "1" };
+function requestHeaders() {
+  return { "x-coda-workspace": "1", "x-coda-lease": clientId() };
+}
 
 const targetIdentity = computed(() =>
   props.target.kind === "bot"
@@ -370,14 +373,14 @@ const starLockHint = computed(() =>
 );
 const editorTitle = computed(() =>
   props.target.kind === "science"
-    ? "编辑论文工作区记忆档案（.memory/MEMORY.md）"
+    ? "编辑论文工作区记忆档案（.coda/science/memories/MEMORY.md）"
     : props.target.kind === "workspace"
       ? "编辑工程记忆档案（.memory/MEMORY.md）"
       : "编辑会话记忆档案（MEMORY.md）",
 );
 const archiveHint = computed(() =>
   props.target.kind === "science"
-    ? "可直接增删列表项或调整 L0 摘要，仅垂直保存在本论文工作区，不跨工作区或个人记忆库共享。"
+    ? "保存在论文工作区 .coda/science/memories/MEMORY.md，仅垂直保留在本论文工作区，不跨工作区或个人记忆库共享。"
     : props.target.kind === "workspace"
       ? "保存在工作区 .memory/MEMORY.md（Git 仓库默认加入 info/exclude 不追踪），保存后与本地向量记忆库同步。"
       : "可直接增删列表项或调整 L0 摘要，保存后自动与本地向量记忆库同步。",
@@ -519,7 +522,7 @@ async function saveCardEdit() {
       const why = cardEdit.why.trim();
       if (why) payload.why = why;
     }
-    await axios.post("/api/settings/memory/promote", payload, { headers });
+    await axios.post("/api/settings/memory/promote", payload, { headers: requestHeaders() });
     cardEdit.saving = false;
     cancelCardEdit();
     toast.success("记忆已更新");
@@ -539,7 +542,7 @@ async function loadMemory() {
   try {
     const { data } = await axios.get<{ code: number; data: SessionMemoryPayload }>(
       "/api/settings/memory/archive",
-      { params: targetParams(), headers },
+      { params: targetParams(), headers: requestHeaders() },
     );
     if (targetIdentity.value !== snapKey) return;
     Object.assign(view, data.data, { loaded: true });
@@ -554,8 +557,17 @@ async function consolidateNow() {
   if (consolidating.value) return;
   consolidating.value = true;
   try {
-    await axios.post("/api/settings/memory/consolidate", targetParams(), { headers });
-    toast.success(`${targetLabel.value}记忆档案已更新`);
+    const { data } = await axios.post<{
+      code: number;
+      data: { started?: boolean; status?: { lastError?: string | null } };
+    }>("/api/settings/memory/consolidate", targetParams(), { headers: requestHeaders() });
+    if (data.data.started === false) {
+      toast.info("后台已有记忆整理任务正在运行，请稍后刷新查看");
+    } else if (data.data.status?.lastError) {
+      toast.error(data.data.status.lastError);
+    } else {
+      toast.success(`${targetLabel.value}记忆档案已更新`);
+    }
     await loadMemory();
   } catch (err) {
     toast.error(extractError(err, "整理记忆失败"));
@@ -579,7 +591,7 @@ async function saveArchive() {
     const { data } = await axios.put<{ code: number; data: SessionMemoryPayload }>(
       "/api/settings/memory/archive",
       { ...targetParams(), content: editor.content, revision: editor.revision },
-      { headers },
+      { headers: requestHeaders() },
     );
     Object.assign(view, data.data, { loaded: true });
     editor.visible = false;
@@ -599,7 +611,7 @@ async function toggleStar(item: SessionMemoryEntry) {
     await axios.post(
       "/api/settings/memory/promote",
       { ...promoteScopePayload(), action: "promote", id: item.id, tier: nextTier },
-      { headers },
+      { headers: requestHeaders() },
     );
     await loadMemory();
   } catch (err) {
@@ -616,7 +628,7 @@ async function promoteEphemeral(id: string) {
     await axios.post(
       "/api/settings/memory/promote",
       { ...promoteScopePayload(), action: "promote", id, tier: "S" },
-      { headers },
+      { headers: requestHeaders() },
     );
     toast.success(`已提拔为${targetLabel.value}核心高熵记忆`);
     await loadMemory();
@@ -634,7 +646,7 @@ async function deleteItem(id: string) {
     await axios.post(
       "/api/settings/memory/promote",
       { ...promoteScopePayload(), action: "delete", id },
-      { headers },
+      { headers: requestHeaders() },
     );
     if (cardEdit.id === id) cancelCardEdit();
     await loadMemory();
@@ -652,7 +664,7 @@ async function copySkillGlobal(slug: string) {
     const { data } = await axios.post<{ code: number; data: { copied: number } }>(
       "/api/settings/memory/skillCopy",
       { ...targetParams(), slug },
-      { headers },
+      { headers: requestHeaders() },
     );
     if (data.data.copied > 0) toast.success("已复制到全局共享技能库");
     else toast.info("全局技能库中已存在同名技能");

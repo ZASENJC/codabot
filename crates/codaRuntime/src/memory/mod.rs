@@ -13,9 +13,9 @@ mod tool;
 mod vector;
 
 pub use archive::{
-    ArchiveTarget, SessionSkillView, ensureGitExclude, listSessionSkillsFromDisk,
-    listTargetSkillsFromDisk, migrateSessionSkillsToGlobal, migrateTargetSkillsToGlobal,
-    workspaceMemoryIdentity,
+    ArchiveTarget, SessionSkillView, emptyArchiveRevision, ensureGitExclude, isScienceWorkspaceDir,
+    listSessionSkillsFromDisk, listTargetSkillsFromDisk, migrateSessionSkillsToGlobal,
+    migrateTargetSkillsToGlobal, rewriteSkillFrontmatterName, workspaceMemoryIdentity,
 };
 pub use consolidate::{
     ConsolidatorStatus, isConsolidating, readConsolidatorStatus, runConsolidation,
@@ -165,6 +165,7 @@ struct Settings {
     consolidationInterval: String,
     ephemeralRetentionDays: u32,
     generation: u64,
+    disableOrClearGeneration: u64,
 }
 impl Settings {
     fn requireEnabled(&self) -> MemoryResult<()> {
@@ -227,6 +228,7 @@ impl MemoryStore {
                     consolidationInterval: "weekly".to_owned(),
                     ephemeralRetentionDays: 30,
                     generation: 0,
+                    disableOrClearGeneration: 0,
                 },
                 indexTask: None,
                 indexAgain: false,
@@ -269,6 +271,7 @@ impl MemoryStore {
         state.db()?;
         if state.settings.enabled && !enabled {
             state.settings.generation += 1;
+            state.settings.disableOrClearGeneration += 1;
         }
         state.settings.enabled = enabled;
         state.settings.model = model
@@ -287,6 +290,9 @@ impl MemoryStore {
             .map(jsTrim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
+        if state.settings.enabled && !config.enabled {
+            state.settings.disableOrClearGeneration += 1;
+        }
         if (state.settings.enabled && !config.enabled) || state.settings.model != nextModel {
             state.settings.generation += 1;
             state.failedAt = None;

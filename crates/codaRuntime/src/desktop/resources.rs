@@ -281,22 +281,25 @@ impl DesktopHost {
             None
         };
         let storeId = file.map(reads::storeId);
-        let wsMemoryIdentity = if bot.is_none() && profile.ownerMemory() {
+        let wsMemoryIdentity = if bot.is_none()
+            && profile.ownerMemory()
+            && !crate::memory::isScienceWorkspaceDir(cwd)
+        {
             workspaceMemoryIdentity(cwd).ok()
         } else {
             None
         };
+        let wsLeaseClient = Some(self.workspaceClient(cwd, ctx).to_owned());
         let mut memory = if let Some((ref wsId, ref wsName)) = wsMemoryIdentity {
             self.memory.registerWorkspace(wsId, cwd, wsName);
-            let _ = self
-                .memory
-                .reconcileTargetIfPresent(&ArchiveTarget::harnessWorkspace(cwd, wsId, wsName));
-            Some(MemoryContext::forWorkspace(
-                wsId,
-                wsName,
-                cwd,
-                Some(&self.bots),
-            ))
+            let _ = self.memory.reconcileTargetIfPresent(
+                &ArchiveTarget::harnessWorkspace(cwd, wsId, wsName)
+                    .withLease(wsLeaseClient.clone()),
+            );
+            Some(
+                MemoryContext::forWorkspace(wsId, wsName, cwd, Some(&self.bots))
+                    .withLease(wsLeaseClient),
+            )
         } else {
             profile.ownerMemory().then(MemoryContext::work)
         };

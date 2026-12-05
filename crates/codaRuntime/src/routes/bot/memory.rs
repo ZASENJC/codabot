@@ -2,7 +2,7 @@ use super::crud::findBotSync;
 use super::registry::isValidBotFile;
 use crate::{
     memory::{MemoryError, listSessionSkillsFromDisk, migrateSessionSkillsToGlobal},
-    routes::{ Control, Fail, invalidField, strictObject, unavailable},
+    routes::{Caller, Control, Fail, invalidField, strictObject, unavailable},
     tools::trimJs,
     turn::TurnError,
 };
@@ -25,6 +25,7 @@ fn memFail(err: MemoryError) -> Fail {
 
 pub(super) async fn getSessionMemory(
     control: &Control,
+    caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
     let file = input
@@ -51,13 +52,14 @@ pub(super) async fn getSessionMemory(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
     }
     Ok(view)
 }
 
 pub(super) async fn saveSessionMemory(
     control: &Control,
+    caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
     strictObject(input, &["file", "content", "revision"])?;
@@ -99,7 +101,7 @@ pub(super) async fn saveSessionMemory(
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
     }
     Ok(saved)
 }

@@ -173,16 +173,24 @@ const menuFile = shallowRef<ResolvedDialogFile>();
 type DetailTab = "members" | "memory" | "timers" | "library";
 type DetailTabOption = { value: DetailTab; label: string };
 const tabsRef = ref<HTMLElement>();
-const tab = ref<DetailTab>(
-  membersOnly ? "members" : libraryOnly ? "library" : bot.members ? "members" : "memory",
-);
-const addingMembers = ref(false);
-const pickedToAdd = ref<string[]>([]);
-const addingSaving = ref(false);
 const canEditMembers = computed(() =>
   (mobileConnection.value.mode === "local" || mobileConnection.value.kind === "relay")
   && (!isRemoteConnection || mobileConnection.value.kind === "relay"),
 );
+const tab = ref<DetailTab>(
+  membersOnly
+    ? "members"
+    : libraryOnly
+      ? "library"
+      : bot.members
+        ? "members"
+        : canEditMembers.value
+          ? "memory"
+          : "timers",
+);
+const addingMembers = ref(false);
+const pickedToAdd = ref<string[]>([]);
+const addingSaving = ref(false);
 const groupMembers = computed(() =>
   (bot.members ?? []).flatMap(file => {
     const matched = findBot(file);
@@ -195,6 +203,13 @@ const tabOptions = computed<DetailTabOption[]>(() => [
   { value: "timers", label: `例行任务${bot.timers.length ? `（${bot.timers.length}）` : ""}` },
   { value: "library", label: "资料库" },
 ]);
+
+watch(tabOptions, options => {
+  if (libraryOnly || membersOnly || !options.length) return;
+  if (!options.some(opt => opt.value === tab.value)) {
+    tab.value = options[0]!.value;
+  }
+});
 
 function onTabKeydown(event: KeyboardEvent, currentIndex: number) {
   const options = tabOptions.value;

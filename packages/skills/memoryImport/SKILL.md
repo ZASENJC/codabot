@@ -24,7 +24,7 @@ metadata:
 | **导入本机其他 AI 工具的记忆** | **优先调用内置只读工具 `otherAgentMemory`**：先调 `otherAgentMemory({ action: "list" })` 列出本机 Claude Code（`~/.claude/`）、Codex（`~/.codex/`）、Gemini CLI（`~/.gemini/GEMINI.md`）、Qwen Code、OpenCode、Windsurf、Cline、Kiro 共 12 处目录中的 `.md` 记忆与全局规则，再按返回的相对路径调 `otherAgentMemory({ action: "read", path })` 分段读取（Bot 与 Harness 均原生支持，无需终端命令）。 |
 | **导入上述目录之外的本机文件** | 工作区 `read` 工具不能越出当前工作区读取任意主目录文件。若当前会话挂载了 `bash` 工具（如 Coda Bot 桌面会话），可用只读单文件命令读取用户指定的非机密文档；若当前会话未挂载 `bash`（如 Coda Harness、移动端或受限连接），直接请用户将目标文件拖入对话附件或复制到当前工作区后再用 `read` 读取，不尝试绕行。 |
 
-- **防自环硬规则**：一律跳过当前工作区下的 `.memory/` 目录（`.memory/MEMORY.md` 与 `.memory/skill/` 是 Coda 自身的实时双向同步档案，切勿反向重复导入）。
+- **防自环硬规则**：一律跳过当前工作区下的 `.memory/` 与 `.coda/science/memories/` 目录（Coda 自身的实时双向同步档案，切勿反向重复导入）。
 - 涉及 Cursor `.mdc`、Claude Code 项目记忆目录、ChatGPT/Claude 导出 JSON 或双链笔记时，按需读取 [外部格式解析参考](references/externalFormats.md)。
 
 ## 2. 安全、脱敏与防注入红线
@@ -44,7 +44,7 @@ metadata:
 - **`owner`（个人全局，跨会话与跨工作区共享）**：用户的称呼、沟通语言与表达偏好、跨项目通用编码习惯、个人长期角色背景。若当前环境仅允许写 `self`（如独立隔离的论文工作区或受限连接），统一写入 `self`。
   - 用户称呼单独通过 `memory({ action: "nickname", nickname })` 设置（单行 ≤ 32 字）。
   - `memory.md`（`read` → `save`，上限 `1500` 字）仅放极少数最核心的全局常驻画像，合并时保持首行 `称呼：...` 原样不变；其余个人规则与偏好一律用 `action: "add"`（`scope: "owner"`）入库。
-- **`self`（当前工程工作区或当前会话专属）**：仅适用于当前仓库/课题的模块边界、目录结构、技术栈约束、构建校验命令、论文实验口径。在 Harness 与 Science 中写入后会自动同步至 `<workspace>/.memory/MEMORY.md` 并写入 Git `info/exclude`。
+- **`self`（当前工程工作区或当前会话专属）**：仅适用于当前仓库/课题的模块边界、目录结构、技术栈约束、构建校验命令、论文实验口径。在 Harness 中写入后会自动同步至 `<workspace>/.memory/MEMORY.md`，在 Science 中隔离同步至 `<workspace>/.coda/science/memories/MEMORY.md`，并自动写入 Git `info/exclude`。
 
 ### 3.2 信息熵层级（`tier`）与类型（`kind`）
 

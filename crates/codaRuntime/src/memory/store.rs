@@ -40,8 +40,13 @@ create table if not exists sessionDigests (
   fileSha256 text not null default '',
   dirtySince text,
   consolidatedAt text,
+  exportedIds text,
   embedding blob,
   embeddingModel text
+);
+create table if not exists memoryMeta (
+  key text primary key,
+  value text not null
 );
 create table if not exists skillIndex (
   id text primary key,
@@ -152,6 +157,13 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, Sco
     if addedTier {
         tx.execute("update memories set tier = 'S' where pinned = 1", [])?;
     }
+    let digestColumns = tx
+        .prepare("select name from pragma_table_info('sessionDigests')")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !digestColumns.iter().any(|column| column == "exportedIds") {
+        tx.execute_batch("alter table sessionDigests add column exportedIds text")?;
+    }
     if !hadIndex {
         tx.execute(
             "insert into memoriesFts(memoriesFts) values ('rebuild')",
@@ -246,6 +258,29 @@ impl<'a> Default for HighTierMeta<'a> {
             why: None,
         }
     }
+}
+
+pub(super) fn readClearEpoch(db: &Connection) -> MemoryResult<u64> {
+    let raw: Option<String> = db
+        .query_row(
+            "select value from memoryMeta where key = 'clearEpoch'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .as_deref()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0))
+}
+
+pub(super) fn bumpClearEpoch(db: &Connection) -> MemoryResult<u64> {
+    let next = readClearEpoch(db)?.saturating_add(1);
+    db.execute(
+        "insert into memoryMeta (key, value) values ('clearEpoch', ?) on conflict(key) do update set value = excluded.value",
+        [next.to_string()],
+    )?;
+    Ok(next)
 }
 
 pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()> {
@@ -485,7 +520,7 @@ impl MemoryStore {
     }
 
     pub fn removeMemoryScopes(&self, scopes: &[String]) -> MemoryResult<usize> {
-        self.delete(Some(scopes))
+        Ok(self.delete(Some(scopes))?.0)
     }
 
     /// 预览指定会话（单个或批量）可归并至全局共享层的 S 级最高熵记忆。
@@ -505,53 +540,102 @@ impl MemoryStore {
         Ok(rows)
     }
 
-    /// 删除会话时原子保留已勾选的 S 级核心记忆至 `owner` 全局共享层，并彻底清理该会话剩余私有与临时记忆。
-    pub fn retainAndRemoveBotScopes(
+    /// 删除会话前校验并复制已勾选的 S 级核心记忆至 `owner` 全局共享层（若任意勾选条目不存在则报错，不静默丢失）。
+    /// 返回本次新插入的 `owner` 记忆 ID 列表与总保留条数，便于后续文件删除失败时回滚新插入记录。
+    pub fn retainBotMemoriesToOwner(
         &self,
         botFile: &str,
-        retainMemoryIds: Option<&HashSet<String>>,
-    ) -> MemoryResult<(usize, usize)> {
+        retainMemoryIds: &HashSet<String>,
+    ) -> MemoryResult<(usize, Vec<String>)> {
+        if retainMemoryIds.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let mut state = self.lock()?;
+        let agentScope = format!("agent:{botFile}");
+        let db = state.db.as_mut().ok_or_else(closed)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sql = format!(
+            "select {columns} from memories m where scope = ? and invalidAt is null and tier = 'S'"
+        );
+        let candidates: Vec<MemoryEntry> = {
+            let mut stmt = tx.prepare(&sql)?;
+            stmt.query_map([&agentScope], entry)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let byId: std::collections::HashMap<&str, &MemoryEntry> = candidates
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        for requested in retainMemoryIds {
+            if !byId.contains_key(requested.as_str()) {
+                return Err(MemoryError::new(
+                    409,
+                    "部分勾选的核心记忆已变化或不存在，请刷新预览后重新确认删除",
+                ));
+            }
+        }
+        let mut retained = 0usize;
+        let mut newlyCreatedIds = Vec::new();
+        for item in &candidates {
+            if !retainMemoryIds.contains(&item.id) {
+                continue;
+            }
+            let alreadyInOwner: bool = tx.query_row(
+                "select exists(select 1 from memories where scope = 'owner' and content = ? and invalidAt is null)",
+                [jsTrim(&item.content)],
+                |r| r.get(0),
+            )?;
+            let created = addWithMeta(
+                &tx,
+                "owner",
+                false,
+                HighTierMeta {
+                    tier: "S",
+                    kind: &item.kind,
+                    why: item.why.as_deref(),
+                },
+                MemoryWrite {
+                    writer: &format!("{}（删会话遗产归并）", item.writer),
+                    speaker: item.speaker.as_deref(),
+                    source: item.source.as_deref(),
+                    content: &item.content,
+                },
+                None,
+            )?;
+            if !alreadyInOwner {
+                newlyCreatedIds.push(created.id);
+            }
+            retained += 1;
+        }
+        tx.commit()?;
+        Ok((retained, newlyCreatedIds))
+    }
+
+    /// 当删除会话文件失败时，回滚刚复制进 `owner` 作用域的全新记忆行。
+    pub fn rollbackRetainedOwnerMemories(&self, insertedIds: &[String]) {
+        if insertedIds.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.lock()
+            && let Some(db) = state.db.as_mut()
+            && let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            let _ = tx.execute(
+                "delete from memories where scope = 'owner' and id in (select value from json_each(?))",
+                [serde_json::json!(insertedIds).to_string()],
+            );
+            let _ = tx.commit();
+        }
+    }
+
+    /// 彻底清理指定 Bot 会话的私有与临时记忆、摘要与技能索引。
+    pub fn removeBotScopesOnly(&self, botFile: &str) -> MemoryResult<usize> {
         let mut state = self.lock()?;
         let agentScope = format!("agent:{botFile}");
         let roomScope = format!("room:{botFile}");
-        let mut retained = 0usize;
         let removedMain = {
             let db = state.db.as_mut().ok_or_else(closed)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(keepIds) = retainMemoryIds
-                && !keepIds.is_empty()
-            {
-                let sql = format!(
-                    "select {columns} from memories m where scope = ? and invalidAt is null and tier = 'S'"
-                );
-                let candidates: Vec<MemoryEntry> = {
-                    let mut stmt = tx.prepare(&sql)?;
-                    stmt.query_map([&agentScope], entry)?
-                        .collect::<Result<Vec<_>, _>>()?
-                };
-                for item in candidates {
-                    if keepIds.contains(&item.id) {
-                        addWithMeta(
-                            &tx,
-                            "owner",
-                            false,
-                            HighTierMeta {
-                                tier: "S",
-                                kind: &item.kind,
-                                why: item.why.as_deref(),
-                            },
-                            MemoryWrite {
-                                writer: &format!("{}（删会话遗产归并）", item.writer),
-                                speaker: item.speaker.as_deref(),
-                                source: item.source.as_deref(),
-                                content: &item.content,
-                            },
-                            None,
-                        )?;
-                        retained += 1;
-                    }
-                }
-            }
             let scopesJson = serde_json::json!([agentScope, roomScope]).to_string();
             let removed = tx.execute(
                 "delete from memories where scope in (select value from json_each(?))",
@@ -567,22 +651,39 @@ impl MemoryStore {
             super::ephemeral::removeScopes(ephDb, &[agentScope, roomScope])?
         };
         state.settings.generation += 1;
-        Ok((retained, removedMain + removedEph))
+        Ok(removedMain + removedEph)
     }
 
-    pub fn clearMemories(&self) -> MemoryResult<usize> {
+    /// 删除会话时原子保留已勾选的 S 级核心记忆至 `owner` 全局共享层，并彻底清理该会话剩余私有与临时记忆。
+    #[allow(dead_code)]
+    pub fn retainAndRemoveBotScopes(
+        &self,
+        botFile: &str,
+        retainMemoryIds: Option<&HashSet<String>>,
+    ) -> MemoryResult<(usize, usize)> {
+        let retained = if let Some(keepIds) = retainMemoryIds {
+            self.retainBotMemoriesToOwner(botFile, keepIds)?.0
+        } else {
+            0
+        };
+        let removed = self.removeBotScopesOnly(botFile)?;
+        Ok((retained, removed))
+    }
+
+    pub fn clearMemoriesWithEpoch(&self) -> MemoryResult<(usize, u64)> {
         self.delete(None)
     }
 
-    fn delete(&self, scopes: Option<&[String]>) -> MemoryResult<usize> {
+    fn delete(&self, scopes: Option<&[String]>) -> MemoryResult<(usize, u64)> {
         let mut state = self.lock()?;
-        let removedMain = {
+        let isFullClear = scopes.is_none();
+        let (removedMain, clearEpoch) = {
             let tx = state
                 .db
                 .as_mut()
                 .ok_or_else(closed)?
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let removed = match scopes {
+            let (removed, epoch) = match scopes {
                 Some(scopes) => {
                     for scope in scopes {
                         if let Some(botFile) = scope.strip_prefix("agent:") {
@@ -590,19 +691,22 @@ impl MemoryStore {
                             tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
                         }
                     }
-                    tx.execute(
+                    let count = tx.execute(
                         "delete from memories where scope in (select value from json_each(?))",
                         [serde_json::json!(scopes).to_string()],
-                    )?
+                    )?;
+                    (count, readClearEpoch(&tx)?)
                 }
                 None => {
                     tx.execute("delete from sessionDigests", [])?;
                     tx.execute("delete from skillIndex", [])?;
-                    tx.execute("delete from memories", [])?
+                    let count = tx.execute("delete from memories", [])?;
+                    let nextEpoch = bumpClearEpoch(&tx)?;
+                    (count, nextEpoch)
                 }
             };
             tx.commit()?;
-            removed
+            (removed, epoch)
         };
         let removedEph = {
             let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
@@ -612,6 +716,9 @@ impl MemoryStore {
             }
         };
         state.settings.generation += 1;
-        Ok(removedMain + removedEph)
+        if isFullClear {
+            state.settings.disableOrClearGeneration += 1;
+        }
+        Ok((removedMain + removedEph, clearEpoch))
     }
 }

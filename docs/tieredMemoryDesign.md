@@ -192,7 +192,7 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
    - **Coda Harness**（含嵌入 Work 的编程工作区）按规范化目录派生稳定作用域 `workspace:<wsId>`，档案直接位于工程目录 `<workspace>/.memory/MEMORY.md`（沉淀技能位于 `<workspace>/.memory/skill/<slug>/SKILL.md`）；若工程处于 Git 仓库或 Git Worktree 中，落盘时自动将 `/.memory/` 写入 `$GIT_DIR/info/exclude`（默认不追踪，且绝不改动用户仓库的 `.gitignore`）。
    - **跨会话与跨工作区检索**：`memory` 工具 `search` 在 Bot 与 Harness 中默认开启 `crossSession`（检索 `全局共享 owner ∪ 当前会话/工作区 self ∪ 所有存活 Bot 会话的高熵层（agent:*） ∪ 所有已登记 Harness 工程的高熵层（workspace:*） ∪ sessionDigests L0 摘要与沉淀 SKILL.md ∪ 当前作用域未过期临时层`），返回结果清晰标注来源（如 `跨会话「...」`、`跨工作区「...」`）。
 2. **Coda for Science（一论文一独立库，严格垂直隔离）**：
-   - 每个论文工作区由 `DesktopHost::scienceMemoryStore` 在 `<paperWorkspace>/.coda/science/memories/{memory.db, ephemeral.db}` 打开完全独立的 `MemoryStore` 实例（仅继承全局记忆开关、向量模型与整理模型配置），档案位于 `<paperWorkspace>/.memory/MEMORY.md`（处于 Git 仓库时同样自动写入 `$GIT_DIR/info/exclude`）。
+   - 每个论文工作区由 `DesktopHost::scienceMemoryStore` 在 `<paperWorkspace>/.coda/science/memories/{memory.db, ephemeral.db}` 打开完全独立的 `MemoryStore` 实例（仅继承全局记忆开关、向量模型与整理模型配置），档案与沉淀技能隔离位于 `<paperWorkspace>/.coda/science/memories/MEMORY.md` 与 `.coda/science/memories/skill/`（处于 Git 仓库时自动写入公共 `$GIT_COMMON_DIR/info/exclude`；与 Harness 的 `.memory/` 物理隔离，且 Harness 禁止登记或导入论文工作区档案）。
    - 作用域锁定为单一 `science:workspace` 且强制关闭 `crossSession`：**绝不读取也不写入个人全局记忆库（`owner` / `memory.md`），不同论文工作区之间物理零共享**；单模型研讨（`/api/science/chat/stream`）与异构圆桌（`/api/science/roundtable/start`）自动注入本课题 L0 摘要与 S 级锁定结论，单模型研讨挂载同一内置 `memory` 工具。
 3. **删除 Bot 会话时的遗产收口（合并进单一删除确认弹窗，零双重弹窗）**：
    - 新增预览接口 `GET /api/bot/removePreview?file=<botFile>`（批量删除时支持传 `files` 数组汇总）：统计该会话名下的 **S 级最高熵记忆列表**（用户明确要求记住 + 手动星标）以及 `cd-<uuid>/skill/` 下沉淀的技能包。
@@ -221,7 +221,7 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 
 - 当 `settings.memory.embeddingModelId` 为空、所选模型离线或请求超时（8 秒上限）时：
   - 写入定级的新颖度去重自动改用 FTS5 二字滑窗 BM25 相似度粗筛；
-  - 跨会话检索（含 `sessionDigests`、`.memory/MEMORY.md` 条目、沉淀 `SKILL.md` 与 `ephemeral.db`）全部走 SQLite FTS5 全文索引并叠加档位权重与 $R(t)$ 衰减系数排序；
+  - 跨会话检索中，高熵条目（`memories`）与临时低熵条目（`ephemeralMemories`）走 SQLite FTS5 全文索引并叠加档位权重与 $R(t)$ 衰减系数排序；会话 L0 摘要（`sessionDigests`）与沉淀技能索引（`skillIndex`）当前由 `searchAuxiliary()` 按分词匹配与 Float32 向量余弦召回（后续可按需扩展独立 FTS5 虚表）；
   - 一旦用户在「设置 → 记忆」选定或更换向量模型，后台单飞索引器按优先级依次补齐：`sessionDigests` 与沉淀技能 → `memory.db`（S/A 级） → `ephemeral.db`（未过期 B 级）。
 
 ---

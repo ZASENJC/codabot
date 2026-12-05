@@ -143,7 +143,7 @@ impl MemoryContext {
                 .expect("内置的记忆工具声明必须是有效 JSON");
         if self.isolated {
             desc["description"] = Value::String(
-                "读写本论文工作区专属的分层记忆（仅垂直存在于当前论文工作区，不与个人记忆库或其他论文工作区共享）。优先用 search/add/update/invalidate 维护课题假设、研究规范、核心结论（durable/explicit）与阶段进展（ephemeral）；read/save 读写本工作区 .memory/MEMORY.md 档案。"
+                "读写本论文工作区专属的分层记忆（仅垂直存在于当前论文工作区，不与个人记忆库或其他论文工作区共享）。优先用 search/add/update/invalidate 维护课题假设、研究规范、核心结论（durable/explicit）与阶段进展（ephemeral）；read/save 读写本工作区 .coda/science/memories/MEMORY.md 档案。"
                     .to_owned(),
             );
         }
@@ -247,6 +247,12 @@ impl MemoryStore {
             }
             _ => {
                 let needsIndex = !matches!(args.action, Action::Invalidate);
+                if let Some(ref target) = context.archiveTarget {
+                    if target.requiresWorkspaceLease() {
+                        target.assertWriteLease()?;
+                    }
+                    let _ = self.reconcileTargetIfPresent(target);
+                }
                 let probeVec = if matches!(args.action, Action::Add)
                     && args.tier != Some(TierArg::Ephemeral)
                     && let Some(content) = args.content.as_deref().map(jsTrim).filter(|s| !s.is_empty())

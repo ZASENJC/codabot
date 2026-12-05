@@ -1,4 +1,7 @@
-use super::archive::{ArchiveTarget, ensureGitExclude, listTargetSkillsFromDisk};
+use super::archive::{
+    ArchiveTarget, ensureGitExclude, hexHash, listTargetSkillsFromDisk, openArchiveLocked,
+    readArchiveDiskBytes, verifyAndRenderArchiveInTx,
+};
 use super::store::{self, HighTierMeta};
 use super::*;
 use crate::{
@@ -10,8 +13,9 @@ use crate::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use coda_core::{
+    lease::Leases,
     model::DeviceAccess,
-    storage::{ScopedFiles, WriteMode},
+    storage::{ScopedFiles, StorageError, WriteMode},
 };
 use coda_kernel::embedded::{
     Block, BoxFuture, CancellationToken, Content, Message, ModelRequest, ModelSettings,
@@ -237,6 +241,7 @@ async fn resolveConsolidationModelId(
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn runLlmConsolidation(
     host: &DesktopHost,
     manifestDir: &Path,
@@ -245,14 +250,17 @@ async fn runLlmConsolidation(
     target: &ArchiveTarget,
     prevAbstract: &str,
     entries: &[MemoryEntry],
+    cancel: CancellationToken,
 ) -> Option<LlmConsolidationOutput> {
+    if cancel.is_cancelled() {
+        return None;
+    }
     let authority = host.model()?;
     let inputs: Arc<dyn ModelInputs> = Arc::new(ConsolidationModelInputs {
         home: manifestDir.to_path_buf(),
         modelId: modelId.to_owned(),
         localOwner,
     });
-    let cancel = CancellationToken::new();
     let bound = tokio::time::timeout(
         Duration::from_secs(20),
         authority.open(inputs, &manifestDir.to_string_lossy(), &cancel),
@@ -343,6 +351,54 @@ async fn runLlmConsolidation(
     serde_json::from_str::<LlmConsolidationOutput>(&stripped[start..=end]).ok()
 }
 
+fn isUnmodifiedGeneratedSop(content: &str) -> bool {
+    let Some(rest) = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
+    else {
+        return false;
+    };
+    let Some((fm, bodyRaw)) = rest
+        .split_once("\n---\n")
+        .or_else(|| rest.split_once("\r\n---\r\n"))
+    else {
+        return false;
+    };
+    let mut isGenerated = false;
+    let mut recordedSha = None;
+    for line in fm.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("generatedBy:") {
+            isGenerated = v.trim().trim_matches('"') == "codaConsolidator";
+        } else if let Some(v) = t.strip_prefix("generatedBodySha:") {
+            recordedSha = Some(v.trim().trim_matches('"').to_owned());
+        }
+    }
+    let Some(expectedSha) = recordedSha else {
+        return false;
+    };
+    isGenerated && hexHash(bodyRaw.trim().as_bytes()) == expectedSha
+}
+
+fn openSkillScoped(target: &ArchiveTarget) -> MemoryResult<ScopedFiles> {
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+        if let Some(ref client) = target.leaseClient {
+            let canonRoot = coda_core::path::canonicalizePath(&target.rootDir)?;
+            return Leases::open(&canonRoot, client)?
+                .scope("")
+                .map_err(|err| match err {
+                    StorageError::Lost | StorageError::Held => MemoryError::new(
+                        409,
+                        "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目",
+                    ),
+                    other => other.into(),
+                });
+        }
+    }
+    ScopedFiles::openUnleased(&target.rootDir).map_err(Into::into)
+}
+
 fn maybeWriteTargetSopSkill(
     target: &ArchiveTarget,
     draft: &LlmSkillDraft,
@@ -360,34 +416,59 @@ fn maybeWriteTargetSopSkill(
     if !validSlug || desc.is_empty() || body.chars().count() < 40 || body.chars().count() > 8000 {
         return Ok(false);
     }
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
     let existing = listTargetSkillsFromDisk(target)?;
-    if existing.len() >= 5 && !existing.iter().any(|s| s.slug == slug) {
+    let scoped = openSkillScoped(target)?;
+    let mut chosenSlug = slug.to_owned();
+    let mut overwritePrevHash: Option<[u8; 32]> = None;
+
+    let initialPath = format!("{skillBase}/{chosenSlug}/SKILL.md");
+    if let Ok(prevBytes) = scoped.read(&initialPath, 256 * 1024) {
+        let prevText = String::from_utf8_lossy(&prevBytes);
+        if isUnmodifiedGeneratedSop(&prevText) {
+            let mut h = [0u8; 32];
+            h.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, &prevBytes).as_ref());
+            overwritePrevHash = Some(h);
+        } else {
+            // 已有同名手写或用户修改过的技能，改用新名称避免覆盖。
+            let mut foundAlt = None;
+            for n in 2..=9u8 {
+                let candidate = format!("{slug}Auto{n}");
+                if scoped.stat(&format!("{skillBase}/{candidate}/SKILL.md")).is_err() {
+                    foundAlt = Some(candidate);
+                    break;
+                }
+            }
+            let Some(alt) = foundAlt else {
+                return Ok(false);
+            };
+            chosenSlug = alt;
+        }
+    }
+    if existing.len() >= 5 && overwritePrevHash.is_none() {
         return Ok(false);
     }
     if target.autoGitExclude {
         ensureGitExclude(&target.rootDir, target.isScience);
     }
-    let scoped = ScopedFiles::openUnleased(&target.rootDir)?;
-    let skillDir = format!("{skillBase}/{slug}");
+    let skillDir = format!("{skillBase}/{chosenSlug}");
     let relPath = format!("{skillDir}/SKILL.md");
     if !scoped.directoryExists(&skillDir)? {
         scoped.mkdir(&skillDir, true)?;
     }
+    let bodySha = hexHash(body.as_bytes());
     let md = format!(
-        "---\nname: {slug}\ndescription: {}\n---\n\n{body}\n",
+        "---\nname: {chosenSlug}\ndescription: {}\ngeneratedBy: codaConsolidator\ngeneratedBodySha: {bodySha}\n---\n\n{body}\n",
         serde_json::to_string(&desc).unwrap_or_else(|_| format!("\"{desc}\""))
     );
-    let mode = if scoped.stat(&relPath).is_ok() {
+    let mode = if overwritePrevHash.is_some() {
         WriteMode::Atomic
     } else {
         WriteMode::Exclusive
     };
-    let prevHash = scoped.read(&relPath, 256 * 1024).ok().map(|b| {
-        let mut h = [0u8; 32];
-        h.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, &b).as_ref());
-        h
-    });
-    let _ = scoped.write(&relPath, md.as_bytes(), mode, prevHash.as_ref());
+    let _ = scoped.write(&relPath, md.as_bytes(), mode, overwritePrevHash.as_ref());
     Ok(true)
 }
 
@@ -519,18 +600,54 @@ impl MemoryStore {
 
         Ok(targets)
     }
+}
+
+struct EntrySnapshot {
+    content: String,
+    tier: String,
+    why: Option<String>,
+    updatedAt: String,
+}
+
+struct ConsolidationSnapshot {
+    disableOrClearGeneration: u64,
+    clearEpoch: u64,
+    entriesById: std::collections::HashMap<String, EntrySnapshot>,
+}
+
+fn targetStillExistsOnDisk(target: &ArchiveTarget, botHome: Option<&Path>) -> bool {
+    if let Some(botFile) = target.scope.strip_prefix("agent:") {
+        let Some(home) = botHome else {
+            return false;
+        };
+        return home.join(".agent").join("sessions").join(botFile).is_file();
+    }
+    target.rootDir.is_dir()
+}
+
+impl MemoryStore {
+    fn matchesConsolidationSnapshot(&self, snapshot: &ConsolidationSnapshot) -> bool {
+        let Ok(state) = self.lock() else {
+            return false;
+        };
+        if !state.settings.enabled
+            || state.settings.disableOrClearGeneration != snapshot.disableOrClearGeneration
+        {
+            return false;
+        }
+        let Ok(db) = state.db() else {
+            return false;
+        };
+        store::readClearEpoch(db).ok() == Some(snapshot.clearEpoch)
+    }
 
     fn applyConsolidationResult(
         &self,
         target: &ArchiveTarget,
-        shownEntries: &[MemoryEntry],
+        snapshot: &ConsolidationSnapshot,
         llmOut: Option<&LlmConsolidationOutput>,
-    ) -> MemoryResult<()> {
-        let shownTiers: std::collections::HashMap<&str, &str> = shownEntries
-            .iter()
-            .map(|e| (e.id.as_str(), e.tier.as_str()))
-            .collect();
-
+        botHome: Option<&Path>,
+    ) -> MemoryResult<bool> {
         let storedLabel = if target.digestKey.starts_with("workspace:")
             && !target.displayName.is_empty()
             && !target.displayName.starts_with("工程「")
@@ -540,9 +657,29 @@ impl MemoryStore {
             target.displayName.clone()
         };
 
+        if !targetStillExistsOnDisk(target, botHome) {
+            return Ok(false);
+        }
+        let (_guard, scoped) = openArchiveLocked(target, true)?;
+        let prevBytes = readArchiveDiskBytes(&scoped, &target.archiveRelPath)?;
+
         let mut state = self.lock()?;
+        if !state.settings.enabled
+            || state.settings.disableOrClearGeneration != snapshot.disableOrClearGeneration
+        {
+            return Ok(false);
+        }
         let db = state.db.as_mut().ok_or_else(closed)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if store::readClearEpoch(&tx)? != snapshot.clearEpoch {
+            return Ok(false);
+        }
+        if !targetStillExistsOnDisk(target, botHome) {
+            return Ok(false);
+        }
+        if target.requiresWorkspaceLease() {
+            target.assertWriteLease()?;
+        }
 
         if let Some(out) = llmOut {
             let scopeVec = vec![target.scope.clone()];
@@ -550,9 +687,27 @@ impl MemoryStore {
                 let Some(id) = op["id"].as_str().map(jsTrim) else {
                     continue;
                 };
-                let Some(&origTier) = shownTiers.get(id) else {
+                let Some(orig) = snapshot.entriesById.get(id) else {
                     continue;
                 };
+                // 逐条复核当前库中正文、层级、依据与更新时间：等待模型期间用户编辑或提拔为 S 级的条目绝不覆盖或失效。
+                let live: Option<(String, String, Option<String>, String)> = tx
+                    .query_row(
+                        "select content, tier, why, updatedAt from memories where id = ? and scope = ? and invalidAt is null",
+                        params![id, &target.scope],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let Some((liveContent, liveTier, liveWhy, liveUpdatedAt)) = live else {
+                    continue;
+                };
+                if liveContent != orig.content
+                    || liveTier != orig.tier
+                    || liveWhy != orig.why
+                    || liveUpdatedAt != orig.updatedAt
+                {
+                    continue;
+                }
                 match op["op"].as_str() {
                     Some("update") => {
                         if let Some(content) = op["content"]
@@ -575,7 +730,7 @@ impl MemoryStore {
                             );
                         }
                     }
-                    Some("invalidate") if origTier != "S" => {
+                    Some("invalidate") if liveTier != "S" => {
                         let reason = op["reason"]
                             .as_str()
                             .map(jsTrim)
@@ -608,19 +763,30 @@ impl MemoryStore {
             "insert into sessionDigests (botFile, botName, l0Abstract, dirtySince, consolidatedAt, embedding, embeddingModel) values (?, ?, ?, null, ?, null, null) on conflict(botFile) do update set botName = case when excluded.botName != '' then excluded.botName else sessionDigests.botName end, l0Abstract = excluded.l0Abstract, dirtySince = null, consolidatedAt = excluded.consolidatedAt, embedding = case when sessionDigests.l0Abstract != excluded.l0Abstract then null else sessionDigests.embedding end, embeddingModel = case when sessionDigests.l0Abstract != excluded.l0Abstract then null else sessionDigests.embeddingModel end",
             params![target.digestKey, storedLabel, clippedL0, nowIso],
         )?;
+        let _ = verifyAndRenderArchiveInTx(&tx, &scoped, target, prevBytes.as_deref(), false)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn consolidateSingleTarget(
     host: &DesktopHost,
     store: &Arc<MemoryStore>,
     manifestDir: &Path,
     target: &ArchiveTarget,
+    botHome: Option<&Path>,
     modelId: Option<&str>,
     localOwner: bool,
-) -> MemoryResult<()> {
+    cancel: &CancellationToken,
+) -> MemoryResult<bool> {
+    if cancel.is_cancelled() || !targetStillExistsOnDisk(target, botHome) {
+        return Ok(false);
+    }
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
+
     let diskExists = ScopedFiles::openUnleased(&target.rootDir)
         .ok()
         .is_some_and(|sc| sc.stat(&target.archiveRelPath).is_ok());
@@ -628,10 +794,13 @@ async fn consolidateSingleTarget(
         store.reconcileTargetArchive(target)?;
     }
 
-    let (prevAbstract, entries) = {
+    let (prevAbstract, entries, snapshot) = {
         let state = store.lock()?;
-        let prev: String = state
-            .db()?
+        if !state.settings.enabled {
+            return Ok(false);
+        }
+        let db = state.db()?;
+        let prev: String = db
             .query_row(
                 "select l0Abstract from sessionDigests where botFile = ?",
                 [&target.digestKey],
@@ -639,8 +808,27 @@ async fn consolidateSingleTarget(
             )
             .optional()?
             .unwrap_or_default();
-        let rows = MemoryStore::listScopeActive(state.db()?, &target.scope)?;
-        (prev, rows)
+        let rows = MemoryStore::listScopeActive(db, &target.scope)?;
+        let entriesById = rows
+            .iter()
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    EntrySnapshot {
+                        content: e.content.clone(),
+                        tier: e.tier.clone(),
+                        why: e.why.clone(),
+                        updatedAt: e.updatedAt.clone(),
+                    },
+                )
+            })
+            .collect();
+        let snap = ConsolidationSnapshot {
+            disableOrClearGeneration: state.settings.disableOrClearGeneration,
+            clearEpoch: store::readClearEpoch(db)?,
+            entriesById,
+        };
+        (prev, rows, snap)
     };
 
     let llmOut = if !entries.is_empty()
@@ -654,27 +842,43 @@ async fn consolidateSingleTarget(
             target,
             &prevAbstract,
             &entries,
+            cancel.clone(),
         )
         .await
     } else {
         None
     };
 
-    if let Some(ref out) = llmOut
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+
+    let applied = store.applyConsolidationResult(target, &snapshot, llmOut.as_ref(), botHome)?;
+    if !applied {
+        return Ok(false);
+    }
+
+    if !cancel.is_cancelled()
+        && targetStillExistsOnDisk(target, botHome)
+        && store.matchesConsolidationSnapshot(&snapshot)
+        && let Some(ref out) = llmOut
         && let Some(ref skillDraft) = out.skill
     {
         let _ = maybeWriteTargetSopSkill(target, skillDraft);
     }
 
-    store.applyConsolidationResult(target, &entries, llmOut.as_ref())?;
-    let _ = store.exportTargetArchive(target);
-    let _ = store.syncSkillIndexForTarget(target);
-    Ok(())
+    if !cancel.is_cancelled() && targetStillExistsOnDisk(target, botHome) {
+        let _ = store.syncSkillIndexForTarget(target);
+    }
+    Ok(true)
 }
 
-/// 由 `BotScheduler` 后台时钟调用：仅当记忆开启、非手动模式、无活跃对话且已满设定周期时静默执行。
-pub async fn tickIfDue(host: &Arc<DesktopHost>, startedAt: Instant) {
-    if isConsolidating() || host.hasAnyActiveRuns() || startedAt.elapsed() < Duration::from_secs(120)
+/// 由 `BotScheduler` 独立后台单飞任务调用：仅当记忆开启、非手动模式、无活跃对话且已满设定周期时静默执行。
+pub async fn tickIfDue(host: &Arc<DesktopHost>, startedAt: Instant, cancel: CancellationToken) {
+    if cancel.is_cancelled()
+        || isConsolidating()
+        || host.hasAnyActiveRuns()
+        || startedAt.elapsed() < Duration::from_secs(120)
     {
         return;
     }
@@ -701,7 +905,7 @@ pub async fn tickIfDue(host: &Arc<DesktopHost>, startedAt: Instant) {
     if !due {
         return;
     }
-    let _ = runConsolidation(host.clone(), None, true).await;
+    let _ = runConsolidationWithCancel(host.clone(), None, true, None, cancel).await;
 }
 
 /// 针对单个显式 `ArchiveTarget`（如 Harness 工作区或 Science 独立论文工作区）执行立即整理（共用同一整理引擎）。
@@ -711,6 +915,9 @@ pub async fn runTargetConsolidation(
     target: ArchiveTarget,
     localOwner: bool,
 ) -> MemoryResult<Value> {
+    if target.requiresWorkspaceLease() {
+        target.assertWriteLease()?;
+    }
     let Some(_guard) = ConsolidateGuard::acquire() else {
         return Ok(json!({
             "running": true,
@@ -726,6 +933,7 @@ pub async fn runTargetConsolidation(
     let modelId =
         resolveConsolidationModelId(&host, config.consolidationModel.as_deref(), localOwner).await?;
     let manifestDir = target.rootDir.clone();
+    let cancel = CancellationToken::new();
 
     let mut lastError: Option<String> = None;
     let mut consolidatedSessions = 0usize;
@@ -734,18 +942,21 @@ pub async fn runTargetConsolidation(
         &store,
         &manifestDir,
         &target,
+        None,
         modelId.as_deref(),
         localOwner,
+        &cancel,
     )
     .await
     {
-        Ok(()) => consolidatedSessions = 1,
+        Ok(true) => consolidatedSessions = 1,
+        Ok(false) => {}
         Err(err) => lastError = Some(err.message),
     }
 
     let prunedCount = store.pruneExpiredEphemeral()?;
     if let Some(authority) = host.model() {
-        authority.spawnIndexMemories(store.clone());
+        authority.spawnIndexMemories(store.clone(), localOwner);
     }
 
     let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -774,6 +985,24 @@ pub async fn runConsolidation(
     host: Arc<DesktopHost>,
     targetBotFile: Option<String>,
     localOwner: bool,
+    leaseClient: Option<String>,
+) -> MemoryResult<Value> {
+    runConsolidationWithCancel(
+        host,
+        targetBotFile,
+        localOwner,
+        leaseClient,
+        CancellationToken::new(),
+    )
+    .await
+}
+
+async fn runConsolidationWithCancel(
+    host: Arc<DesktopHost>,
+    targetBotFile: Option<String>,
+    localOwner: bool,
+    leaseClient: Option<String>,
+    cancel: CancellationToken,
 ) -> MemoryResult<Value> {
     let Some(_guard) = ConsolidateGuard::acquire() else {
         return Ok(json!({
@@ -827,7 +1056,9 @@ pub async fn runConsolidation(
             let Some(wsTarget) = store.resolveWorkspaceArchiveTarget(onlyFile) else {
                 return Err(MemoryError::new(404, "指定的工作区未登记或目录不存在"));
             };
-            vec![wsTarget]
+            let leased = wsTarget.withLease(leaseClient.clone());
+            leased.assertWriteLease()?;
+            vec![leased]
         } else {
             let Some((_, name)) = allBots.iter().find(|(f, _)| f == onlyFile) else {
                 return Err(MemoryError::new(404, "指定的会话不存在"));
@@ -835,7 +1066,17 @@ pub async fn runConsolidation(
             vec![ArchiveTarget::botSession(&botHome, onlyFile, name)]
         }
     } else {
-        store.collectDirtyTargets(&botHome, &allBots)?
+        store
+            .collectDirtyTargets(&botHome, &allBots)?
+            .into_iter()
+            .map(|t| {
+                if t.requiresWorkspaceLease() {
+                    t.withLease(leaseClient.clone())
+                } else {
+                    t
+                }
+            })
+            .collect()
     };
 
     let modelId =
@@ -845,9 +1086,19 @@ pub async fn runConsolidation(
     let mut lastError: Option<String> = None;
 
     for target in targets {
+        if cancel.is_cancelled() {
+            break;
+        }
         if let Some(botFile) = target.scope.strip_prefix("agent:")
             && host.hasActiveBotThreads(&botHome, botFile)
         {
+            continue;
+        }
+        if targetBotFile.is_none()
+            && target.requiresWorkspaceLease()
+            && target.assertWriteLease().is_err()
+        {
+            // 全局整理遇到被其他客户端占用的工程时自动跳过，不中断其他目标。
             continue;
         }
         let manifestDir = if target.digestKey.starts_with("workspace:") {
@@ -860,12 +1111,15 @@ pub async fn runConsolidation(
             &store,
             manifestDir,
             &target,
+            Some(&botHome),
             modelId.as_deref(),
             localOwner,
+            &cancel,
         )
         .await
         {
-            Ok(()) => consolidatedSessions += 1,
+            Ok(true) => consolidatedSessions += 1,
+            Ok(false) => {}
             Err(err) => lastError = Some(err.message),
         }
     }
@@ -873,7 +1127,7 @@ pub async fn runConsolidation(
     let prunedCount = store.pruneExpiredEphemeral()?;
 
     if let Some(authority) = host.model() {
-        authority.spawnIndexMemories(store.clone());
+        authority.spawnIndexMemories(store.clone(), localOwner);
     }
 
     let nowIso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);

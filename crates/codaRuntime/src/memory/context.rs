@@ -173,6 +173,14 @@ impl MemoryContext {
         }
     }
 
+    /// 为绑定的工作区记忆档案附加当前请求租约，确保对话内 `memory` 工具写入同步校验 `Leases::assertWrite`。
+    pub fn withLease(mut self, leaseClient: Option<String>) -> Self {
+        if let Some(ref mut target) = self.archiveTarget {
+            target.leaseClient = leaseClient;
+        }
+        self
+    }
+
     pub fn withBotHome(mut self, botHome: &Path, botFile: &str, botName: &str, isGroup: bool) -> Self {
         self.sharedArchiveTarget = Some(ArchiveTarget::sharedOwner(botHome));
         if !isGroup {

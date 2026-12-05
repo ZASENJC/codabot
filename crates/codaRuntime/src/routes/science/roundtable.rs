@@ -914,9 +914,14 @@ pub(super) async fn start(
         let memBlock = if isOwner {
             let dirForMem = dir.clone();
             let hostClone = hostForSciMem.clone();
+            let leaseForMem = leaseOwned.clone();
             tokio::task::spawn_blocking(move || {
-                super::chat::prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem)
-                    .map(|(_, _, b)| b)
+                super::chat::prepareScienceWorkspaceMemorySync(
+                    &hostClone,
+                    &dirForMem,
+                    leaseForMem.as_deref(),
+                )
+                .map(|(_, _, b)| b)
             })
             .await
             .ok()

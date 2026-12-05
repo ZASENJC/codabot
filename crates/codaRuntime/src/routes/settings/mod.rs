@@ -24,7 +24,7 @@ use crate::{
     tools::trimJs,
     turn::TurnError,
 };
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
@@ -89,13 +89,23 @@ pub(super) fn storeFail(error: StoreError) -> Fail {
     .into()
 }
 
+fn extractLease(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-coda-lease")
+        .and_then(|v| v.to_str().ok())
+        .map(trimJs)
+        .filter(|s| !s.is_empty())
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
     caller: &Caller,
+    headers: &HeaderMap,
     locale: &dyn LocaleService,
     input: &Map<String, Value>,
 ) -> Reply {
+    let lease = extractLease(headers);
     match op {
         Op::Get => getSettings(control, caller).await,
         Op::Save => saveSettings(control, caller, locale, input).await,
@@ -104,18 +114,18 @@ pub(super) async fn handle(
         Op::PersonalizationGet => personalization::get(control, caller, locale, input).await,
         Op::PersonalizationSave => personalization::save(control, caller, locale, input).await,
         Op::PersonalizationClearMemories => {
-            personalization::clearMemories(control, caller, locale, input).await
+            personalization::clearMemories(control, caller, lease, locale, input).await
         }
         Op::PersonalizationEmbeddingModels => {
             personalization::embeddingModels(control, caller).await
         }
         Op::MemoryStatus => memory::status(control, caller).await,
-        Op::MemoryArchiveGet => memory::archiveGet(control, caller, input).await,
-        Op::MemoryArchiveSave => memory::archiveSave(control, caller, input).await,
-        Op::MemorySkillCopy => memory::skillCopy(control, caller, input).await,
-        Op::MemoryConsolidate => memory::consolidate(control, caller, input).await,
+        Op::MemoryArchiveGet => memory::archiveGet(control, caller, lease, input).await,
+        Op::MemoryArchiveSave => memory::archiveSave(control, caller, lease, input).await,
+        Op::MemorySkillCopy => memory::skillCopy(control, caller, lease, input).await,
+        Op::MemoryConsolidate => memory::consolidate(control, caller, lease, input).await,
         Op::MemoryEntries => memory::entries(control, caller, input).await,
-        Op::MemoryPromote => memory::promote(control, caller, input).await,
+        Op::MemoryPromote => memory::promote(control, caller, lease, input).await,
         Op::AudioTranscriptionConfig => {
             audioTranscriptionConfig(control, caller, locale, input).await
         }
@@ -300,9 +310,10 @@ async fn saveSettings(
     }
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        let allowLocalCustom = caller.allowLocalCustom();
+        model.spawnIndexMemories(control.memory.clone(), allowLocalCustom);
         for st in scienceStores {
-            model.spawnIndexMemories(st);
+            model.spawnIndexMemories(st, allowLocalCustom);
         }
     }
 

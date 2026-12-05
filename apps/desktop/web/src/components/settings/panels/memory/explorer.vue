@@ -199,6 +199,7 @@ import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segme
 import statusTag from "@/components/ui/statusTag.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
+import { clientId } from "@/lib/projectLease";
 
 type ViewMode = "high" | "sessions" | "ephemeral";
 type HighMemoryRow = {
@@ -232,7 +233,9 @@ type SessionDigestRow = {
 };
 
 const props = defineProps<{ visible?: boolean }>();
-const headers = { "x-coda-workspace": "1" };
+function requestHeaders() {
+  return { "x-coda-workspace": "1", "x-coda-lease": clientId() };
+}
 const viewOptions: SegmentedRadioOption<ViewMode>[] = [
   { value: "high", label: "高熵长期记忆" },
   { value: "sessions", label: "会话与工作区档案" },
@@ -314,7 +317,7 @@ async function loadEntries() {
         ...(searchQuery.value.trim() ? { query: searchQuery.value.trim() } : {}),
         limit: 100,
       },
-      headers,
+      headers: requestHeaders(),
     });
     if (activeView.value === "sessions") {
       sessionItems.value = data.data.items as SessionDigestRow[];
@@ -337,7 +340,7 @@ async function promoteEntry(id: string, targetTier: "S" | "A") {
     await axios.post(
       "/api/settings/memory/promote",
       { action: "promote", id, tier: targetTier },
-      { headers },
+      { headers: requestHeaders() },
     );
     toast.success(targetTier === "S" ? "已设为 S 级核心锁定记忆" : "已转为普通 A 级长期记忆");
     await loadEntries();
@@ -369,7 +372,7 @@ async function submitEdit() {
         content: editDialog.content.trim(),
         ...(editDialog.why.trim() ? { why: editDialog.why.trim() } : {}),
       },
-      { headers },
+      { headers: requestHeaders() },
     );
     editDialog.visible = false;
     toast.success("记忆条目已更新");
@@ -385,7 +388,7 @@ async function removeEntry(id: string) {
   if (actingId.value) return;
   actingId.value = id;
   try {
-    await axios.post("/api/settings/memory/promote", { action: "delete", id }, { headers });
+    await axios.post("/api/settings/memory/promote", { action: "delete", id }, { headers: requestHeaders() });
     await loadEntries();
   } catch (err) {
     toast.error(extractError(err));
@@ -401,7 +404,7 @@ async function clearAllMemories() {
     const { data: docRes } = await axios.get<{
       code: number;
       data: { content: string; revision: string; entries?: number };
-    }>("/api/settings/personalization/get", { params: { document: "memory" }, headers });
+    }>("/api/settings/personalization/get", { params: { document: "memory" }, headers: requestHeaders() });
     if (!docRes.data.content.trim() && !(docRes.data.entries ?? 0)) {
       toast.info("当前没有本地记忆需要清空");
       return;
@@ -418,7 +421,7 @@ async function clearAllMemories() {
     await axios.post(
       "/api/settings/personalization/clearMemories",
       { revision: docRes.data.revision },
-      { headers },
+      { headers: requestHeaders() },
     );
     toast.success("全部本地记忆已清空");
     await loadEntries();

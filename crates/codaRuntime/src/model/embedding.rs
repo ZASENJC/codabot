@@ -301,8 +301,13 @@ impl ModelAuthority {
     }
 
     /// 单飞后台补齐记忆向量（同时支持账号网关向量模型与本机离线自定义供应商向量模型）。
-    /// 直接复用 `MemoryStore` 自身的单飞与退避状态；失败时输出不含凭据的诊断日志。
-    pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>) {
+    /// `allowLocalCustom` 必须取自真实请求来源：接力或远端配对请求触发时跳过本机离线自定义向量供应商。
+    pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>, allowLocalCustom: bool) {
+        if !allowLocalCustom
+            && matches!(store.embeddingModel(), Ok(Some(ref id)) if id.starts_with("custom:"))
+        {
+            return;
+        }
         let modelId = match store.prepareBackgroundIndex() {
             Ok(Some(id)) => id,
             Ok(None) => return,
@@ -311,9 +316,12 @@ impl ModelAuthority {
                 return;
             }
         };
+        if modelId.starts_with("custom:") && !allowLocalCustom {
+            return;
+        }
         let authority = self.clone();
         tokio::spawn(async move {
-            if let Some(embedder) = authority.backgroundEmbedder(&modelId, true).await
+            if let Some(embedder) = authority.backgroundEmbedder(&modelId, allowLocalCustom).await
                 && let Err(err) = store.indexMemories(embedder)
             {
                 eprintln!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);

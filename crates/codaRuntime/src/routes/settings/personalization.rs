@@ -297,6 +297,7 @@ pub(super) async fn save(
 pub(super) async fn clearMemories(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     locale: &dyn LocaleService,
     input: &Map<String, Value>,
 ) -> Reply {
@@ -321,8 +322,10 @@ pub(super) async fn clearMemories(
         }
     };
     let memory = control.memory.clone();
+    let botsRoot = control.bots.clone();
+    let leaseOwned = lease.map(str::to_owned);
     let entries = tokio::task::spawn_blocking(move || -> Result<usize, MemoryError> {
-        memory.clearMemories()?;
+        memory.clearAllMemoriesAndArchives(Some(&botsRoot), leaseOwned.as_deref())?;
         memory.countMemories()
     })
     .await
@@ -347,9 +350,9 @@ pub(super) async fn clearMemories(
 
 pub(super) async fn embeddingModels(control: &Control, caller: &Caller) -> Reply {
     guard::appRequest(caller)?;
-    // 顺带触发原生单飞后台向量补齐（不阻塞响应）。
+    // 顺带触发原生单飞后台向量补齐（不阻塞响应；接力请求不触发本机离线自定义向量供应商）。
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
     }
 
     let relayOnly = matches!(caller.source, RequestSource::Relay(_));

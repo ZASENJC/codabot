@@ -176,6 +176,7 @@ import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import { clientId } from "@/lib/projectLease";
 
 type ModelItem = { modelId: string; label: string; providerLabel: string };
 type MemoryStatusPayload = {
@@ -208,7 +209,9 @@ type MemoryStatusPayload = {
 
 const props = defineProps<{ visible?: boolean }>();
 const maxPinnedLength = 20000;
-const headers = { "x-coda-workspace": "1" };
+function requestHeaders() {
+  return { "x-coda-workspace": "1", "x-coda-lease": clientId() };
+}
 const conflictMessage = msg`文件已被其他操作修改。当前草稿已保留，请先复制需要保留的内容，再重新加载最新版本。`;
 
 const intervalOptions = [
@@ -358,7 +361,7 @@ async function loadStatus() {
   try {
     const { data } = await axios.get<{ code: number; data: MemoryStatusPayload }>(
       "/api/settings/memory/status",
-      { headers },
+      { headers: requestHeaders() },
     );
     Object.assign(statusData, data.data);
     if (!data.data.embeddingStats) delete statusData.embeddingStats;
@@ -382,12 +385,14 @@ async function updateMemoryPref(patch: Record<string, unknown>, key: string) {
       ...(embeddingSelection.value ? { embeddingModelId: embeddingSelection.value } : {}),
       ...patch,
     };
-    if (!nextMemory.consolidationModelId) delete nextMemory.consolidationModelId;
-    if (!nextMemory.embeddingModelId) delete nextMemory.embeddingModelId;
+    const clearConsolidationModel = !String(nextMemory.consolidationModelId ?? "").trim();
+    const clearEmbeddingModel = !String(nextMemory.embeddingModelId ?? "").trim();
+    if (clearConsolidationModel) delete nextMemory.consolidationModelId;
+    if (clearEmbeddingModel) delete nextMemory.embeddingModelId;
 
     const nextPersonalization: Record<string, unknown> = { ...legacyRecord.value };
     nextPersonalization.memoryEnabled = nextMemory.enabled !== false;
-    if (nextMemory.embeddingModelId) {
+    if (!clearEmbeddingModel) {
       nextPersonalization.embeddingModelId = nextMemory.embeddingModelId;
     } else {
       delete nextPersonalization.embeddingModelId;
@@ -401,10 +406,10 @@ async function updateMemoryPref(patch: Record<string, unknown>, key: string) {
         ? (current.personalization as Record<string, unknown>)
         : {};
       const mergedMem: Record<string, unknown> = { ...curMem, ...nextMemory };
-      if (!mergedMem.consolidationModelId) delete mergedMem.consolidationModelId;
-      if (!mergedMem.embeddingModelId) delete mergedMem.embeddingModelId;
+      if (clearConsolidationModel) delete mergedMem.consolidationModelId;
+      if (clearEmbeddingModel) delete mergedMem.embeddingModelId;
       const mergedPers: Record<string, unknown> = { ...curPers, ...nextPersonalization };
-      if (!mergedPers.embeddingModelId) delete mergedPers.embeddingModelId;
+      if (clearEmbeddingModel) delete mergedPers.embeddingModelId;
       return {
         memory: mergedMem,
         personalization: mergedPers,
@@ -424,12 +429,24 @@ async function triggerConsolidate() {
   try {
     const { data } = await axios.post<{
       code: number;
-      data: { consolidatedSessions?: number; promotedCount?: number; prunedCount?: number };
-    }>("/api/settings/memory/consolidate", {}, { headers });
-    const sessions = data.data.consolidatedSessions ?? 0;
-    const promoted = data.data.promotedCount ?? 0;
-    const pruned = data.data.prunedCount ?? 0;
-    toast.success(`整理完成：处理 ${sessions} 个会话，晋升 ${promoted} 条，清理过期 ${pruned} 条`);
+      data: {
+        started?: boolean;
+        consolidatedSessions?: number;
+        promotedCount?: number;
+        prunedCount?: number;
+        status?: { lastError?: string | null };
+      };
+    }>("/api/settings/memory/consolidate", {}, { headers: requestHeaders() });
+    if (data.data.started === false) {
+      toast.info("后台已有记忆整理任务正在运行，请稍后查看结果");
+    } else if (data.data.status?.lastError) {
+      toast.error(data.data.status.lastError);
+    } else {
+      const sessions = data.data.consolidatedSessions ?? 0;
+      const promoted = data.data.promotedCount ?? 0;
+      const pruned = data.data.prunedCount ?? 0;
+      toast.success(`整理完成：处理 ${sessions} 个会话，晋升 ${promoted} 条，清理过期 ${pruned} 条`);
+    }
     await loadStatus();
   } catch (err) {
     toast.error(extractError(err));
@@ -446,7 +463,7 @@ async function loadPinnedDocument(force = false) {
   try {
     const { data } = await axios.get<{ code: number; data: { content: string; revision: string } }>(
       "/api/settings/personalization/get",
-      { params: { document: "memory" }, headers },
+      { params: { document: "memory" }, headers: requestHeaders() },
     );
     pinnedDoc.content = data.data.content;
     pinnedDoc.savedContent = data.data.content;
@@ -468,7 +485,7 @@ async function savePinnedDocument() {
     const { data } = await axios.put<{ code: number; data: { content: string; revision: string } }>(
       "/api/settings/personalization/save",
       { document: "memory", content: pinnedDoc.content, revision: pinnedDoc.revision },
-      { headers },
+      { headers: requestHeaders() },
     );
     pinnedDoc.content = data.data.content;
     pinnedDoc.savedContent = data.data.content;

@@ -104,6 +104,13 @@ pub struct Caller {
     pub language: String,
 }
 
+impl Caller {
+    /// 仅本机客户端主人请求允许触发本机离线自定义供应商；接力与配对设备一律禁用。
+    pub(crate) fn allowLocalCustom(&self) -> bool {
+        matches!(self.source, RequestSource::Local) && self.localClient && self.localOwner
+    }
+}
+
 pub(crate) struct Shared<'a> {
     pub context: &'a Caller,
 }
@@ -1310,7 +1317,7 @@ impl ControlRoutes {
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
             Route::Settings(op) => {
-                settings::handle(op, control, caller, &*self.locale, &input).await
+                settings::handle(op, control, caller, &parts.headers, &*self.locale, &input).await
             }
             Route::MobileLink(op) => {
                 mobileLink::handle(op, control, caller, &parts.headers, &input).await

@@ -579,13 +579,20 @@ fn disableFishPetMarker(dataDir: &Path) {
     }
 }
 
-pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Result<Value, Fail> {
+pub(super) async fn remove(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
     let file = reqBotFile(input, "file")?;
     let retainMemSet: Option<HashSet<String>> = match input.get("retainMemoryIds") {
         None | Some(Value::Null) => None,
         Some(Value::Array(arr)) => {
-            let mut set = HashSet::new();
-            for item in arr.iter().take(500) {
+            if arr.len() > 10_000 {
+                return Err(invalidField("retainMemoryIds"));
+            }
+            let mut set = HashSet::with_capacity(arr.len());
+            for item in arr {
                 let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64) else {
                     return Err(invalidField("retainMemoryIds"));
                 };
@@ -598,8 +605,11 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
     let retainSkillSet: Option<HashSet<String>> = match input.get("retainSkills") {
         None | Some(Value::Null) => None,
         Some(Value::Array(arr)) => {
-            let mut set = HashSet::new();
-            for item in arr.iter().take(50) {
+            if arr.len() > 500 {
+                return Err(invalidField("retainSkills"));
+            }
+            let mut set = HashSet::with_capacity(arr.len());
+            for item in arr {
                 let Some(s) = item
                     .as_str()
                     .map(str::trim)
@@ -626,12 +636,19 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
             if bot["isDefault"].as_bool() == Some(true) {
                 return Err(TurnError::forbidden("默认 Coda 无法删除"));
             }
-            if bot.get("members").is_none() && retainMemSet.is_some() {
-                let _ = memory.reconcileArchiveFromDisk(
-                    &home,
-                    Some(&file),
-                    bot["name"].as_str().unwrap_or("对话"),
-                );
+            if bot.get("members").is_none()
+                && retainMemSet.as_ref().is_some_and(|s| !s.is_empty())
+            {
+                let botName = bot["name"].as_str().unwrap_or("对话");
+                let target = crate::memory::ArchiveTarget::botSession(&home, &file, botName);
+                memory
+                    .reconcileTargetIfPresent(&target)
+                    .map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status).unwrap_or(StatusCode::CONFLICT),
+                            e.message,
+                        )
+                    })?;
             }
             let sessionPath = home.join(".agent").join("sessions").join(&file);
             let sid = bot["storeId"]
@@ -669,19 +686,151 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
                     )
                 })?;
 
+            // 删除前经 ScopedFiles 完整读取并校验所有勾选技能，缺失、符号链接或体积越界一律中止删除。
             let mut pendingSkills: Vec<(String, String)> = Vec::new();
-            if let Some(ref slugs) = retainSkillSet {
-                for slug in slugs {
-                    let skillFile = botDir.join("skill").join(slug).join("SKILL.md");
-                    if let Ok(meta) = fs::symlink_metadata(&skillFile)
-                        && !meta.file_type().is_symlink()
-                        && meta.len() <= 256 * 1024
-                        && let Ok(raw) = fs::read_to_string(&skillFile)
-                    {
-                        pendingSkills.push((slug.clone(), raw));
-                    }
+            if let Some(ref slugs) = retainSkillSet
+                && !slugs.is_empty()
+            {
+                let botScoped = coda_core::storage::ScopedFiles::openUnleased(&botDir)
+                    .map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status()).unwrap_or(StatusCode::CONFLICT),
+                            format!("无法读取会话技能目录，已取消删除：{e}"),
+                        )
+                    })?;
+                let mut sortedSlugs: Vec<&String> = slugs.iter().collect();
+                sortedSlugs.sort();
+                for slug in sortedSlugs {
+                    let relPath = format!("skill/{slug}/SKILL.md");
+                    let bytes = botScoped.read(&relPath, 256 * 1024).map_err(|err| {
+                        TurnError::new(
+                            StatusCode::CONFLICT,
+                            format!("勾选保留的技能「{slug}」不存在、为非法链接或超出大小限制（{}），已取消删除，请刷新后重试", err.code()),
+                        )
+                    })?;
+                    let raw = String::from_utf8(bytes).map_err(|_| {
+                        TurnError::new(
+                            StatusCode::CONFLICT,
+                            format!("勾选保留的技能「{slug}」不是有效 UTF-8 文本，已取消删除"),
+                        )
+                    })?;
+                    pendingSkills.push((slug.clone(), raw));
                 }
             }
+
+            // 删除会话目录前先将全部勾选技能迁移至全局技能库并确认逐一落盘；任一重名无法分配或写入失败即回滚并中止删除。
+            let mut createdSkillDirs: Vec<String> = Vec::new();
+            let rollbackSkills = |scoped: &coda_core::storage::ScopedFiles, dirs: &[String]| {
+                for dirRel in dirs {
+                    let _ = scoped.remove(dirRel, true);
+                }
+            };
+            let globalScopedOpt = if !pendingSkills.is_empty() {
+                let globalScoped = coda_core::storage::ScopedFiles::openUnleased(&dataDir)
+                    .map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                            format!("无法打开全局技能目录，已取消删除：{e}"),
+                        )
+                    })?;
+                let suffix: String = file
+                    .strip_suffix(".jsonl")
+                    .unwrap_or(&file)
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(6)
+                    .collect();
+                for (slug, content) in pendingSkills {
+                    let mut migrated = false;
+                    let mut candidates: Vec<String> = Vec::with_capacity(100);
+                    candidates.push(slug.clone());
+                    candidates.push(format!("{slug}Saved{suffix}"));
+                    for n in 2..=99u32 {
+                        candidates.push(format!("{slug}Saved{suffix}{n}"));
+                    }
+                    for target in candidates {
+                        let destDir = format!("skills/{target}");
+                        let dest = format!("{destDir}/SKILL.md");
+                        if globalScoped.stat(&dest).is_ok() {
+                            continue;
+                        }
+                        let createdDir = !globalScoped.directoryExists(&destDir).unwrap_or(false);
+                        if createdDir
+                            && let Err(e) = globalScoped.mkdir(&destDir, true)
+                        {
+                            rollbackSkills(&globalScoped, &createdSkillDirs);
+                            return Err(TurnError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                format!("迁移保留技能「{slug}」失败，已取消删除：{e}"),
+                            ));
+                        }
+                        let finalText = if target != slug {
+                            crate::memory::rewriteSkillFrontmatterName(&content, &target)
+                        } else {
+                            content.clone()
+                        };
+                        match globalScoped.write(
+                            &dest,
+                            finalText.as_bytes(),
+                            coda_core::storage::WriteMode::Exclusive,
+                            None,
+                        ) {
+                            Ok(()) => {
+                                if createdDir {
+                                    createdSkillDirs.push(destDir);
+                                } else {
+                                    createdSkillDirs.push(dest);
+                                }
+                                migrated = true;
+                                break;
+                            }
+                            Err(e) if e.code() == "EEXIST" => continue,
+                            Err(e) => {
+                                if createdDir {
+                                    let _ = globalScoped.remove(&destDir, true);
+                                }
+                                rollbackSkills(&globalScoped, &createdSkillDirs);
+                                return Err(TurnError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    format!("迁移保留技能「{slug}」失败，已取消删除：{e}"),
+                                ));
+                            }
+                        }
+                    }
+                    if !migrated {
+                        rollbackSkills(&globalScoped, &createdSkillDirs);
+                        return Err(TurnError::new(
+                            StatusCode::CONFLICT,
+                            format!(
+                                "全局技能库中与「{slug}」重名的备用槽位已满，无法自动迁移，请先手动处理后再删除会话"
+                            ),
+                        ));
+                    }
+                }
+                Some(globalScoped)
+            } else {
+                None
+            };
+
+            // 删除会话目录前先校验并复制勾选的核心记忆至全局共享层；任一勾选条目缺失或写库失败均回滚技能并中止删除。
+            let (retainedCount, insertedOwnerIds) = if let Some(ref keepIds) = retainMemSet
+                && !keepIds.is_empty()
+            {
+                match memory.retainBotMemoriesToOwner(&file, keepIds) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        if let Some(ref gs) = globalScopedOpt {
+                            rollbackSkills(gs, &createdSkillDirs);
+                        }
+                        return Err(TurnError::new(
+                            StatusCode::from_u16(err.status).unwrap_or(StatusCode::CONFLICT),
+                            err.message,
+                        ));
+                    }
+                }
+            } else {
+                (0, Vec::new())
+            };
 
             let sessionOwnerId = fs::read_to_string(&sessionPath)
                 .ok()
@@ -693,65 +842,39 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
                 .to_string_lossy()
                 .into_owned();
 
-            removeGroupThreadsSync(&home, &file)?;
-            if let Err(e) = fs::remove_file(&sessionPath)
-                && e.kind() != ErrorKind::NotFound
-            {
-                return Err(TurnError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("删除会话文件失败：{e}"),
-                ));
+            let deleteFilesRes: Result<(), TurnError> = (|| {
+                removeGroupThreadsSync(&home, &file)?;
+                if let Err(e) = fs::remove_file(&sessionPath)
+                    && e.kind() != ErrorKind::NotFound
+                {
+                    return Err(TurnError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("删除会话文件失败：{e}"),
+                    ));
+                }
+                if let Err(e) = fs::remove_dir_all(&botDir)
+                    && e.kind() != ErrorKind::NotFound
+                {
+                    return Err(TurnError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("删除 Coda 专属目录失败：{e}"),
+                    ));
+                }
+                Ok(())
+            })();
+            if let Err(err) = deleteFilesRes {
+                memory.rollbackRetainedOwnerMemories(&insertedOwnerIds);
+                if let Some(ref gs) = globalScopedOpt {
+                    rollbackSkills(gs, &createdSkillDirs);
+                }
+                return Err(err);
             }
-            if let Err(e) = fs::remove_dir_all(&botDir)
-                && e.kind() != ErrorKind::NotFound
-            {
-                return Err(TurnError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("删除 Coda 专属目录失败：{e}"),
-                ));
-            }
-            let (retainedCount, _) = memory
-                .retainAndRemoveBotScopes(&file, retainMemSet.as_ref())
-                .unwrap_or((0, 0));
+
+            let _ = memory.removeBotScopesOnly(&file);
             drop(lock);
 
             if retainedCount > 0 {
                 let _ = memory.exportArchiveToDisk(&home, None, "全局共享");
-            }
-            if !pendingSkills.is_empty()
-                && let Ok(globalScoped) = coda_core::storage::ScopedFiles::openUnleased(&dataDir)
-            {
-                let suffix: String = file
-                    .strip_suffix(".jsonl")
-                    .unwrap_or(&file)
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .take(6)
-                    .collect();
-                for (slug, content) in pendingSkills {
-                    let mut target = slug.clone();
-                    if globalScoped.stat(&format!("skills/{target}/SKILL.md")).is_ok() {
-                        target = format!("{slug}Saved{suffix}");
-                    }
-                    let destDir = format!("skills/{target}");
-                    let dest = format!("{destDir}/SKILL.md");
-                    if globalScoped.stat(&dest).is_err() {
-                        if !globalScoped.directoryExists(&destDir).unwrap_or(false) {
-                            let _ = globalScoped.mkdir(&destDir, true);
-                        }
-                        let finalText = if target != slug {
-                            content.replacen(&format!("name: {slug}"), &format!("name: {target}"), 1)
-                        } else {
-                            content
-                        };
-                        let _ = globalScoped.write(
-                            &dest,
-                            finalText.as_bytes(),
-                            coda_core::storage::WriteMode::Exclusive,
-                            None,
-                        );
-                    }
-                }
             }
 
             let (hasRemainingFish, _) = store.updateAndPruneAvatars(|_, _, registry| {
@@ -773,7 +896,7 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
     if retainedMemories > 0
         && let Some(ref model) = control.model
     {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

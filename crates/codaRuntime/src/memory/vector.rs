@@ -229,31 +229,31 @@ impl MemoryStore {
         let writeRes = (|| -> MemoryResult<()> {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let ephTx = ephDb.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for ((target, id, _), vector) in rows.iter().zip(vectors) {
+            for ((target, id, text), vector) in rows.iter().zip(vectors) {
                 let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_ne_bytes()).collect();
                 match target {
                     PendingTarget::Digest => {
                         tx.execute(
-                            "update sessionDigests set embedding = ?, embeddingModel = ? where botFile = ?",
-                            params![bytes, model, id],
+                            "update sessionDigests set embedding = ?, embeddingModel = ? where botFile = ? and l0Abstract = ?",
+                            params![bytes, model, id, text],
                         )?;
                     }
                     PendingTarget::Skill => {
                         tx.execute(
-                            "update skillIndex set embedding = ?, embeddingModel = ? where id = ?",
-                            params![bytes, model, id],
+                            "update skillIndex set embedding = ?, embeddingModel = ? where id = ? and (skillName || char(10) || abstractText) = ?",
+                            params![bytes, model, id, text],
                         )?;
                     }
                     PendingTarget::High => {
                         tx.execute(
-                            "update memories set embedding = ?, embeddingModel = ? where id = ? and invalidAt is null",
-                            params![bytes, model, id],
+                            "update memories set embedding = ?, embeddingModel = ? where id = ? and invalidAt is null and content = ?",
+                            params![bytes, model, id, text],
                         )?;
                     }
                     PendingTarget::Ephemeral => {
                         ephTx.execute(
-                            "update ephemeralMemories set embedding = ?, embeddingModel = ? where id = ?",
-                            params![bytes, model, id],
+                            "update ephemeralMemories set embedding = ?, embeddingModel = ? where id = ? and content = ?",
+                            params![bytes, model, id, text],
                         )?;
                     }
                 }

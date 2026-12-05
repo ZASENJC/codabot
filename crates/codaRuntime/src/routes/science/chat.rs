@@ -220,6 +220,7 @@ fn buildWorkspaceScienceTools(
 pub(super) fn prepareScienceWorkspaceMemorySync(
     host: &crate::desktop::DesktopHost,
     dir: &std::path::Path,
+    leaseClient: Option<&str>,
 ) -> Option<(
     Arc<crate::memory::MemoryStore>,
     crate::memory::MemoryContext,
@@ -232,9 +233,12 @@ pub(super) fn prepareScienceWorkspaceMemorySync(
     }
     let store = host.scienceMemoryStore(dir).ok()?;
     let wsName = crate::routes::settings::readWorkspaceDisplayName(dir);
-    let target = crate::memory::ArchiveTarget::scienceWorkspace(dir, &wsName);
+    let leaseOwned = leaseClient.map(str::to_owned);
+    let target =
+        crate::memory::ArchiveTarget::scienceWorkspace(dir, &wsName).withLease(leaseOwned.clone());
     let _ = store.reconcileTargetIfPresent(&target);
-    let ctx = crate::memory::MemoryContext::forScienceWorkspace(&wsName, dir);
+    let ctx =
+        crate::memory::MemoryContext::forScienceWorkspace(&wsName, dir).withLease(leaseOwned);
 
     let l0 = store.digestAbstract("__science__").ok().flatten();
     let sItems = store.pinnedMemories("science:workspace").unwrap_or_default();
@@ -248,7 +252,7 @@ pub(super) fn prepareScienceWorkspaceMemorySync(
             lines.push(format!("- {item}"));
         }
         block = format!(
-            "<science_workspace_memory>\n以下为本论文工作区沉淀的核心假设、研究规范与锁定结论（来自本工作区 .memory/MEMORY.md，与其他工作区及个人记忆完全隔离）；研究者本轮提问优先：\n{}\n</science_workspace_memory>",
+            "<science_workspace_memory>\n以下为本论文工作区沉淀的核心假设、研究规范与锁定结论（来自本工作区 .coda/science/memories/MEMORY.md，与其他工作区及个人记忆完全隔离）；研究者本轮提问优先：\n{}\n</science_workspace_memory>",
             lines.join("\n")
         );
     }
@@ -432,8 +436,9 @@ pub(super) async fn stream(
         let sciWorkspaceMemory = if isOwner {
             let dirForMem = dir.clone();
             let hostClone = hostForSciMem.clone();
+            let leaseForMem = leaseOwned.clone();
             tokio::task::spawn_blocking(move || {
-                prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem)
+                prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem, leaseForMem.as_deref())
             })
             .await
             .ok()
@@ -721,7 +726,7 @@ pub(super) async fn stream(
                                         .map(|val| redactSecrets(&val["details"]))
                                         .map_err(|e| e.message);
                                     if res.is_ok() {
-                                        authority.spawnIndexMemories(sciStore.clone());
+                                        authority.spawnIndexMemories(sciStore.clone(), isLocal);
                                     }
                                     res
                                 } else {

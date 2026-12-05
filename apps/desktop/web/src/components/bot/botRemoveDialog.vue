@@ -10,6 +10,11 @@
 
       <div v-if="state.loading" class="previewLoading" role="status">正在检查可保留的核心记忆…</div>
 
+      <div v-else-if="state.previewError" class="previewErrorBox">
+        <inlineAlert :title="state.previewError" type="error" showIcon />
+        <actionButton variant="secondary" size="small" compactTouch @click="retryPreview">重试检查</actionButton>
+      </div>
+
       <div v-else-if="state.memories.length || state.skills.length" class="retainBox">
         <div v-if="state.memories.length" class="retainGroup">
           <div class="groupHeader">
@@ -57,7 +62,7 @@
 
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="cancel">取消</actionButton>
-      <actionButton variant="danger" size="medium" compactTouch :disabled="state.loading" @click="confirm">删除</actionButton>
+      <actionButton variant="danger" size="medium" compactTouch :disabled="state.loading || !state.previewReady" @click="confirm">删除</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -67,8 +72,9 @@ import { computed, reactive, ref } from "vue";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import { botRequest, type BotSummary } from "./botState";
+import { botRequest, errorMessage, type BotSummary } from "./botState";
 
 type RetainableMemory = {
   id: string;
@@ -90,15 +96,21 @@ export type BotRemoveSelection = {
   retainSkillsByBot: Record<string, string[]>;
 };
 
+const previewChunkSize = 100;
+
 const state = reactive<{
   visible: boolean;
   loading: boolean;
+  previewReady: boolean;
+  previewError: string;
   targets: BotSummary[];
   memories: RetainableMemory[];
   skills: RetainableSkill[];
 }>({
   visible: false,
   loading: false,
+  previewReady: false,
+  previewError: "",
   targets: [],
   memories: [],
   skills: [],
@@ -106,7 +118,8 @@ const state = reactive<{
 
 const selectedMemoryIds = ref<Set<string>>(new Set());
 const selectedSkillKeys = ref<Set<string>>(new Set());
-let resolver: ((result: BotRemoveSelection | null) => void) | null = null;
+let openSeq = 0;
+let activeSession: { seq: number; resolve: (result: BotRemoveSelection | null) => void } | null = null;
 
 const dialogTitle = computed(() => {
   if (state.targets.length > 1) return `删除 ${state.targets.length} 项`;
@@ -153,10 +166,12 @@ function toggleAllSkills(checked: boolean) {
 }
 
 function settle(value: BotRemoveSelection | null) {
-  const fn = resolver;
-  resolver = null;
+  const session = activeSession;
+  activeSession = null;
+  openSeq += 1;
+  state.loading = false;
   state.visible = false;
-  if (fn) fn(value);
+  session?.resolve(value);
 }
 
 function cancel() {
@@ -164,10 +179,11 @@ function cancel() {
 }
 
 function onVisibleChange(open: boolean) {
-  if (!open && resolver) settle(null);
+  if (!open && activeSession) settle(null);
 }
 
 function confirm() {
+  if (!activeSession || state.loading || !state.previewReady) return;
   const retainMemoryIdsByBot: Record<string, string[]> = {};
   for (const mem of state.memories) {
     if (selectedMemoryIds.value.has(mem.id)) {
@@ -183,38 +199,78 @@ function confirm() {
   settle({ retainMemoryIdsByBot, retainSkillsByBot });
 }
 
-async function open(targets: BotSummary[]): Promise<BotRemoveSelection | null> {
-  if (!targets.length) return null;
-  if (resolver) settle(null);
+async function loadPreview(seq: number, singleBotFiles: string[]) {
+  if (!singleBotFiles.length) {
+    if (seq !== openSeq) return;
+    state.loading = false;
+    state.previewError = "";
+    state.previewReady = true;
+    return;
+  }
+  state.loading = true;
+  state.previewError = "";
+  state.previewReady = false;
+  try {
+    const memById = new Map<string, RetainableMemory>();
+    const skillByKey = new Map<string, RetainableSkill>();
+    for (let offset = 0; offset < singleBotFiles.length; offset += previewChunkSize) {
+      if (seq !== openSeq) return;
+      const chunk = singleBotFiles.slice(offset, offset + previewChunkSize);
+      const preview = await botRequest<{
+        memories: RetainableMemory[];
+        skills: RetainableSkill[];
+      }>("get", "/api/bot/removePreview", { files: chunk.join(",") });
+      if (seq !== openSeq) return;
+      for (const mem of preview.memories ?? []) {
+        if (!memById.has(mem.id)) memById.set(mem.id, mem);
+      }
+      for (const skill of preview.skills ?? []) {
+        if (!skillByKey.has(skill.key)) skillByKey.set(skill.key, skill);
+      }
+    }
+    if (seq !== openSeq) return;
+    state.memories = Array.from(memById.values());
+    state.skills = Array.from(skillByKey.values());
+    selectedMemoryIds.value = new Set(state.memories.map(m => m.id));
+    selectedSkillKeys.value = new Set(state.skills.map(s => s.key));
+    state.previewReady = true;
+  } catch (err) {
+    if (seq !== openSeq) return;
+    state.memories = [];
+    state.skills = [];
+    selectedMemoryIds.value = new Set();
+    selectedSkillKeys.value = new Set();
+    state.previewReady = false;
+    state.previewError = errorMessage(err, "检查可保留记忆失败，请重试后再删除");
+  } finally {
+    if (seq === openSeq) state.loading = false;
+  }
+}
 
+function retryPreview() {
+  if (!activeSession || state.loading) return;
+  const singleBotFiles = state.targets.filter(b => !b.members).map(b => b.file);
+  void loadPreview(activeSession.seq, singleBotFiles);
+}
+
+function open(targets: BotSummary[]): Promise<BotRemoveSelection | null> {
+  if (!targets.length) return Promise.resolve(null);
+  if (activeSession) settle(null);
+
+  const seq = ++openSeq;
   state.targets = targets;
   state.memories = [];
   state.skills = [];
+  state.previewError = "";
+  state.previewReady = false;
   selectedMemoryIds.value = new Set();
   selectedSkillKeys.value = new Set();
   state.visible = true;
 
   const singleBotFiles = targets.filter(b => !b.members).map(b => b.file);
-  if (singleBotFiles.length) {
-    state.loading = true;
-    try {
-      const preview = await botRequest<{
-        memories: RetainableMemory[];
-        skills: RetainableSkill[];
-      }>("get", "/api/bot/removePreview", { files: singleBotFiles.join(",") });
-      state.memories = preview.memories ?? [];
-      state.skills = preview.skills ?? [];
-      selectedMemoryIds.value = new Set(state.memories.map(m => m.id));
-      selectedSkillKeys.value = new Set(state.skills.map(s => s.key));
-    } catch {
-      // 预览失败不阻断正常删除流程
-    } finally {
-      state.loading = false;
-    }
-  }
-
   return new Promise(resolve => {
-    resolver = resolve;
+    activeSession = { seq, resolve };
+    void loadPreview(seq, singleBotFiles);
   });
 }
 
@@ -237,6 +293,13 @@ defineExpose({ open });
   .previewLoading {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
+  }
+
+  .previewErrorBox {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--uiSpace8);
   }
 
   .retainBox {

@@ -5,8 +5,8 @@ use super::super::{
 use crate::{
     dispatch::RequestSource,
     memory::{
-        ArchiveTarget, MemoryError, MemoryStore, migrateTargetSkillsToGlobal,
-        workspaceMemoryIdentity,
+        ArchiveTarget, MemoryError, MemoryStore, isScienceWorkspaceDir,
+        migrateTargetSkillsToGlobal, workspaceMemoryIdentity,
     },
     routes::bot::{crud::findBotSync, registry::isValidBotFile},
     tools::trimJs,
@@ -52,6 +52,7 @@ pub(crate) fn readProjectDisplayName(dir: &Path) -> String {
 fn resolveTargetAndStore(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Result<(Arc<MemoryStore>, ArchiveTarget), Fail> {
     let kind = input
@@ -60,6 +61,7 @@ fn resolveTargetAndStore(
         .map(trimJs)
         .filter(|s| !s.is_empty())
         .unwrap_or("bot");
+    let leaseOwned = lease.map(str::to_owned);
 
     match kind {
         "bot" => {
@@ -90,6 +92,12 @@ fn resolveTargetAndStore(
                 .ok_or_else(|| invalidField("directory"))?;
             avatarDirectoryGuard(&control.bots, caller, rawDir)?;
             let dir = resolveWorkspace(&control.data, &control.bots, caller, rawDir)?;
+            if isScienceWorkspaceDir(&dir) {
+                return Err(TurnError::forbidden(
+                    "该目录为论文工作区，请在 Coda for Science 中管理其垂直隔离记忆",
+                )
+                .into());
+            }
             let (wsId, fallbackName) = workspaceMemoryIdentity(&dir).map_err(memFail)?;
             let displayName = {
                 let manifestName = readProjectDisplayName(&dir);
@@ -102,7 +110,7 @@ fn resolveTargetAndStore(
             control.memory.registerWorkspace(&wsId, &dir, &displayName);
             Ok((
                 control.memory.clone(),
-                ArchiveTarget::harnessWorkspace(&dir, &wsId, &displayName),
+                ArchiveTarget::harnessWorkspace(&dir, &wsId, &displayName).withLease(leaseOwned),
             ))
         }
         "science" => {
@@ -121,7 +129,7 @@ fn resolveTargetAndStore(
                 .map_err(|e| TurnError::bad(&e.to_string()))?;
             Ok((
                 sciStore,
-                ArchiveTarget::scienceWorkspace(&dir, &displayName),
+                ArchiveTarget::scienceWorkspace(&dir, &displayName).withLease(leaseOwned),
             ))
         }
         _ => Err(invalidField("kind")),
@@ -131,7 +139,7 @@ fn resolveTargetAndStore(
 pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
     guard::appRequest(caller)?;
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(control.memory.clone());
+        model.spawnIndexMemories(control.memory.clone(), caller.allowLocalCustom());
     }
 
     let relayOnly = matches!(caller.source, RequestSource::Relay(_));
@@ -266,17 +274,18 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
 pub(super) async fn archiveGet(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
-    let (store, target) = resolveTargetAndStore(control, caller, input)?;
+    let (store, target) = resolveTargetAndStore(control, caller, lease, input)?;
     let storeForRead = store.clone();
     let view = tokio::task::spawn_blocking(move || storeForRead.readTargetMemoryView(&target))
         .await
         .map_err(|_| unavailable())?
         .map_err(memFail)?;
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(store);
+        model.spawnIndexMemories(store, caller.allowLocalCustom());
     }
     Ok((view, "获取成功"))
 }
@@ -284,6 +293,7 @@ pub(super) async fn archiveGet(
 pub(super) async fn archiveSave(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
@@ -304,7 +314,7 @@ pub(super) async fn archiveSave(
         .ok_or_else(|| invalidField("revision"))?
         .to_owned();
 
-    let (store, target) = resolveTargetAndStore(control, caller, input)?;
+    let (store, target) = resolveTargetAndStore(control, caller, lease, input)?;
     let storeForWrite = store.clone();
     let saved = tokio::task::spawn_blocking(move || {
         storeForWrite.saveTargetMemoryDocument(&target, &content, &revision)
@@ -314,7 +324,7 @@ pub(super) async fn archiveSave(
     .map_err(memFail)?;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(store);
+        model.spawnIndexMemories(store, caller.allowLocalCustom());
     }
     Ok((saved, "记忆档案已保存"))
 }
@@ -322,6 +332,7 @@ pub(super) async fn archiveSave(
 pub(super) async fn skillCopy(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
@@ -333,7 +344,7 @@ pub(super) async fn skillCopy(
         .filter(|s| !s.is_empty() && s.len() <= 96 && s.chars().all(|c| c.is_ascii_alphanumeric()))
         .ok_or_else(|| invalidField("slug"))?
         .to_owned();
-    let (_, target) = resolveTargetAndStore(control, caller, input)?;
+    let (_, target) = resolveTargetAndStore(control, caller, lease, input)?;
     if target.isScience {
         return Err(TurnError::forbidden("论文工作区记忆严格垂直隔离，不支持跨出本工作区共享").into());
     }
@@ -352,11 +363,12 @@ pub(super) async fn skillCopy(
 pub(super) async fn consolidate(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
     super::super::strictObject(input, &["kind", "botFile", "file", "directory"])?;
-    let localOwner = !matches!(caller.source, RequestSource::Relay(_));
+    let localOwner = caller.allowLocalCustom();
 
     let kindOpt = input
         .get("kind")
@@ -365,7 +377,7 @@ pub(super) async fn consolidate(
         .filter(|s| !s.is_empty());
 
     if matches!(kindOpt, Some("workspace" | "science")) {
-        let (store, target) = resolveTargetAndStore(control, caller, input)?;
+        let (store, target) = resolveTargetAndStore(control, caller, lease, input)?;
         let out = crate::memory::runTargetConsolidation(
             control.desktopHost.clone(),
             store,
@@ -394,9 +406,14 @@ pub(super) async fn consolidate(
         }
         _ => return Err(invalidField("botFile")),
     };
-    let out = crate::memory::runConsolidation(control.desktopHost.clone(), botFile, localOwner)
-        .await
-        .map_err(memFail)?;
+    let out = crate::memory::runConsolidation(
+        control.desktopHost.clone(),
+        botFile,
+        localOwner,
+        lease.map(str::to_owned),
+    )
+    .await
+    .map_err(memFail)?;
     Ok((out, "记忆整理已完成"))
 }
 
@@ -447,6 +464,7 @@ pub(super) async fn entries(
 pub(super) async fn promote(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Reply {
     guard::appRequest(caller)?;
@@ -504,7 +522,7 @@ pub(super) async fn promote(
     };
 
     let explicitTarget = match input.get("kind").and_then(Value::as_str).map(trimJs) {
-        Some("science" | "workspace") => Some(resolveTargetAndStore(control, caller, input)?),
+        Some("science" | "workspace") => Some(resolveTargetAndStore(control, caller, lease, input)?),
         Some("bot" | "") | None => None,
         Some(_) => return Err(invalidField("kind")),
     };
@@ -515,30 +533,21 @@ pub(super) async fn promote(
         None => (control.memory.clone(), None),
     };
     let storeForMut = targetStore.clone();
+    let leaseOwned = lease.map(str::to_owned);
 
     let data = tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
-        let (affectedScope, out) = storeForMut
-            .mutateEntryByAdmin(
-                &action,
-                &id,
-                tier.as_deref(),
-                content.as_deref(),
-                why.as_deref(),
-            )
-            .map_err(memFail)?;
-        if let Some(ref tgt) = explicitArchive {
-            if affectedScope.is_some() {
-                let _ = storeForMut.exportTargetArchive(tgt);
-            }
-        } else if let Some(scope) = affectedScope {
-            if scope.starts_with("workspace:") {
-                if let Some(wsTarget) = storeForMut.resolveWorkspaceArchiveTarget(&scope) {
-                    let _ = storeForMut.exportTargetArchive(&wsTarget);
-                }
+        let expectedScope = explicitArchive.as_ref().map(|t| t.scope.clone());
+        let archiveTarget = if let Some(tgt) = explicitArchive {
+            Some(tgt)
+        } else if let Some(existingScope) = storeForMut.entryScope(&id).map_err(memFail)? {
+            if existingScope.starts_with("workspace:") {
+                storeForMut
+                    .resolveWorkspaceArchiveTarget(&existingScope)
+                    .map(|t| t.withLease(leaseOwned.clone()))
             } else if let Ok(home) = host.ensureBotHome() {
-                if scope == "owner" {
-                    let _ = storeForMut.exportArchiveToDisk(&home, None, "全局共享");
-                } else if let Some(botFile) = scope.strip_prefix("agent:") {
+                if existingScope == "owner" {
+                    Some(ArchiveTarget::sharedOwner(&home))
+                } else if let Some(botFile) = existingScope.strip_prefix("agent:") {
                     let botName = host
                         .listBotSummariesSync(&home, false)
                         .ok()
@@ -548,17 +557,40 @@ pub(super) async fn promote(
                                 .and_then(|b| b["name"].as_str().map(str::to_owned))
                         })
                         .unwrap_or_default();
-                    let _ = storeForMut.exportArchiveToDisk(&home, Some(botFile), &botName);
+                    Some(ArchiveTarget::botSession(&home, botFile, &botName))
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        if let Some(ref tgt) = archiveTarget {
+            tgt.assertWriteLease().map_err(memFail)?;
+            let _ = storeForMut.reconcileTargetIfPresent(tgt);
         }
+
+        let (_, out) = storeForMut
+            .mutateEntryByAdmin(
+                &action,
+                &id,
+                tier.as_deref(),
+                content.as_deref(),
+                why.as_deref(),
+                expectedScope.as_deref(),
+                archiveTarget.as_ref(),
+            )
+            .map_err(memFail)?;
         Ok(out)
     })
     .await
     .map_err(|_| unavailable())??;
 
     if let Some(ref model) = control.model {
-        model.spawnIndexMemories(targetStore);
+        model.spawnIndexMemories(targetStore, caller.allowLocalCustom());
     }
     Ok((data, "操作成功"))
 }

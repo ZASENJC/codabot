@@ -96,6 +96,7 @@ impl BotScheduler {
             let startedAt = Instant::now();
             let mut lastTmpClean: Option<Instant> = None;
             let mut lastMemoryTick: Option<Instant> = None;
+            let mut memoryTask: Option<tokio::task::JoinHandle<()>> = None;
             loop {
                 runTick(
                     &store,
@@ -108,6 +109,7 @@ impl BotScheduler {
                     startedAt,
                     &mut lastTmpClean,
                     &mut lastMemoryTick,
+                    &mut memoryTask,
                     &token,
                 )
                 .await;
@@ -116,6 +118,9 @@ impl BotScheduler {
                     _ = token.cancelled() => break,
                     _ = tokio::time::sleep(checkInterval) => {}
                 }
+            }
+            if let Some(task) = memoryTask.take() {
+                task.abort();
             }
         });
         Self { cancel }
@@ -143,6 +148,7 @@ async fn runTick(
     startedAt: Instant,
     lastTmpClean: &mut Option<Instant>,
     lastMemoryTick: &mut Option<Instant>,
+    memoryTask: &mut Option<tokio::task::JoinHandle<()>>,
     cancel: &CancellationToken,
 ) {
     if cancel.is_cancelled() || !isLocal() {
@@ -158,9 +164,18 @@ async fn runTick(
         let botsRoot = store.botsRoot().to_path_buf();
         let _ = tokio::task::spawn_blocking(move || cleanExpiredBotTmp(&botsRoot)).await;
     }
-    if lastMemoryTick.is_none_or(|t| t.elapsed() >= Duration::from_secs(5 * 60)) {
+    if memoryTask.as_ref().is_some_and(|t| t.is_finished()) {
+        *memoryTask = None;
+    }
+    if memoryTask.is_none()
+        && lastMemoryTick.is_none_or(|t| t.elapsed() >= Duration::from_secs(5 * 60))
+    {
         *lastMemoryTick = Some(Instant::now());
-        crate::memory::tickIfDue(host, startedAt).await;
+        let hostClone = host.clone();
+        let childCancel = cancel.child_token();
+        *memoryTask = Some(tokio::spawn(async move {
+            crate::memory::tickIfDue(&hostClone, startedAt, childCancel).await;
+        }));
     }
     if cancel.is_cancelled() {
         return;
