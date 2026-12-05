@@ -114,6 +114,12 @@ impl Discovery {
                     result.nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
+                #[cfg(feature = "harness")]
+                if id == "harnessRemote"
+                    && !crate::routes::workbench::isHarnessEnabled(&self.roots.data)
+                {
+                    continue;
+                }
                 match crate::builtinTools::isRemoved(&self.roots.data, id) {
                     Ok(true) => continue,
                     Ok(false) => {}

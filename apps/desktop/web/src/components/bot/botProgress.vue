@@ -21,6 +21,7 @@ import {
   hostTools,
   readToolTodoPlan,
   scienceTools,
+  vpsTools,
   workspaceTools,
 } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
@@ -123,6 +124,9 @@ const searchingTools = new Set<string>([
   workspaceTools.kbSearch,
   workspaceTools.todoList,
   workspaceTools.surveySummary,
+  vpsTools.listSessions,
+  vpsTools.terminalSnapshot,
+  vpsTools.agentTranscript,
 ]);
 
 const writingTools = new Set<string>([
@@ -148,6 +152,7 @@ const writingTools = new Set<string>([
   workspaceTools.docDraft,
   workspaceTools.kbPropose,
   workspaceTools.todoUpsert,
+  vpsTools.terminalSend,
 ]);
 
 const runningTools = new Set<string>([
@@ -156,6 +161,10 @@ const runningTools = new Set<string>([
   harnessTools.workbench,
   workspaceTools.cfPreflight,
   workspaceTools.cfDeploy,
+  vpsTools.terminalOpen,
+  vpsTools.terminalTakeover,
+  vpsTools.terminalWait,
+  vpsTools.exec,
   "ffmpeg",
   "runTeam",
   "skillOperator",

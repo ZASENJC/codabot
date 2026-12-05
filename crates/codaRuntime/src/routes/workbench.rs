@@ -323,6 +323,12 @@ fn isBundleEnabled(data: &Path, kind: BundleKind) -> bool {
     readSettingsJson(data).pointer(kind.settingsPointer()) != Some(&Value::Bool(false))
 }
 
+/// Harness 模块是否在设置中启用（设置里关闭后，Harness 原生工具不再展开）。
+#[cfg(feature = "harness")]
+pub(crate) fn isHarnessEnabled(data: &Path) -> bool {
+    isBundleEnabled(data, BundleKind::Harness)
+}
+
 fn readPointerDir(data: &Path, kind: BundleKind) -> Option<String> {
     let path = pointerPath(data, kind);
     let _guard = fsPath::readLock(&path).ok()?;

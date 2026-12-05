@@ -296,6 +296,14 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   workspaceCfPreflight: "正在等待 Cloudflare 安全预检",
   workspaceCfDeploy: "正在部署协作空间 Worker",
   openInWorkspace: "正在打开协作空间",
+  vpsListSessions: "正在查看远程 VPS 会话",
+  vpsTerminalOpen: "正在远端开新终端",
+  vpsTerminalTakeover: "正在调整远端终端控制权",
+  vpsTerminalSnapshot: "正在读取远端终端画面",
+  vpsTerminalSend: "正在向远端终端发送内容",
+  vpsTerminalWait: "正在等待远端终端状态",
+  vpsAgentTranscript: "正在读取远端会话记录",
+  vpsExec: "正在远端主机执行命令",
 };
 
 export const maxTodoPlanItems = 20;
@@ -468,6 +476,17 @@ export const workspaceTools = {
   cfDeploy: "workspaceCfDeploy",
   openInWorkspace: "openInWorkspace",
 } as const;
+// 远程 VPS（Coda Harness）原生工具：只在本机桌面主人的页面回合展开，控制权与对话框授权由宿主执行器强制。
+export const vpsTools = {
+  listSessions: "vpsListSessions",
+  terminalOpen: "vpsTerminalOpen",
+  terminalTakeover: "vpsTerminalTakeover",
+  terminalSnapshot: "vpsTerminalSnapshot",
+  terminalSend: "vpsTerminalSend",
+  terminalWait: "vpsTerminalWait",
+  agentTranscript: "vpsAgentTranscript",
+  exec: "vpsExec",
+} as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、群聊协作中在群里发言与等待其他成员的消息、跨 bot 复制文件，
 // 以及管理自己的例行任务、绑定插件、角色人设、角色头像与绑定工作区文件夹。
 export const botTools = {
@@ -565,6 +584,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
     "workspaceCfDeploy",
     "openInWorkspace",
   ],
+  harnessRemote: Object.values(vpsTools),
 };
 
 export type BuiltinPluginKind = "tool" | "node" | "ext" | "skill" | "agent";
@@ -642,6 +662,12 @@ export const botToolGroups = [
       "workspaceCfDeploy",
       "openInWorkspace",
     ],
+  },
+  {
+    name: "harnessRemote",
+    label: "远程 VPS",
+    description: "Work on the owner's connected remote VPS hosts from the local desktop: list hosts and terminal tabs, open a terminal, take over or hand back control of a terminal, read the screen and the CLI agent's transcript, send messages, files, slash commands and keys into the native TUI (Claude Code, Codex or a plain shell), wait for it to become idle, and run non-interactive remote commands. Control handover, borrowing and remote permission dialogs always need the owner's confirmation card",
+    tools: ["vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot", "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec"],
   },
 ] as const;
 
@@ -980,6 +1006,7 @@ const autoTools = new Set<string>([
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
   workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
   workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
@@ -1504,6 +1531,31 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
 }
 
+// 远程 VPS 工具的分级：开新终端与申请接管每次弹授权卡（任何模式都不免）；发送的借用、对话框与外传闸门由执行器弹卡；
+// 非交互远端命令按 shell 分级。只读工具走 autoTools。
+function reviewVpsTool(name: string, args: Record<string, unknown>, mode: PermissionMode): ToolReview | undefined {
+  const text = (value: unknown, fallback: string) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : fallback);
+  if (name === vpsTools.terminalOpen) {
+    const where = `${text(args.adapter, "generic")} 终端，目录 ${text(args.cwd, "默认目录")}，${args.persistence === "tmux" ? "tmux 持久会话" : args.persistence === "plain" ? "普通终端（断线即结束）" : "持久化按主机偏好"}`;
+    return { allow: false, reason: `将在远端主机新开一个 ${where}，并在本回合内由我接管`, requireConfirmation: true };
+  }
+  if (name === vpsTools.terminalTakeover) {
+    if (args.release === true) return { allow: true };
+    return { allow: false, reason: `将接管远端终端，本回合内可连续发送消息与按键；目标：${text(args.goal, "未说明")}`, requireConfirmation: true };
+  }
+  if (name === vpsTools.terminalSend) return { allow: true };
+  if (name === vpsTools.exec) {
+    if (mode === "full") return { allow: true };
+    const command = String(args.command ?? "");
+    if (mode === "auto") {
+      const danger = reviewShellDanger(command);
+      return danger.allow ? danger : { allow: false, reason: `远端命令：${danger.reason}` };
+    }
+    return { allow: false, reason: "会在远端主机执行命令" };
+  }
+  return undefined;
+}
+
 // 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
 // 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
@@ -1579,6 +1631,8 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
   // 回合污点须在 full 与 autoTools 的提前放行之前判断，write、web_fetch 等也不例外。
   const taintReview = reviewTaintedTurn(name, args, options);
   if (taintReview) return taintReview;
+  const vpsReview = reviewVpsTool(name, args, mode);
+  if (vpsReview) return vpsReview;
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }

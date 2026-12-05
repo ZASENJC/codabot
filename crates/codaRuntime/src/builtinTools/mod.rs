@@ -12,6 +12,10 @@ mod browser;
 mod canvas;
 pub mod ffmpeg;
 pub mod files;
+#[cfg(feature = "harness")]
+mod harnessRemote;
+#[cfg(feature = "harness")]
+mod harnessRemoteCards;
 #[cfg(feature = "bot")]
 mod fishPet;
 #[cfg(feature = "bot")]
@@ -279,7 +283,7 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 16 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控）。
+/// 全部 17 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控，`harnessRemote` 远程 VPS 受 `feature = "harness"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
     #[cfg(feature = "work")]
@@ -290,6 +294,8 @@ const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &assetOperator::assetOperatorPlugin,
     &webFetch::webFetchPlugin,
     &skillOperator::skillOperatorPlugin,
+    #[cfg(feature = "harness")]
+    &harnessRemote::plugin,
     &askUser::plugin,
     &browser::plugin,
     &canvas::plugin,

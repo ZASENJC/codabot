@@ -150,6 +150,14 @@ fn excludedFromTeam(name: &str) -> bool {
             | "workspaceCfPreflight"
             | "workspaceCfDeploy"
             | "openInWorkspace"
+            | "vpsListSessions"
+            | "vpsTerminalOpen"
+            | "vpsTerminalTakeover"
+            | "vpsTerminalSnapshot"
+            | "vpsTerminalSend"
+            | "vpsTerminalWait"
+            | "vpsAgentTranscript"
+            | "vpsExec"
     )
 }
 

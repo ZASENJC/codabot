@@ -213,6 +213,10 @@ impl NativeMcpSource {
                     nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
+                // 远程 VPS 原生工具不对外 MCP 暴露。
+                if id == "harnessRemote" {
+                    continue;
+                }
                 match crate::builtinTools::isRemoved(&self.data, id) {
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -761,6 +765,9 @@ impl NativeMcpSource {
                 {
                     if !crate::builtinTools::isEnabled(&self.data, builtin.plugin.id()) {
                         return Err("工具已禁用或未安装".to_owned());
+                    }
+                    if builtin.plugin.id() == "harnessRemote" {
+                        return Err("对外 MCP 不开放远程 VPS 工具".to_owned());
                     }
                     let isCollabWorkspace = builtin.plugin.id() == "workspace";
                     if isCollabWorkspace

@@ -1,4 +1,4 @@
-import { botTools, harnessTools, hostTools, scienceTools, workspaceTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools, scienceTools, vpsTools, workspaceTools } from "@coda/bot";
 import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
@@ -28,6 +28,14 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [workspaceTools.cfPreflight]: ["预检", "Cloudflare 部署"],
   [workspaceTools.cfDeploy]: ["部署", "Cloudflare 协作空间"],
   [workspaceTools.openInWorkspace]: ["打开", "协作空间"],
+  [vpsTools.listSessions]: ["查看", "远程 VPS 会话"],
+  [vpsTools.terminalOpen]: ["开启", "远端终端"],
+  [vpsTools.terminalTakeover]: ["调整", "远端终端控制权"],
+  [vpsTools.terminalSnapshot]: ["读取", "远端终端画面"],
+  [vpsTools.terminalSend]: ["发送", "远端终端内容"],
+  [vpsTools.terminalWait]: ["等待", "远端终端"],
+  [vpsTools.agentTranscript]: ["读取", "远端会话记录"],
+  [vpsTools.exec]: ["执行", "远端命令"],
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],
