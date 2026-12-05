@@ -153,7 +153,6 @@ pub struct Prompt {
 #[serde(rename_all = "camelCase")]
 pub enum KnownHostsMatch {
     Match,
-    Mismatch,
     Absent,
 }
 

@@ -14,9 +14,6 @@
         <dd class="fingerprint" dir="ltr">{{ flow.fingerprint }}</dd>
       </dl>
       <p v-if="flow.knownHosts === 'match'" class="verdict ok" role="status">与本机 known_hosts 一致</p>
-      <p v-else-if="flow.knownHosts === 'mismatch'" class="verdict danger" role="alert">
-        与本机 known_hosts 中记录的指纹不一致，可能存在中间人攻击，请确认服务器是否重装后再继续。
-      </p>
       <p v-else class="verdict muted">本机 known_hosts 中没有该主机的记录，无法交叉核对。</p>
     </template>
 
@@ -40,10 +37,10 @@
 
     <template v-else-if="flow?.kind === 'changed'">
       <p class="verdict danger" role="alert">
-        服务器主机公钥与已确认的指纹不一致，连接已被阻止。这可能是服务器重装，也可能是中间人攻击。
+        服务器主机公钥与已记录的指纹不一致，连接已被阻止。这可能是服务器重装，也可能是中间人攻击。
       </p>
       <p class="dialogText">{{ flow.message }}</p>
-      <p class="dialogText">只有确认服务器确实重装过，才可忘记旧指纹并重新核对。</p>
+      <p v-if="canForget" class="dialogText">只有确认服务器确实重装过，才可忘记旧指纹并重新核对。</p>
     </template>
 
     <template v-else-if="flow?.kind === 'error'">
@@ -52,13 +49,8 @@
 
     <template #footer>
       <actionButton variant="ghost" size="small" @click="emit('close')">{{ flow?.kind === "error" ? "关闭" : "取消" }}</actionButton>
-      <actionButton
-        v-if="flow?.kind === 'trust'"
-        :variant="flow.knownHosts === 'mismatch' ? 'danger' : 'ink'"
-        size="small"
-        :loading="busy"
-        @click="emit('trust', flow.fingerprint)">
-        {{ flow.knownHosts === "mismatch" ? "仍然信任并连接" : "信任并连接" }}
+      <actionButton v-if="flow?.kind === 'trust'" variant="ink" size="small" :loading="busy" @click="emit('trust', flow.fingerprint)">
+        信任并连接
       </actionButton>
       <actionButton
         v-else-if="flow?.kind === 'prompt'"
@@ -68,7 +60,7 @@
         @click="submitAnswers">
         提交
       </actionButton>
-      <actionButton v-else-if="flow?.kind === 'changed'" variant="danger" size="small" :loading="busy" @click="emit('forget')">
+      <actionButton v-else-if="flow?.kind === 'changed' && canForget" variant="danger" size="small" :loading="busy" @click="emit('forget')">
         忘记旧指纹并重新连接
       </actionButton>
     </template>
@@ -82,7 +74,8 @@ import type { ConnectFlowState } from "./connectFlow";
 
 const { components: { modalDialog, actionButton } } = useHost();
 
-const props = defineProps<{ flow: ConnectFlowState | null; busy: boolean; hostLabel: string }>();
+// canForget：该主机在 Coda 中有已确认指纹时才可「忘记旧指纹」；本机 known_hosts 不一致需用户自行更新该文件。
+const props = defineProps<{ flow: ConnectFlowState | null; busy: boolean; hostLabel: string; canForget: boolean }>();
 const emit = defineEmits<{ close: []; trust: [fingerprint: string]; answer: [answers: string[]]; forget: [] }>();
 
 const answers = ref<string[]>([]);

@@ -4,7 +4,7 @@ import { connectHost, errorCode, errorMessage, patchHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
 
 export type ConnectFlowState =
-  | { kind: "trust"; hostId: string; keyType: string; fingerprint: string; knownHosts: "match" | "mismatch" | "absent" }
+  | { kind: "trust"; hostId: string; keyType: string; fingerprint: string; knownHosts: "match" | "absent" }
   | { kind: "prompt"; hostId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] }
   | { kind: "changed"; hostId: string; message: string }
   | { kind: "error"; hostId: string; message: string };

@@ -121,6 +121,7 @@
       :flow="connector.flow.value"
       :busy="connector.busy.value"
       :hostLabel="flowHostLabel"
+      :canForget="flowCanForget"
       @close="connector.close"
       @trust="connector.trust"
       @answer="connector.answer"
@@ -172,11 +173,9 @@ const statusText = computed(() => {
   const text = statusTexts[status.value];
   return status.value === "connected" && state?.rttMs !== undefined ? `${text} · ${Math.round(state.rttMs)} ms` : text;
 });
-const flowHostLabel = computed(() => {
-  const id = connector.flow.value?.hostId;
-  const host = session.hosts.value.find(item => item.hostId === id);
-  return host ? `${host.alias}（${host.host}）` : "该主机";
-});
+const flowHost = computed(() => session.hosts.value.find(item => item.hostId === connector.flow.value?.hostId));
+const flowHostLabel = computed(() => (flowHost.value ? `${flowHost.value.alias}（${flowHost.value.host}）` : "该主机"));
+const flowCanForget = computed(() => Boolean(flowHost.value?.fingerprint));
 
 function openAdd() {
   editingHost.value = undefined;

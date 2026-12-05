@@ -1,19 +1,446 @@
-//! 主机档案与指纹存储：`<data>/harness/sshHosts.json`、`knownHosts.json`（经 `WriteQueue` 原子写），
+//! 主机档案与指纹存储：`<data>/harness/sshHosts.json`、`knownHosts.json`（经 `ScopedFiles` 与全局 `WriteQueue` 原子写），
 //! 以及 `~/.ssh/config` 只读导入与 `~/.ssh/known_hosts` 只读参考（设计 §3.1）。
-//! 骨架：由 H1a-1 工作包 A 实现（实现时删除下一行的 allow）。
-#![allow(dead_code, unused_variables)]
+//! 凭据只经 [`SecretStore`] 存取，JSON 里只记不透明句柄（`vaultHandle`），绝不落明文。
 
-use super::SecretStore;
-use std::path::PathBuf;
+use super::api::{AuthKind, HostInput, HostPatch, HostView};
+use super::{RemoteError, SecretStore};
+use coda_core::storage::{ScopedFiles, WriteMode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
+const hostsFile: &str = "sshHosts.json";
+const knownFile: &str = "knownHosts.json";
+/// 两个 JSON 文件的读取上限（正常只有几十 KiB）。
+const fileLimit: usize = 4 * 1024 * 1024;
+
+/// 磁盘上的主机档案（非机密字段；`extra` 保留后续阶段新增的字段，避免旧版本回写时丢失）。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostRecord {
+    pub hostId: String,
+    pub alias: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub authKind: AuthKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vaultHandle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyPath: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaultRemoteDir: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct HostsFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    hosts: Vec<HostRecord>,
+}
+
+/// 已确认的服务器公钥指纹（`host:port` → 记录）。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KnownEntry {
+    pub keyType: String,
+    /// OpenSSH 格式：`SHA256:<base64>`。
+    pub fingerprint: String,
+    pub confirmedAt: u64,
+    pub source: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct KnownFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    hosts: BTreeMap<String, KnownEntry>,
+}
+
+/// 主机档案存储；可廉价克隆（断线重连任务需要独立持有）。
+#[derive(Clone)]
 pub(crate) struct HostStore {
-    harnessDir: PathBuf,
+    inner: Arc<StoreInner>,
+}
+
+struct StoreInner {
+    dir: PathBuf,
     secrets: Arc<dyn SecretStore>,
+    /// 串行化「读 - 改 - 写」；`ScopedFiles` 只保证单次读写的原子性。
+    gate: Mutex<()>,
 }
 
 impl HostStore {
     pub(crate) fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { harnessDir, secrets }
+        Self { inner: Arc::new(StoreInner { dir: harnessDir, secrets, gate: Mutex::new(()) }) }
+    }
+
+    pub(crate) async fn views(&self) -> Result<Vec<HostView>, RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let hosts: HostsFile = self.read(hostsFile).await?;
+        let known: KnownFile = self.read(knownFile).await?;
+        Ok(hosts.hosts.iter().map(|r| viewOf(r, known.hosts.get(&knownKey(&r.host, r.port)))).collect())
+    }
+
+    pub(crate) async fn records(&self) -> Result<Vec<HostRecord>, RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        Ok(self.read::<HostsFile>(hostsFile).await?.hosts)
+    }
+
+    pub(crate) async fn get(&self, hostId: &str) -> Result<HostRecord, RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let hosts: HostsFile = self.read(hostsFile).await?;
+        hosts.hosts.into_iter().find(|r| r.hostId == hostId).ok_or_else(notFound)
+    }
+
+    pub(crate) async fn create(&self, input: HostInput) -> Result<HostView, RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let mut input = input;
+        let secret = input.secret.take().map(Zeroizing::new);
+        let mut record = recordFromInput(input)?;
+        let mut file: HostsFile = self.read(hostsFile).await?;
+        ensureAliasFree(&file.hosts, &record.alias, None)?;
+        checkSecret(record.authKind, secret.as_deref().map(String::as_str), true)?;
+        if let Some(s) = &secret {
+            record.vaultHandle = Some(self.storeSecret(s.clone()).await?);
+        }
+        file.version = 1;
+        file.hosts.push(record.clone());
+        if let Err(e) = self.write(hostsFile, &file).await {
+            self.dropSecret(record.vaultHandle.as_deref()).await;
+            return Err(e);
+        }
+        let known: KnownFile = self.read(knownFile).await?;
+        Ok(viewOf(&record, known.hosts.get(&knownKey(&record.host, record.port))))
+    }
+
+    /// 返回更新后的视图，以及连接相关字段（地址、端口、用户、认证方式）是否发生变化。
+    pub(crate) async fn update(&self, hostId: &str, patch: HostPatch) -> Result<(HostView, bool), RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let mut file: HostsFile = self.read(hostsFile).await?;
+        let index = file.hosts.iter().position(|r| r.hostId == hostId).ok_or_else(notFound)?;
+        let old = file.hosts[index].clone();
+        let mut patch = patch;
+        let secret = patch.secret.take().map(Zeroizing::new);
+        let forget = patch.forgetFingerprint;
+        let clear = patch.clearSecret;
+        let mut next = applyPatch(&old, patch)?;
+        ensureAliasFree(&file.hosts, &next.alias, Some(hostId))?;
+        let kindChanged = next.authKind != old.authKind;
+        checkSecret(next.authKind, secret.as_deref().map(String::as_str), kindChanged)?;
+        // 认证方式变化后旧凭据含义不同，一并作废。
+        let dropOld = clear || kindChanged || secret.is_some() || next.authKind == AuthKind::Agent;
+        if dropOld {
+            next.vaultHandle = None;
+        }
+        if let Some(s) = &secret {
+            next.vaultHandle = Some(self.storeSecret(s.clone()).await?);
+        }
+        file.hosts[index] = next.clone();
+        if let Err(e) = self.write(hostsFile, &file).await {
+            if secret.is_some() {
+                self.dropSecret(next.vaultHandle.as_deref()).await;
+            }
+            return Err(e);
+        }
+        if dropOld {
+            self.dropSecret(old.vaultHandle.as_deref()).await;
+        }
+        if forget {
+            self.knownRemoveLocked(&old.host, old.port).await?;
+            self.knownRemoveLocked(&next.host, next.port).await?;
+        }
+        let known: KnownFile = self.read(knownFile).await?;
+        let changed = connectionChanged(&old, &next);
+        Ok((viewOf(&next, known.hosts.get(&knownKey(&next.host, next.port))), changed))
+    }
+
+    /// 删除档案、钥匙串凭据与已确认指纹。先删凭据：钥匙串不可用时整体失败，不留下无句柄的孤儿凭据。
+    pub(crate) async fn delete(&self, hostId: &str) -> Result<(), RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let mut file: HostsFile = self.read(hostsFile).await?;
+        let index = file.hosts.iter().position(|r| r.hostId == hostId).ok_or_else(notFound)?;
+        let record = file.hosts[index].clone();
+        if let Some(handle) = &record.vaultHandle {
+            self.removeSecret(handle.clone()).await?;
+        }
+        file.hosts.remove(index);
+        self.write(hostsFile, &file).await?;
+        self.knownRemoveLocked(&record.host, record.port).await
+    }
+
+    pub(crate) async fn knownGet(&self, host: &str, port: u16) -> Result<Option<KnownEntry>, RemoteError> {
+        let known: KnownFile = self.read(knownFile).await?;
+        Ok(known.hosts.get(&knownKey(host, port)).cloned())
+    }
+
+    pub(crate) async fn knownPut(&self, host: &str, port: u16, keyType: &str, fingerprint: &str, source: &str) -> Result<(), RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let mut known: KnownFile = self.read(knownFile).await?;
+        known.version = 1;
+        let entry = KnownEntry { keyType: keyType.to_owned(), fingerprint: fingerprint.to_owned(), confirmedAt: nowMs(), source: source.to_owned() };
+        known.hosts.insert(knownKey(host, port), entry);
+        self.write(knownFile, &known).await
+    }
+
+    async fn knownRemoveLocked(&self, host: &str, port: u16) -> Result<(), RemoteError> {
+        let mut known: KnownFile = self.read(knownFile).await?;
+        if known.hosts.remove(&knownKey(host, port)).is_some() {
+            self.write(knownFile, &known).await?;
+        }
+        Ok(())
+    }
+
+    /// 读取凭据明文（调用方负责尽快用完；`Zeroizing` 在释放时清零）。
+    pub(crate) async fn loadSecret(&self, handle: &str) -> Result<Zeroizing<String>, RemoteError> {
+        let secrets = self.inner.secrets.clone();
+        let handle = handle.to_owned();
+        blocking(move || secrets.load(&handle).map_err(vaultError)).await
+    }
+
+    async fn storeSecret(&self, secret: Zeroizing<String>) -> Result<String, RemoteError> {
+        let secrets = self.inner.secrets.clone();
+        blocking(move || secrets.store(&secret).map_err(vaultError)).await
+    }
+
+    async fn removeSecret(&self, handle: String) -> Result<(), RemoteError> {
+        let secrets = self.inner.secrets.clone();
+        blocking(move || secrets.remove(&handle).map_err(vaultError)).await
+    }
+
+    /// 尽力清理（回滚或替换旧凭据时使用，失败不影响主流程）。
+    async fn dropSecret(&self, handle: Option<&str>) {
+        if let Some(h) = handle {
+            let _ = self.removeSecret(h.to_owned()).await;
+        }
+    }
+
+    async fn read<T: DeserializeOwned + Default + Send + 'static>(&self, name: &'static str) -> Result<T, RemoteError> {
+        let dir = self.inner.dir.clone();
+        blocking(move || readJson(&dir, name)).await
+    }
+
+    async fn write<T: Serialize + Send + Sync>(&self, name: &'static str, value: &T) -> Result<(), RemoteError> {
+        let bytes = serde_json::to_vec_pretty(value).map_err(|_| storageFailure())?;
+        let dir = self.inner.dir.clone();
+        blocking(move || writeBytes(&dir, name, &bytes)).await
+    }
+}
+
+/// 把阻塞的钥匙串或磁盘调用移出异步线程；钥匙串类错误统一为 503 `VAULT_UNAVAILABLE`。
+async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<T, RemoteError> {
+    match tokio::task::spawn_blocking(job).await {
+        Ok(result) => result,
+        Err(_) => Err(storageFailure()),
+    }
+}
+
+/// 宿主钥匙串实现返回的任何失败都按「钥匙串不可用」处理（绝不降级为明文）。
+fn vaultError(e: RemoteError) -> RemoteError {
+    if e.code == Some("VAULT_UNAVAILABLE") {
+        return e;
+    }
+    RemoteError::unavailable("VAULT_UNAVAILABLE", "系统钥匙串不可用，凭据未保存或无法读取")
+}
+
+fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, RemoteError> {
+    let files = match ScopedFiles::openUnleased(dir) {
+        Ok(f) => f,
+        Err(e) if e.code() == "ENOENT" => return Ok(T::default()),
+        Err(_) => return Err(storageFailure()),
+    };
+    match files.read(name, fileLimit) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| RemoteError::new(500, None, format!("主机配置文件 {name} 已损坏，请先备份并修复后重试"))),
+        Err(e) if e.code() == "ENOENT" => Ok(T::default()),
+        Err(_) => Err(storageFailure()),
+    }
+}
+
+fn writeBytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+    std::fs::create_dir_all(dir).map_err(|_| storageFailure())?;
+    let files = ScopedFiles::openUnleased(dir).map_err(|_| storageFailure())?;
+    files.write(name, bytes, WriteMode::Atomic, None).map_err(|_| storageFailure())
+}
+
+fn storageFailure() -> RemoteError {
+    RemoteError::new(500, None, "读写主机配置失败")
+}
+
+fn notFound() -> RemoteError {
+    RemoteError::notFound("HOST_NOT_FOUND", "主机不存在")
+}
+
+fn nowMs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// `knownHosts.json` 的键：`host:port`（主机名小写；IPv6 字面量加方括号）。
+pub(crate) fn knownKey(host: &str, port: u16) -> String {
+    let h = host.to_ascii_lowercase();
+    if h.contains(':') { format!("[{h}]:{port}") } else { format!("{h}:{port}") }
+}
+
+fn viewOf(r: &HostRecord, known: Option<&KnownEntry>) -> HostView {
+    HostView {
+        hostId: r.hostId.clone(),
+        alias: r.alias.clone(),
+        host: r.host.clone(),
+        port: r.port,
+        username: r.username.clone(),
+        authKind: r.authKind,
+        keyPath: r.keyPath.clone(),
+        hasSecret: r.vaultHandle.is_some(),
+        defaultRemoteDir: r.defaultRemoteDir.clone(),
+        fingerprint: known.map(|k| k.fingerprint.clone()),
+    }
+}
+
+fn connectionChanged(a: &HostRecord, b: &HostRecord) -> bool {
+    a.host != b.host || a.port != b.port || a.username != b.username || a.authKind != b.authKind || a.keyPath != b.keyPath || a.vaultHandle != b.vaultHandle
+}
+
+fn newHostId() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..16].to_owned()
+}
+
+fn recordFromInput(input: HostInput) -> Result<HostRecord, RemoteError> {
+    let keyPath = normalizeKeyPath(input.authKind, input.keyPath)?;
+    Ok(HostRecord {
+        hostId: newHostId(),
+        alias: validAlias(&input.alias)?,
+        host: validHost(&input.host)?,
+        port: validPort(input.port)?,
+        username: validUsername(&input.username)?,
+        authKind: input.authKind,
+        vaultHandle: None,
+        keyPath,
+        defaultRemoteDir: validRemoteDir(input.defaultRemoteDir)?,
+        extra: Map::new(),
+    })
+}
+
+fn applyPatch(old: &HostRecord, patch: HostPatch) -> Result<HostRecord, RemoteError> {
+    let authKind = patch.authKind.unwrap_or(old.authKind);
+    let keyPath = patch.keyPath.or_else(|| old.keyPath.clone());
+    let remoteDir = match patch.defaultRemoteDir {
+        Some(d) => validRemoteDir(Some(d))?,
+        None => old.defaultRemoteDir.clone(),
+    };
+    Ok(HostRecord {
+        hostId: old.hostId.clone(),
+        alias: patch.alias.map(|a| validAlias(&a)).transpose()?.unwrap_or_else(|| old.alias.clone()),
+        host: patch.host.map(|h| validHost(&h)).transpose()?.unwrap_or_else(|| old.host.clone()),
+        port: patch.port.map(validPort).transpose()?.unwrap_or(old.port),
+        username: patch.username.map(|u| validUsername(&u)).transpose()?.unwrap_or_else(|| old.username.clone()),
+        authKind,
+        vaultHandle: old.vaultHandle.clone(),
+        keyPath: normalizeKeyPath(authKind, keyPath)?,
+        defaultRemoteDir: remoteDir,
+        extra: old.extra.clone(),
+    })
+}
+
+fn validAlias(raw: &str) -> Result<String, RemoteError> {
+    let alias = raw.trim();
+    let n = alias.chars().count();
+    if n == 0 || n > 64 || alias.chars().any(char::is_control) {
+        return Err(RemoteError::bad("别名需为 1–64 个字符，且不含控制字符"));
+    }
+    Ok(alias.to_owned())
+}
+
+fn validHost(raw: &str) -> Result<String, RemoteError> {
+    let host = raw.trim();
+    if host.is_empty() || host.len() > 255 || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(RemoteError::bad("主机地址不能为空，长度不超过 255，且不能含空白字符"));
+    }
+    Ok(host.to_owned())
+}
+
+fn validPort(port: u16) -> Result<u16, RemoteError> {
+    if port == 0 {
+        return Err(RemoteError::bad("端口需在 1–65535 之间"));
+    }
+    Ok(port)
+}
+
+fn validUsername(raw: &str) -> Result<String, RemoteError> {
+    let n = raw.chars().count();
+    if n == 0 || n > 64 || raw.chars().any(char::is_control) {
+        return Err(RemoteError::bad("用户名需为 1–64 个字符，且不含控制字符"));
+    }
+    Ok(raw.to_owned())
+}
+
+fn validRemoteDir(raw: Option<String>) -> Result<Option<String>, RemoteError> {
+    let Some(dir) = raw else { return Ok(None) };
+    let dir = dir.trim();
+    if dir.len() > 1024 || dir.chars().any(char::is_control) {
+        return Err(RemoteError::bad("默认远端目录无效"));
+    }
+    Ok((!dir.is_empty()).then(|| dir.to_owned()))
+}
+
+/// `keyFile` 必须有 `keyPath`（展开开头的 `~`）；其他认证方式不保留 `keyPath`。
+fn normalizeKeyPath(kind: AuthKind, raw: Option<String>) -> Result<Option<String>, RemoteError> {
+    if kind != AuthKind::KeyFile {
+        return Ok(None);
+    }
+    let path = raw.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let Some(path) = path else {
+        return Err(RemoteError::bad("「私钥文件」认证需要填写私钥路径"));
+    };
+    if path.chars().any(char::is_control) {
+        return Err(RemoteError::bad("私钥路径无效"));
+    }
+    expandHome(path).map(Some).ok_or_else(|| RemoteError::bad("无法确定本机主目录，请填写绝对路径"))
+}
+
+/// 展开开头的 `~` / `~/`；其他路径原样返回。
+pub(crate) fn expandHome(path: &str) -> Option<String> {
+    let rest = match path {
+        "~" => "",
+        p if p.starts_with("~/") || p.starts_with("~\\") => &p[2..],
+        _ => return Some(path.to_owned()),
+    };
+    let home = std::env::home_dir()?;
+    Some(if rest.is_empty() { home } else { home.join(rest) }.to_string_lossy().into_owned())
+}
+
+fn ensureAliasFree(hosts: &[HostRecord], alias: &str, except: Option<&str>) -> Result<(), RemoteError> {
+    let clash = hosts.iter().any(|r| Some(r.hostId.as_str()) != except && r.alias.eq_ignore_ascii_case(alias));
+    if clash {
+        return Err(RemoteError::conflict("HOST_ALIAS_EXISTS", "已存在同名别名"));
+    }
+    Ok(())
+}
+
+/// 校验凭据与认证方式匹配：`vaultKey` 创建时必填且须为无口令私钥；`agent` 不接受凭据。
+fn checkSecret(kind: AuthKind, secret: Option<&str>, required: bool) -> Result<(), RemoteError> {
+    match (kind, secret) {
+        (AuthKind::Agent, Some(_)) => Err(RemoteError::bad("ssh-agent 认证不需要保存凭据")),
+        (_, Some("")) => Err(RemoteError::bad("凭据不能为空")),
+        (AuthKind::VaultKey, None) if required => Err(RemoteError::bad("「导入私钥」认证需要提供私钥内容")),
+        (AuthKind::VaultKey, Some(key)) => checkVaultKey(key),
+        _ => Ok(()),
+    }
+}
+
+fn checkVaultKey(key: &str) -> Result<(), RemoteError> {
+    use russh::keys::{Error, decode_secret_key};
+    match decode_secret_key(key, None) {
+        Ok(_) => Ok(()),
+        Err(Error::KeyIsEncrypted) => Err(RemoteError::bad("带口令的私钥不能导入钥匙串；请改用「私钥文件」认证并保存口令")),
+        Err(_) => Err(RemoteError::bad("无法解析私钥，请确认是 OpenSSH 或 PEM 格式的无口令私钥")),
     }
 }

@@ -115,8 +115,8 @@ export type HarnessRemoteConnectResult =
       state: "hostKeyUntrusted";
       keyType: string;
       fingerprint: string;
-      /** 与本机 `~/.ssh/known_hosts`（只读参考）的比对结果。 */
-      knownHosts: "match" | "mismatch" | "absent";
+      /** 与本机 `~/.ssh/known_hosts`（只读参考）的比对结果；记录不一致时同样以 `409 HOST_KEY_CHANGED` 硬阻断。 */
+      knownHosts: "match" | "absent";
     }
   | { state: "prompt"; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
 

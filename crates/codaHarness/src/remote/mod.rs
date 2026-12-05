@@ -4,14 +4,19 @@
 //! 只经 [`pty`] 中的 PTY 接口交互；路由层（`crates/codaRuntime/src/routes/harnessRemote/`）只调用 [`RemoteHub`] 的公开方法。
 
 pub mod api;
+mod auth;
 mod connection;
 mod hosts;
 mod hubHosts;
 mod hubTerminals;
+mod knownHosts;
 pub mod pty;
+mod ptyChannel;
 mod screen;
+mod sshConfig;
 pub mod stream;
 pub mod terminal;
+mod transport;
 
 use std::path::PathBuf;
 use std::sync::Arc;
