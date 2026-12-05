@@ -30,6 +30,7 @@
 - [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
+- [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0 立项定稿（规划中），涵盖纯 Rust SSH/PTY 与 `vt100` 双消费真实 TUI、独立 `tmux` 确认式持久化、零驱动本地双向实时镜像（方式 A/B 落点与三档过滤开关）、工作区统一切换、单向隔离红线及 H1–H3 路线。
 
 ## 主目录、应用、Crate 与包说明
 
