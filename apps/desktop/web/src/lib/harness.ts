@@ -1,4 +1,4 @@
-import type { HarnessHost, HarnessRemoteBridge, HarnessRemoteRequestError } from "@coda/harness";
+import type { HarnessFileDropEvent, HarnessHost, HarnessRemoteBridge, HarnessRemoteRequestError } from "@coda/harness";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
@@ -78,11 +78,19 @@ async function openExternal(url: string) {
   if (opened) opened.opener = null;
 }
 
+// 桌面外壳把系统拖放事件以 `coda:file-drop` 自定义事件注入页面（页面是外部 URL，没有 Tauri JS API）。
+function onFileDrop(handler: (event: HarnessFileDropEvent) => void) {
+  const listener = (event: Event) => handler((event as CustomEvent<HarnessFileDropEvent>).detail);
+  window.addEventListener("coda:file-drop", listener);
+  return () => window.removeEventListener("coda:file-drop", listener);
+}
+
 const remote: HarnessRemoteBridge = {
   request: remoteRequest,
   stream: remoteStream,
   revealInFileManager: path => useWorkspaceFiles().reveal(path),
   openExternal,
+  onFileDrop,
 };
 
 function createHarnessHost(): HarnessHost {

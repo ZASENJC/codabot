@@ -1,6 +1,7 @@
 import { computed, inject, ref, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
+  HarnessRemoteForward,
   HarnessRemoteHost,
   HarnessRemoteHostState,
   HarnessRemoteTerminal,
@@ -27,6 +28,13 @@ export const remoteTerminalEnabled = readRemotePreviewFlag();
 export type SidebarTab = "memory" | "remote";
 
 const reconnectMaxMs = 10_000;
+const verifyDebounceMs = 800;
+const uploadDoneKeepMs = 4000;
+
+/** 单个终端的一次上传进度（`percent` 为 0–100）。 */
+export type UploadItem = { uploadId: string; name: string; percent: number; status: "running" | "done" | "failed"; error?: string };
+/** 终端输出中检测到的本地端口，等待用户确认转发。 */
+export type PortHint = { hostId: string; port: number; text: string };
 
 function sleep(ms: number, signal: AbortSignal) {
   return new Promise<void>(resolve => {
@@ -49,6 +57,15 @@ export function createRemoteSession() {
   const streamOnline = ref(false);
   // 首页「连接远程 VPS」请求：远程标签挂载后消费，打开添加主机对话框。
   const pendingAddHost = ref(false);
+  const uploads = ref<Record<string, UploadItem[]>>({});
+  const portHints = ref<Record<string, PortHint[]>>({});
+  const forwards = ref<Record<string, HarnessRemoteForward[]>>({});
+  // 系统拖放悬停中的终端（用于高亮落点）。
+  const dropTargetId = ref("");
+  // 新终端首个快照到达后以真人按键方式键入的命令（提权或 linger 等，由用户确认后在可见终端执行）。
+  const pendingCommands = new Map<string, string>();
+  // tmux 终端的历史缓存：同一终端只拉取一次，重连后失效。
+  const histories = new Map<string, Uint8Array>();
 
   const selectedHost = computed(() => hosts.value.find(item => item.hostId === selectedHostId.value));
   const selectedState = computed(() => hostStates.value[selectedHostId.value]);
@@ -119,14 +136,90 @@ export function createRemoteSession() {
     } else if (event.type === "term.snapshot" || event.type === "term.output") {
       feeds.get(event.terminalId)?.(event);
     } else if (event.type === "term.state") {
+      const before = terminals.value.find(item => item.terminalId === event.terminal.terminalId);
+      if (before?.status === "reconnecting" && event.terminal.status === "running") histories.delete(before.terminalId);
       upsertTerminal(event.terminal);
       if (event.terminal.hostId === selectedHostId.value && !activeTerminalId.value) activeTerminalId.value = event.terminal.terminalId;
     } else if (event.type === "term.removed") {
       terminals.value = terminals.value.filter(item => item.terminalId !== event.terminalId);
+      forgetTerminal(event.terminalId);
       ensureActiveTerminal();
     } else if (event.type === "host.state") {
       setHostState(event.state);
+    } else if (event.type === "upload.progress") {
+      applyUpload(event);
+    } else if (event.type === "term.portHint") {
+      addPortHint(event.terminalId, { hostId: event.hostId, port: event.port, text: event.text });
+    } else if (event.type === "forward.state") {
+      upsertForward(event.forward);
+    } else if (event.type === "forward.removed") {
+      forwards.value = { ...forwards.value, [event.hostId]: (forwards.value[event.hostId] ?? []).filter(item => item.forwardId !== event.forwardId) };
     }
+  }
+
+  function forgetTerminal(terminalId: string) {
+    histories.delete(terminalId);
+    pendingCommands.delete(terminalId);
+    const restUploads = { ...uploads.value };
+    const restHints = { ...portHints.value };
+    delete restUploads[terminalId];
+    delete restHints[terminalId];
+    uploads.value = restUploads;
+    portHints.value = restHints;
+  }
+
+  function applyUpload(event: Extract<HarnessRemoteEvent, { type: "upload.progress" }>) {
+    const percent = event.total > 0 ? Math.min(100, Math.round((event.sent / event.total) * 100)) : event.status === "done" ? 100 : 0;
+    const item: UploadItem = { uploadId: event.uploadId, name: event.name, percent, status: event.status, error: event.error };
+    const list = (uploads.value[event.terminalId] ?? []).filter(entry => entry.uploadId !== event.uploadId);
+    uploads.value = { ...uploads.value, [event.terminalId]: [...list, item] };
+    if (event.status === "done") setTimeout(() => dismissUpload(event.terminalId, event.uploadId), uploadDoneKeepMs);
+  }
+
+  function dismissUpload(terminalId: string, uploadId: string) {
+    const list = (uploads.value[terminalId] ?? []).filter(entry => entry.uploadId !== uploadId);
+    uploads.value = { ...uploads.value, [terminalId]: list };
+  }
+
+  function addPortHint(terminalId: string, hint: PortHint) {
+    const list = portHints.value[terminalId] ?? [];
+    if (list.some(item => item.port === hint.port)) return;
+    portHints.value = { ...portHints.value, [terminalId]: [...list, hint] };
+  }
+
+  function dismissPortHint(terminalId: string, port: number) {
+    portHints.value = { ...portHints.value, [terminalId]: (portHints.value[terminalId] ?? []).filter(item => item.port !== port) };
+  }
+
+  function upsertForward(forward: HarnessRemoteForward) {
+    const list = (forwards.value[forward.hostId] ?? []).filter(item => item.forwardId !== forward.forwardId);
+    forwards.value = { ...forwards.value, [forward.hostId]: [...list, forward] };
+  }
+
+  async function loadForwards(hostId: string) {
+    try {
+      forwards.value = { ...forwards.value, [hostId]: (await api.listForwards(hostId)).forwards };
+    } catch {
+      // 未连接或路由暂不可用时保持现有列表。
+    }
+  }
+
+  // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时。
+  let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+  function verifyConnections() {
+    if (verifyTimer) clearTimeout(verifyTimer);
+    verifyTimer = setTimeout(() => {
+      verifyTimer = undefined;
+      for (const state of Object.values(hostStates.value)) {
+        if (state.status === "connected" || state.status === "reconnecting") void api.verifyHost(state.hostId).then(result => {
+          if (result.state === "connected") setHostState(result.host);
+        }).catch(() => {});
+      }
+    }, verifyDebounceMs);
+  }
+
+  function onVisibility() {
+    if (document.visibilityState === "visible") verifyConnections();
   }
 
   // 事件流断开后指数退避重连；重连成功（hello）会重新拉取列表并重订阅，由服务端补发快照。
@@ -148,6 +241,8 @@ export function createRemoteSession() {
   function start() {
     if (controller) return;
     controller = new AbortController();
+    window.addEventListener("online", verifyConnections);
+    document.addEventListener("visibilitychange", onVisibility);
     void refresh();
     void runStream(controller.signal);
   }
@@ -155,7 +250,10 @@ export function createRemoteSession() {
   function stop() {
     controller?.abort();
     controller = undefined;
+    window.removeEventListener("online", verifyConnections);
+    document.removeEventListener("visibilitychange", onVisibility);
     if (pushTimer) clearTimeout(pushTimer);
+    if (verifyTimer) clearTimeout(verifyTimer);
     streamId = "";
     streamOnline.value = false;
   }
@@ -189,6 +287,8 @@ export function createRemoteSession() {
 
   return {
     hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
+    uploads, portHints, forwards, dropTargetId, pendingCommands, histories,
+    dismissUpload, dismissPortHint, loadForwards, upsertForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
     refresh, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
   };

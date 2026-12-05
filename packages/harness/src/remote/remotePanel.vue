@@ -77,8 +77,10 @@
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
               <span v-if="item.status === 'ended'" class="tabState">已结束</span>
+              <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
+              <span v-else-if="item.persistence === 'tmux'" class="tabState" title="持久会话（tmux）">持久</span>
             </button>
-            <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" @click="closeTab(item.terminalId)">
+            <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
               <icon-x :size="12" aria-hidden="true" />
             </button>
           </div>
@@ -94,14 +96,50 @@
             <icon-plus :size="14" aria-hidden="true" /><span>新建终端</span>
           </button>
           <div v-if="menuOpen" class="menuList" role="menu">
-            <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="openNew(item.launch)">
+            <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="startNew(item.launch)">
               {{ item.label }}
+            </button>
+            <div class="menuHeader">
+              <span>受管会话</span>
+              <button type="button" class="menuRefresh" :disabled="opener.probing.value" aria-label="刷新受管会话" @click="opener.loadSessions()">刷新</button>
+            </div>
+            <p v-if="!managedSessions.length" class="menuEmpty">{{ opener.probing.value ? "读取中…" : "暂无可接入的会话" }}</p>
+            <button
+              v-for="item in managedSessions"
+              :key="item.name"
+              type="button"
+              role="menuitem"
+              class="menuItem sessionItem"
+              :title="item.name"
+              @click="attachSession(item.name, item.terminalId)">
+              <span class="sessionName">{{ item.name }}</span>
+              <span class="sessionMeta">
+                {{ item.local ? "本机" : "其他电脑" }} · {{ item.attachedClients }} 个接入 · {{ formatActivity(item.lastActivity) }}{{ item.command ? ` · ${item.command}` : "" }}
+              </span>
+              <span class="sessionJoin">{{ item.terminalId ? "切换" : "接入" }}</span>
             </button>
           </div>
         </div>
+        <button
+          v-if="session.activeTerminal.value && session.activeTerminal.value.status !== 'ended'"
+          type="button"
+          class="barButton"
+          aria-label="附加文件"
+          title="附加文件（更大的文件请直接拖入终端）"
+          @click="fileInputRef?.click()">
+          <icon-paperclip :size="15" aria-hidden="true" />
+        </button>
+        <input ref="fileInputRef" class="hiddenInput" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFilesPicked" />
         <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
           <icon-plug-connected-x :size="15" aria-hidden="true" />
         </button>
+      </div>
+      <div v-if="hostForwards.length" class="forwardBar" aria-label="端口转发">
+        <div v-for="item in hostForwards" :key="item.forwardId" class="forwardItem">
+          <span class="forwardText" dir="ltr">127.0.0.1:{{ item.localPort }} → 远端 :{{ item.remotePort }}（{{ item.connections }} 个连接）</span>
+          <button type="button" class="forwardButton" @click="openForwardUrl(item.url)">打开</button>
+          <button type="button" class="forwardButton" @click="closeForwardItem(item.forwardId)">关闭</button>
+        </div>
       </div>
       <terminalView
         v-if="session.activeTerminal.value"
@@ -110,11 +148,24 @@
       <div v-else class="emptyPane">
         <p>该主机还没有终端</p>
         <div class="emptyActions">
-          <actionButton variant="ink" size="small" :loading="opening" @click="openNew('shell')">新建 Shell 终端</actionButton>
+          <actionButton variant="ink" size="small" :loading="opening" @click="startNew('shell')">新建 Shell 终端</actionButton>
         </div>
       </div>
     </template>
 
+    <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, left: `${closeMenu.left}px` }">
+      <button type="button" role="menuitem" class="menuItem" @click="closeTab(closeMenu.terminalId, 'detach')">断开侧边栏（后台继续运行）</button>
+      <button type="button" role="menuitem" class="menuItem danger" @click="confirmKill">
+        {{ closeMenu.confirming ? "确认彻底结束（不可恢复）" : "彻底结束远端会话" }}
+      </button>
+    </div>
+
+    <persistenceDialog
+      :state="opener.dialog.value"
+      @close="opener.dialog.value = null"
+      @choose="opener.choose"
+      @neverAsk="opener.neverAsk"
+      @run="opener.runVisible" />
     <hostDialog v-model="hostDialogVisible" :host="editingHost" @saved="onHostSaved" @deleted="onHostDeleted" />
     <importDialog v-model="importVisible" @imported="session.refresh()" />
     <connectDialog
@@ -131,18 +182,22 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconFileImport, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
-import type { HarnessRemoteConnectionStatus, HarnessRemoteHost, HarnessRemoteLaunch } from "@coda/contracts/harnessRemote";
+import { IconFileImport, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import type { HarnessRemoteConnectionStatus, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
 import hostDialog from "./hostDialog.vue";
 import importDialog from "./importDialog.vue";
-import { closeTerminal, disconnectHost, errorMessage, openTerminal } from "./remoteApi";
+import { useFileDrop } from "./fileDrop";
+import persistenceDialog from "./persistenceDialog.vue";
+import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
+import { useTerminalOpener } from "./terminalOpener";
 import terminalView from "./terminalView.vue";
+import { uploadBlobFiles } from "./terminalUpload";
 
-const { toast, components: { actionButton, selectBox, selectOption } } = useHost();
+const { toast, remote, components: { actionButton, selectBox, selectOption } } = useHost();
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
@@ -151,7 +206,10 @@ const editingHost = ref<HarnessRemoteHost>();
 const importVisible = ref(false);
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();
-const opening = ref(false);
+const opener = useTerminalOpener(session);
+const opening = opener.opening;
+const fileInputRef = ref<HTMLInputElement>();
+const closeMenu = ref<{ terminalId: string; top: number; left: number; confirming: boolean } | null>(null);
 
 const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
@@ -203,29 +261,73 @@ async function onHostDeleted() {
   await session.refresh();
 }
 
-async function openNew(launch: HarnessRemoteLaunch) {
+function startNew(launch: HarnessRemoteLaunch) {
   menuOpen.value = false;
-  const host = session.selectedHost.value;
-  if (!host || opening.value) return;
-  opening.value = true;
-  try {
-    const terminal = await openTerminal({ hostId: host.hostId, launch, cols: 80, rows: 24, cwd: host.defaultRemoteDir || undefined });
-    session.upsertTerminal(terminal);
-    session.activeTerminalId.value = terminal.terminalId;
-  } catch (error) {
-    toast.error(errorMessage(error, "新建终端失败"));
-  } finally {
-    opening.value = false;
-  }
+  opener.openNew(launch);
 }
 
-async function closeTab(terminalId: string) {
+function attachSession(name: string, terminalId?: string) {
+  menuOpen.value = false;
+  opener.attach(name, terminalId);
+}
+
+const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
+const hostForwards = computed(() => session.forwards.value[hostId.value] ?? []);
+
+function formatActivity(timestamp: number) {
+  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60_000));
+  if (minutes < 1) return "刚刚活动";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  return minutes < 1440 ? `${Math.round(minutes / 60)} 小时前` : `${Math.round(minutes / 1440)} 天前`;
+}
+
+// tmux 终端先弹关闭菜单（断开 / 彻底结束）；普通终端与已结束终端直接关闭。
+function onCloseClick(terminal: HarnessRemoteTerminal, event: MouseEvent) {
+  if (terminal.persistence !== "tmux" || terminal.status === "ended") {
+    void closeTab(terminal.terminalId, "kill");
+    return;
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  closeMenu.value = { terminalId: terminal.terminalId, top: rect.bottom + 4, left: Math.max(8, rect.right - 220), confirming: false };
+}
+
+function confirmKill() {
+  const menu = closeMenu.value;
+  if (!menu) return;
+  if (!menu.confirming) { menu.confirming = true; return; }
+  void closeTab(menu.terminalId, "kill");
+}
+
+async function closeTab(terminalId: string, mode: "detach" | "kill") {
+  closeMenu.value = null;
   try {
-    await closeTerminal(terminalId);
+    await closeTerminal(terminalId, mode);
   } catch (error) {
     toast.error(errorMessage(error, "关闭终端失败"));
   }
   await session.refresh();
+}
+
+async function onFilesPicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  input.value = "";
+  const terminal = session.activeTerminal.value;
+  if (!files.length || !terminal) return;
+  const message = await uploadBlobFiles(terminal.terminalId, files);
+  if (message) toast.error(message);
+}
+
+function openForwardUrl(url: string) {
+  void remote.openExternal(url).catch(error => toast.error(errorMessage(error, "打开链接失败")));
+}
+
+async function closeForwardItem(forwardId: string) {
+  try {
+    await closeForward(forwardId);
+  } catch (error) {
+    toast.error(errorMessage(error, "关闭端口转发失败"));
+  }
 }
 
 async function disconnect() {
@@ -239,11 +341,28 @@ async function disconnect() {
 
 // WebKit 点击按钮不会聚焦，故用文档级按下事件收起菜单。
 function closeMenuOutside(event: PointerEvent) {
-  if (menuOpen.value && !menuRef.value?.contains(event.target as Node)) menuOpen.value = false;
+  const target = event.target as Node;
+  if (menuOpen.value && !menuRef.value?.contains(target)) menuOpen.value = false;
+  if (closeMenu.value && !(target as HTMLElement).closest?.(".closePopover, .tabClose")) closeMenu.value = null;
 }
 
-onMounted(() => document.addEventListener("pointerdown", closeMenuOutside));
-onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutside));
+// 打开菜单时刷新受管会话；连接成功后读取该主机的端口转发。
+watch(menuOpen, open => {
+  if (open && status.value === "connected") void opener.loadSessions();
+});
+watch([hostId, status], ([id, state]) => {
+  if (id && state === "connected") void session.loadForwards(id);
+}, { immediate: true });
+
+let stopFileDrop: (() => void) | undefined;
+onMounted(() => {
+  document.addEventListener("pointerdown", closeMenuOutside);
+  stopFileDrop = useFileDrop(session).start();
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", closeMenuOutside);
+  stopFileDrop?.();
+});
 </script>
 
 <style lang="scss" scoped>
@@ -453,6 +572,10 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
         background: var(--uiWarningIcon);
       }
 
+      &[data-status="reconnecting"] {
+        background: var(--uiWarningIcon);
+      }
+
       &[data-status="ended"] {
         background: var(--uiTextDisabled);
       }
@@ -468,6 +591,10 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
       flex-shrink: 0;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontCaption);
+
+      &.warn {
+        color: var(--uiWarningIcon);
+      }
     }
 
     .tabClose {
@@ -495,6 +622,88 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
     }
   }
 
+  .hiddenInput {
+    display: none;
+  }
+
+  .forwardBar {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace4) var(--uiSpace8);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+
+    .forwardItem {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+    }
+
+    .forwardText {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .forwardButton {
+      height: 20px;
+      padding: 0 var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiBrandText);
+      font: inherit;
+      cursor: pointer;
+
+      &:hover {
+        background: var(--uiFillDefault);
+      }
+    }
+  }
+
+  .closePopover {
+    position: fixed;
+    z-index: var(--uiZPopover);
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    width: 220px;
+    padding: var(--uiSpace4);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowMenu);
+
+    .menuItem {
+      height: 28px;
+      padding: 0 var(--uiMenuItemPaddingX);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      text-align: left;
+      cursor: pointer;
+
+      &.danger {
+        color: var(--uiDangerText);
+      }
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillSubtle);
+      }
+    }
+  }
+
   .newMenu {
     position: relative;
     flex-shrink: 0;
@@ -507,7 +716,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
       display: flex;
       flex-direction: column;
       gap: var(--uiSpace2);
-      min-width: 132px;
+      min-width: 220px;
+      max-width: 300px;
       padding: var(--uiSpace4);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
@@ -531,6 +741,69 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
         outline: none;
         background: var(--uiFillSubtle);
       }
+
+      &.sessionItem {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        height: auto;
+        padding-top: var(--uiSpace4);
+        padding-bottom: var(--uiSpace4);
+        row-gap: var(--uiSpace2);
+
+        .sessionName {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .sessionMeta {
+          grid-column: 1;
+          overflow: hidden;
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .sessionJoin {
+          grid-row: 1 / span 2;
+          grid-column: 2;
+          color: var(--uiBrandText);
+          font-size: var(--uiFontLabel);
+        }
+      }
+    }
+
+    .menuHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: var(--uiSpace4);
+      padding: var(--uiSpace4) var(--uiMenuItemPaddingX) 0;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+    }
+
+    .menuRefresh {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--uiBrandText);
+      font: inherit;
+      cursor: pointer;
+
+      &:disabled {
+        color: var(--uiTextDisabled);
+        cursor: default;
+      }
+    }
+
+    .menuEmpty {
+      margin: 0;
+      padding: var(--uiSpace4) var(--uiMenuItemPaddingX);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
     }
   }
 }

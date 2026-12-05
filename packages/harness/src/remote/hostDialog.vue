@@ -64,6 +64,37 @@
         <span class="fieldLabel">默认远端目录（可选）</span>
         <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
       </label>
+      <div class="fieldRow">
+        <span class="fieldLabel">跳板机（可选，单跳）</span>
+        <selectBox v-model="form.jumpHostId" size="small" ariaLabel="跳板机">
+          <selectOption label="直连" value="" />
+          <selectOption v-for="item in jumpCandidates" :key="item.hostId" :label="item.alias" :value="item.hostId" />
+        </selectBox>
+      </div>
+      <div class="fieldRow">
+        <span class="fieldLabel">新建终端时的持久化</span>
+        <selectBox v-model="form.persistence" size="small" ariaLabel="持久化偏好">
+          <selectOption v-for="item in persistenceOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </selectBox>
+      </div>
+      <div v-if="host && footprint" class="footprintBox">
+        <span class="fieldLabel">远端痕迹</span>
+        <span class="footprintText">
+          上传 {{ footprint.uploadsFiles }} 个文件（{{ formatBytes(footprint.uploadsBytes) }}）· 回收 {{ formatBytes(footprint.trashBytes) }} · 受管会话 {{ footprint.managedSessions }} 个
+        </span>
+        <div v-if="clearStep === 'sessions'" class="footprintActions">
+          <span class="fieldHint">远端还有 {{ footprint.managedSessions }} 个受管会话，是否一并结束？</span>
+          <button type="button" class="linkButton" :disabled="busy" @click="clearTraces(false)">仅清理文件</button>
+          <button type="button" class="linkButton danger" :disabled="busy" @click="clearTraces(true)">同时结束会话</button>
+          <button type="button" class="linkButton" @click="clearStep = ''">取消</button>
+        </div>
+        <div v-else class="footprintActions">
+          <button type="button" class="linkButton danger" :disabled="busy" @click="requestClear">
+            {{ clearStep === "confirm" ? "确认清理" : "清理远端痕迹" }}
+          </button>
+          <button v-if="clearStep === 'confirm'" type="button" class="linkButton" @click="clearStep = ''">取消</button>
+        </div>
+      </div>
       <p v-if="message" class="formError" role="alert">{{ message }}</p>
     </form>
     <template #footer>
@@ -84,11 +115,14 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import type { HarnessRemoteAuthKind, HarnessRemoteHost, HarnessRemoteHostInput } from "@coda/contracts/harnessRemote";
+import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
-import { createHost, deleteHost, errorMessage, patchHost } from "./remoteApi";
+import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
+import { useRemoteSession } from "./remoteSession";
 
 const { components: { modalDialog, actionButton, selectBox, selectOption } } = useHost();
+
+const session = useRemoteSession();
 
 const props = defineProps<{ modelValue: boolean; host?: HarnessRemoteHost }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [host: HarnessRemoteHost]; deleted: [hostId: string] }>();
@@ -100,7 +134,18 @@ const authOptions: { value: HarnessRemoteAuthKind; label: string }[] = [
   { value: "password", label: "密码" },
 ];
 
-const form = reactive({ alias: "", host: "", port: 22, username: "", authKind: "agent" as HarnessRemoteAuthKind, keyPath: "", defaultRemoteDir: "" });
+const persistenceOptions: { value: HarnessRemotePersistencePreference; label: string }[] = [
+  { value: "ask", label: "每次询问" },
+  { value: "tmux", label: "始终使用持久会话（tmux）" },
+  { value: "plain", label: "始终使用普通终端" },
+];
+
+const form = reactive({
+  alias: "", host: "", port: 22, username: "", authKind: "agent" as HarnessRemoteAuthKind, keyPath: "", defaultRemoteDir: "",
+  jumpHostId: "", persistence: "ask" as HarnessRemotePersistencePreference,
+});
+const footprint = ref<HarnessRemoteFootprint>();
+const clearStep = ref<"" | "confirm" | "sessions">("");
 const secret = ref("");
 const replacing = ref(false);
 const clearSecret = ref(false);
@@ -110,6 +155,8 @@ const message = ref("");
 
 const secretLabel = computed(() => ({ keyFile: "私钥口令（可选）", vaultKey: "私钥正文", password: "密码", agent: "" })[form.authKind]);
 const hasSavedSecret = computed(() => Boolean(props.host?.hasSecret) && props.host?.authKind === form.authKind);
+// 跳板机只能选自身没有跳板的其他主机。
+const jumpCandidates = computed(() => session.hosts.value.filter(item => item.hostId !== props.host?.hostId && !item.jumpHostId));
 const showSavedSecret = computed(() => hasSavedSecret.value && !replacing.value);
 
 // 每次打开都按当前主机重置表单；凭据框始终为空。
@@ -119,13 +166,53 @@ watch(() => props.modelValue, open => {
   Object.assign(form, {
     alias: host?.alias ?? "", host: host?.host ?? "", port: host?.port ?? 22, username: host?.username ?? "",
     authKind: host?.authKind ?? "agent", keyPath: host?.keyPath ?? "", defaultRemoteDir: host?.defaultRemoteDir ?? "",
+    jumpHostId: host?.jumpHostId ?? "", persistence: host?.persistencePreference ?? "ask",
   });
+  footprint.value = undefined;
+  clearStep.value = "";
+  void loadFootprint();
   secret.value = "";
   replacing.value = false;
   clearSecret.value = false;
   confirmingDelete.value = false;
   message.value = "";
 }, { immediate: true });
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+}
+
+// 只在该主机已连接时读取远端痕迹；未连接则不显示这一块。
+async function loadFootprint() {
+  const host = props.host;
+  if (!host || session.hostStates.value[host.hostId]?.status !== "connected") return;
+  try {
+    footprint.value = await getFootprint(host.hostId);
+  } catch {
+    footprint.value = undefined;
+  }
+}
+
+function requestClear() {
+  if (clearStep.value === "") { clearStep.value = "confirm"; return; }
+  if ((footprint.value?.managedSessions ?? 0) > 0) { clearStep.value = "sessions"; return; }
+  void clearTraces(false);
+}
+
+async function clearTraces(killSessions: boolean) {
+  if (!props.host) return;
+  busy.value = true;
+  try {
+    footprint.value = await clearFootprint(props.host.hostId, killSessions);
+    clearStep.value = "";
+  } catch (error) {
+    message.value = errorMessage(error, "清理远端痕迹失败");
+  } finally {
+    busy.value = false;
+  }
+}
 
 function validate() {
   if (!form.alias || !form.host || !form.username) return "请填写别名、主机地址和用户名";
@@ -140,6 +227,8 @@ function buildInput(): HarnessRemoteHostInput {
   const input: HarnessRemoteHostInput = { alias: form.alias, host: form.host, port: form.port, username: form.username, authKind: form.authKind };
   if (form.authKind === "keyFile") input.keyPath = form.keyPath;
   if (form.defaultRemoteDir) input.defaultRemoteDir = form.defaultRemoteDir;
+  if (form.jumpHostId) input.jumpHostId = form.jumpHostId;
+  input.persistencePreference = form.persistence;
   if (secret.value && form.authKind !== "agent") input.secret = secret.value;
   return input;
 }
@@ -151,7 +240,7 @@ async function save() {
   try {
     const input = buildInput();
     const saved = props.host
-      ? await patchHost(props.host.hostId, { ...input, defaultRemoteDir: form.defaultRemoteDir, clearSecret: clearSecret.value || form.authKind === "agent" || undefined })
+      ? await patchHost(props.host.hostId, { ...input, defaultRemoteDir: form.defaultRemoteDir, clearSecret: clearSecret.value || form.authKind === "agent" || undefined, clearJumpHost: (!form.jumpHostId && props.host.jumpHostId) ? true : undefined })
       : await createHost(input);
     secret.value = "";
     emit("saved", saved);
@@ -273,6 +362,26 @@ async function removeHost() {
   margin: 0;
   color: var(--uiDangerText);
   font-size: var(--uiFontBodySm);
+}
+
+.footprintBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+  padding: var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+
+  .footprintText {
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+  }
+
+  .footprintActions {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace10);
+  }
 }
 
 .deleteButton {

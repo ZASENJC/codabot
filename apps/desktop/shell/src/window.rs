@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     webview::NewWindowResponse,
@@ -126,6 +126,37 @@ fn sendProtocolEvent(app: &AppHandle, action: &str, detail: &Value) -> tauri::Re
         ))?;
     }
     Ok(())
+}
+
+// 外壳接管系统拖放后，页面收不到原生文件拖放；把阶段、本机路径与物理像素坐标转发给本机页面（远程页面不转发，避免泄露路径）。
+fn forwardFileDrop(window: &tauri::WebviewWindow, drop: &DragDropEvent) {
+    if window.state::<Navigation>().remote() {
+        return;
+    }
+    let names = |paths: &[std::path::PathBuf]| {
+        paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let detail = match drop {
+        DragDropEvent::Enter { paths, position } => {
+            serde_json::json!({ "phase": "enter", "paths": names(paths), "x": position.x, "y": position.y })
+        }
+        DragDropEvent::Over { position } => {
+            serde_json::json!({ "phase": "over", "paths": [], "x": position.x, "y": position.y })
+        }
+        DragDropEvent::Drop { paths, position } => {
+            serde_json::json!({ "phase": "drop", "paths": names(paths), "x": position.x, "y": position.y })
+        }
+        DragDropEvent::Leave => {
+            serde_json::json!({ "phase": "leave", "paths": [], "x": 0, "y": 0 })
+        }
+        _ => return,
+    };
+    let _ = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('coda:file-drop',{{detail:{detail}}}))"
+    ));
 }
 
 pub fn dispatchProtocol(app: &AppHandle, action: &str, detail: Value) -> Result<(), String> {
@@ -304,11 +335,13 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 }
                 let main = builder.build()?;
                 let window = main.clone();
-                main.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                main.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = window.hide();
                     }
+                    WindowEvent::DragDrop(drop) => forwardFileDrop(&window, drop),
+                    _ => (),
                 });
                 #[cfg(any(windows, target_os = "macos"))]
                 chrome::attach(&main)?;

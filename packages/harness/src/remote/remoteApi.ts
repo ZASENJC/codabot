@@ -1,6 +1,12 @@
 import type {
   HarnessRemoteConnectRequest,
   HarnessRemoteConnectResult,
+  HarnessRemoteCloseMode,
+  HarnessRemoteFootprint,
+  HarnessRemoteForward,
+  HarnessRemoteForwardList,
+  HarnessRemoteForwardRequest,
+  HarnessRemoteHistory,
   HarnessRemoteHost,
   HarnessRemoteHostInput,
   HarnessRemoteHostList,
@@ -9,10 +15,13 @@ import type {
   HarnessRemoteInput,
   HarnessRemoteInputAck,
   HarnessRemoteOpenTerminal,
+  HarnessRemoteProbe,
   HarnessRemoteResize,
   HarnessRemoteSubscribe,
   HarnessRemoteTerminal,
   HarnessRemoteTerminalList,
+  HarnessRemoteUploadRequest,
+  HarnessRemoteUploadResult,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessRemoteRequestError } from "../host";
 
@@ -26,11 +35,20 @@ export const deleteHost = (hostId: string) => bridge().request<unknown>("DELETE"
 export const previewImport = () => bridge().request<HarnessRemoteImportPreview>("POST", "/hosts/import", {});
 export const importHosts = (aliases: string[]) => bridge().request<unknown>("POST", "/hosts/import", { aliases });
 export const connectHost = (hostId: string, body: HarnessRemoteConnectRequest) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, body);
+export const verifyHost = (hostId: string) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, { verify: true } satisfies HarnessRemoteConnectRequest);
+export const probeHost = (hostId: string) => bridge().request<HarnessRemoteProbe>("GET", `/hosts/${hostId}/probe`);
+export const getFootprint = (hostId: string) => bridge().request<HarnessRemoteFootprint>("GET", `/hosts/${hostId}/footprint`);
+export const clearFootprint = (hostId: string, killSessions: boolean) => bridge().request<HarnessRemoteFootprint>("DELETE", `/hosts/${hostId}/footprint${killSessions ? "?sessions=kill" : ""}`);
+export const listForwards = (hostId: string) => bridge().request<HarnessRemoteForwardList>("GET", `/hosts/${hostId}/forwards`);
+export const openForward = (hostId: string, body: HarnessRemoteForwardRequest) => bridge().request<HarnessRemoteForward>("POST", `/hosts/${hostId}/forwards`, body);
+export const closeForward = (forwardId: string) => bridge().request<unknown>("DELETE", `/forwards/${forwardId}`);
 export const disconnectHost = (hostId: string) => bridge().request<unknown>("POST", `/hosts/${hostId}/disconnect`, {});
 
 export const listTerminals = () => bridge().request<HarnessRemoteTerminalList>("GET", "/terminals");
 export const openTerminal = (body: HarnessRemoteOpenTerminal) => bridge().request<HarnessRemoteTerminal>("POST", "/terminals", body);
-export const closeTerminal = (terminalId: string) => bridge().request<unknown>("DELETE", `/terminals/${terminalId}`);
+export const closeTerminal = (terminalId: string, mode: HarnessRemoteCloseMode) => bridge().request<unknown>("DELETE", `/terminals/${terminalId}?mode=${mode}`);
+export const terminalHistory = (terminalId: string) => bridge().request<HarnessRemoteHistory>("GET", `/terminals/${terminalId}/history`);
+export const uploadFiles = (terminalId: string, body: HarnessRemoteUploadRequest) => bridge().request<HarnessRemoteUploadResult>("POST", `/terminals/${terminalId}/files`, body);
 export const sendInput = (terminalId: string, body: HarnessRemoteInput) => bridge().request<HarnessRemoteInputAck>("POST", `/terminals/${terminalId}/input`, body);
 export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<unknown>("POST", `/terminals/${terminalId}/resize`, body);
 export const subscribeEvents = (streamId: string, body: HarnessRemoteSubscribe) => bridge().request<unknown>("POST", `/events/${streamId}/subscribe`, body);

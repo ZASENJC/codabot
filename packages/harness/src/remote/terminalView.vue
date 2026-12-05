@@ -1,6 +1,23 @@
 <template>
-  <div class="remoteTerminal">
+  <div class="remoteTerminal" :class="{ dropActive: session.dropTargetId.value === terminal.terminalId }" :data-terminal-id="terminal.terminalId">
     <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" />
+    <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
+      <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
+    </div>
+    <div v-if="hints.length || uploadList.length" class="terminalStrips">
+      <div v-for="hint in hints" :key="hint.port" class="stripItem">
+        <span class="stripText">检测到 localhost:{{ hint.port }} — 转发到本机并打开</span>
+        <button type="button" class="stripButton primary" :disabled="forwarding === hint.port" @click="forwardHint(hint)">转发并打开</button>
+        <button type="button" class="stripButton" @click="session.dismissPortHint(terminal.terminalId, hint.port)">忽略</button>
+      </div>
+      <div v-for="item in uploadList" :key="item.uploadId" class="stripItem" :data-status="item.status">
+        <span class="stripText">
+          {{ item.name }} ·
+          {{ item.status === "done" ? "已上传" : item.status === "failed" ? `上传失败${item.error ? `：${item.error}` : ""}` : `${item.percent}%` }}
+        </span>
+        <button v-if="item.status === 'failed'" type="button" class="stripButton" @click="session.dismissUpload(terminal.terminalId, item.uploadId)">关闭</button>
+      </div>
+    </div>
     <div v-if="notice" class="terminalNotice" role="status">{{ notice }}</div>
     <div v-else-if="terminal.status === 'ended'" class="terminalNotice" role="status">
       终端已结束{{ terminal.exitCode === undefined ? "" : `（退出码 ${terminal.exitCode}）` }}
@@ -9,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -17,10 +34,11 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
-import { resizeTerminal } from "./remoteApi";
-import { useRemoteSession, type TerminalFeedEvent } from "./remoteSession";
+import { errorMessage, openForward, resizeTerminal, terminalHistory } from "./remoteApi";
+import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
+import { uploadBlobFiles } from "./terminalUpload";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
@@ -28,6 +46,11 @@ const { remote } = useHost();
 
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
+const forwarding = ref(0);
+const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
+const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
+const isTmux = () => props.terminal.persistence === "tmux";
+const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
 const resizeDebounceMs = 120;
 
 let term: Terminal | undefined;
@@ -40,6 +63,9 @@ let lastSeq = 0;
 let awaitingSnapshot = true;
 let reportedSize = { cols: props.terminal.cols, rows: props.terminal.rows };
 let pasting = false;
+// 快照写入前需先取历史：期间到达的事件排队，写完后按序处理。
+let applying = false;
+const queuedEvents: TerminalFeedEvent[] = [];
 let disposed = false;
 const input = createInputQueue(props.terminal.terminalId, message => { notice.value = message; });
 
@@ -74,23 +100,66 @@ function requestResync() {
 
 function onFeed(event: TerminalFeedEvent) {
   if (!term) return;
-  if (event.type === "term.snapshot") {
-    term.reset();
-    term.resize(event.cols, event.rows);
-    term.write(decode(event.data));
-    lastSeq = event.seq;
-    awaitingSnapshot = false;
-    reportedSize = { cols: event.cols, rows: event.rows };
-    scheduleResize();
-    return;
-  }
-  if (awaitingSnapshot) return;
+  if (applying) { queuedEvents.push(event); return; }
+  if (event.type === "term.snapshot") { void applySnapshot(event); return; }
+  applyOutput(event);
+}
+
+function applyOutput(event: Extract<TerminalFeedEvent, { type: "term.output" }>) {
+  if (!term || awaitingSnapshot) return;
   const bytes = decode(event.data);
   const start = event.seq - bytes.length;
   if (event.seq <= lastSeq) return;
   if (start > lastSeq) { requestResync(); return; }
   term.write(start < lastSeq ? bytes.subarray(lastSeq - start) : bytes);
   lastSeq = event.seq;
+}
+
+// tmux 终端的历史每个终端只拉取一次（缓存在会话里，重连后失效）；失败时不阻塞快照。
+async function loadHistory() {
+  if (!isTmux()) return undefined;
+  const cached = session.histories.get(props.terminal.terminalId);
+  if (cached) return cached;
+  try {
+    const result = await terminalHistory(props.terminal.terminalId);
+    const bytes = result.lines > 0 ? decode(result.data) : new Uint8Array();
+    session.histories.set(props.terminal.terminalId, bytes);
+    return bytes;
+  } catch {
+    return undefined;
+  }
+}
+
+// 顺序：重置 → 历史 → 足量换行把历史推入回滚区 → 快照重绘可见屏幕。
+async function applySnapshot(event: Extract<TerminalFeedEvent, { type: "term.snapshot" }>) {
+  applying = true;
+  try {
+    const history = await loadHistory();
+    if (!term || disposed) return;
+    term.reset();
+    term.resize(event.cols, event.rows);
+    if (history?.length) {
+      term.write(history);
+      term.write("\r\n".repeat(event.rows));
+    }
+    term.write(decode(event.data));
+    lastSeq = event.seq;
+    awaitingSnapshot = false;
+    reportedSize = { cols: event.cols, rows: event.rows };
+    scheduleResize();
+    runPendingCommand();
+  } finally {
+    applying = false;
+    for (const queued of queuedEvents.splice(0)) onFeed(queued);
+  }
+}
+
+// 用户确认过的命令（如 linger、安装 tmux）在可见终端内键入并回车，用户可在此输入 sudo 密码。
+function runPendingCommand() {
+  const command = session.pendingCommands.get(props.terminal.terminalId);
+  if (!command) return;
+  session.pendingCommands.delete(props.terminal.terminalId);
+  input.push("key", "utf8", `${command}\r`);
 }
 
 function scheduleResize() {
@@ -121,7 +190,7 @@ function createTerminal(element: HTMLElement) {
   const created = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
-    scrollback: 5000,
+    scrollback: isTmux() ? 50000 : 5000,
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
     theme: readTheme(),
@@ -147,13 +216,39 @@ function createTerminal(element: HTMLElement) {
 
 function bindInput(created: Terminal) {
   created.onData(data => {
-    input.push(classifyOrigin(data, pasting), "utf8", data);
+    if (!inputBlocked()) input.push(classifyOrigin(data, pasting), "utf8", data);
   });
-  created.onBinary(data => input.push(classifyOrigin(data, pasting), "binary", data));
-  created.element?.addEventListener("paste", () => {
-    pasting = true;
-    setTimeout(() => { pasting = false; });
-  }, true);
+  created.onBinary(data => {
+    if (!inputBlocked()) input.push(classifyOrigin(data, pasting), "binary", data);
+  });
+  created.element?.addEventListener("paste", onPaste, true);
+}
+
+// 粘贴内容含图片时改为上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+function onPaste(event: ClipboardEvent) {
+  const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+  if (images.length && !inputBlocked()) {
+    event.preventDefault();
+    event.stopPropagation();
+    void uploadBlobFiles(props.terminal.terminalId, images).then(message => { if (message) notice.value = message; });
+    return;
+  }
+  pasting = true;
+  setTimeout(() => { pasting = false; });
+}
+
+async function forwardHint(hint: PortHint) {
+  forwarding.value = hint.port;
+  try {
+    const forward = await openForward(hint.hostId, { remotePort: hint.port });
+    session.upsertForward(forward);
+    session.dismissPortHint(props.terminal.terminalId, hint.port);
+    await remote.openExternal(forward.url);
+  } catch (error) {
+    notice.value = errorMessage(error, "端口转发失败");
+  } finally {
+    forwarding.value = 0;
+  }
 }
 
 onMounted(async () => {
@@ -172,7 +267,7 @@ onMounted(async () => {
 });
 
 watch(() => props.terminal.status, status => {
-  if (term) term.options.disableStdin = status === "ended";
+  if (term) term.options.disableStdin = status === "ended" || status === "reconnecting";
 });
 
 onBeforeUnmount(() => {
@@ -214,6 +309,87 @@ defineExpose({ focus: () => term?.focus() });
     }
   }
 
+  &.dropActive {
+    box-shadow: inset 0 0 0 2px var(--uiBrandText);
+  }
+
+  .terminalOverlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace6);
+    background: color-mix(in srgb, var(--uiTerminalBg) 72%, transparent);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+
+    .overlayDot {
+      width: 8px;
+      height: 8px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningIcon);
+      animation: remoteReconnectPulse 1.2s ease-in-out infinite;
+    }
+  }
+
+  .terminalStrips {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace4) var(--uiSpace8);
+    background: var(--uiFillSubtle);
+
+    .stripItem {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+
+      &[data-status="failed"] {
+        color: var(--uiDangerText);
+      }
+    }
+
+    .stripText {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .stripButton {
+      flex-shrink: 0;
+      height: 20px;
+      padding: 0 var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      cursor: pointer;
+
+      &.primary {
+        color: var(--uiBrandText);
+      }
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillDefault);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+      }
+    }
+  }
+
   .terminalNotice {
     flex-shrink: 0;
     padding: var(--uiSpace4) var(--uiSpace8);
@@ -224,3 +400,9 @@ defineExpose({ focus: () => term?.focus() });
   }
 }
 </style>
+
+@keyframes remoteReconnectPulse {
+  50% {
+    opacity: 0.35;
+  }
+}
