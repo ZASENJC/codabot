@@ -50,13 +50,25 @@
           <button
             v-if="currentDirectory"
             class="iconActionButton"
-            :class="{ active: memoryOpen }"
+            :class="{ active: sidebarOpen && sidebarTab === 'memory' }"
             type="button"
             aria-label="工程记忆"
-            :aria-pressed="memoryOpen"
+            :aria-pressed="sidebarOpen && sidebarTab === 'memory'"
             title="工程记忆（.memory/MEMORY.md）"
-            @click="memoryOpen = !memoryOpen">
+            @click="toggleSidebar('memory')">
             <icon-brain :size="16" aria-hidden="true" />
+          </button>
+          <button
+            v-if="remoteTerminalEnabled"
+            class="iconActionButton remoteToggle"
+            :class="{ active: sidebarOpen && sidebarTab === 'remote' }"
+            type="button"
+            :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
+            :aria-pressed="sidebarOpen && sidebarTab === 'remote'"
+            title="远程终端（VPS）"
+            @click="toggleSidebar('remote')">
+            <icon-server :size="16" aria-hidden="true" />
+            <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
           </button>
           <template v-if="!embedded">
             <button
@@ -84,31 +96,18 @@
         </div>
       </header>
       <div ref="bodyRef" class="piBody">
-        <div v-if="currentDirectory" class="piWorkspaceRow" :class="{ withMemory: memoryOpen && inlineMemory }">
+        <div v-if="currentDirectory" class="piWorkspaceRow" :class="{ withSidebar: sidebarOpen && inlineSidebar }">
           <div class="piStage">
             <agent ref="agentView" v-model="agentVisible" />
           </div>
-          <aside v-if="memoryOpen && inlineMemory" class="harnessMemorySide" aria-label="工程工作区记忆">
-            <header class="memorySideHeader">
-              <div class="memorySideTitle">
-                <icon-brain :size="16" aria-hidden="true" />
-                <span>工程记忆</span>
-              </div>
-              <button
-                type="button"
-                class="memoryCloseBtn"
-                aria-label="关闭工程记忆面板"
-                @click="memoryOpen = false">
-                <icon-x :size="16" aria-hidden="true" />
-              </button>
-            </header>
-            <div class="memorySideBody">
+          <rightSidebar v-if="sidebarOpen && inlineSidebar" v-model:tab="sidebarTab" :memoryAvailable="true" @close="sidebarOpen = false">
+            <template #memory>
               <component
                 :is="memoryPanel"
                 ref="memoryPanelRef"
                 :target="{ kind: 'workspace', directory: currentDirectory, refreshKey: memoryRefreshKey }" />
-            </div>
-          </aside>
+            </template>
+          </rightSidebar>
         </div>
         <div v-else-if="isGuidePreview" class="harnessPreviewStage" aria-hidden="true">
           <div class="previewTimelineRail">
@@ -148,70 +147,81 @@
             <div class="termPass">Finished `dev` profile in 1.82s · exit code 0</div>
           </div>
         </div>
-        <div v-else class="piEmpty">
-          <div class="emptyColumn">
-            <div class="emptyIntro">
-              <component :is="harnessMark" v-if="harnessMark" :size="48" />
-              <svg v-else class="harnessMarkFallback" style="--markSize: 48px" viewBox="0 0 24 24" aria-hidden="true">
-                <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
-                <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
-                <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
-                <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
-              </svg>
-              <h1 class="emptyTitle">Coda Harness</h1>
-              <p class="emptySubtitle">打开本地项目文件夹，直接编码、审查改动并运行命令</p>
-            </div>
-            <actionButton
-              variant="ink"
-              size="medium"
-              compactTouch
-              :loading="pickingDirectory"
-              @click="pickProjectDirectory">
-              <icon-folder-open v-if="!pickingDirectory" :size="14" aria-hidden="true" />
-              <span>打开项目文件夹</span>
-            </actionButton>
-            <section v-if="projectList.length" class="recentSection" aria-label="最近工程">
-              <span class="recentLabel">最近工程</span>
-              <div class="recentList" @pointerleave="activeRecentDirectory = null">
-                <button
-                  v-for="item in projectList"
-                  :key="item.directory"
-                  type="button"
-                  class="recentItem"
-                  :class="{ isActive: activeRecentDirectory === item.directory }"
-                  :disabled="switchingDirectory"
-                  :title="item.directory"
-                  @pointerenter="activeRecentDirectory = item.directory"
-                  @focus="activeRecentDirectory = item.directory"
-                  @blur="clearActiveRecent(item.directory)"
-                  @click="activateDirectory(item.directory)">
-                  <span class="recentName">{{ item.name }}</span>
-                  <span class="recentPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
-                </button>
+        <div v-else class="piWorkspaceRow">
+          <div class="piEmpty">
+            <div class="emptyColumn">
+              <div class="emptyIntro">
+                <component :is="harnessMark" v-if="harnessMark" :size="48" />
+                <svg v-else class="harnessMarkFallback" style="--markSize: 48px" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
+                  <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
+                  <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
+                  <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+                </svg>
+                <h1 class="emptyTitle">Coda Harness</h1>
+                <p class="emptySubtitle">打开本地项目文件夹，直接编码、审查改动并运行命令</p>
               </div>
-            </section>
+              <actionButton
+                variant="ink"
+                size="medium"
+                compactTouch
+                :loading="pickingDirectory"
+                @click="pickProjectDirectory">
+                <icon-folder-open v-if="!pickingDirectory" :size="14" aria-hidden="true" />
+                <span>打开项目文件夹</span>
+              </actionButton>
+              <actionButton v-if="remoteTerminalEnabled" variant="secondary" size="medium" compactTouch @click="openRemoteAdd">
+                <icon-server :size="14" aria-hidden="true" />
+                <span>连接远程 VPS</span>
+              </actionButton>
+              <section v-if="projectList.length" class="recentSection" aria-label="最近工程">
+                <span class="recentLabel">最近工程</span>
+                <div class="recentList" @pointerleave="activeRecentDirectory = null">
+                  <button
+                    v-for="item in projectList"
+                    :key="item.directory"
+                    type="button"
+                    class="recentItem"
+                    :class="{ isActive: activeRecentDirectory === item.directory }"
+                    :disabled="switchingDirectory"
+                    :title="item.directory"
+                    @pointerenter="activeRecentDirectory = item.directory"
+                    @focus="activeRecentDirectory = item.directory"
+                    @blur="clearActiveRecent(item.directory)"
+                    @click="activateDirectory(item.directory)">
+                    <span class="recentName">{{ item.name }}</span>
+                    <span class="recentPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
+                  </button>
+                </div>
+              </section>
+            </div>
           </div>
+          <rightSidebar v-if="sidebarOpen && inlineSidebar" v-model:tab="sidebarTab" :memoryAvailable="false" @close="sidebarOpen = false" />
         </div>
       </div>
       <workspacePicker ref="directoryPickerRef" hideTrigger />
     </div>
     <component
       :is="modalDialog"
-      v-if="currentDirectory && memoryOpen && !inlineMemory"
+      v-if="sidebarOpen && !inlineSidebar"
       :modelValue="true"
       class="workDialog harnessMemoryDialog"
       width="540px"
       alignCenter
-      @update:modelValue="(val: boolean) => { if (!val) memoryOpen = false; }">
+      @update:modelValue="(val: boolean) => { if (!val) sidebarOpen = false; }">
       <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" data-tone="info"><icon-brain :size="16" aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">工程记忆 · {{ currentProjectName }}</span>
+        <span class="dialogBadge" data-tone="info"><icon-server :size="16" aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">{{ sidebarTab === "memory" ? `工程记忆 · ${currentProjectName}` : "远程终端（VPS）" }}</span>
       </template>
       <div class="harnessMemoryDialogBody">
-        <component
-          :is="memoryPanel"
-          ref="memoryPanelRef"
-          :target="{ kind: 'workspace', directory: currentDirectory, refreshKey: memoryRefreshKey }" />
+        <rightSidebar v-model:tab="sidebarTab" :memoryAvailable="Boolean(currentDirectory)" floating>
+          <template #memory>
+            <component
+              :is="memoryPanel"
+              ref="memoryPanelRef"
+              :target="{ kind: 'workspace', directory: currentDirectory, refreshKey: memoryRefreshKey }" />
+          </template>
+        </rightSidebar>
       </div>
     </component>
     <settings v-if="!embedded && appMode === 'harness'" v-model="settingsVisible" />
@@ -221,8 +231,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, ref, toRef, watch } from "vue";
 import { useRoute } from "vue-router";
-import { IconArrowLeft, IconBrain, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { IconArrowLeft, IconBrain, IconFolder, IconFolderOpen, IconFolderPlus, IconServer, IconSettings } from "@tabler/icons-vue";
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
+import rightSidebar from "./remote/rightSidebar.vue";
+import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
 
 const {
   workspace: workspaceStore,
@@ -254,10 +266,12 @@ const switchingDirectory = ref(false);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 const settingsVisible = ref(false);
-const memoryOpen = ref(false);
+const sidebarOpen = ref(false);
+const sidebarTab = ref<SidebarTab>("memory");
+const remoteSession = createRemoteSession();
 const bodyRef = ref<HTMLElement>();
 const bodyWidth = ref(0);
-const inlineMemory = computed(() => bodyWidth.value >= 1060);
+const inlineSidebar = computed(() => bodyWidth.value >= 1060);
 const memoryPanelRef = ref<{ reload?: () => Promise<void> }>();
 const memoryRefreshKey = ref("0");
 let memoryRefreshSeq = 0;
@@ -281,6 +295,7 @@ const currentProjectName = computed(() => {
     || dir;
 });
 
+provide(remoteSessionKey, remoteSession);
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
@@ -301,6 +316,30 @@ function formatShortPath(directory: string) {
   if (segments.length <= 3) return normalized;
   return `…/${segments.slice(-2).join("/")}`;
 }
+
+function toggleSidebar(tab: SidebarTab) {
+  if (sidebarOpen.value && sidebarTab.value === tab) {
+    sidebarOpen.value = false;
+    return;
+  }
+  sidebarTab.value = tab;
+  sidebarOpen.value = true;
+  if (tab === "remote") remoteSession.start();
+}
+
+// 首页「连接远程 VPS」：打开远程标签并弹出添加主机对话框。
+function openRemoteAdd() {
+  sidebarTab.value = "remote";
+  sidebarOpen.value = true;
+  remoteSession.pendingAddHost.value = true;
+  remoteSession.start();
+}
+
+watch(currentDirectory, directory => {
+  if (directory || sidebarTab.value !== "memory") return;
+  if (remoteTerminalEnabled) sidebarTab.value = "remote";
+  else sidebarOpen.value = false;
+});
 
 function clearActiveRecent(directory: string) {
   if (activeRecentDirectory.value === directory) activeRecentDirectory.value = null;
@@ -366,16 +405,21 @@ onMounted(() => {
   if (bodyRef.value) bodyObserver.observe(bodyRef.value);
   busyPoll = setInterval(() => {
     const nowBusy = agentView.value?.isBusy() ?? false;
-    if (wasAgentBusy && !nowBusy && memoryOpen.value) {
+    if (wasAgentBusy && !nowBusy && sidebarOpen.value && sidebarTab.value === 'memory') {
       memoryRefreshKey.value = String(++memoryRefreshSeq);
     }
     wasAgentBusy = nowBusy;
   }, 1500);
+  if (remoteTerminalEnabled && !isGuidePreview.value) void remoteSession.refresh().then(() => {
+    // 已有连接或终端时常驻事件流，使顶栏连接数实时更新；否则等用户打开远程标签再连。
+    if (remoteSession.connectedCount.value || remoteSession.terminals.value.length) remoteSession.start();
+  });
   if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
 });
 
 onBeforeUnmount(() => {
   bodyObserver.disconnect();
+  remoteSession.stop();
   if (busyPoll) clearInterval(busyPoll);
 });
 </script>
@@ -567,6 +611,25 @@ onBeforeUnmount(() => {
         }
       }
 
+      .remoteToggle {
+        position: relative;
+
+        .remoteCount {
+          position: absolute;
+          top: 1px;
+          right: 1px;
+          min-width: 12px;
+          height: 12px;
+          padding: 0 2px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandFill);
+          color: var(--uiTextOnBrand);
+          font-size: 9px;
+          line-height: 12px;
+          text-align: center;
+        }
+      }
+
       .projectSelect {
         width: clamp(148px, 24vw, 240px);
         min-width: 0;
@@ -648,71 +711,6 @@ onBeforeUnmount(() => {
           min-width: 0;
           min-height: 0;
           overflow: hidden;
-        }
-
-        .harnessMemorySide {
-          display: flex;
-          flex: 0 0 340px;
-          flex-direction: column;
-          gap: var(--uiSpace12);
-          width: 340px;
-          min-width: 0;
-          min-height: 0;
-          overflow: hidden;
-
-          .memorySideHeader {
-            display: flex;
-            flex-shrink: 0;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--uiSpace8);
-            height: 32px;
-
-            .memorySideTitle {
-              display: inline-flex;
-              align-items: center;
-              gap: var(--uiSpace6);
-              color: var(--uiTextPrimary);
-              font-size: var(--uiFontBodySm);
-              font-weight: 600;
-            }
-
-            .memoryCloseBtn {
-              display: grid;
-              place-items: center;
-              width: 28px;
-              height: 28px;
-              border: 0;
-              border-radius: var(--uiRadiusFull);
-              background: transparent;
-              color: var(--uiTextSecondary);
-              cursor: pointer;
-
-              &:hover {
-                background: var(--uiFillDefault);
-                color: var(--uiTextPrimary);
-              }
-
-              &:focus-visible {
-                outline: none;
-                background: var(--uiBrandTintStrong);
-                color: var(--uiTextPrimary);
-              }
-            }
-          }
-
-          .memorySideBody {
-            flex: 1;
-            min-height: 0;
-            padding-bottom: var(--uiSpace16);
-            overflow-y: auto;
-            overscroll-behavior: contain;
-            scrollbar-width: none;
-
-            &::-webkit-scrollbar {
-              display: none;
-            }
-          }
         }
       }
 

@@ -155,7 +155,7 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 2`，签名 `kind: "harness"`）已拆出，通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
+  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 3`，签名 `kind: "harness"`）已拆出，通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行）。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。

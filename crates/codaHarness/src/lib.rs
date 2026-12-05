@@ -6,10 +6,10 @@ pub mod remote;
 use coda_core::update::ModuleSpec;
 use std::path::{Path, PathBuf};
 
-/// Coda Harness 前端模块包规格（与 `@coda/contracts/desktop` 的 `harnessHostVersion = 2` 同步）。
+/// Coda Harness 前端模块包规格（与 `@coda/contracts/desktop` 的 `harnessHostVersion = 3` 同步）。
 pub const harnessSpec: ModuleSpec<'static> = ModuleSpec {
     kind: "harness",
-    expectedHostVersion: 2,
+    expectedHostVersion: 3,
     jsName: "harness.js",
     cssName: "harness.css",
 };

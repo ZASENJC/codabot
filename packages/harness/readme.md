@@ -16,9 +16,19 @@
 
 - 工程与作用域：`workspace`（当前工程与最近工程列表，打开或新增本地项目文件夹）、`agentScopeKey`。
 - 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`appMode`、`useMenuCommand`、`exitHarness`。
+- 远程 VPS 桥（v3 新增）：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及预留给 H2a 的可选 `onFileDrop`、`startFileDrag`。`harnessHostVersion` 因此升至 `3`（与 `crates/codaHarness` 的 `expectedHostVersion` 同步）。
 - 提示与宿主界面组件：`toast`、`components`（`agent`、`settings`、`workspacePicker`、`actionButton`、`modalDialog`、`selectBox`、`selectOption`、`memoryPanel`、可选 `harnessMark`）。打开工程后顶栏支持切换右侧无底板工程记忆竖栏（窄屏回落弹窗），维护工作区 `.memory/MEMORY.md`（Git 仓库默认写入 `$GIT_DIR/info/exclude` 不追踪）并与 Coda Bot 双向跨会话/跨工作区共享检索。
 
 宿主实现在 `apps/desktop/web/src/lib/harness.ts`：`loadHarness()` 动态导入本包并安装宿主；Work 工作区内的 Harness 覆盖层由宿主通过 `WorkbenchHost.embeddedHarness` 转接渲染本包页面（`embedded: true`），两个模块包互不导入。
+
+## 右侧栏与远程终端
+
+`src/remote/` 提供页面右侧的统一侧边栏，路由与协议见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)，类型来自 `@coda/contracts/harnessRemote`：
+
+- `rightSidebar.vue`：分段标签「工程记忆 / 远程终端」，左缘拖动调宽（宽度存 `localStorage`），窄屏回落为弹窗；顶栏与首页「连接远程 VPS」入口在 `harnessPage.vue`。
+- `remoteSession.ts`：每页一个远程会话，持有主机、终端状态与唯一事件流（`GET /events` 后以 `POST /events/:streamId/subscribe` 订阅可见终端，断线指数退避重连并重新订阅取快照）；终端与连接由服务端保持，侧边栏隐藏或切换工作区不影响。
+- `remotePanel.vue`：主机选择与连接状态、终端标签页、新建终端（Shell / Claude Code / Codex）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（`~/.ssh/config` 导入预览）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
+- `terminalView.vue`、`terminalGuards.ts`、`terminalInput.ts`：xterm.js 终端（Unicode 11、WebGL 可回退），按 `term.snapshot` / `term.output` 的 `seq` 还原画面并在缺口时重订阅；吞掉光标位置、设备属性等回读查询与 OSC 52，由后端 `PtyHub` 作为唯一应答者；输入按终端单飞队列合并发送，附单调 `inputSeq` 与来源（`key` / `paste` / `mouse` / `focus`）；链接只允许 http(s) 并经宿主 `openExternal` 打开。
 
 ## 构建与签名包
 

@@ -1,0 +1,281 @@
+<template>
+  <modalDialog
+    :modelValue="modelValue"
+    :title="host ? '编辑远程主机' : '添加远程主机'"
+    width="480px"
+    :closeOnClickModal="false"
+    @update:modelValue="(value: boolean) => emit('update:modelValue', value)">
+    <form id="remoteHostForm" class="hostForm" @submit.prevent="save">
+      <label class="fieldRow">
+        <span class="fieldLabel">别名</span>
+        <input v-model.trim="form.alias" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="主机别名" />
+      </label>
+      <div class="fieldGrid">
+        <label class="fieldRow">
+          <span class="fieldLabel">主机地址</span>
+          <input v-model.trim="form.host" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="主机地址" />
+        </label>
+        <label class="fieldRow portRow">
+          <span class="fieldLabel">端口</span>
+          <input v-model.number="form.port" class="fieldInput" type="number" min="1" max="65535" aria-label="端口" />
+        </label>
+      </div>
+      <label class="fieldRow">
+        <span class="fieldLabel">用户名</span>
+        <input v-model.trim="form.username" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="用户名" />
+      </label>
+      <div class="fieldRow">
+        <span class="fieldLabel">认证方式</span>
+        <selectBox v-model="form.authKind" size="small" ariaLabel="认证方式">
+          <selectOption v-for="item in authOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </selectBox>
+      </div>
+      <label v-if="form.authKind === 'keyFile'" class="fieldRow">
+        <span class="fieldLabel">私钥文件路径</span>
+        <input v-model.trim="form.keyPath" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="私钥文件路径" />
+      </label>
+      <div v-if="secretLabel" class="fieldRow">
+        <span class="fieldLabel">{{ secretLabel }}</span>
+        <div v-if="showSavedSecret" class="savedSecret">
+          <span>已保存在系统钥匙串（点击替换）</span>
+          <button type="button" class="linkButton" @click="replacing = true">替换</button>
+          <button type="button" class="linkButton danger" @click="clearSecret = !clearSecret">
+            {{ clearSecret ? "撤销清除" : "清除" }}
+          </button>
+        </div>
+        <textarea
+          v-else-if="form.authKind === 'vaultKey'"
+          v-model="secret"
+          class="fieldInput secretArea"
+          autocomplete="off"
+          spellcheck="false"
+          :aria-label="secretLabel" />
+        <input
+          v-else
+          v-model="secret"
+          class="fieldInput"
+          type="password"
+          autocomplete="new-password"
+          :aria-label="secretLabel" />
+        <span v-if="clearSecret" class="fieldHint">保存后将删除钥匙串中已保存的凭据。</span>
+        <span v-else class="fieldHint">只写不读：凭据保存到系统钥匙串，不会回显。</span>
+      </div>
+      <label class="fieldRow">
+        <span class="fieldLabel">默认远端目录（可选）</span>
+        <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
+      </label>
+      <p v-if="message" class="formError" role="alert">{{ message }}</p>
+    </form>
+    <template #footer>
+      <actionButton
+        v-if="host"
+        class="deleteButton"
+        variant="danger"
+        size="small"
+        :loading="busy"
+        @click="removeHost">
+        {{ confirmingDelete ? "确认删除" : "删除主机" }}
+      </actionButton>
+      <actionButton variant="ghost" size="small" @click="emit('update:modelValue', false)">取消</actionButton>
+      <actionButton variant="ink" size="small" :loading="busy" @click="save">保存</actionButton>
+    </template>
+  </modalDialog>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from "vue";
+import type { HarnessRemoteAuthKind, HarnessRemoteHost, HarnessRemoteHostInput } from "@coda/contracts/harnessRemote";
+import { useHost } from "../host";
+import { createHost, deleteHost, errorMessage, patchHost } from "./remoteApi";
+
+const { components: { modalDialog, actionButton, selectBox, selectOption } } = useHost();
+
+const props = defineProps<{ modelValue: boolean; host?: HarnessRemoteHost }>();
+const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [host: HarnessRemoteHost]; deleted: [hostId: string] }>();
+
+const authOptions: { value: HarnessRemoteAuthKind; label: string }[] = [
+  { value: "agent", label: "本机 ssh-agent" },
+  { value: "keyFile", label: "本机私钥文件" },
+  { value: "vaultKey", label: "导入私钥到钥匙串" },
+  { value: "password", label: "密码" },
+];
+
+const form = reactive({ alias: "", host: "", port: 22, username: "", authKind: "agent" as HarnessRemoteAuthKind, keyPath: "", defaultRemoteDir: "" });
+const secret = ref("");
+const replacing = ref(false);
+const clearSecret = ref(false);
+const confirmingDelete = ref(false);
+const busy = ref(false);
+const message = ref("");
+
+const secretLabel = computed(() => ({ keyFile: "私钥口令（可选）", vaultKey: "私钥正文", password: "密码", agent: "" })[form.authKind]);
+const hasSavedSecret = computed(() => Boolean(props.host?.hasSecret) && props.host?.authKind === form.authKind);
+const showSavedSecret = computed(() => hasSavedSecret.value && !replacing.value);
+
+// 每次打开都按当前主机重置表单；凭据框始终为空。
+watch(() => props.modelValue, open => {
+  if (!open) return;
+  const host = props.host;
+  Object.assign(form, {
+    alias: host?.alias ?? "", host: host?.host ?? "", port: host?.port ?? 22, username: host?.username ?? "",
+    authKind: host?.authKind ?? "agent", keyPath: host?.keyPath ?? "", defaultRemoteDir: host?.defaultRemoteDir ?? "",
+  });
+  secret.value = "";
+  replacing.value = false;
+  clearSecret.value = false;
+  confirmingDelete.value = false;
+  message.value = "";
+}, { immediate: true });
+
+function validate() {
+  if (!form.alias || !form.host || !form.username) return "请填写别名、主机地址和用户名";
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) return "端口需在 1 到 65535 之间";
+  if (form.authKind === "keyFile" && !form.keyPath) return "请填写私钥文件路径";
+  if (form.authKind === "vaultKey" && !hasSavedSecret.value && !secret.value) return "请粘贴私钥正文";
+  if (form.authKind === "password" && !hasSavedSecret.value && !secret.value) return "请填写密码";
+  return "";
+}
+
+function buildInput(): HarnessRemoteHostInput {
+  const input: HarnessRemoteHostInput = { alias: form.alias, host: form.host, port: form.port, username: form.username, authKind: form.authKind };
+  if (form.authKind === "keyFile") input.keyPath = form.keyPath;
+  if (form.defaultRemoteDir) input.defaultRemoteDir = form.defaultRemoteDir;
+  if (secret.value && form.authKind !== "agent") input.secret = secret.value;
+  return input;
+}
+
+async function save() {
+  message.value = validate();
+  if (message.value || busy.value) return;
+  busy.value = true;
+  try {
+    const input = buildInput();
+    const saved = props.host
+      ? await patchHost(props.host.hostId, { ...input, defaultRemoteDir: form.defaultRemoteDir, clearSecret: clearSecret.value || form.authKind === "agent" || undefined })
+      : await createHost(input);
+    secret.value = "";
+    emit("saved", saved);
+    emit("update:modelValue", false);
+  } catch (error) {
+    message.value = errorMessage(error, "保存主机失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function removeHost() {
+  if (!props.host) return;
+  if (!confirmingDelete.value) { confirmingDelete.value = true; return; }
+  busy.value = true;
+  try {
+    await deleteHost(props.host.hostId);
+    emit("deleted", props.host.hostId);
+    emit("update:modelValue", false);
+  } catch (error) {
+    message.value = errorMessage(error, "删除主机失败");
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<style lang="scss" scoped>
+.hostForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace10);
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  gap: var(--uiSpace8);
+}
+
+.fieldRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+  min-width: 0;
+}
+
+.fieldLabel {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+}
+
+.fieldInput {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 var(--uiSpace10);
+  border: 0;
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+
+  &:focus {
+    outline: none;
+    background: var(--uiInputFocusBg);
+    box-shadow: var(--uiInputFocusShadow);
+  }
+}
+
+.secretArea {
+  height: 84px;
+  padding: var(--uiSpace6) var(--uiSpace10);
+  font-family: var(--uiFontMono);
+  resize: vertical;
+}
+
+.savedSecret {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-height: 30px;
+  padding: 0 var(--uiSpace10);
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+
+  span {
+    flex: 1;
+  }
+}
+
+.linkButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--uiBrandText);
+  font: inherit;
+  cursor: pointer;
+
+  &.danger {
+    color: var(--uiDangerText);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+}
+
+.fieldHint {
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+}
+
+.formError {
+  margin: 0;
+  color: var(--uiDangerText);
+  font-size: var(--uiFontBodySm);
+}
+
+.deleteButton {
+  margin-right: auto;
+}
+</style>

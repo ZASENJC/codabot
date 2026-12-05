@@ -32,7 +32,26 @@ export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>;
 export type AgentHandle = { isBusy(): boolean };
 export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
 
+/** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
+export type HarnessRemoteRequestError = Error & { status: number; code: string };
+
+/** 宿主提供的远程 VPS 桥：只封装请求头、信封与本机能力，业务路由由包内按 `@coda/contracts/harnessRemote` 调用。 */
+export type HarnessRemoteBridge = {
+  /** 请求 `/api/harness/remote` 下的路由并解开 `{code,data,message}` 信封；失败抛 `HarnessRemoteRequestError`。 */
+  request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  /** 读取 NDJSON 事件流，逐行回调（忽略空心跳行）；流结束或中断时 resolve / reject，由调用方决定重连。 */
+  stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+  revealInFileManager(path: string): Promise<void>;
+  /** 仅 http / https。 */
+  openExternal(url: string): Promise<void>;
+  /** H2a：本机文件拖入远端目录。 */
+  onFileDrop?(handler: (paths: string[]) => void): () => void;
+  /** H2a：从远端拖出文件到本机。 */
+  startFileDrag?(paths: string[]): Promise<void>;
+};
+
 export type HarnessHost = {
+  remote: HarnessRemoteBridge;
   workspace: HarnessWorkspace;
   hostCapabilities: {
     readonly agent: boolean;

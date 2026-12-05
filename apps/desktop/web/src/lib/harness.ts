@@ -1,4 +1,5 @@
-import type { HarnessHost } from "@coda/harness";
+import type { HarnessHost, HarnessRemoteBridge, HarnessRemoteRequestError } from "@coda/harness";
+import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
 import settingsPanel from "@/components/settings/index.vue";
@@ -19,10 +20,74 @@ import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { locale } from "@coda/i18n/vue";
 
 // Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
+const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
+
+function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {
+  return Object.assign(new Error(message), { status, code });
+}
+
+async function remoteRequest<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = remoteHeaders();
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let response: Response;
+  try {
+    response = await fetch(`${harnessRemoteApiBase}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw remoteError(0, "", "无法连接本机服务，请稍后重试");
+  }
+  const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
+  if (!response.ok) {
+    const message = typeof result?.message === "string" && result.message ? result.message : `远程请求失败（${response.status}）`;
+    throw remoteError(response.status, typeof result?.code === "string" ? result.code : "", message);
+  }
+  return result?.data as T;
+}
+
+// NDJSON 事件流：逐行解析，空行为心跳；流被服务端结束时视为中断，由调用方重连。
+async function remoteStream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal) {
+  const response = await fetch(`${harnessRemoteApiBase}${path}`, { headers: remoteHeaders(), signal });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw remoteError(response.status, typeof result?.code === "string" ? result.code : "", typeof result?.message === "string" ? result.message : `事件流请求失败（${response.status}）`);
+  }
+  if (!response.body) throw remoteError(0, "", "未收到事件流");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      pending += value ?? "";
+      const lines = pending.split("\n");
+      pending = done ? "" : lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+      if (done) throw remoteError(0, "", "事件流连接已中断");
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function openExternal(url: string) {
+  if (!/^https?:\/\//i.test(url)) throw new Error("只允许打开 http / https 链接");
+  const opened = window.open(url, "_blank");
+  if (opened) opened.opener = null;
+}
+
+const remote: HarnessRemoteBridge = {
+  request: remoteRequest,
+  stream: remoteStream,
+  revealInFileManager: path => useWorkspaceFiles().reveal(path),
+  openExternal,
+};
+
 function createHarnessHost(): HarnessHost {
   return {
+    remote,
     workspace: useWorkspaceStore(),
     hostCapabilities,
     hasInsetTitlebar,
