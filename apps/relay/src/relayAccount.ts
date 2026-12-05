@@ -20,6 +20,8 @@ type DeviceRecord = {
   lastSeenAt: number;
   // 离线期间主工作区已被其他电脑接替：它再以主工作区注册时通知它让位。
   primaryReplaced: boolean;
+  // 预留扩展位（RD0 占位，见 docs/remoteDesktopDesign.md）：
+  // RD1 起计划承载可选非敏感 remoteDesktop 元数据（严禁传密码），RD3 起扩展 WebRTC 信令帧。
 };
 type ClientRecord = {
   clientId: string;

@@ -22,7 +22,7 @@
 | **工具注册、原生内置工具与执行器** | `src/tools.rs`、`src/builtinTools/`、`src/registry/`、`src/files/`、`src/shell/`、`src/executors/` | 统一 `ToolCatalog`（供 Coda、Work/Harness/Science 与对外 `/mcp` 共用）、`PageControl`、原生内置工具宿主框架（`BuiltinToolPlugin`、`BuiltinToolRegistry`、`BuiltinToolExecutor` 与启动期对账，共 16 个原生内置工具组：含 R3a 改名迁移后的 `builtinTools::files`（`id = "files"`，`migrateLegacyWorkspaceToolToFiles` 一次性幂等启动迁移）与 `builtinTools::workspace`（`id = "workspace"`，12 小驼峰工具 + MCP 资源 `coda://workspace/ops-kb-skill`）以及其余 14 个原生工具）、进程组/Job 托管终端命令（Windows 下当工作区位于 WSL UNC 且未指定 `shellPath` 时自动经 `wsl.exe -d <Distro> --cd <linuxPath>` 执行）与原生浏览器 CDP、FFmpeg、ASR 及科研工具执行器 `ScienceHostExecutor` |
 | **自定义 v2 插件与后台连接器** | `src/plugins/` | `PluginRuntime`、`PluginServices`、受 `bot` feature 门控的 `BackgroundPlugins`（`mailbox`/`qqOfficial`/`fishPet`）、`oxc` 隔离子进程编译器与安装器（`<data>/toolsV2` 专供用户自定义 v2 工具插件；原 `packages/tools/*` 15 个内置工具已按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入 `src/builtinTools/` 并退役删除） |
 | **MCP 与多智能体协作** | `src/mcpClient/`、`src/mcpServer/`、`src/delegation/` | 外部 MCP 客户端 `McpClients`（stdio/HTTP/SSE/DXT）；对外 `McpHost`（`/mcp`、独立回环端口与 `--coda-mcp-stdio`）；`runTeam`、子任务与远端 A2A（凭据仅存系统钥匙串） |
-| **媒体任务与辅助模块** | `src/media/`、`src/docExtract.rs` | `MediaTaskEngine`（`.coda/tasks.json` 单一写者）、二进制参考文档抽取工作进程 |
+| **媒体任务与辅助模块** | `src/media/`、`src/docExtract.rs`、`src/remoteDesktop/` | `MediaTaskEngine`（`.coda/tasks.json` 单一写者）、二进制参考文档抽取工作进程；`src/remoteDesktop/` 为 RD0 图形桌面远程适配契约预留空位（见 [`docs/remoteDesktopDesign.md`](../../docs/remoteDesktopDesign.md)，占位期无运行时副作用） |
 
 ## 路由与编译期内嵌要点
 
