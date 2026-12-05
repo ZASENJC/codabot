@@ -7,6 +7,7 @@ use super::api::{
     TerminalView,
 };
 use super::pty::{PtyControl, PtyEvent, PtyIo};
+use super::portHints::PortHintScanner;
 use super::screen::{Screen, ScreenNow};
 use super::stream::{SnapshotData, StreamRegistry};
 use bytes::Bytes;
@@ -59,6 +60,7 @@ pub struct Terminal {
     streams: Arc<StreamRegistry>,
     inputGate: tokio::sync::Mutex<()>,
     task: Mutex<Option<JoinHandle<()>>>,
+    portHints: Mutex<PortHintScanner>,
 }
 
 fn launchLabel(launch: Launch) -> &'static str {
@@ -179,7 +181,39 @@ impl Terminal {
         st.seq += data.len() as u64;
         self.streams.pushOutput(&self.terminalId, st.seq, data, &|| Self::snapshotOf(st));
         self.publishFrame(st);
+        self.scanPortHints(data);
         replies
+    }
+
+    /// 扫描输出里的本机端口地址，每个端口只提示一次（`term.portHint`）。
+    fn scanPortHints(&self, data: &[u8]) {
+        let found = self.portHints.lock().feed(data);
+        for (port, text) in found {
+            self.streams.broadcast(Event::TermPortHint { terminalId: self.terminalId.clone(), hostId: self.hostId.clone(), port, text });
+        }
+    }
+
+    /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入。
+    pub async fn pasteText(&self, text: &str) -> Result<(), RemoteError> {
+        let _gate = self.inputGate.lock().await;
+        let bracketed = {
+            let st = self.state.lock();
+            if st.status == TerminalStatus::Ended {
+                return Err(endedError());
+            }
+            st.screen.bracketedPaste()
+        };
+        let mut bytes = Vec::with_capacity(text.len() + 12);
+        if bracketed {
+            bytes.extend_from_slice(b"\x1b[200~");
+        }
+        bytes.extend_from_slice(text.as_bytes());
+        if bracketed {
+            bytes.extend_from_slice(b"\x1b[201~");
+        }
+        self.control.write(Bytes::from(bytes)).await?;
+        self.state.lock().lastHumanInput = Some(Instant::now());
+        Ok(())
     }
 
     async fn writeReplies(&self, replies: Vec<u8>) {
@@ -335,6 +369,7 @@ impl TerminalRegistry {
             streams: self.streams.clone(),
             inputGate: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
+            portHints: Mutex::new(PortHintScanner::new()),
         });
         self.terminals.lock().insert(terminalId, term.clone());
         term.broadcastState(term.view());

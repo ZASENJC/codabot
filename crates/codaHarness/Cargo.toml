@@ -14,6 +14,7 @@ parking_lot = "0.12"
 # 关闭默认的 aws-lc-rs，只用 ring（`cargo tree -i aws-lc-sys` 必须为空）；不启用 zlib 压缩与 CBC 等弱算法。
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4.0"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

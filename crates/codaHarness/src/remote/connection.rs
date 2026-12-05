@@ -34,12 +34,10 @@ const rttInterval: Duration = Duration::from_secs(30);
 /// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用且同时最多 2 个）。
 const shortCommandsMax: usize = 2;
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
-#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
 const auxMax: u32 = 2;
 
 /// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // H1a-2 地基：工作包 E 接入后移除
 pub(crate) enum PoolEvent {
     /// 认证完成、连接可用（含自动重连成功）。
     Connected { hostId: String },
@@ -50,7 +48,6 @@ pub(crate) enum PoolEvent {
 }
 
 /// 长驻辅助会话通道（如常驻 SFTP）；丢弃时归还配额。连接代次变化后该通道随旧连接失效。
-#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
 pub(crate) struct AuxChannel {
     pub channel: Channel<Msg>,
     /// 打开时的连接代次，供调用方判断缓存是否属于当前连接。
@@ -58,7 +55,6 @@ pub(crate) struct AuxChannel {
     _guard: AuxGuard,
 }
 
-#[allow(dead_code)] // H1a-2 地基：工作包 F 接入后移除
 struct AuxGuard {
     conn: Arc<HostConn>,
     epoch: u64,
@@ -93,8 +89,7 @@ struct HostConn {
     hostId: String,
     data: Mutex<ConnData>,
     /// 短命令并发配额（跨连接代次共用）。
-    #[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
-    shortCommands: Arc<Semaphore>,
+        shortCommands: Arc<Semaphore>,
 }
 
 struct ConnData {
@@ -646,7 +641,6 @@ impl ConnectionPool {
     }
 }
 
-#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
 impl ConnectionPool {
     // ---- 短命令、辅助通道与转发通道 ----
 

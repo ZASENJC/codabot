@@ -6,23 +6,28 @@
 pub mod api;
 mod auth;
 mod connection;
+mod forwards;
 mod hosts;
 mod hubFiles;
 mod hubForwards;
 mod hubHosts;
 mod hubTerminals;
+mod housekeeping;
 mod knownHosts;
+mod portHints;
 pub mod pty;
 mod ptyChannel;
-#[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
 mod remoteExec;
 #[allow(dead_code)] // H1a-2 地基：工作包 E / F 接入后移除
 mod remoteShell;
 mod screen;
+mod sftp;
 mod sshConfig;
 pub mod stream;
+mod sweep;
 pub mod terminal;
 mod transport;
+mod uploads;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,18 +85,24 @@ pub struct RemoteHub {
     pub(crate) connections: connection::ConnectionPool,
     pub(crate) terminals: terminal::TerminalRegistry,
     pub(crate) streams: Arc<stream::StreamRegistry>,
+    pub(crate) files: uploads::FilesState,
+    pub(crate) forwards: forwards::ForwardRegistry,
 }
 
 impl RemoteHub {
     /// `harnessDir` 为 `<data>/harness/`（与模块包共用目录，只放本模块自有文件，见设计 §3.1）。
     pub fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
         let streams = Arc::new(stream::StreamRegistry::new());
-        Arc::new(Self {
+        let hub = Arc::new(Self {
             hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
             connections: connection::ConnectionPool::new(secrets, streams.clone()),
             terminals: terminal::TerminalRegistry::new(streams.clone()),
             streams,
-        })
+            files: uploads::FilesState::new(),
+            forwards: forwards::ForwardRegistry::new(),
+        });
+        housekeeping::start(&hub);
+        hub
     }
 
     /// 应用退出时优雅关闭全部终端与 SSH 连接。

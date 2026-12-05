@@ -253,6 +253,11 @@ impl Screen {
         out.into_bytes()
     }
 
+    /// 远端程序是否开启了 bracketed paste（`?2004`）。
+    pub(crate) fn bracketedPaste(&self) -> bool {
+        self.parser.screen().bracketed_paste()
+    }
+
     pub(crate) fn size(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
         (cols.get(), rows.get())
