@@ -142,9 +142,9 @@ fn wrapped(chained: &str) -> String {
 }
 
 /// 新建受管会话并附着：先应用受管选项，再 `new-session`（会话命令经登录 shell 运行，程序退出即会话结束）。
-pub(crate) fn newSessionCommand(name: &str, target: TmuxTarget, launch: Launch, cwd: Option<&str>) -> Result<String, RemoteError> {
+pub(crate) fn newSessionCommand(name: &str, target: TmuxTarget, launch: Launch, cwd: Option<&str>, sessionId: Option<&str>) -> Result<String, RemoteError> {
     // 窗格命令交给 /bin/sh 执行：用户的登录 shell 可能是 fish 等非 POSIX 语法，而 tmux 默认用它来跑命令
-    let pane = format!("exec {}", shWrap(&launchScript(launch, cwd, true)?));
+    let pane = format!("exec {}", shWrap(&launchScript(launch, cwd, true, sessionId)?));
     let mut commands = serverSetup(target);
     commands.push(vec!["new-session".to_owned(), "-s".to_owned(), name.to_owned(), pane]);
     Ok(wrapped(&chain(&commands)))
@@ -170,4 +170,10 @@ pub(crate) fn killSessionCommand(name: &str) -> String {
 pub(crate) fn historyCommand(name: &str) -> String {
     let target = shellQuote(&format!("={name}:"));
     shWrap(&format!("{tmuxBase} -u capture-pane -p -e -J -S -{historyLines} -E -1 -t {target}"))
+}
+
+/// 取可见屏幕之上最近 `lines` 行的纯文本历史（不带转义，合并折行）。
+pub(crate) fn historyTailCommand(name: &str, lines: u32) -> String {
+    let target = shellQuote(&format!("={name}:"));
+    shWrap(&format!("{tmuxBase} -u capture-pane -p -J -S -{lines} -E -1 -t {target}"))
 }

@@ -2,6 +2,7 @@
 //! 提供 now / plain / seen 屏幕视图、2000 行回滚、`frameSeq` 与 `watch` 通知，按 `inputSeq` 去重排序写入输入（设计 §4.2、§4.3）。
 
 use super::RemoteError;
+use super::agentCtx::AgentCtx;
 use super::api::{
     Adapter, AgentState, AgentView, ControlView, Event, InputAck, InputEncoding, InputOrigin, Launch, OpenedBy,
     Persistence, Subscribe, TerminalInput, TerminalStatus, TerminalView,
@@ -44,6 +45,8 @@ pub struct TerminalSpec {
     pub rows: u16,
     pub title: Option<String>,
     pub openedBy: OpenedBy,
+    /// 以 `--session-id` 启动的 Claude Code 会话 id（设计 §5.3）。
+    pub sessionId: Option<String>,
 }
 
 /// 控制权持有方（设计 §5.5）：`Harness` 绑定发起接管或借用的对话回合（`runId`）。
@@ -114,6 +117,8 @@ pub struct Terminal {
     openedBy: OpenedBy,
     /// 控制权代次：每次换手加一，[`ControlLease`] 据此判断是否仍有效。
     controlEpoch: watch::Sender<u64>,
+    /// 适配器运行状态（最近观察、会话记录定位、行哈希环）。
+    ctx: AgentCtx,
 }
 
 fn launchLabel(launch: Launch) -> &'static str {
@@ -230,13 +235,32 @@ impl Terminal {
         self.openedBy
     }
 
+    /// 适配器运行状态。
+    pub(crate) fn ctx(&self) -> &AgentCtx {
+        &self.ctx
+    }
+
+    /// 远端程序是否开启了 bracketed paste（`?2004`）。
+    pub fn bracketedPaste(&self) -> bool {
+        self.state.lock().screen.bracketedPaste()
+    }
+
+    /// 远端程序是否开启了应用光标键模式（方向键发送 `ESC O x`）。
+    pub fn applicationCursor(&self) -> bool {
+        self.state.lock().screen.applicationCursor()
+    }
+
+    /// 普通终端的回滚历史：可见屏幕之上最近 `rows` 行（自旧到新）。
+    pub fn scrollbackLines(&self, rows: usize) -> Vec<String> {
+        self.state.lock().screen.scrollbackLines(rows)
+    }
+
     /// 适配器与其状态。
     pub fn agentView(&self) -> AgentView {
         self.state.lock().agent
     }
 
     /// 更新适配器状态（由适配器跟踪任务调用）；有变化时广播 `term.state`。终端结束后不再变化。
-    #[allow(dead_code)] // H1b 地基：工作包 H 接入后移除
     pub(crate) fn setAgent(&self, agent: AgentView) {
         let view = {
             let mut st = self.state.lock();
@@ -297,6 +321,15 @@ impl Terminal {
             return Err(RemoteError::conflict("CONTROL_BUSY", "该终端正由另一个对话回合接管"));
         }
         Ok(ControlLease { term: self.clone(), epoch })
+    }
+
+    /// 该回合持有接管（非借用）时取得其凭据；不改变控制权，真人收回后返回 `None`。
+    pub fn heldLease(self: &Arc<Self>, runId: &str) -> Option<ControlLease> {
+        let st = self.state.lock();
+        let held = matches!(&st.holder, Holder::Harness { runId: r, borrowed: false, .. } if r == runId);
+        let epoch = *self.controlEpoch.borrow();
+        drop(st);
+        held.then(|| ControlLease { term: self.clone(), epoch })
     }
 
     /// 交还控制权：仅当由该回合持有时生效。
@@ -689,6 +722,7 @@ impl TerminalRegistry {
             portHints: Mutex::new(PortHintScanner::new()),
             openedBy: spec.openedBy,
             controlEpoch: watch::channel(0).0,
+            ctx: AgentCtx::new(spec.sessionId),
         });
         self.terminals.lock().insert(terminalId, term.clone());
         term.broadcastState(term.view());

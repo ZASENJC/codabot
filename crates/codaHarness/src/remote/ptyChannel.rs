@@ -2,6 +2,7 @@
 //! 写入、改尺寸与关闭经 [`PtyControl`]。
 
 use super::api::Launch;
+use super::procTree::pidFileExpr;
 use super::remoteShell::{shellQuote, uploadsDirExpr, validUploadKey};
 use super::pty::{BoxFuture, PtyControl, PtyEvent, PtyIo, PtyProgram, PtySpec};
 use super::transport::ClientHandler;
@@ -39,9 +40,14 @@ fn cdPart(cwd: &str) -> String {
     format!("cd -- {target} 2>/dev/null || printf '无法进入目录，已停留在登录目录\\r\\n' >&2; ")
 }
 
+/// Claude Code 会话 id（UUID 形式）：只允许十六进制与连字符，可安全拼进命令行。
+fn validSessionId(id: &str) -> bool {
+    (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
 /// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
-pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool) -> Result<String, RemoteError> {
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>) -> Result<String, RemoteError> {
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
@@ -51,7 +57,11 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool) -> 
     let sh = "\"${SHELL:-/bin/sh}\" -l";
     Ok(match launch {
         Launch::Shell => format!("{cd}{exec}{sh}"),
-        Launch::ClaudeCode => format!("{cd}{exec}{sh} -i -c claude"),
+        Launch::ClaudeCode => match sessionId {
+            Some(id) if validSessionId(id) => format!("{cd}{exec}{sh} -i -c 'claude --session-id {id}'"),
+            Some(_) => return Err(RemoteError::bad("会话标识无效")),
+            None => format!("{cd}{exec}{sh} -i -c claude"),
+        },
         Launch::Codex => format!("{cd}{exec}{sh} -i -c codex"),
     })
 }
@@ -62,10 +72,12 @@ fn plainCommand(spec: &PtySpec, terminalId: &str) -> Result<String, RemoteError>
     if !validUploadKey(terminalId) {
         return Err(RemoteError::bad("终端标识无效"));
     }
-    let script = launchScript(spec.launch, spec.cwd.as_deref(), false)?;
+    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref())?;
     let uploads = uploadsDirExpr(terminalId);
+    let pidFile = pidFileExpr(terminalId);
+    // 包装自身的 pid 记在缓存目录里（`<缓存根>/pids/<id>`），本机据此识别终端里手动启动的 CLI；退出时与上传目录一并删除。
     // `trap : INT QUIT`：包装自身不被 Ctrl+C 杀死，而子进程仍按默认处理这些信号。
-    let wrapper = format!("d={uploads}; trap 'rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 143' TERM; trap : INT QUIT; {script}; exit $?");
+    let wrapper = format!("d={uploads}; p=\"{pidFile}\"; (umask 077; mkdir -p \"${{p%/*}}\" && echo $$ > \"$p\") 2>/dev/null; trap 'rm -rf \"$d\" \"$p\"' EXIT; trap 'exit 129' HUP; trap 'exit 143' TERM; trap : INT QUIT; {script}; exit $?");
     Ok(format!("/bin/sh -c {}", shellQuote(&wrapper)))
 }
 

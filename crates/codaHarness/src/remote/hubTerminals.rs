@@ -1,11 +1,13 @@
 //! [`RemoteHub`] 的终端与事件流方法（路由 `/terminals*`、`/events*`）。
 
 use super::api::{
-    CloseMode, History, InputAck, OpenTerminal, OpenedBy, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalStatus, TerminalView,
+    Launch, CloseMode, History, InputAck, OpenTerminal, OpenedBy, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalStatus, TerminalView,
 };
 use super::pty::{PtyProgram, PtySpec};
+use super::procTree::pidFileExpr;
 use super::remoteExec::ExecOptions;
 use super::remoteShell::uploadsDirExpr;
+use super::tracker;
 use super::terminal::{Terminal, TerminalSpec, validateSize};
 use super::tmux::{TmuxBinding, TmuxTarget, attachCommand, historyCommand, killSessionCommand, newSessionCommand, newSessionName, shWrap, validSessionName};
 use super::{RemoteError, RemoteHub, persist, probe};
@@ -19,11 +21,16 @@ use tokio::sync::mpsc;
 /// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
 const historyMaxBytes: usize = 32 * 1024 * 1024;
 
-fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram) -> PtySpec {
-    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program }
+fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>) -> PtySpec {
+    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId }
 }
 
-fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy) -> TerminalSpec {
+/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录。
+fn newClaudeSession(request: &OpenTerminal) -> Option<String> {
+    (request.launch == Launch::ClaudeCode && request.attachSession.is_none()).then(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy, sessionId: Option<String>) -> TerminalSpec {
     TerminalSpec {
         terminalId,
         tmux,
@@ -34,6 +41,7 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         rows: request.rows,
         title: request.title,
         openedBy,
+        sessionId,
     }
 }
 
@@ -78,27 +86,33 @@ impl RemoteHub {
         }
     }
 
-    async fn openPlain(&self, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+    async fn openPlain(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let terminalId = self.terminals.newTerminalId();
-        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() });
+        let sessionId = newClaudeSession(&request);
+        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone());
         let io = self.connections.openPty(&request.hostId, spec).await?;
-        Ok(self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy), io).view())
+        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
+        tracker::start(self, &term);
+        Ok(term.view())
     }
 
-    async fn openTmux(&self, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+    async fn openTmux(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let target = self.tmuxTarget(&request.hostId).await?;
+        let sessionId = newClaudeSession(&request);
         let (sessionName, command) = match request.attachSession.as_deref() {
             Some(name) => (name.to_owned(), self.attachExisting(&request.hostId, name, target).await?),
             None => {
                 let name = newSessionName(&self.hosts.localId().await?);
-                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref())?;
+                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), sessionId.as_deref())?;
                 (name, command)
             }
         };
         let terminalId = self.terminals.newTerminalId();
-        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command))).await?;
+        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None)).await?;
         let binding = TmuxBinding { sessionName, target };
-        Ok(self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy), io).view())
+        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
+        tracker::start(self, &term);
+        Ok(term.view())
     }
 
     /// 接入已有会话：名字合法且会话确实存在，返回附着命令。
@@ -165,7 +179,7 @@ impl RemoteHub {
     fn cleanPlainUploads(&self, hostId: String, terminalId: String) {
         let pool = self.connections.clone();
         tokio::spawn(async move {
-            let command = shWrap(&format!("rm -rf {}", uploadsDirExpr(&terminalId)));
+            let command = shWrap(&format!("rm -rf {} \"{}\"", uploadsDirExpr(&terminalId), pidFileExpr(&terminalId)));
             let options = ExecOptions { timeout: Duration::from_secs(5), ..ExecOptions::default() };
             let _ = pool.exec(&hostId, &command, options).await;
         });

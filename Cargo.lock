@@ -1056,6 +1056,7 @@ dependencies = [
  "coda-core",
  "dunce",
  "parking_lot",
+ "regex",
  "russh",
  "russh-sftp",
  "serde",

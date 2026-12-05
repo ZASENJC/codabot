@@ -217,7 +217,7 @@ async fn readMem(bytes: Vec<u8>, tx: mpsc::Sender<Piece>) {
 }
 
 /// 单条路径的粘贴写法：只含安全字符时原样，否则加单引号。
-fn pasteWord(path: &str) -> String {
+pub(super) fn pasteWord(path: &str) -> String {
     if path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'~' | b'+' | b'-')) { path.to_owned() } else { shellQuote(path) }
 }
 

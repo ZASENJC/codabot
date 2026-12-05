@@ -11,6 +11,7 @@ bytes = "1"
 coda-core = { path = "../codaCore", features = ["storage"] }
 dunce = "1"
 parking_lot = "0.12"
+regex = "1"
 # 关闭默认的 aws-lc-rs，只用 ring（`cargo tree -i aws-lc-sys` 必须为空）；不启用 zlib 压缩与 CBC 等弱算法。
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4.0"

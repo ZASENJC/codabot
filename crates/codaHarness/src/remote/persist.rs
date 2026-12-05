@@ -156,6 +156,7 @@ async fn reopen(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Result<(), Remote
         cwd: None,
         term: "xterm-256color",
         program: PtyProgram::Command(attachCommand(&binding.sessionName, binding.target)),
+        sessionId: None,
     };
     let io = hub.connections.openPty(term.hostId(), spec).await?;
     // 打开期间终端可能已被用户关闭：不再接回，直接放掉新通道

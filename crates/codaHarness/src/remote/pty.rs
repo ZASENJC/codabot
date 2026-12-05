@@ -32,6 +32,8 @@ pub struct PtySpec {
     /// `TERM` 取值，固定 `xterm-256color`。
     pub term: &'static str,
     pub program: PtyProgram,
+    /// `claudeCode` 以 `--session-id` 启动时使用的会话 id（设计 §5.3）。
+    pub sessionId: Option<String>,
 }
 
 /// 远端 PTY 通道的输出事件（连接层须始终及时读空 SSH 通道，不得因终端层慢而阻塞连接读循环）。

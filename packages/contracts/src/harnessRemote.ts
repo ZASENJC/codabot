@@ -394,6 +394,7 @@ export type HarnessRemoteErrorCode =
   | "FORWARD_NOT_FOUND"
   | "CONTROL_RECLAIMED"
   | "CONTROL_BUSY"
+  | "CONTROL_REQUIRED"
   | "PROMPT_NOT_EMPTY"
   | "AGENT_BUSY"
   | "MESSAGE_NOT_SHOWN"

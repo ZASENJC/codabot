@@ -258,6 +258,27 @@ impl Screen {
         self.parser.screen().bracketed_paste()
     }
 
+    /// 远端程序是否开启了应用光标键模式。
+    pub(crate) fn applicationCursor(&self) -> bool {
+        self.parser.screen().application_cursor()
+    }
+
+    /// 回滚区中最近 `rows` 行（自旧到新），不含当前屏；取完后恢复回滚偏移。
+    pub(crate) fn scrollbackLines(&mut self, rows: usize) -> Vec<String> {
+        let height = self.parser.screen().size().0.get() as usize;
+        let screen = self.parser.screen_mut();
+        let mut offset = rows.min(screen.scrollback_len());
+        let mut out = Vec::new();
+        while offset > 0 {
+            screen.set_scrollback(offset);
+            let page = offset.min(height);
+            out.extend(screen.rows(0, u16::MAX).take(page).map(|r| r.trim_end().to_owned()));
+            offset -= page;
+        }
+        screen.set_scrollback(0);
+        out
+    }
+
     pub(crate) fn size(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
         (cols.get(), rows.get())

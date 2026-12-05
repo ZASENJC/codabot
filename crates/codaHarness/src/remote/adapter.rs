@@ -1,0 +1,376 @@
+//! CLI 适配器的公共部分（设计 §5.3）：从当前屏文字判定 `AgentView`、对话框与输入框内容。
+//! 各 CLI 的模式串集中放在 `claudeTui.rs` / `codexTui.rs`，这里只放与具体 CLI 无关的版面算法。
+//! 不识别的屏幕一律返回 `unknown`，不猜测。
+
+use super::agentApi::DialogInfo;
+use super::api::{Adapter, AgentState, AgentView, DialogKind};
+use super::{claudeTui, codexTui};
+use sha2::{Digest, Sha256};
+
+/// 对话框选项行下方（页脚提示、主题预览等）允许的非空行数；对话框会替换输入框，有输入框的屏幕不判为对话框。
+const belowOptionsMax: usize = 10;
+/// 标题在选项块上方允许的最大行距：更远的文字不算该对话框的标题。
+const titleSpanMax: usize = 8;
+/// 对话框原文最大字符数。
+const dialogTextMax: usize = 2000;
+/// 对话框选项块内允许的相邻空行数。
+const blankGapMax: usize = 1;
+
+/// 选择箭头（光标所在选项行的行首标记）。
+const selectorGlyphs: &[char] = &['❯', '›', '>', '▶', '➤'];
+
+/// 一个 CLI 的屏幕模式串（全部小写，除非另注）。
+pub(crate) struct Patterns {
+    /// 输入框首行的提示符。
+    pub promptGlyph: char,
+    /// 出现在输入框上方状态行或下方页脚中、表示「正在运行」的片段。
+    pub busy: &'static [&'static str],
+    /// 输入框占位文字（整行相等才算占位）。
+    pub placeholders: &'static [&'static str],
+    /// 输入框占位文字的前缀（`Try "…"` 之类）。
+    pub placeholderPrefixes: &'static [&'static str],
+    /// 对话框种类关键词：按顺序命中第一项；匹配范围为标题、选项与页脚的小写全文。
+    pub dialogKinds: &'static [(DialogKind, &'static [&'static str])],
+    /// 没有选项行、只靠文字识别的等待真人画面（如浏览器登录粘贴码）。
+    pub textOnly: &'static [(DialogKind, &'static str)],
+    /// 粘贴折叠占位的前缀，及其是否带 `#n` 编号。
+    pub pasted: &'static str,
+    pub pastedNumbered: bool,
+    /// 图片占位前缀（`[Image #n]`）。
+    pub image: &'static str,
+}
+
+/// 输入框内容。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PromptBox {
+    pub text: String,
+    pub empty: bool,
+    /// 折叠粘贴占位的最大编号（无编号的 CLI 为个数）。
+    pub pastedMax: u32,
+    pub imageMax: u32,
+}
+
+/// 一次观察的结果。
+#[derive(Clone, Debug)]
+pub(crate) struct Observation {
+    pub view: AgentView,
+    pub dialog: Option<DialogInfo>,
+    pub prompt: Option<PromptBox>,
+    /// 屏幕特征是否被识别（`false` 即 `unknown`）。
+    pub recognized: bool,
+}
+
+impl Observation {
+    fn unknown(adapter: Adapter) -> Self {
+        Self { view: AgentView { adapter, state: AgentState::Unknown, dialog: None }, dialog: None, prompt: None, recognized: false }
+    }
+}
+
+fn patternsOf(adapter: Adapter) -> Option<&'static Patterns> {
+    match adapter {
+        Adapter::ClaudeCode => Some(&claudeTui::patterns),
+        Adapter::Codex => Some(&codexTui::patterns),
+        Adapter::Generic => None,
+    }
+}
+
+/// 由当前屏判定状态。`generic` 恒为 `unknown`。
+pub(crate) fn observe(adapter: Adapter, contents: &str) -> Observation {
+    let Some(p) = patternsOf(adapter) else { return Observation::unknown(adapter) };
+    let rows: Vec<&str> = contents.split('\n').collect();
+    let boxed = findBox(&rows, p);
+    if let Some(dialog) = detectDialog(&rows, p, boxed) {
+        let view = AgentView { adapter, state: AgentState::AwaitingHuman, dialog: Some(dialog.kind) };
+        return Observation { view, dialog: Some(dialog), prompt: None, recognized: true };
+    }
+    let Some(boxed) = boxed else { return Observation::unknown(adapter) };
+    let busy = isBusy(&rows, boxed, p);
+    let state = if busy { AgentState::Working } else { AgentState::Idle };
+    Observation {
+        view: AgentView { adapter, state, dialog: None },
+        dialog: None,
+        prompt: Some(readPrompt(&rows, boxed, p)),
+        recognized: true,
+    }
+}
+
+/// 输入框：屏幕最后两条分隔线之间，首行以提示符开头（行号 `top` 与 `bottom` 为分隔线所在行）。
+#[derive(Clone, Copy, Debug)]
+struct BoxSpan {
+    top: usize,
+    bottom: usize,
+}
+
+fn isSeparator(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 10 && t.chars().all(|c| c == '─' || c == '━')
+}
+
+/// 行首提示符后的文字；不是提示符行返回 `None`。
+fn stripGlyph(line: &str, glyph: char) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix(glyph)?;
+    match rest.chars().next() {
+        None => Some(""),
+        // 提示符后可能是普通空格或不换行空格
+        Some(c) if c.is_whitespace() => Some(&rest[c.len_utf8()..]),
+        Some(_) => None,
+    }
+}
+
+fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
+    let seps: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| isSeparator(r)).map(|(i, _)| i).collect();
+    let [.., top, bottom] = seps[..] else { return None };
+    let inner = rows.get(top + 1..bottom)?;
+    let first = inner.first()?;
+    stripGlyph(first, p.promptGlyph)?;
+    // 框内是编号菜单（对话框被分隔线夹住）时不是输入框
+    let numbered = inner.iter().filter(|r| parseNumbered(r).is_some()).count();
+    if numbered >= 2 {
+        return None;
+    }
+    // 分隔线之下只允许少量页脚行
+    let below = rows[bottom + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+    (below <= 4).then_some(BoxSpan { top, bottom })
+}
+
+fn isBusy(rows: &[&str], span: BoxSpan, p: &Patterns) -> bool {
+    let above = &rows[span.top.saturating_sub(4)..span.top];
+    let below = &rows[span.bottom + 1..];
+    above.iter().chain(below.iter()).any(|row| {
+        let lower = row.to_lowercase();
+        p.busy.iter().any(|m| lower.contains(m))
+    })
+}
+
+fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {
+    let mut lines: Vec<String> = Vec::new();
+    for (i, row) in rows[span.top + 1..span.bottom].iter().enumerate() {
+        let body = if i == 0 { stripGlyph(row, p.promptGlyph).unwrap_or("") } else { row.strip_prefix("  ").unwrap_or(row.trim_start()) };
+        lines.push(body.trim_end().to_owned());
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let text = lines.join("\n");
+    let lower = text.trim().to_lowercase();
+    let placeholder = p.placeholders.iter().any(|ph| lower == *ph) || p.placeholderPrefixes.iter().any(|pre| lower.starts_with(pre) && lower.ends_with('"'));
+    let folded = text.to_lowercase();
+    let (pastedMax, imageMax) = (countPlaceholders(&folded, p.pasted, p.pastedNumbered), countPlaceholders(&folded, p.image, true));
+    PromptBox { empty: text.trim().is_empty() || placeholder, text, pastedMax, imageMax }
+}
+
+/// 折叠占位：带编号时取最大编号，否则取个数。
+fn countPlaceholders(text: &str, prefix: &str, numbered: bool) -> u32 {
+    let mut best = 0u32;
+    let mut count = 0u32;
+    for (at, _) in text.match_indices(prefix) {
+        count += 1;
+        let digits: String = text[at + prefix.len()..].chars().take_while(char::is_ascii_digit).collect();
+        best = best.max(digits.parse().unwrap_or(0));
+    }
+    if numbered { best } else { count }
+}
+
+// ---- 对话框 ----
+
+#[derive(Debug)]
+struct OptionLine {
+    /// 标签起始列（箭头与 `✔` 之后）。
+    labelCol: usize,
+    label: String,
+}
+
+fn indentOf(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ').count()
+}
+
+/// `1. xxx` / `2) xxx` 形式；返回（数字起始列，标签）。
+fn parseNumbered(line: &str) -> Option<(usize, String)> {
+    let mut col = indentOf(line);
+    let mut rest = line.trim_start();
+    if let Some(r) = rest.strip_prefix(selectorGlyphs) {
+        col += 1 + indentOf(r);
+        rest = r.trim_start();
+    }
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let after = rest[digits.len()..].chars();
+    let mut after = after;
+    let ok = !digits.is_empty() && digits.len() <= 2 && matches!(after.next(), Some('.' | ')')) && after.next() == Some(' ');
+    ok.then(|| (col, rest[digits.len() + 2..].trim().to_owned()))
+}
+
+fn parseSelected(line: &str) -> Option<OptionLine> {
+    let indent = indentOf(line);
+    let rest = line.trim_start();
+    let after = rest.strip_prefix(selectorGlyphs)?;
+    if !after.starts_with(' ') {
+        return None;
+    }
+    let mut label = after.trim_start();
+    let mut col = indent + 1 + (after.len() - label.len());
+    if let Some(r) = label.strip_prefix('✔') {
+        col += 1 + (r.len() - r.trim_start().len());
+        label = r.trim_start();
+    }
+    // 编号菜单里选中行也带 `1. `：标签统一去掉编号，使移动光标不改变选项文字
+    let label = parseNumbered(&format!("{} {}", " ".repeat(indent), label)).map_or_else(|| label.trim().to_owned(), |(_, l)| l);
+    (!label.is_empty()).then_some(OptionLine { labelCol: col, label })
+}
+
+/// 由下往上找到光标所在的选项行：其下方的非空行不得超过 [`belowOptionsMax`] 加选项块自身。
+fn findSelected(rows: &[&str]) -> Option<usize> {
+    let mut nonBlank = 0usize;
+    for i in (0..rows.len()).rev() {
+        if rows[i].trim().is_empty() {
+            continue;
+        }
+        if parseSelected(rows[i]).is_some() {
+            return Some(i);
+        }
+        nonBlank += 1;
+        if nonBlank > belowOptionsMax + 4 {
+            return None;
+        }
+    }
+    None
+}
+
+struct Block {
+    first: usize,
+    last: usize,
+    options: Vec<String>,
+    selected: usize,
+}
+
+/// 以光标行为中心向上下扩展出选项块。
+fn expandBlock(rows: &[&str], at: usize) -> Block {
+    let sel = parseSelected(rows[at]).unwrap_or(OptionLine { labelCol: 0, label: String::new() });
+    let numbered = parseNumbered(rows[at]);
+    let accept = |line: &str| -> Option<Option<String>> {
+        // 返回 Some(Some(标签))：选项行；Some(None)：选项说明行；None：不属于选项块
+        match &numbered {
+            Some((numCol, _)) => parseNumbered(line).map(|(_, l)| Some(l)).or_else(|| (indentOf(line) > *numCol).then_some(None)),
+            None => (indentOf(line) == sel.labelCol).then(|| Some(line.trim().to_owned())),
+        }
+    };
+    let mut first = at;
+    let mut gap = 0;
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        if rows[i].trim().is_empty() {
+            gap += 1;
+            if gap > blankGapMax {
+                break;
+            }
+            continue;
+        }
+        if accept(rows[i]).is_none() {
+            break;
+        }
+        gap = 0;
+        first = i;
+    }
+    let mut last = at;
+    gap = 0;
+    for (j, row) in rows.iter().enumerate().skip(at + 1) {
+        if row.trim().is_empty() {
+            gap += 1;
+            if gap > blankGapMax {
+                break;
+            }
+            continue;
+        }
+        if accept(row).is_none() {
+            break;
+        }
+        gap = 0;
+        last = j;
+    }
+    let mut options = Vec::new();
+    let mut selected = 0;
+    for (k, row) in rows.iter().enumerate().take(last + 1).skip(first) {
+        let label = if k == at { Some(sel.label.clone()) } else { accept(row).flatten() };
+        if let Some(label) = label {
+            if k == at {
+                selected = options.len();
+            }
+            options.push(label);
+        }
+    }
+    Block { first, last, options, selected }
+}
+
+fn detectDialog(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<DialogInfo> {
+    let trimmed = trimTrailingBlank(rows);
+    if let Some(info) = detectOptions(trimmed, p, boxed) {
+        return Some(info);
+    }
+    detectTextOnly(trimmed, p)
+}
+
+fn trimTrailingBlank<'a, 'b>(rows: &'b [&'a str]) -> &'b [&'a str] {
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    &rows[..end]
+}
+
+fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<DialogInfo> {
+    if boxed.is_some() {
+        return None;
+    }
+    let at = findSelected(rows)?;
+    let block = expandBlock(rows, at);
+    if block.options.len() < 2 {
+        return None;
+    }
+    let below: Vec<&str> = rows[block.last + 1..].iter().copied().filter(|r| !r.trim().is_empty()).collect();
+    if below.len() > belowOptionsMax {
+        return None;
+    }
+    let titleFrom = block.first.saturating_sub(titleSpanMax);
+    let title: Vec<&str> = rows[titleFrom..block.first].to_vec();
+    if title.iter().all(|r| r.trim().is_empty()) {
+        return None;
+    }
+    let around = clipText(&title.iter().copied().chain(below.iter().copied()).collect::<Vec<_>>());
+    let region: Vec<&str> = title.into_iter().chain(rows[block.first..].iter().copied()).collect();
+    let text = clipText(&region);
+    let kind = classify(&text, p);
+    // 摘要只含标题、页脚与选项文字：光标箭头的位置不入摘要，导航键不改变它
+    Some(DialogInfo { kind, fingerprint: fingerprintOf(kind, &around, &block.options), text, options: block.options, selected: Some(block.selected) })
+}
+
+fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
+    let tail = &rows[rows.len().saturating_sub(12)..];
+    let joined = tail.join("\n").to_lowercase();
+    let (kind, _) = p.textOnly.iter().find(|(_, needle)| joined.contains(needle))?;
+    let text = clipText(tail);
+    Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None })
+}
+
+fn clipText(rows: &[&str]) -> String {
+    let joined: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
+    let text = joined.join("\n");
+    let text = text.trim_matches('\n');
+    text.chars().take(dialogTextMax).collect()
+}
+
+fn classify(text: &str, p: &Patterns) -> DialogKind {
+    let lower = text.to_lowercase();
+    p.dialogKinds.iter().find(|(_, words)| words.iter().any(|w| lower.contains(w))).map_or(DialogKind::UnknownDialog, |(k, _)| *k)
+}
+
+/// 原文与选项的摘要（不含光标位置，导航键不改变它）；空白归一后再取摘要，列宽变化不影响。
+fn fingerprintOf(kind: DialogKind, text: &str, options: &[String]) -> String {
+    let mut sha = Sha256::new();
+    sha.update(format!("{kind:?}").as_bytes());
+    for word in text.split_whitespace() {
+        sha.update(word.as_bytes());
+        sha.update(b" ");
+    }
+    for option in options {
+        sha.update(b"|");
+        sha.update(option.as_bytes());
+    }
+    sha.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
