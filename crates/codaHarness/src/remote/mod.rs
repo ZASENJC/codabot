@@ -69,7 +69,6 @@ impl std::fmt::Display for RemoteError {
 impl std::error::Error for RemoteError {}
 
 /// 应用级常驻的远程 VPS 中枢：连接与终端不随工作区切换或侧边栏卸载而断开。
-#[allow(dead_code)] // 骨架阶段：H1a-1 集成时移除
 pub struct RemoteHub {
     pub(crate) hosts: hosts::HostStore,
     pub(crate) connections: connection::ConnectionPool,

@@ -525,7 +525,6 @@ impl ConnectionPool {
     // ---- PTY ----
 
     /// 在已连接的主机上打开 PTY 会话通道；未连接返回 `NOT_CONNECTED`，配额用尽返回 `SESSION_LIMIT`。
-    #[allow(dead_code)] // 由终端层（hubTerminals）调用，集成前尚无调用方
     pub(crate) async fn openPty(&self, hostId: &str, spec: PtySpec) -> Result<PtyIo, RemoteError> {
         let conn = self.existing(hostId).ok_or_else(notConnected)?;
         let (handle, epoch) = self.reserveSlot(&conn)?;

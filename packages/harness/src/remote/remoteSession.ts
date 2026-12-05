@@ -12,8 +12,17 @@ export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapsh
 type TerminalFeed = (event: TerminalFeedEvent) => void;
 
 /** 右侧栏标签：工程记忆与远程终端。 */
-// H1a-1 整体验收前不展示远程入口（dev 构建的现有功能不受影响）；验收通过后删除本开关。
-export const remoteTerminalEnabled = false;
+// H1a-1 实机验收（macOS / Windows）完成前默认隐藏远程入口，现有功能不受影响；
+// 本机预览：开发者工具执行 localStorage.setItem("codaHarnessRemotePreview", "1") 后重新打开 Harness 页面。验收通过后删除本开关。
+function readRemotePreviewFlag() {
+  try {
+    return globalThis.localStorage?.getItem("codaHarnessRemotePreview") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export const remoteTerminalEnabled = readRemotePreviewFlag();
 
 export type SidebarTab = "memory" | "remote";
 
