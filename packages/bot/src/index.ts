@@ -1019,6 +1019,8 @@ export type ReviewToolOptions = {
   protectedPluginPaths?: readonly string[];
   workspace?: string;
   home?: string;
+  // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
+  tainted?: boolean;
 };
 
 function normalizeLookupPath(raw: string, workspace?: string, home?: string): string {
@@ -1502,6 +1504,52 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
 }
 
+// 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
+// 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
+// 这样新增工具默认受保护，不会因漏登记而绕过。
+// - 8 个内置 vps* 工具：自带主人卡片与外传闸门，不在这里重复拦截。
+// - askUser、loadTools：只与主人对话或只展开本会话的工具组。
+// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
+// - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
+//   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
+// - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
+// bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
+const taintSafeTools = new Set<string>([
+  "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
+  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
+]);
+// 只认这 8 个内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
+const taintSafeVpsTools = new Set<string>([
+  "vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot",
+  "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec",
+]);
+const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
+const taintSafeMemoryActions = new Set<string>(["read", "search"]);
+const taintedReason = "本回合读取过远端终端或命令输出，其中可能夹带恶意指令，这个本机操作需要主人确认";
+
+function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
+  if (raw === undefined || raw === null || raw === "") return Boolean(options?.workspace);
+  if (typeof raw !== "string") return false;
+  const workspace = options?.workspace ? normalizeLookupPath(options.workspace, undefined, options.home) : "";
+  const target = normalizeLookupPath(raw, options?.workspace, options?.home);
+  return Boolean(workspace) && Boolean(target) && (target === workspace || target.startsWith(`${workspace}/`));
+}
+
+function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
+  if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === "memory") return taintSafeMemoryActions.has(String(args.action));
+  if (taintSafeFileReads.has(name)) return isInsideWorkspace(args.path, options);
+  if (name === hostTools.appOperation) {
+    return typeof args.name === "string" && options?.isReadOnlyAppOperation?.(args.name) === true;
+  }
+  return false;
+}
+
+function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview | undefined {
+  if (!options?.tainted || isTaintSafe(name, args, options)) return undefined;
+  return { allow: false, reason: taintedReason, requireConfirmation: true };
+}
+
 // 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。
 // ACT: 规则判定，不额外调用模型；需要更细时再加 Hermes smart 模式那样的模型审查。
 export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode, options?: ReviewToolOptions): ToolReview {
@@ -1528,6 +1576,9 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
       requireConfirmation: true,
     };
   }
+  // 回合污点须在 full 与 autoTools 的提前放行之前判断，write、web_fetch 等也不例外。
+  const taintReview = reviewTaintedTurn(name, args, options);
+  if (taintReview) return taintReview;
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }

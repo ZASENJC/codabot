@@ -130,6 +130,7 @@ impl Roots {
             isBuiltinTeamContext: false,
             readonlyOperations,
             builtinNames: protected.builtinNames,
+            tainted: false,
         })
     }
 }

@@ -5,6 +5,7 @@
 //! 执行原话复核与意图模型复核、弹授权卡或模型选择卡，最后发放只能消费一次的许可。
 //! 执行器只能拿到许可里复核后的实际参数，页面、插件或工具结果都不能改写权限决定。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod guard;
 mod intent;
 mod media;
 mod redact;
@@ -147,6 +148,10 @@ struct State {
     reviewed: HashSet<String>,
     permits: HashMap<String, Granted>,
     closed: bool,
+    /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
+    tainted: bool,
+    /// 本回合读到的本机内容指纹，供外传闸门比对。
+    local: guard::Fingerprints,
 }
 
 pub struct ApprovalOptions {
@@ -475,11 +480,12 @@ impl TurnApproval {
         let Value::Object(params) = &call.params else {
             return Err(toolDenied("工具参数必须是对象"));
         };
-        let context = self
+        let mut context = self
             .host
             .reviewContext()
             .await
             .map_err(|err| denied(err.to_string()))?;
+        context.tainted = self.state.lock().tainted;
         let mode = context.mode;
         let input = ReviewInput {
             name: call.name.clone(),
@@ -707,15 +713,13 @@ impl CapabilityConfirmer {
 /// 回合污点与本机内容指纹由 `ApprovedCall::finish` 按工具名统一记录（H1b 工作包 I2 实现）。
 #[derive(Clone)]
 pub struct TurnGuard {
-    #[allow(dead_code)] // H1b 地基：工作包 I2 实现指纹比对后移除
     state: Arc<Mutex<State>>,
 }
 
 impl TurnGuard {
     /// 待发往远端的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
     pub fn localContentHits(&self, text: &str) -> Vec<String> {
-        let _ = text;
-        Vec::new()
+        self.state.lock().local.hits(text)
     }
 }
 
@@ -817,8 +821,25 @@ impl ApprovedCall {
         Ok(())
     }
 
+    /// 回合安全护栏记账：远端来源置污点，本机来源记指纹。在脱敏前记，未脱敏的原文才能比对出外传。
+    fn noteGuard(&self, result: &KernelToolResult) {
+        if guard::isTaintSource(&self.name) {
+            self.state.lock().tainted = true;
+        }
+        if !guard::isLocalSource(&self.name) {
+            return;
+        }
+        let prints = guard::printsOf(&guard::resultText(result));
+        if prints.is_empty() {
+            return;
+        }
+        let label = guard::sourceLabel(&self.name, &redactSecrets(&self.params));
+        self.state.lock().local.record(&label, prints);
+    }
+
     /// 结果文字与结构化详情统一脱敏；模型改参说明随对应许可返回。
     pub fn finish(&self, result: KernelToolResult, taskNotCreated: bool) -> KernelToolResult {
+        self.noteGuard(&result);
         let mut result = redactResult(result);
         match &self.finish {
             Finish::Plain => {}
