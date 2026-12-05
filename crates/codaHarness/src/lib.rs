@@ -1,5 +1,7 @@
-//! Coda Harness 专属后端定义与逻辑：Harness 模块包规格、编程工作区目录校验与路由判定辅助。
+//! Coda Harness 专属后端定义与逻辑：Harness 模块包规格、编程工作区目录校验、路由判定辅助与远程 VPS 中枢（`remote`）。
 #![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod remote;
 
 use coda_core::update::ModuleSpec;
 use std::path::{Path, PathBuf};

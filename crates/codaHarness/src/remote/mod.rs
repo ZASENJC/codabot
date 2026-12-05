@@ -1,0 +1,91 @@
+//! 远程 VPS 侧边栏后端：主机档案与凭据句柄、SSH 连接池、PTY 终端与单条多路复用事件流（见 `docs/harnessRemoteDesign.md` §3–§4）。
+//!
+//! 分层：`hosts` / `connection`（主机档案、认证、指纹与连接）向 `terminal` / `stream`（`PtyHub` 与事件分发）
+//! 只经 [`pty`] 中的 PTY 接口交互；路由层（`crates/codaRuntime/src/routes/harnessRemote/`）只调用 [`RemoteHub`] 的公开方法。
+
+pub mod api;
+mod connection;
+mod hosts;
+mod hubHosts;
+mod hubTerminals;
+pub mod pty;
+mod stream;
+mod terminal;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// 凭据存取（由宿主以系统钥匙串实现；明文只在 Rust 内流转，不落盘、不回传前端）。
+/// 实现可能阻塞（钥匙串访问），调用方须放进 `spawn_blocking`。
+pub trait SecretStore: Send + Sync {
+    /// 存入新凭据，返回 43 字符随机句柄。
+    fn store(&self, secret: &str) -> Result<String, RemoteError>;
+    fn load(&self, handle: &str) -> Result<Zeroizing<String>, RemoteError>;
+    fn remove(&self, handle: &str) -> Result<(), RemoteError>;
+}
+
+/// 路由可直接映射为 `{ code, data, message }` 信封的错误。
+#[derive(Clone, Debug)]
+pub struct RemoteError {
+    /// HTTP 状态码。
+    pub status: u16,
+    /// 契约错误码（见 `HarnessRemoteErrorCode`）。
+    pub code: Option<&'static str>,
+    /// 面向用户的中文说明（不含凭据）。
+    pub message: String,
+}
+
+impl RemoteError {
+    pub fn new(status: u16, code: Option<&'static str>, message: impl Into<String>) -> Self {
+        Self { status, code, message: message.into() }
+    }
+    pub fn bad(message: impl Into<String>) -> Self {
+        Self::new(400, None, message)
+    }
+    pub fn notFound(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(404, Some(code), message)
+    }
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(409, Some(code), message)
+    }
+    pub fn unavailable(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(503, Some(code), message)
+    }
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RemoteError {}
+
+/// 应用级常驻的远程 VPS 中枢：连接与终端不随工作区切换或侧边栏卸载而断开。
+#[allow(dead_code)] // 骨架阶段：H1a-1 集成时移除
+pub struct RemoteHub {
+    pub(crate) hosts: hosts::HostStore,
+    pub(crate) connections: connection::ConnectionPool,
+    pub(crate) terminals: terminal::TerminalRegistry,
+    pub(crate) streams: Arc<stream::StreamRegistry>,
+}
+
+impl RemoteHub {
+    /// `harnessDir` 为 `<data>/harness/`（与模块包共用目录，只放本模块自有文件，见设计 §3.1）。
+    pub fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        let streams = Arc::new(stream::StreamRegistry::new());
+        Arc::new(Self {
+            hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
+            connections: connection::ConnectionPool::new(secrets, streams.clone()),
+            terminals: terminal::TerminalRegistry::new(streams.clone()),
+            streams,
+        })
+    }
+
+    /// 应用退出时优雅关闭全部终端与 SSH 连接。
+    pub async fn shutdown(&self) {
+        self.terminals.shutdown().await;
+        self.connections.shutdown().await;
+    }
+}
