@@ -72,6 +72,7 @@ pub(super) enum Op {
     FileDownload,
     FileStage,
     StageDrop,
+    StageDrag,
     FileMkdir,
     FileDelete,
     Bindings,
@@ -140,6 +141,7 @@ impl Op {
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
             ("DELETE", ["stages", id]) if validId(id) => Self::StageDrop,
+            ("POST", ["stages", "drag"]) => Self::StageDrag,
             ("GET", ["sync", "bindings"]) => Self::Bindings,
             ("POST", ["sync", "bindings"]) => Self::BindingCreate,
             ("POST", ["sync", "preflight"]) => Self::Preflight,
@@ -429,8 +431,24 @@ pub(super) async fn handle(
             hub.dropStage(&idAt(parts, 1)?).await.map_err(remoteFail)?;
             ok()
         }
+        Op::StageDrag => {
+            let request: StageDragRequest = required(op, parts, body).await?;
+            let paths = hub.validateDragPaths(request.paths).await.map_err(remoteFail)?;
+            // 只在系统拖拽结束（放下或取消）后返回；校验已保证路径都在拖拽暂存目录内。
+            control.shell.startFileDrag(paths).await.map_err(|message| {
+                TurnError::new(StatusCode::SERVICE_UNAVAILABLE, format!("无法发起系统拖拽：{message}"))
+            })?;
+            ok()
+        }
         _ => handleSync(op, &hub, parts, body).await,
     }
+}
+
+/// `POST /stages/drag` 正文：待拖出的暂存路径（`files/stage` 返回的 `localPaths`）。
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageDragRequest {
+    paths: Vec<String>,
 }
 
 /// 远端文件栏：`POST /hosts/:hostId/files/<action>`。

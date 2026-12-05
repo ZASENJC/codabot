@@ -91,6 +91,8 @@ const remote: HarnessRemoteBridge = {
   revealInFileManager: path => useWorkspaceFiles().reveal(path),
   openExternal,
   onFileDrop,
+  // 经本机运行时让桌面外壳发起系统拖拽；请求在拖拽会话结束（放下或取消）后才返回，失败会 reject。
+  startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
 };
 
 function createHarnessHost(): HarnessHost {

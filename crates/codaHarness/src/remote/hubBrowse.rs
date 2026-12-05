@@ -130,6 +130,14 @@ impl RemoteHub {
         tokio::task::spawn_blocking(move || stageCache::removeStage(&root, &id)).await.map_err(|_| RemoteError::new(500, None, "删除拖拽暂存被中断"))?
     }
 
+    /// 校验原生拖拽路径：只放行拖拽暂存目录里的直接子项，返回规范化后的绝对路径；宿主据此发起系统拖拽。
+    pub async fn validateDragPaths(&self, paths: Vec<String>) -> Result<Vec<PathBuf>, RemoteError> {
+        let root = stageCache::cacheRoot(self.hosts.dataDir());
+        tokio::task::spawn_blocking(move || stageCache::validateDragPaths(&root, &paths))
+            .await
+            .map_err(|_| RemoteError::new(500, None, "校验拖拽路径被中断"))?
+    }
+
     pub async fn makeDir(&self, hostId: &str, request: FileMkdirRequest) -> Result<RemoteFileEntry, RemoteError> {
         self.hosts.get(hostId).await?;
         let link = self.sftpLink(hostId).await?;
