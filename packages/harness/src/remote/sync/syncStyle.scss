@@ -1,0 +1,84 @@
+// 同步界面共用的样式片段（对齐 hostDialog 的输入框与 remotePanel 的小按钮）。
+@mixin fieldInput {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 var(--uiSpace10);
+  border: 0;
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+
+  &:focus {
+    outline: none;
+    background: var(--uiInputFocusBg);
+    box-shadow: var(--uiInputFocusShadow);
+  }
+}
+
+@mixin chipButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--uiSpace4);
+  height: 24px;
+  padding: 0 var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &:disabled {
+    color: var(--uiTextDisabled);
+    cursor: default;
+  }
+
+  &.primary {
+    background: var(--uiInkFill);
+    color: var(--uiBgCanvas);
+  }
+
+  &.danger {
+    color: var(--uiDangerText);
+  }
+}
+
+@mixin noticeBox($tone: "Warning") {
+  padding: var(--uiSpace8) var(--uiSpace10);
+  border-radius: var(--uiRadiusSm);
+  background: var(--ui#{$tone}Tint);
+  color: var(--ui#{$tone}Text);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption, 1.5);
+}
+
+@mixin toneDot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiTextDisabled);
+
+  &[data-tone="synced"] { background: var(--uiSuccessIcon); }
+  &[data-tone="transferring"] { background: var(--uiInfoIcon); }
+  &[data-tone="attention"] { background: #d0a215; }
+  &[data-tone="paused"] { background: #da702c; }
+  &[data-tone="error"] { background: var(--uiDangerIcon); }
+}

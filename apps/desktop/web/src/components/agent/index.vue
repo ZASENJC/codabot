@@ -418,7 +418,14 @@ watch(() => [harnessSession.value, initialized.value, loading.value, historyLoad
   void selectConversation(request.file);
 }, { immediate: true });
 onBeforeUnmount(() => { requestId++; });
-defineExpose({ isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()) });
+// 宿主扩展点：向当前打开的对话发送一条消息；加载中、没有对话、回复进行中或输入框里有主人未发送的草稿时返回 false。
+function send(text: string) {
+  const view = conversationRefs.get(conversationKey.value);
+  if (!view || loading.value || !initialized.value || view.isBusy() || view.hasDraft() || !text.trim()) return false;
+  void view.sendPrompt(text);
+  return true;
+}
+defineExpose({ isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()), send });
 
 </script>
 

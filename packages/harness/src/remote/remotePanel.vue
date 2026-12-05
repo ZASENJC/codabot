@@ -144,6 +144,7 @@
           <button type="button" class="forwardButton" @click="closeForwardItem(item.forwardId)">关闭</button>
         </div>
       </div>
+      <syncStatusBar :hostId="hostId" />
       <terminalView
         v-if="session.activeTerminal.value"
         :key="session.activeTerminal.value.terminalId"
@@ -169,6 +170,7 @@
       @choose="opener.choose"
       @neverAsk="opener.neverAsk"
       @run="opener.runVisible" />
+    <syncLayer />
     <hostDialog v-model="hostDialogVisible" :host="editingHost" @saved="onHostSaved" @deleted="onHostDeleted" />
     <importDialog v-model="importVisible" @imported="session.refresh()" />
     <connectDialog
@@ -198,6 +200,10 @@ import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./rem
 import { useRemoteSession } from "./remoteSession";
 import { useTerminalOpener } from "./terminalOpener";
 import { agentBadge } from "./agentBadge";
+import syncLayer from "./sync/syncLayer.vue";
+import syncStatusBar from "./sync/syncStatusBar.vue";
+import { useSyncStore } from "./sync/syncStore";
+import { resumeBinding } from "./sync/syncApi";
 import terminalView from "./terminalView.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
@@ -205,6 +211,7 @@ const { toast, remote, components: { actionButton, selectBox, selectOption } } =
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
+const syncStore = useSyncStore();
 const hostDialogVisible = ref(false);
 const editingHost = ref<HarnessRemoteHost>();
 const importVisible = ref(false);
@@ -255,6 +262,18 @@ watch(session.pendingAddHost, pending => {
   if (!pending) return;
   session.pendingAddHost.value = false;
   openAdd();
+}, { immediate: true });
+
+// 项目切换器「连接 <主机> 并恢复同步」：选中该主机、连接成功后恢复其同步绑定。
+watch(syncStore.pendingConnectHostId, async target => {
+  if (!target) return;
+  syncStore.pendingConnectHostId.value = "";
+  session.selectHost(target);
+  if (session.hostStates.value[target]?.status !== "connected") await connector.connect(target);
+  if (session.hostStates.value[target]?.status !== "connected") return;
+  for (const item of syncStore.forHost(target)) {
+    if (item.state === "paused" || item.state === "offline") void resumeBinding(item.binding.bindingId).then(syncStore.apply).catch(() => {});
+  }
 }, { immediate: true });
 
 async function onHostSaved(host: HarnessRemoteHost) {

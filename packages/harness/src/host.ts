@@ -29,7 +29,11 @@ type ShowToast = (options: ToastInput) => { close(): void };
 export type HarnessToast = ShowToast & { success: ShowToast; error: ShowToast; warning: ShowToast; info: ShowToast };
 
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
-export type AgentHandle = { isBusy(): boolean };
+export type AgentHandle = {
+  isBusy(): boolean;
+  /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
+  send?(text: string): boolean;
+};
 export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */

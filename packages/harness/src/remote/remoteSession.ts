@@ -9,6 +9,7 @@ import type {
 import { useHost } from "../host";
 import { agentName } from "./agentBadge";
 import * as api from "./remoteApi";
+import { useSyncStore } from "./sync/syncStore";
 
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
@@ -48,6 +49,7 @@ function sleep(ms: number, signal: AbortSignal) {
 // 每个 Harness 页面一个远程会话：持有主机 / 终端状态与唯一事件流；终端视图卸载（侧边栏隐藏、工作区切换）不影响后端终端，重新挂载后订阅即得快照。
 export function createRemoteSession() {
   const { remote, toast } = useHost();
+  const syncStore = useSyncStore();
   const hosts = ref<HarnessRemoteHost[]>([]);
   const hostStates = ref<Record<string, HarnessRemoteHostState>>({});
   const terminals = ref<HarnessRemoteTerminal[]>([]);
@@ -149,6 +151,7 @@ export function createRemoteSession() {
       backoff = 500;
       streamOnline.value = true;
       void refresh();
+      void syncStore.load();
       pushSubscription();
     } else if (event.type === "term.snapshot" || event.type === "term.output") {
       feeds.get(event.terminalId)?.(event);
@@ -172,6 +175,8 @@ export function createRemoteSession() {
       upsertForward(event.forward);
     } else if (event.type === "forward.removed") {
       forwards.value = { ...forwards.value, [event.hostId]: (forwards.value[event.hostId] ?? []).filter(item => item.forwardId !== event.forwardId) };
+    } else {
+      syncStore.handleEvent(event);
     }
   }
 

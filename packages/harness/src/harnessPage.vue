@@ -42,9 +42,21 @@
               :label="item.name"
               :value="item.directory">
               <span class="projectOptionName">{{ item.name }}</span>
+              <span v-if="mirrorOf(item.directory)" class="mirrorTag" :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
+                <icon-cloud :size="12" aria-hidden="true" />{{ mirrorOf(item.directory)?.hostAlias }}
+                <span class="mirrorDot" :data-tone="toneOf(item.directory)" :title="toneText(item.directory)" aria-hidden="true" />
+              </span>
               <span class="projectOptionPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
             </selectOption>
           </selectBox>
+          <button
+            v-if="reconnectTarget"
+            type="button"
+            class="reconnectCapsule"
+            :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停`"
+            @click="reconnectMirror(reconnectTarget.binding.hostId)">
+            <icon-plug-connected :size="13" aria-hidden="true" />连接 {{ reconnectTarget.hostAlias }} 并恢复同步
+          </button>
         </div>
         <div class="headerRight">
           <button
@@ -69,6 +81,7 @@
             @click="toggleSidebar('remote')">
             <icon-server :size="16" aria-hidden="true" />
             <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
+            <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
           </button>
           <template v-if="!embedded">
             <button
@@ -231,10 +244,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, ref, toRef, watch } from "vue";
 import { useRoute } from "vue-router";
-import { IconArrowLeft, IconBrain, IconFolder, IconFolderOpen, IconFolderPlus, IconServer, IconSettings } from "@tabler/icons-vue";
+import { IconArrowLeft, IconBrain, IconCloud, IconFolder, IconFolderOpen, IconFolderPlus, IconPlugConnected, IconServer, IconSettings } from "@tabler/icons-vue";
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
+import { syncTone, toneTexts, type SyncTone } from "./remote/sync/syncFormat";
+import { useSyncStore } from "./remote/sync/syncStore";
 
 const {
   workspace: workspaceStore,
@@ -269,6 +284,7 @@ const settingsVisible = ref(false);
 const sidebarOpen = ref(false);
 const sidebarTab = ref<SidebarTab>("memory");
 const remoteSession = createRemoteSession();
+const syncStore = useSyncStore();
 const bodyRef = ref<HTMLElement>();
 const bodyWidth = ref(0);
 const inlineSidebar = computed(() => bodyWidth.value >= 1060);
@@ -316,6 +332,54 @@ function formatShortPath(directory: string) {
   if (segments.length <= 3) return normalized;
   return `…/${segments.slice(-2).join("/")}`;
 }
+
+// ---- 镜像工程：项目切换器的云标记、状态点与重连胶囊 ----
+const mirrorOf = (directory: string) => syncStore.forDirectory(directory);
+const toneOf = (directory: string): SyncTone => {
+  const mirror = mirrorOf(directory);
+  if (!mirror) return "offline";
+  // 主机未连接时同步引擎可能还没来得及上报离线，这里按连接状态兜底显示灰点。
+  return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? syncTone(mirror) : "offline";
+};
+const toneText = (directory: string) => toneTexts[toneOf(directory)];
+const overallTone = computed<SyncTone | "">(() => {
+  const tones = syncStore.list.value.map(item => syncTone(item));
+  for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
+  return tones.length ? (tones.includes("synced") ? "synced" : "offline") : "";
+});
+const reconnectTarget = computed(() => {
+  if (!remoteTerminalEnabled) return undefined;
+  const mirror = mirrorOf(currentDirectory.value);
+  if (!mirror) return undefined;
+  return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? undefined : mirror;
+});
+
+function reconnectMirror(hostId: string) {
+  sidebarTab.value = "remote";
+  sidebarOpen.value = true;
+  remoteSession.start();
+  syncStore.pendingConnectHostId.value = hostId;
+}
+
+// 左 → 右对齐：切到镜像工程且主机在线时选中该主机的终端标签页。
+function focusMirrorTerminal(directory: string) {
+  const mirror = mirrorOf(directory);
+  if (!mirror || remoteSession.hostStates.value[mirror.binding.hostId]?.status !== "connected") return;
+  remoteSession.selectHost(mirror.binding.hostId);
+}
+
+// 同步界面经这里切换左侧工作区、向左侧对话发消息。
+syncStore.hooks.openWorkspace = async directory => {
+  if (props.embedded || switchingDirectory.value) return false;
+  await activateDirectory(directory);
+  return currentDirectory.value === directory;
+};
+syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
+
+watch(currentDirectory, directory => {
+  syncStore.workspaceDirectory.value = directory;
+  focusMirrorTerminal(directory);
+}, { immediate: true });
 
 function toggleSidebar(tab: SidebarTab) {
   if (sidebarOpen.value && sidebarTab.value === tab) {
@@ -410,14 +474,16 @@ onMounted(() => {
     }
     wasAgentBusy = nowBusy;
   }, 1500);
-  if (remoteTerminalEnabled && !isGuidePreview.value) void remoteSession.refresh().then(() => {
-    // 已有连接或终端时常驻事件流，使顶栏连接数实时更新；否则等用户打开远程标签再连。
-    if (remoteSession.connectedCount.value || remoteSession.terminals.value.length) remoteSession.start();
+  if (remoteTerminalEnabled && !isGuidePreview.value) void Promise.all([remoteSession.refresh(), syncStore.load()]).then(() => {
+    // 已有连接、终端或同步绑定时常驻事件流，使顶栏连接数与同步状态实时更新；否则等用户打开远程标签再连。
+    if (remoteSession.connectedCount.value || remoteSession.terminals.value.length || syncStore.list.value.length) remoteSession.start();
   });
   if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
 });
 
 onBeforeUnmount(() => {
+  syncStore.hooks.openWorkspace = undefined;
+  syncStore.hooks.send = undefined;
   bodyObserver.disconnect();
   remoteSession.stop();
   if (busyPoll) clearInterval(busyPoll);
@@ -1005,6 +1071,56 @@ onBeforeUnmount(() => {
   font-family: var(--uiFontMono);
   font-size: var(--uiFontLabel);
   font-variant-numeric: tabular-nums slashed-zero;
+}
+
+.mirrorTag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  margin-left: var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+}
+
+.mirrorDot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiTextDisabled);
+
+  &.overall {
+    position: absolute;
+    bottom: 2px;
+    left: 2px;
+  }
+
+  &[data-tone="synced"] { background: var(--uiSuccessIcon); }
+  &[data-tone="transferring"] { background: var(--uiInfoIcon); }
+  &[data-tone="attention"] { background: #d0a215; }
+  &[data-tone="paused"] { background: #da702c; }
+  &[data-tone="error"] { background: var(--uiDangerIcon); }
+}
+
+.reconnectCapsule {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--uiSpace4);
+  height: 24px;
+  padding: 0 var(--uiSpace10);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover { background: var(--uiFillDefault); }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 }
 
 .harnessMemoryDialogBody {

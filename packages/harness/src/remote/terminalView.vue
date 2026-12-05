@@ -15,7 +15,15 @@
       <span class="controlText">由 Harness 打开</span>
       <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
     </div>
-    <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" />
+    <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
+    <selectionMenu
+      v-if="selectionMenuState"
+      :x="selectionMenuState.x"
+      :y="selectionMenuState.y"
+      :text="selectionMenuState.text"
+      :title="terminal.title"
+      :hostAlias="hostAlias"
+      @close="selectionMenuState = null" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
@@ -54,6 +62,7 @@ import { errorMessage, openForward, resizeTerminal, terminalHistory } from "./re
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
+import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
@@ -70,6 +79,11 @@ const uploadList = computed(() => session.uploads.value[props.terminal.terminalI
 const isTmux = () => props.terminal.persistence === "tmux";
 const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
 const resizeDebounceMs = 120;
+// 选中文字后的右键菜单（发到 Harness 对话 / 复制）。
+const selectionMenuState = ref<{ x: number; y: number; text: string } | null>(null);
+const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.terminal.hostId)?.alias ?? "远端主机");
+const menuWidth = 170;
+const menuHeight = 72;
 
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
@@ -98,6 +112,21 @@ const gate = createControlGate({
 const wheelWindowMs = 120;
 let lastWheelAt = 0;
 const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
+
+function onContextMenu(event: MouseEvent) {
+  const text = term?.getSelection() ?? "";
+  if (!text.trim()) return;
+  event.preventDefault();
+  selectionMenuState.value = {
+    x: Math.min(event.clientX, window.innerWidth - menuWidth),
+    y: Math.min(event.clientY, window.innerHeight - menuHeight),
+    text,
+  };
+}
+
+function closeSelectionMenu() {
+  selectionMenuState.value = null;
+}
 
 function reclaimClick() {
   void gate.reclaimNow();
@@ -309,6 +338,7 @@ onMounted(async () => {
   // 先按容器尺寸对齐远端，再订阅，使首个快照即是目标尺寸。
   await syncSize();
   if (disposed) return;
+  document.addEventListener("pointerdown", closeSelectionMenu);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
   if (props.terminal.openedBy !== "harness") term.focus();
 });
@@ -319,6 +349,7 @@ watch(() => props.terminal.status, status => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  document.removeEventListener("pointerdown", closeSelectionMenu);
   if (resizeTimer) clearTimeout(resizeTimer);
   detach?.();
   gate.discard();

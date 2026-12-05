@@ -324,6 +324,11 @@ defineExpose({
   refresh,
   talkTo,
   sendPrompt,
+  // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
+  hasDraft: () => {
+    const draft = input.value?.getDraft();
+    return Boolean(draft && (draft.prompt.trim() || draft.attachments.length || draft.mentionedIds.length));
+  },
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>
