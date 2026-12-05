@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedMutexGuard, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout_at;
 
@@ -111,7 +111,7 @@ pub struct Terminal {
     closedTx: Option<mpsc::UnboundedSender<String>>,
     frame: watch::Sender<u64>,
     streams: Arc<StreamRegistry>,
-    inputGate: tokio::sync::Mutex<()>,
+    inputGate: Arc<tokio::sync::Mutex<()>>,
     task: Mutex<Option<JoinHandle<()>>>,
     portHints: Mutex<PortHintScanner>,
     openedBy: OpenedBy,
@@ -352,14 +352,23 @@ impl Terminal {
 
     /// 以 Harness 身份写入：持有输入闸门，写入前确认控制权仍在（否则 409 `CONTROL_RECLAIMED`）；不计为真人输入。
     pub async fn writeAsHarness(&self, lease: &ControlLease, bytes: &[u8]) -> Result<(), RemoteError> {
-        let _gate = self.inputGate.lock().await;
+        let gate = self.inputGate.clone().lock_owned().await;
         if !lease.valid() {
             return Err(reclaimedError());
         }
         if self.status() == TerminalStatus::Ended {
             return Err(endedError());
         }
-        self.control().write(Bytes::copy_from_slice(bytes)).await
+        self.writeWhole(gate, Bytes::copy_from_slice(bytes)).await.map(drop)
+    }
+
+    /// 把一段字节完整写进 PTY：写入放在独立任务里并带着输入闸门，调用方中途被取消（工具取消、请求断开）时
+    /// 这一段照样写完再释放闸门，远端不会收到半截 bracketed paste 而一直停在粘贴状态；正常返回时交回闸门，
+    /// 调用方据此在闸门内继续更新状态。
+    async fn writeWhole(&self, gate: OwnedMutexGuard<()>, data: Bytes) -> Result<OwnedMutexGuard<()>, RemoteError> {
+        let control = self.control();
+        let task = tokio::spawn(async move { control.write(data).await.map(|()| gate) });
+        task.await.unwrap_or_else(|_| Err(RemoteError::new(500, None, "写入远端终端失败")))
     }
 
     fn snapshotOf(st: &TermState) -> SnapshotData {
@@ -427,7 +436,7 @@ impl Terminal {
 
     /// 以粘贴方式写入文本：远端程序开启 bracketed paste 时包裹 `ESC[200~ … ESC[201~`；计为真人输入。
     pub async fn pasteText(&self, text: &str) -> Result<(), RemoteError> {
-        let _gate = self.inputGate.lock().await;
+        let gate = self.inputGate.clone().lock_owned().await;
         let bracketed = {
             let st = self.state.lock();
             if st.status == TerminalStatus::Ended {
@@ -443,7 +452,7 @@ impl Terminal {
         if bracketed {
             bytes.extend_from_slice(b"\x1b[201~");
         }
-        self.control().write(Bytes::from(bytes)).await?;
+        let _gate = self.writeWhole(gate, Bytes::from(bytes)).await?;
         self.state.lock().lastHumanInput = Some(Instant::now());
         Ok(())
     }
@@ -542,7 +551,7 @@ impl Terminal {
     /// 写入输入：按 `inputSeq` 去重（`≤` 已应用的丢弃，空缺允许），同一终端内串行写入以保持顺序。
     pub async fn input(&self, input: TerminalInput) -> Result<InputAck, RemoteError> {
         let bytes = decodeInput(&input)?;
-        let _gate = self.inputGate.lock().await;
+        let gate = self.inputGate.clone().lock_owned().await;
         {
             let st = self.state.lock();
             if st.status == TerminalStatus::Ended {
@@ -560,9 +569,8 @@ impl Terminal {
             st.lastHumanInput = Some(Instant::now());
             return Ok(InputAck { applied: input.inputSeq, reclaimed: true });
         }
-        if !bytes.is_empty() {
-            self.control().write(Bytes::from(bytes)).await?;
-        }
+        // 写完后仍在闸门内更新已应用序号，保持同一终端内的顺序
+        let _gate = if bytes.is_empty() { gate } else { self.writeWhole(gate, Bytes::from(bytes)).await? };
         let mut st = self.state.lock();
         st.lastApplied = Some(input.inputSeq);
         if human {
@@ -717,7 +725,7 @@ impl TerminalRegistry {
             rebinds: Mutex::new(VecDeque::new()),
             frame: watch::channel(0).0,
             streams: self.streams.clone(),
-            inputGate: tokio::sync::Mutex::new(()),
+            inputGate: Arc::new(tokio::sync::Mutex::new(())),
             task: Mutex::new(None),
             portHints: Mutex::new(PortHintScanner::new()),
             openedBy: spec.openedBy,
