@@ -9,7 +9,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `validateCodingDirectory(path)` / `WorkspaceDirError`：先經 `coda_core::path::normalizeDirectoryInput` 去空白/外層引號與 URI，攔截 Windows 下誤填的 Linux POSIX 路徑（`WindowsPosixPath`），並透過 `coda_core::path::canonicalizePath` 支援 Windows 本機及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目錄校驗（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
   - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 路由匹配调用。
 
-- `src/remote/`（远程 VPS 中枢，H1a-1 与 H1a-2 已合入 `dev`，H1b 实施中）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 23 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`zeroize`。
+- `src/remote/`（远程 VPS 中枢，H1a-1、H1a-2 与 H1b 已合入 `dev`，H2a 实施中）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 49 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`regex`、`zeroize`。
   - `mod.rs`：`RemoteHub`、`SecretStore`（凭据存取接口，由宿主以系统钥匙串 `harnessSsh` 作用域实现，明文不出 Rust）与 `RemoteError`。
   - `api.rs`：路由与事件流序列化类型，与 `packages/contracts/src/harnessRemote.ts` 逐字段对应。
   - `hosts.rs`：主机档案 `sshHosts.json` 与指纹 `knownHosts.json` 的原子读写，凭据只存不透明句柄。
@@ -29,11 +29,17 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `tmux.rs` / `persist.rs` / `probe.rs`：受管 tmux 会话（独立 socket、空配置、受管选项与 `session-closed` 清理钩子）、断线接回监督与只读探针。
   - `uploads.rs` / `sftp.rs`：文件与截图上传（每主机一条 SFTP 会话、流水线写入与前台优先降档、按键 1 GiB 配额）；`hubFiles.rs` / `sweep.rs` / `housekeeping.rs`：远端痕迹统计与清理、连接后与每小时清扫。
   - `forwards.rs` / `hubForwards.rs` / `portHints.rs`：本机 `127.0.0.1` 正向端口转发与终端输出中的端口提示。
-  - `agentApi.rs` / `hubAgent.rs`：本地 Harness 原生工具（`vps*`）所用的中枢接口与类型：会话总览、Harness 开新会话、接管 / 交还 / 收回、借用许可；读屏、发送、等待、会话记录与非交互执行（H1b 实施中）。
+  - `agentApi.rs` / `hubAgent.rs`：本地 Harness 原生工具（`vps*`）所用的中枢接口与类型：会话总览、Harness 开新会话、接管 / 交还 / 收回、借用许可。
+  - `adapter.rs` / `claudeTui.rs` / `codexTui.rs`：`claudeCode` / `codex` / `generic` 适配器，按屏幕特征识别输入框、空闲 / 工作中 / 等待主人、对话框种类与稳定指纹。
+  - `agentCtx.rs` / `tracker.rs` / `procTree.rs`：每终端的适配器状态与跟踪任务（画面去抖判定、进程快照识别手动启动的 CLI、定位会话记录）。
+  - `transcript.rs`：Claude Code / Codex 会话记录（JSONL）规范化与增量读取，偏移只前进到完整行末尾。
+  - `keys.rs` / `sendPipeline.rs`：消息清洗、语义按键表与发送流水线（分段 bracketed paste、回显与会话记录核对、对话框代批防护，每步经控制权凭据写入）。
+  - `agentRead.rs`：读屏（含变化行与历史）、零轮询等待、会话记录分页与非交互执行。
+  - `syncApi.rs` / `hubBrowse.rs` / `hubSync.rs`（H2a 实施中）：远端文件栏与工作树镜像同步的路由类型与 `RemoteHub` 方法，尚未实现的接口返回 501。
 
 ## 后续演进
 
-- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。实施中（H1b）：原生 TUI 适配器操控与人机同控（控制权与收回、回合污点护栏与外传闸门已合入）。尚未实施：零驱动工作树镜像同步与 SFTP 文件栏（H2a）。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
+- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。已实现（H1b）：原生 TUI 适配器操控、发送流水线与人机同控（接管、借用、真人收回），供 `coda-runtime` 的 `harnessRemote` 内置插件 8 个 `vps*` 工具调用。尚未实施：零驱动工作树镜像同步与 SFTP 文件栏（H2a）。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
 - 远程入口目前由前端本机预览开关隐藏，待 macOS arm64 与 Windows x64 实机验收后开放。
 
 ## 常用命令

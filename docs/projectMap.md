@@ -140,7 +140,7 @@ flowchart BT
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.7k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
 | `coda-work`（`crates/codaWork`） | 14 文件，约 10.9k 行 | Coda for Work 专属后端：工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 协作工具 |
-| `coda-harness`（`crates/codaHarness`） | 31 文件，约 7.2k 行 | Coda Harness 专属后端：`harnessSpec`、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢），依赖 `russh-sftp`、`vt100`、`zeroize`、`bytes`、`parking_lot` 等 |
+| `coda-harness`（`crates/codaHarness`） | 41 文件，约 9.6k 行 | Coda Harness 专属后端：`harnessSpec`、编程工作区目录校验 `validateCodingDirectory` 与路由判定；`remote/` 为远程 VPS 中枢 `RemoteHub`（主机档案与指纹、`russh`（仅 `ring`，不含 `aws-lc`）连接池与认证、`PtyHub` 与 `vt100` 屏幕、单条多路复用事件流、短命令 / SFTP 辅助通道、tmux 持久化与转发、上传与清扫、控制权与本地 Harness 工具中枢、原生 TUI 适配器与发送流水线），依赖 `russh-sftp`、`vt100`、`zeroize`、`bytes`、`parking_lot` 等 |
 | `coda-science`（`crates/codaScience`） | 21 文件，约 14.4k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
 | `coda-mobile`（`crates/codaMobile`） | 8 文件，约 3.9k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
 | `coda-runtime`（`crates/codaRuntime`） | 329 文件，约 150k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、102 个路由文件（3.3、3.4） |
@@ -180,7 +180,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 354 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 380 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
@@ -197,7 +197,7 @@ flowchart BT
 | `mobileLink/` | 6 | `/api/mobilelink/*` |
 | `ffmpeg/`、`audio.rs` | 6 + 2 | `/api/ffmpeg/*`、`/api/workspaces/audio/*`（仅桌面三平台编译） |
 | `connection/` | 5 | `/api/connection/*`（桌面连接另一台电脑） |
-| `harnessRemote/`（仅 `harness` feature） | 23 | `/api/harness/remote/*`（主机、连接、终端、事件流、历史、文件上传、探针、痕迹、端口转发、收回控制权；全部经 `strictLocal`） |
+| `harnessRemote/`（仅 `harness` feature） | 49 | `/api/harness/remote/*`（主机、连接、终端、事件流、历史、文件上传、探针、痕迹、端口转发、收回控制权、远端文件栏、工作树镜像同步；全部经 `strictLocal`） |
 | `update.rs`、`workbench.rs` | 4 + 12 | `/api/desktop/update*`、`/api/{workbench,harness,science}/{state,install,remove,files}` |
 | `workspaceCollab/` | 52 | `/api/workspace/*`（协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研与归档） |
 | `science/` | 42 | `/api/science/*`（论文工作区、学术文献、Zotero、OCR 审校、多模型圆桌与科研绘图；另 4 条签名包管理在 `workbench.rs`） |
@@ -330,7 +330,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
-### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 16 个原生内置工具组，已退役 `packages/tools/*`）
+### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 17 个原生内置工具组，已退役 `packages/tools/*`）
 
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
@@ -347,6 +347,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
 | mailbox | mailbox | `mailbox/mailboxPanel.vue` |
 | fishPet | fishPet | `fishPet/fishPetCard.vue` |
+| harnessRemote（仅 `harness` feature，不进对外 MCP） | vpsListSessions、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec | `codaRuntime::builtinTools::harnessRemote`（授权卡在 `harnessRemoteCards.rs`） |
 
 原 `packages/tools/*` 15 个内置工具包及 `build/toolsV2` 随包构建已于 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/` 与 `apps/desktop/web/src/components/builtinTools/` 后退役移除；`<data>/toolsV2/` 专供用户导入或经 `pluginBuilder` 生成的自定义第三方 v2 插件（在 `codaPluginHost` QuickJS 中运行）。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
 
