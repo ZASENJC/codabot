@@ -1,5 +1,20 @@
 <template>
-  <div class="remoteTerminal" :class="{ dropActive: session.dropTargetId.value === terminal.terminalId }" :data-terminal-id="terminal.terminalId">
+  <div
+    class="remoteTerminal"
+    :class="{ dropActive: session.dropTargetId.value === terminal.terminalId, harnessControl: control?.kind === 'harness' && !control.borrowed, harnessBorrow: control?.kind === 'harness' && control.borrowed }"
+    :data-terminal-id="terminal.terminalId">
+    <div v-if="control?.kind === 'harness'" class="controlBar" role="status">
+      <span class="controlText">
+        <template v-if="control.borrowed">Harness 正在发送…</template>
+        <template v-else>Harness 接管中</template>
+        <template v-if="control.goal"> · {{ control.goal }}</template>
+      </span>
+      <button type="button" class="controlButton" :disabled="gate.busy" @click="reclaimClick">收回</button>
+    </div>
+    <div v-else-if="terminal.openedBy === 'harness' && !markerDismissed" class="openedBar" role="note">
+      <span class="controlText">由 Harness 打开</span>
+      <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
+    </div>
     <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
@@ -34,6 +49,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
+import { createControlGate } from "./controlGate";
 import { errorMessage, openForward, resizeTerminal, terminalHistory } from "./remoteApi";
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
@@ -47,6 +63,8 @@ const { remote } = useHost();
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
 const forwarding = ref(0);
+const markerDismissed = ref(false);
+const control = computed(() => props.terminal.control);
 const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
 const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
 const isTmux = () => props.terminal.persistence === "tmux";
@@ -68,6 +86,37 @@ let applying = false;
 const queuedEvents: TerminalFeedEvent[] = [];
 let disposed = false;
 const input = createInputQueue(props.terminal.terminalId, message => { notice.value = message; });
+// 收回闸门挡在输入队列之前：Harness 控制期间首次击键 / 粘贴单独发给后端判定收回，其后的输入经队列照常送达。
+const gate = createControlGate({
+  isHarness: () => props.terminal.control.kind === "harness",
+  reclaim: () => session.reclaimTerminal(props.terminal.terminalId),
+  send: (origin, encoding, data) => input.push(origin, encoding, data),
+  sendAlone: (origin, encoding, data) => input.pushAlone(origin, encoding, data),
+  onReclaimError: message => { notice.value = message; },
+});
+// 备用屏里滚轮会被 xterm 转成方向键：这类输入按鼠标处理，不触发收回。
+const wheelWindowMs = 120;
+let lastWheelAt = 0;
+const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
+
+function reclaimClick() {
+  void gate.reclaimNow();
+  term?.focus();
+}
+
+function routeInput(data: string, encoding: "utf8" | "binary") {
+  if (inputBlocked()) return;
+  const wheeled = !pasting && Date.now() - lastWheelAt < wheelWindowMs && wheelKeys.has(data);
+  gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
+}
+
+// 复制快捷键（Ctrl+Shift+C、Ctrl+Insert、macOS 的 Cmd+C）交给浏览器复制，不进入终端输入，也就不会触发收回。
+function isCopyShortcut(event: KeyboardEvent) {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey && event.shiftKey && key === "c") return true;
+  if (event.ctrlKey && !event.shiftKey && key === "insert") return true;
+  return event.metaKey && key === "c";
+}
 
 function decode(base64: string) {
   const text = atob(base64);
@@ -215,12 +264,10 @@ function createTerminal(element: HTMLElement) {
 }
 
 function bindInput(created: Terminal) {
-  created.onData(data => {
-    if (!inputBlocked()) input.push(classifyOrigin(data, pasting), "utf8", data);
-  });
-  created.onBinary(data => {
-    if (!inputBlocked()) input.push(classifyOrigin(data, pasting), "binary", data);
-  });
+  created.attachCustomKeyEventHandler(event => !isCopyShortcut(event));
+  created.onData(data => routeInput(data, "utf8"));
+  created.onBinary(data => routeInput(data, "binary"));
+  created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
   created.element?.addEventListener("paste", onPaste, true);
 }
 
@@ -263,7 +310,7 @@ onMounted(async () => {
   await syncSize();
   if (disposed) return;
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
-  term.focus();
+  if (props.terminal.openedBy !== "harness") term.focus();
 });
 
 watch(() => props.terminal.status, status => {
@@ -274,6 +321,7 @@ onBeforeUnmount(() => {
   disposed = true;
   if (resizeTimer) clearTimeout(resizeTimer);
   detach?.();
+  gate.discard();
   input.close();
   observer?.disconnect();
   themeObserver?.disconnect();
@@ -311,6 +359,71 @@ defineExpose({ focus: () => term?.focus() });
 
   &.dropActive {
     box-shadow: inset 0 0 0 2px var(--uiBrandText);
+  }
+
+  // Harness 接管中：整个终端加醒目边框；单次借用只用细边框提示。
+  &.harnessControl {
+    box-shadow: inset 0 0 0 2px var(--uiWarningIcon);
+  }
+
+  &.harnessBorrow {
+    box-shadow: inset 0 0 0 1px var(--uiWarningIcon);
+  }
+
+  .controlBar,
+  .openedBar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+  }
+
+  .controlBar {
+    background: var(--uiWarningTint, var(--uiFillDefault));
+    color: var(--uiTextPrimary);
+  }
+
+  .openedBar {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+  }
+
+  .controlText {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .controlButton {
+    flex-shrink: 0;
+    height: 20px;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font: inherit;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--uiFillStrong);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
   }
 
   .terminalOverlay {

@@ -66,7 +66,7 @@
             v-for="item in session.hostTerminals.value"
             :key="item.terminalId"
             class="tabItem"
-            :class="{ active: item.terminalId === session.activeTerminalId.value }">
+            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness' }">
             <button
               type="button"
               role="tab"
@@ -76,6 +76,9 @@
               @click="session.activeTerminalId.value = item.terminalId">
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
+              <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
+              <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
+              <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
               <span v-if="item.status === 'ended'" class="tabState">已结束</span>
               <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
               <span v-else-if="item.persistence === 'tmux'" class="tabState" title="持久会话（tmux）">持久</span>
@@ -146,8 +149,8 @@
         :key="session.activeTerminal.value.terminalId"
         :terminal="session.activeTerminal.value" />
       <div v-else class="emptyPane">
-        <p>该主机还没有终端</p>
-        <div class="emptyActions">
+        <p>{{ session.hostTerminals.value.length ? "选择一个标签查看终端" : "该主机还没有终端" }}</p>
+        <div v-if="!session.hostTerminals.value.length" class="emptyActions">
           <actionButton variant="ink" size="small" :loading="opening" @click="startNew('shell')">新建 Shell 终端</actionButton>
         </div>
       </div>
@@ -194,6 +197,7 @@ import persistenceDialog from "./persistenceDialog.vue";
 import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
 import { useTerminalOpener } from "./terminalOpener";
+import { agentBadge } from "./agentBadge";
 import terminalView from "./terminalView.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
@@ -207,6 +211,7 @@ const importVisible = ref(false);
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();
 const opener = useTerminalOpener(session);
+const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
 const opening = opener.opening;
 const fileInputRef = ref<HTMLInputElement>();
 const closeMenu = ref<{ terminalId: string; top: number; left: number; confirming: boolean } | null>(null);
@@ -539,6 +544,11 @@ onBeforeUnmount(() => {
       color: var(--uiTextPrimary);
     }
 
+    // Harness 接管中的标签带醒目边框。
+    &.harnessControl {
+      box-shadow: inset 0 0 0 1px var(--uiWarningIcon);
+    }
+
     .tabMain {
       display: inline-flex;
       flex: 1;
@@ -592,8 +602,14 @@ onBeforeUnmount(() => {
       color: var(--uiTextTertiary);
       font-size: var(--uiFontCaption);
 
-      &.warn {
+      &.warn,
+      &.control,
+      &.agent[data-tone="attention"] {
         color: var(--uiWarningIcon);
+      }
+
+      &.agent[data-tone="working"] {
+        color: var(--uiBrandText);
       }
     }
 

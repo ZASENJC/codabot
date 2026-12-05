@@ -7,6 +7,7 @@ import type {
   HarnessRemoteTerminal,
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
+import { agentName } from "./agentBadge";
 import * as api from "./remoteApi";
 
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
@@ -46,7 +47,7 @@ function sleep(ms: number, signal: AbortSignal) {
 
 // 每个 Harness 页面一个远程会话：持有主机 / 终端状态与唯一事件流；终端视图卸载（侧边栏隐藏、工作区切换）不影响后端终端，重新挂载后订阅即得快照。
 export function createRemoteSession() {
-  const { remote } = useHost();
+  const { remote, toast } = useHost();
   const hosts = ref<HarnessRemoteHost[]>([]);
   const hostStates = ref<Record<string, HarnessRemoteHostState>>({});
   const terminals = ref<HarnessRemoteTerminal[]>([]);
@@ -91,9 +92,25 @@ export function createRemoteSession() {
     ensureActiveTerminal();
   }
 
+  // 自动选中不会落到「由 Harness 打开」的标签上：它们只在标签栏出现，由真人点击后才激活。
   function ensureActiveTerminal() {
     if (hostTerminals.value.some(item => item.terminalId === activeTerminalId.value)) return;
-    activeTerminalId.value = hostTerminals.value[0]?.terminalId ?? "";
+    activeTerminalId.value = hostTerminals.value.find(item => item.openedBy !== "harness")?.terminalId ?? "";
+  }
+
+  // Harness 接管期间，远端出现需要真人的对话框或回到空闲时提醒（宿主尚无系统通知接口，先用面板内提示）。
+  function notifyAgentChange(before: HarnessRemoteTerminal | undefined, after: HarnessRemoteTerminal) {
+    if (after.control.kind !== "harness" || !before || before.agent.state === after.agent.state) return;
+    const became = after.agent.state;
+    if (became !== "awaitingHuman" && !(became === "idle" && before.agent.state === "working")) return;
+    const message = became === "idle" ? `${after.title}：${agentName(after)} 已回到空闲` : `${after.title}：${agentName(after)} 正在等待你处理`;
+    toast.info({ message, type: became === "idle" ? "info" : "warning", onClick: () => { activeTerminalId.value = after.terminalId; } });
+  }
+
+  async function reclaimTerminal(terminalId: string) {
+    const terminal = await api.reclaimTerminal(terminalId);
+    upsertTerminal(terminal);
+    return terminal;
   }
 
   async function refresh() {
@@ -139,7 +156,8 @@ export function createRemoteSession() {
       const before = terminals.value.find(item => item.terminalId === event.terminal.terminalId);
       if (before?.status === "reconnecting" && event.terminal.status === "running") histories.delete(before.terminalId);
       upsertTerminal(event.terminal);
-      if (event.terminal.hostId === selectedHostId.value && !activeTerminalId.value) activeTerminalId.value = event.terminal.terminalId;
+      notifyAgentChange(before, event.terminal);
+      if (event.terminal.hostId === selectedHostId.value && !activeTerminalId.value && event.terminal.openedBy !== "harness") activeTerminalId.value = event.terminal.terminalId;
     } else if (event.type === "term.removed") {
       terminals.value = terminals.value.filter(item => item.terminalId !== event.terminalId);
       forgetTerminal(event.terminalId);
@@ -290,7 +308,7 @@ export function createRemoteSession() {
     uploads, portHints, forwards, dropTargetId, pendingCommands, histories,
     dismissUpload, dismissPortHint, loadForwards, upsertForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
+    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
   };
 }
 

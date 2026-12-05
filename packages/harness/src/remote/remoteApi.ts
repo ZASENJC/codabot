@@ -50,6 +50,7 @@ export const closeTerminal = (terminalId: string, mode: HarnessRemoteCloseMode) 
 export const terminalHistory = (terminalId: string) => bridge().request<HarnessRemoteHistory>("GET", `/terminals/${terminalId}/history`);
 export const uploadFiles = (terminalId: string, body: HarnessRemoteUploadRequest) => bridge().request<HarnessRemoteUploadResult>("POST", `/terminals/${terminalId}/files`, body);
 export const sendInput = (terminalId: string, body: HarnessRemoteInput) => bridge().request<HarnessRemoteInputAck>("POST", `/terminals/${terminalId}/input`, body);
+export const reclaimTerminal = (terminalId: string) => bridge().request<HarnessRemoteTerminal>("POST", `/terminals/${terminalId}/reclaim`, {});
 export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<unknown>("POST", `/terminals/${terminalId}/resize`, body);
 export const subscribeEvents = (streamId: string, body: HarnessRemoteSubscribe) => bridge().request<unknown>("POST", `/events/${streamId}/subscribe`, body);
 
