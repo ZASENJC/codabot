@@ -42,6 +42,7 @@ mod sshConfig;
 mod stageCache;
 pub mod stream;
 pub mod syncApi;
+pub mod syncTools;
 mod sync;
 mod sweep;
 pub mod terminal;

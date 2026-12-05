@@ -144,6 +144,12 @@ impl DesktopHost {
         self.operationRouter.get().cloned()
     }
 
+    /// 信任门用的 Harness 中枢：未启用或没有任何同步绑定时返回 `None`，不会为此创建中枢。
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
+        self.operationRouter()?.control.control().harnessHubForGate()
+    }
+
     pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
         &self.groupBus
     }

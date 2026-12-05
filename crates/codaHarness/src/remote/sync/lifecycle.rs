@@ -448,6 +448,15 @@ impl RemoteHub {
         self.bindingFor(directory).map(|rt| rt.id.clone())
     }
 
+    /// 本机目录相对所属绑定根目录的路径（根目录本身为空串，分隔符统一为 `/`）。
+    pub(crate) fn syncRelativeDirImpl(&self, directory: &str) -> Option<String> {
+        let rt = self.bindingFor(directory)?;
+        let root = rt.binding.lock().localDirectory.clone();
+        let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+        let rel = canon(directory).strip_prefix(canon(&root)).ok()?.to_path_buf();
+        Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    }
+
     fn bindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
         self.sync.all().into_iter().find(|rt| containsDirectory(&rt.binding.lock().localDirectory, directory))
     }

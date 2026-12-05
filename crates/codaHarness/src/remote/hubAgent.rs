@@ -61,7 +61,8 @@ impl RemoteHub {
         let mut terminals: Vec<TerminalSummary> =
             self.terminals.all().iter().map(|t| Self::summaryOf(t, &aliases)).collect();
         terminals.sort_by(|a, b| a.hostAlias.cmp(&b.hostAlias).then_with(|| a.terminalId.cmp(&b.terminalId)));
-        Ok(SessionsOverview { hosts, terminals, bindings: Vec::new() })
+        let bindings = self.bindingBriefs().await.iter().filter_map(|b| serde_json::to_value(b).ok()).collect();
+        Ok(SessionsOverview { hosts, terminals, bindings })
     }
 
     /// `vpsTerminalOpen`（主人已授权）：开新终端，标记「由 Harness 打开」并由本回合接管。

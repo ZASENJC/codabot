@@ -304,6 +304,8 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   vpsTerminalWait: "正在等待远端终端状态",
   vpsAgentTranscript: "正在读取远端会话记录",
   vpsExec: "正在远端主机执行命令",
+  vpsSyncStatus: "正在查看镜像同步状态",
+  vpsSyncHandoff: "正在做镜像同步交接",
 };
 
 export const maxTodoPlanItems = 20;
@@ -486,6 +488,8 @@ export const vpsTools = {
   terminalWait: "vpsTerminalWait",
   agentTranscript: "vpsAgentTranscript",
   exec: "vpsExec",
+  syncStatus: "vpsSyncStatus",
+  syncHandoff: "vpsSyncHandoff",
 } as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、群聊协作中在群里发言与等待其他成员的消息、跨 bot 复制文件，
 // 以及管理自己的例行任务、绑定插件、角色人设、角色头像与绑定工作区文件夹。
@@ -666,8 +670,8 @@ export const botToolGroups = [
   {
     name: "harnessRemote",
     label: "远程 VPS",
-    description: "Work on the owner's connected remote VPS hosts from the local desktop: list hosts and terminal tabs, open a terminal, take over or hand back control of a terminal, read the screen and the CLI agent's transcript, send messages, files, slash commands and keys into the native TUI (Claude Code, Codex or a plain shell), wait for it to become idle, and run non-interactive remote commands. Control handover, borrowing and remote permission dialogs always need the owner's confirmation card",
-    tools: ["vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot", "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec"],
+    description: "Work on the owner's connected remote VPS hosts from the local desktop: list hosts and terminal tabs, open a terminal, take over or hand back control of a terminal, read the screen and the CLI agent's transcript, send messages, files, slash commands and keys into the native TUI (Claude Code, Codex or a plain shell), wait for it to become idle, run non-interactive remote commands, and check or hand off worktree mirror sync bindings (pull and verify before a local build; pushing local changes back always asks the owner). Control handover, borrowing and remote permission dialogs always need the owner's confirmation card",
+    tools: ["vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot", "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec", "vpsSyncStatus", "vpsSyncHandoff"],
   },
 ] as const;
 
@@ -1006,7 +1010,7 @@ const autoTools = new Set<string>([
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
   workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
   workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
-  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
@@ -1544,6 +1548,8 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
     return { allow: false, reason: `将接管远端终端，本回合内可连续发送消息与按键；目标：${text(args.goal, "未说明")}`, requireConfirmation: true };
   }
   if (name === vpsTools.terminalSend) return { allow: true };
+  // 交接：推回由执行器总是弹卡；拉齐并核对只是让同步引擎把远端改动落到本机镜像目录，按工作区写入同级（write、edit 任何模式放行，污点下须确认）。
+  if (name === vpsTools.syncHandoff) return { allow: true };
   if (name === vpsTools.exec) {
     if (mode === "full") return { allow: true };
     const command = String(args.command ?? "");
@@ -1559,7 +1565,7 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
 // 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
 // 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
-// - 8 个内置 vps* 工具：自带主人卡片与外传闸门，不在这里重复拦截。
+// - 内置 vps* 工具（含 vpsSyncStatus，只读）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
 // - askUser、loadTools：只与主人对话或只展开本会话的工具组。
 // - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
 // - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
@@ -1570,10 +1576,10 @@ const taintSafeTools = new Set<string>([
   "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
   "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
 ]);
-// 只认这 8 个内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
+// 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
 const taintSafeVpsTools = new Set<string>([
   "vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot",
-  "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec",
+  "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec", "vpsSyncStatus",
 ]);
 const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
@@ -1589,6 +1595,7 @@ function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
 
 function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
   if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === vpsTools.syncHandoff) return args.to !== "local";
   if (name === "memory") return taintSafeMemoryActions.has(String(args.action));
   if (taintSafeFileReads.has(name)) return isInsideWorkspace(args.path, options);
   if (name === hostTools.appOperation) {

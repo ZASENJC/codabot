@@ -9,8 +9,10 @@ mod guard;
 mod intent;
 mod media;
 mod redact;
+mod syncGate;
 
 pub use intent::boundIntentText;
+pub use syncGate::{GateTicket, SyncGate};
 pub use media::{action as modelChoiceAction, requested as requestedModelId, withModelId};
 pub use redact::{redactResult, redactSecrets};
 pub(crate) use redact::{secretKey, truthy};
@@ -48,6 +50,10 @@ pub trait ApprovalHost: Send + Sync {
     async fn reviewContext(&self) -> anyhow::Result<TrustedReviewContext>;
     /// listMediaModels 是否在本轮工具集里；不在时不弹模型选择卡。
     fn hasMediaModels(&self) -> bool;
+    /// 同步工作区信任门的数据面；未装配 Harness 中枢的宿主缺省没有。
+    fn syncGate(&self) -> Option<Arc<dyn SyncGate>> {
+        None
+    }
     /// 执行 listMediaModels 取当前目录（旧实现取其 details 数组）。
     async fn mediaModels(&self, cancel: &CancellationToken) -> anyhow::Result<Vec<Value>>;
     /// 用本轮对话的模型跑一次意图复核（最多 200 个输出 token），返回文字部分。任何失败都返回 Err。
@@ -152,6 +158,8 @@ struct State {
     tainted: bool,
     /// 本回合读到的本机内容指纹，供外传闸门比对。
     local: guard::Fingerprints,
+    /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
+    gateLock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct ApprovalOptions {
@@ -487,6 +495,7 @@ impl TurnApproval {
             .map_err(|err| denied(err.to_string()))?;
         context.tainted = self.state.lock().tainted;
         let mode = context.mode;
+        let workspace = context.workspace.clone();
         let input = ReviewInput {
             name: call.name.clone(),
             params: params.clone(),
@@ -509,6 +518,9 @@ impl TurnApproval {
                 "不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。"
             };
             return Err(toolDenied(format!("「{label}」{reason}。{guidance}")));
+        }
+        if let Some(workspace) = &workspace {
+            self.syncTrustGate(call, label, workspace, cancel).await?;
         }
         if !matches!(decision, ReviewDecision::RequireConfirmation { .. })
             && let Some((actual, finish)) = self.chooseModel(call, cancel).await?
@@ -823,7 +835,7 @@ impl ApprovedCall {
 
     /// 回合安全护栏记账：远端来源置污点，本机来源记指纹。在脱敏前记，未脱敏的原文才能比对出外传。
     fn noteGuard(&self, result: &KernelToolResult) {
-        if guard::isTaintSource(&self.name) {
+        if guard::isTaintSource(&self.name) || guard::taintedByResult(&self.name, result) {
             self.state.lock().tainted = true;
         }
         if !guard::isLocalSource(&self.name) {
