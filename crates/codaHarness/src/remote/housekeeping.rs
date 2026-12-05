@@ -2,6 +2,7 @@
 //! 连接断开时丢弃该主机的 SFTP 会话与缓存，并移除其端口转发。
 
 use super::connection::PoolEvent;
+use super::stageCache::{stageSweepInterval, sweepStages};
 use super::sweep::{sweepHost, sweepInterval};
 use super::RemoteHub;
 use std::sync::{Arc, Weak};
@@ -17,6 +18,7 @@ pub(super) fn start(hub: &Arc<RemoteHub>) {
         return;
     }
     let weak = Arc::downgrade(hub);
+    startStageSweeper(weak.clone(), hub.hosts.dataDir().join("dragCache"));
     let mut events = hub.connections.events();
     tokio::spawn(async move {
         loop {
@@ -63,4 +65,18 @@ fn startSweeper(hub: &RemoteHub, weak: Weak<RemoteHub>, hostId: String) {
     if let Some(old) = hub.files.tickers.lock().insert(hostId, task) {
         old.abort();
     }
+}
+
+/// 启动时与之后每 10 分钟清扫一次拖出暂存（超过 1 小时的整个目录）。
+fn startStageSweeper(weak: Weak<RemoteHub>, root: std::path::PathBuf) {
+    tokio::spawn(async move {
+        loop {
+            let dir = root.clone();
+            let _ = tokio::task::spawn_blocking(move || sweepStages(&dir)).await;
+            tokio::time::sleep(stageSweepInterval).await;
+            if weak.strong_count() == 0 {
+                break;
+            }
+        }
+    });
 }

@@ -102,6 +102,11 @@ impl HostStore {
         Self { inner: Arc::new(StoreInner { dir: harnessDir, secrets, gate: Mutex::new(()), localId: tokio::sync::OnceCell::new() }) }
     }
 
+    /// 数据目录（`<data>/harness/`）。
+    pub(crate) fn dataDir(&self) -> &std::path::Path {
+        &self.inner.dir
+    }
+
     /// 本机短标识（6 位小写十六进制，每个安装固定）；文件缺失或损坏时重新生成并落盘。
     pub(crate) async fn localId(&self) -> Result<String, RemoteError> {
         let id = self.inner.localId.get_or_try_init(|| async { self.loadOrCreateLocalId().await }).await?;

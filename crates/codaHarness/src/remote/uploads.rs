@@ -62,7 +62,7 @@ impl FilesState {
     }
 
     /// 同一主机同一时刻只传一批，避免多批并行把在途量叠加。
-    fn gate(&self, hostId: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn gate(&self, hostId: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.gates.lock().entry(hostId.to_owned()).or_default().clone()
     }
 
@@ -75,7 +75,7 @@ impl FilesState {
         }
     }
 
-    async fn dropLink(&self, hostId: &str) {
+    pub(super) async fn dropLink(&self, hostId: &str) {
         self.links.lock().await.remove(hostId);
     }
 }
@@ -166,7 +166,7 @@ fn spawnReader(source: Source) -> mpsc::Receiver<Piece> {
     let (tx, rx) = mpsc::channel(4);
     match source {
         Source::Disk(path) => {
-            tokio::task::spawn_blocking(move || readDisk(path, tx));
+            tokio::task::spawn_blocking(move || readDisk(path, maxFileBytes, tx));
         }
         Source::Mem(bytes) => {
             tokio::spawn(readMem(bytes, tx));
@@ -175,7 +175,14 @@ fn spawnReader(source: Source) -> mpsc::Receiver<Piece> {
     rx
 }
 
-fn readDisk(path: PathBuf, tx: mpsc::Sender<Piece>) {
+/// 文件栏上传用：读本机文件，单文件不设 200 MiB 上限（`limit` 自行给定）。
+pub(super) fn spawnDiskReader(path: PathBuf, limit: u64) -> mpsc::Receiver<Piece> {
+    let (tx, rx) = mpsc::channel(4);
+    tokio::task::spawn_blocking(move || readDisk(path, limit, tx));
+    rx
+}
+
+fn readDisk(path: PathBuf, limit: u64, tx: mpsc::Sender<Piece>) {
     let result = (|| -> Result<(String, u64), String> {
         let mut file = std::fs::File::open(&path).map_err(|_| "无法读取本机文件".to_owned())?;
         let (mut sha, mut size) = (Sha256::new(), 0u64);
@@ -186,8 +193,8 @@ fn readDisk(path: PathBuf, tx: mpsc::Sender<Piece>) {
                 return Ok((hexDigest(sha), size));
             }
             size += n as u64;
-            if size > maxFileBytes {
-                return Err("文件在上传过程中变大并超过 200 MiB 上限".to_owned());
+            if size > limit {
+                return Err("文件在上传过程中变大并超过大小上限".to_owned());
             }
             buf.truncate(n);
             sha.update(&buf);
@@ -291,7 +298,7 @@ impl RemoteHub {
     }
 
     /// 取（必要时重建）该主机当前连接代次的 SFTP 会话。
-    async fn sftpLink(&self, hostId: &str) -> Result<Arc<SftpLink>, RemoteError> {
+    pub(super) async fn sftpLink(&self, hostId: &str) -> Result<Arc<SftpLink>, RemoteError> {
         let epoch = self.connections.epoch(hostId).ok_or_else(|| RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"))?;
         let mut links = self.files.links.lock().await;
         if let Some(link) = links.get(hostId).filter(|link| link.epoch == epoch) {
@@ -410,7 +417,7 @@ impl RemoteHub {
     }
 
     /// 临时文件改名为最终名：内容寻址的上传目录允许覆盖同名旧文件；`keep` 目录遇到同名文件则报冲突。
-    async fn settle(&self, link: &SftpLink, temp: &str, finalPath: &str, keep: bool) -> Result<(), RemoteError> {
+    pub(super) async fn settle(&self, link: &SftpLink, temp: &str, finalPath: &str, keep: bool) -> Result<(), RemoteError> {
         if sftp::rename(link, temp, finalPath).await.is_ok() {
             return Ok(());
         }

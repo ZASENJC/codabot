@@ -16,9 +16,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 /// 单个写请求的数据量（OpenSSH 服务端对单包有上限，32 KiB 是各实现都接受的值）。
 const writeChunk: usize = 32 * 1024;
+/// 单个读请求的数据量。
+const readChunk: usize = 32 * 1024;
 /// 满档在途量：用满 OpenSSH 每通道固定的 2 MiB 窗口。
 pub(crate) const inflightFull: usize = 2 * 1024 * 1024;
 /// 前台活跃时的在途量。
@@ -210,4 +213,77 @@ pub(crate) async fn removeQuiet(link: &SftpLink, path: &str) {
 /// 重命名（SFTP v3 目标已存在时失败）。
 pub(crate) async fn rename(link: &SftpLink, from: &str, to: &str) -> Result<(), SftpError> {
     link.raw.rename(from.to_owned(), to.to_owned()).await.map(|_| ())
+}
+
+/// 一个在途读请求：请求长度与结果。
+struct ReadJob {
+    len: usize,
+    task: JoinHandle<Result<russh_sftp::protocol::Data, SftpError>>,
+}
+
+fn abortAll(pending: &mut VecDeque<ReadJob>) {
+    for job in pending.drain(..) {
+        job.task.abort();
+    }
+}
+
+/// 流水线读取远端文件的前 `size` 字节，按序经 `out` 交给消费方（消费方慢时通道反压，在途量随之耗尽）。
+/// 在途量与写入共用 [`Governor`]：前台有输入时降档，只靠减少在途请求限速，不放慢读循环。
+/// 返回实际读到的字节数（文件被截短时小于 `size`）。
+pub(crate) async fn readFile<F: Fn() -> bool>(link: &SftpLink, path: &str, size: u64, governor: &mut Governor<F>, out: &mpsc::Sender<Bytes>, mut onRead: impl FnMut(u64)) -> Result<u64, RemoteError> {
+    let handle = link.raw.open(path.to_owned(), OpenFlags::READ, FileAttributes::empty()).await.map_err(readFailed)?.handle;
+    let outcome = readLoop(link, &handle, size, governor, out, &mut onRead).await;
+    let _ = link.raw.close(handle).await;
+    outcome
+}
+
+fn readFailed(error: SftpError) -> RemoteError {
+    RemoteError::new(502, Some("UPLOAD_FAILED"), format!("读取远端文件失败：{}", describe(&error).replace("写入", "读取")))
+}
+
+async fn readLoop<F: Fn() -> bool>(link: &SftpLink, handle: &russh_sftp::protocol::SftpHandle, size: u64, governor: &mut Governor<F>, out: &mpsc::Sender<Bytes>, onRead: &mut impl FnMut(u64)) -> Result<u64, RemoteError> {
+    let mut pending: VecDeque<ReadJob> = VecDeque::new();
+    let (mut next, mut inflight, mut got, mut timeout) = (0u64, 0usize, 0u64, 0);
+    while got < size {
+        let limit = governor.limit();
+        if timeoutFor(limit) != timeout {
+            timeout = timeoutFor(limit);
+            link.raw.set_timeout(timeout);
+        }
+        while next < size && (pending.is_empty() || inflight + readChunk <= limit) {
+            let len = (size - next).min(readChunk as u64) as usize;
+            let (raw, h) = (link.raw.clone(), handle.clone());
+            let offset = next;
+            pending.push_back(ReadJob { len, task: tokio::spawn(async move { raw.read(h, offset, len as u32).await }) });
+            inflight += len;
+            next += len as u64;
+        }
+        let Some(job) = pending.pop_front() else { break };
+        inflight -= job.len;
+        let reply = job.task.await.map_err(|_| readFailed(SftpError::Timeout))?;
+        let data = match reply {
+            Ok(data) if !data.data.is_empty() => data.data,
+            Ok(_) => break,
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => break,
+            Err(error) => {
+                abortAll(&mut pending);
+                return Err(readFailed(error));
+            }
+        };
+        let short = data.len() < job.len;
+        got += data.len() as u64;
+        onRead(got);
+        if out.send(Bytes::from(data)).await.is_err() {
+            abortAll(&mut pending);
+            return Err(uploadFailed("本机写入已中止"));
+        }
+        if short {
+            // 短读：其后已发出的请求偏移失效，从实际读到的位置重新排队
+            abortAll(&mut pending);
+            inflight = 0;
+            next = got;
+        }
+    }
+    abortAll(&mut pending);
+    Ok(got)
 }

@@ -38,6 +38,16 @@
           @click="emit('update:tab', 'remote')">
           <icon-server :size="14" aria-hidden="true" /><span>远程终端</span>
         </button>
+        <button
+          v-if="remoteTerminalEnabled"
+          type="button"
+          role="tab"
+          class="sidebarTab"
+          :class="{ active: tab === 'files' }"
+          :aria-selected="tab === 'files'"
+          @click="emit('update:tab', 'files')">
+          <icon-folder :size="14" aria-hidden="true" /><span>远端文件</span>
+        </button>
       </div>
       <button v-if="!floating" type="button" class="sidebarClose" aria-label="关闭侧边栏" @click="emit('close')">
         <icon-x :size="16" aria-hidden="true" />
@@ -49,17 +59,25 @@
     <div v-if="remoteTerminalEnabled" v-show="tab === 'remote'" class="sidebarBody remoteBody">
       <remotePanel />
     </div>
+    <div v-if="remoteTerminalEnabled && filesOpened" v-show="tab === 'files'" class="sidebarBody remoteBody">
+      <fileBrowser :active="tab === 'files'" />
+    </div>
   </aside>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from "vue";
-import { IconBrain, IconServer, IconX } from "@tabler/icons-vue";
+import { onBeforeUnmount, ref, watch } from "vue";
+import { IconBrain, IconFolder, IconServer, IconX } from "@tabler/icons-vue";
+import fileBrowser from "./files/fileBrowser.vue";
 import remotePanel from "./remotePanel.vue";
 import { remoteTerminalEnabled, type SidebarTab } from "./remoteSession";
 
-defineProps<{ tab: SidebarTab; memoryAvailable: boolean; floating?: boolean }>();
+const props = defineProps<{ tab: SidebarTab; memoryAvailable: boolean; floating?: boolean }>();
 const emit = defineEmits<{ "update:tab": [tab: SidebarTab]; close: [] }>();
+
+// 远端文件标签首次打开后保持挂载，切走再回来不丢失目录与选择。
+const filesOpened = ref(props.tab === "files");
+watch(() => props.tab, tab => { if (tab === "files") filesOpened.value = true; });
 
 const widthKey = "codaHarnessSidebarWidth";
 const minWidth = 300;

@@ -224,7 +224,7 @@
       @update:modelValue="(val: boolean) => { if (!val) sidebarOpen = false; }">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="info"><icon-server :size="16" aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">{{ sidebarTab === "memory" ? `工程记忆 · ${currentProjectName}` : "远程终端（VPS）" }}</span>
+        <span :id="titleId" :class="titleClass">{{ sidebarTab === "memory" ? `工程记忆 · ${currentProjectName}` : sidebarTab === "files" ? "远端文件（VPS）" : "远程终端（VPS）" }}</span>
       </template>
       <div class="harnessMemoryDialogBody">
         <rightSidebar v-model:tab="sidebarTab" :memoryAvailable="Boolean(currentDirectory)" floating>

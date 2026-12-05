@@ -1,6 +1,7 @@
 import { computed, inject, ref, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
+  HarnessRemoteFileProgress,
   HarnessRemoteForward,
   HarnessRemoteHost,
   HarnessRemoteHostState,
@@ -14,7 +15,7 @@ import { useSyncStore } from "./sync/syncStore";
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
 
-/** 右侧栏标签：工程记忆与远程终端。 */
+/** 右侧栏标签：工程记忆、远程终端与远端文件。 */
 // H1a-1 实机验收（macOS / Windows）完成前默认隐藏远程入口，现有功能不受影响；
 // 本机预览：开发者工具执行 localStorage.setItem("codaHarnessRemotePreview", "1") 后重新打开 Harness 页面。验收通过后删除本开关。
 function readRemotePreviewFlag() {
@@ -27,7 +28,7 @@ function readRemotePreviewFlag() {
 
 export const remoteTerminalEnabled = readRemotePreviewFlag();
 
-export type SidebarTab = "memory" | "remote";
+export type SidebarTab = "memory" | "remote" | "files";
 
 const reconnectMaxMs = 10_000;
 const verifyDebounceMs = 800;
@@ -63,6 +64,8 @@ export function createRemoteSession() {
   const uploads = ref<Record<string, UploadItem[]>>({});
   const portHints = ref<Record<string, PortHint[]>>({});
   const forwards = ref<Record<string, HarnessRemoteForward[]>>({});
+  // 远端文件栏传输进度（`files.progress`，按 opId）。
+  const fileProgress = ref<Record<string, HarnessRemoteFileProgress>>({});
   // 系统拖放悬停中的终端（用于高亮落点）。
   const dropTargetId = ref("");
   // 新终端首个快照到达后以真人按键方式键入的命令（提权或 linger 等，由用户确认后在可见终端执行）。
@@ -171,6 +174,8 @@ export function createRemoteSession() {
       applyUpload(event);
     } else if (event.type === "term.portHint") {
       addPortHint(event.terminalId, { hostId: event.hostId, port: event.port, text: event.text });
+    } else if (event.type === "files.progress") {
+      fileProgress.value = { ...fileProgress.value, [event.progress.opId]: event.progress };
     } else if (event.type === "forward.state") {
       upsertForward(event.forward);
     } else if (event.type === "forward.removed") {
@@ -197,6 +202,11 @@ export function createRemoteSession() {
     const list = (uploads.value[event.terminalId] ?? []).filter(entry => entry.uploadId !== event.uploadId);
     uploads.value = { ...uploads.value, [event.terminalId]: [...list, item] };
     if (event.status === "done") setTimeout(() => dismissUpload(event.terminalId, event.uploadId), uploadDoneKeepMs);
+  }
+
+  function forgetFileProgress(opId: string) {
+    const { [opId]: _gone, ...rest } = fileProgress.value;
+    fileProgress.value = rest;
   }
 
   function dismissUpload(terminalId: string, uploadId: string) {
@@ -310,8 +320,8 @@ export function createRemoteSession() {
 
   return {
     hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
-    uploads, portHints, forwards, dropTargetId, pendingCommands, histories,
-    dismissUpload, dismissPortHint, loadForwards, upsertForward,
+    uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
+    dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
     refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
   };
