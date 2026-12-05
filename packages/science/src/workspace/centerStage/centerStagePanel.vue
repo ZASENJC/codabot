@@ -16,22 +16,45 @@
         </transition>
 
         <selectBox
-          v-if="sessions.length"
+          v-if="selectorSessions.length"
           :modelValue="activeSessionId"
           size="small"
           class="sessionSelect"
           placeholder="选择研讨会话"
           ariaLabel="选择当前论文研讨会话"
-          :disabled="streaming"
+          :disabled="streaming || archivingSession"
           @change="selectSession(String($event))">
           <selectOption
-            v-for="sess in sessions"
+            v-for="sess in selectorSessions"
             :key="sess.sessionId"
-            :label="sess.title"
+            :label="sess.archived ? `${sess.title}（已归档）` : sess.title"
             :value="sess.sessionId" />
         </selectBox>
 
-        <actionButton variant="secondary" size="compact" compactTouch :disabled="streaming" @click="createNewSession">
+        <button
+          v-if="activeSession && !isGuidePreview"
+          type="button"
+          class="barIconBtn"
+          :disabled="streaming || archivingSession"
+          :aria-label="currentSessionArchived ? '取消归档研讨会话' : '归档研讨会话'"
+          :title="currentSessionArchived ? '取消归档研讨会话' : '归档研讨会话'"
+          @click="toggleSessionArchive(activeSession.sessionId, !currentSessionArchived)">
+          <component :is="currentSessionArchived ? IconArchiveOff : IconArchive" :size="16" aria-hidden="true" />
+        </button>
+
+        <button
+          v-if="archivedSessions.length && !isGuidePreview"
+          type="button"
+          class="archivedEntryBtn"
+          :disabled="streaming || archivingSession"
+          :aria-label="`查看已归档研讨会话（${archivedSessions.length}）`"
+          title="查看已归档研讨会话"
+          @click="archivedModalOpen = true">
+          <icon-archive :size="14" aria-hidden="true" />
+          <span class="archivedEntryCount">{{ archivedSessions.length }}</span>
+        </button>
+
+        <actionButton variant="secondary" size="compact" compactTouch :disabled="streaming || archivingSession" @click="createNewSession">
           <icon-message-plus :size="14" aria-hidden="true" />
           <span>新建研讨</span>
         </actionButton>
@@ -350,6 +373,45 @@
       </template>
     </composerBox>
 
+    <!-- 已归档研讨会话弹窗 -->
+    <modalDialog v-model="archivedModalOpen" class="workDialog" width="480px" alignCenter>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="warning"><icon-archive aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">已归档研讨会话</span>
+        <span class="dialogSubtitle">共 {{ archivedSessions.length }} 条，点击可查阅或恢复至活跃列表</span>
+      </template>
+
+      <div v-if="archivedSessions.length" class="archivedSessionList">
+        <div
+          v-for="sess in archivedSessions"
+          :key="sess.sessionId"
+          class="archivedSessionRow"
+          :class="{ selected: sess.sessionId === activeSessionId }">
+          <button
+            type="button"
+            class="archivedSessionMain"
+            :title="sess.title"
+            @click="openArchivedSession(sess.sessionId)">
+            <icon-archive class="archivedRowIcon" :size="15" aria-hidden="true" />
+            <span class="archivedRowMeta">
+              <span class="archivedRowTitle">{{ sess.title }}</span>
+              <span class="archivedRowSub">{{ sess.mode === "roundtable" ? "圆桌研讨" : "单模型研讨" }} · {{ sess.messageCount ?? 0 }} 条记录</span>
+            </span>
+          </button>
+          <actionButton
+            variant="secondary"
+            size="compact"
+            compactTouch
+            :disabled="streaming || archivingSession"
+            @click="toggleSessionArchive(sess.sessionId, false)">
+            <icon-archive-off :size="14" aria-hidden="true" />
+            <span>恢复</span>
+          </actionButton>
+        </div>
+      </div>
+      <p v-else class="archivedSessionEmpty">暂无已归档研讨会话。</p>
+    </modalDialog>
+
     <!-- 沉淀至知识库标题确认弹窗 -->
     <modalDialog v-model="saveCardOpen" width="420px" alignCenter>
       <template #header="{ titleId, titleClass }">
@@ -384,6 +446,8 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   IconAlertCircle,
+  IconArchive,
+  IconArchiveOff,
   IconArrowUpRight,
   IconAtom,
   IconBookmarkPlus,
@@ -470,7 +534,19 @@ const emit = defineEmits<{
 }>();
 
 const sessions = ref<ScienceSessionSummary[]>([]);
+const isGuidePreview = computed(() => props.directory.startsWith("guidePreview://"));
 const activeSessionId = ref("");
+const activeSessions = computed(() => sessions.value.filter(sess => !sess.archived));
+const archivedSessions = computed(() => sessions.value.filter(sess => sess.archived));
+const activeSession = computed(() => sessions.value.find(sess => sess.sessionId === activeSessionId.value));
+const currentSessionArchived = computed(() => Boolean(activeSession.value?.archived));
+const selectorSessions = computed(() => (
+  currentSessionArchived.value && activeSession.value
+    ? [activeSession.value, ...activeSessions.value]
+    : activeSessions.value
+));
+const archivedModalOpen = ref(false);
+const archivingSession = ref(false);
 const messages = ref<ScienceChatMessage[]>([]);
 const loadingHistory = ref(false);
 const streaming = ref(false);
@@ -635,6 +711,7 @@ watch(
   () => props.directory,
   dir => {
     stopActiveStream();
+    archivedModalOpen.value = false;
     sessions.value = [];
     activeSessionId.value = "";
     messages.value = [];
@@ -699,9 +776,13 @@ async function loadSessions() {
   try {
     const list = await scienceApi.listSessions(props.directory, historyController.signal);
     sessions.value = list;
-    if (list.length) {
-      activeSessionId.value = list[0]!.sessionId;
-      await loadSessionHistory(activeSessionId.value);
+    const firstActive = list.find(item => !item.archived);
+    if (firstActive) {
+      activeSessionId.value = firstActive.sessionId;
+      await loadSessionHistory(firstActive.sessionId);
+    } else {
+      activeSessionId.value = "";
+      messages.value = [];
     }
   } catch (error) {
     if (isAbortError(error)) return;
@@ -734,7 +815,7 @@ async function selectSession(sessionId: string) {
 }
 
 async function createNewSession() {
-  if (streaming.value) return;
+  if (streaming.value || archivingSession.value) return;
   clearPendingApprovals();
   try {
     const created = await scienceApi.createSession({ directory: props.directory });
@@ -746,8 +827,82 @@ async function createNewSession() {
   }
 }
 
+function applyScienceSessionSummary(updated: ScienceSessionSummary) {
+  const index = sessions.value.findIndex(item => item.sessionId === updated.sessionId);
+  if (index >= 0) {
+    sessions.value.splice(index, 1, updated);
+  } else {
+    sessions.value = [updated, ...sessions.value];
+  }
+}
+
+async function openArchivedSession(sessionId: string) {
+  archivedModalOpen.value = false;
+  await selectSession(sessionId);
+}
+
+async function toggleSessionArchive(sessionId: string, archived: boolean) {
+  if (isGuidePreview.value || streaming.value || archivingSession.value || !sessionId) return;
+  const capturedDirectory = props.directory;
+  const wasCurrent = sessionId === activeSessionId.value;
+  archivingSession.value = true;
+  try {
+    const updated = await scienceApi.archiveSession({ directory: capturedDirectory, sessionId, archived });
+    if (props.directory !== capturedDirectory) return;
+    applyScienceSessionSummary(updated);
+    if (updated.archived) {
+      if (wasCurrent) {
+        clearPendingApprovals();
+        const nextActive = activeSessions.value[0];
+        if (nextActive) {
+          activeSessionId.value = nextActive.sessionId;
+          await loadSessionHistory(nextActive.sessionId);
+        } else {
+          activeSessionId.value = "";
+          messages.value = [];
+        }
+      }
+      toast.archive({
+        onUndo: async () => {
+          try {
+            const restored = await scienceApi.archiveSession({
+              directory: capturedDirectory,
+              sessionId,
+              archived: false,
+            });
+            if (props.directory !== capturedDirectory) return;
+            applyScienceSessionSummary(restored);
+            if (wasCurrent && !streaming.value) {
+              clearPendingApprovals();
+              activeSessionId.value = restored.sessionId;
+              void loadSessionHistory(restored.sessionId);
+            }
+          } catch (error) {
+            toast.error(scienceErrorMessage(error, "取消归档失败"));
+            throw error;
+          }
+        },
+      });
+    } else {
+      if (!archivedSessions.value.length) archivedModalOpen.value = false;
+      toast.success("已恢复研讨会话");
+    }
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, archived ? "归档研讨会话失败" : "取消归档失败"));
+  } finally {
+    archivingSession.value = false;
+  }
+}
+
 async function ensureActiveSession(mode: "single" | "roundtable"): Promise<string> {
-  if (activeSessionId.value) return activeSessionId.value;
+  if (activeSessionId.value) {
+    const current = sessions.value.find(item => item.sessionId === activeSessionId.value);
+    if (current?.archived) {
+      current.archived = false;
+      current.archivedAt = undefined;
+    }
+    return activeSessionId.value;
+  }
   const created = await scienceApi.createSession({ directory: props.directory, mode });
   sessions.value = [created, ...sessions.value];
   activeSessionId.value = created.sessionId;
@@ -1456,6 +1611,55 @@ defineExpose({
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
+    }
+
+    .archivedEntryBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      flex-shrink: 0;
+      height: 24px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-family: inherit;
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      -webkit-user-select: none;
+      user-select: none;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:active:not(:disabled) {
+        transform: scale(0.96);
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .archivedEntryCount {
+        font-variant-numeric: tabular-nums;
+      }
     }
 
     .pinnedCountPill {
@@ -2178,6 +2382,89 @@ defineExpose({
   }
 }
 
+.archivedSessionList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  max-height: 360px;
+  overflow-y: auto;
+
+  .archivedSessionRow {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace6) var(--uiSpace8);
+    border-radius: var(--uiRadiusMd);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.selected {
+      background: var(--uiFillSubtle);
+    }
+
+    &:hover,
+    &:focus-within {
+      background: var(--uiFillDefault);
+    }
+
+    .archivedSessionMain {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: var(--uiSpace8);
+      min-width: 0;
+      padding: var(--uiSpace2) 0;
+      border: 0;
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      -webkit-user-select: none;
+      user-select: none;
+
+      &:focus-visible {
+        outline: none;
+      }
+
+      .archivedRowIcon {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+      }
+
+      .archivedRowMeta {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+
+        .archivedRowTitle {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-size: var(--uiFontBodySm);
+          font-weight: 500;
+          line-height: var(--uiLineBodySm);
+        }
+
+        .archivedRowSub {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-variant-numeric: tabular-nums;
+        }
+      }
+    }
+  }
+}
+
+.archivedSessionEmpty {
+  margin: var(--uiSpace16) 0;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontBodySm);
+  text-align: center;
+}
+
 .saveCardForm {
   display: flex;
   flex-direction: column;
@@ -2216,7 +2503,9 @@ defineExpose({
   }
 
   .userBoundQuoteSource,
-  .boundQuoteCard {
+  .boundQuoteCard,
+  .archivedEntryBtn,
+  .archivedSessionList .archivedSessionRow {
     transition: none;
   }
 

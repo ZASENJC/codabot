@@ -5,7 +5,11 @@ use super::{
     mapScienceError, requireAuthorizedWriteLease, requireDirectoryField, resolveAuthorizedDir,
     roundtable::parseModeratorSections,
 };
-use crate::routes::{Caller, Control, Fail, invalidField, trimmed, unavailable};
+use crate::{
+    routes::{Caller, Control, Fail, invalidField, trimmed, unavailable},
+    turn::TurnError,
+};
+use axum::http::StatusCode;
 use coda_core::storage::WriteMode;
 use coda_science::{
     error::ScienceResult,
@@ -30,6 +34,10 @@ pub(super) struct ScienceSessionSummaryRecord {
     pub updatedAt: String,
     #[serde(default)]
     pub messageCount: usize,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archivedAt: Option<String>,
 }
 
 fn defaultSingleMode() -> String {
@@ -71,6 +79,17 @@ pub(super) fn loadStoredSession(
     }
 }
 
+fn writeStoredSession(
+    dir: &Path,
+    lease: Option<&str>,
+    stored: &StoredScienceSession,
+) -> ScienceResult<()> {
+    ensureWorkspaceDirs(dir, lease, &[".coda/sessions"])?;
+    let rel = sessionRelPath(&stored.session.sessionId);
+    let text = serde_json::to_string_pretty(stored)?;
+    writeWorkspaceText(dir, lease, &rel, &text, WriteMode::Atomic, None)
+}
+
 pub(super) fn saveStoredSession(
     dir: &Path,
     lease: Option<&str>,
@@ -78,10 +97,9 @@ pub(super) fn saveStoredSession(
 ) -> ScienceResult<()> {
     stored.session.messageCount = stored.messages.len();
     stored.session.updatedAt = nowIsoUtc();
-    ensureWorkspaceDirs(dir, lease, &[".coda/sessions"])?;
-    let rel = sessionRelPath(&stored.session.sessionId);
-    let text = serde_json::to_string_pretty(stored)?;
-    writeWorkspaceText(dir, lease, &rel, &text, WriteMode::Atomic, None)
+    stored.session.archived = false;
+    stored.session.archivedAt = None;
+    writeStoredSession(dir, lease, stored)
 }
 
 pub(super) fn loadOrCreateStoredSession(
@@ -106,6 +124,8 @@ pub(super) fn loadOrCreateStoredSession(
                     mode: defaultMode.to_owned(),
                     updatedAt: now,
                     messageCount: 0,
+                    archived: false,
+                    archivedAt: None,
                 },
                 messages: Vec::new(),
             })
@@ -249,6 +269,8 @@ fn convertLegacyRoundtableSession(rt: RoundtableSession) -> StoredScienceSession
             mode: "roundtable".to_owned(),
             updatedAt: rt.updatedAt,
             messageCount,
+            archived: false,
+            archivedAt: None,
         },
         messages,
     }
@@ -338,6 +360,8 @@ pub(super) async fn create(
                 mode,
                 updatedAt: now,
                 messageCount: 0,
+                archived: false,
+                archivedAt: None,
             },
             messages: Vec::new(),
         };
@@ -361,6 +385,41 @@ pub(super) async fn history(
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         let stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
         Ok(serde_json::to_value(stored).unwrap_or_else(|_| json!({})))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub(super) async fn archive(
+    control: &Control,
+    caller: &Caller,
+    lease: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
+    let sessionId = validateSessionId(sessionIdRaw)?;
+    let archived = input
+        .get("archived")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalidField("archived"))?;
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
+    if archived && control.scienceRuns.isSessionActive(&dir, &sessionId) {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "当前研讨会话正在生成中，请等待结束后再归档",
+        )
+        .into());
+    }
+
+    tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
+        let mut stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        stored.session.archived = archived;
+        stored.session.archivedAt = archived.then(nowIsoUtc);
+        stored.session.messageCount = stored.messages.len();
+        writeStoredSession(&dir, leaseOwned.as_deref(), &stored).map_err(mapScienceError)?;
+        Ok(serde_json::to_value(stored.session).unwrap_or_else(|_| json!({})))
     })
     .await
     .map_err(|_| unavailable())?

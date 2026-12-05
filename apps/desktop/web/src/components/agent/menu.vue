@@ -46,17 +46,30 @@
           </ul>
         </div>
       </popoverPanel>
+      <actionButton
+        v-if="canArchive && !parentFile && sessionFile"
+        class="menuAction"
+        iconOnly
+        compactTouch
+        :disabled="loading || (!currentArchived && currentBusy)"
+        :aria-label="currentArchived ? '取消归档对话' : '归档对话'"
+        :title="currentArchived ? '取消归档对话' : '归档对话'"
+        @click="emit('archive', sessionFile, !currentArchived)">
+        <component :is="currentArchived ? IconArchiveOff : IconArchive" :size="16" aria-hidden="true" />
+      </actionButton>
       <actionButton v-if="!parentFile" class="menuAction" iconOnly compactTouch aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" aria-hidden="true" /></actionButton>
-      <popoverPanel v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="280" panelLabel="历史对话" @show="emit('history')">
+      <popoverPanel v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="292" panelLabel="历史对话" @show="emit('history')">
         <template #reference>
           <actionButton class="menuAction" iconOnly compactTouch :loading="loading" aria-label="历史对话" title="历史对话">
             <icon-history :size="16" aria-hidden="true" />
           </actionButton>
         </template>
         <div class="historyList" role="group" aria-label="历史对话">
-          <p v-if="!history.length" class="historyTips" role="status">{{ loading ? "正在加载对话…" : "暂无历史对话，点击“新建对话”开始。" }}</p>
+          <p v-if="!activeHistory.length" class="historyTips" role="status">
+            {{ loading ? "正在加载对话…" : archivedHistory.length ? "暂无活跃对话，点击“新建对话”开始。" : "暂无历史对话，点击“新建对话”开始。" }}
+          </p>
           <div
-            v-for="item in history"
+            v-for="item in activeHistory"
             :key="item.file"
             class="historyItem"
             :class="{ selected: item.file === sessionFile }">
@@ -73,9 +86,61 @@
             <actionButton class="historyAction" iconOnly compactTouch :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
               <icon-pencil :size="14" aria-hidden="true" />
             </actionButton>
+            <actionButton
+              v-if="canArchive"
+              class="historyAction"
+              iconOnly
+              compactTouch
+              :disabled="item.file === sessionFile && currentBusy"
+              :aria-label="`归档对话 ${item.name}`"
+              title="归档对话"
+              @click.stop="archiveFromHistory(item.file, true)">
+              <icon-archive :size="14" aria-hidden="true" />
+            </actionButton>
             <actionButton v-if="history.length > 1" class="historyAction" iconOnly compactTouch :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
               <icon-trash :size="14" aria-hidden="true" />
             </actionButton>
+          </div>
+          <div v-if="canArchive && archivedHistory.length" class="archivedSection">
+            <button
+              type="button"
+              class="archivedToggle"
+              :aria-expanded="archivedExpanded"
+              @click="archivedExpanded = !archivedExpanded">
+              <component :is="archivedExpanded ? IconChevronDown : IconChevronRight" :size="14" aria-hidden="true" />
+              <span>已归档</span>
+              <span class="archivedCount">{{ archivedHistory.length }}</span>
+            </button>
+            <div v-if="archivedExpanded" class="archivedList">
+              <div
+                v-for="item in archivedHistory"
+                :key="item.file"
+                class="historyItem isArchived"
+                :class="{ selected: item.file === sessionFile }">
+                <button
+                  class="historySelect"
+                  type="button"
+                  :aria-current="item.file === sessionFile ? 'true' : undefined"
+                  :title="item.name"
+                  @click="selectConversation(item.file)">
+                  <icon-archive :size="15" />
+                  <span class="historyName">{{ item.name }}</span>
+                  <icon-check v-if="item.file === sessionFile" :size="15" />
+                </button>
+                <actionButton
+                  class="historyAction"
+                  iconOnly
+                  compactTouch
+                  :aria-label="`取消归档 ${item.name}`"
+                  title="取消归档"
+                  @click.stop="archiveFromHistory(item.file, false)">
+                  <icon-archive-off :size="14" aria-hidden="true" />
+                </actionButton>
+                <actionButton v-if="history.length > 1" class="historyAction" iconOnly compactTouch :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
+                  <icon-trash :size="14" aria-hidden="true" />
+                </actionButton>
+              </div>
+            </div>
           </div>
         </div>
       </popoverPanel>
@@ -91,7 +156,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { nextTick, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import type { AgentHistory } from "./types";
@@ -107,6 +172,7 @@ import {
   IconX, IconPencil, IconTrash,
   IconMessageCircle, IconCheck, IconAdjustmentsHorizontal,
   IconArrowLeft, IconUsersGroup,
+  IconArchive, IconArchiveOff, IconChevronDown, IconChevronRight,
 } from "@tabler/icons-vue";
 
 const props = defineProps<{
@@ -116,11 +182,17 @@ const props = defineProps<{
   loading: boolean;
   subAgents?: AgentSubAgent[];
   parentFile?: string;
+  currentArchived?: boolean;
+  currentBusy?: boolean;
 }>();
-const emit = defineEmits<{ newChat: []; history: []; select: [file: string]; rename: [file: string, name: string]; remove: [file: string]; close: []; openSubAgent: [file: string]; back: [] }>();
+const emit = defineEmits<{ newChat: []; history: []; select: [file: string]; rename: [file: string, name: string]; archive: [file: string, archived: boolean]; remove: [file: string]; close: []; openSubAgent: [file: string]; back: [] }>();
 // bot 常驻整页、不直接生成媒体，不提供关闭与媒体生成控制。
 const scope = useAgentScope();
+const canArchive = computed(() => scope.kind === "project" && scope.surface === "harness");
 const historyVisible = ref(false);
+const archivedExpanded = ref(false);
+const activeHistory = computed(() => (canArchive.value ? props.history.filter(item => !item.archived) : props.history));
+const archivedHistory = computed(() => (canArchive.value ? props.history.filter(item => item.archived) : []));
 const subAgentsVisible = ref(false);
 const editingName = ref(false);
 const nameDraft = ref("");
@@ -162,6 +234,11 @@ async function openMediaConfig() {
 function selectConversation(file: string) {
   historyVisible.value = false;
   emit("select", file);
+}
+
+function archiveFromHistory(file: string, archived: boolean) {
+  if (archived && file === props.sessionFile) historyVisible.value = false;
+  emit("archive", file, archived);
 }
 
 function selectSubAgent(file: string) {
@@ -430,6 +507,58 @@ async function renameHistory(item: AgentHistory) {
       &:last-child {
         margin-right: 6px;
       }
+    }
+
+    &.isArchived {
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .archivedSection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    margin-top: var(--uiSpace4);
+    padding-top: var(--uiSpace6);
+    border-top: 1px solid var(--uiBorderSubtle);
+
+    .archivedToggle {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      width: 100%;
+      height: 30px;
+      padding: 0 var(--uiMenuItemPaddingX);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: transparent;
+      color: var(--uiTextTertiary);
+      font-family: inherit;
+      font-size: var(--uiFontLabel);
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      -webkit-user-select: none;
+      user-select: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+      }
+
+      .archivedCount {
+        margin-left: auto;
+        font-variant-numeric: tabular-nums;
+      }
+    }
+
+    .archivedList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
     }
   }
 }

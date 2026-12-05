@@ -15,6 +15,7 @@ declare module 'vue' {
     Account: typeof import('./../components/settings/panels/account.vue')['default']
     ActionButton: typeof import('./../components/ui/actionButton.vue')['default']
     Agent: typeof import('./../components/agent/index.vue')['default']
+    ArchiveToast: typeof import('./../components/ui/archiveToast.vue')['default']
     AttachmentList: typeof import('./../components/agent/attachmentList.vue')['default']
     AttachmentPreview: typeof import('./../components/agent/attachmentPreview.vue')['default']
     AudioTranscription: typeof import('./../components/settings/panels/audioTranscription.vue')['default']

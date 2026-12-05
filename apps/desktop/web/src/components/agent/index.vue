@@ -7,6 +7,8 @@
       :sessionFile="sessionFile"
       :parentFile="selectedConversation?.parentFile"
       :subAgents="selectedConversation?.subAgents"
+      :currentArchived="currentArchived"
+      :currentBusy="currentBusy"
       :loading="loading || historyLoading"
       @open-sub-agent="selectConversation"
       @back="backToParent"
@@ -14,6 +16,7 @@
       @history="loadHistory(!initialized)"
       @select="selectConversation"
       @rename="renameConversation"
+      @archive="archiveConversation"
       @remove="removeConversation"
       @close="visible = false">
       <template #actions><slot name="menuActions" /></template>
@@ -48,7 +51,7 @@ import conversation from "./conversation.vue";
 import { useAgentScope } from "./scope";
 
 const visible = defineModel<boolean>({ default: false });
-type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; subAgents: AgentSubAgent[]; session: AgentConversation | null };
+type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; subAgents: AgentSubAgent[]; archived?: boolean; session: AgentConversation | null };
 // ACT: 会话实例保留到工作区关闭，让切换后的回复继续接收流式内容。
 const conversations = ref<OpenConversation[]>([]);
 const conversationKey = ref(0);
@@ -59,6 +62,16 @@ const name = computed(() => {
   return value && value !== "新对话" ? value : translate("新对话");
 });
 const sessionFile = computed(() => selectedConversation.value?.file);
+const currentArchived = computed(() => {
+  const file = sessionFile.value;
+  if (!file) return false;
+  return history.value.find(item => item.file === file)?.archived ?? selectedConversation.value?.archived ?? false;
+});
+const currentBusy = computed(() => {
+  void conversationRefSeq.value;
+  const key = selectedConversation.value?.key;
+  return key !== undefined ? Boolean(conversationRefs.get(key)?.isBusy()) : false;
+});
 const scope = useAgentScope();
 const history = ref<AgentHistory[]>([]);
 const loading = ref(false);
@@ -67,6 +80,7 @@ const initialized = ref(false);
 let requestId = 0;
 let nextConversationKey = 0;
 const conversationRefs = new Map<number, InstanceType<typeof conversation>>();
+const conversationRefSeq = ref(0);
 const pendingEvents = new Map<number, AgentEvent[]>();
 
 function showConversation(session: AgentConversation | null, activate = true) {
@@ -76,16 +90,21 @@ function showConversation(session: AgentConversation | null, activate = true) {
     return existing;
   }
   const key = ++nextConversationKey;
-  const item = { key, name: session?.name || "新对话", file: session?.file, parentFile: session?.parentFile, subAgents: session?.subAgents ?? [], session };
+  const item = { key, name: session?.name || "新对话", file: session?.file, parentFile: session?.parentFile, subAgents: session?.subAgents ?? [], archived: session?.archived, session };
   conversations.value.push(item);
   if (activate) conversationKey.value = key;
   return conversations.value[conversations.value.length - 1]!;
 }
 
 function setConversationRef(item: OpenConversation, instance: Element | ComponentPublicInstance | null) {
-  if (!instance) { conversationRefs.delete(item.key); return; }
+  if (!instance) {
+    conversationRefs.delete(item.key);
+    conversationRefSeq.value++;
+    return;
+  }
   const view = instance as InstanceType<typeof conversation>;
   conversationRefs.set(item.key, view);
+  conversationRefSeq.value++;
   for (const event of pendingEvents.get(item.key) ?? []) view.receiveEvent(event);
   pendingEvents.delete(item.key);
 }
@@ -196,7 +215,10 @@ async function loadHistory(openLatest = false) {
     // 首条回复结束前会话可能尚未落盘，仍允许从历史菜单切回。
     for (const item of conversations.value) if (item.file) setSessionFile(item, item.file);
     if (openLatest) {
-      const session = data.data[0] ? await readConversation(directory, data.data[0].file) : null;
+      const latest = scope.surface === "harness"
+        ? data.data.find(item => !item.archived)
+        : data.data[0];
+      const session = latest ? await readConversation(directory, latest.file) : null;
       if (currentRequest !== requestId) return;
       showConversation(session);
       initialized.value = true;
@@ -255,6 +277,91 @@ async function renameConversation(file: string, value: string) {
     if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "重命名对话失败"
       : error instanceof Error ? error.message : "重命名对话失败");
+  } finally {
+    if (currentRequest === requestId) loading.value = false;
+  }
+}
+
+async function setSessionArchived(directory: string, file: string, archived: boolean) {
+  const { data } = await axios.patch<{ code: number; data: { file: string; archived: boolean }; message?: string }>("/api/agent/archive", {
+    directory,
+    sessionFile: file,
+    archived,
+  }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
+  if (data.code !== 200) throw new Error(data.message || (archived ? "归档对话失败" : "取消归档失败"));
+  return data.data;
+}
+
+function applyArchiveState(file: string, archived: boolean) {
+  const entry = history.value.find(item => item.file === file);
+  if (entry) entry.archived = archived;
+  const opened = conversations.value.find(item => item.file === file);
+  if (opened) opened.archived = archived;
+}
+
+async function archiveConversation(file: string, archived: boolean) {
+  const directory = scope.directory();
+  if (!directory || loading.value || historyLoading.value) return;
+  if (!/^[\w-]+\.jsonl$/.test(file)) return toast.error("对话文件名无效");
+  const openedTarget = conversations.value.find(item => item.file === file);
+  if (archived && openedTarget && conversationRefs.get(openedTarget.key)?.isBusy()) {
+    return toast.warning("对话正在进行中，请等待结束后再归档");
+  }
+  const wasCurrent = file === sessionFile.value;
+  const currentRequest = ++requestId;
+  loading.value = true;
+  try {
+    const result = await setSessionArchived(directory, file, archived);
+    if (currentRequest !== requestId) return;
+    applyArchiveState(file, result.archived);
+    if (result.archived) {
+      if (wasCurrent) {
+        const nextActive = history.value.find(item => item.file !== file && !item.archived);
+        if (nextActive) {
+          const nextOpened = conversations.value.find(item => item.file === nextActive.file);
+          if (nextOpened) {
+            conversationKey.value = nextOpened.key;
+          } else {
+            const session = await readConversation(directory, nextActive.file);
+            if (currentRequest !== requestId) return;
+            showConversation(session);
+            initialized.value = true;
+          }
+        } else {
+          showConversation(null);
+          initialized.value = true;
+        }
+      }
+      const capturedDirectory = directory;
+      toast.archive({
+        onUndo: async () => {
+          try {
+            const restored = await setSessionArchived(capturedDirectory, file, false);
+            if (scope.directory() !== capturedDirectory) return;
+            applyArchiveState(file, restored.archived);
+            if (wasCurrent && !currentBusy.value) {
+              const restoredOpened = conversations.value.find(item => item.file === file);
+              if (restoredOpened) {
+                conversationKey.value = restoredOpened.key;
+              } else {
+                void selectConversation(file);
+              }
+            }
+          } catch (error) {
+            toast.error(axios.isAxiosError(error)
+              ? error.response?.data?.message || "取消归档失败"
+              : error instanceof Error ? error.message : "取消归档失败");
+            throw error;
+          }
+        },
+      });
+    } else {
+      toast.success("已恢复对话");
+    }
+  } catch (error) {
+    if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
+      ? error.response?.data?.message || (archived ? "归档对话失败" : "取消归档失败")
+      : error instanceof Error ? error.message : (archived ? "归档对话失败" : "取消归档失败"));
   } finally {
     if (currentRequest === requestId) loading.value = false;
   }

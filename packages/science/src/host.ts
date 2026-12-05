@@ -26,12 +26,23 @@ export type ScienceToastInput = string | {
   onClick?: () => void;
 };
 
+export type ScienceArchiveToastOptions = {
+  archivingLabel?: string;
+  archivedLabel?: string;
+  undoLabel?: string;
+  undoneLabel?: string;
+  countdownMs?: number;
+  onUndo: () => void | Promise<void>;
+  onComplete?: () => void;
+};
+
 export type ScienceShowToast = (options: ScienceToastInput) => { close(): void };
 export type ScienceToast = ScienceShowToast & {
   success: ScienceShowToast;
   error: ScienceShowToast;
   warning: ScienceShowToast;
   info: ScienceShowToast;
+  archive: (options: ScienceArchiveToastOptions) => { close(): void };
 };
 
 export type ScienceConfirmOptions = {

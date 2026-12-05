@@ -1,40 +1,48 @@
 <template>
   <TransitionGroup name="toastList" tag="div" class="toastContainer" aria-relevant="additions removals">
-    <div
-      v-for="item in items"
-      :key="item.id"
-      class="toastItem"
-      :class="[item.type, item.customClass, { hasTitle: !!item.title, isClickable: !!item.onClick }]"
-      :role="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'status' : 'alert'"
-      :aria-live="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'polite' : 'assertive'"
-      @mouseenter="onPause(item.id, 'hover')"
-      @mouseleave="onResume(item.id, 'hover')"
-      @focusin="onPause(item.id, 'focus')"
-      @focusout="onFocusOut(item.id, $event)"
-      @keydown.esc.stop="item.showClose && onClose(item.id)">
-      <component :is="statusIcons[item.type]" class="toastIcon" :size="16" aria-hidden="true" />
+    <template v-for="item in items">
+      <archiveToast
+        v-if="item.kind === 'archive' && item.archive"
+        :key="item.id"
+        :id="item.id"
+        :config="item.archive"
+        :onClose="onClose" />
       <div
-        v-if="item.title || item.onClick"
-        class="toastBody"
-        :class="{ isClickable: !!item.onClick }"
-        :role="item.onClick ? 'button' : undefined"
-        :tabindex="item.onClick ? 0 : undefined"
-        @click="onItemClick(item)"
-        @keydown.enter.prevent="onItemClick(item)"
-        @keydown.space.prevent="onItemClick(item)">
-        <div v-if="item.title" class="toastTitle">{{ item.title }}</div>
-        <div v-if="item.message" class="toastMessage">{{ item.message }}</div>
+        v-else
+        :key="item.id"
+        class="toastItem"
+        :class="[item.type, item.customClass, { hasTitle: !!item.title, isClickable: !!item.onClick }]"
+        :role="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'status' : 'alert'"
+        :aria-live="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'polite' : 'assertive'"
+        @mouseenter="onPause(item.id, 'hover')"
+        @mouseleave="onResume(item.id, 'hover')"
+        @focusin="onPause(item.id, 'focus')"
+        @focusout="onFocusOut(item.id, $event)"
+        @keydown.esc.stop="item.showClose && onClose(item.id)">
+        <component :is="statusIcons[item.type]" class="toastIcon" :size="16" aria-hidden="true" />
+        <div
+          v-if="item.title || item.onClick"
+          class="toastBody"
+          :class="{ isClickable: !!item.onClick }"
+          :role="item.onClick ? 'button' : undefined"
+          :tabindex="item.onClick ? 0 : undefined"
+          @click="onItemClick(item)"
+          @keydown.enter.prevent="onItemClick(item)"
+          @keydown.space.prevent="onItemClick(item)">
+          <div v-if="item.title" class="toastTitle">{{ item.title }}</div>
+          <div v-if="item.message" class="toastMessage">{{ item.message }}</div>
+        </div>
+        <span v-else class="toastMessage">{{ item.message }}</span>
+        <button
+          v-if="item.showClose"
+          type="button"
+          class="toastCloseButton"
+          :aria-label="closeLabel"
+          @click="onClose(item.id)">
+          <icon-x :size="14" aria-hidden="true" />
+        </button>
       </div>
-      <span v-else class="toastMessage">{{ item.message }}</span>
-      <button
-        v-if="item.showClose"
-        type="button"
-        class="toastCloseButton"
-        :aria-label="closeLabel"
-        @click="onClose(item.id)">
-        <icon-x :size="14" aria-hidden="true" />
-      </button>
-    </div>
+    </template>
   </TransitionGroup>
 </template>
 
@@ -42,6 +50,7 @@
 import { computed } from "vue";
 import { IconAlertCircle, IconAlertTriangle, IconCircleCheck, IconInfoCircle, IconX } from "@tabler/icons-vue";
 import { translate } from "@coda/i18n/vue";
+import archiveToast from "./archiveToast.vue";
 import type { ToastItem, ToastPauseSource, ToastType } from "./toast";
 
 const props = defineProps<{

@@ -21,8 +21,21 @@ export type ToastHandle = {
   close: () => void;
 };
 
+export type ArchiveToastOptions = {
+  archivingLabel?: string;
+  archivedLabel?: string;
+  undoLabel?: string;
+  undoneLabel?: string;
+  countdownMs?: number;
+  onUndo: () => void | Promise<void>;
+  onComplete?: () => void;
+};
+
+export type ArchiveToastConfig = ArchiveToastOptions;
+
 export type ToastItem = {
   id: number;
+  kind?: "default" | "archive";
   title?: string;
   message: string;
   type: ToastType;
@@ -31,6 +44,7 @@ export type ToastItem = {
   customClass?: string;
   polite: boolean;
   onClick?: () => void;
+  archive?: ArchiveToastConfig;
 };
 
 type TimerState = {
@@ -46,6 +60,7 @@ type ToastFunction = ((options: string | ToastOptions) => ToastHandle) & {
   error: (options: string | ToastOptions) => ToastHandle;
   warning: (options: string | ToastOptions) => ToastHandle;
   info: (options: string | ToastOptions) => ToastHandle;
+  archive: (options: ArchiveToastOptions) => ToastHandle;
 };
 
 const defaultDuration = 3000;
@@ -183,6 +198,24 @@ function showToast(options: string | ToastOptions, forcedType?: ToastType): Toas
   };
 }
 
+function showArchiveToast(options: ArchiveToastOptions): ToastHandle {
+  ensureMounted();
+  const id = nextId++;
+  items.push({
+    id,
+    kind: "archive",
+    message: options.archivedLabel || "已归档",
+    type: "warning",
+    duration: 0,
+    showClose: false,
+    polite: true,
+    archive: options,
+  });
+  return {
+    close: () => closeToast(id),
+  };
+}
+
 export function onToastError(listener: (message: string) => void): () => void {
   errorListeners.add(listener);
   return () => {
@@ -197,6 +230,7 @@ export const toast: ToastFunction = Object.assign(
     error: (options: string | ToastOptions) => showToast(options, "error"),
     warning: (options: string | ToastOptions) => showToast(options, "warning"),
     info: (options: string | ToastOptions) => showToast(options, "info"),
+    archive: (options: ArchiveToastOptions) => showArchiveToast(options),
   },
 );
 
