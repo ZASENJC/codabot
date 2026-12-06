@@ -22,17 +22,26 @@ export const pathRunsMax = 16;
 // 路径字符：字母（含中文等）、数字与常见文件名符号；空白、引号、括号、冒号与中文标点都会截断。
 const runPattern = /[\p{L}\p{N}_\-.~/@+%]+/gu;
 const extName = /^[\p{L}\p{N}_\-.@+%~]*[\p{L}\p{N}_]\.[A-Za-z][A-Za-z0-9_]{0,15}$/u;
+// 没有扩展名的文件名不能见词就查（`test`、`src` 这类普通词会误链，查询量也大），只认约定俗成的几类：
+// 构建、容器与包管理的约定文件，仓库根目录的说明文件，`Xxxfile` 写法（Procfile、Jenkinsfile 等），以及点文件（`.gitignore`、`.env`）。
+const bareNames = new Set([
+  "makefile", "justfile", "SConstruct", "SConscript", "BUILD", "WORKSPACE", "configure", "gradlew", "mvnw",
+  "README", "LICENSE", "LICENCE", "COPYING", "NOTICE", "PATENTS", "AUTHORS", "CONTRIBUTORS", "CONTRIBUTING", "MAINTAINERS",
+  "CODEOWNERS", "OWNERS", "CHANGELOG", "CHANGES", "HISTORY", "NEWS", "INSTALL", "VERSION", "TODO", "SECURITY",
+]);
+const xxxFile = /^[A-Z][A-Za-z]*file$/u;
+const dotFile = /^\.[\p{L}\p{N}_][\p{L}\p{N}_\-.]*$/u;
 const nonAscii = /[^\x00-\x7f]/u;
 const leadingForeign = /^[^\x00-\x7f]+(?=[\x00-\x7f])/u;
 const trailingForeign = /(?<=[\x00-\x7f])[^\x00-\x7f]+$/u;
 // 行列号后缀：`a.ts:12:5`、`a.ts(12,5)`（tsc）、`File "a.py", line 12`（Python）。
 const suffixPatterns = [/^:(\d+)(?::(\d+))?/u, /^\((\d+)(?:,\s?(\d+))?\)/u, /^", line (\d+)/u];
 
-/** 像不像文件路径：含 `/` 且不只是斜杠与点，或是 `名称.扩展名`；都要求至少一个字母。 */
+/** 像不像文件路径：含 `/` 且不只是斜杠与点，或是 `名称.扩展名`，或是约定的无扩展名文件名与点文件；都要求至少一个字母。 */
 export function looksLikePath(text: string) {
   if (!/\p{L}/u.test(text)) return false;
   if (text.includes("/")) return /[^/.~]/u.test(text) && !text.includes("//");
-  return extName.test(text);
+  return extName.test(text) || bareNames.has(text) || xxxFile.test(text) || dotFile.test(text);
 }
 
 function suffixAt(text: string, from: number) {
