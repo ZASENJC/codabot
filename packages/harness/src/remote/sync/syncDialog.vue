@@ -46,7 +46,19 @@
             <div class="sideCard"><span class="sideTitle">本机</span><span>{{ sideText(preflight.local) }}</span></div>
             <div class="sideCard"><span class="sideTitle">远端</span><span>{{ sideText(preflight.remote) }}</span></div>
           </div>
-          <div v-if="preflight.differences" class="diffSample">
+          <div v-if="preflight.gitAlign" class="alignBox">
+            <p class="alignTitle">按 git 对齐</p>
+            <p class="alignHint">远端是 git 仓库：本机里属于远端历史的旧版本直接更新为远端版本，只有本机改了的留在「待推回」，两端都改了的才算冲突。开启时不改动远端。</p>
+            <ul class="alignList">
+              <li v-for="item in alignRows" :key="item.key" :title="item.samples.join('\n')"><span class="alignCount">{{ item.count }}</span>{{ item.label }}</li>
+            </ul>
+            <ul v-if="preflight.gitAlign.samples.conflict.length" class="sampleList" aria-label="两端都改了的文件">
+              <li v-for="item in preflight.gitAlign.samples.conflict" :key="item" dir="ltr">{{ item }}</li>
+            </ul>
+            <p v-if="followText" class="fieldHint">{{ followText }}</p>
+            <p v-if="preflight.gitAlign.localAhead" class="notice" role="note">本机 git 有远端没有的提交（或两端已分叉），本机 git 不会跟随远端，这些提交改过的文件可能列为冲突。建议先把本机提交推到远端后再开启。</p>
+          </div>
+          <div v-else-if="preflight.differences" class="diffSample">
             仅本机 {{ preflight.differences.onlyLocal }} · 仅远端 {{ preflight.differences.onlyRemote }} · 内容不同 {{ preflight.differences.differing }}
             <ul v-if="preflight.differences.samples.length" class="sampleList">
               <li v-for="item in preflight.differences.samples.slice(0, 6)" :key="item" dir="ltr">{{ item }}</li>
@@ -67,6 +79,7 @@
             </label>
             <p v-if="overwriteWarning" class="notice danger" role="alert">{{ overwriteWarning }}</p>
           </fieldset>
+          <p class="modeLine">开启后为单向镜像：远端改动自动同步到本机，本机改动先进「待推回」，确认后再推回。两端都要直接改文件时，可在同步设置里改为实时双向。</p>
         </template>
       </section>
 
@@ -122,8 +135,8 @@ const relationTexts: Record<HarnessSyncRelation, string> = {
   remoteEmpty: "远端目录为空。",
   identical: "两端内容一致。",
   sameCommit: "两端是同一个 git 提交，仅工作区改动不同。",
-  differentCommit: "两端 git 提交不同，建议先对齐历史再开启同步。",
-  diverged: "两端内容已经分叉。",
+  differentCommit: "两端 git 提交不同。",
+  diverged: "两端内容不同。",
 };
 const choices: { value: HarnessSyncInitial; title: string; hint: string }[] = [
   { value: "remote", title: "以远端为准", hint: "本机的差异文件被远端版本覆盖，旧版本先进入回收目录。" },
@@ -194,6 +207,24 @@ const overlapText = computed(() => {
   if (!other) return "";
   const shown = pathWithin(other, workspaceDirectory.value) ? `${projectName.value}/${projectRelative(workspaceDirectory.value, other)}`.replace(/\/$/, "") : other;
   return `与已有同步目录「${shown}」互相包含，不能嵌套同步，请换一个目录。`;
+});
+// 按 git 对齐的预计结果：只列有数量的几类，悬停看样本
+const alignRows = computed(() => {
+  const plan = preflight.value?.gitAlign;
+  if (!plan) return [];
+  return [
+    { key: "pull", count: plan.pull, label: "从远端更新", samples: plan.samples.pull },
+    { key: "delete", count: plan.delete, label: "远端已删除，删除本机旧文件（先进回收目录）", samples: plan.samples.delete },
+    { key: "keep", count: plan.keep, label: "只有本机改了，保留并列入「待推回」", samples: plan.samples.keep },
+    { key: "conflict", count: plan.conflict, label: "两端都改了：能合并的自动合并，其余进冲突", samples: plan.samples.conflict },
+    { key: "same", count: plan.same, label: "两端已一致", samples: [] as string[] },
+  ].filter(item => item.count > 0);
+});
+const followText = computed(() => {
+  const plan = preflight.value?.gitAlign;
+  const head = plan?.remoteHead;
+  if (!plan?.follow || !head) return "";
+  return `对齐后本机 git 跟到远端 ${head.branch ?? "分离 HEAD"}@${head.commit.slice(0, 7)}（远端提交先取入本机）。`;
 });
 const willCreate = computed(() => preflight.value?.local.exists === false);
 const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.request?.hostId)?.alias ?? "远端主机");
@@ -304,7 +335,8 @@ async function create() {
       filter: cleanFilter.value,
       buildPresets: cleanPresets.value,
     };
-    if (preflight.value?.needsChoice && initial.value) input.initial = initial.value;
+    if (preflight.value?.gitAlign) input.initial = "git";
+    else if (preflight.value?.needsChoice && initial.value) input.initial = initial.value;
     const status = await createBinding(input);
     store.apply(status);
     toast.success("已开启同步到本地");
@@ -410,6 +442,40 @@ async function create() {
   margin: var(--uiSpace4) 0 0;
   padding-left: var(--uiSpace16);
   font-family: var(--uiFontMono);
+}
+
+.alignBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+
+  .alignTitle { color: var(--uiTextPrimary); font-weight: 600; }
+  .alignHint { color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
+}
+
+.alignList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+
+  .alignCount {
+    display: inline-block;
+    min-width: 3.5em;
+    margin-right: var(--uiSpace6);
+    color: var(--uiTextPrimary);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+}
+
+.modeLine {
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
 }
 
 .notice {

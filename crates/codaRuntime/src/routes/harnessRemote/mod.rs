@@ -619,7 +619,7 @@ async fn handleBinding(
         }
         Op::BindingConflicts => data(&hub.listConflicts(id).await.map_err(fail)?),
         Op::BindingTrash => data(&hub.listTrash(id).await.map_err(fail)?),
-        Op::BindingPending => data(&hub.pendingChanges(id).await.map_err(fail)?),
+        Op::BindingPending => data(&hub.pendingWithOrigins(id).await.map_err(fail)?),
         Op::BindingDiff => {
             let request: SyncDiffRequest = required(op, parts, body).await?;
             data(&hub.syncDiff(id, request).await.map_err(fail)?)

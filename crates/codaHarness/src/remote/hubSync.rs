@@ -99,6 +99,12 @@ impl RemoteHub {
         Ok(resolve::pending(&rt))
     }
 
+    /// 同 [`Self::pendingChanges`]，并给待审项标出远端是否已提交（供同步详情按提交分组确认）。
+    pub async fn pendingWithOrigins(&self, bindingId: &str) -> Result<SyncPending, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        Ok(resolve::pendingWithOrigins(self, &rt).await)
+    }
+
     pub async fn syncDiff(&self, bindingId: &str, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
         resolve::diff(self, &self.runtimeFor(bindingId)?, request).await
     }

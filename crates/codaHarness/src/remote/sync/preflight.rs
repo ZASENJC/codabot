@@ -74,6 +74,11 @@ fn dirIsEmpty(dir: &Path) -> bool {
 
 /// 完整预检；`dedicated` 且本机目录为空串时只返回远端侧与建议目录。
 pub(crate) async fn preflight(hub: &RemoteHub, request: SyncPreflightRequest) -> Result<SyncPreflight, RemoteError> {
+    Ok(preflightWith(hub, request, true).await?.0)
+}
+
+/// 预检；第二项为能否按 git 对齐。`detail` 为假时只判断能否对齐，不查远端历史、不给预计结果（开启同步时用）。
+pub(crate) async fn preflightWith(hub: &RemoteHub, request: SyncPreflightRequest, detail: bool) -> Result<(SyncPreflight, bool), RemoteError> {
     let host = hub.hosts.get(&request.hostId).await?;
     if hub.connections.epoch(&request.hostId).is_none() {
         return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
@@ -96,30 +101,44 @@ pub(crate) async fn preflight(hub: &RemoteHub, request: SyncPreflightRequest) ->
     if emptyLocal {
         let relation = if remote.files == 0 { SyncRelation::BothEmpty } else { SyncRelation::LocalEmpty };
         let local = SidePreflight { exists: false, empty: true, os: Some(localOs().0), arch: Some(localOs().1), ..SidePreflight::default() };
-        return Ok(SyncPreflight { local, remote, relation, differences: None, needsChoice: false, lockedBy: None, existingBindingId: None, warnings: Vec::new(), suggestedLocalDirectory: suggested });
+        return Ok((SyncPreflight { local, remote, relation, differences: None, needsChoice: false, gitAlign: None, lockedBy: None, existingBindingId: None, warnings: Vec::new(), suggestedLocalDirectory: suggested }, false));
     }
     let localDir = Path::new(&request.localDirectory);
     let localScan = localDir.is_dir().then(|| scanLocal(localDir, &filter));
     let local = localSide(localDir, localScan.as_ref());
+    let mut gitAlign = None;
+    let mut alignable = false;
     let differences = match (&remoteScan, &localScan) {
         (Some(r), Some(l)) => {
-            let (mut diff, differing) = compare(hub, &request, &r.entries, &l.entries, localDir).await?;
+            let compared = compareSides(hub, &request.hostId, &request.remotePath, &r.entries, &l.entries, localDir).await?;
+            let mut diff = compared.summary();
+            let differing: HashSet<String> = compared.differing.iter().cloned().collect();
             // 初始化方向会覆盖内容不同的文件：其中属于哪一端未提交改动的，界面须点名提示。
             // 不看 isGit / dirtyFiles：同步根是仓库子目录时它们只认根下的 `.git`，不是 git 仓库时下面直接返回空
             if !differing.is_empty() {
                 diff.localDirty = overlap(&gitLocal::dirtyPaths(localDir), &differing);
                 diff.remoteDirty = overlap(&remoteDirtyPaths(hub, &request.hostId, &request.remotePath).await, &differing);
             }
+            // 远端是 git 工作树、两端都有内容且有差异：按 git 对齐，不再三选一（本机是不同源的 git 仓库时除外）
+            let hasDiff = !(compared.differing.is_empty() && compared.onlyLocal.is_empty() && compared.onlyRemote.is_empty());
+            if remoteProbe.isGit && hasDiff && !r.entries.is_empty() && !l.entries.is_empty() {
+                if detail {
+                    gitAlign = super::gitAlign::analyze(hub, &request.hostId, &request.remotePath, localDir, &l.entries, &r.entries, &compared).await?.map(|plan| plan.summary);
+                    alignable = gitAlign.is_some();
+                } else {
+                    alignable = super::gitAlign::alignable(hub, &request.hostId, &request.remotePath, localDir).await;
+                }
+            }
             Some(diff)
         }
         _ => None,
     };
     let relation = relationOf(&local, &remote, differences.as_ref());
-    let needsChoice = local.files > 0 && remote.files > 0 && differences.as_ref().is_some_and(|d| d.onlyLocal + d.onlyRemote + d.differing > 0);
+    let needsChoice = !alignable && local.files > 0 && remote.files > 0 && differences.as_ref().is_some_and(|d| d.onlyLocal + d.onlyRemote + d.differing > 0);
     let existing = hub.sync.store.all().into_iter().find(|b| sameDirectory(&b.localDirectory, &request.localDirectory)).map(|b| b.bindingId);
     let lockedBy = if existing.is_none() && localDir.is_dir() { coda_core::lease::probeSyncBindingLock(localDir).map(|a| if a.is_empty() { "另一个 Coda App".to_owned() } else { a }) } else { None };
     let warnings = warningsFor(&filter, &local, &remote, remoteScan.as_ref().map(|s| &s.entries), localDir);
-    Ok(SyncPreflight { local, remote, relation, differences, needsChoice, lockedBy, existingBindingId: existing, warnings, suggestedLocalDirectory: suggested })
+    Ok((SyncPreflight { local, remote, relation, differences, needsChoice, gitAlign, lockedBy, existingBindingId: existing, warnings, suggestedLocalDirectory: suggested }, alignable))
 }
 
 async fn remoteSide(hub: &RemoteHub, request: &SyncPreflightRequest, probe: &RemoteProbe, entries: Option<&std::collections::HashMap<String, super::model::Entry>>) -> SidePreflight {
@@ -172,58 +191,85 @@ fn overlap(dirty: &[String], differing: &HashSet<String>) -> SyncDirtyOverlap {
     SyncDirtyOverlap { count: hit.len() as u32, samples: hit.into_iter().take(8).cloned().collect() }
 }
 
-/// 比对两端；第二项为内容不同（含来不及逐个核对摘要、按不同计）的全部路径。
-async fn compare(
+/// 两端比对的逐路径结果（预检与按 git 对齐共用）。
+#[derive(Default)]
+pub(crate) struct Compared {
+    /// 两端都有且内容一致的文件与其摘要。
+    pub same: Vec<(String, String)>,
+    /// 两端都有、内容不同（含来不及逐个核对摘要、按不同计）的路径。
+    pub differing: Vec<String>,
+    pub onlyLocal: Vec<String>,
+    pub onlyRemote: Vec<String>,
+    /// 已算出的两端摘要（同大小文件）。
+    pub localSha: std::collections::HashMap<String, String>,
+    pub remoteSha: std::collections::HashMap<String, String>,
+}
+
+impl Compared {
+    fn summary(&self) -> SyncDifferences {
+        let mut samples: Vec<String> = Vec::new();
+        for rel in self.differing.iter().chain(&self.onlyRemote).chain(&self.onlyLocal) {
+            if samples.len() >= 20 {
+                break;
+            }
+            samples.push(rel.clone());
+        }
+        SyncDifferences {
+            onlyLocal: self.onlyLocal.len() as u32,
+            onlyRemote: self.onlyRemote.len() as u32,
+            differing: self.differing.len() as u32,
+            samples,
+            localDirty: SyncDirtyOverlap::default(),
+            remoteDirty: SyncDirtyOverlap::default(),
+        }
+    }
+}
+
+/// 比对两端：大小不同即不同，同大小的（至多 `hashCompareMax` 个）比摘要，超出的保守按不同计。
+pub(crate) async fn compareSides(
     hub: &RemoteHub,
-    request: &SyncPreflightRequest,
+    hostId: &str,
+    remotePath: &str,
     remote: &std::collections::HashMap<String, super::model::Entry>,
     local: &std::collections::HashMap<String, super::model::Entry>,
     localDir: &Path,
-) -> Result<(SyncDifferences, HashSet<String>), RemoteError> {
-    let mut diff = SyncDifferences { onlyLocal: 0, onlyRemote: 0, differing: 0, samples: Vec::new(), localDirty: SyncDirtyOverlap::default(), remoteDirty: SyncDirtyOverlap::default() };
-    let mut differingPaths = HashSet::new();
-    let sample = |rel: &str, diff: &mut SyncDifferences| {
-        if diff.samples.len() < 20 {
-            diff.samples.push(rel.to_owned());
-        }
-    };
+) -> Result<Compared, RemoteError> {
+    let mut out = Compared::default();
     let mut sameSize = Vec::new();
     for (rel, r) in remote {
         match local.get(rel) {
-            None => {
-                diff.onlyRemote += 1;
-                sample(rel, &mut diff);
-            }
-            Some(l) if l.kind != r.kind || l.size != r.size => {
-                diff.differing += 1;
-                differingPaths.insert(rel.clone());
-                sample(rel, &mut diff);
-            }
+            None => out.onlyRemote.push(rel.clone()),
+            Some(l) if l.kind != r.kind || l.size != r.size => out.differing.push(rel.clone()),
             Some(_) => sameSize.push(rel.clone()),
         }
     }
-    for rel in local.keys().filter(|k| !remote.contains_key(*k)) {
-        diff.onlyLocal += 1;
-        sample(rel, &mut diff);
-    }
+    out.onlyLocal = local.keys().filter(|k| !remote.contains_key(*k)).cloned().collect();
+    sameSize.sort();
     let (check, rest) = sameSize.split_at(sameSize.len().min(hashCompareMax));
-    diff.differing += rest.len() as u32;
-    differingPaths.extend(rest.iter().cloned());
+    out.differing.extend(rest.iter().cloned());
     let files: Vec<String> = check.iter().filter(|r| remote[*r].kind == EntryKind::File).cloned().collect();
-    let hashes = hashPaths(hub, &request.hostId, &request.remotePath, &files).await?;
+    out.remoteSha = hashPaths(hub, hostId, remotePath, &files).await?;
     for rel in check {
         let l = &local[rel];
-        let equal = match remote[rel].kind {
-            EntryKind::Link => l.linkTarget == remote[rel].linkTarget,
-            _ => hashEntry(localDir, rel, l).is_some_and(|h| hashes.get(rel) == Some(&h)),
+        let (lSha, rSha) = match remote[rel].kind {
+            EntryKind::Link => {
+                let sha = |e: &super::model::Entry| e.linkTarget.as_deref().map(|t| super::localScan::sha256Bytes(format!("link:{t}").as_bytes()));
+                (sha(l), sha(&remote[rel]))
+            }
+            EntryKind::File => (hashEntry(localDir, rel, l), out.remoteSha.get(rel).cloned()),
         };
-        if !equal {
-            diff.differing += 1;
-            differingPaths.insert(rel.clone());
-            sample(rel, &mut diff);
+        if let Some(sha) = &lSha {
+            out.localSha.insert(rel.clone(), sha.clone());
+        }
+        match (lSha, rSha) {
+            (Some(a), Some(b)) if a == b => out.same.push((rel.clone(), a)),
+            _ => out.differing.push(rel.clone()),
         }
     }
-    Ok((diff, differingPaths))
+    for list in [&mut out.differing, &mut out.onlyLocal, &mut out.onlyRemote] {
+        list.sort();
+    }
+    Ok(out)
 }
 
 fn relationOf(local: &SidePreflight, remote: &SidePreflight, diff: Option<&SyncDifferences>) -> SyncRelation {

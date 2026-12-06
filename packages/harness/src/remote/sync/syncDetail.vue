@@ -38,8 +38,14 @@
           <p class="paneHint">远端改动了可执行配置或 Agent 指令文件；确认前本机构建和 Agent 会提示风险。</p>
           <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.reviews.length" @click="approve({ all: true })">全部确认</button>
         </div>
-        <ul v-if="pending?.reviews.length" class="rows">
-          <li v-for="item in pending.reviews" :key="item.relPath" class="rowBlock">
+        <template v-if="pending?.reviews.length">
+        <template v-for="group in reviewGroups" :key="group.key">
+        <div v-if="group.title" class="groupHead">
+          <span class="groupTitle" :title="group.hint">{{ group.title }} · {{ group.items.length }}</span>
+          <button v-if="reviewGroups.length > 1" type="button" class="chip" :disabled="Boolean(busy)" @click="approve({ relPaths: group.items.map(item => item.relPath) })">确认这 {{ group.items.length }} 项</button>
+        </div>
+        <ul class="rows">
+          <li v-for="item in group.items" :key="item.relPath" class="rowBlock">
             <div class="rowMain">
               <button type="button" class="rowToggle" @click="toggleDiff('review', item.relPath)">
                 <span class="kindTag" :data-kind="item.kind">{{ item.category === "exec" ? "可执行配置" : "Agent 指令" }}</span>
@@ -52,6 +58,8 @@
             <p v-else-if="openKey === `review:${item.relPath}` && diffBusy" class="paneHint">读取对比…</p>
           </li>
         </ul>
+        </template>
+        </template>
         <p v-else class="empty">没有待审的改动。</p>
       </section>
 
@@ -203,6 +211,18 @@ async function pushBack() {
   void load();
 }
 
+// 远端是 git 仓库时按「远端已提交 / 未提交」分组，可以一组一次确认（已提交且本机 git 已取到的不会进待审）
+const reviewGroups = computed(() => {
+  const list = pending.value?.reviews ?? [];
+  const head = pending.value?.remoteHead;
+  if (!head || !list.some(item => item.committed !== undefined)) return [{ key: "all", title: "", hint: "", items: list }];
+  const at = `${head.branch ?? "分离 HEAD"}@${head.commit.slice(0, 7)}`;
+  return [
+    { key: "committed", title: `远端已提交（${at}）`, hint: "内容是远端这个提交里的版本，本机 git 还没有从 origin 等取到它", items: list.filter(item => item.committed) },
+    { key: "uncommitted", title: "远端未提交的改动", hint: "远端工作区里还没提交的改动", items: list.filter(item => !item.committed) },
+  ].filter(group => group.items.length);
+});
+
 async function approve(request: { relPaths?: string[]; all?: boolean }) {
   const result = await run("approve", () => approveReview(bindingId.value, request), "确认失败");
   if (result) { store.apply(result); await load(); }
@@ -266,6 +286,16 @@ async function restore(batchId: string) {
 .notice { @include noticeBox("Warning"); margin: 0; }
 
 .rows { display: flex; flex-direction: column; gap: var(--uiSpace2); margin: 0; padding: 0; list-style: none; }
+
+.groupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+
+  .groupTitle { color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-weight: 600; }
+}
 .rowBlock { display: flex; flex-direction: column; gap: var(--uiSpace4); padding: var(--uiSpace4) 0; }
 
 .rowMain,

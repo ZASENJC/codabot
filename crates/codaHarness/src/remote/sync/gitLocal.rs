@@ -229,3 +229,124 @@ pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
 fn detach(root: &Path, commit: &str) -> bool {
     run(root, &["update-ref", "--no-deref", "-m", followReason, "HEAD", commit]) && run(root, &["reset", "-q"])
 }
+
+// ---- 按 git 对齐与信任门用的批量查询（只读：不改引用、暂存区与工作区） ----
+
+/// 运行 git 并把 `input` 写入标准输入（另起线程写，避免输出塞满管道时互相等待），返回标准输出；失败为 `None`。
+pub(crate) fn piped(root: &Path, args: &[&str], input: Vec<u8>) -> Option<Vec<u8>> {
+    let mut child = git(root).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = stdin.write_all(&input);
+    });
+    let out = child.wait_with_output().ok();
+    let _ = writer.join();
+    out.filter(|o| o.status.success()).map(|o| o.stdout)
+}
+
+/// 已跟踪文件的一项：`git ls-tree` 的模式与对象名。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TreeItem {
+    pub mode: u32,
+    pub oid: String,
+}
+
+impl TreeItem {
+    pub(crate) fn isLink(&self) -> bool {
+        self.mode == 0o120000
+    }
+}
+
+/// 解析 `git ls-tree -r -z`：`<模式> <类型> <对象>\t<路径>`，只取文件与符号链接（子模块等跳过）。
+pub(crate) fn parseLsTree(raw: &[u8]) -> std::collections::HashMap<String, TreeItem> {
+    let mut out = std::collections::HashMap::new();
+    for record in raw.split(|b| *b == 0) {
+        let Some(tab) = record.iter().position(|b| *b == b'\t') else { continue };
+        let (Ok(head), Ok(path)) = (std::str::from_utf8(&record[..tab]), std::str::from_utf8(&record[tab + 1..])) else { continue };
+        let mut parts = head.split(' ');
+        let (Some(mode), Some(kind), Some(oid)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Ok(mode) = u32::from_str_radix(mode, 8) else { continue };
+        if kind == "blob" && !path.is_empty() {
+            out.insert(path.to_owned(), TreeItem { mode, oid: oid.to_owned() });
+        }
+    }
+    out
+}
+
+/// 某提交里同步根之下的全部已跟踪文件（同步根须是工作树根目录）。
+pub(crate) fn lsTree(root: &Path, commit: &str) -> Option<std::collections::HashMap<String, TreeItem>> {
+    let out = git(root).args(["ls-tree", "-r", "-z", "--full-tree", commit]).output().ok()?;
+    out.status.success().then(|| parseLsTree(&out.stdout))
+}
+
+/// 工作区（含已删除）相对某提交有改动的已跟踪路径；未跟踪文件不在其中。按 git 的规则比较（换行转换等过滤器生效）。
+pub(crate) fn changedSince(root: &Path, commit: &str) -> Option<std::collections::HashSet<String>> {
+    let out = git(root).args(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", commit, "--"]).output().ok()?;
+    out.status.success().then(|| out.stdout.split(|b| *b == 0).filter_map(|p| std::str::from_utf8(p).ok()).filter(|p| !p.is_empty()).map(str::to_owned).collect())
+}
+
+/// 批量读出对象内容（`git cat-file --batch`）；超过 `maxEach` 字节或读不到的对象不返回。
+pub(crate) fn catBlobs(root: &Path, oids: &[String], maxEach: u64) -> std::collections::HashMap<String, Vec<u8>> {
+    let mut out = std::collections::HashMap::new();
+    let wanted: Vec<&String> = oids.iter().filter(|o| o.len() >= 40 && o.bytes().all(|b| b.is_ascii_hexdigit())).collect();
+    if wanted.is_empty() {
+        return out;
+    }
+    let input: Vec<u8> = wanted.iter().flat_map(|o| format!("{o}\n").into_bytes()).collect();
+    let Some(raw) = piped(root, &["cat-file", "--batch"], input) else { return out };
+    let mut rest = raw.as_slice();
+    for oid in wanted {
+        let Some(nl) = rest.iter().position(|b| *b == b'\n') else { break };
+        let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
+        rest = &rest[nl + 1..];
+        let mut parts = header.split(' ');
+        let (Some(name), Some(_kind), Some(size)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Ok(size) = size.parse::<usize>() else { continue };
+        if rest.len() < size + 1 {
+            break;
+        }
+        if name == oid && size as u64 <= maxEach {
+            out.insert(oid.clone(), rest[..size].to_vec());
+        }
+        rest = &rest[size + 1..];
+    }
+    out
+}
+
+/// 本机文件内容的 git 对象名（`git hash-object --no-filters`，不写入对象库；同步根不是仓库时也能用，按 SHA-1 计）。
+pub(crate) fn hashObjects(root: &Path, rels: &[String]) -> std::collections::HashMap<String, String> {
+    let rels: Vec<&String> = rels.iter().filter(|r| !r.contains('\n') && !r.is_empty()).collect();
+    if rels.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let input: Vec<u8> = rels.iter().flat_map(|r| format!("{r}\n").into_bytes()).collect();
+    let Some(raw) = piped(root, &["hash-object", "--no-filters", "--stdin-paths"], input) else { return std::collections::HashMap::new() };
+    let text = String::from_utf8_lossy(&raw);
+    let oids: Vec<&str> = text.lines().collect();
+    if oids.len() != rels.len() {
+        return std::collections::HashMap::new();
+    }
+    rels.into_iter().cloned().zip(oids.into_iter().map(str::to_owned)).collect()
+}
+
+/// 本机引用的提交（`refs/heads`、`refs/remotes`，按提交时间从新到旧，最多 `limit` 个），供远端判断两端是否同源。
+pub(crate) fn refTips(root: &Path, limit: usize) -> Vec<(String, String)> {
+    let Some(text) = output(root, &["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]) else { return Vec::new() };
+    text.lines().filter_map(|l| l.split_once(' ')).map(|(r, o)| (r.to_owned(), o.to_owned())).filter(|(_, o)| o.bytes().all(|b| b.is_ascii_hexdigit())).take(limit).collect()
+}
+
+/// `<提交>:<路径>` 对应的对象名（`git cat-file --batch-check`），不存在为 `None`；与 `specs` 一一对应。
+pub(crate) fn objectNames(root: &Path, specs: &[String]) -> Vec<Option<String>> {
+    if specs.is_empty() || specs.iter().any(|s| s.contains('\n')) {
+        return vec![None; specs.len()];
+    }
+    let input: Vec<u8> = specs.iter().flat_map(|s| format!("{s}\n").into_bytes()).collect();
+    let Some(raw) = piped(root, &["cat-file", "--batch-check=%(objectname) %(objecttype)"], input) else { return vec![None; specs.len()] };
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines = text.lines();
+    specs
+        .iter()
+        .map(|_| lines.next().and_then(|l| l.split_once(' ')).filter(|(_, kind)| *kind == "blob").map(|(oid, _)| oid.to_owned()))
+        .collect()
+}

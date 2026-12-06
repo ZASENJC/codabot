@@ -337,6 +337,9 @@ pub enum SyncInitial {
     Local,
     /// 双向合并：只有一端有的补到另一端，两端不同的进入冲突列表。
     Merge,
+    /// 按 git 对齐（远端同步目录是 git 工作树时的默认）：按两端 git 判断哪一端较新，本机的旧版本直接更新为远端版本，
+    /// 只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端。
+    Git,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -766,6 +769,42 @@ pub struct SyncDifferences {
     pub remoteDirty: SyncDirtyOverlap,
 }
 
+/// 按 git 对齐的预计结果（预检时算出；开启时按当时的两端重新判定）。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGitAlign {
+    /// 本机是 git 仓库时的 `HEAD`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localHead: Option<GitHead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteHead: Option<GitHead>,
+    /// 对齐后本机 git 跟到远端提交（本机 `HEAD` 是远端 `HEAD` 的祖先且不同）。
+    pub follow: bool,
+    /// 本机 git 有远端没有的提交（或两端分叉）：本机 git 不跟随，这些提交改过的文件可能列为冲突。
+    pub localAhead: bool,
+    /// 两端一致的文件数。
+    pub same: u32,
+    /// 从远端更新：本机缺少或是远端历史里的旧版本。
+    pub pull: u32,
+    /// 远端已删除、本机仍是远端历史里的旧版本：删除本机文件（先进回收目录）。
+    pub delete: u32,
+    /// 只有本机改了（或只在本机）：保留本机版本，列入「待推回」。
+    pub keep: u32,
+    /// 两端都改了：先尝试三方自动合并，合并不了进入冲突列表（本机保留本机版本）。
+    pub conflict: u32,
+    pub samples: SyncGitAlignSamples,
+}
+
+/// 各类的样本路径（每类最多 6 条）。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGitAlignSamples {
+    pub pull: Vec<String>,
+    pub delete: Vec<String>,
+    pub keep: Vec<String>,
+    pub conflict: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncDirtyOverlap {
@@ -782,8 +821,11 @@ pub struct SyncPreflight {
     pub relation: SyncRelation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub differences: Option<SyncDifferences>,
-    /// 两端非空且有差异：必须三选一（`SyncInitial`）。
+    /// 两端非空且有差异、又不能按 git 对齐：必须三选一（`SyncInitial`）。
     pub needsChoice: bool,
+    /// 远端是 git 工作树（本机不是 git 仓库，或与远端同源）：开启时按 git 对齐，这里是预计结果。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitAlign: Option<SyncGitAlign>,
     /// 目录已被另一个 Coda App 的同步绑定占用（App 名）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lockedBy: Option<String>,
@@ -832,6 +874,9 @@ pub struct SyncReviewItem {
     pub category: SyncReviewCategory,
     pub kind: SyncChangeKind,
     pub at: i64,
+    /// 远端是否已提交这份内容（远端工作区与 `HEAD` 一致且仍是落地时的内容）；只在列出待审时查，查不到时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed: Option<bool>,
 }
 
 /// 待推回（本机改动）与待审（远端改动命中信任门清单）。
@@ -841,6 +886,9 @@ pub struct SyncPending {
     pub pushes: Vec<SyncChange>,
     pub reviews: Vec<SyncReviewItem>,
     pub truncated: bool,
+    /// 远端当前 `HEAD`（待审项按「已提交 / 未提交」分组时给出）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteHead: Option<GitHead>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
