@@ -402,8 +402,8 @@ defineExpose({
 
           &[data-tone="synced"] { background: var(--uiSuccessIcon); }
           &[data-tone="transferring"] { background: var(--uiInfoIcon); }
-          &[data-tone="attention"] { background: #d0a215; }
-          &[data-tone="paused"] { background: #da702c; }
+          &[data-tone="attention"] { background: var(--uiWarningIcon); }
+          &[data-tone="paused"] { background: var(--uiTextSecondary); }
           &[data-tone="error"] { background: var(--uiDangerIcon); }
         }
       }

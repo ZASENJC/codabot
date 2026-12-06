@@ -55,12 +55,12 @@
         </svg>
         <svg viewBox="0 0 84 62" fill="none" class="miniPoster">
           <rect width="84" height="62" rx="6" class="posterInkBg" />
-          <path d="M14 48 H70" stroke="#FAF9F5" stroke-width="2" />
+          <path d="M14 48 H70" stroke="#F4F6F8" stroke-width="2" />
           <path d="M24 44 L42 18 L60 44 Z" fill="var(--uiBrand)" />
-          <rect x="24" y="14" width="8" height="8" rx="1.5" fill="#FAF9F5" />
+          <rect x="24" y="14" width="8" height="8" rx="1.5" fill="#F4F6F8" />
         </svg>
         <svg viewBox="0 0 84 62" fill="none" class="miniPoster">
-          <rect width="84" height="62" rx="6" class="posterWarmBg" />
+          <rect width="84" height="62" rx="6" class="posterTintBg" />
           <rect x="16" y="14" width="22" height="34" rx="2" fill="var(--uiTextPrimary)" />
           <rect x="44" y="14" width="24" height="14" rx="2" fill="var(--uiBrand)" />
           <path d="M44 36 H68 M44 43 H60" stroke="var(--uiTextSecondary)" stroke-width="2" stroke-linecap="round" />
@@ -403,8 +403,8 @@ defineProps<{
       }
 
       .posterLightBg { fill: var(--uiBgSurface); }
-      .posterInkBg { fill: #191816; }
-      .posterWarmBg { fill: var(--uiFillSubtle); }
+      .posterInkBg { fill: #14171D; }
+      .posterTintBg { fill: var(--uiFillSubtle); }
     }
 
     .miniDockRow {

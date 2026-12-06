@@ -605,24 +605,24 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
-// Ember 活跃度热力图：深色煤火底面使 Token 消耗越高、亮度越炽热，深浅主题一致呈现 Ember 渐亮色阶。
+// 活跃度热力图：深浅主题都是一块石墨深色卡，Token 消耗越高格子越亮，色阶取 Coda Blue 950 → 800 → 600 → 300（§2，v3.0 W4 由暖色 Ember 色板换来）。
 .tokenUsageActivity {
-  --emberCardBg: #151413;
-  --emberCardRim: inset 0 0 0 1px rgba(255, 252, 240, 0.08), inset 0 0.5px 0 rgba(255, 252, 240, 0.11);
-  --emberTextPrimary: #F1EFE8;
-  --emberTextMonth: #CECDC3;
-  --emberTextMuted: #8C8A83;
-  --emberLevel0: #22201E;
-  --emberLevel0Rim: inset 0 0 0 0.75px rgba(255, 252, 240, 0.05);
-  --emberLevel1: #431A15;
-  --emberLevel1Rim: inset 0 0 0 0.75px rgba(255, 165, 130, 0.09);
-  --emberLevel2: #7E291D;
-  --emberLevel2Rim: inset 0 0 0 0.75px rgba(255, 165, 130, 0.14);
-  --emberLevel3: #C44F2D;
-  --emberLevel3Rim: inset 0 0 0 0.75px rgba(255, 200, 160, 0.2);
-  --emberLevel4: #F7AD7D;
-  --emberLevel4Rim: inset 0 0 0 0.75px rgba(255, 242, 226, 0.44);
-  --emberLevel4Glow: 0 0 6px rgba(247, 173, 125, 0.3);
+  --heatCardBg: #17181C;
+  --heatCardRim: inset 0 0 0 1px rgba(231, 233, 238, 0.08), inset 0 0.5px 0 rgba(231, 233, 238, 0.11);
+  --heatTextPrimary: #E7E9EE;
+  --heatTextMonth: #C3C7CF;
+  --heatTextMuted: #8C919A;
+  --heatLevel0: #24262B;
+  --heatLevel0Rim: inset 0 0 0 0.75px rgba(231, 233, 238, 0.05);
+  --heatLevel1: #132643;
+  --heatLevel1Rim: inset 0 0 0 0.75px rgba(134, 197, 250, 0.1);
+  --heatLevel2: #20538D;
+  --heatLevel2Rim: inset 0 0 0 0.75px rgba(134, 197, 250, 0.16);
+  --heatLevel3: #2F8ADC;
+  --heatLevel3Rim: inset 0 0 0 0.75px rgba(167, 213, 254, 0.24);
+  --heatLevel4: #A7D5FE;
+  --heatLevel4Rim: inset 0 0 0 0.75px rgba(240, 248, 255, 0.44);
+  --heatLevel4Glow: 0 0 6px rgba(134, 197, 250, 0.34);
   --cellGap: 2px;
   --cellRadius: 2.5px;
 
@@ -635,8 +635,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   padding: var(--uiSpace16) var(--uiSpace16) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--emberCardBg);
-  box-shadow: var(--emberCardRim);
+  background: var(--heatCardBg);
+  box-shadow: var(--heatCardRim);
   -webkit-user-select: none;
   user-select: none;
 
@@ -648,7 +648,7 @@ onBeforeUnmount(() => {
     min-width: 0;
 
     .activityTitle {
-      color: var(--emberTextPrimary);
+      color: var(--heatTextPrimary);
       font-size: var(--uiFontTitleSm);
       font-weight: 600;
       line-height: var(--uiLineTitleSm);
@@ -658,13 +658,13 @@ onBeforeUnmount(() => {
       overflow-wrap: anywhere;
 
       .titleCount {
-        color: #FFF8F1;
+        color: #F5F7FA;
       }
     }
 
     .activityMeta {
       flex-shrink: 0;
-      color: var(--emberTextMuted);
+      color: var(--heatTextMuted);
       font-size: var(--uiFontLabel);
       font-weight: 400;
       line-height: var(--uiLineLabel);
@@ -701,7 +701,7 @@ onBeforeUnmount(() => {
       justify-self: start;
       min-width: 0;
       padding-bottom: var(--uiSpace4);
-      color: var(--emberTextMonth);
+      color: var(--heatTextMonth);
       font-size: var(--uiFontCaption);
       font-weight: 500;
       line-height: 1.2;
@@ -716,7 +716,7 @@ onBeforeUnmount(() => {
       align-items: center;
       height: 0;
       padding-right: var(--uiSpace4);
-      color: var(--emberTextMuted);
+      color: var(--heatTextMuted);
       font-size: var(--uiFontCaption);
       font-weight: 400;
       line-height: 1;
@@ -734,8 +734,8 @@ onBeforeUnmount(() => {
       padding: 0;
       border: 0;
       border-radius: var(--cellRadius);
-      background: var(--emberLevel0);
-      box-shadow: var(--emberLevel0Rim);
+      background: var(--heatLevel0);
+      box-shadow: var(--heatLevel0Rim);
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseOutExpo),
@@ -743,23 +743,23 @@ onBeforeUnmount(() => {
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &[data-level="1"] {
-        background: var(--emberLevel1);
-        box-shadow: var(--emberLevel1Rim);
+        background: var(--heatLevel1);
+        box-shadow: var(--heatLevel1Rim);
       }
 
       &[data-level="2"] {
-        background: var(--emberLevel2);
-        box-shadow: var(--emberLevel2Rim);
+        background: var(--heatLevel2);
+        box-shadow: var(--heatLevel2Rim);
       }
 
       &[data-level="3"] {
-        background: var(--emberLevel3);
-        box-shadow: var(--emberLevel3Rim);
+        background: var(--heatLevel3);
+        box-shadow: var(--heatLevel3Rim);
       }
 
       &[data-level="4"] {
-        background: var(--emberLevel4);
-        box-shadow: var(--emberLevel4Rim), var(--emberLevel4Glow);
+        background: var(--heatLevel4);
+        box-shadow: var(--heatLevel4Rim), var(--heatLevel4Glow);
       }
 
       &.isFuture {
@@ -774,7 +774,7 @@ onBeforeUnmount(() => {
         z-index: 2;
         outline: 0;
         transform: scale(1.24);
-        box-shadow: 0 0 0 1.5px rgba(247, 173, 125, 0.78), 0 0 8px rgba(247, 173, 125, 0.35);
+        box-shadow: 0 0 0 1.5px rgba(134, 197, 250, 0.78), 0 0 8px rgba(134, 197, 250, 0.35);
       }
     }
   }
@@ -799,12 +799,12 @@ onBeforeUnmount(() => {
       display: inline-flex;
       align-items: center;
       gap: var(--uiSpace8);
-      color: var(--emberTextMuted);
+      color: var(--heatTextMuted);
       font-size: var(--uiFontCaption);
       line-height: var(--uiLineCaption);
 
       &.isError {
-        color: #F89A8A;
+        color: #FEABA0;
       }
 
       .retryBtn {
@@ -812,7 +812,7 @@ onBeforeUnmount(() => {
         border: 0;
         border-radius: var(--uiRadiusSm);
         background: transparent;
-        color: #F7AD7D;
+        color: #86C5FA;
         font: inherit;
         font-weight: 500;
         cursor: pointer;
@@ -823,7 +823,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: 0;
-          background: rgba(247, 173, 125, 0.16);
+          background: rgba(134, 197, 250, 0.16);
         }
       }
     }
@@ -836,7 +836,7 @@ onBeforeUnmount(() => {
 
       .legendText {
         padding: 0 2px;
-        color: var(--emberTextMuted);
+        color: var(--heatTextMuted);
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
       }
@@ -846,27 +846,27 @@ onBeforeUnmount(() => {
         width: 10px;
         height: 10px;
         border-radius: 2.5px;
-        background: var(--emberLevel0);
-        box-shadow: var(--emberLevel0Rim);
+        background: var(--heatLevel0);
+        box-shadow: var(--heatLevel0Rim);
 
         &[data-level="1"] {
-          background: var(--emberLevel1);
-          box-shadow: var(--emberLevel1Rim);
+          background: var(--heatLevel1);
+          box-shadow: var(--heatLevel1Rim);
         }
 
         &[data-level="2"] {
-          background: var(--emberLevel2);
-          box-shadow: var(--emberLevel2Rim);
+          background: var(--heatLevel2);
+          box-shadow: var(--heatLevel2Rim);
         }
 
         &[data-level="3"] {
-          background: var(--emberLevel3);
-          box-shadow: var(--emberLevel3Rim);
+          background: var(--heatLevel3);
+          box-shadow: var(--heatLevel3Rim);
         }
 
         &[data-level="4"] {
-          background: var(--emberLevel4);
-          box-shadow: var(--emberLevel4Rim), var(--emberLevel4Glow);
+          background: var(--heatLevel4);
+          box-shadow: var(--heatLevel4Rim), var(--heatLevel4Glow);
         }
       }
     }
@@ -883,9 +883,10 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(html.dark) .tokenUsageActivity {
-  --emberCardBg: #141312;
-  --emberCardRim: inset 0 0 0 1px rgba(255, 252, 240, 0.065), inset 0 0.5px 0 rgba(255, 252, 240, 0.09);
+// 深色主题下卡片比面板（#17181C）再暗一阶，仍能分出层次。
+html.dark .tokenUsageActivity {
+  --heatCardBg: #111216;
+  --heatCardRim: inset 0 0 0 1px rgba(231, 233, 238, 0.065), inset 0 0.5px 0 rgba(231, 233, 238, 0.09);
 }
 
 .activityTooltip {
@@ -897,9 +898,9 @@ onBeforeUnmount(() => {
   max-width: min(260px, calc(100vw - 24px));
   padding: var(--uiSpace6) var(--uiSpace10);
   border-radius: var(--uiRadiusSm);
-  background: #201E1D;
-  box-shadow: inset 0 0 0 1px rgba(255, 252, 240, 0.1), var(--uiShadowFloat);
-  color: #F1EFE8;
+  background: #1F2125;
+  box-shadow: inset 0 0 0 1px rgba(231, 233, 238, 0.1), var(--uiShadowFloat);
+  color: #E7E9EE;
   font-family: var(--uiFontSans);
   pointer-events: none;
   white-space: nowrap;
@@ -917,14 +918,14 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     gap: var(--uiSpace4);
-    color: #9F9D96;
+    color: #9A9FA8;
     font-size: var(--uiFontCaption);
     line-height: var(--uiLineCaption);
     font-variant-numeric: tabular-nums;
   }
 
   .tooltipBreakdown {
-    color: #D9A17E;
+    color: #A7D5FE;
     font-size: var(--uiFontCaption);
     line-height: var(--uiLineCaption);
     font-variant-numeric: tabular-nums;
