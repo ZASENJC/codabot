@@ -11,7 +11,7 @@
 
 - **冷中性去黄（D57）**：中性色改为 OKLCH 色相 264°、彩度 ≤ 0.016：浅色画布 `#F4F6F8`、表面与浮层纯白；深色三阶石墨 `#0D0E11` → `#17181C` → `#1F2125`（对话框内叠加层 `#282A2F`），深色正文 `#E7E9EE`（对画布 15.89）。微暖纸白、Flexoki Black 与 `rgba(25,24,22,…)` 暖填充全部退役。
 - **Coda Blue 与墨色强调（D58、D69）**：品牌色由油墨红换为 OKLCH 245° 十一阶淡蓝 Coda Blue；本色 400 `#86C5FA` 作两模式点火填充，配深蓝字 `#0B233B`（8.64）；浅色图形 `#2F8ADC`、浅色文字 `#246EB7`，深色图形与文字 `#86C5FA`；新增 `--uiBrandContainer` / `--uiOnBrandContainer`。信息色并入 Coda Blue，红色只代表危险。新增墨色强调 `--uiAccent` / `--uiOnAccent`，接管开关、复选、单选、滑块、进度、标签页指示条与菜单对勾；开关形制保持现状，只换开启色。
-- **辉光（D59、D66）**：以 Harness 输入浮岛光云为起点统一为 G0 静 / G1 点火微光 / G2 光云 / G3 绽放与思考光点；光云改为三轴独立漂移、5s 呼吸并随吸气鼓起、强弱 500ms 渐变，AI 回复中满档外扩为最亮状态；入场改为沿圆角轮廓绕行的连续光彗，光云已亮时不熄灭；新增 `--uiGlow*` token（§2.7、§9.4）。
+- **辉光（D59、D66）**：以 Harness 输入浮岛光云为起点统一为 G0 静 / G1 点火微光 / G2 光云 / G3 绽放与思考光点；光云改为三轴独立漂移、5s 呼吸并随吸气鼓起、强弱 500ms 渐变，AI 回复中满档外扩为最亮状态；入场是一团藏在卡片下、沿卡片内侧绕行的柔光，只露出映在背景上的外圈光晕，光云已亮时不熄灭；新增 `--uiGlow*` token（§2.7、§9.4）。
 - **色调代替阴影（D60）**：移除 `--uiSurfaceRim`、`--uiGlassRim`、`--uiShadowNode`、`--uiBrandRim`、`--uiInputFocusShadow`（保留一个版本的空值别名）；阴影只剩 `--uiShadowFloat`、`--uiShadowModal` 与滑钮 `--uiShadowKnob`，深色浮层带 `1px` 7% 白细边 `--uiHairline`；`--uiShadowMenu` 并入 Float，`--uiShadowDialog` 更名 Modal。
 - **圆角梯度与按下质感（D61、D68）**：控件 12 / 卡片 16 / 浮层 24 / 对话框 28（新增 `--uiRadiusXl`、`--uiRadiusXs`），按下、选中与展开都不改圆角；按下 90ms 下沉 `0.5px`、缩放 0.96–0.98 并叠 12% 内容色，松开走 Press 弹簧回弹。
 - **字体与尺寸（D62）**：标题启用 Google Sans Flex 的 ROND 圆润轴（展示 50 / 页面标题 40 / 对话框标题 30 / 卡片标题 20），正文 15/24、控件 14/20（新增 `--uiFontControl`），标题阶梯上调为 15 / 18 / 24 / 36，等宽改 Google Sans Code 13/20；默认控件 36（新增 `--uiControl*`），菜单行左右内边距 12。
@@ -22,6 +22,10 @@
 - **分波落地**：W1（token 换值、兼容别名与原生壳层色值同步）、W2（自有原语）、W3（辉光组件）与 W4（别名清理、暖色收拢、产品代码走查）已完成，详见 §17；实机浅深双模式验收见 §18。原语以外的产品组件保留 v2.0 的结构与尺寸，取值已对齐 v3.0（色值、圆角、字号、弹簧、焦点底板与选中语法）。
 - **W2 落地修订（2026-12-06）**：开关保持现有 `36 × 20` 形制只换墨色；`dense` 定为「各降一档」（默认 36 → 32、`small` 32 → 28），与 Harness 现有控件高度一致；Toast 的错误与警告保留淡底，普通 / 成功 / 信息走反色面；Tooltip 无阴影、默认延迟 400ms；新增 `--uiFocusPlate`、`--uiShadowPress` / `--uiShadowPressStrong`、`--uiKnobPressed`；点火按钮 G1 微光提前在 W2 落地。
 - **W3 落地修订（2026-12-06）**：Coda 输入条卡片底色是半透明填充，光云亮起时在光云之上垫一层不透明的同色底（macOS 玻璃下为 92% 菜单玻璃色），光只从卡片四周透出；Coda 对话区纵向改为 `overflow: clip visible`，让光从输入条底边向下透出。Science 输入浮岛外加一层 `inputHalo` 承载光云，亮起时卡片换 `uiGlassMenu` 并卸下 Float 阴影。G3 先接两处：Coda 任务规划全部完成（从清单图标放射）、模块首次下载完成（从该行开关处放射）。圆桌各席位的思考状态也改用思考光点；Harness 工具时间线的「运行中」小点不是思考态，保留 6px。
+- **辉光实机修订（2026-12-06）**：
+  - 深色模式光云过亮。深色光源由 400 `#86C5FA` 改为与浅色相同的 500 `#5AABF1`，光云三档透明度降到 36% / 20% / 7%（约为浅色的六成），`--uiGlowCometCore` 降到 50%。
+  - 入场光彗原先贴着轮廓外侧绕行，长条光在转角处随切线转向，过于显眼。现改为圆形柔光，藏在卡片实体层下、沿卡片内侧绕行，不随切线旋转，只有溢出卡片的外圈光晕映在背景上。
+  - `--uiGlowCometMid` / `--uiGlowCometSoft` 不再有使用方，已删除。
 
 ### v2.0（2026-12-02，定稿）
 
@@ -209,16 +213,14 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 2.7 辉光色（只有 Coda Blue，D59）
 
-光云不引入新色相：每档都是 Coda Blue 光源的透明度（浅色光源 500 `#5AABF1`，免得淡蓝在白底上看不见；深色光源 400 `#86C5FA`），等价于 `color-mix(in oklch, 光源 N%, transparent)`。浓度以 Harness `messageInput.vue` 光云的悬停值与绕转值为起点提高约六成；静息不单独定义色值，而是整层透明度乘 `--uiGlowRest`（0.84）。
+光云不引入新色相：每档都是 Coda Blue 光源的透明度，两种模式都用 500 `#5AABF1` 作光源（浅色下淡蓝不至于在白底上看不见，深色下不会像发光灯带），等价于 `color-mix(in oklch, 光源 N%, transparent)`。深色透明度约为浅色的六成，让光像映在暗处背景上的一层光晕。浓度以 Harness `messageInput.vue` 光云的悬停值与绕转值为起点提高约六成；静息不单独定义色值，而是整层透明度乘 `--uiGlowRest`（0.84）。
 
-| Token | 浅色（光源 `#5AABF1`） | 深色（光源 `#86C5FA`） | 用于 |
+| Token | 浅色（光源 `#5AABF1`） | 深色（光源 `#5AABF1`） | 用于 |
 |---|---|---|---|
-| `--uiGlowCore` | 60% | 72% | 光云核心（满档） |
-| `--uiGlowMid` | 34% | 42% | 光云中层、G1 第二层 |
-| `--uiGlowSoft` | 12% | 15% | 光云外缘 |
-| `--uiGlowCometCore` | 80% | 88% | 入场光彗核心、G1 主层、G3 绽放核心 |
-| `--uiGlowCometMid` | 42% | 50% | 光彗中层 |
-| `--uiGlowCometSoft` | 14% | 18% | 光彗外缘与余光 |
+| `--uiGlowCore` | 60% | 36% | 光云核心（满档）、入场光晕核心 |
+| `--uiGlowMid` | 34% | 20% | 光云中层、入场光晕中层、G1 第二层 |
+| `--uiGlowSoft` | 12% | 7% | 光云与入场光晕外缘 |
+| `--uiGlowCometCore` | 80% | 50% | G1 主层、G3 绽放核心 |
 
 ## 3. 节点色板、编号与跨产品身份色复用
 
@@ -480,14 +482,14 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.4 辉光与 AI 状态（D59、D66）
 
-辉光只表示「正在发生」。以 Coda Harness 输入浮岛原有光云（v2.0 `messageInput.vue` 的 `harnessGlowField`，W3 起由共享 `glowField` 取代）为起点改良：保留颜色、位置与呼吸节律，入场的对称双光团改为一颗光彗，每团光的漂移拆成三条独立周期，强弱切换改为渐变，吸气时光层微微鼓起。卡片边缘没有描边光环，背景也不铺渐变。
+辉光只表示「正在发生」。以 Coda Harness 输入浮岛原有光云（v2.0 `messageInput.vue` 的 `harnessGlowField`，W3 起由共享 `glowField` 取代）为起点改良：保留颜色、位置与呼吸节律，入场的对称双光团改为一团藏在卡片下绕行的柔光，每团光的漂移拆成三条独立周期，强弱切换改为渐变，吸气时光层微微鼓起。卡片边缘没有描边光环，背景也不铺渐变。
 
 | 级别 | 构成 | 参数 | 只用在 |
 |---|---|---|---|
 | **G0 静** | 无光 | — | 默认状态：所有卡片、菜单、列表、文字、静态图标 |
 | **G1 微光** | 点火按钮下方一层淡蓝柔光 | `--uiGlowG1`；按下收紧为 `--uiGlowG1Pressed`；进出走效果弹簧 | `brand` 按钮的悬停与键盘聚焦，底色不变 |
-| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起；入场光彗 `--uiGlowComet` | Harness 收起式浮岛常驻；Coda Bot 与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
-| **G3 绽放** | 从触发点放射的一团淡蓝光 | 径向渐变 光彗核心 → 中层 → 透明，`scale(0.2 → 2.4)` + 淡出，`--uiGlowBloom` 900ms，播放一次 | 一次性时刻：任务完成、模块首次启用 |
+| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起；入场光晕 `--uiGlowComet` | Harness 收起式浮岛常驻；Coda Bot 与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
+| **G3 绽放** | 从触发点放射的一团淡蓝光 | 径向渐变 `--uiGlowCometCore` → `--uiGlowMid` → `--uiGlowSoft` → 透明，`scale(0.2 → 2.4)` + 淡出，`--uiGlowBloom` 900ms，播放一次 | 一次性时刻：任务完成、模块首次启用 |
 | **思考光点** | `8px` Coda Blue 实心点（`--uiBrand`）+ `32px` 光云 | 与 G2 同一呼吸（5s，随机抖动，吸气时放大到 1.06）；文字扫光 `--uiDurationShimmer` | AI 思考中，取代 v2.0 的 6px 油墨红微脉冲 |
 
 **G2 光云参数**
@@ -497,14 +499,20 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 - **呼吸**：整层 `--uiGlowBreath` 5s 一次（约每分钟 12 次）：呼气 44% → 停顿 14% → 吸气 36% → 屏息 6%；吸气时以卡片底边为原点放大到 `1.015 × 1.10`。每次呼吸时长在 4.6–5.4s、谷值在 0.56–0.64 之间随机抖动，呼气时光不会淡到看不见。
 - **强弱**：静息整层透明度 `--uiGlowRest` 0.84；悬停与聚焦 500ms（`--uiGlowLevelDuration`，`--uiEaseStandard`）渐变到 1.0；**AI 回复中是最亮的状态**：1.0 并以底边为原点外扩到 `--uiGlowLiveSpread`（`scale(1.04, 1.35)`，700ms），同时发送键变为停止键。
 - **亮起与熄灭**：Coda Bot 与 Science 在 AI 回复开始时从底边中点 `scale(0.16, 0.55)` 向两侧铺开（`--uiGlowSpread` 900ms）；结束时 `--uiGlowFade` 900ms 缓慢淡出，像一次长呼气。光云亮起时浮岛卸下 Float 阴影，由光托起。
-- **入场光彗**：只在从其他一级入口切进来时播放一次。头部 `72 × 28`（亮点偏前），从左侧（导航轨方向）出发，沿浮岛真实圆角轮廓（外扩 2px）顺时针绕行，经过顶边与右侧落到底边中点；`--uiGlowComet` 1.4s，`--uiGlowCometEase`（先缓起、中段最快、长尾减速）。后跟十段余光：宽 91 → 154、高 29 → 40，每段晚 16ms 出发，透明度 0.64 → 0.06 递减，最快时相邻两段只相距约 34px，远小于每段宽度，拖尾连成一条不断开；`offset-rotate: auto` 让光沿切线拉长。落地时横向摊开到 1.7 倍并淡出，光云从落点向两侧铺开；**光云原本亮着时绕行期间不熄灭**，只在落地时鼓起一下（`1.05 × 1.3`）。
+- **入场光晕**：只在从其他一级入口切进来时播放一次，各项参数如下。
+  - **形状**：一团 `104 × 84` 的圆形柔光，渐变与光云相同（`--uiGlowCore / Mid / Soft`，停点 0 / 30 / 56 / 76%）。
+  - **路线**：藏在浮岛卡片实体层之下，从左侧（导航轨方向）出发，沿卡片**内侧**的圆角轮廓顺时针绕行，经过顶边与右侧，落到底边中点。轮廓内缩 `min(16px, 高度 × 25%)`，转角半径随之缩小。
+  - **不贴边**：光不随切线旋转（`offset-rotate: 0deg`）。卡片挡住光心，只有溢出卡片外的外圈光晕映在背景上，转角处不会出现贴边的光条。macOS 玻璃下卡片半透明，光心透过毛玻璃只剩一团模糊的微光。
+  - **节奏**：`--uiGlowComet` 1.4s，`--uiGlowCometEase`（先缓起、中段最快、长尾减速）。
+  - **余光**：后跟四团余光，每团晚 60ms 出发，尺寸逐次 +16 × +8，透明度 0.62 → 0.16 递减，彼此大幅重叠，连成一片拖影。
+  - **落地**：横向摊开到 1.7 倍并淡出，光云从落点向两侧铺开。**光云原本亮着时绕行期间不熄灭**，只在落地时鼓起一下（`1.05 × 1.3`）。
 
 **预算、性能与降级**
 
-- **预算**：每个视口最多一处光云；光彗只在切入时播放一次；G1 只给点火按钮；G3 不循环；光永远不是唯一的信息，必须同时有文字或图标状态。
-- **性能**：光云只动 `translate`、`scale`、`opacity`，光彗只动 `offset-distance`、`opacity` 与 `transform`，都不触发布局与重绘；不用 `filter: blur`。卡片实体层盖在光云之上，免去 `mask` 裁切。后台标签页、离屏与 `macLiveResizing` 时暂停。
-- **浅色与深色**：浅色光源 `#5AABF1`，静息核心约 32%，像打在纸上的天光；深色光源换成更亮的本色 `#86C5FA`，静息核心约 45%，像屏幕里的光。
-- **降级**：`prefers-reduced-motion` 下没有光彗，不漂移、不呼吸，光云直接静止在静息强度；不支持 `offset-path` 的 WebView 改为从底边铺开；`prefers-reduced-transparency` 与强制配色模式下关闭光云，浮岛回到 Float 阴影。
+- **预算**：每个视口最多一处光云；入场光晕只在切入时播放一次；G1 只给点火按钮；G3 不循环；光永远不是唯一的信息，必须同时有文字或图标状态。
+- **性能**：光云只动 `translate`、`scale`、`opacity`，入场光晕只动 `offset-distance`、`opacity` 与 `transform`，都不触发布局与重绘；不用 `filter: blur`。卡片实体层盖在光云之上，免去 `mask` 裁切。后台标签页、离屏与 `macLiveResizing` 时暂停。
+- **浅色与深色**：两种模式光源都是 500 `#5AABF1`。浅色静息核心约 32%，像打在纸上的天光；深色透明度约为浅色的六成（静息核心约 19%），像映在暗处背景上的一层光晕，不做成发光灯带。
+- **降级**：`prefers-reduced-motion` 下没有入场光晕，不漂移、不呼吸，光云直接静止在静息强度；不支持 `offset-path` 的 WebView 改为从底边铺开；`prefers-reduced-transparency` 与强制配色模式下关闭光云，浮岛回到 Float 阴影。
 
 **其他 AI 状态**
 
@@ -518,7 +526,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.6 减弱动效
 
-`prefers-reduced-motion: reduce` 时所有 `--uiDuration*`（含循环态、按下段与效果弹簧）与 `--uiGlow*` 时长置 `0`，取消位移、缩放、弹簧、光彗、漂移、呼吸与圆形揭开；JS 动画经 `reducedMotion()` 判断直接跳转终态。
+`prefers-reduced-motion: reduce` 时所有 `--uiDuration*`（含循环态、按下段与效果弹簧）与 `--uiGlow*` 时长置 `0`，取消位移、缩放、弹簧、入场光晕、漂移、呼吸与圆形揭开；JS 动画经 `reducedMotion()` 判断直接跳转终态。
 
 ## 10. 图标红线与四大产品品牌 Mark（D52）
 
@@ -683,7 +691,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | 对话与执行时间线 | 居中阅读列宽 `min(100%, 880px)`；连续工具调用收束为可展开执行时间线，左侧 `1.5px borderDefault` 竖轨串联步骤，尾部 `tabular-nums` 展示耗时与增删行数 |
 | 代码 Diff 块 | 容器 `bgNode`（零阴影），圆角 `md 16`，头部无多余横线仅用 `fillSubtle` 底板区隔，正文使用 §2.4 双模式 `--uiDiffAdd*` / `--uiDiffDel*` 与 `--uiFontMono`（`tabular-nums slashed-zero`） |
 | 终端输出块 | 底板采用 `--uiTerminalBg`（浅 `#F0F1F4` / 深 `#0D0E11`），圆角 `md 16`，最大高 `280px` 内部滚动，退出码 `0` 用 `successTint`、非零用 `dangerTint` |
-| 输入区 | 底部居中收起式悬浮浮岛：未聚焦且无草稿时收敛为紧凑单条胶囊（`max-width: 440px`、高 `42px`、圆角 `21px`），每次从其他页面切入 Harness 时播放 §9.4 入场光彗（W3 落地前仍为现有的 `--uiBrand` 双光弧对称绕转），底部与两侧常驻 G2 光云（顶部无光、无硬描线、无描边光环；静息 × 0.84，悬停与聚焦 500ms 渐变到满档，AI 回复中满档外扩为最亮状态），按 `5s` 平静呼吸节律明暗，右侧常驻 `ink` 发送/停止钮；点击、敲空格或有内容时以顺滑缓动展开至 `max-width: 660px`（圆角 `xl 28`）显露单行底栏（左下 `+` 功能弹层按钮［收纳添加附件 / `@` 引用上下文 / `/` 调用技能］紧邻模型选择框，窄宽度时模型框自动收敛为 `28px` 图标并在悬停/点击时浮层展开选模，始终保持单行不折行；右下依次为思考滑块［按模型显示］/上下文用量圆环/权限模式盾牌钮/语音钮/发送钮）且延续底部与两侧呼吸光云，输入区高度随文本自动伸缩并封顶 `164px` 内部滚动 |
+| 输入区 | 底部居中收起式悬浮浮岛：未聚焦且无草稿时收敛为紧凑单条胶囊（`max-width: 440px`、高 `42px`、圆角 `21px`），每次从其他页面切入 Harness 时播放 §9.4 入场光晕，底部与两侧常驻 G2 光云（顶部无光、无硬描线、无描边光环；静息 × 0.84，悬停与聚焦 500ms 渐变到满档，AI 回复中满档外扩为最亮状态），按 `5s` 平静呼吸节律明暗，右侧常驻 `ink` 发送/停止钮；点击、敲空格或有内容时以顺滑缓动展开至 `max-width: 660px`（圆角 `xl 28`）显露单行底栏（左下 `+` 功能弹层按钮［收纳添加附件 / `@` 引用上下文 / `/` 调用技能］紧邻模型选择框，窄宽度时模型框自动收敛为 `28px` 图标并在悬停/点击时浮层展开选模，始终保持单行不折行；右下依次为思考滑块［按模型显示］/上下文用量圆环/权限模式盾牌钮/语音钮/发送钮）且延续底部与两侧呼吸光云，输入区高度随文本自动伸缩并封顶 `164px` 内部滚动 |
 
 ### 11.12 Coda for Science 界面规范（D51，双模式）
 
@@ -765,7 +773,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 - **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem` / `dropdownSubmenu`、`tooltipHint`
 - **数据录入**：`textInput`、`numberInput`、`selectBox` / `selectGroup` / `selectOption`、`checkBox`、`toggleSwitch`、`rangeSlider`、`formField`
 - **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`（含归档动效 `archiveToast`）、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`spinnerIcon`、`loadingMask`、`disclosureSection`、`imagePreview`
-- **辉光（§9.4）**：`glowField`（G2 光云，含光彗入场；宿主负责层级与盖在光上的卡片实体层）、`thinkingOrb`（思考光点）、`glowBloom.ts` 的 `playGlowBloom(host, origin)`（G3 绽放），二者共用 `glowBreath.ts` 的呼吸节律与暂停逻辑
+- **辉光（§9.4）**：`glowField`（G2 光云，含入场光晕；宿主负责层级与盖在光上的卡片实体层）、`thinkingOrb`（思考光点）、`glowBloom.ts` 的 `playGlowBloom(host, origin)`（G3 绽放），二者共用 `glowBreath.ts` 的呼吸节律与暂停逻辑
 - **共用样式**：`_interaction.scss` 提供统一状态层 mixin（§12），只供原语内部 `@use`
 - **模块包取原语**：Harness、Science、Work 不直接依赖桌面前端，原语经宿主组件桥（`HarnessHost.components`、`ScienceHostComponents`、`WorkbenchHost.components`）传入，在模板里用 `<component :is>`；画布节点包拿不到宿主原语，转圈用 `@coda/nodes-scaffold/runtime` 导出的 `nodeSpinner`
 - **scoped 样式写祖先条件**：写成普通后代选择器 `html.dark .x`，不要写 `:global(html.dark) .x`——Vue 会把后者整条编译成 `html.dark`，规则落到根元素上
@@ -857,7 +865,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | **D56** | 左侧垂直居中竖向悬浮一级入口胶囊 | 将一级入口胶囊 `modeSwitch` 置为视口左侧垂直居中竖向单列玻璃胶囊（宽 44px、四大产品 Mark + 右侧提示 + Y 轴 `--uiSpringSnappy` 共享滑动高亮），直接悬浮在各全幅页面之上（不切整条左轨底板），页面内容按 `--modeSwitchRailOffset` 避让 |
 | **D57** | 冷中性去黄 | 中性色改 OKLCH 264°、C ≤ 0.016：浅 `#F4F6F8` / 白，深石墨 `#0D0E11` / `#17181C` / `#1F2125`（叠加 `#282A2F`），深色正文 `#E7E9EE`（取代 D43 色值） |
 | **D58** | Coda Blue | 品牌色由油墨红换为淡蓝：OKLCH 245° 十一阶，本色 400 `#86C5FA` 作两模式点火填充，配深蓝字 `#0B233B`（8.64）；浅图形 `#2F8ADC`、浅文字 `#246EB7`、深图形与文字 `#86C5FA`；新增 `brandContainer`；信息色并入品牌；红色只代表危险（取代 D55） |
-| **D59** | 辉光以 Harness 光云为起点改良 | 光只有 Coda Blue：G0 静、G1 点火微光、G2 输入浮岛下的五团光云（三轴独立漂移、5s 呼吸并随吸气鼓起、随机相位与呼吸抖动、强弱 500ms 渐变、AI 回复中满档外扩、入场光彗沿圆角轮廓绕行且不中断已亮光云）、G3 一次性绽放；每视口最多一处光云；不用描边光环与多色光谱 |
+| **D59** | 辉光以 Harness 光云为起点改良 | 光只有 Coda Blue：G0 静、G1 点火微光、G2 输入浮岛下的五团光云（三轴独立漂移、5s 呼吸并随吸气鼓起、随机相位与呼吸抖动、强弱 500ms 渐变、AI 回复中满档外扩、入场光晕藏在卡片下沿内侧绕行、只露出映在背景上的外圈且不中断已亮光云）、G3 一次性绽放；每视口最多一处光云；不用描边光环与多色光谱 |
 | **D60** | 色调代替阴影 | 控件、卡片、输入框零阴影零棱线；阴影只剩 Float、Modal 与滑钮 Knob；深色浮层加 `1px` 7% 白细边（取代 D43 棱线与 D21 阴影取值） |
 | **D61** | 圆角梯度，形状不变形 | 控件 12 / 卡片 16 / 浮层 24 / 对话框 28；按钮与 Chip 始终是胶囊，图标按钮、切换按钮与一级导航始终是圆，按下与选中都不改圆角（取代 D46 的卡片统一 12） |
 | **D62** | 可变字体与字号上调 | 标题启用 ROND 轴（50 / 40 / 30 / 20），正文 15/24，控件 14/20，标题阶梯 15 / 18 / 24 / 36，等宽改 Google Sans Code 13/20，默认控件 36（演进 D9、D45） |
@@ -910,5 +918,5 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 |---|---|---|
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
-| v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（光彗绕行轨迹在 WKWebView / WebView2 下是否贴合圆角、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让 |
+| v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（入场光晕在 WKWebView / WebView2 下的绕行与溢出范围、深色光云强度、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让 |
 | 桌面壳层实机视觉走查 | `apps/desktop/shell`（macOS `macGlass` / Windows / Android） | 全端类型检查、独立模块包与多模式构建均已通过，待构建安装桌面 App 后进行浅/深双模式与各模块左轨避让实机目视验收 |

@@ -34,7 +34,7 @@ import { prefersReducedMotion, readDurationToken, startGlowBreath } from "./glow
 // 放在浮岛卡片下方（宿主让卡片实体层盖住它），宿主负责定位与层级，本组件铺满宿主（inset: 0）。
 // - on：光云亮着；由暗转亮时从底边中点向两侧铺开，转暗时缓慢淡出。
 // - live：AI 回复中，满档并以底边为原点外扩。
-// - enter()：从其他一级入口切入时播放一次光彗绕行。
+// - enter()：从其他一级入口切入时播放一次入场光晕：光藏在卡片下沿内侧绕行，只露出映在背景上的外圈。
 const props = withDefaults(defineProps<{ on: boolean; live?: boolean; radius?: number }>(), { live: false, radius: undefined });
 
 const root = ref<HTMLElement>();
@@ -78,18 +78,20 @@ const clouds = cloudSpecs.map(spec => ({
   },
 }));
 
-// 光彗余光十段：越靠后越大、越淡、出发越晚；相邻两段始终大幅重叠，拖尾连成一条。
-const cometTails = Array.from({ length: 10 }, (_, index) => 10 - index).map(step => ({
-  lag: step * 16,
+// 入场光晕的四团余光：越靠后越大、越淡、出发越晚；彼此大幅重叠，连成一片拖影而不是一条光带。
+const cometTailAlpha = [0.62, 0.44, 0.28, 0.16];
+const cometTails = [4, 3, 2, 1].map(step => ({
+  lag: step * 60,
   style: {
-    "--lag": `${step * 16}ms`,
-    "--alpha": (0.7 * Math.pow(1 - step / 11, 1.2) + 0.02).toFixed(2),
-    width: `${84 + step * 7}px`,
-    height: `${Math.round(28 + step * 1.2)}px`,
+    "--lag": `${step * 60}ms`,
+    "--alpha": cometTailAlpha[step - 1],
+    width: `${104 + step * 16}px`,
+    height: `${84 + step * 8}px`,
   },
 }));
 
-// 沿宿主真实圆角轮廓外扩 2px：从左侧中点出发，顺时针经过顶边与右侧，落到底边中点。
+// 沿宿主真实圆角轮廓内缩 min(16px, 高度 × 25%)：光心藏在卡片实体层下，只有溢出卡片的外圈映在背景上，
+// 转角处不会贴着边转出一道光条。从左侧中点出发，顺时针经过顶边与右侧，落到底边中点。
 function measureCometPath() {
   const element = root.value;
   if (!element) return "";
@@ -97,14 +99,14 @@ function measureCometPath() {
   const height = element.offsetHeight;
   if (width <= 0 || height <= 0) return "";
   const hostRadius = props.radius ?? (parseFloat(getComputedStyle(element.parentElement ?? element).borderTopLeftRadius) || 28);
-  const gap = 2;
+  const inset = Math.min(16, height * 0.25);
   const round = (value: number) => +value.toFixed(1);
-  const radius = Math.min(hostRadius, height / 2) + gap;
-  const left = -gap;
-  const top = -gap;
-  const right = width + gap;
-  const bottom = height + gap;
-  return `path("M${left} ${round(height / 2)} V${round(top + radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(left + radius)} ${top} H${round(right - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${right} ${round(top + radius)} V${round(bottom - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(right - radius)} ${bottom} H${round(width / 2)}")`;
+  const left = inset;
+  const top = inset;
+  const right = width - inset;
+  const bottom = height - inset;
+  const radius = Math.max(0, Math.min(hostRadius - inset, (bottom - top) / 2, (right - left) / 2));
+  return `path("M${round(left)} ${round(height / 2)} V${round(top + radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(left + radius)} ${round(top)} H${round(right - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(right)} ${round(top + radius)} V${round(bottom - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(right - radius)} ${round(bottom)} H${round(width / 2)}")`;
 }
 
 function settleLater(ms: number) {
@@ -123,7 +125,7 @@ function rise() {
   settleLater(readDurationToken(element, "--uiGlowSpread", 900) + 120);
 }
 
-// 光彗入场：光云原本亮着时绕行期间不熄灭，只在落地时鼓起一下；不支持 offset-path 时改为从底边铺开。
+// 入场光晕：光云原本亮着时绕行期间不熄灭，只在落地时鼓起一下；不支持 offset-path 时改为从底边铺开。
 function enter() {
   const element = root.value;
   if (!element || prefersReducedMotion()) return;
@@ -289,30 +291,31 @@ defineExpose({ enter });
   opacity: 0;
   offset-anchor: 50% 50%;
   offset-distance: 0%;
-  offset-rotate: auto;
+  // 圆形柔光不随切线转向，转角处只是缓缓换个方向溢出。
+  offset-rotate: 0deg;
   will-change: offset-distance, opacity, transform;
   animation:
     glowCometGlide var(--uiGlowComet) var(--uiGlowCometEase) var(--lag, 0ms) both,
     glowCometTail var(--uiGlowComet) linear var(--lag, 0ms) both;
 
-  // 头部亮点偏前。
+  // 与光云同一组浓度：像光云里的一团光在卡片下绕了一圈。
   &.isHead {
-    width: 72px;
-    height: 28px;
+    width: 104px;
+    height: 84px;
     background: radial-gradient(
-      ellipse 50% 50% at 62% 50%,
-      var(--uiGlowCometCore) 0%,
-      var(--uiGlowCometMid) 34%,
-      var(--uiGlowCometSoft) 60%,
+      ellipse 50% 50% at 50% 50%,
+      var(--uiGlowCore) 0%,
+      var(--uiGlowMid) 30%,
+      var(--uiGlowSoft) 56%,
       transparent 76%
     );
   }
 
   &.isTail {
     background: radial-gradient(
-      ellipse 50% 50% at 56% 50%,
-      var(--uiGlowCometMid) 0%,
-      var(--uiGlowCometSoft) 52%,
+      ellipse 50% 50% at 50% 50%,
+      var(--uiGlowMid) 0%,
+      var(--uiGlowSoft) 50%,
       transparent 76%
     );
   }
@@ -375,7 +378,7 @@ defineExpose({ enter });
   }
 }
 
-// 减弱动效：没有光彗，不漂移、不呼吸，直接停在静息强度。
+// 减弱动效：没有入场光晕，不漂移、不呼吸，直接停在静息强度。
 @media (prefers-reduced-motion: reduce) {
   .glowRest,
   .glowLevel {

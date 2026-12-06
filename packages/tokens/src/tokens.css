@@ -81,8 +81,6 @@
   --uiGlowMid: rgba(90, 171, 241, 0.34);
   --uiGlowSoft: rgba(90, 171, 241, 0.12);
   --uiGlowCometCore: rgba(90, 171, 241, 0.8);
-  --uiGlowCometMid: rgba(90, 171, 241, 0.42);
-  --uiGlowCometSoft: rgba(90, 171, 241, 0.14);
 
   /* 3.1 12 色节点色板（浅色，保持不变） */
   --uiOnNodeSolid: #18181B;
@@ -378,13 +376,11 @@
   --uiInverseText: #14171D;
   --uiInverseBrand: #20538D;
 
-  /* 2.7 辉光浓度（光源 Coda Blue 400，D59） */
-  --uiGlowCore: rgba(134, 197, 250, 0.72);
-  --uiGlowMid: rgba(134, 197, 250, 0.42);
-  --uiGlowSoft: rgba(134, 197, 250, 0.15);
-  --uiGlowCometCore: rgba(134, 197, 250, 0.88);
-  --uiGlowCometMid: rgba(134, 197, 250, 0.5);
-  --uiGlowCometSoft: rgba(134, 197, 250, 0.18);
+  /* 2.7 辉光浓度（光源与浅色同为 Coda Blue 500，透明度约为浅色的六成，像映在暗处背景上的光晕；D59） */
+  --uiGlowCore: rgba(90, 171, 241, 0.36);
+  --uiGlowMid: rgba(90, 171, 241, 0.2);
+  --uiGlowSoft: rgba(90, 171, 241, 0.07);
+  --uiGlowCometCore: rgba(90, 171, 241, 0.5);
 
   /* 3.1 12 色节点色板（深色，保持不变） */
   --uiOnNodeSolid: #18181B;
