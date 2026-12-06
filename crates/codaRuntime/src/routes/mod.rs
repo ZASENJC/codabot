@@ -232,6 +232,9 @@ pub struct Control {
     /// 外部 ACP 内核中枢（首期官方 `agy acp`）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
     #[cfg(feature = "harness")]
     harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
+    /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
+    #[cfg(feature = "harness")]
+    harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
@@ -329,6 +332,8 @@ impl Control {
             nativeBot,
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
+            #[cfg(feature = "harness")]
+            harnessToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
@@ -354,17 +359,31 @@ impl Control {
         if let Some(hub) = self.harnessAcp.get() {
             hub.shutdown().await;
         }
+        #[cfg(feature = "harness")]
+        if let Some(toolkit) = self.harnessToolkit.get() {
+            toolkit.shutdown();
+        }
     }
 
     #[cfg(feature = "harness")]
     pub(crate) fn acpHub(&self) -> Arc<coda_harness::acp::AcpHub> {
         self.harnessAcp
             .get_or_init(|| {
-                coda_harness::acp::AcpHub::new(
+                let hub = coda_harness::acp::AcpHub::new(
                     self.data.join("harness"),
                     env!("CARGO_PKG_VERSION"),
-                )
+                );
+                // 远程工具包经 `mcpServers` 注入 agy 会话（`A-D11`）。
+                hub.setMcpInjector(self.harnessToolkit());
+                hub
             })
+            .clone()
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
+        self.harnessToolkit
+            .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
             .clone()
     }
 
@@ -394,6 +413,11 @@ impl Control {
 
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
     pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
+        #[cfg(feature = "harness")]
+        {
+            let toolkit = self.harnessToolkit();
+            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+        }
         let _ = self.remoteClient.set(client);
     }
 
@@ -507,6 +531,9 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
+        // `/mcp` 认远程工具包授权令牌（设计 harnessRemoteToolkitDesign §5.3）。
+        #[cfg(feature = "harness")]
+        access.setGrantAuthority(self.harnessToolkit());
         let _ = self.pageControl.set(pageControl);
         let _ = self.mcpAccess.set(access);
     }

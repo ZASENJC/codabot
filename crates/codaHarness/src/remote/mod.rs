@@ -51,6 +51,7 @@ mod sync;
 mod sweep;
 pub mod terminal;
 mod tmux;
+pub mod toolkit;
 mod tracker;
 mod transcript;
 mod transport;
@@ -119,13 +120,21 @@ pub struct RemoteHub {
     pub(crate) borrows: hubAgent::BorrowBook,
     pub(crate) sync: sync::SyncHub,
     pub(crate) helper: helper::HelperHub,
+    /// 外部授权收件箱（远程工具包对外开放，设计 harnessRemoteToolkitDesign §4）。
+    pub(crate) toolkit: toolkit::ToolkitApprovals,
 }
 
 impl RemoteHub {
+    /// 外部授权收件箱。
+    pub fn toolkitApprovals(&self) -> &toolkit::ToolkitApprovals {
+        &self.toolkit
+    }
+
     /// `harnessDir` 为 `<data>/harness/`（与模块包共用目录，只放本模块自有文件，见设计 §3.1）。
     pub fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
         let streams = Arc::new(stream::StreamRegistry::new());
         let syncHub = sync::SyncHub::new(&harnessDir);
+        let approvals = toolkit::ToolkitApprovals::new(streams.clone());
         let hub = Arc::new(Self {
             hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
             connections: connection::ConnectionPool::new(secrets, streams.clone()),
@@ -136,6 +145,7 @@ impl RemoteHub {
             borrows: hubAgent::BorrowBook::default(),
             sync: syncHub,
             helper: helper::HelperHub::default(),
+            toolkit: approvals,
         });
         hub.startSync();
         housekeeping::start(&hub);

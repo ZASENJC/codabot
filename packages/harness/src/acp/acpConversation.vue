@@ -212,6 +212,10 @@
             <strong>需要你确认操作</strong>
             <span class="acpPermTool">{{ perm.title || perm.toolName }}</span>
           </div>
+          <p v-if="perm.tainted" class="acpCardDesc acpTaintNote">
+            <icon-alert-triangle :size="14" aria-hidden="true" />
+            <span>本会话读过远端 VPS 的内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
+          </p>
           <pre v-if="hasArgs(perm.args)" class="acpToolPre">{{ formatJson(perm.args) }}</pre>
           <div v-if="perm.diffs?.length" class="acpDiffWrap">
             <div v-for="(diff, dIdx) in perm.diffs" :key="dIdx" class="acpDiffItem">
@@ -391,6 +395,10 @@
                       </dropdownItem>
                       <dropdownItem command="agyPath" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">设置 agy 路径</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="remoteTerminalEnabled" command="remoteToolkit" :icon="IconServer">
+                        <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ status?.remoteToolkit ? "开" : "关" }}</span>
                       </dropdownItem>
                     </template>
                   </dropdownMenu>
@@ -654,10 +662,12 @@ import {
   IconShieldCheck,
   IconShieldOff,
   IconShieldQuestion,
+  IconServer,
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
+import { remoteTerminalEnabled } from "../remote/remoteSession";
 import type { AcpSessionStore } from "./acpSession";
 import { renderAcpMarkdown } from "./acpMarkdown";
 
@@ -957,7 +967,14 @@ function onPlusCommand(command: string | number) {
   if (command === "agyPath") {
     pathDraft.value = status.value?.configuredPath ?? "";
     pathDialogOpen.value = true;
+    return;
   }
+  if (command === "remoteToolkit") void toggleRemoteToolkit();
+}
+
+// 远程 VPS 工具包注入（A-D11）：只影响之后新建或载入的会话，已打开的会话保持原样；需授权的操作在 Coda 弹卡确认。
+function toggleRemoteToolkit() {
+  return props.store.saveSettings({ remoteToolkit: !status.value?.remoteToolkit });
 }
 
 function confirmFirstFileMatch() {
@@ -1884,6 +1901,18 @@ defineExpose({ focusInput });
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
+    }
+
+    .acpTaintNote {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      margin: 0;
+
+      svg {
+        flex-shrink: 0;
+        margin-top: 2px;
+      }
     }
   }
 

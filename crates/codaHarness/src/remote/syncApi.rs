@@ -66,6 +66,34 @@ pub struct FilePreviewRequest {
     pub path: String,
 }
 
+/// 单次 `files/stat` 最多查询的路径数。
+pub const fileStatMax: usize = 64;
+
+/// `files/stat`：批量查询路径是否存在及其类型，供远程终端把输出里的文件路径识别为可点开的链接。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileStatRequest {
+    /// 绝对路径、`~/` 开头或相对家目录的路径，最多 [`fileStatMax`] 个。
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStatItem {
+    /// 归一后的绝对路径；输入不合法时原样返回。
+    pub path: String,
+    /// 跟随符号链接后的类型；不存在、无权访问或输入不合法时缺省。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RemoteFileKind>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStatResult {
+    /// 与请求的 `paths` 逐项对应。
+    pub items: Vec<FileStatItem>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PreviewKind {
@@ -645,7 +673,7 @@ pub struct SyncWorktreeProjectRequest {
 pub enum SyncWorktreeProjectSource {
     /// 同步界面。
     Ui,
-    /// 左侧对话的 `vpsWorktreeOpen`（主人已在授权卡上允许）。
+    /// 左侧对话的 `vpsWorktreeOpen` / `vpsWorktreeArchive`（主人已在授权卡上允许）。
     Tool,
 }
 

@@ -13,6 +13,12 @@ const belowOptionsMax: usize = 10;
 const titleSpanMax: usize = 8;
 /// 对话框原文最大字符数。
 const dialogTextMax: usize = 2000;
+/// 转圈行与输入框之间允许夹着的行数（待办列表、提示行等）。
+const spinnerSpan: usize = 12;
+/// 被截断的忙碌片段至少要保留的字符数（如 `esc t…`），更短的不认。
+const truncatedMin: usize = 5;
+/// 转圈行里动词部分的最大字符数（自定义动词也不会太长）。
+const spinnerVerbMax: usize = 40;
 /// 对话框选项块内允许的相邻空行数。
 const blankGapMax: usize = 1;
 
@@ -25,6 +31,9 @@ pub(crate) struct Patterns {
     pub promptGlyph: char,
     /// 出现在输入框上方状态行或下方页脚中、表示「正在运行」的片段。
     pub busy: &'static [&'static str],
+    /// 「正在运行」转圈行的行首字形：行首是其一、一个空格、再是以 `…` 收尾的动词（`✻ Cogitating… (12s · ↓ 1.2k tokens)`）；
+    /// 结束后的 `✻ Worked for 12s` 没有省略号，不算。空表示该 CLI 不按转圈行判定。
+    pub spinnerGlyphs: &'static [char],
     /// 输入框占位文字（整行相等才算占位）。
     pub placeholders: &'static [&'static str],
     /// 输入框占位文字的前缀（`Try "…"` 之类）。
@@ -133,13 +142,41 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
     (below <= 4).then_some(BoxSpan { top, bottom })
 }
 
+/// 正在运行：输入框紧上方或页脚有忙碌片段，或输入框上方（可隔着待办列表等）有转圈行。
+/// 页脚只靠片段不够：窄终端（侧边栏）里 `⏵⏵ bypass permissions on · esc to interrupt` 会被截成 `… · esc to inter…`。
 fn isBusy(rows: &[&str], span: BoxSpan, p: &Patterns) -> bool {
     let above = &rows[span.top.saturating_sub(4)..span.top];
     let below = &rows[span.bottom + 1..];
-    above.iter().chain(below.iter()).any(|row| {
-        let lower = row.to_lowercase();
-        p.busy.iter().any(|m| lower.contains(m))
+    above.iter().chain(below.iter()).any(|row| hasBusyMarker(row, p)) || rows[span.top.saturating_sub(spinnerSpan)..span.top].iter().any(|row| isSpinnerLine(row, p))
+}
+
+/// 行内含忙碌片段；或行尾以 `…` 截断、截断处正好是某个片段的开头（前面是行首、空白或 `·`）。
+fn hasBusyMarker(row: &str, p: &Patterns) -> bool {
+    let lower = row.to_lowercase();
+    if p.busy.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    let Some(cut) = lower.trim_end().strip_suffix('…') else { return false };
+    p.busy.iter().any(|marker| {
+        let ends: Vec<usize> = marker.char_indices().map(|(i, _)| i).skip(truncatedMin).collect();
+        ends.into_iter().any(|end| {
+            let head = &marker[..end];
+            cut.strip_suffix(head).is_some_and(|before| before.is_empty() || before.ends_with(|c: char| c.is_whitespace() || c == '·'))
+        })
     })
+}
+
+/// 转圈行：行首（不缩进）是转圈字形与一个空格，随后是以 `…` 收尾、不含括号与 `·` 的动词。
+/// 不缩进可排除回复正文里的列表（正文续行缩进两格，首行用 `●` 起头，不在字形表里）。
+fn isSpinnerLine(row: &str, p: &Patterns) -> bool {
+    let mut chars = row.chars();
+    let Some(glyph) = chars.next() else { return false };
+    if !p.spinnerGlyphs.contains(&glyph) || chars.next() != Some(' ') {
+        return false;
+    }
+    let Some((verb, _)) = chars.as_str().split_once('…') else { return false };
+    let verb = verb.trim();
+    verb.chars().next().is_some_and(char::is_alphabetic) && verb.chars().count() <= spinnerVerbMax && !verb.contains(['(', ')', '·'])
 }
 
 fn readPrompt(rows: &[&str], span: BoxSpan, p: &Patterns) -> PromptBox {

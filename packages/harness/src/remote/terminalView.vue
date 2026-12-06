@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="rootRef"
     class="remoteTerminal"
     :class="{ dropActive: session.dropTargetId.value === terminal.terminalId, harnessControl: control?.kind === 'harness' && !control.borrowed, harnessBorrow: control?.kind === 'harness' && control.borrowed }"
     :data-terminal-id="terminal.terminalId">
@@ -27,6 +28,8 @@
         :hostAlias="hostAlias"
         @close="selectionMenuState = null" />
     </Teleport>
+    <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
+    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
@@ -61,10 +64,16 @@ import "@xterm/xterm/css/xterm.css";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
+import fileViewer from "./files/fileViewer.vue";
+import { requestFileReveal } from "./files/fileReveal";
+import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
+import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
+import { dirsOf } from "./terminalTree";
+import { forwardedUrl, loopbackTarget, parseFileUri } from "./terminalUrls";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
@@ -72,6 +81,7 @@ const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
 const { remote } = useHost();
 
+const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
 const forwarding = ref(0);
@@ -88,8 +98,18 @@ const hostAlias = computed(() => session.hosts.value.find(item => item.hostId ==
 const menuWidth = 170;
 const menuHeight = 72;
 
+// 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
+const viewing = ref<PathTarget | null>(null);
+const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
+const openKey = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
+const tipWidth = 220;
+// 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
+const tipDelayMs = 300;
+let tipTimer: ReturnType<typeof setTimeout> | undefined;
+
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
+let terminalLinks: { dispose(): void } | undefined;
 let detach: (() => void) | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -262,8 +282,91 @@ async function syncSize() {
   }
 }
 
-function openLink(uri: string) {
-  if (/^https?:\/\//i.test(uri)) void remote.openExternal(uri).catch(() => {});
+const withOpenKey = (event: MouseEvent) => event.ctrlKey || event.metaKey;
+
+function openTarget(target: LinkTarget) {
+  hideLinkTip();
+  if (target.kind === "url") void openUrl(target.url);
+  else openPath(target);
+}
+
+// 指向远端本机的网址（localhost、127.x、0.0.0.0、[::1]）先把端口转发到本机，再打开本机地址（保留路径与查询）。
+async function openUrl(url: string) {
+  const local = loopbackTarget(url);
+  try {
+    if (!local) {
+      await remote.openExternal(url);
+      return;
+    }
+    const forward = await session.forwardPort(props.terminal.hostId, local);
+    await remote.openExternal(forwardedUrl(url, forward.localPort));
+  } catch (error) {
+    notice.value = errorMessage(error, local ? "端口转发失败" : "打开链接失败");
+  }
+}
+
+// 文件在查看框里打开；目录交给「远端文件」标签进入。
+function openPath(target: PathTarget) {
+  if (target.kind === "dir") requestFileReveal({ hostId: props.terminal.hostId, path: target.path, kind: "dir" });
+  else viewing.value = target;
+}
+
+// 程序输出的超链接（OSC 8）：网址同上；`file://` 与编辑器链接（如 Codex 的 `vscode://file/…`）指向远端路径，核实后在远端打开，
+// 绝不交给本机去打开；其他协议不处理。
+function oscTarget(uri: string): LinkTarget | null {
+  if (/^https?:\/\//iu.test(uri)) return { kind: "url", url: uri, local: Boolean(loopbackTarget(uri)) };
+  const file = parseFileUri(uri);
+  return file ? { kind: "file", ...file } : null;
+}
+
+async function openOscLink(event: MouseEvent, uri: string) {
+  if (!withOpenKey(event)) return;
+  const target = oscTarget(uri);
+  if (!target) return;
+  event.preventDefault();
+  if (target.kind === "url") {
+    openTarget(target);
+    return;
+  }
+  hideLinkTip();
+  try {
+    const [item] = await statPaths([target.path]);
+    if (item?.kind === "file" || item?.kind === "dir") openPath({ ...target, path: item.path, kind: item.kind });
+    else notice.value = `远端没有找到 ${target.path}`;
+  } catch (error) {
+    notice.value = errorMessage(error, "读取远端文件失败");
+  }
+}
+
+function tipText(target: LinkTarget) {
+  if (target.kind === "url") return `${openKey} + 点击${target.local ? "转发端口并打开" : "在浏览器打开"}`;
+  return `${openKey} + 点击${target.kind === "dir" ? "在远端文件中打开" : "查看"}`;
+}
+
+function showLinkTip(target: LinkTarget, event: MouseEvent) {
+  hideLinkTip();
+  const box = rootRef.value?.getBoundingClientRect();
+  if (!box) return;
+  const tip = {
+    x: Math.max(4, Math.min(event.clientX - box.left, box.width - tipWidth)),
+    y: Math.min(event.clientY - box.top + 18, box.height - 28),
+    text: tipText(target),
+  };
+  tipTimer = setTimeout(() => { linkTip.value = tip; }, tipDelayMs);
+}
+
+function hideLinkTip() {
+  clearTimeout(tipTimer);
+  linkTip.value = null;
+}
+
+function closeViewer(revealed: boolean) {
+  viewing.value = null;
+  if (!revealed) term?.focus();
+}
+
+async function statPaths(paths: string[]) {
+  return (await statRemoteFiles(props.terminal.hostId, paths)).items;
 }
 
 function createTerminal(element: HTMLElement) {
@@ -275,7 +378,15 @@ function createTerminal(element: HTMLElement) {
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
     theme: readTheme(),
-    linkHandler: { allowNonHttpProtocols: false, activate: (_event, uri) => openLink(uri) },
+    linkHandler: {
+      allowNonHttpProtocols: true,
+      activate: (event, uri) => void openOscLink(event, uri),
+      hover: (event, uri) => {
+        const target = oscTarget(uri);
+        if (target) showLinkTip(target, event);
+      },
+      leave: () => hideLinkTip(),
+    },
     cols: props.terminal.cols,
     rows: props.terminal.rows,
   });
@@ -284,6 +395,13 @@ function createTerminal(element: HTMLElement) {
   created.loadAddon(new Unicode11Addon());
   created.unicode.activeVersion = "11";
   installReplyGuards(created);
+  terminalLinks = installTerminalLinks(created, {
+    bases: () => dirsOf(props.terminal),
+    stat: statPaths,
+    open: openTarget,
+    hover: showLinkTip,
+    leave: hideLinkTip,
+  });
   created.open(element);
   try {
     const webgl = new WebglAddon();
@@ -353,11 +471,13 @@ onBeforeUnmount(() => {
   disposed = true;
   document.removeEventListener("pointerdown", closeSelectionMenu);
   if (resizeTimer) clearTimeout(resizeTimer);
+  clearTimeout(tipTimer);
   detach?.();
   gate.discard();
   input.close();
   observer?.disconnect();
   themeObserver?.disconnect();
+  terminalLinks?.dispose();
   term?.dispose();
 });
 
@@ -457,6 +577,20 @@ defineExpose({ focus: () => term?.focus() });
       opacity: 0.5;
       cursor: default;
     }
+  }
+
+  .linkTip {
+    position: absolute;
+    z-index: 3;
+    max-width: 220px;
+    padding: var(--uiSpace2) var(--uiSpace6);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgElevatedHigh);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    white-space: nowrap;
+    pointer-events: none;
   }
 
   .terminalOverlay {

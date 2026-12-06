@@ -4,6 +4,7 @@
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
 mod helperFetch;
 mod secrets;
+mod toolkit;
 
 pub(super) use secrets::VaultSecrets;
 
@@ -25,7 +26,7 @@ use coda_harness::remote::{
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
-        FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
+        FilePreviewRequest, FileStageRequest, FileStatRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
@@ -76,6 +77,7 @@ pub(super) enum Op {
     TerminalReclaim,
     FileList,
     FilePreview,
+    FileStat,
     FileUpload,
     FileDownload,
     FileStage,
@@ -109,6 +111,11 @@ pub(super) enum Op {
     BindingDismissWorktrees,
     BindingWorktreeProject,
     BindingArchive,
+    ToolkitApprovals,
+    ToolkitApprove,
+    ToolkitGrants,
+    ToolkitGrantCreate,
+    ToolkitGrantRevoke,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -173,6 +180,11 @@ impl Op {
             ("POST", ["sync", "bindings", id, action]) if validId(id) => {
                 Self::bindingAction(action)?
             }
+            ("GET", ["toolkit", "approvals"]) => Self::ToolkitApprovals,
+            ("POST", ["toolkit", "approvals", id]) if validId(id) => Self::ToolkitApprove,
+            ("GET", ["toolkit", "grants"]) => Self::ToolkitGrants,
+            ("POST", ["toolkit", "grants"]) => Self::ToolkitGrantCreate,
+            ("DELETE", ["toolkit", "grants", id]) if validId(id) => Self::ToolkitGrantRevoke,
             _ => return None,
         })
     }
@@ -182,6 +194,7 @@ impl Op {
         Some(match action {
             "list" => Self::FileList,
             "preview" => Self::FilePreview,
+            "stat" => Self::FileStat,
             "upload" => Self::FileUpload,
             "download" => Self::FileDownload,
             "stage" => Self::FileStage,
@@ -461,6 +474,17 @@ pub(super) async fn handle(
             }
             data(&status)
         }
+        Op::ToolkitApprovals => data(&hub.toolkitApprovals().list()),
+        Op::ToolkitApprove => {
+            let reply: toolkit::ApprovalReply = required(op, parts, body).await?;
+            toolkit::answer(&hub, &idAt(parts, 2)?, reply)
+        }
+        Op::ToolkitGrants => toolkit::list(control),
+        Op::ToolkitGrantCreate => {
+            let request: toolkit::GrantCreate = required(op, parts, body).await?;
+            toolkit::create(control, &hub, request).await
+        }
+        Op::ToolkitGrantRevoke => toolkit::revoke(control, &idAt(parts, 2)?),
         Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::Ports => data(&hub.listeningPorts(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::ForwardOpen => {
@@ -474,6 +498,7 @@ pub(super) async fn handle(
         }
         Op::FileList
         | Op::FilePreview
+        | Op::FileStat
         | Op::FileUpload
         | Op::FileDownload
         | Op::FileStage
@@ -520,6 +545,10 @@ async fn handleFiles(
         Op::FilePreview => {
             let request: FilePreviewRequest = required(op, parts, body).await?;
             data(&hub.previewFile(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileStat => {
+            let request: FileStatRequest = required(op, parts, body).await?;
+            data(&hub.statFiles(&hostId, request).await.map_err(remoteFail)?)
         }
         Op::FileUpload => {
             let request: FileUploadRequest = required(op, parts, body).await?;
@@ -649,7 +678,7 @@ async fn handleBinding(
         }
         Op::BindingArchive => {
             let request: SyncArchiveRequest = required(op, parts, body).await?;
-            data(&hub.archiveWorktreeProject(id, request).await.map_err(fail)?)
+            data(&hub.archiveWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
         }
         _ => Err(invalidBody()),
     }

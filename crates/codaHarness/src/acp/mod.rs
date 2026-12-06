@@ -6,16 +6,19 @@
 //! - 凭据零接触、零提取、不入钥匙串，认证完全委派 `agy` 官方流程；
 //! - 仅作为 Harness 会话面板独立 Agent 内核，绝不接入 `modelProxy` / `offlineProviders`；
 //! - 路由层强绑 `strictLocal` + `relayLocalOnly` + `pairedLocalOnly`，仅本机桌面主人可用；
-//! - 默认不传 `--dangerously-skip-permissions`，遇权限请求必交前端由主人 Allow / Deny。
+//! - 默认不传 `--dangerously-skip-permissions`，遇权限请求必交前端由主人 Allow / Deny；
+//! - 远程工具包经 ACP 公开字段 `mcpServers` 注入（`A-D11`，见 `inject`），不注入其他 Coda 内部工具。
 
 pub mod agy;
 pub mod api;
 pub mod hub;
+pub mod inject;
 pub mod mapper;
 pub mod process;
 pub mod protocol;
 
 pub use hub::AcpHub;
+pub use inject::{InjectedServer, McpInjector};
 
 /// ACP 中枢错误，映射到原生路由 `{ code, data: { code }, message }` 信封。
 #[derive(Debug, Clone)]

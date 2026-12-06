@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ embedded, standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -152,7 +152,7 @@
         :inert="centerDockHidden || undefined"
         :aria-hidden="centerDockHidden || undefined">
         <div class="centerDockInner">
-          <header class="stageTopBar">
+          <header class="stageTopBar" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
             <div class="barLeft">
               <button
                 v-if="showStageExpandLeft"
@@ -184,7 +184,7 @@
                 class="mirrorTag"
                 :title="`镜像自 ${currentMirror.hostAlias}：${currentMirror.binding.remotePath}`">
                 <icon-cloud :size="12" aria-hidden="true" />
-                <span>{{ currentMirror.hostAlias }}</span>
+                <span class="mirrorHost">{{ currentMirror.hostAlias }}</span>
                 <span
                   v-if="writerOf(currentDirectory)"
                   class="writerTag"
@@ -206,7 +206,7 @@
                 @blur="commitTitleEdit" />
               <span
                 v-else
-                class="stageTitle"
+                class="stageTitle electrobun-webkit-app-region-no-drag"
                 :class="{ editable: Boolean(activeKernel === 'codacli' && agentState.sessionFile && !agentState.parentFile && currentDirectory) }"
                 :title="displaySessionName"
                 :tabindex="activeKernel === 'codacli' && agentState.sessionFile && !agentState.parentFile && currentDirectory ? 0 : -1"
@@ -259,10 +259,12 @@
                 v-if="reconnectTarget"
                 type="button"
                 class="reconnectCapsule"
-                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停`"
+                :aria-label="`连接 ${reconnectTarget.hostAlias} 并恢复同步`"
+                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停；点击连接并恢复同步`"
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
-                <span>连接 {{ reconnectTarget.hostAlias }} 并恢复同步</span>
+                <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
+                <span>连接并恢复同步</span>
               </button>
 
               <!-- 会话面板顶栏双内核滑块切换（仅检测到本机安装 agy 时显示，常驻滑块，置于分支选择旁并保持同等胶囊尺度） -->
@@ -318,29 +320,32 @@
                 @switched="onBranchSwitched"
                 @openDiff="openGitInspector" />
 
-              <button
-                v-if="remoteTerminalEnabled && !isGuidePreview"
-                type="button"
-                class="barIconBtn remoteToggle"
-                :class="{ active: !effectiveRightCollapsed && (inspectorTab === 'remote' || inspectorTab === 'remoteFiles') }"
-                :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
-                :aria-pressed="!effectiveRightCollapsed && (inspectorTab === 'remote' || inspectorTab === 'remoteFiles')"
-                title="远程终端（VPS）"
-                @click="toggleRemoteInspector">
-                <icon-server :size="16" aria-hidden="true" />
-                <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
-                <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
-              </button>
-
-              <button
-                v-if="effectiveRightCollapsed && !(!effectiveNarrow && inspectorMaximized)"
-                type="button"
-                class="barIconBtn"
-                :aria-label="centerRightSwapped ? '展开检视栏' : '展开右侧文件与变更检视栏'"
-                :title="centerRightSwapped ? '展开检视栏' : '展开右栏'"
-                @click="expandRight">
-                <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
-              </button>
+              <!-- 右栏的两个面各有一个开关：远程（终端 / 远端文件）与检视（文件 / 变更 / 记忆，贴最右，对着右栏）；点亮着的那个收起右栏 -->
+              <div class="panelToggles" role="group" aria-label="右栏">
+                <button
+                  v-if="remoteTerminalEnabled && !isGuidePreview"
+                  type="button"
+                  class="barIconBtn remoteToggle"
+                  :class="{ active: remoteFaceOpen }"
+                  :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
+                  :aria-pressed="remoteFaceOpen"
+                  :title="remoteFaceOpen ? '收起远程面板' : '远程终端（VPS）'"
+                  @click="toggleRemoteInspector">
+                  <icon-server :size="16" aria-hidden="true" />
+                  <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
+                  <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="barIconBtn"
+                  :class="{ active: inspectorFaceOpen }"
+                  :aria-pressed="inspectorFaceOpen"
+                  aria-label="检视栏：文件、变更与记忆"
+                  :title="inspectorFaceOpen ? '收起检视栏' : '检视栏：文件、变更与记忆'"
+                  @click="toggleInspectorFace">
+                  <icon-layout-sidebar-right :size="16" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </header>
 
@@ -446,9 +451,7 @@
               :streaming="isAnySessionRunning"
               :showExpandLeft="centerRightSwapped && leftCollapsed"
               :isGuidePreview="isGuidePreview && !currentDirectory"
-              :remoteConnectedCount="remoteSession.connectedCount.value"
-              :remoteOverallTone="overallTone"
-              @collapse="rightCollapsed = true"
+              :windowDrag="!embedded"
               @toggleSwap="toggleCenterRightSwap"
               @toggleMaximize="toggleInspectorMaximize"
               @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
@@ -471,8 +474,7 @@
                 :directory="displayDirectory"
                 :streaming="isAnySessionRunning"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
-                :remoteConnectedCount="remoteSession.connectedCount.value"
-                :remoteOverallTone="overallTone"
+                closable
                 @collapse="rightDrawerOpen = false"
                 @gitSummary="onGitSummary" />
             </div>
@@ -481,68 +483,68 @@
       </template>
     </div>
 
-    <!-- 空态：尚未打开任何工程文件夹 -->
+    <!-- 空态：尚未打开任何工程文件夹。左侧是顶栏 + 居中引导，右侧是与工作区右栏同形制的远程侧边栏卡片（同一套外边距） -->
     <div v-else class="piEmptyShell">
-      <header class="emptyHeader">
-        <div class="emptyHeaderLeft">
-          <button
-            v-if="embedded || !isStandaloneApp"
-            class="exitHomeButton"
-            type="button"
-            :aria-label="exitLabel"
-            :title="exitLabel"
-            @click="exitPage">
-            <icon-arrow-left :size="14" aria-hidden="true" />
-            <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
-          </button>
-          <div v-else class="standaloneBrand">
-            <component :is="harnessMark" v-if="harnessMark" :size="20" />
-            <svg v-else class="harnessMarkFallback" style="--markSize: 20px" viewBox="0 0 24 24" aria-hidden="true">
-              <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
-              <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
-              <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
-              <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
-            </svg>
-            <span class="standaloneTitle">Coda Harness</span>
+      <div class="emptyMain">
+        <header class="emptyHeader" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+          <div class="emptyHeaderLeft">
+            <button
+              v-if="embedded || !isStandaloneApp"
+              class="exitHomeButton"
+              type="button"
+              :aria-label="exitLabel"
+              :title="exitLabel"
+              @click="exitPage">
+              <icon-arrow-left :size="14" aria-hidden="true" />
+              <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
+            </button>
+            <div v-else class="standaloneBrand">
+              <component :is="harnessMark" v-if="harnessMark" :size="20" />
+              <svg v-else class="harnessMarkFallback" style="--markSize: 20px" viewBox="0 0 24 24" aria-hidden="true">
+                <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
+                <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
+                <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
+                <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+              </svg>
+              <span class="standaloneTitle">Coda Harness</span>
+            </div>
           </div>
-        </div>
-        <div class="emptyHeaderRight">
-          <button
-            v-if="remoteTerminalEnabled"
-            class="iconActionButton remoteToggle"
-            :class="{ active: emptyRemoteOpen }"
-            type="button"
-            :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
-            :aria-pressed="emptyRemoteOpen"
-            title="远程终端（VPS）"
-            @click="toggleEmptyRemote">
-            <icon-server :size="16" aria-hidden="true" />
-            <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
-            <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
-          </button>
-          <template v-if="!embedded">
+          <div class="emptyHeaderRight">
             <button
-              class="iconActionButton"
+              v-if="remoteTerminalEnabled"
+              class="iconActionButton remoteToggle"
+              :class="{ active: emptyRemoteOpen }"
               type="button"
-              :disabled="pickingDirectory"
-              aria-label="打开项目文件夹"
-              title="打开项目文件夹"
-              @click="pickProjectDirectory">
-              <icon-folder-plus :size="16" aria-hidden="true" />
+              :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
+              :aria-pressed="emptyRemoteOpen"
+              title="远程终端（VPS）"
+              @click="toggleEmptyRemote">
+              <icon-server :size="16" aria-hidden="true" />
+              <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
+              <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
             </button>
-            <button
-              class="iconActionButton"
-              type="button"
-              aria-label="设置"
-              title="设置"
-              @click="settingsVisible = true">
-              <icon-settings :size="16" aria-hidden="true" />
-            </button>
-          </template>
-        </div>
-      </header>
+            <template v-if="!embedded">
+              <button
+                class="iconActionButton"
+                type="button"
+                :disabled="pickingDirectory"
+                aria-label="打开项目文件夹"
+                title="打开项目文件夹"
+                @click="pickProjectDirectory">
+                <icon-folder-plus :size="16" aria-hidden="true" />
+              </button>
+              <button
+                class="iconActionButton"
+                type="button"
+                aria-label="设置"
+                title="设置"
+                @click="settingsVisible = true">
+                <icon-settings :size="16" aria-hidden="true" />
+              </button>
+            </template>
+          </div>
+        </header>
 
-      <div class="piEmptyRow">
         <div class="piEmpty">
           <div class="emptyColumn">
             <div class="emptyIntro">
@@ -595,7 +597,7 @@
                     class="mirrorTag"
                     :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
                     <icon-cloud :size="12" aria-hidden="true" />
-                    <span>{{ mirrorOf(item.directory)?.hostAlias }}</span>
+                    <span class="mirrorHost">{{ mirrorOf(item.directory)?.hostAlias }}</span>
                     <span
                       v-if="writerOf(item.directory)"
                       class="writerTag"
@@ -610,12 +612,12 @@
             </section>
           </div>
         </div>
-        <rightSidebar
-          v-if="remoteTerminalEnabled && emptyRemoteOpen && !effectiveNarrow"
-          v-model:tab="emptyRemoteTab"
-          :memoryAvailable="false"
-          @close="emptyRemoteOpen = false" />
       </div>
+      <rightSidebar
+        v-if="remoteTerminalEnabled && emptyRemoteOpen && !effectiveNarrow"
+        v-model:view="emptyRemoteTab"
+        :windowDrag="!embedded"
+        @close="emptyRemoteOpen = false" />
     </div>
 
     <component
@@ -631,12 +633,13 @@
         <span :id="titleId" :class="titleClass">{{ emptyRemoteTab === "files" ? "远端文件（VPS）" : "远程终端（VPS）" }}</span>
       </template>
       <div class="harnessRemoteDialogBody">
-        <rightSidebar v-model:tab="emptyRemoteTab" :memoryAvailable="false" floating />
+        <rightSidebar v-model:view="emptyRemoteTab" floating />
       </div>
     </component>
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
     <archiveDialog v-if="remoteTerminalEnabled && !embedded" @archived="onWorktreeArchived" />
+    <approvalStack v-if="remoteTerminalEnabled && !isGuidePreview" />
     <harnessSearchModal
       v-if="!embedded"
       v-model="searchModalVisible"
@@ -671,7 +674,7 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightExpand,
+  IconLayoutSidebarRight,
   IconPlugConnected,
   IconServer,
   IconSettings,
@@ -692,8 +695,10 @@ import { acpFileKey, acpKernelEnabled, createAcpSessionStore, parseAcpFileKey } 
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
-import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
+import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
+import approvalStack from "./remote/toolkit/approvalStack.vue";
+import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
@@ -1173,11 +1178,18 @@ const rightWidth = ref(initialColumnWidths.right);
 const remoteSession = createRemoteSession();
 const syncStore = useSyncStore();
 const emptyRemoteOpen = ref(false);
-const emptyRemoteTab = ref<SidebarTab>("remote");
+const emptyRemoteTab = ref<RemotePanelView>("terminal");
+
+// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处。
+const isRemoteTab = (tab: HarnessInspectorTab) => tab === "remote" || tab === "remoteFiles";
+const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) ? "git" : inspectorTab.value);
+const lastRemoteTab = ref<HarnessInspectorTab>(inspectorTab.value === "remoteFiles" ? "remoteFiles" : "remote");
 
 watch(inspectorTab, next => {
   if (!isGuidePreview.value) saveTab(next);
-  if ((next === "remote" || next === "remoteFiles") && remoteTerminalEnabled && !isGuidePreview.value) {
+  if (isRemoteTab(next)) lastRemoteTab.value = next;
+  else lastLocalTab.value = next;
+  if (isRemoteTab(next) && remoteTerminalEnabled && !isGuidePreview.value) {
     remoteSession.start();
   }
 });
@@ -1192,6 +1204,10 @@ const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaxim
 const showStageExpandLeft = computed(() =>
   effectiveLeftCollapsed.value && !(centerRightSwapped.value && !effectiveNarrow.value && !rightCollapsed.value),
 );
+// 中栏顶栏的两个面板开关：右栏展开着、且正停在对应的面上时亮起。
+const rightFaceShown = computed(() => !effectiveRightCollapsed.value);
+const remoteFaceOpen = computed(() => rightFaceShown.value && remoteTerminalEnabled && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
+const inspectorFaceOpen = computed(() => rightFaceShown.value && !remoteFaceOpen.value);
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
@@ -1505,6 +1521,14 @@ function onBranchSwitched(branch: string) {
 }
 
 provide(remoteSessionKey, remoteSession);
+// agy 会话注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以 agy 在线期间常驻事件流。
+watch(
+  () => remoteTerminalEnabled && acpKernelEnabled && !isGuidePreview.value && Boolean(acpStore.status.value?.connected && acpStore.status.value.remoteToolkit),
+  on => {
+    if (on) remoteSession.start();
+  },
+  { immediate: true },
+);
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
@@ -1544,7 +1568,7 @@ function reconnectMirror(hostId: string) {
     inspectorTab.value = "remote";
     expandRight();
   } else {
-    emptyRemoteTab.value = "remote";
+    emptyRemoteTab.value = "terminal";
     emptyRemoteOpen.value = true;
   }
   remoteSession.start();
@@ -1558,15 +1582,33 @@ function focusMirrorTerminal(directory: string) {
   remoteSession.selectHost(mirror.binding.hostId);
 }
 
-function toggleRemoteInspector() {
-  if (!remoteTerminalEnabled || isGuidePreview.value) return;
-  const onRemote = inspectorTab.value === "remote" || inspectorTab.value === "remoteFiles";
-  if (!effectiveRightCollapsed.value && onRemote) {
-    if (effectiveNarrow.value) rightDrawerOpen.value = false;
-    else rightCollapsed.value = true;
+// 收起右栏：放大态一并还原，免得收起后仍铺满。
+function collapseRight() {
+  if (effectiveNarrow.value) {
+    rightDrawerOpen.value = false;
     return;
   }
-  inspectorTab.value = "remote";
+  inspectorMaximized.value = false;
+  maximizedChatOpen.value = false;
+  rightCollapsed.value = true;
+}
+
+function toggleInspectorFace() {
+  if (inspectorFaceOpen.value) {
+    collapseRight();
+    return;
+  }
+  if (isRemoteTab(inspectorTab.value)) inspectorTab.value = lastLocalTab.value;
+  expandRight();
+}
+
+function toggleRemoteInspector() {
+  if (!remoteTerminalEnabled || isGuidePreview.value) return;
+  if (remoteFaceOpen.value) {
+    collapseRight();
+    return;
+  }
+  inspectorTab.value = lastRemoteTab.value;
   expandRight();
   remoteSession.start();
 }
@@ -1574,16 +1616,13 @@ function toggleRemoteInspector() {
 function toggleEmptyRemote() {
   if (!remoteTerminalEnabled) return;
   emptyRemoteOpen.value = !emptyRemoteOpen.value;
-  if (emptyRemoteOpen.value) {
-    if (emptyRemoteTab.value === "memory") emptyRemoteTab.value = "remote";
-    remoteSession.start();
-  }
+  if (emptyRemoteOpen.value) remoteSession.start();
 }
 
 // 首页「连接远程 VPS」：打开远程标签；已有主机时弹出添加主机对话框，还没有主机时先展示本机 ~/.ssh/config 导入列表。
 function openRemoteAdd() {
   if (!remoteTerminalEnabled) return;
-  emptyRemoteTab.value = "remote";
+  emptyRemoteTab.value = "terminal";
   emptyRemoteOpen.value = true;
   remoteSession.pendingAddHost.value = true;
   remoteSession.start();
@@ -1602,6 +1641,13 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
   if (currentDirectory.value !== archived) onRemoveProject(archived);
   refreshAllProjectSessions();
 }
+
+// 左侧对话经工具归档的工作树工程：与归档对话框同样移出工程列表（当前在它上面时先切回主工程）。
+watch(() => syncStore.toolArchived.value, async event => {
+  if (!event || props.embedded) return;
+  syncStore.toolArchived.value = null;
+  await onWorktreeArchived(event, event.parentDirectory);
+});
 
 // 左侧对话经工具新建的工作树工程：加入工程列表（不切换当前工程），并提示可切过去。
 watch(() => syncStore.toolProject.value, async event => {
@@ -2264,6 +2310,10 @@ onMounted(() => {
         remoteSession.start();
       }
     });
+    // 外部来源（对外 MCP 授权）的主人授权卡走远程事件流：有授权时也常驻事件流，否则外部调用会因无人接卡被拒。
+    void listToolkitGrants().then(list => {
+      if (list.length) remoteSession.start();
+    }, () => undefined);
   }
   if (acpKernelEnabled && !isGuidePreview.value) {
     void acpStore.refreshStatus(true).then(res => {
@@ -2302,6 +2352,16 @@ onBeforeUnmount(() => {
 
 <style lang="scss" scoped>
 .harnessPage {
+  // 页面外边距：四边统一 12，三栏卡片与顶栏从同一条线起排。只有窗口按钮会压到卡片时顶边才让出标题带：
+  // Windows 右上角的最小化 / 最大化 / 关闭（--windowControlsTop）；macOS 没有一级入口导航轨时（独立 App，或 Coda Bot 未显示导航轨）
+  // 红黄绿按钮会落在左栏卡片上，此时让出 --windowInsetTop。导航轨在时按钮落在导航轨那一列上方，不占卡片区域。
+  // 第三项在导航轨偏移为 0 时取 --windowInsetTop，有偏移时（≥ 1px，放大 100 倍后必为负）夹到 0。
+  --harnessTopGutter: max(
+    var(--uiSpace12),
+    var(--windowControlsTop, 0px),
+    clamp(0px, calc(var(--windowInsetTop, 0px) - var(--modeSwitchRailOffset, 0px) * 100), var(--windowInsetTop, 0px))
+  );
+
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -2313,8 +2373,18 @@ onBeforeUnmount(() => {
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
 
+  &.standalone {
+    --harnessTopGutter: max(var(--uiSpace12), var(--windowControlsTop, 0px), var(--windowInsetTop, 0px));
+  }
+
   &.embedded {
+    --harnessTopGutter: calc(var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop, 0px))) + var(--uiSpace8));
     background: var(--uiBgAppNested);
+  }
+
+  // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
+  &:not(.embedded) > .windowDragRegion {
+    height: var(--harnessTopGutter);
   }
 
   .harnessMarkFallback {
@@ -2339,15 +2409,11 @@ onBeforeUnmount(() => {
     width: 100%;
     height: 100%;
     padding:
-      max(var(--uiSpace12), var(--windowInsetTop, 0px))
+      var(--harnessTopGutter)
       var(--uiSpace12)
       max(var(--uiSpace12), env(safe-area-inset-bottom))
       max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
     overflow: hidden;
-
-    &.embedded {
-      padding-top: calc(var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop, 0px))) + var(--uiSpace8));
-    }
 
     &.standalone {
       padding-left: var(--uiSpace12);
@@ -2519,6 +2585,20 @@ onBeforeUnmount(() => {
         padding: 0 var(--uiSpace8);
         -webkit-user-select: none;
         user-select: none;
+        container-type: inline-size;
+
+        // 顶栏很窄时镜像标签只留云图标与状态点（主机名在悬停提示里），给工程名与对话名让出位置
+        @container (max-width: 480px) {
+          .mirrorTag {
+            flex-shrink: 0;
+            min-width: 0;
+
+            .mirrorHost,
+            .writerTag {
+              display: none;
+            }
+          }
+        }
 
         .barLeft,
         .barRight {
@@ -2528,14 +2608,30 @@ onBeforeUnmount(() => {
           min-width: 0;
         }
 
-        .barLeft { flex: 1; }
+        // 左侧在顶栏变窄时让出空间：工程名、镜像主机名先截断，仍放不下时裁掉，不会压到右侧的按钮下面。
+        // 撑满栏高，聚焦时的底板不被上下裁掉。
+        .barLeft {
+          flex: 1;
+          align-self: stretch;
+          overflow: hidden;
+        }
+
         .barRight { flex-shrink: 0; }
+
+        // 右栏两个面的开关：与左侧的上下文控件（内核、分支）隔开一点，成组贴在顶栏最右。
+        .panelToggles {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace2);
+          margin-left: var(--uiSpace2);
+        }
 
         .stageProjectPill {
           display: inline-flex;
           align-items: center;
           gap: var(--uiSpace4);
-          flex-shrink: 0;
+          flex-shrink: 1;
+          min-width: 56px;
           max-width: 160px;
           height: 24px;
           padding: 0 var(--uiSpace8);
@@ -2544,6 +2640,10 @@ onBeforeUnmount(() => {
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           font-weight: 500;
+
+          svg {
+            flex-shrink: 0;
+          }
 
           span {
             overflow: hidden;
@@ -2960,13 +3060,26 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 空态与三栏工作区同一套外边距：左侧顶栏 44 + 居中引导，右侧远程侧边栏卡片，两者间隔 12。
   .piEmptyShell {
     display: flex;
-    flex-direction: column;
+    gap: var(--uiSpace12);
     box-sizing: border-box;
     width: 100%;
     height: 100%;
-    padding-top: var(--windowInsetTop, 0px);
+    padding:
+      var(--harnessTopGutter)
+      var(--uiSpace12)
+      max(var(--uiSpace12), env(safe-area-inset-bottom))
+      max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+
+    .emptyMain {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
 
     .emptyHeader {
       display: flex;
@@ -2975,7 +3088,7 @@ onBeforeUnmount(() => {
       gap: var(--uiSpace12);
       flex-shrink: 0;
       height: 44px;
-      padding: 0 var(--uiSpace16);
+      padding: 0 var(--uiSpace8);
 
       .emptyHeaderLeft,
       .emptyHeaderRight {
@@ -3035,23 +3148,14 @@ onBeforeUnmount(() => {
       }
     }
 
-    .piEmptyRow {
-      display: flex;
-      flex: 1;
-      min-width: 0;
-      min-height: 0;
-      padding: 0 var(--uiSpace12) var(--uiSpace12);
-      overflow: hidden;
-    }
-
+    // 引导内容在剩余区域里垂直居中、略偏上（底部留白比顶部多 44，抵掉顶栏的高度）。
     .piEmpty {
       display: flex;
       flex: 1;
       align-items: center;
       justify-content: center;
       min-height: 0;
-      padding: var(--uiSpace24) var(--uiSpace16) var(--uiSpace48);
-      padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));
+      padding: var(--uiSpace24) var(--uiSpace16) calc(var(--uiSpace24) + 44px);
       overflow-y: auto;
 
       .emptyColumn {
@@ -3179,8 +3283,10 @@ onBeforeUnmount(() => {
 
   .mirrorTag {
     display: inline-flex;
-    flex-shrink: 0;
+    flex-shrink: 1;
     align-items: center;
+    min-width: 64px;
+    max-width: 200px;
     gap: var(--uiSpace4);
     padding: 0 var(--uiSpace6);
     height: 22px;
@@ -3189,6 +3295,18 @@ onBeforeUnmount(() => {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
     white-space: nowrap;
+
+    svg,
+    .writerTag,
+    .mirrorDot {
+      flex-shrink: 0;
+    }
+
+    .mirrorHost {
+      overflow: hidden;
+      min-width: 0;
+      text-overflow: ellipsis;
+    }
   }
 
   .writerTag {
@@ -3240,6 +3358,18 @@ onBeforeUnmount(() => {
     &:hover { background: var(--uiFillDefault); }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
+}
+
+// 宿主在页面之上另挂了一条全局拖动带（高 --windowInsetTop，macOS 40、Windows 36，z-index 1），它会压在顶边只留 12 的卡片顶栏上，
+// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。独立窗口里的 Harness 在时让它退场，只用页面自带、高度等于顶边外边距的那条。
+:global(html:has(.harnessPage:not(.embedded)) .windowDragRegion:not(.harnessDragRegion)) {
+  display: none;
+}
+
+// Windows 保留顶部标题带拖动窗口，卡片顶栏不再兼作拖动区（拖动区里的文字收不到悬停，提示会失效）。
+:global(html.winWindowInset .harnessPage .electrobun-webkit-app-region-drag:not(.windowDragRegion)) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .harnessRemoteDialogBody {

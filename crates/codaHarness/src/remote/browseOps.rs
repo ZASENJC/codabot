@@ -2,7 +2,7 @@
 
 use super::RemoteError;
 use super::sftp::{self, Governor, SftpLink};
-use super::syncApi::{FilePreview, PreviewKind, RemoteFileEntry, RemoteFileKind, RemoteFileList, fileListMax, imagePreviewMax, textPreviewMax};
+use super::syncApi::{FilePreview, FileStatItem, PreviewKind, RemoteFileEntry, RemoteFileKind, RemoteFileList, fileListMax, imagePreviewMax, textPreviewMax};
 use base64::Engine;
 use bytes::Bytes;
 use russh_sftp::client::error::Error as SftpError;
@@ -287,6 +287,43 @@ pub(super) async fn previewFile<F: Fn() -> bool>(link: &SftpLink, home: &str, in
         Some(text) => result(PreviewKind::Text, Some(text), None, truncated),
         None => result(PreviewKind::Binary, None, None, false),
     })
+}
+
+// ---- 批量查询类型 ----
+
+/// 批量查询路径类型（跟随符号链接），各项并发发出：不存在、无权访问与不合法的输入记为缺省，连接中断与超时照常上抛。
+pub(super) async fn statPaths(link: &SftpLink, inputs: &[String]) -> Result<Vec<FileStatItem>, RemoteError> {
+    let needsHome = inputs.iter().any(|input| !input.trim().starts_with('/'));
+    let home = if needsHome { homeDir(link).await? } else { String::new() };
+    let tasks: Vec<_> = inputs
+        .iter()
+        .map(|input| {
+            let path = normalize(&home, input).ok();
+            let raw = link.raw.clone();
+            let task = path.clone().map(|path| tokio::spawn(async move { raw.stat(path).await }));
+            (input, path, task)
+        })
+        .collect();
+    let mut items = Vec::with_capacity(tasks.len());
+    for (input, path, task) in tasks {
+        let (Some(path), Some(task)) = (path, task) else {
+            items.push(FileStatItem { path: input.clone(), kind: None });
+            continue;
+        };
+        let reply = task.await.map_err(|_| RemoteError::new(504, None, "远端响应超时"))?;
+        let kind = match reply {
+            Ok(found) => Some(kindOf(&found.attrs)),
+            Err(error) => {
+                let mapped = mapError(error, None);
+                if mapped.status == 504 || mapped.code == Some("NOT_CONNECTED") {
+                    return Err(mapped);
+                }
+                None
+            }
+        };
+        items.push(FileStatItem { path, kind });
+    }
+    Ok(items)
 }
 
 // ---- 新建目录 ----
