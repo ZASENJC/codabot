@@ -19,5 +19,8 @@ fn main() {
     if let Some(code) = coda_runtime::mcpServer::tryRunStdioWorker() {
         std::process::exit(code);
     }
+    #[cfg(desktop)]
+    coda_desktop_lib::runDesktop(coda_desktop_lib::LaunchOptions::fromCurrentArgs());
+    #[cfg(not(desktop))]
     coda_desktop_lib::run();
 }

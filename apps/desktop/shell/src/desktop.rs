@@ -12,8 +12,31 @@ pub(crate) fn isSmoke() -> bool {
     smokeMode.load(Ordering::Acquire)
 }
 
+fn readConfiguredStartHidden(layout: &layout::Layout) -> bool {
+    let Ok((roots, _, _)) = layout.resolve_data_roots() else {
+        return false;
+    };
+    let Ok(raw) = std::fs::read(roots.data.join("settings.json")) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    parsed
+        .get("settings")
+        .and_then(|s| s.get("deviceLink"))
+        .and_then(|d| d.get("startHidden"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// 啟動時安裝在背景執行緒進行，不阻塞事件迴圈（macOS 啟動字標照常顯示）；未能交接時照常啟動原生服務。
-fn install_or_start(app: &AppHandle, staged: &update::Staged, layout: layout::Layout) {
+fn install_or_start(
+    app: &AppHandle,
+    staged: &update::Staged,
+    layout: layout::Layout,
+    startHidden: bool,
+) {
     match app.state::<update::Updater>().install_staged(app, staged) {
         Ok(()) => return,
         Err(fault) => eprintln!(
@@ -21,7 +44,10 @@ fn install_or_start(app: &AppHandle, staged: &update::Staged, layout: layout::La
             staged.version()
         ),
     }
-    if let Err(error) = app.state::<child::Backend>().start(app, layout) {
+    if let Err(error) = app
+        .state::<child::Backend>()
+        .startWithHidden(app, layout, startHidden)
+    {
         app.state::<window::splash::Splash>().cancel_now(app);
         eprintln!("桌面服務啟動失敗：{error}");
         let app_name = crate::native::currentAppName();
@@ -34,7 +60,7 @@ fn install_or_start(app: &AppHandle, staged: &update::Staged, layout: layout::La
     }
 }
 
-pub(crate) fn run() {
+pub(crate) fn run(options: crate::LaunchOptions) {
     let transaction = std::env::var("CODA_UPDATE_TRANSACTION")
         .ok()
         .filter(|id| update::valid_transaction(id));
@@ -80,8 +106,10 @@ pub(crate) fn run() {
     let builder = if smoke {
         builder
     } else {
-        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            window::activate(app)
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !crate::LaunchOptions::fromArgs(args.into_iter().skip(1)).startHidden {
+                window::activate(app);
+            }
         }))
     };
     #[cfg(not(debug_assertions))]
@@ -114,18 +142,26 @@ pub(crate) fn run() {
             };
             #[cfg(debug_assertions)]
             let opened_by_url = false;
-            handle
-                .state::<window::splash::Splash>()
-                .start(handle, &layout);
+            let watch_rollback = handle.state::<update::Updater>().has_transaction();
+            let configuredStartHidden = !smoke && readConfiguredStartHidden(&layout);
+            let startHidden =
+                !opened_by_url && !watch_rollback && (options.startHidden || configuredStartHidden);
+            if !startHidden {
+                handle
+                    .state::<window::splash::Splash>()
+                    .start(handle, &layout);
+            }
             // 上次已在背景下載好更新但未重啟就退出：單實例已確立、原生服務尚未啟動，直接交給更新助手安裝。
             // 經 coda:// 連結開啟時先照常處理連結，更新留給頁面提示。
             if !smoke && !opened_by_url && let Some(staged) = handle.state::<update::Updater>().staged() {
                 let app = handle.clone();
-                std::thread::spawn(move || install_or_start(&app, &staged, layout));
+                std::thread::spawn(move || install_or_start(&app, &staged, layout, startHidden));
                 return Ok(());
             }
-            let watch_rollback = handle.state::<update::Updater>().has_transaction();
-            if let Err(error) = handle.state::<child::Backend>().start(handle, layout) {
+            if let Err(error) = handle
+                .state::<child::Backend>()
+                .startWithHidden(handle, layout, startHidden)
+            {
                 handle.state::<window::splash::Splash>().cancel_now(handle);
                 handle.state::<update::Updater>().confirm(false);
                 return Err(error.into());

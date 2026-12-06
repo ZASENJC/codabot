@@ -1,5 +1,5 @@
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{layout::Layout, window};
+use crate::{autoStart, layout::Layout, window};
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountConfig, RelayAgent},
     gateway::{ExecutionDevice, NativeRoutes},
@@ -14,9 +14,9 @@ use coda_runtime::{
     mcpServer::McpHost,
     plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
-        BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
-        NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell, UpdateFault,
-        UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        AutoStartStatus, BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame,
+        NativeLink, NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell,
+        UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
 };
 use std::io;
@@ -383,6 +383,7 @@ struct NativeShell {
     workbenchSource: WorkbenchSource,
     harnessSource: WorkbenchSource,
     scienceSource: WorkbenchSource,
+    autoStartSpec: autoStart::AutoStartSpec,
 }
 #[async_trait::async_trait]
 impl Shell for NativeShell {
@@ -534,6 +535,33 @@ impl Shell for NativeShell {
     }
     fn setRemoteMode(&self, remote: bool) {
         self.app.state::<window::Navigation>().set_remote(remote);
+    }
+    async fn autoStartStatus(&self) -> Result<AutoStartStatus, String> {
+        let spec = self.autoStartSpec.clone();
+        let state = tokio::task::spawn_blocking(move || autoStart::status(&spec))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(AutoStartStatus {
+            supported: state.supported,
+            enabled: state.enabled,
+            startHidden: state.startHidden,
+        })
+    }
+    async fn setAutoStart(
+        &self,
+        enabled: bool,
+        startHidden: bool,
+    ) -> Result<AutoStartStatus, String> {
+        let spec = self.autoStartSpec.clone();
+        let state =
+            tokio::task::spawn_blocking(move || autoStart::apply(&spec, enabled, startHidden))
+                .await
+                .map_err(|e| e.to_string())??;
+        Ok(AutoStartStatus {
+            supported: state.supported,
+            enabled: state.enabled,
+            startHidden: state.startHidden,
+        })
     }
 }
 
@@ -787,6 +815,13 @@ impl Native {
             device: device.clone(),
             staticRoot: assets.join("web"),
         }));
+        let autoStartSpec = autoStart::AutoStartSpec {
+            identifier: app.config().identifier.clone(),
+            appName: appName.to_owned(),
+            installDir: layout.install.clone(),
+            isDev: cfg!(debug_assertions),
+            isSmoke: crate::desktop::isSmoke(),
+        };
         let shell: Arc<dyn Shell> = Arc::new(NativeShell {
             app: app.clone(),
             relay: relayAgent.clone(),
@@ -795,6 +830,7 @@ impl Native {
             workbenchSource,
             harnessSource,
             scienceSource,
+            autoStartSpec,
         });
         // 先于 McpHost 恢复已保存的客户端连接并确定 `device` 初值，避免恢复为远端连接时本机 MCP 被短暂拉起或写运行文件。
         let remoteClient = RemoteClient::open(RemoteClientConfig {
