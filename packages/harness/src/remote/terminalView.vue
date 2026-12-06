@@ -16,14 +16,17 @@
       <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
     </div>
     <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
-    <selectionMenu
-      v-if="selectionMenuState"
-      :x="selectionMenuState.x"
-      :y="selectionMenuState.y"
-      :text="selectionMenuState.text"
-      :title="terminal.title"
-      :hostAlias="hostAlias"
-      @close="selectionMenuState = null" />
+    <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
+    <Teleport to="body">
+      <selectionMenu
+        v-if="selectionMenuState"
+        :x="selectionMenuState.x"
+        :y="selectionMenuState.y"
+        :text="selectionMenuState.text"
+        :title="terminal.title"
+        :hostAlias="hostAlias"
+        @close="selectionMenuState = null" />
+    </Teleport>
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
