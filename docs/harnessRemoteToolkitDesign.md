@@ -1,6 +1,6 @@
-# Coda Harness 远程工具包开放立项设计（T0）
+# Coda Harness 远程工具包开放设计（T0–T4）
 
-> 状态：**规划中**（2026-12-06 立项，立项分支 `plan/harnessRemoteToolkit`）；T1（`RemoteCaller` 重构与 13 个新工具，只对 Coda 回合开放）已在立项分支提交，待对测试主机与实机验收。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
+> 状态：**T1–T4 已在立项分支 `plan/harnessRemoteToolkit` 本地提交，待实机验收与维护者确认合入 `dev`**（2026-12-06）。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。开发服务器上只做了编译、clippy、类型检查与路由登记校验，端到端行为全部列在 §11 待实机验证。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
 
 ## 1. 目标与已定决策
 
@@ -150,7 +150,7 @@
 
 - `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭时通知吊销。
 - 条目：`{ "name": "coda-remote", "command": "<Coda 可执行文件>", "args": ["--coda-mcp-stdio", "--url", "http://127.0.0.1:<网关端口>/mcp", "--token-env", "CODA_HARNESS_REMOTE_TOKEN"], "env": [{ "name": "CODA_HARNESS_REMOTE_TOKEN", "value": "<会话令牌>" }] }`。
-- 只在 Harness 远程功能可用（模块启用、远程预览开关开启）且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；本机路径范围为会话 `cwd`。
+- 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；远程预览开关只在前端，后端不感知（未开预览时没有可连的主机，工具无可操作对象，需卡的调用因页面不接卡而被拒）。本机路径范围为会话 `cwd`。
 - **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。`agy 1.5.0` 实际是否加载注入的服务器尚未实测（开发服务器上没有 `agy`，也无法运行桌面外壳），列入 §11 实机验收第一项；若 `agy` 不加载，注入对其无害（多出的条目被忽略），以后接入的 ACP 内核照常可用。
 - **污点联动**（`T-D10`）：ACP 会话的授权在调用污点源工具后置位 `tainted`；之后该会话的 `session/request_permission` 授权卡标出提示，并隐藏 `allow_always` 类选项。
 
@@ -215,4 +215,30 @@
 - T1：`crates/codaRuntime/readme.md`（工具数）、`crates/codaHarness/readme.md`、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2（指向本文 §2）、`docs/productFamily.md` 4.4 与 7.11 的工具数。
 - T2：[`harnessAcpDesign.md`](./harnessAcpDesign.md)（`A-D11` 取代 `A-D9`、§5.2）、`packages/contracts/readme.md`、`packages/harness/readme.md`、`docs/projectMap.md` 路由计数。
 - T3：`AGENTS.md`「工具化与 MCP」例外改写、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) `H-D12` 与 §8.1、§9、`crates/codaRuntime/readme.md` MCP 一节。
-- T4：本文状态改为已合入，`docs/docMap.md`、`docs/readme.md` 进度。
+- T4：本文状态与 §11 验收清单，`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 进度；合入 `dev` 后再把状态改为已合入。
+
+---
+
+## 11. 实机验收清单（T4）
+
+**开发服务器上已验证**：`cargo check` 与 `cargo clippy`（`coda-runtime` 默认特性含 `harness`、`coda-harness`），改动文件零告警；`packages/contracts`、`packages/bot`、`packages/harness`、`apps/desktop/web` 逐包 `bun run typecheck`；`validate:inventory`（416 条路由）；`coda-runtime` 与 `coda-harness` 测试目标可编译、现有单元测试通过（两 crate 合计只有 3 个，不覆盖本次改动）。
+
+**开发服务器上做不了、尚未验证**：服务器没有 `webkit2gtk`，Tauri 桌面外壳无法构建运行；也没有安装 `agy`。所以下列端到端行为（含 T1 计划中对测试 sshd 的工具驱动）都还没跑过，须在 macOS arm64 与 Windows x64 上用隔离的 `CODA_DEV_ROOT` 逐项确认，结果写回本节：
+
+| # | 场景 | 预期 |
+| --- | --- | --- |
+| 1 | `agy` 会话（`remoteToolkit` 开） | `agy 1.5.0` 加载注入的 `coda-remote`，会话里能列出并调用 `vps*`；关掉开关后新建或载入的会话不再注入，已打开的会话不变 |
+| 2 | 会话结束 | `session/close`、重新载入、断开 `agy` 与退出 Coda 后，旧令牌的 `/mcp` 会话立即关闭，再用旧令牌返回 401；接管与借用交还给真人 |
+| 3 | 外部授权收件箱 | 需授权的调用在 Harness 页面右下角弹卡，标明来源；拒绝返回 `OWNER_DENIED`；「本会话都允许」只对该外部会话生效；Harness 页面关闭时返回 `OWNER_UNAVAILABLE`；超过 20 张返回 `TOO_MANY_APPROVALS`；调用方取消后卡片自动撤下 |
+| 4 | Work 覆盖层 | 覆盖层里同样弹卡；主页面与覆盖层同时挂载时只出现一份 |
+| 5 | 污点联动 | `agy` 会话调用读屏、读文件等污点源后，它的权限卡出现「读过远端内容」提示，且没有「总是允许」类选项 |
+| 6 | 签发对外授权 | 远程面板「⋯ → 外部 Agent 授权」签发后令牌只显示一次；Claude Code 与 Codex 片段原样粘贴即可连上；重启 Coda 后 stdio 片段无需修改仍可用，HTTP 片段需要更新端口 |
+| 7 | 吊销 | 吊销后在途的 `vpsTerminalWait` 等调用中止，MCP 会话关闭，令牌返回 401；对外授权跨重启保留，ACP 授权重启后全部失效 |
+| 8 | 作用域 | `tools/list` 只含所选子集与 `vpsListSessions`；主机范围外的 `hostId`、终端与绑定被拒，`vpsListSessions` 与 `vpsSyncStatus` 不列范围外主机；上传、附加文件与下载落点在工程目录外被拒 |
+| 9 | 密钥特征扫描 | 外部来源向远端发送含私钥块或云凭据前缀的文字时弹外传卡，接管中与「本会话都允许」也不豁免；卡片只写命中的特征类别 |
+| 10 | 全局令牌 | 全局 MCP 令牌的会话 `tools/list` 不含 `vps*`，直接调用被拒；授权令牌与全局令牌不能混用同一 MCP 会话 |
+| 11 | 来源限制 | 非回环 `Host`、跨源 `Origin`、接力与配对设备都访问不到授权会话 |
+| 12 | Windows | stdio 桥读运行信息文件、`claude mcp add` 片段在 PowerShell 中可执行；授权文件与运行信息文件只有当前用户可读 |
+| 13 | T1 工具 | 对测试主机驱动文件、端口、Git 审阅、同步控制与冲突处理、工作树归档，每类需主人卡的操作都弹卡 |
+
+`codacli` 终端形态的 MCP 配置格式没有在本仓库核对过，界面里给的是通用 stdio 条目，须在验收时确认能直接用。
