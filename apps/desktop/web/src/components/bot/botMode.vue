@@ -566,10 +566,10 @@ onBeforeUnmount(() => clearInterval(poll));
       border: none;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       text-align: left;
 
-      &:first-child { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
+      &:first-child { box-shadow: var(--uiShadowFloat); }
       p { max-width: none; }
 
       .steps {

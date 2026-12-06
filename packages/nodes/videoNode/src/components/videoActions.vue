@@ -428,7 +428,7 @@ async function process() {
     border: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     &.unavailable { opacity: 0.55; }
     .timelineHeader {
       display: flex;
@@ -492,7 +492,7 @@ async function process() {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
           &.startHandle { transform: translateX(-100%); border-radius: var(--uiRadiusSm) 0 0 var(--uiRadiusSm); }
           &.endHandle { border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0; }
-          &:hover, &.dragging { background: var(--uiBrandFillHover); }
+          &:hover, &.dragging { background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)); }
           &:focus-visible { outline: none; background: var(--uiBrandFillPressed); }
           &:disabled { cursor: not-allowed; }
           span { width: 3px; height: 22px; border-radius: var(--uiRadiusFull); background: currentColor; opacity: 0.85; }
@@ -529,7 +529,7 @@ async function process() {
         text-align: center;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
         &:hover:not(:disabled) { background: var(--uiFillStrong); }
-        &:focus { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+        &:focus { outline: none; background: var(--uiBgElevated); box-shadow: none; }
         &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
       }
     }

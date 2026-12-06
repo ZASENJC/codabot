@@ -742,14 +742,14 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
       &.active {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         color: var(--uiTextPrimary);
         font-weight: 600;
       }
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
     }
@@ -769,13 +769,13 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
     --dv-tab-divider-color: var(--uiBorderDefault);
     --dv-separator-border: var(--uiBorderDefault);
     --dv-tabs-and-actions-container-height: 35px;
-    --dv-drag-over-background-color: var(--uiBrandTintStrong);
+    --dv-drag-over-background-color: var(--uiBrandContainer);
     --dv-drag-over-border-color: var(--uiBrand);
     .dv-tab {
       position: relative;
       padding: 0;
     }
-    // §11.4：禁止顶沿细线，改底部 2px 油墨红圆头指示短条。
+    // §11.4：禁止顶沿细线，改底部 2px 墨色（uiAccent）圆头指示短条。
     .dv-tab.dv-active-tab::after {
       content: "";
       position: absolute;
@@ -784,7 +784,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
       left: var(--uiSpace10);
       height: 2px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       pointer-events: none;
     }
   }
@@ -792,6 +792,6 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
 html.dark .documentPanel .documentNavigation .segmentOption.active {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

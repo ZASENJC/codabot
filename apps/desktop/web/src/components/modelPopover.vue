@@ -706,7 +706,7 @@ onBeforeUnmount(() => {
       &.isFocused:not(.isDisabled),
       &:focus-within:not(.isDisabled) {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
 
@@ -801,7 +801,7 @@ onBeforeUnmount(() => {
   &:focus-within,
   &.expanded {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
   }
 
@@ -856,7 +856,7 @@ onBeforeUnmount(() => {
     &.isFocused:not(.isDisabled),
     &:focus-within:not(.isDisabled) {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
   }
 }
@@ -985,12 +985,12 @@ onBeforeUnmount(() => {
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &.isActive { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1036,7 +1036,7 @@ onBeforeUnmount(() => {
       }
     }
 
-    &:focus-visible { outline: none; background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
+    &:focus-visible { outline: none; background: var(--uiInputFocusBg); box-shadow: none; }
     &:active:not(:disabled) { background: var(--uiFillStrong); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1064,7 +1064,7 @@ onBeforeUnmount(() => {
   padding: 24px 0 env(safe-area-inset-bottom);
   border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   overflow: hidden;
 
   &::before {
@@ -1106,7 +1106,7 @@ onBeforeUnmount(() => {
 
       &:focus-within {
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       > svg {
@@ -1237,9 +1237,9 @@ onBeforeUnmount(() => {
       }
 
       &.isSelected {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-        font-weight: 500;
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
       }
 
       &:focus-visible { outline: none; background: var(--uiFillSubtle); }

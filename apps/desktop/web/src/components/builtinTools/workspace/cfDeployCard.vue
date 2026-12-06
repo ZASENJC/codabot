@@ -185,7 +185,7 @@
       </template>
 
       <div v-else-if="tool.status === 'running'" class="runningRow">
-        <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+        <spinnerIcon class="spinIcon" :size="14" />
         <span>正在打开安全检查卡…</span>
       </div>
 
@@ -224,7 +224,7 @@
     <template v-else>
       <div v-if="tool.status === 'running'" class="deployRunningBox">
         <div class="runningRow">
-          <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+          <spinnerIcon class="spinIcon" :size="14" />
           <span>{{ deployRunningText }}</span>
           <span v-if="deployProgress" class="stepCounter">
             {{ deployProgress.step }}/{{ deployProgress.totalSteps }}
@@ -270,6 +270,7 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import axios from "axios";
 import {
@@ -280,7 +281,6 @@ import {
   IconExternalLink,
   IconEye,
   IconEyeOff,
-  IconLoader2,
   IconShieldLock,
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
@@ -596,7 +596,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .cardHeader {
     display: flex;
@@ -671,8 +671,8 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
-        color: var(--uiBrandText);
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
       }
     }
 
@@ -738,7 +738,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
     padding: 3px var(--uiSpace10);
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     color: var(--uiBrandText);
     font-size: var(--uiFontCaption);
     font-weight: 500;
@@ -750,7 +750,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -843,7 +843,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
       &:focus {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:disabled {
@@ -872,7 +872,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -919,7 +919,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
     }
@@ -995,7 +995,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
       .progressFill {
         height: 100%;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
         transition: width var(--uiDurationFast) var(--uiEaseStandard);
       }
     }
@@ -1063,7 +1063,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
         }
       }
     }

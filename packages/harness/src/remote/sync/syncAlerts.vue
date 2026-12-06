@@ -75,7 +75,7 @@
     <div v-if="status.newRemoteCommits > 0" class="alertCard info" role="status">
       <p class="alertText">远端有 {{ status.newRemoteCommits }} 个新提交</p>
       <div class="alertActions">
-        <button type="button" class="chip" :disabled="Boolean(busy)" @click="pullCommits">拉取提交历史</button>
+        <button type="button" class="chip" :disabled="Boolean(busy)" title="取入远端提交；本机落后时让本机 git 跟到远端提交（工作区不动）" @click="pullCommits">拉取并跟上</button>
       </div>
     </div>
 
@@ -173,8 +173,10 @@ function exclude() {
 }
 
 async function pullCommits() {
-  const result = await run("history", () => pullHistory(id.value, { direction: "pull" }), "拉取提交历史失败");
-  if (result) toast.success(result.message || `已拉取 ${result.commits} 个提交`);
+  const result = await run("history", () => pullHistory(id.value, { direction: "pull" }), "拉取提交失败");
+  if (!result) return;
+  if (result.followed) toast.success(result.message || `已拉取 ${result.commits} 个提交并跟上`);
+  else toast.warning(result.message);
 }
 </script>
 

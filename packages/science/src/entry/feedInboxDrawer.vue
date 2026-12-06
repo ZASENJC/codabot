@@ -232,7 +232,7 @@ async function importPaper(item: PublicLiteratureItem) {
   background: var(--uiScrim);
 }
 
-:global(html.windowsWindow) .scienceDrawerOverlay {
+html.windowsWindow .scienceDrawerOverlay {
   --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px));
 }
 
@@ -250,7 +250,7 @@ async function importPaper(item: PublicLiteratureItem) {
   border-radius: var(--uiRadiusLg);
   overflow: hidden;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .drawerHeader {
@@ -327,7 +327,7 @@ async function importPaper(item: PublicLiteratureItem) {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .sourcePills {
       display: flex;
@@ -354,10 +354,10 @@ async function importPaper(item: PublicLiteratureItem) {
         &:active:not(:disabled) { transform: scale(0.96); }
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &[aria-checked="true"] {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
         }
       }
     }
@@ -459,7 +459,7 @@ async function importPaper(item: PublicLiteratureItem) {
       padding: var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
 
       .itemTop {
         display: flex;

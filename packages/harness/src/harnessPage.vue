@@ -2309,6 +2309,9 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);
+  // 紧凑工作档的基准字号。此前由 UI 原语 dense 规则的选择器错误泄漏到本节点而得到同一数值，现改为显式声明，保持现有观感。
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 
   &.embedded {
     background: var(--uiBgAppNested);
@@ -2396,7 +2399,7 @@ onBeforeUnmount(() => {
       opacity: 1;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       contain: layout style;
       overflow: hidden;
       transition:
@@ -2480,7 +2483,7 @@ onBeforeUnmount(() => {
       &:focus-visible::after {
         opacity: 1;
         transform: translate(-50%, -50%) scaleY(1.15);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
 
       &:focus-visible { outline: none; }
@@ -2591,7 +2594,7 @@ onBeforeUnmount(() => {
             left: 0;
             border-radius: var(--uiRadiusFull);
             background: var(--uiBgSurface);
-            box-shadow: var(--uiShadowNode);
+            box-shadow: none;
             pointer-events: none;
             transition:
               transform var(--uiDurationBase) var(--uiEaseOutExpo),
@@ -2632,7 +2635,7 @@ onBeforeUnmount(() => {
 
             &:focus-visible {
               outline: none;
-              background: var(--uiBrandTintStrong);
+              background: var(--uiFocusPlate);
               color: var(--uiTextPrimary);
             }
 
@@ -2644,7 +2647,7 @@ onBeforeUnmount(() => {
 
           &:not(.ready) .kernelSwitchBtn.active {
             background: var(--uiBgSurface);
-            box-shadow: var(--uiShadowNode);
+            box-shadow: none;
           }
         }
 
@@ -2667,9 +2670,9 @@ onBeforeUnmount(() => {
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.94); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
-          &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+          &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         }
 
         .barPillBtn {
@@ -2691,7 +2694,7 @@ onBeforeUnmount(() => {
             color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         }
       }
 
@@ -2784,7 +2787,7 @@ onBeforeUnmount(() => {
         overflow: hidden;
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+        box-shadow: var(--uiShadowModal);
         transition:
           width var(--uiDurationSlow) var(--uiEaseOutExpo),
           flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
@@ -2831,7 +2834,7 @@ onBeforeUnmount(() => {
         height: 100%;
         max-width: calc(100vw - var(--uiSpace32));
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+        box-shadow: var(--uiShadowModal);
         overflow: hidden;
 
         &.left { width: min(280px, calc(100vw - var(--uiSpace32))); }
@@ -2890,7 +2893,7 @@ onBeforeUnmount(() => {
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .previewDiffHead {
         display: flex;
@@ -3009,7 +3012,7 @@ onBeforeUnmount(() => {
         cursor: pointer;
 
         &:hover { background: var(--uiFillStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
 
       .iconActionButton {
@@ -3026,9 +3029,9 @@ onBeforeUnmount(() => {
         cursor: pointer;
 
         &:hover:not(:disabled) { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
 
@@ -3105,7 +3108,7 @@ onBeforeUnmount(() => {
             padding: var(--uiSpace6);
             border-radius: var(--uiRadiusMd);
             background: var(--uiBgNode);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+            box-shadow: none;
 
             .recentItem {
               display: flex;
@@ -3125,7 +3128,7 @@ onBeforeUnmount(() => {
               transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
               &.isActive { background: var(--uiFillDefault); }
-              &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+              &:focus-visible { outline: none; background: var(--uiFocusPlate); }
               &:disabled { opacity: 0.4; cursor: not-allowed; }
 
               .recentName {
@@ -3213,8 +3216,8 @@ onBeforeUnmount(() => {
 
     &[data-tone="synced"] { background: var(--uiSuccessIcon); }
     &[data-tone="transferring"] { background: var(--uiInfoIcon); }
-    &[data-tone="attention"] { background: #d0a215; }
-    &[data-tone="paused"] { background: #da702c; }
+    &[data-tone="attention"] { background: var(--uiWarningIcon); }
+    &[data-tone="paused"] { background: var(--uiTextSecondary); }
     &[data-tone="error"] { background: var(--uiDangerIcon); }
   }
 
@@ -3235,7 +3238,7 @@ onBeforeUnmount(() => {
     cursor: pointer;
 
     &:hover { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 }
 
@@ -3358,7 +3361,7 @@ onBeforeUnmount(() => {
   .drawerSheet { transform: translateX(24px); }
 }
 
-:global(html.macLiveResizing) .harnessPage .harnessWorkspace {
+html.macLiveResizing .harnessPage .harnessWorkspace {
   .leftDockWrap,
   .rightDockWrap,
   .centerDockWrap,

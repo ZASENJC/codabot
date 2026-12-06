@@ -662,7 +662,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       background: var(--uiMaterialGlass);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
       backdrop-filter: blur(16px) saturate(140%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       font-size: var(--uiFontBodySm);
 
       :deep(.el-segmented__item) {
@@ -701,7 +701,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         background: var(--uiMaterialGlass);
         -webkit-backdrop-filter: blur(16px) saturate(140%);
         backdrop-filter: blur(16px) saturate(140%);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         transition: none;
 
         .toolMenuContent {
@@ -733,7 +733,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
               border: 0;
 
               &:hover:not(:disabled) {
-                background: var(--uiInkFillHover);
+                background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
                 color: var(--uiTextOnInk);
               }
 
@@ -780,13 +780,13 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBrandFill);
-      box-shadow: var(--uiBrandRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       color: var(--uiTextOnBrand);
       pointer-events: auto;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover {
-        background: var(--uiBrandFillHover);
+        background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
         color: var(--uiTextOnBrand);
       }
 
@@ -863,7 +863,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     padding: var(--uiSpace10);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
 
     .nodeHead {
       display: flex;

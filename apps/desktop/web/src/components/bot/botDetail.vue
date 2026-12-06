@@ -65,7 +65,6 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
   .detailPanel {
     --detailCardBg: var(--uiChatBubbleAssistant, var(--uiBgNode));
     --detailCardBgHover: var(--uiChatBubbleUser, var(--uiBgElevated));
-    --detailCardShadow: var(--uiSurfaceRim), var(--uiShadowNode);
     position: absolute;
     top: calc(var(--windowInsetTop) + var(--uiSpace16) + 40px + var(--uiSpace12));
     right: var(--uiSpace20);
@@ -117,7 +116,7 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 </style>
@@ -126,7 +125,6 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
 .modalDialogPanel.detailDialog {
   --detailCardBg: var(--uiFillSubtle);
   --detailCardBgHover: var(--uiFillDefault);
-  --detailCardShadow: var(--uiSurfaceRim);
   height: min(640px, 82vh);
   padding: var(--uiSpace20) var(--uiSpace20) 0;
   overflow: hidden;

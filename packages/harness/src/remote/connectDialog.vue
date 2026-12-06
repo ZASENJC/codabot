@@ -186,7 +186,7 @@ function submitAnswers() {
   &:focus {
     outline: none;
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
+    box-shadow: none;
   }
 }
 </style>

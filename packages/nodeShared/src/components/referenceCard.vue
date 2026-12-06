@@ -115,7 +115,7 @@ function readDuration(event: Event) {
   border: 0;
   border-radius: var(--uiRadiusSm);
   background: var(--uiFillSubtle);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   color: var(--uiTextSecondary);
   cursor: grab;
   user-select: none;
@@ -131,7 +131,7 @@ function readDuration(event: Event) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   .preview {

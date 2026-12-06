@@ -1023,7 +1023,7 @@ onBeforeUnmount(() => {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { background: var(--uiFillStrong); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   .results {
@@ -1041,7 +1041,7 @@ onBeforeUnmount(() => {
       padding: var(--uiSpace8) var(--uiSpace8) var(--uiSpace8) 14px;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       cursor: grab;
 
       &:active { cursor: grabbing; }

@@ -55,12 +55,12 @@
         </svg>
         <svg viewBox="0 0 84 62" fill="none" class="miniPoster">
           <rect width="84" height="62" rx="6" class="posterInkBg" />
-          <path d="M14 48 H70" stroke="#FAF9F5" stroke-width="2" />
+          <path d="M14 48 H70" stroke="#F4F6F8" stroke-width="2" />
           <path d="M24 44 L42 18 L60 44 Z" fill="var(--uiBrand)" />
-          <rect x="24" y="14" width="8" height="8" rx="1.5" fill="#FAF9F5" />
+          <rect x="24" y="14" width="8" height="8" rx="1.5" fill="#F4F6F8" />
         </svg>
         <svg viewBox="0 0 84 62" fill="none" class="miniPoster">
-          <rect width="84" height="62" rx="6" class="posterWarmBg" />
+          <rect width="84" height="62" rx="6" class="posterTintBg" />
           <rect x="16" y="14" width="22" height="34" rx="2" fill="var(--uiTextPrimary)" />
           <rect x="44" y="14" width="24" height="14" rx="2" fill="var(--uiBrand)" />
           <path d="M44 36 H68 M44 43 H60" stroke="var(--uiTextSecondary)" stroke-width="2" stroke-linecap="round" />
@@ -253,7 +253,7 @@ defineProps<{
       padding: var(--uiSpace12) var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .coreMark {
         display: inline-flex;
@@ -333,7 +333,7 @@ defineProps<{
         padding: 0 var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .branchTitle {
@@ -360,7 +360,7 @@ defineProps<{
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: color-mix(in oklch, var(--uiBgCanvas) 74%, transparent);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
   }
 
   .botShowcase {
@@ -399,12 +399,12 @@ defineProps<{
         width: 100%;
         height: auto;
         border-radius: 6px;
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
       }
 
       .posterLightBg { fill: var(--uiBgSurface); }
-      .posterInkBg { fill: #191816; }
-      .posterWarmBg { fill: var(--uiFillSubtle); }
+      .posterInkBg { fill: #14171D; }
+      .posterTintBg { fill: var(--uiFillSubtle); }
     }
 
     .miniDockRow {
@@ -505,7 +505,7 @@ defineProps<{
         padding: var(--uiSpace6) var(--uiSpace8);
         border-radius: 4px;
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         color: var(--uiTextSecondary);
         font-size: 10.5px;
         line-height: 1.45;
@@ -528,7 +528,7 @@ defineProps<{
       padding: var(--uiSpace8) var(--uiSpace10);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextSecondary);
       font-size: 11px;
 
@@ -578,7 +578,7 @@ defineProps<{
       overflow: hidden;
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       font-family: var(--uiFontMono);
       font-size: 10.5px;
       line-height: 20px;
@@ -618,7 +618,7 @@ defineProps<{
       padding: var(--uiSpace8) var(--uiSpace12);
       border-radius: var(--uiRadiusSm);
       background: var(--uiTerminalBg);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       font-family: var(--uiFontMono);
       font-size: 11px;
 
@@ -645,7 +645,7 @@ defineProps<{
       padding: var(--uiSpace12) var(--uiSpace16);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
 
       .quoteTag {
         color: var(--uiBrandText);
@@ -671,7 +671,7 @@ defineProps<{
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
 
       .plotSvg {
         display: block;
@@ -771,7 +771,7 @@ defineProps<{
       padding: var(--uiSpace6) var(--uiSpace12);
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .coreFrame {

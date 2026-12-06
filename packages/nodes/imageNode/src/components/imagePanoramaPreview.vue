@@ -532,7 +532,7 @@ onBeforeUnmount(() => {
         }
       }
       .stageShell {
-        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillStrong); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillStrong); box-shadow: none;
         .viewport {
           position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; flex-shrink: 0; overflow: hidden; cursor: grab; touch-action: none;
           &.dragging { cursor: grabbing; }
@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
           canvas { display: block; width: 100%; height: 100%; }
           .referenceGrid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px); background-size: 33.333333% 33.333333%; }
           .stageStatus { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--uiSpace24); color: var(--uiTextSecondary); text-align: center; background: var(--uiFillStrong); }
-          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: var(--uiRadiusSm); color: var(--uiTextOnBrand); background: var(--uiScrimStrong); pointer-events: none; font-size: var(--uiFontCaption); }
+          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: var(--uiRadiusSm); color: var(--uiBgFixedWhite); background: var(--uiScrimStrong); pointer-events: none; font-size: var(--uiFontCaption); }
         }
       }
       .viewControls {
@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
         display: flex; flex-direction: column; gap: var(--uiSpace12); overflow-y: auto; min-height: 0; padding-right: var(--uiSpace8); scrollbar-width: thin; scrollbar-color: var(--uiBorderDefault) transparent;
         .correctionGroup {
           padding: var(--uiSpace12); border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillSubtle); transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-          &.enabled { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          &.enabled { background: var(--uiBgElevated); box-shadow: none; }
           .groupHeader { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); min-height: 24px; strong { font-size: var(--uiFontLabel); font-weight: 500; } }
           .groupHint { margin: 3px 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); line-height: 1.6; }
           .groupControls {

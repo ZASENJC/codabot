@@ -202,12 +202,15 @@
       </div>
     </template>
 
-    <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, left: `${closeMenu.left}px` }">
-      <button v-if="closeMenu.terminalId" type="button" role="menuitem" class="menuItem" @click="detachFromMenu">断开侧边栏（后台继续运行）</button>
-      <button type="button" role="menuitem" class="menuItem danger" @click="confirmKill">
-        {{ closeMenu.confirming ? "确认彻底结束（不可恢复）" : "彻底结束远端会话" }}
-      </button>
-    </div>
+    <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
+    <Teleport to="body">
+      <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, left: `${closeMenu.left}px` }">
+        <button v-if="closeMenu.terminalId" type="button" role="menuitem" class="menuItem" @click="detachFromMenu">断开侧边栏（后台继续运行）</button>
+        <button type="button" role="menuitem" class="menuItem danger" @click="confirmKill">
+          {{ closeMenu.confirming ? "确认彻底结束（不可恢复）" : "彻底结束远端会话" }}
+        </button>
+      </div>
+    </Teleport>
 
     <persistenceDialog
       :state="opener.dialog.value"
@@ -638,7 +641,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -660,7 +663,7 @@ onBeforeUnmount(() => {
       height: 14px;
       padding: 0 3px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiBrandText);
       font-size: 10px;
       font-weight: 600;
@@ -807,7 +810,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -890,7 +893,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
     }
   }
@@ -941,42 +944,6 @@ onBeforeUnmount(() => {
     }
   }
 
-  .closePopover {
-    position: fixed;
-    z-index: var(--uiZPopover);
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    width: 220px;
-    padding: var(--uiSpace4);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
-
-    .menuItem {
-      height: 28px;
-      padding: 0 var(--uiMenuItemPaddingX);
-      border: 0;
-      border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      font: inherit;
-      font-size: var(--uiFontBodySm);
-      text-align: left;
-      cursor: pointer;
-
-      &.danger {
-        color: var(--uiDangerText);
-      }
-
-      &:hover,
-      &:focus-visible {
-        outline: none;
-        background: var(--uiFillSubtle);
-      }
-    }
-  }
-
   .newMenu {
     position: relative;
     flex-shrink: 0;
@@ -994,7 +961,7 @@ onBeforeUnmount(() => {
       padding: var(--uiSpace4);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
     }
 
     .menuItem {
@@ -1014,6 +981,43 @@ onBeforeUnmount(() => {
         outline: none;
         background: var(--uiFillSubtle);
       }
+    }
+  }
+}
+
+// 关闭菜单经 Teleport 挂在 body 下，样式不能嵌在 .remotePanel 里。
+.closePopover {
+  position: fixed;
+  z-index: var(--uiZPopover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  width: 220px;
+  padding: var(--uiSpace4);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowFloat);
+
+  .menuItem {
+    height: 28px;
+    padding: 0 var(--uiMenuItemPaddingX);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    font-size: var(--uiFontBodySm);
+    text-align: left;
+    cursor: pointer;
+
+    &.danger {
+      color: var(--uiDangerText);
+    }
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillSubtle);
     }
   }
 }

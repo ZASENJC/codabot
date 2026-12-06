@@ -628,10 +628,10 @@ async function importLocalPdfFile() {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         color: var(--uiTextPrimary);
       }
     }
@@ -674,11 +674,11 @@ async function importLocalPdfFile() {
       white-space: nowrap;
       border: 0;
 
-      &:focus-visible + .checkVisual { background: var(--uiBrandTintStrong); }
+      &:focus-visible + .checkVisual { background: var(--uiFocusPlate); }
       &:checked + .checkVisual {
-        background: var(--uiBrand);
+        background: var(--uiAccent);
         box-shadow: none;
-        color: var(--uiTextOnBrand);
+        color: var(--uiOnAccent);
       }
     }
   }
@@ -696,9 +696,9 @@ async function importLocalPdfFile() {
     transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
 
     &.checked {
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       box-shadow: none;
-      color: var(--uiTextOnBrand);
+      color: var(--uiOnAccent);
     }
   }
 
@@ -726,10 +726,10 @@ async function importLocalPdfFile() {
       cursor: pointer;
 
       &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &[aria-pressed="true"] {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
     }
   }
@@ -811,11 +811,11 @@ async function importLocalPdfFile() {
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       &.selectable { cursor: pointer; }
       &.selectable:hover { background: var(--uiFillSubtle); }
-      &.selected { background: var(--uiBrandTint); }
+      &.selected { background: var(--uiFillSubtle); }
 
       .zoteroRow {
         display: flex;

@@ -228,8 +228,8 @@ async function splitImage() {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); }
-      &.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &.active { color: var(--uiTextPrimary); background: var(--uiFillStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { cursor: wait; opacity: 0.4; }
 
       .presetIcon {
@@ -295,7 +295,7 @@ async function splitImage() {
           overflow: hidden;
           box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--uiBgFixedWhite) 80%, transparent);
 
-          small { display: inline-block; padding: 0 3px; background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
+          small { display: inline-block; padding: 0 3px; background: var(--uiScrimStrong); color: var(--uiBgFixedWhite); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
         }
       }
     }

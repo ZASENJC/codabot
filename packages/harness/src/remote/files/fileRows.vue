@@ -74,7 +74,7 @@ const iconOf = (entry: HarnessRemoteFileEntry) => icons[iconKind(entry)];
     }
 
     &.dropTarget {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
 

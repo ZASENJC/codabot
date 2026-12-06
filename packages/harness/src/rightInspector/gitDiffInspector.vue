@@ -70,7 +70,7 @@
     </div>
 
     <div v-else-if="loadingStatus && !status" class="gitStateBox">
-      <icon-loader-2 :size="18" class="spin" aria-hidden="true" />
+      <component :is="spinnerIcon" :size="18" class="spin" />
       <span>正在读取 Git 状态…</span>
     </div>
 
@@ -167,7 +167,7 @@
           </div>
 
           <div v-if="loadingDiff" class="diffNotice">
-            <icon-loader-2 :size="16" class="spin" aria-hidden="true" />
+            <component :is="spinnerIcon" :size="16" class="spin" />
             <span>正在加载差异…</span>
           </div>
           <div v-else-if="diffError" class="diffNotice error" role="alert">
@@ -288,7 +288,6 @@ import {
   IconGitBranch,
   IconGitBranchDeleted,
   IconList,
-  IconLoader2,
   IconRefresh,
 } from "@tabler/icons-vue";
 import { splitFilePath } from "../format";
@@ -375,7 +374,7 @@ const previewDiffText = `--- a/crates/codaRuntime/src/routes/fetchModels.rs
 const {
   useWorkspaceFiles,
   toast,
-  components: { actionButton, popoverPanel },
+  components: { spinnerIcon, actionButton, popoverPanel },
 } = useHost();
 
 const props = defineProps<{
@@ -862,11 +861,11 @@ defineExpose({
           color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &.active {
           background: var(--uiBgElevated);
           color: var(--uiTextPrimary);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
         }
       }
     }
@@ -944,7 +943,7 @@ defineExpose({
 
       &.active::after {
         opacity: 1;
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
 
       &:focus-visible { outline: none; }
@@ -1008,7 +1007,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .diffCardHead {
         display: flex;
@@ -1055,7 +1054,7 @@ defineExpose({
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillStrong); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
             &.open {
               background: var(--uiFillStrong);
 
@@ -1250,7 +1249,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
 
           .diffStepStack {
@@ -1278,7 +1277,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
 
           .diffStepBtn {
@@ -1396,7 +1395,7 @@ defineExpose({
     cursor: pointer;
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
     &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   }

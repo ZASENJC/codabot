@@ -90,9 +90,9 @@ provide(selectGroupContextKey, {
   height: 28px;
   padding-inline: var(--uiMenuItemPaddingX);
   color: var(--uiTextTertiary);
-  font-size: var(--uiFontCaption);
+  font-size: var(--uiFontLabel);
   font-weight: 500;
-  line-height: var(--uiLineCaption);
+  line-height: var(--uiLineLabel);
   overflow-x: auto;
   overflow-y: hidden;
   white-space: nowrap;

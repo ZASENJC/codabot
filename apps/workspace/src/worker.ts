@@ -65,7 +65,7 @@ export default {
       }
 
       return htmlResponse(
-        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><title>Coda Workspace</title></head><body style="font-family:sans-serif;background:#faf8f5;color:#1c1917;padding:48px 20px;max-width:680px;margin:0 auto;"><h1>Coda Workspace</h1><p>页面不存在，请检查访问地址。</p></body></html>`,
+        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><title>Coda Workspace</title></head><body style="font-family:sans-serif;background:#f4f6f8;color:#14171d;padding:48px 20px;max-width:680px;margin:0 auto;"><h1>Coda Workspace</h1><p>页面不存在，请检查访问地址。</p></body></html>`,
         404,
         { noindex: true },
       );

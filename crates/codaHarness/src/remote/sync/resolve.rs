@@ -10,6 +10,7 @@ use super::model::nowMs;
 use super::push::{listRemoteTrash, restoreRemoteBatch};
 use super::runtime::Runtime;
 use super::trash::{LocalTrash, findBatch, latestVersion, listLocal};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -295,7 +296,39 @@ pub(crate) fn pending(rt: &Runtime) -> SyncPending {
         .take(pendingMax)
         .map(|r| SyncChange { size: (r.pushState != "deleted").then_some(r.localSize.unwrap_or(0).max(0) as u64), kind: kindFrom(Some(&r.pushState)), at: r.pushAt.unwrap_or(0), relPath: r.relPath })
         .collect();
-    SyncPending { pushes, reviews: rt.reviews.lock().clone(), truncated }
+    SyncPending { pushes, reviews: rt.reviews.lock().clone(), truncated, remoteHead: None }
+}
+
+/// 列出待推回与待审，并给待审项标出远端是否已提交（远端工作区与 `HEAD` 一致、内容仍是落地时的版本），
+/// 供界面把「远端已提交」与「远端未提交」分开确认。主机未连接或远端不是 git 工作树时不标。
+pub(crate) async fn pendingWithOrigins(hub: &RemoteHub, rt: &Arc<Runtime>) -> SyncPending {
+    let mut out = pending(rt);
+    let b = rt.binding();
+    if out.reviews.is_empty() || hub.connections.epoch(&b.hostId).is_none() {
+        return out;
+    }
+    let paths: Vec<String> = out.reviews.iter().take(pendingMax).map(|r| r.relPath.clone()).collect();
+    let script = format!(
+        "cd -- {} || exit 3\n[ -e .git ] || exit 0\nprintf 'G\\t%s\\t%s\\n' \"$(git rev-parse -q --verify HEAD 2>/dev/null)\" \"$(git symbolic-ref -q --short HEAD 2>/dev/null)\"\nxargs -0 -r git --literal-pathspecs status --porcelain=v1 -z -uall -- 2>/dev/null\nexit 0\n",
+        super::super::remoteShell::shellQuote(&b.remotePath)
+    );
+    let stdin: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain(std::iter::once(0))).collect();
+    let Ok(raw) = super::remoteScan::runSh(hub, &b.hostId, &script, Some(stdin), std::time::Duration::from_secs(30)).await else { return out };
+    let Some(end) = raw.iter().position(|c| *c == b'\n').filter(|_| raw.starts_with(b"G\t")) else { return out };
+    let header = String::from_utf8_lossy(&raw[2..end]).into_owned();
+    let (commit, branch) = header.split_once('\t').unwrap_or((header.as_str(), ""));
+    if commit.len() < 7 {
+        return out;
+    }
+    out.remoteHead = Some(GitHead { commit: commit.to_owned(), branch: Some(branch.trim().to_owned()).filter(|b| !b.is_empty()) });
+    let dirty: HashSet<String> = super::gitLocal::parseStatusZ(&raw[end + 1..]).into_iter().collect();
+    let shas: HashMap<String, Option<String>> = rt.db.reviews().unwrap_or_default().into_iter().map(|r| (r.relPath, r.baseSha)).collect();
+    let clean: Vec<String> = out.reviews.iter().filter(|r| r.kind != SyncChangeKind::Deleted && paths.contains(&r.relPath) && !dirty.contains(&r.relPath)).map(|r| r.relPath.clone()).collect();
+    let remote = super::remoteScan::hashPaths(hub, &b.hostId, &b.remotePath, &clean).await.unwrap_or_default();
+    for item in out.reviews.iter_mut().filter(|r| paths.contains(&r.relPath)) {
+        item.committed = Some(!dirty.contains(&item.relPath) && (item.kind == SyncChangeKind::Deleted || remote.get(&item.relPath).is_some_and(|sha| shas.get(&item.relPath).is_some_and(|s| s.as_deref() == Some(sha.as_str())))));
+    }
+    out
 }
 
 fn textOf(bytes: &[u8]) -> (Option<String>, bool, bool) {

@@ -59,7 +59,7 @@
               </button>
 
               <span class="seatStatePill" :data-status="seat.status">
-                <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
+                <component :is="spinnerIcon" v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" />
                 <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
                 <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
                 <span>{{ seatStatusText(seat.status) }}</span>
@@ -85,7 +85,7 @@
 
           <p v-if="seat.content" class="cardPreviewText">{{ plainSnippet(seat.content, 160) }}</p>
           <div v-else-if="seat.status === 'pending' || seat.status === 'thinking'" class="thinkingPulse" role="status">
-            <span class="pulseCore" aria-hidden="true" />
+            <component :is="thinkingOrb" />
             <span class="pulseLabel">{{ seat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
           </div>
           <div v-if="seat.error" class="seatError" role="alert">{{ seat.error }}</div>
@@ -195,7 +195,7 @@
         </div>
 
         <div v-else-if="turn.status === 'review'" class="thinkingPulse" role="status">
-          <span class="pulseCore" aria-hidden="true" />
+          <component :is="thinkingOrb" />
           <span class="pulseLabel">各席位正在交叉盲评与表决…</span>
         </div>
       </div>
@@ -290,7 +290,7 @@
         v-else-if="turn.moderator.status === 'thinking' || turn.moderator.status === 'streaming'"
         class="thinkingPulse"
         role="status">
-        <span class="pulseCore" aria-hidden="true" />
+        <component :is="thinkingOrb" />
         <span class="pulseLabel">主持正在综合各席观点与表决…</span>
       </div>
       <div v-if="turn.moderator.error" class="seatError" role="alert">{{ turn.moderator.error }}</div>
@@ -354,7 +354,7 @@
         </div>
         <p v-if="fu.content" class="cardPreviewText">{{ plainSnippet(fu.content, 160) }}</p>
         <div v-else-if="fu.status === 'streaming'" class="thinkingPulse" role="status">
-          <span class="pulseCore" aria-hidden="true" />
+          <component :is="thinkingOrb" />
           <span class="pulseLabel">正在定向续答…</span>
         </div>
         <div v-if="fu.error" class="seatError" role="alert">{{ fu.error }}</div>
@@ -457,7 +457,7 @@
                 :directory="directory" />
             </div>
             <div v-else-if="isSeatActive(activeModalSeat.status)" class="thinkingPulse" role="status">
-              <span class="pulseCore" aria-hidden="true" />
+              <component :is="thinkingOrb" />
               <span class="pulseLabel">{{ activeModalSeat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
             </div>
             <div v-if="activeModalSeat.error" class="seatError" role="alert">{{ activeModalSeat.error }}</div>
@@ -549,7 +549,7 @@
                 :directory="directory" />
             </div>
             <div v-else-if="turn.moderator.status === 'thinking'" class="thinkingPulse" role="status">
-              <span class="pulseCore" aria-hidden="true" />
+              <component :is="thinkingOrb" />
               <span class="pulseLabel">主持正在综合各席观点与表决…</span>
             </div>
             <div v-if="turn.moderator.error" class="seatError" role="alert">{{ turn.moderator.error }}</div>
@@ -564,7 +564,7 @@
                 :directory="directory" />
             </div>
             <div v-else-if="activeModalFollowUp.status === 'streaming'" class="thinkingPulse" role="status">
-              <span class="pulseCore" aria-hidden="true" />
+              <component :is="thinkingOrb" />
               <span class="pulseLabel">正在定向续答…</span>
             </div>
             <div v-if="activeModalFollowUp.error" class="seatError" role="alert">{{ activeModalFollowUp.error }}</div>
@@ -632,7 +632,6 @@ import {
   IconCornerDownRight,
   IconGitCompare,
   IconLink,
-  IconLoader2,
   IconMessageForward,
   IconX,
 } from "@tabler/icons-vue";
@@ -651,7 +650,7 @@ import {
 
 const {
   toast,
-  components: { actionButton, messageMarkdown, modalDialog },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, thinkingOrb },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -988,10 +987,10 @@ function saveSynthesisCard() {
       width: 100%;
       padding: var(--uiSpace6) var(--uiSpace8);
       border: 0;
-      border-left: 2px solid var(--uiBrand);
+      border-left: 2px solid var(--uiBorderControl);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font-size: var(--uiFontCaption);
       text-align: left;
@@ -1143,7 +1142,7 @@ function saveSynthesisCard() {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   .clickableCard {
@@ -1272,7 +1271,7 @@ function saveSynthesisCard() {
     transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { opacity: 0.88; }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .seatModelMeta,
@@ -1347,7 +1346,7 @@ function saveSynthesisCard() {
     cursor: pointer;
 
     &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .seatMarkdown,
@@ -1380,7 +1379,7 @@ function saveSynthesisCard() {
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
 
     .thinkingBody {
@@ -1393,26 +1392,9 @@ function saveSynthesisCard() {
   .thinkingPulse {
     display: inline-flex;
     align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace6) 0;
+    gap: var(--uiSpace10);
+    padding: var(--uiSpace6) 0 var(--uiSpace6) 2px;
 
-    .pulseCore {
-      position: relative;
-      width: 6px;
-      height: 6px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
-      animation: rtPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-      &::after {
-        position: absolute;
-        inset: -4px;
-        border-radius: var(--uiRadiusFull);
-        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-        animation: rtPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-        content: "";
-      }
-    }
 
     .pulseLabel {
       font-size: var(--uiFontLabel);
@@ -1690,7 +1672,7 @@ function saveSynthesisCard() {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
 
     .synthesisHeader {
       display: flex;
@@ -1880,7 +1862,7 @@ function saveSynthesisCard() {
       }
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
@@ -1948,7 +1930,7 @@ function saveSynthesisCard() {
         cursor: pointer;
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       }
 
       .thinkingBody {
@@ -1961,26 +1943,9 @@ function saveSynthesisCard() {
     .thinkingPulse {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace8);
-      padding: var(--uiSpace6) 0;
+      gap: var(--uiSpace10);
+      padding: var(--uiSpace6) 0 var(--uiSpace6) 2px;
 
-      .pulseCore {
-        position: relative;
-        width: 6px;
-        height: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
-        animation: rtPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-        &::after {
-          position: absolute;
-          inset: -4px;
-          border-radius: var(--uiRadiusFull);
-          background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-          animation: rtPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-          content: "";
-        }
-      }
 
       .pulseLabel {
         font-size: var(--uiFontLabel);
@@ -2102,16 +2067,6 @@ function saveSynthesisCard() {
   50% { transform: scaleX(1); opacity: 1; }
 }
 
-@keyframes rtPulseCore {
-  0%, 100% { transform: scale(0.9); opacity: 0.8; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-
-@keyframes rtPulseHalo {
-  0% { transform: scale(0.7); opacity: 0.55; }
-  100% { transform: scale(2.1); opacity: 0; }
-}
-
 @keyframes rtShimmer {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
@@ -2120,8 +2075,6 @@ function saveSynthesisCard() {
 @media (prefers-reduced-motion: reduce) {
   .spin,
   .seatProgressTrack .seatProgressFill,
-  .thinkingPulse .pulseCore,
-  .thinkingPulse .pulseCore::after,
   .thinkingPulse .pulseLabel {
     animation: none;
   }
