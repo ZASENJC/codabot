@@ -548,7 +548,7 @@ nodeTools.register({
     display: grid;
     place-items: center;
     img { display: block; width: 100%; height: 100%; max-height: var(--nodeMediaMaxHeight, 240px); min-height: 0; object-fit: contain; }
-    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: var(--uiRadiusSm); background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: var(--uiFontLabel); }
+    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: var(--uiRadiusSm); background: var(--uiScrimStrong); color: var(--uiBgFixedWhite); font-size: var(--uiFontLabel); }
   }
 
   .imageEmpty {

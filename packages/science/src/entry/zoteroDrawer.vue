@@ -572,9 +572,9 @@ async function syncSelected() {
         box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
 
         &.checked {
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           box-shadow: none;
-          color: var(--uiTextOnBrand);
+          color: var(--uiOnAccent);
         }
       }
 

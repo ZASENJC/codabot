@@ -1314,7 +1314,7 @@ function formatTime(ts: number): string {
   font-weight: 600;
   cursor: pointer;
 
-  input { accent-color: var(--uiBrand); }
+  input { accent-color: var(--uiAccent); }
 }
 
 .secretBanner {

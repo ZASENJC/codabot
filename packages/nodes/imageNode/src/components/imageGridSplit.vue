@@ -295,7 +295,7 @@ async function splitImage() {
           overflow: hidden;
           box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--uiBgFixedWhite) 80%, transparent);
 
-          small { display: inline-block; padding: 0 3px; background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
+          small { display: inline-block; padding: 0 3px; background: var(--uiScrimStrong); color: var(--uiBgFixedWhite); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
         }
       }
     }

@@ -991,7 +991,7 @@ onBeforeUnmount(() => {
   color: var(--uiTextPrimary);
 
   input[type="checkbox"] {
-    accent-color: var(--uiBrand);
+    accent-color: var(--uiAccent);
   }
 
   .workflowHeader {

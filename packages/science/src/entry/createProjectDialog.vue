@@ -252,13 +252,13 @@ async function submitCreate() {
       border: 0;
 
       &:focus-visible + .checkVisual {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
 
       &:checked + .checkVisual {
-        background: var(--uiBrand);
+        background: var(--uiAccent);
         box-shadow: none;
-        color: var(--uiTextOnBrand);
+        color: var(--uiOnAccent);
       }
     }
 

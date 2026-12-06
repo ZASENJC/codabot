@@ -789,7 +789,7 @@ async function onImportManuscriptFiles(event: Event) {
           border-radius: 4px;
           background: transparent;
           box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
-          color: var(--uiTextOnBrand);
+          color: var(--uiOnAccent);
           cursor: pointer;
           transition:
             background-color var(--uiDurationInstant) var(--uiEaseStandard),
@@ -798,9 +798,9 @@ async function onImportManuscriptFiles(event: Event) {
 
           &:hover { box-shadow: inset 0 0 0 1.5px var(--uiTextSecondary); }
           &:active { transform: scale(0.92); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); }
           &.checked {
-            background: var(--uiBrand);
+            background: var(--uiAccent);
             box-shadow: none;
           }
         }

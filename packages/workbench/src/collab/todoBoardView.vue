@@ -1846,7 +1846,7 @@ function jumpToLinkedDoc() {
 .rowSelectCheck {
   width: 16px;
   height: 16px;
-  accent-color: var(--uiBrand);
+  accent-color: var(--uiAccent);
 }
 
 .statusCheckBtn {
@@ -1859,12 +1859,12 @@ function jumpToLinkedDoc() {
   border: 1.5px solid var(--uiBorderControl);
   border-radius: var(--uiRadiusFull);
   background: transparent;
-  color: var(--uiTextOnBrand);
+  color: var(--uiOnAccent);
   cursor: pointer;
 
   &.checked {
-    border-color: var(--uiBrand);
-    background: var(--uiBrand);
+    border-color: var(--uiAccent);
+    background: var(--uiAccent);
   }
 
   &:focus-visible {

@@ -181,7 +181,7 @@ html {
       background: var(--uiGlassMenu);
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
     }
 
     .el-popper.is-light,
@@ -201,14 +201,14 @@ html {
       background: var(--uiGlassMenu) !important;
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+      box-shadow: var(--uiShadowModal) !important;
     }
 
     .modalDialogPanel.settingsDialog,
     .modalDialogPanel.dualPaneDialog,
     .modalDialogPanel.workDialog {
       background: var(--uiBgElevated) !important;
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+      box-shadow: var(--uiShadowModal) !important;
     }
 
     @media (prefers-reduced-transparency: reduce) {
@@ -400,10 +400,10 @@ textarea {
 
 .modalDialogPanel {
   border: none !important;
-  border-radius: var(--uiRadiusLg) !important;
-  padding: 20px !important;
+  border-radius: var(--uiRadiusXl) !important;
+  padding: var(--uiSpace24) !important;
   background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+  box-shadow: var(--uiShadowModal) !important;
 
   .modalDialogHeader {
     padding: 0 0 12px !important;
@@ -416,6 +416,7 @@ textarea {
     line-height: var(--uiLineTitle);
     font-weight: 600;
     letter-spacing: -0.012em;
+    font-variation-settings: "ROND" var(--uiRondTitle);
   }
 
   .modalDialogBody {
@@ -467,7 +468,7 @@ textarea {
 
     > .actionButton.actionButton {
       width: 100%;
-      height: 40px;
+      height: var(--uiControlLg);
       margin: 0 !important;
       font-size: var(--uiFontBody);
       line-height: var(--uiLineBody);
@@ -494,14 +495,14 @@ textarea {
     text-align: left;
 
     .dialogBadge {
-      width: 28px;
-      height: 28px;
+      width: var(--uiControlSm);
+      height: var(--uiControlSm);
       margin: 0;
       flex-shrink: 0;
 
       > svg {
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
       }
     }
 
@@ -629,7 +630,7 @@ textarea {
   &[data-tone="warning"] { background: var(--uiWarningTint); color: var(--uiWarningIcon); }
   &[data-tone="success"] { background: var(--uiSuccessTint); color: var(--uiSuccessIcon); }
   &[data-tone="info"] { background: var(--uiInfoTint); color: var(--uiInfoIcon); }
-  &[data-tone="brand"] { background: var(--uiBrandTint); color: var(--uiBrandFill); }
+  &[data-tone="brand"] { background: var(--uiBrandContainer); color: var(--uiOnBrandContainer); }
 }
 
 .dialogSubtitle {
@@ -652,7 +653,7 @@ textarea {
   display: flex;
   flex-direction: column;
   max-height: min(620px, calc(100dvh - 32px));
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusXl);
 
   .modalDialogBody {
     display: flex;
@@ -727,7 +728,7 @@ textarea {
 
       > .actionButton.actionButton {
         width: 100%;
-        height: 40px;
+        height: var(--uiControlLg);
         margin: 0 !important;
         font-size: var(--uiFontBody);
         line-height: var(--uiLineBody);

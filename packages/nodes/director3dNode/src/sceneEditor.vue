@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
         right: 16px;
         display: flex;
         justify-content: space-between;
-        color: var(--uiTextOnBrand);
+        color: var(--uiBgFixedWhite);
         font-size: var(--uiFontCaption);
         text-shadow: 0 1px 4px var(--uiScrimStrong);
         pointer-events: none;
@@ -779,7 +779,7 @@ onBeforeUnmount(() => {
             position: absolute;
             bottom: 5px;
             left: 7px;
-            color: var(--uiTextOnBrand);
+            color: var(--uiBgFixedWhite);
             background: var(--uiScrimStrong);
             padding: 1px 5px;
             border-radius: var(--uiRadiusFull);

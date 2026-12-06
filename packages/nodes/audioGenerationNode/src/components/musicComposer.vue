@@ -659,7 +659,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       width: 13px;
       height: 13px;
       margin: 0;
-      accent-color: var(--uiBrand);
+      accent-color: var(--uiAccent);
       cursor: inherit;
     }
 

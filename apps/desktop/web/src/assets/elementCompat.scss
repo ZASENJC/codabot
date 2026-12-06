@@ -245,17 +245,20 @@ html {
   border-color: var(--uiBorderControl);
 }
 
+// D69：遗留 EP 的复选、单选、开关、滑块与标签页指示条同样用墨色强调 --uiAccent。
 .el-checkbox,
 .el-radio {
-  --el-color-primary: var(--uiBrand);
+  --el-color-primary: var(--uiAccent);
   --el-checkbox-checked-text-color: var(--uiTextPrimary);
+  --el-checkbox-checked-icon-color: var(--uiOnAccent);
 }
+.el-radio__input.is-checked .el-radio__inner::after { background-color: var(--uiOnAccent); }
 .el-radio__input.is-checked + .el-radio__label { color: var(--uiTextPrimary); }
-.el-tabs__active-bar { background-color: var(--uiBrand); }
+.el-tabs__active-bar { background-color: var(--uiAccent); }
 .el-tabs__item.is-active { color: var(--uiTextPrimary); }
 
 .el-switch {
-  --el-switch-on-color: var(--uiBrand);
+  --el-switch-on-color: var(--uiAccent);
   --el-switch-off-color: var(--uiFillStrong);
 
   &:not(.is-checked) .el-switch__core {
@@ -267,17 +270,21 @@ html {
       transform: scale(0.75);
     }
   }
+
+  &.is-checked .el-switch__action {
+    background-color: var(--uiOnAccent);
+  }
 }
 
 .el-slider {
-  --el-slider-main-bg-color: var(--uiBrand);
+  --el-slider-main-bg-color: var(--uiAccent);
   --el-slider-runway-bg-color: var(--uiFillStrong);
-  --el-slider-button-size: 16px;
+  --el-slider-button-size: 22px;
 
   .el-slider__button {
     border: none !important;
     background: var(--uiBgFixedWhite);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowKnob);
   }
 }
 
@@ -474,7 +481,7 @@ html {
 // 组件样式按需加载，可能晚于本文件，选择器多一层以免被覆盖。
 .el-image-viewer__wrapper .el-image-viewer__btn {
   background-color: var(--uiOnNodeSolid);
-  color: var(--uiTextOnBrand);
+  color: var(--uiBgFixedWhite);
   opacity: 0.88;
 
   &:hover { opacity: 1; }

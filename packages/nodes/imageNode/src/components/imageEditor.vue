@@ -441,6 +441,6 @@ defineExpose({ mode, busy, start, cancel, createInpaint });
     &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
   }
   .brushColor { width: 26px; height: 26px; padding: 2px; border: 0; border-radius: var(--uiRadiusSm); background: var(--uiFillDefault); cursor: pointer; }
-  .brushSize { display: flex; align-items: center; gap: var(--uiSpace6); padding: 0 var(--uiSpace8); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; input { width: 70px; accent-color: var(--uiBrand); } span { min-width: 18px; } }
+  .brushSize { display: flex; align-items: center; gap: var(--uiSpace6); padding: 0 var(--uiSpace8); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; input { width: 70px; accent-color: var(--uiAccent); } span { min-width: 18px; } }
 }
 </style>

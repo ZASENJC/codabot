@@ -513,7 +513,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
             border: 1px solid var(--uiBorderControl);
             border-radius: 4px;
 
-            &.selected { background: var(--uiBrand); border-color: var(--uiBrand); color: var(--uiTextOnBrand); }
+            &.selected { background: var(--uiAccent); border-color: var(--uiAccent); color: var(--uiOnAccent); }
           }
         }
       }

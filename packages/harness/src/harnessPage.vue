@@ -2309,6 +2309,9 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);
+  // 紧凑工作档的基准字号。此前由 UI 原语 dense 规则的选择器错误泄漏到本节点而得到同一数值，现改为显式声明，保持现有观感。
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 
   &.embedded {
     background: var(--uiBgAppNested);

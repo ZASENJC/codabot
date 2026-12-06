@@ -179,7 +179,7 @@ function reset() {
           input:disabled { opacity: 0.4; }
         }
       }
-      > input { width: 100%; margin: 0; accent-color: var(--uiBrand); cursor: pointer; }
+      > input { width: 100%; margin: 0; accent-color: var(--uiAccent); cursor: pointer; }
       input:disabled { cursor: not-allowed; }
     }
   }

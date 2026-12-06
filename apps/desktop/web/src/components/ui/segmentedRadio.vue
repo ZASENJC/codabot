@@ -228,15 +228,19 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4：高 36（dense 28、触控 44），fillDefault 底、内边距 3、全圆角；
+// 选中滑块 --uiSegIndicator（浅白 / 深 #383B41），无阴影，位移与宽度走 Snappy。
 .segmentedRadio {
+  --segPad: 3px;
+
   position: relative;
   isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: var(--uiSpace2);
   box-sizing: border-box;
-  height: 32px;
-  padding: var(--uiSpace2);
+  height: var(--uiControlMd);
+  padding: var(--segPad);
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillDefault);
 
@@ -252,13 +256,12 @@ onBeforeUnmount(() => {
 
   .segmentThumb {
     position: absolute;
-    top: var(--uiSpace2);
-    bottom: var(--uiSpace2);
+    top: var(--segPad);
+    bottom: var(--segPad);
     left: 0;
     z-index: 0;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    background: var(--uiSegIndicator);
     pointer-events: none;
 
     &.animate {
@@ -284,9 +287,9 @@ onBeforeUnmount(() => {
     background: transparent;
     color: var(--uiTextSecondary);
     font: inherit;
-    font-size: var(--uiFontBodySm);
+    font-size: var(--uiFontControl);
     font-weight: 500;
-    line-height: var(--uiLineBodySm);
+    line-height: var(--uiLineControl);
     white-space: nowrap;
     cursor: pointer;
     -webkit-user-select: none;
@@ -304,7 +307,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       box-shadow: none;
       color: var(--uiTextPrimary);
     }
@@ -328,8 +331,11 @@ onBeforeUnmount(() => {
   }
 
   &:not(.hasThumb) .segmentItem.active:not(:focus-visible) {
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    background: var(--uiSegIndicator);
+  }
+
+  @media (max-width: 640px), (pointer: coarse) {
+    height: var(--uiControlLg);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -340,25 +346,13 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(html.dark) .segmentedRadio {
-  .segmentThumb {
-    background: var(--uiFillStrong);
-    box-shadow: var(--uiSurfaceRim);
-  }
-
-  &:not(.hasThumb) .segmentItem.active:not(:focus-visible) {
-    background: var(--uiFillStrong);
-    box-shadow: var(--uiSurfaceRim);
-  }
-}
-
-:global([data-density="dense"]) .segmentedRadio {
-  height: 28px;
+[data-density="dense"] .segmentedRadio {
+  height: var(--uiControlSm);
 
   .segmentItem {
     padding: 0 var(--uiSpace10);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 }
 </style>

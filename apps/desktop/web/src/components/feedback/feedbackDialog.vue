@@ -445,7 +445,7 @@ async function submit() {
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiScrimStrong);
-      color: var(--uiTextOnBrand);
+      color: var(--uiBgFixedWhite);
       cursor: pointer;
       transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
 

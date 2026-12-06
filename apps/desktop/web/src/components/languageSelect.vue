@@ -107,7 +107,7 @@ function navigateLanguages(event: KeyboardEvent) {
       border: 1px solid var(--uiBorderDefault);
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
-      color: var(--uiTextOnBrand);
+      color: var(--uiOnAccent);
     }
     &:hover {
       background: color-mix(in oklch, var(--uiBrandTint) 40%, var(--uiBgElevated));
@@ -115,7 +115,7 @@ function navigateLanguages(event: KeyboardEvent) {
     &[aria-checked="true"] {
       background: var(--uiBrandTint);
       color: var(--uiBrandText);
-      .selectionMark { border-color: var(--uiBrandFill); background: var(--uiBrandFill); }
+      .selectionMark { border-color: var(--uiAccent); background: var(--uiAccent); }
     }
     &:focus-visible {
       outline: none;

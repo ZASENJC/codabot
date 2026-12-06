@@ -115,8 +115,8 @@ async function openLink(event: MouseEvent) {
     background: var(--uiBgSurface);
   }
   li[data-item-type="task"][data-checked="true"]::before {
-    border-color: var(--uiBrand);
-    background: var(--uiBrand);
+    border-color: var(--uiAccent);
+    background: var(--uiAccent);
   }
   li[data-item-type="task"][data-checked="true"]::after {
     content: "";
@@ -126,8 +126,8 @@ async function openLink(event: MouseEvent) {
     box-sizing: border-box;
     width: 5px;
     height: 8px;
-    border-right: 1.75px solid var(--uiTextOnBrand);
-    border-bottom: 1.75px solid var(--uiTextOnBrand);
+    border-right: 1.75px solid var(--uiOnAccent);
+    border-bottom: 1.75px solid var(--uiOnAccent);
     transform: rotate(40deg);
   }
   li[data-item-type="task"]:has(> input[type="checkbox"], > label input[type="checkbox"])::before,

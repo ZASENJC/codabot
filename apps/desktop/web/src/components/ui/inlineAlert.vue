@@ -49,6 +49,8 @@ const statusIcon = computed(() => statusIcons[props.type]);
 </script>
 
 <style scoped lang="scss">
+@use "./interaction" as *;
+
 .inlineAlert {
   --alertBg: var(--uiInfoTint);
   --alertText: var(--uiInfoText);
@@ -126,19 +128,11 @@ const statusIcon = computed(() => statusIcons[props.type]);
     color: var(--alertText);
     cursor: pointer;
     touch-action: manipulation;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover {
-      background: var(--uiFillDefault);
-    }
+    @include stateLayer;
 
     &:focus-visible {
       outline: none;
-      background: var(--uiFillStrong);
-    }
-
-    &:active {
-      background: var(--uiFillStrong);
     }
 
     @media (max-width: 640px), (pointer: coarse) {
@@ -153,9 +147,6 @@ const statusIcon = computed(() => statusIcons[props.type]);
       }
     }
 
-    @media (prefers-reduced-motion: reduce) {
-      transition: none;
-    }
   }
 }
 </style>

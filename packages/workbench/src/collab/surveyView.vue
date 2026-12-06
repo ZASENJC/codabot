@@ -1497,7 +1497,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &.muted { opacity: 0.45; }
-  input { accent-color: var(--uiBrand); }
+  input { accent-color: var(--uiAccent); }
 }
 
 .offlineInfo {
@@ -1743,7 +1743,7 @@ onBeforeUnmount(() => {
   &:hover { background: var(--uiFillDefault); }
   &.active { background: var(--uiFillDefault); box-shadow: var(--uiSurfaceRim); }
 
-  input { margin-top: 3px; accent-color: var(--uiBrand); }
+  input { margin-top: 3px; accent-color: var(--uiAccent); }
 
   div {
     display: flex;

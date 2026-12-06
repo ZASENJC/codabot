@@ -1827,7 +1827,7 @@ defineExpose({
   font-size: var(--uiFontBodySm);
   cursor: pointer;
 
-  input { accent-color: var(--uiBrand); }
+  input { accent-color: var(--uiAccent); }
 }
 
 .fieldGroup {

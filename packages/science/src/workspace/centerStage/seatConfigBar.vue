@@ -863,13 +863,13 @@ function removeSeat(index: number) {
         height: 1px;
 
         &:focus-visible + .toggleTrack {
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
         }
 
         &:checked + .toggleTrack {
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           box-shadow: none;
-          .toggleThumb { transform: translateX(11px); background: var(--uiTextOnBrand); }
+          .toggleThumb { transform: translateX(11px); background: var(--uiOnAccent); }
         }
       }
 

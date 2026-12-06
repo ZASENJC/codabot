@@ -19,7 +19,8 @@
 - **弹簧（D65）**：Snappy 180ms ζ0.9 / Gentle 370ms ζ0.9 / Bouncy 430ms ζ0.8（新增）/ Playful 370ms ζ0.6 / Press 350ms ζ0.5（新增），另加效果弹簧 Effects 230ms（新增）；按下段 `--uiDurationPress` 90ms；不支持 `linear()` 时回退 `--uiEaseStandard`。
 - **反色 Toast 与 Tooltip（D67）**：新增 `--uiInverseSurface` / `--uiInverseText` / `--uiInverseBrand`。
 - **Diff 删除词级高亮校正**：浅色 `--uiDiffDelStrong` 定为 `#FECBC4`，使 `#B3241F` 词级文字达到 4.56（提案稿 `#FEC6BE` 只有 4.40）。
-- **分波落地**：W1（token 换值、兼容别名与原生壳层色值同步）已完成；W2 原语、W3 辉光组件、W4 产品走查与别名清理见 §17。W2–W4 完成前，组件仍保留 v2.0 的结构与尺寸，但已经换用 v3.0 色值、圆角、字号与弹簧。
+- **分波落地**：W1（token 换值、兼容别名与原生壳层色值同步）与 W2（自有原语）已完成；W3 辉光组件、W4 产品走查与别名清理见 §17。W3–W4 完成前，原语以外的产品组件仍保留 v2.0 的结构与尺寸，但已经换用 v3.0 色值、圆角、字号与弹簧。
+- **W2 落地修订（2026-12-06）**：开关保持现有 `36 × 20` 形制只换墨色；`dense` 定为「各降一档」（默认 36 → 32、`small` 32 → 28），与 Harness 现有控件高度一致；Toast 的错误与警告保留淡底，普通 / 成功 / 信息走反色面；Tooltip 无阴影、默认延迟 400ms；新增 `--uiFocusPlate`、`--uiShadowPress` / `--uiShadowPressStrong`、`--uiKnobPressed`；点火按钮 G1 微光提前在 W2 落地。
 
 ### v2.0（2026-12-02，定稿）
 
@@ -167,7 +168,7 @@
 - **规则 1**：每个区域最多一个实心主按钮；日常高频操作用 `ink`，只有真正触发核心生产、下载或首次启用的唯一动作才用 `brand`。
 - **规则 2（D69）**：Coda Blue 只出现在三类地方——**点火**（`brand` 按钮）、**光**（G1–G3 与思考光点）、**记号**（输入光标、未读点、产品 Mark、语音输入与拖放目标淡底、键盘焦点底板）。开关、复选、单选、滑块、进度、标签页指示条与菜单对勾用 `--uiAccent`；选中 Chip 与切换按钮用 `fillStrong`；链接是主文字加 35% 下划线。
 - **规则 3**：品牌色不做大面积背景，大面积只能用 `--uiBrandTint` / `--uiBrandContainer`。
-- **键盘焦点底板**：中性控件的键盘焦点为品牌色 16% 叠在当前底色上（`color-mix(in srgb, var(--uiBrand) 16%, <底色>)`；浅色白底合成 `#DEECF9`，主文字 14.93；深色 elevated 上合成 `#2F3B47`，主文字 9.41），不加外环（D15）。
+- **键盘焦点底板**：中性控件的键盘焦点为品牌色 16% 叠在当前底色上（`color-mix(in srgb, var(--uiBrand) 16%, <底色>)`；浅色白底合成 `#DEECF9`，主文字 14.93；深色 elevated 上合成 `#2F3B47`，主文字 9.41），不加外环（D15）。Token 为 `--uiFocusPlate`（`color-mix(in srgb, var(--uiBrand) 16%, transparent)`），直接叠在组件现有底色上。
 - **兼容别名**：`--uiBrandTintStrong` → `--uiBrandContainer`；`--uiBrandFillHover` 折算为 `color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand))`。
 
 ### 2.4 语义色与代码 Diff 语义色（浅 / 深双模式完整对照）
@@ -392,6 +393,8 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiShadowFloat` | `inset 0 0 0 1px var(--uiHairline), 0 2px 6px -2px var(--uiShadowSoft), 0 12px 32px -8px var(--uiShadowColor)` | 同式，取深色分量 | e2 / e4 浮层 |
 | `--uiShadowModal` | `inset 0 0 0 1px var(--uiHairline), 0 4px 12px -4px var(--uiShadowSoft), 0 28px 64px -12px var(--uiShadowColor)` | 同式，取深色分量 | e3 模态 |
 | `--uiShadowKnob` | `0 0 0 0.5px var(--uiShadowSoft), 0 1px 3px var(--uiShadowColor), 0 4px 10px var(--uiShadowSoft)` | 同式 | 只给滑块白色滑钮 |
+| `--uiShadowPress` / `--uiShadowPressStrong` | `inset 0 1px 2px` 黑 10% / 26% | 黑 40% / 26% | 按下时按钮顶部的 1px 内阴影（§11.1），Strong 给 `ink` 与 `brand`；不是投影 |
+| `--uiKnobPressed` | `#E9EBEF` | 同值 | 滑钮拖动中的略暗白 |
 | `--uiShadowColor` | `rgba(16,18,24,0.14)` | `rgba(0,0,0,0.56)` | 阴影主色 |
 | `--uiShadowSoft` | `rgba(16,18,24,0.06)` | `rgba(0,0,0,0.32)` | 阴影近层 |
 | `--uiHairline` | `rgba(255,255,255,0)` | `rgba(255,255,255,0.07)` | 浮层白细边（只在深色可见） |
@@ -554,7 +557,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | lg | 44 | 20 | 15 / 500 | 20 / 8 | 0.975 |
 | xl（首屏点火） | 56 | 28 | 17 / 500 | 22 / 10 | 0.98 |
 
-图标按钮为同高的正圆（图标 16 / 16 / 18 / 20 / 22）。
+图标按钮为同高的正圆（图标 16 / 16 / 18 / 20 / 22）。`actionButton` 的 `size` 与档位一一对应：未传或 `compact` = xs（工具栏与行尾的紧凑按钮）、`small` = sm、`medium` = md、`large` = lg、`xl` = xl；对话框、表单与独立文字按钮统一传 `medium`。`dense` 下 `small` 与 `medium` 各降一档（28 / 32），触控（≤ 640px）下 `medium` 升为 44。
 
 | 变体 | 静止 | 悬停 | 按下 | 键盘聚焦（无外环） | 使用场景 |
 |---|---|---|---|---|---|
@@ -568,7 +571,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 - **按下（D68）**：90ms 内下沉 `0.5px` 并缩到 0.96–0.98（尺寸越大缩得越少，边缘位移都约 1px），同时叠 12% 内容色，顶部出现 `1px` 内阴影，像按键压进面板；点火按钮的微光同时收紧。
 - **松开**：Press 弹簧（ζ 0.5、k 1400）350ms 弹回，过冲约 0.5%，像带弹簧的键帽回位；圆角全程不变。
-- **参数**：`transform: translateY(0.5px) scale(var(--ps))`；按下 `var(--uiDurationPress) var(--uiEaseStandard)`，松开 `var(--uiDurationSpringPress) var(--uiSpringPress)`；按下内阴影：墨色与点火 `inset 0 1px 2px` 黑 24–28%，其余 10%（深色 40%）。
+- **参数**：`transform: translateY(0.5px) scale(var(--ps))`；按下 `var(--uiDurationPress) var(--uiEaseStandard)`，松开 `var(--uiDurationSpringPress) var(--uiSpringPress)`；按下内阴影：墨色与点火 `--uiShadowPressStrong`（`inset 0 1px 2px` 黑 26%），其余 `--uiShadowPress`（10%，深色 40%）；`ink` 与 `brand` 按下时换成 Pressed 底色，不再叠 12% 状态层。触控设备上不做缩放（避免点按时布局抖动），状态层照常。
 - 所有按钮均为胶囊、无 `border` / `outline`。移动端按钮点击区域 `≥ 44×44`（紧凑按钮经 `::before` 扩展热区）；禁用态 `opacity: 0.4; cursor: not-allowed`，移除状态层。
 
 ### 11.2 独立式工具条与一级入口导航轨
@@ -592,8 +595,8 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | 轻量对话框与确认框（保留竖卡，D26） | 宽 `300–360`，`bgElevated` + `--uiShadowModal`，圆角 `xl 28`，四边内边距 `24`，最高 `85vh`；顶部居中 `48` 圆形徽章（图标 24，按语义用对应 Tint + Icon）+ 居中标题 `--uiFontTitle`（ROND 30）+ 标题到正文 `12` + 正文到按钮 `20`；按钮竖排全宽高 `44`，主操作在上（普通确认 `ink`、危险确认淡底 `danger`、核心启用 `brand`） |
 | 中等表单 / 编辑 / 详情工作弹窗（`.workDialog`） | 宽 `420–640`，`bgElevated` + `--uiShadowModal`，圆角 `xl 28`，四边内边距 `24`，最高 `85vh`；顶部左对齐紧凑头（可选 `32×32` 语义圆形徽章 + 标题 `--uiFontTitle` + 可选副标题，右上 `32px` 关闭钮，头部与正文无分隔线、留白 `16px`）；正文独立滚动；桌面底栏横排右对齐 `36px` 按钮（可经 `.workDialogFooterStart` 左置导出 / 卸载 / 测试连接 / 恢复默认等辅助或危险操作） |
 | 复杂工作窗（桌面双栏，D53） | 设置中心、协作空间设置、素材库、Zotero / 信源导入、全文检索等高信息密度窗口，桌面采用 `720–860px`（`min(860px, 100vw - 48px)`）× `min(640px, 85vh)` 非对称双栏，圆角 `xl 28`：左 `188px` 轻底导览（`fillSubtle` + 右隔 `1px borderSubtle`，导览行高 `36`、圆角 `full`、行间 `gap: 2px`，**选中态只切换 `fillDefault` 底板 + `textPrimary 600`，左侧严禁加竖条**），右 `bgElevated` 独立滚动 |
-| Toast（D67） | 反色面 `--uiInverseSurface` + `--uiInverseText`，高 `48`，圆角 `lg 24`，操作文字 `--uiInverseBrand`；弹入走 Playful，位置沿用现有通知位 |
-| Tooltip（D67） | 反色面，圆角 `sm 8`，`12/16 500`，内边距 `6 10`，延迟 400ms 出现 |
+| Toast（D67） | 反色面 `--uiInverseSurface` + `--uiInverseText` + `--uiShadowFloat`，最小高 `48`，圆角 `lg 24`，内边距 `12 16`，文字 `14/20`，状态图标随文字色，可点击正文与关闭钮的状态层也取文字色，操作文字 `--uiInverseBrand`；**错误与警告保留各自淡底**（`dangerTint` / `warningTint`），不进反色面，红色只出现在危险里；弹入走 Playful，位置沿用现有通知位；归档通知（`archiveToast`）是独立动效组件，不套用本行 |
+| Tooltip（D67） | 反色面，无阴影，圆角 `sm 8`，`12/16 500`，内边距 `6 10`，默认延迟 400ms 出现（`showAfter` 可覆盖） |
 | 宽幅例外 | 浏览器面板、3D 场景编辑器、全景查看器、全屏预览与全屏编辑保留 `wideDialog` / `fullscreen` |
 | 移动端（≤ 640px，D13、D27） | 菜单行高 `44`（行间 `2px`）；所有对话框与工作窗转为底部弹层（全宽、上沿圆角 `24`、顶部 `4×36` 拖拽条、适配 `env(safe-area-inset-bottom)`），双栏导览折回顶部横向胶囊切换 |
 
@@ -601,17 +604,17 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 | 组件 | 规格 |
 |---|---|
-| 单行输入框 / 选择器触发器 | 高 `28 (dense)` / `36 (默认)` / `44 (触控)`，**圆角 `--uiRadiusControl (12px)`**（`dense` 用 `sm 8px`），左右内边距 `14`，无描边、无阴影、无底线。静止 `fillDefault`；悬停 `fillStrong`；**聚焦**：底板变为 `--uiInputFocusBg`（浅色更亮、深色抬一阶）+ 字段标签由 `textSecondary` 加深为 `textPrimary` + 光标 `--uiBrand`（输入框里唯一的蓝），过渡 140ms，不画指示条、外环、阴影或光；**错误**：`dangerTint` 底板（聚焦时仍保持）+ 下方 `12/16 dangerText` 说明与 Tabler 警示图标；始终带可见标签或占位符。文字 `14/20`，占位 `textTertiary`；触控设备 `16` |
+| 单行输入框 / 选择器触发器 | 高 `28 (small)` / `32 (dense)` / `36 (默认)` / `44 (large / 触控)`，**圆角 `--uiRadiusControl (12px)`**（`dense` 用 `sm 8px`），左右内边距 `14`，无描边、无阴影、无底线。静止 `fillDefault`；悬停 `fillStrong`；**聚焦**：底板变为 `--uiInputFocusBg`（浅色更亮、深色抬一阶）+ 字段标签由 `textSecondary` 加深为 `textPrimary` + 光标 `--uiBrand`（输入框里唯一的蓝），过渡 140ms，不画指示条、外环、阴影或光；**错误**：`dangerTint` 底板（聚焦时仍保持）+ 下方 `12/16 dangerText` 说明与 Tabler 警示图标；始终带可见标签或占位符。文字 `14/20`，占位 `textTertiary`；触控设备 `16` |
 | 多行输入框 | 圆角 `md 16`，内边距 `10 14`，最小高 `64`，状态同上 |
-| 开关（形制保持现状） | 轨道 `46 × 28`；关闭时轨道 `fillStrong`、滑块 `14px` 用 `borderControl` 色（≥ 3:1，不再加描边）；开启轨道 `--uiAccent`（浅色墨黑、深色近白）、滑块 `20px` `--uiOnAccent`；按住时滑块放大 1.1，位移走 Snappy |
+| 开关（形制保持现状） | 尺寸与动效保持现有 `toggleSwitch`：轨道 `36 × 20`（`small` `30 × 17`），内边距 `2`；关闭时轨道 `fillStrong` + `1.5px` `borderControl` 内描边、滑块缩到 0.75 并用 `borderControl` 色；开启时轨道 `--uiAccent`（浅色墨黑、深色近白）、滑块 `--uiOnAccent` 并滑到右端，位移走 Snappy；加载时滑块里转 8 辐条；只换颜色，不改形制 |
 | 复选框 | `18 × 18`，圆角 `5`，未选 `2px` 内描边 `borderControl`；选中 `--uiAccent` 实底，`--uiOnAccent` 对勾以描边动画画出（200ms）；点击热区 `40` |
-| 单选 | `18` 圆形，选中描边换 `--uiAccent`，中心 `8px` 圆点用 Bouncy 弹出 |
-| 滑块（Apple 形制） | 轨道高 `4`、全圆角，已选段 `--uiAccent`、未选段 `fillStrong`；滑钮 `22px` 白色圆形（两种模式都是白），带 `--uiShadowKnob`；滑钮在轨道两端内收，不越出轨道；拖动跟手并略微变暗（`#E9EBEF`），不弹数值气泡，数值写在标签行右侧；键盘聚焦给滑钮垫一层品牌色 16% 圆形底板；离散档位在轨道下方画 `2 × 5` 刻度线（`textDisabled`），滑钮吸附走 Snappy，档名写在标签行右侧 |
+| 单选 | `18` 圆形，选中描边换 `--uiAccent`，中心 `8px` 圆点用 Bouncy 弹出。目前没有单选原语：成组单选用 `segmentedRadio`，零散的原生 `radio` / `checkbox` / `range` 统一 `accent-color: var(--uiAccent)` |
+| 滑块（Apple 形制） | 轨道高 `4`、全圆角，已选段 `--uiAccent`、未选段 `fillStrong`；滑钮 `22px` 白色圆形（两种模式都是白），带 `--uiShadowKnob`；滑钮在轨道两端内收，不越出轨道；拖动跟手并略微变暗（`--uiKnobPressed`），不弹数值气泡，数值写在标签行右侧；键盘聚焦给滑钮垫一层品牌色 16% 圆形底板；离散档位在轨道下方画 `2 × 5` 刻度线（`textDisabled`），滑钮吸附走 Snappy，档名写在标签行右侧 |
 | 进度条 | 高 `4`、全圆角，`--uiAccent` 填充 + `fillStrong` 空槽，无缝、无末端点；数值变化用 Gentle 推进；**不定进度**为 32% 宽的墨色段在槽内从左向右滑过（1.6s 一次）；节点卡内仍用 `3px` 内缩进度槽 |
 | 转圈 | 8 根辐条逐格旋转（0.8s 一周，`steps(8)`），颜色 `textSecondary`，尺寸 16（按钮内）/ 20 / 28 |
 | 停靠面板 | `bgSurface`，面板间 `1px borderDefault`，无阴影；面板头高 `44`（`dense 36`，触控 `48`），标题 `--uiFontTitleSm` |
 | 浮动面板 | `bgElevated`，圆角 `md 16`，阴影 `--uiShadowFloat`，距视口 `12` |
-| 分段控件（≤ 5 项） | 高 `36`（`dense 28`，触控 `44`），`fillDefault` 底，内边距 `3`，圆角 `full`，选中滑块 `--uiSegIndicator`（浅白 / 深 `#383B41`），无阴影；滑块位移与宽度走 Snappy |
+| 分段控件（≤ 5 项） | 高 `36`（`dense 32`，触控 `44`），`fillDefault` 底，内边距 `3`，圆角 `full`，选中滑块 `--uiSegIndicator`（浅白 / 深 `#383B41`），无阴影；滑块位移与宽度走 Snappy |
 | Chip | 高 `32`（`dense 28`，触控 `40`），胶囊；选中换 `fillStrong` 底 + 主文字，对勾从 0 宽展开（Snappy），文字不跳动 |
 | 下划线标签页 / 停靠标签 | 标签页高 `40`、`14/500`，激活 `textPrimary` + `3px` 圆头 `--uiAccent` 指示条，宽度等于文字，沿底边滑动（Snappy）；停靠标签高 `32`，关闭图标 14 仅悬停与激活显示 |
 
@@ -720,15 +723,15 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 | 组件 | `dense`（Harness） | 默认 | 触控 ≤ 640px |
 |---|---|---|---|
-| 按钮、输入框、选择器、图标按钮 | 28 | 36 | 44 |
+| 按钮、输入框、选择器、图标按钮 | 32（`small` / `compact` 28） | 36 | 44 |
 | 菜单行 | 32 | 36 | 44 |
-| 分段控件 | 28 | 36 | 44 |
+| 分段控件 | 32 | 36 | 44 |
 | Chip | 28 | 32 | 40 |
 | 顶栏 | 44 | 52 | 56 |
 | 面板头 | 36 | 44 | 48 |
 | 控件字号 | 13 | 14 | 16 |
 
-- **双受控密度档**：`default`（缺省）用于 Coda Bot、Work、Science 与官网；`dense`（紧凑工作档，D50）仅用于 **Coda Harness** 及画布节点属性检视区，输入圆角 `sm 8`。尺寸 token 为 `--uiControlDense 28` / `--uiControlSm 32` / `--uiControlMd 36` / `--uiControlLg 44` / `--uiControlXl 56`；`--uiFontScale`（85–125%）负责整体缩放。
+- **双受控密度档**：`default`（缺省）用于 Coda Bot、Work、Science 与官网；`dense`（紧凑工作档，D50）仅用于 **Coda Harness** 及画布节点属性检视区，输入圆角 `sm 8`。`dense` 是「各降一档」：默认 36 的控件降为 32，`small` 32 降为 28，最小 28；Harness 常规按钮用 `small`，所以落在 28。原语用 `[data-density="dense"] .<组件>` 后代选择器实现（不要写成 `:global([data-density="dense"]) .<组件>`，Vue scoped 编译会把后半截丢掉，规则落到容器本身）；Harness 根节点基准字号为 `12/16`。尺寸 token 为 `--uiControlDense 28` / `--uiControlSm 32` / `--uiControlMd 36` / `--uiControlLg 44` / `--uiControlXl 56`；`--uiFontScale`（85–125%）负责整体缩放。
 - 卡片内边距 `16`（`dense 12`）、对话框内边距 `24`、菜单容器内边距 `6`、浮层距视口 `≥ 12`、导航轨距视口 `16`。
 - **移动端（≤ 640px，三端统一）**：点击区域 `≥ 44`、画布胶囊高 `48`；菜单行高 `44`（容器内边距 `6`、行间 `2px`）；所有对话框与工作窗转为底部弹层；触控设备（`pointer: coarse`）操作按钮常驻不依赖悬停。
 
@@ -760,7 +763,8 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 桌面、独立 App、Work、Harness、Science 新界面统一消费以下自有原语，不再新增 Element Plus 依赖：
 - **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem` / `dropdownSubmenu`、`tooltipHint`
 - **数据录入**：`textInput`、`numberInput`、`selectBox` / `selectGroup` / `selectOption`、`checkBox`、`toggleSwitch`、`rangeSlider`、`formField`
-- **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`loadingMask`、`disclosureSection`、`imagePreview`
+- **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`（含归档动效 `archiveToast`）、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`spinnerIcon`、`loadingMask`、`disclosureSection`、`imagePreview`
+- **共用样式**：`_interaction.scss` 提供统一状态层 mixin（§12），只供原语内部 `@use`
 
 ### 15.3 遗留 Element Plus 兼容映射（仅保留给历史组件与 `@form-create/element-ui`）
 
@@ -870,7 +874,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | 语义 Token 单一真值包（`@coda/tokens`） | `packages/tokens/src/{tokens.css,autoDark.css,index.ts}` |
 | 桌面壳层、macGlass 与全局版式 / EP 兼容映射 | `apps/desktop/web/src/assets/{main.scss,elementCompat.scss}` |
 | 原生壳层色值镜像 | `apps/desktop/shell/src/{macChrome.rs,macSplash.rs,winChrome.js}`、`apps/desktop/web/index.html` 启动底色、`apps/site/src/{,en/}index.html` 的 `theme-color` |
-| 自有 UI 原语（30 个组件） | `apps/desktop/web/src/components/ui/` |
+| 自有 UI 原语（31 个组件 + 状态层 mixin） | `apps/desktop/web/src/components/ui/` |
 | 官网专有样式扩展 | `apps/site/src/styles/tokens.css` |
 | 节点底座（内缩 3px 进度槽）与画布编号 | `packages/nodeScaffold/src/nodeSkeleton.vue`、`packages/workbench/src/workspace/panels/canvas/index.vue` |
 | 左侧垂直居中竖向一级入口、四大产品 Mark 与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark,harnessMark,scienceMark}.vue`、`src/assets/codaAvatar.svg` |
@@ -882,11 +886,11 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | 波次 | 范围 | 状态 |
 |---|---|---|
 | **W1 Token 换值** | `packages/tokens`：冷中性、Coda Blue、墨色强调 `uiAccent`、品牌 container、反色面、辉光浓度与参数、两档阴影与滑钮、圆角梯度、字号与 ROND、控件尺寸、五档弹簧 + 效果弹簧、状态层；旧 token 置为兼容别名；`index.ts` 的 `uiMotion` / `uiBrandHex` 同步；原生壳层与镜像色值同步（`macChrome.rs` 原生色膜、`macSplash.rs` 启动字标与光晕、`winChrome.js` 回退色、启动底色、官网 `theme-color`、`main.scss` 的 `macGlass` 与减弱透明度覆写、终端回退色、画布连线自定义色默认值）；Science 编辑器选区菜单「提交」按钮由硬编码白字改为 `ink` | **已完成**（2026-12-06） |
-| **W2 自有原语** | `components/ui/` 30 个原语：按下质感、统一状态层、输入聚焦底板与标签、开关 / 复选 / 单选 / 滑块 / 进度改用 `uiAccent`、Apple 式滑块与进度、8 辐条转圈、Toast 与 Tooltip 改反色面、分段控件改 `uiSegIndicator`、按钮 `tonal` 变体与 36 默认尺寸、菜单行 36 | 待实施 |
-| **W3 辉光组件** | 把 Harness 输入浮岛光云抽成共享 GlowField 并按 §9.4 改良（光彗入场、三轴独立漂移、强弱渐变、呼吸鼓起与抖动、AI 回复外扩），Coda Bot 与 Science 浮岛在 AI 回复中接入；思考光点取代 6px 脉冲；点火按钮 G1；任务完成与模块首次启用接 G3 | 待实施 |
+| **W2 自有原语** | `components/ui/` 原语：`actionButton` 五档尺寸（xs 28 / sm 32 / md 36 / lg 44 / xl 56）与 `tonal` 变体、按下质感（下沉、缩放、顶部内阴影、Press 弹簧回弹）、统一状态层（`_interaction.scss`）、点火按钮 G1 微光；输入框 / 数值 / 选择器 36 高、聚焦只换底板、表单标签聚焦加深；开关（形制不变）、复选（18、描边对勾）、滑块（Apple 形制、`--uiShadowKnob`、刻度线）、进度（4px、32% 不定段）改用 `uiAccent`；新增 8 辐条 `spinnerIcon`；Toast 与 Tooltip 反色面；分段控件 `uiSegIndicator`；菜单与下拉行 36 高胶囊、选中 600 + 墨色对勾；浮层 Float、对话框 28 圆角 + 24 内边距 + Modal；菜单与弹出层 `scale(0.96)` + Gentle 入场。另修正原语 `dense` 规则的选择器错误（此前整条规则落到 Harness 根节点上，控件从未真正变紧凑），Harness 根节点显式声明原本实际生效的 `12/16` 基准字号；Science 内联复选 / 开关、零散原生 `checkbox` / `radio` / `range` 的 `accent-color`、遗留 EP 复选 / 单选 / 开关 / 滑块 / 标签页指示条改用 `uiAccent`；深色遮罩与媒体上的文字由 `uiTextOnBrand` 改为固定白（W1 换色后会变成深蓝看不清）。思考强度滑块与归档通知的自有动效不改 | **已完成**（2026-12-06） |
+| **W3 辉光组件** | 把 Harness 输入浮岛光云抽成共享 GlowField 并按 §9.4 改良（光彗入场、三轴独立漂移、强弱渐变、呼吸鼓起与抖动、AI 回复外扩），Coda Bot 与 Science 浮岛在 AI 回复中接入；思考光点取代 6px 脉冲；任务完成与模块首次启用接 G3 | 待实施 |
 | **W4 产品与清理** | codemod 清除 `uiSurfaceRim` / `uiGlassRim` / `uiShadowNode` / `uiBrandRim` / `uiInputFocusShadow` / `uiShadowMenu` / `uiShadowDialog` / `uiBrandTintStrong` / `uiBrandFillHover` / `uiInkFillHover` 引用后删除别名；收拢组件内残留的暖色硬编码（如 Token 活跃度热力图的 Ember 色板、Work 项目封面线稿、引导海报、思考滑块折射色）；Work、Harness、Science 与官网逐页走查；macOS / Windows / Android 实机浅深双模式验收 | 待实施 |
 
-**W1 之后、W2 之前的已知过渡状态**：开关、复选框与 Science 内联复选 / 开关仍引用 `--uiBrand`，暂显示为 Coda Blue（浅色 `#2F8ADC` 轨道配深蓝滑块），W2 改为 `--uiAccent`；点火按钮与墨色按钮的悬停由兼容别名折算为 8% 状态层；被移除的棱线与节点阴影已置空，卡片与输入框立即变为零阴影；iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`，不在 W1 范围。
+**W2 之后的已知过渡状态**：原语以外的产品组件仍有不少 `IconLoader2` 转圈、自绘按钮与卡片阴影写法，以及对兼容别名的引用，W4 统一清理；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。点火按钮的 G1 微光已在 W2 落地。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`。
 
 ### v2.0 全量落地摘要（波次 1–3 已完成）
 
@@ -902,5 +906,5 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 |---|---|---|
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
-| v3.0 W1 实机视觉走查 | 全端 | W1 只通过类型检查，尚未在浏览器与桌面 App 中目视验收新色值、圆角、字号与弹簧；W2–W4 见 §17 |
+| v3.0 W1–W2 实机视觉走查 | 全端 | W1–W2 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast 与 Harness 紧凑档；W3–W4 见 §17 |
 | 桌面壳层实机视觉走查 | `apps/desktop/shell`（macOS `macGlass` / Windows / Android） | 全端类型检查、独立模块包与多模式构建均已通过，待构建安装桌面 App 后进行浅/深双模式与各模块左轨避让实机目视验收 |

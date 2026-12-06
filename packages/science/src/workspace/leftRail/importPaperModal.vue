@@ -674,11 +674,11 @@ async function importLocalPdfFile() {
       white-space: nowrap;
       border: 0;
 
-      &:focus-visible + .checkVisual { background: var(--uiBrandTintStrong); }
+      &:focus-visible + .checkVisual { background: var(--uiFocusPlate); }
       &:checked + .checkVisual {
-        background: var(--uiBrand);
+        background: var(--uiAccent);
         box-shadow: none;
-        color: var(--uiTextOnBrand);
+        color: var(--uiOnAccent);
       }
     }
   }
@@ -696,9 +696,9 @@ async function importLocalPdfFile() {
     transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
 
     &.checked {
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       box-shadow: none;
-      color: var(--uiTextOnBrand);
+      color: var(--uiOnAccent);
     }
   }
 

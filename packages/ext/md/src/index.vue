@@ -805,7 +805,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
               min-width: 0;
             }
             input {
-              accent-color: var(--uiBrand);
+              accent-color: var(--uiAccent);
               cursor: pointer;
             }
           }

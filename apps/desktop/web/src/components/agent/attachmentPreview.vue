@@ -217,7 +217,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       position: absolute;
       right: 3px;
       bottom: 3px;
-      color: var(--uiTextOnBrand);
+      color: var(--uiBgFixedWhite);
       filter: drop-shadow(0 1px 2px var(--uiScrimStrong));
     }
   }

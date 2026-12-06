@@ -1366,7 +1366,7 @@ async function submitImport() {
   input[type="checkbox"] {
     width: 16px;
     height: 16px;
-    accent-color: var(--uiBrand);
+    accent-color: var(--uiAccent);
   }
 
   &.disabled {

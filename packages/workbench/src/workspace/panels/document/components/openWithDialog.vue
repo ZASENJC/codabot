@@ -144,7 +144,7 @@ defineExpose({ choose });
         height: 18px;
         border: 1.5px solid var(--uiBorderControl);
         border-radius: var(--uiRadiusFull);
-        color: var(--uiTextOnBrand);
+        color: var(--uiOnAccent);
       }
 
       &:hover {
@@ -156,8 +156,8 @@ defineExpose({ choose });
         box-shadow: var(--uiSurfaceRim);
 
         .radioIndicator {
-          border-color: var(--uiBrandFill);
-          background: var(--uiBrandFill);
+          border-color: var(--uiAccent);
+          background: var(--uiAccent);
         }
       }
 
@@ -229,11 +229,11 @@ defineExpose({ choose });
       height: 16px;
       border: 1.5px solid var(--uiBorderControl);
       border-radius: 5px;
-      color: var(--uiTextOnBrand);
+      color: var(--uiOnAccent);
 
       &.isChecked {
-        border-color: var(--uiBrandFill);
-        background: var(--uiBrandFill);
+        border-color: var(--uiAccent);
+        background: var(--uiAccent);
       }
     }
   }

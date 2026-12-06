@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
           canvas { display: block; width: 100%; height: 100%; }
           .referenceGrid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px); background-size: 33.333333% 33.333333%; }
           .stageStatus { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--uiSpace24); color: var(--uiTextSecondary); text-align: center; background: var(--uiFillStrong); }
-          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: var(--uiRadiusSm); color: var(--uiTextOnBrand); background: var(--uiScrimStrong); pointer-events: none; font-size: var(--uiFontCaption); }
+          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: var(--uiRadiusSm); color: var(--uiBgFixedWhite); background: var(--uiScrimStrong); pointer-events: none; font-size: var(--uiFontCaption); }
         }
       }
       .viewControls {

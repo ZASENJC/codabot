@@ -217,6 +217,10 @@
   --uiShadowFloat: inset 0 0 0 1px var(--uiHairline), 0 2px 6px -2px var(--uiShadowSoft), 0 12px 32px -8px var(--uiShadowColor);
   --uiShadowModal: inset 0 0 0 1px var(--uiHairline), 0 4px 12px -4px var(--uiShadowSoft), 0 28px 64px -12px var(--uiShadowColor);
   --uiShadowKnob: 0 0 0 0.5px var(--uiShadowSoft), 0 1px 3px var(--uiShadowColor), 0 4px 10px var(--uiShadowSoft);
+  --uiShadowPress: inset 0 1px 2px rgba(0, 0, 0, 0.1);
+  --uiShadowPressStrong: inset 0 1px 2px rgba(0, 0, 0, 0.26);
+  --uiKnobPressed: #E9EBEF;
+  --uiFocusPlate: color-mix(in srgb, var(--uiBrand) 16%, transparent);
   --uiMaterialGlass: rgba(255, 255, 255, 0.78);
   --uiGlassMenu: var(--uiBgElevated);
   --uiScrim: rgba(13, 14, 17, 0.32);
@@ -439,6 +443,7 @@
   --uiHairline: rgba(255, 255, 255, 0.07);
   --uiShadowColor: rgba(0, 0, 0, 0.56);
   --uiShadowSoft: rgba(0, 0, 0, 0.32);
+  --uiShadowPress: inset 0 1px 2px rgba(0, 0, 0, 0.4);
   --uiMaterialGlass: rgba(31, 33, 37, 0.74);
   --uiGlassMenu: var(--uiBgElevated);
   --uiScrim: rgba(0, 0, 0, 0.6);
@@ -486,6 +491,10 @@
   --uiBrandContainer: #DEEFFF;
   --uiOnBrandContainer: #20538D;
   --uiBrandTintStrong: #DEEFFF;
+  --uiAccent: #14171D;
+  --uiOnAccent: #FFFFFF;
+  --uiShadowPress: inset 0 1px 2px rgba(0, 0, 0, 0.1);
+  --uiFocusPlate: color-mix(in srgb, var(--uiBrand) 16%, transparent);
 }
 
 /* 4.1 多语言字体栈：西文始终保持 Google Sans 在前 */

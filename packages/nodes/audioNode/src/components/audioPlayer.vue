@@ -255,7 +255,7 @@ function mediaError() {
       gap: var(--uiSpace4);
       margin-left: auto;
       .volumeButton { width: 26px; height: 26px; padding: var(--uiSpace4); border-radius: var(--uiRadiusFull); }
-      .volumeInput { width: 56px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--uiBrand); }
+      .volumeInput { width: 56px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--uiAccent); }
     }
   }
 }

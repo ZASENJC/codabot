@@ -175,7 +175,7 @@ function selectPreset(preset: typeof lightingPresets[number]) {
         gap: var(--uiSpace10);
         span { display: flex; justify-content: space-between; }
         b { color: var(--uiTextSecondary); font-weight: 500; font-variant-numeric: tabular-nums; }
-        input { width: 100%; margin: 0; accent-color: var(--uiBrand); cursor: pointer; }
+        input { width: 100%; margin: 0; accent-color: var(--uiAccent); cursor: pointer; }
       }
       .colorControl {
         display: flex; align-items: center; justify-content: space-between;
