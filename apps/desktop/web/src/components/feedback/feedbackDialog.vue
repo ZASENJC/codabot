@@ -445,7 +445,7 @@ async function submit() {
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiScrimStrong);
-      color: var(--uiTextOnBrand);
+      color: var(--uiBgFixedWhite);
       cursor: pointer;
       transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
 
@@ -501,7 +501,7 @@ async function submit() {
     border-radius: var(--uiRadiusSm);
     cursor: pointer;
 
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   pre {
@@ -540,7 +540,7 @@ async function submit() {
   gap: var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   opacity: 0;
   pointer-events: none;
 

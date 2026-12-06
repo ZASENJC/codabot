@@ -40,7 +40,8 @@ function copy() {
 <style lang="scss" scoped>
 .selectionMenu {
   position: fixed;
-  z-index: 60;
+  // 由 terminalView 经 Teleport 挂在 body 下，层级要压过页面各层与对话框。
+  z-index: var(--uiZPopover);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
@@ -48,7 +49,7 @@ function copy() {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .menuItem {

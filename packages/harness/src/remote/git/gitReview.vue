@@ -259,8 +259,8 @@ onBeforeUnmount(() => unregister?.());
   cursor: pointer;
 
   &:hover { background: var(--uiFillDefault); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-  &.active { background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+  &.active { background: var(--uiFillDefault); font-weight: 600; }
 }
 
 .letter {
@@ -301,7 +301,7 @@ onBeforeUnmount(() => unregister?.());
 
   &[data-kind="add"] { background: var(--uiDiffAddTint); color: var(--uiDiffAddText); }
   &[data-kind="del"] { background: var(--uiDiffDelTint); color: var(--uiDiffDelText); }
-  &[data-kind="hunk"] { color: var(--uiBrandText, var(--uiTextSecondary)); background: var(--uiBrandTintStrong); }
+  &[data-kind="hunk"] { color: var(--uiBrandText, var(--uiTextSecondary)); background: var(--uiBrandContainer); }
   &[data-kind="meta"] { color: var(--uiTextTertiary); }
 }
 </style>

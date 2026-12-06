@@ -367,7 +367,13 @@ void load();
 
         img, video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
         audio { width: min(480px, 100%); }
-        a { color: var(--uiBrandText); font-size: var(--uiFontCaption); }
+        a {
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontCaption);
+          text-decoration: underline;
+          text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+          text-underline-offset: 3px;
+        }
       }
     }
   }
@@ -400,8 +406,8 @@ void load();
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &.on { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { cursor: not-allowed; opacity: 0.6; }
       }
     }

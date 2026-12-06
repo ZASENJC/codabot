@@ -38,8 +38,14 @@
           <p class="paneHint">远端改动了可执行配置或 Agent 指令文件；确认前本机构建和 Agent 会提示风险。</p>
           <button type="button" class="chip primary" :disabled="Boolean(busy) || !pending?.reviews.length" @click="approve({ all: true })">全部确认</button>
         </div>
-        <ul v-if="pending?.reviews.length" class="rows">
-          <li v-for="item in pending.reviews" :key="item.relPath" class="rowBlock">
+        <template v-if="pending?.reviews.length">
+        <template v-for="group in reviewGroups" :key="group.key">
+        <div v-if="group.title" class="groupHead">
+          <span class="groupTitle" :title="group.hint">{{ group.title }} · {{ group.items.length }}</span>
+          <button v-if="reviewGroups.length > 1" type="button" class="chip" :disabled="Boolean(busy)" @click="approve({ relPaths: group.items.map(item => item.relPath) })">确认这 {{ group.items.length }} 项</button>
+        </div>
+        <ul class="rows">
+          <li v-for="item in group.items" :key="item.relPath" class="rowBlock">
             <div class="rowMain">
               <button type="button" class="rowToggle" @click="toggleDiff('review', item.relPath)">
                 <span class="kindTag" :data-kind="item.kind">{{ item.category === "exec" ? "可执行配置" : "Agent 指令" }}</span>
@@ -52,11 +58,16 @@
             <p v-else-if="openKey === `review:${item.relPath}` && diffBusy" class="paneHint">读取对比…</p>
           </li>
         </ul>
+        </template>
+        </template>
         <p v-else class="empty">没有待审的改动。</p>
       </section>
 
       <section v-else-if="tab === 'conflict'" class="pane">
-        <p class="paneHint">冲突的远端版本保存在同步目录之外，不会被构建工具扫到；本机工作树保留本机版本。</p>
+        <div class="paneHead">
+          <p class="paneHint">冲突的远端版本保存在同步目录之外，不会被构建工具扫到；本机工作树保留本机版本。</p>
+          <button v-if="remoteNewer.length > 1" type="button" class="chip primary" :disabled="Boolean(busy)" @click="takeRemoteNewer">采纳远端较新的 {{ remoteNewer.length }} 项</button>
+        </div>
         <ul v-if="conflicts.length" class="rows">
           <li v-for="item in conflicts" :key="item.relPath" class="rowBlock">
             <button type="button" class="rowMain" @click="toggleDiff('conflict', item.relPath)">
@@ -64,12 +75,17 @@
               <span class="rowPath" dir="ltr">{{ item.relPath }}</span>
               <span class="rowMeta">{{ formatTime(item.at) }}</span>
             </button>
+            <p v-if="origins[item.relPath]" class="originLine">
+              <span class="originSide">本机 {{ localText(origins[item.relPath]) }}<span v-if="newerSide(origins[item.relPath]) === 'local'" class="newerTag">较新</span></span>
+              <span class="originSide" :title="remoteTitle(origins[item.relPath])">远端 {{ remoteText(origins[item.relPath]) }}<span v-if="newerSide(origins[item.relPath]) === 'remote'" class="newerTag">较新</span></span>
+            </p>
             <template v-if="openKey === `conflict:${item.relPath}`">
+              <p v-if="closestText(origins[item.relPath])" class="closestLine" :title="closestTitle(origins[item.relPath])">{{ closestText(origins[item.relPath]) }}</p>
               <diffView v-if="diff" :diff="diff" />
               <p v-else-if="diffBusy" class="paneHint">读取对比…</p>
               <div class="rowActions">
-                <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="settle(item.relPath, 'keepLocal')">保留本机</button>
-                <button type="button" class="chip" :disabled="Boolean(busy)" @click="settle(item.relPath, 'takeRemote')">采纳远端</button>
+                <button type="button" class="chip" :class="{ primary: newerSide(origins[item.relPath]) !== 'remote' }" :disabled="Boolean(busy)" @click="settle(item.relPath, 'keepLocal')">保留本机</button>
+                <button type="button" class="chip" :class="{ primary: newerSide(origins[item.relPath]) === 'remote' }" :disabled="Boolean(busy)" @click="settle(item.relPath, 'takeRemote')">采纳远端</button>
                 <button type="button" class="chip" :disabled="Boolean(busy)" title="已在本机手动合并完成" @click="settle(item.relPath, 'resolved')">手动合并完成</button>
               </div>
             </template>
@@ -107,6 +123,7 @@ import { computed, ref, watch } from "vue";
 import type {
   HarnessSyncChangeKind,
   HarnessSyncConflict,
+  HarnessSyncConflictOrigin,
   HarnessSyncConflictReason,
   HarnessSyncDiff,
   HarnessSyncPending,
@@ -114,12 +131,12 @@ import type {
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import diffView from "./diffView.vue";
-import { approveReview, getDiff, getPending, handoff, isNotReady, listConflicts, listTrash, resolveConflict, restoreTrash, syncErrorText } from "./syncApi";
+import { approveReview, getConflictOrigins, getDiff, getPending, handoff, isNotReady, listConflicts, listTrash, resolveConflict, restoreTrash, syncErrorText } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import { formatBytes, formatTime } from "./syncFormat";
 import { useSyncStore, type DetailTab } from "./syncStore";
 
-const { toast, components: { modalDialog, actionButton } } = useHost();
+const { toast, confirmDialog, components: { modalDialog, actionButton } } = useHost();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
 
@@ -138,6 +155,7 @@ const tab = computed<DetailTab | undefined>(() => store.detail.value?.tab);
 const status = computed(() => store.bindings.value[bindingId.value]);
 const pending = ref<HarnessSyncPending | null>(null);
 const conflicts = ref<HarnessSyncConflict[]>([]);
+const origins = ref<Record<string, HarnessSyncConflictOrigin>>({});
 const trash = ref<HarnessSyncTrashBatch[]>([]);
 const loadError = ref("");
 const openKey = ref("");
@@ -161,7 +179,7 @@ async function load() {
   if (!id || !current) return;
   try {
     if (current === "push" || current === "review") pending.value = await getPending(id);
-    else if (current === "conflict") conflicts.value = await listConflicts(id);
+    else if (current === "conflict") { conflicts.value = await listConflicts(id); void loadOrigins(id); }
     else trash.value = await listTrash(id);
     loadError.value = "";
   } catch (error) {
@@ -203,6 +221,18 @@ async function pushBack() {
   void load();
 }
 
+// 远端是 git 仓库时按「远端已提交 / 未提交」分组，可以一组一次确认（已提交且本机 git 已取到的不会进待审）
+const reviewGroups = computed(() => {
+  const list = pending.value?.reviews ?? [];
+  const head = pending.value?.remoteHead;
+  if (!head || !list.some(item => item.committed !== undefined)) return [{ key: "all", title: "", hint: "", items: list }];
+  const at = `${head.branch ?? "分离 HEAD"}@${head.commit.slice(0, 7)}`;
+  return [
+    { key: "committed", title: `远端已提交（${at}）`, hint: "内容是远端这个提交里的版本，本机 git 还没有从 origin 等取到它", items: list.filter(item => item.committed) },
+    { key: "uncommitted", title: "远端未提交的改动", hint: "远端工作区里还没提交的改动", items: list.filter(item => !item.committed) },
+  ].filter(group => group.items.length);
+});
+
 async function approve(request: { relPaths?: string[]; all?: boolean }) {
   const result = await run("approve", () => approveReview(bindingId.value, request), "确认失败");
   if (result) { store.apply(result); await load(); }
@@ -215,6 +245,84 @@ async function settle(relPath: string, action: "keepLocal" | "takeRemote" | "res
   openKey.value = "";
   diff.value = null;
   await load();
+}
+
+// —— 冲突两端的来历：修改时间、远端是否已提交、本机版本最接近的远端提交；只是提示，读不到不影响处理 ——
+async function loadOrigins(id: string) {
+  const relPaths = conflicts.value.map(item => item.relPath).slice(0, 30);
+  if (!relPaths.length) { origins.value = {}; return; }
+  try {
+    const list = await getConflictOrigins(id, { relPaths });
+    if (bindingId.value === id) origins.value = Object.fromEntries(list.map(item => [item.relPath, item]));
+  } catch {
+    origins.value = {};
+  }
+}
+
+const shortCommit = (commit: string) => commit.slice(0, 7);
+
+/** 远端版本的时间：已提交用提交时间，否则用文件修改时间。 */
+function remoteTime(origin?: HarnessSyncConflictOrigin) {
+  return origin?.remoteCommitted && origin.remoteCommit ? origin.remoteCommit.at : origin?.remoteAt;
+}
+
+/** 两端时间相差超过 1 分钟才标「较新」（两台机器的时钟可能有细微误差）。 */
+function newerSide(origin?: HarnessSyncConflictOrigin): "local" | "remote" | "" {
+  const remoteAt = remoteTime(origin);
+  if (!origin?.localAt || !remoteAt || Math.abs(origin.localAt - remoteAt) < 60_000) return "";
+  return origin.localAt > remoteAt ? "local" : "remote";
+}
+
+function localText(origin: HarnessSyncConflictOrigin) {
+  return origin.localAt ? `修改于 ${formatTime(origin.localAt)}` : "已删除";
+}
+
+function remoteText(origin: HarnessSyncConflictOrigin) {
+  if (origin.remoteAt === undefined && !origin.remoteCommitted) return "已删除";
+  if (origin.remoteCommitted && origin.remoteCommit) {
+    const at = origin.remoteBranch ? `${origin.remoteBranch}@${shortCommit(origin.remoteCommit.commit)}` : shortCommit(origin.remoteCommit.commit);
+    return `已提交 ${at} · ${formatTime(origin.remoteCommit.at)}`;
+  }
+  const changed = origin.remoteAt ? `修改于 ${formatTime(origin.remoteAt)}` : "";
+  return origin.remoteCommitted === false ? `未提交 · ${changed}` : changed;
+}
+
+function remoteTitle(origin: HarnessSyncConflictOrigin) {
+  return origin.remoteCommitted && origin.remoteCommit ? origin.remoteCommit.subject : "";
+}
+
+function closestText(origin?: HarnessSyncConflictOrigin) {
+  const closest = origin?.closest;
+  if (!closest) return "";
+  const ref = `远端提交 ${shortCommit(closest.commit.commit)}（${formatTime(closest.commit.at)}）`;
+  const head = closest.changedLines === 0 ? `本机版本与${ref}完全相同` : `本机版本最接近${ref}，相差 ${closest.changedLines} 行`;
+  const later = origin?.remoteCommit && origin.remoteCommit.commit !== closest.commit.commit && origin.remoteCommit.at > closest.commit.at;
+  return later ? `${head}；远端之后又提交过，本机像是旧版本` : head;
+}
+
+function closestTitle(origin?: HarnessSyncConflictOrigin) {
+  const closest = origin?.closest;
+  return closest ? `${closest.commit.subject}\n比对了远端最近 ${closest.compared} 个提交版本` : "";
+}
+
+const remoteNewer = computed(() => conflicts.value.filter(item => newerSide(origins.value[item.relPath]) === "remote"));
+
+async function takeRemoteNewer() {
+  const list = remoteNewer.value.map(item => item.relPath);
+  const confirmed = await confirmDialog
+    .confirm(`这 ${list.length} 个文件远端的版本较新，改为远端版本；本机版本移入回收站，保留 7 天。`, "采纳远端较新的版本", { confirmButtonText: "采纳远端", cancelButtonText: "取消" })
+    .catch(() => null);
+  if (!confirmed) return;
+  const result = await run("conflict", async () => {
+    let last = null as Awaited<ReturnType<typeof resolveConflict>> | null;
+    for (const relPath of list) last = await resolveConflict(bindingId.value, { relPath, action: "takeRemote" });
+    return last;
+  }, "处理冲突失败");
+  if (result) store.apply(result);
+  openKey.value = "";
+  diff.value = null;
+  await load();
+  if (result) toast.success(`已采纳远端 ${list.length} 项，本机版本在回收站`);
 }
 
 async function restore(batchId: string) {
@@ -246,7 +354,7 @@ async function restore(batchId: string) {
   @include chipButton;
   height: 26px;
 
-  &.active { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+  &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
   .tabCount { padding: 0 var(--uiSpace4); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault); font-size: var(--uiFontCaption); }
 }
 
@@ -266,6 +374,16 @@ async function restore(batchId: string) {
 .notice { @include noticeBox("Warning"); margin: 0; }
 
 .rows { display: flex; flex-direction: column; gap: var(--uiSpace2); margin: 0; padding: 0; list-style: none; }
+
+.groupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
+
+  .groupTitle { color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-weight: 600; }
+}
 .rowBlock { display: flex; flex-direction: column; gap: var(--uiSpace4); padding: var(--uiSpace4) 0; }
 
 .rowMain,
@@ -285,7 +403,7 @@ async function restore(batchId: string) {
   text-align: left;
 }
 
-button.rowMain, .rowToggle { cursor: pointer; &:hover { background: var(--uiFillSubtle); } &:focus-visible { outline: none; background: var(--uiBrandTintStrong); } }
+button.rowMain, .rowToggle { cursor: pointer; &:hover { background: var(--uiFillSubtle); } &:focus-visible { outline: none; background: var(--uiFocusPlate); } }
 
 .rowPath { flex: 1; min-width: 0; overflow: hidden; font-family: var(--uiFontMono); font-size: var(--uiFontCaption); text-overflow: ellipsis; white-space: nowrap; }
 .rowMeta { flex-shrink: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
@@ -304,5 +422,18 @@ button.rowMain, .rowToggle { cursor: pointer; &:hover { background: var(--uiFill
 }
 
 .rowActions { display: flex; flex-wrap: wrap; gap: var(--uiSpace6); }
+
+.originLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace4) var(--uiSpace12);
+  margin: 0;
+  padding: 0 var(--uiSpace6);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+}
+.originSide { display: inline-flex; align-items: center; gap: var(--uiSpace4); }
+.newerTag { padding: 0 var(--uiSpace6); border-radius: var(--uiRadiusFull); background: var(--uiBrandTint); color: var(--uiBrandText); }
+.closestLine { margin: 0; padding: 0 var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
 .chip { @include chipButton; }
 </style>

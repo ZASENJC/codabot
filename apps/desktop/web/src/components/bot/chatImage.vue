@@ -457,7 +457,7 @@ onBeforeUnmount(finishClose);
     overflow-x: auto;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     transform: translateX(-50%);
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
@@ -476,7 +476,7 @@ onBeforeUnmount(finishClose);
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:disabled { color: var(--uiTextDisabled); cursor: wait; }
     }
   }
@@ -494,13 +494,13 @@ onBeforeUnmount(finishClose);
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
     &:hover { background: var(--uiFillDefault); color: var(--uiBrandText); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   &.isEntering,

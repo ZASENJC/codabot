@@ -406,7 +406,7 @@ watch(store.worktreePick, request => {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -485,7 +485,7 @@ watch(store.worktreePick, request => {
   font-size: var(--uiFontCaption);
 
   &.brand {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiBrandText);
   }
 
@@ -555,7 +555,7 @@ watch(store.worktreePick, request => {
   }
 
   &.strong {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     font-weight: 600;
   }
 

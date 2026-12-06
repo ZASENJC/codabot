@@ -282,7 +282,7 @@ onBeforeUnmount(() => {
     }
 
     &:focus { outline: none; }
-    &:focus-visible { background: var(--uiBrandTintStrong); }
+    &:focus-visible { background: var(--uiFocusPlate); }
   }
 
   .locatorCard {
@@ -298,7 +298,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     opacity: 0;
     visibility: hidden;
     translate: calc(-1 * var(--uiSpace4)) -50%;

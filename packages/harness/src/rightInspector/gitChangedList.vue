@@ -238,7 +238,7 @@ const emit = defineEmits<{
         @media (pointer: coarse) { opacity: 1; }
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       }
     }
   }

@@ -178,7 +178,7 @@ function useLocalText() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 
 .diffColHeader {
@@ -203,7 +203,7 @@ function useLocalText() {
   cursor: pointer;
 
   &:hover { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 .diffLines {
@@ -266,7 +266,7 @@ function useLocalText() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 

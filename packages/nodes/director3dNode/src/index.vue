@@ -424,7 +424,7 @@ async function generate() {
   background: var(--uiFillSubtle);
   border-radius: var(--uiRadiusSm);
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
   .scenePreview {
     display: block;

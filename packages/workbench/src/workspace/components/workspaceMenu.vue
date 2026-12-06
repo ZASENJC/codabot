@@ -55,7 +55,7 @@ async function exitProject() {
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
     backdrop-filter: blur(16px) saturate(140%);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
   }
 
   .menuContent {

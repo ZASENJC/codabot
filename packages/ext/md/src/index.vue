@@ -739,9 +739,12 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
         li > p {
           margin: 0.2em 0;
         }
+        // 设计规范 §11.1 link：主文字 + 35% 下划线。
         a {
-          color: var(--uiBrandText);
+          color: inherit;
           text-decoration: underline;
+          text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+          text-underline-offset: 3px;
         }
         mark {
           padding: 1px var(--uiSpace4);
@@ -805,7 +808,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
               min-width: 0;
             }
             input {
-              accent-color: var(--uiBrand);
+              accent-color: var(--uiAccent);
               cursor: pointer;
             }
           }

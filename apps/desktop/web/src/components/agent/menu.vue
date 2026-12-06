@@ -426,7 +426,7 @@ async function renameHistory(item: AgentHistory) {
           }
         }
 
-        .selectedIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiBrandText); }
+        .selectedIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiAccent); }
       }
     }
   }
@@ -456,8 +456,9 @@ async function renameHistory(item: AgentHistory) {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &.selected {
-      color: var(--uiBrandText);
+      color: var(--uiTextPrimary);
       background: var(--uiFillSubtle);
+      font-weight: 600;
     }
 
     &:hover,

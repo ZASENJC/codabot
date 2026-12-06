@@ -185,7 +185,7 @@ watch(
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: color-mix(in oklch, var(--uiFillSubtle), var(--uiBgNode));
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.selected {
@@ -221,7 +221,7 @@ watch(
     &:focus-visible {
       outline: none;
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }
@@ -242,7 +242,7 @@ watch(
 
     &:focus {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
   }
 

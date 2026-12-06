@@ -1207,7 +1207,7 @@ defineExpose({
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
   color: var(--uiTextSecondary);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   text-align: center;
 
   .emptyIconBox {
@@ -1311,7 +1311,7 @@ defineExpose({
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 
@@ -1396,7 +1396,7 @@ defineExpose({
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1409,7 +1409,7 @@ defineExpose({
   padding: var(--uiSpace4) var(--uiSpace6);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -1438,7 +1438,7 @@ defineExpose({
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1494,7 +1494,7 @@ defineExpose({
   padding: var(--uiSpace6);
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
 }
 
 .slashItem {
@@ -1533,7 +1533,7 @@ defineExpose({
   padding: var(--uiSpace24) var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   box-sizing: border-box;
 }
 
@@ -1642,7 +1642,7 @@ defineExpose({
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   overflow-y: auto;
 }
 
@@ -1827,7 +1827,7 @@ defineExpose({
   font-size: var(--uiFontBodySm);
   cursor: pointer;
 
-  input { accent-color: var(--uiBrand); }
+  input { accent-color: var(--uiAccent); }
 }
 
 .fieldGroup {
@@ -1861,7 +1861,7 @@ defineExpose({
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }

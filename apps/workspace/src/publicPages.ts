@@ -1,5 +1,5 @@
 // 对外匿名公开页：只读文档 (/p/:slug) 与匿名调研表单 (/f/:slug、/f/:slug/submit)。
-// 采用极简暖纸白纸本风格 HTML，严格防范 XSS 与越权信息泄露，绝不读取 X-Forwarded-For / X-Real-IP。
+// 采用与设计规范 v3.0 一致的冷中性极简 HTML，严格防范 XSS 与越权信息泄露，绝不读取 X-Forwarded-For / X-Real-IP。
 
 import { readMetaMap } from "./bootstrap";
 import { bytesToHex, constantTimeEqualHex, hashIp, hmacSign, hmacVerify, newId, sha256Hex } from "./crypto";
@@ -25,17 +25,42 @@ export interface PublicDocConfig {
 }
 
 const pageStyles = `
+  /* 取值对齐设计规范 v3.0（@coda/tokens）：冷中性底、Coda Blue 只用于输入光标与键盘焦点、墨色主按钮；
+     链接是主文字加 35% 下划线；卡片与输入框不画描边，层级靠表面明度，输入聚焦只换底板。本页由 Worker 独立输出，不导入 tokens 包。 */
   :root {
-    --bg: #faf8f5;
-    --surface: #f3efe8;
+    color-scheme: light dark;
+    --bg: #f4f6f8;
     --card: #ffffff;
-    --ink: #1c1917;
-    --muted: #6b645c;
-    --line: #e6dfd3;
-    --accent: #9a3412;
-    --accentSoft: #fff7ed;
-    --danger: #b91c1c;
-    --dangerSoft: #fef2f2;
+    --surface: rgba(20, 23, 29, 0.04);
+    --fill: rgba(20, 23, 29, 0.065);
+    --inputFocus: rgba(20, 23, 29, 0.03);
+    --ink: #14171d;
+    --onInk: #f4f6f8;
+    --muted: #686d77;
+    --line: #dde0e4;
+    --brand: #2f8adc;
+    --infoTint: #f0f8ff;
+    --infoText: #246eb7;
+    --danger: #b3241f;
+    --dangerTint: #fef0ed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d0e11;
+      --card: #17181c;
+      --surface: rgba(231, 233, 238, 0.05);
+      --fill: rgba(231, 233, 238, 0.08);
+      --inputFocus: #303338;
+      --ink: #e7e9ee;
+      --onInk: #0d0e11;
+      --muted: #8c919a;
+      --line: #33353b;
+      --brand: #86c5fa;
+      --infoTint: #132643;
+      --infoText: #a7d5fe;
+      --danger: #feaba0;
+      --dangerTint: #3e1511;
+    }
   }
   * { box-sizing: border-box; }
   body {
@@ -49,8 +74,7 @@ const pageStyles = `
   .wrap { max-width: 760px; margin: 0 auto; }
   .card {
     background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 28px 28px 32px;
   }
   .metaBar {
@@ -66,7 +90,12 @@ const pageStyles = `
   h2 { margin: 24px 0 10px; font-size: 20px; }
   h3 { margin: 20px 0 8px; font-size: 17px; }
   p { margin: 0 0 14px; }
-  a { color: var(--accent); text-decoration: underline; }
+  a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent);
+    text-underline-offset: 2px;
+  }
   code {
     background: var(--surface);
     padding: 2px 6px;
@@ -76,7 +105,6 @@ const pageStyles = `
   }
   pre {
     background: var(--surface);
-    border: 1px solid var(--line);
     border-radius: 10px;
     padding: 14px 16px;
     overflow-x: auto;
@@ -87,7 +115,7 @@ const pageStyles = `
     margin: 14px 0;
     padding: 10px 14px;
     background: var(--surface);
-    border-left: 3px solid var(--accent);
+    border-left: 3px solid var(--line);
     border-radius: 0 8px 8px 0;
   }
   ul, ol { margin: 0 0 14px; padding-left: 22px; }
@@ -99,17 +127,15 @@ const pageStyles = `
   hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
   img { max-width: 100%; border-radius: 8px; }
   .notice {
-    background: var(--accentSoft);
-    border: 1px solid #fed7aa;
-    color: #7c2d12;
+    background: var(--infoTint);
+    color: var(--infoText);
     border-radius: 10px;
     padding: 12px 14px;
     font-size: 14px;
     margin: 14px 0 22px;
   }
   .errorBox {
-    background: var(--dangerSoft);
-    border: 1px solid #fecaca;
+    background: var(--dangerTint);
     color: var(--danger);
     border-radius: 10px;
     padding: 12px 14px;
@@ -126,13 +152,22 @@ const pageStyles = `
   select,
   textarea {
     width: 100%;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: #fff;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--fill);
     color: var(--ink);
+    caret-color: var(--brand);
     font: inherit;
+    transition: background-color 120ms ease;
   }
+  input[type="text"]:focus,
+  input[type="number"]:focus,
+  input[type="date"]:focus,
+  input[type="password"]:focus,
+  select:focus,
+  textarea:focus { outline: none; background: var(--inputFocus); }
+  input[type="radio"], input[type="checkbox"] { accent-color: var(--ink); }
   textarea { min-height: 110px; resize: vertical; }
   .optionList { display: flex; flex-direction: column; gap: 8px; }
   .ratingRow { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -141,23 +176,23 @@ const pageStyles = `
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
-    border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--bg);
+    background: var(--fill);
     cursor: pointer;
   }
   .btn {
     display: inline-block;
     border: 0;
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 11px 22px;
     background: var(--ink);
-    color: #fff;
+    color: var(--onInk);
     font: inherit;
     font-weight: 600;
     cursor: pointer;
   }
-  .btn:hover { opacity: 0.92; }
+  .btn:hover { background: color-mix(in srgb, var(--ink) 92%, var(--onInk)); }
+  .btn:focus-visible { outline: none; background: color-mix(in srgb, var(--ink) 84%, var(--brand)); }
   @media (max-width: 600px) {
     body { padding: 16px 10px 40px; }
     .card { padding: 20px 16px 24px; }

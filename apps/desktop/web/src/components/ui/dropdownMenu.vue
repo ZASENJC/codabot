@@ -457,25 +457,26 @@ defineExpose({
   border: none;
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
 }
 
+// §9.2：从触发点 scale(0.96 → 1) + 淡入（Gentle），退出只淡出（效果弹簧）。
 .dropdownMenuFade-enter-active {
   transition:
-    opacity var(--uiDurationBase) var(--uiEaseEnter),
-    transform var(--uiDurationBase) var(--uiEaseEnter);
+    opacity var(--uiDurationEffects) var(--uiEaseEffects),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .dropdownMenuFade-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects);
 }
 
 .dropdownMenuFade-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .dropdownMenuFade-leave-to {

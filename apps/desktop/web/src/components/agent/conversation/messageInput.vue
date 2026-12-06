@@ -12,6 +12,7 @@
       mobileChat,
       draggingAttachments,
       voiceActive,
+      glowLit: compact && !mobileChat && running,
     }"
     @pointerdown="onHarnessPointerDown"
     @focusin="onHarnessFocusIn"
@@ -20,26 +21,8 @@
     @dragover.capture="dragOverAttachments"
     @dragleave.capture="dragLeaveAttachments"
     @drop.capture="dropAttachments">
-    <span
-      v-if="harnessSurface"
-      class="harnessGlowField"
-      :class="{ isSweeping: harnessIntroPhase === 'sweeping', isResting: harnessIntroPhase === 'resting' }"
-      :style="harnessSweepStyle"
-      aria-hidden="true">
-      <span class="harnessGlowRestLayer">
-        <span class="glowCloud cloudLeft" />
-        <span class="glowCloud cloudMidLeft" />
-        <span class="glowCloud cloudMidRight" />
-        <span class="glowCloud cloudRight" />
-        <span class="glowCloud cloudDrift" />
-      </span>
-      <span v-if="harnessIntroPhase === 'sweeping'" class="harnessGlowTrack">
-        <span class="sweepOrb sweepOrbRight" />
-        <span class="sweepOrb sweepOrbLeft" />
-        <span class="sweepOrb sweepTrail sweepTrailRight" />
-        <span class="sweepOrb sweepTrail sweepTrailLeft" />
-      </span>
-    </span>
+    <glowField v-if="harnessSurface" ref="harnessGlow" class="inputGlowField" :on="harnessGlowOn" :live="running" />
+    <glowField v-else-if="compact && !mobileChat" class="inputGlowField" :on="running" :live="running" />
     <div :class="harnessSurface ? 'harnessCardShell' : 'composerPassThrough'">
       <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
         <icon-paperclip :size="20" aria-hidden="true" />
@@ -215,7 +198,7 @@
 import { ref as moduleRef, watch as moduleWatch } from "vue";
 import { appMode } from "@/lib/appMode";
 
-// 每次从其他一级入口（Coda / Work / Science）切入 Harness 时递增序号，触发一次开场绕转辉光；
+// 每次从其他一级入口（Coda / Work / Science）切入 Harness 时递增序号，光云整层渐显一次；
 // 停留在 Harness 内部切换工程或会话时不递增，避免频繁重播。
 const harnessGlowEntrySeq = moduleRef(appMode.value === "harness" ? 1 : 0);
 let lastHarnessGlowSweptSeq = 0;
@@ -241,6 +224,8 @@ import { supportsThinkingAdjustment } from "@/lib/thinkingLevel";
 import modelPopover from "@/components/modelPopover.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import glowField from "@/components/ui/glowField.vue";
+import { prefersReducedMotion } from "@/components/ui/glowBreath";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import skillMenu from "../skillMenu.vue";
@@ -302,13 +287,9 @@ const senderElement = ref<HTMLElement>();
 const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
 const harnessContainerWidth = ref(0);
-const harnessIntroPhase = ref<"pending" | "sweeping" | "resting">("pending");
-const harnessSweepDims = ref({ halfW: 220, height: 42 });
-const harnessSweepStyle = computed(() => ({
-  "--sweepHalfW": `${harnessSweepDims.value.halfW}px`,
-  "--sweepH": `${harnessSweepDims.value.height}px`,
-}));
-let harnessIntroTimer: ReturnType<typeof setTimeout> | undefined;
+const harnessGlow = ref<InstanceType<typeof glowField>>();
+// 光云在会话就绪前保持熄灭；切入时整层渐显，其余情况直接从底边铺开。
+const harnessGlowOn = ref(false);
 let harnessIntroDelayTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessOverflowTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessBlurRaf: number | undefined;
@@ -560,52 +541,38 @@ watch(harnessExpanded, expanded => {
   sender.chatElement.rollBox.style.minHeight = expanded ? "36px" : "42px";
 });
 
-function triggerHarnessGlowSweep(delayMs = 40) {
+function triggerHarnessGlowAppear(delayMs = 40) {
   clearTimeout(harnessIntroDelayTimer);
-  clearTimeout(harnessIntroTimer);
   harnessIntroDelayTimer = undefined;
-  harnessIntroTimer = undefined;
-  const prefersReduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  if (prefersReduced) {
-    harnessIntroPhase.value = "resting";
+  if (prefersReducedMotion()) {
+    harnessGlowOn.value = true;
     return;
   }
-  harnessIntroPhase.value = "pending";
   harnessIntroDelayTimer = setTimeout(() => {
     harnessIntroDelayTimer = undefined;
-    const el = messageInputRef.value;
-    if (el) {
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      if (w > 0 && h > 0) {
-        harnessSweepDims.value = { halfW: Math.round(w / 2), height: Math.round(h) };
-      }
-    }
-    harnessIntroPhase.value = "sweeping";
-    harnessIntroTimer = setTimeout(() => {
-      harnessIntroTimer = undefined;
-      harnessIntroPhase.value = "resting";
-    }, 860);
+    // 先起渐显再点亮：光云原本熄灭时不走从底边铺开，原本亮着时也从 0 重新渐显一次。
+    harnessGlow.value?.appear();
+    harnessGlowOn.value = true;
   }, delayMs);
 }
 
 watch(
   () => [harnessSurface, props.active, !props.disabled, Boolean(messageInputRef.value), appMode.value, harnessGlowEntrySeq.value] as const,
   ([isHarness, isActive, isReady, mounted, mode, entrySeq]) => {
-    // 必须等会话加载就绪（!props.disabled）再认领序号，避免 agent/index.vue 首帧占位空会话抢先消耗掉绕转动画。
+    // 必须等会话加载就绪（!props.disabled）再认领序号，避免 agent/index.vue 首帧占位空会话抢先消耗掉切入渐显。
     if (!isHarness || !isActive || !isReady || !mounted) return;
     if (mode === "harness") {
       if (entrySeq > lastHarnessGlowSweptSeq) {
         lastHarnessGlowSweptSeq = entrySeq;
-        triggerHarnessGlowSweep();
-      } else if (harnessIntroPhase.value === "pending") {
-        harnessIntroPhase.value = "resting";
+        triggerHarnessGlowAppear();
+      } else if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
+        harnessGlowOn.value = true;
       }
       return;
     }
-    // Work 顶栏切入的嵌入版 Harness：每次打开覆盖层挂载时播一次绕转，不与独立 Harness 序号冲突。
-    if (harnessIntroPhase.value === "pending") {
-      triggerHarnessGlowSweep();
+    // Work 顶栏切入的嵌入版 Harness：每次打开覆盖层挂载时渐显一次，不与独立 Harness 序号冲突。
+    if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
+      triggerHarnessGlowAppear();
     }
   },
   { immediate: true },
@@ -629,7 +596,6 @@ onBeforeUnmount(() => {
   clearInterval(voiceWaveTimer);
   clearTimeout(harnessOverflowTimer);
   clearTimeout(harnessIntroDelayTimer);
-  clearTimeout(harnessIntroTimer);
   if (harnessBlurRaf !== undefined) cancelAnimationFrame(harnessBlurRaf);
   if (typeof document !== "undefined") {
     document.removeEventListener("pointerdown", handleHarnessOutsidePointerDown, true);
@@ -1228,127 +1194,6 @@ defineExpose({
 </script>
 
 <style lang="scss">
-// 纯 GPU translate3d 轨迹：切入 Harness 时两团柔和漫反射光自顶部中点向左右高速匀滑绕转一周，零布局重排、零外框裁切。
-@keyframes harnessSweepRight {
-  0% {
-    transform: translate3d(0, 0, 0) scale(0.45, 0.72);
-    opacity: 0;
-  }
-  10% {
-    transform: translate3d(calc(var(--sweepHalfW) * 0.24), 0, 0) scale(0.96, 0.92);
-    opacity: 1;
-  }
-  34% {
-    transform: translate3d(calc(var(--sweepHalfW) * 0.92), calc(var(--sweepH) * 0.06), 0) scale(1.06, 0.95);
-    opacity: 1;
-  }
-  50% {
-    transform: translate3d(var(--sweepHalfW), calc(var(--sweepH) * 0.5), 0) scale(0.86, 1.15);
-    opacity: 1;
-  }
-  66% {
-    transform: translate3d(calc(var(--sweepHalfW) * 0.9), calc(var(--sweepH) * 0.96), 0) scale(1.06, 0.95);
-    opacity: 0.94;
-  }
-  86% {
-    transform: translate3d(calc(var(--sweepHalfW) * 0.24), var(--sweepH), 0) scale(1.12, 0.92);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate3d(0, var(--sweepH), 0) scale(1.18, 0.85);
-    opacity: 0;
-  }
-}
-
-@keyframes harnessSweepLeft {
-  0% {
-    transform: translate3d(0, 0, 0) scale(0.45, 0.72);
-    opacity: 0;
-  }
-  10% {
-    transform: translate3d(calc(var(--sweepHalfW) * -0.24), 0, 0) scale(0.96, 0.92);
-    opacity: 1;
-  }
-  34% {
-    transform: translate3d(calc(var(--sweepHalfW) * -0.92), calc(var(--sweepH) * 0.06), 0) scale(1.06, 0.95);
-    opacity: 1;
-  }
-  50% {
-    transform: translate3d(calc(var(--sweepHalfW) * -1), calc(var(--sweepH) * 0.5), 0) scale(0.86, 1.15);
-    opacity: 1;
-  }
-  66% {
-    transform: translate3d(calc(var(--sweepHalfW) * -0.9), calc(var(--sweepH) * 0.96), 0) scale(1.06, 0.95);
-    opacity: 0.94;
-  }
-  86% {
-    transform: translate3d(calc(var(--sweepHalfW) * -0.24), var(--sweepH), 0) scale(1.12, 0.92);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate3d(0, var(--sweepH), 0) scale(1.18, 0.85);
-    opacity: 0;
-  }
-}
-
-@keyframes harnessGlowFieldReveal {
-  0%, 42% {
-    opacity: 0;
-  }
-  80%, 100% {
-    opacity: 1;
-  }
-}
-
-// 正常人类平静呼吸节奏（约 12 次/分钟，5.0s 一周期：略长舒缓呼气 → 静息停顿 → 柔和吸气 → 饱满微停）。
-@keyframes harnessHumanBreathe {
-  0% {
-    opacity: 1;
-  }
-  44% {
-    opacity: 0.42;
-  }
-  58% {
-    opacity: 0.4;
-  }
-  94% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 1;
-  }
-}
-
-// 互质周期有机漂移（纯 GPU translate3d），让底部与两侧不同位置的辉光明暗错落。
-@keyframes harnessCloudDriftA {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); opacity: 0.92; }
-  38% { transform: translate3d(12px, 1px, 0) scale(1.06, 0.95); opacity: 0.54; }
-  72% { transform: translate3d(5px, -1px, 0) scale(0.96, 1.03); opacity: 1; }
-}
-
-@keyframes harnessCloudDriftB {
-  0%, 100% { transform: translate3d(-8px, 0, 0) scale(0.96, 1.02); opacity: 0.62; }
-  46% { transform: translate3d(16px, -1px, 0) scale(1.08, 0.93); opacity: 1; }
-  78% { transform: translate3d(4px, 1px, 0) scale(0.92, 1.04); opacity: 0.46; }
-}
-
-@keyframes harnessCloudDriftC {
-  0%, 100% { transform: translate3d(10px, 0, 0) scale(1.05, 0.96); opacity: 0.96; }
-  34% { transform: translate3d(-12px, 1px, 0) scale(0.94, 1.04); opacity: 0.5; }
-  68% { transform: translate3d(2px, -1px, 0) scale(1.03, 0.98); opacity: 0.88; }
-}
-
-@keyframes harnessCloudDriftD {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(0.98, 1.03); opacity: 0.58; }
-  42% { transform: translate3d(-10px, -1px, 0) scale(1.05, 0.95); opacity: 0.96; }
-  76% { transform: translate3d(-3px, 1px, 0) scale(0.94, 1.02); opacity: 0.72; }
-}
-
-@keyframes harnessCloudDriftE {
-  0%, 100% { transform: translate3d(-18px, 0, 0) scale(0.95, 1); opacity: 0.34; }
-  52% { transform: translate3d(22px, 0, 0) scale(1.08, 0.96); opacity: 0.82; }
-}
-
 .agentConversation {
   .messageInput {
     --chat-text: var(--uiTextPrimary);
@@ -1372,15 +1217,43 @@ defineExpose({
       display: contents;
     }
 
+    // 设计规范 §9.4 G2 光云（glowField）：藏在卡片实体层之下，宿主只负责层级。
+    // Coda 输入条：回复进行中亮起。卡片底色是半透明填充，亮起时在光云之上垫一层不透明的同色底，光只从卡片四周透出。
+    &.compact:not(.mobileChat) {
+      --inputGlowCover: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgCanvas);
+
+      > .inputGlowField {
+        z-index: -2;
+      }
+
+      &::before {
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background: var(--inputGlowCover);
+        opacity: 0;
+        pointer-events: none;
+        content: "";
+        // 熄灭时等光云淡出（--uiGlowFade）后再撤掉垫底，免得最后一段光透进卡片。
+        transition: opacity var(--uiDurationFast) var(--uiEaseStandard) var(--uiGlowFade);
+      }
+
+      &.glowLit::before {
+        opacity: 1;
+        transition-delay: 0s;
+      }
+
+      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+        &::before {
+          display: none;
+        }
+      }
+    }
+
     &.harnessSurface {
       --chat-rect-padding: 10px;
       --harnessRadius: 21px;
-      --harnessCloudCore: 32%;
-      --harnessCloudMid: 17%;
-      --harnessCloudSoft: 6%;
-      --harnessSweepCore: 54%;
-      --harnessSweepMid: 26%;
-      --harnessSweepSoft: 8%;
       width: calc(100% - 48px);
       max-width: 440px;
       margin: 14px auto 28px;
@@ -1392,165 +1265,29 @@ defineExpose({
         max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
         border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
 
-      // 独立卡片实体层位于辉光场之上，彻底免去 mask 外围裁切框与逐帧位图重绘，保持 120Hz 顺滑。
+      > .inputGlowField {
+        z-index: 1;
+      }
+
+      // 独立卡片实体层位于光云之上，免去 mask 裁切与逐帧位图重绘。光云常亮，由光托起，不再加 Float 阴影。
       > .harnessCardShell {
         position: relative;
         z-index: 2;
         border-radius: inherit;
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         transition:
           background-color var(--uiDurationFast) var(--uiEaseStandard),
           box-shadow var(--uiDurationFast) var(--uiEaseStandard);
-      }
 
-      // 纯漫反射无界辉光场（overflow: visible、零 mask 裁切框）：
-      // 切入 Harness 时双光团以纯 GPU translate3d 快速绕转一周，落定后转为底部与两侧 5 团错落光云并按 5s 平静人类节律呼吸。
-      .harnessGlowField {
-        position: absolute;
-        inset: 0;
-        z-index: 1;
-        overflow: visible;
-        pointer-events: none;
-
-        .harnessGlowRestLayer {
-          position: absolute;
-          inset: 0;
-          overflow: visible;
-          pointer-events: none;
-          opacity: 0;
-        }
-
-        &.isSweeping .harnessGlowRestLayer {
-          opacity: 1;
-          animation: harnessGlowFieldReveal 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-        }
-
-        &.isResting .harnessGlowRestLayer {
-          opacity: 1;
-          animation: harnessHumanBreathe 5s ease-in-out infinite;
-        }
-
-        .harnessGlowTrack {
-          position: absolute;
-          inset: 0;
-          overflow: visible;
-          pointer-events: none;
-
-          .sweepOrb {
-            position: absolute;
-            top: 0;
-            left: 50%;
-            width: 108px;
-            height: 36px;
-            margin-top: -18px;
-            margin-left: -54px;
-            border-radius: var(--uiRadiusFull);
-            pointer-events: none;
-            background: radial-gradient(
-              ellipse 50% 50% at 50% 50%,
-              color-mix(in oklch, var(--uiBrand) var(--harnessSweepCore), transparent) 0%,
-              color-mix(in oklch, var(--uiBrand) var(--harnessSweepMid), transparent) 30%,
-              color-mix(in oklch, var(--uiBrand) var(--harnessSweepSoft), transparent) 54%,
-              transparent 72%
-            );
-            will-change: transform, opacity;
-          }
-
-          .sweepOrbRight {
-            animation: harnessSweepRight 0.78s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
-          }
-
-          .sweepOrbLeft {
-            animation: harnessSweepLeft 0.78s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
-          }
-
-          .sweepTrail {
-            width: 132px;
-            height: 40px;
-            margin-top: -20px;
-            margin-left: -66px;
-            opacity: 0;
-            background: radial-gradient(
-              ellipse 50% 50% at 50% 50%,
-              color-mix(in oklch, var(--uiBrand) var(--harnessSweepMid), transparent) 0%,
-              color-mix(in oklch, var(--uiBrand) var(--harnessSweepSoft), transparent) 44%,
-              transparent 72%
-            );
-          }
-
-          .sweepTrailRight {
-            animation: harnessSweepRight 0.78s cubic-bezier(0.25, 0.1, 0.25, 1) 45ms forwards;
-          }
-
-          .sweepTrailLeft {
-            animation: harnessSweepLeft 0.78s cubic-bezier(0.25, 0.1, 0.25, 1) 45ms forwards;
-          }
-        }
-
-        .glowCloud {
-          position: absolute;
-          border-radius: var(--uiRadiusFull);
-          pointer-events: none;
-          background: radial-gradient(
-            ellipse 50% 50% at 50% 50%,
-            color-mix(in oklch, var(--uiBrand) var(--harnessCloudCore), transparent) 0%,
-            color-mix(in oklch, var(--uiBrand) var(--harnessCloudMid), transparent) 28%,
-            color-mix(in oklch, var(--uiBrand) var(--harnessCloudSoft), transparent) 52%,
-            transparent 72%
-          );
-          will-change: transform, opacity;
-        }
-
-        .cloudLeft {
-          left: -14px;
-          bottom: -14px;
-          width: 38%;
-          height: 42px;
-          animation: harnessCloudDriftA 11.3s ease-in-out infinite;
-        }
-
-        .cloudMidLeft {
-          left: 16%;
-          bottom: -16px;
-          width: 34%;
-          height: 38px;
-          animation: harnessCloudDriftB 13.7s ease-in-out infinite;
-        }
-
-        .cloudMidRight {
-          left: 46%;
-          bottom: -17px;
-          width: 38%;
-          height: 40px;
-          animation: harnessCloudDriftC 16.9s ease-in-out infinite;
-        }
-
-        .cloudRight {
-          right: -14px;
-          bottom: -13px;
-          width: 34%;
-          height: 40px;
-          animation: harnessCloudDriftD 9.7s ease-in-out infinite;
-        }
-
-        .cloudDrift {
-          left: 30%;
-          bottom: -15px;
-          width: 34%;
-          height: 36px;
-          animation: harnessCloudDriftE 19.3s ease-in-out infinite;
+        // 光云关闭（减弱透明度、强制配色）时回到 Float 阴影。
+        @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+          box-shadow: var(--uiShadowFloat);
         }
       }
 
       &.harnessCollapsed {
         cursor: text;
-
-        &:hover {
-          --harnessCloudCore: 38%;
-          --harnessCloudMid: 21%;
-          --harnessCloudSoft: 8%;
-        }
 
         .senderEditor .chat-rich-text {
           padding: 10px 44px 10px 14px;
@@ -1738,7 +1475,7 @@ defineExpose({
                 &:focus-within,
                 &.expanded {
                   background: var(--uiBgElevated);
-                  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+                  box-shadow: none;
                   clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
                 }
 
@@ -2080,7 +1817,7 @@ defineExpose({
         padding: var(--uiSpace8) var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .senderBody {
@@ -2090,11 +1827,11 @@ defineExpose({
         padding: var(--uiSpace6);
         border-radius: var(--uiRadiusLg);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
         &:focus-within {
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+          box-shadow: var(--uiShadowFloat);
         }
       }
 
@@ -2138,7 +1875,7 @@ defineExpose({
         background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-        &:focus-visible { background: var(--uiBrandTintStrong); }
+        &:focus-visible { background: var(--uiFocusPlate); }
       }
 
       .senderInput { flex: 1; min-width: 0; }
@@ -2192,35 +1929,9 @@ defineExpose({
   }
 }
 
-:root.dark,
-:root[data-theme="dark"] {
-  .agentConversation .messageInput.harnessSurface {
-    --harnessCloudCore: 46%;
-    --harnessCloudMid: 25%;
-    --harnessCloudSoft: 9%;
-    --harnessSweepCore: 66%;
-    --harnessSweepMid: 34%;
-    --harnessSweepSoft: 12%;
-
-    &.harnessCollapsed:hover {
-      --harnessCloudCore: 54%;
-      --harnessCloudMid: 30%;
-      --harnessCloudSoft: 11%;
-    }
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .agentConversation .messageInput.harnessSurface {
     transition: none;
-
-    .harnessGlowField,
-    .harnessGlowField .harnessGlowRestLayer,
-    .harnessGlowField .glowCloud,
-    .harnessGlowField .sweepOrb {
-      animation: none;
-      transition: none;
-    }
 
     .harnessActionsDrawer,
     .harnessActionsDrawer .senderActions,

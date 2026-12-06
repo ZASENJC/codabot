@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: var(--uiRadiusSm);
   background: radial-gradient(ellipse at 45% 35%, var(--uiBgElevated), var(--uiFillSubtle));
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   canvas {
     display: block;

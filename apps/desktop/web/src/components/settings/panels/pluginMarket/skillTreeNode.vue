@@ -234,7 +234,7 @@ function onDragEnd() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   &.isSelected {
@@ -251,7 +251,7 @@ function onDragEnd() {
   }
 
   &.dropInner {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiBrandText);
 
     .nodeIcon {

@@ -345,6 +345,8 @@ defineExpose({ focus, blur, select, input: inputRef });
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4（D64）：高 28（small / dense）/ 36（默认）/ 44（large / 触控），左右内边距 14，
+// 无描边、无阴影、无底线；聚焦只让底板变为 --uiInputFocusBg，光标 --uiBrand；错误为 dangerTint 底板。
 .textInput {
   display: inline-flex;
   align-items: center;
@@ -352,24 +354,25 @@ defineExpose({ focus, blur, select, input: inputRef });
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 32px;
-  padding: 0 var(--uiSpace12);
+  height: var(--uiControlMd);
+  padding: 0 14px;
   border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.sizeSmall {
-    height: 28px;
+    height: var(--uiControlDense);
+    padding: 0 var(--uiSpace10);
     border-radius: var(--uiRadiusSm);
 
     .inputControl {
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
     }
   }
 
   &.sizeLarge {
-    height: 40px;
+    height: var(--uiControlLg);
 
     .inputControl {
       font-size: var(--uiFontBody);
@@ -383,7 +386,7 @@ defineExpose({ focus, blur, select, input: inputRef });
     gap: var(--uiSpace4);
     height: auto;
     min-height: 64px;
-    padding: var(--uiSpace8) var(--uiSpace12);
+    padding: var(--uiSpace10) 14px;
     border-radius: var(--uiRadiusMd);
   }
 
@@ -393,7 +396,6 @@ defineExpose({ focus, blur, select, input: inputRef });
 
   &:focus-within:not(.disabled) {
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.isError {
@@ -405,7 +407,6 @@ defineExpose({ focus, blur, select, input: inputRef });
 
     &:focus-within:not(.disabled) {
       background: var(--uiDangerTint);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
   }
 
@@ -434,8 +435,8 @@ defineExpose({ focus, blur, select, input: inputRef });
     background: transparent;
     color: var(--uiTextPrimary);
     font-family: inherit;
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
+    font-size: var(--uiFontControl);
+    line-height: var(--uiLineControl);
     caret-color: var(--uiBrand);
 
     &::placeholder {
@@ -489,7 +490,7 @@ defineExpose({ focus, blur, select, input: inputRef });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -514,7 +515,7 @@ defineExpose({ focus, blur, select, input: inputRef });
 
   @media (max-width: 640px), (pointer: coarse) {
     &:not(.isTextarea) {
-      height: 40px;
+      height: var(--uiControlLg);
     }
 
     .inputControl {
@@ -567,13 +568,14 @@ defineExpose({ focus, blur, select, input: inputRef });
   }
 }
 
-:global([data-density="dense"]) .textInput:not(.isTextarea):not(.sizeLarge) {
-  height: 28px;
+[data-density="dense"] .textInput:not(.isTextarea):not(.sizeLarge):not(.sizeSmall) {
+  height: var(--uiControlSm);
+  padding: 0 var(--uiSpace10);
   border-radius: var(--uiRadiusSm);
 
   .inputControl {
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 }
 </style>

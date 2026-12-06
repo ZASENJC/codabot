@@ -76,8 +76,8 @@ const presets = ref<HarnessSyncBuildPreset[]>([]);
 const autoResume = ref(true);
 const delivery = ref<HarnessSyncDelivery>("mirror");
 const deliveryOptions: { value: HarnessSyncDelivery; label: string; hint: string }[] = [
-  { value: "mirror", label: "单向镜像", hint: "远端改动自动同步到本机；本机改动先进入「待推回」，交接给远端时才推送。" },
-  { value: "live", label: "实时双向", hint: "两端改动都自动同步。同一时刻只有一个写者；非写者一侧的写入照常同步，但会记为越权写。两端改了同一文件时进入冲突，不覆盖任何一方。" },
+  { value: "mirror", label: "单向镜像（推荐）", hint: "远端是主力开发机（Agent、终端都在远端写）时用：远端改动自动同步到本机；本机改动先进入「待推回」，确认后再推回。" },
+  { value: "live", label: "实时双向", hint: "只在本机也要直接改文件时用：两端改动都自动同步，同一时刻只有一个写者，非写者一侧的写入照常同步但记为越权写。远端有多个 Agent 同时写时容易两端改到同一文件，进入冲突。" },
 ];
 const switchingToLive = computed(() => delivery.value === "live" && status.value?.binding.delivery === "mirror");
 const saving = ref(false);

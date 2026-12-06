@@ -11,7 +11,7 @@ use super::handoff::pushPending;
 use super::heads::restoreHeads;
 use super::loops;
 use super::model::nowMs;
-use super::preflight::{defaultFilter, pathInvalid, preflight};
+use super::preflight::{defaultFilter, pathInvalid, preflightWith};
 use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::rules::firstInvalidRule;
@@ -246,17 +246,20 @@ impl RemoteHub {
         Ok(rt.snapshot())
     }
 
-    /// 预检并确定首次初始化方向：需要三选一而未选时 `INITIAL_REQUIRED`。
+    /// 预检并确定首次初始化方向：远端是 git 工作树时默认按 git 对齐；需要三选一而未选时 `INITIAL_REQUIRED`。
     async fn initialChoice(&self, input: &SyncBindingInput) -> Result<Option<SyncInitial>, RemoteError> {
         let request = SyncPreflightRequest { hostId: input.hostId.clone(), remotePath: input.remotePath.clone(), localDirectory: input.localDirectory.clone(), landing: input.landing, filter: Some(input.filter.clone()) };
-        let result = preflight(self, request).await?;
+        let (result, alignable) = preflightWith(self, request, false).await?;
         if !result.remote.exists {
             return Err(RemoteError::notFound("FILE_NOT_FOUND", "远端目录不存在"));
+        }
+        if input.initial == Some(SyncInitial::Git) && !alignable {
+            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端不能按 git 对齐（远端不是 git 工作树或本机是另一个仓库，且没有这对目录的同步记录），请选择以远端为准、以本机为准或双向合并"));
         }
         if result.needsChoice && input.initial.is_none() {
             return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端都有内容且存在差异，请先选择以远端为准、以本机为准或双向合并"));
         }
-        Ok(input.initial)
+        Ok(input.initial.or(alignable.then_some(SyncInitial::Git)))
     }
 
     /// 首次初始化：按所选方向做第一轮对账，必要时推回，随后启动持续同步。
@@ -274,6 +277,9 @@ impl RemoteHub {
 
     async fn initialRound(self: &Arc<Self>, rt: &Arc<Runtime>, initial: Option<SyncInitial>) -> Result<(), RemoteError> {
         let _op = rt.op.lock().await;
+        if initial == Some(SyncInitial::Git) {
+            return self.gitInitialRound(rt).await;
+        }
         rt.st.lock().prefer = match initial {
             Some(SyncInitial::Remote) => Some(SyncSide::Remote),
             Some(SyncInitial::Local) => Some(SyncSide::Local),
@@ -283,6 +289,29 @@ impl RemoteHub {
         let pushAll = matches!(initial, Some(SyncInitial::Local | SyncInitial::Merge)) || (initial.is_none() && rt.db.count("WHERE baseSha IS NULL AND pushState='added'") > 0 && rt.db.count("WHERE remoteMtime IS NOT NULL") == 0);
         if pushAll {
             pushPending(self, rt, SyncTrashReason::Initial).await?;
+        }
+        Ok(())
+    }
+
+    /// 按 git 对齐的首轮：写入判定好的基准记录后跑一轮常规对账（不推回，本机改动留在「待推回」），
+    /// 本机 git 落后时再把远端提交取入本机并让 `HEAD` 跟过去。调用方须已持有 `rt.op`。
+    async fn gitInitialRound(self: &Arc<Self>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+        rt.st.lock().prefer = None;
+        let plan = super::gitAlign::seedInitial(self, rt).await?;
+        if let Some(head) = plan.as_ref().and_then(|p| p.localHead.as_ref()) {
+            // 对齐前本机检出的提交是主人自己的内容：信任门据此认出远端改回来的已知版本
+            rt.db.metaSet(super::gitTrust::trustHeadKey, &head.commit);
+        }
+        rt.requestFull();
+        runCycle(self, rt, CycleOptions { forceHeads: true, ignoreBurst: true }).await?;
+        if plan.is_some_and(|p| p.follow) {
+            let _ = super::worktree::follow(self, rt).await;
+            {
+                let mut st = rt.st.lock();
+                (st.remoteHead, st.localHead) = (None, None);
+            }
+            let hostId = rt.binding().hostId;
+            super::heads::checkHeads(self, rt, &hostId, true).await?;
         }
         Ok(())
     }
@@ -327,10 +356,14 @@ impl RemoteHub {
         self.sync.store.remove(bindingId)?;
         self.sync.forget(bindingId);
         let b = rt.binding();
+        // 留存同步记录：同一对目录日后重建绑定时，首次对齐据此认出本机仍是上次从远端同步来的内容
+        if let Ok(rows) = rt.db.all() {
+            super::record::save(&self.sync.store.recordDir(), &b.hostId, &b.remotePath, &b.localDirectory, &rows);
+        }
         let _ = std::fs::remove_dir_all(&rt.dir);
         self.streams.broadcast(Event::SyncRemoved { bindingId: bindingId.to_owned() });
         if self.connections.epoch(&b.hostId).is_some() {
-            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\"\nexit 0\n");
+            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\" \"{cacheRootExpr}/sync/{bindingId}.marker\" \"{cacheRootExpr}/sync/{bindingId}.marker.new\"\nexit 0\n");
             let _ = runSh(self, &b.hostId, &script, None, Duration::from_secs(20)).await;
         }
         Ok(())

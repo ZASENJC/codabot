@@ -33,7 +33,7 @@
       </div>
     </div>
     <button class="createButton floatButton" type="button" :disabled="disabled" :aria-busy="busy" aria-label="新建项目" title="选择空文件夹新建，或打开已有项目" @click="emit('create')">
-      <icon-loader-2 v-if="busy" class="isLoading" :size="20" aria-hidden="true" />
+      <component :is="spinnerIcon" v-if="busy" class="isLoading" :size="20" />
       <icon-plus v-else :size="20" aria-hidden="true" />
     </button>
   </section>
@@ -44,7 +44,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useHost, type WorkbenchProject } from "../host";
 import projectCard from "./projectCard.vue";
 
-const { createEasedFollow } = useHost();
+const { createEasedFollow, components: { spinnerIcon } } = useHost();
 
 const props = defineProps<{ projects: WorkbenchProject[]; disabled?: boolean; busy?: boolean }>();
 const emit = defineEmits<{ open: [project: WorkbenchProject]; create: []; rename: [project: WorkbenchProject]; remove: [project: WorkbenchProject]; menu: [event: MouseEvent, project: WorkbenchProject] }>();

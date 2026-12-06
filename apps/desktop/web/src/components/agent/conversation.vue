@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness' }">
+  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness', botSurface: scope.kind === 'bot' }">
     <messageList
       ref="list"
       :messages="messages"
@@ -27,7 +27,7 @@
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="compacting" class="compactionStatus" role="status">
-        <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+        <spinnerIcon class="spinIcon" :size="14" />
         <span>正在压缩上下文…</span>
       </div>
       <messageInput
@@ -63,12 +63,12 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId } from "@/lib/projectLease";
 import axios from "axios";
-import { IconLoader2 } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -929,6 +929,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+
+  // Coda 输入条在回复中亮起光云（§9.4），光要从输入条底边向下透出约 26px：纵向不裁切，横向仍裁切。
+  &.botSurface {
+    overflow: clip visible;
+  }
 
   .composerDock {
     display: flex;

@@ -173,7 +173,7 @@
 
         <transition name="sciPanelDown">
           <div v-if="ocrRunning || ocrProgressText" class="ocrProgressBar" role="status">
-            <icon-loader-2 v-if="ocrRunning" :size="14" class="spin" aria-hidden="true" />
+            <component :is="spinnerIcon" v-if="ocrRunning" :size="14" class="spin" />
             <span class="tabularNums">{{ ocrProgressText }}</span>
             <div v-if="ocrTotal > 0" class="progressTrack">
               <div class="progressFill" :style="{ width: `${Math.min(100, Math.round((ocrCurrent / ocrTotal) * 100))}%` }" />
@@ -279,7 +279,6 @@ import {
   IconExternalLink,
   IconFileOff,
   IconGitBranch,
-  IconLoader2,
   IconPin,
   IconPlayerStopFilled,
   IconScan,
@@ -301,7 +300,7 @@ const {
   availableModels,
   defaultModelId,
   toast,
-  components: { actionButton, messageMarkdown, selectBox, selectOption },
+  components: { spinnerIcon, actionButton, messageMarkdown, selectBox, selectOption },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -648,8 +647,8 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-        &.pinned { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        &.pinned { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
 
@@ -735,10 +734,10 @@ defineExpose({
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
             color: var(--uiTextPrimary);
           }
         }
@@ -771,7 +770,7 @@ defineExpose({
 
             &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
             &:active:not(:disabled) { transform: scale(0.94); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.35; cursor: not-allowed; }
           }
 
@@ -807,7 +806,7 @@ defineExpose({
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &.open {
             background: var(--uiFillDefault);
             color: var(--uiTextPrimary);
@@ -864,7 +863,7 @@ defineExpose({
         .progressFill {
           height: 100%;
           border-radius: var(--uiRadiusFull);
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           transition: width var(--uiDurationBase) var(--uiEaseStandard);
         }
       }
@@ -923,7 +922,7 @@ defineExpose({
           padding: var(--uiSpace8) var(--uiSpace10);
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
 
           .snowballInfo {
             display: flex;
@@ -1000,7 +999,7 @@ defineExpose({
         padding: var(--uiSpace12) var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         font-size: var(--uiFontBody);
         line-height: var(--uiLineBody);
         text-wrap: pretty;
@@ -1038,7 +1037,7 @@ defineExpose({
 
         &.activePage {
           background: var(--uiBgElevated);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          box-shadow: var(--uiShadowFloat);
 
           .pageAnchorBadge {
             background: var(--uiBrandTint);
@@ -1067,7 +1066,7 @@ defineExpose({
         padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         font-size: var(--uiFontProse);
         line-height: var(--uiLineProse);
         text-wrap: pretty;

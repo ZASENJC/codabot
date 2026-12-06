@@ -284,6 +284,8 @@ defineExpose({ close: requestClose });
 </script>
 
 <style lang="scss">
+@use "./interaction" as *;
+
 .modalDialogOverlay {
   position: fixed;
   inset: 0;
@@ -305,10 +307,11 @@ defineExpose({ close: requestClose });
   box-sizing: border-box;
   max-width: calc(100vw - 32px);
   border: none;
-  border-radius: var(--uiRadiusLg);
-  padding: 20px;
+  // 设计规范 §11.3：对话框圆角 xl 28、内边距 24、Modal 阴影。
+  border-radius: var(--uiRadiusXl);
+  padding: var(--uiSpace24);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
   outline: none;
 }
@@ -325,6 +328,7 @@ defineExpose({ close: requestClose });
   line-height: var(--uiLineTitle);
   font-weight: 600;
   letter-spacing: -0.012em;
+  font-variation-settings: "ROND" var(--uiRondTitle);
 }
 
 .modalDialogBody {
@@ -333,12 +337,12 @@ defineExpose({ close: requestClose });
 
 .modalDialogClose {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: 18px;
+  right: 18px;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--uiControlSm);
+  height: var(--uiControlSm);
   padding: 0;
   border: none;
   border-radius: var(--uiRadiusFull);
@@ -346,16 +350,13 @@ defineExpose({ close: requestClose });
   color: var(--uiTextSecondary);
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+  transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover {
-    background: var(--uiFillDefault);
-    color: var(--uiTextPrimary);
-  }
+  @include stateLayer;
 
+  &:hover,
   &:focus-visible {
     outline: none;
-    background: var(--uiFillStrong);
     color: var(--uiTextPrimary);
   }
 
