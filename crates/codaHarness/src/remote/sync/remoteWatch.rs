@@ -73,11 +73,21 @@ impl Drop for InotifyWatch {
     }
 }
 
+/// `inotifywait` 在无事件时不会写输出，通道关闭后也不会自行退出，会一直占着远端会话名额。
+/// 所以放到后台，前台 `cat` 等标准输入关闭（通道关闭或 EOF）后由 EXIT 陷阱杀掉监听与看门狗；
+/// 看门狗每秒确认监听仍在，监听自己退出时让外层 shell 随之结束，调用方才能看到 `Exit`。
+fn inotifyBody(excludeRegex: &str) -> String {
+    format!(
+        "inotifywait -m -r -q --format '%w%f' -e modify,create,delete,move,close_write,attrib --exclude {} . &\nP=$!\n(while kill -0 $P 2>/dev/null; do sleep 1; done; kill $$ 2>/dev/null) >/dev/null 2>&1 </dev/null &\nW=$!\ntrap 'kill $P $W 2>/dev/null' EXIT\ncat >/dev/null 2>&1\n",
+        shellQuote(excludeRegex)
+    )
+}
+
 pub(crate) async fn startInotify(hub: &RemoteHub, hostId: &str, root: &str, excludeRegex: &str) -> Result<InotifyWatch, RemoteError> {
     let script = format!(
-        "cd -- {} || exit 3\nexec inotifywait -m -r -q --format '%w%f' -e modify,create,delete,move,close_write,attrib --exclude {} .\n",
+        "cd -- {} || exit 3\n{}\n",
         shellQuote(root),
-        shellQuote(excludeRegex)
+        inotifyBody(excludeRegex)
     );
     let mut stream = hub.connections.openStream(hostId, &script, StreamClass::Watch, Duration::from_millis(1)).await?;
     let (tx, rx) = mpsc::unbounded_channel();
