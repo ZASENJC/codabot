@@ -25,7 +25,7 @@
 | `H-D1` | 平台与安装形态 | 仅支持桌面端（Windows x64、macOS arm64、Linux x64，优先保障 **macOS 与 Windows 开箱即用零驱动**）；远端仅支持 Linux（x86_64 / aarch64）；同时服务 Coda Bot 内置 Harness 模块与独立 `Coda Harness` App，严守 M7（不进线上 Web、不进移动端） | §2.3 |
 | `H-D2` | SSH 引擎、加密栈与认证 | `crates/codaHarness` 采用 `russh` + `russh-sftp`：以 `default-features = false` 关闭其默认的 `aws-lc-rs`，显式启用 `ring` 与所需算法 feature（`ring` 已在根锁文件，不引入 OpenSSL / `aws-lc` 工具链）；单连接多路复用 PTY、`exec`、SFTP 与 `-L`（开启 `nodelay`，传输调优见 `H-D20`）；认证支持本机 ssh-agent（只用于认证、绝不转发）、本机私钥文件引用、导入私钥入钥匙串、密码与 keyboard-interactive；H1a 起导入 `~/.ssh/config` 并只读参考 `~/.ssh/known_hosts` | §3.1、§4.1 |
 | `H-D3` | 终端管线 | 单 PTY：Rust `PtyHub` 是**唯一终端应答者**（光标位置、设备属性等查询只由 Rust 依 `vt100` 状态回答，前端 `xterm.js` 吞掉同类查询不作答）；`vt100` 网格提供当前屏，tmux 模式的历史回滚取 `tmux capture-pane`；前端（重）订阅先收整屏快照再收增量；中文与 emoji 宽度两端固定同一 Unicode 版本 | §4.3 |
-| `H-D4` | 会话持久化与确认 | 远端独立 `tmux -L coda-harness -f /dev/null`（不读取、不修改 `~/.tmux.conf`），受管选项含 `prefix None`、`mouse off`、`window-size latest`、`status off` 与 `session-closed` 清扫钩子；首次为某主机配置持久化或安装 tmux 前必须弹窗列明参数或命令并经用户确认；未装 tmux 时可用普通终端 | §4.4 |
+| `H-D4` | 会话持久化与确认 | 远端独立 `tmux -L coda-harness -f /dev/null`（不读取、不修改 `~/.tmux.conf`），受管选项含 `prefix None`、`mouse off`、`window-size latest`、`status off`、`session-closed` 清扫钩子与滚轮私有键（§4.5）；首次为某主机配置持久化或安装 tmux 前必须弹窗列明参数或命令并经用户确认；未装 tmux 时可用普通终端 | §4.4 |
 | `H-D5` | 本地文件打通与分段交付 | 主力为零驱动**工作树镜像**（原生 APFS / NTFS 目录）；`.git/` 两端各自独立、任何模式都不同步，提交历史经 `git bundle` 回流；H2a 先交付「远端 → 本机单向镜像 + 显式推回」，H2b 再开放实时双向，以「单写者令牌 + 同步屏障」把冲突降为兜底；补充侧边栏 SFTP 文件栏；**不做 OS 级挂盘**（网络文件系统、WinFsp、macFUSE 与系统云盘框架均不采用，本机构建速度与零驱动优先） | §6.1、§6.2、§6.9 |
 | `H-D6` | 过滤与熔断 | 三档过滤（跟随 `.gitignore` 默认 / 全量 / 自定义），两端只用仓库内规则并由本机下发同一份规则集；新增变更熔断之外，增加删除熔断与两端 `HEAD` 变化自动暂停 | §6.3、§6.4 |
 | `H-D7` | 三层解耦配置与跨 App 绑定锁 | 「VPS 主机档案」「同步映射与基准索引」「本地工作区目录」三层拆开：前两者存本机 `<data>/harness/`（私钥、密码、口令只进 `codaCore` 系统钥匙串），绝不向项目目录写同步配置；同一本地目录同一时刻只允许一个同步绑定生效，由扩展 `coda_core::lease` 的跨 App 绑定锁保证 | §3.1 |
@@ -298,7 +298,8 @@ flowchart TB
      - `history-limit 50000`、`escape-time 10`、`focus-events on`、`status off`；
      - `mouse off`（让 `xterm.js` 原生选择与复制生效）、`set-clipboard off`；
      - `window-size latest`（多台电脑接入同一会话时以最近活动方尺寸为准）；
-     - `session-closed` 钩子：任一会话结束时在远端清扫该会话的上传目录（§4.6）。
+     - `session-closed` 钩子：任一会话结束时在远端清扫该会话的上传目录（§4.6）；
+     - 滚轮私有键（§4.5）：`user-keys` 登记 `User0` / `User1` / `User2`，根键表绑定「滚动一行 / 退出回滚」，`assume-paste-time 0`（一次滚动连发多个私有键，默认 1 毫秒的粘贴判断会让键位失效）。
 
      操作按钮：`[启用持久会话（推荐）]` / `[本次使用普通终端]`，附「记住此主机的选择」（存入 `sshHosts.json`）。
    - **分支 B：未检测到 tmux**——提示断网或关闭 Harness 将中断远端 CLI Agent，提供：
@@ -313,7 +314,8 @@ flowchart TB
 - **OSC 52 读**：永久禁用。
 - **OSC 52 写**：默认禁用；主人可在主机设置开启「远端写入剪贴板时提示」，每次写入弹出提示并显示内容开头，由用户点击确认才写入。
 - **复制**：受管 tmux 为 `mouse off`，复制走 `xterm.js` 原生选择与快捷键。远端程序接管鼠标时，按住 Shift（macOS 为 Option）拖动仍由终端自己选中文字。
-- **滚轮**：远端程序开了鼠标上报（Claude Code 全屏界面、Codex 等），或停在备用屏且没开鼠标时，滚轮按滚过的距离折算行数、每行发一次滚轮上报或方向键：鼠标一格 3 行，触控板按行高跟手，单个事件最多一屏（`xterm.js` 6 原本每个事件只发一次，触控板还先乘 0.3，远端 CLI 里滑动明显发慢）。tmux 终端的备用屏属于 tmux 本身，里面可能是 shell，方向键不放大，免得滚轮连翻命令历史。主屏本地回滚仍由 `xterm.js` 原生滚动。
+- **滚轮**：远端程序开了鼠标上报（Claude Code 全屏界面、Codex 等），或停在备用屏且没开鼠标时，滚轮按滚过的距离折算行数、每行发一次滚轮上报或方向键：鼠标一格 3 行，触控板按行高跟手，单个事件最多一屏（`xterm.js` 6 原本每个事件只发一次，触控板还先乘 0.3，远端 CLI 里滑动明显发慢）。主屏本地回滚仍由 `xterm.js` 原生滚动。
+- **tmux 终端的滚轮**：附着后外层一直在 tmux 自己的备用屏里，程序没开鼠标时若照常转成方向键，shell 与经典界面的 Claude Code 会翻命令历史。所以前端改发受管 tmux 的私有键（上滚 `ESC[7766~`、下滚 `ESC[7767~`，每个一行，同样按距离折算），交给 tmux 按窗格判断：窗格里的程序在备用屏（less、vim、`man` 等）就给它发方向键；否则上滚进入回滚模式（`copy-mode -e`）翻看 tmux 自己的历史，下滚到底自动退出，在提示符处下滚什么也不做。回滚模式里右上角是 tmux 的 `[当前行/历史行数]`，选中与复制仍走 `xterm.js` 原生选择。回滚模式会吞掉按键：上滚过之后，或屏幕首行贴右端正是这个位置标记时，后端在下一次真人按键、粘贴或 Harness 写入前先补退出键 `ESC[7768~`（不在回滚模式时 tmux 什么也不做），Harness 发送前还会先退出并等重绘回实时画面；停在回滚模式期间跟踪任务不据屏幕判定适配器状态。
 - **网址与超链接**：输出里的 `http://` / `https://` 网址与程序输出的超链接（OSC 8）都按住 Ctrl（macOS 为 ⌘）点击才打开，悬停时提示；单击仍是聚焦与选择。网址经宿主 `openExternal` 在浏览器打开，指向远端本机的（`localhost`、`*.localhost`、`127.x`、`0.0.0.0`、`[::1]`）先按 §4.1 建立端口转发（已有同目标转发时复用），再打开本机转发地址并保留路径、查询与锚点。`file://` 与编辑器链接（如 Codex 按 `file_opener` 输出的 `vscode://file/<路径>:<行>:<列>`）一律当作远端路径，经 `files/stat` 核实后按下一条在应用内打开，不存在时提示，从不交给本机；其他协议忽略。受管 tmux 会剥掉 OSC 8（只留链接文字），`PtyHub` 的屏幕快照也不保留超链接，因此远程终端启动时统一带 `FORCE_HYPERLINK=0`：Claude Code 等用 `supports-hyperlinks` 判断的程序就把网址原样写出来，不再藏进链接文字里。
 - **接管鼠标的 TUI**：Claude Code 等开了鼠标上报的程序会把点击当作自己的事件并重绘，`xterm.js` 当前悬停的链接随之被清掉。因此 Ctrl / ⌘ 按下时先在捕获阶段按已核实的缓存同步查出点中的链接，查到就直接打开，并把这次按下、松开与点击整个拦下，不上报给远端程序；没点中链接的点击照常交给程序。
 - **远端程序要打开网址**：Claude Code 里单击链接、`gh auth login`、`xdg-open` 一类在远端没有浏览器，终端启动时把 `BROWSER` 指向 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/bin/browser`（每次打开终端原子重写，`0700`）。这个脚本只接受 `http(s)` 网址，把它按 UTF-8 十六进制编码成私有转义 `OSC 7766 ; open ; <hex> BEL`，写到启动时记下的终端设备 `CODA_HARNESS_TTY`；在 tmux 里（启动时有 `$TMUX`）包成 DCS 直通，受管 tmux 3.3 起开 `allow-passthrough`。本机终端解出网址后：用户 3 秒内在这个终端里点过鼠标（Coda 自己拦下的 Ctrl / ⌘ 点击不算）视为本人操作，直接按上一条打开（远端本机地址先转发），一次点击只放行一个；否则只在终端下方的提示条列出「远端程序请求打开 <主机/路径>」，由用户点「打开」或「忽略」（同一网址去重，最多 3 条）。回车不算本人操作，命令输出里夹带的请求不能借回车自行打开；非 `http(s)` 与坏数据丢弃，转义本身不显示在屏幕上。旧会话要重开终端才带上 `BROWSER`。

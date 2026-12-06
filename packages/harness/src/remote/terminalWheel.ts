@@ -4,6 +4,8 @@ import type { Terminal } from "@xterm/xterm";
 // 或一个方向键，不看滚了多远；触控板的位移还要先乘 0.3 再累计。结果是触控板划很长一段才动一下，鼠标滚一格也只动一下，
 // 远端 CLI 里滑动明显发慢。这两种情形改由这里处理：按滚过的距离折算行数，每行补发一次。补发的事件仍走 xterm 自己的滚轮路径，
 // 由它按当前协议编码滚轮上报、按光标键模式选方向键，再经 onData 照常送出。iTerm2、Ghostty 这类终端也这样放大滚轮。
+// tmux 终端的备用屏是 tmux 自己的，里面可能是 shell，方向键会翻命令历史：程序没开鼠标时改发受管 tmux 的私有滚动键，
+// 由 tmux 判断是给备用屏里的程序（less、vim 等）发方向键，还是进入回滚模式翻看历史（设计 §4.5）。
 // 主屏的本地回滚不经过这里，仍由 xterm 原生滚动。
 
 /** 单个事件的像素位移达到这个值，视为鼠标滚轮的一格；触控板的单个事件通常远小于此（xterm 用的是同一个分界）。 */
@@ -14,13 +16,15 @@ const notchLinePixels = 100 / 3;
 const fallbackCellHeight = 16;
 /** 会上报滚轮的鼠标模式（X10 只报按下，不报滚轮）。 */
 const wheelModes = new Set(["vt200", "drag", "any"]);
+/** 受管 tmux 的滚轮私有键，每个滚一行（与后端 `tmux.rs` 的 `wheelUpKey` / `wheelDownKey` 一致）。 */
+const tmuxWheelUp = "\x1b[7766~";
+const tmuxWheelDown = "\x1b[7767~";
 
 export interface WheelBoostOptions {
-  /**
-   * 备用屏且没开鼠标时是否放大方向键。tmux 终端返回 false：那里的备用屏是 tmux 自己的，里面跑的可能是 shell，
-   * 方向键会翻命令历史，不能放大。
-   */
-  boostArrows(): boolean;
+  /** 是否 tmux 终端。 */
+  tmux(): boolean;
+  /** 发出 tmux 滚轮私有键：按鼠标来源送出，不算真人按键，接管期间也不会触发收回。 */
+  sendTmux(data: string): void;
 }
 
 export function installWheelBoost(term: Terminal, options: WheelBoostOptions) {
@@ -66,8 +70,8 @@ export function installWheelBoost(term: Terminal, options: WheelBoostOptions) {
     // 带修饰键的滚动（横向、快速滚动、触控板捏合缩放）保持 xterm 原样处理。
     if (!target || event.deltaY === 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return true;
     const mouse = wheelModes.has(term.modes.mouseTrackingMode);
-    const arrows = !mouse && term.buffer.active.type === "alternate" && options.boostArrows();
-    if (!mouse && !arrows) return true;
+    const alternate = !mouse && term.buffer.active.type === "alternate";
+    if (!mouse && !alternate) return true;
     event.preventDefault();
     if (Math.sign(event.deltaY) !== Math.sign(partial)) partial = 0;
     partial += linesOf(event);
@@ -75,7 +79,9 @@ export function installWheelBoost(term: Terminal, options: WheelBoostOptions) {
     const whole = Math.trunc(partial);
     const lines = Math.sign(whole) * Math.min(Math.abs(whole), term.rows);
     partial = lines === whole ? partial - whole : 0;
-    if (lines) replay(target, event, lines);
+    if (!lines) return false;
+    if (alternate && options.tmux()) options.sendTmux((lines < 0 ? tmuxWheelUp : tmuxWheelDown).repeat(Math.abs(lines)));
+    else replay(target, event, lines);
     return false;
   });
 }

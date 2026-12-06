@@ -458,7 +458,10 @@ function bindInput(created: Terminal) {
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
-  installWheelBoost(created, { boostArrows: () => !isTmux() });
+  installWheelBoost(created, {
+    tmux: isTmux,
+    sendTmux: data => { if (!inputBlocked()) gate.feed("mouse", "utf8", data); },
+  });
   created.element?.addEventListener("paste", onPaste, true);
 }
 

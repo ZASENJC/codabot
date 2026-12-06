@@ -51,6 +51,11 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
         if term.status() == TerminalStatus::Ended || term.isRemoved() {
             break;
         }
+        // 用户滚进了 tmux 回滚模式：屏幕上是历史，不据此判定，等退出回滚、tmux 重绘回实时画面再看
+        if term.inTmuxScrollback() {
+            retry = None;
+            continue;
+        }
         let Some(hub) = hub.upgrade() else { break };
         retry = step(&hub, &term).await;
     }
