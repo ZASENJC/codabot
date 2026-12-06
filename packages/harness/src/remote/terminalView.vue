@@ -82,6 +82,7 @@ import { loopbackTarget, parseFileUri } from "./terminalUrls";
 import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
+import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
@@ -402,6 +403,9 @@ function createTerminal(element: HTMLElement) {
     allowProposedApi: true,
     cursorBlink: true,
     scrollback: isTmux() ? 50000 : 5000,
+    // 远端程序接管鼠标时（如 Claude Code 全屏界面）拖动会交给程序：macOS 上按住 Option 拖动改为终端自己选中文字，
+    // 与 Windows / Linux 上按住 Shift 一致（代价是 macOS 上不再用 Option 做列选）。
+    macOptionClickForcesSelection: true,
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
     theme: readTheme(),
@@ -454,6 +458,7 @@ function bindInput(created: Terminal) {
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
+  installWheelBoost(created, { boostArrows: () => !isTmux() });
   created.element?.addEventListener("paste", onPaste, true);
 }
 
