@@ -250,6 +250,7 @@ impl Runtime {
                 category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
                 kind: changeKind(r.reviewKind.as_deref()),
                 at: r.reviewAt.unwrap_or(0),
+                committed: None,
             })
             .collect();
         *self.reviews.lock() = list;

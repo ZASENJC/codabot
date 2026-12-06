@@ -11,6 +11,7 @@ import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
 import bg from "@/pages/hello/bg.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import { toast } from "@/components/ui/toast";
@@ -95,7 +96,7 @@ function createWorkbenchHost(): WorkbenchHost {
     registerCollabLeaveGuard,
     components: {
       qrCode, userMenu, settings: settingsPanel, agent, embeddedHarness, mentionThumbnail, workspacePicker, workMark, bg,
-      actionButton, dropdownMenu, dropdownItem,
+      actionButton, dropdownMenu, dropdownItem, spinnerIcon,
     },
   };
 }

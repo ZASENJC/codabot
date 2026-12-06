@@ -299,7 +299,7 @@ async function remove(timer: BotTimer) {
 
     &:focus:not(:disabled) {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     &:disabled {

@@ -10,7 +10,7 @@
     @click="toggle">
     <span class="switchTrack" aria-hidden="true">
       <span class="switchThumb">
-        <icon-loader-2 v-if="loading" class="loadingIcon" :size="size === 'small' ? 10 : 12" />
+        <spinnerIcon v-if="loading" class="loadingIcon" :size="size === 'small' ? 10 : 12" />
       </span>
     </span>
   </button>
@@ -18,7 +18,7 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { IconLoader2 } from "@tabler/icons-vue";
+import spinnerIcon from "./spinnerIcon.vue";
 
 const props = withDefaults(defineProps<{
   modelValue?: boolean;
@@ -48,6 +48,7 @@ function toggle() {
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4（D69）：开关形制保持现状，只把开启色换成墨色强调 --uiAccent / --uiOnAccent。
 .toggleSwitch {
   --trackW: 36px;
   --trackH: 20px;
@@ -81,11 +82,11 @@ function toggle() {
   }
 
   &:focus-visible:not(:disabled) .switchTrack {
-    background: var(--uiBrandTintStrong);
+    background: linear-gradient(var(--uiFocusPlate), var(--uiFocusPlate)), var(--uiFillStrong);
   }
 
   &.checked:focus-visible:not(:disabled) .switchTrack {
-    background: var(--uiBrandFillPressed);
+    background: color-mix(in srgb, var(--uiOnAccent) var(--uiStateFocus), var(--uiAccent));
     box-shadow: none;
   }
 
@@ -115,7 +116,7 @@ function toggle() {
     height: var(--thumbSize);
     border-radius: var(--uiRadiusFull);
     background: var(--uiBorderControl);
-    color: var(--uiTextOnBrand);
+    color: var(--uiOnAccent);
     transform: scale(0.75);
     transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy), background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
@@ -126,20 +127,19 @@ function toggle() {
 
   &.checked {
     .switchTrack {
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       box-shadow: none;
     }
 
     .switchThumb {
-      background: var(--uiTextOnBrand);
-      color: var(--uiBrand);
+      background: var(--uiOnAccent);
+      color: var(--uiAccent);
       transform: translateX(var(--thumbTravel));
     }
   }
 
   .loadingIcon {
     flex-shrink: 0;
-    animation: toggleSwitchSpin 1s linear infinite;
   }
 
   @media (max-width: 640px), (pointer: coarse) {
@@ -159,16 +159,6 @@ function toggle() {
     .switchThumb {
       transition: none;
     }
-
-    .loadingIcon {
-      animation: none;
-    }
-  }
-}
-
-@keyframes toggleSwitchSpin {
-  to {
-    transform: rotate(1turn);
   }
 }
 </style>

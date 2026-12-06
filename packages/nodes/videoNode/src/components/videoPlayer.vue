@@ -323,7 +323,7 @@ async function captureFrame(command: "current" | "first" | "last") {
       padding: 0;
       border-radius: var(--uiRadiusFull);
       font-size: 15px;
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     }
     .playButton { grid-area: play; }
     .volumeControl {

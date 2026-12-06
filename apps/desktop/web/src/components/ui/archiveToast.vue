@@ -388,7 +388,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border-radius: var(--uiRadiusFull);
   background: var(--pillBg);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   color: var(--labelStrong);
   font-family: var(--uiFontSans);
   font-size: var(--uiFontBodySm);

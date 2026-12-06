@@ -151,7 +151,7 @@ const label = computed(() => {
     inset: 0;
     border-radius: inherit;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationBase) var(--uiEaseStandard);
   }
 
@@ -222,7 +222,7 @@ const label = computed(() => {
   &:focus-visible {
     outline: none;
     transform: translateY(-6px);
-    .surface { background: var(--uiBrandTintStrong); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
+    .surface { background: var(--uiBrandContainer); box-shadow: var(--uiShadowFloat); }
   }
 
   // 已抽出的牌：浮在牌堆之上，下方一枚指示条。
@@ -230,7 +230,7 @@ const label = computed(() => {
     transform: translateY(-14px);
     color: var(--uiTextPrimary);
 
-    .surface { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
+    .surface { box-shadow: var(--uiShadowFloat); }
 
     &::after {
       content: "";
@@ -289,7 +289,7 @@ const label = computed(() => {
   // Shift 多选：品牌色描边与左上角的勾，和正在对话的牌（抬起加指示条）区分开。
   &.selected {
     color: var(--uiTextPrimary);
-    .surface { box-shadow: 0 0 0 2px var(--uiBrand), var(--uiShadowNode); }
+    .surface { box-shadow: 0 0 0 2px var(--uiBrand); }
   }
 
   .selectedMark {
@@ -352,7 +352,7 @@ const label = computed(() => {
       text-align: center;
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:focus { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
+      &:focus { background: var(--uiInputFocusBg); box-shadow: none; }
       &[aria-busy="true"] { color: var(--uiTextTertiary); }
     }
   }

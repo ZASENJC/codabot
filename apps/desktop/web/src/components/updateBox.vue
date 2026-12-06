@@ -66,11 +66,12 @@ const buildTiles = computed(() => {
   // ACT: 构建码仅用于生成稳定的装饰图案，不作为完整性校验。
   let seed = 2166136261;
   for (const character of buildCode) seed = Math.imul(seed ^ character.codePointAt(0)!, 16777619) >>> 0;
+  // v3.0：冷中性纸色 + Coda Blue 与冷调灰蓝 / 灰青，不用暖黄与赤陶（§2）。
   const palettes = [
-    ["#f1eadb", "#d1d8bc", "#7d9486", "#c77e69", "#e1b97a", "#475957"],
-    ["#ece9e1", "#b9cddd", "#698798", "#d7977a", "#dbc5a1", "#43566e"],
-    ["#eee7df", "#cfbfce", "#9a869f", "#c98478", "#d7b579", "#5e6472"],
-    ["#eeeade", "#c7d3b6", "#8fa58e", "#dcad73", "#b87f62", "#536b68"],
+    ["#eef1f5", "#c5e4ff", "#6f8fa8", "#2f8adc", "#a7d5fe", "#2a3646"],
+    ["#eceff3", "#c9d6e2", "#5f7c93", "#86c5fa", "#b8c7d6", "#24364a"],
+    ["#f0f2f6", "#cfd6e4", "#7d8aa3", "#5aabf1", "#c2ccdb", "#353e52"],
+    ["#edf0f2", "#c3d5d6", "#6e8f92", "#246eb7", "#b5cbd0", "#2e4448"],
   ];
   const palette = palettes[seed % palettes.length]!;
   return Array.from({ length: 12 }, () => {

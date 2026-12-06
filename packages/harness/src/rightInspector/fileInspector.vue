@@ -139,7 +139,7 @@
         </div>
 
         <div v-if="activeTab.loading" class="editorStatusBox">
-          <icon-loader-2 :size="18" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="18" class="spin" />
           <span>正在读取文件…</span>
         </div>
 
@@ -280,7 +280,6 @@ import {
   IconFolderShare,
   IconFolders,
   IconList,
-  IconLoader2,
   IconRefresh,
   IconX,
 } from "@tabler/icons-vue";
@@ -311,7 +310,7 @@ const {
   isMediaFile,
   toast,
   confirmDialog,
-  components: { actionButton, popoverPanel },
+  components: { spinnerIcon, actionButton, popoverPanel },
 } = useHost();
 
 const props = defineProps<{
@@ -834,7 +833,7 @@ defineExpose({
 
     &.active::after {
       opacity: 1;
-      background: var(--uiBrand);
+      background: var(--uiAccent);
     }
 
     &:focus-visible { outline: none; }
@@ -918,7 +917,7 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
         &.active {
           background: var(--uiBrandTint);
           color: var(--uiBrandText);
@@ -980,7 +979,7 @@ defineExpose({
             font-size: var(--uiFontCaption);
             cursor: pointer;
 
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
             .dirtyDot {
               flex-shrink: 0;
@@ -1011,7 +1010,7 @@ defineExpose({
             cursor: pointer;
 
             &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
         }
       }
@@ -1087,7 +1086,7 @@ defineExpose({
         max-width: 100%;
         max-height: 100%;
         border-radius: var(--uiRadiusSm);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .mediaAudio {
@@ -1103,7 +1102,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .lineGutter {
         flex-shrink: 0;
@@ -1181,7 +1180,7 @@ defineExpose({
       color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 

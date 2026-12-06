@@ -19,7 +19,7 @@
     <span ref="contentRef" class="selectOptionContent">
       <slot>{{ resolvedLabel }}</slot>
     </span>
-    <icon-check v-if="isSelected" class="selectOptionCheck" :size="14" aria-hidden="true" />
+    <icon-check v-if="isSelected" class="selectOptionCheck" :size="16" aria-hidden="true" />
   </div>
 </template>
 
@@ -142,18 +142,19 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
   width: 100%;
-  min-height: 34px;
+  min-height: var(--uiControlMd);
   box-sizing: border-box;
   margin: 0;
   padding: var(--uiSpace6) var(--uiMenuItemPaddingX);
-  border-radius: var(--uiRadiusMd);
+  // §6 同心：下拉容器 24 − 内边距 6 = 18，行高 36 正好是胶囊。
+  border-radius: 18px;
   background: transparent;
   box-shadow: none;
   color: var(--uiTextPrimary);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
+  font-size: var(--uiFontControl);
+  line-height: var(--uiLineControl);
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
@@ -170,7 +171,7 @@ onBeforeUnmount(() => {
   &.isSelected {
     background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
-    font-weight: 400;
+    font-weight: 600;
 
     &.isHighlighted:not(.isDisabled) {
       background: var(--uiFillDefault);
@@ -195,6 +196,12 @@ onBeforeUnmount(() => {
   }
 }
 
+[data-density="dense"] .selectOption {
+  min-height: var(--uiControlSm);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+}
+
 .selectOptionContent {
   flex: 1 1 auto;
   min-width: 0;
@@ -205,6 +212,6 @@ onBeforeUnmount(() => {
 
 .selectOptionCheck {
   flex: none;
-  color: var(--uiTextPrimary);
+  color: var(--uiAccent);
 }
 </style>

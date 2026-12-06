@@ -129,7 +129,7 @@ async function explainError() {
         border: 0;
         border-radius: var(--uiRadiusMd);
         background: var(--uiFillSubtle);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         .modelGroup {
           padding: var(--uiSpace4) var(--uiSpace8);

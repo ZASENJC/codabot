@@ -207,7 +207,7 @@
               aria-label="导入多格式文稿"
               title="导入多格式文稿（.doc/.docx/.rtf/.odt/.pdf/.tex/.md/.txt/.html 等）"
               @click="manuscriptFileInput?.click()">
-              <icon-loader-2 v-if="importingManuscript" :size="14" class="spin" aria-hidden="true" />
+              <component :is="spinnerIcon" v-if="importingManuscript" :size="14" class="spin" />
               <icon-file-upload v-else :size="14" aria-hidden="true" />
             </button>
             <button
@@ -276,7 +276,6 @@ import {
   IconFileText,
   IconFileUpload,
   IconLayoutSidebarLeftCollapse,
-  IconLoader2,
   IconNotes,
   IconPin,
   IconPlus,
@@ -301,7 +300,7 @@ import { useScienceHost } from "../../host";
 import importPaperModal from "./importPaperModal.vue";
 import topicRadarModal from "./topicRadarModal.vue";
 
-const { confirmDialog, toast } = useScienceHost();
+const { confirmDialog, toast, components: { spinnerIcon } } = useScienceHost();
 
 const props = defineProps<{
   directory: string;
@@ -543,7 +542,7 @@ async function onImportManuscriptFiles(event: Event) {
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active:not(:disabled) { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -584,7 +583,7 @@ async function onImportManuscriptFiles(event: Event) {
         cursor: pointer;
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
     }
 
@@ -599,7 +598,7 @@ async function onImportManuscriptFiles(event: Event) {
         max-width: 100%;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         .chipFocus {
           display: inline-flex;
@@ -615,7 +614,7 @@ async function onImportManuscriptFiles(event: Event) {
           font-size: var(--uiFontCaption);
           cursor: pointer;
 
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
           .chipText {
             max-width: 136px;
@@ -713,7 +712,7 @@ async function onImportManuscriptFiles(event: Event) {
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &:active { transform: scale(0.94); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       }
 
       .miniPillBtn {
@@ -736,7 +735,7 @@ async function onImportManuscriptFiles(event: Event) {
 
         &:hover { background: var(--uiFillStrong); }
         &:active { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
     }
 
@@ -789,7 +788,7 @@ async function onImportManuscriptFiles(event: Event) {
           border-radius: 4px;
           background: transparent;
           box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
-          color: var(--uiTextOnBrand);
+          color: var(--uiOnAccent);
           cursor: pointer;
           transition:
             background-color var(--uiDurationInstant) var(--uiEaseStandard),
@@ -798,9 +797,9 @@ async function onImportManuscriptFiles(event: Event) {
 
           &:hover { box-shadow: inset 0 0 0 1.5px var(--uiTextSecondary); }
           &:active { transform: scale(0.92); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); }
           &.checked {
-            background: var(--uiBrand);
+            background: var(--uiAccent);
             box-shadow: none;
           }
         }

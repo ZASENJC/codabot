@@ -29,7 +29,7 @@
         width: 46px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit;
       }
       .fallbackWindowControls button:hover { background: var(--uiFillDefault, ButtonFace); color: var(--uiTextPrimary, ButtonText); }
-      .fallbackWindowControls .closeButton:hover { background: var(--uiBrandFill, #AF3029); color: var(--uiTextOnBrand, white); }
+      .fallbackWindowControls .closeButton:hover { background: var(--uiBrandFill, #86C5FA); color: var(--uiTextOnBrand, #0B233B); }
       html:has(.windowControls) .fallbackWindowControls { display: none; }
       @media (forced-colors: active) {
         .tauriWinFrame .windowControls button:focus-visible, .fallbackWindowControls button:focus-visible {

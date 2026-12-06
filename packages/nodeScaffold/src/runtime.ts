@@ -1,4 +1,5 @@
 export { default as nodeSkeleton } from "./nodeSkeleton.vue";
+export { default as nodeSpinner } from "./nodeSpinner.vue";
 export { useNode, type NodeOptions } from "./useNode";
 export * from "./connection";
 export * from "./values";

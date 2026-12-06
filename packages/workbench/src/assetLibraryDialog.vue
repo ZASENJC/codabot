@@ -25,7 +25,7 @@ const visible = defineModel<boolean>({ default: false });
   border: 0;
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   overflow: hidden;
 
   .el-dialog__header {
@@ -74,7 +74,7 @@ const visible = defineModel<boolean>({ default: false });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }

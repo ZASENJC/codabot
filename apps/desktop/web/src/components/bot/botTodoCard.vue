@@ -1,5 +1,5 @@
 <template>
-  <div v-if="plan" class="botTodoCard" role="region" :aria-label="titleText">
+  <div v-if="plan" ref="card" class="botTodoCard" role="region" :aria-label="titleText">
     <button
       type="button"
       class="todoHeader"
@@ -42,11 +42,7 @@
           class="itemIcon completed"
           :size="16"
           aria-hidden="true" />
-        <icon-loader-2
-          v-else-if="item.status === 'inProgress' && live"
-          class="itemIcon inProgress spinning"
-          :size="16"
-          aria-hidden="true" />
+        <spinnerIcon v-else-if="item.status === 'inProgress' && live" class="itemIcon inProgress spinning" :size="16" />
         <icon-circle-dot
           v-else-if="item.status === 'inProgress'"
           class="itemIcon inProgress"
@@ -70,7 +66,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useId } from "vue";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import { computed, ref, useId, watch } from "vue";
 import {
   IconChevronDown,
   IconChevronUp,
@@ -79,10 +76,10 @@ import {
   IconCircleDot,
   IconCircleX,
   IconListCheck,
-  IconLoader2,
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { readToolTodoPlan, type TodoPlanPayload, type TodoPlanStatus } from "@coda/bot";
+import { playGlowBloom } from "@/components/ui/glowBloom";
 
 const props = defineProps<{
   tool: AgentToolCall;
@@ -115,6 +112,14 @@ const countText = computed(() => `${completedCount.value}/${totalCount.value}`);
 const expanded = computed(() => {
   if (userExpanded.value !== undefined) return userExpanded.value;
   return live.value || !allDone.value || (plan.value?.items.length ?? 0) <= 8;
+});
+
+// §9.4 G3 绽放：已显示的规划里任务全部完成时，从清单图标放射一次淡蓝光。
+// 打开历史或卡片随数据一起出现时不播：侦听在渲染前触发，那时卡片还没挂载。
+const card = ref<HTMLElement>();
+watch(allDone, (done, wasDone) => {
+  if (!done || wasDone || !card.value) return;
+  playGlowBloom(card.value, card.value.querySelector(".todoIcon"));
 });
 
 function toggleExpanded() {
@@ -171,7 +176,7 @@ function statusLabel(status: TodoPlanStatus): string {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
 
       .todoCount,
@@ -224,7 +229,7 @@ function statusLabel(status: TodoPlanStatus): string {
       width: 100%;
       height: 100%;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       transform-origin: 0 50%;
       transition: transform var(--uiDurationBase) var(--uiEaseStandard);
 

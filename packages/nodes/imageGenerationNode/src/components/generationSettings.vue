@@ -120,8 +120,8 @@ function ratioStyle(value: string) {
       }
 
       &[aria-pressed="true"] {
-        color: var(--uiBrandText) !important;
-        background: var(--uiBrandTint) !important;
+        color: var(--uiTextPrimary) !important;
+        background: var(--uiFillStrong) !important;
       }
 
       .ratioContent {

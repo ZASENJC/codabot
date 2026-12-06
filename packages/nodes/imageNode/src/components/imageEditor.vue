@@ -425,7 +425,7 @@ defineExpose({ mode, busy, start, cancel, createInpaint });
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
   color: var(--uiTextPrimary);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   white-space: nowrap;
 
   .el-button { margin: 0; padding: 0 8px; min-width: 32px; border-radius: var(--uiRadiusFull); }
@@ -436,11 +436,11 @@ defineExpose({ mode, busy, start, cancel, createInpaint });
     background: var(--uiInkFill) !important;
     color: var(--uiTextOnInk) !important;
     box-shadow: none !important;
-    &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+    &:hover:not(:disabled):not(.is-disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important; color: var(--uiTextOnInk) !important; }
     &:active:not(:disabled):not(.is-disabled),
     &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
   }
   .brushColor { width: 26px; height: 26px; padding: 2px; border: 0; border-radius: var(--uiRadiusSm); background: var(--uiFillDefault); cursor: pointer; }
-  .brushSize { display: flex; align-items: center; gap: var(--uiSpace6); padding: 0 var(--uiSpace8); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; input { width: 70px; accent-color: var(--uiBrand); } span { min-width: 18px; } }
+  .brushSize { display: flex; align-items: center; gap: var(--uiSpace6); padding: 0 var(--uiSpace8); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; input { width: 70px; accent-color: var(--uiAccent); } span { min-width: 18px; } }
 }
 </style>
