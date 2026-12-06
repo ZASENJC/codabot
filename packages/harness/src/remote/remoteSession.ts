@@ -138,9 +138,10 @@ export function createRemoteSession() {
     hostStates.value = { ...hostStates.value, [state.hostId]: state };
   }
 
+  // 换主机时重新选标签；仍是同一台主机（如切换左侧工程时的左右对齐）保留正在看的终端。
   function selectHost(hostId: string) {
+    if (hostId !== selectedHostId.value) activeTerminalId.value = "";
     selectedHostId.value = hostId;
-    activeTerminalId.value = "";
     ensureActiveTerminal();
   }
 

@@ -281,6 +281,13 @@ pub struct TerminalView {
     /// 新建时的起始目录（接入已有会话或用默认目录时缺省）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// CLI Agent 最近一次记录的工作目录（读自 Claude Code / Codex 的会话记录，每轮结束时更新）：
+    /// Agent 用自己的工具进出工作树时进程目录不变，以此判断终端实际在哪个工作树；未识别 CLI 或尚未读到时缺省。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workDir: Option<String>,
+    /// 与 `workDir` 同一条记录里的 git 分支（Codex 只在会话开头记录，可能缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workBranch: Option<String>,
     pub agent: AgentView,
     pub control: ControlView,
     pub openedBy: OpenedBy,

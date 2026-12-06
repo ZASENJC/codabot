@@ -41,6 +41,10 @@ function save(next: Memory) {
 }
 
 const projectKey = (project: string) => normalizePath(project);
+const loopbackHosts = new Set(["127.0.0.1", "::1", "localhost"]);
+/** 远端目标是否为回环地址（界面上只显示端口）。 */
+export const isLoopback = (host: string) => loopbackHosts.has(host);
+
 export const sameTarget = (left: { remoteHost: string; remotePort: number }, right: { remoteHost: string; remotePort: number }) =>
   left.remotePort === right.remotePort && left.remoteHost === right.remoteHost;
 

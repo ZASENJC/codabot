@@ -21,6 +21,9 @@ const probeGap: Duration = Duration::from_secs(3);
 const probeGapTyping: Duration = Duration::from_millis(1200);
 /// 两次定位会话记录之间的最短间隔。
 const locateGap: Duration = Duration::from_millis(1500);
+/// 会话记录还没定位到（刚启动、还没写下第一条）时读工作目录的重试次数与间隔。
+const workReadRetries: u32 = 3;
+const workReadRetryGap: Duration = Duration::from_secs(2);
 
 /// 为刚接管的终端启动跟踪任务（终端结束时自行退出；接回重连不影响）。
 pub(super) fn start(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
@@ -105,6 +108,10 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
         // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
         hub.noteTerminalWorking(term, now == AgentState::Working);
     }
+    if before != now && matches!(now, AgentState::Idle | AgentState::AwaitingHuman) {
+        // 一轮结束或停下等人（含刚接入时第一次认出）：Agent 可能换了工作树，重读会话记录里的当前目录
+        refreshWorkDir(hub, term);
+    }
     let adapter = term.agentView().adapter;
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
         return None;
@@ -118,6 +125,39 @@ async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
             None
         }
         Err(left) => left,
+    }
+}
+
+/// 后台读 CLI Agent 最近的工作目录：同一终端同时只有一次读取，读的过程中再来的请求合并成读完后再读一次。
+fn refreshWorkDir(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
+    if !term.ctx().beginWorkRead() {
+        return;
+    }
+    let (hub, term) = (hub.clone(), term.clone());
+    tokio::spawn(async move {
+        loop {
+            readWorkDirOnce(&hub, &term).await;
+            if !term.ctx().endWorkRead() {
+                break;
+            }
+        }
+    });
+}
+
+/// 读一次；会话记录刚启动时可能还没定位到，稍后重试几次。读不到时保留上次的结果。
+async fn readWorkDirOnce(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
+    for attempt in 0..workReadRetries {
+        if attempt > 0 {
+            tokio::time::sleep(workReadRetryGap).await;
+        }
+        if term.status() != TerminalStatus::Running {
+            return;
+        }
+        let Some(tr) = transcriptFor(hub, term).await else { continue };
+        if let Some(work) = transcript::readWorkDir(hub, term.hostId(), &tr).await {
+            term.setWorkDir(Some((work.path, work.branch)));
+        }
+        return;
     }
 }
 

@@ -2,11 +2,12 @@
   <section class="syncBar" :class="{ independent: !status }" aria-label="同步状态">
     <template v-if="status">
       <div class="barMain">
+        <!-- 分支（远端工作树）选择放最左：先看在哪个分支上，再看同步关系 -->
+        <worktreeMenu :status="status" />
         <span class="toneDot" :data-tone="tone" :title="toneTexts[tone]" aria-hidden="true" />
         <span class="barText" :title="barTitle">
           <span v-if="stateText" class="stateText">{{ stateText }}</span>{{ barText }}
         </span>
-        <worktreeMenu :status="status" />
         <button
           v-if="writer"
           type="button"
@@ -121,15 +122,15 @@ const revealLabel = /Mac/i.test(navigator.platform) ? "在访达中打开" : /Wi
 
 // 只在需要注意的状态下用文字点明（其余由状态点与计数表达）
 const stateText = computed(() => (["paused", "offline", "error"].includes(tone.value) ? `${toneTexts[tone.value]} · ` : ""));
-// 简短标签：本机一侧是工程本身时写「本工程」，落在子目录写子目录；远端只写主机与目录名，完整路径放在悬停提示
+// 简短标签：本机一侧写当前工程的名字（落在工程子目录时写「工程名/子目录」）；远端只写主机与目录名，完整路径放在悬停提示
 const barText = computed(() => {
   const current = status.value;
   if (!current) return "";
   const sub = workspaceOpen.value ? normalizePath(current.binding.localDirectory).slice(normalizePath(store.workspaceDirectory.value).length).replace(/^\//, "") : "";
-  const local = workspaceOpen.value ? sub || "本工程" : baseName(current.binding.localDirectory);
+  const local = workspaceOpen.value ? [baseName(store.workspaceDirectory.value), sub].filter(Boolean).join("/") : baseName(current.binding.localDirectory);
   return `${local} ⇄ ${current.hostAlias}:${baseName(current.binding.remotePath)}`;
 });
-const barTitle = computed(() => (status.value ? `${toneTexts[tone.value]}\n本机 ${status.value.binding.localDirectory}\n远端 ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));
+const barTitle = computed(() => (status.value ? `${toneTexts[tone.value]}\n本机 ${status.value.binding.localDirectory}${workspaceOpen.value ? "（当前工程）" : ""}\n远端 ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));
 const transferShort = computed(() => transfer.value.split(" · ").slice(0, 2).join(" · "));
 const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "同步并在本地构建：先拉齐远端最新改动，再让左侧 Harness 在本机构建" : "同步并在本地构建：尚未配置构建预设，点击前往设置"));
 

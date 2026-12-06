@@ -1,87 +1,91 @@
 <template>
   <section class="remotePanel" aria-label="远程终端">
+    <!-- 主机栏：左侧是主机（切换、添加；编辑在下拉选项里，导入与外部 Agent 授权在「⋯」），右侧是当前连接（状态、端口转发、断开） -->
     <div class="hostBar">
-      <selectBox
-        :modelValue="session.selectedHostId.value"
-        size="small"
-        class="hostSelect"
-        placeholder="选择远程主机"
-        ariaLabel="选择远程主机"
-        :disabled="!session.hosts.value.length"
-        @change="session.selectHost(String($event))">
-        <selectOption v-for="item in session.hosts.value" :key="item.hostId" :label="item.alias" :value="item.hostId">
-          <span class="hostOptionName">{{ item.alias }}</span>
-          <span class="hostOptionAddr" dir="ltr">{{ item.username }}@{{ item.host }}</span>
-          <span v-if="item.jumpHostId" class="hostOptionAddr">{{ jumpPathText(session.hosts.value, item.hostId) }}</span>
-        </selectOption>
-      </selectBox>
-      <span
-        v-if="session.selectedHost.value"
-        class="statusPill"
-        :data-status="status"
-        role="status"
-        :title="[session.selectedState.value?.error || statusText, selectedJumpPath].filter(Boolean).join('；')">
-        <span class="statusDot" aria-hidden="true" />{{ statusText }}
-      </span>
-      <button type="button" class="barButton" aria-label="添加远程主机" title="添加远程主机" @click="openAdd">
-        <icon-plus :size="15" aria-hidden="true" />
-      </button>
-      <dropdownMenu placement="bottom-end" menuLabel="更多远程操作" @command="onMore">
-        <button type="button" class="barButton" aria-label="更多远程操作" title="更多">
-          <icon-dots :size="15" aria-hidden="true" />
+      <div class="hostGroup">
+        <selectBox
+          ref="hostSelectRef"
+          :modelValue="session.selectedHostId.value"
+          size="small"
+          class="hostSelect"
+          popperClass="hostSelectPopper"
+          placeholder="选择远程主机"
+          ariaLabel="选择远程主机"
+          :disabled="!session.hosts.value.length"
+          @change="session.selectHost(String($event))">
+          <selectOption v-for="item in session.hosts.value" :key="item.hostId" :label="item.alias" :value="item.hostId">
+            <span class="hostOption">
+              <span class="hostOptionText">
+                <span class="hostOptionName">{{ item.alias }}</span>
+                <span class="hostOptionAddr" dir="ltr">{{ item.username }}@{{ item.host }}</span>
+                <span v-if="item.jumpHostId" class="hostOptionAddr">{{ jumpPathText(session.hosts.value, item.hostId) }}</span>
+              </span>
+              <!-- 点编辑不切换主机：拦下冒泡，否则选项的点击会先选中它。 -->
+              <button
+                type="button"
+                class="hostOptionEdit"
+                tabindex="-1"
+                :aria-label="`编辑主机 ${item.alias}`"
+                title="编辑主机"
+                @click.stop="openEdit(item)">
+                <icon-settings :size="14" aria-hidden="true" />
+              </button>
+            </span>
+          </selectOption>
+        </selectBox>
+        <button type="button" class="barButton" aria-label="添加远程主机" title="添加远程主机" @click="openAdd">
+          <icon-plus :size="15" aria-hidden="true" />
         </button>
-        <template #dropdown>
-          <dropdownItem command="import" :icon="IconFileImport">从 ~/.ssh/config 导入</dropdownItem>
-          <dropdownItem command="grants" :icon="IconKey">外部 Agent 授权…</dropdownItem>
-        </template>
-      </dropdownMenu>
-      <button
-        v-if="session.selectedHost.value"
-        type="button"
-        class="barButton"
-        aria-label="编辑主机"
-        title="编辑主机"
-        @click="openEdit">
-        <icon-settings :size="15" aria-hidden="true" />
-      </button>
-      <template v-if="status === 'connected'">
-        <button
-          v-if="session.activeTerminal.value && session.activeTerminal.value.status !== 'ended'"
-          type="button"
-          class="barButton"
-          aria-label="附加文件"
-          title="附加文件（更大的文件请直接拖入终端）"
-          @click="fileInputRef?.click()">
-          <icon-paperclip :size="15" aria-hidden="true" />
-        </button>
-        <input ref="fileInputRef" class="hiddenInput" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFilesPicked" />
-        <popoverPanel
-          v-model:visible="portsOpen"
-          trigger="click"
-          placement="bottom-end"
-          :offset="6"
-          :width="340"
-          :popperStyle="{ padding: '10px' }"
-          panelLabel="端口转发">
-          <template #reference>
-            <button
-              type="button"
-              class="barButton portsButton"
-              :class="{ open: portsOpen }"
-              :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
-              title="端口转发：发现远端服务并映射到本机浏览器"
-              aria-haspopup="dialog"
-              :aria-expanded="portsOpen">
-              <icon-arrows-transfer-down :size="15" aria-hidden="true" />
-              <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
-            </button>
+        <dropdownMenu placement="bottom-end" menuLabel="更多远程操作" @command="onMore">
+          <button type="button" class="barButton" aria-label="更多远程操作" title="更多">
+            <icon-dots :size="15" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem command="import" :icon="IconFileImport">从 ~/.ssh/config 导入</dropdownItem>
+            <dropdownItem command="grants" :icon="IconKey">外部 Agent 授权…</dropdownItem>
           </template>
-          <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
-        </popoverPanel>
-        <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
-          <icon-plug-connected-x :size="15" aria-hidden="true" />
-        </button>
-      </template>
+        </dropdownMenu>
+      </div>
+      <div class="connectionGroup">
+        <span
+          v-if="session.selectedHost.value"
+          class="statusPill"
+          :data-status="status"
+          role="status"
+          :title="[session.selectedState.value?.error || statusTitle, selectedJumpPath].filter(Boolean).join('；')">
+          <span class="statusDot" aria-hidden="true" />
+          <template v-if="rttText"><span class="srOnly">已连接，延迟</span>{{ rttText }}</template>
+          <template v-else>{{ statusTexts[status] }}</template>
+        </span>
+        <template v-if="status === 'connected'">
+          <popoverPanel
+            v-model:visible="portsOpen"
+            trigger="click"
+            placement="bottom-end"
+            :offset="6"
+            :width="340"
+            :popperStyle="{ padding: '10px' }"
+            panelLabel="端口转发">
+            <template #reference>
+              <button
+                type="button"
+                class="barButton portsButton"
+                :class="{ open: portsOpen }"
+                :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
+                title="端口转发：发现远端服务并映射到本机浏览器"
+                aria-haspopup="dialog"
+                :aria-expanded="portsOpen">
+                <icon-arrows-transfer-down :size="15" aria-hidden="true" />
+                <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
+              </button>
+            </template>
+            <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
+          </popoverPanel>
+          <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
+            <icon-plug-connected-x :size="15" aria-hidden="true" />
+          </button>
+        </template>
+      </div>
     </div>
 
     <p v-if="session.loadError.value" class="panelNotice danger" role="alert">{{ session.loadError.value }}</p>
@@ -120,32 +124,35 @@
 
     <template v-else>
       <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
-      <!-- 会话横条：本侧边栏已打开的终端在前，远端后台的受管会话在后（点一下即接入），最右侧新建 -->
+      <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
       <div class="sessionStrip">
-        <div class="tabList" role="tablist" aria-label="终端会话">
+        <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
           <div
-            v-for="item in session.hostTerminals.value"
+            v-for="item in orderedTerminals"
             :key="item.terminalId"
             class="tabItem"
-            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness' }">
+            :data-order-key="orderKey(item)"
+            :data-terminal-id="item.terminalId"
+            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]) }"
+            :style="draggingKey === orderKey(item) ? { transform: `translateX(${tabDrag?.dx ?? 0}px)` } : undefined"
+            @pointerdown="onTabPointerDown(item, $event)">
             <button
               type="button"
               role="tab"
               class="tabMain"
               :aria-selected="item.terminalId === session.activeTerminalId.value"
-              :title="item.title"
-              @click="session.activeTerminalId.value = item.terminalId">
+              :title="tabTitle(item)"
+              @click="onTabClick(item)">
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
-              <span v-if="treeOf(item)" class="tabState tree" :title="treeTitle(item)">
-                <icon-git-branch :size="11" aria-hidden="true" />{{ treeOf(item)!.label }}
+              <span v-if="treeTags[item.terminalId]" class="tabState tree" :class="{ away: treeTags[item.terminalId]!.away }">
+                <icon-git-branch :size="11" aria-hidden="true" /><span class="treeLabel">{{ treeTags[item.terminalId]!.short }}</span>
               </span>
               <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
               <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
               <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
               <span v-if="item.status === 'ended'" class="tabState">已结束</span>
               <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
-              <span v-else-if="item.persistence === 'tmux'" class="tabState" title="持久会话（tmux）">持久</span>
             </button>
             <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
               <icon-x :size="12" aria-hidden="true" />
@@ -159,7 +166,7 @@
               aria-selected="false"
               :title="sessionTitle(item)"
               :disabled="opening"
-              @click="opener.attach(item.name)">
+              @click="attachSession(item.name)">
               <span class="tabDot" data-status="background" aria-hidden="true" />
               <span class="tabTitle">{{ sessionLabel(item) }}</span>
               <span class="tabState">{{ item.local ? "后台" : "其他电脑" }}</span>
@@ -188,11 +195,27 @@
           </div>
         </div>
       </div>
-      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" aria-label="端口转发">
-        <div v-for="item in hostForwards" :key="item.forwardId" class="forwardItem">
-          <span class="forwardText" dir="ltr">127.0.0.1:{{ item.localPort }} → 远端 :{{ item.remotePort }}（{{ item.connections }} 个连接）</span>
-          <button type="button" class="forwardButton" @click="openForwardUrl(item.url)">打开</button>
-          <button type="button" class="forwardButton" @click="closeForwardItem(item)">关闭</button>
+      <!-- 转发条：每条转发一枚小标签，点标签在本机浏览器打开、× 停止；本机地址与连接数放悬停提示 -->
+      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" role="group" aria-label="端口转发">
+        <icon-arrows-transfer-down :size="13" class="forwardIcon" aria-hidden="true" />
+        <div class="forwardList">
+          <div v-for="item in hostForwards" :key="item.forwardId" class="forwardChip">
+            <button type="button" class="forwardOpen" :title="forwardTitle(item)" :aria-label="`在本机浏览器打开 ${forwardLabel(item)}`" @click="openForwardUrl(item.url)">
+              <span v-if="item.connections" class="forwardDot" aria-hidden="true" />
+              <span dir="ltr">{{ forwardLabel(item) }}</span>
+              <span v-if="item.localPort !== item.remotePort" class="forwardLocal" dir="ltr">→ :{{ item.localPort }}</span>
+              <icon-external-link :size="12" class="forwardGo" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="forwardStop"
+              :aria-label="`停止转发 ${forwardLabel(item)}`"
+              title="停止转发（不再自动恢复）"
+              :disabled="stoppingForward === item.forwardId"
+              @click="closeForwardItem(item)">
+              <icon-x :size="12" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
       <syncStatusBar :hostId="hostId" />
@@ -210,10 +233,18 @@
 
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
     <Teleport to="body">
-      <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, left: `${closeMenu.left}px` }">
-        <button v-if="closeMenu.terminalId" type="button" role="menuitem" class="menuItem" @click="detachFromMenu">断开侧边栏（后台继续运行）</button>
+      <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, right: `${closeMenu.right}px` }">
+        <button
+          v-if="closeMenu.terminalId"
+          type="button"
+          role="menuitem"
+          class="menuItem"
+          title="从侧边栏断开，远端会话在后台继续运行，之后可在会话横条里重新接入"
+          @click="detachFromMenu">
+          转入后台运行
+        </button>
         <button type="button" role="menuitem" class="menuItem danger" @click="confirmKill">
-          {{ closeMenu.confirming ? "确认彻底结束（不可恢复）" : "彻底结束远端会话" }}
+          {{ closeMenu.confirming ? "确认结束（不可恢复）" : "结束远端会话" }}
         </button>
       </div>
     </Teleport>
@@ -241,8 +272,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconDots, IconFileImport, IconGitBranch, IconKey, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -255,6 +286,7 @@ import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
 import { baseName } from "./files/filesFormat";
 import persistenceDialog from "./persistenceDialog.vue";
+import { isLoopback } from "./ports/portMemory";
 import portPanel from "./ports/portPanel.vue";
 import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
@@ -265,11 +297,11 @@ import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
 import { resumeBinding } from "./sync/syncApi";
-import { samePath } from "./sync/syncFormat";
-import { useWorktreeGroups } from "./sync/worktreeGroups";
+import { normalizePath, samePath } from "./sync/syncFormat";
+import { orderKey, saveOrder, sortTerminals } from "./terminalOrder";
+import { setManagedSessions, useTerminalTrees } from "./terminalTree";
 import terminalView from "./terminalView.vue";
 import grantDialog from "./toolkit/grantDialog.vue";
-import { uploadBlobFiles } from "./terminalUpload";
 
 const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, popoverPanel, selectBox, selectOption } } = useHost();
 const session = useRemoteSession();
@@ -293,9 +325,10 @@ const portsOpen = ref(false);
 const opener = useTerminalOpener(session);
 const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
 const opening = opener.opening;
-const fileInputRef = ref<HTMLInputElement>();
+const hostSelectRef = ref<{ close: () => void }>();
 // 关闭菜单：已打开的持久终端带 `terminalId`（可断开或结束），后台会话只带 `sessionName`（只能结束）。
-const closeMenu = ref<{ terminalId?: string; sessionName?: string; top: number; left: number; confirming: boolean } | null>(null);
+// 定位用 top + right：右缘贴所在标签的右缘，宽度随文字收缩、往左长，不用先量菜单宽度。
+const closeMenu = ref<{ terminalId?: string; sessionName?: string; top: number; right: number; confirming: boolean } | null>(null);
 
 const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
@@ -315,11 +348,12 @@ const statusTexts: Record<HarnessRemoteConnectionStatus, string> = {
 
 const hostId = computed(() => session.selectedHostId.value);
 const status = computed<HarnessRemoteConnectionStatus>(() => session.selectedState.value?.status ?? "disconnected");
-const statusText = computed(() => {
-  const state = session.selectedState.value;
-  const text = statusTexts[status.value];
-  return status.value === "connected" && state?.rttMs !== undefined ? `${text} · ${Math.round(state.rttMs)} ms` : text;
+// 已连接时状态胶囊只显示绿点与延迟（「已连接」在悬停提示与读屏文字里），给主机栏腾出宽度；其余状态照常显示文字。
+const rttText = computed(() => {
+  const rtt = session.selectedState.value?.rttMs;
+  return status.value === "connected" && rtt !== undefined ? `${Math.round(rtt)} ms` : "";
 });
+const statusTitle = computed(() => [statusTexts[status.value], rttText.value].filter(Boolean).join(" · "));
 const flowHost = computed(() => session.hosts.value.find(item => item.hostId === connector.flow.value?.hostId));
 const flowHostLabel = computed(() => (flowHost.value ? `${flowHost.value.alias}（${flowHost.value.host}）` : "该主机"));
 const flowCanForget = computed(() => Boolean(flowHost.value?.fingerprint));
@@ -329,8 +363,10 @@ function openAdd() {
   hostDialogVisible.value = true;
 }
 
-function openEdit() {
-  editingHost.value = session.selectedHost.value;
+// 从下拉选项编辑：收起下拉再开对话框，编辑的可以不是当前选中的主机。
+function openEdit(host: HarnessRemoteHost) {
+  hostSelectRef.value?.close();
+  editingHost.value = host;
   hostDialogVisible.value = true;
 }
 
@@ -389,18 +425,105 @@ watch(syncStore.pendingConnectHostId, async target => {
   }
 }, { immediate: true });
 
+// 新加的主机直接选中；编辑已有主机不改变当前选择（可能编辑的是下拉里别的主机）。
 async function onHostSaved(host: HarnessRemoteHost) {
+  const added = !editingHost.value;
   await session.refresh();
-  session.selectHost(host.hostId);
+  if (added) session.selectHost(host.hostId);
 }
 
 async function onHostDeleted() {
   await session.refresh();
 }
 
+// 用户自己选过标签（点标签、接入后台会话、新建终端）之后，不再按工程自动换标签（见 alignToProject）。
+const autoAlignWindow = 20_000;
+let pickedByUser = false;
+let autoAlignUntil = performance.now() + autoAlignWindow;
+
 function startNew(launch: HarnessRemoteLaunch) {
   menuOpen.value = false;
+  pickedByUser = true;
   opener.openNew(launch);
+}
+
+function attachSession(name: string) {
+  pickedByUser = true;
+  void opener.attach(name);
+}
+
+// 已打开的终端按拖动排过的顺序显示（没排过的按打开先后）。
+const orderedTerminals = computed(() => sortTerminals(hostId.value, session.hostTerminals.value));
+
+// ---- 拖动标签排序 ----
+// 只响应鼠标与触控笔的主键（触屏上横条照常左右滑动），从 × 上按下不算；移动超过阈值才进入拖动，之前仍是普通点击。
+// 被拖的标签跟着指针平移，指针越过其他标签的中线就换位并立即记住顺序。
+// 拖动结束的时刻：松手时浏览器还会在标签上补发一次点击，据此忽略。
+let dragEndedAt = Number.NEGATIVE_INFINITY;
+type TabDrag = { key: string; pointerId: number; startX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
+const tabListRef = ref<HTMLElement>();
+const tabDrag = ref<TabDrag | null>(null);
+const draggingKey = computed(() => (tabDrag.value?.moved ? tabDrag.value.key : ""));
+const dragThreshold = 4;
+const edgeScroll = { zone: 24, step: 12 };
+
+// 标签在横条可视区里的左缘（扣掉横条滚动），拖动中横条自动滚动时据此保持标签贴着指针。
+function visualLeft(el: HTMLElement) {
+  return el.offsetLeft - (tabListRef.value?.scrollLeft ?? 0);
+}
+
+function onTabPointerDown(item: HarnessRemoteTerminal, event: PointerEvent) {
+  if (event.button !== 0 || event.pointerType === "touch" || (event.target as HTMLElement).closest(".tabClose")) return;
+  const el = event.currentTarget as HTMLElement;
+  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
+  window.addEventListener("pointermove", onTabDragMove);
+  window.addEventListener("pointerup", endTabDrag);
+  window.addEventListener("pointercancel", endTabDrag);
+}
+
+function onTabDragMove(event: PointerEvent) {
+  const state = tabDrag.value;
+  if (!state || event.pointerId !== state.pointerId) return;
+  if (!state.moved) {
+    if (Math.abs(event.clientX - state.startX) < dragThreshold) return;
+    state.moved = true;
+    closeMenu.value = null;
+  }
+  event.preventDefault();
+  scrollNearEdge(event.clientX);
+  moveDraggedTo(state, event.clientX);
+  state.dx = event.clientX - state.startX - (visualLeft(state.el) - state.originLeft);
+}
+
+function scrollNearEdge(x: number) {
+  const list = tabListRef.value;
+  if (!list || list.scrollWidth <= list.clientWidth) return;
+  const rect = list.getBoundingClientRect();
+  if (x < rect.left + edgeScroll.zone) list.scrollLeft -= edgeScroll.step;
+  else if (x > rect.right - edgeScroll.zone) list.scrollLeft += edgeScroll.step;
+}
+
+// 目标位置 = 中线在指针左侧的其他已打开标签个数。
+function moveDraggedTo(state: TabDrag, x: number) {
+  const keys = orderedTerminals.value.map(orderKey);
+  const from = keys.indexOf(state.key);
+  if (from < 0) return;
+  const others = [...(tabListRef.value?.querySelectorAll<HTMLElement>(".tabItem[data-order-key]") ?? [])].filter(el => el.dataset.orderKey !== state.key);
+  const to = others.filter(el => { const rect = el.getBoundingClientRect(); return x > rect.left + rect.width / 2; }).length;
+  if (to === from) return;
+  const next = keys.filter(key => key !== state.key);
+  next.splice(to, 0, state.key);
+  saveOrder(hostId.value, next);
+}
+
+function endTabDrag(event: PointerEvent) {
+  const state = tabDrag.value;
+  if (state && event.pointerId !== state.pointerId) return;
+  if (state?.moved) dragEndedAt = performance.now();
+  tabDrag.value = null;
+  window.removeEventListener("pointermove", onTabDragMove);
+  window.removeEventListener("pointerup", endTabDrag);
+  window.removeEventListener("pointercancel", endTabDrag);
 }
 
 const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
@@ -414,14 +537,102 @@ const emptyTerminalText = computed(() => {
   return backgroundSessions.value.length ? "点击上方的后台会话接入，或新建终端" : "该主机还没有终端";
 });
 
-// 终端所在的工作树工程（设计 §3.4）：只标经 Harness 开成工程的工作树。
-const worktreeGroups = useWorktreeGroups();
-const treeOf = (item: HarnessRemoteTerminal) => worktreeGroups.terminalTree(item, managedSessions.value);
+// 终端实际所在的远端工作树（设计 §3.4）：各终端可能各在一个工作树里，标签上标出分支，点标签时当前工程跟过去。
+const trees = useTerminalTrees();
+watch(managedSessions, sessions => setManagedSessions(hostId.value, sessions), { immediate: true });
+// 当前工程在这台主机上同步的绑定（同步状态条显示的那一个）
+const syncedStatus = computed(() => syncStore.pickForHost(hostId.value, session.hosts.value.find(item => item.hostId === hostId.value)?.defaultRemoteDir));
+const terminalTrees = computed(() => Object.fromEntries(session.hostTerminals.value.map(item => [item.terminalId, trees.treeOf(item)])));
 
-function treeTitle(item: HarnessRemoteTerminal) {
-  const tree = treeOf(item);
-  return tree ? `工作树 ${tree.label}\n远端 ${tree.remotePath}\n本机工程 ${tree.localDirectory}` : "";
+// 标签上的分支：终端分在不同工作树里、或终端不在当前工程同步的工作树里时才标（都在同一处时不占地方）；
+// 只标对得上工作树或 Agent 报了分支的终端，普通 shell 在家目录之类的不标。
+const treeTags = computed(() => {
+  const synced = syncedStatus.value;
+  const tagged = session.hostTerminals.value.flatMap(item => {
+    const tree = terminalTrees.value[item.terminalId];
+    return tree && (tree.worktree || item.workBranch) ? [{ item, tree }] : [];
+  });
+  const places = new Set(tagged.map(({ tree }) => normalizePath(tree.worktree?.path ?? tree.dir)));
+  const out: Record<string, { label: string; short: string; away: boolean }> = {};
+  for (const { item, tree } of tagged) {
+    const away = Boolean(synced && !trees.inSynced(tree, synced));
+    // 标签上只写分支名最后一段（`plan/foo` 写 `foo`），完整分支在悬停提示里
+    if (places.size > 1 || away) out[item.terminalId] = { label: tree.label, short: tree.label.split("/").filter(Boolean).pop() ?? tree.label, away };
+  }
+  return out;
+});
+
+function tabTitle(item: HarnessRemoteTerminal) {
+  const tree = terminalTrees.value[item.terminalId];
+  if (!tree) return item.title;
+  const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
+  const synced = syncedStatus.value;
+  if (synced && tree.worktree && !trees.inSynced(tree, synced)) {
+    const own = trees.projectOf(hostId.value, tree.worktree, synced);
+    lines.push(own ? `点击切到它的工程 ${baseName(own.binding.localDirectory)}` : `不是当前工程 ${baseName(synced.binding.localDirectory)} 同步的工作树`);
+  }
+  return lines.join("\n");
 }
+
+// 点标签：切到该终端；它所在的工作树已开成工程、而当前不是那个工程时，工程跟过去（只切换工程，不改任何文件）。
+// 还没开成工程的不自动做什么，由同步状态条提示「开成工程」或「改为同步它」。拖动排序结束时的那次点击不算。
+async function onTabClick(item: HarnessRemoteTerminal) {
+  if (performance.now() - dragEndedAt < 300) return;
+  pickedByUser = true;
+  session.activeTerminalId.value = item.terminalId;
+  const tree = terminalTrees.value[item.terminalId];
+  const synced = syncedStatus.value;
+  if (!tree?.worktree || (synced && trees.inSynced(tree, synced))) return;
+  const own = trees.projectOf(hostId.value, tree.worktree, synced);
+  if (own && !samePath(own.binding.localDirectory, syncStore.workspaceDirectory.value)) await syncStore.hooks.openWorkspace?.(own.binding.localDirectory);
+}
+
+// 正在看的标签被横条遮住时（如随工程自动换过去）只横向滚动横条本身，露出即可；已完整可见时不滚，免得收起刚打开的浮层。
+watch(
+  () => session.activeTerminalId.value,
+  id => {
+    void nextTick(() => {
+      const list = tabListRef.value;
+      const el = id ? list?.querySelector<HTMLElement>(`.tabItem[data-terminal-id="${id}"]`) : null;
+      if (!list || !el) return;
+      const view = list.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      if (rect.left < view.left) list.scrollLeft -= view.left - rect.left;
+      else if (rect.right > view.right) list.scrollLeft += Math.min(rect.right - view.right, rect.left - view.left);
+    });
+  },
+);
+
+// 反方向：正在看的终端不在当前工程同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
+function alignToProject() {
+  const synced = syncedStatus.value;
+  if (!synced) return;
+  const inside = (item: HarnessRemoteTerminal) => {
+    const tree = terminalTrees.value[item.terminalId];
+    return Boolean(tree && trees.inSynced(tree, synced));
+  };
+  const active = session.activeTerminal.value;
+  if (active && active.hostId === hostId.value && inside(active)) return;
+  const next = orderedTerminals.value.find(item => item.openedBy !== "harness" && inside(item));
+  if (next) session.activeTerminalId.value = next.terminalId;
+}
+
+// 换工程时对齐一次。
+watch(() => syncStore.workspaceDirectory.value, alignToProject);
+
+// 刚打开（含重启后重新接入）或换主机后的一小段时间里，标签是自动选的、各终端的目录也陆续才读到（Agent 一轮结束才报目录）：
+// 用户还没自己选过标签时，目录一读到就再对齐一次；选过之后不再替用户换。
+watch(hostId, () => {
+  pickedByUser = false;
+  autoAlignUntil = performance.now() + autoAlignWindow;
+});
+const treeKey = computed(() => [
+  syncedStatus.value?.binding.bindingId ?? "",
+  ...session.hostTerminals.value.map(item => `${item.terminalId}:${terminalTrees.value[item.terminalId]?.worktree?.path ?? ""}`),
+].join("|"));
+watch(treeKey, () => {
+  if (!pickedByUser && performance.now() < autoAlignUntil) alignToProject();
+}, { immediate: true });
 
 // 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
 watch(
@@ -452,7 +663,7 @@ function formatActivity(timestamp: number) {
   return minutes < 1440 ? `${Math.round(minutes / 60)} 小时前` : `${Math.round(minutes / 1440)} 天前`;
 }
 
-// tmux 终端先弹关闭菜单（断开 / 彻底结束）；普通终端与已结束终端直接关闭。
+// tmux 终端先弹关闭菜单（转入后台 / 结束远端会话）；普通终端与已结束终端直接关闭。
 function onCloseClick(terminal: HarnessRemoteTerminal, event: MouseEvent) {
   if (terminal.persistence !== "tmux" || terminal.status === "ended") {
     void closeTab(terminal.terminalId, "kill");
@@ -461,14 +672,30 @@ function onCloseClick(terminal: HarnessRemoteTerminal, event: MouseEvent) {
   openCloseMenu(event, { terminalId: terminal.terminalId });
 }
 
-// 后台会话的 × 只提供「彻底结束」，同样要二次确认。
+// 后台会话的 × 只提供「结束远端会话」，同样要二次确认。
 function onSessionCloseClick(sessionName: string, event: MouseEvent) {
   openCloseMenu(event, { sessionName });
 }
 
+// 菜单挂在 body 上按视口定位：贴着 × 所在标签的下方、右缘与标签对齐；再点同一个 × 收起。
 function openCloseMenu(event: MouseEvent, target: { terminalId?: string; sessionName?: string }) {
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  closeMenu.value = { ...target, top: rect.bottom + 4, left: Math.max(8, rect.right - 220), confirming: false };
+  const current = closeMenu.value;
+  if (current && current.terminalId === target.terminalId && current.sessionName === target.sessionName) {
+    closeMenu.value = null;
+    return;
+  }
+  const button = event.currentTarget as HTMLElement;
+  const rect = (button.closest(".tabItem") ?? button).getBoundingClientRect();
+  closeMenu.value = { ...target, top: rect.bottom + 4, right: Math.max(8, document.documentElement.clientWidth - rect.right), confirming: false };
+}
+
+// 标签条滚动、窗口改尺寸后锚点已变，直接收起；Esc 同样收起。
+function dismissCloseMenu() {
+  closeMenu.value = null;
+}
+
+function closeMenuOnEscape(event: KeyboardEvent) {
+  if (event.key === "Escape" && closeMenu.value) closeMenu.value = null;
 }
 
 function detachFromMenu() {
@@ -496,25 +723,28 @@ async function closeTab(terminalId: string, mode: "detach" | "kill") {
   void opener.loadSessions(true);
 }
 
-async function onFilesPicked(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const files = Array.from(input.files ?? []);
-  input.value = "";
-  const terminal = session.activeTerminal.value;
-  if (!files.length || !terminal) return;
-  const message = await uploadBlobFiles(terminal.terminalId, files);
-  if (message) toast.error(message);
-}
-
 function openForwardUrl(url: string) {
   void remote.openExternal(url).catch(error => toast.error(errorMessage(error, "打开链接失败")));
 }
 
+// 远端目标是回环地址时只显示端口。
+function forwardLabel(forward: HarnessRemoteForward) {
+  return isLoopback(forward.remoteHost) ? `:${forward.remotePort}` : `${forward.remoteHost}:${forward.remotePort}`;
+}
+
+function forwardTitle(forward: HarnessRemoteForward) {
+  return `在本机浏览器打开 ${forward.url}\n本机 127.0.0.1:${forward.localPort} → 远端 ${forward.remoteHost}:${forward.remotePort}\n${forward.connections} 个连接`;
+}
+
+const stoppingForward = ref("");
 async function closeForwardItem(forward: HarnessRemoteForward) {
+  stoppingForward.value = forward.forwardId;
   try {
     await session.stopForward(forward);
   } catch (error) {
-    toast.error(errorMessage(error, "关闭端口转发失败"));
+    toast.error(errorMessage(error, "停止端口转发失败"));
+  } finally {
+    stoppingForward.value = "";
   }
 }
 
@@ -548,12 +778,19 @@ function refreshOnFocus() {
 let stopFileDrop: (() => void) | undefined;
 onMounted(() => {
   document.addEventListener("pointerdown", closeMenuOutside);
+  document.addEventListener("keydown", closeMenuOnEscape);
+  window.addEventListener("resize", dismissCloseMenu);
   window.addEventListener("focus", refreshOnFocus);
   stopFileDrop = useFileDrop(session).start();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeMenuOutside);
+  document.removeEventListener("keydown", closeMenuOnEscape);
+  window.removeEventListener("resize", dismissCloseMenu);
   window.removeEventListener("focus", refreshOnFocus);
+  window.removeEventListener("pointermove", onTabDragMove);
+  window.removeEventListener("pointerup", endTabDrag);
+  window.removeEventListener("pointercancel", endTabDrag);
   stopFileDrop?.();
 });
 </script>
@@ -578,19 +815,28 @@ onBeforeUnmount(() => {
     min-width: 0;
   }
 
-  .hostSelect {
-    flex: 1;
+  .hostGroup,
+  .connectionGroup {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+  }
+
+  // 左组占满右组以外的宽度、内容靠左；栏窄时由选择框收缩，右组不动。
+  .hostGroup {
+    flex: 1 1 0;
     min-width: 0;
   }
 
-  .hostOptionName {
-    font-weight: 600;
+  .connectionGroup {
+    flex-shrink: 0;
   }
 
-  .hostOptionAddr {
-    margin-left: var(--uiSpace8);
-    color: var(--uiTextTertiary);
-    font-size: var(--uiFontCaption);
+  // 固定宽度（而非随主机名伸缩），切换主机时旁边的按钮不跳位。
+  .hostSelect {
+    flex: 0 1 168px;
+    width: 168px;
+    min-width: 72px;
   }
 
   .statusPill {
@@ -604,7 +850,17 @@ onBeforeUnmount(() => {
     background: var(--uiFillSubtle);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
+
+    .srOnly {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
 
     .statusDot {
       width: 6px;
@@ -783,6 +1039,27 @@ onBeforeUnmount(() => {
     border-radius: var(--uiRadiusSm);
     color: var(--uiTextSecondary);
 
+    // 带分支的标签放宽一些；挤不下时先缩标题，分支至少留几个字
+    &.withTree {
+      max-width: 224px;
+    }
+    -webkit-user-select: none;
+    user-select: none;
+    // 松手时从指针位置滑回槽位；拖动中不加过渡，紧跟指针。
+    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.dragging {
+      position: relative;
+      z-index: 1;
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+      transition: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+
     &:hover {
       background: var(--uiFillSubtle);
     }
@@ -856,6 +1133,7 @@ onBeforeUnmount(() => {
 
     .tabTitle {
       overflow: hidden;
+      min-width: 28px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -875,16 +1153,28 @@ onBeforeUnmount(() => {
         color: var(--uiBrandText);
       }
 
+      // 所在工作树的分支：在当前工程同步的工作树里的用次要字色，在别处的（away）再淡一级
       &.tree {
         display: inline-flex;
-        overflow: hidden;
         align-items: center;
         gap: 2px;
-        max-width: 120px;
         color: var(--uiTextSecondary);
         font-family: var(--uiFontMono);
-        text-overflow: ellipsis;
         white-space: nowrap;
+
+        &.away {
+          color: var(--uiTextTertiary);
+        }
+
+        .treeLabel {
+          overflow: hidden;
+          max-width: 80px;
+          text-overflow: ellipsis;
+        }
+
+        svg {
+          flex-shrink: 0;
+        }
       }
     }
 
@@ -913,48 +1203,97 @@ onBeforeUnmount(() => {
     }
   }
 
-  .hiddenInput {
-    display: none;
-  }
-
+  // 转发条：与标签同一套小标签形制，图标与标签内文字和下方同步条对齐；窄栏换行时各行仍从图标右侧起排。
   .forwardBar {
     display: flex;
     flex-shrink: 0;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace4) var(--uiSpace8);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
+    align-items: flex-start;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    padding-left: var(--uiSpace8);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
+    font-variant-numeric: tabular-nums;
 
-    .forwardItem {
+    .forwardIcon {
+      flex-shrink: 0;
+      height: 22px;
+      color: var(--uiTextTertiary);
+    }
+
+    .forwardList {
       display: flex;
-      align-items: center;
-      gap: var(--uiSpace6);
-      min-width: 0;
-    }
-
-    .forwardText {
       flex: 1;
+      flex-wrap: wrap;
+      gap: var(--uiSpace4);
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
-    .forwardButton {
-      height: 20px;
-      padding: 0 var(--uiSpace6);
-      border: 0;
+    .forwardChip {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
       border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiBrandText);
-      font: inherit;
-      cursor: pointer;
+      background: var(--uiFillSubtle);
 
       &:hover {
         background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+
+        .forwardGo {
+          color: var(--uiTextSecondary);
+        }
+      }
+    }
+
+    .forwardOpen,
+    .forwardStop {
+      display: inline-flex;
+      align-items: center;
+      height: 100%;
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
+    }
+
+    .forwardOpen {
+      gap: var(--uiSpace4);
+      padding: 0 var(--uiSpace2) 0 var(--uiSpace6);
+    }
+
+    .forwardDot {
+      width: 6px;
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiSuccessIcon);
+    }
+
+    .forwardLocal,
+    .forwardGo {
+      color: var(--uiTextTertiary);
+    }
+
+    .forwardStop {
+      justify-content: center;
+      width: 20px;
+      color: var(--uiTextTertiary);
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:disabled {
+        color: var(--uiTextDisabled);
+        cursor: default;
       }
     }
   }
@@ -971,17 +1310,18 @@ onBeforeUnmount(() => {
       display: flex;
       flex-direction: column;
       gap: var(--uiSpace2);
-      min-width: 220px;
-      max-width: 300px;
+      width: max-content;
+      min-width: 120px;
       padding: var(--uiSpace4);
-      border-radius: var(--uiRadiusMd);
+      border-radius: 12px;
       background: var(--uiBgElevated);
       box-shadow: var(--uiShadowFloat);
     }
 
     .menuItem {
       height: 28px;
-      padding: 0 var(--uiMenuItemPaddingX);
+      padding: 0 var(--uiSpace10);
+      white-space: nowrap;
       border: 0;
       border-radius: var(--uiRadiusSm);
       background: transparent;
@@ -1000,22 +1340,73 @@ onBeforeUnmount(() => {
   }
 }
 
-// 关闭菜单经 Teleport 挂在 body 下，样式不能嵌在 .remotePanel 里。
+// 主机下拉的选项同样经 Teleport 挂在 body 下：主机名、地址，右侧编辑按钮常驻弱化、悬停该行时转实。
+.hostSelectPopper .hostOption {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-width: 0;
+
+  .hostOptionText {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hostOptionName {
+    font-weight: 600;
+  }
+
+  .hostOptionAddr {
+    margin-left: var(--uiSpace8);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    font-weight: 400;
+  }
+
+  .hostOptionEdit {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-right: calc(-1 * var(--uiSpace4));
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextDisabled);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+  }
+}
+
+.hostSelectPopper .isHighlighted .hostOptionEdit {
+  color: var(--uiTextSecondary);
+}
+
+// 关闭菜单经 Teleport 挂在 body 下，样式不能嵌在 .remotePanel 里；宽度随文字，圆角与内边距同心（12 − 4 = 8）。
 .closePopover {
   position: fixed;
   z-index: var(--uiZPopover);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
-  width: 220px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   padding: var(--uiSpace4);
-  border-radius: var(--uiRadiusMd);
+  border-radius: 12px;
   background: var(--uiBgElevated);
   box-shadow: var(--uiShadowFloat);
 
   .menuItem {
     height: 28px;
-    padding: 0 var(--uiMenuItemPaddingX);
+    padding: 0 var(--uiSpace10);
     border: 0;
     border-radius: var(--uiRadiusSm);
     background: transparent;
@@ -1023,6 +1414,7 @@ onBeforeUnmount(() => {
     font: inherit;
     font-size: var(--uiFontBodySm);
     text-align: left;
+    white-space: nowrap;
     cursor: pointer;
 
     &.danger {
