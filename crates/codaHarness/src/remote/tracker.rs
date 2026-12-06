@@ -50,6 +50,9 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
         let Some(hub) = hub.upgrade() else { break };
         retry = step(&hub, &term).await;
     }
+    if let Some(hub) = hub.upgrade() {
+        hub.noteTerminalGone(&term);
+    }
 }
 
 /// 去抖：等到画面静止一小段时间；持续重绘则最多等 [`debounceMax`]。
@@ -90,8 +93,18 @@ fn observeNow(term: &Terminal) -> (bool, u64) {
 }
 
 /// 一次判定；返回被节流的进程探测应再试的时间。
-async fn step(hub: &RemoteHub, term: &Terminal) -> Option<Duration> {
+async fn step(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Option<Duration> {
+    let before = term.agentView().state;
     let (recognized, frameSeq) = observeNow(term);
+    if before == AgentState::Working && term.agentView().state == AgentState::Idle {
+        // 适配器 `working → idle`：远端可能刚写完文件，立即检查一次同步（设计 §6.5 第 3 步）
+        hub.nudgeSync(term.hostId());
+    }
+    let now = term.agentView().state;
+    if before != now && (before == AgentState::Working || now == AgentState::Working) {
+        // 进入或离开 `working`：实时双向绑定据此提示「把写者交回远端」（设计 §6.2）
+        hub.noteTerminalWorking(term, now == AgentState::Working);
+    }
     let adapter = term.agentView().adapter;
     if !(adapter == Adapter::Generic || !recognized || term.ctx().isManual()) || term.status() != TerminalStatus::Running {
         return None;

@@ -6,6 +6,8 @@ import type {
   HarnessRemoteForward,
   HarnessRemoteForwardList,
   HarnessRemoteForwardRequest,
+  HarnessRemoteHelperConsentRequest,
+  HarnessRemoteHelperStatus,
   HarnessRemoteHistory,
   HarnessRemoteHost,
   HarnessRemoteHostInput,
@@ -38,6 +40,8 @@ export const connectHost = (hostId: string, body: HarnessRemoteConnectRequest) =
 export const verifyHost = (hostId: string) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, { verify: true } satisfies HarnessRemoteConnectRequest);
 export const probeHost = (hostId: string) => bridge().request<HarnessRemoteProbe>("GET", `/hosts/${hostId}/probe`);
 export const getFootprint = (hostId: string) => bridge().request<HarnessRemoteFootprint>("GET", `/hosts/${hostId}/footprint`);
+export const getHelper = (hostId: string) => bridge().request<HarnessRemoteHelperStatus>("GET", `/hosts/${hostId}/helper`);
+export const setHelperConsent = (hostId: string, consent: HarnessRemoteHelperConsentRequest["consent"]) => bridge().request<HarnessRemoteHelperStatus>("POST", `/hosts/${hostId}/helper`, { consent } satisfies HarnessRemoteHelperConsentRequest);
 export const clearFootprint = (hostId: string, killSessions: boolean) => bridge().request<HarnessRemoteFootprint>("DELETE", `/hosts/${hostId}/footprint${killSessions ? "?sessions=kill" : ""}`);
 export const listForwards = (hostId: string) => bridge().request<HarnessRemoteForwardList>("GET", `/hosts/${hostId}/forwards`);
 export const openForward = (hostId: string, body: HarnessRemoteForwardRequest) => bridge().request<HarnessRemoteForward>("POST", `/hosts/${hostId}/forwards`, body);

@@ -38,32 +38,75 @@ impl RemoteHub {
         Ok(())
     }
 
-    /// `aliases` 缺省时只返回预览；给出时导入所选条目（被引用的跳板先导入，单跳 `ProxyJump` 映射为 `jumpHostId`）。
+    /// `aliases` 缺省时只返回预览；给出时导入所选条目（`ProxyJump a,b` 映射为目标→b→a 的跳板链，链上未导入的别名按连接顺序先导入）。
     pub async fn importHosts(&self, request: ImportRequest) -> Result<ImportPreview, RemoteError> {
         let mut failures = Vec::new();
         if let Some(aliases) = &request.aliases {
             let preview = self.sshConfigPreview().await?;
-            let mut known: HashMap<String, String> = self.hosts.records().await?.into_iter().map(|r| (r.alias.to_ascii_lowercase(), r.hostId)).collect();
+            let mut known: HashMap<String, (String, Option<String>)> = self.hosts.records().await?.into_iter().map(|r| (r.alias.to_ascii_lowercase(), (r.hostId, r.jumpHostId))).collect();
             for mut item in sshConfig::importOrder(&preview, aliases) {
                 let alias = item.input.alias.clone();
-                if let Some(jump) = &item.jumpAlias {
-                    match known.get(&jump.to_ascii_lowercase()) {
-                        Some(id) => item.input.jumpHostId = Some(id.clone()),
-                        None => failures.push(format!("别名 {alias} 的 ProxyJump {jump} 未能映射为跳板，已按直连导入")),
-                    }
+                if known.contains_key(&alias.to_ascii_lowercase()) {
+                    continue;
                 }
-                match self.hosts.create(item.input).await {
-                    Ok(view) => {
-                        known.insert(alias.to_ascii_lowercase(), view.hostId);
-                    }
-                    Err(e) if e.status < 500 => failures.push(format!("别名 {alias} 未导入：{}", e.message)),
-                    Err(e) => return Err(e),
-                }
+                item.input.jumpHostId = self.importJumpChain(&preview, &item, &mut known, &mut failures).await?;
+                self.importOne(item.input, &mut known, &mut failures).await?;
             }
         }
         let mut preview = self.sshConfigPreview().await?;
         preview.unsupported.extend(failures);
         Ok(preview)
+    }
+
+    async fn importOne(&self, input: HostInput, known: &mut HashMap<String, (String, Option<String>)>, failures: &mut Vec<String>) -> Result<Option<String>, RemoteError> {
+        let alias = input.alias.clone();
+        let jump = input.jumpHostId.clone();
+        match self.hosts.create(input).await {
+            Ok(view) => {
+                known.insert(alias.to_ascii_lowercase(), (view.hostId.clone(), jump));
+                Ok(Some(view.hostId))
+            }
+            Err(e) if e.status < 500 => {
+                failures.push(format!("别名 {alias} 未导入：{}", e.message));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 按连接顺序补齐 `ProxyJump` 链上的各跳并返回最近一跳的 hostId；链无法映射、或已有别名的跳板与链要求不符时记入 `failures` 并返回 `None`（目标按直连导入）。
+    async fn importJumpChain(&self, preview: &ImportPreview, item: &sshConfig::ImportItem, known: &mut HashMap<String, (String, Option<String>)>, failures: &mut Vec<String>) -> Result<Option<String>, RemoteError> {
+        let (alias, Some(raw)) = (&item.input.alias, &item.proxyJump) else { return Ok(None) };
+        let Some(hops) = &item.hopAliases else {
+            failures.push(format!("别名 {alias} 的 ProxyJump {raw} 未能映射为跳板链（须全部是 SSH 配置里的别名，且不超过 {} 跳），已按直连导入", super::hosts::maxJumpHops));
+            return Ok(None);
+        };
+        let mut prev: Option<String> = None;
+        for hop in hops {
+            let existing = known.get(&hop.to_ascii_lowercase()).cloned();
+            let id = match existing {
+                Some((id, jump)) if jump == prev => id,
+                Some(_) => {
+                    failures.push(format!("别名 {alias} 的 ProxyJump {raw} 与已导入的跳板 {hop} 现有的跳板设置不一致，未改写，已按直连导入"));
+                    return Ok(None);
+                }
+                None => match self.importHop(preview, hop, prev.clone(), known, failures).await? {
+                    Some(id) => id,
+                    None => {
+                        failures.push(format!("别名 {alias} 的 ProxyJump {raw} 中的 {hop} 未能导入，已按直连导入"));
+                        return Ok(None);
+                    }
+                },
+            };
+            prev = Some(id);
+        }
+        Ok(prev)
+    }
+
+    async fn importHop(&self, preview: &ImportPreview, hop: &str, prev: Option<String>, known: &mut HashMap<String, (String, Option<String>)>, failures: &mut Vec<String>) -> Result<Option<String>, RemoteError> {
+        let Some(mut item) = sshConfig::importItem(preview, hop) else { return Ok(None) };
+        item.input.jumpHostId = prev;
+        self.importOne(item.input, known, failures).await
     }
 
     async fn sshConfigPreview(&self) -> Result<ImportPreview, RemoteError> {

@@ -141,6 +141,20 @@ async function prepareModuleBundle(kind: "workbench" | "harness" | "science", la
 const workbenchFiles = isStandalone ? [] : await prepareModuleBundle("workbench", "工作台", "packWorkbench.ts");
 const harnessFiles = isStandalone ? [] : await prepareModuleBundle("harness", "Harness", "packHarness.ts");
 const scienceFiles = isStandalone ? [] : await prepareModuleBundle("science", "Science", "packScience.ts");
+// 可选远端助手（H2b）：两个 musl 静态二进制与一份签名声明，与模块包同样按需下载，随同版本发布。
+async function prepareHarnessAgent() {
+  const name = `harnessAgent-${version}`;
+  const dir = join(preview ?? staging, "harnessAgent");
+  const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [`${name}-linuxX64`, `${name}-linuxArm64`, `${name}.sig.json`].map(file => join(dir, file));
+  if (files.length) {
+    await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packHarnessAgent.ts")} ${dir}`
+      .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
+  } else {
+    console.log(`线上已有 ${name}，本次不重新上传远端助手。`);
+  }
+  return files;
+}
+const harnessAgentFiles = isStandalone ? [] : await prepareHarnessAgent();
 
 const cliArchives = platforms.flatMap(platform => platform.cliArchive ? [join(platform.dir, platform.cliArchive)] : []);
 const cliOutDir = join(preview ?? staging, "cli");
@@ -180,7 +194,7 @@ writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).jo
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
 const isManifest = (path: string) => path.endsWith("-tauri-update.json");
 const isSignature = (path: string) => path.endsWith("-tauri-update.sig.json");
-const moduleFiles = [...workbenchFiles, ...harnessFiles, ...scienceFiles];
+const moduleFiles = [...workbenchFiles, ...harnessFiles, ...scienceFiles, ...harnessAgentFiles];
 const beforeManifest = [
   ...all.filter(path => !isManifest(path) && !isSignature(path)),
   ...moduleFiles.filter(path => !path.endsWith(".sig.json")),

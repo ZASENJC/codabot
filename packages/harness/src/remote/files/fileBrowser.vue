@@ -96,6 +96,7 @@
         <button v-if="menuSingle?.kind === 'dir' || menuSingle?.kind === 'symlink'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => openEntry(menuSingle!))">打开</button>
         <button type="button" role="menuitem" class="menuItem" @click="runMenu(downloadSelected)">下载到…</button>
         <button v-if="menuSingle?.kind === 'dir'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(joinRemote(path, menuSingle!.name)))">同步此目录到本地工作区</button>
+        <button v-if="menuSingle?.kind === 'dir'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => reviewGit(joinRemote(path, menuSingle!.name)))">审阅 Git 改动</button>
         <button v-if="menuSingle" type="button" role="menuitem" class="menuItem" @click="runMenu(copyPath)">复制路径</button>
         <button type="button" role="menuitem" class="menuItem danger" @click="runMenu(askDelete)">删除{{ selection.length > 1 ? `（${selection.length} 项）` : "" }}</button>
       </template>
@@ -103,6 +104,7 @@
         <button type="button" role="menuitem" class="menuItem" @click="runMenu(startCreate)">新建文件夹</button>
         <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => load(path))">刷新</button>
         <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(path))">同步当前目录到本地工作区</button>
+        <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => reviewGit(path))">审阅 Git 改动</button>
       </template>
     </div>
 
@@ -135,6 +137,7 @@ import { harnessRemoteFileListMax, type HarnessRemoteFileEntry, type HarnessRemo
 import { useHost, type WorkspacePickerHandle } from "../../host";
 import { errorCode, errorMessage } from "../remoteApi";
 import { useRemoteSession } from "../remoteSession";
+import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
 import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
@@ -418,7 +421,7 @@ async function confirmDelete() {
 // ---- 右键菜单与同步入口 ----
 const menu = ref<{ x: number; y: number; entry?: HarnessRemoteFileEntry } | null>(null);
 const menuSingle = computed(() => (selection.value.length === 1 ? selectedEntries.value[0] : undefined));
-const menuStyle = computed(() => ({ left: `${Math.min(menu.value?.x ?? 0, window.innerWidth - 220)}px`, top: `${Math.min(menu.value?.y ?? 0, window.innerHeight - 190)}px` }));
+const menuStyle = computed(() => ({ left: `${Math.min(menu.value?.x ?? 0, window.innerWidth - 220)}px`, top: `${Math.min(menu.value?.y ?? 0, window.innerHeight - 230)}px` }));
 
 function openMenu(entry: HarnessRemoteFileEntry | undefined, event: MouseEvent) {
   if (!connected.value) return;
@@ -440,6 +443,10 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 
 function syncDir(remotePath: string) {
   if (!requestSyncDialog({ hostId: hostId.value, remotePath })) toast.info("同步到本地工作区的功能暂未开放");
+}
+
+function reviewGit(remotePath: string) {
+  if (!requestGitReview({ hostId: hostId.value, path: remotePath })) toast.info("Git 审阅界面尚未就绪");
 }
 
 async function copyPath() {

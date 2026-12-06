@@ -12,8 +12,10 @@ mod auth;
 mod claudeTui;
 mod codexTui;
 mod connection;
+mod execStream;
 mod forwards;
 mod hosts;
+mod helper;
 mod hubAgent;
 mod browseOps;
 mod browseXfer;
@@ -40,7 +42,11 @@ mod sftp;
 mod sshConfig;
 mod stageCache;
 pub mod stream;
+pub mod gitApi;
+mod gitReview;
 pub mod syncApi;
+pub mod syncTools;
+mod sync;
 mod sweep;
 pub mod terminal;
 mod tmux;
@@ -48,6 +54,8 @@ mod tracker;
 mod transcript;
 mod transport;
 mod uploads;
+
+pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,12 +116,15 @@ pub struct RemoteHub {
     pub(crate) files: uploads::FilesState,
     pub(crate) forwards: forwards::ForwardRegistry,
     pub(crate) borrows: hubAgent::BorrowBook,
+    pub(crate) sync: sync::SyncHub,
+    pub(crate) helper: helper::HelperHub,
 }
 
 impl RemoteHub {
     /// `harnessDir` 为 `<data>/harness/`（与模块包共用目录，只放本模块自有文件，见设计 §3.1）。
     pub fn new(harnessDir: PathBuf, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
         let streams = Arc::new(stream::StreamRegistry::new());
+        let syncHub = sync::SyncHub::new(&harnessDir);
         let hub = Arc::new(Self {
             hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
             connections: connection::ConnectionPool::new(secrets, streams.clone()),
@@ -122,13 +133,17 @@ impl RemoteHub {
             files: uploads::FilesState::new(),
             forwards: forwards::ForwardRegistry::new(),
             borrows: hubAgent::BorrowBook::default(),
+            sync: syncHub,
+            helper: helper::HelperHub::default(),
         });
+        hub.startSync();
         housekeeping::start(&hub);
         hub
     }
 
     /// 应用退出时优雅关闭全部终端与 SSH 连接。
     pub async fn shutdown(&self) {
+        self.shutdownSync();
         self.terminals.shutdown().await;
         self.connections.shutdown().await;
     }

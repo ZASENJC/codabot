@@ -343,6 +343,16 @@ impl Control {
         }
     }
 
+    /// 信任门取中枢：已创建则直接用；未创建时仅当模块启用且磁盘上有同步绑定才创建（让持久化的待审项恢复），否则为 `None`。
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
+        if let Some(hub) = self.harnessRemote.get() {
+            return Some(hub.clone());
+        }
+        let hasBindings = self.data.join("harness/syncBindings/index.json").is_file();
+        (hasBindings && workbench::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
+    }
+
     #[cfg(feature = "harness")]
     pub(crate) fn harnessHub(&self) -> Arc<coda_harness::remote::RemoteHub> {
         self.harnessRemote

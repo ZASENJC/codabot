@@ -34,8 +34,16 @@ const localSources: &[&str] = &[
     "assetOperator",
 ];
 
+/// 结果里只有含远端文件名时才带污点的同步工具（结果详情 `untrusted` 为 true 时）。
+const conditionalTaintSources: &[&str] = &["vpsSyncStatus", "vpsSyncHandoff"];
+
 pub(super) fn isTaintSource(name: &str) -> bool {
     taintSources.contains(&name)
+}
+
+/// 同步工具的结果带远端可控的文件名（待审或冲突列表非空）时视为污点来源。
+pub(super) fn taintedByResult(name: &str, result: &KernelToolResult) -> bool {
+    conditionalTaintSources.contains(&name) && result.details.0.get("untrusted") == Some(&Value::Bool(true))
 }
 
 pub(super) fn isLocalSource(name: &str) -> bool {

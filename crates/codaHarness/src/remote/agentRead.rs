@@ -110,6 +110,7 @@ impl RemoteHub {
         let startOffset = self.waitBaseline(&term).await;
         let mut wait = Waiter { term: &term, lease: lease.as_ref(), kind: request.waitFor, pattern, idleSince: None };
         let reason = wait.run(Instant::now() + timeout).await;
+        self.nudgeSync(term.hostId());
         self.waitResult(&term, reason, startOffset).await
     }
 
@@ -157,7 +158,9 @@ impl RemoteHub {
         let timeout = Duration::from_millis(request.timeoutMs.unwrap_or(execDefaultMs).clamp(1, execMaxMs));
         let options = ExecOptions { timeout, maxOutput: execOutputMax, stdin: None };
         let command = format!("/bin/sh -c {}", shellQuote(&script));
-        match self.connections.exec(&request.hostId, &command, options).await {
+        let finished = self.connections.exec(&request.hostId, &command, options).await;
+        self.nudgeSync(&request.hostId);
+        match finished {
             Ok(out) => Ok(ExecResult { stdout: out.stdoutText(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), exitCode: out.exitStatus, truncated: out.truncated, timedOut: false }),
             Err(e) if e.status == 504 => Ok(ExecResult { stdout: String::new(), stderr: String::new(), exitCode: None, truncated: false, timedOut: true }),
             Err(e) => Err(e),

@@ -65,3 +65,38 @@ pub(super) fn sweepStages(root: &Path) {
         }
     }
 }
+
+/// 单次原生拖拽允许的最大条目数。
+pub(super) const dragPathsMax: usize = 256;
+
+fn dragRejected() -> RemoteError {
+    RemoteError::new(400, Some("PATH_INVALID"), "只能拖出拖拽暂存目录内的文件")
+}
+
+/// 校验并规范化原生拖拽路径：必须是某个合法暂存目录 `<root>/<32 位十六进制>/` 的直接子项。
+/// 先逐条拒绝符号链接，再规范化（解析符号链接与 `..`），最后要求规范路径的父目录名合法且其上一级正是规范化后的缓存根。
+pub(super) fn validateDragPaths(root: &Path, paths: &[String]) -> Result<Vec<PathBuf>, RemoteError> {
+    if paths.is_empty() || paths.len() > dragPathsMax {
+        return Err(dragRejected());
+    }
+    let canonicalRoot = std::fs::canonicalize(root).map_err(|_| dragRejected())?;
+    paths.iter().map(|raw| validateDragPath(&canonicalRoot, raw)).collect()
+}
+
+fn validateDragPath(canonicalRoot: &Path, raw: &str) -> Result<PathBuf, RemoteError> {
+    let path = Path::new(raw);
+    if raw.contains('\0') || !path.is_absolute() {
+        return Err(dragRejected());
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|_| dragRejected())?;
+    if meta.file_type().is_symlink() {
+        return Err(dragRejected());
+    }
+    let real = std::fs::canonicalize(path).map_err(|_| dragRejected())?;
+    let stageDir = real.parent().ok_or_else(dragRejected)?;
+    let stageName = stageDir.file_name().and_then(|name| name.to_str()).ok_or_else(dragRejected)?;
+    if !validStageId(stageName) || stageDir.parent() != Some(canonicalRoot) {
+        return Err(dragRejected());
+    }
+    Ok(real)
+}

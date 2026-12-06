@@ -16,7 +16,7 @@
 
 - 工程与作用域：`workspace`（当前工程与最近工程列表，打开或新增本地项目文件夹）、`agentScopeKey`。
 - 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`appMode`、`useMenuCommand`、`exitHarness`。
-- 远程 VPS 桥（v3 新增）：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及预留给 H2a 的可选 `onFileDrop`、`startFileDrag`。`harnessHostVersion` 因此升至 `3`（与 `crates/codaHarness` 的 `expectedHostVersion` 同步）。
+- 远程 VPS 桥（v3 新增）：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（H2a 起由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。`harnessHostVersion` 因此升至 `3`（与 `crates/codaHarness` 的 `expectedHostVersion` 同步）。
 - 提示与宿主界面组件：`toast`、`components`（`agent`、`settings`、`workspacePicker`、`actionButton`、`modalDialog`、`selectBox`、`selectOption`、`memoryPanel`、可选 `harnessMark`）。打开工程后顶栏支持切换右侧无底板工程记忆竖栏（窄屏回落弹窗），维护工作区 `.memory/MEMORY.md`（Git 仓库默认写入 `$GIT_DIR/info/exclude` 不追踪）并与 Coda Bot 双向跨会话/跨工作区共享检索。
 
 宿主实现在 `apps/desktop/web/src/lib/harness.ts`：`loadHarness()` 动态导入本包并安装宿主；Work 工作区内的 Harness 覆盖层由宿主通过 `WorkbenchHost.embeddedHarness` 转接渲染本包页面（`embedded: true`），两个模块包互不导入。
@@ -30,8 +30,14 @@
 - `remotePanel.vue`：主机选择与连接状态、终端标签页、新建终端（Shell / Claude Code / Codex）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（`~/.ssh/config` 导入预览）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
 - `terminalView.vue`、`terminalGuards.ts`、`terminalInput.ts`：xterm.js 终端（Unicode 11、WebGL 可回退），按 `term.snapshot` / `term.output` 的 `seq` 还原画面并在缺口时重订阅；吞掉光标位置、设备属性等回读查询与 OSC 52，由后端 `PtyHub` 作为唯一应答者；输入按终端单飞队列合并发送，附单调 `inputSeq` 与来源（`key` / `paste` / `mouse` / `focus`）；链接只允许 http(s) 并经宿主 `openExternal` 打开。
 
+- 远端文件与镜像同步（H2a / H2b）：
+  - `files/`：「远端文件」标签（`fileBrowser.vue` 等：主机选择、面包屑、预览、拖入上传、`fileDragOut.ts` 拖出暂存后调用宿主 `startFileDrag`、「下载到…」与传输进度），目录右键「同步此目录到本地工作区」经 `syncEntry.ts` 的 `requestSyncDialog` / `onSyncDialogRequest` 打开同步对话框。
+  - `sync/`：同步对话框与设置（`syncDialog.vue`、`syncSettings.vue`，含「单向镜像 / 实时双向」选项与说明）、状态条（`syncStatusBar.vue`：状态点、「本机写 / 远端写」写者标签与「切换写者」按钮、越权写徽标与样本、「审阅远端改动」入口）、详情面板（`syncDetail.vue`：计数、传输进度、「自动合并 N」行，悬停列最近 5 条）、提醒卡（`syncAlerts.vue`：熔断、本机熔断、冲突、待审、「把写者交回远端？」提示）、`diffView.vue`、过滤与构建预设编辑器；顶栏工程切换器同样显示写者端。
+  - `helperCard.vue`：可选远端助手的主机级同意卡（用途、体积、存放位置、随会话退出且不常驻，「允许」或「不使用」按主机保存）。
+  - `git/`：远端 Git 改动只读审阅窗口（`gitReview.vue`：按暂存 / 未暂存 / 未跟踪分组、差异按纯文本着色并提示截断与二进制、可刷新），入口为文件栏目录右键与空白处的「审阅 Git 改动」及同步状态条。
+  - `jumpPath.ts` 与 `hostDialog.vue`：多跳 `ProxyJump` 的路径显示（「连接路径：经 A → B → 本主机」，主机下拉与状态提示同样展示）与只列不会成环、不超过 4 跳的跳板候选。
 - 预览开关：远程入口在 H1a-1 实机验收（macOS arm64 / Windows x64）完成前默认隐藏，开发者可在开发者工具执行 `localStorage.setItem("codaHarnessRemotePreview", "1")` 后重新打开 Harness 页面启用（见 `remoteSession.ts`）；验收通过后将删除该开关，入口随之正式开放。
-- 宿主契约版本为 `harnessHostVersion = 3`（通用 `remote` 桥）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a 的文件栏与镜像同步请求复用同一 `request` / `stream` 桥，不再升版本；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用，同样不升版本。
+- 宿主契约版本为 `harnessHostVersion = 3`（通用 `remote` 桥）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a / H2b / H3 的文件栏、镜像同步、远端助手同意与 Git 审阅请求复用同一 `request` / `stream` 桥，不再升版本（`onFileDrop` 与 `startFileDrag` 为可选成员，宿主缺省时对应能力自动关闭）；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用，同样不升版本。
 
 ## 构建与签名包
 
@@ -47,6 +53,6 @@
 ## 相关规范
 
 - [产品系列与模块架构](../../docs/productFamily.md)
-- [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3；H1a-1、H1a-2、H1b 已合入）](../../docs/harnessRemoteDesign.md)
+- [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3；H1a-1 至 H3 已合入）](../../docs/harnessRemoteDesign.md)
 - [仓库模块边界](../../AGENTS.md#模块边界)
 - [Work 工作台说明](../workbench/readme.md)

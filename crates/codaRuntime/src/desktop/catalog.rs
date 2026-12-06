@@ -921,6 +921,8 @@ async fn assemble(
         )
     };
     filterAllowed(&mut snapshot, allowedTools.as_deref());
+    #[cfg(feature = "harness")]
+    let syncHost = input.host.clone();
     let live = Arc::new(Live::new(
         probe,
         run,
@@ -953,6 +955,10 @@ async fn assemble(
         profile: input.profile,
     }));
     live.approval.set(Arc::downgrade(&approval)).ok();
+    #[cfg(feature = "harness")]
+    if let Some(host) = syncHost {
+        live.syncGate.set(crate::builtinTools::syncGateFor(host)).ok();
+    }
     Ok(OpenedCatalog {
         descriptors: tools.descriptors(),
         tools,

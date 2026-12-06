@@ -921,3 +921,123 @@ impl Leases {
         assertWriteByDir(&self.dir, &self.canonPath, &self.id, Some(&self.client))
     }
 }
+
+// ---- 跨 App 同步绑定锁（Harness 工作树镜像同步，见 docs/harnessRemoteDesign.md §3.1） ----
+
+/// 绑定锁持有者信息文件的最大字节数。
+const maxBindingInfoBytes: u64 = 4096;
+
+/// 同步绑定锁的持有句柄：丢弃（含进程退出、崩溃）即释放，锁文件由操作系统自动回收。
+pub struct SyncBindingLock {
+    _file: StdFile,
+    infoPath: std::path::PathBuf,
+}
+
+impl Drop for SyncBindingLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.infoPath);
+    }
+}
+
+#[derive(Debug)]
+pub enum SyncBindingLockError {
+    /// 已被另一个绑定持有；`holder` 为持有方的 App 名（读不到时为空）。
+    Held { holder: Option<String> },
+    /// 目录不可用或锁位置不可写。
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BindingLockInfo {
+    appName: String,
+    pid: u32,
+}
+
+/// 所有产品共用的用户级锁目录：位于各产品数据目录之外，绝不进入项目目录。
+/// Linux：`$XDG_STATE_HOME/coda-shared/syncBindingLocks`（缺省 `~/.local/state/…`）；
+/// macOS：`~/Library/Application Support/coda-shared/syncBindingLocks`；
+/// Windows：`%LOCALAPPDATA%\coda-shared\syncBindingLocks`。
+pub fn syncBindingLockRoot() -> Option<std::path::PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    #[cfg(windows)]
+    let base = env("LOCALAPPDATA").or_else(|| env("USERPROFILE").map(|p| p.join("AppData").join("Local")));
+    #[cfg(target_os = "macos")]
+    let base = env("HOME").map(|p| p.join("Library").join("Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = env("XDG_STATE_HOME").filter(|p| p.is_absolute()).or_else(|| env("HOME").map(|p| p.join(".local").join("state")));
+    base.map(|p| p.join("coda-shared").join("syncBindingLocks"))
+}
+
+/// 以本地目录身份（`DirectoryId`，取不到时退回规范化路径）为键的锁文件名。
+fn bindingLockKey(directory: &Path) -> Result<String, StorageError> {
+    use ring::digest::{SHA256, digest};
+    let abs = absolute(directory)?;
+    let canon = crate::path::canonicalizePath(abs)?;
+    let dir = Dir::open_ambient_dir(&canon, ambient_authority())?;
+    let id = directoryId(&dir)?;
+    let material = if id == (0, 0) {
+        format!("path\0{}", canon.to_string_lossy().to_lowercase())
+    } else {
+        format!("id\0{}\0{}", id.0, id.1)
+    };
+    let hash = digest(&SHA256, material.as_bytes());
+    Ok(hash.as_ref().iter().take(16).map(|b| format!("{b:02x}")).collect())
+}
+
+fn readBindingHolder(infoPath: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    StdFile::open(infoPath).ok()?.take(maxBindingInfoBytes).read_to_end(&mut bytes).ok()?;
+    let info: BindingLockInfo = serde_json::from_slice(&bytes).ok()?;
+    (validLabel(&info.appName) && !info.appName.is_empty()).then_some(info.appName)
+}
+
+fn openBindingLockFile(path: &Path) -> io::Result<StdFile> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn prepareBindingLockRoot(root: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(root)
+    }
+}
+
+/// 取得某本地目录的同步绑定锁；被其他绑定（含其他 Coda App）持有时返回 [`SyncBindingLockError::Held`]。
+pub fn acquireSyncBindingLock(directory: &Path) -> Result<SyncBindingLock, SyncBindingLockError> {
+    let root = syncBindingLockRoot().ok_or(SyncBindingLockError::Unavailable)?;
+    let key = bindingLockKey(directory).map_err(|_| SyncBindingLockError::Unavailable)?;
+    prepareBindingLockRoot(&root).map_err(|_| SyncBindingLockError::Unavailable)?;
+    let infoPath = root.join(format!("{key}.json"));
+    let file = openBindingLockFile(&root.join(format!("{key}.lock"))).map_err(|_| SyncBindingLockError::Unavailable)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(SyncBindingLockError::Held { holder: readBindingHolder(&infoPath) }),
+        Err(std::fs::TryLockError::Error(_)) => return Err(SyncBindingLockError::Unavailable),
+    }
+    let info = BindingLockInfo { appName: appName(), pid: std::process::id() };
+    if let Ok(bytes) = serde_json::to_vec(&info) {
+        let _ = std::fs::write(&infoPath, bytes);
+    }
+    Ok(SyncBindingLock { _file: file, infoPath })
+}
+
+/// 只探测不持有：目录是否正被他处的同步绑定占用，返回持有方 App 名（读不到时为 `Some("")`）。
+pub fn probeSyncBindingLock(directory: &Path) -> Option<String> {
+    match acquireSyncBindingLock(directory) {
+        Err(SyncBindingLockError::Held { holder }) => Some(holder.unwrap_or_default()),
+        _ => None,
+    }
+}

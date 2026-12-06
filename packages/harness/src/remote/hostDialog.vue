@@ -65,11 +65,12 @@
         <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
       </label>
       <div class="fieldRow">
-        <span class="fieldLabel">跳板机（可选，单跳）</span>
+        <span class="fieldLabel">跳板机（可选，最多 4 跳）</span>
         <selectBox v-model="form.jumpHostId" size="small" ariaLabel="跳板机">
           <selectOption label="直连" value="" />
           <selectOption v-for="item in jumpCandidates" :key="item.hostId" :label="item.alias" :value="item.hostId" />
         </selectBox>
+        <span v-if="jumpPath" class="fieldHint">连接路径：{{ jumpPath }} → {{ form.alias || "本主机" }}</span>
       </div>
       <div class="fieldRow">
         <span class="fieldLabel">新建终端时的持久化</span>
@@ -80,7 +81,7 @@
       <div v-if="host && footprint" class="footprintBox">
         <span class="fieldLabel">远端痕迹</span>
         <span class="footprintText">
-          上传 {{ footprint.uploadsFiles }} 个文件（{{ formatBytes(footprint.uploadsBytes) }}）· 回收 {{ formatBytes(footprint.trashBytes) }} · 受管会话 {{ footprint.managedSessions }} 个
+          上传 {{ footprint.uploadsFiles }} 个文件（{{ formatBytes(footprint.uploadsBytes) }}）· 回收 {{ formatBytes(footprint.trashBytes) }} · 助手 {{ formatBytes(footprint.agentBytes) }} · 受管会话 {{ footprint.managedSessions }} 个
         </span>
         <div v-if="clearStep === 'sessions'" class="footprintActions">
           <span class="fieldHint">远端还有 {{ footprint.managedSessions }} 个受管会话，是否一并结束？</span>
@@ -118,6 +119,7 @@ import { computed, reactive, ref, watch } from "vue";
 import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
+import { jumpCandidatesOf, jumpChainOf } from "./jumpPath";
 import { useRemoteSession } from "./remoteSession";
 
 const { components: { modalDialog, actionButton, selectBox, selectOption } } = useHost();
@@ -155,8 +157,14 @@ const message = ref("");
 
 const secretLabel = computed(() => ({ keyFile: "私钥口令（可选）", vaultKey: "私钥正文", password: "密码", agent: "" })[form.authKind]);
 const hasSavedSecret = computed(() => Boolean(props.host?.hasSecret) && props.host?.authKind === form.authKind);
-// 跳板机只能选自身没有跳板的其他主机。
-const jumpCandidates = computed(() => session.hosts.value.filter(item => item.hostId !== props.host?.hostId && !item.jumpHostId));
+// 跳板机：排除自己、会成环的主机，以及会让任何一条链超过 4 跳的主机。
+const jumpCandidates = computed(() => jumpCandidatesOf(session.hosts.value, props.host?.hostId));
+const jumpPath = computed(() => {
+  const picked = session.hosts.value.find(item => item.hostId === form.jumpHostId);
+  if (!picked) return "";
+  const hops = [...jumpChainOf(session.hosts.value, picked.hostId), picked];
+  return `经 ${hops.map(item => item.alias).join(" → ")}`;
+});
 const showSavedSecret = computed(() => hasSavedSecret.value && !replacing.value);
 
 // 每次打开都按当前主机重置表单；凭据框始终为空。

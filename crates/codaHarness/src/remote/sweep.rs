@@ -17,6 +17,8 @@ const uploadKeepMinutes: u32 = 24 * 60;
 const plainOrphanMinutes: u32 = 6 * 60;
 /// 回收目录内容的保留天数。
 const trashKeepDays: u32 = 7;
+/// 远端助手旧版本目录闲置多少天后清除（每次启动都会刷新目录时间；被清掉后下次使用时重新部署）。
+const agentKeepDays: u32 = 30;
 /// 清扫的间隔。
 pub(super) const sweepInterval: Duration = Duration::from_secs(3600);
 
@@ -77,6 +79,9 @@ fi
 if [ -d "$R/trash" ]; then
   find "$R/trash" -mindepth 1 -maxdepth 1 -mtime +{trashDays} -exec rm -rf -- {{}} + 2>/dev/null
 fi
+if [ -d "$R/agent" ]; then
+  find "$R/agent" -mindepth 1 -maxdepth 1 -mtime +{agentDays} -exec rm -rf -- {{}} + 2>/dev/null
+fi
 exit 0
 "#,
         root = shellQuote(root),
@@ -84,6 +89,7 @@ exit 0
         tmux = tmuxBase,
         keepMin = uploadKeepMinutes,
         trashDays = trashKeepDays,
+        agentDays = agentKeepDays,
         orphanMin = plainOrphanMinutes,
     )
 }
@@ -103,8 +109,10 @@ u=$(du -sk "$R/uploads" 2>/dev/null | cut -f1)
 n=$(find "$R/uploads" -type f 2>/dev/null | wc -l)
 t=0
 [ -n "$(find "$R/trash" -type f 2>/dev/null | head -n 1)" ] && t=$(du -sk "$R/trash" 2>/dev/null | cut -f1)
+a=0
+[ -n "$(find "$R/agent" -type f 2>/dev/null | head -n 1)" ] && a=$(du -sk "$R/agent" 2>/dev/null | cut -f1)
 s=$({tmux} list-sessions -F x 2>/dev/null | wc -l)
-echo "${{u:-0}} ${{n:-0}} ${{t:-0}} ${{s:-0}}"
+echo "${{u:-0}} ${{n:-0}} ${{t:-0}} ${{s:-0}} ${{a:-0}}"
 "#,
         root = shellQuote(root),
         tmux = tmuxBase,
@@ -116,7 +124,7 @@ fn clearScript(root: &str, killSessions: bool) -> String {
     format!(
         r#"R={root}
 case "$R" in /*) ;; *) exit 1;; esac
-for d in uploads trash; do
+for d in uploads trash agent; do
   [ -d "$R/$d" ] && find "$R/$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +
 done
 {kill}exit 0
@@ -125,15 +133,15 @@ done
     )
 }
 
-/// 解析统计脚本的单行输出：`<uploadsKiB> <uploadsFiles> <trashKiB> <sessions>`。
+/// 解析统计脚本的单行输出：`<uploadsKiB> <uploadsFiles> <trashKiB> <sessions> <agentKiB>`。
 fn parseFootprint(text: &str) -> Result<Footprint, RemoteError> {
     let fields: Vec<u64> = text.split_whitespace().filter_map(|f| f.parse().ok()).collect();
-    let [uploadsKiB, uploadsFiles, trashKiB, sessions] = fields[..] else {
+    let [uploadsKiB, uploadsFiles, trashKiB, sessions, agentKiB] = fields[..] else {
         return Err(RemoteError::new(502, None, "无法读取远端痕迹统计"));
     };
     // 空目录的 `du` 也会计目录自身占用，没有文件时按 0 计
     let uploadsBytes = if uploadsFiles == 0 { 0 } else { uploadsKiB * 1024 };
-    Ok(Footprint { uploadsBytes, uploadsFiles, trashBytes: trashKiB * 1024, managedSessions: sessions as u32 })
+    Ok(Footprint { uploadsBytes, uploadsFiles, trashBytes: trashKiB * 1024, managedSessions: sessions as u32, agentBytes: agentKiB * 1024 })
 }
 
 pub(super) async fn measure(hub: &RemoteHub, hostId: &str) -> Result<Footprint, RemoteError> {

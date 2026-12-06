@@ -2,6 +2,7 @@
 //!
 //! 仅在 `harness` feature 下编译；路由只做守卫、正文解析与错误映射，业务全在 `coda_harness::remote::RemoteHub`。
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
+mod helperFetch;
 mod secrets;
 
 pub(super) use secrets::VaultSecrets;
@@ -18,9 +19,10 @@ use axum::{
 use coda_harness::remote::{
     RemoteError, RemoteHub,
     api::{
-        CloseMode, ConnectRequest, ForwardRequest, HostInput, HostPatch, ImportRequest,
-        OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
+        CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest, HostInput,
+        HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
+    gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
@@ -60,6 +62,8 @@ pub(super) enum Op {
     HostProbe,
     Footprint,
     FootprintClear,
+    Helper,
+    HelperSet,
     Forwards,
     ForwardOpen,
     ForwardClose,
@@ -72,8 +76,11 @@ pub(super) enum Op {
     FileDownload,
     FileStage,
     StageDrop,
+    StageDrag,
     FileMkdir,
     FileDelete,
+    GitStatus,
+    GitDiff,
     Bindings,
     BindingCreate,
     Preflight,
@@ -135,11 +142,15 @@ impl Op {
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
+            ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
+            ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
             ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
+            ("POST", ["hosts", id, "git", action]) if validId(id) => Self::gitOp(action)?,
             ("DELETE", ["stages", id]) if validId(id) => Self::StageDrop,
+            ("POST", ["stages", "drag"]) => Self::StageDrag,
             ("GET", ["sync", "bindings"]) => Self::Bindings,
             ("POST", ["sync", "bindings"]) => Self::BindingCreate,
             ("POST", ["sync", "preflight"]) => Self::Preflight,
@@ -164,6 +175,15 @@ impl Op {
             "stage" => Self::FileStage,
             "mkdir" => Self::FileMkdir,
             "delete" => Self::FileDelete,
+            _ => return None,
+        })
+    }
+
+    /// `POST /hosts/:hostId/git/<action>`（远端 git 审阅，只读）。
+    fn gitOp(action: &str) -> Option<Self> {
+        Some(match action {
+            "status" => Self::GitStatus,
+            "diff" => Self::GitDiff,
             _ => return None,
         })
     }
@@ -408,6 +428,17 @@ pub(super) async fn handle(
             let hostId = idAt(parts, 1)?;
             data(&hub.clearFootprint(&hostId, killSessions).await.map_err(remoteFail)?)
         }
+        Op::Helper => data(&hub.helperStatus(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::HelperSet => {
+            let request: HelperConsentRequest = required(op, parts, body).await?;
+            let hostId = idAt(parts, 1)?;
+            let allowed = request.consent == HelperConsent::Allowed;
+            let status = hub.setHelperConsent(&hostId, request).await.map_err(remoteFail)?;
+            if allowed && status.artifact.is_none() {
+                helperFetch::fetchInBackground(control, &hub.harnessDir());
+            }
+            data(&status)
+        }
         Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::ForwardOpen => {
             let request: ForwardRequest = required(op, parts, body).await?;
@@ -425,12 +456,29 @@ pub(super) async fn handle(
         | Op::FileStage
         | Op::FileMkdir
         | Op::FileDelete => handleFiles(op, &hub, parts, body).await,
+        Op::GitStatus | Op::GitDiff => handleGit(op, &hub, parts, body).await,
         Op::StageDrop => {
             hub.dropStage(&idAt(parts, 1)?).await.map_err(remoteFail)?;
             ok()
         }
+        Op::StageDrag => {
+            let request: StageDragRequest = required(op, parts, body).await?;
+            let paths = hub.validateDragPaths(request.paths).await.map_err(remoteFail)?;
+            // 只在系统拖拽结束（放下或取消）后返回；校验已保证路径都在拖拽暂存目录内。
+            control.shell.startFileDrag(paths).await.map_err(|message| {
+                TurnError::new(StatusCode::SERVICE_UNAVAILABLE, format!("无法发起系统拖拽：{message}"))
+            })?;
+            ok()
+        }
         _ => handleSync(op, &hub, parts, body).await,
     }
+}
+
+/// `POST /stages/drag` 正文：待拖出的暂存路径（`files/stage` 返回的 `localPaths`）。
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageDragRequest {
+    paths: Vec<String>,
 }
 
 /// 远端文件栏：`POST /hosts/:hostId/files/<action>`。
@@ -469,6 +517,22 @@ async fn handleFiles(
         Op::FileDelete => {
             let request: FileDeleteRequest = required(op, parts, body).await?;
             data(&hub.deleteFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        _ => Err(invalidBody()),
+    }
+}
+
+/// 远端 git 审阅：`POST /hosts/:hostId/git/<action>`。
+async fn handleGit(op: Op, hub: &RemoteHub, parts: &Parts, body: Body) -> Result<Out, Fail> {
+    let hostId = idAt(parts, 1)?;
+    match op {
+        Op::GitStatus => {
+            let request: GitStatusRequest = required(op, parts, body).await?;
+            data(&hub.gitStatus(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::GitDiff => {
+            let request: GitDiffRequest = required(op, parts, body).await?;
+            data(&hub.gitDiff(&hostId, request).await.map_err(remoteFail)?)
         }
         _ => Err(invalidBody()),
     }

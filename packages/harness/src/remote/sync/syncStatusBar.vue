@@ -4,6 +4,8 @@
       <div class="barMain">
         <span class="toneDot" :data-tone="tone" aria-hidden="true" />
         <span class="barText" :title="barTitle">{{ barText }}</span>
+        <span v-if="writer" class="writerChip" :title="writerTitle">{{ writer }}</span>
+        <button v-if="overreachCount" type="button" class="count attention" :title="overreachTitle" @click="overreachOpen = !overreachOpen">越权写 {{ overreachCount }}</button>
         <span v-if="transfer" class="barMeta">{{ transfer }}</span>
         <button v-if="status.counts.pendingPush" type="button" class="count" @click="store.openDetail(id, 'push')">待推回 {{ status.counts.pendingPush }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
@@ -23,12 +25,14 @@
           </div>
         </div>
         <button type="button" class="chip" :disabled="workspaceOpen" :title="workspaceOpen ? '已在左侧打开' : '在左侧 Harness 打开该镜像工程'" @click="openLeft">在左侧 Harness 打开</button>
+        <button type="button" class="chip" title="只读查看远端工作树的 git 改动" @click="reviewRemote">审阅远端改动</button>
         <button type="button" class="chip" @click="reveal">{{ revealLabel }}</button>
         <button v-if="paused" type="button" class="chip" :disabled="Boolean(busy)" @click="resume">继续</button>
         <button v-else type="button" class="chip" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">暂停</button>
+        <button v-if="writer" type="button" class="chip" :disabled="Boolean(busy) || status.state === 'offline' || paused" :title="switchTitle" @click="switchWriter">{{ busy === "writer" ? "交接中…" : switchLabel }}</button>
         <button type="button" class="chip" @click="store.openSettings(id)">同步设置</button>
       </div>
-      <syncAlerts :status="status" />
+      <syncAlerts v-model:overreachOpen="overreachOpen" :status="status" />
     </template>
     <template v-else>
       <div class="barMain">
@@ -46,12 +50,13 @@ import { IconHammer } from "@tabler/icons-vue";
 import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
+import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
-import { pauseBinding, resumeBinding } from "./syncApi";
+import { handoff, pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import syncAlerts from "./syncAlerts.vue";
 import { syncAndBuild } from "./syncBuild";
-import { baseName, samePath, syncTone, toneTexts, transferText } from "./syncFormat";
+import { baseName, samePath, syncTone, toneTexts, transferText, writerText } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 const props = defineProps<{ hostId: string }>();
@@ -68,6 +73,13 @@ const paused = computed(() => status.value?.state === "paused");
 const transfer = computed(() => (status.value ? transferText(status.value) : ""));
 const isBuilding = computed(() => ["syncing", "sending"].includes(store.buildProgress.value[id.value]?.phase ?? ""));
 const workspaceOpen = computed(() => Boolean(status.value && samePath(store.workspaceDirectory.value, status.value.binding.localDirectory)));
+const writer = computed(() => (status.value ? writerText(status.value) : ""));
+const writerTitle = computed(() => (status.value?.binding.writer === "local" ? "单写者令牌在本机：本机改动是预期写入，远端的写入会被记为越权写" : "单写者令牌在远端：远端改动是预期写入，本机的写入会被记为越权写"));
+const switchLabel = computed(() => (status.value?.binding.writer === "local" ? "交回远端写" : "切换为本机写"));
+const switchTitle = computed(() => "先排空两端待同步的改动并核对一致，再切换写者；存在冲突时不会切换");
+const overreachCount = computed(() => status.value?.overreach.count ?? 0);
+const overreachTitle = computed(() => `非写者一侧写入了 ${overreachCount.value} 处，已照常同步；点击查看样本`);
+const overreachOpen = ref(false);
 const menuRef = ref<HTMLElement>();
 const presetMenu = ref(false);
 
@@ -85,6 +97,11 @@ const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "
 function openDialog() {
   const remotePath = host.value?.defaultRemoteDir ?? "";
   if (!requestSyncDialog({ hostId: props.hostId, remotePath })) toast.warning("同步界面尚未就绪");
+}
+
+function reviewRemote() {
+  const current = status.value;
+  if (current && !requestGitReview({ hostId: current.binding.hostId, path: current.binding.remotePath })) toast.warning("审阅界面尚未就绪");
 }
 
 function onBuildClick() {
@@ -107,6 +124,17 @@ async function openLeft() {
 function reveal() {
   if (!status.value) return;
   void remote.revealInFileManager(status.value.binding.localDirectory).catch(() => toast.error("无法打开本机目录"));
+}
+
+/** 切换写者 = 同步屏障：排空两端、核对一致后才交接。 */
+async function switchWriter() {
+  if (!status.value) return;
+  const to = status.value.binding.writer === "local" ? "remote" : "local";
+  const result = await run("writer", () => handoff(id.value, { to }), "切换写者失败");
+  if (!result) return;
+  store.setRecord(store.lastHandoff, id.value, result);
+  if (result.writer === to) toast.success(to === "local" ? "写者已切换为本机" : "写者已交回远端");
+  else toast.warning(result.conflicts.length ? "存在未决冲突，写者未切换" : "两端未能核对一致，写者未切换");
 }
 
 async function pause() {
@@ -164,6 +192,16 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 }
 
 .barMeta { color: var(--uiTextTertiary); white-space: nowrap; }
+
+.writerChip {
+  flex-shrink: 0;
+  padding: 0 var(--uiSpace6);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrandTintStrong);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontCaption);
+  white-space: nowrap;
+}
 
 .chip { @include chipButton; background: var(--uiFillDefault); &.primary { background: var(--uiInkFill); } }
 

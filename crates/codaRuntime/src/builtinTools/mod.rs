@@ -16,6 +16,10 @@ pub mod files;
 mod harnessRemote;
 #[cfg(feature = "harness")]
 mod harnessRemoteCards;
+#[cfg(feature = "harness")]
+mod harnessRemoteGate;
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemoteGate::{syncGateFor, withheldInstructions};
 #[cfg(feature = "bot")]
 mod fishPet;
 #[cfg(feature = "bot")]

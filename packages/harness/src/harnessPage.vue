@@ -44,6 +44,7 @@
               <span class="projectOptionName">{{ item.name }}</span>
               <span v-if="mirrorOf(item.directory)" class="mirrorTag" :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
                 <icon-cloud :size="12" aria-hidden="true" />{{ mirrorOf(item.directory)?.hostAlias }}
+                <span v-if="writerOf(item.directory)" class="writerTag" :title="`实时双向同步，当前${writerOf(item.directory)}`">{{ writerOf(item.directory) }}</span>
                 <span class="mirrorDot" :data-tone="toneOf(item.directory)" :title="toneText(item.directory)" aria-hidden="true" />
               </span>
               <span class="projectOptionPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
@@ -248,7 +249,7 @@ import { IconArrowLeft, IconBrain, IconCloud, IconFolder, IconFolderOpen, IconFo
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
-import { syncTone, toneTexts, type SyncTone } from "./remote/sync/syncFormat";
+import { syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useSyncStore } from "./remote/sync/syncStore";
 
 const {
@@ -342,6 +343,10 @@ const toneOf = (directory: string): SyncTone => {
   return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? syncTone(mirror) : "offline";
 };
 const toneText = (directory: string) => toneTexts[toneOf(directory)];
+const writerOf = (directory: string) => {
+  const mirror = mirrorOf(directory);
+  return mirror ? writerText(mirror) : "";
+};
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
   for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
@@ -1080,6 +1085,15 @@ onBeforeUnmount(() => {
   margin-left: var(--uiSpace8);
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
+}
+
+.writerTag {
+  padding: 0 var(--uiSpace6);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  white-space: nowrap;
 }
 
 .mirrorDot {

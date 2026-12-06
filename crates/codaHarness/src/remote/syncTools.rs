@@ -1,0 +1,432 @@
+//! 同步工具（`vpsSyncStatus` / `vpsSyncHandoff`）与同步工作区信任门的中枢侧逻辑（设计 §6.2、§6.8、§8.1）。
+//! 这里只做与 `RemoteHub` 交互的取数、拼卡与批准；弹卡、拒绝措辞和工具注册在 `coda-runtime` 一侧。
+//! 文件名来自远端，是攻击者可控文字：展示前统一去掉控制字符并截断。
+
+use super::syncApi::*;
+use super::{RemoteError, RemoteHub};
+use serde::Serialize;
+
+/// 状态与冲突列表各自最多回传的条数。
+const listCap: usize = 50;
+/// 授权卡里最多逐项展示的文件数（其余只列数量）。
+const cardItems: usize = 8;
+/// 授权卡里每个文件的短 diff 最多展示的行数（删除与新增各自计）与单行字数。
+const diffLines: usize = 10;
+const lineChars: usize = 160;
+const nameChars: usize = 200;
+/// 推回清单在卡片上最多逐项列出的路径数。
+const pushListed: usize = 15;
+
+/// 去掉控制字符并截断，防止远端文件名伪造卡片或提示结构。
+pub fn plainName(raw: &str) -> String {
+    let cleaned: String = raw.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+    if cleaned.chars().count() <= nameChars {
+        return cleaned;
+    }
+    let head: String = cleaned.chars().take(nameChars).collect();
+    format!("{head}…")
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseBrief {
+    pub kind: SyncPauseKind,
+    pub message: String,
+}
+
+/// 单个绑定的紧凑状态（`vpsSyncStatus` 的一项）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingReport {
+    pub bindingId: String,
+    pub hostId: String,
+    pub hostAlias: String,
+    pub remotePath: String,
+    pub localDirectory: String,
+    pub state: SyncState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<PauseBrief>,
+    pub counts: SyncCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<SyncTransfer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lastSyncAt: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub reviews: Vec<SyncReviewItem>,
+    pub reviewsMore: u32,
+    pub conflicts: Vec<SyncConflict>,
+    pub conflictsMore: u32,
+}
+
+impl BindingReport {
+    /// 是否含远端可控的文字（决定回合是否带污点）：待审与冲突列表里的文件名，以及分支切换暂停说明里的远端分支名。
+    pub fn hasRemoteNames(&self) -> bool {
+        !self.reviews.is_empty() || !self.conflicts.is_empty() || self.pause.as_ref().is_some_and(|p| p.kind == SyncPauseKind::Head)
+    }
+}
+
+/// `vpsListSessions` 里的绑定概览：不含凭据与过滤规则。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingBrief {
+    pub bindingId: String,
+    pub hostId: String,
+    pub hostAlias: String,
+    pub remotePath: String,
+    pub localDirectory: String,
+    pub state: SyncState,
+    pub counts: SyncCounts,
+}
+
+fn briefOf(status: &SyncStatus) -> BindingBrief {
+    BindingBrief {
+        bindingId: status.binding.bindingId.clone(),
+        hostId: status.binding.hostId.clone(),
+        hostAlias: status.hostAlias.clone(),
+        remotePath: status.binding.remotePath.clone(),
+        localDirectory: status.binding.localDirectory.clone(),
+        state: status.state,
+        counts: status.counts.clone(),
+    }
+}
+
+impl RemoteHub {
+    /// 全部镜像绑定的概览（`vpsListSessions` 用）。
+    pub async fn bindingBriefs(&self) -> Vec<BindingBrief> {
+        self.listBindings().await.map(|all| all.iter().map(briefOf).collect()).unwrap_or_default()
+    }
+
+    /// 由 `bindingId` 或本机目录（含其子目录）解析绑定；两者给了一个以上或都没给视为参数错误。
+    pub async fn resolveSyncBinding(&self, bindingId: Option<&str>, directory: Option<&str>) -> Result<String, RemoteError> {
+        match (bindingId, directory) {
+            (Some(_), Some(_)) => Err(RemoteError::bad("bindingId 与 directory 只能给一个")),
+            (None, None) => Err(RemoteError::bad("必须给出 bindingId 或 directory")),
+            (Some(id), None) => Ok(self.bindingStatus(id).await?.binding.bindingId),
+            (None, Some(dir)) => self
+                .bindingIdFor(dir)
+                .ok_or_else(|| RemoteError::notFound("BINDING_NOT_FOUND", "该目录不在任何同步绑定内")),
+        }
+    }
+
+    /// `vpsSyncStatus`：给出绑定或目录时只含该绑定，否则列出全部绑定。
+    pub async fn syncReports(&self, bindingId: Option<&str>, directory: Option<&str>) -> Result<Vec<BindingReport>, RemoteError> {
+        let statuses = if bindingId.is_some() || directory.is_some() {
+            let id = self.resolveSyncBinding(bindingId, directory).await?;
+            vec![self.bindingStatus(&id).await?]
+        } else {
+            self.listBindings().await?
+        };
+        let mut reports = Vec::with_capacity(statuses.len());
+        for status in statuses {
+            reports.push(self.reportOf(status).await?);
+        }
+        Ok(reports)
+    }
+
+    async fn reportOf(&self, status: SyncStatus) -> Result<BindingReport, RemoteError> {
+        let id = status.binding.bindingId.clone();
+        let reviews = self.pendingChanges(&id).await?.reviews;
+        let conflicts = self.listConflicts(&id).await?;
+        let (reviews, reviewsMore) = capped(reviews, |r| SyncReviewItem { relPath: plainName(&r.relPath), ..r });
+        let (conflicts, conflictsMore) = capped(conflicts, |c| SyncConflict { relPath: plainName(&c.relPath), ..c });
+        Ok(BindingReport {
+            bindingId: id,
+            hostId: status.binding.hostId,
+            hostAlias: status.hostAlias,
+            remotePath: status.binding.remotePath,
+            localDirectory: status.binding.localDirectory,
+            state: status.state,
+            pause: status.pause.map(|p| PauseBrief { kind: p.kind, message: p.message }),
+            counts: status.counts,
+            transfer: status.transfer,
+            lastSyncAt: status.lastSyncAt,
+            error: status.error,
+            reviews,
+            reviewsMore,
+            conflicts,
+            conflictsMore,
+        })
+    }
+
+    /// 本机目录（含其子目录）相对所属绑定根目录的路径；根目录本身为空串，不在任何绑定内为 `None`。
+    pub fn syncRelativeDir(&self, directory: &str) -> Option<String> {
+        self.syncRelativeDirImpl(directory)
+    }
+}
+
+fn capped<T>(items: Vec<T>, show: impl Fn(T) -> T) -> (Vec<T>, u32) {
+    let more = items.len().saturating_sub(listCap) as u32;
+    (items.into_iter().take(listCap).map(show).collect(), more)
+}
+
+// ---------------------------------------------------------------- 推回预览
+
+/// 即将推回远端的本机改动（取自 `pendingChanges`）。
+#[derive(Clone, Debug)]
+pub struct PushPreview {
+    pub bindingId: String,
+    pub hostAlias: String,
+    pub remotePath: String,
+    pub files: Vec<SyncChange>,
+    /// 待推回总数（可能大于 `files.len()`）。
+    pub count: u32,
+    /// `files` 中已知大小之和；列表被截断时只是下限。
+    pub bytes: u64,
+    pub truncated: bool,
+}
+
+impl PushPreview {
+    /// 授权卡正文（路径经 [`plainName`] 清洗）。
+    pub fn cardText(&self) -> String {
+        let listed = self
+            .files
+            .iter()
+            .take(pushListed)
+            .map(|c| format!("· {}{}（{}）", changeLabel(c.kind), plainName(&c.relPath), sizeText(c.size)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let more = (self.count as usize).saturating_sub(pushListed.min(self.files.len()));
+        let more = if more > 0 { format!("\n…另有 {more} 项") } else { String::new() };
+        let floor = if self.truncated { "至少" } else { "共" };
+        format!(
+            "本地 Harness 想把本机工作目录里的待推回改动发往远端 {} 的 {}：{} 项，{floor} {}。\n将推回：\n{listed}{more}\n推回会用本机版本覆盖远端同名文件，标记为删除的文件会在远端删除。允许吗？",
+            plainName(&self.hostAlias),
+            plainName(&self.remotePath),
+            self.count,
+            byteText(self.bytes),
+        )
+    }
+
+    /// 授权时已列出的路径集合；推回前用它核对清单是否变大。
+    pub fn pathSet(&self) -> Vec<String> {
+        self.files.iter().map(|c| c.relPath.clone()).collect()
+    }
+}
+
+fn changeLabel(kind: SyncChangeKind) -> &'static str {
+    match kind {
+        SyncChangeKind::Added => "新增 ",
+        SyncChangeKind::Modified => "修改 ",
+        SyncChangeKind::Deleted => "删除 ",
+    }
+}
+
+fn sizeText(size: Option<u64>) -> String {
+    size.map_or_else(|| "无内容".to_owned(), byteText)
+}
+
+fn byteText(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+impl RemoteHub {
+    /// 待推回清单；没有待推回改动时返回 `None`（此时交接不会有本机内容离开本机）。
+    pub async fn pushPreview(&self, bindingId: &str) -> Result<Option<PushPreview>, RemoteError> {
+        let status = self.bindingStatus(bindingId).await?;
+        let pending = self.pendingChanges(bindingId).await?;
+        if pending.pushes.is_empty() && status.counts.pendingPush == 0 {
+            return Ok(None);
+        }
+        let bytes = pending.pushes.iter().filter_map(|c| c.size).sum();
+        let count = status.counts.pendingPush.max(pending.pushes.len() as u32);
+        Ok(Some(PushPreview {
+            bindingId: bindingId.to_owned(),
+            hostAlias: status.hostAlias,
+            remotePath: status.binding.remotePath,
+            files: pending.pushes,
+            count,
+            bytes,
+            truncated: pending.truncated,
+        }))
+    }
+
+    /// 授权之后、推回之前：待推回清单里出现授权时没列出的路径则拒绝（主人没见过的改动不得外传）。
+    pub async fn ensurePushUnchanged(&self, approved: &PushPreview) -> Result<(), RemoteError> {
+        let Some(now) = self.pushPreview(&approved.bindingId).await? else {
+            return Ok(());
+        };
+        let known = approved.pathSet();
+        let unknown = now.files.iter().any(|c| !known.contains(&c.relPath));
+        if unknown || now.count > approved.count {
+            return Err(RemoteError::conflict("CONFLICT", "授权期间本机又有新的待推回改动，请重新发起交接让主人确认最新清单"));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- 信任门
+
+/// 信任门授权卡：待审项快照与卡片正文。
+#[derive(Clone, Debug)]
+pub struct GateCard {
+    pub bindingId: String,
+    pub items: Vec<SyncReviewItem>,
+    pub text: String,
+}
+
+fn categoryLabel(category: SyncReviewCategory) -> &'static str {
+    match category {
+        SyncReviewCategory::Exec => "可执行配置",
+        SyncReviewCategory::Agent => "Agent 指令",
+    }
+}
+
+fn kindLabel(kind: SyncChangeKind) -> &'static str {
+    match kind {
+        SyncChangeKind::Added => "新增",
+        SyncChangeKind::Modified => "修改",
+        SyncChangeKind::Deleted => "删除",
+    }
+}
+
+fn clip(line: &str) -> String {
+    let plain: String = line.chars().map(|c| if c.is_control() && c != '\t' { '?' } else { c }).collect();
+    if plain.chars().count() <= lineChars {
+        return plain;
+    }
+    let head: String = plain.chars().take(lineChars).collect();
+    format!("{head}…")
+}
+
+/// 行数乘积不超过此值时做最长公共子序列比对，否则退化为只去掉相同的头尾行。
+const lcsBudget: usize = 400_000;
+
+/// 极简行级 diff：只展示被删除（`-`）与新增（`+`）的行，各自按行数与字数截断。
+pub fn shortDiff(before: Option<&str>, after: Option<&str>) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) =
+        (before.unwrap_or("").lines().collect(), after.unwrap_or("").lines().collect());
+    let (gone, added) = changedLines(&old, &new);
+    let mut out = Vec::new();
+    for (mark, lines) in [('-', &gone), ('+', &added)] {
+        out.extend(lines.iter().take(diffLines).map(|l| format!("  {mark} {}", clip(l))));
+        if lines.len() > diffLines {
+            out.push(format!("  {mark} …（另有 {} 行）", lines.len() - diffLines));
+        }
+    }
+    if out.is_empty() {
+        out.push("  （内容无文本差异）".to_owned());
+    }
+    out.join("\n")
+}
+
+fn changedLines<'a>(old: &[&'a str], new: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    if old.len().saturating_mul(new.len()) > lcsBudget {
+        return (old.to_vec(), new.to_vec());
+    }
+    // table[i][j]：old[i..] 与 new[j..] 的最长公共子序列长度。
+    let width = new.len() + 1;
+    let mut table = vec![0u32; (old.len() + 1) * width];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            table[i * width + j] = if old[i] == new[j] {
+                table[(i + 1) * width + j + 1] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let (mut gone, mut added, mut i, mut j) = (Vec::new(), Vec::new(), 0, 0);
+    while i < old.len() && j < new.len() {
+        if old[i] == new[j] {
+            (i, j) = (i + 1, j + 1);
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            gone.push(old[i]);
+            i += 1;
+        } else {
+            added.push(new[j]);
+            j += 1;
+        }
+    }
+    gone.extend_from_slice(&old[i..]);
+    added.extend_from_slice(&new[j..]);
+    (gone, added)
+}
+
+impl RemoteHub {
+    /// 本机目录是否有待审项；纯内存，无待审时调用方无需任何额外开销。
+    pub fn hasSyncReviews(&self, directory: &str) -> bool {
+        !self.syncReviewsFor(directory).is_empty()
+    }
+
+    /// 为目录所属绑定的全部待审项拼信任门授权卡；没有待审项返回 `None`。
+    pub async fn gateCard(&self, directory: &str) -> Option<GateCard> {
+        let items = self.syncReviewsFor(directory);
+        let bindingId = self.bindingIdFor(directory)?;
+        if items.is_empty() {
+            return None;
+        }
+        let mut blocks = Vec::new();
+        for item in items.iter().take(cardItems) {
+            blocks.push(self.gateBlock(&bindingId, item).await);
+        }
+        let more = items.len().saturating_sub(cardItems);
+        let more = if more > 0 { format!("\n…另有 {more} 项待确认，未展开") } else { String::new() };
+        let text = format!(
+            "远端同步到本机的改动里有可执行配置或 Agent 指令文件，尚未经你确认。本地 Harness 即将在本机执行命令（构建、安装或运行脚本），这些命令可能执行远端写入的内容。\n待确认的改动（{} 项）：\n{}{more}\n确认后这些改动将标为已审，继续执行命令。允许吗？",
+            items.len(),
+            blocks.join("\n")
+        );
+        Some(GateCard { bindingId, items, text })
+    }
+
+    async fn gateBlock(&self, bindingId: &str, item: &SyncReviewItem) -> String {
+        let head = format!("· [{}] {} {}", categoryLabel(item.category), kindLabel(item.kind), plainName(&item.relPath));
+        let request = SyncDiffRequest { relPath: item.relPath.clone(), source: SyncDiffSource::Review };
+        match self.syncDiff(bindingId, request).await {
+            Ok(diff) if diff.binary => format!("{head}\n  （二进制内容，无法展示差异）"),
+            Ok(diff) => {
+                let tail = if diff.truncated { "\n  （文件较大，已截断对比）" } else { "" };
+                format!("{head}\n{}{tail}", shortDiff(diff.before.as_deref(), diff.after.as_deref()))
+            }
+            Err(_) => format!("{head}\n  （差异读取失败）"),
+        }
+    }
+
+    /// 主人确认后，只把卡片上的那些待审项标为已审；任一项在授权期间又变过，或又出现新的待审项，则返回错误且不放行。
+    pub async fn approveGate(&self, card: &GateCard) -> Result<(), RemoteError> {
+        let current = self.pendingChanges(&card.bindingId).await?.reviews;
+        let relPaths: Vec<String> = card
+            .items
+            .iter()
+            .filter(|shown| current.iter().any(|c| c.relPath == shown.relPath && c.at == shown.at))
+            .map(|shown| shown.relPath.clone())
+            .collect();
+        if !relPaths.is_empty() {
+            self.approveReview(&card.bindingId, SyncApproveRequest { relPaths, all: false }).await?;
+        }
+        if self.pendingChanges(&card.bindingId).await?.reviews.is_empty() {
+            return Ok(());
+        }
+        Err(RemoteError::conflict("CONFLICT", "确认期间远端又改动了待审文件，请重新确认最新内容"))
+    }
+
+    /// 本机目录下的工作区级 Agent 指令文件（如 `AGENTS.md`）若有待审改动，返回这些文件名；其余情况为空。
+    pub fn withheldInstructionFiles(&self, directory: &str, names: &[&str]) -> Vec<String> {
+        let reviews = self.syncReviewsFor(directory);
+        if reviews.is_empty() {
+            return Vec::new();
+        }
+        let Some(rel) = self.syncRelativeDir(directory) else {
+            return Vec::new();
+        };
+        let prefix = if rel.is_empty() { String::new() } else { format!("{}/", rel.trim_end_matches('/')) };
+        names
+            .iter()
+            .filter(|name| {
+                let full = format!("{prefix}{name}");
+                reviews
+                    .iter()
+                    .any(|r| r.category == SyncReviewCategory::Agent && r.kind != SyncChangeKind::Deleted && r.relPath == full)
+            })
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+}

@@ -9,6 +9,7 @@ use coda_harness::remote::{
     api::AgentState,
 };
 use coda_contracts::HostFailure;
+use coda_harness::remote::syncTools::PushPreview;
 use serde_json::{Value, json};
 
 const allowChoice: &str = "允许";
@@ -227,4 +228,13 @@ pub(super) async fn filesCard(
         terminal.hostAlias, terminal.title
     );
     Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+}
+
+/// 推回授权卡：交接把本机待推回改动发往远端前总是弹出，列出路径、数量与总字节数。
+pub(super) async fn pushCard(
+    ctx: &BuiltinCallContext<'_>,
+    preview: &PushPreview,
+    toolArgs: Value,
+) -> Result<bool, HostFailure> {
+    Ok(ask(ctx, preview.cardText(), &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
 }

@@ -93,6 +93,8 @@
         </ul>
         <p v-else class="empty">回收目录为空。</p>
       </section>
+
+      <p v-if="status.merges.count" class="mergeNote" :title="mergeTitle">自动合并 {{ status.merges.count }}：两端改动不重叠，已合并（旧版本在回收站）</p>
     </div>
     <template #footer>
       <actionButton variant="ghost" size="small" @click="store.detail.value = null">关闭</actionButton>
@@ -141,6 +143,10 @@ const loadError = ref("");
 const openKey = ref("");
 const diff = ref<HarnessSyncDiff | null>(null);
 const diffBusy = ref(false);
+
+const mergeTitle = computed(() =>
+  (status.value?.merges.recent ?? []).slice(-5).reverse().map((item) => `${item.relPath} +${item.added} −${item.removed}（${formatTime(item.at)}）`).join("\n"),
+);
 
 const tabs = computed(() => [
   { key: "push" as const, label: "待推回", count: status.value?.counts.pendingPush ?? 0 },
@@ -243,6 +249,8 @@ async function restore(batchId: string) {
   &.active { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   .tabCount { padding: 0 var(--uiSpace4); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault); font-size: var(--uiFontCaption); }
 }
+
+.mergeNote { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
 
 .pane { display: flex; flex-direction: column; gap: var(--uiSpace8); }
 

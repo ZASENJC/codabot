@@ -9,6 +9,15 @@
       <p class="pathLine" dir="ltr" :title="status.binding.localDirectory">{{ status.binding.localDirectory }} ↔ {{ status.hostAlias }}:{{ status.binding.remotePath }}</p>
 
       <div class="block">
+        <span class="blockTitle">同步方式</span>
+        <label v-for="item in deliveryOptions" :key="item.value" class="radioRow">
+          <input v-model="delivery" type="radio" name="syncDelivery" :value="item.value" />
+          <span class="radioText">{{ item.label }}<span class="hint">{{ item.hint }}</span></span>
+        </label>
+        <p v-if="switchingToLive" class="hint">保存时会先排空两端：把本机待推回的改动推到远端并核对一致，存在冲突时不会切换。</p>
+      </div>
+
+      <div class="block">
         <span class="blockTitle">同步范围</span>
         <filterEditor v-model="filter" :platformMismatch="''" />
       </div>
@@ -49,7 +58,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import type { HarnessSyncBuildPreset, HarnessSyncFilter, HarnessSyncLimits } from "@coda/contracts/harnessRemote";
+import type { HarnessSyncBuildPreset, HarnessSyncDelivery, HarnessSyncFilter, HarnessSyncLimits } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import filterEditor from "./filterEditor.vue";
 import presetEditor from "./presetEditor.vue";
@@ -65,6 +74,12 @@ const filter = ref<HarnessSyncFilter>({ mode: "gitignore" });
 const limits = reactive<HarnessSyncLimits>({ enabled: true, addFiles: 2000, addBytes: 0, deleteFiles: 200, deleteRatio: 0.05 });
 const presets = ref<HarnessSyncBuildPreset[]>([]);
 const autoResume = ref(true);
+const delivery = ref<HarnessSyncDelivery>("mirror");
+const deliveryOptions: { value: HarnessSyncDelivery; label: string; hint: string }[] = [
+  { value: "mirror", label: "单向镜像", hint: "远端改动自动同步到本机；本机改动先进入「待推回」，交接给远端时才推送。" },
+  { value: "live", label: "实时双向", hint: "两端改动都自动同步。同一时刻只有一个写者；非写者一侧的写入照常同步，但会记为越权写。两端改了同一文件时进入冲突，不覆盖任何一方。" },
+];
+const switchingToLive = computed(() => delivery.value === "live" && status.value?.binding.delivery === "mirror");
 const saving = ref(false);
 const deleting = ref(false);
 const confirmingDelete = ref(false);
@@ -90,6 +105,7 @@ watch(() => store.settingsId.value, id => {
   Object.assign(limits, current.binding.limits);
   presets.value = current.binding.buildPresets.map(item => ({ ...item }));
   autoResume.value = current.binding.autoResume;
+  delivery.value = current.binding.delivery;
 }, { immediate: true });
 
 const cleanPresets = computed(() => presets.value.map(item => ({ ...item, name: item.name.trim(), command: item.command.trim() })).filter(item => item.name || item.command));
@@ -110,7 +126,7 @@ async function save() {
   saving.value = true;
   error.value = "";
   try {
-    const result = await updateBinding(status.value.binding.bindingId, { filter: cleanFilter(), limits: { ...limits }, buildPresets: cleanPresets.value, autoResume: autoResume.value });
+    const result = await updateBinding(status.value.binding.bindingId, { filter: cleanFilter(), limits: { ...limits }, buildPresets: cleanPresets.value, autoResume: autoResume.value, delivery: delivery.value });
     store.apply(result);
     toast.success("同步设置已保存");
     store.settingsId.value = "";
@@ -163,6 +179,8 @@ async function removeBinding() {
 .block { display: flex; flex-direction: column; gap: var(--uiSpace6); }
 .blockTitle { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
 .hint { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
+.radioRow { display: flex; align-items: flex-start; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
+.radioText { display: flex; flex-direction: column; gap: var(--uiSpace2); }
 .checkRow { display: flex; align-items: center; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .limitGrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--uiSpace8); }
 .limitItem { display: flex; flex-direction: column; gap: var(--uiSpace4); color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }

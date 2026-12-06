@@ -7,6 +7,7 @@ use super::auth::{self, AuthStep, KiPrompt};
 use super::hosts::{HostRecord, HostStore};
 use super::knownHosts::{UserKnownHosts, checkUserKnownHosts};
 use super::ptyChannel::{self, OpenFail};
+use super::execStream::{ExecStream, StreamClass};
 use super::remoteExec::{self, ExecOptions, ExecOutput, execTimeout};
 use super::pty::{PtyIo, PtySpec};
 use super::stream::StreamRegistry;
@@ -37,6 +38,9 @@ const verifyTimeout: Duration = Duration::from_secs(3);
 const shortCommandsMax: usize = 2;
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
 const auxMax: u32 = 2;
+/// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
+const watchStreamsMax: usize = 2;
+const bulkStreamsMax: usize = 2;
 
 /// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
 #[derive(Clone, Debug)]
@@ -92,6 +96,9 @@ struct HostConn {
     data: Mutex<ConnData>,
     /// 短命令并发配额（跨连接代次共用）。
     shortCommands: Arc<Semaphore>,
+    /// 同步引擎的流式通道配额：常驻改动监听与批量传输各自独立。
+    watchSlots: Arc<Semaphore>,
+    bulkSlots: Arc<Semaphore>,
 }
 
 struct ConnData {
@@ -184,7 +191,7 @@ impl ConnectionPool {
 
     fn conn(&self, hostId: &str) -> Arc<HostConn> {
         let mut conns = self.inner.conns.lock();
-        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)) })).clone()
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)) })).clone()
     }
 
     fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
@@ -432,7 +439,7 @@ impl ConnectionPool {
         Ok(ConnectResult::Connected { host: state })
     }
 
-    // ---- 探活与单跳 ProxyJump ----
+    // ---- 探活与多跳 ProxyJump ----
 
     /// `verify`：已连接时 ping（3 秒）；失败则就地拆除旧连接（返回 `true`），使随后的连接流程立即重连、不等退避。
     async fn verifyConnection(&self, conn: &Arc<HostConn>) -> bool {
@@ -476,55 +483,59 @@ impl ConnectionPool {
         true
     }
 
-    /// 第一段承载：无跳板直连；有跳板则先确保跳板已连接，再经其 `direct-tcpip` 通道到达目标。
+    /// 第一段承载：无跳板直连；有跳板则先确保整条跳板链已连接，再经最近一跳的 `direct-tcpip` 通道到达目标。
     async fn openVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, RemoteError> {
-        let Some(jumpId) = record.jumpHostId.as_deref() else { return Ok(Via::Direct) };
-        self.ensureJump(store, jumpId).await?;
-        let channel = self.openDirectTcpip(jumpId, &record.host, record.port, 0).await.map_err(|e| connectFailed(format!("经跳板主机连接 {}:{} 失败（{}）", record.host, record.port, e.message)))?;
+        if record.jumpHostId.is_none() {
+            return Ok(Via::Direct);
+        }
+        let chain = store.jumpChain(record).await?;
+        self.ensureJump(store, &chain).await?;
+        let channel = self.openDirectTcpip(&chain[0].hostId, &record.host, record.port, 0).await.map_err(|e| connectFailed(format!("经跳板主机连接 {}:{} 失败（{}）", record.host, record.port, e.message)))?;
         Ok(Via::Jump(channel))
     }
 
-    /// 重连路径同样经跳板：跳板自己在重连则稍后再试；用户已断开跳板则停止；其余按需无交互地连接跳板。
+    /// 重连路径同样经跳板链：任一上游跳板在重连则稍后再试；用户已断开任一上游跳板则停止；其余按需无交互地连接。
     async fn reconnectVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, Retry> {
-        if let Some(jumpId) = record.jumpHostId.as_deref() {
-            match self.status(jumpId) {
-                Some(ConnectionStatus::Connected) => {}
-                Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again),
-                Some(ConnectionStatus::Disconnected) => return Err(Retry::Stop("跳板主机已断开".to_owned())),
-                _ => match self.ensureJump(store, jumpId).await {
-                    Ok(()) => {}
-                    Err(e) if e.code == Some("CONNECT_FAILED") => return Err(Retry::Again),
-                    Err(e) => return Err(Retry::Stop(e.message)),
-                },
+        if record.jumpHostId.is_some() {
+            let chain = store.jumpChain(record).await.map_err(|e| Retry::Stop(e.message))?;
+            for hop in &chain {
+                match self.status(&hop.hostId) {
+                    Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again),
+                    Some(ConnectionStatus::Disconnected) => return Err(Retry::Stop(format!("跳板主机「{}」已断开", hop.alias))),
+                    _ => {}
+                }
             }
         }
         self.openVia(store, record).await.map_err(|e| if e.code == Some("JUMP_HOST_INVALID") { Retry::Stop(e.message) } else { Retry::Again })
     }
 
-    /// 确保跳板主机已连接：未连接时，仅当其指纹已确认且认证无需交互才自动连接，否则请用户先单独连接一次。
-    async fn ensureJump(&self, store: &HostStore, jumpId: &str) -> Result<(), RemoteError> {
-        let invalid = |message: &str| RemoteError::conflict("JUMP_HOST_INVALID", message.to_owned());
-        let jump = store.get(jumpId).await.map_err(|_| invalid("跳板主机已不存在"))?;
-        if jump.jumpHostId.is_some() {
-            return Err(invalid("跳板主机自身已配置跳板，目前只支持单跳"));
-        }
-        if self.status(jumpId) == Some(ConnectionStatus::Connected) {
+    /// 确保最近一跳（`chain[0]`）已连接；其自身的上游跳板由它的连接流程递归处理。
+    /// 未连接的跳板仅当指纹已确认且认证无需交互才自动连接，否则点名请用户先单独连接一次。
+    async fn ensureJump(&self, store: &HostStore, chain: &[HostRecord]) -> Result<(), RemoteError> {
+        let invalid = |message: String| RemoteError::conflict("JUMP_HOST_INVALID", message);
+        let jump = &chain[0];
+        if self.status(&jump.hostId) == Some(ConnectionStatus::Connected) {
             return Ok(());
         }
-        if store.knownGet(&jump.host, jump.port).await?.is_none() {
-            return Err(invalid("请先单独连接一次跳板主机并确认其指纹，再连接经它跳转的主机"));
+        // 已连接的一跳之外的更上游无需再连；其余按由远及近检查，优先点名最该先单独连接的那一跳。
+        let pending = chain.iter().position(|hop| self.status(&hop.hostId) == Some(ConnectionStatus::Connected)).unwrap_or(chain.len());
+        for hop in chain[..pending].iter().rev() {
+            if store.knownGet(&hop.host, hop.port).await?.is_none() {
+                return Err(invalid(format!("请先单独连接一次跳板主机「{}」并确认其指纹，再连接经它跳转的主机", hop.alias)));
+            }
         }
-        match Box::pin(self.connect(store, jump, ConnectRequest::default())).await {
+        match Box::pin(self.connect(store, jump.clone(), ConnectRequest::default())).await {
             Ok(ConnectResult::Connected { .. }) => Ok(()),
             Ok(ConnectResult::Prompt { .. }) => {
-                self.dropAttempts(jumpId);
-                if let Some(conn) = self.existing(jumpId) {
+                self.dropAttempts(&jump.hostId);
+                if let Some(conn) = self.existing(&jump.hostId) {
                     self.setStatus(&conn, None, ConnectionStatus::Disconnected, None);
                 }
-                Err(invalid("跳板主机需要交互验证，请先单独连接它"))
+                Err(invalid(format!("跳板主机「{}」需要交互验证，请先单独连接它", jump.alias)))
             }
-            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid("跳板主机的指纹尚未确认，请先单独连接它")),
-            Err(e) => Err(connectFailed(format!("跳板主机连接失败：{}", e.message))),
+            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请先单独连接它", jump.alias))),
+            Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(e),
+            Err(e) => Err(connectFailed(format!("跳板主机「{}」连接失败：{}", jump.alias, e.message))),
         }
     }
 
@@ -813,6 +824,23 @@ impl ConnectionPool {
             _ => connectFailed("打开远端会话通道失败"),
         })?;
         Ok(AuxChannel { channel, epoch, _guard: guard })
+    }
+
+    /// 打开流式 `exec`：命令经 `/bin/sh -c` 执行，输出以事件流送出，丢弃返回值即取消。
+    /// 批量类最多等待 `wait`（配额被占满时），监听类不等待。
+    pub(crate) async fn openStream(&self, hostId: &str, script: &str, class: StreamClass, wait: Duration) -> Result<ExecStream, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let slots = if class == StreamClass::Watch { conn.watchSlots.clone() } else { conn.bulkSlots.clone() };
+        let permit = match tokio::time::timeout(wait, slots.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),
+        };
+        let (handle, _) = Self::liveHandle(&conn)?;
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        Ok(ExecStream::start(channel, permit, format!("/bin/sh -c {}", super::remoteShell::shellQuote(script))))
     }
 
     /// 打开 `direct-tcpip` 通道（本机正向转发或跳板第二段），不占会话配额。
