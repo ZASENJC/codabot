@@ -361,7 +361,7 @@ nodeTools.register({
         box-shadow: none !important;
 
         &:hover:not(:disabled):not(.is-disabled) {
-          background: var(--uiInkFillHover) !important;
+          background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important;
           color: var(--uiTextOnInk) !important;
         }
 

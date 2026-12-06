@@ -79,8 +79,10 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4（D69）：4px 全圆角，--uiAccent 填充 + fillStrong 空槽，无缝、无末端点；
+// 数值推进走 Gentle；不定进度为 32% 宽的墨色段在槽内从左向右滑过（1.6s 一次）。
 .progressBar {
-  --progressColor: var(--uiBrand);
+  --progressColor: var(--uiAccent);
   display: flex;
   align-items: center;
   gap: var(--uiSpace8);
@@ -113,7 +115,7 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
     position: relative;
     flex: 1;
     min-width: 0;
-    height: 6px;
+    height: 4px;
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillStrong);
     overflow: hidden;
@@ -123,16 +125,16 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
     height: 100%;
     border-radius: inherit;
     background: var(--progressColor);
-    transition: width var(--uiDurationBase) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
+    transition: width var(--uiDurationSpringGentle) var(--uiSpringGentle), background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
 
   &.indeterminate .progressFill {
     position: absolute;
     top: 0;
     left: 0;
-    width: 40%;
+    width: 32%;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-    animation: progressIndeterminate var(--uiDurationShimmer) var(--uiEaseInOut) infinite;
+    animation: progressIndeterminate var(--uiDurationPulse) var(--uiEaseInOut) infinite;
   }
 
   .progressText {
@@ -158,7 +160,7 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
 
   .circleValue {
     stroke: var(--progressColor);
-    transition: stroke-dashoffset var(--uiDurationBase) var(--uiEaseStandard), stroke var(--uiDurationFast) var(--uiEaseStandard), stroke-opacity var(--uiDurationFast) var(--uiEaseStandard);
+    transition: stroke-dashoffset var(--uiDurationSpringGentle) var(--uiSpringGentle), stroke var(--uiDurationFast) var(--uiEaseStandard), stroke-opacity var(--uiDurationFast) var(--uiEaseStandard);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -168,7 +170,7 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
     }
 
     &.indeterminate .progressFill {
-      left: 30%;
+      left: 34%;
       animation: none;
     }
   }
@@ -180,7 +182,8 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
   }
 
   100% {
-    transform: translateX(250%);
+    // 32% 宽的段要整段滑出右端：100 / 32 ≈ 3.125 个自身宽度。
+    transform: translateX(312.5%);
   }
 }
 </style>

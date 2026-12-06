@@ -97,20 +97,24 @@ const closeLabel = computed(() => translate("关闭"));
   pointer-events: none;
 }
 
+// 设计规范 §11.3（D67）：普通、成功与信息通知为反色面（--uiInverseSurface + --uiInverseText），
+// 状态图标随文字色；错误与警告保留各自淡底。最小高 48、圆角 24、Float 阴影，弹入走 Playful。
+// 归档通知 archiveToast 是独立动效组件，不套用这里的外观。
 .toastItem {
   display: inline-flex;
   align-items: flex-start;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
   box-sizing: border-box;
+  min-height: 48px;
   max-width: min(460px, calc(100vw - 24px));
-  padding: 10px 14px;
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
-  color: var(--uiTextSecondary);
+  padding: 14px var(--uiSpace16);
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiInverseSurface);
+  box-shadow: var(--uiShadowFloat);
+  color: var(--uiInverseText);
   font-family: var(--uiFontSans);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
+  font-size: var(--uiFontControl);
+  line-height: var(--uiLineControl);
   pointer-events: auto;
 
   &.error {
@@ -131,32 +135,14 @@ const closeLabel = computed(() => translate("关闭"));
     }
   }
 
-  &.success {
-    background: var(--uiSuccessTint);
-    color: var(--uiSuccessText);
-
-    .toastIcon {
-      color: var(--uiSuccessIcon);
-    }
-  }
-
-  &.info {
-    background: var(--uiInfoTint);
-    color: var(--uiInfoText);
-
-    .toastIcon {
-      color: var(--uiInfoIcon);
-    }
-  }
-
   &.isClickable {
-    min-height: 44px;
     align-items: center;
   }
 
   .toastIcon {
     flex-shrink: 0;
     margin-top: 2px;
+    color: currentColor;
   }
 
   .toastBody {
@@ -176,7 +162,7 @@ const closeLabel = computed(() => translate("关闭"));
 
       &:focus-visible {
         outline: none;
-        background: var(--uiFillDefault);
+        background: color-mix(in srgb, currentColor var(--uiStateFocus), transparent);
       }
     }
 
@@ -206,7 +192,7 @@ const closeLabel = computed(() => translate("关闭"));
     flex-shrink: 0;
     width: var(--uiSpace24);
     height: var(--uiSpace24);
-    margin: -2px -6px -2px 0;
+    margin: -2px -4px -2px 0;
     padding: 0;
     border: 0;
     border-radius: var(--uiRadiusFull);
@@ -217,16 +203,16 @@ const closeLabel = computed(() => translate("关闭"));
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
-      background: var(--uiFillDefault);
+      background: color-mix(in srgb, currentColor var(--uiStateHover), transparent);
     }
 
     &:focus-visible {
       outline: none;
-      background: var(--uiFillStrong);
+      background: color-mix(in srgb, currentColor var(--uiStateFocus), transparent);
     }
 
     &:active {
-      background: var(--uiFillStrong);
+      background: color-mix(in srgb, currentColor var(--uiStatePressed), transparent);
     }
 
     @media (max-width: 640px), (hover: none) and (pointer: coarse) {
@@ -248,7 +234,8 @@ const closeLabel = computed(() => translate("关闭"));
     opacity var(--uiDurationBase) var(--uiEaseOutExpo),
     transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
-  &.error {
+  // 普通通知统一走 Playful 弹入；归档通知沿用上面的原有曲线。
+  &.toastItem {
     transition:
       opacity var(--uiDurationBase) var(--uiEaseOutExpo),
       transform var(--uiDurationSpringPlayful) var(--uiSpringPlayful);

@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
   color: var(--uiTextPrimary);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   outline: none;
 
   &.wide {

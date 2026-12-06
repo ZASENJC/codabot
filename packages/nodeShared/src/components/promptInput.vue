@@ -381,7 +381,7 @@ function handleMentionKey(event: KeyboardEvent) {
   --chat-card: var(--uiFillSubtle);
   --chat-highlight: var(--uiBrand);
   --chat-highlight-card: var(--uiFillDefault);
-  --chat-box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  --chat-box-shadow: var(--uiShadowFloat);
   --chat-rect-padding: 0px;
 }
 

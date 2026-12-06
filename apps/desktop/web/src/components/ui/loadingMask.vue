@@ -1,12 +1,12 @@
 <template>
   <div v-if="loading" class="loadingMask" role="status" aria-busy="true" :aria-label="text || '加载中'">
-    <icon-loader-2 class="loadingMaskSpinner" :size="24" aria-hidden="true" />
+    <spinnerIcon class="loadingMaskSpinner" :size="28" />
     <span v-if="text" class="loadingMaskText">{{ text }}</span>
   </div>
 </template>
 
 <script setup lang="ts">
-import { IconLoader2 } from "@tabler/icons-vue";
+import spinnerIcon from "./spinnerIcon.vue";
 
 defineProps<{
   loading: boolean;
@@ -35,8 +35,7 @@ defineProps<{
 
 .loadingMaskSpinner {
   flex-shrink: 0;
-  color: var(--uiBrandText);
-  animation: loadingMaskSpin 1s linear infinite;
+  color: var(--uiTextSecondary);
 }
 
 .loadingMaskText {
@@ -59,13 +58,4 @@ defineProps<{
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .loadingMaskSpinner {
-    animation: none;
-  }
-}
-
-@keyframes loadingMaskSpin {
-  to { transform: rotate(1turn); }
-}
 </style>

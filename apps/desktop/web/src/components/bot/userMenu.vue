@@ -542,7 +542,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace6);
     border-radius: var(--uiRadiusLg);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     animation: flyoutIn var(--uiDurationBase) var(--uiEaseStandard);
 
     // 补上与所在行之间的空隙，指针移过去时不收起。

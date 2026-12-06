@@ -675,8 +675,11 @@ export interface HarnessSyncWorktreeOrigin {
   localGit: boolean;
 }
 
-/** 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）。 */
-export type HarnessSyncInitial = "remote" | "local" | "merge";
+/**
+ * 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）/ 按 git 对齐（远端是 git 工作树时的默认：
+ * 按两端 git 判断哪一端较新，本机旧版本更新为远端版本，只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端）。
+ */
+export type HarnessSyncInitial = "remote" | "local" | "merge" | "git";
 
 export interface HarnessSyncBindingInput {
   hostId: string;
@@ -917,14 +920,42 @@ export interface HarnessSyncPreflight {
     /** 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。 */
     remoteDirty: HarnessSyncDirtyOverlap;
   };
-  /** 两端非空且有差异：必须三选一。 */
+  /** 两端非空且有差异、又不能按 git 对齐：必须三选一。 */
   needsChoice: boolean;
+  /** 远端是 git 工作树（本机不是 git 仓库，或与远端同源）：开启时按 git 对齐，这里是预计结果。 */
+  gitAlign?: HarnessSyncGitAlign;
   /** 目录已被另一个 Coda App 的同步绑定占用（App 名）。 */
   lockedBy?: string;
   existingBindingId?: string;
   warnings: string[];
   /** 方式 A 的建议目录。 */
   suggestedLocalDirectory?: string;
+}
+
+/** 按 git 对齐的预计结果（开启时按当时的两端重新判定）。 */
+export interface HarnessSyncGitAlign {
+  /** 本机是 git 仓库时的 HEAD。 */
+  localHead?: HarnessGitHead;
+  remoteHead?: HarnessGitHead;
+  /** 对齐后本机 git 跟到远端提交（本机 HEAD 是远端 HEAD 的祖先且不同）。 */
+  follow: boolean;
+  /** 本机 git 有远端没有的提交（或两端分叉）：本机 git 不跟随，这些提交改过的文件可能列为冲突。 */
+  localAhead: boolean;
+  same: number;
+  /** 从远端更新：本机缺少或是远端历史里的旧版本。 */
+  pull: number;
+  /** 远端已删除、本机仍是旧版本：删除本机文件（先进回收目录）。 */
+  delete: number;
+  /** 只有本机改了（或只在本机）：保留本机版本，列入「待推回」。 */
+  keep: number;
+  /** 两端都改了：先尝试三方自动合并，合并不了进入冲突列表。 */
+  conflict: number;
+  /** 以上结果中按旧绑定留存的同步记录判断的文件数。 */
+  byRecord: number;
+  /** 用到的同步记录留存时间（旧绑定删除时，毫秒）。 */
+  recordAt?: number;
+  /** 各类样本路径（每类最多 6 条）。 */
+  samples: { pull: string[]; delete: string[]; keep: string[]; conflict: string[] };
 }
 
 export type HarnessSyncChangeKind = "added" | "modified" | "deleted";
@@ -942,12 +973,16 @@ export interface HarnessSyncReviewItem {
   category: "exec" | "agent";
   kind: HarnessSyncChangeKind;
   at: number;
+  /** 远端是否已提交这份内容（远端工作区与 HEAD 一致且仍是落地时的内容）；查不到时省略。 */
+  committed?: boolean;
 }
 
 export interface HarnessSyncPending {
   pushes: HarnessSyncChange[];
   reviews: HarnessSyncReviewItem[];
   truncated: boolean;
+  /** 远端当前 HEAD（待审项按「已提交 / 未提交」分组时给出）。 */
+  remoteHead?: HarnessGitHead;
 }
 
 /** 镜像模式：`to: "remote"`（默认）拉齐后推回本机待推回改动；`to: "local"` 只拉齐并核对一致。实时双向模式：把 `to` 设为写者，两端排空并核对一致后才交接。 */
@@ -993,6 +1028,33 @@ export interface HarnessSyncApproveRequest {
   all?: boolean;
 }
 
+export interface HarnessSyncConflictOriginsRequest {
+  /** 至多 30 个冲突路径。 */
+  relPaths: string[];
+}
+
+export interface HarnessSyncCommitRef {
+  commit: string;
+  /** 提交时间（毫秒）。 */
+  at: number;
+  subject: string;
+}
+
+/** 冲突两端的来历：两端修改时间、远端是否已提交与最近的提交、本机版本最接近的远端提交版本。 */
+export interface HarnessSyncConflictOrigin {
+  relPath: string;
+  /** 本机文件修改时间（从远端同步来的文件即当时的落地时间）。 */
+  localAt?: number;
+  remoteAt?: number;
+  /** 远端是 git 仓库时：已提交（已跟踪且与 HEAD 一致）为 true。 */
+  remoteCommitted?: boolean;
+  /** 远端最近改动该文件的提交。 */
+  remoteCommit?: HarnessSyncCommitRef;
+  remoteBranch?: string;
+  /** 远端该文件最近若干个提交版本里与本机版本最接近的；changedLines 为 0 表示完全相同。 */
+  closest?: { commit: HarnessSyncCommitRef; changedLines: number; compared: number };
+}
+
 export interface HarnessSyncDiffRequest {
   relPath: string;
   source: "review" | "conflict" | "push";
@@ -1034,6 +1096,8 @@ export interface HarnessSyncHistoryRequest {
 export interface HarnessSyncHistoryResult {
   commits: number;
   branch?: string;
+  /** 拉取后本机 git 已跟到远端提交（本机落后时）；本机有远端没有的提交时为 false，只取入不跟随。 */
+  followed: boolean;
   message: string;
 }
 

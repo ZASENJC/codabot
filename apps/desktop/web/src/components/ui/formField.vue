@@ -48,10 +48,16 @@ defineSlots<{
     color: var(--uiTextSecondary);
     -webkit-user-select: none;
     user-select: none;
+    transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
     .requiredMark {
       color: var(--uiDangerText);
     }
+  }
+
+  // D64：字段聚焦时标签由 textSecondary 加深为 textPrimary。
+  &:focus-within .fieldLabel {
+    color: var(--uiTextPrimary);
   }
 
   .fieldControl {

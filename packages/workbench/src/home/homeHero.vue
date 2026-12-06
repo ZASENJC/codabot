@@ -13,7 +13,7 @@
             placeholder="输入名称，并选择工作区"
             :disabled="busy" />
           <button type="submit" class="pickButton" :disabled="busy" :aria-busy="busy" aria-label="选择工作区" title="选择工作区（必选）">
-            <icon-loader-2 v-if="busy" class="spin" :size="18" aria-hidden="true" />
+            <component :is="spinnerIcon" v-if="busy" class="spin" :size="18" />
             <icon-plus v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
@@ -24,10 +24,10 @@
 
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
-import { IconLoader2, IconPlus } from "@tabler/icons-vue";
+import { IconPlus } from "@tabler/icons-vue";
 import { useHost } from "../host";
 
-const { components: { workMark } } = useHost();
+const { components: { spinnerIcon, workMark } } = useHost();
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
 defineProps<{ busy?: boolean }>();
@@ -100,7 +100,7 @@ onMounted(async () => {
 
       &::placeholder { color: var(--uiTextTertiary); }
       &:hover:not(:focus, :disabled) { background: var(--uiFillStrong); }
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus { background: var(--uiBgElevated); box-shadow: none; }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -122,7 +122,7 @@ onMounted(async () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); }
     &:active:not(:disabled) { background: var(--uiInkFillPressed); transform: scale(0.97); }
     &:focus-visible { outline: none; background: var(--uiInkFillPressed); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }

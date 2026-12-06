@@ -171,7 +171,7 @@ onBeforeUnmount(() => { void prepareClose().catch(() => {}); });
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgFixedWhite);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
     }
   }
 

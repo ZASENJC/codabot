@@ -51,7 +51,7 @@ async function retry() {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .stateHeader {
     display: flex;

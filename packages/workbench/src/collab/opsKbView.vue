@@ -923,12 +923,12 @@ function formatTime(ts: number): string {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1009,13 +1009,13 @@ function formatTime(ts: number): string {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   .filterCount {
@@ -1066,7 +1066,7 @@ function formatTime(ts: number): string {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 
@@ -1088,7 +1088,7 @@ function formatTime(ts: number): string {
   list-style: none;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   overflow-y: auto;
 }
 
@@ -1186,7 +1186,7 @@ function formatTime(ts: number): string {
   padding: var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   overflow-y: auto;
 }
 
@@ -1195,7 +1195,7 @@ function formatTime(ts: number): string {
   justify-content: center;
   gap: var(--uiSpace12);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   color: var(--uiTextSecondary);
   text-align: center;
 
@@ -1314,7 +1314,7 @@ function formatTime(ts: number): string {
   font-weight: 600;
   cursor: pointer;
 
-  input { accent-color: var(--uiBrand); }
+  input { accent-color: var(--uiAccent); }
 }
 
 .secretBanner {
@@ -1456,7 +1456,7 @@ function formatTime(ts: number): string {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 

@@ -734,7 +734,7 @@ defineExpose({ reload: loadMemory });
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBrandTint);
-    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
+    box-shadow: none;
 
     .abstractLabel {
       color: var(--uiBrandText);
@@ -804,7 +804,7 @@ defineExpose({ reload: loadMemory });
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--detailCardBg, var(--uiChatBubbleAssistant, var(--uiBgNode)));
-    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
+    box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
@@ -890,7 +890,7 @@ defineExpose({ reload: loadMemory });
         display: block;
         height: 100%;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
     }
 
@@ -959,7 +959,7 @@ defineExpose({ reload: loadMemory });
         &:focus-visible {
           outline: none;
           border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
         }
 
         .skillTitleRow {

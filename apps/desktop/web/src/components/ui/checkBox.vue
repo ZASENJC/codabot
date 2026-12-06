@@ -11,7 +11,9 @@
       :disabled="disabled"
       @change="onChange" />
     <span class="box" aria-hidden="true">
-      <icon-check v-if="modelValue" :size="12" stroke="2.5" aria-hidden="true" />
+      <svg class="checkMark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M5 12.5l4.5 4.5L19 7.5" pathLength="1" />
+      </svg>
     </span>
     <span v-if="$slots.default" class="labelText"><slot /></span>
   </label>
@@ -19,7 +21,6 @@
 
 <script setup lang="ts">
 import { computed, useAttrs, type StyleValue } from "vue";
-import { IconCheck } from "@tabler/icons-vue";
 
 defineOptions({ inheritAttrs: false });
 
@@ -86,7 +87,7 @@ function onChange(event: Event) {
     white-space: nowrap;
 
     &:focus-visible + .box {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -95,24 +96,44 @@ function onChange(event: Event) {
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 16px;
-    height: 16px;
-    // 设计规范 §6 / §11.4 唯一允许的 4px 圆角例外。
-    border-radius: 4px;
+    width: 18px;
+    height: 18px;
+    // 设计规范 §6 / §11.4 唯一允许的 5px 圆角例外。
+    border-radius: 5px;
     background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
-    color: var(--uiTextOnBrand);
+    box-shadow: inset 0 0 0 2px var(--uiBorderControl);
+    color: var(--uiOnAccent);
     transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationInstant) var(--uiEaseStandard);
+  }
+
+  // 对勾以描边动画画出（§11.4，200ms）；取消勾选时直接收起。
+  .checkMark {
+    width: 14px;
+    height: 14px;
+
+    path {
+      stroke: currentColor;
+      stroke-width: 2.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 1;
+      stroke-dashoffset: 1;
+    }
   }
 
   &.checked {
     .box {
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       box-shadow: none;
     }
 
+    .checkMark path {
+      stroke-dashoffset: 0;
+      transition: stroke-dashoffset var(--uiDurationBase) var(--uiEaseOutExpo);
+    }
+
     .nativeInput:focus-visible + .box {
-      background: var(--uiBrandFillPressed);
+      background: color-mix(in srgb, var(--uiOnAccent) var(--uiStateFocus), var(--uiAccent));
     }
   }
 
@@ -133,7 +154,8 @@ function onChange(event: Event) {
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .box {
+    .box,
+    &.checked .checkMark path {
       transition: none;
     }
   }

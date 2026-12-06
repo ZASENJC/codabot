@@ -278,8 +278,8 @@ async function importPaper(item: PublicLiteratureItem) {
       cursor: pointer;
 
       &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-      &[aria-pressed="true"] { background: var(--uiBrandTint); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &[aria-pressed="true"] { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
     }
 
     .keywordInputRow {
@@ -367,7 +367,7 @@ async function importPaper(item: PublicLiteratureItem) {
         padding: var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         .paperRowTop {
           display: flex;

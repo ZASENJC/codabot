@@ -52,7 +52,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
     &.active {
       background: var(--uiFillDefault);
@@ -360,7 +360,7 @@
     inset: 0;
     border-radius: inherit;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
 
@@ -401,14 +401,14 @@
 
   &:focus-visible {
     outline: none;
-    .surface { background: var(--uiBrandTintStrong); }
+    .surface { background: var(--uiBrandContainer); }
   }
 
   &.active {
     color: var(--uiTextPrimary);
     transform: translateY(-14px);
 
-    .surface { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
+    .surface { box-shadow: var(--uiShadowFloat); }
 
     &::after {
       content: "";

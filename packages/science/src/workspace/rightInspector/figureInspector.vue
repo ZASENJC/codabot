@@ -592,11 +592,11 @@ function openHarnessForWorkspace() {
 
           &:hover:not(:disabled) { color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
             color: var(--uiTextPrimary);
           }
         }
@@ -629,8 +629,8 @@ function openHarnessForWorkspace() {
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         &:active { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-        &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        &.selected { background: var(--uiFillStrong); color: var(--uiTextPrimary); font-weight: 600; }
 
         .activeBadge {
           padding: 0 var(--uiSpace4);
@@ -771,10 +771,10 @@ function openHarnessForWorkspace() {
         cursor: pointer;
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &[aria-pressed="true"] {
           background: var(--uiBgElevated);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          box-shadow: var(--uiShadowFloat);
           color: var(--uiTextPrimary);
         }
       }
@@ -808,7 +808,7 @@ function openHarnessForWorkspace() {
       padding: var(--uiSpace8);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgFixedWhite);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       overflow: hidden;
 
       &.compact {
@@ -892,7 +892,7 @@ function openHarnessForWorkspace() {
         padding: var(--uiSpace8) 0;
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         font-family: var(--uiFontMono);
         font-size: var(--uiFontMonoSize);
         line-height: var(--uiLineMono);

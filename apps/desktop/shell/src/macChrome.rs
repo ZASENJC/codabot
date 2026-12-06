@@ -170,16 +170,16 @@ fn update_backing_tint(tint_view: &NSView, appearance: i32) {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
     let color = if dark {
         NSColor::colorWithSRGBRed_green_blue_alpha(
-            16.0 / 255.0,
-            15.0 / 255.0,
-            15.0 / 255.0,
+            13.0 / 255.0,
+            14.0 / 255.0,
+            17.0 / 255.0,
             if reduce_transparency { 1.0 } else { 0.76 },
         )
     } else {
         NSColor::colorWithSRGBRed_green_blue_alpha(
-            247.0 / 255.0,
-            246.0 / 255.0,
             244.0 / 255.0,
+            246.0 / 255.0,
+            248.0 / 255.0,
             if reduce_transparency { 1.0 } else { 0.72 },
         )
     };

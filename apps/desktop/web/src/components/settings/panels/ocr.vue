@@ -399,7 +399,7 @@ onUnmounted(() => lifetime.abort());
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .seatRow {
       display: flex;

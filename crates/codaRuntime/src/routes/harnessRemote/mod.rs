@@ -26,7 +26,7 @@ use coda_harness::remote::{
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
-        SyncBindingInput, SyncBindingPatch, SyncDiffRequest, SyncHandoffRequest,
+        SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
         SyncWorktreeSwitchRequest, SyncWorktreeProjectRequest, SyncWorktreeProjectSource,
@@ -102,6 +102,7 @@ pub(super) enum Op {
     BindingTrash,
     BindingPending,
     BindingDiff,
+    BindingConflictOrigins,
     BindingHistoryPull,
     BindingWorktrees,
     BindingSwitchWorktree,
@@ -221,6 +222,7 @@ impl Op {
             "approvereview" => Self::BindingApproveReview,
             "restore" => Self::BindingRestore,
             "diff" => Self::BindingDiff,
+            "conflictorigins" => Self::BindingConflictOrigins,
             "historypull" => Self::BindingHistoryPull,
             "switchworktree" => Self::BindingSwitchWorktree,
             "dismissworktrees" => Self::BindingDismissWorktrees,
@@ -619,10 +621,14 @@ async fn handleBinding(
         }
         Op::BindingConflicts => data(&hub.listConflicts(id).await.map_err(fail)?),
         Op::BindingTrash => data(&hub.listTrash(id).await.map_err(fail)?),
-        Op::BindingPending => data(&hub.pendingChanges(id).await.map_err(fail)?),
+        Op::BindingPending => data(&hub.pendingWithOrigins(id).await.map_err(fail)?),
         Op::BindingDiff => {
             let request: SyncDiffRequest = required(op, parts, body).await?;
             data(&hub.syncDiff(id, request).await.map_err(fail)?)
+        }
+        Op::BindingConflictOrigins => {
+            let request: SyncConflictOriginsRequest = required(op, parts, body).await?;
+            data(&hub.conflictOrigins(id, request).await.map_err(fail)?)
         }
         Op::BindingHistoryPull => {
             let request: SyncHistoryRequest = required(op, parts, body).await?;

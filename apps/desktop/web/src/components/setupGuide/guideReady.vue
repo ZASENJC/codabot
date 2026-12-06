@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace20);
     border-radius: var(--uiRadiusMd);
     background: color-mix(in oklch, var(--uiBgSurface) 68%, transparent);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .itemHead {
       display: flex;
@@ -267,7 +267,7 @@ onBeforeUnmount(() => {
       height: 34px;
       border-radius: var(--uiRadiusSm);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
     }
 

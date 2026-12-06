@@ -26,6 +26,11 @@ impl BindingStore {
         Self { root, list: Mutex::new(list) }
     }
 
+    /// 删除绑定后留存同步记录的目录（与 `syncBindings/` 同级）。
+    pub(crate) fn recordDir(&self) -> PathBuf {
+        self.root.with_file_name("syncRecords")
+    }
+
     pub(crate) fn all(&self) -> Vec<SyncBinding> {
         self.list.lock().clone()
     }

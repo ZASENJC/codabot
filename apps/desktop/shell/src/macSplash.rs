@@ -523,11 +523,11 @@ fn show_splash_window(mtm: MainThreadMarker, appearance: i32) -> bool {
         unsafe {
             root.setMask(Some(&mask_layer));
         }
-        // 光暈色值對應 --uiBrand、--uiNode6Mid、--uiNode9Mid；圖層原點在左下角。
+        // 光暈色值對應 Coda Blue 光源（淺色 500、深色 400，與 --uiGlow* 同源）、--uiNode6Mid、--uiNode9Mid；圖層原點在左下角。
         let m = w.max(h);
         let strength = if dark { 0.38 } else { 0.30 };
-        let warm = launch_splash_glow(
-            &coda_color(if dark { 0xD14D41 } else { 0xC03E35 }, strength),
+        let brand = launch_splash_glow(
+            &coda_color(if dark { 0x86C5FA } else { 0x5AABF1 }, strength),
             CGRect::new(
                 CGPoint::new(-0.3 * m, -0.34 * m),
                 CGSize::new(0.92 * m, 0.92 * m),
@@ -554,27 +554,27 @@ fn show_splash_window(mtm: MainThreadMarker, appearance: i32) -> bool {
                 CGSize::new(0.68 * m, 0.68 * m),
             ),
         );
-        for glow in [&warm, &cool, &deep, &light] {
+        for glow in [&brand, &cool, &deep, &light] {
             root.addSublayer(glow);
         }
         if !reduce_motion {
-            drift_launch_splash_glow(&warm, 0.05 * m, 0.04 * m, 0.0);
+            drift_launch_splash_glow(&brand, 0.05 * m, 0.04 * m, 0.0);
             drift_launch_splash_glow(&cool, -0.05 * m, -0.03 * m, 3.0);
             drift_launch_splash_glow(&deep, -0.04 * m, 0.05 * m, 5.5);
         }
     }
     blur.addSubview(&art);
 
-    // 字樣放在不受遮罩的一層裡，始終清晰；字號 52–104pt、Semibold、字距 -0.045em、僅句點用品牌紅。
+    // 字樣放在不受遮罩的一層裡，始終清晰；字號 52–104pt、Semibold、字距 -0.045em、僅句點用品牌藍。
     let size = (w * 0.1).clamp(52.0, 104.0);
     let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightSemibold });
     let text_color = if dark {
-        coda_color(0xCECDC3, 1.0)
+        coda_color(0xE7E9EE, 1.0)
     } else {
-        coda_color(0x191816, 1.0)
+        coda_color(0x14171D, 1.0)
     };
     let kern = NSNumber::new_f64(-0.045 * size);
-    let dot_color = coda_color(if dark { 0xD14D41 } else { 0xC03E35 }, 1.0);
+    let dot_color = coda_color(if dark { 0x86C5FA } else { 0x2F8ADC }, 1.0);
     let text = unsafe {
         let keys: [&NSString; 3] = [
             NSFontAttributeName,

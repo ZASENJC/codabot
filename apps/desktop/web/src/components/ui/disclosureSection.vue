@@ -97,7 +97,7 @@ function toggle() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
 
     @media (max-width: 640px), (pointer: coarse) {

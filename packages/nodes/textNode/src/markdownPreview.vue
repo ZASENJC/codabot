@@ -90,11 +90,11 @@ async function openLink(event: MouseEvent) {
       > div { flex: 1; min-width: 0; > p { margin: 0; } }
     }
   }
-  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--uiBrand); color: var(--uiTextSecondary); }
+  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--uiBorderDefault); color: var(--uiTextSecondary); }
   pre { padding: var(--uiSpace12); overflow: auto; border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); white-space: pre; }
   code { font-family: var(--uiFontMono); border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); padding: 0.1em 0.3em; }
   pre code { padding: 0; border-radius: 0; background: transparent; }
-  a { color: var(--uiBrandText); text-decoration: underline; }
+  a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
   img { max-width: 100%; height: auto; border-radius: var(--uiRadiusSm); }
   table { border-collapse: collapse; width: 100%; margin: 0.7em 0; }
   td, th { border: 1px solid var(--uiBorderDefault); padding: 6px 10px; min-width: 40px; vertical-align: top; }
@@ -115,8 +115,8 @@ async function openLink(event: MouseEvent) {
     background: var(--uiBgSurface);
   }
   li[data-item-type="task"][data-checked="true"]::before {
-    border-color: var(--uiBrand);
-    background: var(--uiBrand);
+    border-color: var(--uiAccent);
+    background: var(--uiAccent);
   }
   li[data-item-type="task"][data-checked="true"]::after {
     content: "";
@@ -126,8 +126,8 @@ async function openLink(event: MouseEvent) {
     box-sizing: border-box;
     width: 5px;
     height: 8px;
-    border-right: 1.75px solid var(--uiTextOnBrand);
-    border-bottom: 1.75px solid var(--uiTextOnBrand);
+    border-right: 1.75px solid var(--uiOnAccent);
+    border-bottom: 1.75px solid var(--uiOnAccent);
     transform: rotate(40deg);
   }
   li[data-item-type="task"]:has(> input[type="checkbox"], > label input[type="checkbox"])::before,

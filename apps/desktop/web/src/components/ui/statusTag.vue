@@ -47,12 +47,13 @@ withDefaults(defineProps<{
     border-radius: var(--uiRadiusFull);
   }
 
+  // D69：品牌色只给点火、光与记号，带品牌色的标签用 container 色调。
   &.primary {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiBrandContainer);
+    color: var(--uiOnBrandContainer);
 
     :deep(svg) {
-      color: var(--uiBrand);
+      color: var(--uiOnBrandContainer);
     }
   }
 

@@ -177,7 +177,7 @@
           @saved="finishImport" />
         <div v-if="feedbackVisible" class="connectionStatus" :class="{ hasError: !!editorError && !testing }" role="status" aria-live="polite" :aria-busy="testing">
           <template v-if="testing">
-            <icon-loader-2 class="loadingIcon" :size="16" aria-hidden="true" />
+            <spinnerIcon class="loadingIcon" :size="16" />
             <span>正在连接并读取工具…</span>
           </template>
           <template v-else-if="editorError">
@@ -213,6 +213,7 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { toast } from "@/components/ui/toast";
@@ -222,7 +223,6 @@ import {
   IconCircleCheck,
   IconEdit,
   IconFileCode,
-  IconLoader2,
   IconPackage,
   IconPlugConnected,
   IconPlus,
@@ -737,7 +737,7 @@ async function removeServer(server: McpServerConfig) {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
 
       @media (max-width: 640px), (pointer: coarse) {

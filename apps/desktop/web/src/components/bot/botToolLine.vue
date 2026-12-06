@@ -330,7 +330,7 @@ async function onLineClick() {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &:hover { transform: scale(1.08); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); transform: scale(1.08); }
   }
 
   .memberBubbles {
@@ -356,7 +356,7 @@ async function onLineClick() {
     padding: 8px 12px;
     border-radius: var(--uiRadiusMd);
     background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
-    box-shadow: var(--uiGlassRim, none);
+    box-shadow: none;
   }
 
   .memberName {

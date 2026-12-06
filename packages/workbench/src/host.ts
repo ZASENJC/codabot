@@ -209,6 +209,8 @@ export type WorkbenchHost = {
     actionButton: Component;
     dropdownMenu: Component;
     dropdownItem: Component;
+    // 设计规范 §11.4：8 辐条加载转圈。
+    spinnerIcon: Component;
   };
 };
 

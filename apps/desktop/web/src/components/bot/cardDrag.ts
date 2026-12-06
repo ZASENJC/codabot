@@ -62,7 +62,7 @@ export function useCardDrag({
     if (state.files.length > 1) ghost.dataset.count = String(state.files.length);
     Object.assign(ghost.style, {
       position: "fixed", left: "0", top: "0", margin: "0", zIndex: transitionMaskZ, pointerEvents: "none", transition: "none",
-      width: `${rect.width}px`, height: `${rect.height}px`, borderRadius: "var(--uiRadiusMd)", boxShadow: "var(--uiSurfaceRim), var(--uiShadowDialog)",
+      width: `${rect.width}px`, height: `${rect.height}px`, borderRadius: "var(--uiRadiusMd)", boxShadow: "var(--uiShadowModal)",
     });
     state.offsetX = state.x - rect.left;
     state.offsetY = state.y - rect.top;
