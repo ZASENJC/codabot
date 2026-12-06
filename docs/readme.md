@@ -34,6 +34,7 @@
 - [Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](./harnessAcpDesign.md)：A1–A3 已合入 `dev`（macOS 后端真机 E2E 与前后端构建通过，开发模式默认开启、正式构建入口暂藏于本机预览开关待双平台界面实机验收），涵盖 6 条官方合规防封禁红线（`C-1`～`C-6`）、会话面板顶栏双内核切换（`codacli` / `agy`）与左栏会话合流、纯 Rust ACP v1 客户端托管与单条多路复用事件流、`/api/harness/acp/*` 13 条严格本机路由、首期纯原生工具边界及 A1–A3 路线。
 - [Coda Harness 远程工具包开放设计（T0–T4）](./harnessRemoteToolkitDesign.md)：T1–T4 已合入 `dev`（2026-12-06），2026-12-07 首轮 macOS / Windows 实机验收未通过（7 项缺陷待修复并复验，详见 §11），把侧边栏 VPS 远程的全部功能补齐为 24 个 `vps*` 工具（一份实现、调用方抽象 `RemoteCaller`），并开放到内嵌 codacli、外部 ACP 内核（`mcpServers` 注入 stdio 桥）与对外 MCP（作用域授权令牌 `coda_hrt_`），涵盖只给真人的操作清单、外部授权收件箱（授权卡只在 Coda 桌面弹）、接管跟随会话、外部来源外传闸门与剩余风险及 T1–T4 路线。
 - [Coda Bot 宿主机桌面远程控制立项设计（规划中）](./remoteDesktopDesign.md)：RD0.2 规划中（已立项，A 组已拍板，未实施），基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；双向 DTLS 证书指纹固定与无人值守 PIN 等授权安全、平台矩阵，以及先做仅查看的 RD1a–RD1d 与 RD2–RD5 路线。
+- [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：立项设计（规划中 · 已按两轮评审修订，待拍板项已收口），为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
 
 ## 主目录、应用、Crate 与包说明
 
