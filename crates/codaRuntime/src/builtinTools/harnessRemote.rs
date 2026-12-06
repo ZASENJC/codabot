@@ -93,7 +93,8 @@ pub(crate) fn toolkitInstructions() -> String {
     format!(
         "{pluginPrompt}\nYou are connected to Coda Harness as an external agent. Owner confirmation cards appear only in the Coda desktop app; \
          your client's own confirmations never count as the owner's approval. OWNER_UNAVAILABLE means no Harness page is open in Coda: \
-         ask the owner to open Coda Harness and retry. Local paths (uploads, attached files, download folders) must be inside the project folder of this grant."
+         ask the owner to open Coda Harness and retry. vpsTerminalOpen and vpsTerminalTakeover ask the owner every time; vpsExec asks the owner \
+         for each command unless the owner allowed that host for the rest of this session. Local paths (uploads, attached files, download folders) must be inside the project folder of this grant."
     )
 }
 

@@ -1,37 +1,41 @@
 <template>
-  <section v-if="owner && approvals.length" class="approvalStack" aria-label="外部 Agent 待授权操作" aria-live="polite">
-    <article
-      v-for="item in visible"
-      :key="item.approvalId"
-      class="approvalCard"
-      role="alertdialog"
-      :aria-labelledby="`toolkitApproval-${item.approvalId}`">
-      <header class="cardHead">
-        <icon-shield-check :size="16" aria-hidden="true" />
-        <strong :id="`toolkitApproval-${item.approvalId}`">{{ item.title }}</strong>
-        <span class="cardSource" :title="item.source">{{ item.source }}</span>
-      </header>
-      <p class="cardQuestion">{{ item.question }}</p>
-      <button type="button" class="argsToggle" :aria-expanded="Boolean(expanded[item.approvalId])" @click="toggle(item.approvalId)">
-        <icon-chevron-right :size="13" class="chevron" :class="{ open: expanded[item.approvalId] }" aria-hidden="true" />
-        工具参数
-      </button>
-      <pre v-if="expanded[item.approvalId]" class="argsBody" dir="ltr">{{ formatArgs(item.toolArgs) }}</pre>
-      <p v-if="errors[item.approvalId]" class="cardError" role="alert">{{ errors[item.approvalId] }}</p>
-      <div class="cardActions">
-        <actionButton
-          v-for="(option, index) in item.options"
-          :key="option"
-          size="small"
-          :variant="index === 0 ? 'ink' : 'secondary'"
-          :disabled="Boolean(answering[item.approvalId])"
-          @click="answer(item.approvalId, option)">
-          {{ option }}
-        </actionButton>
-      </div>
-    </article>
-    <p v-if="hidden" class="moreNote">还有 {{ hidden }} 项待处理，先处理上面的</p>
-  </section>
+  <!-- 挂到 body：Work 收起 Harness 覆盖层（v-show）或整个 Work 退到后台时，页面仍挂载、事件流仍在，后端照常把卡片交给它；
+       留在页面里会被藏进 display: none / inert 的容器，主人看不到也点不了。 -->
+  <Teleport to="body">
+    <section v-if="owner && approvals.length" class="approvalStack" aria-label="外部 Agent 待授权操作" aria-live="polite">
+      <article
+        v-for="item in visible"
+        :key="item.approvalId"
+        class="approvalCard"
+        role="alertdialog"
+        :aria-labelledby="`toolkitApproval-${item.approvalId}`">
+        <header class="cardHead">
+          <icon-shield-check :size="16" aria-hidden="true" />
+          <strong :id="`toolkitApproval-${item.approvalId}`">{{ item.title }}</strong>
+          <span class="cardSource" :title="item.source">{{ item.source }}</span>
+        </header>
+        <p class="cardQuestion">{{ item.question }}</p>
+        <button type="button" class="argsToggle" :aria-expanded="Boolean(expanded[item.approvalId])" @click="toggle(item.approvalId)">
+          <icon-chevron-right :size="13" class="chevron" :class="{ open: expanded[item.approvalId] }" aria-hidden="true" />
+          工具参数
+        </button>
+        <pre v-if="expanded[item.approvalId]" class="argsBody" dir="ltr">{{ formatArgs(item.toolArgs) }}</pre>
+        <p v-if="errors[item.approvalId]" class="cardError" role="alert">{{ errors[item.approvalId] }}</p>
+        <div class="cardActions">
+          <actionButton
+            v-for="(option, index) in item.options"
+            :key="option"
+            size="small"
+            :variant="index === 0 ? 'ink' : 'secondary'"
+            :disabled="Boolean(answering[item.approvalId])"
+            @click="answer(item.approvalId, option)">
+            {{ option }}
+          </actionButton>
+        </div>
+      </article>
+      <p v-if="hidden" class="moreNote">还有 {{ hidden }} 项待处理，先处理上面的</p>
+    </section>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
@@ -80,7 +84,8 @@ const mounted = ref<symbol[]>([]);
   position: fixed;
   right: var(--uiSpace16);
   bottom: var(--uiSpace16);
-  z-index: 40;
+  // 在 body 下要压过 Coda 页、模块切换与 Work 悬浮 Agent 这些模式层。
+  z-index: calc(var(--uiZModeOverlay) + 1);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace8);

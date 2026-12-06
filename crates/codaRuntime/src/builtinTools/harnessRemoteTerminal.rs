@@ -258,8 +258,13 @@ async fn terminalOpen(
     args: Map<String, Value>,
 ) -> Result<BuiltinToolOutput, HostFailure> {
     let runId = c.lease()?;
+    let toolArgs = Value::Object(args.clone());
     let request: HarnessOpen = parseArgs(args)?;
     let alias = c.aliasOfHost(&request.hostId).await?;
+    // Coda 回合已由 reviewToolCall 弹过卡；外部来源不经那一层，在这里每次询问。
+    if c.isExternal() && !cards::openCard(c, &alias, &request, toolArgs).await? {
+        return ownerDenied("在远端开新终端");
+    }
     let summary = c.raced(c.hub.harnessOpen(runId, request)).await?;
     c.watchRelease();
     let (text, details) = jsonText(&summary)?;
@@ -284,6 +289,7 @@ async fn terminalTakeover(
     mut args: Map<String, Value>,
 ) -> Result<BuiltinToolOutput, HostFailure> {
     let runId = c.lease()?;
+    let toolArgs = Value::Object(args.clone());
     let terminalId = takeString(&mut args, "terminalId")?;
     let request: TakeoverArgs = parseArgs(args)?;
     let terminal = c.raced(c.hub.terminalSummary(&terminalId)).await?;
@@ -296,6 +302,10 @@ async fn terminalTakeover(
     let Some(goal) = goal else {
         return Err(badRequest("申请接管必须说明 goal"));
     };
+    // Coda 回合已由 reviewToolCall 弹过卡；外部来源不经那一层，在这里每次询问。
+    if c.isExternal() && !cards::takeoverCard(c, &terminal, goal, toolArgs).await? {
+        return ownerDenied("接管这个远端终端");
+    }
     let control = c.raced(c.hub.takeover(&terminalId, runId, goal)).await?;
     c.watchRelease();
     let (text, details) = jsonText(&json!({ "terminalId": terminalId, "control": control }))?;
@@ -360,11 +370,25 @@ async fn remoteExec(
 ) -> Result<BuiltinToolOutput, HostFailure> {
     let request: ExecRequest = parseArgs(args)?;
     let alias = c.aliasOfHost(&request.hostId).await?;
+    let toolArgs = json!({ "hostId": request.hostId, "command": request.command, "cwd": request.cwd });
     let hits = c.exfilHits([request.command.as_str()]);
     if !hits.is_empty() {
-        let toolArgs = json!({ "hostId": request.hostId, "command": request.command, "cwd": request.cwd });
+        // 外传卡已列出整条命令且不可豁免，主人允许即视为允许这一次执行。
         if !cards::exfilCard(c, &alias, "这条远端命令", &hits, toolArgs).await? {
             return ownerDenied("发送疑似含本机内容的远端命令");
+        }
+    } else if c.isExternal() {
+        // Coda 回合按权限模式由 reviewToolCall 审查；外部来源没有权限模式，按主机询问，可选「本会话都允许」。
+        let runId = c.lease()?;
+        if !c.hub.execAllowedForRun(runId, &request.hostId) {
+            match cards::execCard(c, &alias, &request.command, request.cwd.as_deref(), toolArgs).await? {
+                Verdict::Deny => return ownerDenied("在远端执行这条命令"),
+                Verdict::AllowTurn => {
+                    c.hub.allowExecForRun(runId, &request.hostId);
+                    c.watchRelease();
+                }
+                Verdict::Allow => {}
+            }
         }
     }
     let result = c.raced(c.hub.remoteExec(request)).await?;

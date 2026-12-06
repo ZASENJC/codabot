@@ -29,11 +29,16 @@
         @close="selectionMenuState = null" />
     </Teleport>
     <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
-    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" />
+    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
-    <div v-if="hints.length || uploadList.length" class="terminalStrips">
+    <div v-if="hints.length || uploadList.length || openRequests.length" class="terminalStrips">
+      <div v-for="request in openRequests" :key="request.url" class="stripItem" data-open-request>
+        <span class="stripText" :title="request.url">远端程序请求打开 <span dir="ltr">{{ shortUrl(request.url) }}</span></span>
+        <button type="button" class="stripButton primary" @click="acceptOpenRequest(request.url)">打开</button>
+        <button type="button" class="stripButton" @click="dismissOpenRequest(request.url)">忽略</button>
+      </div>
       <div v-for="hint in hints" :key="hint.port" class="stripItem">
         <span class="stripText">检测到 localhost:{{ hint.port }} — 转发到本机并打开</span>
         <button type="button" class="stripButton primary" :disabled="forwarding === hint.port" @click="forwardHint(hint)">转发并打开</button>
@@ -73,9 +78,11 @@ import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
 import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
 import { dirsOf } from "./terminalTree";
-import { forwardedUrl, loopbackTarget, parseFileUri } from "./terminalUrls";
+import { loopbackTarget, parseFileUri } from "./terminalUrls";
+import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
+import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
@@ -290,19 +297,40 @@ function openTarget(target: LinkTarget) {
   else openPath(target);
 }
 
-// 指向远端本机的网址（localhost、127.x、0.0.0.0、[::1]）先把端口转发到本机，再打开本机地址（保留路径与查询）。
 async function openUrl(url: string) {
-  const local = loopbackTarget(url);
   try {
-    if (!local) {
-      await remote.openExternal(url);
-      return;
-    }
-    const forward = await session.forwardPort(props.terminal.hostId, local);
-    await remote.openExternal(forwardedUrl(url, forward.localPort));
+    await openRemoteUrl(session, remote.openExternal, props.terminal.hostId, url);
   } catch (error) {
-    notice.value = errorMessage(error, local ? "端口转发失败" : "打开链接失败");
+    notice.value = errorMessage(error, loopbackTarget(url) ? "端口转发失败" : "打开链接失败");
   }
+}
+
+// 远端程序要打开网址（Claude Code 里单击链接、`gh auth login`、`xdg-open` 等，经远端 `BROWSER` 转交脚本发来 OSC 7766）：
+// 用户刚在这个终端里点过鼠标（3 秒内，Coda 自己拦下的 Ctrl / ⌘ 点击不算）视为本人操作，直接打开，一次点击只放行一个；
+// 否则只在提示条里列出，由用户点「打开」（设计 §4.5）。回车不算：命令输出里夹带的请求不能借回车自行打开。
+const openRequests = ref<Array<{ url: string }>>([]);
+const gestureMs = 3000;
+const openRequestsMax = 3;
+let lastGesture = 0;
+
+function onOpenRequest(data: string) {
+  const url = parseOpenRequest(data);
+  if (!url) return;
+  if (Date.now() - lastGesture < gestureMs) {
+    lastGesture = 0;
+    void openUrl(url);
+    return;
+  }
+  openRequests.value = [{ url }, ...openRequests.value.filter(item => item.url !== url)].slice(0, openRequestsMax);
+}
+
+function acceptOpenRequest(url: string) {
+  dismissOpenRequest(url);
+  void openUrl(url);
+}
+
+function dismissOpenRequest(url: string) {
+  openRequests.value = openRequests.value.filter(item => item.url !== url);
 }
 
 // 文件在查看框里打开；目录交给「远端文件」标签进入。
@@ -375,6 +403,9 @@ function createTerminal(element: HTMLElement) {
     allowProposedApi: true,
     cursorBlink: true,
     scrollback: isTmux() ? 50000 : 5000,
+    // 远端程序接管鼠标时（如 Claude Code 全屏界面）拖动会交给程序：macOS 上按住 Option 拖动改为终端自己选中文字，
+    // 与 Windows / Linux 上按住 Shift 一致（代价是 macOS 上不再用 Option 做列选）。
+    macOptionClickForcesSelection: true,
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
     theme: readTheme(),
@@ -395,13 +426,22 @@ function createTerminal(element: HTMLElement) {
   created.loadAddon(new Unicode11Addon());
   created.unicode.activeVersion = "11";
   installReplyGuards(created);
+  created.parser.registerOscHandler(7766, data => {
+    onOpenRequest(data);
+    return true;
+  });
   terminalLinks = installTerminalLinks(created, {
+    host: element,
     bases: () => dirsOf(props.terminal),
     stat: statPaths,
     open: openTarget,
     hover: showLinkTip,
     leave: hideLinkTip,
   });
+  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求的点击
+  element.addEventListener("mousedown", event => {
+    if (event.button === 0 && !event.defaultPrevented) lastGesture = Date.now();
+  }, true);
   created.open(element);
   try {
     const webgl = new WebglAddon();
@@ -418,6 +458,7 @@ function bindInput(created: Terminal) {
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
+  installWheelBoost(created, { boostArrows: () => !isTmux() });
   created.element?.addEventListener("paste", onPaste, true);
 }
 

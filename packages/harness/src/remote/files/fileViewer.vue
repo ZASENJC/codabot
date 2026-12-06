@@ -4,6 +4,17 @@
       <div class="viewerMeta">
         <span class="metaPath" dir="ltr" :title="target?.path">{{ target?.path }}</span>
         <span v-if="infoText" class="metaInfo">{{ infoText }}</span>
+        <button
+          v-if="canRender"
+          type="button"
+          class="metaButton"
+          :class="{ active: rendered }"
+          :aria-pressed="rendered"
+          aria-label="Markdown 预览"
+          :title="rendered ? '显示源码' : 'Markdown 预览'"
+          @click="toggleRendered">
+          <icon-markdown :size="15" aria-hidden="true" />
+        </button>
         <button type="button" class="metaButton" aria-label="复制路径" title="复制路径" @click="copyPath">
           <icon-copy :size="14" aria-hidden="true" />
         </button>
@@ -14,7 +25,10 @@
       <p v-if="loading" class="viewerNote">正在读取…</p>
       <p v-else-if="error" class="viewerNote danger" role="alert">{{ error }}</p>
       <template v-else-if="data">
-        <div v-if="data.kind === 'text'" ref="scrollRef" class="viewerCode">
+        <div v-if="rendered" ref="docRef" class="viewerDoc" @click.capture="onDocClick">
+          <component :is="markdownView" :content="data.text ?? ''" :resolveImage="imageResolver" />
+        </div>
+        <div v-else-if="data.kind === 'text'" ref="scrollRef" class="viewerCode">
           <div class="codeInner">
             <pre class="codeGutter" aria-hidden="true">{{ gutterText }}</pre>
             <pre ref="textRef" class="codeText" dir="ltr">{{ data.text }}</pre>
@@ -34,7 +48,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { IconCopy, IconFolderSearch } from "@tabler/icons-vue";
+import { IconCopy, IconFolderSearch, IconMarkdown } from "@tabler/icons-vue";
 import type { HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorMessage } from "../remoteApi";
@@ -42,18 +56,29 @@ import type { PathTarget } from "../terminalLinks";
 import { previewRemoteFile } from "./filesApi";
 import { baseName, formatSize } from "./filesFormat";
 import { requestFileReveal } from "./fileReveal";
+import { createImageResolver, docLinkOf, isMarkdownDoc, markdownRendered, statDocPath } from "./markdownDoc";
+import { useRemoteSession } from "../remoteSession";
+import { openRemoteUrl } from "../openRemoteUrl";
 
-// 远程终端里点开的文件：只读查看，带行号，按终端里的 `:行号` 定位并高亮该行。
+// 远程终端里点开的文件：只读查看，带行号，按终端里的 `:行号` 定位并高亮该行；Markdown 文档可切换渲染预览与源码。
 const props = defineProps<{ hostId: string; target: PathTarget | null }>();
 // `revealed`：因「在远端文件中显示」而关闭，焦点交给文件栏。
-const emit = defineEmits<{ close: [revealed: boolean] }>();
+// `navigate`：文档里点了另一个远端文件，换到它。
+const emit = defineEmits<{ close: [revealed: boolean]; navigate: [target: PathTarget] }>();
 
-const { toast, components: { modalDialog } } = useHost();
+const { toast, remote, components: { modalDialog, markdownView } } = useHost();
+const session = useRemoteSession();
 
 const data = ref<HarnessRemoteFilePreview>();
 const loading = ref(false);
 const error = ref("");
 const scrollRef = ref<HTMLElement>();
+const docRef = ref<HTMLElement>();
+// 打开时的显示方式：带行号跳过来的看源码（才能定位那一行），其余沿用上次的选择。
+const showRendered = ref(true);
+const canRender = computed(() => Boolean(markdownView && props.target && data.value?.kind === "text" && isMarkdownDoc(props.target.path, data.value.text ?? "")));
+const rendered = computed(() => canRender.value && showRendered.value);
+const imageResolver = computed(() => (props.target ? createImageResolver(props.hostId, props.target.path) : undefined));
 const textRef = ref<HTMLElement>();
 const lineHeight = ref(20);
 let loadSeq = 0;
@@ -80,6 +105,7 @@ const infoText = computed(() => {
 watch(() => props.target, target => {
   data.value = undefined;
   error.value = "";
+  showRendered.value = !target?.line && markdownRendered.value;
   if (target) void load(target);
 }, { immediate: true });
 
@@ -122,6 +148,47 @@ watch(scrollRef, box => {
 });
 
 onBeforeUnmount(() => sizeObserver?.disconnect());
+
+function toggleRendered() {
+  showRendered.value = !showRendered.value;
+  markdownRendered.value = showRendered.value;
+  // 切回源码时按目标行重新定位
+  if (!showRendered.value) pendingScroll = true;
+}
+
+// 文档里的链接：页内锚点滚到对应标题；网址在本机浏览器打开（远端本机的先转发端口）；远端文件换到它，目录在「文件」视图打开。
+async function onDocClick(event: MouseEvent) {
+  const anchor = (event.target as Element | null)?.closest?.("a[href]");
+  if (!anchor || !props.target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const link = docLinkOf(props.target.path, anchor.getAttribute("href") ?? "");
+  try {
+    if (link.kind === "anchor") scrollToHeading(link.id);
+    else if (link.kind === "url") await openRemoteUrl(session, remote.openExternal, props.hostId, link.url);
+    else if (link.kind === "path") {
+      const hit = await statDocPath(props.hostId, link.path);
+      if (!hit) toast.warning(`远端没有找到 ${link.path}`);
+      else if (hit.kind === "file") emit("navigate", { path: hit.path, kind: "file" });
+      else {
+        requestFileReveal({ hostId: props.hostId, path: hit.path, kind: "dir" });
+        emit("close", true);
+      }
+    }
+  } catch (failure) {
+    toast.error(errorMessage(failure, "打开链接失败"));
+  }
+}
+
+// 标题的锚点按 GitHub 的写法比对（小写、去标点、空格换连字符），渲染器自己给了 id 的优先。
+const slugOf = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/gu, "-");
+function scrollToHeading(id: string) {
+  const root = docRef.value;
+  if (!root) return;
+  const byId = [...root.querySelectorAll("[id]")].find(element => element.id === id);
+  const heading = byId ?? [...root.querySelectorAll("h1, h2, h3, h4, h5, h6")].find(element => slugOf(element.textContent ?? "") === slugOf(id));
+  heading?.scrollIntoView({ block: "start" });
+}
 
 async function copyPath() {
   if (!props.target) return;
@@ -193,6 +260,20 @@ function reveal() {
     outline: none;
     background: var(--uiFocusPlate);
   }
+
+  &.active {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+}
+
+.viewerDoc {
+  height: min(62vh, 560px);
+  padding: var(--uiSpace8) var(--uiSpace16);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiBgCanvas);
 }
 
 .viewerCode {

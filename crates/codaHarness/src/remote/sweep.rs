@@ -121,10 +121,12 @@ echo "${{u:-0}} ${{n:-0}} ${{t:-0}} ${{s:-0}} ${{a:-0}}"
 
 fn clearScript(root: &str, killSessions: bool) -> String {
     let kill = if killSessions { format!("{tmuxBase} kill-server >/dev/null 2>&1\n") } else { String::new() };
+    // `bin/`（打开网址的转交脚本）还开着的终端要用，只在同时结束受管会话时清掉；下次打开终端会重新生成。
+    let dirs = if killSessions { "uploads trash agent bin" } else { "uploads trash agent" };
     format!(
         r#"R={root}
 case "$R" in /*) ;; *) exit 1;; esac
-for d in uploads trash agent; do
+for d in {dirs}; do
   [ -d "$R/$d" ] && find "$R/$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +
 done
 {kill}exit 0
