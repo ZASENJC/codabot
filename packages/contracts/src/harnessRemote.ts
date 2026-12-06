@@ -590,6 +590,22 @@ export interface HarnessSyncOverreach {
   samples: HarnessSyncOverreachSample[];
 }
 
+/** 一次自动合并记录（两端改动不重叠，已三方合并）。 */
+export interface HarnessSyncMergeEntry {
+  relPath: string;
+  at: number;
+  /** 合并结果相对合并前本机版本新增、删除的行数。 */
+  added: number;
+  removed: number;
+}
+
+/** 自动合并统计（自本次运行起）。 */
+export interface HarnessSyncMerges {
+  count: number;
+  /** 最近的记录（最多 20 条，新的在后）。 */
+  recent: HarnessSyncMergeEntry[];
+}
+
 export interface HarnessSyncStatus {
   binding: HarnessSyncBinding;
   hostAlias: string;
@@ -605,6 +621,8 @@ export interface HarnessSyncStatus {
   error?: string;
   /** 实时双向模式下的越权写统计（镜像模式恒为空）。 */
   overreach: HarnessSyncOverreach;
+  /** 两端同时改动且不重叠时的自动合并记录。 */
+  merges: HarnessSyncMerges;
   /** 写者在本机而远端终端正在工作：提示「把写者交回远端？」（不会自动交回）。 */
   handBackHint: boolean;
 }

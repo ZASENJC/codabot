@@ -2,10 +2,11 @@
 
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
+use super::base::{BaseStore, mergeMax};
 use super::classify::{Decision, Inputs, View, candidates, decide};
 use super::db::FileRow;
 use super::heads::checkHeads;
-use super::landing::{LandCtx, Landed, Outcome};
+use super::landing::{LandCtx, Landed, Merged, Outcome};
 use super::localScan::{hashEntry, scanLocal, statLocal};
 use super::model::{Entry, EntryKind, nowMs};
 use super::names::findCollisions;
@@ -74,6 +75,8 @@ struct Plan {
     conflicts: Vec<ConflictItem>,
     touches: Vec<FileRow>,
     forgets: Vec<String>,
+    /// 本轮自动合并落盘的路径（远端对其有写入，供越权写记录）。
+    merged: Vec<String>,
 }
 
 fn aggregate(decisions: Vec<Decision>) -> Plan {
@@ -254,7 +257,7 @@ async fn saveRemoteCopies(hub: &RemoteHub, hostId: &str, root: &str, conflictsDi
     }
 }
 
-/// 解决「两端都改动」：摘要相同视为已收敛，否则登记冲突并保存远端版本。
+/// 解决「两端都改动」：摘要相同视为已收敛；文本文件且基准内容在库时尝试三方自动合并；其余登记冲突并保存远端版本。
 async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, plan: &mut Plan) -> Result<(), RemoteError> {
     if plan.boths.is_empty() {
         return Ok(());
@@ -262,11 +265,16 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
     let files: Vec<String> = plan.boths.iter().filter(|(_, r, _, _)| r.kind == EntryKind::File).map(|(rel, ..)| rel.clone()).collect();
     let remoteHashes = hashPaths(hub, hostId, root, &files).await?;
     let localRoot = rt.root();
+    let ctx = Arc::new(LandCtx { root: localRoot.clone(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, SyncTrashReason::Overwrite), base: BaseStore::new(&rt.dir), caseInsensitive: rt.caseInsensitive, windows: cfg!(windows) });
+    let _guard = lockRoot(rt, plan.boths.len()).await;
     let mut copies = Vec::new();
     for (rel, remote, local, row) in std::mem::take(&mut plan.boths) {
         let rSha = if remote.kind == EntryKind::Link { remote.linkTarget.as_ref().map(|t| super::localScan::sha256Bytes(format!("link:{t}").as_bytes())) } else { remoteHashes.get(&rel).cloned() };
         let lSha = hashEntry(&localRoot, &rel, &local);
         if rSha.is_some() && rSha == lSha {
+            if let Some(sha) = &lSha {
+                ctx.base.capture(&localRoot.join(&rel), sha);
+            }
             let mut r = row.unwrap_or_else(|| FileRow::new(&rel, remote.kind.text()));
             r.kind = remote.kind.text().to_owned();
             r.baseSha = lSha;
@@ -276,13 +284,78 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
             (r.localMtime, r.localSize, r.remoteMtime, r.remoteSize) = (Some(local.mtimeMs), Some(local.size as i64), Some(remote.mtimeMs), Some(remote.size as i64));
             (r.pushState, r.conflictState, r.origin) = ("none".to_owned(), "none".to_owned(), "both".to_owned());
             plan.touches.push(r);
-        } else {
-            copies.push(rel.clone());
-            plan.conflicts.push((rel, SyncConflictReason::BothModified, row, Some(local), Some(remote)));
+            continue;
+        }
+        match tryMerge(hub, rt, &ctx, hostId, root, (&rel, &remote, &local), (row.as_ref(), rSha.as_deref(), lSha.as_deref())).await {
+            Some(merged) => {
+                rt.recordMerge(&rel, merged.added, merged.removed);
+                plan.touches.push(mergedRow(rt, &rel, row, &remote, &merged));
+                plan.merged.push(rel);
+            }
+            None => {
+                copies.push(rel.clone());
+                plan.conflicts.push((rel, SyncConflictReason::BothModified, row, Some(local), Some(remote)));
+            }
         }
     }
+    ctx.trash.finish();
     saveRemoteCopies(hub, hostId, root, &rt.dir.join("conflicts"), &copies).await;
     Ok(())
+}
+
+/// 尝试自动合并一个两端都改动的文件：须是普通文本文件、两端都不超过上限、基准内容在库，且两侧改动不重叠。
+async fn tryMerge(hub: &RemoteHub, rt: &Arc<Runtime>, ctx: &Arc<LandCtx>, hostId: &str, root: &str, file: (&str, &Entry, &Entry), shas: (Option<&FileRow>, Option<&str>, Option<&str>)) -> Option<Merged> {
+    let ((rel, remote, local), (row, rSha, lSha)) = (file, shas);
+    if remote.kind != EntryKind::File || local.kind != EntryKind::File || remote.size > mergeMax || local.size > mergeMax {
+        return None;
+    }
+    let (baseSha, rSha, lSha) = (row?.baseSha.clone()?, rSha?.to_owned(), lSha?.to_owned());
+    let link = hub.sftpLink(hostId).await.ok()?;
+    let remoteBytes = super::pack::readRemoteFile(&link, &format!("{}/{}", root.trim_end_matches('/'), rel), mergeMax + 1).await.ok()?;
+    if super::localScan::sha256Bytes(&remoteBytes) != rSha {
+        return None;
+    }
+    let (c, rel, mode, abs) = (ctx.clone(), rel.to_owned(), local.mode, rt.root().join(rel));
+    let outcome = tokio::task::spawn_blocking(move || {
+        let localBytes = std::fs::read(abs).ok().filter(|b| super::localScan::sha256Bytes(b) == lSha)?;
+        c.mergeAndLand(&rel, &baseSha, &localBytes, &remoteBytes, mode)
+    })
+    .await
+    .ok()??;
+    match outcome {
+        Outcome::Merged(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// 合并落盘后的记录：基准取被合入的远端版本，合并结果作为本机改动待推回；命中信任门的路径照常进入待审。
+fn mergedRow(rt: &Runtime, rel: &str, row: Option<FileRow>, remote: &Entry, merged: &Merged) -> FileRow {
+    let mut r = row.unwrap_or_else(|| FileRow::new(rel, "file"));
+    let existed = r.baseSha.is_some();
+    r.kind = "file".to_owned();
+    r.baseSha = Some(merged.remoteSha.clone());
+    (r.size, r.mode, r.linkTarget) = (remote.size as i64, remote.mode as i64, None);
+    (r.localMtime, r.localSize) = (Some(merged.landed.mtimeMs), Some(merged.landed.size as i64));
+    (r.remoteMtime, r.remoteSize) = (Some(remote.mtimeMs), Some(remote.size as i64));
+    (r.origin, r.conflictState, r.hold) = ("both".to_owned(), "none".to_owned(), false);
+    r.conflictAt = None;
+    if merged.landed.sha == merged.remoteSha {
+        (r.pushState, r.pushAt) = ("none".to_owned(), None);
+    } else {
+        (r.pushState, r.pushAt) = ("modified".to_owned(), Some(nowMs()));
+    }
+    markReview(rt, &mut r, rel, existed);
+    r
+}
+
+/// 远端写入的文件命中可执行配置或 Agent 指令名单时标记待审。
+fn markReview(rt: &Runtime, r: &mut FileRow, rel: &str, existed: bool) {
+    if let Some(category) = rt.trust.classify(rel) {
+        r.reviewState = "pending".to_owned();
+        r.reviewCategory = Some(if category == SyncReviewCategory::Agent { "agent" } else { "exec" }.to_owned());
+        r.reviewKind = Some(kindText(if existed { SyncChangeKind::Modified } else { SyncChangeKind::Added }).to_owned());
+        r.reviewAt = Some(nowMs());
+    }
 }
 
 fn landedRow(item: &PullItem, landed: &Landed, rt: &Runtime) -> FileRow {
@@ -298,12 +371,7 @@ fn landedRow(item: &PullItem, landed: &Landed, rt: &Runtime) -> FileRow {
     (r.origin, r.pushState, r.conflictState, r.hold) = ("remote".to_owned(), "none".to_owned(), "none".to_owned(), false);
     r.pushAt = None;
     r.conflictAt = None;
-    if let Some(category) = rt.trust.classify(&item.rel) {
-        r.reviewState = "pending".to_owned();
-        r.reviewCategory = Some(if category == SyncReviewCategory::Agent { "agent" } else { "exec" }.to_owned());
-        r.reviewKind = Some(kindText(if existed { SyncChangeKind::Modified } else { SyncChangeKind::Added }).to_owned());
-        r.reviewAt = Some(nowMs());
-    }
+    markReview(rt, &mut r, &item.rel, existed);
     r
 }
 
@@ -334,6 +402,11 @@ fn collect(rt: &Runtime, items: &[PullItem], mut results: HashMap<String, Outcom
             Some(Outcome::Same(l)) => {
                 a.touched.push(item.rel.clone());
                 a.rows.push(landedRow(item, &l, rt));
+            }
+            Some(Outcome::Merged(m)) => {
+                rt.recordMerge(&item.rel, m.added, m.removed);
+                a.changed.push((item.rel.clone(), SyncChangeKind::Modified));
+                a.rows.push(mergedRow(rt, &item.rel, item.row.clone(), &item.entry, &m));
             }
             Some(Outcome::Conflict(reason)) => a.conflicts.push((item.rel.clone(), reason, item.row.clone(), None, Some(item.entry.clone()))),
             Some(Outcome::Skipped) => a.rows.push(skippedRow(item)),
@@ -375,7 +448,7 @@ async fn applyPulls(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str
     let caseInsensitive = rt.caseInsensitive;
     let collisions = findCollisions(plan.pulls.iter().map(|p| p.rel.as_str()), caseInsensitive);
     let (blocked, pulls): (Vec<PullItem>, Vec<PullItem>) = std::mem::take(&mut plan.pulls).into_iter().partition(|p| collisions.contains_key(&p.rel));
-    let ctx = Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), caseInsensitive, windows: cfg!(windows) });
+    let ctx = Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), base: BaseStore::new(&rt.dir), caseInsensitive, windows: cfg!(windows) });
     let _guard = lockRoot(rt, pulls.len() + plan.deletes.len()).await;
     let progress = Arc::new(Progress::default());
     let bytes: u64 = pulls.iter().map(|p| p.entry.size).sum();
@@ -535,6 +608,7 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     } else {
         applyPulls(hub, rt, hostId, root, &mut plan, tools).await?
     };
+    applied.changed.extend(plan.merged.drain(..).map(|rel| (rel, SyncChangeKind::Modified)));
     let mut conflicts = std::mem::take(&mut plan.conflicts);
     conflicts.append(&mut applied.conflicts);
     recordConflicts(rt, &mut rowsOut, &conflicts, &mut report);

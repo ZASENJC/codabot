@@ -62,6 +62,9 @@ pub(crate) struct RtState {
     /// 越权写计数与样本（自上次交接写者起）。
     pub overreachCount: u32,
     pub overreachSamples: Vec<SyncOverreachSample>,
+    /// 自动合并计数与最近记录。
+    pub mergeCount: u32,
+    pub recentMerges: Vec<SyncMergeEntry>,
     /// 与本绑定匹配、正在工作的远端终端（用于「交回远端」提示）。
     pub remoteWorking: HashSet<String>,
 }
@@ -122,6 +125,8 @@ impl Runtime {
                 emitScheduled: false,
                 overreachCount: 0,
                 overreachSamples: Vec::new(),
+                mergeCount: 0,
+                recentMerges: Vec::new(),
                 remoteWorking: HashSet::new(),
             }),
             op: tokio::sync::Mutex::new(()),
@@ -213,6 +218,15 @@ impl Runtime {
         }
     }
 
+    /// 记录一次自动合并（保留最近 20 条）。
+    pub(crate) fn recordMerge(&self, relPath: &str, added: u32, removed: u32) {
+        let mut st = self.st.lock();
+        st.mergeCount = st.mergeCount.saturating_add(1);
+        st.recentMerges.push(SyncMergeEntry { relPath: relPath.to_owned(), at: super::model::nowMs(), added, removed });
+        let extra = st.recentMerges.len().saturating_sub(20);
+        st.recentMerges.drain(..extra);
+    }
+
     pub(crate) fn reloadReviews(&self) {
         let items = self.db.reviews().unwrap_or_default();
         let list = items
@@ -257,6 +271,7 @@ impl Runtime {
             newRemoteCommits: st.newRemoteCommits,
             error: st.error.clone(),
             overreach: SyncOverreach { count: st.overreachCount, samples: st.overreachSamples.clone() },
+            merges: SyncMerges { count: st.mergeCount, recent: st.recentMerges.clone() },
             handBackHint,
         }
     }

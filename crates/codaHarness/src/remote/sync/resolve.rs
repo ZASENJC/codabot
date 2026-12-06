@@ -173,7 +173,7 @@ async fn takeRemote(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, row: FileRow, confl
 }
 
 fn landCtx(rt: &Runtime, reason: SyncTrashReason) -> Arc<LandCtx> {
-    Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), caseInsensitive: rt.caseInsensitive, windows: cfg!(windows) })
+    Arc::new(LandCtx { root: rt.root(), conflictsDir: rt.dir.join("conflicts"), trash: LocalTrash::new(&rt.dir, reason), base: super::base::BaseStore::new(&rt.dir), caseInsensitive: rt.caseInsensitive, windows: cfg!(windows) })
 }
 
 // ---- 待审 ----

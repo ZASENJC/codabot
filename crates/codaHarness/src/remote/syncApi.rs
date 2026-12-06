@@ -476,6 +476,26 @@ pub struct SyncOverreach {
     pub samples: Vec<SyncOverreachSample>,
 }
 
+/// 一次自动合并记录（两端改动不重叠，已三方合并）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMergeEntry {
+    pub relPath: String,
+    pub at: i64,
+    /// 合并结果相对合并前本机版本新增、删除的行数。
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// 自动合并统计（自本次运行起）。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMerges {
+    pub count: u32,
+    /// 最近的记录（最多 20 条，新的在后）。
+    pub recent: Vec<SyncMergeEntry>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
@@ -500,6 +520,8 @@ pub struct SyncStatus {
     pub error: Option<String>,
     /// 实时双向模式下的越权写统计（镜像模式恒为空）。
     pub overreach: SyncOverreach,
+    /// 两端同时改动且不重叠时的自动合并记录。
+    pub merges: SyncMerges,
     /// 写者在本机而远端终端正在工作：界面提示「把写者交回远端？」（不会自动交回）。
     pub handBackHint: bool,
 }

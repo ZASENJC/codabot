@@ -181,6 +181,13 @@ impl Db {
         tx.commit().map_err(dbError)
     }
 
+    /// 仍被记录引用的基准内容摘要（基准库清理用）。
+    pub(crate) fn baseShas(&self) -> std::collections::HashSet<String> {
+        let conn = self.conn.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT DISTINCT baseSha FROM files WHERE baseSha IS NOT NULL") else { return Default::default() };
+        stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
     pub(crate) fn count(&self, clause: &str) -> u32 {
         let conn = self.conn.lock();
         conn.query_row(&format!("SELECT COUNT(*) FROM files {clause}"), [], |r| r.get::<_, i64>(0)).unwrap_or(0) as u32

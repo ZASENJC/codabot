@@ -2,7 +2,9 @@
 //! 可执行位按远端 mode，非法名与大小写、Unicode 碰撞记为冲突而不写入。
 
 use super::super::syncApi::SyncConflictReason;
+use super::base::{BaseStore, mergeMax, mergeable};
 use super::db::FileRow;
+use super::merge3::{Merge, merge3};
 use super::localScan::entryOf;
 use super::model::hex;
 use super::names::{collidesWith, localInvalid};
@@ -17,6 +19,7 @@ pub(crate) struct LandCtx {
     pub root: PathBuf,
     pub conflictsDir: PathBuf,
     pub trash: LocalTrash,
+    pub base: BaseStore,
     pub caseInsensitive: bool,
     pub windows: bool,
 }
@@ -28,11 +31,24 @@ pub(crate) struct Landed {
     pub mtimeMs: i64,
 }
 
+/// 两端都改动、经三方自动合并后落到本机的结果。
+#[derive(Clone, Debug)]
+pub(crate) struct Merged {
+    /// 合并后的本机内容。
+    pub landed: Landed,
+    /// 被合入的远端版本摘要（合并后的新基准，直到本机内容推回）。
+    pub remoteSha: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
 pub(crate) enum Outcome {
     /// 已写入。
     Landed(Landed),
     /// 内容与本机相同，未写入（只更新记录）。
     Same(Landed),
+    /// 两端改动不重叠，已自动合并落盘（待推回远端）。
+    Merged(Merged),
     Conflict(SyncConflictReason),
     Skipped,
     Failed(String),
@@ -115,6 +131,10 @@ impl LandCtx {
             Ok(s) => s,
             Err(outcome) => {
                 if matches!(outcome, Outcome::Conflict(SyncConflictReason::BothModified)) {
+                    if let Some(merged) = self.mergeStaged(rel, row, &temp, mode) {
+                        let _ = std::fs::remove_file(&temp);
+                        return merged;
+                    }
                     self.saveConflict(rel, &temp);
                 }
                 let _ = std::fs::remove_file(&temp);
@@ -124,6 +144,7 @@ impl LandCtx {
         let landed = |mtimeMs: i64| Landed { sha: sha.clone(), size, mtimeMs };
         if let Some(state) = &state {
             if state.sha.as_deref() == Some(sha.as_str()) {
+                self.base.capture(&temp, &sha);
                 let _ = std::fs::remove_file(&temp);
                 return Outcome::Same(landed(state.entry.mtimeMs));
             }
@@ -134,12 +155,63 @@ impl LandCtx {
         } else {
             self.trash.noteAdded(rel);
         }
+        self.base.capture(&temp, &sha);
         if let Err(e) = std::fs::rename(&temp, &abs) {
             let _ = std::fs::remove_file(&temp);
             return failed(e);
         }
         let mtimeMs = std::fs::symlink_metadata(&abs).ok().and_then(|m| entryOf(&m, &abs, rel).ok()).map(|e| e.mtimeMs).unwrap_or_else(super::model::nowMs);
         Outcome::Landed(landed(mtimeMs))
+    }
+
+    /// 落盘过程中发现本机已被改动：以暂存的远端内容尝试三方自动合并；不满足条件或有重叠返回 `None`（按冲突处理）。
+    fn mergeStaged(&self, rel: &str, row: Option<&FileRow>, staged: &Path, mode: u32) -> Option<Outcome> {
+        if std::fs::metadata(staged).ok()?.len() > mergeMax {
+            return None;
+        }
+        let remote = std::fs::read(staged).ok()?;
+        let local = readSmall(&self.root.join(rel))?;
+        self.mergeAndLand(rel, row?.baseSha.as_deref()?, &local, &remote, mode)
+    }
+
+    /// 三方合并并落盘：基准内容、本机与远端内容都须适合合并，且合并无重叠；落盘前再核对本机文件仍是参与合并的那一份。
+    /// 旧本机版本入回收目录，合并结果沿用本机文件的可执行位。成功后把被合入的远端版本留存为新基准。
+    pub(crate) fn mergeAndLand(&self, rel: &str, baseSha: &str, local: &[u8], remote: &[u8], mode: u32) -> Option<Outcome> {
+        if !mergeable(local) || !mergeable(remote) || localInvalid(rel, self.windows) {
+            return None;
+        }
+        let base = self.base.get(baseSha)?;
+        let Merge::Clean { bytes, added, removed } = merge3(&base, local, remote) else { return None };
+        let abs = self.root.join(rel);
+        let localSha = super::localScan::sha256Bytes(local);
+        let temp = abs.with_file_name(format!("{tempPrefix}{}", uuid::Uuid::new_v4().simple()));
+        let (sha, size) = match writeTemp(&temp, &mut &bytes[..], localMode(&abs).unwrap_or(mode)) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                return Some(failed(e));
+            }
+        };
+        let result = self.swapIn(rel, &abs, &temp, &localSha);
+        let _ = std::fs::remove_file(&temp);
+        match result {
+            Ok(mtimeMs) => {
+                let remoteSha = self.base.put(remote)?;
+                Some(Outcome::Merged(Merged { landed: Landed { sha, size, mtimeMs }, remoteSha, added, removed }))
+            }
+            Err(None) => None,
+            Err(Some(message)) => Some(Outcome::Failed(message)),
+        }
+    }
+
+    /// 本机文件仍是 `expectSha` 的那一份时，旧版本入回收目录并换入新内容；`Err(None)` 表示本机文件又变了。
+    fn swapIn(&self, rel: &str, abs: &Path, temp: &Path, expectSha: &str) -> Result<i64, Option<String>> {
+        if super::localScan::sha256File(abs).ok().map(|(s, _)| s).as_deref() != Some(expectSha) {
+            return Err(None);
+        }
+        self.trash.keep(rel, abs).map_err(|e| Some(e.to_string()))?;
+        std::fs::rename(temp, abs).map_err(|e| Some(e.to_string()))?;
+        Ok(std::fs::symlink_metadata(abs).ok().and_then(|m| entryOf(&m, abs, rel).ok()).map(|e| e.mtimeMs).unwrap_or_else(super::model::nowMs))
     }
 
     /// 落盘符号链接（先临时链接再改名替换）。
@@ -208,6 +280,29 @@ impl LandCtx {
         if std::fs::copy(source, &target).is_err() {
             let _ = std::fs::remove_file(&target);
         }
+    }
+}
+
+/// 读取不超过合并上限的普通文件。
+fn readSmall(path: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > mergeMax {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// 本机文件当前的权限位（仅 Unix），用来让合并结果沿用本机的可执行位。
+fn localMode(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).ok().map(|m| m.permissions().mode())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 

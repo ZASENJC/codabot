@@ -417,8 +417,12 @@ async fn trashSweeper(weak: Weak<RemoteHub>) {
         {
             let Some(hub) = weak.upgrade() else { return };
             for rt in hub.sync.all() {
-                let dir = rt.dir.clone();
-                let _ = tokio::task::spawn_blocking(move || super::trash::sweepLocal(&dir)).await;
+                let (dir, db) = (rt.dir.clone(), rt.db.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::trash::sweepLocal(&dir);
+                    super::base::BaseStore::new(&dir).sweep(&db.baseShas(), super::base::graceDefault);
+                })
+                .await;
             }
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;
