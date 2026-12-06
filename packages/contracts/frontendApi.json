@@ -108,6 +108,8 @@
     {"method":"POST","path":"/api/desktop/saveFile","source":"apps/desktop/server/src/routes/desktop/saveFile.ts","scope":"app","status":[200,400],"errorCodes":[],"dynamicStatus":[]},
     {"method":"POST","path":"/api/desktop/selectDirectory","source":"apps/desktop/server/src/routes/desktop/selectDirectory.ts","scope":"app","status":[200,404,500],"errorCodes":[],"dynamicStatus":[]},
     {"method":"POST","path":"/api/desktop/selectSaveFile","source":"apps/desktop/server/src/routes/desktop/selectSaveFile.ts","scope":"app","status":[200,400],"errorCodes":[],"dynamicStatus":[]},
+    {"method":"GET","path":"/api/desktop/startup","source":"crates/codaRuntime/src/routes/desktop.rs","scope":"app","status":[200,403,500,503],"errorCodes":[],"dynamicStatus":[]},
+    {"method":"POST","path":"/api/desktop/startup","source":"crates/codaRuntime/src/routes/desktop.rs","scope":"app","status":[200,400,403,409,500,503],"errorCodes":[],"dynamicStatus":[]},
     {"method":"GET","path":"/api/desktop/update","source":"apps/desktop/server/src/routes/desktop/update/index.ts","scope":"app","status":[200],"errorCodes":[],"dynamicStatus":[]},
     {"method":"POST","path":"/api/desktop/update/apply","source":"apps/desktop/server/src/routes/desktop/update/apply.ts","scope":"app","status":[200,400,409,502,503],"errorCodes":[],"dynamicStatus":[]},
     {"method":"POST","path":"/api/desktop/update/check","source":"apps/desktop/server/src/routes/desktop/update/check.ts","scope":"app","status":[200,400,409,502,503],"errorCodes":[],"dynamicStatus":[]},

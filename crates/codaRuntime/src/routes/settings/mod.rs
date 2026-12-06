@@ -75,7 +75,7 @@ impl Op {
     }
 }
 
-pub(super) fn storeFail(error: StoreError) -> Fail {
+pub(crate) fn storeFail(error: StoreError) -> Fail {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     TurnError {
         status,
@@ -207,6 +207,7 @@ async fn saveSettings(
                     restricted::protectDeviceSettings(&incoming, &currentStored)?
                 }
                 RequestSource::Relay(_) => {
+                    restricted::protectRelayLocalSettings(&incoming, &currentStored)?;
                     let restored = restricted::keepDeviceSecrets(&incoming, &currentStored)?;
                     for (section, field) in [
                         ("memory", "embeddingModelId"),
@@ -264,6 +265,16 @@ async fn saveSettings(
                 .and_then(|g| g.get("nodeMenu"))
                 .cloned()
                 .unwrap_or(Value::Null);
+
+            // 后台常驻与自启设置只经本机 `POST /api/desktop/startup` 写入，避免经通用保存覆盖或绕过。
+            match currentStored.get("deviceLink") {
+                Some(existing) => {
+                    next.insert("deviceLink".into(), existing.clone());
+                }
+                None => {
+                    next.remove("deviceLink");
+                }
+            }
 
             map.insert("settings".into(), Value::Object(next));
             let memoryConfig = crate::memory::parseSettingsConfig(&Value::Object(map.clone()));

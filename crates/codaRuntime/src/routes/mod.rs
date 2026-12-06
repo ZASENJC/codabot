@@ -83,8 +83,8 @@ pub use relay::BackendError;
 pub use settings::{SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 pub use shell::{
-    LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
-    WorkbenchSource,
+    AutoStartStatus, LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent,
+    UpdateTarget, WorkbenchSource,
 };
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;
@@ -217,6 +217,7 @@ pub struct Control {
     #[cfg(feature = "work")]
     a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
+    pub(super) startupLock: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     systemOcrBin: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
@@ -301,6 +302,7 @@ impl Control {
             #[cfg(feature = "work")]
             a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
+            startupLock: tokio::sync::Mutex::new(()),
             lyrics: std::sync::OnceLock::new(),
             systemOcrBin: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
