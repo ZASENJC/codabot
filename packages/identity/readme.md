@@ -16,9 +16,8 @@
 
 - 核心模块不依赖 SQLite、工作台或前端 Store；`IdentityStore` 由宿主注入，Express 支持作为可选同伴依赖按需引入。
 - `issuer + subject` 是身份的稳定主键来源，`subject` 必须来自身份源的已认证响应，不能用客户端传入的用户 ID、用户名或角色代替认证。
-- 线上 Web（`apps/lite/server`）通过 `@coda/identity/oidc` 与 `@coda/identity/express` 作为 OIDC 机密客户端（BFF）接入独立部署的 Cloud SSO 服务，详见 [`docs/cloudRuntime.md`](../../docs/cloudRuntime.md)。
+- 账号登录统一走标准 OIDC：桌面/移动端由 `crates/codaCore::desktopAccount` 作为原生公开客户端（PKCE `S256`）接入，线上 Web（`apps/lite/server`）经 `@coda/identity/oidc` 与 `@coda/identity/express` 作为 OIDC 机密客户端（BFF）接入独立部署的 Cloud SSO 服务，详见 [`docs/cloudRuntime.md`](../../docs/cloudRuntime.md)。本包不再提供自建登录、令牌签发或设备授权导出。
 
-## 0.1.2 源码集成升级说明
+## 常用命令
 
-- 已移除工作区导出 `@coda/identity/device` 与 `@coda/file/sqlite`，并移除 `@coda/identity` 中的旧版自建登录与签发导出（含 `createIdentityService`、`identityUserId`、`IdentityClientLogin` 及服务端 `OidcPrivateJwk`、`oidcTokenHash`、`verifyPkceS256`、`generateEs256SigningKey`、`signEs256Jwt` 辅助函数）。
-- 账号登录统一改走标准 OIDC：桌面/移动端由 `crates/codaCore::desktopAccount` 作为原生公开客户端通过 PKCE `S256` 接入，线上 Web 由 `apps/lite/server` 作为 BFF 经 `@coda/identity/oidc` 与 `@coda/identity/express` 接入。
+在本包目录执行 `bun run typecheck` 做 TypeScript 类型检查。

@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-06）：**A1–A3 已合入 `dev`**（决策 `A-D1`～`A-D10` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；开发模式默认开启，正式构建前端入口按 `A-D10` 暂藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS 界面点测与 Windows x64 编译/实机验收通过后移除开关正式开放）。2026-12-07 追加 `A-D12`（权限菜单补齐会话模式、终端沙盒与完全访问，选定的模式记住并在新建 / 载入会话时补上）与会话显示统一（思考、工具调用与执行时间线和内置内核同一种行，§6.1），已在 `dev` 实现，待实机验收。  
+> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机验收。开发模式默认开启，正式构建前端入口按 `A-D10` 仍藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）验收通过后移除开关正式开放。  
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -24,12 +24,12 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | --- | --- | --- | --- |
 | `A-D1` | 适用范围与产品边界 | 仅限桌面端 **Coda Harness**（同时服务 Coda Bot 内置 Harness 模块与独立 `Coda Harness` App）；不进入 Coda Bot 主对话、Work、Science、Android 与线上 Web；不接入对外 `/mcp` | §2、§3、§5 |
 | `A-D2` | Rust 分层与依赖策略 | 后端落在 `crates/codaHarness/src/acp/`（仅 `harness` Cargo feature 编译），分为「通用 ACP v1 客户端核心 + `agy` 官方供应商适配」两层；复用 workspace 既有 `tokio`、`serde_json` 与 `coda_core::supervisor`，不引入重型第三方 ACP SDK | §3、§4 |
-| `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持 `--process-per-session` 与可选 `--sandbox`），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，空闲超时与 `Control::shutdownHarness()` 停服时确保无残留进程 | §4.2 |
+| `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持 `--process-per-session` 与可选 `--sandbox`），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，空闲超时与 `Control::shutdownHarness()` 停服时确保无残留进程（现状：单个 `agy acp` 进程承载全部会话，尚未接入 `--process-per-session` 与空闲回收，见 §4.1） | §4.1 |
 | `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli` 或 `acp:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda \| Antigravity ]`（不使用弹层）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写两套不互通的会话历史 | §6.1 |
 | `A-D5` | 左栏会话列表合流 | 同一工程下合并展示 `codacli`（C3 v2 JSONL）与 `agy`（ACP `session/list` 按 `cwd` 归类）历史会话，以轻量内核徽章区分、按最后更新时间排序；`agy` 未安装或未登录时仅展示 `codacli` 会话，不影响既有功能 | §6.1 |
-| `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.3、§6.2 |
-| `A-D7` | 回环事件流复用 | 遵循 `crates/codaCore/src/gateway.rs` HTTP/1.1 边界（同 `harnessRemote` 的 `H-D11`），提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`（含空行心跳），承载所有 ACP 会话的流式输出、状态与待决交互 | §4.4、§5.1 |
-| `A-D8` | 前端渲染复用与宿主契约 | 复用既有对话消息流、工具卡片与 `harnessToolMeta.ts` 的 Diff / 终端展示；`HarnessHost` 版本由 `5` 升至 `6`（同步 `crates/codaHarness` 的 `expectedHostVersion = 6`），经新增 `acp` 桥接通信，严守 `@coda/harness` 不导入 `apps/*` | §3.2、§6.3 |
+| `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.2、§6.2 |
+| `A-D7` | 回环事件流复用 | 遵循 `crates/codaCore/src/gateway.rs` HTTP/1.1 边界（同 `harnessRemote` 的 `H-D11`），提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`（含空行心跳），承载所有 ACP 会话的流式输出、状态与待决交互 | §4.3、§5.1 |
+| `A-D8` | 前端渲染复用与宿主契约 | 复用既有对话消息流、工具卡片与 `harnessToolMeta.ts` 的 Diff / 终端展示（现状：ACP 视图在 `packages/harness/src/acp/` 自行渲染，行样式与内置内核 Harness 视图同规格，§6.1 第 5 项）；`HarnessHost` 版本由 `5` 升至 `6`（同步 `crates/codaHarness` 的 `expectedHostVersion = 6`），经新增 `acp` 桥接通信，严守 `@coda/harness` 不导入 `apps/*` | §3.2、§6.3 |
 | `A-D9` | 首期工具边界与隔离（远程工具包部分由 `A-D11` 取代） | 首期**完全使用 `agy` 原生工具与本机 Antigravity 权限规则**，不向 `agy` 桥接 Coda 内部 MCP 工具；工作区位于远端 VPS 镜像绑定且存在待审远端改动时，顶栏下方弹出醒目提醒（`agy` 独立执行，不受 Coda `SyncGate` 拦截）；`agy` 回合结束后自动刷新右栏 Git Diff | §5.2、§6.2 |
 | `A-D11` | 注入 Harness 远程工具包（2026-12-06 追加，取代 `A-D9` 的「不桥接」） | 设置项 `remoteToolkit`（默认开启）打开时，`session/new` 与 `session/load` 的 ACP 公开字段 `mcpServers` 注入一条 stdio 条目 `coda-remote`：Coda 自身可执行文件的 `--coda-mcp-stdio` 桥，带一枚随会话签发的 `coda_hrt_` 授权令牌（经子进程环境变量交付，不落盘）连回本机 `/mcp`，只开放远程 VPS 工具包（终端、文件、端口、Git、同步）。会话关闭、载入失败、重新载入与断开（含 `agy` 进程意外退出）时吊销令牌；开关只影响之后新建或载入的会话，切换开关不重启 `agy`、不动已打开的会话；需主人授权的操作只在 Coda Harness 页面弹卡，`agy` 自己的确认不算数；本会话一旦读过远端不可信内容，`agy` 的权限卡标出提示并去掉「总是允许」类选项。其余本机工具仍按 `A-D9` 使用 `agy` 原生能力。设计见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D9`、`T-D10` | §5.2 |
 | `A-D12` | 权限菜单与模式记忆（2026-12-07 追加） | 输入浮岛的盾牌按钮是 `agy` 的完整权限菜单：上半部是会话模式，按 `agy` 实际提供的选项列出（官方 CLI 文档列出 `default`、`accept-edits`、`auto`（需终端沙盒与个人账号）、`plan`；`agy` 只给旧版 ACP `modes` 时由后端合成为模式配置项，切换走 `session/set_mode`），下半部是两项进程参数：终端沙盒（`--sandbox`）与**完全访问**（`--dangerously-skip-permissions`，所有工具调用直接放行、系统黑名单命令仍会拦下）。主人选定的模式存入 `acpSettings.json` 的 `mode`，之后新建与载入的会话若当前模式不同且提供该模式就切过去（修复切页回来被 `agy` 默认值覆盖）；名字像跳过审批的模式不记。两项进程参数存为 `sandbox` / `fullAccess`（都默认关闭），切换需确认并重启 `agy`，之后正在看的会话重新载入（空草稿换新会话）。完全访问的确认框如实说明：不再弹授权卡、读过远端内容后的提醒失效、官方建议只在沙盒或可丢弃环境使用；远程工具包需主人授权的操作仍走 Coda 授权卡（`T-D3`）。开启后盾牌换为 `warningIcon` 色的盾牌关闭图标 | §2 `C-1`、`C-6`，§5.2，§6.1 |
@@ -74,7 +74,7 @@ flowchart TB
   end
 
   subgraph hc["crates/codaHarness/src/acp/"]
-    hub["AcpHub: 实例池 · 会话表 · 权限/提问回执"]
+    hub["AcpHub: 单连接 · 会话表 · 权限/提问回执"]
     mapper["EventMapper: ACP session/update 映射为前端事件"]
     client["AcpClient: ACP v1 JSON-RPC 2.0 over stdio"]
     launcher["AgyLauncher: 路径探测 · 版本校验 · 公开参数白名单"]
@@ -109,8 +109,8 @@ flowchart TB
 | 共享契约 | `packages/contracts/src/harnessAcp.ts` | `/api/harness/acp/*` 请求/响应、事件流帧、状态与会话列表的唯一 TS 契约 |
 | Rust ACP 引擎 | `crates/codaHarness/src/acp/` | 仅随 `harness` feature 编译；实现 ACP v1 传输、`agy` 探测与合规启动器、`AcpHub` 与事件映射；不依赖 `coda-runtime`，不读取任何 Antigravity 凭据文件 |
 | 宿主路由与守卫 | `crates/codaRuntime/src/routes/harnessAcp/`、`routes/guard.rs` | 登记 `/api/harness/acp` 至 `relayLocalOnly` 与 `pairedLocalOnly`，复用 `guard::strictLocal` 与 `validateCodingDirectory`；在 `Control` 首次使用时懒初始化 `AcpHub`，停服随 `Control::shutdownHarness()` 统一清理 |
-| 宿主前端桥接 | `apps/desktop/web/src/lib/harness.ts`、`components/agent/` | 实现 `HarnessHost.acp`（`request` / `stream`），复用 `messageList.vue`、`toolMessage.vue`、`harnessToolMeta.ts` 与授权/提问卡组件，不改动 `/api/agent`（`codacli`）核心路径 |
-| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` 升至 v6；维护 ACP 前端会话状态与唯一事件流、顶栏内核切换胶囊、左栏双内核会话合流、登录/安装引导卡与右栏刷新联动 |
+| 宿主前端桥接 | `apps/desktop/web/src/lib/harness.ts` | 实现 `HarnessHost.acp`（`request` / `stream`），并注入 `thinkingSlider` 与 `modelIcon` 供 ACP 输入浮岛复用；不改动 `/api/agent`（`codacli`）核心路径 |
+| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` 升至 v6；维护 ACP 前端会话状态与唯一事件流（`acpSession.ts`）、顶栏内核切换胶囊、左栏双内核会话合流、登录/安装引导卡与右栏刷新联动；会话视图 `acpConversation.vue` 以 `acpToolStep.vue`、`acpToolMeta.ts` 与 `acpRow.scss` 渲染思考、工具调用、Diff 与终端块，授权卡与提问卡在包内实现 |
 
 ---
 
@@ -118,26 +118,26 @@ flowchart TB
 
 ### 4.1 `crates/codaHarness/src/acp/` 文件布局（全部小驼峰）
 
-- `mod.rs`：公开 `AcpHub`、`AcpError`、`AcpConfig` 与门面导出。
+- `mod.rs`：公开 `AcpHub`、`AcpError` 与注入接口 `McpInjector` / `InjectedServer`。
 - `api.rs`：HTTP DTO 与事件流帧序列化结构，与 `packages/contracts/src/harnessAcp.ts` 逐字段对齐。
 - `agy.rs`：
-  - 探测顺序：用户配置的绝对路径 `harness.acp.agyPath` → 系统 `PATH` → 平台常见安装目录（macOS 常见包管理器路径、Windows 常见用户安装目录），不硬编码特定机器路径。
+  - 探测顺序：`acpSettings.json` 里用户指定的绝对路径 `agyPath` → 系统 `PATH`（补上平台常见安装目录：macOS 常见包管理器路径、Windows 常见用户安装目录），不硬编码特定机器路径。
   - 启动前执行 `agy --version` 与 `agy acp --help` 校验 ACP 子命令可用性（版本不符或缺失直接返回明确错误码，供前端渲染安装/升级指引）。
-  - 严格按 `C-1` 参数白名单构造参数数组（绝不拼 shell 字符串），并允许用户可选开启 `--sandbox` 与 `--process-per-session`。
-- `protocol.rs` / `transport.rs`：
+  - 严格按 `C-1` 参数白名单构造参数数组（绝不拼 shell 字符串）；现只附 `acp`、可选 `--sandbox` 与经主人确认的 `--dangerously-skip-permissions`（`A-D12`），`--process-per-session` 尚未接入。
+- `inject.rs`：远程工具包注入接口（`A-D11`），由 `coda-runtime` 实现，本 crate 不反向依赖。
+- `protocol.rs`：
   - 实现 ACP v1（`protocolVersion: 1`）JSON-RPC 2.0 换行分帧读写。
   - `stdout` 仅解析 JSON-RPC 消息；`stderr` 单独按行采集进有界环形缓冲用于诊断展示，不污染协议流。
   - 支持双向请求：
-    - Client → Agent：`initialize`、`authenticate`、`session/new`、`session/load`、`session/resume`、`session/list`、`session/close`、`session/set_config_option`、`session/prompt`、`session/cancel`。
+    - Client → Agent：`initialize`、`authenticate`、`session/new`、`session/load`、`session/resume`、`session/list`、`session/close`、`session/set_config_option`（旧版 `modes` 时为 `session/set_mode`）、`session/prompt`、`session/cancel`。
     - Agent → Client 反向请求：`session/request_permission`（权限审批）与提问答复（ACP elicitation forms），在收到前端响应前阻塞该反向请求而不阻塞主读循环。
 - `process.rs`：
-  - 借助 `coda_core::supervisor` 创建受管子进程，纳入跨平台进程组（macOS / Linux）与 Windows Job Object（Windows x64），避免 App 异常退出遗留僵尸 `agy` 进程。
-  - 按工作目录维护托管实例，支持空闲超时回收、异常退出状态广播与主动重启。
+  - 借助 `coda_core::supervisor::processGroup` 创建受管子进程，纳入跨平台进程组（macOS / Linux）与 Windows Job Object（Windows x64），避免 App 异常退出遗留僵尸 `agy` 进程。
 - `hub.rs`：
-  - `AcpHub` 作为应用级常驻中枢，管理目录到 ACP 实例的映射、活跃回合、待决 `requestId -> oneshot::Sender` 权限/提问挂起表、以及面向 `GET /api/harness/acp/events` 的广播通道。
+  - `AcpHub` 作为应用级常驻中枢，托管单个 `agy acp` 连接承载全部会话（进程参数变化时重启，意外退出时以 `ACP_EXITED` 结束进行中的回合并吊销注入授权），管理会话状态、活跃回合、待决权限/提问挂起表、以及面向 `GET /api/harness/acp/events` 的广播通道；不做空闲回收。
 - `mapper.rs`：
-  - 将 ACP `session/update` 通知转换为统一前端事件：文本增量、思考增量、工具调用与状态更新、文件 Diff、会话标题更新、可用 Slash Commands、Model / Thinking Level 配置选项变化。
-  - 对 `agy` 工具名（如文件编辑/写入与命令执行类工具）与原生 Diff 载荷做标准化映射，兼容 `apps/desktop/web/src/components/agent/harnessToolMeta.ts` 的 Diff 与终端卡片渲染；未识别工具名走通用参数/输出卡片兜底，对协议新增未知字段宽容忽略并记日志。
+  - 将 ACP `session/update` 通知转换为统一前端事件：文本增量、思考增量、工具调用与状态更新、文件 Diff、会话标题更新、可用 Slash Commands、Model / Thinking Level 与会话模式配置选项变化。
+  - 对 `agy` 工具调用与原生 Diff 载荷做标准化映射，供前端 `acpToolMeta.ts` 渲染 Diff 与终端块；未识别工具名走通用参数/输出兜底，对协议新增未知字段宽容忽略。
 
 ### 4.2 认证流程（严守 `C-3`）
 
@@ -168,10 +168,10 @@ sequenceDiagram
 ### 4.3 多路复用事件流（`A-D7`）
 
 - 保持 `coda_core::gateway` 仅 HTTP/1.1 且禁止 HTTP Upgrade 的边界，每页仅建立一条 `GET /api/harness/acp/events` 持久 NDJSON 流（由 `crates/codaRuntime/src/events` 的 `events::pipe` + `StreamKind::Persistent` 承接，空行心跳，连接关闭即取消订阅）。
-- 事件帧统一结构：`{ "type": "<eventType>", "sessionId"?: "...", "directory"?: "...", "payload": ... }`，涵盖：
+- 事件帧按 `type` 区分、字段平铺（`AcpStreamEvent`），首帧 `hello` 返回 `streamId`，其余涵盖：
   - `acp.status`：实例探测/连接/登录/退出状态变化
-  - `acp.session.updated`：标题、模型选项、思考档位、Slash Commands 变化
-  - `acp.turn.event`：与 Coda 对话流对齐的 `text` / `thinking` / `tool` / `done` / `error` 增量
+  - `acp.session.updated`：标题、配置选项（模型、思考档位、会话模式）、Slash Commands、运行态与用量变化
+  - `acp.turn.start` / `acp.turn.text` / `acp.turn.thinking` / `acp.turn.tool` / `acp.turn.done` / `acp.turn.error`：与 Coda 对话流对齐的回合增量
   - `acp.permission.requested` / `acp.permission.resolved`：待审批工具请求与结算状态
   - `acp.elicit.requested` / `acp.elicit.resolved`：提问答复表单与结算状态
 
@@ -186,12 +186,13 @@ sequenceDiagram
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/harness/acp/status` | 探测 `agy` 安装路径与版本、返回当前连接态、认证态、可用认证方式与生效参数摘要 |
+| `PATCH /api/harness/acp/settings` | 更新非机密设置（`agyPath`、`sandbox`、`remoteToolkit`、`fullAccess`）；进程参数变化时重启 `agy` |
 | `POST /api/harness/acp/auth` | 触发官方 ACP 认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） |
 | `POST /api/harness/acp/sessions/list` | 列出指定已校验 `directory` 下的 `agy` 历史会话 |
 | `POST /api/harness/acp/sessions/create` | 在指定 `directory` 创建新 ACP 会话，返回 `sessionId`、模型与思考档位选项、Slash Commands |
 | `POST /api/harness/acp/sessions/open` | 载入（`load`）或恢复（`resume`）既有 ACP 会话 |
 | `POST /api/harness/acp/sessions/close` | 关闭并释放指定 ACP 会话 |
-| `POST /api/harness/acp/sessions/:id/config` | 切换该会话的 Model 或 Thinking Level |
+| `POST /api/harness/acp/sessions/:id/config` | 切换该会话的配置项（Model、Thinking Level 或会话模式） |
 | `POST /api/harness/acp/sessions/:id/prompt` | 发送用户输入（文本、图片或工作区文件引用）；回合运行中发送自动走 ACP Steering |
 | `POST /api/harness/acp/sessions/:id/cancel` | 中止正在运行的回合及所有待决权限/提问请求 |
 | `POST /api/harness/acp/sessions/:id/permission` | 提交用户对指定 `requestId` 的 Allow / Deny 决定 |
@@ -210,7 +211,7 @@ sequenceDiagram
 3. **文件修改与右栏同步**：
    - 首期 `agy` 独立使用原生文件与终端工具（`A-D9`），不走 Coda 的 `WriteQueue`；每个 `agy` 回合结束（`done` / `cancelled`）触发 Harness 的 `turnSettled` 回调，自动刷新右栏 Git 状态与变更 Diff（已打开文本文件保存时已有 CAS `revision` 校验防止静默覆写）。
 4. **非机密设置落盘**：
-   - `settings.json` 仅保存非机密项：`harness.acp.defaultKernel`（`"codacli" | "agy"`，默认 `"codacli"`）、`harness.acp.agyPath`（默认空字串自动探测）、`harness.acp.sandbox`（默认 `false`）；远程工具包注入开关 `remoteToolkit`（默认 `true`，`A-D11`）、完全访问 `fullAccess`（默认 `false`）与记住的会话模式 `mode`（默认空串，沿用 `agy` 自己的默认，`A-D12`）与 `agyPath`、`sandbox` 一起由 `AcpHub` 存在 Harness 数据目录的 `acpSettings.json`。
+   - 全部 ACP 设置由 `AcpHub` 存在 Harness 数据目录的 `acpSettings.json`，不写 `settings.json`，只含非机密项：`agyPath`（默认空串，自动探测）、`sandbox`（默认 `false`）、远程工具包注入开关 `remoteToolkit`（默认 `true`，`A-D11`）、完全访问 `fullAccess`（默认 `false`）与记住的会话模式 `mode`（默认空串，沿用 `agy` 自己的默认，`A-D12`）。新草稿固定从 `Coda`（`codacli`）开始，没有可配置的默认内核。
 
 ---
 
@@ -248,7 +249,7 @@ sequenceDiagram
 ### 6.3 宿主契约升级（`HarnessHost` v6）
 
 - `packages/harness/src/host.ts` 的 `harnessHostVersion` 由 `5` 升至 `6`，同步更新 `crates/codaHarness/src/lib.rs` 的 `expectedHostVersion = 6`。
-- 在 `HarnessHost` 新增 `acp: HarnessAcpBridge`（`request`、`stream`、`pickExecutable?`）及复用的对话/工具渲染宿主桥接；宿主实现集中在 `apps/desktop/web/src/lib/harness.ts`，保持 `packages/harness` 与 `apps/*` 零源码穿透。
+- 在 `HarnessHost` 新增 `acp: HarnessAcpBridge`（`request`、`stream`）与可选宿主组件 `thinkingSlider`、`modelIcon`；宿主实现集中在 `apps/desktop/web/src/lib/harness.ts`，保持 `packages/harness` 与 `apps/*` 零源码穿透。
 
 ---
 
@@ -258,8 +259,8 @@ sequenceDiagram
 | --- | --- | --- |
 | 触碰 Antigravity 服务条款 | Antigravity / Gemini CLI 权限受限 | 严格落实 `C-1`～`C-6`；A1–A3 每阶段审查清单必检：无内部旗标、如实申报 `clientInfo`、零凭据文件读取、零模型代理入口、全路由 `strictLocal` |
 | 用户误以为缺少第三方模型是故障 | 误报 Bug 或诱导不当修改 | 在模型选择器底部明确提示官方 ACP 模型范围说明（Gemini 系列模型由官方 ACP 直接提供） |
-| 上游 `agy` 更新新增 ACP 字段或事件 | 反序列化失败导致流中断 | `protocol.rs` 对未知 JSON 字段和未知 `sessionUpdate` 类型采用宽容忽略 + 诊断日志；未识别工具名走通用卡片兜底 |
-| `agy` 子进程异常僵死或 App 强退残留 | 后台残留进程与句柄占用 | 统一挂入 `coda_core::supervisor` 进程组 / Windows Job Object，握手设超时、空闲自动回收、停服统一清扫 |
+| 上游 `agy` 更新新增 ACP 字段或事件 | 反序列化失败导致流中断 | `protocol.rs` / `mapper.rs` 对未知 JSON 字段和未知 `sessionUpdate` 类型宽容忽略；未识别工具名走通用卡片兜底；`agy` 的 `stderr` 收进有界缓冲供诊断 |
+| `agy` 子进程异常僵死或 App 强退残留 | 后台残留进程与句柄占用 | 统一挂入 `coda_core::supervisor` 进程组 / Windows Job Object，握手与请求设超时、停服统一清扫 |
 | 镜像工作区未审文件被 `agy` 直接运行 | 绕过 Coda `SyncGate` 信任门 | 检测到当前目录为存在待审改动的远端镜像绑定时，显示醒目横幅警告并建议先审核或开启 `--sandbox` |
 
 ---
@@ -274,12 +275,10 @@ sequenceDiagram
 | **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记、`frontendApi.json`（13 条路由）与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | **已合入 `dev` 并完成 macOS 实测**：`coda-harness` clippy `-D warnings` 零警告、`coda-runtime` 无 `harness` 特性编译通过、桌面 workspace 编译与 API 清单校验通过；隔离启动 `coda-desktop` 实测真实 `agy 1.5.0` 通过 `strictLocal` 403、`/status`、`/events`、会话创建/配置、实时写文件授权放行与 Diff 回传、`session/load` 历史回放、`session/list` 与停服零残留 |
 | **A2：会话面板双内核切换 UI（预览开关内）** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏右侧分支选择旁 `[ Coda \| Antigravity ]` 常驻滑块胶囊、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流（含历史会话接入提示）、Diff/终端卡片映射、右栏 Git Diff 自动刷新；正式构建入口默认藏于 `localStorage.codaHarnessAcpPreview` | **已合入 `dev` 并通过检查**：`contracts` / `harness` / `web` 类型检查与构建通过；待人工界面实机点测 |
 | **A3：交互补齐与双平台开放** | 已随 A2 同步补齐回合中 Steering（`activePrompts` 计数）、图片与工作区 `@` 文件上下文、Slash Commands、镜像目录待审提醒横幅、`--sandbox` 与透明运行参数面板；待 macOS arm64 界面点测与 Windows x64（路径探测与 Job Object 清理）实机验收后移除预览开关 | **已合入 `dev`，待 Windows x64 与界面实机验收后移除预览开关** |
+| **`A-D11` / `A-D12` 追加** | 远程工具包注入与污点标注（随远程工具包 T2）；权限菜单、模式记忆与会话显示统一（`259b24db`） | **已合入 `dev`**：远程工具包首轮实机验收中注入实测可用、污点卡通过（`harnessRemoteToolkitDesign.md` §11 第 1、5 项；第 1 项的开关缺陷已修复待复验）；`A-D12` 待实机验收 |
 
 ---
 
-## 9. 实施期间需同步更新的文档清单
+## 9. 开放前需同步更新的文档
 
-- **A0（本次设计提交）**：新增 `docs/harnessAcpDesign.md`，同步 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`。
-- **A1 落地时**：更新 `crates/codaHarness/readme.md`、`crates/codaRuntime/readme.md`、`docs/projectMap.md`（路由计数）与 `docs/docMap.md` 进度。
-- **A2 落地时**：更新 `packages/contracts/readme.md`、`packages/harness/readme.md`、`apps/desktop/web/readme.md`、`docs/moduleBoundaries.md`（`harnessHostVersion = 6`）与 `docs/docMap.md` 进度。
-- **A3 收尾时**：删除预览开关说明，更新 `AGENTS.md`、`docs/productFamily.md`、`docs/docMap.md`、`docs/readme.md` 及受影响 `readme.md` 为现行已开放状态。
+A0–A2 的文档同步已随各阶段完成。A3 收尾移除预览开关时：删除预览开关说明，更新 `AGENTS.md`、`docs/productFamily.md`、`docs/docMap.md`、`docs/readme.md` 及受影响 `readme.md` 为现行已开放状态。

@@ -901,19 +901,12 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 **W4 之后的已知过渡状态**：兼容别名与 `IconLoader2` 转圈已清除；原语以外的产品组件仍有不少自绘按钮，已按统一状态层、焦点底板与选中语法对齐取值，未强制改用 `actionButton`；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）仍是独立变量表（已换成 v3.0 取值），未接入 `@coda/tokens`，改 token 时需同步。
 
-### v2.0 全量落地摘要（波次 1–3 已完成）
-
-- **波次 1（Token 与基础底座）**：已落地 `@coda/tokens` 单一真值包并同步接入桌面与官网前端及原生壳层色值（`macChrome.rs`、`macSplash.rs`、`winChrome.js`）；落地微暖纸白浅底、Flexoki Black 暗底、Flexoki 油墨红、`--uiInkFill*`、`--uiSurfaceRim`、`--uiBrandRim`、`oklch` 混色、`--uiSpace10`、`--uiRadiusControl`、`--uiDiff*`、`--uiTerminalBg`、模式层 z-index、三档 `linear()` 弹簧、`Google Sans + MiSans + 学术衬线`字体栈及桌面/移动关于页与官网 `thirdPartyNotices.txt` 的字体合规署名声明。
-- **波次 2（原语、双栏设置与左侧竖向切换胶囊）**：已完成 `components/ui/` 全量原语升级（`ink`/`brand`/`link` 按钮、`10px/8px` 软矩形输入、菜单 `2px` 呼吸间距与单激活高亮互斥、三档 `linear()` 弹簧、全站清除 D15 焦点外环）；重绘 `workMark` 并新增 `harnessMark`/`scienceMark`，将 `modeSwitch` 迁至左侧垂直居中竖向胶囊（Y 轴 `--uiSpringSnappy` 滑动高亮、`--modeSwitchRailOffset` 避让契约、左下恒定锚定 `userMenu`/`updateButton`、`setupGuide` 右侧聚光定位）；设置中心升级为无左侧竖条的桌面 720–860px 双栏工作窗。
-- **波次 3（四大产品家族、节点生态与官网）**：完成 Coda Bot/Agent（6px 油墨红微脉冲、流式尾块渐显、Harness 执行时间线/代码 Diff/终端块、清除全部 Emoji 与焦点环）、Coda for Work 与全部节点/扩展/工具（内缩 3px 节点进度槽、素材库桌面双栏、全模式左轨避让、菜单防粘连与裸值清零）、Coda Harness（`dense 28px` 顶栏、空态 `harnessMark` 与最近工程行）、Coda for Science（入口减噪、左轨导轨槽与抽屉层级修正、衬线+prose 排版、无顶线三阶段圆桌、`figureInspector` SHA-256/Diff 与 `ocrWorkflowInspector` 债务清零）及官网全面同步。
-
 ## 18. 已知待补与后续项
 
-原 v1.2→v2.0 的 7 项源码偏差已全部清零，以下为当前仍保留的后续资源/实测项：
+以下为当前仍保留的后续资源与实测项：
 
 | 项目 | 位置 | 说明 |
 |---|---|---|
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
-| v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（深色光云强度、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让 |
-| 桌面壳层实机视觉走查 | `apps/desktop/shell`（macOS `macGlass` / Windows / Android） | 全端类型检查、独立模块包与多模式构建均已通过，待构建安装桌面 App 后进行浅/深双模式与各模块左轨避让实机目视验收 |
+| v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（深色光云强度、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让；另需在构建安装的桌面 App 中看各模块左轨避让 |

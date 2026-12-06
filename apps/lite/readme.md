@@ -5,4 +5,4 @@
 | 内容 | 职责 |
 | --- | --- |
 | [`server/`](./server/readme.md)（`@coda/lite-server`） | OIDC 机密客户端（BFF）、Coda Cloud（`/api/cloud/{lite,chat,media,tasks,assets/read}`）、跨端接力浏览器入口（`/api/cloud/relay/*`）、唯一私有 S3/R2 24 小时生成素材存储（`objectStorage.ts`）、线上 Web 设置（`/api/settings/*`）与桌面保留的音乐伙伴/B 站来源接口 |
-| `Dockerfile` / `compose.yaml` | Linux 容器多包构建（使用 `--cwd` 规避 Bun `--filter` 大小写限制）与部署编排 |
+| `Dockerfile` / `Dockerfile.dockerignore` / `compose.yaml` | Linux 容器多包构建（使用 `--cwd` 规避 Bun `--filter` 大小写限制）、构建上下文排除与部署编排（项目名 `coda`，只绑定 `127.0.0.1:3000`） |

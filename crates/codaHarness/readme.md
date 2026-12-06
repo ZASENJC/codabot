@@ -6,10 +6,10 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 
 - `src/lib.rs`：
   - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 6 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
-  - `validateCodingDirectory(path)` / `WorkspaceDirError`：先經 `coda_core::path::normalizeDirectoryInput` 去空白/外層引號與 URI，攔截 Windows 下誤填的 Linux POSIX 路徑（`WindowsPosixPath`），並透過 `coda_core::path::canonicalizePath` 支援 Windows 本機及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目錄校驗（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
-  - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 路由匹配调用。
+  - `validateCodingDirectory(path)` / `WorkspaceDirError`：先经 `coda_core::path::normalizeDirectoryInput` 去空白/外层引号与 URI，拦截 Windows 下误填的 Linux POSIX 路径（`WindowsPosixPath`），并通过 `coda_core::path::canonicalizePath` 支持 Windows 本机及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目录校验（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
+  - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 与 `harnessAcp` 路由匹配调用。
 
-- `src/remote/`（远程 VPS 中枢，H1a-1、H1a-2、H1b、H2a、H2b 与 H3 均已合入 `dev`）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 54 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`regex`、`zeroize`；同步引擎新增 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并）。
+- `src/remote/`（远程 VPS 中枢，H1a-1、H1a-2、H1b、H2a、H2b、H3 与远程工具包 T1–T4 均已合入 `dev`）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 68 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`regex`、`zeroize`；同步引擎新增 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并）。
   - `mod.rs`：`RemoteHub`、`SecretStore`（凭据存取接口，由宿主以系统钥匙串 `harnessSsh` 作用域实现，明文不出 Rust）与 `RemoteError`。
   - `api.rs`：路由与事件流序列化类型，与 `packages/contracts/src/harnessRemote.ts` 逐字段对应。
   - `hosts.rs`：主机档案 `sshHosts.json` 与指纹 `knownHosts.json` 的原子读写，凭据只存不透明句柄。
@@ -59,7 +59,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 
 ## 后续演进
 
-- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。已实现（H1b）：原生 TUI 适配器操控、发送流水线与人机同控（接管、借用、真人收回），供 `coda-runtime` 的 `harnessRemote` 内置插件 8 个 `vps*` 工具调用。已实现（H2a）：SFTP 远端文件栏（拖进、拖出、下载到…）、远端 → 本机单向镜像与显式推回（熔断、待审、回收目录、冲突、`git bundle` 历史回流、跨 App 绑定锁）、`vpsSyncStatus` / `vpsSyncHandoff` 与信任门。已实现（H2b）：实时双向与单写者令牌、基准内容三方自动合并、运行时写者申请与读后延迟落盘接线、可选会话级远端助手。已实现（H3）：多跳 `ProxyJump`（最多 4 跳）与远端 Git 只读审阅视图；M6 独立 `Coda Harness` App 发布验收尚待用户同意与真实设备。已知限制（find 模式下远端删除仅 60 秒全量对账可见、读后延迟只认 `read`、写者申请只认 `write` / `edit`、信任门只拦 `bash` 等）见设计文档 §10.3。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
+- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。已实现（H1b）：原生 TUI 适配器操控、发送流水线与人机同控（接管、借用、真人收回），供 `coda-runtime` 的 `harnessRemote` 内置插件 8 个 `vps*` 工具调用。已实现（H2a）：SFTP 远端文件栏（拖进、拖出、下载到…）、远端 → 本机单向镜像与显式推回（熔断、待审、回收目录、冲突、`git bundle` 历史回流、跨 App 绑定锁）、`vpsSyncStatus` / `vpsSyncHandoff` 与信任门。已实现（H2b）：实时双向与单写者令牌、基准内容三方自动合并、运行时写者申请与读后延迟落盘接线、可选会话级远端助手。已实现（H3）：多跳 `ProxyJump`（最多 4 跳）与远端 Git 只读审阅视图。已实现（远程工具包 T1–T4）：`vps*` 工具补齐到 24 个，外部授权收件箱（`toolkit.rs`）供 agy 会话与对外 MCP 授权使用，设计见 [`docs/harnessRemoteToolkitDesign.md`](../../docs/harnessRemoteToolkitDesign.md)；2026-12-07 首轮实机验收的 7 个缺陷已修复，待复验。M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真实设备。已知限制（find 模式下远端删除仅 60 秒全量对账可见、读后延迟只认 `read`、写者申请只认 `write` / `edit`、信任门只拦 `bash` 等）见设计文档 §10.3。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
 - 远程入口目前由前端本机预览开关隐藏，待 macOS arm64 与 Windows x64 实机验收后开放。
 
 ## 常用命令

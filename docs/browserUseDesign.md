@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-07）：**B0 立项设计（规划中 · 设计已确认）**。尚未进入源码实现、构建验证或实机验收；已按源码对照评审修订（见文末「评审意见处理记录」），§8 各项维护者已于 2026-12-07 确认，均采用推荐项：B1、B2 按本文实施，B3 推迟。
+> 状态（2026-12-07）：**B0 立项设计（规划中 · 设计已确认）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），尚未进入源码实现、构建验证或实机验收；已按源码对照评审修订（见文末「评审意见处理记录」），§8 各项维护者已于 2026-12-07 确认，均采用推荐项：B1、B2 按本文实施，B3 推迟。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---

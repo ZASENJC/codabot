@@ -7,7 +7,7 @@
 在仓库根目录执行：
 
 ```sh
-bun packages/extScaffold/create.ts myEditor
+bun run create:ext myEditor   # 等同 bun packages/extScaffold/create.ts myEditor
 bun install
 bun run --cwd packages/ext/myEditor typecheck
 bun run --cwd packages/ext/myEditor build
@@ -38,7 +38,7 @@ packages/ext/myEditor/
 ```json
 {
   "name": "@coda/ext-myeditor",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -74,7 +74,7 @@ export default {
 构建后写入 `build/ext/ext-myEditor.umd.js` 首行的元数据格式：
 
 ```js
-/*! codaExt:{"schemaVersion":1,"type":"ext","apiVersion":1,"displayName":"我的编辑器","description":"我的编辑器文件扩展。","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# myEditor\n...","environments":["desktop","web"],"id":"ext-myEditor","extensions":["txt"],"resourceKind":"file","text":true,"icon":"data:image\u002fsvg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3C%2Fsvg%3E","configRules":[{"type":"inputNumber","field":"fontSize","title":"字号","value":14,"props":{"min":10,"max":32,"step":1}}]} */
+/*! codaExt:{"schemaVersion":1,"type":"ext","apiVersion":1,"displayName":"我的编辑器","description":"我的编辑器文件扩展。","version":"0.1.0","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# myEditor\n...","environments":["desktop","web"],"id":"ext-myEditor","extensions":["txt"],"resourceKind":"file","text":true,"icon":"data:image\u002fsvg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3C%2Fsvg%3E","configRules":[{"type":"inputNumber","field":"fontSize","title":"字号","value":14,"props":{"min":10,"max":32,"step":1}}]} */
 ```
 
 入口 `src/index.ts` 将声明与组件加载函数组合：
@@ -86,7 +86,7 @@ import metadata from "./metadata";
 export default defineExt({ ...metadata, load: () => import("./index.vue") });
 ```
 
-`id` 在所有扩展中唯一，格式为 `ext-` 加小驼峰名称（最多 96 个字符），例如 `ext-image`、`ext-canvasNode`；目录与变量仍使用小驼峰。`extensions` 最多 64 项，每项为不超过 32 个字符的不带点小写字母或数字且不可重复。`resourceKind` 为 `file` 或 `canvasNode`，工作台节点扩展允许空后缀数组。文本编辑器设置 `text: true`，宿主才会预载文本并开放文档读写能力；图片等二进制预览省略此标记。公共字段 `description`（最多 4000 字符）、`author`（最多 100 字符）、`repository`（无凭据的 `https://` 地址，最多 2048 字符，旧 `github` 字段已移除、不兼容）、`license`（最多 64 字符，未填写时取 `package.json.license`）与 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`）按 `@coda/contracts/pluginManifest` 统一校验。
+`id` 在所有扩展中唯一，格式为 `ext-` 加小驼峰名称（最多 96 个字符），例如 `ext-image`、`ext-canvasNode`；目录与变量仍使用小驼峰。`extensions` 最多 64 项，每项为不超过 32 个字符的不带点小写字母或数字且不可重复。`resourceKind` 为 `file` 或 `canvasNode`，工作台节点扩展允许空后缀数组。文本编辑器设置 `text: true`，宿主才会预载文本并开放文档读写能力；图片等二进制预览省略此标记。公共字段 `description`（最多 4000 字符）、`author`（最多 100 字符）、`repository`（无凭据的 `https://` 地址，最多 2048 字符，旧 `github` 字段已移除、不兼容）、`license`（最多 64 字符，未填写时取 `package.json.license`）与 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`；`"web"` 仅为清单兼容保留，线上 Web 已移除工作台，扩展当前只在桌面加载）按 `@coda/contracts/pluginManifest` 统一校验。
 
 可选 `icon` 是图片 URL（最多 64 KiB），允许 `http:`、`https:`，或 SVG、PNG、JPEG、WebP、GIF、AVIF 的 `data:image` URL。图标随扩展产物声明，宿主只按图片展示；未声明时使用通用文件图标。内置扩展和生成模板使用内嵌 SVG，无需额外图片请求。
 
@@ -125,31 +125,11 @@ const props = defineProps<{ context: ExtContext }>();
 
 二进制预览通过 `context.files.acquireUrl(path)` 取得 `{ url: Promise<string>, release() }`。无论加载完成与否，资源切换或组件卸载时都要调用 `release()`。不要自行撤销共享 URL。文件操作失败须交给界面呈现，路径必须为当前工作区内的相对路径。
 
-`files.copy(path, target)` 只在此工作区内复制，目标已存在时拒绝覆盖；目录复制禁止符号链接，失败可能保留部分目标内容，错误数据中的 `partial` 与 `target` 会说明。`files.reveal(path)` 只支持桌面客户端或本机 Windows/macOS 开发页面，远程访问会被拒绝。
+`files.copy(path, target)` 只在此工作区内复制，目标已存在时拒绝覆盖；目录复制禁止符号链接，失败可能保留部分目标内容，错误数据中的 `partial` 与 `target` 会说明。`files.reveal(path)` 只允许电脑本机主人（桌面客户端或本机开发页面）调用，Linux 打开所在目录，移动端与远程访问会被拒绝。
 
 ## 共享 Markdown 编辑依赖
 
-Tiptap、marked 和 DOMPurify 通过构建配置的 external 复用宿主依赖。编辑器、预览组件、工具栏和生命周期由各扩展或节点在自己的包内实现，不导入宿主组件，也没有组件转发层。子包使用这些依赖时声明与宿主兼容的 peerDependencies：当前 Tiptap 各包为 `3.31.3`，`marked` 为 `18.0.13`，`dompurify` 为 `3.4.16`。
-
-直接使用依赖原有 API：
-
-```ts
-import { Editor } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
-import { Markdown } from "@tiptap/markdown";
-
-const editor = new Editor({
-  extensions: [StarterKit, Markdown],
-  content: "# 标题",
-  contentType: "markdown",
-});
-```
-
-共享模块包括 `@tiptap/core`、`@tiptap/vue-3`、`@tiptap/starter-kit`、`@tiptap/markdown`，以及 `extension-find-and-replace`、`extension-highlight`、`extension-image`、`extension-list`、`extension-subscript`、`extension-superscript`、`extension-table`、`extension-text-align`（均为 `@tiptap/` 前缀）；还包括 `@tiptap/pm/model`、`@tiptap/pm/state`、`@tiptap/pm/view`、`marked` 和 `dompurify`。构建产物引用 `window.codaTiptapHost` 中对应的依赖，不重复打包这些实现。
-
-Tiptap 统一使用具名导入，例如 `{ StarterKit }`、`{ Image }`、`{ Highlight }`、`{ Superscript }`、`{ Subscript }`、`{ TextAlign }`、`{ FindAndReplace }`。当前 Vite 8 UMD 的默认导入会取整个外部模块对象，不能用于这些共享模块；DOMPurify 单独共享默认函数，继续使用 `import DOMPurify from "dompurify"`。无需启用影响所有依赖的旧版 CJS 兼容开关。
-
-宿主先检查 UMD 是否引用 `codaTiptapHost`，仅在需要时动态加载共享依赖，后续复用同一个 ES 模块；普通图片、视频或纯文本插件不会因此预载 Tiptap。组件的挂载、销毁、隐藏状态、正文更新和文件保存仍由各包管理。使用共享依赖的产物需要配套宿主版本。
+Tiptap、marked 与 DOMPurify 通过构建配置的 external 复用宿主 `window.codaTiptapHost`，与节点共用同一份清单；版本、共享模块、具名导入写法与按需加载规则见 [节点脚手架 · 共享 Markdown 编辑依赖](../nodeScaffold/readme.md#共享-markdown-编辑依赖)。
 
 ## 独立构建与开发
 
@@ -178,4 +158,4 @@ Object.assign(window, { codaExtHost: { vue, elementPlus, i18n } });
 
 `bun run --cwd packages/ext/myEditor dev` 持续构建，并把产物原子替换到 `data/ext/`，供本机插件管理与文档宿主读取。`NODE_ENV=dev` 或 `--mode development` 的单次构建同样同步；生产构建只输出 `build/ext/`。
 
-首行 `/*! codaExt:<JSON> */` 元数据由 `createPluginManifest` 与 `pluginHeader("ext", ...)` 生成，包含 `schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、`displayName`、可选 `description`、严格 SemVer `version`（取自 `package.json.version`）、`author`、可选 `repository`、可选 `license`（取自 `metadata.ts` 或 `package.json.license`）、`readme`、`environments` 以及扩展专属字段 `id`、`extensions`、`resourceKind`、可选 `text`、可选 `icon` 和 `configRules`。`load` 留在运行时导出，不写入 JSON 元数据。宿主严格校验新格式首行，不做旧版兼容回退；线上 Web（`apps/lite/server`）只提供并只允许读取 `environments` 包含 `"web"` 的扩展。桌面内置同步与卸载保留（`bundled.json` 与 `.removed`）及安装版本比较（HTTP `409`）见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
+首行 `/*! codaExt:<JSON> */` 元数据由 `createPluginManifest` 与 `pluginHeader("ext", ...)` 生成，包含 `schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、`displayName`、可选 `description`、严格 SemVer `version`（取自 `package.json.version`）、`author`、可选 `repository`、可选 `license`（取自 `metadata.ts` 或 `package.json.license`）、`readme`、`environments` 以及扩展专属字段 `id`、`extensions`、`resourceKind`、可选 `text`、可选 `icon` 和 `configRules`。`load` 留在运行时导出，不写入 JSON 元数据。宿主严格校验新格式首行，不做旧版兼容回退。桌面内置同步与卸载保留（`bundled.json` 与 `.removed`）及安装版本比较（HTTP `409`）见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。

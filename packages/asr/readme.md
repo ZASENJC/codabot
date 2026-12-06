@@ -73,4 +73,10 @@ const text = await transcribeBrowserAudio(audioUrl, { lang: "zh-CN", signal: con
 
 浏览器原生识别可能将音频发送给浏览器供应商的在线服务，并非离线模型。推荐 localhost 或 HTTPS。在目标安装包或 WebView 中验证服务、权限和真实音频；API 检测与编译通过不能代替运行验证。
 
+## 常用命令
+
+```bash
+bun run --cwd packages/asr typecheck
+```
+
 参考：[SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)、[音频轨道兼容性](https://github.com/mdn/browser-compat-data/blob/main/api/SpeechRecognition.json)、[Edge 语音识别服务说明](https://github.com/MicrosoftDocs/edge-developer/blob/main/microsoft-edge/web-platform/speech-recognition-api.md)。

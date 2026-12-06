@@ -15,7 +15,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/file`、`@coda/i18n`（及 `@renmu/fluent-ffmpeg`、`eventsource-parser`）。
-- **使用方**：`apps/lite/server`、`@coda/providers`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/node-audio`、`@coda/node-video`（客户端原生 `ffmpeg` 内置工具在 `crates/codaRuntime/src/builtinTools/ffmpeg.rs`，宿主白名单镜像在 `crates/codaHost/src/ffmpeg.rs`）。
+- **使用方**：`apps/lite/server`（仅 `getToolStatus` / `target`）、`@coda/providers`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/node-audio`、`@coda/node-video`。桌面 `POST /api/ffmpeg/execute` 由 Rust 宿主 `crates/codaRuntime/src/routes/ffmpeg/` 与 `executors/ffmpeg/` 实现，原生 `ffmpeg` 内置工具在 `crates/codaRuntime/src/builtinTools/ffmpeg.rs`，宿主白名单预检在 `crates/codaHost/src/ffmpeg.rs`；改白名单须与 `src/browserTypes.ts`、`src/arguments.ts`、`src/filters.ts` 同步。
 - **明确不做**：
   - 不修改 `@renmu/fluent-ffmpeg` 的全局原型；每个 `createFfmpeg(directory)` 实例通过独立原型链绑定各自的工作区根目录。
   - 文件操作统一经 `@coda/file` 与 `@coda/file/bun` 执行；安装流程在 `ffmpeg` 与 `ffprobe` 均通过 SHA-256 及 `-version` 校验后才整体替换目录。
@@ -31,7 +31,7 @@
 - 输入固定协议与安全解封装格式白名单，拒绝 Avisynth、VapourSynth、concat 清单、HLS/DASH 等脚本或间接输入；即使清单伪装成普通媒体也不能通过格式白名单。拼接用 fluent `concat` / `mergeToFile` 或 `concat` 滤镜，不读取文件清单。文件型可执行 preset 禁用，宿主函数型 preset 保留。
 - 截图与文件名中的 `%d` / `%0Nd` 数字序列保留；检查所有已有匹配文件的 realpath，拒绝 glob、目录占位符与 strftime。`segment` 仅允许显式指定已登记的 `segment_format`，拉片节点的 `rawvideo` 分片可用；不允许分片清单或嵌套分片格式。
 - FFprobe 仅接受单个工作区文件和白名单只读选项，输出固定为 JSON 对象；不支持文件序列、流输入、其他输出 writer、写文件或重新指定输入。
-- ACT：这是保守的参数与路径边界，不是操作系统级进程沙箱；不抵御校验后其他进程替换符号链接、同用户创建的硬链接指向工作区外、恶意 FFmpeg 二进制或解码库漏洞。升级 FFmpeg 或扩充白名单时必须重新核对隐式 I/O 行为。
+- 限制：这是保守的参数与路径边界，不是操作系统级进程沙箱；不抵御校验后其他进程替换符号链接、同用户创建的硬链接指向工作区外、恶意 FFmpeg 二进制或解码库漏洞。升级 FFmpeg 或扩充白名单时必须重新核对隐式 I/O 行为。
 
 ## 常用命令
 
