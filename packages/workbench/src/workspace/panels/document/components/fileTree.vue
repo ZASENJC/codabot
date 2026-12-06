@@ -37,7 +37,7 @@
           @dragstart.stop="startDrag($event, row.item)" @dragend.stop="clearDrag" @dragover.stop="dragOver($event, row.item)" @dragleave.stop="dragLeave" @drop.stop="dropFiles($event, row.item)"
           @click="clickRow(row.item)" @dblclick.stop="selectNode(row.item, false)" @contextmenu.stop.prevent="openMenu($event, row.item)">
           <span class="expandIcon" :class="{ expanded: expandedSet.has(row.item.key), loading: loadingKeys.has(row.item.key) }" aria-hidden="true" @click.stop="focusRow(row.item); toggleExpanded(row.item)">
-            <icon-loader-2 v-if="loadingKeys.has(row.item.key)" :size="13" />
+            <component :is="spinnerIcon" v-if="loadingKeys.has(row.item.key)" :size="13" />
             <icon-chevron-right v-else-if="!row.item.isLeaf" :size="13" />
           </span>
           <el-checkbox v-if="multiple" :modelValue="checkedKeys.has(row.item.key)" :disabled="row.item.type === 'node'" :aria-label="`选择 ${row.item.displayLabel || row.item.name}`" :tabindex="-1" @click.stop @change="toggleChecked(row.item)" />
@@ -87,7 +87,7 @@ import type { IDockviewPanelProps } from "dockview-vue";
 import type { DropdownInstance } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/vue-virtual";
-import { IconBox, IconChevronRight, IconDots, IconFile, IconFilePlus, IconFileSearch, IconFocus2, IconFolder, IconFolderOpen, IconFolderPlus, IconVector, IconListCheck, IconLoader2, IconRefresh, IconSearch } from "@tabler/icons-vue";
+import { IconBox, IconChevronRight, IconDots, IconFile, IconFilePlus, IconFileSearch, IconFocus2, IconFolder, IconFolderOpen, IconFolderPlus, IconVector, IconListCheck, IconRefresh, IconSearch } from "@tabler/icons-vue";
 import { t } from "@coda/i18n/vue";
 import { isCanvasFile } from "../../../canvasFile";
 import { extensionCandidates, extensionIcon, listExtensions } from "../extensions";
@@ -95,7 +95,7 @@ import { getNodeIcon } from "../../canvas/loadNodeComponent";
 import type { DocumentNode, DocumentNodeOptions } from "../../canvas/canvasFiles";
 import { useHost } from "../../../../host";
 
-const { useWorkspaceFiles, settingsStorage, writeClipboardText, hostCapabilities, narrowScreen, touchInput } = useHost();
+const { useWorkspaceFiles, settingsStorage, writeClipboardText, hostCapabilities, narrowScreen, touchInput, components: { spinnerIcon } } = useHost();
 
 type CanvasNodeSelection = { canvasPath: string; nodeId: string; label: string };
 type FileSelection = { filePath: string; label: string };

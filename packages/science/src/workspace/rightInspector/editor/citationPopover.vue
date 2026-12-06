@@ -41,7 +41,7 @@
 
       <div class="excerptBody">
         <div v-if="loading" class="excerptState">
-          <icon-loader-2 :size="14" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="14" class="spin" />
           <span>正在加载原文页摘录…</span>
         </div>
         <div v-else-if="loadError" class="excerptState error">{{ loadError }}</div>
@@ -75,9 +75,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { IconArrowUpRight, IconBook, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUpRight, IconBook } from "@tabler/icons-vue";
 import { scienceApi, scienceErrorMessage, type SciencePaper, type SciencePaperExcerpt } from "../../../api";
 import { parseCitationLocatorPages, type CitationHoverDetail } from "./citationExtension";
+import { useScienceHost } from "../../../host";
+
+const { components: { spinnerIcon } } = useScienceHost();
 
 const props = defineProps<{
   visible: boolean;

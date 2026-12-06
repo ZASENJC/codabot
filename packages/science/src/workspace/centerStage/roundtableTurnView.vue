@@ -59,7 +59,7 @@
               </button>
 
               <span class="seatStatePill" :data-status="seat.status">
-                <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
+                <component :is="spinnerIcon" v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" />
                 <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
                 <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
                 <span>{{ seatStatusText(seat.status) }}</span>
@@ -632,7 +632,6 @@ import {
   IconCornerDownRight,
   IconGitCompare,
   IconLink,
-  IconLoader2,
   IconMessageForward,
   IconX,
 } from "@tabler/icons-vue";
@@ -651,7 +650,7 @@ import {
 
 const {
   toast,
-  components: { actionButton, messageMarkdown, modalDialog, thinkingOrb },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, thinkingOrb },
 } = useScienceHost();
 
 const props = defineProps<{

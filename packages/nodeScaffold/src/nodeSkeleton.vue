@@ -198,7 +198,7 @@
           <span class="runningBar" aria-hidden="true" />
         </div>
         <div v-if="loading" class="loadingContent" role="status" aria-label="节点加载中">
-          <icon-loader2 class="loadingIcon" :size="24" aria-hidden="true" />
+          <nodeSpinner class="loadingIcon" :size="24" />
           <span>加载中...</span>
         </div>
         <div v-else-if="previewReady || documentTarget" class="nodeBodySlot">
@@ -252,6 +252,7 @@
 </template>
 
 <script setup lang="ts">
+import nodeSpinner from "./nodeSpinner.vue";
 import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, watchEffect, type Component, type ShallowRef } from "vue";
 import { Handle, Position, getTransformForBounds, pointToRendererPoint, useNode, useVueFlow, wheelDelta } from "@vue-flow/core";
 import {
@@ -262,7 +263,6 @@ import {
   IconFolderPlus,
   IconDownload,
   IconMaximize,
-  IconLoader2,
   IconPalette,
   IconChevronRight,
   IconCheck,

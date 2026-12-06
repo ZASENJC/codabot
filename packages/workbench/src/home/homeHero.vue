@@ -13,7 +13,7 @@
             placeholder="输入名称，并选择工作区"
             :disabled="busy" />
           <button type="submit" class="pickButton" :disabled="busy" :aria-busy="busy" aria-label="选择工作区" title="选择工作区（必选）">
-            <icon-loader-2 v-if="busy" class="spin" :size="18" aria-hidden="true" />
+            <component :is="spinnerIcon" v-if="busy" class="spin" :size="18" />
             <icon-plus v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
@@ -24,10 +24,10 @@
 
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
-import { IconLoader2, IconPlus } from "@tabler/icons-vue";
+import { IconPlus } from "@tabler/icons-vue";
 import { useHost } from "../host";
 
-const { components: { workMark } } = useHost();
+const { components: { spinnerIcon, workMark } } = useHost();
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
 defineProps<{ busy?: boolean }>();

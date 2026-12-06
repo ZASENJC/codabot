@@ -45,7 +45,7 @@
             :aria-expanded="row.expanded"
             :aria-selected="row.path === selected">
             <button type="button" class="twisty" :aria-label="`${row.expanded ? '收起' : '展开'} ${row.name}`" @click="toggle(row.path)">
-              <icon-loader-2 v-if="row.loading" class="spin" :size="12" aria-hidden="true" />
+              <component :is="spinnerIcon" v-if="row.loading" class="spin" :size="12" />
               <icon-chevron-right v-else :class="{ open: row.expanded }" :size="12" aria-hidden="true" />
             </button>
             <button type="button" class="rowMain" :title="row.path || source.rootLabel" :data-path="row.path" @click="select(row.path)" @dblclick="toggle(row.path)">
@@ -64,7 +64,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { IconChevronRight, IconFolder, IconLoader2 } from "@tabler/icons-vue";
+import { IconChevronRight, IconFolder } from "@tabler/icons-vue";
 import { useHost } from "../../host";
 import type { DirListing, DirSource } from "./dirSources";
 import { baseName } from "./filesFormat";
@@ -74,7 +74,7 @@ import { baseName } from "./filesFormat";
 const props = defineProps<{ modelValue: boolean; title: string; source: DirSource; initialPath?: string }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean]; pick: [path: string] }>();
 
-const { components: { modalDialog, actionButton } } = useHost();
+const { components: { spinnerIcon, modalDialog, actionButton } } = useHost();
 
 type DirNode = { children?: string[]; truncated?: boolean; loading: boolean; expanded: boolean };
 type Row = { key: string; path: string; name: string; depth: number; expanded: boolean; loading: boolean; note?: string };

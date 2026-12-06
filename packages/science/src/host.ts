@@ -88,6 +88,8 @@ export type ScienceHostComponents = {
   // 设计规范 §9.4：输入浮岛下的光云与思考光点。
   glowField: Component;
   thinkingOrb: Component;
+  // 设计规范 §11.4：8 辐条加载转圈。
+  spinnerIcon: Component;
   scienceMark?: Component;
 };
 

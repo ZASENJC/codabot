@@ -29,10 +29,13 @@ function spokeOpacity(index: number) {
 </script>
 
 <style scoped>
+/* 替换旧转圈图标的地方常沿用原类名（自带匀速旋转动画），这里用 !important 保证始终是逐格旋转；
+   inline-block 与旧图标的行内 svg 一致，放进文字行内不会换行，在 flex 容器里与 block 无异。 */
 .spinnerIcon {
-  display: block;
+  display: inline-block;
   flex: none;
-  animation: spinnerIconStep 0.8s steps(8) infinite;
+  vertical-align: middle;
+  animation: spinnerIconStep 0.8s steps(8) infinite !important;
 }
 
 @keyframes spinnerIconStep {
@@ -43,7 +46,7 @@ function spokeOpacity(index: number) {
 
 @media (prefers-reduced-motion: reduce) {
   .spinnerIcon {
-    animation: none;
+    animation: none !important;
   }
 }
 </style>

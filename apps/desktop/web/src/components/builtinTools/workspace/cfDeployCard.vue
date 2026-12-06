@@ -185,7 +185,7 @@
       </template>
 
       <div v-else-if="tool.status === 'running'" class="runningRow">
-        <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+        <spinnerIcon class="spinIcon" :size="14" />
         <span>正在打开安全检查卡…</span>
       </div>
 
@@ -224,7 +224,7 @@
     <template v-else>
       <div v-if="tool.status === 'running'" class="deployRunningBox">
         <div class="runningRow">
-          <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+          <spinnerIcon class="spinIcon" :size="14" />
           <span>{{ deployRunningText }}</span>
           <span v-if="deployProgress" class="stepCounter">
             {{ deployProgress.step }}/{{ deployProgress.totalSteps }}
@@ -270,6 +270,7 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import axios from "axios";
 import {
@@ -280,7 +281,6 @@ import {
   IconExternalLink,
   IconEye,
   IconEyeOff,
-  IconLoader2,
   IconShieldLock,
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";

@@ -19,7 +19,7 @@
           <icon-check v-if="plan.id === selectedPlanId" :size="16" aria-hidden="true" />
         </button>
         <div v-for="task in tasks" :key="task.id" class="planItem taskItem" :aria-busy="!task.error">
-          <icon-alert-circle v-if="task.error" :size="18" aria-hidden="true" /><icon-loader-2 v-else class="loadingIcon" :size="18" aria-hidden="true" />
+          <icon-alert-circle v-if="task.error" :size="18" aria-hidden="true" /><nodeSpinner v-else class="loadingIcon" :size="18" />
           <div class="itemContent"><strong>{{ task.instruction }}</strong><span v-if="task.error" class="generationError" role="alert">{{ task.error }}</span><span v-else role="status">后台生成中…</span></div>
           <el-button v-if="task.error" text :icon="IconArrowBackUp" aria-label="重新编辑指令" @click="emit('editInstruction', task.instruction)" />
         </div>
@@ -42,9 +42,10 @@
 </template>
 
 <script setup lang="ts">
+import { nodeSpinner } from "@coda/nodes-scaffold/runtime";
 import { computed } from "vue";
 import { ElButton } from "element-plus";
-import { IconLoader2, IconSparkles, IconMovie, IconCheck, IconAlertCircle, IconArrowBackUp } from "@tabler/icons-vue";
+import { IconSparkles, IconMovie, IconCheck, IconAlertCircle, IconArrowBackUp } from "@tabler/icons-vue";
 import type { NodeAiModel } from "@coda/nodes-scaffold/runtime";
 import { readNodeModelId } from "@coda/node-shared/groupNodeModels";
 import modelSelect from "@coda/node-shared/modelSelect";

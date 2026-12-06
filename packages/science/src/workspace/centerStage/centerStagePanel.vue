@@ -269,7 +269,7 @@
               <div v-for="tool in msg.tools" :key="tool.id" class="toolRowGroup">
                 <details class="toolStatusRow" :data-status="tool.status">
                   <summary class="toolSummary">
-                    <icon-loader-2 v-if="tool.status === 'running'" :size="13" class="spin" aria-hidden="true" />
+                    <component :is="spinnerIcon" v-if="tool.status === 'running'" :size="13" class="spin" />
                     <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
                     <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
                     <icon-tool v-else :size="13" aria-hidden="true" />
@@ -458,7 +458,6 @@ import {
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightExpand,
   IconLink,
-  IconLoader2,
   IconMessagePlus,
   IconMessages,
   IconPin,
@@ -512,7 +511,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
-  components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb },
 } = useScienceHost();
 
 const props = defineProps<{

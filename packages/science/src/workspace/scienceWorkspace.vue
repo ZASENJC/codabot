@@ -1677,7 +1677,7 @@ defineExpose({
   }
 }
 
-:global(html.macLiveResizing) .scienceWorkspace {
+html.macLiveResizing .scienceWorkspace {
   .leftDockWrap,
   .rightDockWrap,
   .centerDockWrap,

@@ -91,7 +91,7 @@
         </div>
 
         <div v-if="collabLoading && !displayCollabWorkspaces.length" class="collabEmptyCard">
-          <icon-loader-2 :size="32" class="spin emptyIcon" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="32" class="spin emptyIcon" />
           <p class="emptyText">正在读取协作空间列表…</p>
         </div>
 
@@ -214,7 +214,6 @@ import {
   IconLayoutBoard,
   IconLibraryPhoto,
   IconLink,
-  IconLoader2,
   IconPlus,
   IconRefresh,
   IconRocket,
@@ -255,7 +254,7 @@ const {
   confirmDialog,
   toast,
   startCfDeployGuide,
-  components: { actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
+  components: { spinnerIcon, actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
 // 首页双轨显示开关（设置 → 模块 → Coda for Work 设置）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。

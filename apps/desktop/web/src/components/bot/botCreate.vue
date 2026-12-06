@@ -50,7 +50,7 @@
             :placeholder="isGroup ? '群聊名称，比如：选题会' : activePreset ? `预设名称，比如：${activePreset.defaultName}` : importedCard ? `角色名称，比如：${importedCard.name || importedCard.label}` : '它的角色，比如：数据调研'"
             :disabled="saving" />
           <button type="submit" class="submit" :class="{ ready: canSubmit }" :disabled="!canSubmit" :aria-busy="saving" aria-label="创建">
-            <icon-loader-2 v-if="saving" class="spin" :size="18" aria-hidden="true" />
+            <spinnerIcon v-if="saving" class="spin" :size="18" />
             <icon-arrow-up v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
@@ -130,8 +130,9 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { IconArrowUp, IconCamera, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUp, IconCamera, IconFileImport, IconFolder } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode, isModuleAvailable } from "@/lib/appMode";

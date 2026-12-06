@@ -17,7 +17,7 @@
           :disabled="switching"
           :title="tooltip || `Git 分支：${branch || 'HEAD'}（点击切换分支）`"
           :aria-label="`切换 Git 分支，当前 ${branch || 'HEAD'}`">
-          <icon-loader-2 v-if="switching" :size="13" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" v-if="switching" :size="13" class="spin" />
           <icon-git-branch v-else :size="13" aria-hidden="true" />
           <span class="branchText">{{ branch || "HEAD" }}</span>
           <span v-if="(ahead ?? 0) > 0" class="syncDelta tabularNums">↑{{ ahead }}</span>
@@ -49,7 +49,7 @@
         </div>
 
         <div v-if="loading && !branches.length" class="branchState">
-          <icon-loader-2 :size="14" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="14" class="spin" />
           <span>正在读取分支…</span>
         </div>
         <p v-else-if="loadError" class="branchError" role="alert">{{ loadError }}</p>
@@ -127,7 +127,6 @@ import {
   IconChevronDown,
   IconGitBranch,
   IconGitCompare,
-  IconLoader2,
   IconPlus,
   IconRefresh,
 } from "@tabler/icons-vue";
@@ -142,7 +141,7 @@ import { useHost } from "../host";
 const {
   leaseClientId,
   toast,
-  components: { popoverPanel, textInput },
+  components: { spinnerIcon, popoverPanel, textInput },
 } = useHost();
 
 const props = withDefaults(defineProps<{

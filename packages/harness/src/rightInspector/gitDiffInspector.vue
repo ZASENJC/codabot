@@ -70,7 +70,7 @@
     </div>
 
     <div v-else-if="loadingStatus && !status" class="gitStateBox">
-      <icon-loader-2 :size="18" class="spin" aria-hidden="true" />
+      <component :is="spinnerIcon" :size="18" class="spin" />
       <span>正在读取 Git 状态…</span>
     </div>
 
@@ -167,7 +167,7 @@
           </div>
 
           <div v-if="loadingDiff" class="diffNotice">
-            <icon-loader-2 :size="16" class="spin" aria-hidden="true" />
+            <component :is="spinnerIcon" :size="16" class="spin" />
             <span>正在加载差异…</span>
           </div>
           <div v-else-if="diffError" class="diffNotice error" role="alert">
@@ -288,7 +288,6 @@ import {
   IconGitBranch,
   IconGitBranchDeleted,
   IconList,
-  IconLoader2,
   IconRefresh,
 } from "@tabler/icons-vue";
 import { splitFilePath } from "../format";
@@ -375,7 +374,7 @@ const previewDiffText = `--- a/crates/codaRuntime/src/routes/fetchModels.rs
 const {
   useWorkspaceFiles,
   toast,
-  components: { actionButton, popoverPanel },
+  components: { spinnerIcon, actionButton, popoverPanel },
 } = useHost();
 
 const props = defineProps<{

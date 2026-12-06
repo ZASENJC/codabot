@@ -11,7 +11,7 @@
     <inlineAlert v-if="notice" :title="notice" type="success" showIcon />
 
     <div v-if="!loaded && !error && busy" class="loadingState" role="status" aria-live="polite">
-      <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
+      <spinnerIcon class="loadingSpinner" :size="18" />
       <span class="loadingText">正在读取账号状态…</span>
     </div>
 
@@ -169,7 +169,7 @@
                     :aria-busy="busy"
                     @click="poll"
                   >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <spinnerIcon v-if="busy" class="loadingSpinner btnSpinner" :size="18" />
                     <span>{{ busy ? "正在同步登录状态…" : "已完成授权，立即同步" }}</span>
                   </button>
                   <button
@@ -189,7 +189,7 @@
                     :aria-busy="busy"
                     @click="start(siteId)"
                   >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <spinnerIcon v-if="busy" class="loadingSpinner btnSpinner" :size="18" />
                     <span>
                       {{ !currentSite?.available ? "当前渠道不可用" : busy ? "正在发起授权…" : `前往浏览器登录 ${siteName(siteId)}` }}
                     </span>
@@ -304,7 +304,7 @@
             </section>
             <section v-else-if="pending" class="authorizationInfo">
               <div class="authHeader">
-                <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
+                <spinnerIcon class="loadingSpinner" :size="18" />
                 <h3 class="authTitle">等待浏览器完成登录</h3>
               </div>
               <div v-if="pending.userCode" class="settingRow">
@@ -412,11 +412,11 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   IconChevronRight,
   IconExternalLink,
-  IconLoader2,
   IconLogout,
   IconRefresh,
   IconServerCog,
@@ -1652,7 +1652,7 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(html.dark) .accountPanel .channelSegment .segmentItem.active {
+html.dark .accountPanel .channelSegment .segmentItem.active {
   background: var(--uiFillStrong);
   box-shadow: none;
 }

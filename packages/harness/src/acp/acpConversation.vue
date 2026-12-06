@@ -12,7 +12,7 @@
     <div ref="scrollRef" class="acpScroll">
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
-        <icon-loader-2 class="acpSpin" :size="20" aria-hidden="true" />
+        <component :is="spinnerIcon" class="acpSpin" :size="20" />
         <p class="acpCardTitle">正在检测本机官方 Antigravity CLI（agy）…</p>
       </div>
 
@@ -72,7 +72,7 @@
               size="medium"
               :disabled="store.authenticating.value"
               @click="onAuthenticate(primaryOauthMethod.id)">
-              <icon-loader-2 v-if="store.authenticating.value && activeAuthMethod === primaryOauthMethod.id" class="acpSpin" :size="15" aria-hidden="true" />
+              <component :is="spinnerIcon" v-if="store.authenticating.value && activeAuthMethod === primaryOauthMethod.id" class="acpSpin" :size="15" />
               <span>{{ authMethodLabel(primaryOauthMethod.id, primaryOauthMethod.name) }}</span>
             </actionButton>
             <div v-if="secondaryAuthMethods.length" class="acpAuthSecondaryRow">
@@ -84,7 +84,7 @@
                 size="small"
                 :disabled="store.authenticating.value"
                 @click="onAuthenticate(method.id)">
-                <icon-loader-2 v-if="store.authenticating.value && activeAuthMethod === method.id" class="acpSpin" :size="14" aria-hidden="true" />
+                <component :is="spinnerIcon" v-if="store.authenticating.value && activeAuthMethod === method.id" class="acpSpin" :size="14" />
                 <span>{{ authMethodShortLabel(method.id, method.name) }}</span>
               </actionButton>
             </div>
@@ -110,7 +110,7 @@
 
       <!-- 会话加载中 -->
       <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
-        <icon-loader-2 class="acpSpin" :size="20" aria-hidden="true" />
+        <component :is="spinnerIcon" class="acpSpin" :size="20" />
         <p class="acpCardTitle">正在载入 Antigravity 会话…</p>
       </div>
 
@@ -196,7 +196,7 @@
 
         <!-- 运行中指示 -->
         <div v-if="session.running && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar">
-          <icon-loader-2 class="acpSpin" :size="14" aria-hidden="true" />
+          <component :is="spinnerIcon" class="acpSpin" :size="14" />
           <span>Antigravity 正在执行…（可继续输入进行插话引导）</span>
         </div>
 
@@ -647,7 +647,6 @@ import {
   IconCheck,
   IconChevronDown,
   IconFileDiff,
-  IconLoader2,
   IconPaperclip,
   IconPhoto,
   IconPlayerStopFilled,
@@ -676,7 +675,7 @@ const emit = defineEmits<{
 const {
   useWorkspaceFiles,
   toast,
-  components: { actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
+  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();

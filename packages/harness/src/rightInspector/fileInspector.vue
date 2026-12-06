@@ -139,7 +139,7 @@
         </div>
 
         <div v-if="activeTab.loading" class="editorStatusBox">
-          <icon-loader-2 :size="18" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="18" class="spin" />
           <span>正在读取文件…</span>
         </div>
 
@@ -280,7 +280,6 @@ import {
   IconFolderShare,
   IconFolders,
   IconList,
-  IconLoader2,
   IconRefresh,
   IconX,
 } from "@tabler/icons-vue";
@@ -311,7 +310,7 @@ const {
   isMediaFile,
   toast,
   confirmDialog,
-  components: { actionButton, popoverPanel },
+  components: { spinnerIcon, actionButton, popoverPanel },
 } = useHost();
 
 const props = defineProps<{

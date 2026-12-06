@@ -279,7 +279,7 @@
           </div>
 
           <p v-if="busy" class="deployWaitHint" role="status">
-            <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+            <component :is="spinnerIcon" class="spinIcon" :size="14" />
             <span>正在自动创建云数据库、上传服务并等待全球节点生效（首次约需 10–25 秒，请勿关闭窗口）…</span>
           </p>
 
@@ -514,7 +514,6 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconLink,
-  IconLoader2,
   IconRocket,
   IconShieldLock,
   IconSparkles,
@@ -554,7 +553,7 @@ const {
   workspace,
   toast,
   startCfDeployGuide,
-  components: { actionButton, workspacePicker },
+  components: { spinnerIcon, actionButton, workspacePicker },
 } = useHost();
 
 const tabs: { id: SetupTab; label: string; icon: Component }[] = [

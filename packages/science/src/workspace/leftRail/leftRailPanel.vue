@@ -207,7 +207,7 @@
               aria-label="导入多格式文稿"
               title="导入多格式文稿（.doc/.docx/.rtf/.odt/.pdf/.tex/.md/.txt/.html 等）"
               @click="manuscriptFileInput?.click()">
-              <icon-loader-2 v-if="importingManuscript" :size="14" class="spin" aria-hidden="true" />
+              <component :is="spinnerIcon" v-if="importingManuscript" :size="14" class="spin" />
               <icon-file-upload v-else :size="14" aria-hidden="true" />
             </button>
             <button
@@ -276,7 +276,6 @@ import {
   IconFileText,
   IconFileUpload,
   IconLayoutSidebarLeftCollapse,
-  IconLoader2,
   IconNotes,
   IconPin,
   IconPlus,
@@ -301,7 +300,7 @@ import { useScienceHost } from "../../host";
 import importPaperModal from "./importPaperModal.vue";
 import topicRadarModal from "./topicRadarModal.vue";
 
-const { confirmDialog, toast } = useScienceHost();
+const { confirmDialog, toast, components: { spinnerIcon } } = useScienceHost();
 
 const props = defineProps<{
   directory: string;

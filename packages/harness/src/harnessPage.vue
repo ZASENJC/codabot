@@ -3361,7 +3361,7 @@ onBeforeUnmount(() => {
   .drawerSheet { transform: translateX(24px); }
 }
 
-:global(html.macLiveResizing) .harnessPage .harnessWorkspace {
+html.macLiveResizing .harnessPage .harnessWorkspace {
   .leftDockWrap,
   .rightDockWrap,
   .centerDockWrap,

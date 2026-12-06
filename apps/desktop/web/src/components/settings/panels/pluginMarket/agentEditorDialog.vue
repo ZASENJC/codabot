@@ -215,7 +215,7 @@ async function save() {
   }
 }
 
-:global(html.dark) .agentEditor .fileList .fileTab[aria-pressed="true"] {
+html.dark .agentEditor .fileList .fileTab[aria-pressed="true"] {
   background: var(--uiFillStrong);
   box-shadow: none;
 }

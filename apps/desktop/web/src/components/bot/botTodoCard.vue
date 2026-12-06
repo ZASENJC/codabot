@@ -42,11 +42,7 @@
           class="itemIcon completed"
           :size="16"
           aria-hidden="true" />
-        <icon-loader-2
-          v-else-if="item.status === 'inProgress' && live"
-          class="itemIcon inProgress spinning"
-          :size="16"
-          aria-hidden="true" />
+        <spinnerIcon v-else-if="item.status === 'inProgress' && live" class="itemIcon inProgress spinning" :size="16" />
         <icon-circle-dot
           v-else-if="item.status === 'inProgress'"
           class="itemIcon inProgress"
@@ -70,6 +66,7 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, ref, useId, watch } from "vue";
 import {
   IconChevronDown,
@@ -79,7 +76,6 @@ import {
   IconCircleDot,
   IconCircleX,
   IconListCheck,
-  IconLoader2,
 } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { readToolTodoPlan, type TodoPlanPayload, type TodoPlanStatus } from "@coda/bot";

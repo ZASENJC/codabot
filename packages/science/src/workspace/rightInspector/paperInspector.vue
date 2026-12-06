@@ -173,7 +173,7 @@
 
         <transition name="sciPanelDown">
           <div v-if="ocrRunning || ocrProgressText" class="ocrProgressBar" role="status">
-            <icon-loader-2 v-if="ocrRunning" :size="14" class="spin" aria-hidden="true" />
+            <component :is="spinnerIcon" v-if="ocrRunning" :size="14" class="spin" />
             <span class="tabularNums">{{ ocrProgressText }}</span>
             <div v-if="ocrTotal > 0" class="progressTrack">
               <div class="progressFill" :style="{ width: `${Math.min(100, Math.round((ocrCurrent / ocrTotal) * 100))}%` }" />
@@ -279,7 +279,6 @@ import {
   IconExternalLink,
   IconFileOff,
   IconGitBranch,
-  IconLoader2,
   IconPin,
   IconPlayerStopFilled,
   IconScan,
@@ -301,7 +300,7 @@ const {
   availableModels,
   defaultModelId,
   toast,
-  components: { actionButton, messageMarkdown, selectBox, selectOption },
+  components: { spinnerIcon, actionButton, messageMarkdown, selectBox, selectOption },
 } = useScienceHost();
 
 const props = defineProps<{

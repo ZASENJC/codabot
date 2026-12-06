@@ -2,7 +2,7 @@
   <main class="mobileStartupError" :aria-busy="busy">
     <section class="errorCard" aria-labelledby="mobileStartupErrorTitle">
       <span class="errorBadge" :data-tone="busy ? 'brand' : 'danger'" aria-hidden="true">
-        <icon-loader-2 v-if="busy" class="spinning" />
+        <spinnerIcon v-if="busy" class="spinning" :size="24" />
         <icon-alert-triangle v-else />
       </span>
       <h1 id="mobileStartupErrorTitle">{{ title }}</h1>
@@ -24,8 +24,9 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { ref } from "vue";
-import { IconAlertTriangle, IconLoader2 } from "@tabler/icons-vue";
+import { IconAlertTriangle } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { writeClipboardText } from "@/lib/clipboard";
 

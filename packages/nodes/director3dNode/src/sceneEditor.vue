@@ -41,7 +41,7 @@
             <span>{{ focalLength.toFixed(0) }} mm</span>
           </div>
           <div v-if="!ready" class="stageLoading">
-            <icon-loader-2 class="loadingIcon" :size="24" />
+            <nodeSpinner class="loadingIcon" :size="24" />
             <span>正在载入场景</span>
           </div>
         </div>
@@ -161,9 +161,10 @@
 </template>
 
 <script setup lang="ts">
+import { nodeSpinner } from "@coda/nodes-scaffold/runtime";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElButton, ElDialog, ElMessage, ElSlider, ElSelect, ElOption, ElPopover, ElSwitch, ElColorPicker, ElInputNumber } from "element-plus";
-import { IconCube3dSphere, IconCamera, IconLoader2, IconPlayerPause, IconPlayerPlay, IconPlus, IconTrash, IconMovie, IconPhotoPlus, IconSun, IconSettings, IconUserPlus } from "@tabler/icons-vue";
+import { IconCube3dSphere, IconCamera, IconPlayerPause, IconPlayerPlay, IconPlus, IconTrash, IconMovie, IconPhotoPlus, IconSun, IconSettings, IconUserPlus } from "@tabler/icons-vue";
 import directorPanel from "./directorPanel.vue";
 import directorTour from "./directorTour.vue";
 import lightDirection from "./lightDirection.vue";

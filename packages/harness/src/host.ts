@@ -192,6 +192,8 @@ export type HarnessHost = {
     modelIcon?: Component;
     // 设计规范 §9.4：输入浮岛下的光云。
     glowField?: Component;
+    // 设计规范 §11.4：8 辐条加载转圈。
+    spinnerIcon: Component;
   };
 };
 

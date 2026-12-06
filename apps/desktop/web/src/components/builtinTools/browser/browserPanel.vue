@@ -9,7 +9,7 @@
       <div class="browserPanelScreen" :class="{ expandedScreen: expanded }" :aria-busy="status === 'connecting' || status === 'waiting'" @pointerdown="capturePointer" @mousedown.prevent="downScreen" @pointermove="moveScreen" @pointerup="upScreen" @mouseup="upScreen" @pointercancel="resetInput" @lostpointercapture="lostPointer" @pointerleave="leaveScreen" @click.prevent @auxclick.prevent @contextmenu.prevent @wheel.prevent="wheelScreen">
         <img v-if="frame" ref="frameImage" class="browserFrame" :src="frame" :alt="session?.title ? `${session.title}的浏览器画面` : '浏览器实时画面'" draggable="false" @error="frameError" />
         <div v-if="status !== 'live' && !(status === 'paused' && frame)" class="browserNotice" role="status" aria-live="polite">
-          <icon-loader-2 v-if="status === 'connecting' || status === 'waiting'" class="is-loading" :size="22" aria-hidden="true" />
+          <spinnerIcon v-if="status === 'connecting' || status === 'waiting'" class="is-loading" :size="22" />
           <icon-alert-circle v-else-if="status === 'error'" :size="22" aria-hidden="true" />
           <icon-browser v-else :size="22" aria-hidden="true" />
           <span>{{ connectionMessage || statusLabel }}</span>
@@ -39,9 +39,10 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElInput } from "element-plus";
-import { IconAlertCircle, IconArrowLeft, IconArrowRight, IconBrowser, IconLoader2, IconMaximize, IconRefresh, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowLeft, IconArrowRight, IconBrowser, IconMaximize, IconRefresh, IconX } from "@tabler/icons-vue";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
 import type { BrowserInput, BrowserSessionState, BrowserStreamEvent } from "./browserTypes";
 

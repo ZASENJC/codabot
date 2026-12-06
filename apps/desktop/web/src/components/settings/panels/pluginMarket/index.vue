@@ -911,7 +911,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
   }
 }
 
-:global(html.dark) .pluginMarket .marketToolbar .typeFilters .filterButton[aria-pressed="true"] {
+html.dark .pluginMarket .marketToolbar .typeFilters .filterButton[aria-pressed="true"] {
   background: var(--uiFillStrong);
   box-shadow: none;
 }

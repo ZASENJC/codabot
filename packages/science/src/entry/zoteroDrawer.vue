@@ -322,7 +322,7 @@ async function syncSelected() {
   background: var(--uiScrim);
 }
 
-:global(html.windowsWindow) .scienceDrawerOverlay {
+html.windowsWindow .scienceDrawerOverlay {
   --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px));
 }
 

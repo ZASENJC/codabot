@@ -82,7 +82,7 @@
       <!-- 结果列表 -->
       <div ref="listRef" class="paletteList" role="listbox" :aria-label="`${activeCategoryMeta.label}搜索结果`">
         <div v-if="category === 'files' && loadingFiles && !resultItems.length" class="paletteState">
-          <icon-loader-2 :size="16" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="16" class="spin" />
           <span>正在扫描当前工程文件…</span>
         </div>
         <div v-else-if="!resultItems.length" class="paletteState">
@@ -152,7 +152,6 @@ import {
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
   IconLayoutSidebarRightExpand,
-  IconLoader2,
   IconMessageCircle,
   IconMessagePlus,
   IconPhoto,
@@ -226,7 +225,7 @@ const previewFiles = [
 const {
   useWorkspaceFiles,
   isMediaFile,
-  components: { modalDialog, dropdownMenu, dropdownItem },
+  components: { spinnerIcon, modalDialog, dropdownMenu, dropdownItem },
 } = useHost();
 
 const open = defineModel<boolean>({ default: false });
