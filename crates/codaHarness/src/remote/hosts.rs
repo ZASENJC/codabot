@@ -2,7 +2,7 @@
 //! 以及 `~/.ssh/config` 只读导入与 `~/.ssh/known_hosts` 只读参考（设计 §3.1）。
 //! 凭据只经 [`SecretStore`] 存取，JSON 里只记不透明句柄（`vaultHandle`），绝不落明文。
 
-use super::api::{AuthKind, HostInput, HostPatch, HostView, PersistencePreference};
+use super::api::{AuthKind, HelperConsent, HostInput, HostPatch, HostView, PersistencePreference};
 use super::{RemoteError, SecretStore};
 use coda_core::storage::{ScopedFiles, WriteMode};
 use serde::de::DeserializeOwned;
@@ -42,6 +42,9 @@ pub(crate) struct HostRecord {
     pub jumpHostId: Option<String>,
     #[serde(default)]
     pub persistencePreference: PersistencePreference,
+    /// 可选远端助手的授权（H2b）；缺省为未设置。
+    #[serde(default, skip_serializing_if = "HelperConsent::isUnset")]
+    pub helperConsent: HelperConsent,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -152,6 +155,16 @@ impl HostStore {
         let _gate = self.inner.gate.lock().await;
         let hosts: HostsFile = self.read(hostsFile).await?;
         hosts.hosts.into_iter().find(|r| r.hostId == hostId).ok_or_else(notFound)
+    }
+
+    /// 记录主人对可选远端助手的选择。
+    pub(crate) async fn setHelperConsent(&self, hostId: &str, consent: HelperConsent) -> Result<(), RemoteError> {
+        let _gate = self.inner.gate.lock().await;
+        let mut file: HostsFile = self.read(hostsFile).await?;
+        let record = file.hosts.iter_mut().find(|r| r.hostId == hostId).ok_or_else(notFound)?;
+        record.helperConsent = consent;
+        file.version = 1;
+        self.write(hostsFile, &file).await
     }
 
     pub(crate) async fn create(&self, input: HostInput) -> Result<HostView, RemoteError> {
@@ -387,6 +400,7 @@ fn recordFromInput(input: HostInput) -> Result<HostRecord, RemoteError> {
         defaultRemoteDir: validRemoteDir(input.defaultRemoteDir)?,
         jumpHostId: input.jumpHostId,
         persistencePreference: input.persistencePreference.unwrap_or_default(),
+        helperConsent: HelperConsent::Unset,
         extra: Map::new(),
     })
 }
@@ -410,6 +424,7 @@ fn applyPatch(old: &HostRecord, patch: HostPatch) -> Result<HostRecord, RemoteEr
         defaultRemoteDir: remoteDir,
         jumpHostId: if patch.clearJumpHost { None } else { patch.jumpHostId.or_else(|| old.jumpHostId.clone()) },
         persistencePreference: patch.persistencePreference.unwrap_or(old.persistencePreference),
+        helperConsent: old.helperConsent,
         extra: old.extra.clone(),
     })
 }

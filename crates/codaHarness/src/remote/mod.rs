@@ -15,6 +15,7 @@ mod connection;
 mod execStream;
 mod forwards;
 mod hosts;
+mod helper;
 mod hubAgent;
 mod browseOps;
 mod browseXfer;
@@ -53,6 +54,8 @@ mod tracker;
 mod transcript;
 mod transport;
 mod uploads;
+
+pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -114,6 +117,7 @@ pub struct RemoteHub {
     pub(crate) forwards: forwards::ForwardRegistry,
     pub(crate) borrows: hubAgent::BorrowBook,
     pub(crate) sync: sync::SyncHub,
+    pub(crate) helper: helper::HelperHub,
 }
 
 impl RemoteHub {
@@ -130,6 +134,7 @@ impl RemoteHub {
             forwards: forwards::ForwardRegistry::new(),
             borrows: hubAgent::BorrowBook::default(),
             sync: syncHub,
+            helper: helper::HelperHub::default(),
         });
         hub.startSync();
         housekeeping::start(&hub);

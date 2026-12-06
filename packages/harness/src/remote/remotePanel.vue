@@ -61,6 +61,7 @@
     </div>
 
     <template v-else>
+      <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
       <div class="tabBar">
         <div class="tabList" role="tablist" aria-label="终端标签">
           <div
@@ -193,6 +194,7 @@ import type { HarnessRemoteConnectionStatus, HarnessRemoteHost, HarnessRemoteLau
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
+import helperCard from "./helperCard.vue";
 import hostDialog from "./hostDialog.vue";
 import { jumpPathText } from "./jumpPath";
 import importDialog from "./importDialog.vue";

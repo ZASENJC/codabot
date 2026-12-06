@@ -596,3 +596,58 @@ pub fn verifyModule(
         css: css.clone(),
     })
 }
+
+/// 远端助手签名允许的架构键（与发布脚本一致）。
+const agentArches: [&str; 2] = ["linuxX64", "linuxArm64"];
+const agentMaxSize: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawAgent {
+    kind: String,
+    version: String,
+    protocol: u32,
+    files: HashMap<String, ModuleFile>,
+}
+
+/// 已验签的远端助手声明：签名覆盖版本、协议号，以及每个架构的大小与 SHA-256。
+pub struct VerifiedAgent {
+    version: String,
+    protocol: u32,
+    files: HashMap<String, ModuleFile>,
+}
+
+impl VerifiedAgent {
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    pub fn protocol(&self) -> u32 {
+        self.protocol
+    }
+    /// 某架构（`linuxX64` / `linuxArm64`）的（大小，SHA-256）。
+    pub fn file(&self, arch: &str) -> Option<(u64, &str)> {
+        self.files.get(arch).map(|f| (f.size, f.sha256.as_str()))
+    }
+}
+
+/// 验证远端助手（`harnessAgent`）签名；签名 `kind` 与 `cli`、`workbench` 等现有类型严格隔离。
+pub fn verifyHarnessAgent(signature: &[u8], expectedProtocol: u32) -> Result<VerifiedAgent> {
+    let bundle: RawAgent = signed(signature)?;
+    let valid = bundle.kind == "harnessAgent"
+        && bundle.protocol == expectedProtocol
+        && version(&bundle.version).is_some()
+        && !bundle.files.is_empty()
+        && bundle.files.iter().all(|(arch, file)| {
+            agentArches.contains(&arch.as_str())
+                && (1..=agentMaxSize).contains(&file.size)
+                && validSha(&file.sha256)
+        });
+    if !valid {
+        return Err(Error::Conflict("遠端助手簽名內容不符"));
+    }
+    Ok(VerifiedAgent {
+        version: bundle.version,
+        protocol: bundle.protocol,
+        files: bundle.files,
+    })
+}

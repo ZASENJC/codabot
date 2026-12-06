@@ -563,6 +563,8 @@ pub struct Footprint {
     pub uploadsBytes: u64,
     pub uploadsFiles: u64,
     pub trashBytes: u64,
+    /// 可选远端助手 `agent/` 目录的占用（H2b）。
+    pub agentBytes: u64,
     pub managedSessions: u32,
 }
 
@@ -622,4 +624,69 @@ pub enum Event {
     SyncStatus { status: Box<super::syncApi::SyncStatus> },
     #[serde(rename = "sync.removed", rename_all = "camelCase")]
     SyncRemoved { bindingId: String },
+}
+
+/// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HelperConsent {
+    #[default]
+    Unset,
+    Allowed,
+    Declined,
+}
+
+impl HelperConsent {
+    pub(crate) fn isUnset(&self) -> bool {
+        *self == Self::Unset
+    }
+}
+
+/// `POST /hosts/:hostId/helper`：主人对可选远端助手的选择（只接受 `allowed` / `declined`）。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HelperConsentRequest {
+    pub consent: HelperConsent,
+}
+
+/// 助手的运行状态：`off` 未允许；`idle` 已允许但尚未启动（未连接或尚未用到）；`active` 运行中；`fallback` 已回退无代理方案。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HelperState {
+    Off,
+    Idle,
+    Active,
+    Fallback,
+}
+
+/// 本机可用的助手包信息（用于确认卡展示体积）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperArtifactInfo {
+    pub version: String,
+    pub sizeBytes: u64,
+    /// 已通过发布签名验证；仅开发构建可能为 `false`。
+    pub signed: bool,
+}
+
+/// `GET /hosts/:hostId/helper`：授权、已部署版本、运行状态与回退原因。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperStatus {
+    pub hostId: String,
+    pub consent: HelperConsent,
+    pub state: HelperState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployedVersion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<HelperArtifactInfo>,
+    /// 远端部署位置（固定写法，不含本机路径）。
+    pub location: String,
+    /// 当前会话累计收发的字节数（用于核对增量传输）。
+    pub bytesIn: u64,
+    pub bytesOut: u64,
 }

@@ -36,6 +36,8 @@ pub(crate) enum WatchMode {
     Inotify,
     GitStatus,
     FindNewer,
+    /// 可选远端助手的 inotify 监听（H2b）。
+    Helper,
 }
 
 /// 选择检测方式；`dirs` 为当前被同步的目录数（估算需要的监听数，留 20% 余量）。

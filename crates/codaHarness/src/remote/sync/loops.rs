@@ -4,6 +4,7 @@ use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
 use super::cycle::{CycleOptions, runCycle, toolsFor};
 use super::localWatch::{LocalEvent, LocalWatch};
+use super::super::helper::{HelperEvent, watchViaHelper};
 use super::remoteWatch::{WatchMode, WatchMsg, chooseMode, findNewer, gitDirtyPaths, startInotify};
 use super::rules::{RuleSet, watchExcludeRegex};
 use super::runtime::Runtime;
@@ -137,9 +138,25 @@ fn debugMode() -> Option<WatchMode> {
 
 async fn remoteLoop(weak: Weak<RemoteHub>, rt: Arc<Runtime>) {
     let mut forced = debugMode();
+    let mut afterHelper = false;
     loop {
         let Some(hub) = weak.upgrade() else { return };
         let (hostId, root) = (rt.binding().hostId, rt.binding().remotePath);
+        // 可选远端助手可用时优先使用其 inotify 监听；不可用或降级时落入下面的无代理检测
+        if forced.is_none() {
+            match helperLoop(&hub, &rt, &hostId, &root).await {
+                Some(Ok(())) => {
+                    drop(hub);
+                    // 助手监听中断到下一种监听建立之间的改动，靠接替监听建立后的一次完整对账兜底
+                    afterHelper = true;
+                    tokio::time::sleep(errorRetry).await;
+                    continue;
+                }
+                // 助手监听降级：同样在接替的无代理监听建立后补一次完整对账
+                Some(Err(_)) => afterHelper = true,
+                None => {}
+            }
+        }
         let Ok(tools) = toolsFor(&hub, &hostId).await else {
             tokio::time::sleep(errorRetry).await;
             continue;
@@ -148,10 +165,14 @@ async fn remoteLoop(weak: Weak<RemoteHub>, rt: Arc<Runtime>) {
         let isGit = hub.sync.isGit(&rt.id);
         let mode = chooseMode(&tools, isGit, dirs, forced);
         rt.st.lock().mode = Some(mode);
+        if std::mem::take(&mut afterHelper) {
+            rt.requestFull();
+        }
         let ended = match mode {
             WatchMode::Inotify => inotifyLoop(&hub, &rt, &hostId, &root).await,
             WatchMode::GitStatus => pollLoop(&hub, &rt, &hostId, &root, true).await,
-            WatchMode::FindNewer => pollLoop(&hub, &rt, &hostId, &root, false).await,
+            // `Helper` 只由上面的 `helperLoop` 使用，不会走到这里
+            WatchMode::FindNewer | WatchMode::Helper => pollLoop(&hub, &rt, &hostId, &root, false).await,
         };
         drop(hub);
         if ended.is_err() && forced.is_none() && mode == WatchMode::Inotify {
@@ -159,6 +180,44 @@ async fn remoteLoop(weak: Weak<RemoteHub>, rt: Arc<Runtime>) {
             forced = Some(if isGit { WatchMode::GitStatus } else { WatchMode::FindNewer });
         }
         tokio::time::sleep(errorRetry).await;
+    }
+}
+
+/// 助手监听循环：`None` 表示本次没有可用的助手（直接走无代理方案）；`Some(Ok)` 表示监听中途结束，需重新选择。
+async fn helperLoop(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &str) -> Option<Result<(), RemoteError>> {
+    let filter = rt.binding().filter;
+    let mut watch = match watchViaHelper(hub, hostId, root, &filter).await? {
+        Ok(watch) => watch,
+        Err(reason) => {
+            hub.helperFail(hostId, &reason);
+            return None;
+        }
+    };
+    rt.st.lock().mode = Some(WatchMode::Helper);
+    // 监听建立瞬间到首次对账之间的改动靠一次完整对账兜底
+    rt.requestFull();
+    let mut heads = tokio::time::interval(headEvery);
+    let mut full = tokio::time::interval(fullEvery);
+    full.tick().await;
+    loop {
+        tokio::select! {
+            event = watch.rx.recv() => match event {
+                Some(HelperEvent::Watch { paths, rescan }) => {
+                    let rules = rt.rules.lock().remote.clone();
+                    let kept: Vec<String> = paths.into_iter().filter(|p| RuleSet::isRuleFile(p) || rules.as_ref().is_none_or(|r| r.allowed(p, false))).collect();
+                    if !kept.is_empty() { rt.markDirtyRemote(kept); }
+                    if rescan { rt.requestFull(); }
+                }
+                Some(HelperEvent::Degraded(reason)) => {
+                    hub.helperFail(hostId, &format!("助手监听降级（{reason}）"));
+                    return Some(Err(RemoteError::bad("助手监听降级")));
+                }
+                None => return Some(Ok(())),
+            },
+            _ = heads.tick() => { rt.dirty.lock().headCheck = true; rt.wake.notify_one(); }
+            _ = rt.nudge.notified() => { rt.dirty.lock().headCheck = true; rt.wake.notify_one(); }
+            _ = full.tick() => rt.requestFull(),
+        }
     }
 }
 

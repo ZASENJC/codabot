@@ -1089,6 +1089,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-harness-agent"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "inotify",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "coda-host"
 version = "0.1.0"
 dependencies = [

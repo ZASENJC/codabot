@@ -2,6 +2,7 @@
 //!
 //! 仅在 `harness` feature 下编译；路由只做守卫、正文解析与错误映射，业务全在 `coda_harness::remote::RemoteHub`。
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
+mod helperFetch;
 mod secrets;
 
 pub(super) use secrets::VaultSecrets;
@@ -18,8 +19,8 @@ use axum::{
 use coda_harness::remote::{
     RemoteError, RemoteHub,
     api::{
-        CloseMode, ConnectRequest, ForwardRequest, HostInput, HostPatch, ImportRequest,
-        OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
+        CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest, HostInput,
+        HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
@@ -61,6 +62,8 @@ pub(super) enum Op {
     HostProbe,
     Footprint,
     FootprintClear,
+    Helper,
+    HelperSet,
     Forwards,
     ForwardOpen,
     ForwardClose,
@@ -139,6 +142,8 @@ impl Op {
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
+            ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
+            ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
             ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
@@ -422,6 +427,17 @@ pub(super) async fn handle(
             let killSessions = queryParam(parts, "sessions") == Some("kill");
             let hostId = idAt(parts, 1)?;
             data(&hub.clearFootprint(&hostId, killSessions).await.map_err(remoteFail)?)
+        }
+        Op::Helper => data(&hub.helperStatus(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::HelperSet => {
+            let request: HelperConsentRequest = required(op, parts, body).await?;
+            let hostId = idAt(parts, 1)?;
+            let allowed = request.consent == HelperConsent::Allowed;
+            let status = hub.setHelperConsent(&hostId, request).await.map_err(remoteFail)?;
+            if allowed && status.artifact.is_none() {
+                helperFetch::fetchInBackground(control, &hub.harnessDir());
+            }
+            data(&status)
         }
         Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::ForwardOpen => {

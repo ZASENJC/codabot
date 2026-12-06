@@ -38,12 +38,14 @@ async fn handle(hub: &Arc<RemoteHub>, weak: &Weak<RemoteHub>, event: PoolEvent) 
     match event {
         PoolEvent::Connected { hostId } => startSweeper(hub, weak.clone(), hostId),
         PoolEvent::Lost { hostId, retrying } => {
+            hub.helper.forget(&hostId);
             hub.files.forgetHost(&hostId).await;
             if !retrying {
                 hub.forwards.removeHost(&hostId);
             }
         }
         PoolEvent::Disconnected { hostId } => {
+            hub.helper.forget(&hostId);
             hub.files.forgetHost(&hostId).await;
             hub.forwards.removeHost(&hostId);
         }

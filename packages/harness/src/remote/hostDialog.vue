@@ -81,7 +81,7 @@
       <div v-if="host && footprint" class="footprintBox">
         <span class="fieldLabel">远端痕迹</span>
         <span class="footprintText">
-          上传 {{ footprint.uploadsFiles }} 个文件（{{ formatBytes(footprint.uploadsBytes) }}）· 回收 {{ formatBytes(footprint.trashBytes) }} · 受管会话 {{ footprint.managedSessions }} 个
+          上传 {{ footprint.uploadsFiles }} 个文件（{{ formatBytes(footprint.uploadsBytes) }}）· 回收 {{ formatBytes(footprint.trashBytes) }} · 助手 {{ formatBytes(footprint.agentBytes) }} · 受管会话 {{ footprint.managedSessions }} 个
         </span>
         <div v-if="clearStep === 'sessions'" class="footprintActions">
           <span class="fieldHint">远端还有 {{ footprint.managedSessions }} 个受管会话，是否一并结束？</span>

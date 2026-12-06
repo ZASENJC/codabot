@@ -339,7 +339,38 @@ export interface HarnessRemoteFootprint {
   uploadsBytes: number;
   uploadsFiles: number;
   trashBytes: number;
+  /** 可选远端助手 `agent/` 目录的占用（H2b）。 */
+  agentBytes: number;
   managedSessions: number;
+}
+
+/** 可选远端助手的授权（H2b，每台主机一份）；`unset` 时不上传、不使用。 */
+export type HarnessRemoteHelperConsent = "unset" | "allowed" | "declined";
+
+/** 助手运行状态：`off` 未允许；`idle` 已允许但尚未启动；`active` 运行中；`fallback` 已回退无代理方案（见 `reason`）。 */
+export type HarnessRemoteHelperState = "off" | "idle" | "active" | "fallback";
+
+/** `GET /hosts/:hostId/helper`：授权、已部署版本、运行状态与回退原因（不触发上传或启动）。 */
+export interface HarnessRemoteHelperStatus {
+  hostId: string;
+  consent: HarnessRemoteHelperConsent;
+  state: HarnessRemoteHelperState;
+  reason?: string;
+  /** 远端架构（`x64` / `arm64`），连接并探测后才有。 */
+  arch?: string;
+  deployedVersion?: string;
+  /** 本机可用的助手包；缺省表示本机还没有可用的助手包。 */
+  artifact?: { version: string; sizeBytes: number; signed: boolean };
+  /** 远端部署位置的固定写法。 */
+  location: string;
+  /** 当前会话累计收发字节数。 */
+  bytesIn: number;
+  bytesOut: number;
+}
+
+/** `POST /hosts/:hostId/helper`：主人的选择，只接受 `allowed` / `declined`；返回最新状态。 */
+export interface HarnessRemoteHelperConsentRequest {
+  consent: Exclude<HarnessRemoteHelperConsent, "unset">;
 }
 
 /** `POST /events/:streamId/subscribe`：订阅终端输出；主机与终端列表事件对所有流广播。 */

@@ -133,6 +133,9 @@ fn nulList(paths: &[String]) -> Vec<u8> {
 /// 完整列出远端树：gitignore 模式且远端为 git 仓库根时用 `git ls-files` 剪枝，否则 `find`；
 /// 随后取回各级 `.gitignore` 构造规则集，并以本机同一套判定函数二次过滤（两端规则对称）。
 pub(crate) async fn scanRemote(hub: &RemoteHub, hostId: &str, root: &str, filter: &SyncFilter) -> Result<RemoteScan, RemoteError> {
+    if let Some(scan) = super::super::helper::scanViaHelper(hub, hostId, root, filter).await {
+        return Ok(scan);
+    }
     let probe = String::from_utf8_lossy(&runSh(hub, hostId, &probeScript(root), None, Duration::from_secs(30)).await?).into_owned();
     if probe.trim() == "missing" {
         return Err(RemoteError::new(404, Some("FILE_NOT_FOUND"), "远端目录不存在"));
@@ -216,6 +219,9 @@ fn parseRules(data: &[u8]) -> RuleFiles {
 
 /// 按路径批量取状态（目录会递归展开）；返回（存在的条目，已不存在的路径）。
 pub(crate) async fn statPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: &[String]) -> Result<(HashMap<String, Entry>, Vec<String>, Vec<(String, &'static str)>), RemoteError> {
+    if let Some((entries, gone)) = super::super::helper::statViaHelper(hub, hostId, root, paths).await {
+        return Ok((entries, gone, Vec::new()));
+    }
     let script = format!(
         "cd -- {} || exit 3\nxargs -0 -r sh -c 'for p; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then find \"$p\" -name .git -prune -o -not -type d -printf \"{}\"; else printf \"X\\0%s\\0\" \"$p\"; fi; done' sh\nexit 0\n",
         shellQuote(root),
@@ -228,6 +234,9 @@ pub(crate) async fn statPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: 
 
 /// 批量取远端文件摘要；符号链接按目标文本在本地推算，不在此处理。
 pub(crate) async fn hashPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: &[String]) -> Result<HashMap<String, String>, RemoteError> {
+    if let Some(hashes) = super::super::helper::hashViaHelper(hub, hostId, root, paths).await {
+        return Ok(hashes);
+    }
     let mut out = HashMap::new();
     for chunk in paths.chunks(800) {
         let script = format!("cd -- {} || exit 3\nxargs -0 -r sha256sum -z -- 2>/dev/null\nexit 0\n", shellQuote(root));
