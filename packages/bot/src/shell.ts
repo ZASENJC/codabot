@@ -310,7 +310,9 @@ function deletionRisk(command: string, home?: string, workspace?: string): { blo
 }
 
 const readOnlyGitSubcommands = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "cat-file", "grep"]);
-const gitFlagWithArg = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+// -c、--config-env 能注入 core.fsmonitor 等会运行外部程序的配置，--exec-path 能换掉 git 子命令程序：带上就不算只读。
+const gitExecConfigFlag = /^(?:-c|--config-env|--exec-path)/;
+const gitFlagWithArg = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 const inspectionSimpleReadOnly = new Set([
   "ls", "pwd", "cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "echo",
   "whoami", "which", "stat", "du", "df", "file", "cut", "tr", "diff", "cmp", "basename",
@@ -412,6 +414,7 @@ function isConfirmedReadOnlyInspection(command: string): boolean {
       let idx = 0;
       while (idx < rest.length) {
         const token = rest[idx]!;
+        if (gitExecConfigFlag.test(token)) return false;
         if (gitFlagWithArg.has(token)) {
           idx += 2;
           continue;
