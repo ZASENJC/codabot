@@ -67,7 +67,7 @@
 
 ```mermaid
 flowchart TB
-  subgraph frontend["前端 @coda/harness（packages/harness，经 HarnessHost v3 通信）"]
+  subgraph frontend["前端 @coda/harness（packages/harness，经 HarnessHost v4 通信）"]
     header["顶栏统一工程下拉框（本地工程 + ☁ 镜像工程）"]
     left["左主区：本地 Coda Harness 对话（codacli）<br/>开发本地/镜像目录 + 经原生 TUI 操控右侧远端 Agent"]
     right["右侧边栏（可切换 Tab）<br/>工程记忆 · 远程终端(xterm.js 多 Tab) · 远端文件(SFTP)"]
@@ -123,8 +123,8 @@ flowchart TB
 | **Harness 远端原生引擎** | `crates/codaHarness` | **原生 Rust** | SSH 连接池、主机指纹校验、tmux 探针与受管会话、`PtyHub`、TUI 适配器、工作树镜像引擎与 SFTP 客户端；仅依赖 `coda-core`、`coda-contracts` 与跨平台第三方 crate（`russh` 以 `default-features = false` + `ring` 及显式算法 feature 引入，另有 `russh-sftp`、`vt100`、`notify`、`rusqlite`、`ignore` 等）；`ring` 自带 C/汇编但已在根锁文件，不新增工具链；**不引入 OpenSSL / `aws-lc`**，实施验收要求 `cargo tree -i aws-lc-sys` 与 `cargo tree -i openssl-sys` 为空；**严禁反向依赖 `coda-runtime`** |
 | **宿主路由、工具装配与审查** | `crates/codaRuntime` | **原生 Rust** | 在 `harness` Cargo feature 门控下挂载 `/api/harness/remote/*` 路由（`routes/harnessRemote/`）与严格本机守卫、在 `routes/guard.rs` 清单登记、把 `harnessRemote` 工具注册进 `ToolCatalog`、执行 `reviewToolCall()` 与一次性 `ApprovedCall` 校验 |
 | **底层原语与凭据权威** | `crates/codaCore` | **原生 Rust** | `DataRoots::resolve`、`WriteQueue`、`Leases`（扩展跨 App 同步绑定锁，复用其现有 Windows 命名互斥与 Unix 文件锁）、系统钥匙串 `Vault`（复用 `chunkedSecretLimit = 16 KiB` 分片存储私钥与密码）与回环 `Gateway` |
-| **前端模块包** | `packages/harness`（`@coda/harness`） | **Vue 3 + TypeScript** | 侧边栏多 Tab `xterm.js` 终端、SFTP 文件栏、主机管理与同步引导弹窗、顶栏统一工作区切换；不导入 `apps/*` 或其他模块包，宿主交互只经 `HarnessHost` v3 |
-| **策略与跨语言契约** | `packages/bot`、`packages/contracts` | **纯逻辑 TypeScript** | `packages/bot` 登记 10 个工具的审查分级、折叠组 `"harnessRemote"`、借用 / 接管 / 开新会话授权卡、对话框代批强制授权、回合污点护栏与外传闸门；`@coda/contracts` 升级 `harnessHostVersion = 3` 并同步 C4 `frontendApi.json` |
+| **前端模块包** | `packages/harness`（`@coda/harness`） | **Vue 3 + TypeScript** | 侧边栏多 Tab `xterm.js` 终端、SFTP 文件栏、主机管理与同步引导弹窗、顶栏统一工作区切换；不导入 `apps/*` 或其他模块包，宿主交互只经 `HarnessHost` v4 |
+| **策略与跨语言契约** | `packages/bot`、`packages/contracts` | **纯逻辑 TypeScript** | `packages/bot` 登记 10 个工具的审查分级、折叠组 `"harnessRemote"`、借用 / 接管 / 开新会话授权卡、对话框代批强制授权、回合污点护栏与外传闸门；`@coda/contracts` 升级 `harnessHostVersion`（H1a-1 升至 3，引入 `checkBox` 后为 4）并同步 C4 `frontendApi.json` |
 
 ### 2.3 双安装形态与门控边界
 
@@ -132,7 +132,7 @@ flowchart TB
 
 | 维度 | 形态一：装入 Coda Bot 的 Harness 模块 | 形态二：独立 `Coda Harness` 桌面 App |
 | --- | --- | --- |
-| **构建链接与分发** | `coda-harness` 随宿主常驻链接；前端 `@coda/harness` 按需下载同版本 Ed25519 签名包（`kind: "harness"`，`harnessHostVersion = 3`） | 构建档仅链接共用核心 + `coda-harness`（不含 Work / Science 后端）；`@coda/harness` 随安装包内置 |
+| **构建链接与分发** | `coda-harness` 随宿主常驻链接；前端 `@coda/harness` 按需下载同版本 Ed25519 签名包（`kind: "harness"`，`harnessHostVersion = 4`） | 构建档仅链接共用核心 + `coda-harness`（不含 Work / Science 后端）；`@coda/harness` 随安装包内置 |
 | **模块关闭与删除行为** | 关闭界面或删除前端包前，先弹窗提示并优雅断开活跃 SSH 连接、暂停后台同步（受管 tmux 会话在远端继续运行；保留 `<data>/harness/`、钥匙串凭据与本地镜像文件夹）；Work / Science 独立 App 通过 `--no-default-features` 完全裁剪本能力 | 常驻启用，使用独立数据目录（`data-harness`）与独立钥匙串条目 |
 | **同机共存** | 两种形态数据目录不同、各存一套主机档案与同步绑定；同一本地目录的同步绑定由跨 App 绑定锁互斥，后绑定方返回 `409` 并提示占用方 | 同左 |
 | **Work 覆盖层嵌入（`embedded: true`）** | Work 工作区顶部切出的嵌入 Harness 覆盖层复用同一 `harnessPage.vue`，可唤出同一全局常驻 SSH 侧边栏 | 无 Work 覆盖层 |
@@ -168,7 +168,7 @@ flowchart TB
   - `password`：登录密码入钥匙串。
   - 服务器要求 keyboard-interactive（如 TOTP）时运行期弹窗作答，提示文字标明「来自服务器」，答案不落盘。
 - **凭据密封（白皮书 §2.3）**：前端表单只把凭据提交给本机受控路由写入钥匙串，不回传明文，不入 `settings.json`、会话 JSONL 与日志；钥匙串不可用时直接返回 `503`/`403`，绝不降级为磁盘明文。
-- **复用 `~/.ssh` 生态**：主机向导可从 `~/.ssh/config` 一次性导入非机密字段（`Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump`；`Include` / `Match` 尽力解析并列出未支持项），不回写该文件。首次连接时只读参考 `~/.ssh/known_hosts`（含哈希主机名）：指纹一致时确认弹窗标明「与本机 known_hosts 一致」，不一致时按指纹变更红色阻断；Coda 永不写入该文件。
+- **复用 `~/.ssh` 生态**：可从 `~/.ssh/config` 导入非机密字段（`Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump`），按 OpenSSH 规则求值：同一指令先出现者生效，第一个 `Host` 之前的全局指令对所有主机生效，`Host` 块内的 `Include` 只在该块命中时生效且其后的指令仍属该块，`Match all` 视同全局，其余 `Match` 块与不支持的指令逐条列出；配置未写 `User` 时用本机登录名（`USER` / `USERNAME`），读不到则该条目标为「缺少用户名」不可导入，不猜测 `root`。导入只是复制，不回写该文件，之后改动配置不会自动生效：导入对话框把已存在的同名主机与配置当前的导入结果逐项比对（地址、端口、用户名、ssh-agent / 本机私钥文件认证、可映射的跳板链；钥匙串私钥与密码认证不比对），列为「可更新」并展示差异，由用户勾选后按差异更新（已连接的主机会断开，下次按新设置连接；跳板链补不齐时只跳过跳板一项并说明原因），默认不勾选，不自动同步。首次连接时只读参考 `~/.ssh/known_hosts`（含哈希主机名）：指纹一致时确认弹窗标明「与本机 known_hosts 一致」，不一致时按指纹变更红色阻断；Coda 永不写入该文件。
 - **指纹变更恢复**：指纹变更硬阻断连接；主人可在主机设置显式「移除旧指纹并重新确认」（如 VPS 重装）。
 - **跨 App 绑定锁**：`coda_core::lease` 扩展同步绑定锁，以本地目录的 `DirectoryId` 为键，放在各产品数据目录之外的用户级共享锁位置 `coda-shared/syncBindingLocks/`（Linux 在 `$XDG_STATE_HOME`，缺省 `~/.local/state`；macOS 在 `~/Library/Application Support`；Windows 在 `%LOCALAPPDATA%`，由 `coda_core::lease::syncBindingLockRoot` 给出，`acquireSyncBindingLock` / `probeSyncBindingLock` 获取与探测，进程退出即释放）；锁不写入项目目录。绑定生效期间持锁，暂停或删除绑定时释放。
 
@@ -503,12 +503,13 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
    - **`远端文件` Tab**：SFTP 目录树、面包屑、拖进上传与拖出到本机（§6.9）、右键「同步此目录到本地工作区」「排除/强制同步」。
 4. **弹窗引导流**：
    - **新增/编辑主机**：别名、地址、端口、用户名、认证方式（ssh-agent / 本机密钥路径 / 导入私钥 / 密码）、可选跳板机与默认目录，以及「从 `~/.ssh/config` 导入」；凭据直交本机 Rust 写入钥匙串，再次打开只显示「已保存在系统钥匙串（点击替换）」。
+   - **从 `~/.ssh/config` 导入与更新**：还没有任何主机时（首次打开），`远程终端` Tab 的空态直接内嵌本机配置的主机列表（配置里没有主机时退回「添加主机」空态，首页「连接远程 VPS」也随之改为先展示该列表）；之后经主机栏的导入按钮打开同一列表的对话框。列表带「全选 / 取消全选」，新主机默认勾选，「可更新」的已有主机逐项展示差异、默认不勾，未成功的条目逐条展示原因。
    - **首次连接指纹确认**：展示公钥算法与 SHA-256 指纹（与本机 `known_hosts` 一致时标明）；指纹变更红色告警并阻断。
    - **tmux 持久会话确认**：按 §4.4 展示受管参数或安装命令。
    - **开启同步**：落点（方式 A / B）、过滤模式、初始化方向与交付段（H2a 单向镜像 / H2b 双向）。
    - **借用 / 接管 / 开新会话授权卡**（在左侧对话中）、**待审 diff 卡**、**熔断提醒卡**、**冲突处理面板**、**远端助手确认**（H2b）。
 
-### 7.2 `HarnessHost` 契约演进（`harnessHostVersion`：`2 → 3`）
+### 7.2 `HarnessHost` 契约演进（`harnessHostVersion`：`2 → 3 → 4`）
 
 - 严守模块隔离红线：`packages/harness` 不导入 `apps/*`，不绕过宿主契约。
 - `@coda/contracts/desktop` 的 `harnessHostVersion` 由 `2` 升至 `3`（同步 `crates/codaHarness/src/lib.rs` 中 `harnessSpec.expectedHostVersion = 3` 与 `apps/desktop/web/src/lib/harness.ts`）。现有 `HarnessHost` 没有请求与流能力，v3 一次加入通用 `remote` 桥：
@@ -517,6 +518,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
   - `revealInFileManager(path)`、`openExternal(url)`（只允许 `http(s)`）；
   - `onFileDrop(handler)`：转发桌面外壳的系统拖放事件（本机路径与落点坐标）；
   - `startFileDrag(paths)`：对本机拖拽缓存中的文件发起系统原生拖拽。
+- v4 在 `components` 中加入设计规范 §15.2 的自有原语 `checkBox`（导入列表、持久化确认与同步设置等 Harness 内全部勾选框统一使用，不再用原生勾选框），同步 `harnessSpec.expectedHostVersion = 4`。
 
   H1b、H2 只新增路由，不再改契约版本。
 - 前端依赖：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`、`@xterm/addon-webgl`（不可用时回退默认渲染）；不引入 `addon-clipboard`（OSC 52 按 §4.5 自管）。仅桌面构建与按需模块包引入；线上 Web（`--mode web`）继续映射到 `harnessUnavailable.ts`。
@@ -645,5 +647,5 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - [`AGENTS.md`](../AGENTS.md)：「模块边界 · 工作台、Harness 与 Science 模块包」与「文件、数据与凭据」（补充 Harness 远程 SSH 凭据、远端写入范围与同步目录隔离红线）。
 - [`docs/productFamily.md`](./productFamily.md)：§4.4、§5（`crates/codaHarness` 职责）与 §7（H1–H2 进度）。
 - [`docs/projectMap.md`](./projectMap.md) 与 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) §2.2：`coda-harness` 新增依赖、路由计数与跨 App 绑定锁位置。
-- [`crates/codaHarness/readme.md`](../crates/codaHarness/readme.md)、[`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md) 与 [`packages/harness/readme.md`](../packages/harness/readme.md)：公开模块、路由、工具与 `harnessHostVersion = 3` 契约说明。
+- [`crates/codaHarness/readme.md`](../crates/codaHarness/readme.md)、[`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md) 与 [`packages/harness/readme.md`](../packages/harness/readme.md)：公开模块、路由、工具与 `harnessHostVersion = 4` 契约说明。
 - [`apps/desktop/shell/readme.md`](../apps/desktop/shell/readme.md)：`drag` crate 接入（`fileDrag.rs`）与系统拖放事件转发。

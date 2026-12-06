@@ -396,7 +396,7 @@ function toggleSidebar(tab: SidebarTab) {
   if (tab === "remote") remoteSession.start();
 }
 
-// 首页「连接远程 VPS」：打开远程标签并弹出添加主机对话框。
+// 首页「连接远程 VPS」：打开远程标签；已有主机时弹出添加主机对话框，还没有主机时先展示本机 ~/.ssh/config 导入列表。
 function openRemoteAdd() {
   sidebarTab.value = "remote";
   sidebarOpen.value = true;

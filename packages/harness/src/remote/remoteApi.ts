@@ -14,6 +14,7 @@ import type {
   HarnessRemoteHostList,
   HarnessRemoteHostPatch,
   HarnessRemoteImportPreview,
+  HarnessRemoteImportRequest,
   HarnessRemoteInput,
   HarnessRemoteInputAck,
   HarnessRemoteOpenTerminal,
@@ -35,7 +36,7 @@ export const createHost = (input: HarnessRemoteHostInput) => bridge().request<Ha
 export const patchHost = (hostId: string, patch: HarnessRemoteHostPatch) => bridge().request<HarnessRemoteHost>("PATCH", `/hosts/${hostId}`, patch);
 export const deleteHost = (hostId: string) => bridge().request<unknown>("DELETE", `/hosts/${hostId}`);
 export const previewImport = () => bridge().request<HarnessRemoteImportPreview>("POST", "/hosts/import", {});
-export const importHosts = (aliases: string[]) => bridge().request<unknown>("POST", "/hosts/import", { aliases });
+export const importHosts = (body: HarnessRemoteImportRequest) => bridge().request<HarnessRemoteImportPreview>("POST", "/hosts/import", body);
 export const connectHost = (hostId: string, body: HarnessRemoteConnectRequest) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, body);
 export const verifyHost = (hostId: string) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, { verify: true } satisfies HarnessRemoteConnectRequest);
 export const probeHost = (hostId: string) => bridge().request<HarnessRemoteProbe>("GET", `/hosts/${hostId}/probe`);

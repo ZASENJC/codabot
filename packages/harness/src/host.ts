@@ -83,6 +83,7 @@ export type HarnessHost = {
     modalDialog: Component;
     selectBox: Component;
     selectOption: Component;
+    checkBox: Component;
     memoryPanel: Component;
     harnessMark?: Component;
   };

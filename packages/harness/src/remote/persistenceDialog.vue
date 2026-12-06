@@ -24,7 +24,7 @@
             </actionButton>
           </template>
         </div>
-        <label class="rememberRow"><input v-model="remember" type="checkbox" />记住此主机的选择</label>
+        <checkBox v-model="remember" class="rememberRow">记住此主机的选择</checkBox>
       </template>
       <template v-else>
         <p class="lead">
@@ -60,7 +60,7 @@ import { computed, ref, watch } from "vue";
 import { useHost } from "../host";
 import type { PersistenceDialogState } from "./terminalOpener";
 
-const { components: { modalDialog, actionButton } } = useHost();
+const { components: { modalDialog, actionButton, checkBox } } = useHost();
 
 const props = defineProps<{ state: PersistenceDialogState | null }>();
 const emit = defineEmits<{
@@ -167,9 +167,6 @@ function confirmCommand(command: string) {
   }
 
   .rememberRow {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace6);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
   }

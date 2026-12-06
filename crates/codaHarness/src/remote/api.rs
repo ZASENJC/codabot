@@ -133,12 +133,37 @@ pub struct ImportEntry {
     pub alias: String,
     pub host: String,
     pub port: u16,
+    /// 配置未写 `User` 且读不到本机登录名时为空串（该条目不能导入）。
     pub username: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyPath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxyJump: Option<String>,
     pub exists: bool,
+    /// 已存在的同名主机与配置当前导入结果的差异（为空表示一致）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ImportChange>,
+}
+
+/// 可从 `~/.ssh/config` 同步到已有主机的字段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportField {
+    Host,
+    Port,
+    Username,
+    /// 认证：空串表示 ssh-agent，否则为私钥文件路径（只比对 ssh-agent / 本机私钥文件两种认证）。
+    KeyPath,
+    /// 跳板链：按连接顺序以 ` → ` 连接的别名，空串表示直连。
+    Jump,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportChange {
+    pub field: ImportField,
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,13 +171,20 @@ pub struct ImportEntry {
 pub struct ImportPreview {
     pub entries: Vec<ImportEntry>,
     pub unsupported: Vec<String>,
+    /// 本次导入或更新未成功的条目及原因。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportRequest {
+    /// 要导入的新别名。
     #[serde(default)]
     pub aliases: Option<Vec<String>>,
+    /// 要按配置更新的已有别名（只应用预览中列出的差异）。
+    #[serde(default)]
+    pub updates: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

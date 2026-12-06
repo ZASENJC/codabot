@@ -11,6 +11,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import checkBox from "@/components/ui/checkBox.vue";
 import { toast } from "@/components/ui/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isStandaloneApp } from "@/lib/appProduct";
@@ -115,6 +116,7 @@ function createHarnessHost(): HarnessHost {
       modalDialog,
       selectBox,
       selectOption,
+      checkBox,
       memoryPanel,
       harnessMark,
     },

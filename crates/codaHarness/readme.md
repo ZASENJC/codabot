@@ -5,7 +5,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 ## 公开模块与职责
 
 - `src/lib.rs`：
-  - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 3 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
+  - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 4 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
   - `validateCodingDirectory(path)` / `WorkspaceDirError`：先經 `coda_core::path::normalizeDirectoryInput` 去空白/外層引號與 URI，攔截 Windows 下誤填的 Linux POSIX 路徑（`WindowsPosixPath`），並透過 `coda_core::path::canonicalizePath` 支援 Windows 本機及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目錄校驗（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
   - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 路由匹配调用。
 
@@ -13,7 +13,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `mod.rs`：`RemoteHub`、`SecretStore`（凭据存取接口，由宿主以系统钥匙串 `harnessSsh` 作用域实现，明文不出 Rust）与 `RemoteError`。
   - `api.rs`：路由与事件流序列化类型，与 `packages/contracts/src/harnessRemote.ts` 逐字段对应。
   - `hosts.rs`：主机档案 `sshHosts.json` 与指纹 `knownHosts.json` 的原子读写，凭据只存不透明句柄。
-  - `sshConfig.rs`：`~/.ssh/config` 只读解析与导入预览，绝不回写。
+  - `sshConfig.rs`：`~/.ssh/config` 只读解析（按 OpenSSH 规则处理全局指令、`Host` 块内 `Include` 与 `Match all`）、导入预览，以及已存在主机与配置当前导入结果的差异（`changes`，供 `POST /hosts/import` 的 `updates` 按差异更新）；配置未写 `User` 且读不到本机登录名时留空，不猜测 `root`；绝不回写。
   - `knownHosts.rs`：本机 `~/.ssh/known_hosts` 指纹只读参考，绝不写入。
   - `transport.rs`：TCP 与握手，强制校验服务器公钥，显式拒绝一切服务端发起的通道（转发、agent、X11）。
   - `auth.rs`：认证（ssh-agent、密钥文件、导入私钥、密码、keyboard-interactive），错误信息不含凭据。

@@ -570,7 +570,7 @@ fn followsTo(hosts: &[HostRecord], start: &HostRecord, target: &str) -> bool {
 }
 
 /// 取某主机完整的跳板链（由近及远），故障时返回 `JUMP_HOST_INVALID`。
-fn jumpChainOf(hosts: &[HostRecord], record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
+pub(crate) fn jumpChainOf(hosts: &[HostRecord], record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
     walkJumps(hosts, record).map(|c| c.into_iter().cloned().collect()).map_err(|f| jumpInvalid(&faultMessage(&f, record, true)))
 }
 

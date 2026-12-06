@@ -24,7 +24,7 @@
 
       <div class="block">
         <span class="blockTitle">熔断阈值</span>
-        <label class="checkRow"><input v-model="limits.enabled" type="checkbox" />单批改动过大时自动暂停</label>
+        <checkBox v-model="limits.enabled" class="checkRow">单批改动过大时自动暂停</checkBox>
         <div v-if="limits.enabled" class="limitGrid">
           <label class="limitItem">新增或变更文件数<input v-model.number="limits.addFiles" class="fieldInput" type="number" min="1" aria-label="新增文件数上限" /></label>
           <label class="limitItem">新增体积（MiB）<input v-model.number="addMib" class="fieldInput" type="number" min="1" aria-label="新增体积上限" /></label>
@@ -39,7 +39,7 @@
         <presetEditor v-model="presets" />
       </div>
 
-      <label class="checkRow"><input v-model="autoResume" type="checkbox" />重新连接主机后自动恢复同步</label>
+      <checkBox v-model="autoResume" class="checkRow">重新连接主机后自动恢复同步</checkBox>
 
       <p v-if="error" class="notice danger" role="alert">{{ error }}</p>
 
@@ -66,7 +66,7 @@ import { deleteBinding, syncErrorText, updateBinding } from "./syncApi";
 import { ruleProblems } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
-const { toast, components: { modalDialog, actionButton } } = useHost();
+const { toast, components: { modalDialog, actionButton, checkBox } } = useHost();
 const store = useSyncStore();
 
 const status = computed(() => store.bindings.value[store.settingsId.value]);
@@ -181,7 +181,7 @@ async function removeBinding() {
 .hint { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
 .radioRow { display: flex; align-items: flex-start; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .radioText { display: flex; flex-direction: column; gap: var(--uiSpace2); }
-.checkRow { display: flex; align-items: center; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
+.settings .checkRow { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .limitGrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--uiSpace8); }
 .limitItem { display: flex; flex-direction: column; gap: var(--uiSpace4); color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
 .fieldInput { @include fieldInput; }

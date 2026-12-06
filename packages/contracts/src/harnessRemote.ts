@@ -81,22 +81,42 @@ export interface HarnessRemoteImportEntry {
   alias: string;
   host: string;
   port: number;
+  /** 配置未写 `User` 且读不到本机登录名时为空串（该条目不能导入）。 */
   username: string;
   keyPath?: string;
   proxyJump?: string;
   /** 已有同名别名的主机档案。 */
   exists: boolean;
+  /** 已存在的同名主机与配置当前导入结果的差异；缺省表示一致。 */
+  changes?: HarnessRemoteImportChange[];
 }
 
-/** `POST /hosts/import`：`{}` 返回预览；`{ aliases }` 导入所选条目并返回新档案。 */
+/**
+ * 可从 `~/.ssh/config` 同步到已有主机的字段：`keyPath` 的空串表示 ssh-agent（只比对 ssh-agent / 本机私钥文件两种认证），
+ * `jump` 为按连接顺序以 ` → ` 连接的跳板别名，空串表示直连。
+ */
+export type HarnessRemoteImportField = "host" | "port" | "username" | "keyPath" | "jump";
+
+export interface HarnessRemoteImportChange {
+  field: HarnessRemoteImportField;
+  from: string;
+  to: string;
+}
+
+/** `POST /hosts/import`：`{}` 返回预览；`{ aliases, updates }` 导入所选新条目、按配置更新所选已有主机，再返回最新预览。 */
 export interface HarnessRemoteImportPreview {
   entries: HarnessRemoteImportEntry[];
   /** 未支持的指令或块（如 `Match`、无法解析的 `Include`），逐条列出供用户知悉。 */
   unsupported: string[];
+  /** 本次导入或更新未成功的条目及原因。 */
+  failures?: string[];
 }
 
 export interface HarnessRemoteImportRequest {
+  /** 要导入的新别名。 */
   aliases?: string[];
+  /** 要按配置更新的已有别名（只应用预览中列出的差异）。 */
+  updates?: string[];
 }
 
 /** `POST /hosts/:hostId/connect` 请求体。 */

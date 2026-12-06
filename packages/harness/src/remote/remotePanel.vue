@@ -45,11 +45,25 @@
       {{ session.selectedState.value.error }}
     </p>
 
-    <div v-if="!session.hosts.value.length" class="emptyPane">
-      <p>{{ session.loaded.value ? "还没有远程主机" : "正在读取远程主机…" }}</p>
-      <div v-if="session.loaded.value" class="emptyActions">
+    <section v-if="inlineImport" class="importPane" aria-label="从本机 ~/.ssh/config 导入">
+      <div class="importHead">
+        <span class="importTitle">从本机 ~/.ssh/config 导入</span>
+        <span class="importHint">勾选要添加的主机，导入后仍可在主机设置里修改。</span>
+      </div>
+      <importList :importer="importer" class="importBody" />
+      <div class="importActions">
+        <actionButton variant="ghost" size="small" @click="openAdd">手动添加</actionButton>
+        <actionButton variant="ink" size="small" :disabled="!importer.pickedCount.value" :loading="importer.applying.value" @click="runInlineImport">
+          {{ importer.actionLabel.value }}
+        </actionButton>
+      </div>
+    </section>
+
+    <div v-else-if="!session.hosts.value.length" class="emptyPane">
+      <p>{{ emptyText }}</p>
+      <div v-if="session.loaded.value && !importer.loading.value" class="emptyActions">
         <actionButton variant="ink" size="small" @click="openAdd">添加主机</actionButton>
-        <actionButton variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
+        <actionButton v-if="importer.message.value" variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
       </div>
     </div>
 
@@ -198,10 +212,12 @@ import helperCard from "./helperCard.vue";
 import hostDialog from "./hostDialog.vue";
 import { jumpPathText } from "./jumpPath";
 import importDialog from "./importDialog.vue";
+import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
 import persistenceDialog from "./persistenceDialog.vue";
 import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
+import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
 import { agentBadge } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
@@ -219,6 +235,7 @@ const syncStore = useSyncStore();
 const hostDialogVisible = ref(false);
 const editingHost = ref<HarnessRemoteHost>();
 const importVisible = ref(false);
+const importer = useSshImport();
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();
 const opener = useTerminalOpener(session);
@@ -264,11 +281,47 @@ function openEdit() {
   hostDialogVisible.value = true;
 }
 
-// 首页「连接远程 VPS」按钮的请求：面板挂载后消费一次。
-watch(session.pendingAddHost, pending => {
-  if (!pending) return;
+// 还没有任何主机时（首次打开），空态直接内嵌本机 ~/.ssh/config 的导入列表；配置里没有主机时退回「添加主机」空态。
+const noHosts = computed(() => session.loaded.value && !session.loadError.value && !session.hosts.value.length);
+const inlineImport = computed(() => noHosts.value && importer.entries.value.length > 0);
+const emptyText = computed(() => {
+  if (!session.loaded.value) return "正在读取远程主机…";
+  return importer.loading.value ? "正在读取 ~/.ssh/config…" : "还没有远程主机";
+});
+// 首页「连接远程 VPS」在还没有主机时等本机配置读完再决定：有可导入的主机就停在内嵌列表，没有才弹添加主机对话框。
+const addAfterImportCheck = ref(false);
+
+watch(noHosts, async need => {
+  if (!need) return;
+  await importer.load();
+  addIfNothingToImport();
+}, { immediate: true });
+
+function addIfNothingToImport() {
+  if (!addAfterImportCheck.value || !importer.ready.value) return;
+  addAfterImportCheck.value = false;
+  if (!importer.entries.value.length) openAdd();
+}
+
+async function runInlineImport() {
+  const outcome = await importer.apply();
+  if (!outcome) return;
+  await session.refresh();
+  // 仍没有主机时内嵌列表留在原处并逐条展示原因；已导入部分主机时列表随空态消失，改用提示告知。
+  if (!outcome.failures.length) toast.success(outcomeText(outcome));
+  else if (session.hosts.value.length) toast.warning(`${outcome.failures.length} 个条目未成功：${outcome.failures[0]}`);
+}
+
+// 首页「连接远程 VPS」按钮的请求：面板挂载且主机列表读完后消费一次。
+watch([session.pendingAddHost, session.loaded], ([pending, loaded]) => {
+  if (!pending || !loaded) return;
   session.pendingAddHost.value = false;
-  openAdd();
+  if (!noHosts.value) {
+    openAdd();
+    return;
+  }
+  addAfterImportCheck.value = true;
+  addIfNothingToImport();
 }, { immediate: true });
 
 // 项目切换器「连接 <主机> 并恢复同步」：选中该主机、连接成功后恢复其同步绑定。
@@ -536,6 +589,45 @@ onBeforeUnmount(() => {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
+      gap: var(--uiSpace8);
+    }
+  }
+
+  .importPane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace10);
+    min-height: 0;
+    padding-top: var(--uiSpace8);
+
+    .importHead {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+    }
+
+    .importTitle {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      font-weight: 600;
+      line-height: var(--uiLineBodySm);
+    }
+
+    .importHint {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+
+    .importBody {
+      flex: 1;
+    }
+
+    .importActions {
+      display: flex;
+      flex-shrink: 0;
+      justify-content: flex-end;
       gap: var(--uiSpace8);
     }
   }

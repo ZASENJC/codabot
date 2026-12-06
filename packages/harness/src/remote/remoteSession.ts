@@ -59,7 +59,7 @@ export function createRemoteSession() {
   const loaded = ref(false);
   const loadError = ref("");
   const streamOnline = ref(false);
-  // 首页「连接远程 VPS」请求：远程标签挂载后消费，打开添加主机对话框。
+  // 首页「连接远程 VPS」请求：远程标签挂载后消费（已有主机时打开添加主机对话框，否则先展示本机导入列表）。
   const pendingAddHost = ref(false);
   const uploads = ref<Record<string, UploadItem[]>>({});
   const portHints = ref<Record<string, PortHint[]>>({});
