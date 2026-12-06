@@ -334,8 +334,8 @@ watch(() => props.modelValue, open => {
 
       &:focus-visible {
         outline: none;
-        box-shadow: inset 0 0 0 1px var(--uiBrandText);
         border-radius: var(--uiRadiusSm);
+        background: var(--uiFocusPlate);
       }
     }
 

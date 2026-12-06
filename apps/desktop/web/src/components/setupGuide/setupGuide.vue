@@ -770,9 +770,10 @@ function onKeydown(event: KeyboardEvent) {
         background: var(--uiBrand);
       }
 
+      // 点太小，叠 16% 焦点底板看不出来，键盘焦点直接把点换成品牌填充色（D15 无外环）。
       &:focus-visible {
         outline: none;
-        box-shadow: 0 0 0 2px var(--uiBrandContainer);
+        background: var(--uiBrandFill);
       }
     }
   }

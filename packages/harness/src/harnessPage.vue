@@ -2483,7 +2483,7 @@ onBeforeUnmount(() => {
       &:focus-visible::after {
         opacity: 1;
         transform: translate(-50%, -50%) scaleY(1.15);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
 
       &:focus-visible { outline: none; }

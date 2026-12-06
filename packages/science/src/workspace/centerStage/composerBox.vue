@@ -1064,7 +1064,7 @@ defineExpose({
         display: -webkit-box;
         overflow: hidden;
         padding-left: var(--uiSpace8);
-        border-left: 2px solid var(--uiBrand);
+        border-left: 2px solid var(--uiBorderControl);
         color: var(--uiTextPrimary);
         font-family: var(--uiFontSerif);
         font-size: var(--uiFontBodySm);
@@ -1116,14 +1116,11 @@ defineExpose({
         padding: var(--uiSpace4) var(--uiSpace8);
         border-radius: var(--uiRadiusSm);
         background: var(--uiBgElevated);
-        box-shadow: none;
-        transition:
-          background-color var(--uiDurationFast) var(--uiEaseStandard),
-          box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+        // 与 textInput 一致：聚焦只换底板，不加描边（D15、D64）。
         &:focus-within {
-          background: var(--uiBgSurface);
-          box-shadow: 0 0 0 1px var(--uiBrandContainer);
+          background: var(--uiInputFocusBg);
         }
 
         .quoteCommentIcon {

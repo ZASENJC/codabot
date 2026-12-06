@@ -1356,9 +1356,10 @@ defineExpose({
         transform: scale(0.94);
       }
 
+      // 切换按钮选中用 fillStrong + 主文字（规则 2，D69），不用品牌色。
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
     }
 
@@ -1809,7 +1810,7 @@ defineExpose({
       blockquote {
         margin: var(--uiSpace10) 0;
         padding: var(--uiSpace6) var(--uiSpace12);
-        border-left: 3px solid var(--uiBrand);
+        border-left: 3px solid var(--uiBorderDefault);
         background: var(--uiFillSubtle);
         border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
         font-family: var(--uiFontSerif);
@@ -1921,13 +1922,19 @@ defineExpose({
           width: 100%;
           min-width: 160px;
           padding: 3px 6px;
-          border: 1px solid var(--uiBrand);
+          border: 0;
           border-radius: var(--uiRadiusSm);
-          background: var(--uiBgElevated);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
           font-family: var(--uiFontMono);
           font-size: var(--uiFontCaption);
           outline: none;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+          // 与 textInput 一致：无描边，聚焦只换底板（D64）。
+          &:focus {
+            background: var(--uiInputFocusBg);
+          }
         }
       }
 

@@ -863,7 +863,7 @@ defineExpose({
         .progressFill {
           height: 100%;
           border-radius: var(--uiRadiusFull);
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           transition: width var(--uiDurationBase) var(--uiEaseStandard);
         }
       }

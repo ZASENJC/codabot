@@ -284,16 +284,18 @@ function applyLocator() {
       min-width: 0;
       height: 24px;
       padding: 0 var(--uiSpace6);
-      border: 1px solid var(--uiBorderSubtle);
+      border: 0;
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgSurface);
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
       font-family: var(--uiFontMono);
       font-size: var(--uiFontCaption);
       outline: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+      // 与 textInput 一致：无描边，聚焦只换底板（D64）。
       &:focus {
-        border-color: var(--uiBrand);
+        background: var(--uiInputFocusBg);
       }
     }
 

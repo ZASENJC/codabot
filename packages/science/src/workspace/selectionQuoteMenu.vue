@@ -307,7 +307,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      box-shadow: 0 0 0 2px var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
 

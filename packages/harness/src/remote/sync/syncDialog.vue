@@ -515,12 +515,20 @@ async function create() {
   .choiceRisk { margin-left: var(--uiSpace6); color: var(--uiDangerText); font-size: var(--uiFontCaption); font-weight: 500; }
 }
 
+// 设计规范 §11.1 link：主文字 + 35% 下划线，悬停加深，键盘焦点叠品牌色 16% 底板。
 .linkButton {
   padding: 0;
   border: 0;
+  border-radius: var(--uiRadiusSm);
   background: transparent;
-  color: var(--uiBrandText);
+  color: inherit;
   font: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
   cursor: pointer;
+
+  &:hover { text-decoration-color: currentColor; }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 </style>

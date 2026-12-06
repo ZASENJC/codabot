@@ -833,7 +833,7 @@ defineExpose({
 
     &.active::after {
       opacity: 1;
-      background: var(--uiBrand);
+      background: var(--uiAccent);
     }
 
     &:focus-visible { outline: none; }

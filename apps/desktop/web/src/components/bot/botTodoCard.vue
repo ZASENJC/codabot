@@ -229,7 +229,7 @@ function statusLabel(status: TodoPlanStatus): string {
       width: 100%;
       height: 100%;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       transform-origin: 0 50%;
       transition: transform var(--uiDurationBase) var(--uiEaseStandard);
 

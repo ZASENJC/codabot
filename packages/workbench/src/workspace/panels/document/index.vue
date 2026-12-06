@@ -775,7 +775,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
       position: relative;
       padding: 0;
     }
-    // §11.4：禁止顶沿细线，改底部 2px 油墨红圆头指示短条。
+    // §11.4：禁止顶沿细线，改底部 2px 墨色（uiAccent）圆头指示短条。
     .dv-tab.dv-active-tab::after {
       content: "";
       position: absolute;
@@ -784,7 +784,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
       left: var(--uiSpace10);
       height: 2px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
+      background: var(--uiAccent);
       pointer-events: none;
     }
   }

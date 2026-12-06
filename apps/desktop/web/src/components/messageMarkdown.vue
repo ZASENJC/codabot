@@ -376,16 +376,20 @@ const chunks = computed(() => {
     }
   }
 
+  // 设计规范 §11.1 link：主文字 + 35% 下划线，悬停下划线加深，键盘焦点叠品牌色 16% 底板。
   :deep(.markdownExternalLink),
   :deep(.markdownFileLink) {
-    color: var(--uiBrandText);
+    color: inherit;
     text-decoration: underline;
-    text-underline-offset: 2px;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
     overflow-wrap: anywhere;
     cursor: pointer;
+    transition: text-decoration-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover { opacity: 0.85; }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); border-radius: var(--uiRadiusSm); }
+    &:hover { text-decoration-color: currentColor; }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); border-radius: var(--uiRadiusSm); }
   }
 
   :deep(.markdownLinkLoading) {

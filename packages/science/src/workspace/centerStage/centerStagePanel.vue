@@ -1780,10 +1780,11 @@ defineExpose({
       display: flex;
       flex-direction: column;
       border-radius: var(--uiRadiusMd);
-      transition: box-shadow var(--uiDurationNormal) var(--uiEaseStandard);
+      transition: background-color var(--uiDurationNormal) var(--uiEaseStandard);
 
+      // 跳转定位的消息短暂铺一层品牌淡底，不画描边环（规则 3、D15）。
       &.flashTarget {
-        box-shadow: 0 0 0 2px var(--uiBrand);
+        background: var(--uiBrandTint);
       }
 
       &.user {
@@ -1842,7 +1843,7 @@ defineExpose({
               width: 100%;
               padding: 0 0 0 var(--uiSpace8);
               border: 0;
-              border-left: 2px solid var(--uiBrand);
+              border-left: 2px solid var(--uiBorderControl);
               background: transparent;
               color: var(--uiTextPrimary);
               text-align: left;
@@ -2015,7 +2016,7 @@ defineExpose({
             width: 100%;
             padding: var(--uiSpace6) var(--uiSpace8);
             border: 0;
-            border-left: 2px solid var(--uiBrand);
+            border-left: 2px solid var(--uiBorderControl);
             border-radius: var(--uiRadiusSm);
             background: var(--uiBgElevated);
             box-shadow: none;

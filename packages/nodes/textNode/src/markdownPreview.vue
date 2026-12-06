@@ -90,11 +90,11 @@ async function openLink(event: MouseEvent) {
       > div { flex: 1; min-width: 0; > p { margin: 0; } }
     }
   }
-  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--uiBrand); color: var(--uiTextSecondary); }
+  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--uiBorderDefault); color: var(--uiTextSecondary); }
   pre { padding: var(--uiSpace12); overflow: auto; border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); white-space: pre; }
   code { font-family: var(--uiFontMono); border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); padding: 0.1em 0.3em; }
   pre code { padding: 0; border-radius: 0; background: transparent; }
-  a { color: var(--uiBrandText); text-decoration: underline; }
+  a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
   img { max-width: 100%; height: auto; border-radius: var(--uiRadiusSm); }
   table { border-collapse: collapse; width: 100%; margin: 0.7em 0; }
   td, th { border: 1px solid var(--uiBorderDefault); padding: 6px 10px; min-width: 40px; vertical-align: top; }

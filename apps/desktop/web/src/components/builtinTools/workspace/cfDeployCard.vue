@@ -995,7 +995,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
       .progressFill {
         height: 100%;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
         transition: width var(--uiDurationFast) var(--uiEaseStandard);
       }
     }

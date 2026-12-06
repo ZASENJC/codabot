@@ -890,7 +890,7 @@ defineExpose({ reload: loadMemory });
         display: block;
         height: 100%;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
     }
 

@@ -987,7 +987,7 @@ function saveSynthesisCard() {
       width: 100%;
       padding: var(--uiSpace6) var(--uiSpace8);
       border: 0;
-      border-left: 2px solid var(--uiBrand);
+      border-left: 2px solid var(--uiBorderControl);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgElevated);
       box-shadow: none;

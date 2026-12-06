@@ -191,7 +191,7 @@ function emitRoundtable() {
 
       &:focus-visible {
         outline: none;
-        box-shadow: 0 0 0 2px var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       &.primary {
@@ -237,15 +237,17 @@ function emitRoundtable() {
       width: 240px;
       height: 28px;
       padding: 0 var(--uiSpace8);
-      border: 1px solid var(--uiBorderSubtle);
+      border: 0;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBgSurface);
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
       font-size: var(--uiFontBodySm);
       outline: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+      // 与 textInput 一致：无描边，聚焦只换底板（D64）。
       &:focus {
-        border-color: var(--uiBrand);
+        background: var(--uiInputFocusBg);
       }
     }
 
