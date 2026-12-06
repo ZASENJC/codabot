@@ -14,6 +14,8 @@ export type {
   HarnessConfirmDialog,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
+  HarnessAcpBridge,
+  HarnessAcpRequestError,
   HarnessFileDropEvent,
   AgentHandle,
   WorkspacePickerHandle,

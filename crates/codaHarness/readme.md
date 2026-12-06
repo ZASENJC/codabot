@@ -5,7 +5,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 ## 公开模块与职责
 
 - `src/lib.rs`：
-  - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 5 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
+  - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 6 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
   - `validateCodingDirectory(path)` / `WorkspaceDirError`：先經 `coda_core::path::normalizeDirectoryInput` 去空白/外層引號與 URI，攔截 Windows 下誤填的 Linux POSIX 路徑（`WindowsPosixPath`），並透過 `coda_core::path::canonicalizePath` 支援 Windows 本機及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目錄校驗（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
   - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 路由匹配调用。
 
@@ -47,6 +47,13 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `gitReview.rs` / `gitApi.rs`（H3）：远端 Git 改动只读审阅（`git/status`、`git/diff`），所有 git 调用清除定位类环境变量、禁用 fsmonitor / 外部 diff / textconv、路径按字面匹配并加引号。
   - `helper/`（H2b，可选会话级远端助手）：`artifact.rs`（本机助手包定位与验签，包目录 `<data>/harnessAgent/`）、`deploy.rs`（启动前校验远端 SHA-256、缺失或不符时经 SFTP 上传到 `<缓存根>/agent/<版本>/`）、`session.rs`（JSON 行协议会话）、`engine.rs`（把助手的列举、状态、哈希、监听转为引擎数据结构，失败即回退无代理方案并暂停重试 10 分钟）、`delta.rs`（大文件按块差分拉取与推回）。主机级同意按主机保存，缺省不使用。
   - 多跳 `ProxyJump`（H3）落在 `hosts.rs` / `connection.rs` / `sshConfig.rs`：`jumpHostId` 指向直接前驱，沿链上溯最多 4 跳，成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝，逐跳校验主机公钥与逐跳重连检查。
+- `src/acp/`（外部 ACP 内核中枢，首期官方 `agy acp`，详见 [`docs/harnessAcpDesign.md`](../../docs/harnessAcpDesign.md)）：`AcpHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/acp/*` 13 条严格本机路由调用。严守合规红线 `C-1`～`C-6`：
+  - `mod.rs` / `api.rs`：`AcpHub`、`AcpError` 与前后端共享序列化类型（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。
+  - `agy.rs`：探测本机已安装的官方 `agy` 可执行文件、校验 `agy --version` / `agy acp --help`；公开参数白名单构造（`acp` 与可选 `--sandbox`，默认绝不附 `--dangerously-skip-permissions`，禁传内部旗标）；固定如实申报 `clientInfo.name = "Coda Harness"`。
+  - `process.rs`：复用 `coda_core::supervisor::processGroup`（Unix 守护进程组 / Windows Job Object）托管子进程与有界 `stderr` 环形缓冲，停服无残留。
+  - `protocol.rs`：ACP v1 双向异步 JSON-RPC 2.0 传输（支持并发 `session/prompt` Steering、通知流与反向 RPC `session/request_permission` / 提问答复）。
+  - `mapper.rs`：解析实测 `agy 1.5.0` 的 `initialize`、`session/{list,new,load,set_config_option}`、`session/update`（含 `config_option_update`、`available_commands_update`、`tool_call` Diff 与用量）及百分号编码路径。
+  - `hub.rs`：托管单连接多会话、`status(false)` 轻量探测本机 `agy` 安装态（不提前拉起常驻子进程）、`session/load` 历史回放捕获、工作区文件附件边界校验、待决权限/提问挂起回执、单条多路复用 NDJSON 事件流及非机密设置落盘（`<data>/harness/acpSettings.json`、`<data>/harness/acpSessions.json`，凭据零接触）；仅在用户真实发送首条消息后写入会话索引，且 `listSessions` 仅返回本机 Coda Harness 登记过的可完整回放历史会话，屏蔽无法通过 ACP 回放旧消息的外部 Antigravity App 会话。
 - `agent/`（独立 workspace 成员 `coda-harness-agent`，二进制 `codaHarnessAgent`，H2b）：远端助手程序，只经 SSH `exec` 通道 stdio 说 JSON 行协议，输入结束即退出；`watch.rs`（inotify 监听）、`list.rs`、`digest.rs`、`write.rs`（按块原地写入，旧版本入远端回收目录）、`rules.rs`、`paths.rs`（拒绝 `..`、绝对路径、符号链接父目录与 NUL）、`wire.rs`。刻意不依赖 `coda-harness`，以 `[profile.agent]`（体积优先）构建 Linux x86_64 / aarch64 musl 静态二进制，由 `apps/desktop/shell/scripts/packHarnessAgent.ts` 签名发布。
 
 ## 后续演进

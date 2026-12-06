@@ -119,6 +119,7 @@
                 :title="sess.name || '未命名对话'"
                 @click="emit('selectSession', sess.file)">
                 <span v-if="isSessionRunning(sess.file)" class="livePulseDot" aria-label="运行中" />
+                <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
                 <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
               </button>
               <div class="sessionTrailing" @click.stop>
@@ -278,6 +279,7 @@
                               v-if="isProjectSessionRunning(project.directory, sess.file)"
                               class="livePulseDot"
                               aria-label="运行中" />
+                            <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
                             <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
                           </button>
                           <div class="sessionTrailing" @click.stop>
@@ -397,14 +399,19 @@
             :icon="isSessionPinned(menuTarget.directory, menuTarget.session.file) ? IconPinnedOff : IconPinned">
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
-          <dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem>
+          <dropdownItem
+            v-if="menuTarget.session.kernel !== 'acp:agy'"
+            command="rename"
+            :icon="IconPencil">
+            重命名
+          </dropdownItem>
           <dropdownItem
             v-if="canRemoveMenuSession"
             command="remove"
             :icon="IconTrash"
             divided
             danger>
-            删除
+            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>
@@ -631,11 +638,12 @@ function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
 }
 
 const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
+// 仅在草稿真实发出请求进入运行态时在左栏展示占位条目；单纯新建草稿或切换内核不提前占坑。
 const showDraftRow = computed(() =>
   Boolean(props.currentDirectory)
   && !props.activeSessionFile
   && !props.parentFile
-  && (Boolean(props.initialized) || isDraftRunning.value),
+  && isDraftRunning.value,
 );
 
 function showProjectDraft(directory: string): boolean {
@@ -1476,6 +1484,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       &.active {
         background: var(--uiFillDefault);
 
+        .kernelMiniTag {
+          flex-shrink: 0;
+          padding: 0 4px;
+          height: 15px;
+          line-height: 15px;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: 9.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+        }
+
         .sessionTitle {
           color: var(--uiTextPrimary);
           font-weight: 600;
@@ -1516,6 +1537,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           background: var(--uiBrand);
           box-shadow: 0 0 0 3px var(--uiBrandTint);
           animation: harnessPulse var(--uiDurationPulse, 1.6s) var(--uiEaseStandard) infinite;
+        }
+
+        .kernelMiniTag {
+          flex-shrink: 0;
+          padding: 0 4px;
+          height: 15px;
+          line-height: 15px;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: 9.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
         }
 
         .sessionTitle {

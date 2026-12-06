@@ -1,15 +1,16 @@
-//! Coda Harness 专属后端定义与逻辑：Harness 模块包规格、编程工作区目录校验、路由判定辅助与远程 VPS 中枢（`remote`）。
+//! Coda Harness 专属后端定义与逻辑：Harness 模块包规格、编程工作区目录校验、路由判定辅助、远程 VPS 中枢（`remote`）与外部 ACP 内核中枢（`acp`）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+pub mod acp;
 pub mod remote;
 
 use coda_core::update::ModuleSpec;
 use std::path::{Path, PathBuf};
 
-/// Coda Harness 前端模块包规格（与 `@coda/contracts/desktop` 的 `harnessHostVersion = 5` 同步）。
+/// Coda Harness 前端模块包规格（与 `@coda/contracts/desktop` 的 `harnessHostVersion = 6` 同步）。
 pub const harnessSpec: ModuleSpec<'static> = ModuleSpec {
     kind: "harness",
-    expectedHostVersion: 5,
+    expectedHostVersion: 6,
     jsName: "harness.js",
     cssName: "harness.css",
 };

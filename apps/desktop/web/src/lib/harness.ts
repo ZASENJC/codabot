@@ -1,7 +1,17 @@
-import type { HarnessFileDropEvent, HarnessHost, HarnessRemoteBridge, HarnessRemoteRequestError } from "@coda/harness";
+import type {
+  HarnessAcpBridge,
+  HarnessAcpRequestError,
+  HarnessFileDropEvent,
+  HarnessHost,
+  HarnessRemoteBridge,
+  HarnessRemoteRequestError,
+} from "@coda/harness";
+import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
+import thinkingSlider from "@/components/thinkingSlider.vue";
+import { modelIcon } from "@coda/model-icons";
 import settingsPanel from "@/components/settings/index.vue";
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -103,9 +113,55 @@ const remote: HarnessRemoteBridge = {
   startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
 };
 
+const acp: HarnessAcpBridge = {
+  async request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    const headers: Record<string, string> = remoteHeaders();
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let response: Response;
+    try {
+      response = await fetch(`${harnessAcpApiBase}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw Object.assign(new Error("无法连接本机服务，请稍后重试"), { status: 0, code: "" }) as HarnessAcpRequestError;
+    }
+    const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
+    if (!response.ok) {
+      const message = typeof result?.message === "string" && result.message ? result.message : `ACP 请求失败（${response.status}）`;
+      throw Object.assign(new Error(message), { status: response.status, code: typeof result?.code === "string" ? result.code : "" }) as HarnessAcpRequestError;
+    }
+    return result?.data as T;
+  },
+  async stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal) {
+    const response = await fetch(`${harnessAcpApiBase}${path}`, { headers: remoteHeaders(), signal });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw Object.assign(
+        new Error(typeof result?.message === "string" && result.message ? result.message : `ACP 事件流请求失败（${response.status}）`),
+        { status: response.status, code: typeof result?.code === "string" ? result.code : "" },
+      ) as HarnessAcpRequestError;
+    }
+    if (!response.body) throw Object.assign(new Error("未收到 ACP 事件流"), { status: 0, code: "" }) as HarnessAcpRequestError;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        pending += value ?? "";
+        const lines = pending.split("\n");
+        pending = done ? "" : lines.pop() ?? "";
+        for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+        if (done) throw Object.assign(new Error("ACP 事件流连接已中断"), { status: 0, code: "" }) as HarnessAcpRequestError;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  },
+};
+
 function createHarnessHost(): HarnessHost {
   return {
     remote,
+    acp,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
     useWorkspaceFiles,
@@ -136,6 +192,8 @@ function createHarnessHost(): HarnessHost {
       textInput,
       memoryPanel,
       harnessMark,
+      thinkingSlider,
+      modelIcon,
     },
   };
 }

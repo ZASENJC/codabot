@@ -1,0 +1,266 @@
+//! ACP v1 JSON-RPC 2.0 双向异步传输客户端（over `stdio`）。
+
+use super::process::ManagedAcpProcess;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Clone, Debug)]
+pub struct JsonRpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+/// 来自 `agy acp` 的入站消息：单向通知或反向 RPC 请求（如 `session/request_permission`）。
+#[derive(Debug)]
+pub enum InboundMessage {
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Closed {
+        stderr: String,
+    },
+}
+
+type PendingWaiter = oneshot::Sender<Result<Value, JsonRpcError>>;
+type PendingMap = Arc<Mutex<HashMap<u64, PendingWaiter>>>;
+
+pub struct AcpConnection {
+    process: Arc<ManagedAcpProcess>,
+    nextId: AtomicU64,
+    closed: AtomicBool,
+    pending: PendingMap,
+}
+
+impl AcpConnection {
+    pub fn spawn(
+        binary: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> std::io::Result<(Arc<Self>, mpsc::UnboundedReceiver<InboundMessage>)> {
+        let (process, mut stdoutRx) = ManagedAcpProcess::spawn(binary, args, cwd)?;
+        let process = Arc::new(process);
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let conn = Arc::new(Self {
+            process: process.clone(),
+            nextId: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+            pending: pending.clone(),
+        });
+
+        let (inboundTx, inboundRx) = mpsc::unbounded_channel();
+        let connRef = conn.clone();
+        tokio::spawn(async move {
+            while let Some(line) = stdoutRx.recv().await {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let Some(obj) = value.as_object() else {
+                    continue;
+                };
+                let method = obj.get("method").and_then(Value::as_str);
+                let id = obj.get("id");
+
+                match (method, id) {
+                    (Some(method), Some(id)) => {
+                        let params = obj.get("params").cloned().unwrap_or(Value::Null);
+                        let _ = inboundTx.send(InboundMessage::Request {
+                            id: id.clone(),
+                            method: method.to_owned(),
+                            params,
+                        });
+                    }
+                    (Some(method), None) => {
+                        let params = obj.get("params").cloned().unwrap_or(Value::Null);
+                        let _ = inboundTx.send(InboundMessage::Notification {
+                            method: method.to_owned(),
+                            params,
+                        });
+                    }
+                    (None, Some(id)) => {
+                        let reqId = id
+                            .as_u64()
+                            .or_else(|| id.as_str().and_then(|s| s.parse::<u64>().ok()));
+                        if let Some(reqId) = reqId
+                            && let Some(tx) = pending.lock().remove(&reqId)
+                        {
+                            if let Some(err) = obj.get("error").and_then(Value::as_object) {
+                                let code = err
+                                    .get("code")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(-32603);
+                                let message = err
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("ACP 请求失败")
+                                    .to_owned();
+                                let data = err.get("data").cloned();
+                                let _ = tx.send(Err(JsonRpcError {
+                                    code,
+                                    message,
+                                    data,
+                                }));
+                            } else {
+                                let result = obj.get("result").cloned().unwrap_or(Value::Null);
+                                let _ = tx.send(Ok(result));
+                            }
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+
+            connRef.closed.store(true, Ordering::SeqCst);
+            let stderr = process.stderrSummary();
+            let waiters: Vec<_> = pending.lock().drain().map(|(_, tx)| tx).collect();
+            for tx in waiters {
+                let _ = tx.send(Err(JsonRpcError {
+                    code: -32099,
+                    message: if stderr.is_empty() {
+                        "agy acp 进程已断开连接".to_owned()
+                    } else {
+                        format!("agy acp 进程已退出：{stderr}")
+                    },
+                    data: None,
+                }));
+            }
+            let _ = inboundTx.send(InboundMessage::Closed { stderr });
+        });
+
+        Ok((conn, inboundRx))
+    }
+
+    pub fn isClosed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, JsonRpcError> {
+        if self.isClosed() {
+            return Err(JsonRpcError {
+                code: -32099,
+                message: "agy acp 连接已关闭".to_owned(),
+                data: None,
+            });
+        }
+        let id = self.nextId.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().insert(id, tx);
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let line = serde_json::to_string(&payload).map_err(|err| JsonRpcError {
+            code: -32603,
+            message: format!("编码 ACP 请求失败：{err}"),
+            data: None,
+        })?;
+        if let Err(err) = self.process.sendLine(line) {
+            self.pending.lock().remove(&id);
+            return Err(JsonRpcError {
+                code: -32099,
+                message: err.to_owned(),
+                data: None,
+            });
+        }
+
+        let awaited = match timeout {
+            Some(dur) => match tokio::time::timeout(dur, rx).await {
+                Ok(res) => res,
+                Err(_) => {
+                    self.pending.lock().remove(&id);
+                    return Err(JsonRpcError {
+                        code: -32098,
+                        message: format!("ACP 请求 {method} 超时"),
+                        data: None,
+                    });
+                }
+            },
+            None => rx.await,
+        };
+
+        awaited.unwrap_or_else(|_| Err(JsonRpcError {
+            code: -32099,
+            message: "agy acp 响应通道中断".to_owned(),
+            data: None,
+        }))
+    }
+
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), JsonRpcError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        let line = serde_json::to_string(&payload).map_err(|err| JsonRpcError {
+            code: -32603,
+            message: format!("编码 ACP 通知失败：{err}"),
+            data: None,
+        })?;
+        self.process.sendLine(line).map_err(|err| JsonRpcError {
+            code: -32099,
+            message: err.to_owned(),
+            data: None,
+        })
+    }
+
+    pub fn respondResult(&self, id: Value, result: Value) -> Result<(), JsonRpcError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        });
+        let line = serde_json::to_string(&payload).map_err(|err| JsonRpcError {
+            code: -32603,
+            message: format!("编码 ACP 响应失败：{err}"),
+            data: None,
+        })?;
+        self.process.sendLine(line).map_err(|err| JsonRpcError {
+            code: -32099,
+            message: err.to_owned(),
+            data: None,
+        })
+    }
+
+    pub fn respondError(&self, id: Value, code: i64, message: &str) -> Result<(), JsonRpcError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message },
+        });
+        let line = serde_json::to_string(&payload).map_err(|err| JsonRpcError {
+            code: -32603,
+            message: format!("编码 ACP 错误响应失败：{err}"),
+            data: None,
+        })?;
+        self.process.sendLine(line).map_err(|err| JsonRpcError {
+            code: -32099,
+            message: err.to_owned(),
+            data: None,
+        })
+    }
+
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.process.shutdown();
+    }
+}

@@ -1,6 +1,6 @@
 # Coda Harness（`@coda/harness`）
 
-`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供基于 `codacli` 内核的三栏式独立编程 Agent 工作台（`/harness`）及嵌入 Coda for Work 工作区顶栏切换的 Harness 覆盖层。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 5`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）与远程 VPS 路由（`/api/harness/remote/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。
+`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供基于 `codacli` 内核（并支持经官方 ACP v1 切换本机 Antigravity / `agy` 内核）的三栏式独立编程 Agent 工作台（`/harness`）及嵌入 Coda for Work 工作区顶栏切换的 Harness 覆盖层。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 6`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）、远程 VPS 路由（`/api/harness/remote/*`）与外部 ACP 路由（`/api/harness/acp/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。
 
 ## 公开入口与页面结构
 
@@ -17,11 +17,12 @@
 
 ## 宿主契约
 
-`src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 5`）列出 Coda Harness 对宿主的全部依赖：
+`src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 6`）列出 Coda Harness 对宿主的全部依赖：
 
 - 工程与文件：`workspace`（由宿主独立 Pinia store `useHarnessWorkspaceStore` 提供，持久化键 `coda.harness.projectList`，仅走 `/api/workspaces/check` 校验目录而不生成 `.coda.json`，与 Work 的 `coda.projectList` 完全隔离）、可选 `pendingDirectory`（供 Science 等其他模块转接目标目录）、`useWorkspaceFiles`、`isMediaFile`、可选 `leaseClientId`、`agentScopeKey`。
 - 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`useMenuCommand`、`exitHarness`。
 - 远程 VPS 桥：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（H2a 起由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。
+- 外部 ACP 内核桥：`acp`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/acp`）与 `stream(path, onEvent, signal)`（单条多路复用 NDJSON 事件流），由 `src/acp/{acpApi,acpSession,acpMarkdown,acpConversation}` 使用；宿主组件一并注入 `thinkingSlider` 与 `modelIcon` 供 ACP 输入浮岛直接复用 Coda 同款思考滑块与 Gemini 品牌图标；开发模式默认开启，正式构建在 macOS / Windows 实机验收前默认藏于本机预览开关 `localStorage.setItem("codaHarnessAcpPreview", "1")`。启用后，页面启动先做轻量本机探测，仅在检测到本机已安装 `agy` 时于顶栏右侧分支选择旁常驻同高 `[ Coda | Antigravity ]` 滑块胶囊（未安装不显示；已安装未登录时 `Antigravity` 旁亮起提示点并展示居中登录引导卡；草稿态即时切核、已有历史会话直接切核新建对话，不使用弹层）；切换内核或空草稿不在左栏占坑，仅在用户真实发出请求后才出现在左栏（带 `AGY` 标识，隐藏外部无法回放历史的 Antigravity App 会话）；底部输入浮岛样式、展开/收起交互与按钮布局均与 Coda Harness 保持一致（`agy` 路径作为独立设置项收在左侧 `+` 菜单），回合结束自动刷新右栏 Git 变更检视。
 - 提示、弹窗与宿主界面组件：`toast`、`confirmDialog`、`components`（`agent`（支持 `hideMenu`、`stateChange`、`turnSettled`、`send(text)` 与会话控制方法暴露）、`settings`、`workspacePicker`、`actionButton`、`dropdownMenu`、`dropdownItem`、`modalDialog`、`popoverPanel`、`selectBox`、`selectOption`、`checkBox`、`textInput`、`memoryPanel`、可选 `harnessMark`）。
 
 宿主实现在 `apps/desktop/web/src/lib/harness.ts`：`loadHarness()` 动态导入本包并安装宿主；Work 工作区内的 Harness 覆盖层由宿主通过 `WorkbenchHost.embeddedHarness` 转接渲染本包页面（`embedded: true`，默认收起右栏），两个模块包互不导入。
@@ -43,7 +44,7 @@
   - `git/`：远端 Git 改动只读审阅窗口（`gitReview.vue`：按暂存 / 未暂存 / 未跟踪分组、差异按纯文本着色并提示截断与二进制、可刷新），入口为文件栏目录右键与空白处的「审阅 Git 改动」及同步状态条。
   - `jumpPath.ts` 与 `hostDialog.vue`：默认远端目录在主机已连接时可「浏览…」选择；多跳 `ProxyJump` 的路径显示（「连接路径：经 A → B → 本主机」，主机下拉与状态提示同样展示）与只列不会成环、不超过 4 跳的跳板候选。
 - 预览开关：远程入口在 H1a-1 实机验收（macOS arm64 / Windows x64）完成前默认隐藏，开发者可在开发者工具执行 `localStorage.setItem("codaHarnessRemotePreview", "1")` 后重新打开 Harness 页面启用（见 `remoteSession.ts`）；验收通过后将删除该开关，入口随之正式开放。
-- 宿主契约版本为 `harnessHostVersion = 5`（v3 加入通用 `remote` 桥，v4 在 `components` 加入 `checkBox`，v5 融合三栏工作台新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 及会话控制方法，与 `crates/codaHarness` 的 `expectedHostVersion` 同步）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a / H2b / H3 的文件栏、镜像同步、远端助手同意与 Git 审阅请求复用同一 `request` / `stream` 桥（`onFileDrop` 与 `startFileDrag` 为可选成员，宿主缺省时对应能力自动关闭）；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用。
+- 宿主契约版本为 `harnessHostVersion = 6`（v3 加入通用 `remote` 桥，v4 在 `components` 加入 `checkBox`，v5 融合三栏工作台新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 及会话控制方法，v6 新增 `acp` 外部 ACP 内核桥与 `HarnessAgentHistory.kernel`，与 `crates/codaHarness` 的 `expectedHostVersion` 同步）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a / H2b / H3 的文件栏、镜像同步、远端助手同意与 Git 审阅请求复用同一 `request` / `stream` 桥（`onFileDrop` 与 `startFileDrag` 为可选成员，宿主缺省时对应能力自动关闭）；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用。
 
 ## 构建与签名包
 
@@ -61,5 +62,6 @@
 - [设计规范 v2.0 §11.11 Coda Harness](../../docs/designSystem.md)
 - [产品系列与模块架构](../../docs/productFamily.md)
 - [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3；H1a-1 至 H3 已合入）](../../docs/harnessRemoteDesign.md)
+- [Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](../../docs/harnessAcpDesign.md)
 - [仓库模块边界](../../AGENTS.md#模块边界)
 - [Work 工作台说明](../workbench/readme.md)
