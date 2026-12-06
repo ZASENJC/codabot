@@ -40,6 +40,8 @@ fn absorb(total: &mut Drain, report: &CycleReport) {
 /// → 核对两端摘要与「再扫描无改动」→ 才把写者交给 `to`；存在未决冲突或核对失败时不交接。
 pub(crate) async fn liveBarrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Result<SyncHandoffResult, RemoteError> {
     let _op = rt.op.lock().await;
+    // 屏障期间放行因本机回合读过而延迟的落盘（设计 §6.5 第 6 项）。
+    let _bypass = rt.deferral.bypass();
     let mut total = Drain { verified: true, ..Drain::default() };
     let mut quiet = false;
     for _ in 0..drainRounds {

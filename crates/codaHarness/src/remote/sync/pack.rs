@@ -384,7 +384,9 @@ async fn pullSftp(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMap<String, Ou
             (rel, size, pullOne(link, path, item, ctx, foreground).await)
         });
     }
-    while let Some(Ok((rel, size, outcome))) = set.join_next().await {
+    // 单个任务异常只丢它自己的结果（由下一轮重试），不能提前结束收集、连带中止其余仍在传输的文件
+    while let Some(joined) = set.join_next().await {
+        let Ok((rel, size, outcome)) = joined else { continue };
         env.progress.doneBytes.fetch_add(size, Ordering::Relaxed);
         results.insert(rel, outcome);
     }

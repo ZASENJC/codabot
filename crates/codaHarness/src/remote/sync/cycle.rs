@@ -56,10 +56,9 @@ pub(crate) struct CycleReport {
     pub pushUnverified: bool,
 }
 
-/// 本机回合读过的文件的远端改动延迟落盘的挂钩（设计 §6.5 第 6 项）。
-/// 需要运行时提供「本地 Harness 回合读过哪些文件」，这一信息不在本包可见范围内：目前恒为 `false`，由运行时工作包接入。
-pub(crate) fn landingDeferred(_rt: &Runtime, _rel: &str) -> bool {
-    false
+/// 本机回合读过的文件的远端改动延迟落盘（设计 §6.5 第 6 项）：运行时登记回合读过的路径，回合结束、超时或写者屏障时放行。
+pub(crate) fn landingDeferred(rt: &Runtime, rel: &str) -> bool {
+    rt.deferral.holds(rel)
 }
 
 fn disconnected() -> RemoteError {
@@ -583,6 +582,13 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     let (decisions, forgets) = decisions;
     let mut plan = aggregate(decisions);
     plan.forgets = forgets;
+    // 本机回合读过的文件：两端都改动时的自动合并或冲突登记同样等回合结束、超时或写者屏障（设计 §6.5 第 6 项）
+    let mut heldBoths = 0u32;
+    plan.boths.retain(|(rel, ..)| {
+        let defer = landingDeferred(rt, rel);
+        heldBoths += u32::from(defer);
+        !defer
+    });
     resolveBoths(hub, rt, hostId, root, &mut plan).await?;
     let bypass = std::mem::take(&mut rt.st.lock().bypassBurst) || opts.ignoreBurst;
     if !bypass && let Some(burst) = burstOf(rt, &plan) {
@@ -590,13 +596,16 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
         rt.requestFull();
         return Ok(CycleReport { paused: true, ..Default::default() });
     }
-    let mut report = CycleReport::default();
+    let mut report = CycleReport { retry: heldBoths, ..Default::default() };
     plan.pulls.retain(|p| {
+        // 搁置的路径由延迟登记在回合结束时重新标脏，这里不自行重试，避免回合期间空转。
         let defer = landingDeferred(rt, &p.rel);
-        if defer {
-            rt.markDirtyRemote([p.rel.clone()]);
-            report.retry += 1;
-        }
+        report.retry += u32::from(defer);
+        !defer
+    });
+    plan.deletes.retain(|row| {
+        let defer = landingDeferred(rt, &row.relPath);
+        report.retry += u32::from(defer);
         !defer
     });
     let mut rowsOut: Vec<FileRow> = plan.touches.clone();

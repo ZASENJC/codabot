@@ -5,6 +5,7 @@ pub(crate) mod base;
 pub(crate) mod classify;
 pub(crate) mod cycle;
 pub(crate) mod db;
+pub(crate) mod deferral;
 pub(crate) mod gitLocal;
 pub(crate) mod handoff;
 pub(crate) mod heads;

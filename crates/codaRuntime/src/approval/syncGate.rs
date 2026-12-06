@@ -26,7 +26,20 @@ pub trait SyncGate: Send + Sync {
     async fn card(&self, workspace: &str) -> Option<GateTicket>;
     /// 主人确认后把卡上的待审项标为已审；期间出现变化时返回原因。
     async fn approve(&self, ticket: &GateTicket) -> Result<(), String>;
+    /// 本机在 `path` 写入前是否需要先申请写者；是则返回绑定编号（纯内存，无绑定时零开销）。
+    fn writerWanted(&self, workspace: &str, path: &str) -> Option<String>;
+    /// 申请把写者令牌切到本机；失败时返回给模型的中文原因（不阻断写入）。
+    async fn claimWriter(&self, workspace: &str, path: &str) -> Result<(), String>;
+    /// 本机回合读取了 `path`：登记后其远端改动延迟到回合结束才落盘（纯内存）。
+    fn noteRead(&self, runId: &str, workspace: &str, path: &str);
+    /// 回合结束：放行该回合持有的延迟。
+    fn endRun(&self, runId: &str);
 }
+
+/// 触发写者申请的本机文件写入工具。
+const writeTools: &[&str] = &["write", "edit"];
+/// 登记「读过」的本机文件读取工具。
+const readTools: &[&str] = &["read"];
 
 const noChannelNote: &str = "现在主人不在对话中，先在回复里说明要做什么，等主人在对话里让你做时再执行。";
 
@@ -69,6 +82,68 @@ impl TurnApproval {
         gate.approve(&ticket)
             .await
             .map_err(|reason| toolDenied(format!("「{label}」没有执行：{reason}。先告诉主人，等主人重新确认后再继续。")))
+    }
+}
+
+fn claimFailedNote(reason: &str) -> String {
+    format!(
+        "同步提示：本机没能从远端接过写者令牌（{reason}）。这次写入已照常完成，同步引擎会把它记为越权写；若远端 Agent 也在改同一批文件，可能产生冲突。需要时先告诉主人在同步面板处理后再继续大量写入。"
+    )
+}
+
+/// 工具参数里的 `path`；相对路径由网关按工作区解析。
+fn pathParam(call: &ToolCall) -> Option<&str> {
+    call.params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty())
+}
+
+impl TurnApproval {
+    /// 审查通过后的同步挂钩：读工具登记「读过」，写工具在写者在远端时先申请写者。无同步绑定时只有内存检查。
+    pub(super) async fn syncWorkspaceAccess(&self, call: &ToolCall) {
+        let isWrite = writeTools.contains(&call.name.as_str());
+        if !isWrite && !readTools.contains(&call.name.as_str()) {
+            return;
+        }
+        let (Some(gate), Some(path)) = (self.host.syncGate(), pathParam(call)) else {
+            return;
+        };
+        let Some(workspace) = self.state.lock().workspace.clone() else {
+            return;
+        };
+        if !isWrite {
+            self.noteRead(&gate, &workspace, path);
+        } else if let Some(binding) = gate.writerWanted(&workspace, path) {
+            self.claimWriter(&gate, &workspace, path, &binding, &call.toolCallId).await;
+        }
+    }
+
+    fn noteRead(&self, gate: &Arc<dyn SyncGate>, workspace: &str, path: &str) {
+        let runId = self.target.runId.clone();
+        gate.noteRead(&runId, workspace, path);
+        let first = !std::mem::replace(&mut self.state.lock().readWatched, true);
+        if first {
+            let (gate, end) = (gate.clone(), self.end.clone());
+            tokio::spawn(async move {
+                end.cancelled().await;
+                gate.endRun(&runId);
+            });
+        }
+    }
+
+    /// 每回合每绑定至多真正申请一次失败：失败后同回合后续写入只补说明、不再重跑屏障。
+    async fn claimWriter(&self, gate: &Arc<dyn SyncGate>, workspace: &str, path: &str, binding: &str, toolCallId: &str) {
+        let serial = self.state.lock().claimLock.clone();
+        let _turn = serial.lock().await;
+        let known = self.state.lock().claimFailed.get(binding).cloned();
+        let failure = match known {
+            Some(reason) => Some(reason),
+            None if gate.writerWanted(workspace, path).is_none() => None,
+            None => gate.claimWriter(workspace, path).await.err(),
+        };
+        let mut state = self.state.lock();
+        if let Some(reason) = failure {
+            state.claimFailed.insert(binding.to_owned(), reason.clone());
+            state.notes.insert(toolCallId.to_owned(), claimFailedNote(&reason));
+        }
     }
 }
 

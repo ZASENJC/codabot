@@ -94,6 +94,8 @@ pub(crate) struct Runtime {
     pub trust: TrustGate,
     pub streams: Arc<StreamRegistry>,
     pub caseInsensitive: bool,
+    /// 本机回合读过的文件的远端改动延迟（设计 §6.5 第 6 项）。
+    pub deferral: super::deferral::Deferral,
 }
 
 impl Runtime {
@@ -139,6 +141,7 @@ impl Runtime {
             rules: Mutex::new(Rules { local: None, remote: None }),
             trust: TrustGate::new(),
             streams,
+            deferral: super::deferral::Deferral::default(),
         });
         rt.reloadReviews();
         rt

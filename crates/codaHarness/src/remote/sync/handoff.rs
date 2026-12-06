@@ -156,6 +156,8 @@ async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Resul
         return super::writer::liveBarrier(hub, rt, to).await;
     }
     let _op = rt.op.lock().await;
+    // 显式同步屏障同样放行因本机回合读过而延迟的落盘，否则「先拉齐再构建」永远核对不一致（设计 §6.5 第 6 项）
+    let _bypass = rt.deferral.bypass();
     rt.requestFull();
     let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: false }).await?;
     if report.paused || rt.isPaused() {

@@ -11,7 +11,7 @@ use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
 
 impl RemoteHub {
-    fn arcSelf(&self) -> Result<Arc<RemoteHub>, RemoteError> {
+    pub(crate) fn arcSelf(&self) -> Result<Arc<RemoteHub>, RemoteError> {
         self.sync.weak.get().and_then(|w| w.upgrade()).ok_or_else(|| RemoteError::new(503, None, "同步引擎尚未就绪"))
     }
 

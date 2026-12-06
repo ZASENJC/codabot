@@ -6,7 +6,10 @@ use crate::approval::{GateTicket, SyncGate};
 use crate::desktop::DesktopHost;
 use async_trait::async_trait;
 use coda_harness::remote::{RemoteHub, syncTools::GateCard};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 /// 运行时会自动载入的工作区级 Agent 指令文件名（根目录下）。
 const autoLoadedInstructions: &[&str] = &["AGENTS.md"];
@@ -37,6 +40,47 @@ impl SyncGate for HubSyncGate {
         let hub = self.hub().ok_or("Harness 中枢不可用")?;
         hub.approveGate(card).await.map_err(|error| error.message)
     }
+
+    fn writerWanted(&self, workspace: &str, path: &str) -> Option<String> {
+        self.hub()?.syncWriterWanted(&absolutePath(workspace, path)?)
+    }
+
+    async fn claimWriter(&self, workspace: &str, path: &str) -> Result<(), String> {
+        let hub = self.hub().ok_or("Harness 中枢不可用")?;
+        let absolute = absolutePath(workspace, path).ok_or("路径无法解析")?;
+        hub.requestLocalWriter(&absolute).await.map(|_| ()).map_err(|error| error.message)
+    }
+
+    fn noteRead(&self, runId: &str, workspace: &str, path: &str) {
+        if let (Some(hub), Some(absolute)) = (self.hub(), absolutePath(workspace, path)) {
+            hub.noteTurnRead(runId, &absolute);
+        }
+    }
+
+    fn endRun(&self, runId: &str) {
+        if let Some(hub) = self.hub() {
+            hub.endTurnReads(runId);
+        }
+    }
+}
+
+/// 工具参数里的路径换成绝对路径：相对路径按工作区解析，`~` 开头的路径不处理（不会落在绑定内）。
+fn absolutePath(workspace: &str, path: &str) -> Option<String> {
+    if path.starts_with('~') {
+        return None;
+    }
+    let joined = Path::new(workspace).join(path);
+    let mut out = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_str().map(str::to_owned)
 }
 
 pub(crate) fn syncGateFor(host: DesktopHost) -> Arc<dyn SyncGate> {
