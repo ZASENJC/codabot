@@ -1,45 +1,48 @@
 :root {
+  /* 与桌面端 @coda/tokens v3.0「辉光」取值一致（冷中性 + Coda Blue）；本页独立运行，不导入 tokens 包。 */
   color-scheme: light dark;
-  --uiBgCanvas: #f7f7f8;
+  --uiBgCanvas: #f4f6f8;
   --uiBgSurface: #ffffff;
   --uiBgNode: #ffffff;
   --uiBgElevated: #ffffff;
-  --uiFillSubtle: rgba(24, 24, 27, 0.035);
-  --uiFillDefault: rgba(24, 24, 27, 0.06);
-  --uiFillStrong: rgba(24, 24, 27, 0.09);
-  --uiTextPrimary: #18181b;
-  --uiTextSecondary: #52525b;
-  --uiTextTertiary: #6b6b74;
-  --uiTextDisabled: #a1a1aa;
-  --uiBorderControl: #85858e;
-  --uiBorderDefault: #e0e0e4;
-  --uiBorderSubtle: #ececef;
+  --uiFillSubtle: rgba(20, 23, 29, 0.04);
+  --uiFillDefault: rgba(20, 23, 29, 0.065);
+  --uiFillStrong: rgba(20, 23, 29, 0.1);
+  --uiTextPrimary: #14171d;
+  --uiTextSecondary: #4b5059;
+  --uiTextTertiary: #686d77;
+  --uiTextDisabled: #a9acb3;
+  --uiBorderControl: #82868e;
+  --uiBorderDefault: #dde0e4;
+  --uiBorderSubtle: #eaebee;
 
-  --uiBrand: #ff3d24;
-  --uiBrandFill: #d02e19;
-  --uiBrandFillHover: #bd2815;
-  --uiBrandFillPressed: #b32512;
-  --uiBrandText: #d02e19;
-  --uiBrandTint: #fff4f2;
-  --uiBrandTintStrong: #fee9e5;
+  --uiBrand: #2f8adc;
+  --uiBrandFill: #86c5fa;
+  --uiBrandFillHover: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
+  --uiBrandFillPressed: #5aabf1;
+  --uiBrandText: #246eb7;
+  --uiBrandTint: #f0f8ff;
+  --uiBrandContainer: #deefff;
+  --uiTextOnBrand: #0b233b;
 
-  --uiDangerTint: #ffeff0;
-  --uiDangerTintHover: #fedfe2;
-  --uiDangerText: #a6344c;
-  --uiDangerIcon: #d14a65;
-  --uiWarningTint: #fef2e1;
-  --uiWarningText: #855904;
-  --uiWarningIcon: #ab7302;
-  --uiSuccessTint: #e8f9eb;
-  --uiSuccessText: #057836;
-  --uiSuccessIcon: #059a46;
-  --uiInfoTint: #ebf5ff;
-  --uiInfoText: #0465af;
-  --uiInfoIcon: #0683df;
+  --uiDangerTint: #fef0ed;
+  --uiDangerTintHover: color-mix(in srgb, var(--uiDangerTint) 92%, var(--uiDangerText));
+  --uiDangerText: #b3241f;
+  --uiDangerIcon: #df2b26;
+  --uiWarningTint: #fff1e1;
+  --uiWarningText: #7d5000;
+  --uiWarningIcon: #a96d00;
+  --uiSuccessTint: #e5faea;
+  --uiSuccessText: #0a6d37;
+  --uiSuccessIcon: #0f944c;
+  --uiInfoTint: #f0f8ff;
+  --uiInfoText: #246eb7;
+  --uiInfoIcon: #2f8adc;
 
-  --uiBackdrop: rgba(15, 15, 18, 0.36);
-  --uiShadowCard: 0 1px 3px rgba(15, 15, 18, 0.06), 0 1px 2px rgba(15, 15, 18, 0.04);
-  --uiShadowElevated: 0 12px 32px rgba(15, 15, 18, 0.14);
+  --uiBackdrop: rgba(13, 14, 17, 0.32);
+  /* 卡片零阴影，层级交给表面明度；浮层保留一层柔和投影。 */
+  --uiShadowCard: none;
+  --uiShadowElevated: 0 2px 6px -2px rgba(20, 23, 29, 0.08), 0 12px 32px -8px rgba(20, 23, 29, 0.16);
   --uiRadiusSm: 8px;
   --uiRadiusMd: 12px;
   --uiRadiusLg: 16px;
@@ -48,46 +51,43 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --uiBgCanvas: #181818;
-    --uiBgSurface: #1f1f21;
-    --uiBgNode: #27272a;
-    --uiBgElevated: #27272a;
-    --uiFillSubtle: rgba(255, 255, 255, 0.05);
-    --uiFillDefault: rgba(255, 255, 255, 0.08);
-    --uiFillStrong: rgba(255, 255, 255, 0.12);
-    --uiTextPrimary: #f4f4f5;
-    --uiTextSecondary: #b4b4bc;
-    --uiTextTertiary: #a3a3ac;
-    --uiTextDisabled: #5c5c64;
-    --uiBorderControl: #73737c;
-    --uiBorderDefault: #38383d;
-    --uiBorderSubtle: #2c2c30;
+    --uiBgCanvas: #0d0e11;
+    --uiBgSurface: #17181c;
+    --uiBgNode: #17181c;
+    --uiBgElevated: #1f2125;
+    --uiFillSubtle: rgba(231, 233, 238, 0.05);
+    --uiFillDefault: rgba(231, 233, 238, 0.08);
+    --uiFillStrong: rgba(231, 233, 238, 0.12);
+    --uiTextPrimary: #e7e9ee;
+    --uiTextSecondary: #afb3bb;
+    --uiTextTertiary: #8c919a;
+    --uiTextDisabled: #52555c;
+    --uiBorderControl: #71757c;
+    --uiBorderDefault: #33353b;
+    --uiBorderSubtle: #27292d;
 
-    --uiBrand: #ff3d24;
-    --uiBrandFill: #d02e19;
-    --uiBrandFillHover: #da311b;
-    --uiBrandFillPressed: #c62b17;
-    --uiBrandText: #ff806b;
-    --uiBrandTint: #3b1c17;
-    --uiBrandTintStrong: #4c221b;
+    --uiBrand: #86c5fa;
+    --uiBrandFill: #86c5fa;
+    --uiBrandFillPressed: #5aabf1;
+    --uiBrandText: #86c5fa;
+    --uiBrandTint: #132643;
+    --uiBrandContainer: #1c3b63;
 
-    --uiDangerTint: #3b1d22;
-    --uiDangerTintHover: #4d252b;
-    --uiDangerText: #f7a3ad;
-    --uiDangerIcon: #ea808f;
-    --uiWarningTint: #382811;
-    --uiWarningText: #e4b572;
-    --uiWarningIcon: #d49838;
-    --uiSuccessTint: #153320;
-    --uiSuccessText: #8ed09c;
-    --uiSuccessIcon: #62bb78;
-    --uiInfoTint: #152d42;
-    --uiInfoText: #8cc3fc;
-    --uiInfoIcon: #60aaf3;
+    --uiDangerTint: #3e1511;
+    --uiDangerText: #feaba0;
+    --uiDangerIcon: #ff6c5e;
+    --uiWarningTint: #352206;
+    --uiWarningText: #fec57e;
+    --uiWarningIcon: #e49921;
+    --uiSuccessTint: #112d1a;
+    --uiSuccessText: #99e6ad;
+    --uiSuccessIcon: #54c57a;
+    --uiInfoTint: #132643;
+    --uiInfoText: #a7d5fe;
+    --uiInfoIcon: #86c5fa;
 
-    --uiBackdrop: rgba(0, 0, 0, 0.62);
-    --uiShadowCard: 0 1px 2px rgba(0, 0, 0, 0.35);
-    --uiShadowElevated: 0 14px 36px rgba(0, 0, 0, 0.5);
+    --uiBackdrop: rgba(0, 0, 0, 0.6);
+    --uiShadowElevated: 0 2px 6px -2px rgba(0, 0, 0, 0.4), 0 14px 36px -8px rgba(0, 0, 0, 0.55);
   }
 }
 
@@ -400,7 +400,7 @@ body {
 
 .btnPrimary {
   background: var(--uiBrandFill);
-  color: #ffffff;
+  color: var(--uiTextOnBrand);
 }
 
 .btnPrimary:hover:not(:disabled) {
@@ -427,8 +427,7 @@ textarea:focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: none;
-  background-color: var(--uiBrandTintStrong);
-  box-shadow: 0 0 0 2px var(--uiBrandFill);
+  background-color: var(--uiBrandContainer);
 }
 
 .btnPrimary:focus-visible {

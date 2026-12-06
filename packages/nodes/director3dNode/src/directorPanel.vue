@@ -19,7 +19,7 @@
           <icon-check v-if="plan.id === selectedPlanId" :size="16" aria-hidden="true" />
         </button>
         <div v-for="task in tasks" :key="task.id" class="planItem taskItem" :aria-busy="!task.error">
-          <icon-alert-circle v-if="task.error" :size="18" aria-hidden="true" /><icon-loader-2 v-else class="loadingIcon" :size="18" aria-hidden="true" />
+          <icon-alert-circle v-if="task.error" :size="18" aria-hidden="true" /><nodeSpinner v-else class="loadingIcon" :size="18" />
           <div class="itemContent"><strong>{{ task.instruction }}</strong><span v-if="task.error" class="generationError" role="alert">{{ task.error }}</span><span v-else role="status">后台生成中…</span></div>
           <el-button v-if="task.error" text :icon="IconArrowBackUp" aria-label="重新编辑指令" @click="emit('editInstruction', task.instruction)" />
         </div>
@@ -42,9 +42,10 @@
 </template>
 
 <script setup lang="ts">
+import { nodeSpinner } from "@coda/nodes-scaffold/runtime";
 import { computed } from "vue";
 import { ElButton } from "element-plus";
-import { IconLoader2, IconSparkles, IconMovie, IconCheck, IconAlertCircle, IconArrowBackUp } from "@tabler/icons-vue";
+import { IconSparkles, IconMovie, IconCheck, IconAlertCircle, IconArrowBackUp } from "@tabler/icons-vue";
 import type { NodeAiModel } from "@coda/nodes-scaffold/runtime";
 import { readNodeModelId } from "@coda/node-shared/groupNodeModels";
 import modelSelect from "@coda/node-shared/modelSelect";
@@ -101,7 +102,7 @@ function sendInstruction() {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
         &:is(button) { cursor: pointer; }
         &:is(button):hover { background: var(--uiFillDefault); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         > svg { flex-shrink: 0; }
         .itemContent { flex: 1; min-width: 0;
@@ -126,7 +127,7 @@ function sendInstruction() {
     border: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
     &:focus-within { background: var(--uiBgElevated); }
@@ -155,7 +156,7 @@ function sendInstruction() {
           border-radius: var(--uiRadiusControl);
 
           &:hover:not(.is-disabled) { background: var(--uiFillDefault); }
-          &.is-focused { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          &.is-focused { background: var(--uiBgElevated); box-shadow: none; }
         }
 
         :deep(.el-select__selected-item) { color: var(--uiTextPrimary); }

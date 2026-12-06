@@ -84,20 +84,21 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
   width: 100%;
-  min-height: 34px;
+  min-height: var(--uiControlMd);
   box-sizing: border-box;
   margin: 0;
   padding: var(--uiSpace6) var(--uiMenuItemPaddingX);
   border: 0;
-  border-radius: var(--uiRadiusMd);
+  // §6 同心：菜单容器 24 − 内边距 6 = 18，行高 36 正好是胶囊。
+  border-radius: 18px;
   background: transparent;
   box-shadow: none;
   color: var(--uiTextPrimary);
   font: inherit;
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
+  font-size: var(--uiFontControl);
+  line-height: var(--uiLineControl);
   text-align: left;
   cursor: pointer;
   -webkit-user-select: none;
@@ -146,10 +147,10 @@ onBeforeUnmount(() => {
   }
 
   &.selected {
-    padding-right: calc(var(--uiMenuItemPaddingX) + 22px);
+    padding-right: calc(var(--uiMenuItemPaddingX) + 24px);
     background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
-    font-weight: 400;
+    font-weight: 600;
 
     &.isActive:not(:disabled) {
       background: var(--uiFillDefault);
@@ -164,9 +165,9 @@ onBeforeUnmount(() => {
       position: absolute;
       top: 50%;
       right: var(--uiMenuItemPaddingX);
-      width: 14px;
-      height: 14px;
-      background-color: var(--uiTextPrimary);
+      width: 16px;
+      height: 16px;
+      background-color: var(--uiAccent);
       mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M5 12l5 5L20 7'/></svg>") center / 100% no-repeat;
       transform: translateY(-50%);
     }
@@ -209,5 +210,11 @@ onBeforeUnmount(() => {
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
+}
+
+[data-density="dense"] .dropdownItem {
+  min-height: var(--uiControlSm);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 </style>

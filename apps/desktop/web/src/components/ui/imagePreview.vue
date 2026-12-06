@@ -237,7 +237,7 @@ defineExpose({ openPreview, closePreview });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
 
       .previewImage {
         filter: brightness(0.92);
@@ -295,20 +295,21 @@ defineExpose({ openPreview, closePreview });
     height: 44px;
     padding: 0;
     border: 0;
+    // 灯箱底恒为深色遮罩，按钮与计数固定白字，不随主题与品牌色变化。
     border-radius: var(--uiRadiusFull);
     background: var(--uiScrimStrong);
-    color: var(--uiTextOnBrand);
+    color: var(--uiBgFixedWhite);
     cursor: pointer;
     touch-action: manipulation;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
-      background: var(--uiBrandFillHover);
+      background: color-mix(in srgb, var(--uiBgFixedWhite) var(--uiStateHover), var(--uiScrimStrong));
     }
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandFill);
+      background: color-mix(in srgb, var(--uiBrand) 40%, var(--uiScrimStrong));
     }
   }
 
@@ -336,7 +337,7 @@ defineExpose({ openPreview, closePreview });
     max-height: 85vh;
     object-fit: contain;
     border-radius: var(--uiRadiusMd);
-    box-shadow: var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
     -webkit-user-select: none;
     user-select: none;
   }
@@ -349,7 +350,7 @@ defineExpose({ openPreview, closePreview });
     padding: var(--uiSpace4) var(--uiSpace12);
     border-radius: var(--uiRadiusFull);
     background: var(--uiScrimStrong);
-    color: var(--uiTextOnBrand);
+    color: var(--uiBgFixedWhite);
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     font-variant-numeric: tabular-nums;

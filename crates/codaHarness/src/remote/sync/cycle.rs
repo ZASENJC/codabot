@@ -632,6 +632,8 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
     conflicts.append(&mut applied.conflicts);
     recordConflicts(rt, &mut rowsOut, &conflicts, &mut report);
     rowsOut.append(&mut applied.rows);
+    // 待审名单命中的远端改动，内容已为本机 git 所知（本机从 origin 等取到过）的不再待审
+    super::gitTrust::clearKnown(rt, &mut rowsOut).await;
     rt.db.putMany(&rowsOut)?;
     let mut removes = std::mem::take(&mut plan.forgets);
     removes.append(&mut applied.removes);

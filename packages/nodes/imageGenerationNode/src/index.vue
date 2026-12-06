@@ -548,7 +548,7 @@ nodeTools.register({
     display: grid;
     place-items: center;
     img { display: block; width: 100%; height: 100%; max-height: var(--nodeMediaMaxHeight, 240px); min-height: 0; object-fit: contain; }
-    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: var(--uiRadiusSm); background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: var(--uiFontLabel); }
+    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: var(--uiRadiusSm); background: var(--uiScrimStrong); color: var(--uiBgFixedWhite); font-size: var(--uiFontLabel); }
   }
 
   .imageEmpty {
@@ -590,7 +590,7 @@ nodeTools.register({
       background: var(--uiInkFill) !important;
       color: var(--uiTextOnInk) !important;
       box-shadow: none !important;
-      &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+      &:hover:not(:disabled):not(.is-disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important; color: var(--uiTextOnInk) !important; }
       &:active:not(:disabled):not(.is-disabled),
       &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
     }
@@ -609,10 +609,10 @@ nodeTools.register({
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill) !important;
         color: var(--uiTextOnBrand) !important;
-        box-shadow: var(--uiBrandRim) !important;
+        box-shadow: none !important;
 
         &:hover:not(:disabled):not(.is-disabled) {
-          background: var(--uiBrandFillHover) !important;
+          background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)) !important;
           color: var(--uiTextOnBrand) !important;
         }
 

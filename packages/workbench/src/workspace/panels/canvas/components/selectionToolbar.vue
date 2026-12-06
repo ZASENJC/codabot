@@ -317,7 +317,7 @@ defineExpose({ operate, startDragCopy, busy });
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   transform: translate(-50%, -100%);
 
   .toolbarActions {

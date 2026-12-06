@@ -269,7 +269,7 @@ function formatToolData(value: unknown) {
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .diffHeader {
     display: flex;
@@ -426,7 +426,7 @@ function formatToolData(value: unknown) {
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
   background: var(--uiTerminalBg);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .terminalHeader {
     display: flex;

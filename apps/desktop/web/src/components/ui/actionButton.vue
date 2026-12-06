@@ -3,22 +3,22 @@
     <slot />
   </a>
   <button v-else :type="nativeType ?? 'button'" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="inactive" :aria-busy="loading || undefined">
-    <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
+    <spinnerIcon v-if="loading" class="loadingIcon" :size="16" />
     <slot v-if="!loading || !iconOnly" />
   </button>
 </template>
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { IconLoader2 } from "@tabler/icons-vue";
+import spinnerIcon from "./spinnerIcon.vue";
 
 const props = defineProps<{
   href?: string;
   nativeType?: "button" | "submit" | "reset";
   iconOnly?: boolean;
   primary?: boolean;
-  variant?: "ghost" | "secondary" | "ink" | "brand" | "primary" | "danger" | "link";
-  size?: "compact" | "small" | "medium" | "large";
+  variant?: "ghost" | "secondary" | "tonal" | "ink" | "brand" | "primary" | "danger" | "link";
+  size?: "compact" | "small" | "medium" | "large" | "xl";
   compactTouch?: boolean;
   disabled?: boolean;
   loading?: boolean;
@@ -34,25 +34,33 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
 </script>
 
 <style scoped lang="scss">
+@use "./interaction" as *;
+
+// 设计规范 §11.1（D44、D68）：五档尺寸 xs 28 / sm 32 / md 36 / lg 44 / xl 56；
+// 按下 90ms 下沉 0.5px 并缩放、顶部出现内阴影，松开走 Press 弹簧回弹；状态层见 _interaction.scss。
 .actionButton {
+  --pressScale: 0.96;
+  --pressDuration: var(--uiDurationSpringPress);
+  --pressEase: var(--uiSpringPress);
+
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--uiSpace4);
+  gap: var(--uiSpace6);
   flex: none;
   box-sizing: border-box;
-  height: var(--uiSpace24);
+  height: var(--uiControlDense);
   margin: 0;
-  padding: 0 var(--uiSpace10);
+  padding: 0 var(--uiSpace12);
   border: 0;
   border-radius: var(--uiRadiusFull);
   background: transparent;
   color: var(--uiTextSecondary);
   font: inherit;
-  font-size: var(--uiFontLabel);
+  font-size: var(--uiFontBodySm);
   font-weight: 500;
-  line-height: var(--uiLineLabel);
+  line-height: var(--uiLineBodySm);
   text-decoration: none;
   cursor: pointer;
   -webkit-user-select: none;
@@ -61,161 +69,208 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   transition:
     background-color var(--uiDurationFast) var(--uiEaseStandard),
     color var(--uiDurationFast) var(--uiEaseStandard),
-    transform var(--uiDurationInstant) var(--uiEaseStandard);
+    box-shadow var(--pressDuration) var(--uiEaseStandard),
+    transform var(--pressDuration) var(--pressEase);
+
+  @include stateLayer;
 
   &.iconOnly {
-    width: var(--uiSpace24);
+    width: var(--uiControlDense);
     padding: 0;
   }
 
   &.small {
-    gap: var(--uiSpace6);
-    height: 28px;
-    padding: 0 var(--uiSpace12);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
+    --pressScale: 0.965;
+    height: var(--uiControlSm);
+    padding: 0 14px;
 
     &.iconOnly {
-      width: 28px;
+      width: var(--uiControlSm);
       padding: 0;
     }
   }
 
   &.medium {
-    gap: var(--uiSpace6);
-    height: var(--uiSpace32);
-    padding: 0 14px;
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
+    --pressScale: 0.97;
+    gap: var(--uiSpace8);
+    height: var(--uiControlMd);
+    padding: 0 var(--uiSpace16);
+    font-size: var(--uiFontControl);
+    line-height: var(--uiLineControl);
 
     &.iconOnly {
-      width: var(--uiSpace32);
+      width: var(--uiControlMd);
       padding: 0;
     }
   }
 
   &.large {
+    --pressScale: 0.975;
     gap: var(--uiSpace8);
-    height: var(--uiSpace40);
-    padding: 0 18px;
+    height: var(--uiControlLg);
+    padding: 0 var(--uiSpace20);
     font-size: var(--uiFontBody);
     line-height: var(--uiLineBody);
 
     &.iconOnly {
-      width: var(--uiSpace40);
+      width: var(--uiControlLg);
       padding: 0;
     }
   }
 
-  &:hover:not(:disabled) {
-    background: var(--uiFillSubtle);
-    color: var(--uiTextPrimary);
+  &.xl {
+    --pressScale: 0.98;
+    gap: var(--uiSpace10);
+    height: var(--uiControlXl);
+    padding: 0 28px;
+    // §11.1 xl 首屏点火 17 / 500。
+    font-size: calc(17px * var(--uiFontScale));
+    line-height: var(--uiLineBody);
+
+    &.iconOnly {
+      width: var(--uiControlXl);
+      padding: 0;
+    }
   }
 
+  &:hover:not(:disabled),
   &:focus-visible {
-    outline: none;
-    background: var(--uiBrandTintStrong);
     color: var(--uiTextPrimary);
   }
 
   &:active:not(:disabled) {
-    background: var(--uiFillDefault);
+    --pressDuration: var(--uiDurationPress);
+    --pressEase: var(--uiEaseStandard);
     color: var(--uiTextPrimary);
-    transform: scale(0.97);
+    box-shadow: var(--uiShadowPress);
+    transform: translateY(0.5px) scale(var(--pressScale));
   }
 
   &.secondary {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
+  }
 
-    &:hover:not(:disabled) {
-      background: var(--uiFillStrong);
-      color: var(--uiTextPrimary);
-    }
+  &.tonal {
+    background: var(--uiBrandContainer);
 
-    &:focus-visible {
-      background: var(--uiBrandTintStrong);
-      color: var(--uiTextPrimary);
-    }
-
+    &,
+    &:hover:not(:disabled),
+    &:focus-visible,
     &:active:not(:disabled) {
-      background: var(--uiFillStrong);
-      color: var(--uiTextPrimary);
+      color: var(--uiOnBrandContainer);
     }
   }
 
   &.ink {
     background: var(--uiInkFill);
-    color: var(--uiTextOnInk);
 
-    &:hover:not(:disabled) {
-      background: var(--uiInkFillHover);
+    &,
+    &:hover:not(:disabled),
+    &:focus-visible,
+    &:active:not(:disabled) {
       color: var(--uiTextOnInk);
     }
 
-    &:focus-visible,
     &:active:not(:disabled) {
       background: var(--uiInkFillPressed);
-      color: var(--uiTextOnInk);
+      box-shadow: var(--uiShadowPressStrong);
+
+      &::after {
+        opacity: 0;
+      }
     }
   }
 
+  // 点火按钮：悬停只亮 G1 微光、底色不变；按下换 Pressed 底色、微光收紧。
   &.brand,
   &.primary {
     background: var(--uiBrandFill);
-    box-shadow: var(--uiBrandRim);
-    color: var(--uiTextOnBrand);
 
-    &:hover:not(:disabled) {
-      background: var(--uiBrandFillHover);
+    &,
+    &:hover:not(:disabled),
+    &:focus-visible,
+    &:active:not(:disabled) {
       color: var(--uiTextOnBrand);
     }
 
-    &:focus-visible,
+    &:hover:not(:disabled),
+    &:focus-visible {
+      box-shadow: var(--uiGlowG1);
+    }
+
+    &:hover:not(:disabled)::after {
+      opacity: 0;
+    }
+
     &:active:not(:disabled) {
       background: var(--uiBrandFillPressed);
-      color: var(--uiTextOnBrand);
+      box-shadow: var(--uiGlowG1Pressed), var(--uiShadowPressStrong);
+
+      &::after {
+        opacity: 0;
+      }
     }
   }
 
   &.danger {
     background: var(--uiDangerTint);
-    color: var(--uiDangerText);
+
+    &,
+    &:hover:not(:disabled),
+    &:focus-visible,
+    &:active:not(:disabled) {
+      color: var(--uiDangerText);
+    }
 
     .loadingIcon,
     :deep(svg) {
       color: var(--uiDangerIcon);
     }
+  }
 
-    &:hover:not(:disabled),
-    &:focus-visible,
-    &:active:not(:disabled) {
-      background: var(--uiDangerTintHover);
-      color: var(--uiDangerText);
+  // 有色实底控件的键盘聚焦叠 12% 内容色，不用品牌色底板。
+  &.tonal,
+  &.ink,
+  &.brand,
+  &.primary,
+  &.danger {
+    &:focus-visible::after {
+      background: currentColor;
+      opacity: var(--uiStateFocus);
     }
   }
 
+  // 链接：主文字 + 35% 下划线，悬停下划线加深；没有按下态。
   &.link {
     background: transparent;
-    color: var(--uiBrandText);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
 
-    &:hover:not(:disabled) {
-      background: transparent;
-      color: var(--uiBrandText);
-      text-decoration: underline;
-      text-underline-offset: 2px;
+    &,
+    &:hover:not(:disabled),
+    &:focus-visible,
+    &:active:not(:disabled) {
+      color: var(--uiTextPrimary);
     }
 
-    &:focus-visible {
-      background: var(--uiBrandTintStrong);
-      color: var(--uiBrandText);
+    &:hover:not(:disabled) {
+      text-decoration-color: currentColor;
+
+      &::after {
+        opacity: 0;
+      }
     }
 
     &:active:not(:disabled) {
-      background: transparent;
-      color: var(--uiBrandText);
-      text-decoration: underline;
-      text-underline-offset: 2px;
+      box-shadow: none;
+      transform: none;
+
+      &::after {
+        opacity: 0;
+      }
     }
   }
 
@@ -226,15 +281,14 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
 
   .loadingIcon {
     flex-shrink: 0;
-    animation: actionSpin 1s linear infinite;
   }
 
   @media (max-width: 640px) {
     &.medium {
-      height: var(--uiSpace40);
+      height: var(--uiControlLg);
 
       &.iconOnly {
-        width: var(--uiSpace40);
+        width: var(--uiControlLg);
       }
     }
   }
@@ -262,28 +316,34 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
+  }
+}
 
-    .loadingIcon {
-      animation: none;
+// §13 dense（Harness）：small 与 medium 各降一档（28 / 32），控件字号 13。
+[data-density="dense"] .actionButton {
+  &.small {
+    --pressScale: 0.96;
+    height: var(--uiControlDense);
+    padding: 0 var(--uiSpace12);
+
+    &.iconOnly {
+      width: var(--uiControlDense);
+      padding: 0;
     }
   }
-}
 
-:global([data-density="dense"]) .actionButton.medium {
-  height: 28px;
-  padding: 0 var(--uiSpace12);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
+  &.medium {
+    --pressScale: 0.965;
+    gap: var(--uiSpace6);
+    height: var(--uiControlSm);
+    padding: 0 14px;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
 
-  &.iconOnly {
-    width: 28px;
-    padding: 0;
-  }
-}
-
-@keyframes actionSpin {
-  to {
-    transform: rotate(1turn);
+    &.iconOnly {
+      width: var(--uiControlSm);
+      padding: 0;
+    }
   }
 }
 </style>

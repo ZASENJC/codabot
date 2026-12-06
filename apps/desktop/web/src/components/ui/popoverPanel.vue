@@ -495,7 +495,7 @@ defineExpose({
   border: none;
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -509,17 +509,34 @@ defineExpose({
   line-height: var(--uiLineBody);
 }
 
+// §9.2：从触发点 scale(0.96 → 1) + 淡入（Gentle），退出只淡出（效果弹簧）。
 .popoverFade-enter-active {
+  transition:
+    opacity var(--uiDurationEffects) var(--uiEaseEffects),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+}
+
+.popoverFade-leave-active {
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects);
+}
+
+.popoverFade-enter-from {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+// 思考强度滑块（thinkingSlider）自带表面与动效，保留它原来的入场曲线，不随本规范改动。
+.popoverFade-enter-active.thinkingSliderPopper {
   transition:
     opacity var(--uiDurationBase) var(--uiEaseEnter),
     transform var(--uiDurationBase) var(--uiEaseEnter);
 }
 
-.popoverFade-leave-active {
+.popoverFade-leave-active.thinkingSliderPopper {
   transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.popoverFade-enter-from {
+.popoverFade-enter-from.thinkingSliderPopper {
   opacity: 0;
   transform: scale(0.97);
 }

@@ -270,7 +270,7 @@ sequenceDiagram
 
 ### 6.1 `/work` 首页并列入口与 `/workspace` 独立布局
 
-界面视觉严格遵循 [`docs/designSystem.md`](./designSystem.md) v2.0（微暖纸白 / Flexoki 暖墨暗底、全局零 Emoji 与 Tabler 线性图标、12px 统一卡片圆角、去顶沿细线与标题分割线）：
+界面视觉严格遵循 [`docs/designSystem.md`](./designSystem.md) v3.0（冷中性浅底 / 石墨暗底、Coda Blue 只给点火与光、全局零 Emoji 与 Tabler 线性图标、卡片统一 16px 圆角且零阴影、去顶沿细线与标题分割线）：
 
 1. **`/work` 首页（原 `/home` 升级）**：
    - 顶部轻量分段切换或并列分区展示两类工作资产：**「Workspace 协作空间」**（标注「本地」或「在线 · Worker 域名」徽章、角色徽章、待审知识库数量提示）与 **「画布工程」**（原有 `.coda.json` 工程卡片与素材库入口）。

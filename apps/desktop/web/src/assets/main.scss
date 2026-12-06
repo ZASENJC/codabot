@@ -56,15 +56,13 @@ html {
     --uiMaterialGlass: rgba(255, 255, 255, 0.74);
     --uiGlassSurface: rgba(255, 255, 255, 0.82);
     --uiGlassMenu: rgba(255, 255, 255, 0.92);
-    --uiFillSubtle: rgba(25, 24, 22, 0.045);
-    --uiFillDefault: rgba(25, 24, 22, 0.075);
-    --uiFillStrong: rgba(25, 24, 22, 0.11);
-    --uiBorderDefault: rgba(25, 24, 22, 0.09);
-    --uiBorderSubtle: rgba(25, 24, 22, 0.055);
-    --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(25, 24, 22, 0.06);
-    --uiGlassRim: var(--uiSurfaceRim);
+    --uiFillSubtle: rgba(20, 23, 29, 0.045);
+    --uiFillDefault: rgba(20, 23, 29, 0.075);
+    --uiFillStrong: rgba(20, 23, 29, 0.11);
+    --uiBorderDefault: rgba(20, 23, 29, 0.09);
+    --uiBorderSubtle: rgba(20, 23, 29, 0.055);
     --uiChatBubbleAssistant: rgba(255, 255, 255, 0.72);
-    --uiChatBubbleUser: rgba(25, 24, 22, 0.07);
+    --uiChatBubbleUser: rgba(20, 23, 29, 0.07);
 
     &,
     body,
@@ -75,20 +73,18 @@ html {
     &.dark {
       --uiBgApp: transparent;
       --uiBgAppNested: transparent;
-      --uiBgSurface: rgba(28, 27, 26, 0.8);
-      --uiBgNode: rgba(28, 27, 26, 0.88);
-      --uiMaterialGlass: rgba(28, 27, 26, 0.78);
-      --uiGlassSurface: rgba(40, 39, 38, 0.84);
-      --uiGlassMenu: rgba(40, 39, 38, 0.92);
-      --uiFillSubtle: rgba(255, 252, 240, 0.055);
-      --uiFillDefault: rgba(255, 252, 240, 0.09);
-      --uiFillStrong: rgba(255, 252, 240, 0.13);
-      --uiBorderDefault: rgba(255, 252, 240, 0.11);
-      --uiBorderSubtle: rgba(255, 252, 240, 0.065);
-      --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
-      --uiGlassRim: var(--uiSurfaceRim);
-      --uiChatBubbleAssistant: rgba(255, 252, 240, 0.06);
-      --uiChatBubbleUser: rgba(255, 252, 240, 0.1);
+      --uiBgSurface: rgba(23, 24, 28, 0.8);
+      --uiBgNode: rgba(23, 24, 28, 0.88);
+      --uiMaterialGlass: rgba(23, 24, 28, 0.78);
+      --uiGlassSurface: rgba(31, 33, 37, 0.84);
+      --uiGlassMenu: rgba(31, 33, 37, 0.92);
+      --uiFillSubtle: rgba(231, 233, 238, 0.065);
+      --uiFillDefault: rgba(231, 233, 238, 0.1);
+      --uiFillStrong: rgba(231, 233, 238, 0.14);
+      --uiBorderDefault: rgba(231, 233, 238, 0.12);
+      --uiBorderSubtle: rgba(231, 233, 238, 0.075);
+      --uiChatBubbleAssistant: rgba(231, 233, 238, 0.07);
+      --uiChatBubbleUser: rgba(231, 233, 238, 0.11);
     }
 
     // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
@@ -117,7 +113,7 @@ html {
     }
 
     .floatButton {
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
     }
 
     // 取消 Coda 对话底部实色遮块，改为消息列表下沿柔和渐隐，让输入框与卡牌栏直接悬浮在原生玻璃上。
@@ -143,20 +139,22 @@ html {
     }
 
     .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface) {
+      // 回复中光云亮起时垫在光上的底：玻璃不能对自己的子层取样模糊，改用 92% 菜单玻璃色。
+      --inputGlowCover: var(--uiGlassMenu);
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
 
       &:focus-within {
         background: var(--uiGlassMenu);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
 
     .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell {
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
     }
@@ -164,14 +162,14 @@ html {
     .agentConversation .messageInput.harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
     .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .botCard:where(:not(.add):not(.open)) .surface {
       background: var(--uiGlassSurface);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .botCard.tinted:where(:not(.add):not(.open)) .surface {
@@ -185,7 +183,7 @@ html {
       background: var(--uiGlassMenu);
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
     }
 
     .el-popper.is-light,
@@ -196,7 +194,7 @@ html {
       background: var(--uiGlassMenu) !important;
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
+      box-shadow: var(--uiShadowFloat) !important;
     }
 
     // 轻量确认框走 92% 磨砂玻璃，重阅读工作弹窗与双栏工作窗（.workDialog / .settingsDialog / .dualPaneDialog）保持实底 bgElevated（§7.2）。
@@ -205,14 +203,14 @@ html {
       background: var(--uiGlassMenu) !important;
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+      box-shadow: var(--uiShadowModal) !important;
     }
 
     .modalDialogPanel.settingsDialog,
     .modalDialogPanel.dualPaneDialog,
     .modalDialogPanel.workDialog {
       background: var(--uiBgElevated) !important;
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+      box-shadow: var(--uiShadowModal) !important;
     }
 
     @media (prefers-reduced-transparency: reduce) {
@@ -223,11 +221,11 @@ html {
       --uiMaterialGlass: #FFFFFF;
       --uiGlassSurface: var(--uiBgElevated);
       --uiGlassMenu: var(--uiBgElevated);
-      --uiFillSubtle: rgba(25, 24, 22, 0.035);
-      --uiFillDefault: rgba(25, 24, 22, 0.06);
-      --uiFillStrong: rgba(25, 24, 22, 0.095);
-      --uiBorderDefault: #E2E0DB;
-      --uiBorderSubtle: #EEECE8;
+      --uiFillSubtle: rgba(20, 23, 29, 0.04);
+      --uiFillDefault: rgba(20, 23, 29, 0.065);
+      --uiFillStrong: rgba(20, 23, 29, 0.1);
+      --uiBorderDefault: #DDE0E4;
+      --uiBorderSubtle: #EAEBEE;
       --uiChatBubbleAssistant: var(--uiFillSubtle);
       --uiChatBubbleUser: var(--uiFillDefault);
 
@@ -243,16 +241,16 @@ html {
       &.dark {
         --uiBgApp: var(--uiBgCanvas);
         --uiBgAppNested: var(--uiBgCanvas);
-        --uiBgSurface: #1C1B1A;
-        --uiBgNode: #1C1B1A;
-        --uiMaterialGlass: #282726;
+        --uiBgSurface: #17181C;
+        --uiBgNode: #17181C;
+        --uiMaterialGlass: #1F2125;
         --uiGlassSurface: var(--uiBgElevated);
         --uiGlassMenu: var(--uiBgElevated);
-        --uiFillSubtle: rgba(255, 252, 240, 0.04);
-        --uiFillDefault: rgba(255, 252, 240, 0.07);
-        --uiFillStrong: rgba(255, 252, 240, 0.11);
-        --uiBorderDefault: #403E3C;
-        --uiBorderSubtle: #343331;
+        --uiFillSubtle: rgba(231, 233, 238, 0.05);
+        --uiFillDefault: rgba(231, 233, 238, 0.08);
+        --uiFillStrong: rgba(231, 233, 238, 0.12);
+        --uiBorderDefault: #33353B;
+        --uiBorderSubtle: #27292D;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
       }
@@ -328,8 +326,8 @@ html {
       backdrop-filter: none !important;
     }
 
-    .agentConversation .messageInput .harnessGlowField,
-    .agentConversation .messageInput .harnessGlowField * {
+    .glowField,
+    .glowField * {
       animation-play-state: paused !important;
     }
   }
@@ -404,10 +402,10 @@ textarea {
 
 .modalDialogPanel {
   border: none !important;
-  border-radius: var(--uiRadiusLg) !important;
-  padding: 20px !important;
+  border-radius: var(--uiRadiusXl) !important;
+  padding: var(--uiSpace24) !important;
   background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+  box-shadow: var(--uiShadowModal) !important;
 
   .modalDialogHeader {
     padding: 0 0 12px !important;
@@ -420,6 +418,7 @@ textarea {
     line-height: var(--uiLineTitle);
     font-weight: 600;
     letter-spacing: -0.012em;
+    font-variation-settings: "ROND" var(--uiRondTitle);
   }
 
   .modalDialogBody {
@@ -471,7 +470,7 @@ textarea {
 
     > .actionButton.actionButton {
       width: 100%;
-      height: 40px;
+      height: var(--uiControlLg);
       margin: 0 !important;
       font-size: var(--uiFontBody);
       line-height: var(--uiLineBody);
@@ -498,14 +497,14 @@ textarea {
     text-align: left;
 
     .dialogBadge {
-      width: 28px;
-      height: 28px;
+      width: var(--uiControlSm);
+      height: var(--uiControlSm);
       margin: 0;
       flex-shrink: 0;
 
       > svg {
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
       }
     }
 
@@ -594,7 +593,7 @@ textarea {
   border: none;
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   color: var(--uiTextPrimary);
@@ -612,7 +611,7 @@ textarea {
 
   &:hover:not(:disabled) { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active:not(:disabled) { transform: scale(0.94); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -633,7 +632,7 @@ textarea {
   &[data-tone="warning"] { background: var(--uiWarningTint); color: var(--uiWarningIcon); }
   &[data-tone="success"] { background: var(--uiSuccessTint); color: var(--uiSuccessIcon); }
   &[data-tone="info"] { background: var(--uiInfoTint); color: var(--uiInfoIcon); }
-  &[data-tone="brand"] { background: var(--uiBrandTint); color: var(--uiBrandFill); }
+  &[data-tone="brand"] { background: var(--uiBrandContainer); color: var(--uiOnBrandContainer); }
 }
 
 .dialogSubtitle {
@@ -656,7 +655,7 @@ textarea {
   display: flex;
   flex-direction: column;
   max-height: min(620px, calc(100dvh - 32px));
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusXl);
 
   .modalDialogBody {
     display: flex;
@@ -731,7 +730,7 @@ textarea {
 
       > .actionButton.actionButton {
         width: 100%;
-        height: 40px;
+        height: var(--uiControlLg);
         margin: 0 !important;
         font-size: var(--uiFontBody);
         line-height: var(--uiLineBody);

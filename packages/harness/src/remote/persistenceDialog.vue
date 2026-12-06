@@ -162,7 +162,7 @@ function confirmCommand(command: string) {
     &:focus {
       outline: none;
       background: var(--uiInputFocusBg);
-      box-shadow: var(--uiInputFocusShadow);
+      box-shadow: none;
     }
   }
 

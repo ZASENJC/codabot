@@ -1189,12 +1189,12 @@ function jumpToLinkedDoc() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1256,13 +1256,13 @@ function jumpToLinkedDoc() {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1293,7 +1293,7 @@ function jumpToLinkedDoc() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:disabled {
@@ -1320,7 +1320,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.dragOver {
@@ -1389,7 +1389,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1401,7 +1401,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace10);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -1463,7 +1463,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1495,7 +1495,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   cursor: pointer;
   transition:
     transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
@@ -1511,7 +1511,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   &:focus-within .cardQuickMoves {
@@ -1588,7 +1588,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1642,7 +1642,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1721,7 +1721,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1742,7 +1742,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace6) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   flex-shrink: 0;
 
   .listQuickIcon {
@@ -1778,7 +1778,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   font-size: var(--uiFontBodySm);
 
   .batchCount {
@@ -1798,7 +1798,7 @@ function jumpToLinkedDoc() {
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
   color: var(--uiTextTertiary);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 
   p {
     margin: 0;
@@ -1814,7 +1814,7 @@ function jumpToLinkedDoc() {
   list-style: none;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -1846,7 +1846,7 @@ function jumpToLinkedDoc() {
 .rowSelectCheck {
   width: 16px;
   height: 16px;
-  accent-color: var(--uiBrand);
+  accent-color: var(--uiAccent);
 }
 
 .statusCheckBtn {
@@ -1859,17 +1859,17 @@ function jumpToLinkedDoc() {
   border: 1.5px solid var(--uiBorderControl);
   border-radius: var(--uiRadiusFull);
   background: transparent;
-  color: var(--uiTextOnBrand);
+  color: var(--uiOnAccent);
   cursor: pointer;
 
   &.checked {
-    border-color: var(--uiBrand);
-    background: var(--uiBrand);
+    border-color: var(--uiAccent);
+    background: var(--uiAccent);
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1940,7 +1940,7 @@ function jumpToLinkedDoc() {
   &:focus-visible {
     opacity: 1;
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   @media (hover: none), (any-pointer: coarse) {
@@ -2032,7 +2032,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   &:disabled {
@@ -2092,7 +2092,7 @@ function jumpToLinkedDoc() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 

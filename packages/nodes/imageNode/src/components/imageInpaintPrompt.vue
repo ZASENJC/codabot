@@ -55,7 +55,7 @@ async function confirmInpaint() {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background-color: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
 
   .promptFooter {
     display: flex;
@@ -67,7 +67,7 @@ async function confirmInpaint() {
     background: var(--uiInkFill) !important;
     color: var(--uiTextOnInk) !important;
     box-shadow: none !important;
-    &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+    &:hover:not(:disabled):not(.is-disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important; color: var(--uiTextOnInk) !important; }
     &:active:not(:disabled):not(.is-disabled),
     &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
   }

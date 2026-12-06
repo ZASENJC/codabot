@@ -364,7 +364,7 @@ defineExpose({
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
           color: var(--uiTextPrimary);
         }
 
@@ -402,8 +402,8 @@ defineExpose({
 
           &[data-tone="synced"] { background: var(--uiSuccessIcon); }
           &[data-tone="transferring"] { background: var(--uiInfoIcon); }
-          &[data-tone="attention"] { background: #d0a215; }
-          &[data-tone="paused"] { background: #da702c; }
+          &[data-tone="attention"] { background: var(--uiWarningIcon); }
+          &[data-tone="paused"] { background: var(--uiTextSecondary); }
           &[data-tone="error"] { background: var(--uiDangerIcon); }
         }
       }
@@ -436,8 +436,8 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.97); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-      &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
 
       .liveDot {
         width: 6px;
@@ -465,14 +465,14 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
 
       &.active {
         background: var(--uiBrandTint);
         color: var(--uiBrandText);
 
         &:hover {
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
           color: var(--uiBrandText);
         }
       }

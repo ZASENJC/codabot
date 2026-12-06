@@ -50,7 +50,7 @@
             :placeholder="isGroup ? '群聊名称，比如：选题会' : activePreset ? `预设名称，比如：${activePreset.defaultName}` : importedCard ? `角色名称，比如：${importedCard.name || importedCard.label}` : '它的角色，比如：数据调研'"
             :disabled="saving" />
           <button type="submit" class="submit" :class="{ ready: canSubmit }" :disabled="!canSubmit" :aria-busy="saving" aria-label="创建">
-            <icon-loader-2 v-if="saving" class="spin" :size="18" aria-hidden="true" />
+            <spinnerIcon v-if="saving" class="spin" :size="18" />
             <icon-arrow-up v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
@@ -130,8 +130,9 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { IconArrowUp, IconCamera, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUp, IconCamera, IconFileImport, IconFolder } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode, isModuleAvailable } from "@/lib/appMode";
@@ -409,7 +410,7 @@ async function submit() {
     height: 480px;
     margin: -240px 0 0 -240px;
     border-radius: 50%;
-    background: radial-gradient(circle, var(--uiBrandTintStrong) 0%, transparent 62%);
+    background: radial-gradient(circle, var(--uiBrandContainer) 0%, transparent 62%);
     opacity: 0.6;
     pointer-events: none;
     transition: transform 900ms var(--uiEaseStandard), opacity 600ms var(--uiEaseStandard);
@@ -441,7 +442,7 @@ async function submit() {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
         transform: scale(1.03);
       }
 
@@ -462,7 +463,7 @@ async function submit() {
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       opacity: 0.85;
       transform: scale(0.95);
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
@@ -518,7 +519,7 @@ async function submit() {
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder { color: var(--uiTextTertiary); }
-      &:focus { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
+      &:focus { background: var(--uiInputFocusBg); box-shadow: none; }
     }
 
     .submit {
@@ -538,9 +539,9 @@ async function submit() {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
       &.ready { background: var(--uiInkFill); color: var(--uiTextOnInk); }
-      &.ready:hover { background: var(--uiInkFillHover); transform: translateY(-2px); }
+      &.ready:hover { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); transform: translateY(-2px); }
       &.ready:active, &.ready:focus-visible { outline: none; background: var(--uiInkFillPressed); color: var(--uiTextOnInk); }
-      &:not(.ready):focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:not(.ready):focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:disabled { cursor: default; }
 
       .spin { animation: spin 0.9s linear infinite; }
@@ -623,9 +624,9 @@ async function submit() {
       &.cardChip { padding: 0 var(--uiSpace12); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       &:hover { background: var(--uiFillDefault); }
-      &.on { background: var(--uiBrandTintStrong); color: var(--uiBrandText); transform: translateY(-2px); }
+      &.on { background: var(--uiFillStrong); color: var(--uiTextPrimary); transform: translateY(-2px); }
       &:disabled { opacity: 0.4; cursor: default; }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
   }
 }

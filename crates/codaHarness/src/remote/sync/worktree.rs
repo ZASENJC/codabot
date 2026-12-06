@@ -394,7 +394,7 @@ fn skipped(message: impl Into<String>) -> SyncGitFollow {
 
 /// 本机 git 跟到远端工作树的提交：缺的提交经 `git bundle` 取入（只写 `refs/remotes/coda-remote/*`），
 /// 再移动分支引用与 `HEAD` 并把暂存区重置到该提交；工作区文件已由同步落好，这里不碰。
-async fn follow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> SyncGitFollow {
+pub(crate) async fn follow(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>) -> SyncGitFollow {
     let root = rt.root();
     if std::fs::symlink_metadata(root.join(".git")).is_err() {
         return skipped("本机工程不是 git 仓库，没有跟随分支");

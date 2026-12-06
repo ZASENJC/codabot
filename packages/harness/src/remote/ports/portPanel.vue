@@ -310,7 +310,7 @@ onMounted(scan);
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -421,7 +421,7 @@ onMounted(scan);
   font-size: var(--uiFontCaption);
 
   &.brand {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiBrandText);
   }
 }

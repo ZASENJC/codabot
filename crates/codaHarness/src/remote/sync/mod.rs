@@ -3,10 +3,13 @@
 
 pub(crate) mod base;
 pub(crate) mod classify;
+pub(crate) mod conflictOrigin;
 pub(crate) mod cycle;
 pub(crate) mod db;
 pub(crate) mod deferral;
+pub(crate) mod gitAlign;
 pub(crate) mod gitLocal;
+pub(crate) mod gitTrust;
 pub(crate) mod handoff;
 pub(crate) mod heads;
 pub(crate) mod history;
@@ -22,6 +25,7 @@ pub(crate) mod names;
 pub(crate) mod pack;
 pub(crate) mod preflight;
 pub(crate) mod push;
+pub(crate) mod record;
 pub(crate) mod remoteScan;
 pub(crate) mod remoteWatch;
 pub(crate) mod resolve;

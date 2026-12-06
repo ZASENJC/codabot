@@ -242,7 +242,7 @@ defineExpose({ handleKeydown, closeMenu });
     overscroll-behavior: contain;
     border-radius: var(--uiRadiusLg);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
     backdrop-filter: blur(24px) saturate(160%);
 
