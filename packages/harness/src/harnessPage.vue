@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ embedded, standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -320,18 +320,8 @@
                 @switched="onBranchSwitched"
                 @openDiff="openGitInspector" />
 
-              <!-- 右栏的两个面各有一个开关：检视（文件 / 变更 / 记忆）与远程（终端 / 远端文件）；点亮着的那个收起右栏 -->
+              <!-- 右栏的两个面各有一个开关：远程（终端 / 远端文件）与检视（文件 / 变更 / 记忆，贴最右，对着右栏）；点亮着的那个收起右栏 -->
               <div class="panelToggles" role="group" aria-label="右栏">
-                <button
-                  type="button"
-                  class="barIconBtn"
-                  :class="{ active: inspectorFaceOpen }"
-                  :aria-pressed="inspectorFaceOpen"
-                  aria-label="检视栏：文件、变更与记忆"
-                  :title="inspectorFaceOpen ? '收起检视栏' : '检视栏：文件、变更与记忆'"
-                  @click="toggleInspectorFace">
-                  <icon-layout-sidebar-right :size="16" aria-hidden="true" />
-                </button>
                 <button
                   v-if="remoteTerminalEnabled && !isGuidePreview"
                   type="button"
@@ -344,6 +334,16 @@
                   <icon-server :size="16" aria-hidden="true" />
                   <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
                   <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="barIconBtn"
+                  :class="{ active: inspectorFaceOpen }"
+                  :aria-pressed="inspectorFaceOpen"
+                  aria-label="检视栏：文件、变更与记忆"
+                  :title="inspectorFaceOpen ? '收起检视栏' : '检视栏：文件、变更与记忆'"
+                  @click="toggleInspectorFace">
+                  <icon-layout-sidebar-right :size="16" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -3358,6 +3358,12 @@ onBeforeUnmount(() => {
     &:hover { background: var(--uiFillDefault); }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
+}
+
+// 宿主在页面之上另挂了一条全局拖动带（高 --windowInsetTop，macOS 40、Windows 36，z-index 1），它会压在顶边只留 12 的卡片顶栏上，
+// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。独立窗口里的 Harness 在时让它退场，只用页面自带、高度等于顶边外边距的那条。
+:global(html:has(.harnessPage:not(.embedded)) .windowDragRegion:not(.harnessDragRegion)) {
+  display: none;
 }
 
 // Windows 保留顶部标题带拖动窗口，卡片顶栏不再兼作拖动区（拖动区里的文字收不到悬停，提示会失效）。
