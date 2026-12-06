@@ -189,11 +189,27 @@
           </div>
         </div>
       </div>
-      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" aria-label="端口转发">
-        <div v-for="item in hostForwards" :key="item.forwardId" class="forwardItem">
-          <span class="forwardText" dir="ltr">127.0.0.1:{{ item.localPort }} → 远端 :{{ item.remotePort }}（{{ item.connections }} 个连接）</span>
-          <button type="button" class="forwardButton" @click="openForwardUrl(item.url)">打开</button>
-          <button type="button" class="forwardButton" @click="closeForwardItem(item)">关闭</button>
+      <!-- 转发条：每条转发一枚小标签，点标签在本机浏览器打开、× 停止；本机地址与连接数放悬停提示 -->
+      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" role="group" aria-label="端口转发">
+        <icon-arrows-transfer-down :size="13" class="forwardIcon" aria-hidden="true" />
+        <div class="forwardList">
+          <div v-for="item in hostForwards" :key="item.forwardId" class="forwardChip">
+            <button type="button" class="forwardOpen" :title="forwardTitle(item)" :aria-label="`在本机浏览器打开 ${forwardLabel(item)}`" @click="openForwardUrl(item.url)">
+              <span v-if="item.connections" class="forwardDot" aria-hidden="true" />
+              <span dir="ltr">{{ forwardLabel(item) }}</span>
+              <span v-if="item.localPort !== item.remotePort" class="forwardLocal" dir="ltr">→ :{{ item.localPort }}</span>
+              <icon-external-link :size="12" class="forwardGo" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="forwardStop"
+              :aria-label="`停止转发 ${forwardLabel(item)}`"
+              title="停止转发（不再自动恢复）"
+              :disabled="stoppingForward === item.forwardId"
+              @click="closeForwardItem(item)">
+              <icon-x :size="12" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
       <syncStatusBar :hostId="hostId" />
@@ -250,7 +266,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconFileImport, IconGitBranch, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { IconArrowsTransferDown, IconExternalLink, IconFileImport, IconGitBranch, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -263,6 +279,7 @@ import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
 import { baseName } from "./files/filesFormat";
 import persistenceDialog from "./persistenceDialog.vue";
+import { isLoopback } from "./ports/portMemory";
 import portPanel from "./ports/portPanel.vue";
 import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
@@ -669,11 +686,24 @@ function openForwardUrl(url: string) {
   void remote.openExternal(url).catch(error => toast.error(errorMessage(error, "打开链接失败")));
 }
 
+// 远端目标是回环地址时只显示端口。
+function forwardLabel(forward: HarnessRemoteForward) {
+  return isLoopback(forward.remoteHost) ? `:${forward.remotePort}` : `${forward.remoteHost}:${forward.remotePort}`;
+}
+
+function forwardTitle(forward: HarnessRemoteForward) {
+  return `在本机浏览器打开 ${forward.url}\n本机 127.0.0.1:${forward.localPort} → 远端 ${forward.remoteHost}:${forward.remotePort}\n${forward.connections} 个连接`;
+}
+
+const stoppingForward = ref("");
 async function closeForwardItem(forward: HarnessRemoteForward) {
+  stoppingForward.value = forward.forwardId;
   try {
     await session.stopForward(forward);
   } catch (error) {
-    toast.error(errorMessage(error, "关闭端口转发失败"));
+    toast.error(errorMessage(error, "停止端口转发失败"));
+  } finally {
+    stoppingForward.value = "";
   }
 }
 
@@ -1132,44 +1162,97 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 转发条：与标签同一套小标签形制，图标与标签内文字和下方同步条对齐；窄栏换行时各行仍从图标右侧起排。
   .forwardBar {
     display: flex;
     flex-shrink: 0;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace4) var(--uiSpace8);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
+    align-items: flex-start;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    padding-left: var(--uiSpace8);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
+    font-variant-numeric: tabular-nums;
 
-    .forwardItem {
+    .forwardIcon {
+      flex-shrink: 0;
+      height: 22px;
+      color: var(--uiTextTertiary);
+    }
+
+    .forwardList {
       display: flex;
-      align-items: center;
-      gap: var(--uiSpace6);
-      min-width: 0;
-    }
-
-    .forwardText {
       flex: 1;
+      flex-wrap: wrap;
+      gap: var(--uiSpace4);
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
-    .forwardButton {
-      height: 20px;
-      padding: 0 var(--uiSpace6);
-      border: 0;
+    .forwardChip {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
       border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiBrandText);
-      font: inherit;
-      cursor: pointer;
+      background: var(--uiFillSubtle);
 
       &:hover {
         background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+
+        .forwardGo {
+          color: var(--uiTextSecondary);
+        }
+      }
+    }
+
+    .forwardOpen,
+    .forwardStop {
+      display: inline-flex;
+      align-items: center;
+      height: 100%;
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
+    }
+
+    .forwardOpen {
+      gap: var(--uiSpace4);
+      padding: 0 var(--uiSpace2) 0 var(--uiSpace6);
+    }
+
+    .forwardDot {
+      width: 6px;
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiSuccessIcon);
+    }
+
+    .forwardLocal,
+    .forwardGo {
+      color: var(--uiTextTertiary);
+    }
+
+    .forwardStop {
+      justify-content: center;
+      width: 20px;
+      color: var(--uiTextTertiary);
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:disabled {
+        color: var(--uiTextDisabled);
+        cursor: default;
       }
     }
   }
