@@ -337,8 +337,8 @@ pub enum SyncInitial {
     Local,
     /// 双向合并：只有一端有的补到另一端，两端不同的进入冲突列表。
     Merge,
-    /// 按 git 对齐（远端同步目录是 git 工作树时的默认）：按两端 git 判断哪一端较新，本机的旧版本直接更新为远端版本，
-    /// 只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端。
+    /// 按 git 对齐（远端同步目录是 git 工作树、或同一对目录留有旧绑定的同步记录时的默认）：按两端 git 与同步记录判断哪一端较新，
+    /// 本机的旧版本直接更新为远端版本，只有本机改动的留在「待推回」，两端都改了的才进入冲突；首次对齐不改动远端。
     Git,
 }
 
@@ -792,6 +792,11 @@ pub struct SyncGitAlign {
     pub keep: u32,
     /// 两端都改了：先尝试三方自动合并，合并不了进入冲突列表（本机保留本机版本）。
     pub conflict: u32,
+    /// 以上结果中按旧绑定留存的同步记录判断的文件数。
+    pub byRecord: u32,
+    /// 用到的同步记录留存时间（旧绑定删除时，毫秒）；没有记录为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recordAt: Option<i64>,
     pub samples: SyncGitAlignSamples,
 }
 
@@ -999,6 +1004,58 @@ pub enum SyncDiffSource {
     Review,
     Conflict,
     Push,
+}
+
+/// 查冲突两端的来历（至多 30 个路径）。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncConflictOriginsRequest {
+    pub relPaths: Vec<String>,
+}
+
+/// 一个提交（远端仓库里）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncCommitRef {
+    pub commit: String,
+    /// 提交时间（毫秒）。
+    pub at: i64,
+    pub subject: String,
+}
+
+/// 远端该文件最近若干个提交版本里与本机版本最接近的一个。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncClosestVersion {
+    pub commit: SyncCommitRef,
+    /// 与本机版本相差的行数（增加与删除合计，0 为完全相同）。
+    pub changedLines: u32,
+    /// 比对过的提交版本数。
+    pub compared: u32,
+}
+
+/// 冲突两端的来历：供界面标出两端的修改时间、远端是否已提交，以及本机版本像远端哪个提交。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConflictOrigin {
+    pub relPath: String,
+    /// 本机文件的修改时间（毫秒；从远端同步来的文件即当时的落地时间）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localAt: Option<i64>,
+    /// 远端文件的修改时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteAt: Option<i64>,
+    /// 远端是 git 仓库时：远端文件已提交（已跟踪且与 `HEAD` 一致）为 `true`，有未提交改动或未跟踪为 `false`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteCommitted: Option<bool>,
+    /// 远端最近改动该文件的提交。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteCommit: Option<SyncCommitRef>,
+    /// 远端当前分支。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteBranch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closest: Option<SyncClosestVersion>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

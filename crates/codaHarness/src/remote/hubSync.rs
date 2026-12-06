@@ -1,9 +1,9 @@
 //! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、暂停与恢复、同步屏障、
 //! 熔断与冲突处理、待审、回收目录与历史回流。引擎在 `sync/` 下，此处只做参数校验与转发。
 
-use super::sync::{handoff, history, preflight, resolve, worktree, worktreeProject};
+use super::sync::{conflictOrigin, handoff, history, preflight, resolve, worktree, worktreeProject};
 use super::syncApi::{
-    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
+    SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncConflictOrigin, SyncConflictOriginsRequest, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
     SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
     SyncTrashBatch, SyncWorktreeDismissRequest, SyncWorktreeList, SyncWorktreeSwitchRequest, SyncWorktreeSwitchResult, SyncArchiveRequest, SyncArchiveResult,
     SyncWorktreeProjectRequest, SyncWorktreeProjectResult, SyncWorktreeProjectSource,
@@ -103,6 +103,11 @@ impl RemoteHub {
     pub async fn pendingWithOrigins(&self, bindingId: &str) -> Result<SyncPending, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
         Ok(resolve::pendingWithOrigins(self, &rt).await)
+    }
+
+    /// 冲突两端的来历：修改时间、远端是否已提交与最近的提交、本机版本最接近的远端提交版本。
+    pub async fn conflictOrigins(&self, bindingId: &str, request: SyncConflictOriginsRequest) -> Result<Vec<SyncConflictOrigin>, RemoteError> {
+        conflictOrigin::origins(self, &self.runtimeFor(bindingId)?, request).await
     }
 
     pub async fn syncDiff(&self, bindingId: &str, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {

@@ -254,7 +254,7 @@ impl RemoteHub {
             return Err(RemoteError::notFound("FILE_NOT_FOUND", "远端目录不存在"));
         }
         if input.initial == Some(SyncInitial::Git) && !alignable {
-            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端不能按 git 对齐（远端不是 git 工作树，或本机是另一个仓库），请选择以远端为准、以本机为准或双向合并"));
+            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端不能按 git 对齐（远端不是 git 工作树或本机是另一个仓库，且没有这对目录的同步记录），请选择以远端为准、以本机为准或双向合并"));
         }
         if result.needsChoice && input.initial.is_none() {
             return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端都有内容且存在差异，请先选择以远端为准、以本机为准或双向合并"));
@@ -356,10 +356,14 @@ impl RemoteHub {
         self.sync.store.remove(bindingId)?;
         self.sync.forget(bindingId);
         let b = rt.binding();
+        // 留存同步记录：同一对目录日后重建绑定时，首次对齐据此认出本机仍是上次从远端同步来的内容
+        if let Ok(rows) = rt.db.all() {
+            super::record::save(&self.sync.store.recordDir(), &b.hostId, &b.remotePath, &b.localDirectory, &rows);
+        }
         let _ = std::fs::remove_dir_all(&rt.dir);
         self.streams.broadcast(Event::SyncRemoved { bindingId: bindingId.to_owned() });
         if self.connections.epoch(&b.hostId).is_some() {
-            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\"\nexit 0\n");
+            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\" \"{cacheRootExpr}/sync/{bindingId}.marker\" \"{cacheRootExpr}/sync/{bindingId}.marker.new\"\nexit 0\n");
             let _ = runSh(self, &b.hostId, &script, None, Duration::from_secs(20)).await;
         }
         Ok(())

@@ -119,14 +119,18 @@ pub(crate) async fn preflightWith(hub: &RemoteHub, request: SyncPreflightRequest
                 diff.localDirty = overlap(&gitLocal::dirtyPaths(localDir), &differing);
                 diff.remoteDirty = overlap(&remoteDirtyPaths(hub, &request.hostId, &request.remotePath).await, &differing);
             }
-            // 远端是 git 工作树、两端都有内容且有差异：按 git 对齐，不再三选一（本机是不同源的 git 仓库时除外）
+            // 远端是 git 工作树（或同一对目录留有旧绑定的同步记录）、两端都有内容且有差异：按 git 对齐，不再三选一
+            // （本机是不同源的 git 仓库且没有记录时除外）
             let hasDiff = !(compared.differing.is_empty() && compared.onlyLocal.is_empty() && compared.onlyRemote.is_empty());
-            if remoteProbe.isGit && hasDiff && !r.entries.is_empty() && !l.entries.is_empty() {
+            let recordDir = hub.sync.store.recordDir();
+            let hasRecord = super::record::exists(&recordDir, &request.hostId, &request.remotePath, &request.localDirectory);
+            if (remoteProbe.isGit || hasRecord) && hasDiff && !r.entries.is_empty() && !l.entries.is_empty() {
                 if detail {
-                    gitAlign = super::gitAlign::analyze(hub, &request.hostId, &request.remotePath, localDir, &l.entries, &r.entries, &compared).await?.map(|plan| plan.summary);
+                    let syncRecord = if hasRecord { super::record::load(&recordDir, &request.hostId, &request.remotePath, &request.localDirectory) } else { None };
+                    gitAlign = super::gitAlign::analyze(hub, &request.hostId, &request.remotePath, localDir, &l.entries, &r.entries, &compared, syncRecord.as_ref()).await?.map(|plan| plan.summary);
                     alignable = gitAlign.is_some();
                 } else {
-                    alignable = super::gitAlign::alignable(hub, &request.hostId, &request.remotePath, localDir).await;
+                    alignable = super::gitAlign::alignable(hub, &request.hostId, &request.remotePath, localDir, hasRecord).await;
                 }
             }
             Some(diff)

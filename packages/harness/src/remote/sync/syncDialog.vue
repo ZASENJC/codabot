@@ -47,14 +47,15 @@
             <div class="sideCard"><span class="sideTitle">远端</span><span>{{ sideText(preflight.remote) }}</span></div>
           </div>
           <div v-if="preflight.gitAlign" class="alignBox">
-            <p class="alignTitle">按 git 对齐</p>
-            <p class="alignHint">远端是 git 仓库：本机里属于远端历史的旧版本直接更新为远端版本，只有本机改了的留在「待推回」，两端都改了的才算冲突。开启时不改动远端。</p>
+            <p class="alignTitle">{{ alignTitle }}</p>
+            <p class="alignHint">{{ alignHint }}</p>
             <ul class="alignList">
               <li v-for="item in alignRows" :key="item.key" :title="item.samples.join('\n')"><span class="alignCount">{{ item.count }}</span>{{ item.label }}</li>
             </ul>
             <ul v-if="preflight.gitAlign.samples.conflict.length" class="sampleList" aria-label="两端都改了的文件">
               <li v-for="item in preflight.gitAlign.samples.conflict" :key="item" dir="ltr">{{ item }}</li>
             </ul>
+            <p v-if="recordText" class="fieldHint">{{ recordText }}</p>
             <p v-if="followText" class="fieldHint">{{ followText }}</p>
             <p v-if="preflight.gitAlign.localAhead" class="notice" role="note">本机 git 有远端没有的提交（或两端已分叉），本机 git 不会跟随远端，这些提交改过的文件可能列为冲突。建议先把本机提交推到远端后再开启。</p>
           </div>
@@ -118,7 +119,7 @@ import { projectDirSource, projectJoin, projectRelative, remoteDirSource } from 
 import filterEditor from "./filterEditor.vue";
 import presetEditor from "./presetEditor.vue";
 import { createBinding, isNotReady, preflightSync, syncErrorText } from "./syncApi";
-import { baseName, formatBytes, pathWithin, ruleProblems, samePath } from "./syncFormat";
+import { baseName, formatBytes, formatTime, pathWithin, ruleProblems, samePath } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 const props = defineProps<{ request: SyncDialogRequest | null }>();
@@ -219,6 +220,18 @@ const alignRows = computed(() => {
     { key: "conflict", count: plan.conflict, label: "两端都改了：能合并的自动合并，其余进冲突", samples: plan.samples.conflict },
     { key: "same", count: plan.same, label: "两端已一致", samples: [] as string[] },
   ].filter(item => item.count > 0);
+});
+// 远端不是 git 仓库、只靠旧绑定的同步记录对齐时换个说法
+const alignTitle = computed(() => (preflight.value?.gitAlign?.remoteHead ? "按 git 对齐" : "按上次同步记录对齐"));
+const alignHint = computed(() =>
+  preflight.value?.gitAlign?.remoteHead
+    ? "远端是 git 仓库：本机里属于远端历史的旧版本直接更新为远端版本，只有本机改了的留在「待推回」，两端都改了的才算冲突。开启时不改动远端。"
+    : "这对目录以前同步过：本机仍是上次同步内容的直接更新为远端版本，只有本机改了的留在「待推回」，两端都改了的才算冲突。开启时不改动远端。",
+);
+const recordText = computed(() => {
+  const plan = preflight.value?.gitAlign;
+  if (!plan?.recordAt || !plan.byRecord) return "";
+  return `其中 ${plan.byRecord} 个按 ${formatTime(plan.recordAt)} 删除的旧绑定留下的同步记录判断（本机仍是当时从远端同步来的内容）。`;
 });
 const followText = computed(() => {
   const plan = preflight.value?.gitAlign;

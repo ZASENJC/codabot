@@ -295,7 +295,13 @@ pub(crate) fn catBlobs(root: &Path, oids: &[String], maxEach: u64) -> std::colle
     }
     let input: Vec<u8> = wanted.iter().flat_map(|o| format!("{o}\n").into_bytes()).collect();
     let Some(raw) = piped(root, &["cat-file", "--batch"], input) else { return out };
-    let mut rest = raw.as_slice();
+    parseCatBatch(&raw, &wanted, maxEach, &mut out);
+    out
+}
+
+/// 解析 `git cat-file --batch` 的输出（`<对象名> <类型> <大小>\n<内容>\n`，缺失为 `<名> missing\n`），按 `wanted` 的顺序。
+pub(crate) fn parseCatBatch(raw: &[u8], wanted: &[&String], maxEach: u64, out: &mut std::collections::HashMap<String, Vec<u8>>) {
+    let mut rest = raw;
     for oid in wanted {
         let Some(nl) = rest.iter().position(|b| *b == b'\n') else { break };
         let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
@@ -306,12 +312,11 @@ pub(crate) fn catBlobs(root: &Path, oids: &[String], maxEach: u64) -> std::colle
         if rest.len() < size + 1 {
             break;
         }
-        if name == oid && size as u64 <= maxEach {
-            out.insert(oid.clone(), rest[..size].to_vec());
+        if name == oid.as_str() && size as u64 <= maxEach {
+            out.insert((*oid).clone(), rest[..size].to_vec());
         }
         rest = &rest[size + 1..];
     }
-    out
 }
 
 /// 本机文件内容的 git 对象名（`git hash-object --no-filters`，不写入对象库；同步根不是仓库时也能用，按 SHA-1 计）。

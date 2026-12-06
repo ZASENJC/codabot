@@ -6,6 +6,10 @@
 //! - 两端相对本机 `HEAD` 都改了：以 `HEAD` 版本为基准先尝试三方自动合并，合并不了进入冲突。
 //! - 判断不了的（远端历史里没有、本机也说明不了）照双向合并：只在一端的补齐（本机独有的进「待推回」），内容不同的进入冲突。
 //!
+//!
+//! 同一对目录留有旧绑定的同步记录（`record.rs`）时先按记录判断，远端不是 git 工作树也能对齐：本机文件仍是上次两端一致时的内容，
+//! 本机没改过，按上面「本机是旧版本」处理；远端仍是那份内容，只有本机改了，留在「待推回」。记录说明不了的再按 git 判断。
+//!
 //! 首次对齐不改动远端：本机删掉、远端没动的已跟踪文件从远端恢复，本机的改动都留在「待推回」等主人确认。
 
 use super::super::remoteShell::shellQuote;
@@ -17,6 +21,7 @@ use super::gitLocal::{self, TreeItem};
 use super::localScan::{hashEntry, scanLocal, sha256Bytes};
 use super::model::{Entry, EntryKind};
 use super::preflight::{Compared, compareSides};
+use super::record::{self, SyncRecord};
 use super::remoteScan::{hashPaths, runSh, scanRemote};
 use super::runtime::Runtime;
 use std::collections::{HashMap, HashSet};
@@ -93,7 +98,7 @@ pub(crate) async fn remoteGit(hub: &RemoteHub, hostId: &str, root: &str, localHe
         .map(|c| format!("if git cat-file -e {c}^{{commit}} 2>/dev/null; then if git merge-base --is-ancestor {c} HEAD 2>/dev/null; then echo A; else echo N; fi; fi\n"))
         .unwrap_or_default();
     let script = format!(
-        "cd -- {} || exit 3\n[ -e .git ] || exit 0\nprintf 'G\\t%s\\t%s\\n' \"$(git rev-parse -q --verify HEAD 2>/dev/null)\" \"$(git symbolic-ref -q --short HEAD 2>/dev/null)\"\n{check}{ancestor}echo P\nxargs -0 -r git --literal-pathspecs log --format= --raw --no-abbrev --no-renames --full-history -z HEAD -- 2>/dev/null | head -c 100663296\nexit 0\n",
+        "cd -- {} || exit 3\n[ -e .git ] || {{ cat >/dev/null; exit 0; }}\nprintf 'G\\t%s\\t%s\\n' \"$(git rev-parse -q --verify HEAD 2>/dev/null)\" \"$(git symbolic-ref -q --short HEAD 2>/dev/null)\"\n{check}{ancestor}echo P\nxargs -0 -r git --literal-pathspecs log --format= --raw --no-abbrev --no-renames --full-history -z HEAD -- 2>/dev/null | head -c 100663296\nexit 0\n",
         shellQuote(root)
     );
     let stdin: Vec<u8> = paths.iter().take(historyMax).flat_map(|p| p.bytes().chain(std::iter::once(0))).collect();
@@ -150,6 +155,21 @@ pub(crate) struct Facts<'a> {
     pub remoteSha: &'a HashMap<String, String>,
     /// 本机 `HEAD` 版本的摘要（按对象名）。
     pub blobSha: &'a HashMap<String, String>,
+    /// 旧绑定留存的同步记录：路径 → 最后一次两端一致时的摘要。
+    pub record: Option<&'a HashMap<String, String>>,
+    /// 有记录的路径上本机内容的摘要。
+    pub localSha: &'a HashMap<String, String>,
+}
+
+/// 按同步记录判定；记录说明不了时为 `None`（再按 git 判定）。
+pub(crate) fn recordVerdict(f: &Facts<'_>, rel: &str) -> Option<Verdict> {
+    let sha = f.record?.get(rel)?;
+    let (l, r) = (f.local.get(rel), f.remote.get(rel));
+    l?;
+    if f.localSha.get(rel) == Some(sha) {
+        return Some(Verdict::Stale);
+    }
+    (r.is_some() && f.remoteSha.get(rel) == Some(sha)).then(|| Verdict::Keep { baseSha: sha.clone() })
 }
 
 pub(crate) fn verdict(f: &Facts<'_>, rel: &str) -> Verdict {
@@ -242,10 +262,17 @@ pub(crate) fn build(f: &Facts<'_>, compared: &Compared, localRoot: &Path, remote
     }
     for rel in compared.differing.iter().chain(&compared.onlyLocal).chain(&compared.onlyRemote) {
         let (l, r) = (f.local.get(rel), f.remote.get(rel));
-        match verdict(f, rel) {
+        let decided = match recordVerdict(f, rel) {
+            Some(v) => {
+                summary.byRecord += 1;
+                v
+            }
+            None => verdict(f, rel),
+        };
+        match decided {
             Verdict::Stale => {
                 let Some(l) = l else { continue };
-                let Some(sha) = entrySha(localRoot, rel, l, compared.localSha.get(rel)) else { continue };
+                let Some(sha) = entrySha(localRoot, rel, l, f.localSha.get(rel).or(compared.localSha.get(rel))) else { continue };
                 let mut row = rowFrom(rel, l, sha);
                 stamp(&mut row, Some(l), true);
                 stamp(&mut row, None, false);
@@ -305,7 +332,8 @@ pub(crate) fn build(f: &Facts<'_>, compared: &Compared, localRoot: &Path, remote
     AlignPlan { seeds, bases, captures, summary, follow, localHead: f.git.map(|g| g.head.clone()) }
 }
 
-/// 判定两端：远端不是 git 工作树，或本机是与远端不同源的 git 仓库时为 `None`（回到三选一）。
+/// 判定两端：既没有同步记录、远端又不是 git 工作树（或本机是与远端不同源的 git 仓库）时为 `None`（回到三选一）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn analyze(
     hub: &RemoteHub,
     hostId: &str,
@@ -314,7 +342,9 @@ pub(crate) async fn analyze(
     local: &HashMap<String, Entry>,
     remote: &HashMap<String, Entry>,
     compared: &Compared,
+    syncRecord: Option<&SyncRecord>,
 ) -> Result<Option<AlignPlan>, RemoteError> {
+    let syncRecord = syncRecord.filter(|r| !r.files.is_empty());
     let root = localRoot.to_path_buf();
     let (git, tips) = tokio::task::spawn_blocking(move || {
         let git = localGit(&root);
@@ -328,14 +358,27 @@ pub(crate) async fn analyze(
     // 只有本机有内容的路径才需要远端历史（只在远端的一律拉取）
     let mut paths: Vec<String> = compared.differing.iter().chain(&compared.onlyLocal).cloned().collect();
     paths.sort();
-    let Some(remoteFacts) = remoteGit(hub, hostId, remotePath, localHead.as_deref(), &candidates, &paths).await? else { return Ok(None) };
-    if git.is_some() && !remoteFacts.related {
+    let remoteFacts = remoteGit(hub, hostId, remotePath, localHead.as_deref(), &candidates, &paths).await?;
+    // git 判定只在远端是 git 工作树、且本机不是 git 仓库或与远端同源时可用
+    let gitUsable = remoteFacts.as_ref().is_some_and(|r| git.is_none() || r.related);
+    if !gitUsable && syncRecord.is_none() {
         return Ok(None);
     }
+    let remoteFacts = remoteFacts.filter(|_| gitUsable).unwrap_or_default();
+    let git = git.filter(|_| gitUsable);
 
     // 本机不是 git 仓库：按文件内容算对象名，与远端历史比
     let (root, list) = (localRoot.to_path_buf(), paths.clone());
-    let localOids = if git.is_none() { tokio::task::spawn_blocking(move || gitLocal::hashObjects(&root, &list)).await.unwrap_or_default() } else { HashMap::new() };
+    let localOids = if git.is_none() && gitUsable { tokio::task::spawn_blocking(move || gitLocal::hashObjects(&root, &list)).await.unwrap_or_default() } else { HashMap::new() };
+
+    // 有记录的路径：补算本机摘要（与记录比，看本机是否改过）
+    let recordFiles = syncRecord.map(|r| &r.files);
+    let mut localSha = HashMap::new();
+    if let Some(files) = recordFiles {
+        let want: Vec<(String, Entry)> = paths.iter().filter(|p| files.contains_key(*p)).filter_map(|p| local.get(p).map(|e| (p.clone(), e.clone()))).collect();
+        let (root, known) = (localRoot.to_path_buf(), compared.localSha.clone());
+        localSha = tokio::task::spawn_blocking(move || want.into_iter().filter_map(|(rel, e)| known.get(&rel).cloned().or_else(|| hashEntry(&root, &rel, &e)).map(|sha| (rel, sha))).collect()).await.unwrap_or_default();
+    }
 
     // 本机改过的已跟踪文件：读出 HEAD 版本，算摘要（与远端比）并留作合并基准
     let mut blobs = HashMap::new();
@@ -349,31 +392,42 @@ pub(crate) async fn analyze(
             blobSha.insert(oid.clone(), if isLink { sha256Bytes(format!("link:{}", String::from_utf8_lossy(content)).as_bytes()) } else { sha256Bytes(content) });
         }
     }
-    // 远端摘要：同大小的预检时已算；大小不同、但与本机 HEAD 版本同大小的补算（看远端是否仍是 HEAD 版本）
+    // 远端摘要：同大小的预检时已算；补算大小不同、但可能仍是基准版本的——与本机 HEAD 版本同大小的（看远端是否仍是 HEAD 版本），
+    // 以及有记录、本机已改过的（看远端是否仍是记录里的版本）
     let mut remoteSha = compared.remoteSha.clone();
+    for rel in &compared.differing {
+        if let Some(e) = remote.get(rel).filter(|e| e.kind == EntryKind::Link)
+            && let Some(t) = &e.linkTarget
+        {
+            remoteSha.insert(rel.clone(), sha256Bytes(format!("link:{t}").as_bytes()));
+        }
+    }
+    let remoteFile = |p: &String| !remoteSha.contains_key(p) && remote.get(p).is_some_and(|e| e.kind == EntryKind::File);
+    let mut extra: Vec<String> = Vec::new();
     if let Some(g) = &git {
-        let extra: Vec<String> = compared
-            .differing
-            .iter()
-            .filter(|p| !remoteSha.contains_key(*p) && g.changed.contains(*p) && remote.get(*p).is_some_and(|e| e.kind == EntryKind::File))
-            .filter(|p| g.tree.get(*p).and_then(|t| blobs.get(&t.oid)).is_some_and(|c| Some(c.len() as u64) == remote.get(*p).map(|e| e.size)))
-            .cloned()
-            .collect();
-        if !extra.is_empty() {
-            remoteSha.extend(hashPaths(hub, hostId, remotePath, &extra).await?);
-        }
-        for rel in &compared.differing {
-            if let Some(e) = remote.get(rel).filter(|e| e.kind == EntryKind::Link)
-                && let Some(t) = &e.linkTarget
-            {
-                remoteSha.insert(rel.clone(), sha256Bytes(format!("link:{t}").as_bytes()));
-            }
-        }
+        extra.extend(
+            compared
+                .differing
+                .iter()
+                .filter(|p| remoteFile(p) && g.changed.contains(*p))
+                .filter(|p| g.tree.get(*p).and_then(|t| blobs.get(&t.oid)).is_some_and(|c| Some(c.len() as u64) == remote.get(*p).map(|e| e.size)))
+                .cloned(),
+        );
+    }
+    if let Some(files) = recordFiles {
+        extra.extend(compared.differing.iter().filter(|p| remoteFile(p) && files.get(*p).is_some_and(|sha| localSha.get(*p) != Some(sha))).cloned());
+    }
+    extra.sort();
+    extra.dedup();
+    if !extra.is_empty() {
+        remoteSha.extend(hashPaths(hub, hostId, remotePath, &extra).await?);
     }
     let follow = git.as_ref().is_some_and(|g| remoteFacts.localHeadAncestor == Some(true) && remoteFacts.head.as_ref().is_some_and(|h| h.commit != g.head.commit));
     let localAhead = git.is_some() && remoteFacts.localHeadAncestor != Some(true);
-    let facts = Facts { local, remote, git: git.as_ref(), history: &remoteFacts.history, localOids: &localOids, remoteSha: &remoteSha, blobSha: &blobSha };
-    Ok(Some(build(&facts, compared, localRoot, remoteFacts.head.clone(), follow, localAhead, &blobs)))
+    let facts = Facts { local, remote, git: git.as_ref(), history: &remoteFacts.history, localOids: &localOids, remoteSha: &remoteSha, blobSha: &blobSha, record: recordFiles, localSha: &localSha };
+    let mut plan = build(&facts, compared, localRoot, remoteFacts.head.clone(), follow, localAhead, &blobs);
+    plan.summary.recordAt = syncRecord.map(|r| r.savedAt);
+    Ok(Some(plan))
 }
 
 /// 去重并保持顺序。
@@ -382,8 +436,11 @@ fn uniqueCommits(list: impl Iterator<Item = String>) -> Vec<String> {
     list.filter(|c| seen.insert(c.clone())).collect()
 }
 
-/// 两端是否能按 git 对齐（不查历史）：远端是 git 工作树，本机不是 git 仓库或与远端同源。
-pub(crate) async fn alignable(hub: &RemoteHub, hostId: &str, remotePath: &str, localRoot: &Path) -> bool {
+/// 两端是否能按 git 对齐（不查历史）：留有同一对目录的同步记录，或远端是 git 工作树、本机不是 git 仓库或与远端同源。
+pub(crate) async fn alignable(hub: &RemoteHub, hostId: &str, remotePath: &str, localRoot: &Path, hasRecord: bool) -> bool {
+    if hasRecord {
+        return true;
+    }
     let root = localRoot.to_path_buf();
     let (head, tips) = tokio::task::spawn_blocking(move || {
         let head = gitLocal::localHead(&root).filter(|_| gitLocal::worktreeRoot(&root) == Some(true));
@@ -412,7 +469,9 @@ pub(crate) async fn seedInitial(hub: &RemoteHub, rt: &Arc<Runtime>) -> Result<Op
     let remote: HashMap<String, Entry> = scan.entries.iter().filter(|(rel, _)| keep(rel)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let local: HashMap<String, Entry> = localScan.entries.iter().filter(|(rel, _)| keep(rel)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let compared = compareSides(hub, &b.hostId, &b.remotePath, &remote, &local, &root).await?;
-    let Some(plan) = analyze(hub, &b.hostId, &b.remotePath, &root, &local, &remote, &compared).await? else { return Ok(None) };
+    let recordDir = hub.sync.store.recordDir();
+    let syncRecord = record::load(&recordDir, &b.hostId, &b.remotePath, &b.localDirectory);
+    let Some(plan) = analyze(hub, &b.hostId, &b.remotePath, &root, &local, &remote, &compared, syncRecord.as_ref()).await? else { return Ok(None) };
     let (dir, root2, bases, captures) = (rt.dir.clone(), root.clone(), plan.bases.clone(), plan.captures.clone());
     tokio::task::spawn_blocking(move || {
         let store = BaseStore::new(&dir);
@@ -426,5 +485,7 @@ pub(crate) async fn seedInitial(hub: &RemoteHub, rt: &Arc<Runtime>) -> Result<Op
     .await
     .map_err(|_| RemoteError::new(500, None, "留存基准内容异常"))?;
     rt.db.putMany(&plan.seeds)?;
+    // 记录已化为新绑定的基准记录
+    record::discard(&recordDir, &b.hostId, &b.remotePath, &b.localDirectory);
     Ok(Some(plan))
 }

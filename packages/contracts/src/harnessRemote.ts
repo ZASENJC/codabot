@@ -950,6 +950,10 @@ export interface HarnessSyncGitAlign {
   keep: number;
   /** 两端都改了：先尝试三方自动合并，合并不了进入冲突列表。 */
   conflict: number;
+  /** 以上结果中按旧绑定留存的同步记录判断的文件数。 */
+  byRecord: number;
+  /** 用到的同步记录留存时间（旧绑定删除时，毫秒）。 */
+  recordAt?: number;
   /** 各类样本路径（每类最多 6 条）。 */
   samples: { pull: string[]; delete: string[]; keep: string[]; conflict: string[] };
 }
@@ -1022,6 +1026,33 @@ export interface HarnessSyncResolveConflictRequest {
 export interface HarnessSyncApproveRequest {
   relPaths?: string[];
   all?: boolean;
+}
+
+export interface HarnessSyncConflictOriginsRequest {
+  /** 至多 30 个冲突路径。 */
+  relPaths: string[];
+}
+
+export interface HarnessSyncCommitRef {
+  commit: string;
+  /** 提交时间（毫秒）。 */
+  at: number;
+  subject: string;
+}
+
+/** 冲突两端的来历：两端修改时间、远端是否已提交与最近的提交、本机版本最接近的远端提交版本。 */
+export interface HarnessSyncConflictOrigin {
+  relPath: string;
+  /** 本机文件修改时间（从远端同步来的文件即当时的落地时间）。 */
+  localAt?: number;
+  remoteAt?: number;
+  /** 远端是 git 仓库时：已提交（已跟踪且与 HEAD 一致）为 true。 */
+  remoteCommitted?: boolean;
+  /** 远端最近改动该文件的提交。 */
+  remoteCommit?: HarnessSyncCommitRef;
+  remoteBranch?: string;
+  /** 远端该文件最近若干个提交版本里与本机版本最接近的；changedLines 为 0 表示完全相同。 */
+  closest?: { commit: HarnessSyncCommitRef; changedLines: number; compared: number };
 }
 
 export interface HarnessSyncDiffRequest {
