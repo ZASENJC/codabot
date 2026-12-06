@@ -109,7 +109,7 @@ fn localMain(b: &SyncBinding) -> Result<LocalMain, RemoteError> {
 }
 
 fn partial(remotePath: &str, why: impl std::fmt::Display) -> RemoteError {
-    RemoteError::new(502, Some("WORKTREE_PARTIAL"), format!("远端工作树已就绪（{remotePath}），但{why}。可在工作树菜单里对它选「在新工程中打开」重试"))
+    RemoteError::new(502, Some("WORKTREE_PARTIAL"), format!("远端工作树已就绪（{remotePath}），但{why}。可在工作树菜单里对它选「开成新工程」重试"))
 }
 
 /// 远端新建工作树的结果。
@@ -215,7 +215,7 @@ pub(crate) async fn create(hub: &Arc<RemoteHub>, src: &Arc<Runtime>, request: Sy
             return Err(bad("主工作树就是主工程，请直接打开它"));
         }
         if current.as_ref().is_some_and(|c| c.path == entry.path) {
-            return Err(bad("这是当前工程正在同步的工作树"));
+            return Err(bad("这是左侧工程正在同步的工作树"));
         }
         if let Some(other) = hub.sync.store.all().into_iter().find(|o| o.hostId == b.hostId && o.remotePath.trim_end_matches('/') == entry.path) {
             return Err(RemoteError::conflict("WORKTREE_BOUND", format!("这个工作树已在工程「{}」中打开", other.localDirectory)));

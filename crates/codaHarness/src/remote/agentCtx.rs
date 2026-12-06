@@ -28,6 +28,9 @@ struct CtxState {
     /// 已交给 Harness 的会话记录位置（文件，偏移）：下一次等待从这里接着读，不漏掉两次调用之间写入的回复。
     delivered: Option<(String, u64)>,
     lastLocate: Option<Instant>,
+    /// 正在读会话记录里的工作目录；`workAgain`：读的过程中又有请求，读完再读一次。
+    workReading: bool,
+    workAgain: bool,
     rows: VecDeque<(u64, Vec<u64>)>,
     /// 适配器是由进程探测从 `generic` 切换来的。
     manual: bool,
@@ -107,6 +110,27 @@ impl AgentCtx {
         }
         st.lastLocate = Some(Instant::now());
         true
+    }
+
+    /// 请求读工作目录：已有读取在进行时只记下「读完再读一次」并返回 `false`（状态来回跳时请求合并，不并发读远端文件）。
+    pub(crate) fn beginWorkRead(&self) -> bool {
+        let mut st = self.state.lock();
+        if st.workReading {
+            st.workAgain = true;
+            return false;
+        }
+        st.workReading = true;
+        true
+    }
+
+    /// 一次读取结束：期间又有请求时返回 `true`，由调用方接着再读一次。
+    pub(crate) fn endWorkRead(&self) -> bool {
+        let mut st = self.state.lock();
+        if std::mem::take(&mut st.workAgain) {
+            return true;
+        }
+        st.workReading = false;
+        false
     }
 
     /// 适配器刚切换（或终端刚创建）：重新计时「启动中」。

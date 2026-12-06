@@ -17,7 +17,7 @@ const detail = ref<{ bindingId: string; tab: DetailTab } | null>(null);
 const settingsId = ref("");
 // 项目切换器请求「连接该主机」：远程面板挂载后消费。
 const pendingConnectHostId = ref("");
-// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的切换或「在新工程中打开」确认；`create` 进入新建表单）：状态条上的菜单消费。
+// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的「改为同步它」或「开成新工程」确认；`create` 进入新建表单）：状态条上的菜单消费。
 export type WorktreePickAction = "switch" | "project" | "create";
 const worktreePick = ref<{ bindingId: string; path: string; action: WorktreePickAction } | null>(null);
 // 新建工作树工程后请求在该主机新开终端（起始目录随当前工程的绑定）：远程面板消费。
@@ -89,7 +89,7 @@ const worktreeProjects = computed(() => {
   return out;
 });
 
-/** 同一主机上已开成工程的远端目录（用于工作树菜单的「打开工程」）。 */
+/** 同一主机上已开成工程的远端目录（用于工作树菜单的「切到工程」）。 */
 function boundAt(hostId: string, remotePath: string) {
   return list.value.find(item => item.binding.hostId === hostId && samePath(item.binding.remotePath, remotePath));
 }

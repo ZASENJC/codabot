@@ -1,5 +1,21 @@
 <template>
   <div v-if="hasAny" class="syncAlerts">
+    <!-- 正在看的终端不在左侧工程同步的工作树里：说清两边各在哪，给出跟过去的办法（不自动改文件） -->
+    <div v-if="away" class="alertCard info" role="status">
+      <p class="alertText">当前终端在 {{ away.label }}，左侧工程 {{ projectName }} 同步的是 {{ syncedName }}</p>
+      <p v-if="!away.own" class="alertMeta">
+        <template v-if="!away.worktree.main">「开成新工程」在本机另建同一分支的文件夹，与 {{ projectName }} 互不影响；</template>「让 {{ projectName }} 改为同步它」会换掉 {{ projectName }} 的本机文件。
+      </p>
+      <div class="alertActions">
+        <button v-if="away.own" type="button" class="chip primary" :title="away.own.binding.localDirectory" @click="enterOwn">切到工程 {{ baseName(away.own.binding.localDirectory) }}</button>
+        <template v-else>
+          <button v-if="!away.worktree.main" type="button" class="chip primary" @click="store.pickWorktree(id, away.worktree.path, 'project')">开成新工程…</button>
+          <button type="button" class="chip" @click="store.pickWorktree(id, away.worktree.path, 'switch')">让 {{ projectName }} 改为同步它…</button>
+        </template>
+        <button type="button" class="chip" @click="dismissAway">不再提示</button>
+      </div>
+    </div>
+
     <div v-if="status.state === 'error' || status.error" class="alertCard danger" role="alert">
       <p class="alertText">同步出错{{ status.error ? `：${status.error}` : "" }}</p>
     </div>
@@ -61,11 +77,11 @@
 
     <div v-if="newWorktrees.length" class="alertCard info" role="status">
       <p class="alertText">远端新建了工作树 {{ newWorktrees.map(worktreeName).join("、") }}</p>
-      <p class="alertMeta">可以在新工程中打开（本机建同一分支的工作树，各自同步与会话），或把本工程切换过去。</p>
+      <p class="alertMeta">可以开成左侧的新工程（本机建同一分支的文件夹，各自同步与会话），或让左侧工程 {{ projectName }} 改为同步它。</p>
       <div class="alertActions">
         <template v-if="newWorktrees.length === 1">
-          <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">在新工程中打开…</button>
-          <button type="button" class="chip" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'switch')">切换过去…</button>
+          <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">开成新工程…</button>
+          <button type="button" class="chip" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'switch')">让 {{ projectName }} 改为同步它…</button>
         </template>
         <button v-else type="button" class="chip primary" @click="store.pickWorktree(id)">选择工作树…</button>
         <button type="button" class="chip" :disabled="Boolean(worktreeBusy)" @click="dismiss(id, newWorktrees.map(item => item.path))">忽略</button>
@@ -106,8 +122,11 @@ import type { HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from
 import { useHost } from "../../host";
 import { handoff, pullHistory, resolvePause } from "./syncApi";
 import { useSyncAction } from "./syncActions";
-import { formatBytes, formatDuration, worktreeName } from "./syncFormat";
+import { useRemoteSession } from "../remoteSession";
+import { useTerminalTrees } from "../terminalTree";
+import { baseName, formatBytes, formatDuration, pathWithin, samePath, worktreeName } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
+import { useWorktreeProject } from "./worktreeProject";
 import { useWorktreeSwitch } from "./worktreeSwitch";
 
 const props = defineProps<{ status: HarnessSyncStatus }>();
@@ -115,6 +134,9 @@ const { toast } = useHost();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
 const { busy: worktreeBusy, dismiss } = useWorktreeSwitch();
+const { enter } = useWorktreeProject();
+const session = useRemoteSession();
+const trees = useTerminalTrees();
 
 const id = computed(() => props.status.binding.bindingId);
 const build = computed(() => store.buildProgress.value[id.value]);
@@ -128,10 +150,43 @@ const excludeRule = ref("");
 // 已在别的工程中打开的工作树不再提示
 const newWorktrees = computed(() => props.status.worktrees.filter(item => item.isNew && !item.prunable && !store.boundAt(props.status.binding.hostId, item.path)));
 
+// 左侧工程的名字：本机一侧就是工程本身（或其子目录）时用工程目录名，否则用本机文件夹名。
+const projectName = computed(() => {
+  const workspace = store.workspaceDirectory.value;
+  return baseName(workspace && pathWithin(props.status.binding.localDirectory, workspace) ? workspace : props.status.binding.localDirectory);
+});
+const syncedName = computed(() => {
+  const current = props.status.worktrees.find(item => item.current);
+  return current ? worktreeName(current) : props.status.remoteHead?.branch ?? baseName(props.status.binding.remotePath);
+});
+
+// 正在看的终端所在的工作树与本绑定同步的不同（只看同一仓库里列得出的工作树；在家目录等别处的不提示）。
+// 「不再提示」按终端与工作树记，终端换到别的工作树时重新提示。
+const dismissedAway = ref(new Set<string>());
+const away = computed(() => {
+  const terminal = session.activeTerminal.value;
+  if (!terminal || terminal.hostId !== props.status.binding.hostId) return undefined;
+  const tree = trees.treeOf(terminal);
+  const worktree = tree?.worktree;
+  if (!tree || !worktree || trees.inSynced(tree, props.status) || !props.status.worktrees.some(item => samePath(item.path, worktree.path))) return undefined;
+  const key = `${terminal.terminalId}|${worktree.path}`;
+  if (dismissedAway.value.has(key)) return undefined;
+  return { key, label: tree.label, worktree, own: trees.projectOf(props.status.binding.hostId, worktree, props.status) };
+});
+
+function dismissAway() {
+  if (away.value) dismissedAway.value = new Set([...dismissedAway.value, away.value.key]);
+}
+
+async function enterOwn() {
+  const own = away.value?.own;
+  if (own) await enter(own.binding.localDirectory, own.binding.hostId);
+}
+
 const hasAny = computed(() => {
   const status = props.status;
   const pausedCard = status.pause && status.pause.kind !== "user";
-  return Boolean(status.state === "error" || status.error || pausedCard || newWorktrees.value.length || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
+  return Boolean(away.value || status.state === "error" || status.error || pausedCard || newWorktrees.value.length || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
 });
 
 function burstText(burst: HarnessSyncBurst) {

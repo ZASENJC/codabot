@@ -118,32 +118,35 @@
 
     <template v-else>
       <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
-      <!-- 会话横条：本侧边栏已打开的终端在前，远端后台的受管会话在后（点一下即接入），最右侧新建 -->
+      <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
       <div class="sessionStrip">
-        <div class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
+        <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
           <div
-            v-for="item in session.hostTerminals.value"
+            v-for="item in orderedTerminals"
             :key="item.terminalId"
             class="tabItem"
-            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness' }">
+            :data-order-key="orderKey(item)"
+            :data-terminal-id="item.terminalId"
+            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]) }"
+            :style="draggingKey === orderKey(item) ? { transform: `translateX(${tabDrag?.dx ?? 0}px)` } : undefined"
+            @pointerdown="onTabPointerDown(item, $event)">
             <button
               type="button"
               role="tab"
               class="tabMain"
               :aria-selected="item.terminalId === session.activeTerminalId.value"
-              :title="item.title"
-              @click="session.activeTerminalId.value = item.terminalId">
+              :title="tabTitle(item)"
+              @click="onTabClick(item)">
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
-              <span v-if="treeOf(item)" class="tabState tree" :title="treeTitle(item)">
-                <icon-git-branch :size="11" aria-hidden="true" />{{ treeOf(item)!.label }}
+              <span v-if="treeTags[item.terminalId]" class="tabState tree" :class="{ away: treeTags[item.terminalId]!.away }">
+                <icon-git-branch :size="11" aria-hidden="true" /><span class="treeLabel">{{ treeTags[item.terminalId]!.short }}</span>
               </span>
               <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
               <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
               <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
               <span v-if="item.status === 'ended'" class="tabState">已结束</span>
               <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
-              <span v-else-if="item.persistence === 'tmux'" class="tabState" title="持久会话（tmux）">持久</span>
             </button>
             <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
               <icon-x :size="12" aria-hidden="true" />
@@ -246,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconArrowsTransferDown, IconFileImport, IconGitBranch, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
@@ -270,8 +273,9 @@ import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
 import { resumeBinding } from "./sync/syncApi";
-import { samePath } from "./sync/syncFormat";
-import { useWorktreeGroups } from "./sync/worktreeGroups";
+import { normalizePath, samePath } from "./sync/syncFormat";
+import { orderKey, saveOrder, sortTerminals } from "./terminalOrder";
+import { setManagedSessions, useTerminalTrees } from "./terminalTree";
 import terminalView from "./terminalView.vue";
 
 const { toast, remote, components: { actionButton, popoverPanel, selectBox, selectOption } } = useHost();
@@ -405,6 +409,80 @@ function startNew(launch: HarnessRemoteLaunch) {
   opener.openNew(launch);
 }
 
+// 已打开的终端按拖动排过的顺序显示（没排过的按打开先后）。
+const orderedTerminals = computed(() => sortTerminals(hostId.value, session.hostTerminals.value));
+
+// ---- 拖动标签排序 ----
+// 只响应鼠标与触控笔的主键（触屏上横条照常左右滑动），从 × 上按下不算；移动超过阈值才进入拖动，之前仍是普通点击。
+// 被拖的标签跟着指针平移，指针越过其他标签的中线就换位并立即记住顺序。
+// 拖动结束的时刻：松手时浏览器还会在标签上补发一次点击，据此忽略。
+let dragEndedAt = Number.NEGATIVE_INFINITY;
+type TabDrag = { key: string; pointerId: number; startX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
+const tabListRef = ref<HTMLElement>();
+const tabDrag = ref<TabDrag | null>(null);
+const draggingKey = computed(() => (tabDrag.value?.moved ? tabDrag.value.key : ""));
+const dragThreshold = 4;
+const edgeScroll = { zone: 24, step: 12 };
+
+// 标签在横条可视区里的左缘（扣掉横条滚动），拖动中横条自动滚动时据此保持标签贴着指针。
+function visualLeft(el: HTMLElement) {
+  return el.offsetLeft - (tabListRef.value?.scrollLeft ?? 0);
+}
+
+function onTabPointerDown(item: HarnessRemoteTerminal, event: PointerEvent) {
+  if (event.button !== 0 || event.pointerType === "touch" || (event.target as HTMLElement).closest(".tabClose")) return;
+  const el = event.currentTarget as HTMLElement;
+  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
+  window.addEventListener("pointermove", onTabDragMove);
+  window.addEventListener("pointerup", endTabDrag);
+  window.addEventListener("pointercancel", endTabDrag);
+}
+
+function onTabDragMove(event: PointerEvent) {
+  const state = tabDrag.value;
+  if (!state || event.pointerId !== state.pointerId) return;
+  if (!state.moved) {
+    if (Math.abs(event.clientX - state.startX) < dragThreshold) return;
+    state.moved = true;
+    closeMenu.value = null;
+  }
+  event.preventDefault();
+  scrollNearEdge(event.clientX);
+  moveDraggedTo(state, event.clientX);
+  state.dx = event.clientX - state.startX - (visualLeft(state.el) - state.originLeft);
+}
+
+function scrollNearEdge(x: number) {
+  const list = tabListRef.value;
+  if (!list || list.scrollWidth <= list.clientWidth) return;
+  const rect = list.getBoundingClientRect();
+  if (x < rect.left + edgeScroll.zone) list.scrollLeft -= edgeScroll.step;
+  else if (x > rect.right - edgeScroll.zone) list.scrollLeft += edgeScroll.step;
+}
+
+// 目标位置 = 中线在指针左侧的其他已打开标签个数。
+function moveDraggedTo(state: TabDrag, x: number) {
+  const keys = orderedTerminals.value.map(orderKey);
+  const from = keys.indexOf(state.key);
+  if (from < 0) return;
+  const others = [...(tabListRef.value?.querySelectorAll<HTMLElement>(".tabItem[data-order-key]") ?? [])].filter(el => el.dataset.orderKey !== state.key);
+  const to = others.filter(el => { const rect = el.getBoundingClientRect(); return x > rect.left + rect.width / 2; }).length;
+  if (to === from) return;
+  const next = keys.filter(key => key !== state.key);
+  next.splice(to, 0, state.key);
+  saveOrder(hostId.value, next);
+}
+
+function endTabDrag(event: PointerEvent) {
+  const state = tabDrag.value;
+  if (state && event.pointerId !== state.pointerId) return;
+  if (state?.moved) dragEndedAt = performance.now();
+  tabDrag.value = null;
+  window.removeEventListener("pointermove", onTabDragMove);
+  window.removeEventListener("pointerup", endTabDrag);
+  window.removeEventListener("pointercancel", endTabDrag);
+}
+
 const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
 // 后台会话：远端仍在运行、但没有在本侧边栏打开的受管会话，最近活动的在前。
 const backgroundSessions = computed(() => {
@@ -416,14 +494,87 @@ const emptyTerminalText = computed(() => {
   return backgroundSessions.value.length ? "点击上方的后台会话接入，或新建终端" : "该主机还没有终端";
 });
 
-// 终端所在的工作树工程（设计 §3.4）：只标经 Harness 开成工程的工作树。
-const worktreeGroups = useWorktreeGroups();
-const treeOf = (item: HarnessRemoteTerminal) => worktreeGroups.terminalTree(item, managedSessions.value);
+// 终端实际所在的远端工作树（设计 §3.4）：各终端可能各在一个工作树里，标签上标出分支，点标签时左侧工程跟过去。
+const trees = useTerminalTrees();
+watch(managedSessions, sessions => setManagedSessions(hostId.value, sessions), { immediate: true });
+// 当前工程在这台主机上同步的绑定（同步状态条显示的那一个）
+const syncedStatus = computed(() => syncStore.pickForHost(hostId.value, session.hosts.value.find(item => item.hostId === hostId.value)?.defaultRemoteDir));
+const terminalTrees = computed(() => Object.fromEntries(session.hostTerminals.value.map(item => [item.terminalId, trees.treeOf(item)])));
 
-function treeTitle(item: HarnessRemoteTerminal) {
-  const tree = treeOf(item);
-  return tree ? `工作树 ${tree.label}\n远端 ${tree.remotePath}\n本机工程 ${tree.localDirectory}` : "";
+// 标签上的分支：终端分在不同工作树里、或终端不在当前工程同步的工作树里时才标（都在同一处时不占地方）；
+// 只标对得上工作树或 Agent 报了分支的终端，普通 shell 在家目录之类的不标。
+const treeTags = computed(() => {
+  const synced = syncedStatus.value;
+  const tagged = session.hostTerminals.value.flatMap(item => {
+    const tree = terminalTrees.value[item.terminalId];
+    return tree && (tree.worktree || item.workBranch) ? [{ item, tree }] : [];
+  });
+  const places = new Set(tagged.map(({ tree }) => normalizePath(tree.worktree?.path ?? tree.dir)));
+  const out: Record<string, { label: string; short: string; away: boolean }> = {};
+  for (const { item, tree } of tagged) {
+    const away = Boolean(synced && !trees.inSynced(tree, synced));
+    // 标签上只写分支名最后一段（`plan/foo` 写 `foo`），完整分支在悬停提示里
+    if (places.size > 1 || away) out[item.terminalId] = { label: tree.label, short: tree.label.split("/").filter(Boolean).pop() ?? tree.label, away };
+  }
+  return out;
+});
+
+function tabTitle(item: HarnessRemoteTerminal) {
+  const tree = terminalTrees.value[item.terminalId];
+  if (!tree) return item.title;
+  const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
+  const synced = syncedStatus.value;
+  if (synced && tree.worktree && !trees.inSynced(tree, synced)) {
+    const own = trees.projectOf(hostId.value, tree.worktree, synced);
+    lines.push(own ? `点击切到它的工程 ${baseName(own.binding.localDirectory)}` : `不是左侧工程 ${baseName(synced.binding.localDirectory)} 同步的工作树`);
+  }
+  return lines.join("\n");
 }
+
+// 点标签：切到该终端；它所在的工作树已开成工程、而左侧不是那个工程时，左侧工程跟过去（只切换工程，不改任何文件）。
+// 还没开成工程的不自动做什么，由同步状态条提示「开成工程」或「改为同步它」。拖动排序结束时的那次点击不算。
+async function onTabClick(item: HarnessRemoteTerminal) {
+  if (performance.now() - dragEndedAt < 300) return;
+  session.activeTerminalId.value = item.terminalId;
+  const tree = terminalTrees.value[item.terminalId];
+  const synced = syncedStatus.value;
+  if (!tree?.worktree || (synced && trees.inSynced(tree, synced))) return;
+  const own = trees.projectOf(hostId.value, tree.worktree, synced);
+  if (own && !samePath(own.binding.localDirectory, syncStore.workspaceDirectory.value)) await syncStore.hooks.openWorkspace?.(own.binding.localDirectory);
+}
+
+// 正在看的标签被横条遮住时（如随左侧工程自动换过去）只横向滚动横条本身，露出即可；已完整可见时不滚，免得收起刚打开的浮层。
+watch(
+  () => session.activeTerminalId.value,
+  id => {
+    void nextTick(() => {
+      const list = tabListRef.value;
+      const el = id ? list?.querySelector<HTMLElement>(`.tabItem[data-terminal-id="${id}"]`) : null;
+      if (!list || !el) return;
+      const view = list.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      if (rect.left < view.left) list.scrollLeft -= view.left - rect.left;
+      else if (rect.right > view.right) list.scrollLeft += Math.min(rect.right - view.right, rect.left - view.left);
+    });
+  },
+);
+
+// 反方向：左侧换了工程而正在看的终端不在它同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
+watch(
+  () => syncStore.workspaceDirectory.value,
+  () => {
+    const synced = syncedStatus.value;
+    if (!synced) return;
+    const inside = (item: HarnessRemoteTerminal) => {
+      const tree = terminalTrees.value[item.terminalId];
+      return Boolean(tree && trees.inSynced(tree, synced));
+    };
+    const active = session.activeTerminal.value;
+    if (active && active.hostId === hostId.value && inside(active)) return;
+    const next = orderedTerminals.value.find(item => item.openedBy !== "harness" && inside(item));
+    if (next) session.activeTerminalId.value = next.terminalId;
+  },
+);
 
 // 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
 watch(
@@ -566,6 +717,9 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", closeMenuOnEscape);
   window.removeEventListener("resize", dismissCloseMenu);
   window.removeEventListener("focus", refreshOnFocus);
+  window.removeEventListener("pointermove", onTabDragMove);
+  window.removeEventListener("pointerup", endTabDrag);
+  window.removeEventListener("pointercancel", endTabDrag);
   stopFileDrop?.();
 });
 </script>
@@ -814,6 +968,27 @@ onBeforeUnmount(() => {
     border-radius: var(--uiRadiusSm);
     color: var(--uiTextSecondary);
 
+    // 带分支的标签放宽一些；挤不下时先缩标题，分支至少留几个字
+    &.withTree {
+      max-width: 224px;
+    }
+    -webkit-user-select: none;
+    user-select: none;
+    // 松手时从指针位置滑回槽位；拖动中不加过渡，紧跟指针。
+    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.dragging {
+      position: relative;
+      z-index: 1;
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+      transition: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+
     &:hover {
       background: var(--uiFillSubtle);
     }
@@ -887,6 +1062,7 @@ onBeforeUnmount(() => {
 
     .tabTitle {
       overflow: hidden;
+      min-width: 28px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -906,16 +1082,28 @@ onBeforeUnmount(() => {
         color: var(--uiBrandText);
       }
 
+      // 所在工作树的分支：在左侧工程同步的工作树里的用次要字色，在别处的（away）再淡一级
       &.tree {
         display: inline-flex;
-        overflow: hidden;
         align-items: center;
         gap: 2px;
-        max-width: 120px;
         color: var(--uiTextSecondary);
         font-family: var(--uiFontMono);
-        text-overflow: ellipsis;
         white-space: nowrap;
+
+        &.away {
+          color: var(--uiTextTertiary);
+        }
+
+        .treeLabel {
+          overflow: hidden;
+          max-width: 80px;
+          text-overflow: ellipsis;
+        }
+
+        svg {
+          flex-shrink: 0;
+        }
       }
     }
 
