@@ -1,6 +1,6 @@
 # Coda Harness 远程工具包开放设计（T0–T4）
 
-> 状态：**T1–T4 已在立项分支 `plan/harnessRemoteToolkit` 本地提交，待实机验收与维护者确认合入 `dev`**（2026-12-06）。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。开发服务器上只做了编译、clippy、类型检查与路由登记校验，端到端行为全部列在 §11 待实机验证。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
+> 状态：**T1–T4 已合入 `dev`（2026-12-06），待 §11 实机验收**；界面入口（外部授权卡、「外部 Agent 授权」、agy 注入开关）仍在远程预览开关 `codaHarnessRemotePreview` 之后。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。立项分支已删除。开发服务器上只做了编译、clippy、类型检查与路由登记校验，端到端行为全部列在 §11 待实机验证。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
 
 ## 1. 目标与已定决策
 
@@ -215,7 +215,7 @@
 - T1：`crates/codaRuntime/readme.md`（工具数）、`crates/codaHarness/readme.md`、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2（指向本文 §2）、`docs/productFamily.md` 4.4 与 7.11 的工具数。
 - T2：[`harnessAcpDesign.md`](./harnessAcpDesign.md)（`A-D11` 取代 `A-D9`、§5.2）、`packages/contracts/readme.md`、`packages/harness/readme.md`、`docs/projectMap.md` 路由计数。
 - T3：`AGENTS.md`「工具化与 MCP」例外改写、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) `H-D12` 与 §8.1、§9、`crates/codaRuntime/readme.md` MCP 一节。
-- T4：本文状态与 §11 验收清单，`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 进度；合入 `dev` 后再把状态改为已合入。
+- T4：本文状态与 §11 验收清单，`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 进度（已随合入改为已合入）。
 
 ---
 
