@@ -12,6 +12,8 @@ const namePrefix: &str = "coda-";
 const minVersion: (u32, u32) = (3, 0);
 /// 真彩色经 `terminal-features` 声明需要 tmux 3.2+；更旧的版本用 `terminal-overrides` 的 `Tc`。
 const featuresVersion: (u32, u32) = (3, 2);
+/// `allow-passthrough` 从 tmux 3.3 起才有（更早的版本无条件透传）。
+const passthroughVersion: (u32, u32) = (3, 3);
 /// 历史取回的最大行数。
 pub(crate) const historyLines: u32 = 50_000;
 
@@ -115,6 +117,10 @@ fn serverSetup(target: TmuxTarget) -> Vec<Vec<String>> {
         commands.push(cmd(&["set", "-s", "terminal-features[100]", "xterm*:RGB"]));
     } else {
         commands.push(cmd(&["set", "-s", "terminal-overrides[100]", "xterm*:Tc"]));
+    }
+    // 远端程序要打开网址时由 `BROWSER` 转交脚本经透传写给本机终端（设计 §4.5）；透传内容同样经过 `PtyHub` 与前端的转义过滤。
+    if target.version >= passthroughVersion {
+        commands.push(cmd(&["set", "-g", "allow-passthrough", "on"]));
     }
     commands.extend([
         cmd(&["set", "-g", "history-limit", "50000"]),

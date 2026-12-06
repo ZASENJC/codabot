@@ -53,7 +53,15 @@
         <p v-if="truncated" class="panelNotice">仅显示前 {{ harnessRemoteFileListMax }} 项，请进入子目录或用路径栏缩小范围</p>
       </div>
 
-      <filePreview v-if="previewVisible" :path="previewPath" :data="previewData" :loading="previewLoading" :error="previewError" @close="previewHidden = true" />
+      <filePreview
+        v-if="previewVisible"
+        :hostId="hostId ?? ''"
+        :path="previewPath"
+        :data="previewData"
+        :loading="previewLoading"
+        :error="previewError"
+        @close="previewHidden = true"
+        @open="(path, kind) => hostId && requestFileReveal({ hostId, path, kind })" />
 
       <ul v-if="transfers.items.value.length" class="transferList" aria-label="传输进度">
         <li v-for="item in transfers.items.value" :key="item.opId" class="transferItem" :data-status="item.status">
@@ -124,7 +132,7 @@ import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
 import { useFileTransfers } from "./fileTransfers";
 import { deleteRemoteFiles, listRemoteFiles, makeRemoteDir, previewRemoteFile } from "./filesApi";
-import { fileRevealRequest, takeFileReveal, type FileRevealRequest } from "./fileReveal";
+import { fileRevealRequest, requestFileReveal, takeFileReveal, type FileRevealRequest } from "./fileReveal";
 import { joinRemote, pathCrumbs } from "./filesFormat";
 import fileRows from "./fileRows.vue";
 import filePreview from "./filePreview.vue";
