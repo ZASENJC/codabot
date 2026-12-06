@@ -106,7 +106,7 @@ export interface HarnessRemoteImportChange {
 /** `POST /hosts/import`：`{}` 返回预览；`{ aliases, updates }` 导入所选新条目、按配置更新所选已有主机，再返回最新预览。 */
 export interface HarnessRemoteImportPreview {
   entries: HarnessRemoteImportEntry[];
-  /** 未支持的指令或块（如 `Match`、无法解析的 `Include`），逐条列出供用户知悉。 */
+  /** 未支持的块与指令（如 `Match`、无法读取的文件、`HostKeyAlias`），供用户知悉：块与读取问题逐条列出，指令按名字汇总为一行并附出现位置；Harness 已有等效内置行为的指令（保活、`IdentitiesOnly` 等）不列。 */
   unsupported: string[];
   /** 本次导入或更新未成功的条目及原因。 */
   failures?: string[];

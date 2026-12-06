@@ -54,12 +54,17 @@
             </li>
           </ul>
         </template>
-        <section v-if="importer.preview.value.unsupported.length" class="note warning" aria-label="未支持的配置">
-          <span class="noteTitle"><icon-alert-triangle :size="14" aria-hidden="true" />以下配置暂不支持，已忽略</span>
+        <!-- 只是知会，默认收起，避免挤占主机列表。 -->
+        <details v-if="unsupported.length" class="note warning">
+          <summary class="noteTitle">
+            <icon-alert-triangle :size="14" aria-hidden="true" />
+            <span class="noteText">{{ unsupported.length }} 项配置暂不支持，已忽略</span>
+            <icon-chevron-down class="noteChevron" :size="14" aria-hidden="true" />
+          </summary>
           <ul>
-            <li v-for="(item, index) in importer.preview.value.unsupported" :key="index">{{ item }}</li>
+            <li v-for="(item, index) in unsupported" :key="index">{{ item }}</li>
           </ul>
-        </section>
+        </details>
       </template>
     </template>
   </div>
@@ -67,7 +72,7 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { IconAlertCircle, IconAlertTriangle } from "@tabler/icons-vue";
+import { IconAlertCircle, IconAlertTriangle, IconChevronDown } from "@tabler/icons-vue";
 import type { HarnessRemoteImportEntry } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { useRemoteSession } from "./remoteSession";
@@ -77,6 +82,8 @@ const { components: { actionButton, checkBox } } = useHost();
 const session = useRemoteSession();
 
 const props = defineProps<{ importer: SshImport }>();
+
+const unsupported = computed(() => props.importer.preview.value?.unsupported ?? []);
 
 const summary = computed(() => {
   const { newCount, updateCount } = props.importer;
@@ -279,9 +286,50 @@ function isConnected(alias: string) {
       font-weight: 600;
     }
 
+    // 条目再多也只占有限高度，主机列表始终可见。
     ul {
+      max-height: 132px;
       margin: var(--uiSpace4) 0 0;
       padding-left: var(--uiSpace16);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+
+  details.note {
+    summary {
+      margin: calc(var(--uiSpace2) * -1) calc(var(--uiSpace4) * -1);
+      padding: var(--uiSpace2) var(--uiSpace4);
+      border-radius: var(--uiRadiusSm);
+      cursor: pointer;
+      list-style: none;
+
+      &::-webkit-details-marker {
+        display: none;
+      }
+
+      &:hover {
+        background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+      }
+    }
+
+    .noteText {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .noteChevron {
+      flex-shrink: 0;
+      transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    &[open] .noteChevron {
+      transform: rotate(180deg);
     }
   }
 }

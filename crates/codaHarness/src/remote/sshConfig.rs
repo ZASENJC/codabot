@@ -1,15 +1,42 @@
 //! `~/.ssh/config` 只读解析（`Host` / `HostName` / `User` / `Port` / `IdentityFile` / `ProxyJump`，`Include` 尽力而为），
 //! 按 OpenSSH 规则求值：第一个 `Host` 之前的全局指令对所有主机生效；`Host` 块内的 `Include` 只在该块命中时生效，
-//! 其后的指令仍属该块；`Match all` 视同全局，其余 `Match` 块与不支持的指令列入 `unsupported`。绝不回写该文件。
+//! 其后的指令仍属该块；`Match all` 视同全局，其余 `Match` 块与不支持的指令列入 `unsupported`（指令按名字汇总，
+//! Harness 已有等效内置行为的指令不列）。绝不回写该文件。
 
 use super::api::{AuthKind, HostInput, ImportChange, ImportEntry, ImportField, ImportPreview};
 use super::hosts::{HostRecord, expandHome, jumpChainOf};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const maxIncludeDepth: usize = 8;
 const maxConfigBytes: u64 = 1024 * 1024;
 const supported: [&str; 5] = ["hostname", "user", "port", "identityfile", "proxyjump"];
+/// 不导入、也不必提示的指令：Harness 已有等效或更严格的内置行为，或只影响 OpenSSH 客户端自己的本地机制。
+const covered: [&str; 16] = [
+    // 自带 keepalive（每 15 秒一次，连续 3 次无响应判定断线）、连接超时与断线指数退避重连。
+    "serveraliveinterval",
+    "serveralivecountmax",
+    "tcpkeepalive",
+    "connecttimeout",
+    "connectionattempts",
+    // 私钥文件认证只用 `IdentityFile` 指定的那一把；ssh-agent 认证的尝试数量有上限。
+    "identitiesonly",
+    // 本机 agent / 钥匙串的便利设置；单连接多路复用由 Harness 自行管理。
+    "addkeystoagent",
+    "usekeychain",
+    "controlmaster",
+    "controlpath",
+    "controlpersist",
+    // 本机日志与指纹显示；`~/.ssh/known_hosts` 只读参考、绝不写入，维护它的指令无从生效。
+    // （`StrictHostKeyChecking yes` 会直接拒绝未知主机，比 Harness 的指纹确认更严，仍列出。）
+    "loglevel",
+    "visualhostkey",
+    "hashknownhosts",
+    "updatehostkeys",
+    "checkhostip",
+];
+/// 每条不支持的指令最多列出的位置数，其余只给总数。
+const maxPlacesShown: usize = 3;
 
 /// 一段指令：生效条件（每组模式都须命中；为空即对所有主机生效）与按出现顺序保留的指令（同一指令先出现者生效）。
 struct Block {
@@ -22,18 +49,26 @@ struct Parsed {
     blocks: Vec<Block>,
     /// `Host` 行里的具体别名（不含通配与否定），按首次出现的顺序。
     aliases: Vec<String>,
-    unsupported: BTreeSet<String>,
+    /// 不支持的指令按小写名汇总：首次出现时的写法，以及按首次出现顺序去重的位置（「全局」或 `Host …`）。
+    ignored: BTreeMap<String, (String, Vec<String>)>,
+    /// 被整体跳过的块与读取问题（未解析的 `Match`、读不到的文件、`Include` 过深）。
+    notes: BTreeSet<String>,
 }
 
 impl Parsed {
-    /// 记一条指令并返回它所在的块：支持的写入当前块（没有则按 `scope` 另起一块），不支持的列入 `unsupported`；
-    /// `scope` 为 `None`（未解析的 `Match` 块内）时忽略。
+    /// 记一条指令并返回它所在的块：支持的写入当前块（没有则按 `scope` 另起一块），已有等效内置行为的跳过，
+    /// 其余记入 `ignored`；`scope` 为 `None`（未解析的 `Match` 块内）时忽略。
     fn record(&mut self, scope: Option<&[Vec<String>]>, current: Option<usize>, name: (&str, &str), value: &str) -> Option<usize> {
         let (key, written) = name;
         let Some(conds) = scope else { return current };
         if !supported.contains(&key) {
-            let place = conds.last().map_or_else(|| "全局".to_owned(), |p| format!("Host {}", p.join(" ")));
-            self.unsupported.insert(format!("{written}（{place}）"));
+            if !covered.contains(&key) {
+                let place = conds.last().map_or_else(|| "全局".to_owned(), |p| format!("Host {}", p.join(" ")));
+                let (_, places) = self.ignored.entry(key.to_owned()).or_insert_with(|| (written.to_owned(), Vec::new()));
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
             return current;
         }
         let index = current.unwrap_or_else(|| {
@@ -42,6 +77,16 @@ impl Parsed {
         });
         self.blocks[index].options.push((key.to_owned(), value.to_owned()));
         Some(index)
+    }
+
+    /// 列给用户的未支持项：先列被整体跳过的块与读取问题，再按指令名每条一行；位置过多时只列前几处并注明总数。
+    fn unsupportedLines(self) -> Vec<String> {
+        let directives = self.ignored.into_values().map(|(written, places)| {
+            let shown = places[..places.len().min(maxPlacesShown)].join("、");
+            let more = if places.len() > maxPlacesShown { format!(" 等 {} 处", places.len()) } else { String::new() };
+            format!("{written}（{shown}{more}）")
+        });
+        self.notes.into_iter().chain(directives).collect()
     }
 
     /// 收集 `Host` 行里能被该块命中的具体别名。
@@ -64,7 +109,7 @@ pub(crate) fn previewFromDisk(records: &[HostRecord]) -> ImportPreview {
         parseFile(&dir.join("config"), &dir, 0, Some(&[]), &mut parsed);
     }
     let entries = parsed.aliases.iter().map(|alias| entryFor(alias, &parsed.blocks, records)).collect();
-    ImportPreview { entries, unsupported: parsed.unsupported.into_iter().collect(), failures: Vec::new() }
+    ImportPreview { entries, unsupported: parsed.unsupportedLines(), failures: Vec::new() }
 }
 
 /// 待导入的一项：创建输入，以及 `ProxyJump` 的原文与按连接顺序解析出的跳板别名（任一元素不是别名或超过跳数上限则为 `None`）。
@@ -116,7 +161,7 @@ fn parseFile(path: &Path, baseDir: &Path, depth: usize, base: Option<&[Vec<Strin
         return;
     }
     let Ok(text) = std::fs::read_to_string(path) else {
-        out.unsupported.insert(format!("无法读取配置文件：{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        out.notes.insert(format!("无法读取配置文件：{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         return;
     };
     let hostBase = base.unwrap_or_default().to_vec();
@@ -139,7 +184,7 @@ fn parseFile(path: &Path, baseDir: &Path, depth: usize, base: Option<&[Vec<Strin
                 None
             }
             "match" => {
-                out.unsupported.insert(format!("Match {value}（条件块未解析）"));
+                out.notes.insert(format!("Match {value}（条件块未解析）"));
                 scope = None;
                 None
             }
@@ -154,7 +199,7 @@ fn parseFile(path: &Path, baseDir: &Path, depth: usize, base: Option<&[Vec<Strin
 
 fn includeFiles(value: &str, baseDir: &Path, depth: usize, base: Option<&[Vec<String>]>, out: &mut Parsed) {
     if depth >= maxIncludeDepth {
-        out.unsupported.insert("Include 嵌套过深，已停止展开".to_owned());
+        out.notes.insert("Include 嵌套过深，已停止展开".to_owned());
         return;
     }
     for pattern in splitWords(value) {
