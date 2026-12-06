@@ -409,7 +409,7 @@ Base64 只是编码，不是加密；P12、P8、Base64 与密码均不得提交�
 
 缺少凭据、没有唯一有效的 Developer ID Application 身份、Apple 拒绝公证或验收失败都会中止构建，不回退为未签名或未公证包。临时 P12、P8 与临时钥匙串在构建或清理阶段从临时目录移除。
 
-请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；自部署构建会执行所选提交的代码，本机构建默认不启用签名公证，公证通过后仍建议在实际 Mac 上核对下载、安装、启动及升级，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
+请保持 `main`、`dev`、立项分支 `plan/*`（`protect-plan`，禁止强推、允许合入后删除）与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；自部署构建会执行所选提交的代码，本机构建默认不启用签名公证，公证通过后仍建议在实际 Mac 上核对下载、安装、启动及升级，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
 
 若凭据准备步骤提示“未找到唯一有效的 Developer ID Application 身份”，查看该步骤后续输出的证书类别、有效期和系统诊断。`Apple Development`、`Apple Distribution`、`Developer ID Installer` 均不能替代当前所需的 `Developer ID Application`。若类别正确，仍需检查是否含匹配私钥、是否过期，以及证书信任链；成功导入 P12 不等于存在有效的代码签名身份。诊断不会打印私钥、密码或证书姓名。
 
