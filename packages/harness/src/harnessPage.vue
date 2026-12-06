@@ -1341,7 +1341,8 @@ provide(agentScopeKey, {
 });
 
 // ---- 镜像工程与远程 VPS 侧边栏状态联动 ----
-const mirrorOf = (directory: string) => syncStore.forDirectory(directory);
+// 工程的镜像状态：工程目录本身的同步优先，其次落在工程子目录里的
+const mirrorOf = (directory: string) => syncStore.forProject(directory)[0];
 const currentMirror = computed(() => (currentDirectory.value ? mirrorOf(currentDirectory.value) : undefined));
 const toneOf = (directory: string): SyncTone => {
   const mirror = mirrorOf(directory);

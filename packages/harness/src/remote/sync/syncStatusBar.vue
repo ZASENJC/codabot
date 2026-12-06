@@ -56,7 +56,7 @@ import { handoff, pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import syncAlerts from "./syncAlerts.vue";
 import { syncAndBuild } from "./syncBuild";
-import { baseName, samePath, syncTone, toneTexts, transferText, writerText } from "./syncFormat";
+import { baseName, normalizePath, pathWithin, syncTone, toneTexts, transferText, writerText } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 const props = defineProps<{ hostId: string }>();
@@ -72,7 +72,8 @@ const tone = computed(() => (status.value ? syncTone(status.value) : "offline"))
 const paused = computed(() => status.value?.state === "paused");
 const transfer = computed(() => (status.value ? transferText(status.value) : ""));
 const isBuilding = computed(() => ["syncing", "sending"].includes(store.buildProgress.value[id.value]?.phase ?? ""));
-const workspaceOpen = computed(() => Boolean(status.value && samePath(store.workspaceDirectory.value, status.value.binding.localDirectory)));
+// 镜像目录是当前工程本身或其中的子目录时视为已在左侧打开
+const workspaceOpen = computed(() => Boolean(status.value && pathWithin(status.value.binding.localDirectory, store.workspaceDirectory.value)));
 const writer = computed(() => (status.value ? writerText(status.value) : ""));
 const writerTitle = computed(() => (status.value?.binding.writer === "local" ? "单写者令牌在本机：本机改动是预期写入，远端的写入会被记为越权写" : "单写者令牌在远端：远端改动是预期写入，本机的写入会被记为越权写"));
 const switchLabel = computed(() => (status.value?.binding.writer === "local" ? "交回远端写" : "切换为本机写"));
@@ -88,7 +89,8 @@ const revealLabel = /Mac/i.test(navigator.platform) ? "在访达中打开" : /Wi
 const barText = computed(() => {
   const current = status.value;
   if (!current) return "";
-  const local = workspaceOpen.value ? "本机工作区" : baseName(current.binding.localDirectory);
+  const sub = workspaceOpen.value ? normalizePath(current.binding.localDirectory).slice(normalizePath(store.workspaceDirectory.value).length) : "";
+  const local = workspaceOpen.value ? `本机工作区${sub}` : baseName(current.binding.localDirectory);
   return `${toneTexts[tone.value]} · ${local} ↔ ${current.hostAlias}:${current.binding.remotePath}`;
 });
 const barTitle = computed(() => (status.value ? `${status.value.binding.localDirectory} ↔ ${status.value.hostAlias}:${status.value.binding.remotePath}` : ""));

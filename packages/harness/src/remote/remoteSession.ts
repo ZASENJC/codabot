@@ -141,9 +141,9 @@ export function createRemoteSession() {
     ensureActiveTerminal();
   }
 
-  // 当前工程的同步绑定即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
+  // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
   // 只在这几样变化时生效，之后用户手动切换主机、主机列表照常刷新都不会被改回。
-  const projectBinding = computed(() => syncStore.forDirectory(syncStore.workspaceDirectory.value)?.binding);
+  const projectBinding = computed(() => syncStore.forProject(syncStore.workspaceDirectory.value)[0]?.binding);
   watch(
     () => {
       const binding = projectBinding.value;

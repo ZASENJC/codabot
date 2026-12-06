@@ -179,6 +179,10 @@ impl RemoteHub {
         if self.sync.store.all().iter().any(|b| sameDirectory(&b.localDirectory, &input.localDirectory)) {
             return Err(RemoteError::conflict("BINDING_EXISTS", "该本机目录已有同步绑定"));
         }
+        // 同步可落在工程子目录后，上下级目录各自绑定会让两条同步写同一批文件：一律拒绝嵌套。
+        if let Some(other) = self.sync.store.all().into_iter().find(|b| containsDirectory(&b.localDirectory, &input.localDirectory) || containsDirectory(&input.localDirectory, &b.localDirectory)) {
+            return Err(RemoteError::conflict("BINDING_EXISTS", format!("本机目录与已有同步目录「{}」互相包含，不能嵌套同步", other.localDirectory)));
+        }
         let createdDir = prepareLocal(&input, local)?;
         let rollback = |lock: Option<coda_core::lease::SyncBindingLock>| {
             drop(lock);
@@ -388,6 +392,13 @@ fn validateInput(input: &SyncBindingInput) -> Result<(), RemoteError> {
     Ok(())
 }
 
+/// `inner` 相对 `outer` 的路径（相等为空串，分隔符统一为 `/`）；`inner` 不在 `outer` 之内返回 `None`。
+pub(crate) fn relativeDirectory(outer: &str, inner: &str) -> Option<String> {
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+    let rel = canon(inner).strip_prefix(canon(outer)).ok()?.to_path_buf();
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+
 /// 落点校验：独立落点要求空目录或新目录（返回是否新建）；绑定当前工作区要求目录已存在。
 fn prepareLocal(input: &SyncBindingInput, local: &Path) -> Result<bool, RemoteError> {
     match input.landing {
@@ -443,12 +454,24 @@ impl RemoteHub {
         self.sync.nudge(hostId);
     }
 
-    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）。
+    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）；目录不在任何绑定内时见 [`Self::reviewBindingFor`]。
     pub fn syncReviewsFor(&self, directory: &str) -> Vec<SyncReviewItem> {
-        match self.bindingFor(directory) {
+        match self.reviewBindingFor(directory) {
             Some(rt) => rt.reviews.lock().clone(),
             None => Vec::new(),
         }
+    }
+
+    /// 信任门对应的绑定：目录所属的绑定；目录本身不在任何绑定内（同步落在工程子目录）时，
+    /// 取目录之内第一个有待审项的绑定，在工程根目录执行的命令同样要先确认子目录里远端写入的可执行配置。
+    pub(crate) fn reviewBindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
+        if let Some(rt) = self.bindingFor(directory) {
+            return Some(rt);
+        }
+        self.sync.all().into_iter().find(|rt| {
+            let root = rt.binding.lock().localDirectory.clone();
+            containsDirectory(directory, &root) && !rt.reviews.lock().is_empty()
+        })
     }
 
     /// 本机目录（含其子目录）所属绑定的编号。
@@ -460,9 +483,7 @@ impl RemoteHub {
     pub(crate) fn syncRelativeDirImpl(&self, directory: &str) -> Option<String> {
         let rt = self.bindingFor(directory)?;
         let root = rt.binding.lock().localDirectory.clone();
-        let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
-        let rel = canon(directory).strip_prefix(canon(&root)).ok()?.to_path_buf();
-        Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+        relativeDirectory(&root, directory)
     }
 
     pub(crate) fn bindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {

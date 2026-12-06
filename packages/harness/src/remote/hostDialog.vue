@@ -66,7 +66,7 @@
           <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
           <actionButton v-if="host && hostConnected" variant="secondary" size="small" @click="pickerOpen = true">浏览…</actionButton>
         </div>
-        <remoteDirPicker v-if="host" v-model="pickerOpen" :hostId="host.hostId" :initialPath="form.defaultRemoteDir" @pick="form.defaultRemoteDir = $event" />
+        <dirTreePicker v-if="host" v-model="pickerOpen" :title="`选择远端目录（${host.alias}）`" :source="remoteDirSource(host.hostId)" :initialPath="form.defaultRemoteDir" @pick="form.defaultRemoteDir = $event" />
       </div>
       <div class="fieldRow">
         <span class="fieldLabel">跳板机（可选，最多 4 跳）</span>
@@ -123,7 +123,8 @@ import { computed, reactive, ref, watch } from "vue";
 import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
-import remoteDirPicker from "./files/remoteDirPicker.vue";
+import dirTreePicker from "./files/dirTreePicker.vue";
+import { remoteDirSource } from "./files/dirSources";
 import { jumpCandidatesOf, jumpChainOf } from "./jumpPath";
 import { useRemoteSession } from "./remoteSession";
 

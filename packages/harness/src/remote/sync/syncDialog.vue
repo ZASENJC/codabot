@@ -14,11 +14,20 @@
         </div>
       </div>
 
-      <!-- 同步按工程配置：本机端固定为当前工程文件夹，不再另选本机目录 -->
+      <!-- 同步按工程配置：本机端限定在当前工程之内，可以是工程根目录或其中的子目录（不存在时开启同步时新建） -->
       <div class="fieldRow">
-        <span class="fieldLabel">本机工程</span>
-        <p v-if="localDirectory" class="fieldHint" dir="ltr">{{ localDirectory }}</p>
-        <p v-else class="notice" role="status">左侧尚未打开工程。同步只镜像到当前工程文件夹，请先打开工程。</p>
+        <span class="fieldLabel">本机目录（当前工程内）</span>
+        <template v-if="workspaceDirectory">
+          <div class="dirRow">
+            <span class="localPrefix" :title="workspaceDirectory" dir="ltr">{{ projectName }}/</span>
+            <input v-model.trim="localSub" class="fieldInput" spellcheck="false" autocomplete="off" placeholder="留空即工程根目录" aria-label="工程内目录" />
+            <actionButton variant="secondary" size="small" @click="localPickerOpen = true">浏览…</actionButton>
+          </div>
+          <p v-if="localProblem" class="notice danger" role="alert">{{ localProblem }}</p>
+          <p v-else-if="overlapText" class="notice danger" role="alert">{{ overlapText }}</p>
+          <p v-else class="fieldHint" dir="ltr">{{ localDirectory }}<template v-if="willCreate">（尚不存在，开启同步时新建）</template></p>
+        </template>
+        <p v-else class="notice" role="status">左侧尚未打开工程。同步只落在当前工程之内，请先打开工程。</p>
       </div>
 
       <div class="fieldRow">
@@ -26,7 +35,7 @@
         <filterEditor v-model="filter" :platformMismatch="platformMismatch" />
       </div>
 
-      <section v-if="localDirectory" class="checkBox" aria-live="polite">
+      <section v-if="localDirectory && !localProblem" class="checkBox" aria-live="polite">
         <p v-if="!remotePath" class="checkLine">填写或浏览选择远端目录后自动预检两端目录。</p>
         <p v-else-if="checking" class="checkLine">正在预检两端目录…</p>
         <p v-else-if="notReady" class="notice" role="status">同步功能尚未就绪，暂时无法预检或创建同步。</p>
@@ -44,7 +53,7 @@
             </ul>
           </div>
           <p v-for="item in preflight.warnings" :key="item" class="notice" role="note">{{ item }}</p>
-          <p v-if="preflight.lockedBy" class="notice danger" role="alert">当前工程文件夹已被「{{ preflight.lockedBy }}」的同步绑定占用。</p>
+          <p v-if="preflight.lockedBy" class="notice danger" role="alert">该本机目录已被「{{ preflight.lockedBy }}」的同步绑定占用。</p>
           <div v-else-if="preflight.existingBindingId" class="notice" role="status">
             该目录与远端目录已存在同步绑定。
             <button type="button" class="linkButton" @click="openExisting(preflight.existingBindingId)">查看设置</button>
@@ -65,7 +74,8 @@
         <presetEditor v-model="presets" />
       </div>
       <p v-if="error" class="notice danger" role="alert">{{ error }}</p>
-      <remoteDirPicker v-model="pickerOpen" :hostId="request.hostId" :initialPath="remotePath" @pick="remotePath = $event" />
+      <dirTreePicker v-model="pickerOpen" :title="`选择远端目录（${hostAlias}）`" :source="remoteSource" :initialPath="remotePath" @pick="remotePath = $event" />
+      <dirTreePicker v-if="projectSource" v-model="localPickerOpen" title="选择本机目录（当前工程内）" :source="projectSource" :initialPath="localRelative" @pick="localSub = $event" />
     </div>
     <template #footer>
       <actionButton variant="ghost" size="small" @click="emit('close')">取消</actionButton>
@@ -89,17 +99,19 @@ import { useHost } from "../../host";
 import { errorCode } from "../remoteApi";
 import type { SyncDialogRequest } from "../syncEntry";
 import { useRemoteSession } from "../remoteSession";
-import remoteDirPicker from "../files/remoteDirPicker.vue";
+import dirTreePicker from "../files/dirTreePicker.vue";
+import { projectDirSource, projectJoin, projectRelative, remoteDirSource } from "../files/dirSources";
 import filterEditor from "./filterEditor.vue";
 import presetEditor from "./presetEditor.vue";
 import { createBinding, isNotReady, preflightSync, syncErrorText } from "./syncApi";
-import { formatBytes, ruleProblems } from "./syncFormat";
+import { baseName, formatBytes, pathWithin, ruleProblems, samePath } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 const props = defineProps<{ request: SyncDialogRequest | null }>();
 const emit = defineEmits<{ close: [] }>();
 
-const { toast, components: { modalDialog, actionButton } } = useHost();
+const host = useHost();
+const { toast, components: { modalDialog, actionButton } } = host;
 const session = useRemoteSession();
 const store = useSyncStore();
 
@@ -120,6 +132,9 @@ const choices: { value: HarnessSyncInitial; title: string; hint: string }[] = [
 
 const remotePath = ref("");
 const pickerOpen = ref(false);
+// 工程内的本机目录：相对工程根，留空即工程根目录
+const localSub = ref("");
+const localPickerOpen = ref(false);
 const filter = ref<HarnessSyncFilter>({ mode: "gitignore", syncEnv: false });
 const presets = ref<HarnessSyncBuildPreset[]>([]);
 const initial = ref<HarnessSyncInitial | "">("");
@@ -130,8 +145,36 @@ const notReady = ref(false);
 const creating = ref(false);
 const error = ref("");
 
-// 本机端即当前工程文件夹（落点固定为 `current`）；已有的独立目录绑定照常运行，只是不再新建。
-const localDirectory = computed(() => store.workspaceDirectory.value);
+// 本机端限定在当前工程之内：已存在的目录按 `current` 落点绑定，尚不存在的按 `dedicated` 落点由后端开启时新建。
+const workspaceDirectory = computed(() => store.workspaceDirectory.value);
+const projectName = computed(() => baseName(workspaceDirectory.value));
+const workspaceFiles = host.useWorkspaceFiles(() => workspaceDirectory.value || undefined);
+const projectSource = computed(() => (workspaceDirectory.value ? projectDirSource(workspaceFiles, workspaceDirectory.value) : null));
+const remoteSource = computed(() => remoteDirSource(props.request?.hostId ?? ""));
+const localCheck = computed(() => {
+  if (!workspaceDirectory.value) return { relative: "", problem: "" };
+  try {
+    return { relative: projectRelative(workspaceDirectory.value, localSub.value), problem: "" };
+  } catch (failure) {
+    return { relative: "", problem: failure instanceof Error ? failure.message : "本机目录无效" };
+  }
+});
+const localRelative = computed(() => localCheck.value.relative);
+const localProblem = computed(() => localCheck.value.problem);
+const localDirectory = computed(() => (workspaceDirectory.value && !localProblem.value ? projectJoin(workspaceDirectory.value, localRelative.value) : ""));
+// 同一本机目录的绑定由预检提示；上下级目录互相包含的另行拦下（后端同样拒绝）
+const overlap = computed(() => {
+  const dir = localDirectory.value;
+  if (!dir) return undefined;
+  return store.list.value.find(item => !samePath(item.binding.localDirectory, dir) && (pathWithin(item.binding.localDirectory, dir) || pathWithin(dir, item.binding.localDirectory)));
+});
+const overlapText = computed(() => {
+  const other = overlap.value?.binding.localDirectory;
+  if (!other) return "";
+  const shown = pathWithin(other, workspaceDirectory.value) ? `${projectName.value}/${projectRelative(workspaceDirectory.value, other)}`.replace(/\/$/, "") : other;
+  return `与已有同步目录「${shown}」互相包含，不能嵌套同步，请换一个目录。`;
+});
+const willCreate = computed(() => preflight.value?.local.exists === false);
 const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.request?.hostId)?.alias ?? "远端主机");
 const platformMismatch = computed(() => {
   const local = preflight.value?.local;
@@ -153,6 +196,8 @@ function sideText(side: HarnessSyncSidePreflight) {
 function resetForm(next: SyncDialogRequest) {
   remotePath.value = next.remotePath;
   pickerOpen.value = false;
+  localSub.value = "";
+  localPickerOpen.value = false;
   filter.value = { mode: "gitignore", syncEnv: false };
   presets.value = [];
   initial.value = "";
@@ -215,7 +260,7 @@ const canCreate = computed(() => {
   if (!result || checking.value || creating.value || notReady.value) return false;
   if (result.lockedBy || result.existingBindingId) return false;
   if (result.needsChoice && !initial.value) return false;
-  return Boolean(localDirectory.value && remotePath.value && presetsValid.value && rulesValid.value);
+  return Boolean(localDirectory.value && !overlap.value && remotePath.value && presetsValid.value && rulesValid.value);
 });
 
 function openExisting(bindingId: string) {
@@ -233,7 +278,8 @@ async function create() {
       hostId: request.hostId,
       remotePath: remotePath.value,
       localDirectory: localDirectory.value,
-      landing: "current",
+      // 预检时本机目录还不存在：由后端按独立落点新建（要求新目录或空目录）
+      landing: preflight.value?.local.exists === false ? "dedicated" : "current",
       filter: cleanFilter.value,
       buildPresets: cleanPresets.value,
     };
@@ -291,6 +337,16 @@ async function create() {
   display: flex;
   align-items: center;
   gap: var(--uiSpace6);
+}
+
+.localPrefix {
+  flex-shrink: 1;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .checkBox {

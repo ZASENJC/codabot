@@ -70,6 +70,13 @@ export function normalizePath(path: string) {
 
 export const samePath = (left: string, right: string) => normalizePath(left) === normalizePath(right);
 
+/** `inner` 是否为 `outer` 本身或其下的目录（按路径段比较，`/a/proj2` 不算在 `/a/proj` 之内）。 */
+export function pathWithin(inner: string, outer: string) {
+  const a = normalizePath(inner);
+  const b = normalizePath(outer);
+  return Boolean(b) && (a === b || a.startsWith(`${b}/`));
+}
+
 /** 自定义规则的基础语法检查：只拦明显写错的规则，真正的匹配以后端为准。 */
 export function ruleProblems(rules: string[] | undefined) {
   const found: { line: number; message: string }[] = [];

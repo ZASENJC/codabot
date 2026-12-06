@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import type { HarnessRemoteEvent, HarnessSyncHandoffResult, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import * as api from "./syncApi";
-import { samePath } from "./syncFormat";
+import { pathWithin, samePath } from "./syncFormat";
 
 export type DetailTab = "push" | "review" | "conflict" | "trash";
 
@@ -71,13 +71,18 @@ function handleEvent(event: HarnessRemoteEvent) {
 }
 
 const forHost = (hostId: string) => list.value.filter(item => item.binding.hostId === hostId);
-const forDirectory = (directory: string) => (directory ? list.value.find(item => samePath(item.binding.localDirectory, directory)) : undefined);
+/** 工程内的同步绑定：落在工程目录本身的在前，其次是落在工程子目录里的（按创建先后）。 */
+function forProject(directory: string) {
+  if (!directory) return [];
+  const inside = list.value.filter(item => pathWithin(item.binding.localDirectory, directory));
+  return [...inside.filter(item => samePath(item.binding.localDirectory, directory)), ...inside.filter(item => !samePath(item.binding.localDirectory, directory))];
+}
 
-// 终端状态条的绑定选择：同步按工程配置，打开了工程时只认当前工程在该主机上的绑定（没有则由状态条引导为当前工程开启同步）；
+// 终端状态条的绑定选择：同步按工程配置，打开了工程时只认当前工程（含其子目录）在该主机上的绑定（没有则由状态条引导为当前工程开启同步）；
 // 尚未打开工程时才回退到与默认目录一致的、再到该主机的任一绑定。
 function pickForHost(hostId: string, remotePath?: string) {
+  if (workspaceDirectory.value) return forProject(workspaceDirectory.value).find(item => item.binding.hostId === hostId);
   const items = forHost(hostId);
-  if (workspaceDirectory.value) return items.find(item => samePath(item.binding.localDirectory, workspaceDirectory.value));
   return (remotePath ? items.find(item => samePath(item.binding.remotePath, remotePath)) : undefined) ?? items[0];
 }
 
@@ -88,7 +93,7 @@ function openDetail(bindingId: string, tab: DetailTab) {
 export function useSyncStore() {
   return {
     bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress,
-    setRecord, apply, remove, load, handleEvent, forHost, forDirectory, pickForHost, openDetail,
+    setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
   };
 }
