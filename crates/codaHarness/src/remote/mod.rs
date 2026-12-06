@@ -141,6 +141,11 @@ impl RemoteHub {
         hub
     }
 
+    /// 以本机设备标识派生本机短标识（受管会话名前缀），须在首次使用远程能力之前调用；不调用时按数据目录各自生成。
+    pub fn useMachineId(&self, machineId: &str) {
+        self.hosts.seedLocalId(machineId);
+    }
+
     /// 应用退出时优雅关闭全部终端与 SSH 连接。
     pub async fn shutdown(&self) {
         self.shutdownSync();

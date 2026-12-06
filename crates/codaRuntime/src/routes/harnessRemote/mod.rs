@@ -60,6 +60,7 @@ pub(super) enum Op {
     TerminalInput,
     TerminalResize,
     HostProbe,
+    SessionKill,
     Footprint,
     FootprintClear,
     Helper,
@@ -140,6 +141,7 @@ impl Op {
             ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
+            ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
             ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
@@ -422,6 +424,10 @@ pub(super) async fn handle(
             data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::SessionKill => {
+            hub.killSession(&idAt(parts, 1)?, &idAt(parts, 3)?).await.map_err(remoteFail)?;
+            ok()
+        }
         Op::Footprint => data(&hub.footprint(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::FootprintClear => {
             let killSessions = queryParam(parts, "sessions") == Some("kill");

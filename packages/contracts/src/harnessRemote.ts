@@ -281,6 +281,8 @@ export interface HarnessRemoteTmuxSession {
   terminalId?: string;
   /** 活动窗格当前运行的命令。 */
   command?: string;
+  /** 活动窗格的当前目录。 */
+  cwd?: string;
 }
 
 /** `GET /hosts/:hostId/probe`：连接后的只读探针（不写文件、不改配置），供首次持久化确认弹窗使用。 */

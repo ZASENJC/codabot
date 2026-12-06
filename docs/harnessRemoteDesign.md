@@ -258,7 +258,7 @@ flowchart TB
      1. `[使用普通终端直接连接（不修改服务器）]`；
      2. `[查看安装命令并安装 tmux]`：按发行版展示明文命令（如 `sudo apt-get update && sudo apt-get install -y tmux` / `sudo dnf install -y tmux` / `apk add tmux`），用户可编辑并二次确认后在可见的侧边栏终端内执行（可交互输入 `sudo` 密码，绝不后台提权）；
      3. `[不再提示此主机]`。
-3. **会话命名与接入**：会话名带本机短标识；侧边栏列出该 socket 下的全部受管会话（含其他电脑创建的），可直接 attach 接续。
+3. **会话命名与接入**：会话名带本机短标识（由本机设备标识派生，同一台电脑上各产品形态与数据目录一致；读不到设备标识时退回数据目录里的 `localId.json`）；探针只列该 socket 下名字合规的受管会话（含其他电脑创建的，带前台程序与当前目录）。侧边栏连接成功、切换主机、窗口重新获得焦点与关闭标签后自动刷新，未在本侧边栏打开的会话作为「后台会话」排在终端标签之后，点击即 attach 接续，也可经 `DELETE .../hosts/:hostId/sessions/:name` 二次确认后直接结束。
 4. **关闭 Tab**：「断开侧边栏（后台继续运行）」为默认快捷关闭，下次秒恢复；「彻底结束远端会话」执行 `tmux -L coda-harness kill-session` 并触发上传目录清理。
 
 ### 4.5 剪贴板、链接与鼠标（`H-D10`）
@@ -499,7 +499,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 2. **顶栏**：`projectSelect` 统一呈现本地工程与镜像工程；右上角「工程记忆」旁新增 **「远程终端（VPS）」** 切换按钮（带在线连接数与同步状态点）；当前工作区绑定的 VPS 未连接时显示 `[连接 <hostAlias>]` 胶囊。
 3. **右侧统一可调宽侧边栏**（替代单一 `harnessMemorySide`，支持拖拽调宽与半屏/全屏）：
    - 顶部分段 Tab：**`工程记忆` · `远程终端` · `远端文件`**；
-   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、多终端 Tab 栏（`+ 新建终端` 可选 Claude Code / Codex / Shell，并列出可 attach 的受管会话）；关联状态条显示同步关系、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
+   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、单独一行的会话横条（已打开的终端标签在前，远端后台受管会话以「程序 · 目录」弱化标签排在后，点击即 attach；最右侧 `+` 只新建 Claude Code / Codex / Shell，附加文件与断开主机移到主机栏）；关联状态条显示同步关系、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
    - **`远端文件` Tab**：SFTP 目录树、面包屑、拖进上传与拖出到本机（§6.9）、右键「同步此目录到本地工作区」「排除/强制同步」。
 4. **弹窗引导流**：
    - **新增/编辑主机**：别名、地址、端口、用户名、认证方式（ssh-agent / 本机密钥路径 / 导入私钥 / 密码）、可选跳板机与默认目录，以及「从 `~/.ssh/config` 导入」；凭据直交本机 Rust 写入钥匙串，再次打开只显示「已保存在系统钥匙串（点击替换）」。
@@ -557,7 +557,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **主机与凭据**：
   - `GET/POST /api/harness/remote/hosts`、`PATCH/DELETE /api/harness/remote/hosts/:hostId`、`POST /api/harness/remote/hosts/import`（`~/.ssh/config` 导入预览与确认）
-  - `POST .../hosts/:hostId/connect`（首次返回 `HOST_KEY_UNTRUSTED`，确认后携带指纹重连）、`POST .../hosts/:hostId/disconnect`、`GET .../hosts/:hostId/probe`
+  - `POST .../hosts/:hostId/connect`（首次返回 `HOST_KEY_UNTRUSTED`，确认后携带指纹重连）、`POST .../hosts/:hostId/disconnect`、`GET .../hosts/:hostId/probe`、`DELETE .../hosts/:hostId/sessions/:name`（结束受管会话：本机已接入时按该终端 `kill` 关闭，否则直接在远端结束，会话已不存在视为成功）
   - `GET/DELETE .../hosts/:hostId/footprint`（远端痕迹占用与清理）
 - **事件流**：`GET /api/harness/remote/events`、`POST /api/harness/remote/events/:streamId/subscribe`
 - **终端**：

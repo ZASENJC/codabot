@@ -32,7 +32,7 @@
 
 - `rightSidebar.vue`：空态页右侧可拖宽远程侧边栏（分段标签「远程终端 / 远端文件」，窄屏回落弹窗），工作区三栏模式下由 `harnessInspectorPanel.vue` 承载同名远程标签，共用页面顶层 `remoteSession`；顶栏与首页「连接远程 VPS」入口在 `harnessPage.vue`。
 - `remoteSession.ts`：每页一个远程会话，持有主机、终端状态与唯一事件流（`GET /events` 后以 `POST /events/:streamId/subscribe` 订阅可见终端，断线指数退避重连并重新订阅取快照）；终端与连接由服务端保持，侧边栏隐藏或切换工作区不影响。
-- `remotePanel.vue`：主机选择与连接状态、终端标签页、新建终端（Shell / Claude Code / Codex）；还没有任何主机时空态直接内嵌 `~/.ssh/config` 导入列表（配置里没有主机时退回「添加主机」空态，首页「连接远程 VPS」同样先展示该列表）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（导入对话框）与 `importList.vue` + `sshImport.ts`（两处共用的导入列表：全选 / 取消全选，新主机默认勾选，已存在主机与配置不一致时列为「可更新」并逐项展示差异、默认不勾，未成功的条目逐条展示原因，暂不支持的配置默认收起）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
+- `remotePanel.vue`：主机选择与连接状态（附加文件、断开主机也在主机栏）、单独一行的会话横条（已打开终端在前，远端后台受管会话以「程序 · 目录」弱化标签在后，点击接入、× 二次确认后结束；连接、切换主机、窗口获得焦点与关闭标签后自动刷新）、最右侧 `+` 新建终端（Shell / Claude Code / Codex）；还没有任何主机时空态直接内嵌 `~/.ssh/config` 导入列表（配置里没有主机时退回「添加主机」空态，首页「连接远程 VPS」同样先展示该列表）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（导入对话框）与 `importList.vue` + `sshImport.ts`（两处共用的导入列表：全选 / 取消全选，新主机默认勾选，已存在主机与配置不一致时列为「可更新」并逐项展示差异、默认不勾，未成功的条目逐条展示原因，暂不支持的配置默认收起）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
 - `terminalView.vue`、`terminalGuards.ts`、`terminalInput.ts`：xterm.js 终端（Unicode 11、WebGL 可回退），按 `term.snapshot` / `term.output` 的 `seq` 还原画面并在缺口时重订阅；吞掉光标位置、设备属性等回读查询与 OSC 52，由后端 `PtyHub` 作为唯一应答者；输入按终端单飞队列合并发送，附单调 `inputSeq` 与来源（`key` / `paste` / `mouse` / `focus`）；链接只允许 http(s) 并经宿主 `openExternal` 打开。
 
 - 远端文件与镜像同步（H2a / H2b）：

@@ -1,18 +1,19 @@
 import { ref } from "vue";
 import type { HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemotePersistence, HarnessRemotePersistencePreference, HarnessRemoteProbe } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
-import { errorCode, errorMessage, openTerminal, patchHost, probeHost } from "./remoteApi";
+import { errorCode, errorMessage, killSession, openTerminal, patchHost, probeHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
 
 export type PersistenceDialogState = { host: HarnessRemoteHost; launch: HarnessRemoteLaunch; probe: HarnessRemoteProbe };
 
-// 新建终端流程：按主机的持久化偏好决定直接打开，或先探针并弹出确认（设计 §4.4）；受管会话列表与接入也在这里。
+// 新建终端流程：按主机的持久化偏好决定直接打开，或先探针并弹出确认（设计 §4.4）；受管会话列表、接入与结束也在这里。
 export function useTerminalOpener(session: RemoteSession) {
   const { toast } = useHost();
   const opening = ref(false);
   const dialog = ref<PersistenceDialogState | null>(null);
   const probe = ref<HarnessRemoteProbe | null>(null);
-  const probing = ref(false);
+  // 读取序号：只采用最后一次发起的读取结果，结束或断开会话后的重读不会被更早的结果覆盖。
+  let loadSeq = 0;
 
   async function spawn(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, persistence: HarnessRemotePersistence, attachSession?: string) {
     const terminal = await openTerminal({
@@ -105,17 +106,30 @@ export function useTerminalOpener(session: RemoteSession) {
     }, "打开终端失败");
   }
 
-  async function loadSessions() {
-    const host = session.selectedHost.value;
-    if (!host || probing.value) return;
-    probing.value = true;
+  // 自动刷新（连接、切回窗口、关闭标签后）静默失败，避免反复弹错。
+  async function loadSessions(silent = false) {
+    const hostId = session.selectedHostId.value;
+    if (!hostId) return;
+    const seq = ++loadSeq;
     try {
-      probe.value = await probeHost(host.hostId);
+      const result = await probeHost(hostId);
+      if (seq === loadSeq && session.selectedHostId.value === hostId) probe.value = result;
     } catch (error) {
-      toast.error(errorMessage(error, "读取受管会话失败"));
-    } finally {
-      probing.value = false;
+      if (!silent) toast.error(errorMessage(error, "读取受管会话失败"));
     }
+  }
+
+  // 结束一个后台会话：先从列表移除，再重新读取确认。
+  async function kill(name: string) {
+    const hostId = session.selectedHostId.value;
+    if (!hostId) return;
+    try {
+      await killSession(hostId, name);
+      if (probe.value?.hostId === hostId) probe.value = { ...probe.value, sessions: probe.value.sessions.filter(item => item.name !== name) };
+    } catch (error) {
+      toast.error(errorMessage(error, "结束会话失败"));
+    }
+    await loadSessions(true);
   }
 
   function attach(name: string, terminalId?: string) {
@@ -124,8 +138,9 @@ export function useTerminalOpener(session: RemoteSession) {
       session.activeTerminalId.value = terminalId;
       return;
     }
-    if (host) void guarded(() => spawn(host, "shell", "tmux", name), "接入会话失败");
+    // 接入后重读一次：会话已不存在时列表随之更新。
+    if (host) void guarded(() => spawn(host, "shell", "tmux", name), "接入会话失败").then(() => loadSessions(true));
   }
 
-  return { opening, dialog, probe, probing, openNew, choose, neverAsk, runVisible, loadSessions, attach };
+  return { opening, dialog, probe, openNew, choose, neverAsk, runVisible, loadSessions, attach, kill };
 }

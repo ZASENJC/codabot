@@ -359,10 +359,12 @@ impl Control {
     pub(crate) fn harnessHub(&self) -> Arc<coda_harness::remote::RemoteHub> {
         self.harnessRemote
             .get_or_init(|| {
-                coda_harness::remote::RemoteHub::new(
+                let hub = coda_harness::remote::RemoteHub::new(
                     self.data.join("harness"),
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
-                )
+                );
+                hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
+                hub
             })
             .clone()
     }
