@@ -14,9 +14,9 @@ use super::api::{
     AcpToolCall, AcpUsage,
 };
 use super::mapper::{
-    extractContentText, isAuthRequiredError, parseCommands, parseConfigOptions, parseElicitRequest,
-    parseInitializeResult, parsePermissionRequest, parseSessionList, parseTierInfo, parseToolCall,
-    parseUsage,
+    extractContentText, isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions,
+    parseElicitRequest, parseInitializeResult, parsePermissionRequest, parseSessionList,
+    parseSessionOptions, parseTierInfo, parseToolCall, parseUsage,
 };
 use super::protocol::{AcpConnection, InboundMessage, JsonRpcError};
 use crate::validateCodingDirectory;
@@ -64,6 +64,8 @@ struct SessionState {
     activePrompts: usize,
     replaying: bool,
     configOptions: Vec<AcpConfigOption>,
+    /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
+    legacyModes: bool,
     commands: Vec<AcpSlashCommand>,
     tier: Option<AcpTierInfo>,
     messages: Vec<AcpMessage>,
@@ -82,12 +84,24 @@ impl SessionState {
             activePrompts: 0,
             replaying: false,
             configOptions: Vec::new(),
+            legacyModes: false,
             commands: Vec::new(),
             tier: None,
             messages: Vec::new(),
             usage: None,
             toolkitGrant: None,
         }
+    }
+
+    /// 换上 agy 给的新配置项。模式来自旧版 `modes` 时 agy 的配置项里没有它，保留合成的那一项。
+    fn replaceConfigOptions(&mut self, mut options: Vec<AcpConfigOption>) {
+        if self.legacyModes
+            && !options.iter().any(isModeOption)
+            && let Some(mode) = self.configOptions.iter().find(|o| isModeOption(o)).cloned()
+        {
+            options.push(mode);
+        }
+        self.configOptions = options;
     }
 
     fn ensureAssistantMessage(&mut self) -> &mut AcpMessage {
@@ -352,6 +366,7 @@ impl AcpHub {
             errorCode,
             sandbox: settings.sandbox,
             remoteToolkit: settings.remoteToolkit,
+            fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
         }
@@ -412,7 +427,7 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置：`agyPath` / `sandbox` 变更时重启托管进程；`remoteToolkit` 只影响之后新建或载入的会话，
+    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` 只影响之后新建或载入的会话，
     /// 已打开的会话与它们的注入授权保持不变（不断开 agy）。
     pub async fn updateSettings(
         self: &Arc<Self>,
@@ -430,11 +445,14 @@ impl AcpHub {
             if let Some(remoteToolkit) = patch.remoteToolkit {
                 cur.remoteToolkit = remoteToolkit;
             }
+            if let Some(fullAccess) = patch.fullAccess {
+                cur.fullAccess = fullAccess;
+            }
             if *cur != before {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
             }
-            cur.agyPath != before.agyPath || cur.sandbox != before.sandbox
+            cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess
         };
 
         if restart {
@@ -718,10 +736,7 @@ impl AcpHub {
             self.revokeGrant(grant);
             return Err(AcpError::badGateway("ACP_BAD_RESPONSE", "agy 未返回 sessionId"));
         };
-        let configOptions = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
+        let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
         if tier.is_some() {
             self.meta.lock().tier = tier.clone();
@@ -729,6 +744,7 @@ impl AcpHub {
 
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
         state.configOptions = configOptions;
+        state.legacyModes = legacyModes;
         state.tier = tier;
         state.toolkitGrant = grant;
         let replaced = {
@@ -742,7 +758,9 @@ impl AcpHub {
         };
         self.revokeGrant(replaced);
 
-        Ok(self.buildSessionDetail(&state))
+        self.applyRememberedMode(&conn, &sessionId).await;
+        let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(state);
+        Ok(self.buildSessionDetail(&snapshot))
     }
 
     pub async fn openSession(
@@ -816,10 +834,7 @@ impl AcpHub {
         };
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
-        let configOptions = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
+        let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
         if tier.is_some() {
             self.meta.lock().tier = tier.clone();
@@ -835,6 +850,7 @@ impl AcpHub {
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
                 entry.configOptions = configOptions;
+                entry.legacyModes = legacyModes;
             }
             if tier.is_some() {
                 entry.tier = tier;
@@ -842,6 +858,8 @@ impl AcpHub {
             (entry.clone(), replaced)
         };
         self.revokeGrant(replaced);
+        self.applyRememberedMode(&conn, &sessionId).await;
+        let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(snapshot);
         Ok(self.buildSessionDetail(&snapshot))
     }
 
@@ -878,26 +896,71 @@ impl AcpHub {
         request: AcpSetConfigRequest,
     ) -> Result<AcpSetConfigResponse, AcpError> {
         let conn = self.ensureConnected().await?;
-        let res = conn
-            .request(
-                "session/set_config_option",
-                json!({
-                    "sessionId": sessionId,
-                    "configId": request.configId,
-                    "value": request.value,
-                }),
+        let isMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
+            state.configOptions.iter().any(|o| o.id == request.configId && isModeOption(o))
+        });
+        let configOptions = self
+            .applyConfig(&conn, sessionId, &request.configId, &request.value)
+            .await?;
+        if isMode {
+            self.rememberMode(&request.value);
+        }
+        Ok(AcpSetConfigResponse { configOptions })
+    }
+
+    /// 让 agy 切换一个配置项，更新会话状态并广播。模式来自旧版 `modes` 时走 `session/set_mode`；
+    /// `session/set_config_option` 的应答按规范带回全部配置项，没带时只改这一项的当前值。
+    async fn applyConfig(
+        self: &Arc<Self>,
+        conn: &Arc<AcpConnection>,
+        sessionId: &str,
+        configId: &str,
+        value: &str,
+    ) -> Result<Vec<AcpConfigOption>, AcpError> {
+        let legacyMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
+            state.legacyModes && state.configOptions.iter().any(|o| o.id == configId && isModeOption(o))
+        });
+        let returned = if legacyMode {
+            conn.request(
+                "session/set_mode",
+                json!({ "sessionId": sessionId, "modeId": value }),
                 Some(rpcTimeout),
             )
             .await
             .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+            Vec::new()
+        } else {
+            let res = conn
+                .request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": sessionId,
+                        "configId": configId,
+                        "value": value,
+                    }),
+                    Some(rpcTimeout),
+                )
+                .await
+                .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+            res.get("configOptions").map(parseConfigOptions).unwrap_or_default()
+        };
 
-        let options = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
-        if let Some(entry) = self.sessions.lock().get_mut(sessionId) {
-            entry.configOptions = options.clone();
-        }
+        let options = {
+            let mut guard = self.sessions.lock();
+            match guard.get_mut(sessionId) {
+                Some(entry) => {
+                    if returned.is_empty() {
+                        if let Some(option) = entry.configOptions.iter_mut().find(|o| o.id == configId) {
+                            option.currentValue = value.to_owned();
+                        }
+                    } else {
+                        entry.replaceConfigOptions(returned);
+                    }
+                    entry.configOptions.clone()
+                }
+                None => returned,
+            }
+        };
         self.broadcast(AcpStreamEvent::SessionUpdated {
             sessionId: sessionId.to_owned(),
             title: None,
@@ -906,9 +969,45 @@ impl AcpHub {
             running: None,
             usage: None,
         });
-        Ok(AcpSetConfigResponse {
-            configOptions: options,
-        })
+        Ok(options)
+    }
+
+    /// 记下主人选定的模式，之后新建与载入的会话都切到它（`A-D12`）。名字像「跳过审批」一类的模式不记，
+    /// 免得新会话默认放行；写盘失败只影响以后的会话，这次切换照样生效。
+    fn rememberMode(&self, value: &str) {
+        let lowered = value.to_ascii_lowercase();
+        if ["bypass", "yolo", "skip", "full"].iter().any(|word| lowered.contains(word)) {
+            return;
+        }
+        let mut current = self.settings.lock();
+        if current.mode == value {
+            return;
+        }
+        current.mode = value.to_owned();
+        let _ = saveSettings(&self.harnessDir, &current);
+    }
+
+    /// 把记下的模式补到刚新建或载入的会话上：agy 的新会话从它自己的默认开始，较早的版本载入时也会退回默认，
+    /// 不补的话切页回来就像被重置了。会话没提供这个模式（如账号不支持 `auto`）就保持原样，切换失败也不影响会话本身。
+    async fn applyRememberedMode(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
+        let wanted = self.settings.lock().mode.clone();
+        if wanted.is_empty() {
+            return;
+        }
+        let configId = {
+            let guard = self.sessions.lock();
+            let Some(option) = guard
+                .get(sessionId)
+                .and_then(|state| state.configOptions.iter().find(|o| isModeOption(o)))
+            else {
+                return;
+            };
+            if option.currentValue == wanted || !option.options.iter().any(|c| c.value == wanted) {
+                return;
+            }
+            option.id.clone()
+        };
+        let _ = self.applyConfig(conn, sessionId, &configId, &wanted).await;
     }
 
     pub async fn promptSession(
@@ -1485,13 +1584,30 @@ impl AcpHub {
                 }
                 "config_option_update" => {
                     if let Some(raw) = update.get("configOptions") {
-                        let options = parseConfigOptions(raw);
-                        state.configOptions = options.clone();
+                        state.replaceConfigOptions(parseConfigOptions(raw));
                         if !replaying {
                             broadcastEvents.push(AcpStreamEvent::SessionUpdated {
                                 sessionId: sessionId.to_owned(),
                                 title: None,
-                                configOptions: Some(options),
+                                configOptions: Some(state.configOptions.clone()),
+                                commands: None,
+                                running: None,
+                                usage: None,
+                            });
+                        }
+                    }
+                }
+                // 旧版会话模式的切换通知：agy 自己切了模式（如规划结束后）时同步到模式项。
+                "current_mode_update" => {
+                    if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str)
+                        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
+                    {
+                        option.currentValue = modeId.to_owned();
+                        if !replaying {
+                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                                sessionId: sessionId.to_owned(),
+                                title: None,
+                                configOptions: Some(state.configOptions.clone()),
                                 commands: None,
                                 running: None,
                                 usage: None,

@@ -14,6 +14,13 @@ pub struct AcpSettings {
     /// 是否向会话注入 Harness 远程工具包（`A-D11`，默认开启）。
     #[serde(default = "enabledByDefault")]
     pub remoteToolkit: bool,
+    /// 完全放行（`A-D12`）：主人在权限菜单里明确开启并确认后，才给 `agy acp` 附 `--dangerously-skip-permissions`；默认关闭。
+    #[serde(default)]
+    pub fullAccess: bool,
+    /// 主人最近选定的 agy 会话模式（如 `default` / `accept-edits` / `auto` / `plan`），之后新建与载入的会话都切到它；
+    /// 空串表示沿用 agy 自己的默认（`A-D12`）。
+    #[serde(default)]
+    pub mode: String,
 }
 
 fn enabledByDefault() -> bool {
@@ -22,7 +29,7 @@ fn enabledByDefault() -> bool {
 
 impl Default for AcpSettings {
     fn default() -> Self {
-        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true }
+        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true, fullAccess: false, mode: String::new() }
     }
 }
 
@@ -112,6 +119,8 @@ pub struct AcpStatusResponse {
     pub sandbox: bool,
     /// 新建与载入的会话是否注入远程工具包。
     pub remoteToolkit: bool,
+    /// 是否已开启完全放行（`--dangerously-skip-permissions`）。
+    pub fullAccess: bool,
     pub configuredPath: String,
     pub promptCapabilities: AcpPromptCapabilities,
 }
@@ -125,6 +134,8 @@ pub struct AcpSettingsUpdateRequest {
     pub sandbox: Option<bool>,
     #[serde(default)]
     pub remoteToolkit: Option<bool>,
+    #[serde(default)]
+    pub fullAccess: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
