@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态（2026-12-06）：**RD0.1 规划中**（RD0 原草案经源码对照评审，并按维护者方向重写：主轴调整为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案，以性能、视频流与快捷键映射等周边功能为重点；决策 `RD-D1`～`RD-D14` 为草案、待拍板，尚未进入实施，本立项分支只含设计文档与占位骨架）。
+> 状态（2026-12-06）：**RD0.1 规划中 · 评审结论：需较大修改，待按 §13 修订**（RD0 原草案经源码对照评审，并按维护者方向重写：主轴调整为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案，以性能、视频流与快捷键映射等周边功能为重点；决策 `RD-D1`～`RD-D14` 为草案、待拍板，尚未进入实施，本立项分支只含设计文档与占位骨架）。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
@@ -418,6 +418,36 @@ flowchart LR
 | `crates/codaRuntime/src/remoteDesktop/`（`mod.rs`、`readme.md`） | 控制面纯数据契约：选路策略、媒体路径、会话模式、视频编码、宿主机能力、自建服务器公开配置。无运行时副作用，不注册路由 |
 | `apps/desktop/web/src/components/remoteDesktop/readme.md` | 查看器目录说明，不写占位组件 |
 | `apps/relay/readme.md` | 说明远控不改中继协议 |
+
+---
+
+## 13. RD0.1 评审结论与待修订项（2026-12-07）
+
+独立只读评审对照 dev `69df553b` 源码的结论：**需较大修改**。方向与边界意识成立（中继只走信令不承载视频、依赖许可红线、守卫前缀避开 `/api/desktop`），但它是成熟远控软件量级的自研工程，与 Coda Bot 个人 Agent 的主线关系较弱；设备信任模型有源码层面的缺口，RD1 范围过大。
+
+| 级别 | 问题 | 证据 | 修订方向 |
+| --- | --- | --- | --- |
+| P0 | 查看端设备没有可核验的身份：接力来源只有 `tenant:userId`，没有查看端设备 ID；中继只转发客户端自带的 `x-coda-*` 头，不注入已核验的设备标识；浏览器接力也没有设备标识。「信任此设备 / 无人值守免确认」与审计来源只能靠可伪造的请求头，拿到账号令牌即可能跳过确认获得整机控制 | `crates/codaRuntime/src/mobileLink/runtime.rs:1869`、`apps/relay` 的 `relayAccount.ts:434` | 信任绑定到查看端持久化的 DTLS 证书指纹或本机配对时登记的设备公钥，宿主机握手后核对（中继仍零改动）；无人值守必须加第二因子（PIN 或本机预先登记） |
+| P1 | 定位与投入不相称：两平台采集、编码、WebRTC、注入做到 P50 ≤ 40 ms，再加 TURN、映射、文件传输，工作量远超现有接力 | §1、§10 | §1 写明成功判据，以及为何不选「仅查看 + Agent 操作」；RD1 先只做仅查看 |
+| P1 | RD1 过大 | §10 | 拆为：常驻（开机自启、唤醒重连，托盘已有，对接力本身有价值，可单独成段）→ RD1a 单平台（建议 Windows）局域网仅查看 + 宿主机确认 + 守卫 → RD1b 键鼠控制 → RD1c macOS |
+| P1 | 延迟验收不可度量且偏激进：未写测量方法；浏览器 `<video>` 播放路径难稳定压到 40 ms；Safari 没有 `jitterBufferTarget`；端到端估算依赖的 abs-capture-time 扩展在所选 WebRTC 栈中是否支持待核实 | §5.1、§10 | RD1 门槛改为「≤ 80 ms（拍屏计时法）」，40 ms 移到 RD3 作为目标 |
+| P1 | macOS 授权前提不成立：§7 称「打包已用固定证书签名」，实际只有 `macCodesign=1` 时用正式签名，本机构建自动挑选已有证书，否则为 ad-hoc；ad-hoc 与开发构建每次重编都会使 TCC 授权失效；macOS 15 的录屏周期复核会打断无人值守 | `apps/desktop/shell/scripts/packageTauri.ts:49-77` | 写进 §7 与 §8 的风险 |
+| P2 | 信令缺两处：只写了宿主机到查看端的 ICE 候选；宿主机弹窗确认期间若同步挂起 POST，会受中继 120 s 头部时限约束而 `504` | §3.2 | 查看端候选单独 POST 或改非 trickle；确认先返回 pending，结果经事件流下发 |
+| P2 | 未说明媒体 crate 是否进入 work / harness / science 独立 App 构建档 | §3.3 | 写明产品 feature 归属 |
+| P2 | 骨架 `SelfHostedServer` 缺凭据句柄字段（§4.2 说设置文件存「地址与凭据句柄」） | `crates/codaRuntime/src/remoteDesktop/mod.rs` | 补字段或在 RD2 再定义 |
+| P2 | Windows 自定义目录安装拿不到 uiAccess，UIPI 限制在 RD5 之前无解 | §8 | 写进平台矩阵 |
+| P2 | `AGENTS.md`「工具化与 MCP」要求新能力可在对话中调用并经 MCP 暴露；人类远控不属于工具 | §7 | 设计合入时明确写出不适用说明，不只写 RD5 的例外 |
+
+引用核对：抽查准确（中继流式响应 256 KiB 分块与 4 MiB 窗口、`relayLocalOnly`/`pairedLocalOnly` 已含 `/api/desktop`、局域网端口 `43124`、`RelayAgent` 退避与心跳参数、`--coda-doc-extract-worker`、`/api/browser/stream` 为 NDJSON + JPEG）。占位骨架只有纯类型、无副作用，留在立项分支合规；在 RD1 前固化 `VideoCodec` 等契约略早，影响不大。
+
+开工前必须拍板：
+
+1. 是否立项：远控是否属于 Bot 主线，还是先做「仅查看」验证需求。
+2. 查看端设备身份与「信任设备」的绑定方式（P0），以及无人值守是否需要第二因子。
+3. RD1 的拆分方式、首发平台，以及延迟验收数值与测量方法。
+4. 公共 STUN 默认值（会向第三方暴露公网 IP）。
+5. 是否进入独立 App 构建档。
+6. Linux WebKitGTK 查看端是否直接回退到系统浏览器。
 
 ---
 
