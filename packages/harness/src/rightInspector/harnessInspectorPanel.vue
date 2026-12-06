@@ -1,93 +1,37 @@
 <template>
-  <aside ref="panelRef" class="rightInspector" aria-label="代码文件、Git 变更与工程记忆检视栏">
-    <header class="inspectorTabs">
-      <div class="tabRow">
+  <aside ref="panelRef" class="rightInspector" :aria-label="remoteFace ? '远程终端与远端文件' : '代码文件、Git 变更与工程记忆检视栏'">
+    <!-- 右栏两个面：检视面（文件 / 变更 / 记忆）与远程面（终端 / 远端文件，顶栏在 remotePanel 里），各用各的顶栏、互不混排；
+         由中栏顶栏右端的两个面板开关切换。 -->
+    <header v-show="!remoteFace" class="inspectorTabs" :class="{ 'electrobun-webkit-app-region-drag': windowDrag }">
+      <button
+        v-if="showExpandLeft"
+        type="button"
+        class="inspectorIconBtn"
+        aria-label="展开工程与会话栏"
+        title="展开左栏"
+        @click="emit('expandLeft')">
+        <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+      </button>
+      <div class="tabButtons" role="tablist" aria-label="检视器切换">
         <button
-          v-if="showExpandLeft"
+          v-for="tab in inspectorTabs"
+          :key="tab.id"
           type="button"
-          class="inspectorIconBtn"
-          aria-label="展开工程与会话栏"
-          title="展开左栏"
-          @click="emit('expandLeft')">
-          <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-        </button>
-        <div class="tabButtons" role="tablist" aria-label="检视器切换">
-          <button
-            v-for="tab in inspectorTabs"
-            :key="tab.id"
-            type="button"
-            class="inspectorTabBtn"
-            role="tab"
-            :title="tab.title"
-            :aria-selected="activeTab === tab.id"
-            @click="emit('update:activeTab', tab.id)">
-            <component :is="tab.icon" :size="14" aria-hidden="true" />
-            <span>{{ tab.label }}</span>
-            <span
-              v-if="tab.id === 'git' && gitChangedCount > 0"
-              class="tabCountBadge tabularNums">
-              {{ gitChangedCount > 99 ? "99+" : gitChangedCount }}
-            </span>
-            <span
-              v-else-if="tab.id === 'remote' && (remoteConnectedCount ?? 0) > 0"
-              class="tabCountBadge tabularNums">
-              {{ (remoteConnectedCount ?? 0) > 99 ? "99+" : remoteConnectedCount }}
-            </span>
-            <span
-              v-if="tab.id === 'remote' && remoteOverallTone"
-              class="tabToneDot"
-              :data-tone="remoteOverallTone"
-              aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div class="inspectorActions">
-        <button
-          v-if="maximized"
-          type="button"
-          class="inspectorChatToggle"
-          :class="{ active: chatDrawerOpen }"
-          :aria-pressed="chatDrawerOpen"
-          title="从右侧滑出或收起 Harness 对话抽屉"
-          @click="emit('toggleChatDrawer')">
-          <span v-if="streaming" class="liveDot" aria-hidden="true" />
-          <icon-message-circle :size="14" aria-hidden="true" />
-          <span>{{ chatDrawerOpen ? "收起对话" : "唤出对话" }}</span>
-        </button>
-        <button
-          v-if="canMaximize"
-          type="button"
-          class="inspectorIconBtn"
-          :class="{ active: maximized }"
-          :aria-pressed="Boolean(maximized)"
-          :aria-label="maximized ? '还原三栏视图' : '一键放大代码与变更检视区'"
-          :title="maximized ? '还原三栏视图 (Cmd/Ctrl+Shift+M)' : '一键放大 (Cmd/Ctrl+Shift+M)'"
-          @click="emit('toggleMaximize')">
-          <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
-          <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
-        </button>
-        <button
-          v-if="canSwap && !maximized"
-          type="button"
-          class="inspectorIconBtn"
-          :class="{ active: swapped }"
-          :aria-pressed="swapped"
-          :aria-label="swapped ? '恢复对话居中、检视栏居右' : '互换对话与检视栏位置'"
-          :title="swapped ? '恢复对话居中、检视栏居右' : '互换对话与检视栏位置'"
-          @click="emit('toggleSwap')">
-          <icon-arrows-exchange :size="16" aria-hidden="true" />
-        </button>
-        <button
-          v-if="!maximized"
-          type="button"
-          class="inspectorIconBtn"
-          :aria-label="swapped ? '收起检视栏' : '收起右栏'"
-          :title="swapped ? '收起检视栏' : '收起右栏'"
-          @click="emit('collapse')">
-          <icon-layout-sidebar-right-collapse :size="16" aria-hidden="true" />
+          class="inspectorTabBtn"
+          role="tab"
+          :title="tab.title"
+          :aria-selected="activeTab === tab.id"
+          @click="emit('update:activeTab', tab.id)">
+          <component :is="tab.icon" :size="14" aria-hidden="true" />
+          <span>{{ tab.label }}</span>
+          <span
+            v-if="tab.id === 'git' && gitChangedCount > 0"
+            class="tabCountBadge tabularNums">
+            {{ gitChangedCount > 99 ? "99+" : gitChangedCount }}
+          </span>
         </button>
       </div>
+      <dockActions v-bind="dockProps" v-on="dockEvents" />
     </header>
 
     <div class="inspectorStage">
@@ -122,17 +66,26 @@
           <span>工程记忆将维护工作区 `.memory/MEMORY.md` 并与 Coda Bot 共享检索。</span>
         </div>
       </div>
+      <!-- 远程面常驻挂载（隐藏时其中的连接、对齐与转发监听照常工作） -->
       <div
         v-if="remoteTerminalEnabled && !isGuidePreview"
-        v-show="activeTab === 'remote'"
+        v-show="remoteFace"
         class="remoteInspectorPane">
-        <remotePanel />
-      </div>
-      <div
-        v-if="remoteTerminalEnabled && !isGuidePreview && remoteFilesOpened"
-        v-show="activeTab === 'remoteFiles'"
-        class="remoteInspectorPane">
-        <fileBrowser :active="activeTab === 'remoteFiles'" />
+        <remotePanel :view="activeTab === 'remoteFiles' ? 'files' : 'terminal'" :dragRegion="windowDrag" @update:view="onRemoteView">
+          <template v-if="showExpandLeft" #lead>
+            <button
+              type="button"
+              class="inspectorIconBtn"
+              aria-label="展开工程与会话栏"
+              title="展开左栏"
+              @click="emit('expandLeft')">
+              <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+            </button>
+          </template>
+          <template #actions>
+            <dockActions v-bind="dockProps" v-on="dockEvents" />
+          </template>
+        </remotePanel>
       </div>
     </div>
   </aside>
@@ -140,47 +93,30 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
-import {
-  IconArrowsExchange,
-  IconArrowsMaximize,
-  IconArrowsMinimize,
-  IconBrain,
-  IconCloud,
-  IconFileCode,
-  IconGitCompare,
-  IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightCollapse,
-  IconMessageCircle,
-  IconServer,
-} from "@tabler/icons-vue";
+import { IconBrain, IconFileCode, IconGitCompare, IconLayoutSidebarLeftExpand } from "@tabler/icons-vue";
 import { useHost } from "../host";
-import fileBrowser from "../remote/files/fileBrowser.vue";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
-import { remoteTerminalEnabled } from "../remote/remoteSession";
-import type { SyncTone } from "../remote/sync/syncFormat";
+import { remoteTerminalEnabled, type RemotePanelView } from "../remote/remoteSession";
+import dockActions from "./dockActions.vue";
 import fileInspector from "./fileInspector.vue";
 import gitDiffInspector, { type GitSummary } from "./gitDiffInspector.vue";
 
-// 右栏按注册表驱动 Tab 切换：包含本地文件、Git 变更、工程记忆，以及开启预览后接入的远程终端与远端文件。
+// 右栏的标签：检视面的本地文件、Git 变更、工程记忆，以及开启预览后的远程面（终端 remote / 远端文件 remoteFiles）。
 export type HarnessInspectorTab = "files" | "git" | "memory" | "remote" | "remoteFiles";
+export type InspectorLocalTab = "files" | "git" | "memory";
 
 type InspectorTabSpec = {
-  id: HarnessInspectorTab;
+  id: InspectorLocalTab;
   label: string;
   title: string;
   icon: Component;
 };
 
-const baseInspectorTabs: readonly InspectorTabSpec[] = [
+const inspectorTabs: readonly InspectorTabSpec[] = [
   { id: "files", label: "文件", title: "工作区文件预览与编辑", icon: IconFileCode },
   { id: "git", label: "变更", title: "Git 状态与行级 Diff", icon: IconGitCompare },
   { id: "memory", label: "记忆", title: "工程记忆（.memory/MEMORY.md）", icon: IconBrain },
-];
-
-const remoteInspectorTabs: readonly InspectorTabSpec[] = [
-  { id: "remote", label: "远程", title: "远程终端（VPS）", icon: IconServer },
-  { id: "remoteFiles", label: "远端文件", title: "远端文件（VPS）", icon: IconCloud },
 ];
 
 const { components: { memoryPanel } } = useHost();
@@ -196,15 +132,10 @@ const props = defineProps<{
   streaming?: boolean;
   showExpandLeft?: boolean;
   isGuidePreview?: boolean;
-  remoteConnectedCount?: number;
-  remoteOverallTone?: SyncTone | "";
+  closable?: boolean;
+  // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉与 Work 嵌入覆盖层不用）。
+  windowDrag?: boolean;
 }>();
-
-const inspectorTabs = computed<readonly InspectorTabSpec[]>(() =>
-  remoteTerminalEnabled && !props.isGuidePreview
-    ? [...baseInspectorTabs, ...remoteInspectorTabs]
-    : baseInspectorTabs,
-);
 
 const emit = defineEmits<{
   "update:activeTab": [tab: HarnessInspectorTab];
@@ -216,6 +147,27 @@ const emit = defineEmits<{
   gitSummary: [summary: GitSummary];
 }>();
 
+const remoteFace = computed(() => remoteTerminalEnabled && !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
+const dockProps = computed(() => ({
+  maximized: props.maximized,
+  canMaximize: props.canMaximize,
+  canSwap: props.canSwap,
+  swapped: props.swapped,
+  chatDrawerOpen: props.chatDrawerOpen,
+  streaming: props.streaming,
+  closable: props.closable,
+}));
+const dockEvents = {
+  toggleChatDrawer: () => emit("toggleChatDrawer"),
+  toggleMaximize: () => emit("toggleMaximize"),
+  toggleSwap: () => emit("toggleSwap"),
+  close: () => emit("collapse"),
+};
+
+function onRemoteView(view: RemotePanelView) {
+  emit("update:activeTab", view === "files" ? "remoteFiles" : "remote");
+}
+
 const panelRef = ref<HTMLElement>();
 const fileRef = ref<InstanceType<typeof fileInspector>>();
 const gitRef = ref<InstanceType<typeof gitDiffInspector>>();
@@ -223,7 +175,6 @@ const memoryPanelRef = ref<{ reload?: () => Promise<void> }>();
 const isWide = ref(false);
 const gitChangedCount = ref(0);
 const memoryRefreshKey = ref("0");
-const remoteFilesOpened = ref(props.activeTab === "remoteFiles");
 let refreshCounter = 0;
 let panelObserver: ResizeObserver | undefined;
 
@@ -249,11 +200,7 @@ function refreshAfterTurn() {
 watch(
   () => props.activeTab,
   next => {
-    if (next === "memory") {
-      memoryRefreshKey.value = String(++refreshCounter);
-    } else if (next === "remoteFiles") {
-      remoteFilesOpened.value = true;
-    }
+    if (next === "memory") memoryRefreshKey.value = String(++refreshCounter);
   },
 );
 
@@ -297,27 +244,20 @@ defineExpose({
   background: transparent;
   color: var(--uiTextPrimary);
 
+  // 顶栏 44：与左栏、中栏顶栏同高同线（无上内边距），标签在左、面板动作在右。
   .inspectorTabs {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    height: 42px;
-    padding: var(--uiSpace4) var(--uiSpace8) 0;
+    height: 44px;
+    padding: 0 var(--uiSpace8);
     -webkit-user-select: none;
     user-select: none;
 
-    .tabRow {
-      display: flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-      flex: 1;
-      min-width: 0;
-    }
-
     .tabButtons {
       display: inline-flex;
+      flex: 1;
       align-items: center;
       gap: var(--uiSpace2);
       min-width: 0;
@@ -332,7 +272,7 @@ defineExpose({
         align-items: center;
         gap: 4px;
         flex-shrink: 0;
-        height: 30px;
+        height: 28px;
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusSm);
@@ -350,11 +290,11 @@ defineExpose({
         &::after {
           position: absolute;
           left: 50%;
-          bottom: 2px;
+          bottom: 0;
           width: 20px;
           height: 2px;
           border-radius: var(--uiRadiusFull);
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           transform: translateX(-50%) scaleX(0);
           opacity: 0;
           transition:
@@ -397,92 +337,31 @@ defineExpose({
           font-weight: 600;
           line-height: 1;
         }
-
-        .tabToneDot {
-          display: inline-block;
-          flex-shrink: 0;
-          width: 6px;
-          height: 6px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiTextDisabled);
-
-          &[data-tone="synced"] { background: var(--uiSuccessIcon); }
-          &[data-tone="transferring"] { background: var(--uiInfoIcon); }
-          &[data-tone="attention"] { background: var(--uiWarningIcon); }
-          &[data-tone="paused"] { background: var(--uiTextSecondary); }
-          &[data-tone="error"] { background: var(--uiDangerIcon); }
-        }
       }
     }
+  }
 
-    .inspectorActions {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace2);
-      flex-shrink: 0;
-    }
+  // 展开左栏按钮：检视面顶栏与远程面顶栏（remotePanel 的 lead 插槽）共用。
+  .inspectorIconBtn {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextSecondary);
+    cursor: pointer;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    .inspectorChatToggle {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-      height: 28px;
-      padding: 0 var(--uiSpace10);
-      border: 0;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      font-weight: 500;
-      cursor: pointer;
-      transition:
-        background-color var(--uiDurationFast) var(--uiEaseStandard),
-        color var(--uiDurationFast) var(--uiEaseStandard),
-        transform var(--uiDurationInstant) var(--uiEaseStandard);
-
-      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:active { transform: scale(0.97); }
-      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-      &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-
-      .liveDot {
-        width: 6px;
-        height: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
-      }
-    }
-
-    .inspectorIconBtn {
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-      width: 28px;
-      height: 28px;
-      border: 0;
-      border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextSecondary);
-      cursor: pointer;
-      transition:
-        background-color var(--uiDurationFast) var(--uiEaseStandard),
-        color var(--uiDurationFast) var(--uiEaseStandard),
-        transform var(--uiDurationInstant) var(--uiEaseStandard);
-
-      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-
-      &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-
-        &:hover {
-          background: var(--uiBrandContainer);
-          color: var(--uiBrandText);
-        }
-      }
-    }
+    &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+    &:active { transform: scale(0.94); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .inspectorStage {
@@ -519,7 +398,6 @@ defineExpose({
       width: 100%;
       height: 100%;
       min-height: 0;
-      padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace8);
       overflow: hidden;
     }
   }

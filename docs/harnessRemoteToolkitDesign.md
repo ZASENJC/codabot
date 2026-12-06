@@ -48,7 +48,7 @@
 
 | 工具 | 对应侧边栏功能 | 入参要点 | 授权 |
 | --- | --- | --- | --- |
-| `vpsHostConnect` | 主机栏连接 / 断开 | `hostId`、`action: "connect" \| "disconnect"` | 连接：自动放行，但只连已保存且指纹已信任的主机；遇首次指纹、指纹变更、密码或键盘交互提问返回 `NEEDS_OWNER`，由主人在侧边栏完成。断开：**每次弹卡**（普通终端会随之结束） |
+| `vpsHostConnect` | 远程面板的连接 / 断开 | `hostId`、`action: "connect" \| "disconnect"` | 连接：自动放行，但只连已保存且指纹已信任的主机；遇首次指纹、指纹变更、密码或键盘交互提问返回 `NEEDS_OWNER`，由主人在侧边栏完成。断开：**每次弹卡**（普通终端会随之结束） |
 | `vpsFilesList` | 远端文件栏列目录 | `hostId`、`path?`、`showHidden?` | 只读；污点源 |
 | `vpsFileRead` | 文件预览 | `hostId`、`path` | 只读；文本按预览上限截断，图片按预览上限直接作为图像返回，其余只给类型与大小；污点源 |
 | `vpsFilesTransfer` | 拖进上传 / 下载到本机 | `hostId`、`direction: "upload" \| "download"`；上传 `localPaths` + `remoteDir`，下载 `remotePaths` + `localDir`；`overwrite?` | **每次弹卡**（列出文件与落点）；本机路径须在调用方的本机范围内（§3.1）；上传过外传闸门 |

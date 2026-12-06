@@ -155,7 +155,7 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 6`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，并在预览开关开启时集成远程终端与远端文件标签），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
+  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 6`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，并在预览开关开启时右栏另有独立顶栏的远程面：终端与远端文件），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行）。
   - 远程 VPS 侧边栏 H1a-1 已合入 `dev`：`crates/codaHarness/src/remote/`（`russh` + `ring` 连接池、`PtyHub`、单条多路复用事件流）、`/api/harness/remote/*` 严格本机路由、系统钥匙串 `harnessSsh` 凭据作用域与 `HarnessHost` v3 `remote` 桥；入口仍藏在本机预览开关后，待 macOS arm64 / Windows x64 实机验收后开放；H1a-2（tmux 持久化与断线接回、单跳 `ProxyJump`、转发、文件拖入与自动清理）已合入 `dev`；H1b（原生 TUI 操控与人机同控、`harnessRemote` 8 个原生工具）已合入 `dev`；H2a（远端文件栏与单向镜像）、H2b（实时双向、三方自动合并、可选远端助手 `crates/codaHarness/agent`）、H3（多跳 `ProxyJump`、远端 Git 审阅）及工作树工程与端口发现增强已合入 `dev`，`harnessRemote` 共 11 个工具（含 `vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`），`/api/harness/remote/*` 共 61 条路由。

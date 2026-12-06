@@ -3,7 +3,7 @@
     v-if="visible"
     v-model:visible="open"
     trigger="click"
-    placement="bottom-start"
+    placement="top-start"
     :offset="6"
     :width="340"
     :popperStyle="{ padding: '10px' }"

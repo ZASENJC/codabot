@@ -1,18 +1,48 @@
 <template>
-  <section class="remotePanel" aria-label="远程终端">
-    <!-- 主机栏：左侧是主机（切换、添加；编辑在下拉选项里，导入与外部 Agent 授权在「⋯」），右侧是当前连接（状态、端口转发、断开） -->
-    <div class="hostBar">
+  <section class="remotePanel" :aria-label="view === 'files' ? '远端文件' : '远程终端'">
+    <!-- 远程面板自己的顶栏，不与检视栏（文件 / 变更 / 记忆）共用：左侧终端 / 文件切换；
+         右侧是主机（状态点在选择框里、编辑在下拉选项里）、延迟、端口转发与「⋯」（添加、导入、外部 Agent 授权、断开）；最右是所在面板的动作。 -->
+    <header class="panelHeader" :class="{ 'electrobun-webkit-app-region-drag': dragRegion }">
+      <slot name="lead" />
+      <div class="viewTabs" role="tablist" aria-label="远程视图">
+        <button
+          type="button"
+          role="tab"
+          class="viewTab"
+          :aria-selected="view !== 'files'"
+          title="远程终端"
+          @click="emit('update:view', 'terminal')">
+          <icon-terminal-2 :size="14" aria-hidden="true" /><span>终端</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="viewTab"
+          :aria-selected="view === 'files'"
+          title="远端文件"
+          @click="emit('update:view', 'files')">
+          <icon-folder :size="14" aria-hidden="true" /><span>文件</span>
+        </button>
+      </div>
       <div class="hostGroup">
         <selectBox
           ref="hostSelectRef"
           :modelValue="session.selectedHostId.value"
           size="small"
-          class="hostSelect"
+          class="hostSelect electrobun-webkit-app-region-no-drag"
           popperClass="hostSelectPopper"
           placeholder="选择远程主机"
           ariaLabel="选择远程主机"
           :disabled="!session.hosts.value.length"
           @change="session.selectHost(String($event))">
+          <template v-if="session.selectedHost.value" #prefix>
+            <span
+              class="statusDot"
+              :data-status="status"
+              role="img"
+              :aria-label="statusTitle"
+              :title="[session.selectedState.value?.error || statusTitle, selectedJumpPath].filter(Boolean).join('；')" />
+          </template>
           <selectOption v-for="item in session.hosts.value" :key="item.hostId" :label="item.alias" :value="item.hostId">
             <span class="hostOption">
               <span class="hostOptionText">
@@ -33,203 +63,197 @@
             </span>
           </selectOption>
         </selectBox>
-        <button type="button" class="barButton" aria-label="添加远程主机" title="添加远程主机" @click="openAdd">
-          <icon-plus :size="15" aria-hidden="true" />
-        </button>
+        <span v-if="rttText" class="rttText" :title="statusTitle"><span class="srOnly">已连接，延迟</span>{{ rttText }}</span>
+        <popoverPanel
+          v-if="status === 'connected'"
+          v-model:visible="portsOpen"
+          trigger="click"
+          placement="bottom-end"
+          :offset="6"
+          :width="340"
+          :popperStyle="{ padding: '10px' }"
+          panelLabel="端口转发">
+          <template #reference>
+            <button
+              type="button"
+              class="barButton portsButton"
+              :class="{ open: portsOpen }"
+              :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
+              title="端口转发：发现远端服务并映射到本机浏览器"
+              aria-haspopup="dialog"
+              :aria-expanded="portsOpen">
+              <icon-arrows-transfer-down :size="15" aria-hidden="true" />
+              <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
+            </button>
+          </template>
+          <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
+        </popoverPanel>
         <dropdownMenu placement="bottom-end" menuLabel="更多远程操作" @command="onMore">
           <button type="button" class="barButton" aria-label="更多远程操作" title="更多">
             <icon-dots :size="15" aria-hidden="true" />
           </button>
           <template #dropdown>
+            <dropdownItem command="add" :icon="IconPlus">添加主机…</dropdownItem>
             <dropdownItem command="import" :icon="IconFileImport">从 ~/.ssh/config 导入</dropdownItem>
             <dropdownItem command="grants" :icon="IconKey">外部 Agent 授权…</dropdownItem>
+            <dropdownItem v-if="status === 'connected'" command="disconnect" :icon="IconPlugConnectedX" divided>
+              断开连接（终端保留在服务端）
+            </dropdownItem>
           </template>
         </dropdownMenu>
       </div>
-      <div class="connectionGroup">
-        <span
-          v-if="session.selectedHost.value"
-          class="statusPill"
-          :data-status="status"
-          role="status"
-          :title="[session.selectedState.value?.error || statusTitle, selectedJumpPath].filter(Boolean).join('；')">
-          <span class="statusDot" aria-hidden="true" />
-          <template v-if="rttText"><span class="srOnly">已连接，延迟</span>{{ rttText }}</template>
-          <template v-else>{{ statusTexts[status] }}</template>
-        </span>
-        <template v-if="status === 'connected'">
-          <popoverPanel
-            v-model:visible="portsOpen"
-            trigger="click"
-            placement="bottom-end"
-            :offset="6"
-            :width="340"
-            :popperStyle="{ padding: '10px' }"
-            panelLabel="端口转发">
-            <template #reference>
+      <slot name="actions" />
+    </header>
+
+    <div class="panelBody">
+      <p v-if="session.loadError.value" class="panelNotice danger" role="alert">{{ session.loadError.value }}</p>
+      <p v-else-if="session.selectedState.value?.error && status !== 'connected'" class="panelNotice" role="status">
+        {{ session.selectedState.value.error }}
+      </p>
+
+      <section v-if="inlineImport" class="importPane" aria-label="从本机 ~/.ssh/config 导入">
+        <div class="importHead">
+          <span class="importTitle">从本机 ~/.ssh/config 导入</span>
+          <span class="importHint">勾选要添加的主机，导入后仍可在主机设置里修改。</span>
+        </div>
+        <importList :importer="importer" class="importBody" />
+        <div class="importActions">
+          <actionButton variant="ghost" size="small" @click="openAdd">手动添加</actionButton>
+          <actionButton variant="ink" size="small" :disabled="!importer.pickedCount.value" :loading="importer.applying.value" @click="runInlineImport">
+            {{ importer.actionLabel.value }}
+          </actionButton>
+        </div>
+      </section>
+
+      <div v-else-if="!session.hosts.value.length" class="emptyPane">
+        <p>{{ emptyText }}</p>
+        <div v-if="session.loaded.value && !importer.loading.value" class="emptyActions">
+          <actionButton variant="ink" size="small" @click="openAdd">添加主机</actionButton>
+          <actionButton v-if="importer.message.value" variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
+        </div>
+      </div>
+
+      <div v-else-if="status !== 'connected'" class="emptyPane">
+        <p>{{ status === "connecting" || status === "reconnecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
+        <div class="emptyActions">
+          <actionButton variant="ink" size="small" :loading="connector.busy.value || status === 'connecting'" @click="connector.connect(hostId)">连接</actionButton>
+        </div>
+      </div>
+
+      <div v-else v-show="view !== 'files'" class="terminalBody">
+        <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
+        <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
+        <div class="sessionStrip">
+          <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
+            <div
+              v-for="item in orderedTerminals"
+              :key="item.terminalId"
+              class="tabItem"
+              :data-order-key="orderKey(item)"
+              :data-terminal-id="item.terminalId"
+              :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]) }"
+              :style="draggingKey === orderKey(item) ? { transform: `translateX(${tabDrag?.dx ?? 0}px)` } : undefined"
+              @pointerdown="onTabPointerDown(item, $event)">
               <button
                 type="button"
-                class="barButton portsButton"
-                :class="{ open: portsOpen }"
-                :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
-                title="端口转发：发现远端服务并映射到本机浏览器"
-                aria-haspopup="dialog"
-                :aria-expanded="portsOpen">
-                <icon-arrows-transfer-down :size="15" aria-hidden="true" />
-                <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
+                role="tab"
+                class="tabMain"
+                :aria-selected="item.terminalId === session.activeTerminalId.value"
+                :title="tabTitle(item)"
+                @click="onTabClick(item)">
+                <span class="tabDot" :data-status="item.status" aria-hidden="true" />
+                <span class="tabTitle">{{ item.title }}</span>
+                <span v-if="treeTags[item.terminalId]" class="tabState tree" :class="{ away: treeTags[item.terminalId]!.away }">
+                  <icon-git-branch :size="11" aria-hidden="true" /><span class="treeLabel">{{ treeTags[item.terminalId]!.short }}</span>
+                </span>
+                <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
+                <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
+                <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
+                <span v-if="item.status === 'ended'" class="tabState">已结束</span>
+                <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
               </button>
-            </template>
-            <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
-          </popoverPanel>
-          <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
-            <icon-plug-connected-x :size="15" aria-hidden="true" />
-          </button>
-        </template>
-      </div>
-    </div>
-
-    <p v-if="session.loadError.value" class="panelNotice danger" role="alert">{{ session.loadError.value }}</p>
-    <p v-else-if="session.selectedState.value?.error && status !== 'connected'" class="panelNotice" role="status">
-      {{ session.selectedState.value.error }}
-    </p>
-
-    <section v-if="inlineImport" class="importPane" aria-label="从本机 ~/.ssh/config 导入">
-      <div class="importHead">
-        <span class="importTitle">从本机 ~/.ssh/config 导入</span>
-        <span class="importHint">勾选要添加的主机，导入后仍可在主机设置里修改。</span>
-      </div>
-      <importList :importer="importer" class="importBody" />
-      <div class="importActions">
-        <actionButton variant="ghost" size="small" @click="openAdd">手动添加</actionButton>
-        <actionButton variant="ink" size="small" :disabled="!importer.pickedCount.value" :loading="importer.applying.value" @click="runInlineImport">
-          {{ importer.actionLabel.value }}
-        </actionButton>
-      </div>
-    </section>
-
-    <div v-else-if="!session.hosts.value.length" class="emptyPane">
-      <p>{{ emptyText }}</p>
-      <div v-if="session.loaded.value && !importer.loading.value" class="emptyActions">
-        <actionButton variant="ink" size="small" @click="openAdd">添加主机</actionButton>
-        <actionButton v-if="importer.message.value" variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
-      </div>
-    </div>
-
-    <div v-else-if="status !== 'connected'" class="emptyPane">
-      <p>{{ status === "connecting" || status === "reconnecting" ? "正在连接…" : "尚未连接到该主机" }}</p>
-      <div class="emptyActions">
-        <actionButton variant="ink" size="small" :loading="connector.busy.value || status === 'connecting'" @click="connector.connect(hostId)">连接</actionButton>
-      </div>
-    </div>
-
-    <template v-else>
-      <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
-      <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
-      <div class="sessionStrip">
-        <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
-          <div
-            v-for="item in orderedTerminals"
-            :key="item.terminalId"
-            class="tabItem"
-            :data-order-key="orderKey(item)"
-            :data-terminal-id="item.terminalId"
-            :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]) }"
-            :style="draggingKey === orderKey(item) ? { transform: `translateX(${tabDrag?.dx ?? 0}px)` } : undefined"
-            @pointerdown="onTabPointerDown(item, $event)">
-            <button
-              type="button"
-              role="tab"
-              class="tabMain"
-              :aria-selected="item.terminalId === session.activeTerminalId.value"
-              :title="tabTitle(item)"
-              @click="onTabClick(item)">
-              <span class="tabDot" :data-status="item.status" aria-hidden="true" />
-              <span class="tabTitle">{{ item.title }}</span>
-              <span v-if="treeTags[item.terminalId]" class="tabState tree" :class="{ away: treeTags[item.terminalId]!.away }">
-                <icon-git-branch :size="11" aria-hidden="true" /><span class="treeLabel">{{ treeTags[item.terminalId]!.short }}</span>
-              </span>
-              <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
-              <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
-              <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
-              <span v-if="item.status === 'ended'" class="tabState">已结束</span>
-              <span v-else-if="item.status === 'reconnecting'" class="tabState warn">重连中</span>
-            </button>
-            <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
-              <icon-x :size="12" aria-hidden="true" />
-            </button>
+              <button type="button" class="tabClose" :aria-label="`关闭终端 ${item.title}`" :aria-haspopup="item.persistence === 'tmux' ? 'menu' : undefined" @click="onCloseClick(item, $event)">
+                <icon-x :size="12" aria-hidden="true" />
+              </button>
+            </div>
+            <div v-for="item in backgroundSessions" :key="item.name" class="tabItem background">
+              <button
+                type="button"
+                role="tab"
+                class="tabMain"
+                aria-selected="false"
+                :title="sessionTitle(item)"
+                :disabled="opening"
+                @click="attachSession(item.name)">
+                <span class="tabDot" data-status="background" aria-hidden="true" />
+                <span class="tabTitle">{{ sessionLabel(item) }}</span>
+                <span class="tabState">{{ item.local ? "后台" : "其他电脑" }}</span>
+              </button>
+              <button type="button" class="tabClose" :aria-label="`结束后台会话 ${sessionLabel(item)}`" aria-haspopup="menu" @click="onSessionCloseClick(item.name, $event)">
+                <icon-x :size="12" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div v-for="item in backgroundSessions" :key="item.name" class="tabItem background">
+          <div ref="menuRef" class="newMenu">
             <button
               type="button"
-              role="tab"
-              class="tabMain"
-              aria-selected="false"
-              :title="sessionTitle(item)"
+              class="barButton"
+              aria-label="新建终端"
+              title="新建终端"
+              aria-haspopup="menu"
+              :aria-expanded="menuOpen"
               :disabled="opening"
-              @click="attachSession(item.name)">
-              <span class="tabDot" data-status="background" aria-hidden="true" />
-              <span class="tabTitle">{{ sessionLabel(item) }}</span>
-              <span class="tabState">{{ item.local ? "后台" : "其他电脑" }}</span>
+              @click="menuOpen = !menuOpen">
+              <icon-plus :size="15" aria-hidden="true" />
             </button>
-            <button type="button" class="tabClose" :aria-label="`结束后台会话 ${sessionLabel(item)}`" aria-haspopup="menu" @click="onSessionCloseClick(item.name, $event)">
-              <icon-x :size="12" aria-hidden="true" />
-            </button>
+            <div v-if="menuOpen" class="menuList" role="menu">
+              <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="startNew(item.launch)">
+                {{ item.label }}
+              </button>
+            </div>
           </div>
         </div>
-        <div ref="menuRef" class="newMenu">
-          <button
-            type="button"
-            class="barButton"
-            aria-label="新建终端"
-            title="新建终端"
-            aria-haspopup="menu"
-            :aria-expanded="menuOpen"
-            :disabled="opening"
-            @click="menuOpen = !menuOpen">
-            <icon-plus :size="15" aria-hidden="true" />
-          </button>
-          <div v-if="menuOpen" class="menuList" role="menu">
-            <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="startNew(item.launch)">
-              {{ item.label }}
-            </button>
+        <!-- 转发条：每条转发一枚小标签，点标签在本机浏览器打开、× 停止；本机地址与连接数放悬停提示 -->
+        <div v-if="hostForwards.length && !portsOpen" class="forwardBar" role="group" aria-label="端口转发">
+          <icon-arrows-transfer-down :size="13" class="forwardIcon" aria-hidden="true" />
+          <div class="forwardList">
+            <div v-for="item in hostForwards" :key="item.forwardId" class="forwardChip">
+              <button type="button" class="forwardOpen" :title="forwardTitle(item)" :aria-label="`在本机浏览器打开 ${forwardLabel(item)}`" @click="openForwardUrl(item.url)">
+                <span v-if="item.connections" class="forwardDot" aria-hidden="true" />
+                <span dir="ltr">{{ forwardLabel(item) }}</span>
+                <span v-if="item.localPort !== item.remotePort" class="forwardLocal" dir="ltr">→ :{{ item.localPort }}</span>
+                <icon-external-link :size="12" class="forwardGo" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="forwardStop"
+                :aria-label="`停止转发 ${forwardLabel(item)}`"
+                title="停止转发（不再自动恢复）"
+                :disabled="stoppingForward === item.forwardId"
+                @click="closeForwardItem(item)">
+                <icon-x :size="12" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-      <!-- 转发条：每条转发一枚小标签，点标签在本机浏览器打开、× 停止；本机地址与连接数放悬停提示 -->
-      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" role="group" aria-label="端口转发">
-        <icon-arrows-transfer-down :size="13" class="forwardIcon" aria-hidden="true" />
-        <div class="forwardList">
-          <div v-for="item in hostForwards" :key="item.forwardId" class="forwardChip">
-            <button type="button" class="forwardOpen" :title="forwardTitle(item)" :aria-label="`在本机浏览器打开 ${forwardLabel(item)}`" @click="openForwardUrl(item.url)">
-              <span v-if="item.connections" class="forwardDot" aria-hidden="true" />
-              <span dir="ltr">{{ forwardLabel(item) }}</span>
-              <span v-if="item.localPort !== item.remotePort" class="forwardLocal" dir="ltr">→ :{{ item.localPort }}</span>
-              <icon-external-link :size="12" class="forwardGo" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              class="forwardStop"
-              :aria-label="`停止转发 ${forwardLabel(item)}`"
-              title="停止转发（不再自动恢复）"
-              :disabled="stoppingForward === item.forwardId"
-              @click="closeForwardItem(item)">
-              <icon-x :size="12" aria-hidden="true" />
-            </button>
+        <terminalView
+          v-if="session.activeTerminal.value"
+          :key="session.activeTerminal.value.terminalId"
+          :terminal="session.activeTerminal.value" />
+        <div v-else class="emptyPane">
+          <p>{{ emptyTerminalText }}</p>
+          <div v-if="!session.hostTerminals.value.length" class="emptyActions">
+            <actionButton variant="ink" size="small" :loading="opening" @click="startNew('shell')">新建 Shell 终端</actionButton>
           </div>
         </div>
+        <!-- 同步状态放在终端下方，作状态栏（参照 IDE 底部状态栏）：上方只留会话标签，标签紧贴所属终端 -->
+        <syncStatusBar :hostId="hostId" />
       </div>
-      <syncStatusBar :hostId="hostId" />
-      <terminalView
-        v-if="session.activeTerminal.value"
-        :key="session.activeTerminal.value.terminalId"
-        :terminal="session.activeTerminal.value" />
-      <div v-else class="emptyPane">
-        <p>{{ emptyTerminalText }}</p>
-        <div v-if="!session.hostTerminals.value.length" class="emptyActions">
-          <actionButton variant="ink" size="small" :loading="opening" @click="startNew('shell')">新建 Shell 终端</actionButton>
-        </div>
-      </div>
-    </template>
+      <fileBrowser
+        v-if="filesOpened && session.hosts.value.length"
+        v-show="view === 'files' && status === 'connected'"
+        :active="view === 'files' && status === 'connected'" />
+    </div>
 
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
     <Teleport to="body">
@@ -273,7 +297,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -284,12 +308,13 @@ import { jumpPathText } from "./jumpPath";
 import importDialog from "./importDialog.vue";
 import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
+import fileBrowser from "./files/fileBrowser.vue";
 import { baseName } from "./files/filesFormat";
 import persistenceDialog from "./persistenceDialog.vue";
 import { isLoopback } from "./ports/portMemory";
 import portPanel from "./ports/portPanel.vue";
 import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
-import { useRemoteSession } from "./remoteSession";
+import { useRemoteSession, type RemotePanelView } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
 import { agentBadge } from "./agentBadge";
@@ -303,7 +328,15 @@ import { setManagedSessions, useTerminalTrees } from "./terminalTree";
 import terminalView from "./terminalView.vue";
 import grantDialog from "./toolkit/grantDialog.vue";
 
+// 远程面板分「终端」与「文件」两个视图，由所在面板（检视栏的远程面 / 首页侧边栏）持有当前视图；
+// 停靠在窗口里时顶栏空白处兼作窗口拖动区（窄屏弹窗里不用）。
+const props = withDefaults(defineProps<{ view?: RemotePanelView; dragRegion?: boolean }>(), { view: "terminal", dragRegion: false });
+const emit = defineEmits<{ "update:view": [view: RemotePanelView] }>();
+
 const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, popoverPanel, selectBox, selectOption } } = useHost();
+// 远端文件首次切到后保持挂载，切走再回来不丢目录与选择。
+const filesOpened = ref(props.view === "files");
+watch(() => props.view, view => { if (view === "files") filesOpened.value = true; });
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
@@ -315,8 +348,10 @@ const grantsVisible = ref(false);
 
 // 主机栏「⋯」：导入与外部 Agent 授权（次要操作收进菜单）。
 function onMore(command: string | number) {
-  if (command === "import") importVisible.value = true;
+  if (command === "add") openAdd();
+  else if (command === "import") importVisible.value = true;
   else if (command === "grants") grantsVisible.value = true;
+  else if (command === "disconnect") void disconnect();
 }
 const importer = useSshImport();
 const menuOpen = ref(false);
@@ -796,96 +831,152 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
+// 远程面板 = 顶栏（44，与左栏、中栏、检视栏顶栏同高同线）+ 主体（左右与底部留 8，内嵌卡片圆角 16 − 8 = 8）。
 .remotePanel {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--uiSpace8);
   min-width: 0;
   min-height: 0;
-  padding-bottom: var(--uiSpace8);
   overflow: hidden;
 
-  .hostBar,
-  .sessionStrip {
+  .panelHeader {
     display: flex;
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace6);
+    height: 44px;
+    padding: 0 var(--uiSpace8);
     min-width: 0;
+    container-type: inline-size;
+    -webkit-user-select: none;
+    user-select: none;
+
+    // 栏窄时延迟让位（悬停状态点仍可看到），终端 / 文件只留图标
+    @container (max-width: 400px) {
+      .rttText { display: none; }
+    }
+
+    @container (max-width: 340px) {
+      .viewTab span { display: none; }
+    }
   }
 
-  .hostGroup,
-  .connectionGroup {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace6);
-  }
-
-  // 左组占满右组以外的宽度、内容靠左；栏窄时由选择框收缩，右组不动。
-  .hostGroup {
-    flex: 1 1 0;
-    min-width: 0;
-  }
-
-  .connectionGroup {
-    flex-shrink: 0;
-  }
-
-  // 固定宽度（而非随主机名伸缩），切换主机时旁边的按钮不跳位。
-  .hostSelect {
-    flex: 0 1 168px;
-    width: 168px;
-    min-width: 72px;
-  }
-
-  .statusPill {
+  // 与检视栏标签同一形制：文字标签 + 选中下方 2px 指示条
+  .viewTabs {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
+    gap: var(--uiSpace2);
+
+    .viewTab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 28px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &::after {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        width: 20px;
+        height: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiAccent);
+        transform: translateX(-50%) scaleX(0);
+        opacity: 0;
+        transition:
+          transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+          opacity var(--uiDurationFast) var(--uiEaseStandard);
+        content: "";
+      }
+
+      &:hover {
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
+      }
+
+      &[aria-selected="true"] {
+        color: var(--uiTextPrimary);
+
+        &::after {
+          transform: translateX(-50%) scaleX(1);
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        &::after { transition: none; }
+      }
+    }
+  }
+
+  // 主机组靠右：选择框随栏宽收缩，其余按钮不动。
+  .hostGroup {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: flex-end;
     gap: var(--uiSpace4);
-    height: 22px;
-    padding: 0 var(--uiSpace8);
+    min-width: 0;
+  }
+
+  .hostSelect {
+    flex: 0 1 152px;
+    width: 152px;
+    min-width: 64px;
+  }
+
+  .statusDot {
+    display: block;
+    width: 7px;
+    height: 7px;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiFillSubtle);
-    color: var(--uiTextSecondary);
+    background: var(--uiTextDisabled);
+
+    &[data-status="connected"] { background: var(--uiSuccessIcon); }
+    &[data-status="connecting"],
+    &[data-status="reconnecting"] { background: var(--uiWarningIcon); }
+    &[data-status="failed"] { background: var(--uiDangerIcon); }
+  }
+
+  .rttText {
+    flex-shrink: 0;
+    padding: 0 var(--uiSpace2);
+    color: var(--uiTextTertiary);
     font-size: var(--uiFontCaption);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
 
-    .srOnly {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-
-    .statusDot {
-      width: 6px;
-      height: 6px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiTextDisabled);
-    }
-
-    &[data-status="connected"] .statusDot {
-      background: var(--uiSuccessIcon);
-    }
-
-    &[data-status="connecting"] .statusDot,
-    &[data-status="reconnecting"] .statusDot {
-      background: var(--uiWarningIcon);
-    }
-
-    &[data-status="failed"] {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-
-      .statusDot {
-        background: var(--uiDangerIcon);
-      }
-    }
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .barButton {
@@ -894,11 +985,11 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     gap: var(--uiSpace4);
-    min-width: 26px;
-    height: 26px;
+    min-width: 28px;
+    height: 28px;
     padding: 0 var(--uiSpace6);
     border: 0;
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusFull);
     background: transparent;
     color: var(--uiTextSecondary);
     font: inherit;
@@ -941,6 +1032,29 @@ onBeforeUnmount(() => {
       line-height: 14px;
       text-align: center;
     }
+  }
+
+  // 主体与终端区：行与行之间统一 6，终端卡贴满剩余高度，同步状态栏在最下。
+  .panelBody,
+  .terminalBody {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .panelBody {
+    padding: 0 var(--uiSpace8) var(--uiSpace8);
+  }
+
+  .sessionStrip {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace4);
+    min-width: 0;
   }
 
   .panelNotice {

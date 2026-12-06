@@ -1,29 +1,7 @@
 <template>
   <section ref="rootRef" class="fileBrowser" :class="{ dropOver: Boolean(path) && hoverDir === path }" aria-label="远端文件" data-file-panel @contextmenu.prevent="openMenu(undefined, $event)">
-    <div class="hostBar">
-      <selectBox
-        :modelValue="hostId"
-        size="small"
-        class="hostSelect"
-        placeholder="选择远程主机"
-        ariaLabel="选择远程主机"
-        :disabled="!hostOptions.length"
-        @change="session.selectHost(String($event))">
-        <selectOption v-for="item in hostOptions" :key="item.hostId" :label="item.alias" :value="item.hostId">
-          <span class="hostOptionName">{{ item.alias }}</span>
-          <span class="hostOptionAddr" dir="ltr">{{ item.username }}@{{ item.host }}</span>
-        </selectOption>
-      </selectBox>
-    </div>
-
-    <div v-if="!session.hosts.value.length" class="emptyPane">
-      <p>{{ session.loaded.value ? "还没有远程主机，请先在“远程终端”中添加" : "正在读取远程主机…" }}</p>
-    </div>
-    <div v-else-if="!connected" class="emptyPane">
-      <p>该主机尚未连接，请先在“远程终端”中连接</p>
-    </div>
-
-    <template v-else>
+    <!-- 主机选择、未连接与没有主机的空态都在远程面板（终端与文件共用），这里只有已连接时的文件内容 -->
+    <template v-if="connected">
       <div class="pathBar">
         <button type="button" class="barButton" aria-label="上一级目录" title="上一级目录" :disabled="!parent" @click="load(parent)">
           <icon-arrow-up :size="15" aria-hidden="true" />
@@ -153,7 +131,7 @@ import filePreview from "./filePreview.vue";
 
 const props = defineProps<{ active: boolean }>();
 
-const { toast, components: { selectBox, selectOption, modalDialog, actionButton, workspacePicker } } = useHost();
+const { toast, components: { modalDialog, actionButton, workspacePicker } } = useHost();
 const session = useRemoteSession();
 
 const hiddenKey = "codaHarnessFilesShowHidden";
@@ -164,7 +142,6 @@ const pickerRef = ref<WorkspacePickerHandle>();
 const hostId = computed(() => session.selectedHostId.value);
 const connected = computed(() => session.selectedState.value?.status === "connected");
 // 选择器只列已连接的主机，当前选中的主机始终保留以显示其名称。
-const hostOptions = computed(() => session.hosts.value.filter(item => item.hostId === hostId.value || session.hostStates.value[item.hostId]?.status === "connected"));
 
 const path = ref("");
 const parent = ref<string | undefined>();
@@ -506,39 +483,22 @@ async function copyPath() {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace6);
   min-width: 0;
   min-height: 0;
-  padding-bottom: var(--uiSpace8);
-  border-radius: var(--uiRadiusMd);
+  border-radius: var(--uiRadiusSm);
   overflow: hidden;
 
   &.dropOver {
     background: var(--uiBrandTint);
   }
 
-  .hostBar,
   .pathBar {
     display: flex;
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace4);
     min-width: 0;
-  }
-
-  .hostSelect {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .hostOptionName {
-    font-weight: 600;
-  }
-
-  .hostOptionAddr {
-    margin-left: var(--uiSpace8);
-    color: var(--uiTextTertiary);
-    font-size: var(--uiFontCaption);
   }
 
   .barButton {
@@ -676,19 +636,6 @@ async function copyPath() {
     }
   }
 
-  .emptyPane {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: center;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    text-align: center;
-
-    p {
-      margin: 0;
-    }
-  }
 
   .hintLine {
     flex-shrink: 0;
