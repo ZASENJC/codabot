@@ -25,7 +25,7 @@ const locateGap: Duration = Duration::from_millis(1500);
 const workReadRetries: u32 = 3;
 const workReadRetryGap: Duration = Duration::from_secs(2);
 
-/// 为刚接管的终端启动跟踪任务（终端结束时自行退出；接回重连不影响）。
+/// 为刚接管的终端启动跟踪任务（终端结束或被移除时自行退出；接回重连不影响）。
 pub(super) fn start(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
     tokio::spawn(run(Arc::downgrade(hub), term.clone()));
 }
@@ -47,7 +47,8 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
         }
         first = false;
         settle(&mut frames).await;
-        if term.status() == TerminalStatus::Ended {
+        // 被移除的 tmux 终端（断开侧边栏）仍是运行状态，不能只看「已结束」，否则任务一直挂着、持有终端
+        if term.status() == TerminalStatus::Ended || term.isRemoved() {
             break;
         }
         let Some(hub) = hub.upgrade() else { break };
