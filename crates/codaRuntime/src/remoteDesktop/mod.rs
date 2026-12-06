@@ -1,61 +1,81 @@
-//! Coda Bot 图形桌面远程适配与原生桌面操控预留契约骨架（RD0 计划占位）。
+//! Coda Bot 宿主机桌面远程控制的控制面契约骨架（RD0.1 规划中，仅立项分支占位）。
 //!
-//! 本模块在占位期只声明跨阶段共享的数据契约与边界类型，不注册运行时路由、工具或后台任务，
-//! 不引入任何外部远控二进制或非 MIT/Apache 依赖。完整规划见 `docs/remoteDesktopDesign.md`。
+//! 只声明跨阶段共享的纯数据契约，不注册路由、工具或后台任务，不引入新依赖。
+//! 媒体面（采集、编码、WebRTC、输入注入）计划落在独立 crate `crates/codaRemoteDesktop`，
+//! 完整规划见 `docs/remoteDesktopDesign.md`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use serde::{Deserialize, Serialize};
 
-/// 可插拔外部远程桌面提供方类型（进程外桥接，严禁静态/动态链接 AGPL/闭源组件）。
+/// 视频流选路策略（`RD-D4`，设计文档 §4.3）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum RemoteDesktopProviderKind {
-    /// 未配置外部远控，仅使用 Coda 原生能力。
+pub enum RoutePolicy {
+    /// 局域网 > 直连 > 自建中转，自动选路。
     #[default]
-    None,
-    /// RustDesk 进程外深度适配（仅读取非敏感 ID 与自建中继元数据、通过协议/CLI 唤起）。
-    RustDesk,
-    /// 通用外部远控客户端（如 UU远程等，仅合规探测安装与一键唤起主界面）。
-    ExternalApp,
+    Auto,
+    /// 只走本地直连（局域网与 STUN 打洞），不用中转。
+    DirectOnly,
+    /// 只走自建 TURN 中转（隐藏双方公网地址、穿透严格网络）。
+    RelayOnly,
 }
 
-/// 图形桌面会话当前人机控制权归属（对齐 `harnessRemote` 人机同控语义，遵循 Human-First 抢占原则）。
+/// 会话实际生效的媒体路径，用于统计浮层与会话审计。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaPath {
+    Lan,
+    Direct,
+    SelfHostedRelay,
+}
+
+/// 会话模式：默认只看不控，控制需查看端显式请求并经宿主机授权。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum DesktopControlOwner {
-    /// 默认由人类完全控制，Agent 仅允许经审查的只读观测。
+pub enum SessionMode {
     #[default]
-    Human,
-    /// 单次授权借用，动作完成后立即交还人类。
-    AgentBorrowed,
-    /// 经主人授权卡批准的连续接管，人类任意输入或回合结束立即收回。
-    AgentTakeover,
+    ViewOnly,
+    Control,
 }
 
-/// 建连双方协商的远程桌面能力位（RD2/RD3 逐项取交集，用于跨端版本兼容降级）。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 视频编码（按宿主机能力与查看端解码能力取交集协商，`RD-D6`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteDesktopFeatureFlags {
-    /// 支持经现有接力通道推送变化驱动低帧率预览帧（L3 降级通道）。
-    pub l3FramePreview: bool,
-    /// 支持单窗口隐私捕获（优先于全屏捕获）。
-    pub singleWindowCapture: bool,
-    /// 支持用户态跨平台键鼠输入注入。
-    pub userSpaceInput: bool,
-    /// 支持复用 `apps/relay` 信令的 WebRTC 轻流媒体传输。
-    pub webrtcStream: bool,
-    /// 支持进程外外部远控一键直连或唤起。
-    pub externalBridge: bool,
+pub enum VideoCodec {
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
 }
 
-/// 经 `apps/relay` 同步的宿主机远程桌面非敏感元数据（严禁包含任何访问密码或密钥）。
+/// 宿主机显示器（绝对坐标按显示器归一化后由宿主机映射，设计文档 §6.6）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+/// 宿主机公布的远控能力（`GET /api/remoteDesktop/status`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCapabilities {
+    /// 按优先级从高到低排列。
+    pub codecs: Vec<VideoCodec>,
+    pub hardwareEncode: bool,
+    pub windowCapture: bool,
+    pub audio: bool,
+    pub displays: Vec<DisplayInfo>,
+}
+
+/// 自建服务器（标准 TURN）的公开配置；共享密钥只存系统钥匙串，不进本结构、设置文件或中继。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteDesktopMetadata {
-    pub provider: RemoteDesktopProviderKind,
-    /// 外部远控公开设备标识（例如 RustDesk ID），不包含密码。
-    pub peerId: Option<String>,
-    /// 可选用户自建信令/ID 服务器地址（公开主机名或地址，不含 Key）。
-    pub rendezvousServer: Option<String>,
-    pub features: RemoteDesktopFeatureFlags,
+pub struct SelfHostedServer {
+    /// `turn:` / `turns:` 地址列表（同时作为 STUN 使用）。
+    pub urls: Vec<String>,
 }

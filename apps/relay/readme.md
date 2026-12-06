@@ -49,4 +49,4 @@
 
 - [跨端接力](../../docs/crossDeviceHandoff.md)
 - [模块边界](../../docs/moduleBoundaries.md)
-- [图形桌面远程适配立项规划（RD0 占位）](../../docs/remoteDesktopDesign.md)（预留 `DeviceRecord` 可选非敏感 `remoteDesktop` 元数据与后续 WebRTC 信令帧扩展位，当前无运行行为变更）
+- [宿主机桌面远程控制立项设计（规划中）](../../docs/remoteDesktopDesign.md)（远控信令作为宿主机 `/api/remoteDesktop/*` 路由经现有请求转发，不改中继协议、不承载视频流）
