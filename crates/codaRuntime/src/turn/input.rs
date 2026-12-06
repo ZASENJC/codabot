@@ -23,6 +23,8 @@ pub struct TurnInput {
     #[serde(default)]
     pub stop: bool,
     pub directTo: Option<String>,
+    #[serde(default)]
+    pub subagentForkPreview: bool,
 }
 
 fn validFile(name: &str) -> bool {
@@ -41,7 +43,7 @@ impl TurnInput {
         // 与原端点的字段选择一致，Work 不能借用 Coda 的停止、追加或群传话语义。
         let allowed = match entry {
             Entry::Bot => &["clientRequestId", "append", "stop", "directTo"][..],
-            Entry::Work => &["directory", "canvas"][..],
+            Entry::Work => &["directory", "canvas", "subagentForkPreview"][..],
         };
         fields.retain(|name, _| {
             matches!(
