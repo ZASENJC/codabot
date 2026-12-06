@@ -1429,7 +1429,7 @@ watch(currentDirectory, directory => {
   focusMirrorTerminal(directory);
 }, { immediate: true });
 
-// 从空态远程侧边栏发起同步并打开本地工程时，切入三栏右栏对应远程页保持衔接。
+// 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
 watch(hasWorkspace, (opened, prev) => {
   if (opened && !prev && emptyRemoteOpen.value && remoteTerminalEnabled) {
     inspectorTab.value = emptyRemoteTab.value === "files" ? "remoteFiles" : "remote";

@@ -73,12 +73,12 @@ function handleEvent(event: HarnessRemoteEvent) {
 const forHost = (hostId: string) => list.value.filter(item => item.binding.hostId === hostId);
 const forDirectory = (directory: string) => (directory ? list.value.find(item => samePath(item.binding.localDirectory, directory)) : undefined);
 
-// 终端状态条的绑定选择：优先当前工作区的镜像，其次与默认目录一致的，最后该主机的任一绑定。
+// 终端状态条的绑定选择：同步按工程配置，打开了工程时只认当前工程在该主机上的绑定（没有则由状态条引导为当前工程开启同步）；
+// 尚未打开工程时才回退到与默认目录一致的、再到该主机的任一绑定。
 function pickForHost(hostId: string, remotePath?: string) {
   const items = forHost(hostId);
-  return items.find(item => workspaceDirectory.value && samePath(item.binding.localDirectory, workspaceDirectory.value))
-    ?? (remotePath ? items.find(item => samePath(item.binding.remotePath, remotePath)) : undefined)
-    ?? items[0];
+  if (workspaceDirectory.value) return items.find(item => samePath(item.binding.localDirectory, workspaceDirectory.value));
+  return (remotePath ? items.find(item => samePath(item.binding.remotePath, remotePath)) : undefined) ?? items[0];
 }
 
 function openDetail(bindingId: string, tab: DetailTab) {

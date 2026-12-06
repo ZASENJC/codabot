@@ -1,4 +1,4 @@
-import { computed, inject, ref, type InjectionKey } from "vue";
+import { computed, inject, ref, watch, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
   HarnessRemoteFileProgress,
@@ -140,6 +140,22 @@ export function createRemoteSession() {
     activeTerminalId.value = "";
     ensureActiveTerminal();
   }
+
+  // 当前工程的同步绑定即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
+  // 只在这几样变化时生效，之后用户手动切换主机、主机列表照常刷新都不会被改回。
+  const projectBinding = computed(() => syncStore.forDirectory(syncStore.workspaceDirectory.value)?.binding);
+  watch(
+    () => {
+      const binding = projectBinding.value;
+      if (!binding || !hosts.value.some(item => item.hostId === binding.hostId)) return "";
+      return `${syncStore.workspaceDirectory.value}|${binding.bindingId}`;
+    },
+    key => {
+      const hostId = projectBinding.value?.hostId;
+      if (key && hostId && hostId !== selectedHostId.value) selectHost(hostId);
+    },
+    { immediate: true },
+  );
 
   function upsertTerminal(terminal: HarnessRemoteTerminal) {
     const index = terminals.value.findIndex(item => item.terminalId === terminal.terminalId);

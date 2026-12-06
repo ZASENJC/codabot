@@ -3,22 +3,30 @@ import type { HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemotePersistence, 
 import { useHost } from "../host";
 import { errorCode, errorMessage, killSession, openTerminal, patchHost, probeHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
+import { useSyncStore } from "./sync/syncStore";
 
 export type PersistenceDialogState = { host: HarnessRemoteHost; launch: HarnessRemoteLaunch; probe: HarnessRemoteProbe };
 
 // 新建终端流程：按主机的持久化偏好决定直接打开，或先探针并弹出确认（设计 §4.4）；受管会话列表、接入与结束也在这里。
 export function useTerminalOpener(session: RemoteSession) {
   const { toast } = useHost();
+  const syncStore = useSyncStore();
   const opening = ref(false);
   const dialog = ref<PersistenceDialogState | null>(null);
   const probe = ref<HarnessRemoteProbe | null>(null);
   // 读取序号：只采用最后一次发起的读取结果，结束或断开会话后的重读不会被更早的结果覆盖。
   let loadSeq = 0;
 
+  // 新建终端的起始目录：当前工程同步绑定在这台主机上时用绑定的远端目录，否则用主机默认目录，都没有时由远端落在家目录。
+  function startDirectory(host: HarnessRemoteHost) {
+    const binding = syncStore.forDirectory(syncStore.workspaceDirectory.value)?.binding;
+    return (binding?.hostId === host.hostId ? binding.remotePath : host.defaultRemoteDir) || undefined;
+  }
+
   async function spawn(host: HarnessRemoteHost, launch: HarnessRemoteLaunch, persistence: HarnessRemotePersistence, attachSession?: string) {
     const terminal = await openTerminal({
       hostId: host.hostId, launch, persistence, cols: 80, rows: 24,
-      cwd: attachSession ? undefined : host.defaultRemoteDir || undefined, attachSession,
+      cwd: attachSession ? undefined : startDirectory(host), attachSession,
     });
     session.upsertTerminal(terminal);
     session.activeTerminalId.value = terminal.terminalId;
