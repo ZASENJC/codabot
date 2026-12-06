@@ -78,7 +78,7 @@ git clone https://github.com/ZASENJC/codabot.git
 cd codabot
 bun install
 
-# 首次开发或修改插件后，构建 musicAudio、节点、扩展与团队
+# 首次开发或修改插件后，构建节点、扩展与团队
 bun run dev:plugins
 
 # 打开 Tauri 开发窗口
@@ -143,7 +143,7 @@ bun run build:desktop
 | `bun run dev`、`bun run dev:server`、`bun run dev:desktop` | 启动 Vite 与源码运行的 Tauri 单 Rust 宿主。 |
 | `bun run dev:webWorkbench` | 启动线上 Web 工作台的 Vite 开发服务，默认地址为 `http://localhost:5173`。 |
 | `bun run dev:liteServer` | 启动线上 Web 工作台的 Lite Server，默认监听 `3000`。 |
-| `bun run dev:plugins` | 构建 `musicAudio` 与节点、扩展、团队的开发产物。 |
+| `bun run dev:plugins` | 构建节点、扩展、团队的开发产物。 |
 | `bun run build`、`bun run build:desktop` | 组装当前平台的 Tauri 应用；macOS 同时生成 DMG。 |
 | `bun run build:webWorkbench` | 构建线上 Web 工作台到 `build/webWorkbench/`。 |
 | `bun run build:liteServer` | 构建线上 Web 工作台后端到 `build/liteServer/`。 |
@@ -155,7 +155,7 @@ bun run build:desktop
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
 | `bun run --cwd packages/i18n extract` | 手动抽取中文源文案和来源索引，不生成其他语言的译文。 |
 
-构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
+构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。音频工作台前端采用标准 Vue 3 + Web Audio 实时试听，导出、变速变调与格式转换统一交由宿主 FFmpeg 执行，不再需要单独编译 WASM。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
 音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增或修改桌面原生路由按[开发者规则与架构白皮书](./developerWhitepaper.md)第 2.5 节在 `crates/codaRuntime/src/routes/mod.rs` 登记并同步 `packages/contracts/frontendApi.json`；`apps/lite/server` 路由变更后执行 `bun run --cwd apps/lite/server routes`。
 

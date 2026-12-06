@@ -49,7 +49,7 @@ bun install
 
 首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：单 Rust 宿主从源码 `cargo run` 启动（不再携带 Bun sidecar），Vite 提供前端热更新。
 
-安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。插件中的音频 WASM 需要 `wasm32-unknown-unknown` 和 wasm-bindgen-cli 0.2.105。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
+安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
 
 线上 Web 工作台单独使用 `bun run dev:webWorkbench` 与 `bun run dev:liteServer`。更新服务按需使用 `bun run dev:updateServer`。
 

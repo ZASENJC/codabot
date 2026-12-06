@@ -1,6 +1,6 @@
 # 客户端 Rust 核心模块目录（`crates`）
 
-本目录存放客户端原生 Rust 核心 crate，与桌面外壳 [`apps/desktop/shell`](../apps/desktop/shell/readme.md) 共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`（独立 WASM 包 `packages/musicAudio` 除外）。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
+本目录存放客户端原生 Rust 核心 crate，与桌面外壳 [`apps/desktop/shell`](../apps/desktop/shell/readme.md) 共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
 
 ## 模块职责与依赖层级（自底向上）
 

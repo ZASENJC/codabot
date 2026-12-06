@@ -953,6 +953,7 @@ pub fn filterAllowedOptions(name: &str) -> Option<&'static [&'static str]> {
             "c2",
         ],
         "atempo" => &["tempo"],
+        "asetrate" => &["sample_rate", "r"],
         "volume" => &[
             "volume",
             "precision",
@@ -1035,7 +1036,8 @@ pub fn filterAllowedOptions(name: &str) -> Option<&'static [&'static str]> {
             "oh",
             "c",
         ],
-        "hflip" | "vflip" | "reverse" | "areverse" | "null" | "anull" | "ashowinfo" => &[],
+        "hflip" | "vflip" | "reverse" | "areverse" | "null" | "anull" | "ashowinfo"
+        | "volumedetect" => &[],
         "select" | "aselect" => &["expr", "outputs", "e", "n"],
         "showinfo" => &["checksum", "udu_sei_as_ascii"],
         "drawbox" | "drawgrid" => &[
