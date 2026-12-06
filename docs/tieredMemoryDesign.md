@@ -2,7 +2,7 @@
 
 > 状态（2026-12-04）：
 > - **M0–M3（已落地）**：M0 立项定稿（决策 `M-D1`～`M-D9`）；M1–M3 全链路代码已在 `dev` 落地并通过全仓 `typecheck`、`frontendApi.json`（326 条路由）校验、Web 构建、`cargo check --workspace`、`cargo clippy` 及本机原生宿主端到端链路实测；连接真实在线网关向量模型与线上大模型长周期睡眠整理效果随日常使用持续观察。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
-> - **M4（立项设计草案 · 待实施）**：在保留 M1–M3 双库分层、混合检索、遗忘曲线与每周大模型 `Memory → SKILL.md` 蒸馏的基础上，新增 **「主对话 / 轻量旁路决策模型 / 周期整理大模型」三脑分工** 设计（决策 `M-D10`～`M-D14`，见 §4.4、§6.1 与 §7 `M4a–M4c`）；本阶段尚未进入编码与实测。
+> - **M4（立项设计草案 · 待实施 · 评审结论：需较大修改，待按 §8 修订）**：在保留 M1–M3 双库分层、混合检索、遗忘曲线与每周大模型 `Memory → SKILL.md` 蒸馏的基础上，新增 **「主对话 / 轻量旁路决策模型 / 周期整理大模型」三脑分工** 设计（决策 `M-D10`～`M-D14`，见 §4.4、§6.1 与 §7 `M4a–M4c`）；本阶段尚未进入编码与实测。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、旁路轻量决策提取、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一立项设计文档。
 
 ---
@@ -378,3 +378,33 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 | **M4a：日常提取模型配置与压缩提取分流**（待实施） | 1. `crates/codaRuntime/src/memory/mod.rs` 的 `MemoryConfig` 新增 `extractorModel: Option<String>`（`settings.memory.extractorModelId`）；<br/>2. `crates/codaRuntime/src/desktop/memory.rs` 的 `afterCompaction` 优先走 `extractorModelId`（留空回退主会话模型）；<br/>3. `apps/desktop/web/src/components/settings/panels/memory/config.vue` 新增「日常记忆提取模型」下拉项（默认留空，与周期整理模型独立） | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；配置后压缩提取走指定轻量模型，留空 100% 保持原行为 |
 | **M4b：防抖微批旁路调度器 `SidecarExtractor`**（待实施） | 1. `store.rs` 为 `sessionDigests` 平滑补列 `lastExtractedLeafId`；<br/>2. `packages/bot/src/memory.ts` 新增 `buildTurnMemoryExtraction()`（区分叠加合并 vs 反转失效、识别主模型已写标记、禁打 `explicit`）；<br/>3. `extraction.rs` 新增 `prepareTurnExtraction()` 与强制降级 `explicit → durable` 校验；<br/>4. `desktop/memory.rs` 与回合收尾钩子接入 45s 防抖 / 6 轮微批 / 切会话单飞调度与 25s 超时退避 | 手工实测：① 连续 3 次“把这段翻译一下”后双库 `+0` 条；② “喜欢西瓜 → 也喜欢胡萝卜 → 戒糖不吃西瓜”完成合并与软失效且检索不命中旧条；③ 显式“记住…”同步写 S 级后旁路不双写；④ 旁路强输出 `explicit` 被 Rust 降级为 `A`；⑤ Science 会话绝不写入 `owner` |
 | **M4c：主工具提示词瘦身与可观测状态**（待实施） | 1. `toolDescriptor.json` / `tool.rs` 在启用 `extractorModelId` 时动态收紧主模型日常隐式写入指引；<br/>2. `GET /api/settings/memory/status` 与设置页展示旁路提取统计与最近降级原因；<br/>3. 同步更新 `docs/memoryAndContext.md` 落地状态表 | 实测：启用旁路后主模型普通闲聊不再中途打断调 `memory.add`，触发「立即整理」仍使用 `consolidationModelId` 正常蒸馏 `SKILL.md`，清空 `extractorModelId` 或模型断网时主对话零卡顿无缝降级 |
+
+---
+
+## 8. M4 评审结论与待修订项（2026-12-07）
+
+独立只读评审对照 dev `69df553b` 源码的结论：**需较大修改**。要解决的问题真实存在：主模型的工具指引不要求主动记隐式信息，隐式提取只在压缩成功后跑一次，短会话从不压缩也就从不提取。但 §4.4 有几处实现前提不成立，触发机制偏重。
+
+| 级别 | 问题 | 证据 | 修订方向 |
+| --- | --- | --- | --- |
+| P1 | 「Rust 硬去重沿用 0.92」在提取路径上不存在：余弦 ≥ 0.92 拦截只在工具 `add` 里且依赖锁外先算好的探测向量；`applyExtraction` 的 `add` 直接调 `store::addWithMeta`，无新颖度检查；「无向量走 FTS5 高重叠检测」也不存在，工具只返回 `similar` 列表不拦截 | `crates/codaRuntime/src/memory/tool.rs:376-381`、`memory/extraction.rs` | 写成 M4b 新增工作（锁外算向量、加锁后比对），或明确只靠切片标记，不写「沿用」 |
+| P1 | 游标粒度不对：`sessionDigests` 以 `botFile` 为主键，但 `markDirtyForScope` 按作用域写行（`workspace:*` 整个工作区一行，`__science__`、`__shared__` 各一行），Harness 同一工作区多个会话共用一个 `lastExtractedLeafId` 必然串位；Science 用独立 `MemoryStore`，游标落库未写清 | `memory/store.rs:313`、`desktop/mod.rs:180` | 游标按会话文件存（会话 JSONL 元数据或以会话路径为键的独立表），写明删会话、删消息时的清理 |
+| P1 | 只禁「打 S 级」保护不住 S 级：现有 `applyExtraction` 中 `explicit` + `why` 的 `add` 与 `update` 都会升 S，候选集包含 S 条目，`invalidate` 可作废 S 条目，小模型误判可能改写或作废主人锁定的规则 | `memory/extraction.rs` | 旁路模式下 S 条目一律禁止 `update`/`invalidate`（只读展示），`add` 与 `update` 两条路径都降级 |
+| P1 | 接力时「改走在线账号模型」是静默改路由：现有 `resolveConsolidationModelId` 对远端连接遇 `custom:` 直接返回 `403`；用户选离线模型通常是为了不让对话出本机，旁路发出的是原文切片，比压缩摘要更敏感 | `memory/consolidate.rs:240` | 只允许跳过；主会话用离线模型时不得把原文切片发给在线提取模型，至少显式提示 |
+| P2 | 触发时机写作「压缩前」，实际挂在 `CompactEvent::Saved` 之后；M4a 只换模型时压缩提取是否同样强制降级 S 级，§4.4.1 与 M4a 表述矛盾 | `desktop/execution/output.rs:93-96` | 统一表述 |
+| P2 | 成本估算偏乐观：两轮之间停顿常超过 45 s，静默防抖实际近乎每轮触发 | §4.4.2 | 按实际触发频率重估 |
+| P2 | 并发丢更新：`generation` 只在改设置、清库时递增，主模型在提取请求期间 `update` 同一条目时，旁路会用过期内容覆盖 | `memory/extraction.rs` | 落盘时比对 `updatedAt` |
+| P2 | 群聊、网页与工具输出会注入记忆，旁路读原文切片，暴露面比读摘要大；Harness 污点回合是否应排除在旁路之外待核实 | §4.4 | 污点回合不进旁路，或单独评估 |
+| P2 | 提取超时与输出上限由 60 s / 1200 token 改为 25 s / 512 属新设定 | §4.4 | 注明「由 X 改为 Y」 |
+
+引用核对：0.92 与 FTS5 去重、「压缩前」兜底、把 `sessionDigests` 当作按会话的表三处有误；`MemoryConfig.consolidationModel`、两段式锁 `prepareExtraction` → `applyExtraction` 校验 `generation` 与 `shown`、单批最多 5 条、B 级命中 ≥ 3 次晋升（`memory/consolidate.rs:503`）、`memoryAccess()` 与 `buildMemoryExtraction`、`redactSecrets`（`approval/redact.rs`）均准确。
+
+建议的收窄：
+
+- M4a 合理，可单独先做，补上「`custom:` 且非本机连接返回 `403`」。
+- M4b 的四种触发合并为一种：会话空闲 N 分钟或未提取轮数达到阈值，单飞；去掉「切会话」与「关窗口前异步收尾」（进程退出时异步任务跑不完，页面断开后回复也照常继续）。
+- 不新建 `buildTurnMemoryExtraction`，复用 `buildMemoryExtraction` 与 `prepareExtraction`，把摘要换成游标后的原文切片，再加一个旁路模式标志控制 S 级降级与禁止改动 S 条目。
+- 「分支回滚取最近 4 轮」与「连续失败 3 次跳过整批」先砍，只保留游标失效时重置到当前叶子。
+- M4c 统计面板延后，只保留「最近失败原因」；动态收紧主工具描述的必要性存疑（现行指引本就不要求主模型主动记隐式琐事）。
+
+回归风险：留空 `extractorModelId` 时风险低；主要风险点是 `applyExtraction` 增加降级标志时不得改变压缩提取现有的 S 级语义。
