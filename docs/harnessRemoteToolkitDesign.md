@@ -107,9 +107,9 @@
 
 ## 4. 外部授权收件箱（`T-D3`）
 
-- **后端**：`crates/codaRuntime` 新增 `ToolkitApprovals` 登记表，实现 `approval::Asker`。外部来源需要主人授权时登记一条待批（来源标签、问题、选项、`toolArgs`、所属 `leaseKey`），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；回答、超时、调用取消或会话结束时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。
+- **后端**：登记表 `ToolkitApprovals` 在 `crates/codaHarness/src/remote/toolkit.rs`（随 `RemoteHub`，与事件流同处）；`crates/codaRuntime/src/harnessToolkit/` 的 `ToolkitAsker` 实现 `approval::Asker` 并在调用取消时撤卡。外部来源需要主人授权时登记一条待批（来源标签、标题、问题、选项、`toolArgs`，超过 16 KiB 时只给截断文字），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；作答、调用方超时或取消、会话结束与授权吊销时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。同时待批超过 20 张时直接拒绝（`TOO_MANY_APPROVALS`），避免外部来源刷卡。
 - **路由**：`GET /api/harness/remote/toolkit/approvals`、`POST /api/harness/remote/toolkit/approvals/:approvalId`（`{ choice }`），挂在 `/api/harness/remote` 下，沿用严格本机守卫。
-- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈，按到达顺序显示；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
+- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`），按到达顺序显示，最多同时展开 3 张；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
 - **没有页面时**：登记时没有任何打开中的 Harness 事件流，直接返回 `OWNER_UNAVAILABLE`（「请在 Coda 打开 Harness 后重试」），不挂起等待；页面打开后待批随调用自身的超时与取消结束。
 - **不接受外部确认**：外部来源的工具调用不读取、也不转发 MCP elicitation；ACP 客户端的自动批准设置对这些卡片无效。
 
@@ -120,7 +120,7 @@
 ### 5.1 令牌与存储
 
 - 令牌 `coda_hrt_<32 字节随机，base64url>`，只在签发时出现一次（ACP 授权直接经子进程环境变量交给 `agy` 拉起的 stdio 桥，不展示）。
-- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（经 `WriteQueue` 原子写）：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
+- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（临时文件 + 改名原子写，`0600`），上限 32 条：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
 - 吊销即删除记录并取消该授权的在途调用与 MCP 会话。
 
 ### 5.2 工具子集
@@ -138,7 +138,7 @@
 
 ### 5.3 接入 `/mcp`
 
-- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio --url <URL> --token-env <变量名>` 桥，不新增协议入口。
+- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio` 桥，不新增协议入口。网关端口每次启动都会变，所以工具包在端口确定时写 `<data>/harness/toolkitRuntime.json`（`0600`，只含进程号与当前 `/mcp` 地址、**不含令牌**，停服时删除）；对外接入片段用 `--coda-mcp-stdio --runtime <该文件> --token-env CODA_HARNESS_REMOTE_TOKEN`，桥从文件取地址、从环境变量取令牌，Coda 重启后无需改配置。ACP 注入直接用 `--url` 形式（会话内端口不变）。
 - `mcpServer::access` 另认授权令牌：**不依赖全局 MCP 开关**（Harness 模块启用即可），仍要求 `Host` 为回环；`/mcp` 已在 `relayLocalOnly` 与 `pairedLocalOnly` 中，接力与配对设备不可达。
 - MCP 会话与建立它的凭据身份绑定（全局令牌 / 某个授权），之后每个请求必须是同一身份，不能混用升级。
 - 授权会话的 `tools/list` 只列子集内的 `vps*` 工具，`initialize` 的 `instructions` 给工具包说明（即插件提示词）；全局令牌会话的列举不变（不含 `vps*`）。
@@ -170,7 +170,7 @@
 | 信任门（同步来的可执行配置与指令文件） | Coda 审查拦截 | 横幅提醒（`A-D9` 原有） | 不覆盖：外部 Agent 自行读写本机文件；签发说明里写明 |
 | 凭据 | 不出 Rust | 同左 | 同左 |
 
-**密钥特征扫描**：复用 `approval::redactSecrets` 的识别规则，另加私钥块（`-----BEGIN … PRIVATE KEY-----`）与常见云凭据前缀；命中即弹外传卡并标出命中片段类型，接管与「本会话都允许」不豁免。
+**密钥特征扫描**（`crates/codaRuntime/src/harnessToolkit/secrets.rs`）：私钥块、AWS / GitHub / GitLab / Slack / Google / Stripe / Hugging Face / npm 令牌、模型服务 API 密钥、JWT、`coda_hrt_` 令牌、带凭据的连接串与「password / secret / token = …」赋值；命中即弹外传卡并只标出命中的特征类别（不回显原文），接管与「本会话都允许」不豁免。
 
 ---
 
@@ -186,14 +186,15 @@
 | `crates/codaRuntime/src/approval/guard.rs` | 只读新工具登记为污点源，传输、同步控制与处理登记为条件污点源 | T1 |
 | `crates/codaRuntime/src/plugins/installer.rs`、`src/tools/entries.rs` | 新工具名进保留名单（插件与 MCP 来源不得占用）与团队成员排除名单 | T1 |
 | `crates/codaHarness/src/remote/{api,hubSync}.rs`、`sync/worktreeProject.rs` | `sync.worktreeArchived` 事件，归档注明来源 | T1 |
-| `crates/codaRuntime/src/harnessToolkit/`（新） | `ToolkitApprovals`（`Asker` 实现）、授权登记与令牌校验、ACP 注入实现 | T2 / T3 |
-| `crates/codaRuntime/src/mcpServer/{access,http,handler,source}.rs` | 授权令牌鉴权、会话身份绑定、`CallContext.grant` | T2 |
-| `crates/codaRuntime/src/registry/mcpSource.rs` | 授权会话的列举与调用走 `harnessRemote` 执行器 | T2 |
+| `crates/codaRuntime/src/harnessToolkit/`（新） | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、`grants.rs` 授权登记与令牌校验、`secrets.rs` 密钥特征扫描、`ToolkitAsker`、授权会话专用 `ToolkitMcpSource`、运行信息文件 | T2 / T3 |
+| `crates/codaRuntime/src/mcpServer/{access,http,handler,session,source,stdio}.rs` | 授权令牌鉴权（`authorizeMcp`）、会话身份绑定与吊销即关会话、`CallContext.ended`、来源自带 `instructions`；stdio 桥 `--runtime` 可配 `--token-env` | T2 |
+| `crates/codaRuntime/src/registry/mcpSource.rs` | 全局令牌会话仍拒绝 `harnessRemote`；`toMcpCallToolResult` 供授权会话复用 | T2 |
+| `crates/codaRuntime/src/routes/connection/runtime.rs`、`routes/mod.rs` | 网关端口确定时回调工具包写运行信息文件；停服吊销全部 ACP 授权 | T2 |
 | `crates/codaHarness/src/acp/hub.rs` | `mcpServers` 注入接口、会话关闭回调、`tainted` 标注授权卡 | T2 |
 | `crates/codaHarness/src/remote/api.rs`（`Event`） | `toolkit.approval`、`toolkit.approvalResolved` | T2 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 收件箱 2 条路由（T2）；授权管理 `GET/POST /toolkit/grants`、`DELETE /toolkit/grants/:grantId`（T3） | T2 / T3 |
 | `packages/contracts/src/harnessRemote.ts`、`packages/harness/src/remote/` | 事件与类型；收件箱卡片栈（T2）；「外部 Agent 授权」弹窗（T3） | T2 / T3 |
-| `apps/desktop/shell/src/native.rs` | 把网关端口与 stdio 入口交给工具包（ACP 注入用） | T2 |
+| `apps/desktop/shell/src/native.rs` | 不改：网关端口经 `RemoteClient` 回调取得，stdio 入口取当前可执行文件 | — |
 
 不新增测试文件；验证按 §9。
 

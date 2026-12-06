@@ -195,7 +195,11 @@ async fn listSessions(
     if !args.is_empty() {
         return Err(badRequest("vpsListSessions 不接受参数"));
     }
-    let overview = c.raced(c.hub.sessionsOverview()).await?;
+    let mut overview = c.raced(c.hub.sessionsOverview()).await?;
+    // 外部授权限定主机范围时只列范围内的主机、终端与绑定。
+    overview.hosts.retain(|h| c.hostVisible(&h.hostId));
+    overview.terminals.retain(|t| c.hostVisible(&t.hostId));
+    overview.bindings.retain(|b| b.get("hostId").and_then(Value::as_str).is_some_and(|id| c.hostVisible(id)));
     let (text, details) = jsonText(&overview)?;
     output("[执行域：远端 Harness 会话总览]".into(), text, details)
 }

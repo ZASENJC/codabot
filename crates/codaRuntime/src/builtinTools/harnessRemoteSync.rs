@@ -166,7 +166,8 @@ async fn syncStatus(
     args: Map<String, Value>,
 ) -> Result<BuiltinToolOutput, HostFailure> {
     let selector: SyncSelector = parseArgs(args)?;
-    let reports = c.raced(c.hub.syncReports(selector.bindingId.as_deref(), selector.directory.as_deref())).await?;
+    let mut reports = c.raced(c.hub.syncReports(selector.bindingId.as_deref(), selector.directory.as_deref())).await?;
+    reports.retain(|r| c.hostVisible(&r.hostId));
     let untrusted = reports.iter().any(|r| r.hasRemoteNames());
     let (text, mut details) = jsonText(&json!({ "bindings": reports }))?;
     if let Some(map) = details.as_object_mut() {

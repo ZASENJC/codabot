@@ -4,6 +4,7 @@ use rmcp::{
     model::{CallToolResult, JsonObject, ListResourcesResult, ListToolsResult, ReadResourceResult},
 };
 use std::{future::Future, pin::Pin};
+use tokio_util::sync::CancellationToken;
 
 pub type SourceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ErrorData>> + Send + 'a>>;
 
@@ -12,10 +13,16 @@ pub struct CallContext {
     /// 本次请求的语言，来源按它翻译错误文案。
     pub locale: String,
     pub sessionId: String,
+    /// MCP 会话结束（DELETE、停服或授权吊销）时取消；远程工具包据此交还该会话持有的接管。
+    pub ended: CancellationToken,
 }
 
 /// 丢弃返回的 future 即取消：实现须让在途工作随之中止，且不得补发或重试。
 pub trait ToolSource: Send + Sync {
+    /// `initialize` 返回的说明；`None` 用缺省说明。
+    fn instructions(&self) -> Option<String> {
+        None
+    }
     /// 只列可对外暴露的工具，不得包含用户接入的外部 MCP（`includeMcp=false`）。
     fn listTools(&self, context: CallContext) -> SourceFuture<'_, ListToolsResult>;
     /// 参数校验与执行失败写进结果的 `isError`；`Err` 只表示协议错误，例如工具不存在或已停用。

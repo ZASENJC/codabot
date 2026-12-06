@@ -637,6 +637,7 @@
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
     <archiveDialog v-if="remoteTerminalEnabled && !embedded" @archived="onWorktreeArchived" />
+    <approvalStack v-if="remoteTerminalEnabled && !isGuidePreview" />
     <harnessSearchModal
       v-if="!embedded"
       v-model="searchModalVisible"
@@ -694,6 +695,8 @@ import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
+import approvalStack from "./remote/toolkit/approvalStack.vue";
+import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
@@ -1505,6 +1508,14 @@ function onBranchSwitched(branch: string) {
 }
 
 provide(remoteSessionKey, remoteSession);
+// agy 会话注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以 agy 在线期间常驻事件流。
+watch(
+  () => remoteTerminalEnabled && acpKernelEnabled && !isGuidePreview.value && Boolean(acpStore.status.value?.connected && acpStore.status.value.remoteToolkit),
+  on => {
+    if (on) remoteSession.start();
+  },
+  { immediate: true },
+);
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
@@ -2271,6 +2282,10 @@ onMounted(() => {
         remoteSession.start();
       }
     });
+    // 外部来源（对外 MCP 授权）的主人授权卡走远程事件流：有授权时也常驻事件流，否则外部调用会因无人接卡被拒。
+    void listToolkitGrants().then(list => {
+      if (list.length) remoteSession.start();
+    }, () => undefined);
   }
   if (acpKernelEnabled && !isGuidePreview.value) {
     void acpStore.refreshStatus(true).then(res => {

@@ -12,6 +12,7 @@ import { agentName } from "./agentBadge";
 import { forgetForward, rememberForward, rememberedForwards, sameTarget } from "./ports/portMemory";
 import * as api from "./remoteApi";
 import { useSyncStore } from "./sync/syncStore";
+import { useToolkitStore } from "./toolkit/toolkitStore";
 
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
@@ -52,6 +53,7 @@ function sleep(ms: number, signal: AbortSignal) {
 export function createRemoteSession() {
   const { remote, toast } = useHost();
   const syncStore = useSyncStore();
+  const toolkitStore = useToolkitStore();
   const hosts = ref<HarnessRemoteHost[]>([]);
   const hostStates = ref<Record<string, HarnessRemoteHostState>>({});
   const terminals = ref<HarnessRemoteTerminal[]>([]);
@@ -170,6 +172,7 @@ export function createRemoteSession() {
       streamId = event.streamId;
       backoff = 500;
       streamOnline.value = true;
+      toolkitStore.reset();
       void refresh();
       void syncStore.load();
       pushSubscription();
@@ -197,7 +200,7 @@ export function createRemoteSession() {
       upsertForward(event.forward);
     } else if (event.type === "forward.removed") {
       forwards.value = { ...forwards.value, [event.hostId]: (forwards.value[event.hostId] ?? []).filter(item => item.forwardId !== event.forwardId) };
-    } else {
+    } else if (!toolkitStore.handleEvent(event)) {
       syncStore.handleEvent(event);
     }
   }

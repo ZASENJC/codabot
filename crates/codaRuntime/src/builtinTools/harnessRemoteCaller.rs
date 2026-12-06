@@ -1,5 +1,7 @@
 //! `harnessRemote` 工具的调用方抽象（设计 harnessRemoteToolkitDesign §3）：执行器只认 [`RemoteCaller`]，
 //! 不直接读回合上下文。租约键、结束令牌、授权通道与外传闸门都从调用方取，Coda 回合与外部来源共用同一套执行器。
+//! 外部来源（ACP 会话、对外 MCP 授权）经 [`RemoteCaller::external`] 构造：授权卡走外部授权收件箱，
+//! 外传闸门改为密钥特征扫描，本机路径限定在授权的工程目录内，主机与工具受授权范围约束（§3.1、§7）。
 //! 另含各工具模块共用的参数解析、结果拼装与错误映射。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -7,7 +9,10 @@ use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolSpec, badRequest, cancelledFailure,
     forbidden, hostFailure, makeSpec, valueOutput,
 };
-use crate::approval::{Asker, TurnGuard};
+use crate::{
+    approval::{Asker, TurnGuard},
+    harnessToolkit::{Grant, ToolkitAsker, secretHits},
+};
 use coda_contracts::{HostFailure, HostId};
 use coda_harness::remote::{RemoteError, RemoteHub};
 use coda_kernel::embedded::CancellationToken;
@@ -27,7 +32,7 @@ pub(super) type ToolCall<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Buil
 static watchedLeases: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// 一次 `vps*` 调用的发起方。
-pub(super) struct RemoteCaller {
+pub(crate) struct RemoteCaller {
     pub hub: Arc<RemoteHub>,
     /// 控制权与借用许可的归属：Coda 回合为 `runId`；后台与管理调用为空串（控制类工具拒绝）。
     leaseKey: String,
@@ -39,6 +44,8 @@ pub(super) struct RemoteCaller {
     turnGuard: Option<TurnGuard>,
     /// 调用方所在的本机工程目录（没有则为 `None`）；归档等工具据此拒绝动到自己脚下的工程。
     workspace: Option<PathBuf>,
+    /// 外部来源的授权；Coda 回合为 `None`。
+    external: Option<Arc<Grant>>,
 }
 
 impl RemoteCaller {
@@ -77,7 +84,87 @@ impl RemoteCaller {
             asker,
             turnGuard: ctx.turnGuard.clone(),
             workspace: trusted.workspace.clone(),
+            external: None,
         })
+    }
+
+    /// 外部来源：授权卡走外部授权收件箱（只在 Coda 桌面弹），租约随 `ended`（会话关闭或授权吊销）结束。
+    pub(crate) fn external(
+        hub: Arc<RemoteHub>,
+        grant: Arc<Grant>,
+        leaseKey: String,
+        ended: CancellationToken,
+        cancel: CancellationToken,
+        toolCallId: String,
+    ) -> Self {
+        let asker: Arc<dyn Asker> = Arc::new(ToolkitAsker::new(hub.clone(), grant.sourceLabel()));
+        Self {
+            hub,
+            leaseKey,
+            ended,
+            cancel,
+            toolCallId,
+            asker: Some(asker),
+            turnGuard: None,
+            workspace: Some(grant.localRoot.clone()),
+            external: Some(grant),
+        }
+    }
+
+    pub fn grant(&self) -> Option<&Arc<Grant>> {
+        self.external.as_ref()
+    }
+
+    /// 外部来源需要弹卡时，先确认 Coda 里有打开中的 Harness 页面能接住卡片。
+    pub fn ensureOwnerReachable(&self) -> Result<(), HostFailure> {
+        if self.external.is_some() && !self.hub.toolkitApprovals().ownerPresent() {
+            return Err(hostFailure(
+                503,
+                "OWNER_UNAVAILABLE",
+                "需要主人授权，但 Coda 里没有打开中的 Harness 页面：请主人在 Coda 打开 Harness 后重试",
+            ));
+        }
+        Ok(())
+    }
+
+    /// 主机是否在调用方的范围内（Coda 回合为全部主机）。
+    pub fn hostVisible(&self, hostId: &str) -> bool {
+        self.external.as_ref().is_none_or(|g| g.hostAllowed(hostId))
+    }
+
+    pub fn checkHost(&self, hostId: &str) -> Result<(), HostFailure> {
+        if self.hostVisible(hostId) {
+            Ok(())
+        } else {
+            Err(forbidden("这台主机不在本次授权的主机范围内"))
+        }
+    }
+
+    /// 外部来源的本机路径（上传、附加文件、下载落点）须在授权的工程目录内；比较前解析符号链接。
+    pub fn checkLocalPath(&self, path: &str) -> Result<(), HostFailure> {
+        let Some(grant) = &self.external else {
+            return Ok(());
+        };
+        let root = std::fs::canonicalize(&grant.localRoot).map_err(|_| forbidden("授权的本机工程目录已不存在"))?;
+        let target = Path::new(path);
+        if !target.is_absolute() {
+            return Err(badRequest("本机路径必须是绝对路径"));
+        }
+        let resolved = std::fs::canonicalize(target).map_err(|_| badRequest(format!("本机路径不存在：{path}")))?;
+        if resolved.starts_with(&root) {
+            Ok(())
+        } else {
+            Err(forbidden(format!("本机路径不在本次授权的工程目录内：{path}")))
+        }
+    }
+
+    /// 外传闸门卡上的说明（Coda 回合按读取账本，外部来源按密钥特征）。
+    pub fn exfilReason(&self) -> &'static str {
+        if self.external.is_some() {
+            "其中疑似包含密钥或凭据（按特征识别；外部 Agent 在本机读过什么 Coda 看不到）。\n命中特征："
+        } else {
+            "其中疑似包含本回合从本机读取的内容（可能被远端输出诱导外传）。\n疑似来源："
+        }
     }
 
     /// 控制类工具（接管、开新会话、发送、等待收回）要求调用方持有租约键。
@@ -97,13 +184,16 @@ impl RemoteCaller {
         self.asker.as_ref()
     }
 
-    /// 授权卡上「本轮都允许」的说法。
+    /// 授权卡上「本轮都允许」的说法（外部来源随会话）。
     pub fn allowAllLabel(&self) -> &'static str {
-        "本轮都允许"
+        if self.external.is_some() { "本会话都允许" } else { "本轮都允许" }
     }
 
-    /// 外传闸门：待发往远端的文字中疑似来自本回合读到的本机内容，返回去重后的疑似来源。
+    /// 外传闸门：Coda 回合返回疑似来自本回合读到的本机内容（去重后的疑似来源）；外部来源返回命中的密钥特征。
     pub fn exfilHits<'t>(&self, texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+        if self.external.is_some() {
+            return secretHits(texts);
+        }
         let Some(guard) = &self.turnGuard else {
             return Vec::new();
         };
@@ -156,8 +246,9 @@ impl RemoteCaller {
         resolve(workspace).starts_with(resolve(Path::new(directory)))
     }
 
-    /// 主机别名（执行域标注用），没有这台主机返回 404。
+    /// 主机别名（执行域标注用），没有这台主机返回 404；不在授权主机范围内返回 403。
     pub async fn aliasOfHost(&self, hostId: &str) -> Result<String, HostFailure> {
+        self.checkHost(hostId)?;
         let overview = self.raced(self.hub.sessionsOverview()).await?;
         overview
             .hosts

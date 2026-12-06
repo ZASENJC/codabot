@@ -1,5 +1,6 @@
 //! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程。
-//! 全部经调用方的授权通道弹出（Coda 回合为本回合页面提问通道），不受权限模式、接管或「本轮都允许」豁免；没有通道时一律拒绝。
+//! 全部经调用方的授权通道弹出（Coda 回合为本回合页面提问通道，外部来源为 Coda 桌面的外部授权收件箱），
+//! 不受权限模式、接管或「本轮 / 本会话都允许」豁免；没有通道时一律拒绝。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{cancelledFailure, forbidden, harnessRemoteCaller::RemoteCaller, hostFailure};
@@ -97,6 +98,7 @@ async fn ask(
     if caller.cancel.is_cancelled() {
         return Err(cancelledFailure());
     }
+    caller.ensureOwnerReachable()?;
     let allowAllChoice = caller.allowAllLabel();
     let options: Vec<&str> = if allowAll {
         vec![allowChoice, allowAllChoice, denyChoice]
@@ -181,7 +183,7 @@ pub(super) async fn dialogCard(
     confirm(caller, question, toolArgs).await
 }
 
-/// 外传闸门卡：待发往远端的内容疑似包含本回合读到的本机内容。接管与「本轮都允许」均不豁免。
+/// 外传闸门卡：待发往远端的内容疑似包含本回合读到的本机内容（外部来源：命中密钥特征）。接管与「本轮 / 本会话都允许」均不豁免。
 pub(super) async fn exfilCard(
     caller: &RemoteCaller,
     alias: &str,
@@ -200,9 +202,7 @@ pub(super) async fn exfilCard(
     } else {
         String::new()
     };
-    let question = format!(
-        "{what}即将发往远端 {alias}，其中疑似包含本回合从本机读取的内容（可能被远端输出诱导外传）。\n疑似来源：\n{listed}{more}\n仍要发送吗？"
-    );
+    let question = format!("{what}即将发往远端 {alias}，{}\n{listed}{more}\n仍要发送吗？", caller.exfilReason());
     confirm(caller, question, toolArgs).await
 }
 

@@ -28,6 +28,10 @@ mod harnessRemoteSync;
 mod harnessRemoteTerminal;
 #[cfg(feature = "harness")]
 pub(crate) use harnessRemoteGate::{syncGateFor, withheldInstructions};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemote::{runExternal, toolkitInstructions, toolkitSpecs};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemoteCaller::RemoteCaller;
 #[cfg(feature = "bot")]
 mod fishPet;
 #[cfg(feature = "bot")]

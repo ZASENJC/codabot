@@ -8,7 +8,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, harnessRemoteCaller::RemoteCaller,
+    BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, forbidden, harnessRemoteCaller::RemoteCaller,
     harnessRemoteFiles, harnessRemoteSync, harnessRemoteTerminal, hostFailure,
 };
 use coda_contracts::HostFailure;
@@ -44,10 +44,7 @@ impl BuiltinToolPlugin for HarnessRemotePlugin {
     }
 
     fn describeTools(&self, _config: &Map<String, Value>) -> Vec<BuiltinToolSpec> {
-        let mut specs = harnessRemoteTerminal::specs();
-        specs.extend(harnessRemoteFiles::specs());
-        specs.extend(harnessRemoteSync::specs());
-        specs
+        toolkitSpecs()
     }
 
     fn executionTimeout(&self, toolName: &str) -> Duration {
@@ -81,6 +78,79 @@ impl BuiltinToolPlugin for HarnessRemotePlugin {
             run(&caller, toolName, args).await
         })
     }
+}
+
+/// 远程工具包的全部工具规格（Coda 回合、ACP 会话与对外 MCP 授权共用）。
+pub(crate) fn toolkitSpecs() -> Vec<BuiltinToolSpec> {
+    let mut specs = harnessRemoteTerminal::specs();
+    specs.extend(harnessRemoteFiles::specs());
+    specs.extend(harnessRemoteSync::specs());
+    specs
+}
+
+/// 给外部来源的工具包说明（MCP `initialize.instructions`）。
+pub(crate) fn toolkitInstructions() -> String {
+    format!(
+        "{pluginPrompt}\nYou are connected to Coda Harness as an external agent. Owner confirmation cards appear only in the Coda desktop app; \
+         your client's own confirmations never count as the owner's approval. OWNER_UNAVAILABLE means no Harness page is open in Coda: \
+         ask the owner to open Coda Harness and retry. Local paths (uploads, attached files, download folders) must be inside the project folder of this grant."
+    )
+}
+
+/// 外部来源（ACP 会话、对外 MCP 授权）的入口：先核对授权的工具子集、主机范围与本机路径范围，再走同一执行器；
+/// 结果读到远端不可信内容时给该授权置污点（`T-D10`）。
+pub(crate) async fn runExternal(caller: &RemoteCaller, toolName: &str, args: Map<String, Value>) -> Result<BuiltinToolOutput, HostFailure> {
+    admitExternal(caller, toolName, &args).await?;
+    let output = run(caller, toolName, args).await?;
+    if let Some(grant) = caller.grant()
+        && crate::approval::remoteTainted(toolName, &output.result)
+    {
+        grant.markTainted();
+    }
+    Ok(output)
+}
+
+fn stringField<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+}
+
+async fn admitExternal(caller: &RemoteCaller, toolName: &str, args: &Map<String, Value>) -> Result<(), HostFailure> {
+    let Some(grant) = caller.grant() else {
+        return Ok(());
+    };
+    if !grant.allows(toolName) {
+        return Err(forbidden(format!("本次授权不含工具 {toolName}")));
+    }
+    // 主机范围：带主机、终端或绑定的调用都要落在范围内。
+    if let Some(hostId) = stringField(args, "hostId") {
+        caller.checkHost(hostId)?;
+    }
+    if let Some(terminalId) = stringField(args, "terminalId") {
+        let terminal = caller.raced(caller.hub.terminalSummary(terminalId)).await?;
+        caller.checkHost(&terminal.hostId)?;
+    }
+    let (bindingId, directory) = (stringField(args, "bindingId"), stringField(args, "directory"));
+    if bindingId.is_some() || directory.is_some() {
+        let id = caller.raced(caller.hub.resolveSyncBinding(bindingId, directory)).await?;
+        let status = caller.raced(caller.hub.bindingStatus(&id)).await?;
+        caller.checkHost(&status.binding.hostId)?;
+    }
+    // 本机路径范围：上传与附加的本机文件、下载落点。
+    if toolName == "vpsFilesTransfer" {
+        for path in args.get("localPaths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            caller.checkLocalPath(path)?;
+        }
+        if let Some(dir) = stringField(args, "localDir") {
+            caller.checkLocalPath(dir)?;
+        }
+    }
+    if toolName == "vpsTerminalSend" {
+        let actions = args.get("actions").and_then(Value::as_array).into_iter().flatten();
+        for path in actions.filter_map(|a| a.get("files")).filter_map(Value::as_array).flatten().filter_map(Value::as_str) {
+            caller.checkLocalPath(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// 按工具名分派到所属模块；三个出口共用（设计 harnessRemoteToolkitDesign `T-D2`）。
