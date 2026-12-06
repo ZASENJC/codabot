@@ -1,66 +1,88 @@
-/* 供 apps/site 及独立认证前端引入：在未显式指定亮/暗主题时跟随系统深色偏好（与 tokens.css Flexoki Black 深色保持完全一致）。 */
+/* 供 apps/site 及独立认证前端引入：在未显式指定亮/暗主题时跟随系统深色偏好（与 tokens.css 石墨 × Coda Blue 深色保持完全一致）。 */
 @media (prefers-color-scheme: dark) {
   :root:not(.light):not([data-theme="light"]):not(.dark):not([data-theme="dark"]) {
     color-scheme: dark;
 
-    --uiBgCanvas: #100F0F;
-    --uiBgSurface: #1C1B1A;
-    --uiBgNode: #1C1B1A;
-    --uiBgElevated: #282726;
-    --uiInputFocusBg: #3C3B38;
+    /* 2.1 中性表面与填充：石墨（冷中性 OKLCH 264°，D57） */
+    --uiBgCanvas: #0D0E11;
+    --uiBgSurface: #17181C;
+    --uiBgNode: #17181C;
+    --uiBgElevated: #1F2125;
+    --uiBgElevatedHigh: #282A2F;
+    --uiInputFocusBg: #303338;
     --uiBgFixedWhite: #FFFFFF;
-    --uiFillSubtle: rgba(255, 252, 240, 0.04);
-    --uiFillDefault: rgba(255, 252, 240, 0.07);
-    --uiFillStrong: rgba(255, 252, 240, 0.11);
-    --uiCanvasDot: #282726;
-    --uiTerminalBg: #100F0F;
+    --uiFillSubtle: rgba(231, 233, 238, 0.05);
+    --uiFillDefault: rgba(231, 233, 238, 0.08);
+    --uiFillStrong: rgba(231, 233, 238, 0.12);
+    --uiSegIndicator: #383B41;
+    --uiCanvasDot: #282A2F;
+    --uiTerminalBg: #0D0E11;
 
-    --uiTextPrimary: #CECDC3;
-    --uiTextSecondary: #9F9D96;
-    --uiTextTertiary: #878580;
-    --uiTextDisabled: #575653;
-    --uiBorderControl: #6F6E69;
-    --uiBorderDefault: #403E3C;
-    --uiBorderSubtle: #343331;
-    --uiTickIdle: #403E3C;
-    --uiTickActive: #9F9D96;
+    /* 2.2 文字、分隔线与刻度 */
+    --uiTextPrimary: #E7E9EE;
+    --uiTextSecondary: #AFB3BB;
+    --uiTextTertiary: #8C919A;
+    --uiTextDisabled: #52555C;
+    --uiBorderControl: #71757C;
+    --uiBorderDefault: #33353B;
+    --uiBorderSubtle: #27292D;
+    --uiTickIdle: #33353B;
+    --uiTickActive: #AFB3BB;
 
-    --uiInkFill: #CECDC3;
-    --uiInkFillHover: #E6E4D9;
-    --uiInkFillPressed: #B7B5AC;
-    --uiTextOnInk: #100F0F;
+    /* 2.3 A 墨色：常规主操作与控件强调（D44、D69） */
+    --uiInkFill: #E7E9EE;
+    --uiInkFillPressed: #C9CCD3;
+    --uiTextOnInk: #0D0E11;
+    --uiAccent: #E7E9EE;
+    --uiOnAccent: #0D0E11;
 
-    --uiBrand: #D14D41;
-    --uiBrandFill: #AF3029;
-    --uiBrandFillHover: #C03E35;
-    --uiBrandFillPressed: #942822;
-    --uiBrandRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.2);
-    --uiTextOnBrand: #FFFFFF;
-    --uiBrandText: #E8705F;
-    --uiBrandTint: #2C1514;
-    --uiBrandTintStrong: #3E1715;
+    /* 2.3 C Coda Blue 品牌语义（D58） */
+    --uiBrand: #86C5FA;
+    --uiBrandFill: #86C5FA;
+    --uiBrandFillPressed: #5AABF1;
+    --uiTextOnBrand: #0B233B;
+    --uiBrandText: #86C5FA;
+    --uiBrandContainer: #1C3B63;
+    --uiOnBrandContainer: #C5E4FF;
+    --uiBrandTint: #132643;
 
-    --uiDangerTint: #2C1514;
-    --uiDangerTintHover: #3E1715;
-    --uiDangerText: #F89A8A;
-    --uiDangerIcon: #D14D41;
-    --uiWarningTint: #382811;
-    --uiWarningText: #E4B572;
-    --uiWarningIcon: #D49838;
-    --uiSuccessTint: #153320;
-    --uiSuccessText: #8ED09C;
-    --uiSuccessIcon: #62BB78;
-    --uiInfoTint: #152D42;
-    --uiInfoText: #8CC3FC;
-    --uiInfoIcon: #60AAF3;
+    /* 2.4 通用语义色（淡底 + 深字 + 图标；信息色并入 Coda Blue） */
+    --uiDangerTint: #3E1511;
+    --uiDangerTintHover: #541410;
+    --uiDangerText: #FEABA0;
+    --uiDangerIcon: #FF6C5E;
+    --uiWarningTint: #352206;
+    --uiWarningText: #FEC57E;
+    --uiWarningIcon: #E49921;
+    --uiSuccessTint: #112D1A;
+    --uiSuccessText: #99E6AD;
+    --uiSuccessIcon: #54C57A;
+    --uiInfoTint: #132643;
+    --uiInfoText: #A7D5FE;
+    --uiInfoIcon: #86C5FA;
 
-    --uiDiffAddTint: #172E20;
-    --uiDiffAddStrong: #214630;
-    --uiDiffAddText: #93DDA4;
-    --uiDiffDelTint: #2C1514;
-    --uiDiffDelStrong: #4A1E1B;
-    --uiDiffDelText: #F89A8A;
+    /* 2.4 代码 Diff 语义色（D50） */
+    --uiDiffAddTint: #112D1A;
+    --uiDiffAddStrong: #1A4428;
+    --uiDiffAddText: #99E6AD;
+    --uiDiffDelTint: #3E1511;
+    --uiDiffDelStrong: #5A1A14;
+    --uiDiffDelText: #FEABA0;
 
+    /* 2.6 反色面（Toast、Tooltip，D67） */
+    --uiInverseSurface: #E7E9EE;
+    --uiInverseText: #14171D;
+    --uiInverseBrand: #20538D;
+
+    /* 2.7 辉光浓度（光源 Coda Blue 400，D59） */
+    --uiGlowCore: rgba(134, 197, 250, 0.72);
+    --uiGlowMid: rgba(134, 197, 250, 0.42);
+    --uiGlowSoft: rgba(134, 197, 250, 0.15);
+    --uiGlowCometCore: rgba(134, 197, 250, 0.88);
+    --uiGlowCometMid: rgba(134, 197, 250, 0.5);
+    --uiGlowCometSoft: rgba(134, 197, 250, 0.18);
+
+    /* 3.1 12 色节点色板（深色，保持不变） */
     --uiOnNodeSolid: #18181B;
     --uiNode0Tint: #422B13;
     --uiNode0Text: #F4C89D;
@@ -111,18 +133,16 @@
     --uiNode11Mid: #B274A4;
     --uiNode11Selected: #322330;
 
+    /* 7. 材质、遮罩与阴影色（D60） */
     --uiCardTintMix: 7%;
     --uiFolderTintMix: 5%;
-    --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
-    --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.32), 0 4px 12px rgba(0, 0, 0, 0.22);
-    --uiInputFocusShadow: inset 0 0.5px 0 rgba(255, 252, 240, 0.16), inset 0 0 0 0.5px rgba(255, 252, 240, 0.12), var(--uiShadowNode);
-    --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.36), 0 6px 16px rgba(0, 0, 0, 0.26);
-    --uiShadowMenu: 0 4px 14px rgba(0, 0, 0, 0.44), 0 14px 30px rgba(0, 0, 0, 0.34);
-    --uiShadowDialog: 0 10px 28px rgba(0, 0, 0, 0.52), 0 24px 52px rgba(0, 0, 0, 0.42);
-    --uiMaterialGlass: rgba(28, 27, 26, 0.82);
+    --uiHairline: rgba(255, 255, 255, 0.07);
+    --uiShadowColor: rgba(0, 0, 0, 0.56);
+    --uiShadowSoft: rgba(0, 0, 0, 0.32);
+    --uiMaterialGlass: rgba(31, 33, 37, 0.74);
     --uiGlassMenu: var(--uiBgElevated);
-    --uiScrim: rgba(0, 0, 0, 0.58);
+    --uiScrim: rgba(0, 0, 0, 0.6);
     --uiScrimStrong: rgba(0, 0, 0, 0.82);
-    --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%239F9D96' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23AFB3BB' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
 }

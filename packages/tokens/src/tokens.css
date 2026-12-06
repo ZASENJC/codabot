@@ -1,74 +1,90 @@
-/* Coda 设计规范 v2.0 语义 Token 单一真值（docs/designSystem.md） */
+/* Coda 设计规范 v3.0「辉光」语义 Token 单一真值（docs/designSystem.md） */
 :root {
   color-scheme: light;
   --uiFontScale: 1;
 
-  /* 2.1 中性表面与填充（微暖纸白 Light） */
-  --uiBgCanvas: #F7F6F4;
+  /* 2.1 中性表面与填充（冷中性 OKLCH 264°，D57） */
+  --uiBgCanvas: #F4F6F8;
   --uiBgApp: var(--uiBgCanvas);
   --uiBgAppNested: var(--uiBgApp);
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
   --uiBgElevated: #FFFFFF;
-  --uiInputFocusBg: var(--uiBgElevated);
+  --uiBgElevatedHigh: #FFFFFF;
+  --uiInputFocusBg: rgba(20, 23, 29, 0.03);
   --uiBgFixedWhite: #FFFFFF;
-  --uiFillSubtle: rgba(25, 24, 22, 0.035);
-  --uiFillDefault: rgba(25, 24, 22, 0.06);
-  --uiFillStrong: rgba(25, 24, 22, 0.095);
-  --uiCanvasDot: #D6D3CD;
-  --uiTerminalBg: #F3F2EE;
+  --uiFillSubtle: rgba(20, 23, 29, 0.04);
+  --uiFillDefault: rgba(20, 23, 29, 0.065);
+  --uiFillStrong: rgba(20, 23, 29, 0.1);
+  --uiSegIndicator: #FFFFFF;
+  --uiCanvasDot: #CFD1D5;
+  --uiTerminalBg: #F0F1F4;
 
   /* 2.2 文字、分隔线与刻度 */
-  --uiTextPrimary: #191816;
-  --uiTextSecondary: #55534E;
-  --uiTextTertiary: #6B6963;
-  --uiTextDisabled: #A29F99;
-  --uiBorderControl: #84817A;
-  --uiBorderDefault: #E2E0DB;
-  --uiBorderSubtle: #EEECE8;
-  --uiTickIdle: #BAB7B0;
-  --uiTickActive: #55534E;
+  --uiTextPrimary: #14171D;
+  --uiTextSecondary: #4B5059;
+  --uiTextTertiary: #686D77;
+  --uiTextDisabled: #A9ACB3;
+  --uiBorderControl: #82868E;
+  --uiBorderDefault: #DDE0E4;
+  --uiBorderSubtle: #EAEBEE;
+  --uiTickIdle: #B5B7BD;
+  --uiTickActive: #4B5059;
 
-  /* 2.3 双轨主操作：墨色主操作 + Flexoki 沉稳油墨红（D44、D55） */
-  --uiInkFill: #191816;
-  --uiInkFillHover: #2E2D29;
-  --uiInkFillPressed: #100F0E;
+  /* 2.3 A 墨色：常规主操作与控件强调（D44、D69） */
+  --uiInkFill: #14171D;
+  --uiInkFillPressed: #000000;
   --uiTextOnInk: #FFFFFF;
+  --uiAccent: #14171D;
+  --uiOnAccent: #FFFFFF;
 
-  --uiBrand: #C03E35;
-  --uiBrandFill: #AF3029;
-  --uiBrandFillHover: #942822;
-  --uiBrandFillPressed: #6C201C;
-  --uiBrandRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
-  --uiTextOnBrand: #FFFFFF;
-  --uiBrandText: #AF3029;
-  --uiBrandTint: #FCEEE9;
-  --uiBrandTintStrong: #FFE1D5;
+  /* 2.3 C Coda Blue 品牌语义（OKLCH 245°，D58） */
+  --uiBrand: #2F8ADC;
+  --uiBrandFill: #86C5FA;
+  --uiBrandFillPressed: #5AABF1;
+  --uiTextOnBrand: #0B233B;
+  --uiBrandText: #246EB7;
+  --uiBrandContainer: #DEEFFF;
+  --uiOnBrandContainer: #20538D;
+  --uiBrandTint: #F0F8FF;
 
-  /* 2.4 通用语义色（淡底 + 深字 + 图标） */
-  --uiDangerTint: #FCEEE9;
-  --uiDangerTintHover: #FFE1D5;
-  --uiDangerText: #942822;
-  --uiDangerIcon: #AF3029;
-  --uiWarningTint: #FEF2E1;
-  --uiWarningText: #855904;
-  --uiWarningIcon: #AB7302;
-  --uiSuccessTint: #E8F9EB;
-  --uiSuccessText: #057836;
-  --uiSuccessIcon: #059A46;
-  --uiInfoTint: #EBF5FF;
-  --uiInfoText: #0465AF;
-  --uiInfoIcon: #0683DF;
+  /* 2.4 通用语义色（淡底 + 深字 + 图标；红色只代表危险，信息色并入 Coda Blue） */
+  --uiDangerTint: #FEF0ED;
+  --uiDangerTintHover: #FEE2DE;
+  --uiDangerText: #B3241F;
+  --uiDangerIcon: #DF2B26;
+  --uiWarningTint: #FFF1E1;
+  --uiWarningText: #7D5000;
+  --uiWarningIcon: #A96D00;
+  --uiSuccessTint: #E5FAEA;
+  --uiSuccessText: #0A6D37;
+  --uiSuccessIcon: #0F944C;
+  --uiInfoTint: #F0F8FF;
+  --uiInfoText: #246EB7;
+  --uiInfoIcon: #2F8ADC;
 
   /* 2.4 代码 Diff 语义色（D50） */
-  --uiDiffAddTint: #E9F8EE;
-  --uiDiffAddStrong: #C7EED4;
-  --uiDiffAddText: #0A6633;
-  --uiDiffDelTint: #FCEEE9;
-  --uiDiffDelStrong: #FFCABB;
-  --uiDiffDelText: #942822;
+  --uiDiffAddTint: #E5FAEA;
+  --uiDiffAddStrong: #BDEFCB;
+  --uiDiffAddText: #0A6D37;
+  --uiDiffDelTint: #FEF0ED;
+  --uiDiffDelStrong: #FECBC4;
+  --uiDiffDelText: #B3241F;
 
-  /* 3.1 12 色节点色板（浅色） */
+  /* 2.6 反色面（Toast、Tooltip，D67） */
+  --uiInverseSurface: #1C1F25;
+  --uiInverseText: #F4F6F8;
+  --uiInverseBrand: #A7D5FE;
+
+  /* 2.7 辉光浓度（满档；光源浅色 Coda Blue 500，D59） */
+  --uiGlowCore: rgba(90, 171, 241, 0.6);
+  --uiGlowMid: rgba(90, 171, 241, 0.34);
+  --uiGlowSoft: rgba(90, 171, 241, 0.12);
+  --uiGlowCometCore: rgba(90, 171, 241, 0.8);
+  --uiGlowCometMid: rgba(90, 171, 241, 0.42);
+  --uiGlowCometSoft: rgba(90, 171, 241, 0.14);
+
+  /* 3.1 12 色节点色板（浅色，保持不变） */
   --uiOnNodeSolid: #18181B;
   --uiNode0Tint: #FEE9D4;
   --uiNode0Text: #7A4702;
@@ -124,7 +140,7 @@
   --uiNodeMid: var(--uiNode0Mid);
   --uiNodeSelected: var(--uiNode0Selected);
 
-  /* 4. 字体与字号阶梯（Google Sans + MiSans + 学术衬线，D45） */
+  /* 4. 字体与字号阶梯（Google Sans Flex + MiSans + 学术衬线 + Google Sans Code，D45、D62） */
   --uiFontSans: "Google Sans Flex", "Google Sans", "MiSans", -apple-system, BlinkMacSystemFont,
     "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui,
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
@@ -132,7 +148,11 @@
     "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui,
     "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --uiFontSerif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", serif;
-  --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --uiFontMono: "Google Sans Code", "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --uiRondDisplay: 50;
+  --uiRondHeading: 40;
+  --uiRondTitle: 30;
+  --uiRondTitleSm: 20;
 
   --uiFontCaption: calc(11px * var(--uiFontScale));
   --uiLineCaption: calc(16px * var(--uiFontScale));
@@ -140,22 +160,24 @@
   --uiLineLabel: calc(16px * var(--uiFontScale));
   --uiFontBodySm: calc(13px * var(--uiFontScale));
   --uiLineBodySm: calc(20px * var(--uiFontScale));
-  --uiFontBody: calc(14px * var(--uiFontScale));
-  --uiLineBody: calc(22px * var(--uiFontScale));
-  --uiFontProse: calc(15px * var(--uiFontScale));
-  --uiLineProse: calc(25px * var(--uiFontScale));
-  --uiFontTitleSm: calc(14px * var(--uiFontScale));
-  --uiLineTitleSm: calc(20px * var(--uiFontScale));
-  --uiFontTitle: calc(16px * var(--uiFontScale));
-  --uiLineTitle: calc(24px * var(--uiFontScale));
-  --uiFontHeading: calc(20px * var(--uiFontScale));
-  --uiLineHeading: calc(28px * var(--uiFontScale));
-  --uiFontDisplay: calc(28px * var(--uiFontScale));
-  --uiLineDisplay: calc(36px * var(--uiFontScale));
-  --uiFontMonoSize: calc(12px * var(--uiFontScale));
-  --uiLineMono: calc(18px * var(--uiFontScale));
+  --uiFontControl: calc(14px * var(--uiFontScale));
+  --uiLineControl: calc(20px * var(--uiFontScale));
+  --uiFontBody: calc(15px * var(--uiFontScale));
+  --uiLineBody: calc(24px * var(--uiFontScale));
+  --uiFontProse: calc(16px * var(--uiFontScale));
+  --uiLineProse: calc(26px * var(--uiFontScale));
+  --uiFontTitleSm: calc(15px * var(--uiFontScale));
+  --uiLineTitleSm: calc(22px * var(--uiFontScale));
+  --uiFontTitle: calc(18px * var(--uiFontScale));
+  --uiLineTitle: calc(26px * var(--uiFontScale));
+  --uiFontHeading: calc(24px * var(--uiFontScale));
+  --uiLineHeading: calc(30px * var(--uiFontScale));
+  --uiFontDisplay: calc(36px * var(--uiFontScale));
+  --uiLineDisplay: calc(42px * var(--uiFontScale));
+  --uiFontMonoSize: calc(13px * var(--uiFontScale));
+  --uiLineMono: calc(20px * var(--uiFontScale));
 
-  /* 5. 间距阶梯 */
+  /* 5. 间距阶梯与控件尺寸 */
   --uiSpace2: 2px;
   --uiSpace4: 4px;
   --uiSpace6: 6px;
@@ -169,31 +191,37 @@
   --uiSpace40: 40px;
   --uiSpace48: 48px;
   --uiSpace64: 64px;
-  --uiMenuItemPaddingX: 9px;
+  --uiMenuItemPaddingX: 12px;
+  --uiControlDense: 28px;
+  --uiControlSm: 32px;
+  --uiControlMd: 36px;
+  --uiControlLg: 44px;
+  --uiControlXl: 56px;
 
-  /* 6. 圆角体系（全局卡片统一 12px，单行输入 10px，D46） */
+  /* 6. 圆角梯度（控件 12 / 卡片 16 / 浮层 24 / 对话框 28，形状不变形，D61） */
+  --uiRadiusXs: 4px;
   --uiRadiusSm: 8px;
-  --uiRadiusControl: 10px;
-  --uiRadiusMd: 12px;
-  --uiRadiusCard: 12px;
-  --uiRadiusLg: 18px;
+  --uiRadiusControl: 12px;
+  --uiRadiusMd: 16px;
+  --uiRadiusCard: 16px;
+  --uiRadiusLg: 24px;
+  --uiRadiusXl: 28px;
   --uiRadiusFull: 9999px;
 
-  /* 7. 阴影、光学棱线与双态材质（D43、D49） */
+  /* 7. 材质、遮罩与阴影：只留 Float / Modal 两档浮层阴影与滑钮 Knob（D49、D60） */
   --uiCardTintMix: 14%;
   --uiFolderTintMix: 9%;
-  --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(25, 24, 22, 0.06);
-  --uiGlassRim: var(--uiSurfaceRim);
-  --uiShadowNode: 0 1px 2px rgba(25, 24, 22, 0.03), 0 3px 10px rgba(25, 24, 22, 0.03);
-  --uiInputFocusShadow: var(--uiSurfaceRim), var(--uiShadowNode);
-  --uiShadowFloat: 0 1px 3px rgba(25, 24, 22, 0.04), 0 4px 12px rgba(25, 24, 22, 0.035);
-  --uiShadowMenu: 0 2px 8px rgba(25, 24, 22, 0.05), 0 10px 24px rgba(25, 24, 22, 0.06);
-  --uiShadowDialog: 0 6px 20px rgba(25, 24, 22, 0.08), 0 18px 40px rgba(25, 24, 22, 0.08);
-  --uiMaterialGlass: rgba(255, 255, 255, 0.84);
+  --uiHairline: rgba(255, 255, 255, 0);
+  --uiShadowColor: rgba(16, 18, 24, 0.14);
+  --uiShadowSoft: rgba(16, 18, 24, 0.06);
+  --uiShadowFloat: inset 0 0 0 1px var(--uiHairline), 0 2px 6px -2px var(--uiShadowSoft), 0 12px 32px -8px var(--uiShadowColor);
+  --uiShadowModal: inset 0 0 0 1px var(--uiHairline), 0 4px 12px -4px var(--uiShadowSoft), 0 28px 64px -12px var(--uiShadowColor);
+  --uiShadowKnob: 0 0 0 0.5px var(--uiShadowSoft), 0 1px 3px var(--uiShadowColor), 0 4px 10px var(--uiShadowSoft);
+  --uiMaterialGlass: rgba(255, 255, 255, 0.78);
   --uiGlassMenu: var(--uiBgElevated);
-  --uiScrim: rgba(15, 15, 18, 0.36);
-  --uiScrimStrong: rgba(10, 10, 12, 0.72);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%2355534E' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --uiScrim: rgba(13, 14, 17, 0.32);
+  --uiScrimStrong: rgba(13, 14, 17, 0.72);
+  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%234B5059' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   /* 8. 层级 z-index */
   --uiZCanvasOverlay: 10;
@@ -209,7 +237,26 @@
   --uiZWindowControls: 2200;
   --uiZTransitionMask: 3000;
 
-  /* 9. 动效与三档物理弹簧（D47） */
+  /* 9.1 辉光（光云 G2、点火微光 G1、绽放 G3，D59） */
+  --uiGlowG1: 0 8px 22px -8px var(--uiGlowCometCore), 0 2px 10px -4px var(--uiGlowMid);
+  --uiGlowG1Pressed: 0 3px 10px -5px var(--uiGlowCometCore);
+  --uiGlowRest: 0.84;
+  --uiGlowLiveSpread: scale(1.04, 1.35);
+  --uiGlowLevelDuration: 500ms;
+  --uiGlowBreath: 5s;
+  --uiGlowComet: 1400ms;
+  --uiGlowCometEase: cubic-bezier(0.35, 0.05, 0.25, 1);
+  --uiGlowSpread: 900ms;
+  --uiGlowFade: 900ms;
+  --uiGlowBloom: 900ms;
+
+  /* 12. 统一状态层（叠内容色，D63） */
+  --uiStateHover: 8%;
+  --uiStateFocus: 12%;
+  --uiStatePressed: 12%;
+  --uiStateDrag: 16%;
+
+  /* 9. 动效：常规过渡、五档空间弹簧 + 效果弹簧（D65） */
   --uiDurationInstant: 80ms;
   --uiDurationFast: 140ms;
   --uiDurationBase: 200ms;
@@ -217,93 +264,125 @@
   --uiDurationFold: 380ms;
   --uiDurationShimmer: 1.8s;
   --uiDurationPulse: 1.6s;
-  --uiDurationSpringSnappy: 320ms;
-  --uiDurationSpringGentle: 460ms;
-  --uiDurationSpringPlayful: 500ms;
+  --uiDurationPress: 90ms;
+  --uiDurationSpringSnappy: 180ms;
+  --uiDurationSpringGentle: 370ms;
+  --uiDurationSpringBouncy: 430ms;
+  --uiDurationSpringPlayful: 370ms;
+  --uiDurationSpringPress: 350ms;
   --uiDurationSpring: var(--uiDurationSpringGentle);
+  --uiDurationEffects: 230ms;
 
   --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
   --uiEaseEnter: cubic-bezier(0, 0, 0, 1);
   --uiEaseExit: cubic-bezier(0.3, 0, 1, 1);
   --uiEaseOutExpo: cubic-bezier(0.16, 1, 0.3, 1);
   --uiEaseInOut: cubic-bezier(0.65, 0, 0.35, 1);
-  --uiSpringSnappy: var(--uiEaseOutExpo);
-  --uiSpringGentle: var(--uiEaseOutExpo);
-  --uiSpringPlayful: var(--uiEaseOutExpo);
+  --uiSpringSnappy: var(--uiEaseStandard);
+  --uiSpringGentle: var(--uiEaseStandard);
+  --uiSpringBouncy: var(--uiEaseStandard);
+  --uiSpringPlayful: var(--uiEaseStandard);
+  --uiSpringPress: var(--uiEaseStandard);
+  --uiEaseEffects: var(--uiEaseStandard);
   --uiEaseSpring: var(--uiSpringGentle);
 }
 
 @supports (animation-timing-function: linear(0, 1)) {
   :root {
-    --uiSpringSnappy: linear(0, 0.0862, 0.2689, 0.4704, 0.6501, 0.7914, 0.8923, 0.958, 0.9965, 1.0157, 1.0227, 1.0226, 1.019, 1.0144, 1.0099, 1.0062, 1);
-    --uiSpringGentle: linear(0, 0.0923, 0.2761, 0.4679, 0.6321, 0.7586, 0.8493, 0.9107, 0.9503, 0.9745, 0.9885, 0.9961, 0.9999, 1.0014, 1.0018, 1.0017, 1);
-    --uiSpringPlayful: linear(0, 0.0973, 0.3033, 0.5277, 0.7221, 0.8677, 0.9634, 1.0176, 1.0416, 1.0463, 1.0406, 1.0307, 1.0204, 1.0117, 1.0053, 1.0012, 0.9989, 0.998, 1);
+    --uiSpringSnappy: linear(0, 0.0592, 0.185, 0.3314, 0.4733, 0.5985, 0.7025, 0.7853, 0.8488, 0.8963, 0.9308, 0.9552, 0.9721, 0.9834, 0.9908, 0.9955, 0.9983, 0.9999, 1);
+    --uiSpringGentle: linear(0, 0.0517, 0.1666, 0.3058, 0.4424, 0.5659, 0.671, 0.7577, 0.8251, 0.8768, 0.9154, 0.9435, 0.9637, 0.9776, 0.987, 0.9931, 0.997, 0.9993, 1);
+    --uiSpringBouncy: linear(0, 0.0871, 0.267, 0.4591, 0.6336, 0.7714, 0.871, 0.9364, 0.9776, 1.0004, 1.011, 1.0144, 1.0138, 1.0114, 1.0086, 1.0059, 1.0038, 1.0022, 1);
+    --uiSpringPlayful: linear(0, 0.0829, 0.2674, 0.4774, 0.6823, 0.8499, 0.9706, 1.046, 1.0836, 1.0933, 1.0856, 1.0684, 1.0482, 1.0292, 1.0136, 1.0028, 0.9957, 0.9922, 0.9913, 0.992, 0.9937, 0.9955, 0.9973, 0.9987, 1);
+    --uiSpringPress: linear(0, 0.1465, 0.4459, 0.7576, 0.9921, 1.1214, 1.162, 1.1423, 1.0941, 1.0431, 1.0042, 0.9815, 0.9738, 0.9764, 0.984, 0.9924, 0.9989, 1.0028, 1.0042, 1.0039, 1.0027, 1.0014, 1);
+    --uiEaseEffects: linear(0, 0.1446, 0.3798, 0.5881, 0.7396, 0.8406, 0.9038, 0.9434, 0.9671, 0.9809, 0.9891, 0.9938, 0.9965, 0.998, 1);
   }
 }
 
-/* 深色模式：Flexoki Black 暖墨暗底 × Flexoki 油墨红（D43、D55） */
+/* 深色模式：石墨 × Coda Blue（D57、D58） */
 :root.dark,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --uiBgCanvas: #100F0F;
-  --uiBgSurface: #1C1B1A;
-  --uiBgNode: #1C1B1A;
-  --uiBgElevated: #282726;
-  --uiInputFocusBg: #3C3B38;
+  /* 2.1 中性表面与填充：石墨（冷中性 OKLCH 264°，D57） */
+  --uiBgCanvas: #0D0E11;
+  --uiBgSurface: #17181C;
+  --uiBgNode: #17181C;
+  --uiBgElevated: #1F2125;
+  --uiBgElevatedHigh: #282A2F;
+  --uiInputFocusBg: #303338;
   --uiBgFixedWhite: #FFFFFF;
-  --uiFillSubtle: rgba(255, 252, 240, 0.04);
-  --uiFillDefault: rgba(255, 252, 240, 0.07);
-  --uiFillStrong: rgba(255, 252, 240, 0.11);
-  --uiCanvasDot: #282726;
-  --uiTerminalBg: #100F0F;
+  --uiFillSubtle: rgba(231, 233, 238, 0.05);
+  --uiFillDefault: rgba(231, 233, 238, 0.08);
+  --uiFillStrong: rgba(231, 233, 238, 0.12);
+  --uiSegIndicator: #383B41;
+  --uiCanvasDot: #282A2F;
+  --uiTerminalBg: #0D0E11;
 
-  --uiTextPrimary: #CECDC3;
-  --uiTextSecondary: #9F9D96;
-  --uiTextTertiary: #878580;
-  --uiTextDisabled: #575653;
-  --uiBorderControl: #6F6E69;
-  --uiBorderDefault: #403E3C;
-  --uiBorderSubtle: #343331;
-  --uiTickIdle: #403E3C;
-  --uiTickActive: #9F9D96;
+  /* 2.2 文字、分隔线与刻度 */
+  --uiTextPrimary: #E7E9EE;
+  --uiTextSecondary: #AFB3BB;
+  --uiTextTertiary: #8C919A;
+  --uiTextDisabled: #52555C;
+  --uiBorderControl: #71757C;
+  --uiBorderDefault: #33353B;
+  --uiBorderSubtle: #27292D;
+  --uiTickIdle: #33353B;
+  --uiTickActive: #AFB3BB;
 
-  --uiInkFill: #CECDC3;
-  --uiInkFillHover: #E6E4D9;
-  --uiInkFillPressed: #B7B5AC;
-  --uiTextOnInk: #100F0F;
+  /* 2.3 A 墨色：常规主操作与控件强调（D44、D69） */
+  --uiInkFill: #E7E9EE;
+  --uiInkFillPressed: #C9CCD3;
+  --uiTextOnInk: #0D0E11;
+  --uiAccent: #E7E9EE;
+  --uiOnAccent: #0D0E11;
 
-  --uiBrand: #D14D41;
-  --uiBrandFill: #AF3029;
-  --uiBrandFillHover: #C03E35;
-  --uiBrandFillPressed: #942822;
-  --uiBrandRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.2);
-  --uiTextOnBrand: #FFFFFF;
-  --uiBrandText: #E8705F;
-  --uiBrandTint: #2C1514;
-  --uiBrandTintStrong: #3E1715;
+  /* 2.3 C Coda Blue 品牌语义（D58） */
+  --uiBrand: #86C5FA;
+  --uiBrandFill: #86C5FA;
+  --uiBrandFillPressed: #5AABF1;
+  --uiTextOnBrand: #0B233B;
+  --uiBrandText: #86C5FA;
+  --uiBrandContainer: #1C3B63;
+  --uiOnBrandContainer: #C5E4FF;
+  --uiBrandTint: #132643;
 
-  --uiDangerTint: #2C1514;
-  --uiDangerTintHover: #3E1715;
-  --uiDangerText: #F89A8A;
-  --uiDangerIcon: #D14D41;
-  --uiWarningTint: #382811;
-  --uiWarningText: #E4B572;
-  --uiWarningIcon: #D49838;
-  --uiSuccessTint: #153320;
-  --uiSuccessText: #8ED09C;
-  --uiSuccessIcon: #62BB78;
-  --uiInfoTint: #152D42;
-  --uiInfoText: #8CC3FC;
-  --uiInfoIcon: #60AAF3;
+  /* 2.4 通用语义色（淡底 + 深字 + 图标；信息色并入 Coda Blue） */
+  --uiDangerTint: #3E1511;
+  --uiDangerTintHover: #541410;
+  --uiDangerText: #FEABA0;
+  --uiDangerIcon: #FF6C5E;
+  --uiWarningTint: #352206;
+  --uiWarningText: #FEC57E;
+  --uiWarningIcon: #E49921;
+  --uiSuccessTint: #112D1A;
+  --uiSuccessText: #99E6AD;
+  --uiSuccessIcon: #54C57A;
+  --uiInfoTint: #132643;
+  --uiInfoText: #A7D5FE;
+  --uiInfoIcon: #86C5FA;
 
-  --uiDiffAddTint: #172E20;
-  --uiDiffAddStrong: #214630;
-  --uiDiffAddText: #93DDA4;
-  --uiDiffDelTint: #2C1514;
-  --uiDiffDelStrong: #4A1E1B;
-  --uiDiffDelText: #F89A8A;
+  /* 2.4 代码 Diff 语义色（D50） */
+  --uiDiffAddTint: #112D1A;
+  --uiDiffAddStrong: #1A4428;
+  --uiDiffAddText: #99E6AD;
+  --uiDiffDelTint: #3E1511;
+  --uiDiffDelStrong: #5A1A14;
+  --uiDiffDelText: #FEABA0;
 
+  /* 2.6 反色面（Toast、Tooltip，D67） */
+  --uiInverseSurface: #E7E9EE;
+  --uiInverseText: #14171D;
+  --uiInverseBrand: #20538D;
+
+  /* 2.7 辉光浓度（光源 Coda Blue 400，D59） */
+  --uiGlowCore: rgba(134, 197, 250, 0.72);
+  --uiGlowMid: rgba(134, 197, 250, 0.42);
+  --uiGlowSoft: rgba(134, 197, 250, 0.15);
+  --uiGlowCometCore: rgba(134, 197, 250, 0.88);
+  --uiGlowCometMid: rgba(134, 197, 250, 0.5);
+  --uiGlowCometSoft: rgba(134, 197, 250, 0.18);
+
+  /* 3.1 12 色节点色板（深色，保持不变） */
   --uiOnNodeSolid: #18181B;
   --uiNode0Tint: #422B13;
   --uiNode0Text: #F4C89D;
@@ -354,44 +433,59 @@
   --uiNode11Mid: #B274A4;
   --uiNode11Selected: #322330;
 
+  /* 7. 材质、遮罩与阴影色（D60） */
   --uiCardTintMix: 7%;
   --uiFolderTintMix: 5%;
-  --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
-  --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.32), 0 4px 12px rgba(0, 0, 0, 0.22);
-  --uiInputFocusShadow: inset 0 0.5px 0 rgba(255, 252, 240, 0.16), inset 0 0 0 0.5px rgba(255, 252, 240, 0.12), var(--uiShadowNode);
-  --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.36), 0 6px 16px rgba(0, 0, 0, 0.26);
-  --uiShadowMenu: 0 4px 14px rgba(0, 0, 0, 0.44), 0 14px 30px rgba(0, 0, 0, 0.34);
-  --uiShadowDialog: 0 10px 28px rgba(0, 0, 0, 0.52), 0 24px 52px rgba(0, 0, 0, 0.42);
-  --uiMaterialGlass: rgba(28, 27, 26, 0.82);
+  --uiHairline: rgba(255, 255, 255, 0.07);
+  --uiShadowColor: rgba(0, 0, 0, 0.56);
+  --uiShadowSoft: rgba(0, 0, 0, 0.32);
+  --uiMaterialGlass: rgba(31, 33, 37, 0.74);
   --uiGlassMenu: var(--uiBgElevated);
-  --uiScrim: rgba(0, 0, 0, 0.58);
+  --uiScrim: rgba(0, 0, 0, 0.6);
   --uiScrimStrong: rgba(0, 0, 0, 0.82);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%239F9D96' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23AFB3BB' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-/* 2.5 固定白纸（D38）：小票等实物纸张恒定浅色暖纸黑字，不随主题变化。 */
+/* v2.0 兼容别名：保留一个版本，W4 清除引用后删除。被移除的棱线与节点阴影置为空阴影；
+   悬停色按 D63 状态层折算为「填充叠 8% 内容色」。 */
+:root {
+  --uiSurfaceRim: 0 0 #0000;
+  --uiGlassRim: 0 0 #0000;
+  --uiBrandRim: 0 0 #0000;
+  --uiShadowNode: 0 0 #0000;
+  --uiInputFocusShadow: 0 0 #0000;
+  --uiShadowMenu: var(--uiShadowFloat);
+  --uiShadowDialog: var(--uiShadowModal);
+  --uiBrandTintStrong: var(--uiBrandContainer);
+  --uiBrandFillHover: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
+  --uiInkFillHover: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
+}
+
+/* 2.5 固定白纸（D38）：小票等实物纸张恒定浅色白纸黑字，不随主题变化。 */
 .uiPaperSurface {
   color-scheme: light;
-  --uiBgCanvas: #F7F6F4;
-  --uiBgApp: #F7F6F4;
-  --uiBgAppNested: #F7F6F4;
+  --uiBgCanvas: #F4F6F8;
+  --uiBgApp: #F4F6F8;
+  --uiBgAppNested: #F4F6F8;
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
   --uiBgElevated: var(--uiBgFixedWhite);
-  --uiFillSubtle: rgba(25, 24, 22, 0.035);
-  --uiFillDefault: rgba(25, 24, 22, 0.06);
-  --uiFillStrong: rgba(25, 24, 22, 0.095);
-  --uiTextPrimary: #191816;
-  --uiTextSecondary: #55534E;
-  --uiTextTertiary: #6B6963;
-  --uiTextDisabled: #A29F99;
-  --uiBorderControl: #84817A;
-  --uiBorderDefault: #E2E0DB;
-  --uiBorderSubtle: #EEECE8;
-  --uiBrand: #C03E35;
-  --uiBrandText: #AF3029;
-  --uiBrandTint: #FCEEE9;
-  --uiBrandTintStrong: #FFE1D5;
+  --uiFillSubtle: rgba(20, 23, 29, 0.04);
+  --uiFillDefault: rgba(20, 23, 29, 0.065);
+  --uiFillStrong: rgba(20, 23, 29, 0.1);
+  --uiTextPrimary: #14171D;
+  --uiTextSecondary: #4B5059;
+  --uiTextTertiary: #686D77;
+  --uiTextDisabled: #A9ACB3;
+  --uiBorderControl: #82868E;
+  --uiBorderDefault: #DDE0E4;
+  --uiBorderSubtle: #EAEBEE;
+  --uiBrand: #2F8ADC;
+  --uiBrandText: #246EB7;
+  --uiBrandTint: #F0F8FF;
+  --uiBrandContainer: #DEEFFF;
+  --uiOnBrandContainer: #20538D;
+  --uiBrandTintStrong: #DEEFFF;
 }
 
 /* 4.1 多语言字体栈：西文始终保持 Google Sans 在前 */
@@ -424,9 +518,19 @@
     --uiDurationFold: 0ms;
     --uiDurationShimmer: 0ms;
     --uiDurationPulse: 0ms;
+    --uiDurationPress: 0ms;
     --uiDurationSpringSnappy: 0ms;
     --uiDurationSpringGentle: 0ms;
+    --uiDurationSpringBouncy: 0ms;
     --uiDurationSpringPlayful: 0ms;
+    --uiDurationSpringPress: 0ms;
     --uiDurationSpring: 0ms;
+    --uiDurationEffects: 0ms;
+    --uiGlowLevelDuration: 0ms;
+    --uiGlowBreath: 0s;
+    --uiGlowComet: 0ms;
+    --uiGlowSpread: 0ms;
+    --uiGlowFade: 0ms;
+    --uiGlowBloom: 0ms;
   }
 }

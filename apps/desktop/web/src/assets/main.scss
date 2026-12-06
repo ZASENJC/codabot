@@ -56,15 +56,13 @@ html {
     --uiMaterialGlass: rgba(255, 255, 255, 0.74);
     --uiGlassSurface: rgba(255, 255, 255, 0.82);
     --uiGlassMenu: rgba(255, 255, 255, 0.92);
-    --uiFillSubtle: rgba(25, 24, 22, 0.045);
-    --uiFillDefault: rgba(25, 24, 22, 0.075);
-    --uiFillStrong: rgba(25, 24, 22, 0.11);
-    --uiBorderDefault: rgba(25, 24, 22, 0.09);
-    --uiBorderSubtle: rgba(25, 24, 22, 0.055);
-    --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(25, 24, 22, 0.06);
-    --uiGlassRim: var(--uiSurfaceRim);
+    --uiFillSubtle: rgba(20, 23, 29, 0.045);
+    --uiFillDefault: rgba(20, 23, 29, 0.075);
+    --uiFillStrong: rgba(20, 23, 29, 0.11);
+    --uiBorderDefault: rgba(20, 23, 29, 0.09);
+    --uiBorderSubtle: rgba(20, 23, 29, 0.055);
     --uiChatBubbleAssistant: rgba(255, 255, 255, 0.72);
-    --uiChatBubbleUser: rgba(25, 24, 22, 0.07);
+    --uiChatBubbleUser: rgba(20, 23, 29, 0.07);
 
     &,
     body,
@@ -75,20 +73,18 @@ html {
     &.dark {
       --uiBgApp: transparent;
       --uiBgAppNested: transparent;
-      --uiBgSurface: rgba(28, 27, 26, 0.8);
-      --uiBgNode: rgba(28, 27, 26, 0.88);
-      --uiMaterialGlass: rgba(28, 27, 26, 0.78);
-      --uiGlassSurface: rgba(40, 39, 38, 0.84);
-      --uiGlassMenu: rgba(40, 39, 38, 0.92);
-      --uiFillSubtle: rgba(255, 252, 240, 0.055);
-      --uiFillDefault: rgba(255, 252, 240, 0.09);
-      --uiFillStrong: rgba(255, 252, 240, 0.13);
-      --uiBorderDefault: rgba(255, 252, 240, 0.11);
-      --uiBorderSubtle: rgba(255, 252, 240, 0.065);
-      --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
-      --uiGlassRim: var(--uiSurfaceRim);
-      --uiChatBubbleAssistant: rgba(255, 252, 240, 0.06);
-      --uiChatBubbleUser: rgba(255, 252, 240, 0.1);
+      --uiBgSurface: rgba(23, 24, 28, 0.8);
+      --uiBgNode: rgba(23, 24, 28, 0.88);
+      --uiMaterialGlass: rgba(23, 24, 28, 0.78);
+      --uiGlassSurface: rgba(31, 33, 37, 0.84);
+      --uiGlassMenu: rgba(31, 33, 37, 0.92);
+      --uiFillSubtle: rgba(231, 233, 238, 0.065);
+      --uiFillDefault: rgba(231, 233, 238, 0.1);
+      --uiFillStrong: rgba(231, 233, 238, 0.14);
+      --uiBorderDefault: rgba(231, 233, 238, 0.12);
+      --uiBorderSubtle: rgba(231, 233, 238, 0.075);
+      --uiChatBubbleAssistant: rgba(231, 233, 238, 0.07);
+      --uiChatBubbleUser: rgba(231, 233, 238, 0.11);
     }
 
     // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
@@ -223,11 +219,11 @@ html {
       --uiMaterialGlass: #FFFFFF;
       --uiGlassSurface: var(--uiBgElevated);
       --uiGlassMenu: var(--uiBgElevated);
-      --uiFillSubtle: rgba(25, 24, 22, 0.035);
-      --uiFillDefault: rgba(25, 24, 22, 0.06);
-      --uiFillStrong: rgba(25, 24, 22, 0.095);
-      --uiBorderDefault: #E2E0DB;
-      --uiBorderSubtle: #EEECE8;
+      --uiFillSubtle: rgba(20, 23, 29, 0.04);
+      --uiFillDefault: rgba(20, 23, 29, 0.065);
+      --uiFillStrong: rgba(20, 23, 29, 0.1);
+      --uiBorderDefault: #DDE0E4;
+      --uiBorderSubtle: #EAEBEE;
       --uiChatBubbleAssistant: var(--uiFillSubtle);
       --uiChatBubbleUser: var(--uiFillDefault);
 
@@ -243,16 +239,16 @@ html {
       &.dark {
         --uiBgApp: var(--uiBgCanvas);
         --uiBgAppNested: var(--uiBgCanvas);
-        --uiBgSurface: #1C1B1A;
-        --uiBgNode: #1C1B1A;
-        --uiMaterialGlass: #282726;
+        --uiBgSurface: #17181C;
+        --uiBgNode: #17181C;
+        --uiMaterialGlass: #1F2125;
         --uiGlassSurface: var(--uiBgElevated);
         --uiGlassMenu: var(--uiBgElevated);
-        --uiFillSubtle: rgba(255, 252, 240, 0.04);
-        --uiFillDefault: rgba(255, 252, 240, 0.07);
-        --uiFillStrong: rgba(255, 252, 240, 0.11);
-        --uiBorderDefault: #403E3C;
-        --uiBorderSubtle: #343331;
+        --uiFillSubtle: rgba(231, 233, 238, 0.05);
+        --uiFillDefault: rgba(231, 233, 238, 0.08);
+        --uiFillStrong: rgba(231, 233, 238, 0.12);
+        --uiBorderDefault: #33353B;
+        --uiBorderSubtle: #27292D;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
       }

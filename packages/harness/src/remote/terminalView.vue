@@ -158,10 +158,10 @@ function readTheme() {
   const style = getComputedStyle(screenRef.value as HTMLElement);
   const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
   return {
-    background: read("--uiTerminalBg", "#100f0f"),
-    foreground: read("--uiTextPrimary", "#cecdc3"),
-    cursor: read("--uiTextPrimary", "#cecdc3"),
-    selectionBackground: read("--uiBrandTintStrong", "#3c3b38"),
+    background: read("--uiTerminalBg", "#0d0e11"),
+    foreground: read("--uiTextPrimary", "#e7e9ee"),
+    cursor: read("--uiTextPrimary", "#e7e9ee"),
+    selectionBackground: read("--uiBrandTintStrong", "#1c3b63"),
   };
 }
 

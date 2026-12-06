@@ -260,8 +260,8 @@ function emitRoundtable() {
     }
 
     .sendBtn {
-      background: var(--uiBrand);
-      color: #fff;
+      background: var(--uiInkFill);
+      color: var(--uiTextOnInk);
 
       &:disabled {
         opacity: 0.45;
