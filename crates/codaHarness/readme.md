@@ -39,7 +39,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `browseOps.rs` / `browseXfer.rs` / `stageCache.rs`（H2a）：远端文件栏的单步操作（路径归一、列目录、文本 / 图片预览、新建与删除，删除拒绝根目录与家目录及其上级）、批量上传下载（先写临时名再改名）与拖出暂存（`<data>/harness/dragCache/`，暂存标识只收 32 位十六进制）；`RemoteHub::validateDragPaths` 校验交给外壳的原生拖拽路径。
   - `execStream.rs`：长时流式 `exec` 通道（同步引擎的改动监听与批量传输，各最多 2 条，复用同一条 SSH 连接）。
   - `sync/`（H2a / H2b，同步引擎，对外只经 `RemoteHub` 的同步方法暴露）：
-    - 存储与状态：`store.rs`（`syncBindings/index.json` 与绑定目录布局）、`db.rs`（`state.db` 三方基准索引）、`runtime.rs`（单绑定状态机、脏路径与 `sync.status` 节流）、`lifecycle.rs`（恢复、创建、暂停、更新与删除）、`preflight.rs`（开启前预检）。
+    - 存储与状态：`store.rs`（`syncBindings/index.json` 与绑定目录布局）、`db.rs`（`state.db` 三方基准索引）、`runtime.rs`（单绑定状态机、脏路径与 `sync.status` 节流）、`lifecycle.rs`（恢复、创建、暂停、更新与删除）、`preflight.rs`（开启前预检，点名差异文件里属于两端未提交改动的）。
     - 规则与检测：`rules.rs`（基于 `ignore` 的两端对称过滤）、`localScan.rs` / `localWatch.rs`（本机扫描与 `notify` 监听）、`remoteScan.rs` / `remoteWatch.rs`（远端一次往返扫描，改动检测依次用 `inotifywait`、`git status`、`find`）、`heads.rs`（两端 `HEAD` 与分支切换暂停）、`worktree.rs`（远端工作树列表与新工作树提示、切换工作树：补扫与推回、按远端摘要重定基准、以远端为准对齐、本机 git 跟随；嵌套工作树两端不同步）。
     - 对账与传输：`classify.rs` / `cycle.rs` / `loops.rs`（三方对账、一轮同步与三条后台循环）、`pack.rs`（`tar` + `zstd` 打包拉取与 SFTP 小批量，逐条目校验）、`landing.rs`（本机原子落盘）、`push.rs`（远端暂存区推回）、`trash.rs`（本机回收目录）、`names.rs`（路径与名字校验）、`resolve.rs`（暂停、冲突、待审与恢复）、`history.rs` / `gitLocal.rs`（`git bundle` 历史回流与切换工作树后本机 `HEAD` 跟随）。
     - H2b：`live.rs`（实时双向推送、本机熔断与越权写记录）、`writer.rs`（单写者令牌、同步屏障与「交回远端」提示）、`handoff.rs`（同步屏障与推回）、`merge3.rs` / `base.rs`（基于行的三方合并与基准内容库 `base/<sha256>`）、`deferral.rs`（回合读后延迟落盘与本机写者申请判定）。

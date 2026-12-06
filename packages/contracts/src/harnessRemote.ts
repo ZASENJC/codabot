@@ -836,11 +836,26 @@ export interface HarnessSyncSidePreflight {
 
 export type HarnessSyncRelation = "bothEmpty" | "localEmpty" | "remoteEmpty" | "identical" | "sameCommit" | "differentCommit" | "diverged";
 
+/** 某端未提交改动与差异文件的交集（样本最多 8 条）。 */
+export interface HarnessSyncDirtyOverlap {
+  count: number;
+  samples: string[];
+}
+
 export interface HarnessSyncPreflight {
   local: HarnessSyncSidePreflight;
   remote: HarnessSyncSidePreflight;
   relation: HarnessSyncRelation;
-  differences?: { onlyLocal: number; onlyRemote: number; differing: number; samples: string[] };
+  differences?: {
+    onlyLocal: number;
+    onlyRemote: number;
+    differing: number;
+    samples: string[];
+    /** 内容不同的文件里属于本机未提交改动的：选「以远端为准」会覆盖它们（旧版本进回收目录）。 */
+    localDirty: HarnessSyncDirtyOverlap;
+    /** 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。 */
+    remoteDirty: HarnessSyncDirtyOverlap;
+  };
   /** 两端非空且有差异：必须三选一。 */
   needsChoice: boolean;
   /** 目录已被另一个 Coda App 的同步绑定占用（App 名）。 */

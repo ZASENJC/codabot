@@ -661,6 +661,18 @@ pub struct SyncDifferences {
     pub differing: u32,
     /// 样本路径（最多 20 条）。
     pub samples: Vec<String>,
+    /// 内容不同的文件里属于本机未提交改动的：选「以远端为准」会覆盖它们（旧版本进回收目录）。
+    pub localDirty: SyncDirtyOverlap,
+    /// 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。
+    pub remoteDirty: SyncDirtyOverlap,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDirtyOverlap {
+    pub count: u32,
+    /// 样本路径（最多 8 条）。
+    pub samples: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

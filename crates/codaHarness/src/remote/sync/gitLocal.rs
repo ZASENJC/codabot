@@ -49,6 +49,37 @@ pub(crate) fn dirtyCount(root: &Path) -> u32 {
     output(root, &["status", "--porcelain", "-uall"]).map(|t| t.lines().count() as u32).unwrap_or(0)
 }
 
+/// 解析 `git status --porcelain=v1 -z`：返回改动与未跟踪的路径（相对仓库根；重命名、复制只取新路径）。
+pub(crate) fn parseStatusZ(raw: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut records = raw.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        let (Some(status), Some(path)) = (record.get(..2), record.get(3..)) else { continue };
+        if let Ok(path) = std::str::from_utf8(path)
+            && !path.is_empty()
+        {
+            out.push(path.to_owned());
+        }
+        if status.iter().any(|b| matches!(b, b'R' | b'C')) {
+            records.next();
+        }
+    }
+    out
+}
+
+/// 把相对仓库根的路径换成相对同步根（`prefix` 为 `git rev-parse --show-prefix`），同步根之外的丢弃。
+pub(crate) fn underPrefix(prefix: &str, paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter_map(|p| p.strip_prefix(prefix).filter(|rest| !rest.is_empty()).map(str::to_owned)).collect()
+}
+
+/// 本机同步根之下未提交的改动路径（含未跟踪文件），相对同步根；同步根可以是仓库的子目录。
+pub(crate) fn dirtyPaths(root: &Path) -> Vec<String> {
+    let Some(prefix) = git(root).args(["rev-parse", "--show-prefix"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']).to_owned()) else {
+        return Vec::new();
+    };
+    git(root).args(["status", "--porcelain=v1", "-z", "-uall", "--", "."]).output().ok().filter(|o| o.status.success()).map(|o| underPrefix(&prefix, parseStatusZ(&o.stdout))).unwrap_or_default()
+}
+
 fn run(root: &Path, args: &[&str]) -> bool {
     git(root).args(args).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
 }

@@ -37,7 +37,7 @@
       </ul>
       <p v-else class="fieldHint">规则语法正常。</p>
     </template>
-    <p class="fieldHint">始终排除 <code>.git/</code>、<code>.coda/</code>、<code>.coda.json</code>、<code>.memory/</code>、越界符号链接、硬链接与设备文件。</p>
+    <p class="fieldHint">始终排除 <code>.git/</code>、<code>.coda/</code>、<code>.coda.json</code>、<code>.agent/</code>（会话与附件）、<code>.memory/</code>、越界符号链接、硬链接与设备文件。</p>
   </div>
 </template>
 

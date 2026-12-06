@@ -62,9 +62,10 @@
             <legend>两端都有内容且存在差异，请选择初始化方向（无默认，被覆盖的一方会先进入回收目录）</legend>
             <label v-for="item in choices" :key="item.value" class="choiceItem" :class="{ active: initial === item.value }">
               <input v-model="initial" type="radio" name="syncInitial" :value="item.value" />
-              <span class="choiceTitle">{{ item.title }}</span>
+              <span class="choiceTitle">{{ item.title }}<span v-if="riskText(item.value)" class="choiceRisk">{{ riskText(item.value) }}</span></span>
               <span class="choiceHint">{{ item.hint }}</span>
             </label>
+            <p v-if="overwriteWarning" class="notice danger" role="alert">{{ overwriteWarning }}</p>
           </fieldset>
         </template>
       </section>
@@ -144,6 +145,26 @@ const checkError = ref("");
 const notReady = ref(false);
 const creating = ref(false);
 const error = ref("");
+
+// 所选方向会覆盖某端未提交的改动时点名提示（被覆盖的旧版本进回收目录，保留 7 天）
+function riskText(choice: HarnessSyncInitial) {
+  const diff = preflight.value?.differences;
+  if (choice === "remote" && diff?.localDirty.count) return `会覆盖本机 ${diff.localDirty.count} 个未提交改动`;
+  if (choice === "local" && diff?.remoteDirty.count) return `会覆盖远端 ${diff.remoteDirty.count} 个未提交改动`;
+  return "";
+}
+
+const overwriteWarning = computed(() => {
+  const diff = preflight.value?.differences;
+  const list = (samples: string[], count: number) => `${samples.join("、")}${count > samples.length ? ` 等 ${count} 个` : ""}`;
+  if (initial.value === "remote" && diff?.localDirty.count) {
+    return `本机有 ${diff.localDirty.count} 个未提交的改动与远端不同，以远端为准会用远端版本覆盖它们（旧版本进回收目录，保留 7 天）：${list(diff.localDirty.samples, diff.localDirty.count)}。不确定时请选「双向合并」，或先在本机提交或 git stash。`;
+  }
+  if (initial.value === "local" && diff?.remoteDirty.count) {
+    return `远端有 ${diff.remoteDirty.count} 个未提交的改动与本机不同，以本地为准会用本机版本覆盖它们（旧版本进远端回收目录，保留 7 天）：${list(diff.remoteDirty.samples, diff.remoteDirty.count)}。不确定时请选「双向合并」。`;
+  }
+  return "";
+});
 
 // 本机端限定在当前工程之内：已存在的目录按 `current` 落点绑定，尚不存在的按 `dedicated` 落点由后端开启时新建。
 const workspaceDirectory = computed(() => store.workspaceDirectory.value);
@@ -425,6 +446,7 @@ async function create() {
   input { grid-row: span 2; align-self: center; }
   .choiceTitle { font-weight: 600; }
   .choiceHint { color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
+  .choiceRisk { margin-left: var(--uiSpace6); color: var(--uiDangerText); font-size: var(--uiFontCaption); font-weight: 500; }
 }
 
 .linkButton {

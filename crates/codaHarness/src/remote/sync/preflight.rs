@@ -6,6 +6,7 @@ use super::gitLocal;
 use super::localScan::{hashEntry, scanLocal};
 use super::model::EntryKind;
 use super::names::{findCollisions, localInvalid};
+use super::super::remoteShell::shellQuote;
 use super::remoteScan::{hashPaths, probeScript, remoteHead, runSh, scanRemote};
 use super::runtime::probeCaseInsensitive;
 use super::store::sameDirectory;
@@ -101,7 +102,16 @@ pub(crate) async fn preflight(hub: &RemoteHub, request: SyncPreflightRequest) ->
     let localScan = localDir.is_dir().then(|| scanLocal(localDir, &filter));
     let local = localSide(localDir, localScan.as_ref());
     let differences = match (&remoteScan, &localScan) {
-        (Some(r), Some(l)) => Some(compare(hub, &request, &r.entries, &l.entries, localDir).await?),
+        (Some(r), Some(l)) => {
+            let (mut diff, differing) = compare(hub, &request, &r.entries, &l.entries, localDir).await?;
+            // 初始化方向会覆盖内容不同的文件：其中属于哪一端未提交改动的，界面须点名提示。
+            // 不看 isGit / dirtyFiles：同步根是仓库子目录时它们只认根下的 `.git`，不是 git 仓库时下面直接返回空
+            if !differing.is_empty() {
+                diff.localDirty = overlap(&gitLocal::dirtyPaths(localDir), &differing);
+                diff.remoteDirty = overlap(&remoteDirtyPaths(hub, &request.hostId, &request.remotePath).await, &differing);
+            }
+            Some(diff)
+        }
         _ => None,
     };
     let relation = relationOf(&local, &remote, differences.as_ref());
@@ -144,14 +154,34 @@ fn localSide(dir: &Path, scan: Option<&super::localScan::LocalScan>) -> SidePref
     }
 }
 
+/// 远端同步根之下未提交的改动路径（含未跟踪文件），相对同步根：第一行是 `--show-prefix`，其后是 `git status -z` 输出。
+async fn remoteDirtyPaths(hub: &RemoteHub, hostId: &str, root: &str) -> Vec<String> {
+    let script = format!(
+        "cd -- {} 2>/dev/null || exit 0\nP=$(git rev-parse --show-prefix 2>/dev/null) || exit 0\nprintf '%s\\n' \"$P\"\ngit status --porcelain=v1 -z -uall -- . 2>/dev/null | head -c 8388608\nexit 0\n",
+        shellQuote(root)
+    );
+    let Ok(raw) = runSh(hub, hostId, &script, None, Duration::from_secs(30)).await else { return Vec::new() };
+    let Some(end) = raw.iter().position(|b| *b == b'\n') else { return Vec::new() };
+    gitLocal::underPrefix(&String::from_utf8_lossy(&raw[..end]), gitLocal::parseStatusZ(&raw[end + 1..]))
+}
+
+fn overlap(dirty: &[String], differing: &HashSet<String>) -> SyncDirtyOverlap {
+    let mut hit: Vec<&String> = dirty.iter().filter(|p| differing.contains(*p)).collect();
+    hit.sort();
+    hit.dedup();
+    SyncDirtyOverlap { count: hit.len() as u32, samples: hit.into_iter().take(8).cloned().collect() }
+}
+
+/// 比对两端；第二项为内容不同（含来不及逐个核对摘要、按不同计）的全部路径。
 async fn compare(
     hub: &RemoteHub,
     request: &SyncPreflightRequest,
     remote: &std::collections::HashMap<String, super::model::Entry>,
     local: &std::collections::HashMap<String, super::model::Entry>,
     localDir: &Path,
-) -> Result<SyncDifferences, RemoteError> {
-    let mut diff = SyncDifferences { onlyLocal: 0, onlyRemote: 0, differing: 0, samples: Vec::new() };
+) -> Result<(SyncDifferences, HashSet<String>), RemoteError> {
+    let mut diff = SyncDifferences { onlyLocal: 0, onlyRemote: 0, differing: 0, samples: Vec::new(), localDirty: SyncDirtyOverlap::default(), remoteDirty: SyncDirtyOverlap::default() };
+    let mut differingPaths = HashSet::new();
     let sample = |rel: &str, diff: &mut SyncDifferences| {
         if diff.samples.len() < 20 {
             diff.samples.push(rel.to_owned());
@@ -166,6 +196,7 @@ async fn compare(
             }
             Some(l) if l.kind != r.kind || l.size != r.size => {
                 diff.differing += 1;
+                differingPaths.insert(rel.clone());
                 sample(rel, &mut diff);
             }
             Some(_) => sameSize.push(rel.clone()),
@@ -177,6 +208,7 @@ async fn compare(
     }
     let (check, rest) = sameSize.split_at(sameSize.len().min(hashCompareMax));
     diff.differing += rest.len() as u32;
+    differingPaths.extend(rest.iter().cloned());
     let files: Vec<String> = check.iter().filter(|r| remote[*r].kind == EntryKind::File).cloned().collect();
     let hashes = hashPaths(hub, &request.hostId, &request.remotePath, &files).await?;
     for rel in check {
@@ -187,10 +219,11 @@ async fn compare(
         };
         if !equal {
             diff.differing += 1;
+            differingPaths.insert(rel.clone());
             sample(rel, &mut diff);
         }
     }
-    Ok(diff)
+    Ok((diff, differingPaths))
 }
 
 fn relationOf(local: &SidePreflight, remote: &SidePreflight, diff: Option<&SyncDifferences>) -> SyncRelation {
