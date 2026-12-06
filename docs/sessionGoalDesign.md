@@ -1,6 +1,6 @@
 # Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计
 
-> 状态（2026-12-06）：**G0 立项设计草案（规划中 · 待确认）**。本提交按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则仅包含立项设计文档与索引条目，尚未进入源码实现、构建验证或实机验收。
+> 状态（2026-12-06）：**G0 立项设计草案（规划中 · 评审结论：需较大修改，待按 §10 修订）**。本提交按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则仅包含立项设计文档与索引条目，尚未进入源码实现、构建验证或实机验收。
 > 权威边界：全仓通用红线与命名规范服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 跨语言契约、写队列与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 对话回合、权限审查与例行任务基线服从 [`docs/botMode.md`](./botMode.md)，上下文压缩与记忆链路服从 [`docs/memoryAndContext.md`](./memoryAndContext.md) 与 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **持久化会话目标（`sessionGoal`）状态机、自动续跑引擎、来源门控、C3 存储与人机控制面** 的唯一立项设计文档。
 
 ---
@@ -621,3 +621,27 @@ pub enum TurnOrigin {
 | 群聊多成员级联自动目标续跑 | **不做（G1–G2）** | 多成员并发成本放大与局部失败语义复杂，先在单会话把稳定性与边界打透 |
 | 允许自动续跑轮次自主延长 `maxGoalRounds` 或改写 `objective` | **不做** | 预算上限与目标范围必须归属人类授权权威，防止模型目标漂移与无限循环 |
 | 另建 SQLite 数据库或把目标塞进 `bots.json` | **不做** | 会破坏 C3 分支树一致性（`resendFrom` / 删除消息），且无法在 Bot 与 Work/Harness 之间同构复用 |
+
+---
+
+## 10. G0 评审结论与待修订项（2026-12-07）
+
+独立只读评审对照 dev `69df553b` 源码的结论：**需较大修改**。问题真实存在（单轮 `maxRequests = 64`、模型输出阶段性文字即结束回合），在 `Execution::run` 复用 `Driver` 循环的思路成立；但下列问题须在 G1 开工前修订本文。
+
+| 级别 | 问题 | 证据 | 修订方向 |
+| --- | --- | --- | --- |
+| P1 | 目标可被提示注入种下：`createGoal` 由模型调用，§5.3 拟在 auto/full 放行，只靠污点拦截；而污点目前只由 `vps*` 工具置位，网页、浏览器、外部 MCP 结果都不算 | `crates/codaRuntime/src/approval/guard.rs:11-16` | 建立目标必须由主人确认（授权卡或只允许 UI 显式创建），任何模式都不免 |
+| P1 | 切分支使目标「复活」并重置轮次：按当前分支归约状态，从建目标之后的历史消息 `resendFrom` 会丢掉后续 `cancelled`/`completed` 行，§4.1 的循环条件随即拉起续跑 | §3.4、§4.1 | 只有显式继续（`resumeGoal`）或本轮刚建目标时才进入续跑；重发与普通消息只跑 1 轮；写明分支上取得的目标强制为 `paused` |
+| P1 | 崩溃后「不自动续跑」自相矛盾：磁盘仍为 `active`，主人随后发任意消息都会续跑 | §4.5 | 同上，续跑绑定显式触发 |
+| P1 | HTTP 写入与运行中回合的冲突未设计：只写了 pause；edit/cancel/resume 在运行中与轮间窗口的语义缺失 | `crates/codaRuntime/src/management/mod.rs:213-240`、`desktop/execution.rs:699,708-711` | 运行中的写入统一转给活动 `Execution`，或一律 `409`；写明轮间插话语义 |
+| P1 | 与 `AGENTS.md`「工具化与 MCP」冲突：G1 无 MCP；G2 另起 `getSessionGoal`/`manageSessionGoal` 属 MCP 专用实现；外部 MCP 无授权卡通道，`manageSessionGoal` 永远被拒 | §6.4 | 按会话内工具（同 `todoPlan`）申请豁免并登记进 `AGENTS.md` 例外，或用同一注册同一名字 |
+| P2 | 计费护栏只数轮次，最坏 30 × 64 次请求；60 分钟只在轮末判定 | §4.2 | 增加单目标累计请求或 token 上限 |
+| P2 | 快照含每轮都变的 `revision`/`continuationRounds`，`codaRuntimeContext` 正文一变就追加新行，会逐轮堆积 | `desktop/execution.rs:606-627` | 快照只放 `goalId` 与 `objective`，进度写进续跑提示 |
+| P2 | 空转判定「调用了非 `getGoal` 的工具」可被任意只读工具绕过 | §4.2 | 按写入或状态变化判定，排除只读工具 |
+| P2 | 轮间 `host.runs` 被移除，投影层「active 但无执行器」的崩溃判定会误报、`running` 闪烁 | `desktop/execution.rs:701` | 轮间保留运行登记或增加冷却标记 |
+| P2 | `WorkAction::lookup` 要求父路径正好是 `/api/agent`；`TurnInput::parse` 白名单需加 `resumeGoal`/`sessionGoalPreview`，文档未写 | `management/mod.rs:38`、`turn/input.rs:41-58` | 在 §7.1 写明解析与白名单改动 |
+| P2 | `minRoundsBeforeBlock` 属提示词博弈，收益低 | `G-D5` | 删除 |
+
+引用核对：§1.3 关于 `codaRuntimeContext`「仅在 compaction 之后重新比对」不对，实际每轮都比对、正文变化即注入；`codaRelay` 投影位于 `history/work/messages.rs:89-94`；删除消息时目标行是否「自然截断」待核实。
+
+建议的 G1 收窄：主人在 UI 建目标并确认后才开始；只保留一个 `updateGoal`，模型只可用 `complete`/`blocked`；停止即暂停；「继续」走常规发送加 `resumeGoal`；砍掉 `createGoal` 工具、`getGoal`、edit 接口与内联编辑、`minRoundsBeforeBlock` 与 durationLimit；5 条 HTTP 接口合并为 get 与 update 两条。另可把「只加继续按钮并在目标模式下放宽单轮 `maxRequests`」作为 G1 之前的对照方案。
