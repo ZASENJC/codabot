@@ -459,6 +459,61 @@ export interface HarnessRemoteFileDeleteResult {
   deleted: string[];
 }
 
+// ---- H3 远端 git 审阅（只读） ----
+
+export interface HarnessRemoteGitStatusRequest {
+  /** 仓库内任意目录；状态始终相对仓库根。 */
+  path: string;
+}
+
+export interface HarnessRemoteGitDiffRequest {
+  path: string;
+  /** 相对仓库根的文件路径。 */
+  file: string;
+  /** 重命名条目的旧路径。 */
+  origPath?: string;
+  staged?: boolean;
+  untracked?: boolean;
+}
+
+/** 某一侧的增删行数；二进制文件为 null。 */
+export interface HarnessRemoteGitCounts {
+  added: number | null;
+  removed: number | null;
+}
+
+export interface HarnessRemoteGitEntry {
+  path: string;
+  origPath: string | null;
+  /** 暂存区状态字母，无改动为空串。 */
+  index: string;
+  /** 工作树状态字母，无改动为空串。 */
+  worktree: string;
+  untracked: boolean;
+  conflicted: boolean;
+  /** 该侧无改动（或未跟踪）时为 null。 */
+  staged: HarnessRemoteGitCounts | null;
+  unstaged: HarnessRemoteGitCounts | null;
+}
+
+export interface HarnessRemoteGitStatus {
+  root: string;
+  branch: string | null;
+  detached: boolean;
+  head: string | null;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  entries: HarnessRemoteGitEntry[];
+  truncated: boolean;
+}
+
+export interface HarnessRemoteGitDiff {
+  text: string;
+  binary: boolean;
+  truncated: boolean;
+}
+
 export interface HarnessRemoteFileProgress {
   hostId: string;
   opId: string;
@@ -827,6 +882,8 @@ export type HarnessRemoteErrorCode =
   | "FILE_NOT_FOUND"
   | "STAGE_TOO_LARGE"
   | "STAGE_NOT_FOUND"
+  | "NOT_GIT_REPO"
+  | "GIT_UNAVAILABLE"
   | "BINDING_NOT_FOUND"
   | "BINDING_EXISTS"
   | "BINDING_LOCKED"

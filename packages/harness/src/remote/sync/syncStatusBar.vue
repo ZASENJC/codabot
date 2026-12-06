@@ -25,6 +25,7 @@
           </div>
         </div>
         <button type="button" class="chip" :disabled="workspaceOpen" :title="workspaceOpen ? '已在左侧打开' : '在左侧 Harness 打开该镜像工程'" @click="openLeft">在左侧 Harness 打开</button>
+        <button type="button" class="chip" title="只读查看远端工作树的 git 改动" @click="reviewRemote">审阅远端改动</button>
         <button type="button" class="chip" @click="reveal">{{ revealLabel }}</button>
         <button v-if="paused" type="button" class="chip" :disabled="Boolean(busy)" @click="resume">继续</button>
         <button v-else type="button" class="chip" :disabled="Boolean(busy) || status.state === 'offline'" @click="pause">暂停</button>
@@ -49,6 +50,7 @@ import { IconHammer } from "@tabler/icons-vue";
 import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
+import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
 import { handoff, pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
@@ -95,6 +97,11 @@ const buildTitle = computed(() => (status.value?.binding.buildPresets.length ? "
 function openDialog() {
   const remotePath = host.value?.defaultRemoteDir ?? "";
   if (!requestSyncDialog({ hostId: props.hostId, remotePath })) toast.warning("同步界面尚未就绪");
+}
+
+function reviewRemote() {
+  const current = status.value;
+  if (current && !requestGitReview({ hostId: current.binding.hostId, path: current.binding.remotePath })) toast.warning("审阅界面尚未就绪");
 }
 
 function onBuildClick() {

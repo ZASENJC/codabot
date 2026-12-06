@@ -21,6 +21,7 @@ use coda_harness::remote::{
         CloseMode, ConnectRequest, ForwardRequest, HostInput, HostPatch, ImportRequest,
         OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
+    gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
         FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
@@ -75,6 +76,8 @@ pub(super) enum Op {
     StageDrag,
     FileMkdir,
     FileDelete,
+    GitStatus,
+    GitDiff,
     Bindings,
     BindingCreate,
     Preflight,
@@ -140,6 +143,7 @@ impl Op {
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
+            ("POST", ["hosts", id, "git", action]) if validId(id) => Self::gitOp(action)?,
             ("DELETE", ["stages", id]) if validId(id) => Self::StageDrop,
             ("POST", ["stages", "drag"]) => Self::StageDrag,
             ("GET", ["sync", "bindings"]) => Self::Bindings,
@@ -166,6 +170,15 @@ impl Op {
             "stage" => Self::FileStage,
             "mkdir" => Self::FileMkdir,
             "delete" => Self::FileDelete,
+            _ => return None,
+        })
+    }
+
+    /// `POST /hosts/:hostId/git/<action>`（远端 git 审阅，只读）。
+    fn gitOp(action: &str) -> Option<Self> {
+        Some(match action {
+            "status" => Self::GitStatus,
+            "diff" => Self::GitDiff,
             _ => return None,
         })
     }
@@ -427,6 +440,7 @@ pub(super) async fn handle(
         | Op::FileStage
         | Op::FileMkdir
         | Op::FileDelete => handleFiles(op, &hub, parts, body).await,
+        Op::GitStatus | Op::GitDiff => handleGit(op, &hub, parts, body).await,
         Op::StageDrop => {
             hub.dropStage(&idAt(parts, 1)?).await.map_err(remoteFail)?;
             ok()
@@ -487,6 +501,22 @@ async fn handleFiles(
         Op::FileDelete => {
             let request: FileDeleteRequest = required(op, parts, body).await?;
             data(&hub.deleteFiles(&hostId, request).await.map_err(remoteFail)?)
+        }
+        _ => Err(invalidBody()),
+    }
+}
+
+/// 远端 git 审阅：`POST /hosts/:hostId/git/<action>`。
+async fn handleGit(op: Op, hub: &RemoteHub, parts: &Parts, body: Body) -> Result<Out, Fail> {
+    let hostId = idAt(parts, 1)?;
+    match op {
+        Op::GitStatus => {
+            let request: GitStatusRequest = required(op, parts, body).await?;
+            data(&hub.gitStatus(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::GitDiff => {
+            let request: GitDiffRequest = required(op, parts, body).await?;
+            data(&hub.gitDiff(&hostId, request).await.map_err(remoteFail)?)
         }
         _ => Err(invalidBody()),
     }

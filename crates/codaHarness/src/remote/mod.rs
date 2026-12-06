@@ -41,6 +41,8 @@ mod sftp;
 mod sshConfig;
 mod stageCache;
 pub mod stream;
+pub mod gitApi;
+mod gitReview;
 pub mod syncApi;
 pub mod syncTools;
 mod sync;
