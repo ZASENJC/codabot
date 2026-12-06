@@ -49,6 +49,29 @@
           <icon-paperclip :size="15" aria-hidden="true" />
         </button>
         <input ref="fileInputRef" class="hiddenInput" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFilesPicked" />
+        <popoverPanel
+          v-model:visible="portsOpen"
+          trigger="click"
+          placement="bottom-end"
+          :offset="6"
+          :width="340"
+          :popperStyle="{ padding: '10px' }"
+          panelLabel="端口转发">
+          <template #reference>
+            <button
+              type="button"
+              class="barButton portsButton"
+              :class="{ open: portsOpen }"
+              :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
+              title="端口转发：发现远端服务并映射到本机浏览器"
+              aria-haspopup="dialog"
+              :aria-expanded="portsOpen">
+              <icon-arrows-transfer-down :size="15" aria-hidden="true" />
+              <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
+            </button>
+          </template>
+          <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
+        </popoverPanel>
         <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
           <icon-plug-connected-x :size="15" aria-hidden="true" />
         </button>
@@ -156,11 +179,11 @@
           </div>
         </div>
       </div>
-      <div v-if="hostForwards.length" class="forwardBar" aria-label="端口转发">
+      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" aria-label="端口转发">
         <div v-for="item in hostForwards" :key="item.forwardId" class="forwardItem">
           <span class="forwardText" dir="ltr">127.0.0.1:{{ item.localPort }} → 远端 :{{ item.remotePort }}（{{ item.connections }} 个连接）</span>
           <button type="button" class="forwardButton" @click="openForwardUrl(item.url)">打开</button>
-          <button type="button" class="forwardButton" @click="closeForwardItem(item.forwardId)">关闭</button>
+          <button type="button" class="forwardButton" @click="closeForwardItem(item)">关闭</button>
         </div>
       </div>
       <syncStatusBar :hostId="hostId" />
@@ -206,8 +229,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconFileImport, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
-import type { HarnessRemoteConnectionStatus, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
+import { IconArrowsTransferDown, IconFileImport, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
@@ -219,7 +242,8 @@ import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
 import { baseName } from "./files/filesFormat";
 import persistenceDialog from "./persistenceDialog.vue";
-import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
+import portPanel from "./ports/portPanel.vue";
+import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
@@ -231,7 +255,7 @@ import { resumeBinding } from "./sync/syncApi";
 import terminalView from "./terminalView.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
-const { toast, remote, components: { actionButton, selectBox, selectOption } } = useHost();
+const { toast, remote, components: { actionButton, popoverPanel, selectBox, selectOption } } = useHost();
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
@@ -242,6 +266,7 @@ const importVisible = ref(false);
 const importer = useSshImport();
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();
+const portsOpen = ref(false);
 const opener = useTerminalOpener(session);
 const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
 const opening = opener.opening;
@@ -442,9 +467,9 @@ function openForwardUrl(url: string) {
   void remote.openExternal(url).catch(error => toast.error(errorMessage(error, "打开链接失败")));
 }
 
-async function closeForwardItem(forwardId: string) {
+async function closeForwardItem(forward: HarnessRemoteForward) {
   try {
-    await closeForward(forwardId);
+    await session.stopForward(forward);
   } catch (error) {
     toast.error(errorMessage(error, "关闭端口转发失败"));
   }
@@ -595,6 +620,27 @@ onBeforeUnmount(() => {
     &:disabled {
       color: var(--uiTextDisabled);
       cursor: default;
+    }
+  }
+
+  // 端口转发按钮：有转发时带数量角标，弹层打开时保持按下态。
+  .portsButton {
+    &.open {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+    }
+
+    .portsCount {
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrandTintStrong);
+      color: var(--uiBrandText);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 14px;
+      text-align: center;
     }
   }
 

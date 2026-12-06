@@ -30,6 +30,7 @@ mod keys;
 mod knownHosts;
 mod persist;
 mod portHints;
+mod portScan;
 mod probe;
 mod procTree;
 pub mod pty;

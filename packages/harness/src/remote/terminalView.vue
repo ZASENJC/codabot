@@ -58,7 +58,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
-import { errorMessage, openForward, resizeTerminal, terminalHistory } from "./remoteApi";
+import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -316,8 +316,7 @@ function onPaste(event: ClipboardEvent) {
 async function forwardHint(hint: PortHint) {
   forwarding.value = hint.port;
   try {
-    const forward = await openForward(hint.hostId, { remotePort: hint.port });
-    session.upsertForward(forward);
+    const forward = await session.forwardPort(hint.hostId, { remotePort: hint.port });
     session.dismissPortHint(props.terminal.terminalId, hint.port);
     await remote.openExternal(forward.url);
   } catch (error) {

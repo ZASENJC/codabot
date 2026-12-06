@@ -17,6 +17,7 @@ import type {
   HarnessRemoteImportRequest,
   HarnessRemoteInput,
   HarnessRemoteInputAck,
+  HarnessRemoteListeningPortList,
   HarnessRemoteOpenTerminal,
   HarnessRemoteProbe,
   HarnessRemoteResize,
@@ -48,6 +49,7 @@ export const clearFootprint = (hostId: string, killSessions: boolean) => bridge(
 export const listForwards = (hostId: string) => bridge().request<HarnessRemoteForwardList>("GET", `/hosts/${hostId}/forwards`);
 export const openForward = (hostId: string, body: HarnessRemoteForwardRequest) => bridge().request<HarnessRemoteForward>("POST", `/hosts/${hostId}/forwards`, body);
 export const closeForward = (forwardId: string) => bridge().request<unknown>("DELETE", `/forwards/${forwardId}`);
+export const listListeningPorts = (hostId: string) => bridge().request<HarnessRemoteListeningPortList>("GET", `/hosts/${hostId}/ports`);
 export const disconnectHost = (hostId: string) => bridge().request<unknown>("POST", `/hosts/${hostId}/disconnect`, {});
 
 export const listTerminals = () => bridge().request<HarnessRemoteTerminalList>("GET", "/terminals");

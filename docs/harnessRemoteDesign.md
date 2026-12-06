@@ -38,7 +38,7 @@
 | `H-D14` | 拖文件、截图直达与自动清理 | 拖进终端的任意文件或粘贴的图片经 SFTP 上传到远端 `~/.cache/coda-harness/uploads/<terminalId>/`，再把远端路径粘贴进 TUI（图片额外确认 `[Image #n]`）；按住 Option / Alt 拖入则放进终端当前目录并长期保留；本机不生成临时副本；上传目录三级自动清理：CLI 已读入会话即删、终端会话结束即删（tmux `session-closed` 钩子在远端兜底，不依赖本机在线）、连接时与连接期间定时清扫孤儿与超期文件；文件栏支持拖进上传与拖出到本机（经本机拖拽缓存发起系统原生拖拽） | §5.7、§4.6、§6.9 |
 | `H-D15` | 同步可恢复性 | 覆盖与删除前旧版本先入回收目录（本机 `<data>`、远端 `~/.cache/coda-harness/trash/`）；冲突副本不进工作树；小文本保存基准内容以自动合并不重叠修改；不跨端传播 mtime | §6.6 |
 | `H-D16` | 可选会话级远端助手 | H2b 起可选：经确认上传已签名的远端助手二进制，只在 SSH 会话期间经 `exec` 通道 stdio 运行、断开即退出，提供 inotify、远端哈希与增量传输；无助手时回退无代理方案 | §6.10 |
-| `H-D17` | 端口转发与自动提议 | 仅本机回环 `-L` 正向转发；识别终端输出中的 `localhost:<port>`（开发服务、远端 CLI 登录回调）时提议一键转发并打开 | §4.1、§7.1 |
+| `H-D17` | 端口转发与自动提议 | 仅本机回环 `-L` 正向转发；识别终端输出中的 `localhost:<port>`（开发服务、远端 CLI 登录回调）时提议一键转发并打开；主机栏「端口转发」弹层主动发现远端监听端口并可手动添加，转发按工程记住、重连或重启 Coda 后自动恢复；打开本机浏览器只由用户点击 | §4.1、§7.1 |
 | `H-D18` | 人机同控 | 每个终端有明确控制权：默认「我控制」，本地 Harness 只能读，单次发送须逐次弹授权卡（借用）；在对话中经授权卡交给 Harness 接管后可连续操作，经授权卡可开新会话；真人在终端按任意键或点「收回」立即收回控制权，触发收回的按键不发往远端，远端正在运行的任务继续运行；接管随发起回合结束自动交还 | §5.5 |
 | `H-D19` | 本地构建闭环 | 每个镜像绑定可保存本地构建命令；状态条「同步并在本地构建」先执行同步屏障，再交由左侧 Harness 在本机执行并在对话中展示结果；Harness 可把失败日志发回远端 CLI 修复并循环 | §6.11 |
 | `H-D20` | 传输性能与前台优先 | 终端与传输共用一条 SSH 连接（不另开数据连接）；开启 `nodelay`；按 OpenSSH 默认 `MaxSessions 10` 管理会话通道配额，终端优先；上传把 SFTP 并发用满服务端每通道 2 MiB 窗口，下载与大文件按剩余配额多通道并行；增量改动超过阈值改走 `tar` + `zstd` 打包流；终端有输入或交互延迟上升时批量传输自动降档，每台主机可设速率上限 | §4.1、§6.12 |
@@ -206,6 +206,9 @@ flowchart TB
 2. **结构化命令通道（按需）**：短生命周期 `exec`，供 `vpsExec`、探针、`tmux capture-pane`、会话记录增量读取、`git bundle` 与首次镜像打包使用，不干扰 TUI 画面。
 3. **SFTP 子系统通道（每主机 1 条长复用）**：供镜像同步、文件栏与文件上传使用。
 4. **本地正向端口转发（`-L`）**：`channel_open_direct_tcpip`，只绑定本机 `127.0.0.1:<localPort>`。终端输出出现 `localhost:<port>` / `127.0.0.1:<port>`（开发服务、远端 CLI 登录回调等）时，侧边栏提议「转发到本机并打开」，用户点击后建立。
+   - **端口发现**：`GET .../hosts/:hostId/ports` 只读列出远端正在监听的 TCP 端口：有 `ss` 用 `ss -ltnp`，没有则读 `/proc/net/tcp{,6}` 并经 `/proc/*/fd` 把套接字对应到进程，再补读进程名与工作目录（`/proc/<pid>/comm`、`cwd`）。同一端口的 IPv4 / IPv6 合并，给出转发应连的远端地址（绑定 `127.0.0.1` 或任意地址时连 `127.0.0.1`，只绑 IPv6 时连 `::1`，否则连实际绑定地址）；非 root 登录只看得到自己进程的归属，其余端口照常列出、不带进程信息；远端输出按不可信文字去控制字符并截断。两者都没有（非 Linux）时返回 `method: "none"`，界面只提供手动添加。
+   - **端口弹层**：主机栏「端口转发」按钮（有转发时带数量角标）打开弹层：「转发中」列已建转发（「打开」在本机浏览器打开、× 停止）与记住但未恢复的项（可重试或忘记）；「远端监听」把工作目录落在当前工程远端工作区（同步绑定的远端目录）里的服务标「本工程」排在最前，其次是自己进程的非特权端口，系统端口与看不到进程的端口折叠；每行可「转发」或「转发并在本机浏览器打开」，也可手动输入 `端口`、`主机:端口`（IPv6 写 `[::1]:3000`）或直接粘贴 `http://localhost:5173/...`。
+   - **按工程记住**：打开工程时由用户建立的转发（含终端提议）按「工程目录 → 主机」记在本机（`localStorage` 的 `coda.harness.remotePorts`），用户停止即从当前工程的记忆删除；断线、Coda 重启只移除后端转发，主机连上或切回该工程时按原本机端口自动恢复，原端口被占用再由后端另选并更新记忆；未打开工程时转发不被记住。恢复与发现都不会打开浏览器，远端也无法触发本机打开任何地址。同一目标已有转发且未指定或指定的正是它的本机端口时直接复用，多个窗口同时恢复不会重复建立。
 
 **连接参数**：开启 `nodelay`（`russh` 默认关闭，Nagle 算法会把按键攒包后再发，回显多等几十到上百毫秒）；接收窗口保持默认 2 MiB，不为提速调大（窗口越大，批量数据越会挤在终端输出前面），提速与降档见 §6.12。
 
@@ -499,7 +502,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 2. **顶栏**：`projectSelect` 统一呈现本地工程与镜像工程；右上角「工程记忆」旁新增 **「远程终端（VPS）」** 切换按钮（带在线连接数与同步状态点）；当前工作区绑定的 VPS 未连接时显示 `[连接 <hostAlias>]` 胶囊。
 3. **右侧统一可调宽侧边栏**（替代单一 `harnessMemorySide`，支持拖拽调宽与半屏/全屏）：
    - 顶部分段 Tab：**`工程记忆` · `远程终端` · `远端文件`**；
-   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、单独一行的会话横条（已打开的终端标签在前，远端后台受管会话以「程序 · 目录」弱化标签排在后，点击即 attach；最右侧 `+` 只新建 Claude Code / Codex / Shell，附加文件与断开主机移到主机栏）；关联状态条显示同步关系、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
+   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、单独一行的会话横条（已打开的终端标签在前，远端后台受管会话以「程序 · 目录」弱化标签排在后，点击即 attach；最右侧 `+` 只新建 Claude Code / Codex / Shell，附加文件、端口转发与断开主机移到主机栏）；关联状态条显示同步关系、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡，主机栏「端口转发」弹层发现远端监听端口、手动添加并管理按工程记住的转发（§4.1 第 4 项）；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
    - **`远端文件` Tab**：SFTP 目录树、面包屑、拖进上传与拖出到本机（§6.9）、右键「同步此目录到本地工作区」「排除/强制同步」。
 4. **弹窗引导流**：
    - **新增/编辑主机**：别名、地址、端口、用户名、认证方式（ssh-agent / 本机密钥路径 / 导入私钥 / 密码）、可选跳板机与默认目录（主机已连接时可点「浏览…」从远端目录树选择），以及「从 `~/.ssh/config` 导入」；凭据直交本机 Rust 写入钥匙串，再次打开只显示「已保存在系统钥匙串（点击替换）」。
@@ -563,7 +566,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **终端**：
   - `GET/POST /api/harness/remote/terminals`（`persistence: "tmux" | "plain"`、`adapter: "claudeCode" | "codex" | "generic"`、`attachSession?`）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
-- **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`
+- **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolveBurst,resolveConflict,approveReview,restore}`、`GET .../sync/bindings/:bindingId/{conflicts,trash}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）

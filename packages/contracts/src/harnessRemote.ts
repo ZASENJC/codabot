@@ -356,6 +356,32 @@ export interface HarnessRemoteForwardList {
   forwards: HarnessRemoteForward[];
 }
 
+/** 远端正在监听的 TCP 端口；同一端口的 IPv4 / IPv6 套接字已合并。 */
+export interface HarnessRemoteListeningPort {
+  port: number;
+  /** 归一后的绑定地址，如 `127.0.0.1`、`0.0.0.0`、`::`。 */
+  addresses: string[];
+  /** 转发时连向的远端地址（作为 `HarnessRemoteForwardRequest.remoteHost`）。 */
+  connectHost: string;
+  /** 只绑定回环地址（只能从服务器本机访问，典型的开发服务）。 */
+  loopbackOnly: boolean;
+  /** 进程名；非 root 登录时只有自己的进程看得到。 */
+  process?: string;
+  pid?: number;
+  /** 进程的工作目录（绝对路径）。 */
+  cwd?: string;
+}
+
+/** `GET /hosts/:hostId/ports`：只读发现，不建立转发。 */
+export interface HarnessRemoteListeningPortList {
+  hostId: string;
+  /** `ss`、`proc`；`none` 表示远端既没有 `ss` 也读不到 `/proc/net/tcp`，无法发现。 */
+  method: "ss" | "proc" | "none";
+  ports: HarnessRemoteListeningPort[];
+  /** Unix 毫秒。 */
+  scannedAt: number;
+}
+
 /** `GET /hosts/:hostId/footprint`：Coda 在远端 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/` 与受管 tmux 的痕迹。 */
 export interface HarnessRemoteFootprint {
   uploadsBytes: number;

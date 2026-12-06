@@ -66,6 +66,7 @@ pub(super) enum Op {
     Helper,
     HelperSet,
     Forwards,
+    Ports,
     ForwardOpen,
     ForwardClose,
     TerminalHistory,
@@ -147,6 +148,7 @@ impl Op {
             ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
             ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
             ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
+            ("GET", ["hosts", id, "ports"]) if validId(id) => Self::Ports,
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
@@ -446,6 +448,7 @@ pub(super) async fn handle(
             data(&status)
         }
         Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::Ports => data(&hub.listeningPorts(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::ForwardOpen => {
             let request: ForwardRequest = required(op, parts, body).await?;
             let hostId = idAt(parts, 1)?;
