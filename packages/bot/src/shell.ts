@@ -414,7 +414,7 @@ function isConfirmedReadOnlyInspection(command: string): boolean {
       let idx = 0;
       while (idx < rest.length) {
         const token = rest[idx]!;
-        if (gitExecConfigFlag.test(token)) return false;
+        if (gitExecConfigFlag.test(token.replace(/\\/g, ""))) return false;
         if (gitFlagWithArg.has(token)) {
           idx += 2;
           continue;
