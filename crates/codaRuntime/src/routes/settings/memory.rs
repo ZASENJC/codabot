@@ -231,6 +231,7 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
             "config": {
                 "enabled": config.enabled,
                 "embeddingModelId": config.embeddingModel,
+                "extractorModelId": config.extractorModel,
                 "consolidationModelId": config.consolidationModel,
                 "consolidationInterval": config.consolidationInterval,
                 "ephemeralRetentionDays": config.ephemeralRetentionDays,
