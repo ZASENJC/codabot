@@ -69,6 +69,7 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import { IconBrain, IconFolder, IconServer, IconX } from "@tabler/icons-vue";
 import fileBrowser from "./files/fileBrowser.vue";
+import { fileRevealRequest } from "./files/fileReveal";
 import remotePanel from "./remotePanel.vue";
 import { remoteTerminalEnabled, type SidebarTab } from "./remoteSession";
 
@@ -78,6 +79,8 @@ const emit = defineEmits<{ "update:tab": [tab: SidebarTab]; close: [] }>();
 // 远端文件标签首次打开后保持挂载，切走再回来不丢失目录与选择。
 const filesOpened = ref(props.tab === "files");
 watch(() => props.tab, tab => { if (tab === "files") filesOpened.value = true; });
+// 远程终端里点开目录或「在远端文件中显示」：切到「远端文件」标签，由文件栏取走请求。
+watch(fileRevealRequest, request => { if (request) emit("update:tab", "files"); });
 
 const widthKey = "codaHarnessSidebarWidth";
 const minWidth = 300;

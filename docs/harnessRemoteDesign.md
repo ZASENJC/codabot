@@ -314,6 +314,7 @@ flowchart TB
 - **OSC 52 写**：默认禁用；主人可在主机设置开启「远端写入剪贴板时提示」，每次写入弹出提示并显示内容开头，由用户点击确认才写入。
 - **复制**：受管 tmux 为 `mouse off`，复制走 `xterm.js` 原生选择与快捷键。
 - **超链接**：只允许 `http://` / `https://`，经宿主 `openExternal` 打开；其他协议忽略。
+- **文件路径**：输出里像路径的片段（含 `:行:列` 等后缀）悬停时经 `files/stat` 批量核实，相对路径依次接到 Agent 工作目录、窗格目录与起始目录，只给远端真实存在的文件或目录加链接；按住 Ctrl（macOS 为 ⌘）点击才打开，单击仍是聚焦与选择。文件在应用内只读查看框打开并定位到行，目录在「远端文件」标签进入；只经 SFTP 读取，从不在本机打开或执行。
 
 ### 4.6 远端写入范围与痕迹清理（`H-D14`）
 
@@ -500,7 +501,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 ### 6.9 侧边栏 SFTP 文件栏与拖进拖出（`H-D14`）
 
-- **「远端文件」Tab**（H2a）：基于同一连接的 SFTP 子系统，浏览整台 VPS 任意路径，预览文本与图片，并可对任意目录右键「同步此目录到本地工作区」。
+- **「远端文件」Tab**（H2a）：基于同一连接的 SFTP 子系统，浏览整台 VPS 任意路径，预览文本与图片，并可对任意目录右键「同步此目录到本地工作区」。远程终端里点开的目录、查看框的「在远端文件中显示」会切到本标签进入该目录并选中文件（§4.5）。
 - **拖进**：从访达 / 资源管理器拖到文件栏某个目录即上传到该目录（经宿主转发的系统拖放事件取得本机路径），重名时确认。
 - **拖出**：网页界面无法直接把远端文件交给系统。按下拖动时先把选中项下载到本机拖拽缓存 `<data>/harness/dragCache/`（显示进度），完成后由宿主发起系统原生文件拖拽（桌面外壳经 `drag` crate 发起，macOS 与 Windows 均支持，Linux 沿用「不支持」；宿主 `startFileDrag` 对应路由 `POST /stages/drag`）；合计超过 50 MiB 时改为「下载到…」。拖拽结束（放下或取消）后删除缓存，应用启动时清扫超过 1 小时的残留。交互细节实施时在双平台实测校准。
 - **不做 OS 级挂盘**：整台服务器的浏览只在文件栏内进行；不采用网络文件系统、WinFsp、macFUSE 或系统云盘框架（`H-D5`）。
@@ -644,7 +645,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **终端**：
   - `GET/POST /api/harness/remote/terminals`（`persistence: "tmux" | "plain"`、`adapter: "claudeCode" | "codex" | "generic"`、`attachSession?`）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
-- **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
+- **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/stat`（批量查询路径类型，终端文件路径链接用，§4.5）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）

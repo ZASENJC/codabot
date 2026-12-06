@@ -37,7 +37,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `keys.rs` / `sendPipeline.rs`：消息清洗、语义按键表与发送流水线（分段 bracketed paste、回显与会话记录核对、对话框代批防护，每步经控制权凭据写入）。
   - `agentRead.rs`：读屏（含变化行与历史）、零轮询等待、会话记录分页与非交互执行。
   - `syncApi.rs` / `hubBrowse.rs` / `hubSync.rs`（H2a）：远端文件栏与工作树镜像同步的路由类型与 `RemoteHub` 方法。
-  - `browseOps.rs` / `browseXfer.rs` / `stageCache.rs`（H2a）：远端文件栏的单步操作（路径归一、列目录、文本 / 图片预览、新建与删除，删除拒绝根目录与家目录及其上级）、批量上传下载（先写临时名再改名）与拖出暂存（`<data>/harness/dragCache/`，暂存标识只收 32 位十六进制）；`RemoteHub::validateDragPaths` 校验交给外壳的原生拖拽路径。
+  - `browseOps.rs` / `browseXfer.rs` / `stageCache.rs`（H2a）：远端文件栏的单步操作（路径归一、列目录、文本 / 图片预览、批量查询路径类型 `statPaths`（`files/stat`，各项并发、跟随符号链接，供远程终端的文件路径链接）、新建与删除，删除拒绝根目录与家目录及其上级）、批量上传下载（先写临时名再改名）与拖出暂存（`<data>/harness/dragCache/`，暂存标识只收 32 位十六进制）；`RemoteHub::validateDragPaths` 校验交给外壳的原生拖拽路径。
   - `execStream.rs`：长时流式 `exec` 通道（同步引擎的改动监听与批量传输，各最多 2 条，复用同一条 SSH 连接）。
   - `sync/`（H2a / H2b，同步引擎，对外只经 `RemoteHub` 的同步方法暴露）：
     - 存储与状态：`store.rs`（`syncBindings/index.json` 与绑定目录布局）、`db.rs`（`state.db` 三方基准索引）、`runtime.rs`（单绑定状态机、脏路径与 `sync.status` 节流）、`lifecycle.rs`（恢复、创建、暂停、更新与删除）、`preflight.rs`（开启前预检，点名差异文件里属于两端未提交改动的）。

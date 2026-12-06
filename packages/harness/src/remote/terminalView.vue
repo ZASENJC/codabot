@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="rootRef"
     class="remoteTerminal"
     :class="{ dropActive: session.dropTargetId.value === terminal.terminalId, harnessControl: control?.kind === 'harness' && !control.borrowed, harnessBorrow: control?.kind === 'harness' && control.borrowed }"
     :data-terminal-id="terminal.terminalId">
@@ -27,6 +28,8 @@
         :hostAlias="hostAlias"
         @close="selectionMenuState = null" />
     </Teleport>
+    <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
+    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" />
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
@@ -61,10 +64,15 @@ import "@xterm/xterm/css/xterm.css";
 import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { createControlGate } from "./controlGate";
+import fileViewer from "./files/fileViewer.vue";
+import { requestFileReveal } from "./files/fileReveal";
+import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
+import { installPathLinks, type PathTarget } from "./terminalLinks";
+import { dirsOf } from "./terminalTree";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
@@ -72,6 +80,7 @@ const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
 const { remote } = useHost();
 
+const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
 const forwarding = ref(0);
@@ -88,8 +97,18 @@ const hostAlias = computed(() => session.hosts.value.find(item => item.hostId ==
 const menuWidth = 170;
 const menuHeight = 72;
 
+// 输出里的文件路径：悬停提示与点开后的查看框。
+const viewing = ref<PathTarget | null>(null);
+const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
+const openKey = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
+const tipWidth = 220;
+// 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
+const tipDelayMs = 300;
+let tipTimer: ReturnType<typeof setTimeout> | undefined;
+
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
+let pathLinks: { dispose(): void } | undefined;
 let detach: (() => void) | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -266,6 +285,39 @@ function openLink(uri: string) {
   if (/^https?:\/\//i.test(uri)) void remote.openExternal(uri).catch(() => {});
 }
 
+// 文件在查看框里打开；目录交给「远端文件」标签进入。
+function openPath(target: PathTarget) {
+  hideLinkTip();
+  if (target.kind === "dir") requestFileReveal({ hostId: props.terminal.hostId, path: target.path, kind: "dir" });
+  else viewing.value = target;
+}
+
+function showLinkTip(target: PathTarget, event: MouseEvent) {
+  hideLinkTip();
+  const box = rootRef.value?.getBoundingClientRect();
+  if (!box) return;
+  const tip = {
+    x: Math.max(4, Math.min(event.clientX - box.left, box.width - tipWidth)),
+    y: Math.min(event.clientY - box.top + 18, box.height - 28),
+    text: `${openKey} + 点击${target.kind === "dir" ? "在远端文件中打开" : "查看"}`,
+  };
+  tipTimer = setTimeout(() => { linkTip.value = tip; }, tipDelayMs);
+}
+
+function hideLinkTip() {
+  clearTimeout(tipTimer);
+  linkTip.value = null;
+}
+
+function closeViewer(revealed: boolean) {
+  viewing.value = null;
+  if (!revealed) term?.focus();
+}
+
+async function statPaths(paths: string[]) {
+  return (await statRemoteFiles(props.terminal.hostId, paths)).items;
+}
+
 function createTerminal(element: HTMLElement) {
   const style = getComputedStyle(element);
   const created = new Terminal({
@@ -284,6 +336,13 @@ function createTerminal(element: HTMLElement) {
   created.loadAddon(new Unicode11Addon());
   created.unicode.activeVersion = "11";
   installReplyGuards(created);
+  pathLinks = installPathLinks(created, {
+    bases: () => dirsOf(props.terminal),
+    stat: statPaths,
+    open: openPath,
+    hover: showLinkTip,
+    leave: hideLinkTip,
+  });
   created.open(element);
   try {
     const webgl = new WebglAddon();
@@ -353,11 +412,13 @@ onBeforeUnmount(() => {
   disposed = true;
   document.removeEventListener("pointerdown", closeSelectionMenu);
   if (resizeTimer) clearTimeout(resizeTimer);
+  clearTimeout(tipTimer);
   detach?.();
   gate.discard();
   input.close();
   observer?.disconnect();
   themeObserver?.disconnect();
+  pathLinks?.dispose();
   term?.dispose();
 });
 
@@ -457,6 +518,20 @@ defineExpose({ focus: () => term?.focus() });
       opacity: 0.5;
       cursor: default;
     }
+  }
+
+  .linkTip {
+    position: absolute;
+    z-index: 3;
+    max-width: 220px;
+    padding: var(--uiSpace2) var(--uiSpace6);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgElevatedHigh);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    white-space: nowrap;
+    pointer-events: none;
   }
 
   .terminalOverlay {

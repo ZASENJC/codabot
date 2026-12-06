@@ -155,6 +155,7 @@ import {
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import fileBrowser from "../remote/files/fileBrowser.vue";
+import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
 import { remoteTerminalEnabled } from "../remote/remoteSession";
 import type { SyncTone } from "../remote/sync/syncFormat";
@@ -255,6 +256,11 @@ watch(
     }
   },
 );
+
+// 远程终端里点开目录或「在远端文件中显示」：切到「远端文件」标签，由文件栏取走请求。
+watch(fileRevealRequest, request => {
+  if (request && remoteTerminalEnabled && !props.isGuidePreview) emit("update:activeTab", "remoteFiles");
+});
 
 onMounted(() => {
   if (panelRef.value && typeof ResizeObserver !== "undefined") {

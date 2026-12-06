@@ -495,6 +495,27 @@ export interface HarnessRemoteFilePreview {
   truncated: boolean;
 }
 
+/** 单次 `files/stat` 最多查询的路径数（与服务端一致）。 */
+export const harnessRemoteFileStatMax = 64;
+
+/** `files/stat`：批量查询路径是否存在及其类型，供远程终端把输出里的文件路径识别为可点开的链接。 */
+export interface HarnessRemoteFileStatRequest {
+  /** 绝对路径、`~/` 开头或相对家目录的路径。 */
+  paths: string[];
+}
+
+export interface HarnessRemoteFileStatItem {
+  /** 归一后的绝对路径；输入不合法时原样返回。 */
+  path: string;
+  /** 跟随符号链接后的类型；不存在、无权访问或输入不合法时缺省。 */
+  kind?: HarnessRemoteFileKind;
+}
+
+export interface HarnessRemoteFileStatResult {
+  /** 与请求的 `paths` 逐项对应。 */
+  items: HarnessRemoteFileStatItem[];
+}
+
 /** `files/upload`：从本机拖到文件栏某个目录（目录递归上传，跳过符号链接）。同名项在 `overwrite` 为假时列入 `skipped`。 */
 export interface HarnessRemoteFileUploadRequest {
   dir: string;

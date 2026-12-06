@@ -26,7 +26,7 @@ use coda_harness::remote::{
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
-        FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
+        FilePreviewRequest, FileStageRequest, FileStatRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncConflictOriginsRequest, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
@@ -77,6 +77,7 @@ pub(super) enum Op {
     TerminalReclaim,
     FileList,
     FilePreview,
+    FileStat,
     FileUpload,
     FileDownload,
     FileStage,
@@ -193,6 +194,7 @@ impl Op {
         Some(match action {
             "list" => Self::FileList,
             "preview" => Self::FilePreview,
+            "stat" => Self::FileStat,
             "upload" => Self::FileUpload,
             "download" => Self::FileDownload,
             "stage" => Self::FileStage,
@@ -496,6 +498,7 @@ pub(super) async fn handle(
         }
         Op::FileList
         | Op::FilePreview
+        | Op::FileStat
         | Op::FileUpload
         | Op::FileDownload
         | Op::FileStage
@@ -542,6 +545,10 @@ async fn handleFiles(
         Op::FilePreview => {
             let request: FilePreviewRequest = required(op, parts, body).await?;
             data(&hub.previewFile(&hostId, request).await.map_err(remoteFail)?)
+        }
+        Op::FileStat => {
+            let request: FileStatRequest = required(op, parts, body).await?;
+            data(&hub.statFiles(&hostId, request).await.map_err(remoteFail)?)
         }
         Op::FileUpload => {
             let request: FileUploadRequest = required(op, parts, body).await?;

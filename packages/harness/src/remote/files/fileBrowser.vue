@@ -146,6 +146,7 @@ import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
 import { useFileTransfers } from "./fileTransfers";
 import { deleteRemoteFiles, listRemoteFiles, makeRemoteDir, previewRemoteFile } from "./filesApi";
+import { fileRevealRequest, takeFileReveal, type FileRevealRequest } from "./fileReveal";
 import { joinRemote, pathCrumbs } from "./filesFormat";
 import fileRows from "./fileRows.vue";
 import filePreview from "./filePreview.vue";
@@ -221,8 +222,44 @@ watch([hostId, connected], ([id, ok]) => {
   if (id && ok) void load(lastPaths.get(id));
 }, { immediate: true });
 
-// 回到本标签时静默刷新，文件可能已在终端里变化。
-watch(() => props.active, active => { if (active && connected.value && path.value) void load(path.value); });
+// 回到本标签时静默刷新，文件可能已在终端里变化；正由终端路径切过来时不刷新旧目录，否则会盖掉要进入的目录。
+let revealing = 0;
+watch(() => props.active, active => { if (active && !revealing && connected.value && path.value) void load(path.value); });
+
+// 远程终端里点开的路径（或查看框的「在远端文件中显示」）：切到对应主机，进入目录并选中文件。
+async function reveal(request: FileRevealRequest) {
+  revealing += 1;
+  try {
+    await revealIn(request);
+  } finally {
+    revealing -= 1;
+  }
+}
+
+async function revealIn(request: FileRevealRequest) {
+  if (request.hostId !== hostId.value) {
+    session.selectHost(request.hostId);
+    await nextTick();
+  }
+  if (!connected.value) return;
+  const cut = request.path.lastIndexOf("/");
+  const dir = request.kind === "dir" ? request.path : request.path.slice(0, cut) || "/";
+  const name = request.kind === "dir" ? "" : request.path.slice(cut + 1);
+  // 隐藏文件只在本次显示，不改记住的偏好。
+  if (name.startsWith(".")) showHidden.value = true;
+  selection.value = [];
+  await load(dir);
+  if (!name || !entries.value.some(entry => entry.name === name)) return;
+  selection.value = [name];
+  anchor = name;
+  await nextTick();
+  rootRef.value?.querySelector(".fileRow.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+watch(fileRevealRequest, () => {
+  const request = takeFileReveal();
+  if (request) void reveal(request);
+}, { immediate: true });
 
 function toggleHidden() {
   showHidden.value = !showHidden.value;

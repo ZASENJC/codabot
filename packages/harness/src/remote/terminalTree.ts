@@ -29,11 +29,17 @@ export function syncedTreePath(status: HarnessSyncStatus) {
   return status.worktrees.find(item => item.current)?.path ?? status.binding.remotePath;
 }
 
+/** 终端用过的各个目录（去重，按 [`TerminalTree`] 里的优先顺序）：解析终端输出里的相对路径时依次尝试。 */
+export function dirsOf(item: HarnessRemoteTerminal) {
+  const pane = sessionsByHost.value[item.hostId]?.find(entry => entry.terminalId === item.terminalId)?.cwd;
+  return [...new Set([item.workDir, pane, item.cwd].filter((dir): dir is string => Boolean(dir)))];
+}
+
 export function useTerminalTrees() {
   const store = useSyncStore();
 
   function dirOf(item: HarnessRemoteTerminal) {
-    return item.workDir ?? sessionsByHost.value[item.hostId]?.find(entry => entry.terminalId === item.terminalId)?.cwd ?? item.cwd;
+    return dirsOf(item)[0];
   }
 
   /** 该主机上各同步绑定列出的工作树（按目录去重，跳过目录已删除的）。 */

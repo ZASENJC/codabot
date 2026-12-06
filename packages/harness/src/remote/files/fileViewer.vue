@@ -1,0 +1,274 @@
+<template>
+  <modalDialog :modelValue="Boolean(target)" :title="name" width="860px" @update:modelValue="(value: boolean) => { if (!value) emit('close', false); }">
+    <div class="fileViewer">
+      <div class="viewerMeta">
+        <span class="metaPath" dir="ltr" :title="target?.path">{{ target?.path }}</span>
+        <span v-if="infoText" class="metaInfo">{{ infoText }}</span>
+        <button type="button" class="metaButton" aria-label="复制路径" title="复制路径" @click="copyPath">
+          <icon-copy :size="14" aria-hidden="true" />
+        </button>
+        <button type="button" class="metaButton" aria-label="在远端文件中显示" title="在远端文件中显示" @click="reveal">
+          <icon-folder-search :size="14" aria-hidden="true" />
+        </button>
+      </div>
+      <p v-if="loading" class="viewerNote">正在读取…</p>
+      <p v-else-if="error" class="viewerNote danger" role="alert">{{ error }}</p>
+      <template v-else-if="data">
+        <div v-if="data.kind === 'text'" ref="scrollRef" class="viewerCode">
+          <div class="codeInner">
+            <pre class="codeGutter" aria-hidden="true">{{ gutterText }}</pre>
+            <pre ref="textRef" class="codeText" dir="ltr">{{ data.text }}</pre>
+            <div v-if="markTop !== undefined" class="lineMark" :style="{ top: `${markTop}px`, height: `${lineHeight}px` }" aria-hidden="true" />
+          </div>
+        </div>
+        <div v-else-if="data.kind === 'image'" class="viewerImage">
+          <img :src="`data:${data.mime};base64,${data.dataBase64}`" :alt="name" />
+        </div>
+        <p v-else class="viewerNote">{{ data.kind === "tooLarge" ? "图片超过 8 MiB，无法预览，可在远端文件中右键下载" : "二进制文件，无法预览" }}</p>
+        <p v-if="lineBeyond" class="viewerNote">第 {{ target?.line }} 行不在预览范围内</p>
+        <p v-else-if="data.truncated" class="viewerNote">仅显示前 1 MiB</p>
+      </template>
+    </div>
+  </modalDialog>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { IconCopy, IconFolderSearch } from "@tabler/icons-vue";
+import type { HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
+import { useHost } from "../../host";
+import { errorMessage } from "../remoteApi";
+import type { PathTarget } from "../terminalLinks";
+import { previewRemoteFile } from "./filesApi";
+import { baseName, formatSize } from "./filesFormat";
+import { requestFileReveal } from "./fileReveal";
+
+// 远程终端里点开的文件：只读查看，带行号，按终端里的 `:行号` 定位并高亮该行。
+const props = defineProps<{ hostId: string; target: PathTarget | null }>();
+// `revealed`：因「在远端文件中显示」而关闭，焦点交给文件栏。
+const emit = defineEmits<{ close: [revealed: boolean] }>();
+
+const { toast, components: { modalDialog } } = useHost();
+
+const data = ref<HarnessRemoteFilePreview>();
+const loading = ref(false);
+const error = ref("");
+const scrollRef = ref<HTMLElement>();
+const textRef = ref<HTMLElement>();
+const lineHeight = ref(20);
+let loadSeq = 0;
+// 对话框入场时内容可能还没有布局（高度为 0），定位要等滚动框有了尺寸再做。
+let pendingScroll = false;
+let sizeObserver: ResizeObserver | undefined;
+
+const name = computed(() => (props.target ? baseName(props.target.path) : ""));
+const lineCount = computed(() => (data.value?.kind === "text" ? (data.value.text ?? "").split("\n").length : 0));
+const gutterText = computed(() => Array.from({ length: lineCount.value }, (_, index) => index + 1).join("\n"));
+const lineBeyond = computed(() => Boolean(data.value?.kind === "text" && props.target?.line && props.target.line > lineCount.value));
+const markTop = computed(() => {
+  const line = props.target?.line;
+  if (!line || data.value?.kind !== "text" || line > lineCount.value) return undefined;
+  return (line - 1) * lineHeight.value;
+});
+const infoText = computed(() => {
+  const parts: string[] = [];
+  if (data.value) parts.push(formatSize(data.value.size));
+  if (props.target?.line) parts.push(`第 ${props.target.line} 行${props.target.column ? `，第 ${props.target.column} 列` : ""}`);
+  return parts.join(" · ");
+});
+
+watch(() => props.target, target => {
+  data.value = undefined;
+  error.value = "";
+  if (target) void load(target);
+}, { immediate: true });
+
+async function load(target: PathTarget) {
+  const seq = ++loadSeq;
+  loading.value = true;
+  try {
+    const result = await previewRemoteFile(props.hostId, target.path);
+    if (seq !== loadSeq) return;
+    data.value = result;
+    pendingScroll = true;
+    await nextTick();
+    scrollToLine();
+  } catch (failure) {
+    if (seq === loadSeq) error.value = errorMessage(failure, "读取远端文件失败");
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+// 目标行放在可视区上方三分之一处。
+function scrollToLine() {
+  const text = textRef.value;
+  const box = scrollRef.value;
+  if (!pendingScroll || !text || !box?.clientHeight) return;
+  pendingScroll = false;
+  const measured = parseFloat(getComputedStyle(text).lineHeight);
+  if (Number.isFinite(measured) && measured > 0) lineHeight.value = measured;
+  if (markTop.value !== undefined) box.scrollTop = Math.max(0, markTop.value - box.clientHeight / 3);
+}
+
+watch(scrollRef, box => {
+  sizeObserver?.disconnect();
+  sizeObserver = undefined;
+  if (!box) return;
+  sizeObserver = new ResizeObserver(() => scrollToLine());
+  sizeObserver.observe(box);
+});
+
+onBeforeUnmount(() => sizeObserver?.disconnect());
+
+async function copyPath() {
+  if (!props.target) return;
+  try {
+    await navigator.clipboard.writeText(props.target.path);
+    toast.success("已复制路径");
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+function reveal() {
+  if (!props.target) return;
+  requestFileReveal({ hostId: props.hostId, path: props.target.path, kind: "file" });
+  emit("close", true);
+}
+</script>
+
+<style lang="scss" scoped>
+.fileViewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  min-width: 0;
+}
+
+.viewerMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  min-width: 0;
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+}
+
+.metaPath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metaInfo {
+  flex-shrink: 0;
+  color: var(--uiTextTertiary);
+}
+
+.metaButton {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
+}
+
+.viewerCode {
+  height: min(62vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiBgCanvas);
+}
+
+.codeInner {
+  position: relative;
+  display: flex;
+  min-width: max-content;
+  min-height: 100%;
+}
+
+.codeGutter,
+.codeText {
+  margin: 0;
+  padding: var(--uiSpace6) 0;
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineMono);
+  white-space: pre;
+  tab-size: 4;
+}
+
+// 行号随横向滚动固定在左侧。
+.codeGutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 44px;
+  padding-right: var(--uiSpace10);
+  padding-left: var(--uiSpace8);
+  background: var(--uiBgCanvas);
+  color: var(--uiTextTertiary);
+  text-align: right;
+  user-select: none;
+}
+
+.codeText {
+  padding-right: var(--uiSpace12);
+  color: var(--uiTextPrimary);
+}
+
+// 目标行：压在行号与正文之上的淡色横带，不挡选择与复制。
+.lineMark {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  margin-top: var(--uiSpace6);
+  background: color-mix(in srgb, var(--uiBrandText) 14%, transparent);
+  pointer-events: none;
+}
+
+.viewerImage {
+  display: grid;
+  max-height: min(62vh, 560px);
+  place-items: center;
+  overflow: auto;
+
+  img {
+    max-width: 100%;
+    max-height: min(62vh, 560px);
+    object-fit: contain;
+  }
+}
+
+.viewerNote {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+
+  &.danger {
+    color: var(--uiDangerText);
+  }
+}
+</style>
