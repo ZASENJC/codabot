@@ -26,17 +26,17 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     net::TcpStream,
     sync::{Mutex, Notify, mpsc},
     task::JoinHandle,
-    time::{interval, sleep, timeout},
+    time::{Instant as TokioInstant, interval, sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::{
     client_async_tls_with_config,
@@ -64,6 +64,13 @@ const controlAuthRetryMaxSecs: u64 = 80;
 const accountCheckIntervalDuration: Duration = Duration::from_secs(30);
 const eventNotifyTimeout: Duration = Duration::from_secs(5);
 const maxOutboundQueue: usize = 128;
+const resumeDebounceMs: u64 = 400;
+const attemptCancelMinElapsed: Duration = Duration::from_millis(300);
+const fastReconnectCooldown: Duration = Duration::from_millis(250);
+const probeTimeoutDuration: Duration = Duration::from_secs(3);
+const monitorTickDuration: Duration = Duration::from_secs(2);
+const clockJumpDriftThreshold: Duration = Duration::from_secs(5);
+const clockJumpWallThreshold: Duration = Duration::from_secs(7);
 
 const allowedResponseHeaders: &[&str] = &[
     "content-type",
@@ -255,10 +262,27 @@ struct ConnectOutcome {
     snapshot: DesktopAccountSnapshot,
 }
 
+struct AttemptSlot {
+    seq: u64,
+    token: CancellationToken,
+    startedAt: Instant,
+    runtime: Option<tokio::runtime::Handle>,
+    deferredScheduled: bool,
+}
+
 pub struct RelayAgent {
     authority: Arc<DesktopAccountAuthority>,
     state: Mutex<SharedState>,
     loopWake: Notify,
+    probeWake: Notify,
+    probePending: AtomicBool,
+    fastReconnect: AtomicBool,
+    waitingBackoff: AtomicBool,
+    lastPowerSignalMs: AtomicU64,
+    lastNetworkSignalMs: AtomicU64,
+    startedAt: Instant,
+    attemptSeq: Arc<AtomicU64>,
+    attemptCancel: StdMutex<Option<AttemptSlot>>,
 }
 
 impl RelayAgent {
@@ -280,6 +304,15 @@ impl RelayAgent {
                 loopTask: None,
             }),
             loopWake: Notify::new(),
+            probeWake: Notify::new(),
+            probePending: AtomicBool::new(false),
+            fastReconnect: AtomicBool::new(false),
+            waitingBackoff: AtomicBool::new(false),
+            lastPowerSignalMs: AtomicU64::new(0),
+            lastNetworkSignalMs: AtomicU64::new(0),
+            startedAt: Instant::now(),
+            attemptSeq: Arc::new(AtomicU64::new(0)),
+            attemptCancel: StdMutex::new(None),
         })
     }
 
@@ -350,12 +383,25 @@ impl RelayAgent {
                 st.loopTask.take(),
             )
         };
+        self.probePending.store(false, Ordering::Release);
+        self.fastReconnect.store(false, Ordering::Release);
+        self.waitingBackoff.store(false, Ordering::Release);
+        self.attemptSeq.fetch_add(1, Ordering::AcqRel);
+        if let Some(slot) = self
+            .attemptCancel
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        {
+            slot.token.cancel();
+        }
         if let Some(cancel) = linkCancel {
             cancel.cancel();
         }
         if let Some(cancel) = loopCancel {
             cancel.cancel();
         }
+        self.probeWake.notify_waiters();
         self.loopWake.notify_waiters();
         if let Some(handle) = task {
             let mut handle = handle;
@@ -427,6 +473,123 @@ impl RelayAgent {
         self.loopWake.notify_waiters();
     }
 
+    /// 系统睡眠唤醒或网络接口变化时立即触发重连 / 快速探活。
+    pub fn notifyResumeOrNetworkChange(&self, reason: &'static str) {
+        let nowMs = (self.startedAt.elapsed().as_millis() as u64).saturating_add(1);
+        let inBackoff = self.waitingBackoff.load(Ordering::Acquire);
+        let debounceSlot = match reason {
+            "powerResume" | "clockJump" => &self.lastPowerSignalMs,
+            _ => &self.lastNetworkSignalMs,
+        };
+        let mut prev = debounceSlot.load(Ordering::Acquire);
+        loop {
+            if prev != 0 && !inBackoff && nowMs.saturating_sub(prev) < resumeDebounceMs {
+                return;
+            }
+            match debounceSlot.compare_exchange_weak(
+                prev,
+                nowMs,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => prev = actual,
+            }
+        }
+
+        self.fastReconnect.store(true, Ordering::Release);
+
+        enum AttemptCancelAction {
+            None,
+            CancelNow(CancellationToken),
+            CancelAfter {
+                handle: tokio::runtime::Handle,
+                delay: Duration,
+                seq: u64,
+                token: CancellationToken,
+            },
+        }
+
+        let action = {
+            let mut slot = self
+                .attemptCancel
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            match slot.as_mut() {
+                Some(active) => {
+                    let elapsed = active.startedAt.elapsed();
+                    if elapsed >= attemptCancelMinElapsed {
+                        AttemptCancelAction::CancelNow(active.token.clone())
+                    } else if !active.deferredScheduled
+                        && let Some(handle) = active
+                            .runtime
+                            .clone()
+                            .or_else(|| tokio::runtime::Handle::try_current().ok())
+                    {
+                        active.deferredScheduled = true;
+                        AttemptCancelAction::CancelAfter {
+                            handle,
+                            delay: attemptCancelMinElapsed.saturating_sub(elapsed),
+                            seq: active.seq,
+                            token: active.token.clone(),
+                        }
+                    } else {
+                        AttemptCancelAction::None
+                    }
+                }
+                None => AttemptCancelAction::None,
+            }
+        };
+        match action {
+            AttemptCancelAction::None => {}
+            AttemptCancelAction::CancelNow(token) => token.cancel(),
+            AttemptCancelAction::CancelAfter {
+                handle,
+                delay,
+                seq,
+                token,
+            } => {
+                let attemptSeq = Arc::clone(&self.attemptSeq);
+                handle.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {}
+                        _ = sleep(delay) => {
+                            if attemptSeq.load(Ordering::Acquire) == seq && !token.is_cancelled() {
+                                token.cancel();
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        self.probePending.store(true, Ordering::Release);
+        self.probeWake.notify_waiters();
+        self.loopWake.notify_waiters();
+    }
+
+    fn triggerQuickProbe(
+        &self,
+        outboundTx: &mpsc::Sender<OutboundCommand>,
+        pingAt: &mut Instant,
+        probeDeadline: &mut Option<Instant>,
+    ) -> bool {
+        let now = Instant::now();
+        if probeDeadline.is_none_or(|deadline| now >= deadline) {
+            *pingAt = now;
+            if outboundTx
+                .try_send(OutboundCommand::Text(json!({ "t": "ping" }).to_string()))
+                .is_err()
+            {
+                self.fastReconnect.store(true, Ordering::Release);
+                return false;
+            }
+            *probeDeadline = Some(now + probeTimeoutDuration);
+        }
+        true
+    }
+
     fn statusFromState(st: &SharedState) -> RelayAgentStatus {
         let (enabled, deviceId) = match &st.config {
             Some(cfg) => (st.running && cfg.effectiveEnabled(), cfg.deviceId.clone()),
@@ -451,16 +614,69 @@ impl RelayAgent {
         }
     }
 
-    async fn waitLoop(&self, loopCancel: &CancellationToken, duration: Duration) {
+    async fn waitLoop(
+        &self,
+        loopCancel: &CancellationToken,
+        duration: Duration,
+        isNetworkBackoff: bool,
+    ) -> bool {
+        struct BackoffGuard<'a> {
+            flag: &'a AtomicBool,
+            active: bool,
+        }
+        impl Drop for BackoffGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    self.flag.store(false, Ordering::Release);
+                }
+            }
+        }
+
+        let notified = self.loopWake.notified();
+        tokio::pin!(notified);
+        if notified.as_mut().enable() {
+            return true;
+        }
+
+        let _backoffGuard = if isNetworkBackoff {
+            self.waitingBackoff.store(true, Ordering::Release);
+            BackoffGuard {
+                flag: &self.waitingBackoff,
+                active: true,
+            }
+        } else {
+            BackoffGuard {
+                flag: &self.waitingBackoff,
+                active: false,
+            }
+        };
+        if isNetworkBackoff && self.fastReconnect.load(Ordering::Acquire) {
+            return true;
+        }
+
         tokio::select! {
             biased;
-            _ = loopCancel.cancelled() => {},
-            _ = self.loopWake.notified() => {},
-            _ = sleep(duration) => {},
+            _ = loopCancel.cancelled() => false,
+            _ = notified => true,
+            _ = sleep(duration) => false,
         }
     }
 
     async fn connectLoop(self: &Arc<Self>, loopCancel: CancellationToken) {
+        struct MonitorCleanup(Option<JoinHandle<()>>);
+        impl Drop for MonitorCleanup {
+            fn drop(&mut self) {
+                if let Some(handle) = self.0.take() {
+                    handle.abort();
+                }
+            }
+        }
+
+        let mut monitorCleanup = MonitorCleanup(Some(spawnResumeNetworkMonitor(
+            Arc::clone(self),
+            loopCancel.clone(),
+        )));
+
         let mut delaySecs: u64 = 2;
         let mut replacedCount: u32 = 0;
         let mut consecutiveAuthRejectKey = String::new();
@@ -476,7 +692,8 @@ impl RelayAgent {
                     }
                     consecutiveAuthRejectKey.clear();
                     consecutiveAuthRejects = 0;
-                    self.waitLoop(&loopCancel, Duration::from_secs(10)).await;
+                    self.waitLoop(&loopCancel, Duration::from_secs(10), false)
+                        .await;
                     continue;
                 }
             };
@@ -490,7 +707,8 @@ impl RelayAgent {
                 }
                 consecutiveAuthRejectKey.clear();
                 consecutiveAuthRejects = 0;
-                self.waitLoop(&loopCancel, Duration::from_secs(10)).await;
+                self.waitLoop(&loopCancel, Duration::from_secs(10), false)
+                    .await;
                 continue;
             };
             if !accountView.signedIn {
@@ -500,7 +718,8 @@ impl RelayAgent {
                 }
                 consecutiveAuthRejectKey.clear();
                 consecutiveAuthRejects = 0;
-                self.waitLoop(&loopCancel, Duration::from_secs(10)).await;
+                self.waitLoop(&loopCancel, Duration::from_secs(10), false)
+                    .await;
                 continue;
             }
 
@@ -524,12 +743,16 @@ impl RelayAgent {
                 }
             };
             if isBlocked {
-                self.waitLoop(&loopCancel, Duration::from_secs(60)).await;
+                self.waitLoop(&loopCancel, Duration::from_secs(60), false)
+                    .await;
                 continue;
             }
 
             let startedAt = Instant::now();
-            let outcome = match self.connectOnce(&loopCancel, tenant, &user.id).await {
+            let outcome = match self
+                .connectOnce(&loopCancel, tenant, &user.id, &snapshot)
+                .await
+            {
                 Ok(out) => out,
                 Err(err) => {
                     let mut st = self.state.lock().await;
@@ -546,7 +769,7 @@ impl RelayAgent {
             };
 
             if loopCancel.is_cancelled() {
-                return;
+                break;
             }
 
             if startedAt.elapsed() > Duration::from_secs(30) {
@@ -618,6 +841,17 @@ impl RelayAgent {
                 replacedCount = 0;
             }
 
+            let isFastReconnect = self.fastReconnect.swap(false, Ordering::AcqRel);
+            if isFastReconnect && !authRejected && outcome.code != 4000 {
+                delaySecs = 2;
+                tokio::select! {
+                    biased;
+                    _ = loopCancel.cancelled() => break,
+                    _ = sleep(fastReconnectCooldown) => {},
+                }
+                continue;
+            }
+
             let waitSecs = if authRejected || (outcome.code == 4000 && replacedCount >= 2) {
                 60
             } else if outcome.code == 4000 {
@@ -625,9 +859,22 @@ impl RelayAgent {
             } else {
                 delaySecs
             };
-            self.waitLoop(&loopCancel, Duration::from_secs(waitSecs))
+            let isNetworkBackoff = !authRejected && outcome.code != 4000;
+            let wokeBySignal = self
+                .waitLoop(&loopCancel, Duration::from_secs(waitSecs), isNetworkBackoff)
                 .await;
-            delaySecs = (delaySecs * 2).min(15);
+            if wokeBySignal && self.fastReconnect.swap(false, Ordering::AcqRel) {
+                delaySecs = 2;
+            } else {
+                delaySecs = (delaySecs * 2).min(15);
+            }
+        }
+
+        if let Some(handle) = monitorCleanup.0.take() {
+            let mut handle = handle;
+            if timeout(Duration::from_secs(2), &mut handle).await.is_err() {
+                handle.abort();
+            }
         }
     }
 
@@ -636,23 +883,57 @@ impl RelayAgent {
         loopCancel: &CancellationToken,
         tenant: crate::oidc::Tenant,
         userId: &str,
+        fallbackSnapshot: &DesktopAccountSnapshot,
     ) -> Result<ConnectOutcome, DesktopAccountError> {
-        let (initialToken, snapshot, _) = self
-            .authority
-            .internalAccessToken(DesktopAudience::CodaWorkbench, Some(tenant))
-            .await?;
+        let attemptCancel = loopCancel.child_token();
+        let attemptGuard =
+            AttemptCancelGuard::enter(&self.attemptCancel, &self.attemptSeq, attemptCancel.clone());
+
+        let (initialToken, snapshot, _) = tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: String::new(),
+                    snapshot: fallbackSnapshot.clone(),
+                });
+            }
+            res = self
+                .authority
+                .internalAccessToken(DesktopAudience::CodaWorkbench, Some(tenant)) => res?,
+        };
         let mut activeTokenSha256 = sha256Hex(initialToken.as_bytes());
-        if loopCancel.is_cancelled() || snapshot.userId != userId || snapshot.tenant != tenant {
+        if attemptCancel.is_cancelled() || snapshot.userId != userId || snapshot.tenant != tenant {
             return Ok(ConnectOutcome {
                 code: 1000,
                 tokenSha256: activeTokenSha256,
                 snapshot,
             });
         }
-        self.authority.assertAccountSnapshot(&snapshot).await?;
+        tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: activeTokenSha256,
+                    snapshot,
+                });
+            }
+            res = self.authority.assertAccountSnapshot(&snapshot) => res?,
+        }
 
-        let relayOrigin = self.authority.relayOrigin().await?;
-        if loopCancel.is_cancelled() {
+        let relayOrigin = tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: activeTokenSha256,
+                    snapshot,
+                });
+            }
+            res = self.authority.relayOrigin() => res?,
+        };
+        if attemptCancel.is_cancelled() {
             return Ok(ConnectOutcome {
                 code: 1000,
                 tokenSha256: activeTokenSha256,
@@ -663,7 +944,17 @@ impl RelayAgent {
         let httpUrl = Url::parse(&format!("{relayOrigin}/__relay/agent")).map_err(|_| {
             DesktopAccountError::unavailable("INVALID_RELAY_ORIGIN", "接力服务暂时不可用")
         })?;
-        let dest = connectOrigin(&httpUrl).await?;
+        let dest = tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: activeTokenSha256,
+                    snapshot,
+                });
+            }
+            res = connectOrigin(&httpUrl) => res?,
+        };
         let mut wsUrl = httpUrl.clone();
         let wsScheme = if httpUrl.scheme() == "https" {
             "wss"
@@ -688,24 +979,45 @@ impl RelayAgent {
         })?;
         wsReq.headers_mut().insert("authorization", headerVal);
 
-        let tcp = timeout(
-            Duration::from_secs(15),
-            TcpStream::connect(dest.addresses.as_slice()),
-        )
-        .await
-        .map_err(|_| DesktopAccountError::unavailable("RELAY_CONNECT_TIMEOUT", "无法连接接力服务"))?
-        .map_err(|_| {
-            DesktopAccountError::unavailable("RELAY_CONNECT_FAILED", "无法连接接力服务")
-        })?;
+        let tcp = tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: activeTokenSha256,
+                    snapshot,
+                });
+            }
+            res = timeout(
+                Duration::from_secs(15),
+                TcpStream::connect(dest.addresses.as_slice()),
+            ) => {
+                res.map_err(|_| DesktopAccountError::unavailable("RELAY_CONNECT_TIMEOUT", "无法连接接力服务"))?
+                    .map_err(|_| DesktopAccountError::unavailable("RELAY_CONNECT_FAILED", "无法连接接力服务"))?
+            }
+        };
         let _ = tcp.set_nodelay(true);
 
-        let (wsStream, _) = timeout(
-            Duration::from_secs(15),
-            client_async_tls_with_config(wsReq, tcp, None, None),
-        )
-        .await
-        .map_err(|_| DesktopAccountError::unavailable("RELAY_WS_TIMEOUT", "无法连接接力服务"))?
-        .map_err(|_| DesktopAccountError::unavailable("RELAY_WS_FAILED", "无法连接接力服务"))?;
+        let (wsStream, _) = tokio::select! {
+            biased;
+            _ = attemptCancel.cancelled() => {
+                return Ok(ConnectOutcome {
+                    code: 1000,
+                    tokenSha256: activeTokenSha256,
+                    snapshot,
+                });
+            }
+            res = timeout(
+                Duration::from_secs(15),
+                client_async_tls_with_config(wsReq, tcp, None, None),
+            ) => {
+                res.map_err(|_| DesktopAccountError::unavailable("RELAY_WS_TIMEOUT", "无法连接接力服务"))?
+                    .map_err(|_| DesktopAccountError::unavailable("RELAY_WS_FAILED", "无法连接接力服务"))?
+            }
+        };
+
+        self.probePending.store(false, Ordering::Release);
+        attemptGuard.clear();
 
         let linkCancel = loopCancel.child_token();
         let (outboundTx, mut outboundRx) = mpsc::channel::<OutboundCommand>(maxOutboundQueue);
@@ -763,6 +1075,7 @@ impl RelayAgent {
         let mut ready = false;
         let mut heardAt = Instant::now();
         let mut pingAt = Instant::now();
+        let mut probeDeadline: Option<Instant> = None;
         let closeCode: u16;
 
         let mut pingTick = interval(pingIntervalDuration);
@@ -776,11 +1089,44 @@ impl RelayAgent {
         let mut authRetryFailures: u32 = 0;
 
         loop {
+            if linkCancel.is_cancelled() {
+                let _ = outboundTx.try_send(OutboundCommand::Close(1000));
+                closeCode = 1000;
+                break;
+            }
+            let probeNotified = self.probeWake.notified();
+            tokio::pin!(probeNotified);
+            let probeAlreadyNotified = probeNotified.as_mut().enable();
+            if self.probePending.swap(false, Ordering::AcqRel) || probeAlreadyNotified {
+                if !self.triggerQuickProbe(&outboundTx, &mut pingAt, &mut probeDeadline) {
+                    closeCode = 4008;
+                    break;
+                }
+                continue;
+            }
+
             tokio::select! {
                 biased;
                 _ = linkCancel.cancelled() => {
                     let _ = outboundTx.try_send(OutboundCommand::Close(1000));
                     closeCode = 1000;
+                    break;
+                }
+                _ = &mut probeNotified => {
+                    self.probePending.store(false, Ordering::Release);
+                    if !self.triggerQuickProbe(&outboundTx, &mut pingAt, &mut probeDeadline) {
+                        closeCode = 4008;
+                        break;
+                    }
+                }
+                _ = async {
+                    if let Some(deadline) = probeDeadline {
+                        sleep_until(TokioInstant::from_std(deadline)).await;
+                    }
+                }, if probeDeadline.is_some() => {
+                    let _ = outboundTx.try_send(OutboundCommand::Close(4008));
+                    self.fastReconnect.store(true, Ordering::Release);
+                    closeCode = 4008;
                     break;
                 }
                 _ = pingTick.tick() => {
@@ -854,6 +1200,7 @@ impl RelayAgent {
                     match nextMsg {
                         Some(Ok(Message::Binary(bin))) => {
                             heardAt = Instant::now();
+                            probeDeadline = None;
                             if bin.len() >= 2 && bin[0] == bodyFrame {
                                 let idLen = bin[1] as usize;
                                 if bin.len() >= 2 + idLen
@@ -872,6 +1219,7 @@ impl RelayAgent {
                         }
                         Some(Ok(Message::Text(text))) => {
                             heardAt = Instant::now();
+                            probeDeadline = None;
                             let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
                                 continue;
                             };
@@ -1047,6 +1395,7 @@ impl RelayAgent {
                         }
                         Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {
                             heardAt = Instant::now();
+                            probeDeadline = None;
                         }
                         Some(Ok(Message::Close(frame))) => {
                             closeCode = frame.map(|f| u16::from(f.code)).unwrap_or(1000);
@@ -1154,6 +1503,15 @@ impl RelayAgent {
 
 impl Drop for RelayAgent {
     fn drop(&mut self) {
+        self.attemptSeq.fetch_add(1, Ordering::AcqRel);
+        if let Some(slot) = self
+            .attemptCancel
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        {
+            slot.token.cancel();
+        }
         if let Ok(mut st) = self.state.try_lock() {
             if let Some(cancel) = st.activeLinkCancel.take() {
                 cancel.cancel();
@@ -1166,6 +1524,357 @@ impl Drop for RelayAgent {
             }
         }
     }
+}
+
+struct AttemptCancelGuard<'a> {
+    slot: &'a StdMutex<Option<AttemptSlot>>,
+    attemptSeq: &'a AtomicU64,
+    active: bool,
+}
+
+impl<'a> AttemptCancelGuard<'a> {
+    fn enter(
+        slot: &'a StdMutex<Option<AttemptSlot>>,
+        attemptSeq: &'a AtomicU64,
+        token: CancellationToken,
+    ) -> Self {
+        let seq = attemptSeq.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+        *guard = Some(AttemptSlot {
+            seq,
+            token,
+            startedAt: Instant::now(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            deferredScheduled: false,
+        });
+        Self {
+            slot,
+            attemptSeq,
+            active: true,
+        }
+    }
+
+    fn clear(mut self) {
+        self.clearInner();
+    }
+
+    fn clearInner(&mut self) {
+        if self.active {
+            self.active = false;
+            self.attemptSeq.fetch_add(1, Ordering::AcqRel);
+            let mut guard = self.slot.lock().unwrap_or_else(|err| err.into_inner());
+            *guard = None;
+        }
+    }
+}
+
+impl Drop for AttemptCancelGuard<'_> {
+    fn drop(&mut self) {
+        self.clearInner();
+    }
+}
+
+fn spawnResumeNetworkMonitor(agent: Arc<RelayAgent>, cancel: CancellationToken) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        #[cfg(windows)]
+        let winGuard = WindowsResumeNetworkGuard::register(&agent);
+
+        let mut lastWall = SystemTime::now();
+        let mut lastMono = Instant::now();
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut lastNetSnapshot = snapshotNetworkInterfaces();
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = sleep(monitorTickDuration) => {}
+            }
+
+            let wallNow = SystemTime::now();
+            let monoNow = Instant::now();
+            let monoDelta = monoNow.saturating_duration_since(lastMono);
+            if let Ok(wallDelta) = wallNow.duration_since(lastWall)
+                && (wallDelta.saturating_sub(monoDelta) >= clockJumpDriftThreshold
+                    || wallDelta >= clockJumpWallThreshold)
+            {
+                agent.notifyResumeOrNetworkChange("clockJump");
+            }
+            lastWall = wallNow;
+            lastMono = monoNow;
+
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(currentSnapshot) = snapshotNetworkInterfaces() {
+                let changed = lastNetSnapshot
+                    .as_ref()
+                    .is_some_and(|prev| *prev != currentSnapshot);
+                lastNetSnapshot = Some(currentSnapshot);
+                if changed {
+                    agent.notifyResumeOrNetworkChange("networkChange");
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = tokio::task::spawn_blocking(move || drop(winGuard)).await;
+        }
+    })
+}
+
+#[cfg(windows)]
+mod windowsMonitor {
+    use super::RelayAgent;
+    use std::{
+        ffi::c_void,
+        ptr,
+        sync::{Arc, Weak},
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_SUCCESS, HANDLE, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            CancelMibChangeNotify2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+            NotifyIpInterfaceChange,
+        },
+        Networking::WinSock::AF_UNSPEC,
+        System::Power::{
+            DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY,
+            PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
+        },
+        UI::WindowsAndMessaging::{
+            DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
+            PBT_APMRESUMESTANDBY, PBT_APMRESUMESUSPEND,
+        },
+    };
+
+    pub(super) struct WindowsResumeNetworkGuard {
+        powerHandle: Option<HPOWERNOTIFY>,
+        powerCtx: *mut Weak<RelayAgent>,
+        netHandle: Option<HANDLE>,
+        netCtx: *mut Weak<RelayAgent>,
+    }
+
+    // SAFETY: 句柄与堆分配的 Weak<RelayAgent> 上下文指针归本守卫独占管理，
+    // 系统回调仅以只读借用访问 Weak<RelayAgent>（RelayAgent: Send + Sync），
+    // 在任意非回调线程上按“先注销再释放”顺序清理是安全的。
+    unsafe impl Send for WindowsResumeNetworkGuard {}
+
+    impl WindowsResumeNetworkGuard {
+        pub(super) fn register(agent: &Arc<RelayAgent>) -> Self {
+            let (powerHandle, powerCtx) = registerPowerResume(agent);
+            let (netHandle, netCtx) = registerNetworkChange(agent);
+            Self {
+                powerHandle,
+                powerCtx,
+                netHandle,
+                netCtx,
+            }
+        }
+    }
+
+    impl Drop for WindowsResumeNetworkGuard {
+        fn drop(&mut self) {
+            // 红线：先调用系统注销 API（同步等待所有在途回调返回），再回收堆上下文指针。
+            if let Some(handle) = self.powerHandle.take() {
+                unsafe {
+                    let _ = PowerUnregisterSuspendResumeNotification(handle);
+                }
+            }
+            if !self.powerCtx.is_null() {
+                let ctx = self.powerCtx;
+                self.powerCtx = ptr::null_mut();
+                unsafe {
+                    drop(Box::from_raw(ctx));
+                }
+            }
+
+            if let Some(handle) = self.netHandle.take() {
+                unsafe {
+                    let _ = CancelMibChangeNotify2(handle);
+                }
+            }
+            if !self.netCtx.is_null() {
+                let ctx = self.netCtx;
+                self.netCtx = ptr::null_mut();
+                unsafe {
+                    drop(Box::from_raw(ctx));
+                }
+            }
+        }
+    }
+
+    fn registerPowerResume(
+        agent: &Arc<RelayAgent>,
+    ) -> (Option<HPOWERNOTIFY>, *mut Weak<RelayAgent>) {
+        let ctxRaw = Box::into_raw(Box::new(Arc::downgrade(agent)));
+        let params = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(onPowerSuspendResume),
+            Context: ctxRaw.cast::<c_void>(),
+        };
+        let mut rawHandle: *mut c_void = ptr::null_mut();
+        // SAFETY: params 在本次调用期间有效；ctxRaw 存活至 PowerUnregisterSuspendResumeNotification 返回之后。
+        let status = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                &params as *const DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS as HANDLE,
+                &mut rawHandle,
+            )
+        };
+        if status == ERROR_SUCCESS && !rawHandle.is_null() {
+            (Some(rawHandle as HPOWERNOTIFY), ctxRaw)
+        } else {
+            unsafe {
+                drop(Box::from_raw(ctxRaw));
+            }
+            (None, ptr::null_mut())
+        }
+    }
+
+    fn registerNetworkChange(agent: &Arc<RelayAgent>) -> (Option<HANDLE>, *mut Weak<RelayAgent>) {
+        let ctxRaw = Box::into_raw(Box::new(Arc::downgrade(agent)));
+        let mut rawHandle: HANDLE = 0;
+        // SAFETY: ctxRaw 存活至 CancelMibChangeNotify2 返回之后；initialnotification = 0 不回放初始网卡列表。
+        let status = unsafe {
+            NotifyIpInterfaceChange(
+                AF_UNSPEC,
+                Some(onIpInterfaceChange),
+                ctxRaw.cast_const().cast::<c_void>(),
+                0,
+                &mut rawHandle,
+            )
+        };
+        if status == NO_ERROR && rawHandle != 0 {
+            (Some(rawHandle), ctxRaw)
+        } else {
+            unsafe {
+                drop(Box::from_raw(ctxRaw));
+            }
+            (None, ptr::null_mut())
+        }
+    }
+
+    unsafe extern "system" fn onPowerSuspendResume(
+        context: *const c_void,
+        eventType: u32,
+        _setting: *const c_void,
+    ) -> u32 {
+        if matches!(
+            eventType,
+            PBT_APMRESUMEAUTOMATIC
+                | PBT_APMRESUMESUSPEND
+                | PBT_APMRESUMECRITICAL
+                | PBT_APMRESUMESTANDBY
+        ) && !context.is_null()
+        {
+            let _ = std::panic::catch_unwind(|| {
+                // SAFETY: context 指向由 registerPowerResume 堆分配的 Weak<RelayAgent>，
+                // 仅只读借用且绝不释放；PowerUnregisterSuspendResumeNotification 保证注销期间等待回调结束。
+                let weak = unsafe { &*context.cast::<Weak<RelayAgent>>() };
+                if let Some(agent) = weak.upgrade() {
+                    agent.notifyResumeOrNetworkChange("powerResume");
+                }
+            });
+        }
+        ERROR_SUCCESS
+    }
+
+    unsafe extern "system" fn onIpInterfaceChange(
+        callerContext: *const c_void,
+        _row: *const MIB_IPINTERFACE_ROW,
+        _notificationType: MIB_NOTIFICATION_TYPE,
+    ) {
+        if !callerContext.is_null() {
+            let _ = std::panic::catch_unwind(|| {
+                // SAFETY: callerContext 指向由 registerNetworkChange 堆分配的 Weak<RelayAgent>，
+                // 仅只读借用且绝不释放；CancelMibChangeNotify2 保证注销期间等待回调结束。
+                let weak = unsafe { &*callerContext.cast::<Weak<RelayAgent>>() };
+                if let Some(agent) = weak.upgrade() {
+                    agent.notifyResumeOrNetworkChange("networkChange");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(windows)]
+use windowsMonitor::WindowsResumeNetworkGuard;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn snapshotNetworkInterfaces() -> Option<Vec<(String, std::net::IpAddr)>> {
+    use std::{
+        ffi::CStr,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    };
+
+    struct IfAddrsGuard(*mut libc::ifaddrs);
+    impl Drop for IfAddrsGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    libc::freeifaddrs(self.0);
+                }
+            }
+        }
+    }
+
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs 返回 0 时 head 由 IfAddrsGuard 在退出前保证调用 freeifaddrs 释放。
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let _guard = IfAddrsGuard(head);
+
+    let mut addrs: Vec<(String, IpAddr)> = Vec::new();
+    let mut cur = head;
+    let upMask = libc::IFF_UP as libc::c_uint;
+    let loopbackMask = libc::IFF_LOOPBACK as libc::c_uint;
+
+    while !cur.is_null() {
+        // SAFETY: cur 是 getifaddrs 链表中的有效节点。
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+
+        if (ifa.ifa_flags & upMask) == 0 || (ifa.ifa_flags & loopbackMask) != 0 {
+            continue;
+        }
+        if ifa.ifa_addr.is_null() {
+            continue;
+        }
+
+        // SAFETY: ifa_addr 非空，读取 sa_family 判断类型后按对应结构体 unaligned 读取。
+        let family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
+        let parsedIp = if family == libc::AF_INET {
+            let sin = unsafe { std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in>()) };
+            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+            (!ip.is_link_local() && !ip.is_loopback() && !ip.is_unspecified())
+                .then_some(IpAddr::V4(ip))
+        } else if family == libc::AF_INET6 {
+            let sin6 =
+                unsafe { std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in6>()) };
+            let octets = sin6.sin6_addr.s6_addr;
+            let ip = Ipv6Addr::from(octets);
+            let isLinkLocal = octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80;
+            (!isLinkLocal && !ip.is_loopback() && !ip.is_unspecified()).then_some(IpAddr::V6(ip))
+        } else {
+            None
+        };
+        if let Some(ip) = parsedIp {
+            let ifaceName = if ifa.ifa_name.is_null() {
+                String::new()
+            } else {
+                // SAFETY: ifa_name 是内核填充的以 NUL 结尾的接口名字符串，在 IfAddrsGuard 作用域内有效。
+                unsafe { CStr::from_ptr(ifa.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            addrs.push((ifaceName, ip));
+        }
+    }
+
+    addrs.sort_unstable();
+    addrs.dedup();
+    Some(addrs)
 }
 
 fn snapshotKey(snapshot: &DesktopAccountSnapshot) -> String {
