@@ -19,10 +19,7 @@
         </span>
       </span>
     </span>
-    <span v-if="phase === 'entering' && cometPath" :key="cometRun" class="glowComets">
-      <i v-for="tail in cometTails" :key="tail.lag" class="glowComet isTail" :style="[tail.style, { offsetPath: cometPath }]" />
-      <i class="glowComet isHead" :style="{ offsetPath: cometPath }" />
-    </span>
+    <span v-if="phase === 'entering' && panelStyle" :key="panelRun" class="glowPanel" :style="panelStyle" />
   </span>
 </template>
 
@@ -34,7 +31,7 @@ import { prefersReducedMotion, readDurationToken, startGlowBreath } from "./glow
 // 放在浮岛卡片下方（宿主让卡片实体层盖住它），宿主负责定位与层级，本组件铺满宿主（inset: 0）。
 // - on：光云亮着；由暗转亮时从底边中点向两侧铺开，转暗时缓慢淡出。
 // - live：AI 回复中，满档并以底边为原点外扩。
-// - enter()：从其他一级入口切入时播放一次入场光晕：光藏在卡片下沿内侧绕行，只露出映在背景上的外圈。
+// - enter()：从其他一级入口切入时播放一次入场光晕：卡片背后一块同形灯板沿小椭圆晃一圈，只露出溢出四周的柔光。
 const props = withDefaults(defineProps<{ on: boolean; live?: boolean; radius?: number }>(), { live: false, radius: undefined });
 
 const root = ref<HTMLElement>();
@@ -43,8 +40,8 @@ const phase = ref<"idle" | "rise" | "entering">("idle");
 const keep = ref(false);
 const paused = ref(false);
 const dormant = ref(!props.on);
-const cometPath = ref("");
-const cometRun = ref(0);
+const panelStyle = ref<Record<string, string>>();
+const panelRun = ref(0);
 let phaseTimer: ReturnType<typeof setTimeout> | undefined;
 let dormantTimer: ReturnType<typeof setTimeout> | undefined;
 let stopBreath: (() => void) | undefined;
@@ -78,35 +75,35 @@ const clouds = cloudSpecs.map(spec => ({
   },
 }));
 
-// 入场光晕的四团余光：越靠后越大、越淡、出发越晚；彼此大幅重叠，连成一片拖影而不是一条光带。
-const cometTailAlpha = [0.62, 0.44, 0.28, 0.16];
-const cometTails = [4, 3, 2, 1].map(step => ({
-  lag: step * 60,
-  style: {
-    "--lag": `${step * 60}ms`,
-    "--alpha": cometTailAlpha[step - 1],
-    width: `${104 + step * 16}px`,
-    height: `${84 + step * 8}px`,
-  },
-}));
-
-// 沿宿主真实圆角轮廓内缩 min(16px, 高度 × 25%)：光心藏在卡片实体层下，只有溢出卡片的外圈映在背景上，
-// 转角处不会贴着边转出一道光条。从左侧中点出发，顺时针经过顶边与右侧，落到底边中点。
-function measureCometPath() {
+// 入场灯板：与卡片同形、四边各缩进「晃动半径 + 2px」，无论晃到哪里本体都藏在卡片下，只有 box-shadow 柔光溢出卡片。
+// 灯板中心沿以卡片中心为圆心的椭圆移动：从左侧出发，顺时针经过上方与右侧，落到下方。
+function measurePanel() {
   const element = root.value;
-  if (!element) return "";
+  if (!element) return undefined;
   const width = element.offsetWidth;
   const height = element.offsetHeight;
-  if (width <= 0 || height <= 0) return "";
+  if (width <= 0 || height <= 0) return undefined;
   const hostRadius = props.radius ?? (parseFloat(getComputedStyle(element.parentElement ?? element).borderTopLeftRadius) || 28);
-  const inset = Math.min(16, height * 0.25);
   const round = (value: number) => +value.toFixed(1);
-  const left = inset;
-  const top = inset;
-  const right = width - inset;
-  const bottom = height - inset;
-  const radius = Math.max(0, Math.min(hostRadius - inset, (bottom - top) / 2, (right - left) / 2));
-  return `path("M${round(left)} ${round(height / 2)} V${round(top + radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(left + radius)} ${round(top)} H${round(right - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(right)} ${round(top + radius)} V${round(bottom - radius)} A${round(radius)} ${round(radius)} 0 0 1 ${round(right - radius)} ${round(bottom)} H${round(width / 2)}")`;
+  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+  const swayX = clamp(width * 0.06, 16, 30);
+  const swayY = clamp(height * 0.35, 10, 20);
+  const insetX = swayX + 2;
+  const insetY = swayY + 2;
+  const panelWidth = Math.max(width - insetX * 2, 8);
+  const panelHeight = Math.max(height - insetY * 2, 4);
+  // 至少 12px 圆角：box-shadow 的扩展柔光沿用灯板圆角，灯板为直角时柔光四角会发方。
+  const panelRadius = clamp(hostRadius - Math.min(insetX, insetY), Math.min(12, panelHeight / 2), panelHeight / 2);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  return {
+    width: `${round(panelWidth)}px`,
+    height: `${round(panelHeight)}px`,
+    borderRadius: `${round(panelRadius)}px`,
+    // 灯板居中时，光恰好探出卡片上下边约 4px；晃向哪侧，哪侧的光就变宽。
+    "--panelSpread": `${round(insetY + 4)}px`,
+    offsetPath: `path("M${round(centerX - swayX)} ${round(centerY)} A${round(swayX)} ${round(swayY)} 0 1 1 ${round(centerX + swayX)} ${round(centerY)} A${round(swayX)} ${round(swayY)} 0 0 1 ${round(centerX)} ${round(centerY + swayY)}")`,
+  };
 }
 
 function settleLater(ms: number) {
@@ -125,22 +122,22 @@ function rise() {
   settleLater(readDurationToken(element, "--uiGlowSpread", 900) + 120);
 }
 
-// 入场光晕：光云原本亮着时绕行期间不熄灭，只在落地时鼓起一下；不支持 offset-path 时改为从底边铺开。
+// 入场光晕：光云原本亮着时灯板晃动期间不熄灭，只在落地时鼓起一下；不支持 offset-path 时改为从底边铺开。
 function enter() {
   const element = root.value;
   if (!element || prefersReducedMotion()) return;
   const wasOn = props.on && !dormant.value;
   dormant.value = false;
-  const path = supportsOffsetPath ? measureCometPath() : "";
-  if (!path) {
+  const panel = supportsOffsetPath ? measurePanel() : undefined;
+  if (!panel) {
     if (!wasOn) rise();
     return;
   }
-  cometPath.value = path;
-  cometRun.value += 1;
+  panelStyle.value = panel;
+  panelRun.value += 1;
   keep.value = wasOn;
   phase.value = "entering";
-  const comet = readDurationToken(element, "--uiGlowComet", 1400);
+  const comet = readDurationToken(element, "--uiGlowComet", 1800);
   const spread = readDurationToken(element, "--uiGlowSpread", 900);
   settleLater(comet * 0.72 + spread + 160);
 }
@@ -202,8 +199,7 @@ defineExpose({ enter });
 
 .glowRest,
 .glowLevel,
-.glowBreath,
-.glowComets {
+.glowBreath {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -283,42 +279,25 @@ defineExpose({ enter });
   visibility: hidden;
 }
 
-.glowComet {
+// 入场灯板：底色与第一层柔光同色，本体始终藏在卡片下，看得见的只有溢出卡片四周的模糊柔光；
+// 第二层更宽更淡，作环境光。模糊只在挂载时绘制一次，动画只动 offset-distance、opacity 与 transform。
+.glowPanel {
   position: absolute;
   top: 0;
   left: 0;
-  border-radius: var(--uiRadiusFull);
+  background: var(--uiGlowMid);
+  box-shadow:
+    0 0 36px var(--panelSpread) var(--uiGlowMid),
+    0 0 72px calc(var(--panelSpread) + 12px) var(--uiGlowSoft);
   opacity: 0;
+  pointer-events: none;
   offset-anchor: 50% 50%;
   offset-distance: 0%;
-  // 圆形柔光不随切线转向，转角处只是缓缓换个方向溢出。
   offset-rotate: 0deg;
   will-change: offset-distance, opacity, transform;
   animation:
-    glowCometGlide var(--uiGlowComet) var(--uiGlowCometEase) var(--lag, 0ms) both,
-    glowCometTail var(--uiGlowComet) linear var(--lag, 0ms) both;
-
-  // 与光云同一组浓度：像光云里的一团光在卡片下绕了一圈。
-  &.isHead {
-    width: 104px;
-    height: 84px;
-    background: radial-gradient(
-      ellipse 50% 50% at 50% 50%,
-      var(--uiGlowCore) 0%,
-      var(--uiGlowMid) 30%,
-      var(--uiGlowSoft) 56%,
-      transparent 76%
-    );
-  }
-
-  &.isTail {
-    background: radial-gradient(
-      ellipse 50% 50% at 50% 50%,
-      var(--uiGlowMid) 0%,
-      var(--uiGlowSoft) 50%,
-      transparent 76%
-    );
-  }
+    glowPanelSway var(--uiGlowComet) var(--uiGlowCometEase) both,
+    glowPanelFade var(--uiGlowComet) linear both;
 }
 
 @keyframes glowDriftX {
@@ -354,27 +333,27 @@ defineExpose({ enter });
   40% { transform: scale(1.05, 1.3); }
 }
 
-@keyframes glowCometGlide {
+@keyframes glowPanelSway {
   from { offset-distance: 0%; }
   to { offset-distance: 100%; }
 }
 
-// 落地时横向摊开到 1.7 倍并淡出。
-@keyframes glowCometTail {
+// 前 18% 渐显，72% 后一边淡出一边轻轻横向摊开，交给从底边铺开的光云。
+@keyframes glowPanelFade {
   0% {
     opacity: 0;
-    transform: scale(0.5, 0.7);
+    transform: scale(0.96);
   }
 
-  12%,
+  18%,
   72% {
-    opacity: var(--alpha, 1);
+    opacity: 1;
     transform: none;
   }
 
   100% {
     opacity: 0;
-    transform: scale(1.7, 0.8);
+    transform: scale(1.06, 0.92);
   }
 }
 
@@ -387,12 +366,11 @@ defineExpose({ enter });
 
   .isRise .glowRest,
   .isEntering .glowRest,
-  .glowCloud,
-  .glowComet {
+  .glowCloud {
     animation: none;
   }
 
-  .glowComets {
+  .glowPanel {
     display: none;
   }
 }

@@ -246,8 +246,8 @@
   --uiGlowLiveSpread: scale(1.04, 1.35);
   --uiGlowLevelDuration: 500ms;
   --uiGlowBreath: 5s;
-  --uiGlowComet: 1400ms;
-  --uiGlowCometEase: cubic-bezier(0.35, 0.05, 0.25, 1);
+  --uiGlowComet: 1800ms;
+  --uiGlowCometEase: cubic-bezier(0.45, 0.05, 0.35, 1);
   --uiGlowSpread: 900ms;
   --uiGlowFade: 900ms;
   --uiGlowBloom: 900ms;
