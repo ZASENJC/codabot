@@ -31,20 +31,22 @@ pub(crate) fn previewFromDisk(existing: &[String]) -> ImportPreview {
     buildPreview(parsed, existing)
 }
 
-/// 待导入的一项：创建输入，以及它的单跳 `ProxyJump` 别名（多跳或非别名写法不映射）。
+/// 待导入的一项：创建输入，以及 `ProxyJump` 的原文与按连接顺序解析出的跳板别名（任一元素不是别名或超过跳数上限则为 `None`）。
 pub(crate) struct ImportItem {
     pub input: HostInput,
-    pub jumpAlias: Option<String>,
+    pub proxyJump: Option<String>,
+    pub hopAliases: Option<Vec<String>>,
 }
 
-/// 把选中的预览条目转换为创建输入（有 `IdentityFile` 用私钥文件，否则用 ssh-agent）。
-/// 顺序保证被同批引用的跳板排在引用它的条目之前。
+/// 把选中的预览条目按所选顺序转换为创建输入（有 `IdentityFile` 用私钥文件，否则用 ssh-agent）。
+/// 被引用的跳板由调用方在导入前按链条顺序补齐，不依赖这里的排序。
 pub(crate) fn importOrder(preview: &ImportPreview, aliases: &[String]) -> Vec<ImportItem> {
-    let picked: Vec<&ImportEntry> = preview.entries.iter().filter(|e| !e.exists && aliases.contains(&e.alias)).collect();
-    let items: Vec<ImportItem> = picked.iter().map(|e| itemOf(e)).collect();
-    let inBatch = |alias: &str| picked.iter().any(|e| e.alias.eq_ignore_ascii_case(alias));
-    let (waiting, ready): (Vec<ImportItem>, Vec<ImportItem>) = items.into_iter().partition(|i| i.jumpAlias.as_deref().is_some_and(inBatch));
-    ready.into_iter().chain(waiting).collect()
+    preview.entries.iter().filter(|e| !e.exists && aliases.contains(&e.alias)).map(itemOf).collect()
+}
+
+/// 按别名取预览中的一项（大小写不敏感，已存在的条目不返回）。
+pub(crate) fn importItem(preview: &ImportPreview, alias: &str) -> Option<ImportItem> {
+    preview.entries.iter().find(|e| !e.exists && e.alias.eq_ignore_ascii_case(alias)).map(itemOf)
 }
 
 fn itemOf(e: &ImportEntry) -> ImportItem {
@@ -60,14 +62,14 @@ fn itemOf(e: &ImportEntry) -> ImportItem {
         jumpHostId: None,
         persistencePreference: None,
     };
-    ImportItem { input, jumpAlias: singleJumpAlias(e.proxyJump.as_deref()) }
+    ImportItem { input, proxyJump: e.proxyJump.clone(), hopAliases: hopAliases(e.proxyJump.as_deref()) }
 }
 
-/// 单跳且写法就是一个别名（不含逗号、`@`、`:`、`/`）才视为可映射的跳板别名。
-fn singleJumpAlias(proxyJump: Option<&str>) -> Option<String> {
-    let value = proxyJump?.trim();
-    let plain = !value.is_empty() && !value.contains([',', '@', ':', '/']) && !value.chars().any(char::is_whitespace);
-    plain.then(|| value.to_owned())
+/// `ProxyJump a,b` 表示先连 a、再连 b、最后到目标；每个元素都须写成纯别名（不含 `@`、`:`、`/`、空白），且不超过跳数上限。
+fn hopAliases(proxyJump: Option<&str>) -> Option<Vec<String>> {
+    let hops: Vec<String> = proxyJump?.split(',').map(|p| p.trim().to_owned()).collect();
+    let plain = |h: &String| !h.is_empty() && !h.contains(['@', ':', '/']) && !h.chars().any(char::is_whitespace);
+    (hops.len() <= super::hosts::maxJumpHops && hops.iter().all(plain)).then_some(hops)
 }
 
 fn parseFile(path: &Path, baseDir: &Path, depth: usize, out: &mut Parsed) {

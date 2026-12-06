@@ -137,6 +137,12 @@ impl HostStore {
         Ok(hosts.hosts.iter().map(|r| viewOf(r, known.hosts.get(&knownKey(&r.host, r.port)))).collect())
     }
 
+    /// 某主机的跳板链（由近及远）；档案已不一致时返回 `JUMP_HOST_INVALID`。
+    pub(crate) async fn jumpChain(&self, record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
+        let all = self.records().await?;
+        jumpChainOf(&all, record)
+    }
+
     pub(crate) async fn records(&self) -> Result<Vec<HostRecord>, RemoteError> {
         let _gate = self.inner.gate.lock().await;
         Ok(self.read::<HostsFile>(hostsFile).await?.hosts)
@@ -155,7 +161,9 @@ impl HostStore {
         let mut record = recordFromInput(input)?;
         let mut file: HostsFile = self.read(hostsFile).await?;
         ensureAliasFree(&file.hosts, &record.alias, None)?;
-        checkJump(&file.hosts, None, record.jumpHostId.as_deref())?;
+        let mut after = file.hosts.clone();
+        after.push(record.clone());
+        checkJump(&after, &record)?;
         checkSecret(record.authKind, secret.as_deref().map(String::as_str), true)?;
         if let Some(s) = &secret {
             record.vaultHandle = Some(self.storeSecret(s.clone()).await?);
@@ -182,7 +190,9 @@ impl HostStore {
         let clear = patch.clearSecret;
         let mut next = applyPatch(&old, patch)?;
         ensureAliasFree(&file.hosts, &next.alias, Some(hostId))?;
-        checkJump(&file.hosts, Some(hostId), next.jumpHostId.as_deref())?;
+        let mut after = file.hosts.clone();
+        after[index] = next.clone();
+        checkJump(&after, &next)?;
         let kindChanged = next.authKind != old.authKind;
         checkSecret(next.authKind, secret.as_deref().map(String::as_str), kindChanged)?;
         // 认证方式变化后旧凭据含义不同，一并作废。
@@ -479,20 +489,74 @@ fn jumpInvalid(message: &str) -> RemoteError {
     RemoteError::new(400, Some("JUMP_HOST_INVALID"), message)
 }
 
-/// 单跳校验：跳板须存在、不是自己、自身没有跳板；自己已被别的主机当跳板时不能再配置跳板（否则成为两跳）。
-fn checkJump(hosts: &[HostRecord], selfId: Option<&str>, jump: Option<&str>) -> Result<(), RemoteError> {
-    let Some(jumpId) = jump else { return Ok(()) };
-    if selfId == Some(jumpId) {
-        return Err(jumpInvalid("主机不能把自己设为跳板"));
+/// 跳板链最多 4 跳（含目标共 5 段 SSH 连接）。
+pub(crate) const maxJumpHops: usize = 4;
+
+enum JumpFault {
+    Cycle,
+    Missing,
+    TooLong,
+}
+
+/// 自 `start` 沿 `jumpHostId` 上溯，返回由近及远的跳板记录；成环、缺失或超出上限时给出故障类型。
+fn walkJumps<'a>(hosts: &'a [HostRecord], start: &'a HostRecord) -> Result<Vec<&'a HostRecord>, JumpFault> {
+    let mut chain: Vec<&HostRecord> = Vec::new();
+    let mut current = start;
+    while let Some(next) = current.jumpHostId.as_deref() {
+        if next == start.hostId || chain.iter().any(|r| r.hostId == next) {
+            return Err(JumpFault::Cycle);
+        }
+        let record = hosts.iter().find(|r| r.hostId == next).ok_or(JumpFault::Missing)?;
+        if chain.len() >= maxJumpHops {
+            return Err(JumpFault::TooLong);
+        }
+        chain.push(record);
+        current = record;
     }
-    let record = hosts.iter().find(|r| r.hostId == jumpId).ok_or_else(|| jumpInvalid("跳板主机不存在"))?;
-    if record.jumpHostId.is_some() {
-        return Err(jumpInvalid("跳板主机自身已配置跳板，目前只支持单跳"));
+    Ok(chain)
+}
+
+fn faultMessage(fault: &JumpFault, owner: &HostRecord, isTarget: bool) -> String {
+    match (fault, isTarget) {
+        (JumpFault::Cycle, true) => "跳板链出现环路（含把自己设为跳板），请换一个跳板主机".to_owned(),
+        (JumpFault::Cycle, false) => format!("「{}」的跳板链会出现环路", owner.alias),
+        (JumpFault::Missing, _) => "跳板链中有主机已不存在".to_owned(),
+        (JumpFault::TooLong, true) => format!("跳板链最多 {maxJumpHops} 跳（共 {} 段连接），该设置会超出上限", maxJumpHops + 1),
+        (JumpFault::TooLong, false) => format!("该设置会让「{}」的跳板链超出 {maxJumpHops} 跳上限，请先缩短那条链", owner.alias),
     }
-    if selfId.is_some_and(|me| hosts.iter().any(|r| r.jumpHostId.as_deref() == Some(me))) {
-        return Err(jumpInvalid("该主机已被其他主机用作跳板，不能再为它配置跳板（目前只支持单跳）"));
+}
+
+/// 跳板链校验：以 `after`（改动后的全部档案）为准，检查 `target` 自身以及经过它的所有主机（改动可能拉长它们的链）。
+fn checkJump(after: &[HostRecord], target: &HostRecord) -> Result<(), RemoteError> {
+    for record in after {
+        let isTarget = record.hostId == target.hostId;
+        if !isTarget && !followsTo(after, record, &target.hostId) {
+            continue;
+        }
+        if let Err(fault) = walkJumps(after, record) {
+            return Err(jumpInvalid(&faultMessage(&fault, record, isTarget)));
+        }
     }
     Ok(())
+}
+
+/// 朴素上溯（最多 `hosts.len()` 步，天然防环）：`start` 的跳板链是否经过 `target`。
+fn followsTo(hosts: &[HostRecord], start: &HostRecord, target: &str) -> bool {
+    let mut current = start;
+    for _ in 0..hosts.len() {
+        let Some(next) = current.jumpHostId.as_deref() else { return false };
+        if next == target {
+            return true;
+        }
+        let Some(record) = hosts.iter().find(|r| r.hostId == next) else { return false };
+        current = record;
+    }
+    false
+}
+
+/// 取某主机完整的跳板链（由近及远），故障时返回 `JUMP_HOST_INVALID`。
+fn jumpChainOf(hosts: &[HostRecord], record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
+    walkJumps(hosts, record).map(|c| c.into_iter().cloned().collect()).map_err(|f| jumpInvalid(&faultMessage(&f, record, true)))
 }
 
 fn ensureNotUsedAsJump(hosts: &[HostRecord], hostId: &str) -> Result<(), RemoteError> {

@@ -12,6 +12,7 @@
         <selectOption v-for="item in session.hosts.value" :key="item.hostId" :label="item.alias" :value="item.hostId">
           <span class="hostOptionName">{{ item.alias }}</span>
           <span class="hostOptionAddr" dir="ltr">{{ item.username }}@{{ item.host }}</span>
+          <span v-if="item.jumpHostId" class="hostOptionAddr">{{ jumpPathText(session.hosts.value, item.hostId) }}</span>
         </selectOption>
       </selectBox>
       <span
@@ -19,7 +20,7 @@
         class="statusPill"
         :data-status="status"
         role="status"
-        :title="session.selectedState.value?.error || statusText">
+        :title="[session.selectedState.value?.error || statusText, selectedJumpPath].filter(Boolean).join('；')">
         <span class="statusDot" aria-hidden="true" />{{ statusText }}
       </span>
       <button type="button" class="barButton" aria-label="添加远程主机" title="添加远程主机" @click="openAdd">
@@ -193,6 +194,7 @@ import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
 import hostDialog from "./hostDialog.vue";
+import { jumpPathText } from "./jumpPath";
 import importDialog from "./importDialog.vue";
 import { useFileDrop } from "./fileDrop";
 import persistenceDialog from "./persistenceDialog.vue";
@@ -228,6 +230,9 @@ const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "claudeCode", label: "Claude Code" },
   { launch: "codex", label: "Codex" },
 ];
+// 当前主机的跳板路径，显示在连接状态的提示里。
+const selectedJumpPath = computed(() => jumpPathText(session.hosts.value, session.selectedHostId.value));
+
 const statusTexts: Record<HarnessRemoteConnectionStatus, string> = {
   disconnected: "未连接",
   connecting: "连接中",
