@@ -17,7 +17,7 @@
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`）、固定一级入口顺序与包/设置键元数据 |
 | `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`）前后端共用契约 |
-| `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约 |
+| `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，含远程工具包外部授权卡（`toolkit.approval` / `toolkit.approvalResolved` 事件、`/toolkit/approvals`）与对外 MCP 授权（`/toolkit/grants`） |
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |

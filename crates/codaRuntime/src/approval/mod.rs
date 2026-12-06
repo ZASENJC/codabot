@@ -15,6 +15,11 @@ pub use intent::boundIntentText;
 pub use syncGate::{GateTicket, SyncGate};
 pub use media::{action as modelChoiceAction, requested as requestedModelId, withModelId};
 pub use redact::{redactResult, redactSecrets};
+
+/// 远程工具的结果是否带远端不可信内容（与回合污点护栏同一判定）；外部来源据此给授权置污点。
+pub(crate) fn remoteTainted(name: &str, result: &coda_contracts::KernelToolResult) -> bool {
+    guard::isTaintSource(name) || guard::taintedByResult(name, result)
+}
 pub(crate) use redact::{secretKey, truthy};
 
 use crate::policy::{

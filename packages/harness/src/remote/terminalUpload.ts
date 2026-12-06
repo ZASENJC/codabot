@@ -1,6 +1,6 @@
 import { errorMessage, uploadFiles } from "./remoteApi";
 
-// 内存上传（粘贴图片、附加文件）的总量上限；更大的文件请拖入终端，由本机路径流式上传。
+// 内存上传（粘贴图片）的总量上限；更大的文件请拖入终端，由本机路径流式上传。
 export const blobUploadLimitBytes = 25 * 1024 * 1024;
 
 const imageExtensions: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp" };

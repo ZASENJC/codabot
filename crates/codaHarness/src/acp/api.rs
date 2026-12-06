@@ -4,13 +4,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 磁盘持久化设置（仅非机密项，存于 `<data>/harness/acpSettings.json`，严禁保存任何凭据）。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSettings {
     #[serde(default)]
     pub agyPath: String,
     #[serde(default)]
     pub sandbox: bool,
+    /// 是否向会话注入 Harness 远程工具包（`A-D11`，默认开启）。
+    #[serde(default = "enabledByDefault")]
+    pub remoteToolkit: bool,
+}
+
+fn enabledByDefault() -> bool {
+    true
+}
+
+impl Default for AcpSettings {
+    fn default() -> Self {
+        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +110,8 @@ pub struct AcpStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub errorCode: Option<String>,
     pub sandbox: bool,
+    /// 新建与载入的会话是否注入远程工具包。
+    pub remoteToolkit: bool,
     pub configuredPath: String,
     pub promptCapabilities: AcpPromptCapabilities,
 }
@@ -108,6 +123,8 @@ pub struct AcpSettingsUpdateRequest {
     pub agyPath: Option<String>,
     #[serde(default)]
     pub sandbox: Option<bool>,
+    #[serde(default)]
+    pub remoteToolkit: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -256,6 +273,9 @@ pub struct AcpPermissionRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diffs: Vec<AcpDiffBlock>,
     pub options: Vec<AcpPermissionOption>,
+    /// 本会话读过远端不可信内容（经注入的远程工具包）：卡片标出提示，「总是允许」类选项已去掉（`T-D10`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tainted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

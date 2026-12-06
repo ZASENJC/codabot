@@ -26,6 +26,8 @@ const verifyChunk: usize = 4 * 1024 * 1024;
 /// `limit` 的缺省与上限（条目数）。
 const limitDefault: usize = 100;
 const limitMax: usize = 500;
+/// 从会话记录末尾读多少字节找最近的工作目录：先读一小段，找不到（末尾是很长的工具输出）再多读一些。
+const workDirTails: [usize; 2] = [64 * 1024, 512 * 1024];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -326,6 +328,52 @@ fn pageOf(format: Format, data: &[u8], offset: u64, size: u64, limit: usize) -> 
     }
     let nextOffset = offset + consumed as u64;
     TranscriptPage { entries, nextOffset, truncated: truncated || (data.len() >= chunkBytes && nextOffset < size) }
+}
+
+/// CLI Agent 最近一次记录的工作目录与分支。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkDir {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+/// 读会话记录末尾，取最后一条带工作目录的记录：Claude Code 每条记录带 `cwd` 与 `gitBranch`；
+/// Codex 的 `turn_context` / `session_meta` 在 `payload.cwd`，分支只在 `session_meta` 的 `payload.git.branch`。
+pub(crate) async fn readWorkDir(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef) -> Option<WorkDir> {
+    for tail in workDirTails {
+        let script = format!("tail -c {tail} {} 2>/dev/null\nexit 0\n", shellQuote(&tr.path));
+        let out = runSh(hub, hostId, &script, Duration::from_secs(15), tail + 64).await.ok()?;
+        // 第一行可能从中间截断，解析失败自然跳过；从最新的一行往前找
+        if let Some(found) = String::from_utf8_lossy(&out.stdout).lines().rev().find_map(|line| workDirOf(tr.format, line)) {
+            return Some(found);
+        }
+        if out.stdout.len() < tail {
+            // 整个文件都读过了
+            return None;
+        }
+    }
+    None
+}
+
+fn workDirOf(format: Format, line: &str) -> Option<WorkDir> {
+    if !line.contains("\"cwd\"") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    let (holder, branch) = match format {
+        Format::Claude => (&value, value.get("gitBranch")),
+        Format::Codex => {
+            let payload = value.get("payload")?;
+            (payload, payload.get("git").and_then(|git| git.get("branch")))
+        }
+    };
+    let path = holder.get("cwd")?.as_str()?;
+    let clean = |text: &str| !text.is_empty() && text.len() < 1024 && !text.chars().any(char::is_control);
+    if !path.starts_with('/') || !clean(path) {
+        return None;
+    }
+    let branch = branch.and_then(Value::as_str).filter(|b| clean(b) && *b != "HEAD").map(str::to_owned);
+    Some(WorkDir { path: path.to_owned(), branch })
 }
 
 /// 会话文件当前大小（字节）；文件不存在返回 `None`。

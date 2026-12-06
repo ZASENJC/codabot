@@ -56,6 +56,8 @@ export type AcpStatusResponse = {
   error?: string;
   errorCode?: string;
   sandbox: boolean;
+  /** 新建与载入的会话是否注入 Harness 远程工具包（`A-D11`，默认开启）。 */
+  remoteToolkit: boolean;
   configuredPath: string;
   promptCapabilities: AcpPromptCapabilities;
 };
@@ -63,6 +65,7 @@ export type AcpStatusResponse = {
 export type AcpSettingsUpdateRequest = {
   agyPath?: string;
   sandbox?: boolean;
+  remoteToolkit?: boolean;
 };
 
 export type AcpAuthResponse = {
@@ -116,6 +119,8 @@ export type AcpPermissionRequest = {
   args: unknown;
   diffs?: AcpDiffBlock[];
   options: AcpPermissionOption[];
+  /** 本会话经注入的远程工具包读过远端不可信内容：卡片标出提示，「总是允许」类选项已去掉（`T-D10`）。 */
+  tainted?: boolean;
 };
 
 export type AcpElicitRequest = {

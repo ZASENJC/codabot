@@ -65,10 +65,14 @@ struct TermState {
     status: TerminalStatus,
     exitCode: Option<u32>,
     title: String,
+    /// 标题由程序生成（打开时未指定）：识别出的 CLI 变化时随之改名，指定过的标题不动。
+    autoTitle: bool,
     lastApplied: Option<u64>,
     lastHumanInput: Option<Instant>,
     holder: Holder,
     agent: AgentView,
+    /// CLI Agent 最近记录的工作目录与分支（见 [`TerminalView::workDir`]）；适配器变化时清空。
+    work: Option<(String, Option<String>)>,
 }
 
 /// 一次接管或借用的控制权凭据：控制权一旦变化（真人收回、交还、终端结束）即失效。
@@ -124,12 +128,17 @@ pub struct Terminal {
     ctx: AgentCtx,
 }
 
-fn launchLabel(launch: Launch) -> &'static str {
-    match launch {
-        Launch::Shell => "终端",
-        Launch::ClaudeCode => "Claude Code",
-        Launch::Codex => "Codex",
+fn adapterLabel(adapter: Adapter) -> &'static str {
+    match adapter {
+        Adapter::Generic => "终端",
+        Adapter::ClaudeCode => "Claude Code",
+        Adapter::Codex => "Codex",
     }
+}
+
+/// 生成的标题：适配器名 + 终端 id 前 4 位（同名终端可区分）。
+fn defaultTitle(adapter: Adapter, terminalId: &str) -> String {
+    format!("{} {}", adapterLabel(adapter), &terminalId[..4])
 }
 
 fn nowMillis() -> u64 {
@@ -229,6 +238,8 @@ impl Terminal {
             createdAt: self.createdAt,
             sessionName: self.tmux.as_ref().map(|t| t.sessionName.clone()),
             cwd: self.cwd.clone(),
+            workDir: st.work.as_ref().map(|(dir, _)| dir.clone()),
+            workBranch: st.work.as_ref().and_then(|(_, branch)| branch.clone()),
             agent: st.agent,
             control: holderView(&st.holder),
             openedBy: self.openedBy,
@@ -265,13 +276,33 @@ impl Terminal {
     }
 
     /// 更新适配器状态（由适配器跟踪任务调用）；有变化时广播 `term.state`。终端结束后不再变化。
+    /// 生成的标题跟着适配器走：接回重启前开的会话、或在 shell 里手动启动 CLI 时，标签显示识别出的 CLI 名。
     pub(crate) fn setAgent(&self, agent: AgentView) {
         let view = {
             let mut st = self.state.lock();
             if st.agent == agent || st.status == TerminalStatus::Ended {
                 return;
             }
+            if st.agent.adapter != agent.adapter {
+                st.work = None;
+                if st.autoTitle {
+                    st.title = defaultTitle(agent.adapter, &self.terminalId);
+                }
+            }
             st.agent = agent;
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
+    /// 记下 CLI Agent 最近的工作目录与分支（由适配器跟踪任务读会话记录后调用）；有变化时广播 `term.state`。
+    pub(crate) fn setWorkDir(&self, work: Option<(String, Option<String>)>) {
+        let view = {
+            let mut st = self.state.lock();
+            if st.work == work || st.status == TerminalStatus::Ended {
+                return;
+            }
+            st.work = work;
             self.viewOf(&st)
         };
         self.broadcastState(view);
@@ -699,21 +730,22 @@ impl TerminalRegistry {
     /// 接管一个已打开的 PTY：登记终端、广播 `term.state`、派生读取任务。须在 tokio 运行时内调用。
     pub fn adopt(&self, spec: TerminalSpec, io: PtyIo) -> Arc<Terminal> {
         let terminalId = spec.terminalId;
-        let title = spec
-            .title
-            .map(|t| t.trim().chars().take(80).collect::<String>())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| format!("{} {}", launchLabel(spec.launch), &terminalId[..4]));
+        let adapter = Adapter::ofLaunch(spec.launch);
+        let given = spec.title.map(|t| t.trim().chars().take(80).collect::<String>()).filter(|t| !t.is_empty());
+        let autoTitle = given.is_none();
+        let title = given.unwrap_or_else(|| defaultTitle(adapter, &terminalId));
         let state = TermState {
             screen: Screen::new(spec.cols, spec.rows),
             seq: 0,
             status: TerminalStatus::Running,
             exitCode: None,
             title,
+            autoTitle,
             lastApplied: None,
             lastHumanInput: None,
             holder: Holder::Human,
-            agent: AgentView::initial(Adapter::ofLaunch(spec.launch)),
+            agent: AgentView::initial(adapter),
+            work: None,
         };
         let term = Arc::new(Terminal {
             terminalId: terminalId.clone(),

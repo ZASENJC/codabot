@@ -30,7 +30,8 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.3、§6.2 |
 | `A-D7` | 回环事件流复用 | 遵循 `crates/codaCore/src/gateway.rs` HTTP/1.1 边界（同 `harnessRemote` 的 `H-D11`），提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`（含空行心跳），承载所有 ACP 会话的流式输出、状态与待决交互 | §4.4、§5.1 |
 | `A-D8` | 前端渲染复用与宿主契约 | 复用既有对话消息流、工具卡片与 `harnessToolMeta.ts` 的 Diff / 终端展示；`HarnessHost` 版本由 `5` 升至 `6`（同步 `crates/codaHarness` 的 `expectedHostVersion = 6`），经新增 `acp` 桥接通信，严守 `@coda/harness` 不导入 `apps/*` | §3.2、§6.3 |
-| `A-D9` | 首期工具边界与隔离 | 首期**完全使用 `agy` 原生工具与本机 Antigravity 权限规则**，不向 `agy` 桥接 Coda 内部 MCP 工具；工作区位于远端 VPS 镜像绑定且存在待审远端改动时，顶栏下方弹出醒目提醒（`agy` 独立执行，不受 Coda `SyncGate` 拦截）；`agy` 回合结束后自动刷新右栏 Git Diff | §5.2、§6.2 |
+| `A-D9` | 首期工具边界与隔离（远程工具包部分由 `A-D11` 取代） | 首期**完全使用 `agy` 原生工具与本机 Antigravity 权限规则**，不向 `agy` 桥接 Coda 内部 MCP 工具；工作区位于远端 VPS 镜像绑定且存在待审远端改动时，顶栏下方弹出醒目提醒（`agy` 独立执行，不受 Coda `SyncGate` 拦截）；`agy` 回合结束后自动刷新右栏 Git Diff | §5.2、§6.2 |
+| `A-D11` | 注入 Harness 远程工具包（2026-12-06 追加，取代 `A-D9` 的「不桥接」） | 设置项 `remoteToolkit`（默认开启）打开时，`session/new` 与 `session/load` 的 ACP 公开字段 `mcpServers` 注入一条 stdio 条目 `coda-remote`：Coda 自身可执行文件的 `--coda-mcp-stdio` 桥，带一枚随会话签发的 `coda_hrt_` 授权令牌（经子进程环境变量交付，不落盘）连回本机 `/mcp`，只开放远程 VPS 工具包（终端、文件、端口、Git、同步）。会话关闭、载入失败、重新载入与断开时吊销令牌；需主人授权的操作只在 Coda Harness 页面弹卡，`agy` 自己的确认不算数；本会话一旦读过远端不可信内容，`agy` 的权限卡标出提示并去掉「总是允许」类选项。其余本机工具仍按 `A-D9` 使用 `agy` 原生能力。设计见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D9`、`T-D10` | §5.2 |
 | `A-D10` | 预览开关与分支节奏 | 遵循立项分支 `plan/harnessAcp` 流程：设计先进 `dev`，实现按 A1 → A2 → A3 分阶段 merge 合入；验收完成前开发模式默认开启，正式构建前端入口隐藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS arm64 与 Windows x64 实机验收通过后移除开关正式开放 | §8 |
 
 ---
@@ -200,10 +201,15 @@ sequenceDiagram
 
 1. **与 `harnessRemote` 镜像信任门（`SyncGate`）协同**：
    - 若当前打开的本地工作区对应一个远端 VPS 镜像绑定且存在未审的远端可执行配置 / Agent 指令文件改动，切换到 `Antigravity` 内核时在会话舞台顶部展示醒目提醒横幅：说明 `agy` 在独立子进程中执行本地命令，不受 Coda `SyncGate` 拦截，建议先审阅待审变更或开启 `--sandbox`。
-2. **文件修改与右栏同步**：
+2. **远程 VPS 工具包注入（`A-D11`）**：
+   - 会话创建与载入时由 `McpInjector`（运行时的远程工具包实现）签发会话级授权并返回一条 `mcpServers` stdio 条目；签发失败或设置关闭时照常建会话，只是不带远程工具。
+   - 授权随会话结束：`session/close`、`session/new` 失败或未返回 `sessionId`、重新载入（旧令牌先吊销）、断开当前 `agy` 进程与 Harness 停服都会吊销；吊销后桥接进程的 `/mcp` 会话立即关闭。
+   - 需主人授权的远程操作经远程事件流推到 Harness 页面的外部授权卡（没有打开中的 Harness 页面时直接拒绝，不挂起）；`agy` 自己的权限确认不能替代。
+   - 本会话经工具包读过远端不可信内容（终端输出、远端文件、提交记录等）后，`agy` 发来的权限请求带 `tainted: true`，页面卡片标出提示，Coda 去掉 `allow_always` 类选项，只能逐次批准。
+3. **文件修改与右栏同步**：
    - 首期 `agy` 独立使用原生文件与终端工具（`A-D9`），不走 Coda 的 `WriteQueue`；每个 `agy` 回合结束（`done` / `cancelled`）触发 Harness 的 `turnSettled` 回调，自动刷新右栏 Git 状态与变更 Diff（已打开文本文件保存时已有 CAS `revision` 校验防止静默覆写）。
-3. **非机密设置落盘**：
-   - `settings.json` 仅保存非机密项：`harness.acp.defaultKernel`（`"codacli" | "agy"`，默认 `"codacli"`）、`harness.acp.agyPath`（默认空字串自动探测）、`harness.acp.sandbox`（默认 `false`）。
+4. **非机密设置落盘**：
+   - `settings.json` 仅保存非机密项：`harness.acp.defaultKernel`（`"codacli" | "agy"`，默认 `"codacli"`）、`harness.acp.agyPath`（默认空字串自动探测）、`harness.acp.sandbox`（默认 `false`）；远程工具包注入开关 `remoteToolkit`（默认 `true`，`A-D11`）与 `agyPath`、`sandbox` 一起由 `AcpHub` 存在 Harness 数据目录的 `acpSettings.json`。
 
 ---
 

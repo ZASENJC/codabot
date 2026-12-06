@@ -1,11 +1,10 @@
-import type { HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { baseName, normalizePath, pathWithin, samePath } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 type Project = { directory: string };
 export type WorktreeRailMark = { label: string; parentName: string; nested: boolean };
 
-// 工作树工程（设计 §3.4）在界面上的归组：左栏把工作树工程排在主工程之后，终端标出所在的工作树工程。
+// 工作树工程（设计 §3.4）在界面上的归组：左栏把工作树工程排在主工程之后（终端所在的工作树见 `terminalTree.ts`）。
 export function useWorktreeGroups() {
   const store = useSyncStore();
   const statusOf = (directory: string) => store.worktreeProjects.value[normalizePath(directory)];
@@ -44,14 +43,5 @@ export function useWorktreeGroups() {
     return out;
   }
 
-  /** 终端所在的工作树工程：tmux 终端按受管会话报的远端当前目录，其余按新建时的起始目录。 */
-  function terminalTree(item: HarnessRemoteTerminal, sessions: readonly HarnessRemoteTmuxSession[]) {
-    const dir = sessions.find(entry => entry.terminalId === item.terminalId)?.cwd ?? item.cwd;
-    if (!dir) return undefined;
-    const status = store.forHost(item.hostId).find(entry => entry.binding.worktreeOf && pathWithin(dir, entry.binding.remotePath));
-    const origin = status?.binding.worktreeOf;
-    return status && origin ? { label: status.remoteHead?.branch ?? origin.name, remotePath: status.binding.remotePath, localDirectory: status.binding.localDirectory } : undefined;
-  }
-
-  return { parentOf, group, railMarks, terminalTree };
+  return { parentOf, group, railMarks };
 }

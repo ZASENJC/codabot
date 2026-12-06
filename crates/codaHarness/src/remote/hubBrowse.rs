@@ -7,7 +7,7 @@ use super::sftp::Governor;
 use super::stageCache;
 use super::syncApi::{
     FileDeleteRequest, FileDeleteResult, FileDownloadRequest, FileListRequest, FileMkdirRequest, FilePreview, FilePreviewRequest, FileSkip, FileStage,
-    FileStageRequest, FileTransferResult, FileUploadRequest, RemoteFileEntry, RemoteFileList, stageBytesMax,
+    FileStageRequest, FileStatRequest, FileStatResult, FileTransferResult, FileUploadRequest, RemoteFileEntry, RemoteFileList, fileStatMax, stageBytesMax,
 };
 use super::{RemoteError, RemoteHub};
 use std::path::PathBuf;
@@ -36,6 +36,17 @@ impl RemoteHub {
         let mut governor = Governor::new(|| self.humanActive(hostId));
         let preview = async { browseOps::previewFile(&link, &homeDir(&link).await?, &request.path, &mut governor).await }.await;
         self.keepLink(hostId, preview).await
+    }
+
+    /// 批量查询路径类型（远程终端里的文件路径链接用），只读、不占传输闸门。
+    pub async fn statFiles(&self, hostId: &str, request: FileStatRequest) -> Result<FileStatResult, RemoteError> {
+        self.hosts.get(hostId).await?;
+        if request.paths.is_empty() || request.paths.len() > fileStatMax {
+            return Err(RemoteError::bad(format!("一次查询 1–{fileStatMax} 个路径")));
+        }
+        let link = self.sftpLink(hostId).await?;
+        let items = browseOps::statPaths(&link, &request.paths).await;
+        Ok(FileStatResult { items: self.keepLink(hostId, items).await? })
     }
 
     pub async fn uploadFiles(&self, hostId: &str, request: FileUploadRequest) -> Result<FileTransferResult, RemoteError> {

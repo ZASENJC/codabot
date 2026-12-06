@@ -1,6 +1,7 @@
 //! Streamable HTTP 入口。状态码、错误帧与 SSE 帧对照旧的 `@coda/mcp`（TypeScript SDK）。
 use super::{
     McpServer,
+    access::Identity,
     handler::{Admission, Handler, supportedVersions},
     session::{self, Session},
 };
@@ -132,9 +133,9 @@ async fn route(
         )
     };
     // 先鉴权再读正文：未授权请求不解析任何内容。
-    let Some(epoch) = server
+    let Some(admit) = server
         .access
-        .authorize(request.headers(), entrance == Entrance::Gateway)
+        .authorizeMcp(request.headers(), entrance == Entrance::Gateway)
     else {
         let mut response =
             routerError(StatusCode::UNAUTHORIZED, -32001, "MCP 未开启或访问凭证无效");
@@ -166,7 +167,10 @@ async fn route(
         .get(&sessionHeader)
         .and_then(|v| v.to_str().ok())
         .filter(|v| !v.is_empty());
-    let existing = sessionId.and_then(|id| server.sessions.lock().get(id).cloned());
+    // 会话与建立它的凭据身份绑定：换了身份的请求当作会话不存在，不能混用升级。
+    let existing = sessionId
+        .and_then(|id| server.sessions.lock().get(id).cloned())
+        .filter(|session| session.grantId.as_deref() == admit.identity.grantId());
     let initialize = sessionId.is_none() && parsed.as_ref().is_some_and(isInitialize);
     if existing.is_none() && !initialize {
         let status = if sessionId.is_some() {
@@ -178,11 +182,11 @@ async fn route(
     }
     let admission = Admission {
         locale: locale.to_owned(),
-        epoch,
+        epoch: admit.epoch,
     };
     let current = existing.zip(sessionId.map(str::to_owned));
     match parts.method {
-        Method::POST => post(server, &parts.headers, parsed, current, admission).await,
+        Method::POST => post(server, &parts.headers, parsed, current, admission, admit.identity).await,
         Method::GET => stream(&parts.headers, current),
         Method::DELETE => close(server, &parts.headers, current),
         _ => {
@@ -284,6 +288,7 @@ async fn post(
     parsed: Option<Value>,
     current: Current,
     admission: Admission,
+    identity: Identity,
 ) -> Response {
     if !accepts(headers, "application/json") || !accepts(headers, "text/event-stream") {
         return rejected(
@@ -361,16 +366,31 @@ async fn post(
                 return invalid();
             }
             let id = Uuid::new_v4().to_string();
-            let handler = Handler {
-                source: server.source.clone(),
-                sessionId: id.clone(),
+            let ct = server.ct.child_token();
+            let (source, grantId) = match &identity {
+                Identity::Global => (server.source.clone(), None),
+                Identity::Grant(grant) => {
+                    // 授权吊销即结束该会话：在途调用中止，远程工具包交还该会话持有的接管。
+                    let (revoked, ended, sessions, key) =
+                        (grant.revoked.clone(), ct.clone(), server.sessions.clone(), id.clone());
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = revoked.cancelled() => {
+                                sessions.lock().remove(&key);
+                                ended.cancel();
+                            }
+                            _ = ended.cancelled() => {}
+                        }
+                    });
+                    (grant.source.clone(), Some(grant.grantId.clone()))
+                }
             };
-            let session = session::open(
-                &server.sessions,
-                id.clone(),
-                handler,
-                server.ct.child_token(),
-            );
+            let handler = Handler {
+                source,
+                sessionId: id.clone(),
+                ended: ct.clone(),
+            };
+            let session = session::open(&server.sessions, id.clone(), handler, ct, grantId);
             (session, id)
         }
     };

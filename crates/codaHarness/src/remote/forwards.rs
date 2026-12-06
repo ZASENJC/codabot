@@ -55,6 +55,10 @@ impl Entry {
     }
 
     /// 连接数变化：合并 200 ms 内的多次变化后广播一次。
+    ///
+    /// 转发停止后不再广播：停止会断开全部连接，计数归零触发的这次延迟广播若照发，
+    /// 会排在 `forward.removed` 之后，让页面把已删除的转发重新加回来（再点关闭只得到「转发不存在」）。
+    /// 广播期间持有 `cancel` 的读借用，[`stop`] 的 `send_replace` 须等它结束，二者不会交错。
     fn connectionsChanged(self: &Arc<Self>) {
         if self.notifyPending.swap(true, Ordering::AcqRel) {
             return;
@@ -63,7 +67,10 @@ impl Entry {
         tokio::spawn(async move {
             tokio::time::sleep(notifyDelay).await;
             entry.notifyPending.store(false, Ordering::Release);
-            entry.streams.broadcast(Event::ForwardState { forward: entry.view() });
+            let stopped = entry.cancel.borrow();
+            if !*stopped {
+                entry.streams.broadcast(Event::ForwardState { forward: entry.view() });
+            }
         });
     }
 }
@@ -167,6 +174,7 @@ impl ForwardRegistry {
     }
 }
 
+/// 先置停止标记再广播移除：此后连接数变化不再广播（见 [`Entry::connectionsChanged`]）。
 fn stop(entry: &Arc<Entry>) {
     entry.cancel.send_replace(true);
     entry.streams.broadcast(Event::ForwardRemoved { forwardId: entry.forwardId.clone(), hostId: entry.hostId.clone() });

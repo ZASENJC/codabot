@@ -1,6 +1,6 @@
 <template>
   <aside class="leftRail" :class="{ isDraggingProject: Boolean(draggingDirectory) }" aria-label="工程与会话导航">
-    <header class="railHeader">
+    <header class="railHeader" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
       <button
         v-if="embedded || !isStandaloneApp"
         type="button"
@@ -56,17 +56,16 @@
       </div>
     </header>
 
+    <!-- 新建对话做成与下方工程行同一网格的行按钮（图标列、文字左缘对齐），不再用整条高亮胶囊抢视线 -->
     <div class="railActionRow">
-      <actionButton
-        variant="ink"
-        size="small"
-        compactTouch
-        class="newChatAction"
+      <button
+        type="button"
+        class="newChatRow"
         :disabled="!currentDirectory || loadingSessions || switchingDirectory"
         @click="emit('newChat')">
-        <icon-message-plus :size="14" aria-hidden="true" />
+        <icon-message-plus :size="15" aria-hidden="true" />
         <span>新建对话</span>
-      </actionButton>
+      </button>
       <button
         v-if="!embedded"
         type="button"
@@ -459,7 +458,7 @@ import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host"
 const {
   isStandaloneApp = false,
   confirmDialog,
-  components: { actionButton, dropdownMenu, dropdownItem, harnessMark },
+  components: { dropdownMenu, dropdownItem, harnessMark },
 } = useHost();
 
 const props = defineProps<{
@@ -1007,13 +1006,14 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
   -webkit-user-select: none;
   user-select: none;
 
+  // 顶栏 44：与中栏、右栏顶栏同高同线（无上内边距）。
   .railHeader {
     display: flex;
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
     height: 44px;
-    padding: var(--uiSpace6) var(--uiSpace8) 0;
+    padding: 0 var(--uiSpace8);
 
     .railBrand {
       position: relative;
@@ -1113,16 +1113,43 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
     }
   }
 
+  // 新建对话行：与工程行同高（30）、同内边距（6）、同图标列，文字左缘对齐工程名；右侧是打开文件夹。
   .railActionRow {
     display: flex;
     align-items: center;
-    gap: var(--uiSpace6);
+    gap: var(--uiSpace4);
     flex-shrink: 0;
-    padding: var(--uiSpace8) var(--uiSpace8) var(--uiSpace4);
+    padding: 0 var(--uiSpace8) var(--uiSpace8);
 
-    .newChatAction {
+    .newChatRow {
+      display: flex;
       flex: 1;
+      align-items: center;
+      gap: var(--uiSpace6);
       min-width: 0;
+      height: 30px;
+      padding: 0 var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      line-height: 18px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      svg {
+        flex-shrink: 0;
+        color: var(--uiTextSecondary);
+      }
+
+      &:hover:not(:disabled) { background: var(--uiFillSubtle); }
+      &:active:not(:disabled) { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
     .openFolderIconBtn {
@@ -1134,16 +1161,17 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       padding: 0;
       border: 0;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-      color: var(--uiTextPrimary);
+      background: transparent;
+      color: var(--uiTextSecondary);
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-      &:hover:not(:disabled) { background: var(--uiFillStrong); }
-      &:active:not(:disabled) { transform: scale(0.95); }
-      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -1154,15 +1182,15 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
     flex-direction: column;
     gap: var(--uiSpace16);
     min-height: 0;
-    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace12);
+    padding: 0 var(--uiSpace8) var(--uiSpace12);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
 
+  // 底部设置：不加分隔线（§5 无分隔细线），与列表之间靠留白区分。
   .railFooter {
     flex-shrink: 0;
-    padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace8);
-    border-top: 1px solid var(--uiBorderSubtle);
+    padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace8);
 
     .railFooterBtn {
       display: flex;

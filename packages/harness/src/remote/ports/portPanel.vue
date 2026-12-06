@@ -125,7 +125,7 @@ import { errorMessage, listListeningPorts } from "../remoteApi";
 import { useRemoteSession } from "../remoteSession";
 import { normalizePath, pathWithin } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
-import { forgetForward, rememberedForwards, sameTarget, type RememberedForward } from "./portMemory";
+import { forgetForward, isLoopback, rememberedForwards, sameTarget, type RememberedForward } from "./portMemory";
 
 const props = defineProps<{ hostId: string }>();
 
@@ -147,9 +147,6 @@ const projectName = computed(() => (project.value ? baseName(project.value) : ""
 // 当前工程在该主机上的远端工作区（同步绑定的远端目录）：在其中启动的服务标为「本工程」并排在前面。
 const projectRemote = computed(() => syncStore.forProject(project.value).find(item => item.binding.hostId === props.hostId)?.binding.remotePath ?? "");
 const forwards = computed(() => session.forwards.value[props.hostId] ?? []);
-
-const loopbackHosts = new Set(["127.0.0.1", "::1", "localhost"]);
-const isLoopback = (host: string) => loopbackHosts.has(host);
 
 // 转发目标是否就是这个监听端口：两边都是回环地址时只比端口。
 function targets(port: HarnessRemoteListeningPort, target: { remoteHost: string; remotePort: number }) {
