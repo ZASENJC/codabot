@@ -386,13 +386,6 @@
         "zod": "^4.6.6",
       },
     },
-    "packages/musicAudio": {
-      "name": "@coda/music-audio",
-      "version": "0.0.0",
-      "dependencies": {
-        "@coda/file": "workspace:*",
-      },
-    },
     "packages/musicServer": {
       "name": "@coda/music-server",
       "version": "0.0.0",
@@ -437,7 +430,6 @@
       "dependencies": {
         "@coda/model-icons": "workspace:*",
         "@coda/music": "workspace:*",
-        "@coda/music-audio": "workspace:*",
         "@tabler/icons-vue": "^3.46.0",
         "vue-draggable-plus": "^0.6.1",
         "x-sender": "^1.4.6",
@@ -946,8 +938,6 @@
     "@coda/model-icons": ["@coda/model-icons@workspace:packages/modelIcons"],
 
     "@coda/music": ["@coda/music@workspace:packages/music"],
-
-    "@coda/music-audio": ["@coda/music-audio@workspace:packages/musicAudio"],
 
     "@coda/music-server": ["@coda/music-server@workspace:packages/musicServer"],
 

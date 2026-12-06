@@ -74,7 +74,7 @@ flowchart TB
 | `.github/workflows/` | 仅 `pr.yml`（校验开向 `main` 的 PR 来自 `dev`） |
 | `build/`、`target/`、`data/`、`.tauriDev/`、`work/` 等 | 产物与本机数据，均被 `.gitignore` 忽略 |
 
-工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`；Cargo workspace 覆盖 `apps/desktop/shell` 与 12 个 crate（含 `crates/codaHarness/agent` 远端助手），排除独立构建的 `packages/musicAudio`。
+工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`；Cargo workspace 覆盖 `apps/desktop/shell` 与 12 个 crate（含 `crates/codaHarness/agent` 远端助手）。
 
 ## 3. 客户端 Rust 宿主
 
@@ -379,7 +379,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | `@coda/identity` | 通用会话、Express Cookie 鉴权、浏览器客户端与 OIDC 客户端工具 | `apps/lite/server`、前端 |
 | `@coda/providers` | 模型协议与媒体兼容层 `src/compat/`；视频渠道登记 `videoChannels/index.ts` 的 `registrations`（flow2api、video-botcf01、video-03 三个渠道） | 各后端、media、musicServer |
 | `@coda/media` | 媒体生成类型、校验、编排、轮询 | 前后端、节点 |
-| `@coda/music` / `@coda/music-server` / `@coda/music-audio` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 / Rust 写的 WASM 音频核心（独立构建） | 前后端 / lite / nodeShared |
+| `@coda/music` / `@coda/music-server` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 | 前后端 / lite |
 | `@coda/ffmpeg`、`@coda/asr` | ffmpeg 命令工厂与浏览器桥；浏览器语音识别 | 节点、工具、后端 |
 | `@coda/i18n`、`@coda/model-icons` | 多语言（词条也内嵌进 Rust）；模型图标组件 | 前端为主 |
 
@@ -412,7 +412,7 @@ flowchart LR
 | 命令 | 作用 |
 | --- | --- |
 | `bun run dev`（= `dev:desktop` = `dev:server`） | Tauri 开发窗口，Rust 宿主 `cargo run` + Vite |
-| `bun run dev:plugins` | 构建 `musicAudio` 与节点、扩展、团队 |
+| `bun run dev:plugins` | 构建节点、扩展与团队 |
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 另出 DMG） |
 | `bun run package` / `package:desktop` | `scripts/release.ts --packageOnly` 生成安装包 |
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
