@@ -1,7 +1,9 @@
 # Coda Bot 分层记忆、周期整理与遗忘系统立项设计
 
-> 状态（2026-12-04）：M0 立项定稿（决策 `M-D1`～`M-D9` 已拍板）；M1–M3 全链路代码已在独立工作树落地并通过全仓 `typecheck`、`frontendApi.json`（326 条路由）校验、Web 构建、`cargo check --workspace`、`cargo clippy` 及本机原生宿主端到端链路实测；连接真实在线网关向量模型与线上大模型长周期睡眠整理效果随日常使用持续观察。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
-> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一立项设计文档。
+> 状态（2026-12-04）：
+> - **M0–M3（已落地）**：M0 立项定稿（决策 `M-D1`～`M-D9`）；M1–M3 全链路代码已在 `dev` 落地并通过全仓 `typecheck`、`frontendApi.json`（326 条路由）校验、Web 构建、`cargo check --workspace`、`cargo clippy` 及本机原生宿主端到端链路实测；连接真实在线网关向量模型与线上大模型长周期睡眠整理效果随日常使用持续观察。现行基线总览见 [`docs/memoryAndContext.md`](./memoryAndContext.md)。
+> - **M4（立项设计草案 · 待实施）**：在保留 M1–M3 双库分层、混合检索、遗忘曲线与每周大模型 `Memory → SKILL.md` 蒸馏的基础上，新增 **「主对话 / 轻量旁路决策模型 / 周期整理大模型」三脑分工** 设计（决策 `M-D10`～`M-D14`，见 §4.4、§6.1 与 §7 `M4a–M4c`）；本阶段尚未进入编码与实测。
+> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、钥匙串凭据隔离与工作区写队列服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，Coda Bot 会话与专属目录规则服从 [`docs/botMode.md`](./botMode.md)，前端视觉与弹窗/表单交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Bot 分层记忆、高低熵评分、旁路轻量决策提取、会话记忆档案、独立临时库遗忘机制与「设置 → 记忆」独立面板** 的唯一立项设计文档。
 
 ---
 
@@ -38,6 +40,11 @@
 | `M-D7` | 无向量模型开箱降级 | 未配置向量模型时，高低熵定级、周期整理、`.memory/MEMORY.md` 同步与月度遗忘**全功能照常运行**，检索自动退回 SQLite FTS5（中文双字滑窗 + `unicode61` BM25）；后续选定向量模型后后台单飞自动补齐全部存量条目与档案分块向量 | §5.1、§5.2 |
 | `M-D8` | 删会话遗产收口（单弹窗） | 删除会话时**严禁双重弹窗**：改造现有删除确认弹窗，在同一弹窗内预览并默认勾选该会话的 **S 级最高熵记忆**（用户明确要求记住 / 手动星标）及沉淀的 `SKILL.md`；确认删除后原子并入全局共享记忆（`~/.coda/shared/.memory/MEMORY.md` + `owner` 作用域）与全局技能目录，其余私有与临时记忆随会话销毁 | §4.3、§6.3 |
 | `M-D9` | 修复自定义向量模型断点 | 在 M1 阶段打通 `BoundModel::embedding` 对本机离线自定义供应商（`custom:<providerId>:<modelId>`）的代理调用，使对话检索、实时入库与周期整理共用同一套安全凭据边界 | §5.1 |
+| `M-D10` | 三脑职责与权限隔离（M4 草案） | 将记忆链路按「频率 × 智力需求」拆为主对话模型（读 + 显式指令同步写）、轻量旁路决策模型 `SidecarExtractor`（后台异步微批，负责噪音过滤、日常隐式入库与重复/改口判定）与周期整理大模型 `MemoryConsolidator`（每周深度归并、重绘 L0/L1 与 `Memory → SKILL.md` 蒸馏）；旁路模型**严禁写 `S` 级、严禁改 `memory.md`、严禁生成 `SKILL.md`** | §2.1、§4.4 |
+| `M-D11` | 显式同步 + 隐式异步双通道与防双写（M4 草案） | 用户明确要求“记住 / 忘掉 / 改称呼”时仍由主对话同步调用 `memory` 工具落盘并即时确认；日常隐式偏好与事实交给旁路模型异步处理。通过切片中标注主模型已写入记录 + Rust 侧 `≥ 0.92` 新颖度拦截双保险杜绝双写重复 | §4.4 |
+| `M-D12` | 防抖微批与会话游标（M4 草案） | 在 `sessionDigests` 新增 `lastExtractedLeafId` 持久化游标；同一会话单飞，按「静默 45s 防抖 / 未提取满 6 轮 / 切会话 / 压缩前」四个时机合并触发，先做本地零 Token 预过滤再调小模型；分支回滚自动回退最近 4 轮，失败退避不阻断前台对话 | §3.3、§4.4 |
+| `M-D13` | 独立日常提取模型与零感知降级（M4 草案） | 新增 `settings.memory.extractorModelId`（独立于 `consolidationModelId`，防止用弱小模型拉低每周 `SKILL.md` 蒸馏质量）；留空时 100% 退回 M1–M3 现行行为；`afterCompaction` 优先复用 `extractorModelId` | §4.4、§6.1 |
+| `M-D14` | 多端与受限连接边界（M4 草案） | 桌面 Bot、Harness、Science 按各自作用域启用旁路提取（Science 严格锁死 `science:workspace` 不串全局）；群聊低频写 `room:*`；同账号接力禁直调本机离线自定义提取模型；Android 独立本机与受限配对设备默认关闭旁路提取 | §4.4 |
 
 ---
 
@@ -47,8 +54,9 @@
 
 ```mermaid
 flowchart TB
-  subgraph turn["日常对话与上下文压缩（快通道）"]
-    chat["Coda 会话轮次 / 第 2 层摘要压缩"]
+  subgraph turn["日常对话与三脑写入通道（快通道）"]
+    chat["主对话模型：常驻便利贴/L0/S级 + 按需 search<br/>仅显式“记住/忘掉/改称呼”同步写"]
+    sidecar["轻量旁路决策模型 SidecarExtractor（M4 · 异步微批）<br/>45s 防抖 / 满 6 轮 / 压缩前 · 筛噪音 · 判重与改口（禁打 S / 禁生 SKILL）"]
     gate["4 档熵定级门禁（S / A / B / 0）+ why 证据提取"]
   end
 
@@ -68,7 +76,9 @@ flowchart TB
     consolidate["专用整理模型<br/>去重消解 · 重绘 L0/L1 · 提炼 SOP · 清理过期"]
   end
 
-  chat --> gate
+  chat -- "显式指令同步写" --> gate
+  chat -. "回合结束异步入队" .-> sidecar
+  sidecar -- "隐式 A/B 级与改口消解" --> gate
   gate -- "S / A 级（高信息增量）" --> mainDb
   gate -- "B 级（短期情境 episode）" --> ephDb
   mainDb <-->|"SHA-256 revision 双向同步"| sessionMd & sharedMd
@@ -139,7 +149,7 @@ consolidatedAt: 2026-12-04T21:30:00.000Z
      - `why text`（S 级用户原话依据或来源说明）
      - `hitCount integer not null default 0`、`lastHitAt text`
    - 新增 `sessionDigests` 表（承载 OpenViking 式跨会话 L0 索引）：
-     - `botFile text primary key`、`botName text not null`、`l0Abstract text not null`、`fileSha256 text not null`、`dirtySince text`、`consolidatedAt text`、`embedding blob`、`embeddingModel text`
+     - `botFile text primary key`、`botName text not null`、`l0Abstract text not null`、`fileSha256 text not null`、`dirtySince text`、`consolidatedAt text`、`embedding blob`、`embeddingModel text`；**M4 新增** `lastExtractedLeafId text`（持久化各会话/工作区旁路提取游标，旧库打开时平滑 `ALTER TABLE` 补列）
 2. **独立临时库 `<data>/memories/ephemeral.db`**（全新独立库）：
    - `ephemeralMemories` 表 + 配套 `ephemeralFts`（`unicode61` 双字滑窗全文索引）：
      - `id text primary key`、`scope text not null`（`owner` 或 `agent:<botFile>`）、`content text not null`、`terms text not null`
@@ -205,6 +215,85 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 
 ---
 
+### 4.4 旁路轻量决策提取器（`SidecarExtractor` · M4 立项设计草案）
+
+为解决「主模型干活时顺手记笔记质量随模型波动、漏记隐式偏好、等到第 2 层压缩才补记又过于滞后」的问题，同时保留 `MemoryConsolidator` 用大模型做周期归纳与 `Memory → SKILL.md` 蒸馏的能力，M4 将日常记忆提取从主对话解耦为**三脑分工架构**（决策 `M-D10`～`M-D14`）。
+
+#### 4.4.1 三脑权限隔离矩阵（防止越权与双写冲突）
+
+| 能力 | 主对话模型 | 轻量旁路决策模型（`SidecarExtractor`） | 周期整理大模型（`MemoryConsolidator`） |
+| --- | --- | --- | --- |
+| 检索 `memory.search` | ✅ 按需调用（保住前缀缓存） | ❌ 不参与前台回答 | ❌ 仅读本会话高熵清单 |
+| 改全局置顶 `memory.md` / 称呼 | ✅ 用户明确要求时同步执行 | ❌ **严禁** | ❌ **严禁** |
+| 写 **S 级（`explicit` 锁定）** | ✅ 需附 `why` 原话依据 | ❌ **严禁直接打 S 级**（Rust 强制降级为 `A`，防小模型误锁死普通话） | ✅ 仅允许保留或显式替换已有 S 级 |
+| 写 **A 级（`durable`）** / **B 级（`ephemeral`）** | ⚠️ 启用旁路后默认不主动写隐式琐事 | ✅ **日常主力写入方** | ✅ 跨周合并更新 / 晋升 `B → A` |
+| 标记失效 `invalidate` | ✅ 用户要求忘掉时 | ✅ 仅可失效本次预检提供的 `id` | ✅ 跨条去重与复杂矛盾消解 |
+| 重写 L0 摘要 & 蒸馏 `SKILL.md` | ❌ | ❌ **严禁** | ✅ **唯一生成方**（单会话上限 5 个） |
+
+#### 4.4.2 触发策略、会话游标与防双写机制
+
+1. **显式同步 + 隐式异步双通道（`M-D11`）**：
+   - 用户当面提出「记住 / 别再犯 / 忘掉 / 改称呼」时，仍由主对话模型**同步调用 `memory` 工具**，落盘后再回复确认，避免异步延迟导致的“记没记住”不确定性；
+   - 日常对话中自然流露的偏好、项目事实、近期背景与改口信息，主模型无需打断回复，回合结束后交给旁路调度器后台异步提取。
+2. **本地零 Token 预过滤 + 防抖微批触发（`M-D12`）**：
+   - 在 `memory.db` 的 `sessionDigests` 表新增 `lastExtractedLeafId` 列记录已提取游标，每次仅读取当前会话分支 `(lastExtractedLeafId, currentLeafId]` 区间内的新增消息；
+   - **本地预过滤**：剥离思维链、图片 base64、长代码块与超长工具原始输出；若整批均为极短纯确认词（如“好/嗯/收到”）且无有效语义变更，直接推进游标不调用模型；
+   - **四个合并触发时机**（同一会话单飞互斥，后到消息并入同一批）：
+     1. 本会话静默满 **45 秒**（防抖，连续多轮聊天只跑一次）；
+     2. 未提取轮次累计满 **6 轮**；
+     3. 用户切换会话或关闭窗口前异步收尾；
+     4. 触发第 2 层上下文压缩前兜底（`afterCompaction` 优先走 `extractorModelId`，未配置则回退主模型）。
+3. **防双写两道锁**：
+   - **切片标记**：若某轮已包含主模型成功执行的 `memory(add/update/invalidate/save/nickname)` 结果，在喂给小模型的对话切片中显式附注 `[该轮已由主模型同步写入记忆：<摘要>]`，要求跳过已覆盖事项；
+   - **Rust 硬去重**：落盘沿用 `memory.db` 向量余弦 `≥ 0.92`（无向量时走 FTS5 高重叠检测）新颖度拦截，防止重复新增。
+4. **分支回滚、并发锁与失败退避**：
+   - 若 `lastExtractedLeafId` 不在当前活动分支祖先链上（如重发旧消息切分支），自动回退以最近 4 轮为提取窗口，不扫描全量历史；
+   - 严格遵守 `MemoryStore` 两段式锁契约（`prepareTurnExtraction` 抓取快照与 `generation` → **释放 SQLite 锁**再发起网络请求 → 重新加锁校验 `generation` 与 `shown` 后 `applyExtraction`），请求期间若用户清库或删会话则安全丢弃写入；
+   - 单次小模型超时上限 **25 秒**，失败或返回非法 JSON 时静默记录诊断信息并进入 3 分钟退避（不阻断前台对话）；连续失败 3 次跳过该批游标防止死循环。
+
+#### 4.4.3 轻量模型输入输出契约与 Rust 五道硬校验
+
+- **输入拼装（总计硬上限 `4000` 字）**：
+  1. **前文锚点（≤ 300 字）**：游标前 1 轮精简上下文，防止“那就按第二种来”这类代词断章取义；
+  2. **本次待提取切片（≤ 2500 字）**：用户原话 + 助手精炼结论 + 主模型同步记忆标记；
+  3. **Rust 预检候选集（≤ 1200 字）**：用本批切片对当前可写作用域检索出的 Top-8 高熵记忆与 Top-4 临时记忆（仅传 `id / scope / tier / content / updatedAt`）。
+- **严格 JSON 输出（`max_output_tokens <= 512`，单批最多 5 条 `operations`）**：
+  - `{"operations": []}`：噪音、寒暄、一次性翻译/润色，直接丢弃；
+  - `{"op": "add", "scope": "owner|self|room", "tier": "durable|ephemeral", "kind": "...", "content": "...", "why": "..."}`：新知入库；
+  - `{"op": "update", "id": "<候选UUID>", "content": "...", "why": "..."}`：**叠加型偏好合并**（如喜欢西瓜 + 喜欢胡萝卜 → 合并保留）或事实修正；
+  - `{"op": "invalidate", "id": "<候选UUID>", "reason": "..."}`（可搭配新 `add`）：**明确反转/冲突**（如喜欢西瓜 → 戒糖不吃西瓜），旧条目标记 `invalidAt` 与 `supersededBy` 永久退出检索但保留审计。
+- **Rust 落盘前五道硬校验**：
+  1. `scope` 必须属于 `packages/bot` 的 `memoryAccess()` 授权可写集合；
+  2. 出现 `tier == "explicit"` 一律强制降级为 `"durable"`（A 级）；
+  3. `update` / `invalidate` 的 `id` 必须严格命中本次 `MemoryExtraction.shown` 白名单，禁止幻觉越权修改；
+  4. 经 `redactSecrets` / 密钥规则检测含凭据或 Token 的条目直接拦截丢弃；
+  5. 落盘后标记 `dirtySince` 供每周大模型整理精修，并异步入队补齐向量。
+
+#### 4.4.4 典型场景端到端流转对照
+
+| 场景 | 用户输入示例 | 主对话行为 | 旁路小模型（`SidecarExtractor`） | 周期整理大模型 / 遗忘曲线 |
+| --- | --- | --- | --- | --- |
+| **一次性噪音 ×3** | “把这段翻译一下” 重复 3 次 | 直接翻译，0 写入 | 判噪音输出 `[]` 并推游标 | 0 变动、0 Token |
+| **叠加型偏好** | 先说“喜欢吃西瓜”，后说“也喜欢胡萝卜” | 不中断回复 | 预检出旧条，判不冲突 → `update` 合并为“喜欢吃西瓜和胡萝卜” | 长期保留 |
+| **偏好反转/冲突** | “我现在戒糖不吃西瓜了” | 不中断回复 | 预检出旧条 → `invalidate` 旧条 + `add` 新条（写 `supersededBy`） | 检索仅出新条，旧条仅留审计 |
+| **显式锁定指令** | “记住，客户端严禁新增 Bun API” | 当场同步调 `memory(add, explicit)` 落盘确认 | 见主模型已写入标记 + 新颖度拦截 → `[]` 不双写 | S 级永不淘汰，删会话默认保留 |
+| **短期阶段背景** | “这两周在准备 Q4 汇报” | 不中断回复 | `add(ephemeral)` 写入 `ephemeral.db` | 30 天未命中衰减清理；命中 ≥ 3 次自动晋升 A 级 |
+| **成熟套路变技能** | 多周沉淀出 4 步发布检查流程 | 正常协助执行 | 零散记为 A 级 `procedure`（不写 SKILL） | 每周大模型归纳生成 `sopReleaseCheck/SKILL.md` |
+
+#### 4.4.5 多端边界与 Token 成本预期（`M-D13`、`M-D14`）
+
+- **多端边界**：
+  - **桌面 Coda Bot / Harness**：按各自授权作用域（`owner` + `agent:*` / `workspace:*`）启用；仅主人在场回合触发，例行任务与转达不写 `owner`。
+  - **桌面 Coda for Science**：仅读写独立库 `<paper>/.coda/science/memories/` 的 `science:workspace`，严禁读写个人全局 `owner`。
+  - **APP 群聊**：低频写入 `room:<groupFile>`，复用群聊专属提示词，不写入 `owner`。
+  - **同账号跨端接力**：在桌面宿主执行；若 `extractorModelId` 指向本机离线自定义供应商，遵循跨端接力安全红线不经接力调用离线模型（自动跳过或改走在线账号模型）。
+  - **Android 独立本机 / 受限配对设备**：默认关闭旁路提取，保留压缩兜底与既有安全边界。
+- **零感知降级与成本量级**：
+  - `settings.memory.extractorModelId` 默认留空；留空时旁路调度器不启动，100% 保持 M1–M3 现行行为；
+  - 启用后，以重度用户日均 50 轮对话估算：经 45s 防抖 / 6 轮微批合并后每日约触发 8 次轻量模型（单次输入 ~1500 Token、输出 ~120 Token，日均 ~1.2 万小模型 Token），若配本机免费 3B~8B 模型或低价云端 flash 模型成本极低，同时主对话全程不破坏 KV Prefix Cache。
+
+---
+
 ## 5. 向量检索全链路打通与无向量降级
 
 ### 5.1 打通自定义向量供应商与多粒度向量化
@@ -234,7 +323,8 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 
 1. **「配置与调度」（`panels/memory/config.vue`）**
    - **长期记忆总开关**：关闭后停用自动注入、对话 `memory` 工具、周期整理与跨会话检索（保留已有磁盘数据不误删）。
-   - **专用记忆整理模型**：下拉选择 `跟随当前会话模型（默认）`、在线账号文本模型或已启用的自定义供应商文本模型。
+   - **日常记忆提取模型（M4 新增，`settings.memory.extractorModelId`）**：下拉选择 `不启用旁路提取（默认，沿用主模型工具 + 压缩提取）`、在线账号轻量文本模型或本机自定义供应商小模型；实时展示旁路提取累计批数、跳过噪音数、新增/更新/作废统计与最近降级/失败原因。
+   - **专用记忆整理模型（`settings.memory.consolidationModelId`）**：下拉选择 `跟随当前会话模型（默认）`、在线账号文本模型或已启用的自定义供应商文本模型（负责每周深度归并、L0/L1 重绘与 `Memory → SKILL.md` 蒸馏，与日常提取模型独立选模）。
    - **专用向量检索模型**：下拉选择 `不启用（仅关键词检索）`、在线账号向量模型或自定义供应商“向量”类型模型；实时展示 `高熵库 X/Y · 临时库 M/N 已生成向量` 与异常诊断提示。
    - **整理与遗忘周期**：
      - 高熵档案整理周期：`每天` / `每 3 天` / `每周（默认）` / `每两周` / `仅手动`，旁附上次整理时间与 **「立即整理」** 按钮（运行中展示进度状态）。
@@ -262,7 +352,7 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 
 | 方法与路径 | 用途 | 权限边界 |
 | --- | --- | --- |
-| `GET /api/settings/memory/status` | 读取记忆配置、可选整理模型与向量模型列表、双库向量统计、上次周期整理状态（兼容原 `/api/settings/personalization/embeddingModels`） | `appRequest`（本机主人与同账号接力；配对受限设备不可调） |
+| `GET /api/settings/memory/status` | 读取记忆配置、可选日常提取模型（M4）/ 整理模型 / 向量模型列表、双库向量统计、上次周期整理状态及 M4 旁路提取统计（向后兼容原字段与 `/api/settings/personalization/embeddingModels`） | `appRequest`（本机主人与同账号接力；配对受限设备不可调） |
 | `GET /api/settings/memory/archive` / `PUT /api/settings/memory/archive` | 按 `kind`（`"bot" \| "workspace" \| "science"`）统一读取或按 `revision` CAS 保存目标 `.memory/MEMORY.md`、高/低熵卡片列表与沉淀技能（兼容原 `/api/bot/memory`） | 本机主人与同账号接力（`directory` 经 `resolveWorkspace` 授权校验） |
 | `POST /api/settings/memory/skillCopy` | 将 Bot 会话或 Harness 工作区沉淀技能复制到全局技能库（拒绝 `kind: "science"` 以保持论文工作区隔离；兼容原 `/api/bot/skill/copyGlobal`） | 本机主人与同账号接力 |
 | `POST /api/settings/memory/consolidate` | 手动触发全局、指定 `botFile`、指定 Harness 工作区或指定 Science 论文工作区的立即整理（单飞互斥） | 本机主人与同账号接力 |
@@ -273,15 +363,18 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
 | `DELETE /api/bot/remove`（扩展参数） | 新增可选 `retainMemoryIds` 与 `retainSkills`，在单次删除事务内完成遗产归并与目录清理 | 本机主人与同账号接力 |
 
 - **对话与对外 MCP 工具对齐（`AGENTS.md`「工具化与 MCP」）**：
-  - 升级内置 `memory` 工具参数（保持向后兼容）：`add` 新增可选 `tier`（`"explicit" | "durable" | "ephemeral"`，缺省按规则归 `durable`）、`kind` 与 `why`；`search` 新增可选 `includeCrossSession`（默认 `true`）与 `includeEphemeral`（默认 `true`）。
+  - 升级内置 `memory` 工具参数（保持向后兼容）：`add` 新增可选 `tier`（`"explicit" | "durable" | "ephemeral"`，缺省按规则归 `durable`）、`kind` 与 `why`；`search` 新增可选 `includeCrossSession`（默认 `true`）与 `includeEphemeral`（默认 `true`）。**M4 增补**：当配置启用 `extractorModelId` 时，动态收紧 `toolDescriptor.json` 对主模型的指引，明确主模型专注按需 `search` 与用户显式“记住 / 忘掉 / 改称呼”同步写入，日常隐式信息交由后台旁路提取，减少对主回复的打断。
   - 在 `packages/bot` 的 `reviewToolCall()` 中保持现有风险边界：`search` / `read` 为只读；写入与整理仅开放给有可写作用域的主人会话，受限配对设备与访客回合严禁读写主人记忆。
 
 ---
 
-## 7. 分阶段实施与验证路线（M1–M3）
+## 7. 分阶段实施与验证路线（M1–M4）
 
 | 阶段 | 范围 | 交付与验收标准 |
 | --- | --- | --- |
-| **M1：存储底座、4 档熵定级与自定义向量打通** | 1. 修复 `BoundModel::embedding` 自定义供应商向量调用；<br/>2. 落地 `memory.db` 扩列（`tier / kind / why / hitCount`、`sessionDigests`）与独立 `ephemeral.db`（含 $R(t)$ 衰减计算、检索命中强化与过期清理）；<br/>3. 升级 `memory` 工具与上下文压缩提取提示词支持 S/A/B/0 四档分流及无向量 FTS5 完整降级 | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；在临时副本验证本机自定义向量模型（如 Ollama / LM Studio）对话检索返回 `retrieval: "hybrid"`，无向量模型时正常分流并按 FTS5 召回 |
-| **M2：`.memory/MEMORY.md` 双向同步与周期整理器** | 1. 实现 `~/.coda/cd-<uuid>/.memory/MEMORY.md` 及 `shared/.memory/MEMORY.md` 的解析、生成、`WriteQueue` CAS 双向同步与内部路径保护；<br/>2. 实现 `MemoryConsolidator` 后台空闲调度、专用整理模型路由、跨会话 L0/L1 向量检索与 `procedure → SKILL.md` 自动沉淀；<br/>3. 实现删会话遗产归并后端（`removePreview` + 扩展 `remove`） | 临时副本实测：修改 `.memory/MEMORY.md` 与库内状态双向一致；手动与到期触发整理可合并同义项、产出符合契约的会话档案与 `SKILL.md`；删会话原子保留勾选的 S 级记忆进入全局共享层 |
-| **M3：「设置 → 记忆」独立菜单与会话详情前端闭环** | 1. 新增设置一级菜单「记忆」（配置调度 + 记忆库总览）并精简「个性化」面板，平滑迁移旧 `settings.personalization` 字段；<br/>2. 在 `botDetailBody.vue` 新增「记忆」Tab（档案查看编辑、星标切换、沉淀技能展示与立即整理）；<br/>3. 落地单弹窗 `botRemoveDialog.vue` 删除确认与遗产勾选；<br/>4. 同步重生成 `frontendApi.json` 并更新 `memoryAndContext.md`、`botMode.md`、`projectMap.md` | 前端类型检查与构建通过；桌面端实机副本走通设置配置、会话详情编辑星标、单弹窗删会话保留记忆及旧配置升级兼容 |
+| **M1：存储底座、4 档熵定级与自定义向量打通**（已落地） | 1. 修复 `BoundModel::embedding` 自定义供应商向量调用；<br/>2. 落地 `memory.db` 扩列（`tier / kind / why / hitCount`、`sessionDigests`）与独立 `ephemeral.db`（含 $R(t)$ 衰减计算、检索命中强化与过期清理）；<br/>3. 升级 `memory` 工具与上下文压缩提取提示词支持 S/A/B/0 四档分流及无向量 FTS5 完整降级 | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；在临时副本验证本机自定义向量模型（如 Ollama / LM Studio）对话检索返回 `retrieval: "hybrid"`，无向量模型时正常分流并按 FTS5 召回 |
+| **M2：`.memory/MEMORY.md` 双向同步与周期整理器**（已落地） | 1. 实现 `~/.coda/cd-<uuid>/.memory/MEMORY.md` 及 `shared/.memory/MEMORY.md` 的解析、生成、`WriteQueue` CAS 双向同步与内部路径保护；<br/>2. 实现 `MemoryConsolidator` 后台空闲调度、专用整理模型路由、跨会话 L0/L1 向量检索与 `procedure → SKILL.md` 自动沉淀；<br/>3. 实现删会话遗产归并后端（`removePreview` + 扩展 `remove`） | 临时副本实测：修改 `.memory/MEMORY.md` 与库内状态双向一致；手动与到期触发整理可合并同义项、产出符合契约的会话档案与 `SKILL.md`；删会话原子保留勾选的 S 级记忆进入全局共享层 |
+| **M3：「设置 → 记忆」独立菜单与会话详情前端闭环**（已落地） | 1. 新增设置一级菜单「记忆」（配置调度 + 记忆库总览）并精简「个性化」面板，平滑迁移旧 `settings.personalization` 字段；<br/>2. 在 `botDetailBody.vue` 新增「记忆」Tab（档案查看编辑、星标切换、沉淀技能展示与立即整理）；<br/>3. 落地单弹窗 `botRemoveDialog.vue` 删除确认与遗产勾选；<br/>4. 同步重生成 `frontendApi.json` 并更新 `memoryAndContext.md`、`botMode.md`、`projectMap.md` | 前端类型检查与构建通过；桌面端实机副本走通设置配置、会话详情编辑星标、单弹窗删会话保留记忆及旧配置升级兼容 |
+| **M4a：日常提取模型配置与压缩提取分流**（待实施） | 1. `crates/codaRuntime/src/memory/mod.rs` 的 `MemoryConfig` 新增 `extractorModel: Option<String>`（`settings.memory.extractorModelId`）；<br/>2. `crates/codaRuntime/src/desktop/memory.rs` 的 `afterCompaction` 优先走 `extractorModelId`（留空回退主会话模型）；<br/>3. `apps/desktop/web/src/components/settings/panels/memory/config.vue` 新增「日常记忆提取模型」下拉项（默认留空，与周期整理模型独立） | `cargo check --workspace --locked`、`cargo clippy` 与 `bun run typecheck` 通过；配置后压缩提取走指定轻量模型，留空 100% 保持原行为 |
+| **M4b：防抖微批旁路调度器 `SidecarExtractor`**（待实施） | 1. `store.rs` 为 `sessionDigests` 平滑补列 `lastExtractedLeafId`；<br/>2. `packages/bot/src/memory.ts` 新增 `buildTurnMemoryExtraction()`（区分叠加合并 vs 反转失效、识别主模型已写标记、禁打 `explicit`）；<br/>3. `extraction.rs` 新增 `prepareTurnExtraction()` 与强制降级 `explicit → durable` 校验；<br/>4. `desktop/memory.rs` 与回合收尾钩子接入 45s 防抖 / 6 轮微批 / 切会话单飞调度与 25s 超时退避 | 手工实测：① 连续 3 次“把这段翻译一下”后双库 `+0` 条；② “喜欢西瓜 → 也喜欢胡萝卜 → 戒糖不吃西瓜”完成合并与软失效且检索不命中旧条；③ 显式“记住…”同步写 S 级后旁路不双写；④ 旁路强输出 `explicit` 被 Rust 降级为 `A`；⑤ Science 会话绝不写入 `owner` |
+| **M4c：主工具提示词瘦身与可观测状态**（待实施） | 1. `toolDescriptor.json` / `tool.rs` 在启用 `extractorModelId` 时动态收紧主模型日常隐式写入指引；<br/>2. `GET /api/settings/memory/status` 与设置页展示旁路提取统计与最近降级原因；<br/>3. 同步更新 `docs/memoryAndContext.md` 落地状态表 | 实测：启用旁路后主模型普通闲聊不再中途打断调 `memory.add`，触发「立即整理」仍使用 `consolidationModelId` 正常蒸馏 `SKILL.md`，清空 `extractorModelId` 或模型断网时主对话零卡顿无缝降级 |
