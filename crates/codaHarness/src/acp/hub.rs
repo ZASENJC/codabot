@@ -412,12 +412,13 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置（`agyPath` / `sandbox`），配置变更时重启托管进程。
+    /// 更新非机密配置：`agyPath` / `sandbox` 变更时重启托管进程；`remoteToolkit` 只影响之后新建或载入的会话，
+    /// 已打开的会话与它们的注入授权保持不变（不断开 agy）。
     pub async fn updateSettings(
         self: &Arc<Self>,
         patch: AcpSettingsUpdateRequest,
     ) -> Result<AcpStatusResponse, AcpError> {
-        let changed = {
+        let restart = {
             let mut cur = self.settings.lock();
             let before = cur.clone();
             if let Some(path) = patch.agyPath {
@@ -432,13 +433,11 @@ impl AcpHub {
             if *cur != before {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
-                true
-            } else {
-                false
             }
+            cur.agyPath != before.agyPath || cur.sandbox != before.sandbox
         };
 
-        if changed {
+        if restart {
             self.disconnectCurrent().await;
             self.meta.lock().probe = None;
             self.meta.lock().lastError = None;
@@ -457,16 +456,21 @@ impl AcpHub {
             conn.shutdown();
         }
         self.cancelAllPending();
-        let grants: Vec<String> = {
+        {
             let mut sessions = self.sessions.lock();
             for state in sessions.values_mut() {
                 state.running = false;
                 state.activePrompts = 0;
                 state.replaying = false;
             }
-            sessions.values_mut().filter_map(|s| s.toolkitGrant.take()).collect()
-        };
-        // agy 已断开：它拉起的 stdio 桥随之结束，注入的授权一并吊销。
+        }
+        self.revokeAllGrants();
+    }
+
+    /// agy 已断开（主动断开或进程意外退出）：它拉起的 stdio 桥随之结束，各会话注入的授权一并吊销，
+    /// 取消在途调用、撤下待批卡片并交还接管。
+    fn revokeAllGrants(&self) {
+        let grants: Vec<String> = self.sessions.lock().values_mut().filter_map(|s| s.toolkitGrant.take()).collect();
         for grant in grants {
             self.revokeGrant(Some(grant));
         }
@@ -1317,6 +1321,11 @@ impl AcpHub {
                             }
                             ids
                         };
+                        // 只在这条连接仍是当前连接（或已无连接）时吊销：改设置重启后旧连接迟到的关闭不能动新会话的授权。
+                        let current = hub.conn.lock().await.as_ref().is_none_or(|c| Arc::ptr_eq(c, &conn));
+                        if current {
+                            hub.revokeAllGrants();
+                        }
                         for sid in runningIds {
                             hub.broadcast(AcpStreamEvent::TurnError {
                                 sessionId: sid.clone(),
