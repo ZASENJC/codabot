@@ -1,8 +1,9 @@
 <template>
   <div v-if="hasAny" class="syncAlerts">
-    <!-- 正在看的终端不在左侧工程同步的工作树里：说清两边各在哪，给出跟过去的办法（不自动改文件） -->
+    <!-- 正在看的终端不在当前工程同步的工作树里：说清两边各在哪，给出跟过去的办法（不自动改文件）。
+         「左侧」在左栏收起或中右栏互换时找不到，一律写工程名 -->
     <div v-if="away" class="alertCard info" role="status">
-      <p class="alertText">当前终端在 {{ away.label }}，左侧工程 {{ projectName }} 同步的是 {{ syncedName }}</p>
+      <p class="alertText">这个终端在 {{ away.label }}<template v-if="away.own">（工程 {{ baseName(away.own.binding.localDirectory) }}）</template>，当前工程 {{ projectName }} 同步的是 {{ syncedName }}</p>
       <p v-if="!away.own" class="alertMeta">
         <template v-if="!away.worktree.main">「开成新工程」在本机另建同一分支的文件夹，与 {{ projectName }} 互不影响；</template>「让 {{ projectName }} 改为同步它」会换掉 {{ projectName }} 的本机文件。
       </p>
@@ -77,7 +78,7 @@
 
     <div v-if="newWorktrees.length" class="alertCard info" role="status">
       <p class="alertText">远端新建了工作树 {{ newWorktrees.map(worktreeName).join("、") }}</p>
-      <p class="alertMeta">可以开成左侧的新工程（本机建同一分支的文件夹，各自同步与会话），或让左侧工程 {{ projectName }} 改为同步它。</p>
+      <p class="alertMeta">可以开成新工程（本机建同一分支的文件夹，各自同步与会话），或让当前工程 {{ projectName }} 改为同步它。</p>
       <div class="alertActions">
         <template v-if="newWorktrees.length === 1">
           <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">开成新工程…</button>
@@ -150,7 +151,7 @@ const excludeRule = ref("");
 // 已在别的工程中打开的工作树不再提示
 const newWorktrees = computed(() => props.status.worktrees.filter(item => item.isNew && !item.prunable && !store.boundAt(props.status.binding.hostId, item.path)));
 
-// 左侧工程的名字：本机一侧就是工程本身（或其子目录）时用工程目录名，否则用本机文件夹名。
+// 当前工程的名字：本机一侧就是工程本身（或其子目录）时用工程目录名，否则用本机文件夹名。
 const projectName = computed(() => {
   const workspace = store.workspaceDirectory.value;
   return baseName(workspace && pathWithin(props.status.binding.localDirectory, workspace) ? workspace : props.status.binding.localDirectory);

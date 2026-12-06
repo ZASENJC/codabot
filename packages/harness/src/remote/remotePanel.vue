@@ -160,7 +160,7 @@
               aria-selected="false"
               :title="sessionTitle(item)"
               :disabled="opening"
-              @click="opener.attach(item.name)">
+              @click="attachSession(item.name)">
               <span class="tabDot" data-status="background" aria-hidden="true" />
               <span class="tabTitle">{{ sessionLabel(item) }}</span>
               <span class="tabState">{{ item.local ? "后台" : "其他电脑" }}</span>
@@ -421,9 +421,20 @@ async function onHostDeleted() {
   await session.refresh();
 }
 
+// 用户自己选过标签（点标签、接入后台会话、新建终端）之后，不再按工程自动换标签（见 alignToProject）。
+const autoAlignWindow = 20_000;
+let pickedByUser = false;
+let autoAlignUntil = performance.now() + autoAlignWindow;
+
 function startNew(launch: HarnessRemoteLaunch) {
   menuOpen.value = false;
+  pickedByUser = true;
   opener.openNew(launch);
+}
+
+function attachSession(name: string) {
+  pickedByUser = true;
+  void opener.attach(name);
 }
 
 // 已打开的终端按拖动排过的顺序显示（没排过的按打开先后）。
@@ -511,7 +522,7 @@ const emptyTerminalText = computed(() => {
   return backgroundSessions.value.length ? "点击上方的后台会话接入，或新建终端" : "该主机还没有终端";
 });
 
-// 终端实际所在的远端工作树（设计 §3.4）：各终端可能各在一个工作树里，标签上标出分支，点标签时左侧工程跟过去。
+// 终端实际所在的远端工作树（设计 §3.4）：各终端可能各在一个工作树里，标签上标出分支，点标签时当前工程跟过去。
 const trees = useTerminalTrees();
 watch(managedSessions, sessions => setManagedSessions(hostId.value, sessions), { immediate: true });
 // 当前工程在这台主机上同步的绑定（同步状态条显示的那一个）
@@ -543,15 +554,16 @@ function tabTitle(item: HarnessRemoteTerminal) {
   const synced = syncedStatus.value;
   if (synced && tree.worktree && !trees.inSynced(tree, synced)) {
     const own = trees.projectOf(hostId.value, tree.worktree, synced);
-    lines.push(own ? `点击切到它的工程 ${baseName(own.binding.localDirectory)}` : `不是左侧工程 ${baseName(synced.binding.localDirectory)} 同步的工作树`);
+    lines.push(own ? `点击切到它的工程 ${baseName(own.binding.localDirectory)}` : `不是当前工程 ${baseName(synced.binding.localDirectory)} 同步的工作树`);
   }
   return lines.join("\n");
 }
 
-// 点标签：切到该终端；它所在的工作树已开成工程、而左侧不是那个工程时，左侧工程跟过去（只切换工程，不改任何文件）。
+// 点标签：切到该终端；它所在的工作树已开成工程、而当前不是那个工程时，工程跟过去（只切换工程，不改任何文件）。
 // 还没开成工程的不自动做什么，由同步状态条提示「开成工程」或「改为同步它」。拖动排序结束时的那次点击不算。
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
+  pickedByUser = true;
   session.activeTerminalId.value = item.terminalId;
   const tree = terminalTrees.value[item.terminalId];
   const synced = syncedStatus.value;
@@ -560,7 +572,7 @@ async function onTabClick(item: HarnessRemoteTerminal) {
   if (own && !samePath(own.binding.localDirectory, syncStore.workspaceDirectory.value)) await syncStore.hooks.openWorkspace?.(own.binding.localDirectory);
 }
 
-// 正在看的标签被横条遮住时（如随左侧工程自动换过去）只横向滚动横条本身，露出即可；已完整可见时不滚，免得收起刚打开的浮层。
+// 正在看的标签被横条遮住时（如随工程自动换过去）只横向滚动横条本身，露出即可；已完整可见时不滚，免得收起刚打开的浮层。
 watch(
   () => session.activeTerminalId.value,
   id => {
@@ -576,22 +588,36 @@ watch(
   },
 );
 
-// 反方向：左侧换了工程而正在看的终端不在它同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
-watch(
-  () => syncStore.workspaceDirectory.value,
-  () => {
-    const synced = syncedStatus.value;
-    if (!synced) return;
-    const inside = (item: HarnessRemoteTerminal) => {
-      const tree = terminalTrees.value[item.terminalId];
-      return Boolean(tree && trees.inSynced(tree, synced));
-    };
-    const active = session.activeTerminal.value;
-    if (active && active.hostId === hostId.value && inside(active)) return;
-    const next = orderedTerminals.value.find(item => item.openedBy !== "harness" && inside(item));
-    if (next) session.activeTerminalId.value = next.terminalId;
-  },
-);
+// 反方向：正在看的终端不在当前工程同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
+function alignToProject() {
+  const synced = syncedStatus.value;
+  if (!synced) return;
+  const inside = (item: HarnessRemoteTerminal) => {
+    const tree = terminalTrees.value[item.terminalId];
+    return Boolean(tree && trees.inSynced(tree, synced));
+  };
+  const active = session.activeTerminal.value;
+  if (active && active.hostId === hostId.value && inside(active)) return;
+  const next = orderedTerminals.value.find(item => item.openedBy !== "harness" && inside(item));
+  if (next) session.activeTerminalId.value = next.terminalId;
+}
+
+// 换工程时对齐一次。
+watch(() => syncStore.workspaceDirectory.value, alignToProject);
+
+// 刚打开（含重启后重新接入）或换主机后的一小段时间里，标签是自动选的、各终端的目录也陆续才读到（Agent 一轮结束才报目录）：
+// 用户还没自己选过标签时，目录一读到就再对齐一次；选过之后不再替用户换。
+watch(hostId, () => {
+  pickedByUser = false;
+  autoAlignUntil = performance.now() + autoAlignWindow;
+});
+const treeKey = computed(() => [
+  syncedStatus.value?.binding.bindingId ?? "",
+  ...session.hostTerminals.value.map(item => `${item.terminalId}:${terminalTrees.value[item.terminalId]?.worktree?.path ?? ""}`),
+].join("|"));
+watch(treeKey, () => {
+  if (!pickedByUser && performance.now() < autoAlignUntil) alignToProject();
+}, { immediate: true });
 
 // 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
 watch(
@@ -1112,7 +1138,7 @@ onBeforeUnmount(() => {
         color: var(--uiBrandText);
       }
 
-      // 所在工作树的分支：在左侧工程同步的工作树里的用次要字色，在别处的（away）再淡一级
+      // 所在工作树的分支：在当前工程同步的工作树里的用次要字色，在别处的（away）再淡一级
       &.tree {
         display: inline-flex;
         align-items: center;
