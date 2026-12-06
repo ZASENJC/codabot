@@ -120,7 +120,7 @@
 ### 5.1 令牌与存储
 
 - 令牌 `coda_hrt_<32 字节随机，base64url>`，只在签发时出现一次（ACP 授权直接经子进程环境变量交给 `agy` 拉起的 stdio 桥，不展示）。
-- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（临时文件 + 改名原子写，`0600`），上限 32 条：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
+- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（临时文件 + 改名原子写；unix `0600`，Windows 为只允许当前用户与 SYSTEM 的受保护 DACL，不继承安装目录的 `Users` 读取权限），上限 32 条：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
 - 吊销即删除记录并取消该授权的在途调用与 MCP 会话。
 
 ### 5.2 工具子集
@@ -138,7 +138,7 @@
 
 ### 5.3 接入 `/mcp`
 
-- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio` 桥，不新增协议入口。网关端口每次启动都会变，所以工具包在端口确定时写 `<data>/harness/toolkitRuntime.json`（`0600`，只含进程号与当前 `/mcp` 地址、**不含令牌**，停服时删除）；对外接入片段用 `--coda-mcp-stdio --runtime <该文件> --token-env CODA_HARNESS_REMOTE_TOKEN`，桥从文件取地址、从环境变量取令牌，Coda 重启后无需改配置。ACP 注入直接用 `--url` 形式（会话内端口不变）。
+- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio` 桥，不新增协议入口。网关端口每次启动都会变，所以工具包在端口确定时写 `<data>/harness/toolkitRuntime.json`（权限同 `toolkitGrants.json`，只含进程号与当前 `/mcp` 地址、**不含令牌**，停服时删除）；对外接入片段用 `--coda-mcp-stdio --runtime <该文件> --token-env CODA_HARNESS_REMOTE_TOKEN`，桥从文件取地址、从环境变量取令牌，Coda 重启后无需改配置。ACP 注入直接用 `--url` 形式（会话内端口不变）。
 - `mcpServer::access` 另认授权令牌：**不依赖全局 MCP 开关**（Harness 模块启用即可），仍要求 `Host` 为回环；`/mcp` 已在 `relayLocalOnly` 与 `pairedLocalOnly` 中，接力与配对设备不可达。
 - MCP 会话与建立它的凭据身份绑定（全局令牌 / 某个授权），之后每个请求必须是同一身份，不能混用升级。
 - 授权会话的 `tools/list` 只列子集内的 `vps*` 工具，`initialize` 的 `instructions` 给工具包说明（即插件提示词）；全局令牌会话的列举不变（不含 `vps*`）。
