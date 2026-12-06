@@ -59,7 +59,7 @@ export type workbenchFileName = typeof workbenchFileNames[number];
 export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
 
 // harnessHostVersion 是 Coda Harness 宿主注入接口（packages/harness/src/host.ts 的 HarnessHost）的版本，接口变化时加一。
-export const harnessHostVersion = 3;
+export const harnessHostVersion = 6;
 export const harnessFileNames = ["harness.js", "harness.css"] as const;
 export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };
@@ -222,4 +222,25 @@ export type DailyUsage = {
   date: string;
   vendors: { vendor: string; tokens: number; usd: number; models: DailyUsageModel[] }[];
   totals: { requests: number; tokens: number; usd: number; unpricedTokens: number };
+};
+
+// GET /api/usage/activity[?days=N]：近一年（默认 53 周，起始日为周日）经本机发起的每日文本模型 Token 活跃度汇总。
+export type UsageActivityDay = {
+  date: string;
+  tokens: number;
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  usd: number;
+  unpricedTokens: number;
+};
+export type UsageActivity = {
+  startDate: string;
+  endDate: string;
+  totalTokens: number;
+  totalRequests: number;
+  activeDays: number;
+  days: UsageActivityDay[];
 };

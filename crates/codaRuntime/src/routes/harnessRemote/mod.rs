@@ -28,7 +28,9 @@ use coda_harness::remote::{
         FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
-        SyncResolvePauseRequest, SyncRestoreRequest,
+        SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
+        SyncWorktreeSwitchRequest, SyncWorktreeProjectRequest, SyncWorktreeProjectSource,
+        SyncArchiveRequest,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -60,11 +62,13 @@ pub(super) enum Op {
     TerminalInput,
     TerminalResize,
     HostProbe,
+    SessionKill,
     Footprint,
     FootprintClear,
     Helper,
     HelperSet,
     Forwards,
+    Ports,
     ForwardOpen,
     ForwardClose,
     TerminalHistory,
@@ -99,6 +103,11 @@ pub(super) enum Op {
     BindingPending,
     BindingDiff,
     BindingHistoryPull,
+    BindingWorktrees,
+    BindingSwitchWorktree,
+    BindingDismissWorktrees,
+    BindingWorktreeProject,
+    BindingArchive,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -140,11 +149,13 @@ impl Op {
             ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
+            ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
             ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
             ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
             ("GET", ["hosts", id, "forwards"]) if validId(id) => Self::Forwards,
+            ("GET", ["hosts", id, "ports"]) if validId(id) => Self::Ports,
             ("POST", ["hosts", id, "forwards"]) if validId(id) => Self::ForwardOpen,
             ("DELETE", ["forwards", id]) if validId(id) => Self::ForwardClose,
             ("POST", ["hosts", id, "files", action]) if validId(id) => Self::fileOp(action)?,
@@ -194,6 +205,7 @@ impl Op {
             "conflicts" => Self::BindingConflicts,
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
+            "worktrees" => Self::BindingWorktrees,
             _ => return None,
         })
     }
@@ -210,6 +222,10 @@ impl Op {
             "restore" => Self::BindingRestore,
             "diff" => Self::BindingDiff,
             "historypull" => Self::BindingHistoryPull,
+            "switchworktree" => Self::BindingSwitchWorktree,
+            "dismissworktrees" => Self::BindingDismissWorktrees,
+            "worktreeproject" => Self::BindingWorktreeProject,
+            "archive" => Self::BindingArchive,
             _ => return None,
         })
     }
@@ -422,6 +438,10 @@ pub(super) async fn handle(
             data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::SessionKill => {
+            hub.killSession(&idAt(parts, 1)?, &idAt(parts, 3)?).await.map_err(remoteFail)?;
+            ok()
+        }
         Op::Footprint => data(&hub.footprint(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::FootprintClear => {
             let killSessions = queryParam(parts, "sessions") == Some("kill");
@@ -440,6 +460,7 @@ pub(super) async fn handle(
             data(&status)
         }
         Op::Forwards => data(&hub.listForwards(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::Ports => data(&hub.listeningPorts(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::ForwardOpen => {
             let request: ForwardRequest = required(op, parts, body).await?;
             let hostId = idAt(parts, 1)?;
@@ -606,6 +627,23 @@ async fn handleBinding(
         Op::BindingHistoryPull => {
             let request: SyncHistoryRequest = required(op, parts, body).await?;
             data(&hub.historyPull(id, request).await.map_err(fail)?)
+        }
+        Op::BindingWorktrees => data(&hub.listWorktrees(id).await.map_err(fail)?),
+        Op::BindingSwitchWorktree => {
+            let request: SyncWorktreeSwitchRequest = required(op, parts, body).await?;
+            data(&hub.switchWorktree(id, request).await.map_err(fail)?)
+        }
+        Op::BindingDismissWorktrees => {
+            let request: SyncWorktreeDismissRequest = required(op, parts, body).await?;
+            data(&hub.dismissWorktrees(id, request).await.map_err(fail)?)
+        }
+        Op::BindingWorktreeProject => {
+            let request: SyncWorktreeProjectRequest = required(op, parts, body).await?;
+            data(&hub.openWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
+        }
+        Op::BindingArchive => {
+            let request: SyncArchiveRequest = required(op, parts, body).await?;
+            data(&hub.archiveWorktreeProject(id, request).await.map_err(fail)?)
         }
         _ => Err(invalidBody()),
     }

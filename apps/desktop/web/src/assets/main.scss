@@ -142,7 +142,7 @@ html {
       }
     }
 
-    .agentConversation .messageInput:not(.mobileChat):not(.voiceActive) {
+    .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface) {
       background: var(--uiMaterialGlass);
       box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -152,6 +152,19 @@ html {
         background: var(--uiGlassMenu);
         box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
+    }
+
+    .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell {
+      background: var(--uiMaterialGlass);
+      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+    }
+
+    .agentConversation .messageInput.harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
+    .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .botCard:where(:not(.add):not(.open)) .surface {
@@ -255,8 +268,10 @@ html {
         }
       }
 
-      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive),
-      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):focus-within {
+      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface),
+      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface):focus-within,
+      .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell,
+      .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
         background: var(--uiFillDefault);
         box-shadow: none;
         -webkit-backdrop-filter: none;
@@ -296,6 +311,7 @@ html {
     .taskLogPanel,
     .floatButton,
     .agentConversation .messageInput,
+    .agentConversation .messageInput > .harnessCardShell,
     .botCard .surface,
     .popoverSurface,
     .dropdownMenuSurface,
@@ -310,6 +326,11 @@ html {
     .el-message-box {
       -webkit-backdrop-filter: none !important;
       backdrop-filter: none !important;
+    }
+
+    .agentConversation .messageInput .harnessGlowField,
+    .agentConversation .messageInput .harnessGlowField * {
+      animation-play-state: paused !important;
     }
   }
 

@@ -1,4 +1,4 @@
-//! N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量共 10 条原生路由。
+//! N4-E1：文本生成、模型目录、媒体生成与任务管理、每日与年度用量共 11 条原生路由。
 //!
 //! 路由清单：
 //! - `POST /api/ai/generate`
@@ -11,6 +11,7 @@
 //! - `POST /api/ai/media/tasks/recover`
 //! - `POST /api/ai/media/tasks/cancel`
 //! - `GET /api/usage/daily`
+//! - `GET /api/usage/activity`
 #![allow(non_snake_case, non_upper_case_globals)]
 mod generate;
 mod mediaRoutes;
@@ -34,6 +35,7 @@ pub(super) enum Op {
     TasksRecover,
     TasksCancel,
     UsageDaily,
+    UsageActivity,
 }
 
 impl Op {
@@ -52,6 +54,7 @@ impl Op {
             "/api/ai/media/tasks/recover" if post => Self::TasksRecover,
             "/api/ai/media/tasks/cancel" if post => Self::TasksCancel,
             "/api/usage/daily" if get => Self::UsageDaily,
+            "/api/usage/activity" if get => Self::UsageActivity,
             _ => return None,
         })
     }
@@ -80,6 +83,9 @@ pub(super) async fn handle(
         Op::TasksRecover => mediaRoutes::handleTasksRecover(control, caller, &input).await,
         Op::TasksCancel => mediaRoutes::handleTasksCancel(control, caller, &input).await,
         Op::UsageDaily => usage::handleDaily(control, caller, &input)
+            .await
+            .map(|(data, _)| Out::Data(data)),
+        Op::UsageActivity => usage::handleActivity(control, caller, &input)
             .await
             .map(|(data, _)| Out::Data(data)),
     }

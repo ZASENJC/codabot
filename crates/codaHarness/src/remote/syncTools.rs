@@ -2,6 +2,7 @@
 //! 这里只做与 `RemoteHub` 交互的取数、拼卡与批准；弹卡、拒绝措辞和工具注册在 `coda-runtime` 一侧。
 //! 文件名来自远端，是攻击者可控文字：展示前统一去掉控制字符并截断。
 
+use super::sync::lifecycle::relativeDirectory;
 use super::syncApi::*;
 use super::{RemoteError, RemoteHub};
 use serde::Serialize;
@@ -356,13 +357,20 @@ impl RemoteHub {
         !self.syncReviewsFor(directory).is_empty()
     }
 
-    /// 为目录所属绑定的全部待审项拼信任门授权卡；没有待审项返回 `None`。
+    /// 为目录对应绑定（见 `reviewBindingFor`）的全部待审项拼信任门授权卡；没有待审项返回 `None`。
     pub async fn gateCard(&self, directory: &str) -> Option<GateCard> {
-        let items = self.syncReviewsFor(directory);
-        let bindingId = self.bindingIdFor(directory)?;
+        let rt = self.reviewBindingFor(directory)?;
+        let items = rt.reviews.lock().clone();
         if items.is_empty() {
             return None;
         }
+        let bindingId = rt.id.clone();
+        let root = rt.binding.lock().localDirectory.clone();
+        // 同步落在工作目录的子目录时标出是哪个子目录，卡片里的文件路径相对该子目录
+        let scope = match relativeDirectory(directory, &root) {
+            Some(rel) if !rel.is_empty() => format!("（子目录 {}/）", plainName(&rel)),
+            _ => String::new(),
+        };
         let mut blocks = Vec::new();
         for item in items.iter().take(cardItems) {
             blocks.push(self.gateBlock(&bindingId, item).await);
@@ -370,7 +378,7 @@ impl RemoteHub {
         let more = items.len().saturating_sub(cardItems);
         let more = if more > 0 { format!("\n…另有 {more} 项待确认，未展开") } else { String::new() };
         let text = format!(
-            "远端同步到本机的改动里有可执行配置或 Agent 指令文件，尚未经你确认。本地 Harness 即将在本机执行命令（构建、安装或运行脚本），这些命令可能执行远端写入的内容。\n待确认的改动（{} 项）：\n{}{more}\n确认后这些改动将标为已审，继续执行命令。允许吗？",
+            "远端同步到本机{scope}的改动里有可执行配置或 Agent 指令文件，尚未经你确认。本地 Harness 即将在本机执行命令（构建、安装或运行脚本），这些命令可能执行远端写入的内容。\n待确认的改动（{} 项）：\n{}{more}\n确认后这些改动将标为已审，继续执行命令。允许吗？",
             items.len(),
             blocks.join("\n")
         );

@@ -78,10 +78,11 @@ impl Rules {
         self.info = Some(fromText(text));
     }
 
-    /// 安全硬排除（设计 §6.8）：任意层级的 `.git`，根下的 `.coda`、`.coda.json`、`.memory`（可单独开启）。
+    /// 安全硬排除（设计 §6.8）：任意层级的 `.git`，根下的 `.coda`、`.coda.json`、`.agent`（Coda 的会话与附件，本机专属）、
+    /// `.memory`（可单独开启）。
     pub fn hard(&self, rel: &str) -> bool {
         let first = rel.split('/').next().unwrap_or("");
-        if matches!(first, ".coda" | ".coda.json") || (first == ".memory" && !self.spec.syncMemory) {
+        if matches!(first, ".coda" | ".coda.json" | ".agent") || (first == ".memory" && !self.spec.syncMemory) {
             return true;
         }
         rel.split('/').any(|part| part == ".git" || part.starts_with(tempPrefix))

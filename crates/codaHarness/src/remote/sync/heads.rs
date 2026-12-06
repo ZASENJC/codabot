@@ -3,7 +3,7 @@
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
 use super::gitLocal;
-use super::remoteScan::{remoteHead, runSh};
+use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::super::remoteShell::shellQuote;
 use std::sync::Arc;
@@ -63,7 +63,12 @@ pub(crate) async fn checkHeads(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: 
     }
     let binding = rt.binding();
     let root = rt.root();
-    let remote = remoteHead(hub, hostId, &binding.remotePath).await;
+    // 同一条 exec 顺带列出仓库的工作树（新工作树提示、切换列表）
+    let probe = super::worktree::probe(hub, hostId, &binding.remotePath).await;
+    let remote = probe.as_ref().and_then(|p| p.head.clone());
+    if let Some(p) = probe {
+        super::worktree::note(rt, Some(p.real), p.worktrees);
+    }
     let localRoot = root.clone();
     let local = tokio::task::spawn_blocking(move || gitLocal::localHead(&localRoot)).await.unwrap_or(None);
     let (prevR, prevL) = {

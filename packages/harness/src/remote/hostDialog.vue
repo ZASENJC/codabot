@@ -60,10 +60,14 @@
         <span v-if="clearSecret" class="fieldHint">保存后将删除钥匙串中已保存的凭据。</span>
         <span v-else class="fieldHint">只写不读：凭据保存到系统钥匙串，不会回显。</span>
       </div>
-      <label class="fieldRow">
+      <div class="fieldRow">
         <span class="fieldLabel">默认远端目录（可选）</span>
-        <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
-      </label>
+        <div class="dirRow">
+          <input v-model.trim="form.defaultRemoteDir" class="fieldInput" autocomplete="off" spellcheck="false" aria-label="默认远端目录" />
+          <actionButton v-if="host && hostConnected" variant="secondary" size="small" @click="pickerOpen = true">浏览…</actionButton>
+        </div>
+        <dirTreePicker v-if="host" v-model="pickerOpen" :title="`选择远端目录（${host.alias}）`" :source="remoteDirSource(host.hostId)" :initialPath="form.defaultRemoteDir" @pick="form.defaultRemoteDir = $event" />
+      </div>
       <div class="fieldRow">
         <span class="fieldLabel">跳板机（可选，最多 4 跳）</span>
         <selectBox v-model="form.jumpHostId" size="small" ariaLabel="跳板机">
@@ -119,6 +123,8 @@ import { computed, reactive, ref, watch } from "vue";
 import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
+import dirTreePicker from "./files/dirTreePicker.vue";
+import { remoteDirSource } from "./files/dirSources";
 import { jumpCandidatesOf, jumpChainOf } from "./jumpPath";
 import { useRemoteSession } from "./remoteSession";
 
@@ -128,6 +134,9 @@ const session = useRemoteSession();
 
 const props = defineProps<{ modelValue: boolean; host?: HarnessRemoteHost }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [host: HarnessRemoteHost]; deleted: [hostId: string] }>();
+// 默认远端目录的「浏览…」要读远端目录：只对已保存且已连接的主机提供。
+const pickerOpen = ref(false);
+const hostConnected = computed(() => Boolean(props.host && session.hostStates.value[props.host.hostId]?.status === "connected"));
 
 const authOptions: { value: HarnessRemoteAuthKind; label: string }[] = [
   { value: "agent", label: "本机 ssh-agent" },
@@ -170,6 +179,7 @@ const showSavedSecret = computed(() => hasSavedSecret.value && !replacing.value)
 // 每次打开都按当前主机重置表单；凭据框始终为空。
 watch(() => props.modelValue, open => {
   if (!open) return;
+  pickerOpen.value = false;
   const host = props.host;
   Object.assign(form, {
     alias: host?.alias ?? "", host: host?.host ?? "", port: host?.port ?? 22, username: host?.username ?? "",
@@ -317,6 +327,17 @@ async function removeHost() {
     outline: none;
     background: var(--uiInputFocusBg);
     box-shadow: var(--uiInputFocusShadow);
+  }
+}
+
+.dirRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+
+  .fieldInput {
+    flex: 1;
+    min-width: 0;
   }
 }
 

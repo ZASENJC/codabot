@@ -38,6 +38,44 @@
         @click="openEdit">
         <icon-settings :size="15" aria-hidden="true" />
       </button>
+      <template v-if="status === 'connected'">
+        <button
+          v-if="session.activeTerminal.value && session.activeTerminal.value.status !== 'ended'"
+          type="button"
+          class="barButton"
+          aria-label="附加文件"
+          title="附加文件（更大的文件请直接拖入终端）"
+          @click="fileInputRef?.click()">
+          <icon-paperclip :size="15" aria-hidden="true" />
+        </button>
+        <input ref="fileInputRef" class="hiddenInput" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFilesPicked" />
+        <popoverPanel
+          v-model:visible="portsOpen"
+          trigger="click"
+          placement="bottom-end"
+          :offset="6"
+          :width="340"
+          :popperStyle="{ padding: '10px' }"
+          panelLabel="端口转发">
+          <template #reference>
+            <button
+              type="button"
+              class="barButton portsButton"
+              :class="{ open: portsOpen }"
+              :aria-label="hostForwards.length ? `端口转发（${hostForwards.length} 个转发中）` : '端口转发'"
+              title="端口转发：发现远端服务并映射到本机浏览器"
+              aria-haspopup="dialog"
+              :aria-expanded="portsOpen">
+              <icon-arrows-transfer-down :size="15" aria-hidden="true" />
+              <span v-if="hostForwards.length" class="portsCount" aria-hidden="true">{{ hostForwards.length }}</span>
+            </button>
+          </template>
+          <portPanel v-if="portsOpen && hostId" :key="hostId" :hostId="hostId" />
+        </popoverPanel>
+        <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
+          <icon-plug-connected-x :size="15" aria-hidden="true" />
+        </button>
+      </template>
     </div>
 
     <p v-if="session.loadError.value" class="panelNotice danger" role="alert">{{ session.loadError.value }}</p>
@@ -45,11 +83,25 @@
       {{ session.selectedState.value.error }}
     </p>
 
-    <div v-if="!session.hosts.value.length" class="emptyPane">
-      <p>{{ session.loaded.value ? "还没有远程主机" : "正在读取远程主机…" }}</p>
-      <div v-if="session.loaded.value" class="emptyActions">
+    <section v-if="inlineImport" class="importPane" aria-label="从本机 ~/.ssh/config 导入">
+      <div class="importHead">
+        <span class="importTitle">从本机 ~/.ssh/config 导入</span>
+        <span class="importHint">勾选要添加的主机，导入后仍可在主机设置里修改。</span>
+      </div>
+      <importList :importer="importer" class="importBody" />
+      <div class="importActions">
+        <actionButton variant="ghost" size="small" @click="openAdd">手动添加</actionButton>
+        <actionButton variant="ink" size="small" :disabled="!importer.pickedCount.value" :loading="importer.applying.value" @click="runInlineImport">
+          {{ importer.actionLabel.value }}
+        </actionButton>
+      </div>
+    </section>
+
+    <div v-else-if="!session.hosts.value.length" class="emptyPane">
+      <p>{{ emptyText }}</p>
+      <div v-if="session.loaded.value && !importer.loading.value" class="emptyActions">
         <actionButton variant="ink" size="small" @click="openAdd">添加主机</actionButton>
-        <actionButton variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
+        <actionButton v-if="importer.message.value" variant="secondary" size="small" @click="importVisible = true">从 ~/.ssh/config 导入</actionButton>
       </div>
     </div>
 
@@ -62,8 +114,9 @@
 
     <template v-else>
       <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
-      <div class="tabBar">
-        <div class="tabList" role="tablist" aria-label="终端标签">
+      <!-- 会话横条：本侧边栏已打开的终端在前，远端后台的受管会话在后（点一下即接入），最右侧新建 -->
+      <div class="sessionStrip">
+        <div class="tabList" role="tablist" aria-label="终端会话">
           <div
             v-for="item in session.hostTerminals.value"
             :key="item.terminalId"
@@ -78,6 +131,9 @@
               @click="session.activeTerminalId.value = item.terminalId">
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
+              <span v-if="treeOf(item)" class="tabState tree" :title="treeTitle(item)">
+                <icon-git-branch :size="11" aria-hidden="true" />{{ treeOf(item)!.label }}
+              </span>
               <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
               <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
               <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
@@ -89,61 +145,48 @@
               <icon-x :size="12" aria-hidden="true" />
             </button>
           </div>
+          <div v-for="item in backgroundSessions" :key="item.name" class="tabItem background">
+            <button
+              type="button"
+              role="tab"
+              class="tabMain"
+              aria-selected="false"
+              :title="sessionTitle(item)"
+              :disabled="opening"
+              @click="opener.attach(item.name)">
+              <span class="tabDot" data-status="background" aria-hidden="true" />
+              <span class="tabTitle">{{ sessionLabel(item) }}</span>
+              <span class="tabState">{{ item.local ? "后台" : "其他电脑" }}</span>
+            </button>
+            <button type="button" class="tabClose" :aria-label="`结束后台会话 ${sessionLabel(item)}`" aria-haspopup="menu" @click="onSessionCloseClick(item.name, $event)">
+              <icon-x :size="12" aria-hidden="true" />
+            </button>
+          </div>
         </div>
         <div ref="menuRef" class="newMenu">
           <button
             type="button"
-            class="barButton newButton"
+            class="barButton"
+            aria-label="新建终端"
+            title="新建终端"
             aria-haspopup="menu"
             :aria-expanded="menuOpen"
             :disabled="opening"
             @click="menuOpen = !menuOpen">
-            <icon-plus :size="14" aria-hidden="true" /><span>新建终端</span>
+            <icon-plus :size="15" aria-hidden="true" />
           </button>
           <div v-if="menuOpen" class="menuList" role="menu">
             <button v-for="item in launchOptions" :key="item.launch" type="button" role="menuitem" class="menuItem" @click="startNew(item.launch)">
               {{ item.label }}
             </button>
-            <div class="menuHeader">
-              <span>受管会话</span>
-              <button type="button" class="menuRefresh" :disabled="opener.probing.value" aria-label="刷新受管会话" @click="opener.loadSessions()">刷新</button>
-            </div>
-            <p v-if="!managedSessions.length" class="menuEmpty">{{ opener.probing.value ? "读取中…" : "暂无可接入的会话" }}</p>
-            <button
-              v-for="item in managedSessions"
-              :key="item.name"
-              type="button"
-              role="menuitem"
-              class="menuItem sessionItem"
-              :title="item.name"
-              @click="attachSession(item.name, item.terminalId)">
-              <span class="sessionName">{{ item.name }}</span>
-              <span class="sessionMeta">
-                {{ item.local ? "本机" : "其他电脑" }} · {{ item.attachedClients }} 个接入 · {{ formatActivity(item.lastActivity) }}{{ item.command ? ` · ${item.command}` : "" }}
-              </span>
-              <span class="sessionJoin">{{ item.terminalId ? "切换" : "接入" }}</span>
-            </button>
           </div>
         </div>
-        <button
-          v-if="session.activeTerminal.value && session.activeTerminal.value.status !== 'ended'"
-          type="button"
-          class="barButton"
-          aria-label="附加文件"
-          title="附加文件（更大的文件请直接拖入终端）"
-          @click="fileInputRef?.click()">
-          <icon-paperclip :size="15" aria-hidden="true" />
-        </button>
-        <input ref="fileInputRef" class="hiddenInput" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFilesPicked" />
-        <button type="button" class="barButton" aria-label="断开主机连接" title="断开主机连接（终端保留在服务端）" @click="disconnect">
-          <icon-plug-connected-x :size="15" aria-hidden="true" />
-        </button>
       </div>
-      <div v-if="hostForwards.length" class="forwardBar" aria-label="端口转发">
+      <div v-if="hostForwards.length && !portsOpen" class="forwardBar" aria-label="端口转发">
         <div v-for="item in hostForwards" :key="item.forwardId" class="forwardItem">
           <span class="forwardText" dir="ltr">127.0.0.1:{{ item.localPort }} → 远端 :{{ item.remotePort }}（{{ item.connections }} 个连接）</span>
           <button type="button" class="forwardButton" @click="openForwardUrl(item.url)">打开</button>
-          <button type="button" class="forwardButton" @click="closeForwardItem(item.forwardId)">关闭</button>
+          <button type="button" class="forwardButton" @click="closeForwardItem(item)">关闭</button>
         </div>
       </div>
       <syncStatusBar :hostId="hostId" />
@@ -152,7 +195,7 @@
         :key="session.activeTerminal.value.terminalId"
         :terminal="session.activeTerminal.value" />
       <div v-else class="emptyPane">
-        <p>{{ session.hostTerminals.value.length ? "选择一个标签查看终端" : "该主机还没有终端" }}</p>
+        <p>{{ emptyTerminalText }}</p>
         <div v-if="!session.hostTerminals.value.length" class="emptyActions">
           <actionButton variant="ink" size="small" :loading="opening" @click="startNew('shell')">新建 Shell 终端</actionButton>
         </div>
@@ -160,7 +203,7 @@
     </template>
 
     <div v-if="closeMenu" class="closePopover" role="menu" :style="{ top: `${closeMenu.top}px`, left: `${closeMenu.left}px` }">
-      <button type="button" role="menuitem" class="menuItem" @click="closeTab(closeMenu.terminalId, 'detach')">断开侧边栏（后台继续运行）</button>
+      <button v-if="closeMenu.terminalId" type="button" role="menuitem" class="menuItem" @click="detachFromMenu">断开侧边栏（后台继续运行）</button>
       <button type="button" role="menuitem" class="menuItem danger" @click="confirmKill">
         {{ closeMenu.confirming ? "确认彻底结束（不可恢复）" : "彻底结束远端会话" }}
       </button>
@@ -189,8 +232,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconFileImport, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
-import type { HarnessRemoteConnectionStatus, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
+import { IconArrowsTransferDown, IconFileImport, IconGitBranch, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
@@ -198,20 +241,26 @@ import helperCard from "./helperCard.vue";
 import hostDialog from "./hostDialog.vue";
 import { jumpPathText } from "./jumpPath";
 import importDialog from "./importDialog.vue";
+import importList from "./importList.vue";
 import { useFileDrop } from "./fileDrop";
+import { baseName } from "./files/filesFormat";
 import persistenceDialog from "./persistenceDialog.vue";
-import { closeForward, closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
+import portPanel from "./ports/portPanel.vue";
+import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession } from "./remoteSession";
+import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
 import { agentBadge } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
 import { resumeBinding } from "./sync/syncApi";
+import { samePath } from "./sync/syncFormat";
+import { useWorktreeGroups } from "./sync/worktreeGroups";
 import terminalView from "./terminalView.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
-const { toast, remote, components: { actionButton, selectBox, selectOption } } = useHost();
+const { toast, remote, components: { actionButton, popoverPanel, selectBox, selectOption } } = useHost();
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
@@ -219,13 +268,16 @@ const syncStore = useSyncStore();
 const hostDialogVisible = ref(false);
 const editingHost = ref<HarnessRemoteHost>();
 const importVisible = ref(false);
+const importer = useSshImport();
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();
+const portsOpen = ref(false);
 const opener = useTerminalOpener(session);
 const badgeOf = (item: HarnessRemoteTerminal) => agentBadge(item);
 const opening = opener.opening;
 const fileInputRef = ref<HTMLInputElement>();
-const closeMenu = ref<{ terminalId: string; top: number; left: number; confirming: boolean } | null>(null);
+// 关闭菜单：已打开的持久终端带 `terminalId`（可断开或结束），后台会话只带 `sessionName`（只能结束）。
+const closeMenu = ref<{ terminalId?: string; sessionName?: string; top: number; left: number; confirming: boolean } | null>(null);
 
 const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
@@ -264,11 +316,47 @@ function openEdit() {
   hostDialogVisible.value = true;
 }
 
-// 首页「连接远程 VPS」按钮的请求：面板挂载后消费一次。
-watch(session.pendingAddHost, pending => {
-  if (!pending) return;
+// 还没有任何主机时（首次打开），空态直接内嵌本机 ~/.ssh/config 的导入列表；配置里没有主机时退回「添加主机」空态。
+const noHosts = computed(() => session.loaded.value && !session.loadError.value && !session.hosts.value.length);
+const inlineImport = computed(() => noHosts.value && importer.entries.value.length > 0);
+const emptyText = computed(() => {
+  if (!session.loaded.value) return "正在读取远程主机…";
+  return importer.loading.value ? "正在读取 ~/.ssh/config…" : "还没有远程主机";
+});
+// 首页「连接远程 VPS」在还没有主机时等本机配置读完再决定：有可导入的主机就停在内嵌列表，没有才弹添加主机对话框。
+const addAfterImportCheck = ref(false);
+
+watch(noHosts, async need => {
+  if (!need) return;
+  await importer.load();
+  addIfNothingToImport();
+}, { immediate: true });
+
+function addIfNothingToImport() {
+  if (!addAfterImportCheck.value || !importer.ready.value) return;
+  addAfterImportCheck.value = false;
+  if (!importer.entries.value.length) openAdd();
+}
+
+async function runInlineImport() {
+  const outcome = await importer.apply();
+  if (!outcome) return;
+  await session.refresh();
+  // 仍没有主机时内嵌列表留在原处并逐条展示原因；已导入部分主机时列表随空态消失，改用提示告知。
+  if (!outcome.failures.length) toast.success(outcomeText(outcome));
+  else if (session.hosts.value.length) toast.warning(`${outcome.failures.length} 个条目未成功：${outcome.failures[0]}`);
+}
+
+// 首页「连接远程 VPS」按钮的请求：面板挂载且主机列表读完后消费一次。
+watch([session.pendingAddHost, session.loaded], ([pending, loaded]) => {
+  if (!pending || !loaded) return;
   session.pendingAddHost.value = false;
-  openAdd();
+  if (!noHosts.value) {
+    openAdd();
+    return;
+  }
+  addAfterImportCheck.value = true;
+  addIfNothingToImport();
 }, { immediate: true });
 
 // 项目切换器「连接 <主机> 并恢复同步」：选中该主机、连接成功后恢复其同步绑定。
@@ -297,12 +385,46 @@ function startNew(launch: HarnessRemoteLaunch) {
   opener.openNew(launch);
 }
 
-function attachSession(name: string, terminalId?: string) {
-  menuOpen.value = false;
-  opener.attach(name, terminalId);
+const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
+// 后台会话：远端仍在运行、但没有在本侧边栏打开的受管会话，最近活动的在前。
+const backgroundSessions = computed(() => {
+  const opened = new Set(session.hostTerminals.value.map(item => item.sessionName).filter(Boolean));
+  return managedSessions.value.filter(item => !item.terminalId && !opened.has(item.name)).sort((a, b) => b.lastActivity - a.lastActivity);
+});
+const emptyTerminalText = computed(() => {
+  if (session.hostTerminals.value.length) return "选择一个标签查看终端";
+  return backgroundSessions.value.length ? "点击上方的后台会话接入，或新建终端" : "该主机还没有终端";
+});
+
+// 终端所在的工作树工程（设计 §3.4）：只标经 Harness 开成工程的工作树。
+const worktreeGroups = useWorktreeGroups();
+const treeOf = (item: HarnessRemoteTerminal) => worktreeGroups.terminalTree(item, managedSessions.value);
+
+function treeTitle(item: HarnessRemoteTerminal) {
+  const tree = treeOf(item);
+  return tree ? `工作树 ${tree.label}\n远端 ${tree.remotePath}\n本机工程 ${tree.localDirectory}` : "";
 }
 
-const managedSessions = computed(() => (opener.probe.value?.hostId === hostId.value ? opener.probe.value.sessions : []));
+// 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
+watch(
+  [() => syncStore.terminalRequest.value, hostId, status, () => syncStore.workspaceDirectory.value],
+  ([request]) => {
+    if (!request || request.hostId !== hostId.value || status.value !== "connected" || !samePath(syncStore.workspaceDirectory.value, request.directory)) return;
+    syncStore.terminalRequest.value = null;
+    opener.openNew("shell");
+  },
+  { immediate: true },
+);
+
+// 标签名用「前台程序 · 目录名」，读不到时退回会话名。
+function sessionLabel(item: HarnessRemoteTmuxSession) {
+  return [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
+}
+
+function sessionTitle(item: HarnessRemoteTmuxSession) {
+  const meta = `${item.local ? "本机" : "其他电脑"} · ${item.attachedClients} 个接入 · ${formatActivity(item.lastActivity)}`;
+  return [item.name, item.cwd, meta, "点击接入"].filter(Boolean).join("\n");
+}
 const hostForwards = computed(() => session.forwards.value[hostId.value] ?? []);
 
 function formatActivity(timestamp: number) {
@@ -318,17 +440,33 @@ function onCloseClick(terminal: HarnessRemoteTerminal, event: MouseEvent) {
     void closeTab(terminal.terminalId, "kill");
     return;
   }
+  openCloseMenu(event, { terminalId: terminal.terminalId });
+}
+
+// 后台会话的 × 只提供「彻底结束」，同样要二次确认。
+function onSessionCloseClick(sessionName: string, event: MouseEvent) {
+  openCloseMenu(event, { sessionName });
+}
+
+function openCloseMenu(event: MouseEvent, target: { terminalId?: string; sessionName?: string }) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  closeMenu.value = { terminalId: terminal.terminalId, top: rect.bottom + 4, left: Math.max(8, rect.right - 220), confirming: false };
+  closeMenu.value = { ...target, top: rect.bottom + 4, left: Math.max(8, rect.right - 220), confirming: false };
+}
+
+function detachFromMenu() {
+  if (closeMenu.value?.terminalId) void closeTab(closeMenu.value.terminalId, "detach");
 }
 
 function confirmKill() {
   const menu = closeMenu.value;
   if (!menu) return;
   if (!menu.confirming) { menu.confirming = true; return; }
-  void closeTab(menu.terminalId, "kill");
+  closeMenu.value = null;
+  if (menu.terminalId) void closeTab(menu.terminalId, "kill");
+  else if (menu.sessionName) void opener.kill(menu.sessionName);
 }
 
+// 断开后会话转入后台、结束后会话消失：关闭后都重读一次会话列表。
 async function closeTab(terminalId: string, mode: "detach" | "kill") {
   closeMenu.value = null;
   try {
@@ -337,6 +475,7 @@ async function closeTab(terminalId: string, mode: "detach" | "kill") {
     toast.error(errorMessage(error, "关闭终端失败"));
   }
   await session.refresh();
+  void opener.loadSessions(true);
 }
 
 async function onFilesPicked(event: Event) {
@@ -353,9 +492,9 @@ function openForwardUrl(url: string) {
   void remote.openExternal(url).catch(error => toast.error(errorMessage(error, "打开链接失败")));
 }
 
-async function closeForwardItem(forwardId: string) {
+async function closeForwardItem(forward: HarnessRemoteForward) {
   try {
-    await closeForward(forwardId);
+    await session.stopForward(forward);
   } catch (error) {
     toast.error(errorMessage(error, "关闭端口转发失败"));
   }
@@ -377,21 +516,26 @@ function closeMenuOutside(event: PointerEvent) {
   if (closeMenu.value && !(target as HTMLElement).closest?.(".closePopover, .tabClose")) closeMenu.value = null;
 }
 
-// 打开菜单时刷新受管会话；连接成功后读取该主机的端口转发。
-watch(menuOpen, open => {
-  if (open && status.value === "connected") void opener.loadSessions();
-});
+// 连接成功或切换主机后读取端口转发与后台会话；窗口重新获得焦点时再刷新后台会话（期间可能在别处新开或结束了会话）。
 watch([hostId, status], ([id, state]) => {
-  if (id && state === "connected") void session.loadForwards(id);
+  if (!id || state !== "connected") return;
+  void session.loadForwards(id);
+  void opener.loadSessions(true);
 }, { immediate: true });
+
+function refreshOnFocus() {
+  if (status.value === "connected") void opener.loadSessions(true);
+}
 
 let stopFileDrop: (() => void) | undefined;
 onMounted(() => {
   document.addEventListener("pointerdown", closeMenuOutside);
+  window.addEventListener("focus", refreshOnFocus);
   stopFileDrop = useFileDrop(session).start();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeMenuOutside);
+  window.removeEventListener("focus", refreshOnFocus);
   stopFileDrop?.();
 });
 </script>
@@ -408,7 +552,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
 
   .hostBar,
-  .tabBar {
+  .sessionStrip {
     display: flex;
     flex-shrink: 0;
     align-items: center;
@@ -504,6 +648,27 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 端口转发按钮：有转发时带数量角标，弹层打开时保持按下态。
+  .portsButton {
+    &.open {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+    }
+
+    .portsCount {
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrandTintStrong);
+      color: var(--uiBrandText);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 14px;
+      text-align: center;
+    }
+  }
+
   .panelNotice {
     margin: 0;
     padding: var(--uiSpace6) var(--uiSpace8);
@@ -536,6 +701,45 @@ onBeforeUnmount(() => {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
+      gap: var(--uiSpace8);
+    }
+  }
+
+  .importPane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace10);
+    min-height: 0;
+    padding-top: var(--uiSpace8);
+
+    .importHead {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+    }
+
+    .importTitle {
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      font-weight: 600;
+      line-height: var(--uiLineBodySm);
+    }
+
+    .importHint {
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+
+    .importBody {
+      flex: 1;
+    }
+
+    .importActions {
+      display: flex;
+      flex-shrink: 0;
+      justify-content: flex-end;
       gap: var(--uiSpace8);
     }
   }
@@ -573,6 +777,16 @@ onBeforeUnmount(() => {
     // Harness 接管中的标签带醒目边框。
     &.harnessControl {
       box-shadow: inset 0 0 0 1px var(--uiWarningIcon);
+    }
+
+    // 后台会话：细边框与弱化文字，点击即接入本侧边栏。
+    &.background {
+      box-shadow: inset 0 0 0 1px var(--uiBorderDefault);
+      color: var(--uiTextTertiary);
+
+      &:hover {
+        color: var(--uiTextSecondary);
+      }
     }
 
     .tabMain {
@@ -615,6 +829,11 @@ onBeforeUnmount(() => {
       &[data-status="ended"] {
         background: var(--uiTextDisabled);
       }
+
+      &[data-status="background"] {
+        background: transparent;
+        box-shadow: inset 0 0 0 1px var(--uiTextTertiary);
+      }
     }
 
     .tabTitle {
@@ -636,6 +855,18 @@ onBeforeUnmount(() => {
 
       &.agent[data-tone="working"] {
         color: var(--uiBrandText);
+      }
+
+      &.tree {
+        display: inline-flex;
+        overflow: hidden;
+        align-items: center;
+        gap: 2px;
+        max-width: 120px;
+        color: var(--uiTextSecondary);
+        font-family: var(--uiFontMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
     }
 
@@ -783,69 +1014,6 @@ onBeforeUnmount(() => {
         outline: none;
         background: var(--uiFillSubtle);
       }
-
-      &.sessionItem {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        align-items: center;
-        height: auto;
-        padding-top: var(--uiSpace4);
-        padding-bottom: var(--uiSpace4);
-        row-gap: var(--uiSpace2);
-
-        .sessionName {
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .sessionMeta {
-          grid-column: 1;
-          overflow: hidden;
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontCaption);
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .sessionJoin {
-          grid-row: 1 / span 2;
-          grid-column: 2;
-          color: var(--uiBrandText);
-          font-size: var(--uiFontLabel);
-        }
-      }
-    }
-
-    .menuHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-top: var(--uiSpace4);
-      padding: var(--uiSpace4) var(--uiMenuItemPaddingX) 0;
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontCaption);
-    }
-
-    .menuRefresh {
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: var(--uiBrandText);
-      font: inherit;
-      cursor: pointer;
-
-      &:disabled {
-        color: var(--uiTextDisabled);
-        cursor: default;
-      }
-    }
-
-    .menuEmpty {
-      margin: 0;
-      padding: var(--uiSpace4) var(--uiMenuItemPaddingX);
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontCaption);
     }
   }
 }

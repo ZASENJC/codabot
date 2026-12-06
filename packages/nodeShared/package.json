@@ -17,11 +17,7 @@
     "./useAudioTranscription": "./src/useAudioTranscription.ts",
     "./groupNodeModels": "./src/groupNodeModels.ts",
     "./modelSelect": "./src/components/modelSelect.vue",
-    "./musicAudioWorkbench": "./src/components/musicAudioWorkbench.vue",
-    "./musicAudioEditor": "./src/components/musicAudioEditor.vue",
-    "./musicAudioConverter": "./src/components/musicAudioConverter.vue",
-    "./musicAudioTransform": "./src/components/musicAudioTransform.vue",
-    "./musicAudioSpectrum": "./src/components/musicAudioSpectrum.vue",
+    "./audioWorkbench": "./src/components/audioWorkbench.vue",
     "./musicSifengPanel": "./src/components/musicSifengPanel.vue",
     "./musicSources": "./src/components/musicSources.vue",
     "./neteaseDialog": "./src/components/neteaseDialog.vue"
@@ -37,7 +33,6 @@
   "dependencies": {
     "@tabler/icons-vue": "^3.46.0",
     "@coda/model-icons": "workspace:*",
-    "@coda/music-audio": "workspace:*",
     "@coda/music": "workspace:*",
     "vue-draggable-plus": "^0.6.1",
     "x-sender": "^1.4.6"

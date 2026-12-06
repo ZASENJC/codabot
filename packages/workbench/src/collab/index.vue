@@ -399,6 +399,8 @@ import {
 } from "./api";
 
 const {
+  appMode,
+  useMenuCommand,
   hostCapabilities,
   isStandaloneWorkApp,
   narrowScreen,
@@ -835,6 +837,12 @@ function syncNarrowMedia() {
 function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && mobileNavOpen.value) mobileNavOpen.value = false;
 }
+
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || !isOnCollabRoute()) return;
+  if (!activeWorkspace.value || offlineReadOnly.value || activeWorkspace.value.role === "viewer") return;
+  openCreateDocModal(spaces.value[0]?.id || "sp-general");
+});
 
 onMounted(() => {
   registerCollabLeaveGuard(confirmDiscardIfDirty);

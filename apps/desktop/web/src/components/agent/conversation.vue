@@ -92,7 +92,7 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: [] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -111,6 +111,7 @@ const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
 const busy = ref(false);
+watch(() => busy.value || remoteRunning.value, active => emit("busy", active), { immediate: true });
 const compacting = ref(false);
 const retryAttempt = ref(props.initialSession?.modelRetry);
 function reconcileSend(id: string, optimistic: AgentMessage) {
@@ -329,6 +330,7 @@ defineExpose({
     const draft = input.value?.getDraft();
     return Boolean(draft && (draft.prompt.trim() || draft.attachments.length || draft.mentionedIds.length));
   },
+  focusInput: () => input.value?.focus(),
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>
@@ -563,8 +565,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (!source && !resend) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
-    // bot 家目录不是工程，不登记到最近项目。
-    if (scope.kind === "project") {
+    // bot 家目录与独立 Harness 代码目录不强绑 Work 的 .coda.json 清单，也不登记到 Work 最近项目列表。
+    if (scope.kind === "project" && scope.surface !== "harness") {
       const prepared = await prepareCloudProject(directory);
       workspaceStore.updateManifest(directory, prepared.manifest);
     }

@@ -233,6 +233,12 @@ const displayZoteroStatus = computed<ZoteroStatus | null>(() =>
 );
 const createDialogOpen = ref(false);
 const feedDrawerOpen = ref(false);
+
+defineExpose({
+  openCreateDialog: () => {
+    if (!busy.value) createDialogOpen.value = true;
+  },
+});
 const zoteroDrawerOpen = ref(false);
 const openingFolder = ref(false);
 const enteringDirectory = ref("");

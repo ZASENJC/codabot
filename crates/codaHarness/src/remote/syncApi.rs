@@ -306,6 +306,26 @@ pub struct SyncBinding {
     pub autoResume: bool,
     /// Unix 毫秒。
     pub createdAt: i64,
+    /// 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树），
+    /// 当前工作树被删除后仍能据此列出工作树并切回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repoRoot: Option<String>,
+    /// 工作树工程的来历（设计 §3.4、`H-D22`）：经 Harness 新建或打开的工作树工程才有，归档只对它们开放。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktreeOf: Option<SyncWorktreeOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeOrigin {
+    /// 本机主工作树（本机不是 git 仓库时为来源工程目录）：工作树工程放在它旁边的 `<目录名>.worktrees/<name>/`。
+    pub localMain: String,
+    /// 远端主工作树：远端工作树同样放在它旁边（远端 CLI 自建在别处的照常接受）。
+    pub remoteMain: String,
+    /// 两端一致的目录名，取自分支名。
+    pub name: String,
+    /// 本机是否为 git 工作树（否则为普通目录，只靠同步落文件）。
+    pub localGit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +544,165 @@ pub struct SyncStatus {
     pub merges: SyncMerges,
     /// 写者在本机而远端终端正在工作：界面提示「把写者交回远端？」（不会自动交回）。
     pub handBackHint: bool,
+    /// 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录或尚未检查时为空）。
+    pub worktrees: Vec<SyncWorktree>,
+}
+
+/// 远端仓库的一个工作树（`git worktree list` 的一项，裸仓库不列）。
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktree {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// 主工作树（仓库根目录）。
+    pub main: bool,
+    /// 当前同步的就是它。
+    pub current: bool,
+    /// 绑定后才出现、尚未切换过去也未忽略的工作树。
+    pub isNew: bool,
+    pub locked: bool,
+    /// 目录已不存在（等待 `git worktree prune`），不能切换。
+    pub prunable: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeList {
+    pub bindingId: String,
+    pub worktrees: Vec<SyncWorktree>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeSwitchRequest {
+    /// 目标工作树的远端绝对路径（取自工作树列表）。
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeDismissRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncGitFollowOutcome {
+    /// 本机 `HEAD` 已指向与远端同名的分支，且与远端工作树同一提交。
+    Branch,
+    /// 本机同名分支与远端不一致（或远端本身是分离状态）：没动本机分支，`HEAD` 分离在远端提交上。
+    Detached,
+    /// 没有跟随（本机不是 git 仓库、取入远端提交失败等）。
+    Skipped,
+}
+
+/// 切换后本机 git 的跟随结果：只移动 `HEAD`、分支引用与暂存区，从不改动工作区文件。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGitFollow {
+    pub outcome: SyncGitFollowOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeSwitchResult {
+    pub status: SyncStatus,
+    /// 从新工作树落到本机（新增或覆盖）的文件数。
+    pub pulled: u32,
+    /// 新工作树里没有、已从本机移入回收目录的文件数。
+    pub deleted: u32,
+    /// 内容与本机一致、按远端摘要核对后无需传输的文件数。
+    pub unchanged: u32,
+    pub git: SyncGitFollow,
+}
+
+/// `POST /sync/bindings/:bindingId/worktreeProject`：在新工作树中开发（`branch`），或把已有的远端工作树开成工程（`path`），二选一。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeProjectRequest {
+    /// 已有的远端工作树（来自工作树列表）。
+    #[serde(default)]
+    pub path: Option<String>,
+    /// 新工作树检出的分支：远端已有就检出它，没有就新建。
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// 新建分支时基于的分支或提交，缺省为当前同步工作树的 `HEAD`。
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncWorktreeProjectSource {
+    /// 同步界面。
+    Ui,
+    /// 左侧对话的 `vpsWorktreeOpen`（主人已在授权卡上允许）。
+    Tool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeProjectResult {
+    /// 新工程的同步绑定（首轮同步在后台进行）。
+    pub status: SyncStatus,
+    pub localDirectory: String,
+    pub remotePath: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 远端是否新建了分支（否则检出的是已有分支或已有工作树）。
+    pub createdBranch: bool,
+    /// 远端是否新建了工作树（否则打开的是已有工作树）。
+    pub createdWorktree: bool,
+    /// 本机的检出方式：`branch` 检出同名分支，`detached` 分离在同一提交，`skipped` 本机不是 git 仓库、只靠同步落文件。
+    pub git: SyncGitFollow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncArchiveScope {
+    /// 只归档本机：停止同步、删除本机工作树，远端工作树保留。
+    Local,
+    /// 两端归档：远端工作树一并删除（未提交改动先存入 git stash）。
+    Both,
+}
+
+/// `POST /sync/bindings/:bindingId/archive`。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncArchiveRequest {
+    pub scope: SyncArchiveScope,
+    /// 两端归档且远端工作树有未提交改动时须为 `true`（主人已确认先存入 git stash）。
+    #[serde(default)]
+    pub stashRemote: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncArchiveResult {
+    pub scope: SyncArchiveScope,
+    pub localDirectory: String,
+    pub remotePath: String,
+    /// 两端都保留的分支。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 并入主工程会话列表的会话数。
+    pub sessions: u32,
+    /// 没有同步到远端、移入归档目录保留的本机文件数（构建缓存目录除外）。
+    pub keptFiles: u32,
+    /// 本机归档目录（在主工程的 `.agent/archive/worktrees/` 下）；没有需要保留的内容时为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archiveDirectory: Option<String>,
+    /// 远端未提交改动存入的 git stash 说明（两端归档且有改动时）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteStash: Option<String>,
+    /// 远端工作树是否已删除。
+    pub remoteRemoved: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -580,6 +759,18 @@ pub struct SyncDifferences {
     pub onlyRemote: u32,
     pub differing: u32,
     /// 样本路径（最多 20 条）。
+    pub samples: Vec<String>,
+    /// 内容不同的文件里属于本机未提交改动的：选「以远端为准」会覆盖它们（旧版本进回收目录）。
+    pub localDirty: SyncDirtyOverlap,
+    /// 内容不同的文件里属于远端未提交改动的：选「以本地为准」会覆盖它们（旧版本进远端回收目录）。
+    pub remoteDirty: SyncDirtyOverlap,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDirtyOverlap {
+    pub count: u32,
+    /// 样本路径（最多 8 条）。
     pub samples: Vec<String>,
 }
 

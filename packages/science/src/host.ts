@@ -100,6 +100,8 @@ export type ScienceHost = {
   isStandaloneApp?: boolean;
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
+  appMode?: Readonly<Ref<string>>;
+  useMenuCommand?: (command: "settings" | "new", handler: () => void) => void;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
   clientId?: () => string;

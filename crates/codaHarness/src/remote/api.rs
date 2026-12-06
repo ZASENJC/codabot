@@ -133,12 +133,37 @@ pub struct ImportEntry {
     pub alias: String,
     pub host: String,
     pub port: u16,
+    /// 配置未写 `User` 且读不到本机登录名时为空串（该条目不能导入）。
     pub username: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyPath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxyJump: Option<String>,
     pub exists: bool,
+    /// 已存在的同名主机与配置当前导入结果的差异（为空表示一致）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ImportChange>,
+}
+
+/// 可从 `~/.ssh/config` 同步到已有主机的字段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportField {
+    Host,
+    Port,
+    Username,
+    /// 认证：空串表示 ssh-agent，否则为私钥文件路径（只比对 ssh-agent / 本机私钥文件两种认证）。
+    KeyPath,
+    /// 跳板链：按连接顺序以 ` → ` 连接的别名，空串表示直连。
+    Jump,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportChange {
+    pub field: ImportField,
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,13 +171,20 @@ pub struct ImportEntry {
 pub struct ImportPreview {
     pub entries: Vec<ImportEntry>,
     pub unsupported: Vec<String>,
+    /// 本次导入或更新未成功的条目及原因。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportRequest {
+    /// 要导入的新别名。
     #[serde(default)]
     pub aliases: Option<Vec<String>>,
+    /// 要按配置更新的已有别名（只应用预览中列出的差异）。
+    #[serde(default)]
+    pub updates: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -246,6 +278,9 @@ pub struct TerminalView {
     pub createdAt: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessionName: Option<String>,
+    /// 新建时的起始目录（接入已有会话或用默认目录时缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub agent: AgentView,
     pub control: ControlView,
     pub openedBy: OpenedBy,
@@ -447,6 +482,8 @@ pub struct TmuxSession {
     pub terminalId: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -556,6 +593,38 @@ pub struct ForwardList {
     pub forwards: Vec<Forward>,
 }
 
+/// 远端正在监听的 TCP 端口（`GET /hosts/:hostId/ports`），按端口合并 IPv4 / IPv6 套接字。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPort {
+    pub port: u16,
+    /// 归一后的绑定地址，如 `127.0.0.1`、`0.0.0.0`、`::`。
+    pub addresses: Vec<String>,
+    /// 转发时连向的远端地址。
+    pub connectHost: String,
+    /// 只绑定回环地址（只能从服务器本机访问，典型的开发服务）。
+    pub loopbackOnly: bool,
+    /// 进程名；非 root 登录时只有自己的进程看得到。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// 进程的工作目录（绝对路径）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPortList {
+    pub hostId: String,
+    /// 扫描方式：`ss`、`proc`，或 `none`（远端既没有 `ss` 也读不到 `/proc/net/tcp`，无法发现）。
+    pub method: &'static str,
+    pub ports: Vec<ListeningPort>,
+    /// Unix 毫秒。
+    pub scannedAt: u64,
+}
+
 /// Coda 在远端缓存目录与受管 tmux 的痕迹。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -624,6 +693,16 @@ pub enum Event {
     SyncStatus { status: Box<super::syncApi::SyncStatus> },
     #[serde(rename = "sync.removed", rename_all = "camelCase")]
     SyncRemoved { bindingId: String },
+    /// 新的工作树工程已建立（界面据此提示切过去；来自对话工具时工程尚未在左侧打开）。
+    #[serde(rename = "sync.worktreeProject", rename_all = "camelCase")]
+    SyncWorktreeProject {
+        bindingId: String,
+        localDirectory: String,
+        remotePath: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        source: super::syncApi::SyncWorktreeProjectSource,
+    },
 }
 
 /// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。

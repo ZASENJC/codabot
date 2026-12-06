@@ -73,7 +73,13 @@
       </div>
       <transition name="mobilePageSlide">
         <div v-if="panel" class="settingsScroll settingsSubPage" :class="{ isFlush: panel === 'about' }">
-          <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
+          <accountPanel
+            v-if="panel === 'account'"
+            offlineEntry
+            showUsageActivity
+            :visible="panel === 'account'"
+            @authenticated="loadAccount"
+            @openProviders="emit('openPanel', 'providers')" />
           <providersPanel v-else-if="panel === 'providers'" />
           <personalizationPanel v-else-if="panel === 'personalization'" visible />
           <memoryConfigPanel v-else-if="panel === 'memory'" visible />

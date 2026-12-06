@@ -6,6 +6,7 @@ use super::api::{AuthKind, HelperConsent, HostInput, HostPatch, HostView, Persis
 use super::{RemoteError, SecretStore};
 use coda_core::storage::{ScopedFiles, WriteMode};
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -110,7 +111,15 @@ impl HostStore {
         &self.inner.dir
     }
 
-    /// 本机短标识（6 位小写十六进制，每个安装固定）；文件缺失或损坏时重新生成并落盘。
+    /// 用本机设备标识定下本机短标识：同一台电脑上的各产品形态与数据目录得到同一个值，受管会话的「本机」判断才不会随入口变化。
+    /// 须在首次读取 [`Self::localId`] 之前调用；未调用时退回数据目录里的 `localId.json`。
+    pub(crate) fn seedLocalId(&self, machineId: &str) {
+        let digest = Sha256::digest(format!("codaHarnessLocalId:v1:{machineId}").as_bytes());
+        let id: String = digest[..3].iter().map(|b| format!("{b:02x}")).collect();
+        let _ = self.inner.localId.set(id);
+    }
+
+    /// 本机短标识（6 位小写十六进制）：优先取 [`Self::seedLocalId`] 的设备派生值，否则读写数据目录里的 `localId.json`。
     pub(crate) async fn localId(&self) -> Result<String, RemoteError> {
         let id = self.inner.localId.get_or_try_init(|| async { self.loadOrCreateLocalId().await }).await?;
         Ok(id.clone())
@@ -570,7 +579,7 @@ fn followsTo(hosts: &[HostRecord], start: &HostRecord, target: &str) -> bool {
 }
 
 /// 取某主机完整的跳板链（由近及远），故障时返回 `JUMP_HOST_INVALID`。
-fn jumpChainOf(hosts: &[HostRecord], record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
+pub(crate) fn jumpChainOf(hosts: &[HostRecord], record: &HostRecord) -> Result<Vec<HostRecord>, RemoteError> {
     walkJumps(hosts, record).map(|c| c.into_iter().cloned().collect()).map_err(|f| jumpInvalid(&faultMessage(&f, record, true)))
 }
 

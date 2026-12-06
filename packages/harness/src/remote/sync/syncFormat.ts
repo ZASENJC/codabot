@@ -1,4 +1,4 @@
-import type { HarnessSyncStatus } from "@coda/contracts/harnessRemote";
+import type { HarnessSyncStatus, HarnessSyncWorktree } from "@coda/contracts/harnessRemote";
 
 // 同步状态的展示辅助：状态点颜色、速率、体积与路径。
 export type SyncTone = "synced" | "transferring" | "attention" | "paused" | "offline" | "error";
@@ -69,6 +69,40 @@ export function normalizePath(path: string) {
 }
 
 export const samePath = (left: string, right: string) => normalizePath(left) === normalizePath(right);
+
+/** `inner` 是否为 `outer` 本身或其下的目录（按路径段比较，`/a/proj2` 不算在 `/a/proj` 之内）。 */
+export function pathWithin(inner: string, outer: string) {
+  const a = normalizePath(inner);
+  const b = normalizePath(outer);
+  return Boolean(b) && (a === b || a.startsWith(`${b}/`));
+}
+
+/** 工作树工程的目录名：分支名的 `/` 换为 `-`，只留字母数字与 `._-`（与后端一致；重名时后端再加 `-2` 等后缀）。 */
+export function worktreeDirName(branch: string) {
+  return branch.replace(/\//g, "-").replace(/[^A-Za-z0-9._-]/g, "").replace(/^[.-]+/, "").replace(/\.+$/, "").slice(0, 80);
+}
+
+/** 分支名预检（与 `git check-ref-format --branch` 大致一致，远端仍会再查）：合法时返回空串。 */
+export function branchProblem(name: string) {
+  if (!name) return "";
+  if (name.length > 200) return "分支名太长";
+  if (/[\s~^:?*[\\]|\p{Cc}/u.test(name)) return "分支名不能含空格或 ~ ^ : ? * [ \\";
+  if (/^[-/.]|[/.]$|\.lock$|\.\.|\/\/|@\{|\/\.|\.lock\//.test(name)) return "分支名格式不对";
+  if (!worktreeDirName(name)) return "分支名里没有可用作目录名的字符";
+  return "";
+}
+
+/** 工作树的显示名：分支名；分离状态时为短提交号。 */
+export function worktreeName(worktree: HarnessSyncWorktree) {
+  if (worktree.branch) return worktree.branch;
+  return worktree.commit ? `分离 ${worktree.commit.slice(0, 7)}` : baseName(worktree.path);
+}
+
+/** 工作树的位置：在主工作树之内时给相对路径（如 `.worktrees/feat`），否则给完整路径。 */
+export function worktreeLocation(worktree: HarnessSyncWorktree, mainPath?: string) {
+  if (worktree.main || !mainPath || !pathWithin(worktree.path, mainPath)) return worktree.path;
+  return normalizePath(worktree.path).slice(normalizePath(mainPath).length + 1);
+}
 
 /** 自定义规则的基础语法检查：只拦明显写错的规则，真正的匹配以后端为准。 */
 export function ruleProblems(rules: string[] | undefined) {
