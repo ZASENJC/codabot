@@ -1151,6 +1151,18 @@ const welcomeSuggestions = [
     &.hasLocator .messageRow { padding-right: 28px; }
     @media (min-width: 900px) { &.hasLocator.locatorAside .messageRow { padding-right: 12px; } }
 
+    // Harness 空对话：欢迎语在消息区里垂直居中、略偏上（与 Antigravity 内核的空态一致），不再顶在上方留出整片空白。
+    .messageList:has(> .chatEntry > .harnessWelcome) {
+      display: flex;
+      flex-direction: column;
+
+      > .chatEntry:has(> .harnessWelcome) {
+        flex: 1 0 auto;
+        align-items: center;
+        padding-bottom: 8%;
+      }
+    }
+
     .harnessWelcome {
       display: flex;
       flex-direction: column;
@@ -1158,7 +1170,7 @@ const welcomeSuggestions = [
       justify-content: center;
       gap: var(--uiSpace12);
       width: min(100%, 480px);
-      margin: var(--uiSpace48) auto var(--uiSpace24);
+      margin: 0 auto;
       padding: var(--uiSpace24) var(--uiSpace16);
       text-align: center;
       color: var(--uiTextPrimary);

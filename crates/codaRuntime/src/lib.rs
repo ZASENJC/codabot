@@ -40,3 +40,5 @@ pub mod registry;
 pub mod remoteDesktop;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod executors;
+#[cfg(feature = "harness")]
+pub(crate) mod harnessToolkit;

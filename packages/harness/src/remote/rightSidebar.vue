@@ -3,7 +3,7 @@
     class="harnessSidebar"
     :class="{ floating }"
     :style="floating ? undefined : { width: `${width}px`, flexBasis: `${width}px` }"
-    aria-label="Harness 侧边栏">
+    aria-label="远程侧边栏">
     <div
       v-if="!floating"
       class="resizeHandle"
@@ -16,68 +16,29 @@
       :aria-valuenow="width"
       @pointerdown="startResize"
       @keydown="resizeByKey" />
-    <header class="sidebarHeader">
-      <div class="sidebarTabs" role="tablist" aria-label="侧边栏内容">
-        <button
-          v-if="memoryAvailable"
-          type="button"
-          role="tab"
-          class="sidebarTab"
-          :class="{ active: tab === 'memory' }"
-          :aria-selected="tab === 'memory'"
-          @click="emit('update:tab', 'memory')">
-          <icon-brain :size="14" aria-hidden="true" /><span>工程记忆</span>
+    <!-- 与工作区检视栏的远程面同一块面板：顶栏终端 / 文件切换与主机，关闭按钮放在顶栏最右 -->
+    <remotePanel :view="view" :dragRegion="windowDrag && !floating" @update:view="emit('update:view', $event)">
+      <template v-if="!floating" #actions>
+        <button type="button" class="sidebarClose" aria-label="关闭远程侧边栏" title="关闭" @click="emit('close')">
+          <icon-x :size="16" aria-hidden="true" />
         </button>
-        <button
-          v-if="remoteTerminalEnabled"
-          type="button"
-          role="tab"
-          class="sidebarTab"
-          :class="{ active: tab === 'remote' }"
-          :aria-selected="tab === 'remote'"
-          @click="emit('update:tab', 'remote')">
-          <icon-server :size="14" aria-hidden="true" /><span>远程终端</span>
-        </button>
-        <button
-          v-if="remoteTerminalEnabled"
-          type="button"
-          role="tab"
-          class="sidebarTab"
-          :class="{ active: tab === 'files' }"
-          :aria-selected="tab === 'files'"
-          @click="emit('update:tab', 'files')">
-          <icon-folder :size="14" aria-hidden="true" /><span>远端文件</span>
-        </button>
-      </div>
-      <button v-if="!floating" type="button" class="sidebarClose" aria-label="关闭侧边栏" @click="emit('close')">
-        <icon-x :size="16" aria-hidden="true" />
-      </button>
-    </header>
-    <div v-if="tab === 'memory' && memoryAvailable" class="sidebarBody memoryBody">
-      <slot name="memory" />
-    </div>
-    <div v-if="remoteTerminalEnabled" v-show="tab === 'remote'" class="sidebarBody remoteBody">
-      <remotePanel />
-    </div>
-    <div v-if="remoteTerminalEnabled && filesOpened" v-show="tab === 'files'" class="sidebarBody remoteBody">
-      <fileBrowser :active="tab === 'files'" />
-    </div>
+      </template>
+    </remotePanel>
   </aside>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue";
-import { IconBrain, IconFolder, IconServer, IconX } from "@tabler/icons-vue";
-import fileBrowser from "./files/fileBrowser.vue";
+import { IconX } from "@tabler/icons-vue";
+import { fileRevealRequest } from "./files/fileReveal";
 import remotePanel from "./remotePanel.vue";
-import { remoteTerminalEnabled, type SidebarTab } from "./remoteSession";
+import type { RemotePanelView } from "./remoteSession";
 
-const props = defineProps<{ tab: SidebarTab; memoryAvailable: boolean; floating?: boolean }>();
-const emit = defineEmits<{ "update:tab": [tab: SidebarTab]; close: [] }>();
+defineProps<{ view: RemotePanelView; floating?: boolean; windowDrag?: boolean }>();
+const emit = defineEmits<{ "update:view": [view: RemotePanelView]; close: [] }>();
 
-// 远端文件标签首次打开后保持挂载，切走再回来不丢失目录与选择。
-const filesOpened = ref(props.tab === "files");
-watch(() => props.tab, tab => { if (tab === "files") filesOpened.value = true; });
+// 远程终端里点开目录或「在远端文件中显示」：切到「文件」视图，由文件栏取走请求。
+watch(fileRevealRequest, request => { if (request) emit("update:view", "files"); });
 
 const widthKey = "codaHarnessSidebarWidth";
 const minWidth = 300;
@@ -136,19 +97,24 @@ onBeforeUnmount(stopResize);
 </script>
 
 <style lang="scss" scoped>
+// 首页（未打开工程）右侧的远程侧边栏：与工作区右栏同一形制的悬浮卡（bgSurface、圆角 16、零阴影）。
 .harnessSidebar {
   position: relative;
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: var(--uiSpace8);
   min-width: 0;
   min-height: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
   overflow: hidden;
 
+  // 窄屏弹窗内：去掉卡片底，由对话框承载。
   &.floating {
     width: 100%;
     height: min(68vh, 560px);
+    border-radius: 0;
+    background: transparent;
   }
 
   .resizeHandle {
@@ -169,60 +135,13 @@ onBeforeUnmount(stopResize);
     }
   }
 
-  .sidebarHeader {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--uiSpace8);
-    height: 32px;
-    padding-left: var(--uiSpace8);
-  }
-
-  .sidebarTabs {
-    display: inline-flex;
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace2);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
-  }
-
-  .sidebarTab {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--uiSpace4);
-    height: 24px;
-    padding: 0 var(--uiSpace10);
-    border: 0;
-    border-radius: var(--uiRadiusSm);
-    background: transparent;
-    color: var(--uiTextSecondary);
-    font: inherit;
-    font-size: var(--uiFontLabel);
-    font-weight: 600;
-    cursor: pointer;
-
-    &:hover {
-      color: var(--uiTextPrimary);
-    }
-
-    &:focus-visible {
-      outline: none;
-      background: var(--uiFocusPlate);
-      color: var(--uiTextPrimary);
-    }
-
-    &.active {
-      background: var(--uiBgNode);
-      color: var(--uiTextPrimary);
-    }
-  }
-
   .sidebarClose {
     display: grid;
+    flex-shrink: 0;
     place-items: center;
     width: 28px;
     height: 28px;
+    padding: 0;
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: transparent;
@@ -239,28 +158,6 @@ onBeforeUnmount(stopResize);
       background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
-  }
-
-  .sidebarBody {
-    flex: 1;
-    min-height: 0;
-    padding-left: var(--uiSpace8);
-  }
-
-  .memoryBody {
-    padding-bottom: var(--uiSpace16);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: none;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
-  }
-
-  .remoteBody {
-    display: flex;
-    flex-direction: column;
   }
 }
 </style>

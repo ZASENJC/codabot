@@ -226,6 +226,7 @@ impl RemoteHub {
 
     pub fn openStream(&self) -> EventStream {
         let (streamId, lines) = self.streams.openStream();
+        self.toolkit.replayTo(&streamId);
         EventStream { streamId, lines }
     }
 

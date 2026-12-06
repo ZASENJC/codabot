@@ -3,7 +3,7 @@
     v-if="visible"
     v-model:visible="open"
     trigger="click"
-    placement="bottom-start"
+    placement="top-start"
     :offset="6"
     :width="340"
     :popperStyle="{ padding: '10px' }"
@@ -67,7 +67,7 @@
             <code dir="ltr">{{ siblingText }}</code>
           </li>
           <li>远端已有该分支就检出它，没有就从起点新建；本机检出同一分支与提交</li>
-          <li>新工作树是单独的工程，有自己的同步与会话；当前工程 {{ localName }} 不受影响</li>
+          <li>新工作树成为工程列表里单独的工程，有自己的同步与会话；当前工程 {{ localName }} 不受影响</li>
         </ul>
         <label class="checkRow">
           <input v-model="draftTerminal" type="checkbox" />
@@ -82,8 +82,8 @@
         </div>
       </form>
 
-      <div v-else-if="pendingOpen" class="confirmBox" role="group" aria-label="确认在新工程中打开">
-        <p class="confirmTitle">在新工程中打开 {{ worktreeName(pendingOpen) }}？</p>
+      <div v-else-if="pendingOpen" class="confirmBox" role="group" aria-label="确认开成新工程">
+        <p class="confirmTitle">把 {{ worktreeName(pendingOpen) }} 开成新工程？</p>
         <p class="confirmPath" dir="ltr">{{ pendingOpen.path }}</p>
         <ul class="confirmList">
           <li>
@@ -91,7 +91,7 @@
             <code dir="ltr">{{ openSiblingText }}</code>
             建立{{ pendingOpen.branch ? "同一分支" : "同一提交" }}的工作树，远端目录不变
           </li>
-          <li>远端未提交的改动会同步到本机；新工程有自己的同步与会话</li>
+          <li>远端未提交的改动会同步到本机；新工程出现在工程列表里，有自己的同步与会话</li>
           <li>当前工程 {{ localName }} 不受影响</li>
         </ul>
         <div class="confirmActions">
@@ -102,11 +102,11 @@
         </div>
       </div>
 
-      <div v-else-if="pending" class="confirmBox" role="group" aria-label="确认切换工作树">
-        <p class="confirmTitle">切换到 {{ worktreeName(pending) }}？</p>
+      <div v-else-if="pending" class="confirmBox" role="group" aria-label="确认改为同步该工作树">
+        <p class="confirmTitle">让 {{ localName }} 改为同步 {{ worktreeName(pending) }}？</p>
         <p class="confirmPath" dir="ltr">{{ pending.path }}</p>
         <ul class="confirmList">
-          <li>本机工程 {{ localName }} 改为该工作树的内容（含未提交的改动），内容相同的文件不重新传输</li>
+          <li>本机文件夹 {{ localName }} 的内容换成该工作树（含未提交的改动），内容相同的文件不重新传输</li>
           <li>被覆盖或删除的本机文件移入回收目录，可在「回收站」恢复；被忽略的构建缓存（如 target/、node_modules/）保留</li>
           <li>本机 git 跟到同一分支与提交：只移动 HEAD，不改工作区文件</li>
           <li>之后新开的远端终端默认进入该工作树</li>
@@ -115,7 +115,7 @@
         <div class="confirmActions">
           <button type="button" class="rowButton" :disabled="Boolean(busy)" @click="pending = null">取消</button>
           <button type="button" class="rowButton primary strong" :disabled="Boolean(busy) || Boolean(blockedText)" @click="confirm">
-            {{ busy === "switch" ? "切换中…" : "切换" }}
+            {{ busy === "switch" ? "切换中…" : "改为同步它" }}
           </button>
         </div>
       </div>
@@ -127,7 +127,7 @@
             class="treeRow"
             :disabled="item.current || item.prunable"
             :data-path="item.path"
-            :title="item.prunable ? '该工作树的目录已不存在' : item.current ? '正在同步' : `本工程改为同步 ${item.path}`"
+            :title="rowTitle(item)"
             @click="pick(item)">
             <span class="rowLine">
               <span class="treeName">{{ worktreeName(item) }}</span>
@@ -135,6 +135,7 @@
               <span v-if="item.main" class="rowBadge">主工作树</span>
               <span v-if="item.isNew" class="rowBadge fresh">新</span>
               <span v-if="item.locked" class="rowBadge">已锁定</span>
+              <span v-if="terminalCount(item)" class="rowBadge" :title="`本机打开的终端里有 ${terminalCount(item)} 个在这个工作树`">终端 {{ terminalCount(item) }}</span>
               <span v-if="item.prunable" class="rowBadge">目录已删除</span>
             </span>
             <span class="rowMeta" dir="ltr">{{ worktreeLocation(item, mainPath) }}</span>
@@ -147,23 +148,23 @@
             :title="`切到工程 ${projectOf(item)!.binding.localDirectory}`"
             :disabled="Boolean(projectBusy)"
             @click="enterBound(item)">
-            打开工程
+            切到工程
           </button>
           <button
             v-else-if="!item.current && !item.main && !item.prunable"
             type="button"
             class="rowButton projectButton"
             :data-new-project="item.path"
-            title="每个工作树一个本机文件夹，互不影响"
+            :title="`在本机另建同一分支的文件夹，作为工程列表里的新工程；与 ${localName} 各自同步与会话，互不影响`"
             :disabled="Boolean(projectBusy)"
             @click="pendingOpen = item">
-            在新工程中打开
+            开成新工程
           </button>
         </div>
         <p v-if="!worktrees.length" class="emptyText">没有列出工作树</p>
       </div>
 
-      <p class="footNote">点工作树：本工程改为同步它（同一个本机文件夹）；「在新工程中打开」：每个工作树一个本机文件夹，各自同步与会话。</p>
+      <p class="footNote">点一行：让当前工程 {{ localName }} 改为同步那个工作树（同一个本机文件夹，文件随之替换）。「开成新工程」：本机另建文件夹，与 {{ localName }} 互不影响。</p>
     </div>
   </popoverPanel>
 </template>
@@ -175,6 +176,8 @@ import type { HarnessSyncStatus, HarnessSyncWorktree } from "@coda/contracts/har
 import { useHost } from "../../host";
 import { listWorktrees, syncErrorText } from "./syncApi";
 import { baseName, branchProblem, samePath, worktreeDirName, worktreeLocation, worktreeName } from "./syncFormat";
+import { useRemoteSession } from "../remoteSession";
+import { useTerminalTrees } from "../terminalTree";
 import { useSyncStore } from "./syncStore";
 import { useWorktreeProject } from "./worktreeProject";
 import { useWorktreeSwitch } from "./worktreeSwitch";
@@ -182,6 +185,8 @@ import { useWorktreeSwitch } from "./worktreeSwitch";
 const props = defineProps<{ status: HarnessSyncStatus }>();
 const { components: { popoverPanel } } = useHost();
 const store = useSyncStore();
+const session = useRemoteSession();
+const trees = useTerminalTrees();
 const { busy, switchTo } = useWorktreeSwitch();
 const { busy: projectBusy, enter, open: openProject } = useWorktreeProject();
 
@@ -206,7 +211,7 @@ const visible = computed(() => worktrees.value.length > 0 || Boolean(props.statu
 const newCount = computed(() => worktrees.value.filter(item => item.isNew && !item.prunable && !projectOf(item)).length);
 const mainPath = computed(() => worktrees.value.find(item => item.main)?.path ?? props.status.binding.repoRoot);
 const currentName = computed(() => (current.value ? worktreeName(current.value) : props.status.remoteHead?.branch ?? baseName(props.status.binding.remotePath)));
-const chipTitle = computed(() => `正在同步远端工作树 ${props.status.binding.remotePath}${newCount.value ? `；有 ${newCount.value} 个新工作树` : ""}`);
+const chipTitle = computed(() => `${currentName.value}\n当前工程 ${localName.value} 正在同步远端工作树 ${props.status.binding.remotePath}${newCount.value ? `；有 ${newCount.value} 个新工作树` : ""}`);
 const localName = computed(() => baseName(props.status.binding.localDirectory));
 const repoName = computed(() => baseName(mainPath.value ?? props.status.binding.remotePath));
 const siblingText = computed(() => `${repoName.value}.worktrees/${worktreeDirName(draftBranch.value) || "<分支名>"}/`);
@@ -228,6 +233,16 @@ const blockedText = computed(() => {
   if (counts.pendingReview) parts.push(`${counts.pendingReview} 个待审改动`);
   return parts.length ? `还有${parts.join("、")}，请先处理再切换。` : "";
 });
+
+function rowTitle(item: HarnessSyncWorktree) {
+  if (item.prunable) return "该工作树的目录已不存在";
+  if (item.current) return `当前工程 ${localName.value} 正在同步它\n${item.path}`;
+  return `点击：让当前工程 ${localName.value} 改为同步它（本机文件随之替换，先确认）\n${item.path}`;
+}
+
+// 本机打开的终端各在哪个工作树（按 Agent 报的目录、会话目录或起始目录判断）
+const terminalTrees = computed(() => session.terminals.value.filter(item => item.hostId === hostId.value && item.status !== "ended").map(item => trees.treeOf(item)?.worktree?.path).filter(Boolean));
+const terminalCount = (item: HarnessSyncWorktree) => terminalTrees.value.filter(path => path && samePath(path, item.path)).length;
 
 /** 已开成另一个工程的工作树（同主机、同远端目录、不是本绑定）。 */
 function projectOf(item: HarnessSyncWorktree) {
@@ -304,7 +319,7 @@ watch(open, value => {
   }
 });
 
-// 新工作树提示的「切换过去」「在新工程中打开」「新建工作树」：打开菜单并直接进入对应的确认
+// 提示里的「改为同步它」「开成新工程」「新建工作树」：打开菜单并直接进入对应的确认
 watch(store.worktreePick, request => {
   if (!request || request.bindingId !== id.value) return;
   store.worktreePick.value = null;
@@ -329,7 +344,7 @@ watch(store.worktreePick, request => {
   flex-shrink: 0;
   align-items: center;
   gap: var(--uiSpace4);
-  max-width: 200px;
+  max-width: 160px;
   height: 20px;
   padding: 0 var(--uiSpace6);
   background: var(--uiFillDefault);

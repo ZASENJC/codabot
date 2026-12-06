@@ -158,6 +158,22 @@ fn excludedFromTeam(name: &str) -> bool {
             | "vpsTerminalWait"
             | "vpsAgentTranscript"
             | "vpsExec"
+            | "vpsHostConnect"
+            | "vpsFilesList"
+            | "vpsFileRead"
+            | "vpsFilesTransfer"
+            | "vpsFilesMkdir"
+            | "vpsFilesDelete"
+            | "vpsPortsList"
+            | "vpsPortForward"
+            | "vpsGitReview"
+            | "vpsSyncStatus"
+            | "vpsSyncDetail"
+            | "vpsSyncHandoff"
+            | "vpsSyncControl"
+            | "vpsSyncResolve"
+            | "vpsWorktreeOpen"
+            | "vpsWorktreeArchive"
     )
 }
 

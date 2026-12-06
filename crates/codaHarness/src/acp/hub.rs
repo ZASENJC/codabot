@@ -1,6 +1,7 @@
 //! 应用级 `AcpHub`：管理官方 `agy acp` 托管连接、会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
+use super::inject::McpInjector;
 use super::agy::{AgyProbe, buildPublicArgs, clientName, probeAgy, resolveAgyBinary};
 use super::api::{
     AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
@@ -67,6 +68,8 @@ struct SessionState {
     tier: Option<AcpTierInfo>,
     messages: Vec<AcpMessage>,
     usage: Option<AcpUsage>,
+    /// 本会话注入的远程工具包授权（`A-D11`）；会话关闭、重新载入或 agy 断开时吊销。
+    toolkitGrant: Option<String>,
 }
 
 impl SessionState {
@@ -83,6 +86,7 @@ impl SessionState {
             tier: None,
             messages: Vec::new(),
             usage: None,
+            toolkitGrant: None,
         }
     }
 
@@ -221,6 +225,8 @@ pub struct AcpHub {
     pendingPermissions: Mutex<HashMap<String, PendingPermission>>,
     pendingElicitations: Mutex<HashMap<String, PendingElicit>>,
     streams: Mutex<HashMap<String, mpsc::Sender<Bytes>>>,
+    /// 远程工具包注入实现（由宿主装配；未装配时照常传空 `mcpServers`）。
+    injector: Mutex<Option<Arc<dyn McpInjector>>>,
 }
 
 impl AcpHub {
@@ -243,7 +249,39 @@ impl AcpHub {
             pendingPermissions: Mutex::new(HashMap::new()),
             pendingElicitations: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            injector: Mutex::new(None),
         })
+    }
+
+    /// 装配远程工具包注入（宿主在创建中枢后调用一次）。
+    pub fn setMcpInjector(&self, injector: Arc<dyn McpInjector>) {
+        *self.injector.lock() = Some(injector);
+    }
+
+    /// 为即将建立或载入的会话签发注入条目；设置关闭或宿主不可用时为空。
+    fn injectFor(&self, cwd: &str) -> (Vec<Value>, Option<String>) {
+        if !self.settings.lock().remoteToolkit {
+            return (Vec::new(), None);
+        }
+        let injector = self.injector.lock().clone();
+        match injector.and_then(|i| i.issue(cwd)) {
+            Some(server) => (vec![server.entry], Some(server.grantId)),
+            None => (Vec::new(), None),
+        }
+    }
+
+    fn revokeGrant(&self, grantId: Option<String>) {
+        let Some(grantId) = grantId else { return };
+        if let Some(injector) = self.injector.lock().clone() {
+            injector.revoke(&grantId);
+        }
+    }
+
+    /// 本会话的注入授权是否已读过远端不可信内容。
+    fn sessionTainted(&self, sessionId: &str) -> bool {
+        let grant = self.sessions.lock().get(sessionId).and_then(|s| s.toolkitGrant.clone());
+        let injector = self.injector.lock().clone();
+        matches!((grant, injector), (Some(grant), Some(injector)) if injector.tainted(&grant))
     }
 
     pub fn openStream(&self) -> AcpEventStream {
@@ -313,6 +351,7 @@ impl AcpHub {
             error,
             errorCode,
             sandbox: settings.sandbox,
+            remoteToolkit: settings.remoteToolkit,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
         }
@@ -387,6 +426,9 @@ impl AcpHub {
             if let Some(sandbox) = patch.sandbox {
                 cur.sandbox = sandbox;
             }
+            if let Some(remoteToolkit) = patch.remoteToolkit {
+                cur.remoteToolkit = remoteToolkit;
+            }
             if *cur != before {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
@@ -415,11 +457,18 @@ impl AcpHub {
             conn.shutdown();
         }
         self.cancelAllPending();
-        let mut sessions = self.sessions.lock();
-        for state in sessions.values_mut() {
-            state.running = false;
-            state.activePrompts = 0;
-            state.replaying = false;
+        let grants: Vec<String> = {
+            let mut sessions = self.sessions.lock();
+            for state in sessions.values_mut() {
+                state.running = false;
+                state.activePrompts = 0;
+                state.replaying = false;
+            }
+            sessions.values_mut().filter_map(|s| s.toolkitGrant.take()).collect()
+        };
+        // agy 已断开：它拉起的 stdio 桥随之结束，注入的授权一并吊销。
+        for grant in grants {
+            self.revokeGrant(Some(grant));
         }
     }
 
@@ -638,17 +687,19 @@ impl AcpHub {
         let dirStr = dir.to_string_lossy().into_owned();
         let conn = self.ensureConnected().await?;
 
-        // 首期严格不向 agy 注入 Coda 内部 MCP 工具（`A-D9`）。
+        // 只注入 Harness 远程工具包（`A-D11`），不注入其他 Coda 内部工具。
+        let (mcpServers, grant) = self.injectFor(&dirStr);
         let res = conn
             .request(
                 "session/new",
                 json!({
                     "cwd": dirStr,
-                    "mcpServers": [],
+                    "mcpServers": mcpServers,
                 }),
                 Some(rpcTimeout),
             )
             .await
+            .inspect_err(|_| self.revokeGrant(grant.clone()))
             .map_err(|err| {
                 if isAuthRequiredError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
@@ -659,11 +710,10 @@ impl AcpHub {
             })?;
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
-        let sessionId = res
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AcpError::badGateway("ACP_BAD_RESPONSE", "agy 未返回 sessionId"))?
-            .to_owned();
+        let Some(sessionId) = res.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
+            self.revokeGrant(grant);
+            return Err(AcpError::badGateway("ACP_BAD_RESPONSE", "agy 未返回 sessionId"));
+        };
         let configOptions = res
             .get("configOptions")
             .map(parseConfigOptions)
@@ -676,13 +726,17 @@ impl AcpHub {
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
         state.configOptions = configOptions;
         state.tier = tier;
-        {
+        state.toolkitGrant = grant;
+        let replaced = {
             let mut guard = self.sessions.lock();
-            if let Some(existing) = guard.get(&sessionId) {
+            let replaced = guard.get_mut(&sessionId).and_then(|existing| {
                 state.commands = existing.commands.clone();
-            }
+                existing.toolkitGrant.take()
+            });
             guard.insert(sessionId.clone(), state.clone());
-        }
+            replaced
+        };
+        self.revokeGrant(replaced);
 
         Ok(self.buildSessionDetail(&state))
     }
@@ -729,13 +783,14 @@ impl AcpHub {
             }
         }
 
+        let (mcpServers, grant) = self.injectFor(&dirStr);
         let res = conn
             .request(
                 method,
                 json!({
                     "sessionId": sessionId,
                     "cwd": dirStr,
-                    "mcpServers": [],
+                    "mcpServers": mcpServers,
                 }),
                 Some(rpcTimeout),
             )
@@ -744,6 +799,7 @@ impl AcpHub {
         let res = match res {
             Ok(v) => v,
             Err(err) => {
+                self.revokeGrant(grant);
                 if let Some(entry) = self.sessions.lock().get_mut(&sessionId) {
                     entry.replaying = false;
                 }
@@ -765,20 +821,23 @@ impl AcpHub {
             self.meta.lock().tier = tier.clone();
         }
 
-        let snapshot = {
+        let (snapshot, replaced) = {
             let mut guard = self.sessions.lock();
             let entry = guard
                 .entry(sessionId.clone())
                 .or_insert_with(|| SessionState::new(sessionId.clone(), dirStr.clone()));
             entry.replaying = false;
+            // 重新载入后 agy 改用新注入的条目，旧授权吊销。
+            let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
                 entry.configOptions = configOptions;
             }
             if tier.is_some() {
                 entry.tier = tier;
             }
-            entry.clone()
+            (entry.clone(), replaced)
         };
+        self.revokeGrant(replaced);
         Ok(self.buildSessionDetail(&snapshot))
     }
 
@@ -791,7 +850,8 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
         self.cancelPendingForSession(sessionId);
-        self.sessions.lock().remove(sessionId);
+        let grant = self.sessions.lock().remove(sessionId).and_then(|s| s.toolkitGrant);
+        self.revokeGrant(grant);
         self.removeSessionDir(sessionId);
         let conn = self.conn.lock().await.clone();
         if let Some(conn) = conn
@@ -1291,10 +1351,15 @@ impl AcpHub {
         match method {
             "session/request_permission" => {
                 let requestId = Uuid::new_v4().to_string();
-                let Some(perm) = parsePermissionRequest(requestId.clone(), params) else {
+                let Some(mut perm) = parsePermissionRequest(requestId.clone(), params) else {
                     let _ = conn.respondResult(id, json!({ "outcome": { "outcome": "cancelled" } }));
                     return;
                 };
+                // 本会话读过远端不可信内容：去掉「总是允许」类选项，卡片标出提示（`T-D10`）。
+                if self.sessionTainted(&perm.sessionId) {
+                    perm.tainted = true;
+                    perm.options.retain(|o| o.kind != "allow_always");
+                }
                 self.pendingPermissions.lock().insert(
                     requestId,
                     PendingPermission {

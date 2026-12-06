@@ -26,7 +26,7 @@ export function useWorktreeProject() {
     const name = result.branch ?? baseName(result.remotePath);
     const switched = await enter(result.localDirectory, result.status.binding.hostId, terminal);
     const text = `已建立工作树工程 ${name}${result.createdBranch ? "（新分支）" : ""} · ${result.git.message}`;
-    if (!switched) toast.warning(`${text}；左侧工程未能切换，可稍后在工程列表打开 ${baseName(result.localDirectory)}`);
+    if (!switched) toast.warning(`${text}；未能切换到新工程，可稍后在工程列表打开 ${baseName(result.localDirectory)}`);
     else if (result.git.outcome === "detached") toast.warning(text);
     else toast.success(text);
     return result;

@@ -139,9 +139,9 @@ impl RemoteHub {
     }
 
     /// 归档工作树工程：停止同步、删除本机工作树（会话并入主工程），两端归档时远端工作树一并删除；分支与提交保留。
-    pub async fn archiveWorktreeProject(&self, bindingId: &str, request: SyncArchiveRequest) -> Result<SyncArchiveResult, RemoteError> {
+    pub async fn archiveWorktreeProject(&self, bindingId: &str, request: SyncArchiveRequest, source: SyncWorktreeProjectSource) -> Result<SyncArchiveResult, RemoteError> {
         let rt = self.runtimeFor(bindingId)?;
-        worktreeProject::archive(&self.arcSelf()?, &rt, request).await
+        worktreeProject::archive(&self.arcSelf()?, &rt, request, source).await
     }
 
     pub async fn historyPull(&self, bindingId: &str, request: SyncHistoryRequest) -> Result<SyncHistoryResult, RemoteError> {

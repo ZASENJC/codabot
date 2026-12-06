@@ -8,6 +8,7 @@ use super::api::DialogKind;
 pub(crate) const patterns: Patterns = Patterns {
     promptGlyph: '›',
     busy: &["esc to interrupt"],
+    spinnerGlyphs: &[],
     placeholders: &[
         "ask codex to do anything",
         "explain this codebase",

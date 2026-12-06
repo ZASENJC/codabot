@@ -7,6 +7,7 @@ import type {
   HarnessRemoteFilePreview,
   HarnessRemoteFileStage,
   HarnessRemoteFileStageRequest,
+  HarnessRemoteFileStatResult,
   HarnessRemoteFileTransferResult,
   HarnessRemoteFileUploadRequest,
 } from "@coda/contracts/harnessRemote";
@@ -18,6 +19,7 @@ const filesPath = (hostId: string, action: string) => `/hosts/${hostId}/files/${
 
 export const listRemoteFiles = (hostId: string, body: HarnessRemoteFileListRequest) => bridge().request<HarnessRemoteFileList>("POST", filesPath(hostId, "list"), body);
 export const previewRemoteFile = (hostId: string, path: string) => bridge().request<HarnessRemoteFilePreview>("POST", filesPath(hostId, "preview"), { path });
+export const statRemoteFiles = (hostId: string, paths: string[]) => bridge().request<HarnessRemoteFileStatResult>("POST", filesPath(hostId, "stat"), { paths });
 export const uploadToRemote = (hostId: string, body: HarnessRemoteFileUploadRequest) => bridge().request<HarnessRemoteFileTransferResult>("POST", filesPath(hostId, "upload"), body);
 export const downloadFromRemote = (hostId: string, body: HarnessRemoteFileDownloadRequest) => bridge().request<HarnessRemoteFileTransferResult>("POST", filesPath(hostId, "download"), body);
 export const stageRemoteFiles = (hostId: string, body: HarnessRemoteFileStageRequest) => bridge().request<HarnessRemoteFileStage>("POST", filesPath(hostId, "stage"), body);

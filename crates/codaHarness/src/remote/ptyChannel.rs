@@ -45,6 +45,11 @@ fn validSessionId(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
+/// 让远端 CLI 输出纯文本网址：受管 tmux 默认会剥掉 OSC 8 超链接（只留链接文字），`PtyHub` 的屏幕快照也不保留超链接，
+/// 而 Claude Code 等用 `supports-hyperlinks` 的程序在 tmux 3.4+ 下会以为可以只显示链接文字、把网址藏进超链接。
+/// 关掉后网址原样出现在屏幕上，由侧栏识别成可点的链接（设计 §4.5）。
+const plainLinksEnv: &str = "export FORCE_HYPERLINK=0; ";
+
 /// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
 pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>) -> Result<String, RemoteError> {
@@ -52,17 +57,17 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, ses
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
     }
-    let cd = cwd.map(cdPart).unwrap_or_default();
+    let pre = format!("{}{plainLinksEnv}", cwd.map(cdPart).unwrap_or_default());
     let exec = if replace { "exec " } else { "" };
     let sh = "\"${SHELL:-/bin/sh}\" -l";
     Ok(match launch {
-        Launch::Shell => format!("{cd}{exec}{sh}"),
+        Launch::Shell => format!("{pre}{exec}{sh}"),
         Launch::ClaudeCode => match sessionId {
-            Some(id) if validSessionId(id) => format!("{cd}{exec}{sh} -i -c 'claude --session-id {id}'"),
+            Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c 'claude --session-id {id}'"),
             Some(_) => return Err(RemoteError::bad("会话标识无效")),
-            None => format!("{cd}{exec}{sh} -i -c claude"),
+            None => format!("{pre}{exec}{sh} -i -c claude"),
         },
-        Launch::Codex => format!("{cd}{exec}{sh} -i -c codex"),
+        Launch::Codex => format!("{pre}{exec}{sh} -i -c codex"),
     })
 }
 

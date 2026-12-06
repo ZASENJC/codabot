@@ -4,6 +4,7 @@ import type {
   AcpPromptAttachment,
   AcpSessionDetail,
   AcpSessionSummary,
+  AcpSettingsUpdateRequest,
   AcpStatusResponse,
   AcpStreamEvent,
   AcpToolCall,
@@ -314,7 +315,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
-  async function saveSettings(patch: { agyPath?: string; sandbox?: boolean }) {
+  async function saveSettings(patch: AcpSettingsUpdateRequest) {
     loadingStatus.value = true;
     try {
       const res = await api.updateAcpSettings(patch);
