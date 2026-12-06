@@ -19,8 +19,9 @@
 - **弹簧（D65）**：Snappy 180ms ζ0.9 / Gentle 370ms ζ0.9 / Bouncy 430ms ζ0.8（新增）/ Playful 370ms ζ0.6 / Press 350ms ζ0.5（新增），另加效果弹簧 Effects 230ms（新增）；按下段 `--uiDurationPress` 90ms；不支持 `linear()` 时回退 `--uiEaseStandard`。
 - **反色 Toast 与 Tooltip（D67）**：新增 `--uiInverseSurface` / `--uiInverseText` / `--uiInverseBrand`。
 - **Diff 删除词级高亮校正**：浅色 `--uiDiffDelStrong` 定为 `#FECBC4`，使 `#B3241F` 词级文字达到 4.56（提案稿 `#FEC6BE` 只有 4.40）。
-- **分波落地**：W1（token 换值、兼容别名与原生壳层色值同步）与 W2（自有原语）已完成；W3 辉光组件、W4 产品走查与别名清理见 §17。W3–W4 完成前，原语以外的产品组件仍保留 v2.0 的结构与尺寸，但已经换用 v3.0 色值、圆角、字号与弹簧。
+- **分波落地**：W1（token 换值、兼容别名与原生壳层色值同步）、W2（自有原语）与 W3（辉光组件）已完成；W4 产品走查与别名清理见 §17。W4 完成前，原语以外的产品组件仍保留 v2.0 的结构与尺寸，但已经换用 v3.0 色值、圆角、字号与弹簧。
 - **W2 落地修订（2026-12-06）**：开关保持现有 `36 × 20` 形制只换墨色；`dense` 定为「各降一档」（默认 36 → 32、`small` 32 → 28），与 Harness 现有控件高度一致；Toast 的错误与警告保留淡底，普通 / 成功 / 信息走反色面；Tooltip 无阴影、默认延迟 400ms；新增 `--uiFocusPlate`、`--uiShadowPress` / `--uiShadowPressStrong`、`--uiKnobPressed`；点火按钮 G1 微光提前在 W2 落地。
+- **W3 落地修订（2026-12-06）**：Coda 输入条卡片底色是半透明填充，光云亮起时在光云之上垫一层不透明的同色底（macOS 玻璃下为 92% 菜单玻璃色），光只从卡片四周透出；Coda 对话区纵向改为 `overflow: clip visible`，让光从输入条底边向下透出。Science 输入浮岛外加一层 `inputHalo` 承载光云，亮起时卡片换 `uiGlassMenu` 并卸下 Float 阴影。G3 先接两处：Coda 任务规划全部完成（从清单图标放射）、模块首次下载完成（从该行开关处放射）。圆桌各席位的思考状态也改用思考光点；Harness 工具时间线的「运行中」小点不是思考态，保留 6px。
 
 ### v2.0（2026-12-02，定稿）
 
@@ -479,7 +480,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.4 辉光与 AI 状态（D59、D66）
 
-辉光只表示「正在发生」。以 Coda Harness 输入浮岛现有光云（`messageInput.vue` 的 `harnessGlowField`）为起点改良：保留颜色、位置与呼吸节律，入场的对称双光团改为一颗光彗，每团光的漂移拆成三条独立周期，强弱切换改为渐变，吸气时光层微微鼓起。卡片边缘没有描边光环，背景也不铺渐变。
+辉光只表示「正在发生」。以 Coda Harness 输入浮岛原有光云（v2.0 `messageInput.vue` 的 `harnessGlowField`，W3 起由共享 `glowField` 取代）为起点改良：保留颜色、位置与呼吸节律，入场的对称双光团改为一颗光彗，每团光的漂移拆成三条独立周期，强弱切换改为渐变，吸气时光层微微鼓起。卡片边缘没有描边光环，背景也不铺渐变。
 
 | 级别 | 构成 | 参数 | 只用在 |
 |---|---|---|---|
@@ -764,6 +765,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 - **行动与导航**：`actionButton`、`segmentedRadio`、`dropdownMenu` / `dropdownItem` / `dropdownSubmenu`、`tooltipHint`
 - **数据录入**：`textInput`、`numberInput`、`selectBox` / `selectGroup` / `selectOption`、`checkBox`、`toggleSwitch`、`rangeSlider`、`formField`
 - **浮层与反馈**：`modalDialog`、`confirmDialog`、`popoverPanel`、`popConfirm`、`toast`（含归档动效 `archiveToast`）、`inlineAlert`、`statusTag`、`dotBadge`、`progressBar`、`spinnerIcon`、`loadingMask`、`disclosureSection`、`imagePreview`
+- **辉光（§9.4）**：`glowField`（G2 光云，含光彗入场；宿主负责层级与盖在光上的卡片实体层）、`thinkingOrb`（思考光点）、`glowBloom.ts` 的 `playGlowBloom(host, origin)`（G3 绽放），二者共用 `glowBreath.ts` 的呼吸节律与暂停逻辑
 - **共用样式**：`_interaction.scss` 提供统一状态层 mixin（§12），只供原语内部 `@use`
 
 ### 15.3 遗留 Element Plus 兼容映射（仅保留给历史组件与 `@form-create/element-ui`）
@@ -774,7 +776,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | `--el-text-color-primary` / `-regular` / `-secondary` / `-placeholder` / `-disabled` | `textPrimary` / `textPrimary` / `textSecondary` / `textTertiary` / `textDisabled` |
 | `--el-border-color` / `-light` / `-lighter` / `-extra-light` / `-dark` / `-darker` | `borderDefault` / `borderSubtle` ×3 / `borderControl` ×2（输入、按钮、弹出层边框全清为 none） |
 | `--el-fill-color` / `-light` / `-lighter` / `-extra-light` / `-dark` / `-darker` / `-blank` | `fillDefault` / `fillSubtle` ×3 / `fillStrong` ×2 / `bgSurface` |
-| `--el-color-primary` | `brandText`（点火 primary 覆盖为 `brandFill` + `textOnBrand`；开关 / 复选框 / 滑块 / 进度按 D69 覆盖为 `accent`，W2 落地前仍为 `brand`） |
+| `--el-color-primary` | `brandText`（点火 primary 覆盖为 `brandFill` + `textOnBrand`；复选框 / 单选 / 开关 / 滑块 / 标签页指示条按 D69 覆盖为 `accent`） |
 | `--el-color-primary-light-8` / `-light-9` / `-dark-2` | `brandContainer`（旧名 `brandTintStrong`） / `brandTint` / `brandFillPressed` |
 | `--el-color-danger` | `dangerText`（danger 按钮覆盖为淡底） |
 | `--el-color-success` / `-warning` / `-info` | 对应 `Icon` 色（提示条用 `Tint + Text + Icon`） |
@@ -878,7 +880,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | 官网专有样式扩展 | `apps/site/src/styles/tokens.css` |
 | 节点底座（内缩 3px 进度槽）与画布编号 | `packages/nodeScaffold/src/nodeSkeleton.vue`、`packages/workbench/src/workspace/panels/canvas/index.vue` |
 | 左侧垂直居中竖向一级入口、四大产品 Mark 与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark,harnessMark,scienceMark}.vue`、`src/assets/codaAvatar.svg` |
-| 光云原型（W3 抽为共享 GlowField） | `apps/desktop/web/src/components/agent/conversation/messageInput.vue`（`harnessGlowField`） |
+| 光云（G2）、思考光点与 G3 绽放 | `apps/desktop/web/src/components/ui/glowField.vue`、`thinkingOrb.vue`、`glowBloom.ts`、`glowBreath.ts`；宿主为 `agent/conversation/messageInput.vue`（Harness 与 Coda 输入条）、Harness `acp/acpConversation.vue`、Science `centerStage/composerBox.vue` |
 | Work、Harness 与 Science 前端包 | `packages/workbench/src/`、`packages/harness/src/`、`packages/science/src/` |
 
 ### v3.0 分波落地
@@ -887,10 +889,10 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 |---|---|---|
 | **W1 Token 换值** | `packages/tokens`：冷中性、Coda Blue、墨色强调 `uiAccent`、品牌 container、反色面、辉光浓度与参数、两档阴影与滑钮、圆角梯度、字号与 ROND、控件尺寸、五档弹簧 + 效果弹簧、状态层；旧 token 置为兼容别名；`index.ts` 的 `uiMotion` / `uiBrandHex` 同步；原生壳层与镜像色值同步（`macChrome.rs` 原生色膜、`macSplash.rs` 启动字标与光晕、`winChrome.js` 回退色、启动底色、官网 `theme-color`、`main.scss` 的 `macGlass` 与减弱透明度覆写、终端回退色、画布连线自定义色默认值）；Science 编辑器选区菜单「提交」按钮由硬编码白字改为 `ink` | **已完成**（2026-12-06） |
 | **W2 自有原语** | `components/ui/` 原语：`actionButton` 五档尺寸（xs 28 / sm 32 / md 36 / lg 44 / xl 56）与 `tonal` 变体、按下质感（下沉、缩放、顶部内阴影、Press 弹簧回弹）、统一状态层（`_interaction.scss`）、点火按钮 G1 微光；输入框 / 数值 / 选择器 36 高、聚焦只换底板、表单标签聚焦加深；开关（形制不变）、复选（18、描边对勾）、滑块（Apple 形制、`--uiShadowKnob`、刻度线）、进度（4px、32% 不定段）改用 `uiAccent`；新增 8 辐条 `spinnerIcon`；Toast 与 Tooltip 反色面；分段控件 `uiSegIndicator`；菜单与下拉行 36 高胶囊、选中 600 + 墨色对勾；浮层 Float、对话框 28 圆角 + 24 内边距 + Modal；菜单与弹出层 `scale(0.96)` + Gentle 入场。另修正原语 `dense` 规则的选择器错误（此前整条规则落到 Harness 根节点上，控件从未真正变紧凑），Harness 根节点显式声明原本实际生效的 `12/16` 基准字号；Science 内联复选 / 开关、零散原生 `checkbox` / `radio` / `range` 的 `accent-color`、遗留 EP 复选 / 单选 / 开关 / 滑块 / 标签页指示条改用 `uiAccent`；深色遮罩与媒体上的文字由 `uiTextOnBrand` 改为固定白（W1 换色后会变成深蓝看不清）。思考强度滑块与归档通知的自有动效不改 | **已完成**（2026-12-06） |
-| **W3 辉光组件** | 把 Harness 输入浮岛光云抽成共享 GlowField 并按 §9.4 改良（光彗入场、三轴独立漂移、强弱渐变、呼吸鼓起与抖动、AI 回复外扩），Coda Bot 与 Science 浮岛在 AI 回复中接入；思考光点取代 6px 脉冲；任务完成与模块首次启用接 G3 | 待实施 |
+| **W3 辉光组件** | 新增共享 `glowField`：五团光云的位移 / 缩放 / 透明度三条独立往复动画并随机相位，`glowBreath.ts` 驱动 4.6–5.4s 随机抖动的呼吸并随吸气鼓起，静息 × `uiGlowRest`、悬停与聚焦 500ms 渐变到满档、AI 回复中外扩 `uiGlowLiveSpread`，亮起从底边中点铺开、熄灭 900ms 淡出；光彗沿宿主真实圆角轮廓顺时针绕行，十段余光，落地摊开，原本亮着时只鼓起一下；离屏、后台标签页与 `macLiveResizing` 暂停，减弱动效静止在静息强度，减弱透明度 / 强制配色关闭光云并让宿主回到 Float 阴影，不支持 `offset-path` 时改为从底边铺开。Harness 输入浮岛与 ACP 内核对话浮岛换用它（原双光团绕转与两份 5 团光云样式删除，卡片去掉兼容别名阴影），Coda 输入条与 Science 输入浮岛在 AI 回复中亮起。新增 `thinkingOrb` 取代 Coda、Science 单模型与圆桌的 6px 脉冲；新增 `playGlowBloom` G3 绽放，接在 Coda 任务规划全部完成与模块首次下载完成 | **已完成**（2026-12-06） |
 | **W4 产品与清理** | codemod 清除 `uiSurfaceRim` / `uiGlassRim` / `uiShadowNode` / `uiBrandRim` / `uiInputFocusShadow` / `uiShadowMenu` / `uiShadowDialog` / `uiBrandTintStrong` / `uiBrandFillHover` / `uiInkFillHover` 引用后删除别名；收拢组件内残留的暖色硬编码（如 Token 活跃度热力图的 Ember 色板、Work 项目封面线稿、引导海报、思考滑块折射色）；Work、Harness、Science 与官网逐页走查；macOS / Windows / Android 实机浅深双模式验收 | 待实施 |
 
-**W2 之后的已知过渡状态**：原语以外的产品组件仍有不少 `IconLoader2` 转圈、自绘按钮与卡片阴影写法，以及对兼容别名的引用，W4 统一清理；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。点火按钮的 G1 微光已在 W2 落地。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`。
+**W3 之后的已知过渡状态**：原语以外的产品组件仍有不少 `IconLoader2` 转圈、自绘按钮与卡片阴影写法，以及对兼容别名的引用，W4 统一清理；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`。
 
 ### v2.0 全量落地摘要（波次 1–3 已完成）
 
@@ -906,5 +908,5 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 |---|---|---|
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
-| v3.0 W1–W2 实机视觉走查 | 全端 | W1–W2 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast 与 Harness 紧凑档；W3–W4 见 §17 |
+| v3.0 W1–W3 实机视觉走查 | 全端 | W1–W3 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（光彗绕行轨迹在 WKWebView / WebView2 下是否贴合圆角、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 见 §17 |
 | 桌面壳层实机视觉走查 | `apps/desktop/shell`（macOS `macGlass` / Windows / Android） | 全端类型检查、独立模块包与多模式构建均已通过，待构建安装桌面 App 后进行浅/深双模式与各模块左轨避让实机目视验收 |

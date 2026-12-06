@@ -18,6 +18,7 @@ import { agentScopeKey } from "@/components/agent/scope";
 import workspacePicker from "@/components/workspacePicker.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import glowField from "@/components/ui/glowField.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -194,6 +195,7 @@ function createHarnessHost(): HarnessHost {
       harnessMark,
       thinkingSlider,
       modelIcon,
+      glowField,
     },
   };
 }

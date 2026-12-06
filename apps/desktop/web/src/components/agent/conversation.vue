@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness' }">
+  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness', botSurface: scope.kind === 'bot' }">
     <messageList
       ref="list"
       :messages="messages"
@@ -929,6 +929,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+
+  // Coda 输入条在回复中亮起光云（§9.4），光要从输入条底边向下透出约 26px：纵向不裁切，横向仍裁切。
+  &.botSurface {
+    overflow: clip visible;
+  }
 
   .composerDock {
     display: flex;

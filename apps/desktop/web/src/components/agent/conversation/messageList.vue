@@ -61,7 +61,7 @@
             <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
-                  <span class="pulseDot" aria-hidden="true" />
+                  <thinkingOrb />
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
@@ -269,6 +269,7 @@ import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
@@ -1502,30 +1503,13 @@ const welcomeSuggestions = [
       }
     }
 
+    // §9.4 思考光点：8px 实心点 + 32px 光云，与输入浮岛光云同一呼吸；文字扫光。
     .streamingIndicator {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace8);
+      gap: var(--uiSpace10);
       height: 24px;
-
-      .pulseDot {
-        position: relative;
-        flex-shrink: 0;
-        width: 6px;
-        height: 6px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
-        animation: aiPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-        &::after {
-          content: "";
-          position: absolute;
-          inset: 0;
-          border-radius: inherit;
-          background: color-mix(in oklch, var(--uiBrand) 34%, transparent);
-          animation: aiPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-        }
-      }
+      padding-left: 2px;
 
       .thinkingLabel {
         font-size: var(--uiFontLabel);
@@ -2078,10 +2062,6 @@ const welcomeSuggestions = [
     .messageRow.enteringMessage .memberBubbles > .memberBody + .memberBody { animation: none; }
 
     .streamingIndicator {
-      .pulseDot,
-      .pulseDot::after { animation: none; }
-      .pulseDot::after { opacity: 0; }
-
       .thinkingLabel {
         animation: none;
         background: none;

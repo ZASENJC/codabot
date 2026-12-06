@@ -24,7 +24,9 @@
       </div>
     </transition>
 
-    <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族） -->
+    <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族）；回复中浮岛下方亮起光云（§9.4 G2） -->
+    <div class="inputHalo" :class="{ glowLit: streaming }">
+    <component :is="glowField" v-if="glowField" class="inputGlowField" :on="streaming" :live="streaming" />
     <div ref="inputShellRef" class="inputShell">
       <transition name="sciPopover">
         <div v-if="mentionMenuOpen && filteredMentionSeats.length" class="mentionAutocomplete" role="listbox" aria-label="选择要 @ 的圆桌席位">
@@ -258,6 +260,7 @@
         </div>
       </div>
     </div>
+    </div>
   </div>
 </template>
 
@@ -304,7 +307,7 @@ const {
   defaultModelId,
   defaultThinkingLevel,
   toast,
-  components: { actionButton, thinkingSlider },
+  components: { actionButton, thinkingSlider, glowField },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -888,6 +891,33 @@ defineExpose({
     background: var(--uiBrandTint);
     color: var(--uiBrandText);
     font-size: var(--uiFontLabel);
+  }
+
+  // 光云藏在浮岛卡片下方；亮起时卡片换成不透明底并卸下 Float 阴影，由光托起。
+  .inputHalo {
+    position: relative;
+    isolation: isolate;
+    border-radius: var(--uiRadiusLg);
+
+    > .inputGlowField {
+      z-index: 0;
+    }
+
+    > .inputShell {
+      z-index: 1;
+    }
+
+    &.glowLit > .inputShell {
+      background: var(--uiGlassMenu);
+      box-shadow: none;
+    }
+
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      &.glowLit > .inputShell {
+        background: var(--uiMaterialGlass);
+        box-shadow: var(--uiShadowFloat);
+      }
+    }
   }
 
   .inputShell {

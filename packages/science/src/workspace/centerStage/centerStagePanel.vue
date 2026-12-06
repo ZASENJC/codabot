@@ -326,7 +326,7 @@
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
             <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
-              <span class="pulseCore" aria-hidden="true" />
+              <component :is="thinkingOrb" />
               <span class="pulseLabel">正在推演回复…</span>
             </div>
 
@@ -512,7 +512,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
-  components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput },
+  components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -2327,26 +2327,9 @@ defineExpose({
         .thinkingPulse {
           display: inline-flex;
           align-items: center;
-          gap: var(--uiSpace8);
-          padding: var(--uiSpace6) 0;
-
-          .pulseCore {
-            position: relative;
-            width: 6px;
-            height: 6px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrand);
-            animation: sciencePulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-            &::after {
-              position: absolute;
-              inset: -4px;
-              border-radius: var(--uiRadiusFull);
-              background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-              animation: sciencePulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-              content: "";
-            }
-          }
+          // §9.4 思考光点（8px 实心点 + 32px 光云，与输入浮岛光云同一呼吸）。
+          gap: var(--uiSpace10);
+          padding: var(--uiSpace6) 0 var(--uiSpace6) 2px;
 
           .pulseLabel {
             font-size: var(--uiFontLabel);
@@ -2483,22 +2466,12 @@ defineExpose({
 
 .spin { animation: scienceSpin 1s linear infinite; }
 @keyframes scienceSpin { to { transform: rotate(360deg); } }
-@keyframes sciencePulseCore {
-  0%, 100% { transform: scale(0.9); opacity: 0.8; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-@keyframes sciencePulseHalo {
-  0% { transform: scale(0.7); opacity: 0.55; }
-  100% { transform: scale(2.1); opacity: 0; }
-}
 @keyframes scienceShimmer {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spin,
-  .thinkingPulse .pulseCore,
-  .thinkingPulse .pulseCore::after,
   .thinkingPulse .pulseLabel {
     animation: none;
   }

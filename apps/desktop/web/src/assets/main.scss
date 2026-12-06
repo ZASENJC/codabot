@@ -139,6 +139,8 @@ html {
     }
 
     .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface) {
+      // 回复中光云亮起时垫在光上的底：玻璃不能对自己的子层取样模糊，改用 92% 菜单玻璃色。
+      --inputGlowCover: var(--uiGlassMenu);
       background: var(--uiMaterialGlass);
       box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -324,8 +326,8 @@ html {
       backdrop-filter: none !important;
     }
 
-    .agentConversation .messageInput .harnessGlowField,
-    .agentConversation .messageInput .harnessGlowField * {
+    .glowField,
+    .glowField * {
       animation-play-state: paused !important;
     }
   }

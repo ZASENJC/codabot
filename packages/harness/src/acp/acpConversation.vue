@@ -279,16 +279,8 @@
       @dragover.capture="onDragOver"
       @dragleave.capture="onDragLeave"
       @drop.capture="onDropFiles">
-      <!-- 底部柔和呼吸辉光场 -->
-      <span class="harnessGlowField isResting" aria-hidden="true">
-        <span class="harnessGlowRestLayer">
-          <span class="glowCloud cloudLeft" />
-          <span class="glowCloud cloudMidLeft" />
-          <span class="glowCloud cloudMidRight" />
-          <span class="glowCloud cloudRight" />
-          <span class="glowCloud cloudDrift" />
-        </span>
-      </span>
+      <!-- 浮岛下方常亮的光云（§9.4 G2），回复中满档外扩 -->
+      <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="Boolean(session?.running)" />
 
       <!-- Slash Command 自动补全浮层 -->
       <div v-if="matchingCommands.length" class="acpFloatingPopup acpSlashPopup" role="listbox" aria-label="Antigravity 斜线命令">
@@ -684,7 +676,7 @@ const emit = defineEmits<{
 const {
   useWorkspaceFiles,
   toast,
-  components: { actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon },
+  components: { actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
@@ -1899,9 +1891,6 @@ defineExpose({ focusInput });
   // 底部浮岛输入区：与 Coda Harness messageInput.harnessSurface 保持一致的展开/收起、底部呼吸辉光与工具栏密度。
   .acpComposer.harnessSurface {
     --harnessRadius: 21px;
-    --harnessCloudCore: 32%;
-    --harnessCloudMid: 17%;
-    --harnessCloudSoft: 6%;
     position: relative;
     z-index: 3;
     isolation: isolate;
@@ -1917,75 +1906,8 @@ defineExpose({ focusInput });
       max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
       border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
 
-    .harnessGlowField {
-      position: absolute;
-      inset: 0;
+    > .inputGlowField {
       z-index: 1;
-      overflow: visible;
-      pointer-events: none;
-
-      .harnessGlowRestLayer {
-        position: absolute;
-        inset: 0;
-        overflow: visible;
-        pointer-events: none;
-        opacity: 1;
-        animation: acpHarnessBreathe 5s ease-in-out infinite;
-      }
-
-      .glowCloud {
-        position: absolute;
-        border-radius: var(--uiRadiusFull);
-        pointer-events: none;
-        background: radial-gradient(
-          ellipse 50% 50% at 50% 50%,
-          color-mix(in oklch, var(--uiBrand) var(--harnessCloudCore), transparent) 0%,
-          color-mix(in oklch, var(--uiBrand) var(--harnessCloudMid), transparent) 28%,
-          color-mix(in oklch, var(--uiBrand) var(--harnessCloudSoft), transparent) 52%,
-          transparent 72%
-        );
-        will-change: transform, opacity;
-      }
-
-      .cloudLeft {
-        left: -14px;
-        bottom: -14px;
-        width: 38%;
-        height: 42px;
-        animation: acpCloudDriftA 11.3s ease-in-out infinite;
-      }
-
-      .cloudMidLeft {
-        left: 16%;
-        bottom: -16px;
-        width: 34%;
-        height: 38px;
-        animation: acpCloudDriftB 13.7s ease-in-out infinite;
-      }
-
-      .cloudMidRight {
-        left: 46%;
-        bottom: -17px;
-        width: 38%;
-        height: 40px;
-        animation: acpCloudDriftC 16.9s ease-in-out infinite;
-      }
-
-      .cloudRight {
-        right: -14px;
-        bottom: -13px;
-        width: 34%;
-        height: 40px;
-        animation: acpCloudDriftD 9.7s ease-in-out infinite;
-      }
-
-      .cloudDrift {
-        left: 30%;
-        bottom: -15px;
-        width: 34%;
-        height: 36px;
-        animation: acpCloudDriftE 19.3s ease-in-out infinite;
-      }
     }
 
     > .harnessCardShell {
@@ -1993,20 +1915,19 @@ defineExpose({ focusInput });
       z-index: 2;
       border-radius: inherit;
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
         box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+      // 光云关闭（减弱透明度、强制配色）时回到 Float 阴影。
+      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+        box-shadow: var(--uiShadowFloat);
+      }
     }
 
     &.harnessCollapsed {
       cursor: text;
-
-      &:hover {
-        --harnessCloudCore: 38%;
-        --harnessCloudMid: 21%;
-        --harnessCloudSoft: 8%;
-      }
 
       .acpTextarea {
         padding: 10px 44px 10px 14px;
@@ -2444,20 +2365,6 @@ defineExpose({ focusInput });
   }
 }
 
-:global(:root.dark .acpConversation .acpComposer.harnessSurface),
-:global(:root[data-theme="dark"] .acpConversation .acpComposer.harnessSurface) {
-  --harnessCloudCore: 46%;
-  --harnessCloudMid: 25%;
-  --harnessCloudSoft: 9%;
-}
-
-:global(:root.dark .acpConversation .acpComposer.harnessSurface.harnessCollapsed:hover),
-:global(:root[data-theme="dark"] .acpConversation .acpComposer.harnessSurface.harnessCollapsed:hover) {
-  --harnessCloudCore: 54%;
-  --harnessCloudMid: 30%;
-  --harnessCloudSoft: 11%;
-}
-
 :global(.acpOptionMenu) {
   display: flex;
   flex-direction: column;
@@ -2559,48 +2466,10 @@ defineExpose({ focusInput });
   to { transform: rotate(360deg); }
 }
 
-@keyframes acpHarnessBreathe {
-  0% { opacity: 1; }
-  44% { opacity: 0.42; }
-  58% { opacity: 0.4; }
-  94%, 100% { opacity: 1; }
-}
-
-@keyframes acpCloudDriftA {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); opacity: 0.92; }
-  38% { transform: translate3d(12px, 1px, 0) scale(1.06, 0.95); opacity: 0.54; }
-  72% { transform: translate3d(5px, -1px, 0) scale(0.96, 1.03); opacity: 1; }
-}
-
-@keyframes acpCloudDriftB {
-  0%, 100% { transform: translate3d(-8px, 0, 0) scale(0.96, 1.02); opacity: 0.62; }
-  46% { transform: translate3d(16px, -1px, 0) scale(1.08, 0.93); opacity: 1; }
-  78% { transform: translate3d(4px, 1px, 0) scale(0.92, 1.04); opacity: 0.46; }
-}
-
-@keyframes acpCloudDriftC {
-  0%, 100% { transform: translate3d(10px, 0, 0) scale(1.05, 0.96); opacity: 0.96; }
-  34% { transform: translate3d(-12px, 1px, 0) scale(0.94, 1.04); opacity: 0.5; }
-  68% { transform: translate3d(2px, -1px, 0) scale(1.03, 0.98); opacity: 0.88; }
-}
-
-@keyframes acpCloudDriftD {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(0.98, 1.03); opacity: 0.58; }
-  42% { transform: translate3d(-10px, -1px, 0) scale(1.05, 0.95); opacity: 0.96; }
-  76% { transform: translate3d(-3px, 1px, 0) scale(0.94, 1.02); opacity: 0.72; }
-}
-
-@keyframes acpCloudDriftE {
-  0%, 100% { transform: translate3d(-18px, 0, 0) scale(0.95, 1); opacity: 0.34; }
-  52% { transform: translate3d(22px, 0, 0) scale(1.08, 0.96); opacity: 0.82; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .acpConversation .acpComposer.harnessSurface {
     transition: none;
 
-    .harnessGlowField .harnessGlowRestLayer,
-    .harnessGlowField .glowCloud,
     .harnessActionsDrawer,
     .harnessActionsDrawer .senderActions {
       animation: none;

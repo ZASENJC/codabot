@@ -190,6 +190,8 @@ export type HarnessHost = {
     harnessMark?: Component;
     thinkingSlider?: Component;
     modelIcon?: Component;
+    // 设计规范 §9.4：输入浮岛下的光云。
+    glowField?: Component;
   };
 };
 
