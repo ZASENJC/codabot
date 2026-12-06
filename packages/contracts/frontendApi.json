@@ -309,6 +309,7 @@
     {"method":"PUT","path":"/api/tools/save","source":"apps/desktop/server/src/routes/tools/save.ts","scope":"app","status":[200,400,403,404,409,503],"errorCodes":["EBUSY"],"dynamicStatus":[]},
     {"method":"PUT","path":"/api/tools/setEnabled","source":"apps/desktop/server/src/routes/tools/setEnabled.ts","scope":"app","status":[200,400,403,404,409,503],"errorCodes":["EBUSY"],"dynamicStatus":[]},
     {"method":"DELETE","path":"/api/tools/uninstall","source":"apps/desktop/server/src/routes/tools/uninstall.ts","scope":"app","status":[200,400,403,409,503],"errorCodes":["EBUSY"],"dynamicStatus":[]},
+    {"method":"GET","path":"/api/usage/activity","source":"crates/codaRuntime/src/routes/usage.rs","scope":"app","status":[200,400,403],"errorCodes":[],"dynamicStatus":[]},
     {"method":"GET","path":"/api/usage/daily","source":"apps/desktop/server/src/routes/usage/daily.ts","scope":"app","status":[200,400,403],"errorCodes":[],"dynamicStatus":[]},
     {"method":"GET","path":"/api/workbench/files","source":"apps/desktop/server/src/routes/workbench/files.ts","scope":"app","status":[200,206,304,400,404,409,416,502,503],"errorCodes":["EBUSY","FILE_QUEUE_UNAVAILABLE"],"dynamicStatus":[]},
     {"method":"POST","path":"/api/workbench/install","source":"apps/desktop/server/src/routes/workbench/install.ts","scope":"app","status":[200,400,403,409,502,503],"errorCodes":["EBUSY","FILE_QUEUE_UNAVAILABLE"],"dynamicStatus":[]},

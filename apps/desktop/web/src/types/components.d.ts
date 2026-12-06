@@ -146,6 +146,7 @@ declare module 'vue' {
     ThinkingSlider: typeof import('./../components/thinkingSlider.vue')['default']
     ToastView: typeof import('./../components/ui/toastView.vue')['default']
     ToggleSwitch: typeof import('./../components/ui/toggleSwitch.vue')['default']
+    TokenUsageActivity: typeof import('./../components/settings/panels/tokenUsageActivity.vue')['default']
     ToolMessage: typeof import('./../components/agent/toolMessage.vue')['default']
     TooltipHint: typeof import('./../components/ui/tooltipHint.vue')['default']
     Ui: typeof import('./../components/settings/panels/ui.vue')['default']

@@ -223,3 +223,24 @@ export type DailyUsage = {
   vendors: { vendor: string; tokens: number; usd: number; models: DailyUsageModel[] }[];
   totals: { requests: number; tokens: number; usd: number; unpricedTokens: number };
 };
+
+// GET /api/usage/activity[?days=N]：近一年（默认 53 周，起始日为周日）经本机发起的每日文本模型 Token 活跃度汇总。
+export type UsageActivityDay = {
+  date: string;
+  tokens: number;
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  usd: number;
+  unpricedTokens: number;
+};
+export type UsageActivity = {
+  startDate: string;
+  endDate: string;
+  totalTokens: number;
+  totalRequests: number;
+  activeDays: number;
+  days: UsageActivityDay[];
+};

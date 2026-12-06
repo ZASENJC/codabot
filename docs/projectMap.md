@@ -191,7 +191,7 @@ flowchart BT
 | `music/` | 14 | `/api/ai/music/*` |
 | `mcp/` | 13 | `/api/mcp/*` |
 | `desktop.rs` | 11 | 剪贴板、打开链接、保存文件、选目录等 |
-| `ai/` | 10 | `/api/ai/{generate,models,media/*}`、`/api/usage/daily` |
+| `ai/` | 11 | `/api/ai/{generate,models,media/*}`、`/api/usage/{daily,activity}` |
 | `skills/` | 10 | `/api/skills/*` |
 | `teams/` | 9 + 1 | `/api/agents/*`、`/a2a/:name` |
 | `mobileLink/` | 6 | `/api/mobilelink/*` |

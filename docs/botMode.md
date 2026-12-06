@@ -214,7 +214,8 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `POST /api/bot/folder/move` | 把 bot 或群聊移进分组（`folder` 为 `null` 时移出），原分组空了随之删除 |
 | `DELETE /api/bot/folder/remove` | 解散分组，成员回到卡牌栏 |
 | `POST /api/bot/dock/order` | 保存底部卡牌栏的拖动排列顺序（`dockOrder` 顶层顺序，或 `folderId` + `folderItems` 分组内成员顺序） |
-| `GET /api/usage/daily` | 某天（本机日期 `date=YYYY-MM-DD`）经本机发起的文本模型用量（桌面由 `ModelAuthority::withUsageDir` / `BoundModel::complete` 统一写入，Android 同样由 `ModelAuthority` / `BoundModel::complete` 写入），按厂商分组列出请求次数、Token 与按目录单价估算的美元金额（`usd`，自定义供应商计入 `unpricedTokens`）；账本为数据目录的 `dailyUsage.json`，保留 62 天。只给本机主人看（整台电脑的全局用量），共享设备、接力与受限会话的应用操作返回 403。同时登记为只读应用管理操作 `readDailyUsage` |
+| `GET /api/usage/daily` | 某天（本机日期 `date=YYYY-MM-DD`）经本机发起的文本模型用量（桌面由 `ModelAuthority::withUsageDir` / `BoundModel::complete` 统一写入，Android 同样由 `ModelAuthority` / `BoundModel::complete` 写入），按厂商分组列出请求次数、Token 与按目录单价估算的美元金额（`usd`，自定义供应商计入 `unpricedTokens`）；账本为数据目录的 `dailyUsage.json`，保留 380 天。只给本机主人看（整台电脑的全局用量），共享设备、接力与受限会话的应用操作返回 403。同时登记为只读应用管理操作 `readDailyUsage` |
+| `GET /api/usage/activity` | 近一年（默认 53 周，起始日固定为周日；可选 `days=1..=371`）每日文本模型 Token 活跃度汇总（`startDate`、`endDate`、`totalTokens`、`totalRequests`、`activeDays` 与按日升序的 `days` 稀疏列表），供「设置 → 账号」的 Ember 活跃度热力图展示；仅允许本机主人访问（共享设备与接力返回 403），安卓本机白名单同步放行 |
 
 ## 前端
 

@@ -21,6 +21,8 @@
 - **四产品共用对话栏思考强度横向滑块与最高档像素虹彩动效（2026-12-05）**：新增 `apps/desktop/web/src/components/thinkingSlider.vue`（经 `messageInput.vue` 服务 Coda Bot 桌面/移动端、Coda for Work 与 Coda Harness，并经 `ScienceHost` v3 注入 `@coda/science` 的 `composerBox.vue`）。点击对话栏右侧思考胶囊无多余外层底板、默认居中对齐按钮并在其上方 `24px` 处弹出紧凑型单一横向胶囊滑块（`38px` 高、`38px` 槽宽，弹出后通过 `popoverPanel` 的 `lockPosition` 锁定位置、不随触发胶囊文字增减或滑块拖动而移动；仅含模型实际档位、去除「默认」项，思考程度内嵌显示在滑块内，拖动带每档机械卡扣吸附、紧绷微拉蓄力、过界清脆脱扣回弹与端点内壁微压缩反馈）；内缩置底的进度颜色条（四边内缩 `6px`、`26px` 高）自左向右由暗到亮平滑过渡，常规各档滑块延续「关闭」态中性基调并覆盖在颜色条之上，以克制的光学折射与微弧高光呈现真实透叠层次；滑至模型最高思考档位时自动适配双色主题（浅色保持瓷白玻璃底 + 高饱和同色相 Bayer 像素点阵与深墨文字，深色切换为墨底 + 亮色 Bayer 像素点阵），触发 4×4 有序 Bayer 像素矩阵自右向左的翠绿→湖青→钴蓝→电紫虹彩扫光、短暂色差脉冲与沿胶囊轮廓流动的像素微光边（`prefers-reduced-motion` 定格单帧静态像素边，后台零开销停帧）。
 - **会话归档倒计时可撤销通知动效（2026-12-06）**：新增 `apps/desktop/web/src/components/ui/archiveToast.vue` 并扩展 `toast.archive()`，在默认顶部居中通知位（`.toastContainer`）承接 Coda Harness 与 Coda for Science 的会话归档反馈（经 `ScienceHost` v4 同步注入 `@coda/science`）。完整还原五段拟物动效：中性胶囊开盖落入三张迷你文档 → 胶囊弹簧延展并切至既有 `--uiWarning*` 语义色体系（`--uiWarningTint` / `--uiWarningText` / `--uiWarningIcon` + `oklch` 混色，浅/深双模式原生适配）、文字竖向卷轴滚入「已归档 ▪ 撤销」并围绕箱体渲染 12 点顺时针消退的同心圆环倒计时（悬停与键盘聚焦自动暂停、D15 无外环纯底板悬停反馈）→ 点击「撤销」原地反向开盖弹出文档并恢复中性「已撤销」后淡出；倒计时自然结束则收窄胶囊、提手横杠变形绘制箱内对勾定格「已归档」后淡出（完整适配 `prefers-reduced-motion`）。
 
+- **设置 → 账号近一年 Token 活跃度热力图（2026-12-06）**：新增 `apps/desktop/web/src/components/settings/panels/tokenUsageActivity.vue`（仅在桌面与移动端「设置 → 账号」展示，不出现在紧凑登录弹窗中），经 `GET /api/usage/activity` 读取 `<data>/dailyUsage.json`（保留 380 天）汇总的近 53 周每日文本模型 Token 消耗；采用 `md 12` 圆角暖炭黑煤火底面（`#151413` / 深色 `#141312`）与 Ember 5 阶渐亮色板（`#22201E` → `#431A15` → `#7E291D` → `#C44F2D` → `#F7AD7D` 柔光），消耗越多越明亮，支持首次加载左向右对角渐亮波纹、悬停/键盘焦点共享浮层详情卡及 `prefers-reduced-motion` 静帧。
+
 ### v1.2（2026-11-06）
 
 - **官网**：新增 §11.9 与 D36，适用范围加入 `apps/site`；语义 token 多一处副本。
@@ -518,7 +520,8 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingBlock`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
 - 左侧导览按三组区分主次：顶部主区（通用 / 账号 / 模型供应商 / 个性化）、中部弱标题「能力与扩展」（模块 / 插件与 MCP / 设备与工具）、底部沉底「关于」；
 - 右侧不重复展示左侧菜单大标题：多子项分类直接在顶栏左侧放置极简下划线 Tab（高 `36px`，激活项底部 `2px --uiBrand` 指示条与顶栏底线平齐），单页分类顶栏仅保留右上角关闭按钮，不再使用自动折叠小节；
-- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸。
+- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸；
+- **账号页 Token 活跃度热力图**（`panels/tokenUsageActivity.vue`）：仅在「设置 → 账号」展示（桌面双栏与移动端子页，不挂入紧凑登录弹窗），`md 12` 圆角暖炭黑底板配 Ember 5 阶渐亮方块矩阵（53 周 × 7 天，周一/周三/周五纵轴与月份横轴、右下「少—多」图例及单实例悬浮详情卡），严格以 Token 消耗量越高越明亮映射（共享/接力远端无权限时静默隐藏）。
 
 ### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 
