@@ -743,7 +743,7 @@ onBeforeUnmount(() => {
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiShadowFloat); cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -850,7 +850,7 @@ onBeforeUnmount(() => {
       display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
       strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:active { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
     }
   }

@@ -382,7 +382,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -414,7 +414,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -683,7 +683,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }

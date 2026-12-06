@@ -917,7 +917,7 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
         &.active {
           background: var(--uiBrandTint);
           color: var(--uiBrandText);
@@ -979,7 +979,7 @@ defineExpose({
             font-size: var(--uiFontCaption);
             cursor: pointer;
 
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
             .dirtyDot {
               flex-shrink: 0;
@@ -1010,7 +1010,7 @@ defineExpose({
             cursor: pointer;
 
             &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
         }
       }
@@ -1180,7 +1180,7 @@ defineExpose({
       color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 

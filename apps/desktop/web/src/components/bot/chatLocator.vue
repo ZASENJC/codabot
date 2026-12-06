@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
     &.active i { background: var(--uiTickActive); }
     &.hovered i { background: var(--uiTextPrimary); }
     &:focus { outline: none; }
-    &:focus-visible { background: var(--uiBrandContainer); }
+    &:focus-visible { background: var(--uiFocusPlate); }
   }
 
   // 音乐律动：刻度按所对应频段的强度（--pulse，0–1）在平时长度上向左伸长，节拍到来时整体提亮一下；

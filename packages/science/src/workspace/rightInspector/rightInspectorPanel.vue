@@ -317,7 +317,7 @@ defineExpose({
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
           color: var(--uiTextPrimary);
         }
 
@@ -367,8 +367,8 @@ defineExpose({
       }
 
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
 
       .liveDot {
@@ -397,7 +397,7 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
 
       &.active {
         background: var(--uiBrandTint);

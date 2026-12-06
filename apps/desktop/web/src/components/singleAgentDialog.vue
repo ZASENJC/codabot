@@ -398,7 +398,7 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
               cursor: pointer;
               border-radius: var(--uiRadiusSm);
               &::-webkit-details-marker { display: none; }
-              &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+              &:focus-visible { outline: none; background: var(--uiFocusPlate); }
               .thinkingChevron { flex-shrink: 0; }
             }
             &[open] summary { margin-bottom: var(--uiSpace8); }

@@ -193,8 +193,8 @@ async function answer(cancel: boolean) {
       }
 
       &.selected {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
 
       &:hover:not(:disabled) {
@@ -202,14 +202,14 @@ async function answer(cancel: boolean) {
       }
 
       &.selected:hover:not(:disabled) {
-        background: var(--uiBrandContainer);
+        background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
       }
 
       &:focus-visible,
       &.selected:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -260,7 +260,7 @@ async function answer(cancel: boolean) {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     }
 
     pre {

@@ -206,8 +206,8 @@ watch(() => props.result.overview, overview => {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { background: var(--uiFillDefault); }
-          &.selected { background: var(--uiBrandTint); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+          &.selected { background: var(--uiFillSubtle); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
           .sceneItemHeading {
             display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8);

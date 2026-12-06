@@ -74,7 +74,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
     &:active:not(:disabled) { transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
@@ -142,7 +142,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     &:hover:not(:disabled) { background: var(--uiBgElevated); color: var(--uiTextPrimary); }
     &.danger { color: var(--uiDangerIcon); }
     &.danger:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerText); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 

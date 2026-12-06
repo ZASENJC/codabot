@@ -575,8 +575,8 @@ defineExpose({ canEvict, queueStarterPrompt });
     z-index: 2;
 
     &.on {
-      color: var(--uiBrandText);
-      background: var(--uiBrandTint);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillStrong);
     }
 
     .activeDot {

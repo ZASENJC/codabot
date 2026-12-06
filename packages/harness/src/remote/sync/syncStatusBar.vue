@@ -296,7 +296,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 

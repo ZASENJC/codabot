@@ -944,7 +944,7 @@ const rainDots = computed(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
           color: var(--uiBrandText);
         }
       }

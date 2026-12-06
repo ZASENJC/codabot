@@ -570,7 +570,7 @@ async function runFileCommand(command: unknown) {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   .itemIcon { flex-shrink: 0; color: var(--uiTextSecondary); }
@@ -670,8 +670,8 @@ async function runFileCommand(command: unknown) {
       }
 
       &.selected {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
 
       &:hover:not(:disabled) {
@@ -679,14 +679,14 @@ async function runFileCommand(command: unknown) {
       }
 
       &.selected:hover:not(:disabled) {
-        background: var(--uiBrandContainer);
+        background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
       }
 
       &:focus-visible,
       &.selected:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 

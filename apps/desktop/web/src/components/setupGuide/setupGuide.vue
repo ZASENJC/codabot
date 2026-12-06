@@ -471,7 +471,7 @@ function onKeydown(event: KeyboardEvent) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -733,7 +733,7 @@ function onKeydown(event: KeyboardEvent) {
     color: var(--uiTextSecondary);
 
     &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .dockNext {
@@ -767,7 +767,7 @@ function onKeydown(event: KeyboardEvent) {
 
       &.active {
         width: 22px;
-        background: var(--uiBrand);
+        background: var(--uiAccent);
       }
 
       // 点太小，叠 16% 焦点底板看不出来，键盘焦点直接把点换成品牌填充色（D15 无外环）。

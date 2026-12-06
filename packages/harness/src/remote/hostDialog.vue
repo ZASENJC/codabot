@@ -378,7 +378,7 @@ async function removeHost() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 

@@ -1138,7 +1138,7 @@ const welcomeSuggestions = [
       }
 
       &:focus-visible:not(:disabled) {
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -1243,7 +1243,7 @@ const welcomeSuggestions = [
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandContainer);
+            background: var(--uiFocusPlate);
             color: var(--uiTextPrimary);
           }
 
@@ -1643,7 +1643,7 @@ const welcomeSuggestions = [
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
           &:hover { transform: scale(1.08); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); transform: scale(1.08); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); transform: scale(1.08); }
         }
 
         .memberBubbles {
@@ -1781,7 +1781,7 @@ const welcomeSuggestions = [
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandContainer);
+            background: var(--uiFocusPlate);
             color: var(--uiTextPrimary);
           }
 
@@ -1928,7 +1928,7 @@ const welcomeSuggestions = [
 
             &:focus-visible {
               outline: none;
-              background: var(--uiBrandContainer);
+              background: var(--uiFocusPlate);
               color: var(--uiTextPrimary);
             }
 

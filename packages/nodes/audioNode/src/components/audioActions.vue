@@ -292,7 +292,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
@@ -318,7 +318,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: none; }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
@@ -359,7 +359,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 @media (prefers-reduced-motion: reduce) { .audioEditPanel *, .audioEditBall { transition: none; } }

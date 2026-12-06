@@ -654,7 +654,7 @@ onBeforeUnmount(() => {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillStrong); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
       .categoryChevron {
         color: var(--uiTextSecondary);
@@ -701,9 +701,9 @@ onBeforeUnmount(() => {
           color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
   }
@@ -758,7 +758,7 @@ onBeforeUnmount(() => {
         color: var(--uiTextTertiary);
 
         &.media { color: var(--uiInfoIcon); }
-        &.current { color: var(--uiBrand); }
+        &.current { color: var(--uiAccent); }
       }
 
       .rowMain {

@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
       span { color: var(--uiTextPrimary); }
     }
     &:active { cursor: grabbing; }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:disabled { cursor: not-allowed; opacity: 0.4; }
   }
   .imageError,

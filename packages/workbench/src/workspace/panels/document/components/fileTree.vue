@@ -961,7 +961,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
         &:hover, &:focus-visible { outline: none; background: var(--uiFillStrong); }
       }
     }
-    &:focus-visible .treeRow.focused { background: var(--uiBrandContainer); }
+    &:focus-visible .treeRow.focused { background: var(--uiFocusPlate); }
 
     .fileItem {
       display: flex;

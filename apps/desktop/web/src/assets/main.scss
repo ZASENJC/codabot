@@ -611,7 +611,7 @@ textarea {
 
   &:hover:not(:disabled) { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active:not(:disabled) { transform: scale(0.94); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 

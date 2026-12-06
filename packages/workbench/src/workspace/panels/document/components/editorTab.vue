@@ -84,7 +84,7 @@ async function openMenu(event: MouseEvent) {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
     &:hover { background: var(--uiFillStrong); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 }
 </style>

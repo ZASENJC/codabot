@@ -1004,7 +1004,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1106,7 +1106,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1133,7 +1133,7 @@ async function submitImport() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }
@@ -1174,7 +1174,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1266,7 +1266,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 

@@ -254,7 +254,7 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:disabled {
@@ -337,7 +337,7 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
 
       &:focus-visible:not(:disabled) {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 

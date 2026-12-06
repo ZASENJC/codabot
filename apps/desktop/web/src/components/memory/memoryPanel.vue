@@ -959,7 +959,7 @@ defineExpose({ reload: loadMemory });
         &:focus-visible {
           outline: none;
           border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
         }
 
         .skillTitleRow {

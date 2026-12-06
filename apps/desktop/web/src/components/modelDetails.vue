@@ -224,7 +224,7 @@ function formatTokenCount(value: number) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       border-radius: var(--uiRadiusFull);
     }
   }
@@ -274,7 +274,7 @@ function formatTokenCount(value: number) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         border-radius: var(--uiRadiusSm);
       }
     }

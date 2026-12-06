@@ -1051,8 +1051,8 @@ function formatTime(ts: number): string {
   }
 
   &[aria-checked="true"] {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
     font-weight: 500;
   }
 
@@ -1063,7 +1063,7 @@ function formatTime(ts: number): string {
   }
 
   &[aria-checked="true"]:focus-visible {
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 

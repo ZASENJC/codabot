@@ -228,8 +228,8 @@ async function splitImage() {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); }
-      &.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &.active { color: var(--uiTextPrimary); background: var(--uiFillStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { cursor: wait; opacity: 0.4; }
 
       .presetIcon {

@@ -91,6 +91,6 @@ watch([() => JSON.stringify(props.input), () => props.supported, currentDirector
   > span { overflow: hidden; text-overflow: ellipsis; }
   > svg { flex-shrink: 0; transform: translateY(1px); }
   &:hover { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
-  &:focus-visible { outline: none; color: var(--uiTextPrimary); background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; color: var(--uiTextPrimary); background: var(--uiFocusPlate); }
 }
 </style>

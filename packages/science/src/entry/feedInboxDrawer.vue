@@ -354,10 +354,10 @@ html.windowsWindow .scienceDrawerOverlay {
         &:active:not(:disabled) { transform: scale(0.96); }
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &[aria-checked="true"] {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
         }
       }
     }

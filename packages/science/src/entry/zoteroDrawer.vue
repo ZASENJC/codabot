@@ -558,7 +558,7 @@ html.windowsWindow .scienceDrawerOverlay {
       &:hover { background: var(--uiFillDefault); }
       &:active { transform: scale(0.99); }
       &:focus-visible { outline: none; background: var(--uiFillStrong); }
-      &.selected { background: var(--uiBrandTint); }
+      &.selected { background: var(--uiFillSubtle); }
 
       .checkBox {
         display: inline-flex;

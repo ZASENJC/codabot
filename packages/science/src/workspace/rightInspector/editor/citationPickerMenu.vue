@@ -147,7 +147,7 @@ defineExpose({
 
       &:hover,
       &.active {
-        background: var(--uiBrandTint);
+        background: var(--uiFillDefault);
       }
 
       .optionHead {

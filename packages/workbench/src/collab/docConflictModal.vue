@@ -203,7 +203,7 @@ function useLocalText() {
   cursor: pointer;
 
   &:hover { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 .diffLines {

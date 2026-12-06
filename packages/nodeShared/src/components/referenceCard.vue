@@ -131,7 +131,7 @@ function readDuration(event: Event) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   .preview {

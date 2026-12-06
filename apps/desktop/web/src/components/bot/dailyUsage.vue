@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
 
     &:hover { background: var(--uiFillDefault); }
     &:active { background: var(--uiFillStrong); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   .pillOpen {

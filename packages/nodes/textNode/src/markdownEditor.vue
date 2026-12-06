@@ -107,7 +107,7 @@ async function copyText() {
   .editorToolbar { display: flex; flex-wrap: wrap; gap: var(--uiSpace4); padding: var(--uiSpace4) 0 var(--uiSpace8); flex-shrink: 0;
     button { border: 0; border-radius: var(--uiRadiusFull); padding: 4px 10px; color: var(--uiTextPrimary); background: var(--uiFillDefault); font-size: var(--uiFontLabel); font-weight: 500; cursor: pointer; transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
       &:hover:not(:disabled) { background: var(--uiFillStrong); }
-      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-pressed="true"] { background: var(--uiInkFill); color: var(--uiTextOnInk); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }

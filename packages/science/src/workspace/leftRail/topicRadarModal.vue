@@ -278,8 +278,8 @@ async function importPaper(item: PublicLiteratureItem) {
       cursor: pointer;
 
       &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
-      &[aria-pressed="true"] { background: var(--uiBrandTint); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &[aria-pressed="true"] { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
     }
 
     .keywordInputRow {

@@ -140,7 +140,7 @@ em {
 
     &:hover { background: var(--uiFillStrong); }
     &:active { background: var(--uiFillStrong); transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   &.ghost {
@@ -148,7 +148,7 @@ em {
 
     &:hover { background: var(--uiFillSubtle); }
     &:active { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   &:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -184,7 +184,7 @@ em {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     img { border-radius: var(--uiRadiusFull); background: var(--uiBgFixedWhite); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   .navLinks a {
@@ -199,7 +199,7 @@ em {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .navLang {
@@ -215,7 +215,7 @@ em {
 
     &:hover { background: var(--uiBgElevated); color: var(--uiTextPrimary); }
     &:active { transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
 
     @media (max-width: 420px) {
       padding-inline: var(--uiSpace12);

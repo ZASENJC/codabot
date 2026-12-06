@@ -106,7 +106,7 @@ onBeforeUnmount(pause);
 
     &:hover { background: var(--uiFillSubtle); }
     &:active { background: var(--uiFillDefault); transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 }
 

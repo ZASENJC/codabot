@@ -74,7 +74,7 @@ const visible = defineModel<boolean>({ default: false });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }

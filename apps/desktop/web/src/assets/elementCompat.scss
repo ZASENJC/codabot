@@ -137,7 +137,7 @@ html {
     }
 
     &:focus-visible:not(:disabled) {
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }
@@ -153,7 +153,7 @@ html {
     }
 
     &:focus-visible:not(:disabled) {
-      background: var(--uiBrandContainer) !important;
+      background: var(--uiFocusPlate) !important;
       color: var(--uiTextPrimary);
     }
 

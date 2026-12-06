@@ -81,7 +81,7 @@ const name = computed(() => baseName(props.path));
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
 

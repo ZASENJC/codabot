@@ -478,7 +478,7 @@ async function removeProject(project: ScienceProjectSummary) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
     }

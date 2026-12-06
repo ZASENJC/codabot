@@ -456,7 +456,7 @@ function diamondPoints(node: { x: number; y: number; width: number; height: numb
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 

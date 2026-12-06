@@ -1262,7 +1262,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1293,8 +1293,8 @@ function reloadCurrentWorkspace() {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:active {
@@ -1303,7 +1303,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1409,7 +1409,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   .kindTitle {
@@ -1447,7 +1447,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 

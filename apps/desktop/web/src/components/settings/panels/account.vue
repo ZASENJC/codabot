@@ -1149,7 +1149,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -1453,7 +1453,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
         }
       }
 
@@ -1545,7 +1545,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: 0;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       text-decoration: underline;
     }
   }

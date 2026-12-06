@@ -200,7 +200,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
     &:focus-visible:not(:disabled):not(.disabled) {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:disabled,
@@ -315,7 +315,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
         &:focus-visible:not(:disabled) {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
           color: var(--uiTextPrimary);
         }
 
@@ -387,7 +387,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
       &:focus-visible:not(:disabled) {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       &:disabled {

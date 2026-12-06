@@ -357,7 +357,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:active { background: var(--uiFillSubtle); }
     }
   }

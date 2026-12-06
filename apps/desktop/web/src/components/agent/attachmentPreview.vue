@@ -176,7 +176,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       font-size: var(--uiFontLabel);
       &.textAttachmentButton {
         cursor: pointer;
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
 
       svg { flex-shrink: 0; color: var(--uiBrandText); }
@@ -204,7 +204,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     video {

@@ -91,7 +91,7 @@ const actions = [
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       &:disabled {

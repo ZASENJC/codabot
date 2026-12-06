@@ -68,8 +68,8 @@ async function choose(value: PermissionMode) {
 
     &:hover { background: var(--uiFillDefault); }
     &:focus-within { background: var(--uiFillStrong); }
-    &.checked { background: var(--uiBrandTint); }
-    &.checked:focus-within { background: var(--uiBrandContainer); }
+    &.checked { background: var(--uiFillStrong); }
+    &.checked:focus-within { background: var(--uiFocusPlate); }
     &:has(input:disabled) { cursor: default; }
 
     .optionIcon {
@@ -85,7 +85,7 @@ async function choose(value: PermissionMode) {
     }
 
     &.full .optionIcon { color: var(--uiWarningIcon); }
-    &.checked:not(.full) .optionIcon { color: var(--uiBrandText); }
+    &.checked:not(.full) .optionIcon { color: var(--uiAccent); }
 
     .optionText {
       display: flex;

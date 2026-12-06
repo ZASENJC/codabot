@@ -2635,7 +2635,7 @@ onBeforeUnmount(() => {
 
             &:focus-visible {
               outline: none;
-              background: var(--uiBrandContainer);
+              background: var(--uiFocusPlate);
               color: var(--uiTextPrimary);
             }
 
@@ -2670,9 +2670,9 @@ onBeforeUnmount(() => {
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.94); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
-          &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+          &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         }
 
         .barPillBtn {
@@ -2694,7 +2694,7 @@ onBeforeUnmount(() => {
             color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         }
       }
 
@@ -3012,7 +3012,7 @@ onBeforeUnmount(() => {
         cursor: pointer;
 
         &:hover { background: var(--uiFillStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
 
       .iconActionButton {
@@ -3029,9 +3029,9 @@ onBeforeUnmount(() => {
         cursor: pointer;
 
         &:hover:not(:disabled) { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
 
@@ -3128,7 +3128,7 @@ onBeforeUnmount(() => {
               transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
               &.isActive { background: var(--uiFillDefault); }
-              &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+              &:focus-visible { outline: none; background: var(--uiFocusPlate); }
               &:disabled { opacity: 0.4; cursor: not-allowed; }
 
               .recentName {
@@ -3238,7 +3238,7 @@ onBeforeUnmount(() => {
     cursor: pointer;
 
     &:hover { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 }
 

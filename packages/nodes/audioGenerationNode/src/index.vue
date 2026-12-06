@@ -1309,7 +1309,7 @@ nodeTools.register({
 
       &:focus-visible:not(:disabled) {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 

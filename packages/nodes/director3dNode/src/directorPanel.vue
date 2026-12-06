@@ -102,7 +102,7 @@ function sendInstruction() {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
         &:is(button) { cursor: pointer; }
         &:is(button):hover { background: var(--uiFillDefault); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         > svg { flex-shrink: 0; }
         .itemContent { flex: 1; min-width: 0;

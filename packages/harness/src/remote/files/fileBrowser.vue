@@ -522,7 +522,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -568,7 +568,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:not(:first-child)::before {

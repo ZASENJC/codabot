@@ -259,8 +259,8 @@ onBeforeUnmount(() => unregister?.());
   cursor: pointer;
 
   &:hover { background: var(--uiFillDefault); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
-  &.active { background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+  &.active { background: var(--uiFillDefault); font-weight: 600; }
 }
 
 .letter {

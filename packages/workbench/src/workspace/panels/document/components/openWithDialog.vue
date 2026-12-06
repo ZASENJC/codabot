@@ -167,7 +167,7 @@ defineExpose({ choose });
       }
 
       &.isChecked:focus-visible {
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       .optionInfo {

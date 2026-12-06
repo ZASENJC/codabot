@@ -1610,7 +1610,7 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
@@ -1644,7 +1644,7 @@ defineExpose({
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -1677,8 +1677,8 @@ defineExpose({
       white-space: nowrap;
 
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
         font-weight: 500;
       }
     }

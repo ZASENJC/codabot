@@ -692,7 +692,7 @@ async function createProject(name?: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -758,7 +758,7 @@ async function createProject(name?: string) {
 
       &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
       &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     }
   }
 
@@ -1051,7 +1051,7 @@ async function createProject(name?: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }

@@ -749,7 +749,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
     }

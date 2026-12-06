@@ -351,7 +351,7 @@ onBeforeUnmount(stopReading);
 
     &:focus-visible {
       outline: 0;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       text-decoration: underline;
     }
   }

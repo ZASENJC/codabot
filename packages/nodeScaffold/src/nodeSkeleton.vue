@@ -1034,7 +1034,7 @@ watch(
       &:focus-visible {
         outline: none;
         border-radius: var(--uiRadiusSm);
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -1351,7 +1351,7 @@ watch(
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:disabled {

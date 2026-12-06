@@ -520,9 +520,9 @@ function removeSeat(index: number) {
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &:active:not(:disabled) { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
+        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); font-weight: 600; }
       }
 
       .customPresetPill {
@@ -533,8 +533,8 @@ function removeSeat(index: number) {
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &.active {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
           font-weight: 600;
         }
 
@@ -609,9 +609,9 @@ function removeSeat(index: number) {
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &:active:not(:disabled) { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
   }
@@ -835,7 +835,7 @@ function removeSeat(index: number) {
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active:not(:disabled) { transform: scale(0.96); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 

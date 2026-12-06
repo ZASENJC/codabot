@@ -1875,7 +1875,7 @@ defineExpose({
         background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-        &:focus-visible { background: var(--uiBrandContainer); }
+        &:focus-visible { background: var(--uiFocusPlate); }
       }
 
       .senderInput { flex: 1; min-width: 0; }

@@ -161,10 +161,11 @@ onBeforeUnmount(stopResize);
     cursor: col-resize;
     touch-action: none;
 
-    &:hover,
+    &:hover { background: var(--uiFillDefault); }
+
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -207,7 +208,7 @@ onBeforeUnmount(stopResize);
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -235,7 +236,7 @@ onBeforeUnmount(stopResize);
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }

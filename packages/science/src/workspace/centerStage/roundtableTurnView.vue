@@ -1271,7 +1271,7 @@ function saveSynthesisCard() {
     transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { opacity: 0.88; }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .seatModelMeta,
@@ -1346,7 +1346,7 @@ function saveSynthesisCard() {
     cursor: pointer;
 
     &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   .seatMarkdown,
@@ -1379,7 +1379,7 @@ function saveSynthesisCard() {
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
 
     .thinkingBody {
@@ -1862,7 +1862,7 @@ function saveSynthesisCard() {
       }
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
@@ -1930,7 +1930,7 @@ function saveSynthesisCard() {
         cursor: pointer;
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       }
 
       .thinkingBody {

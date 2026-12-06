@@ -592,7 +592,7 @@ function openHarnessForWorkspace() {
 
           &:hover:not(:disabled) { color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
@@ -629,8 +629,8 @@ function openHarnessForWorkspace() {
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         &:active { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
-        &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        &.selected { background: var(--uiFillStrong); color: var(--uiTextPrimary); font-weight: 600; }
 
         .activeBadge {
           padding: 0 var(--uiSpace4);
@@ -771,7 +771,7 @@ function openHarnessForWorkspace() {
         cursor: pointer;
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &[aria-pressed="true"] {
           background: var(--uiBgElevated);
           box-shadow: var(--uiShadowFloat);

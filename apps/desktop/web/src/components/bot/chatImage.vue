@@ -476,7 +476,7 @@ onBeforeUnmount(finishClose);
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:disabled { color: var(--uiTextDisabled); cursor: wait; }
     }
   }
@@ -500,7 +500,7 @@ onBeforeUnmount(finishClose);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
     &:hover { background: var(--uiFillDefault); color: var(--uiBrandText); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   &.isEntering,

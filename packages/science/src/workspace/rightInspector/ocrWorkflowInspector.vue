@@ -1111,7 +1111,7 @@ onBeforeUnmount(() => {
             color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
@@ -1407,7 +1407,7 @@ onBeforeUnmount(() => {
         color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiBgElevated);
         box-shadow: var(--uiShadowFloat);
@@ -1480,7 +1480,7 @@ onBeforeUnmount(() => {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { background: var(--uiFillStrong); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); }
         }
       }
     }
@@ -1727,7 +1727,7 @@ onBeforeUnmount(() => {
         color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
 
       &.accept.active {
         background: var(--uiSuccessTint);

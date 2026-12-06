@@ -671,8 +671,8 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
-        color: var(--uiBrandText);
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
       }
     }
 
@@ -750,7 +750,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -872,7 +872,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -919,7 +919,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
     }
@@ -1063,7 +1063,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
         }
       }
     }

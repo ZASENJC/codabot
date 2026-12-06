@@ -266,7 +266,7 @@ async function restore(batchId: string) {
   @include chipButton;
   height: 26px;
 
-  &.active { background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+  &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
   .tabCount { padding: 0 var(--uiSpace4); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault); font-size: var(--uiFontCaption); }
 }
 
@@ -315,7 +315,7 @@ async function restore(batchId: string) {
   text-align: left;
 }
 
-button.rowMain, .rowToggle { cursor: pointer; &:hover { background: var(--uiFillSubtle); } &:focus-visible { outline: none; background: var(--uiBrandContainer); } }
+button.rowMain, .rowToggle { cursor: pointer; &:hover { background: var(--uiFillSubtle); } &:focus-visible { outline: none; background: var(--uiFocusPlate); } }
 
 .rowPath { flex: 1; min-width: 0; overflow: hidden; font-family: var(--uiFontMono); font-size: var(--uiFontCaption); text-overflow: ellipsis; white-space: nowrap; }
 .rowMeta { flex-shrink: 0; color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }

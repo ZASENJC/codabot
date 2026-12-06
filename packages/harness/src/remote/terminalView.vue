@@ -447,7 +447,7 @@ defineExpose({ focus: () => term?.focus() });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:disabled {
@@ -528,7 +528,7 @@ defineExpose({ focus: () => term?.focus() });
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
     }
   }

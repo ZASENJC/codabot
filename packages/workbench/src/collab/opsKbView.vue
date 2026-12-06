@@ -928,7 +928,7 @@ function formatTime(ts: number): string {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1009,13 +1009,13 @@ function formatTime(ts: number): string {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   .filterCount {

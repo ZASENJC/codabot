@@ -442,7 +442,7 @@ async function submit() {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         transform: scale(1.03);
       }
 
@@ -541,7 +541,7 @@ async function submit() {
       &.ready { background: var(--uiInkFill); color: var(--uiTextOnInk); }
       &.ready:hover { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); transform: translateY(-2px); }
       &.ready:active, &.ready:focus-visible { outline: none; background: var(--uiInkFillPressed); color: var(--uiTextOnInk); }
-      &:not(.ready):focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:not(.ready):focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:disabled { cursor: default; }
 
       .spin { animation: spin 0.9s linear infinite; }
@@ -624,9 +624,9 @@ async function submit() {
       &.cardChip { padding: 0 var(--uiSpace12); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       &:hover { background: var(--uiFillDefault); }
-      &.on { background: var(--uiBrandContainer); color: var(--uiBrandText); transform: translateY(-2px); }
+      &.on { background: var(--uiFillStrong); color: var(--uiTextPrimary); transform: translateY(-2px); }
       &:disabled { opacity: 0.4; cursor: default; }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
   }
 }

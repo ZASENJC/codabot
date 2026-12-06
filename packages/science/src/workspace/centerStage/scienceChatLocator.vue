@@ -282,7 +282,7 @@ onBeforeUnmount(() => {
     }
 
     &:focus { outline: none; }
-    &:focus-visible { background: var(--uiBrandContainer); }
+    &:focus-visible { background: var(--uiFocusPlate); }
   }
 
   .locatorCard {

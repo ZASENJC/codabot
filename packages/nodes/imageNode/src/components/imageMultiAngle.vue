@@ -139,8 +139,8 @@ function reset() {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
       }
       button:hover:not(:disabled) { background: var(--uiFillStrong); }
-      button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
-      button[aria-pressed="true"] { color: var(--uiBrandText); background: var(--uiBrandTint); }
+      button:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiFillStrong); }
       button:disabled { opacity: 0.4; cursor: not-allowed; }
     }
     .stageColumn {
@@ -155,7 +155,7 @@ function reset() {
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
           }
           button:hover:not(:disabled) { color: var(--uiTextPrimary); }
-          button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          button:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: none; }
           button:disabled { opacity: 0.4; cursor: not-allowed; }
         }
@@ -194,7 +194,7 @@ function reset() {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
         }
         button:hover:not(:disabled) { color: var(--uiTextPrimary); }
-        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: none; }
         button:disabled { opacity: 0.4; cursor: not-allowed; }
       }

@@ -116,7 +116,7 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 </style>

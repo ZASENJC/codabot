@@ -234,7 +234,7 @@ function duration(milliseconds: number) {
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
 
     &:disabled {

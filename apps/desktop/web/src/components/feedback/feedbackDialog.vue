@@ -501,7 +501,7 @@ async function submit() {
     border-radius: var(--uiRadiusSm);
     cursor: pointer;
 
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   pre {

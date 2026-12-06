@@ -1120,7 +1120,7 @@ onBeforeUnmount(() => {
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1183,7 +1183,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1221,7 +1221,7 @@ onBeforeUnmount(() => {
     box-shadow: none;
   }
 
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 .emptySurveyCard {
@@ -1374,7 +1374,7 @@ onBeforeUnmount(() => {
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1461,7 +1461,7 @@ onBeforeUnmount(() => {
     color: var(--uiDangerIcon);
   }
 
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   &:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 
@@ -1656,7 +1656,7 @@ onBeforeUnmount(() => {
 
   &.valid { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
   &.invalid { background: var(--uiDangerTint); color: var(--uiDangerText); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 .reportControlLeft,

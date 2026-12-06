@@ -861,7 +861,7 @@ defineExpose({
           color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &.active {
           background: var(--uiBgElevated);
           color: var(--uiTextPrimary);
@@ -1054,7 +1054,7 @@ defineExpose({
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillStrong); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); }
             &.open {
               background: var(--uiFillStrong);
 
@@ -1249,7 +1249,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
 
           .diffStepStack {
@@ -1277,7 +1277,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           }
 
           .diffStepBtn {
@@ -1395,7 +1395,7 @@ defineExpose({
     cursor: pointer;
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
     &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   }

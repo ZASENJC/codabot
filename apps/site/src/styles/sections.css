@@ -234,7 +234,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
   }
 
   &[open] summary::after { transform: translateY(1px) rotate(-135deg); }
@@ -330,7 +330,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
   }
 
   details[open] summary::after { transform: translateY(2px) rotate(-135deg); }
@@ -413,7 +413,7 @@
 
   .icon { width: 14px; height: 14px; }
   &:hover { background: var(--uiBrandTint); }
-  &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiBrandText); }
 }
 
 .qrCard {
@@ -489,7 +489,7 @@
     transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { color: var(--uiTextPrimary); text-decoration: underline; }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
   }
 }

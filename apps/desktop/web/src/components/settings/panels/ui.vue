@@ -212,7 +212,7 @@ function applyCustomFont() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         box-shadow: none;
       }
 
@@ -362,12 +362,12 @@ function applyCustomFont() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       &[aria-checked="true"] {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
       }
     }
   }
@@ -421,7 +421,7 @@ function applyCustomFont() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
       }
 
       &[aria-checked="true"] {

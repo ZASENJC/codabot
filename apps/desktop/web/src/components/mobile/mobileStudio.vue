@@ -1207,7 +1207,7 @@ watch(() => [directory, backend.value], () => {
 
     strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); font-weight: 600; }
     > svg { flex-shrink: 0; color: var(--uiTextTertiary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.97); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1338,8 +1338,8 @@ watch(() => [directory, backend.value], () => {
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
-      &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &.on { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:active:not(:disabled) { transform: scale(0.94); transition-duration: var(--uiDurationInstant); }
       &:disabled { cursor: not-allowed; opacity: 0.4; }
     }
@@ -1427,7 +1427,7 @@ watch(() => [directory, backend.value], () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.98); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }

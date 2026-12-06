@@ -1194,7 +1194,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1256,13 +1256,13 @@ function jumpToLinkedDoc() {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1389,7 +1389,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1463,7 +1463,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1511,7 +1511,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   &:focus-within .cardQuickMoves {
@@ -1588,7 +1588,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1642,7 +1642,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1721,7 +1721,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1869,7 +1869,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1940,7 +1940,7 @@ function jumpToLinkedDoc() {
   &:focus-visible {
     opacity: 1;
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   @media (hover: none), (any-pointer: coarse) {
@@ -2032,7 +2032,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
   }
 
   &:disabled {

@@ -1107,7 +1107,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active:not(:disabled) { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
       &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
     }
@@ -1143,7 +1143,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
 
       &:hover:not(:disabled) { background: var(--uiFillStrong); }
       &:active:not(:disabled) { transform: scale(0.95); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -1186,7 +1186,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
 
       &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
       &:active { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
   }
 
@@ -1424,7 +1424,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
             color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         }
       }
     }
@@ -1647,7 +1647,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
         &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); font-weight: 600; }
 
         .subStatusDot {
@@ -1752,7 +1752,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &.danger:hover { background: var(--uiDangerTint); color: var(--uiDangerText); }
   }
 

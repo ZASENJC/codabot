@@ -151,10 +151,10 @@ function selectOutput() {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillDefault); }
-        &.selected { background: var(--uiBrandTint); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+        &.selected { background: var(--uiFillSubtle); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
         .fileName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .currentLabel { color: var(--uiBrandText); font-size: var(--uiFontLabel); }
+        .currentLabel { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
       }
     }
 

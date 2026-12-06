@@ -1104,7 +1104,7 @@ defineExpose({
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandContainer);
+          background: var(--uiFocusPlate);
           color: var(--uiTextPrimary);
         }
       }
@@ -1230,7 +1230,7 @@ defineExpose({
             transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.4; cursor: not-allowed; }
             &[aria-selected="true"] {
               color: var(--uiTextPrimary);
@@ -1257,7 +1257,7 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.94); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
 
           &.active {
@@ -1296,7 +1296,7 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.97); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &.open { background: var(--uiBrandTint); color: var(--uiBrandText); }
           &.warn:not(.open) { background: var(--uiWarningTint); color: var(--uiWarningText); }
@@ -1445,7 +1445,7 @@ defineExpose({
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
   }
 
@@ -1499,9 +1499,9 @@ defineExpose({
       &:hover { background: var(--uiFillSubtle); }
       &:focus-visible { outline: none; background: var(--uiFillDefault); }
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-        font-weight: 500;
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
       }
     }
   }

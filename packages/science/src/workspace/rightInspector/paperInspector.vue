@@ -647,8 +647,8 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
-        &.pinned { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        &.pinned { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
     }
 
@@ -734,7 +734,7 @@ defineExpose({
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
             box-shadow: var(--uiShadowFloat);
@@ -770,7 +770,7 @@ defineExpose({
 
             &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
             &:active:not(:disabled) { transform: scale(0.94); }
-            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.35; cursor: not-allowed; }
           }
 
@@ -806,7 +806,7 @@ defineExpose({
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &.open {
             background: var(--uiFillDefault);
             color: var(--uiTextPrimary);

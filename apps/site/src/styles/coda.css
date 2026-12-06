@@ -52,7 +52,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 
     &.active {
       background: var(--uiFillDefault);

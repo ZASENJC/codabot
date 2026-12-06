@@ -990,7 +990,7 @@ onBeforeUnmount(() => {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &.isActive { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1237,9 +1237,9 @@ onBeforeUnmount(() => {
       }
 
       &.isSelected {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-        font-weight: 500;
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
       }
 
       &:focus-visible { outline: none; background: var(--uiFillSubtle); }

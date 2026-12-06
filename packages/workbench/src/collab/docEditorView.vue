@@ -1396,7 +1396,7 @@ defineExpose({
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1438,7 +1438,7 @@ defineExpose({
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandContainer);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }

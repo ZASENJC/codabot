@@ -122,7 +122,7 @@ function navigateLanguages(event: KeyboardEvent) {
       background: var(--uiFillDefault);
     }
     &[aria-checked="true"]:focus-visible {
-      background: var(--uiBrandContainer);
+      background: var(--uiFocusPlate);
     }
   }
   .systemCard {

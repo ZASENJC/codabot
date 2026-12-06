@@ -769,7 +769,7 @@ onBeforeUnmount(() => {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandContainer);
+            background: var(--uiFocusPlate);
           }
           img {
             width: 100%;

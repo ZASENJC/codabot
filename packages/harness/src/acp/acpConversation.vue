@@ -2191,7 +2191,7 @@ defineExpose({ focusInput });
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandContainer);
+            background: var(--uiFocusPlate);
             color: var(--uiTextPrimary);
           }
 
@@ -2228,7 +2228,7 @@ defineExpose({ focusInput });
           color: var(--uiTextSecondary);
 
           &.isWarn { color: var(--uiWarningIcon); }
-          &.isActive { background: var(--uiBrandTint); color: var(--uiBrandText); }
+          &.isActive { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         }
       }
     }

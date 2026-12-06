@@ -853,7 +853,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandContainer);
+        background: var(--uiFocusPlate);
         text-decoration: underline;
       }
     }
