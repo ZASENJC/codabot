@@ -31,7 +31,7 @@
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0.3 修订定稿（H1a-1、H1a-2、H1b 已合入 `dev`、入口暂藏于本机预览开关，H2a 实施中），涵盖 `russh` + `ring` SSH 与单条多路复用事件流、`PtyHub` 唯一终端应答者、独立 `tmux` 确认式持久化、参照 Magpie 的原生 TUI 操控（不做无头委派）、人机同控（接管与立即收回）、文件拖进拖出与三级自动清理、零驱动工作树镜像（不做 OS 级挂盘；先单向镜像加显式推回、再实时双向单写者）与本地构建闭环、传输调优与前台优先、信任门、外传闸门与单向隔离红线及 H1a–H3 路线。
-- [Coda Bot 与 Coda CLI 架构加固修改方案](./hardeningModificationPlan.md) 与 [架构加固执行方案](./hardeningExecutionPlan.md)：`codabot` 与 `NoHumanCode`（`codacli`）双仓经三轮独立审视定稿的加固修改方案（Windows 命令与进程树收容、路径/BOM/硬链接边界、命令与意图审查、`grep` 快路径、`McpDrift`、双仓并发调度与模型容错及明确不实施的防踩坑清单）与 Wave 0–Wave 3 分波次执行方案。
+- [Coda Bot 与 Coda CLI 架构加固修改方案](./hardeningModificationPlan.md) 与 [架构加固执行方案](./hardeningExecutionPlan.md)：`codabot` 与 `NoHumanCode`（`codacli`）双仓经三轮独立审视定稿的加固修改方案（Windows 命令与进程树收容、路径/BOM/硬链接边界、命令与意图审查、`grep` 快路径、`McpDrift`、双仓并发调度与模型容错及明确不实施的防踩坑清单）与「一个问题一个 PR」（33 个独立小 PR）执行方案。
 
 ## 主目录、应用、Crate 与包说明
 

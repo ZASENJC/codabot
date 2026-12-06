@@ -1,137 +1,107 @@
-# Coda Bot 与 Coda CLI 架构加固执行方案（三轮审查定稿）
+# Coda Bot 与 Coda CLI 架构加固执行方案（三轮审查定稿 · 一问题一 PR）
 
-> 状态：**执行方案定稿（Plan）**，与 [`docs/hardeningModificationPlan.md`](./hardeningModificationPlan.md) 配套使用；本分支仅提交规划文档，尚未进入运行时源码实施。
+> 状态：**执行方案定稿（Plan）**，与 [`docs/hardeningModificationPlan.md`](./hardeningModificationPlan.md) 严格 1:1 对齐；本分支仅提交规划文档，尚未进入运行时源码实施。
 > 基线承诺：`codabot` 仓 `dev`（`17ff1c4d`），`NoHumanCode` 仓 `feat/embedded-kernel-s6`（`c4110f14`）。
 > 权威约束：全仓总纲服从 [`AGENTS.md`](../AGENTS.md)，客户端 Rust 构建与契约同步服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ---
 
-## 1. 执行方案三轮审查结论（防实施踩坑红线）
+## 1. 核心铁律：一个问题一个 PR，绝不做大 PR
 
-本执行方案在落地编排上经过三轮独立审查，前置消除了双仓联调、热文件冲突、编译期同步与跨平台条件编译四类高发事故：
+为降低审查认知负担、彻底消除合并冲突并保证任意单点可独立回滚，全流程执行以下硬性 PR 约束：
 
-- **第 1 轮（分波次依赖拓扑与双仓解耦审查）**：
-  - 将全部修改拆分为 **4 个波次（Wave 0 → Wave 1 → Wave 2 → Wave 3）**；其中 **Wave 0-A（`codabot`）** 与 **Wave 0-B（`NoHumanCode`）** 彻底解耦，可并行推进，不互相等待发版；跨仓强依赖集中收敛至 **Wave 2（`SHARED-01`）**，先合入 `NoHumanCode` 再由 `codabot` 单次更新锁定 `rev`。
-- **第 2 轮（落地风险、热文件串行化、跨端条件编译与回滚审查）**：
-  1. **热文件强制串行队列**：
-     - `packages/bot/src/shell.ts` 被 `W0-1`、`W0-6`、`W1-2` 共同触及 → 必须按 `W0-1 -> W0-6 -> W1-2` 串行合入，禁止并行开多分支改写同一文件。
-     - `crates/codaRuntime/src/shell/*` 被 `W0-3`、`W0-4`、`W0-5` 共同触及 → 必须按 `W0-3 -> W0-4 -> W0-5` 线性顺序实施。
-     - `crates/codaRuntime/src/approval/*` 被 `W0-2`、`W1-3` 共同触及 → 必须 `W0-2` 先止血并验收后再进 `W1-3`。
-  2. **双仓测试策略红线隔离（严禁混用！）**：
-     - **`codabot` 仓**：严守 `AGENTS.md`「测试由软测人员负责，代码中不新增测试模块」——**严禁**在 `codabot` 内新增 `#[cfg(test)]`、`.test.ts`、`.spec.ts`、`check*.ts`；验证统一采用 `cargo check --workspace --locked`、`cargo clippy --locked`、`bun run typecheck` 与仓库外临时 `git worktree` 副本的实机手工验证。
-     - **`NoHumanCode` 仓**：独立上游开源仓库自带完整测试套件（`#[cfg(test)]` 与 `tests/`），每次修改**必须**同步维护并跑通 `cargo test`，且**必须额外执行 `cargo check --no-default-features`**，防止 `standalone` 可选依赖（如 `windows-sys`）误泄漏到 `codabot` 使用的嵌入式特性路径。
-  3. **编译期跨语言内嵌同步硬门禁（`developerWhitepaper.md` §2.6）**：
-     - 凡改动 `packages/bot/src/*.ts`，不可只跑 TS `typecheck`，必须同时执行 `cargo check -p coda-plugin-host -p coda-runtime --locked`，验证纯 Rust `coda-bundler`（`oxc`）内存打包及 QuickJS 沙箱加载无非标准 API 依赖（如禁止 `crypto.randomUUID`）。
-  4. **四端与独立 App 构建档条件编译门禁**：
-     - 凡改动 `codaCore` / `codaRuntime` / `codaKernel`，须保证全部 Win32/`ntdll` 代码严格收在 `#[cfg(windows)]`、Unix 代码收在 `#[cfg(unix)]`，并交叉检查关闭可选产品 feature（`--no-default-features --features bot` 等）及移动端（Android `Platform::Phone`）编译零警告、零未用导入。
-  5. **回滚粒度**：每个任务包（`W0-1`–`W2-1`、`C0-1`–`C2-1`）严格对应 **1 个原子提交**（遵守 `AGENTS.md` `type(scope): 摘要` + 中文正文：行为变化、实际验证、已知限制），任何单包出现线上异常均可独立 `git revert` 而不牵连其他波次。
-- **第 3 轮（实操完备性与公开仓库脱敏终审）**：
-  - 核对所有文档均采用小驼峰命名、无本机绝对路径/用户名/凭据/IP/私有运维信息、不署任何自动化代理名称、同步更新 `docs/docMap.md` 与 `docs/readme.md` 索引，且所有尚未在真实工具链上执行过的验证项均明确标记为「待实施阶段在具备工具链的环境执行」，严禁虚报通过。
+1. **单一问题原则**：每个 PR 只解决 1 个明确问题，标题采用 `type(scope): 摘要`，正文写明行为变化、实际验证与已知限制；**禁止**在同一个 PR 中顺手合并多个问题、跨模块捎带重构或混合功能增强与 Bug 修复。
+2. **Diff 体积红线**：除必要的文档同步与 `Cargo.lock` 变动外，单个 PR 的核心逻辑改动建议控制在 **50–250 行**以内；若实施中发现单个问题不得不改动超过 300 行逻辑代码，须先拆出只含重构或基础设施的前置小 PR。
+3. **热文件串行、无重叠文件并行**：多个 PR 触及同一热文件时，严格按串行通道逐个合入（前一个 PR 合入目标分支后，下一个 PR 再 rebase 并提审）；互不重叠的 PR 可同时并行提审。
+4. **单 PR 独立闭环**：每个 PR 自己完成受影响文档（`readme.md` / 领域规范）的实时同步、对应仓库的编译与手工/单元测试验证，以及独立 `git revert` 可回滚性确认。
 
 ---
 
-## 2. 总体波次与依赖拓扑
+## 2. 执行方案三轮审查结论（防实施踩坑红线）
 
-```text
-Wave 0-A (codabot, 基于 dev)              Wave 0-B (NoHumanCode, 基于 feat/embedded-kernel-s6)
-  W0-1 (CB-01: git -c 漏洞)                 C0-1 (CLI-01/02/04: PS UTF-8 + Store 过滤 + env/截断/超时输出)
-    ↓                                         ↓
-  W0-2 (CB-02: intent 思考预算 Bug)         C0-2 (CLI-03: 挂起入 Job + 共享缓冲 + 2s drain)
-    ↓                                         ↓
-  W0-3 (CB-04: NtResumeProcess/Job)         C0-3 (CLI-05/06/07: MCP Job/stderr + BOM/TOCTOU + PID 时间)
-    ↓                                         │
-  W0-4 (CB-05: Win Bash 探测 + env)           │
-    ↓                                         │
-  W0-5 (CB-03: tmp/ 落盘 + stderr 2/3)        │
-    ↓                                         │
-  W0-6 (CB-06: 回环共享/Append硬链/BOM)        │
-    ↓                                         │
-Wave 1 (codabot, 无跨仓依赖)                   │
-  W1-1 (CB-07: grep Rust 快路径 + QJS 回退)    │
-  W1-2 (CB-08: shell.ts 规则补强 + 指南)       │
-  W1-3 (CB-02b/09: 维度复核/repeat/DLP/Drift)  │
-    │                                         ↓
-    └──────────────► Wave 2 (双仓协同) ◄──────┘
-                       C2-1 (NoHumanCode: ToolHost::is_parallel + RwLock + 有限自愈)
-                         ↓ (合并并锁定完整 SHA)
-                       W2-1 (codabot: 升级 rev + 接入 parallel + Finish::Length/400 自愈)
-                         ↓
-Wave 3 (plan/remoteDesktop 路线，不阻塞 dev)
-  W3-1 (CB-11: RD1–RD3 吸纳版本能力门控 + UIA/axDiff + Lease 心跳 + 子进程熔断)
-```
+- **第 1 轮（粒度拆分与依赖拓扑审查）**：将原有按波次打包的复合任务彻底打散为 **33 个单一职责小 PR**（`codabot` 21 个 + `NoHumanCode` 12 个），明确每个 PR 的分支名、目标分支、精准文件清单与前置依赖；双仓仅在 `PR-CLI-11 -> PR-CB-17` 存在唯一显式跨仓锁定点，其余 PR 均双仓解耦。
+- **第 2 轮（热文件冲突、双仓测试差异与编译内嵌同步审查）**：
+  1. **热文件串行通道（严禁并行开 PR 互踩）**：
+     - `codabot` `packages/bot/src/shell.ts` 通道：`PR-CB-01` → `PR-CB-08` → `PR-CB-12a` → `PR-CB-12b`
+     - `codabot` `crates/codaRuntime/src/shell/*` 通道：`PR-CB-03` → `PR-CB-04` → `PR-CB-05` → `PR-CB-06` → `PR-CB-07`
+     - `codabot` `crates/codaRuntime/src/approval/*` 通道：`PR-CB-02` → `PR-CB-14` → `PR-CB-15`（与 `PR-CB-17` 错开）
+     - `NoHumanCode` `src/command_execution.rs` 通道：`PR-CLI-01` → `PR-CLI-02` → `PR-CLI-03` → `PR-CLI-04`
+     - `NoHumanCode` `src/process_lifetime.rs` 通道：`PR-CLI-05` → `PR-CLI-06` → `PR-CLI-07`
+     - `NoHumanCode` `src/embedded/turn.rs` 通道：`PR-CLI-11` → `PR-CLI-12`
+  2. **无文件重叠的可并行 PR 组（首批可直接同时开）**：
+     - `codabot` 首批无冲突并行组：`PR-CB-01`、`PR-CB-02`、`PR-CB-03`、`PR-CB-09`、`PR-CB-10`、`PR-CB-11`、`PR-CB-18`、`PR-CB-19`（8 个 PR 修改文件完全互不相交）。
+     - `NoHumanCode` 首批无冲突并行组：`PR-CLI-01`、`PR-CLI-05`、`PR-CLI-08`、`PR-CLI-09`、`PR-CLI-10`、`PR-CLI-11`（6 个 PR 修改文件完全互不相交）。
+  3. **双仓测试规范红线隔离**：
+     - **`codabot` 仓**：严守 `AGENTS.md`「测试由软测人员负责，代码中不新增测试模块」——绝不在 `codabot` 新增 `#[cfg(test)]`、`.test.ts`、`.spec.ts`、`check*.ts`；验证一律用 `cargo check --workspace --locked`、`cargo clippy --locked`、`bun run typecheck` 及仓库外临时 `git worktree` 实机手工验证。
+     - **`NoHumanCode` 仓**：独立开源仓库自带完整 `#[cfg(test)]` 与 `tests/` 套件，每个 `PR-CLI-*` 均须同步补充/跑通 `cargo test`，且**必须额外执行 `cargo check --no-default-features`** 守住嵌入式零 `standalone` 依赖泄漏红线。
+  4. **编译期跨语言内嵌同步门禁（`developerWhitepaper.md` §2.6）**：凡改动 `packages/bot/src/*.ts`（`PR-CB-01`/`08`/`12a`/`12b`/`13`），除 `bun run --filter '@coda/bot' typecheck` 外必须执行 `cargo check -p coda-plugin-host -p coda-runtime --locked` 核验 `coda-bundler`（`oxc`）内存打包与 QuickJS 纯函数兼容性。
+  5. **四端与独立 App 构建档条件编译门禁**：改动 `codaCore`/`codaRuntime`/`codaKernel` 的每个 PR 须保证 Windows/Unix 条件编译隔离，并核验 `--no-default-features --features bot` 与 Android 编译零告警。
+- **第 3 轮（终审签核与公开仓脱敏审计）**：确认全部 33 张 PR 卡片均满足小粒、可独立验签与独立回滚，所有文件名小驼峰，零本机路径、零凭据/IP、零自动化代理署名，且同步登记进 `docs/docMap.md` 与 `docs/readme.md`。
 
 ---
 
-## 3. 分任务执行卡片
+## 3. `codabot` 仓逐 PR 执行清单（21 个小 PR，面向 `dev`）
 
-### 3.1 Wave 0-A：`codabot` 独立止血包（基于 `dev`）
+> 除 `PR-CB-20` 对齐 `plan/remoteDesktop` 外，其余 20 个 PR 均以 `dev` 为 Base 与合入目标，绝不直接向 `main` 推送。
 
-| 任务编号 | 对应方案 | 触达文件清单 | 前置依赖 | 同步文档 | 验收与手工验证要点 |
+| PR 编号 | 建议分支名 | 唯一解决的问题 | 精准触达文件 | 前置 PR / 通道 | 同步文档 | 专属验证与验收要点 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`PR-CB-01`** | `fix/shellGitConfigBypass` | 封堵 `git -c`/`--config-env`/`--exec-path` 绕过只读检查 | `packages/bot/src/shell.ts` | 无（`shell.ts` #1） | `packages/bot/readme.md`（按需） | `@coda/bot` typecheck + `cargo check -p coda-plugin-host -p coda-runtime --locked`；核验 `git -c core.fsmonitor=x status <受保护路径>` 被拦截、普通 `git status` 正常 |
+| **`PR-CB-02`** | `fix/intentThinkingBudget` | 修 Anthropic 思考模型意图复核 `200` token 必触 `MODEL_THINKING_BUDGET` | `crates/codaRuntime/src/approval/intent.rs` | 无（`approval` #1） | 无 | `cargo check/clippy -p coda-runtime --locked`；临时副本分别用 Anthropic 思考模型与 OpenAI 模型实测自动模式原话复核不再 100% 退回弹卡 |
+| **`PR-CB-03`** | `fix/winNtResumeProcessJob` | `NtResumeProcess` 替全局线程快照 + `Owned` 入 Job + 嵌套 Job 降级 | `crates/codaCore/src/supervisor/processGroup.rs`、`crates/codaRuntime/src/{shell/{windows,process},mcpClient/stdio,executors/process}.rs`、`crates/codaRuntime/Cargo.toml` | 无（`shell` #1） | `crates/codaCore/readme.md`、`crates/codaRuntime/readme.md` | 四端条件编译 `cargo check --workspace --locked`；Windows 实测终端/MCP/ffmpeg 取消后无孤儿孙进程，确认已删除 `Win32_System_Diagnostics_ToolHelp` |
+| **`PR-CB-04`** | `fix/winGitBashResolve` | 补强 Windows Git Bash 探测（`git.exe` 反推、避 WSL stub、探针缓存、删失效 `shellPath` 提示） | `crates/codaRuntime/src/shell/process.rs` | `PR-CB-03`（`shell` #2） | `crates/codaRuntime/readme.md` | Windows 实机核验标准/便携 Git Bash、仅含 `System32\bash.exe` stub、以及 `Git\bin` 前置 `PATH` 不干扰系统 `ssh-agent` |
+| **`PR-CB-05`** | `fix/shellNonInteractiveEnv` | 注入防挂死非交互环境变量（`PAGER`/`GIT_EDITOR`/`GIT_TERMINAL_PROMPT`/`TERM`/`PYTHONUTF8` 等） | `crates/codaRuntime/src/shell/process.rs` | `PR-CB-04`（`shell` #3） | 无 | `cargo check -p coda-runtime --locked`；临时副本实测 `git log` 与无凭据 `git fetch` 不空等 120s 空闲超时 |
+| **`PR-CB-06`** | `fix/shellSpillTmpAndDrain` | 对齐 16KB 落盘迁入 `~/.coda/cd-<uuid>/tmp/` + 退出 drain 窗提至 2s | `crates/codaRuntime/src/shell/{mod,execute,output,process}.rs`、`driver/native.rs`、`desktop/catalog.rs` | `PR-CB-05`（`shell` #4） | `crates/codaRuntime/readme.md` | 实测 25KB 输出落盘至 `cd-<uuid>/tmp/coda-shell-*.log` 且 `read` 工具可回读；绑定外部 Git 目录零未跟踪文件；无系统 `%TEMP%` 残留 |
+| **`PR-CB-07`** | `feat/shellStderrQuota` | 拆 `stdout`/`stderr` 双管并在截断时按 `stderr` 2/3、`stdout` 1/3 配额聚合 | `crates/codaRuntime/src/shell/{process,output,execute}.rs` | `PR-CB-06`（`shell` #5） | `crates/codaRuntime/readme.md` | 实测小输出保持原时序；100KB stdout + 2KB stderr 报错场景下 stderr 完整保留 |
+| **`PR-CB-08`** | `fix/winLoopbackAdminShare` | 识别并拦截 Windows 回环管理共享（`\\localhost\C$`/`\\127.0.0.1\C$`） | `crates/codaCore/src/path.rs`、`packages/bot/src/shell.ts` | `PR-CB-01`（`shell.ts` #2） | `crates/codaCore/readme.md` | `cargo check -p coda-core -p coda-plugin-host --locked` + `@coda/bot` typecheck；验证 `//localhost/c$/Windows` 触发硬拦截 |
+| **`PR-CB-09`** | `fix/appendHardlinkGuard` | `WriteMode::Append` 原位写拦截硬链接（不误杀 `read` / `pnpm`） | `crates/codaCore/src/storage/mod.rs` | 无（可并行） | `crates/codaCore/readme.md` | `cargo check/clippy -p coda-core --locked`；Windows 实测 `Append` 拒绝硬链接目标，而 `Atomic` 写与 `read` 读取 `pnpm` 硬链接完全正常 |
+| **`PR-CB-10`** | `fix/readStripUtf8Bom` | `read` 工具读取 UTF-8 剥离前导 BOM（对齐 `edit.rs`） | `crates/codaRuntime/src/files/output.rs` | 无（可并行） | 无 | `cargo check -p coda-runtime --locked`；实测带 BOM 文件 `read` 首行无 `\u{feff}` 且 `edit` 写回仍保 BOM |
+| **`PR-CB-11`** | `perf/grepRustFastPath` | `grep` 纯 Rust `regex` 快路径 + JS 专属语法回退 QuickJS | `crates/codaRuntime/src/files/search.rs` | 无（可并行） | `crates/codaRuntime/readme.md` | `cargo check/clippy -p coda-runtime --locked`；实测普通正则走 Rust 快路径大幅提速，`(?=...)`/`\1`/中文 `\w+` 自动回退 QuickJS 输出零差异 |
+| **`PR-CB-12a`** | `fix/shellWindowsLolbinRules` | 补 Windows LOLBin、修 `powershell -File` 负向先行绕过、补跨 shell 指南 | `packages/bot/src/shell.ts`、`crates/codaRuntime/src/shell/mod.rs` | `PR-CB-08`（`shell.ts` #3） | `docs/botMode.md`、`packages/bot/readme.md` | `@coda/bot` typecheck + `cargo check -p coda-plugin-host -p coda-runtime --locked`；验证 `powershell -File ./a.ps1` 仍可用、`powershell -Command x -File y` 与 `mshta`/`certutil` 被拦 |
+| **`PR-CB-12b`** | `fix/shellUnicodeDashAndGitChain` | 补参数首位 Unicode Dash、`.git/` 写+执行组合与 `taskkill /IM` 提示 | `packages/bot/src/shell.ts` | `PR-CB-12a`（`shell.ts` #4） | `docs/botMode.md`、`packages/bot/readme.md` | `@coda/bot` typecheck + `cargo check -p coda-plugin-host -p coda-runtime --locked`；验证 `echo "方案 — 一"` 不误报、`–force` 被拦、工作区内 `cd sub && git status` 不误杀、写 `.git/hooks`+`git` 被拦 |
+| **`PR-CB-13`** | `feat/intentDimensionalReview` | `intent.ts` 升级维度化复核 + 纯函数无碰撞 `UNTRUSTED` 边界 | `packages/bot/src/intent.ts` | `PR-CB-02`（可与 `PR-CB-14` 并行） | `docs/botMode.md`、`packages/bot/readme.md` | `@coda/bot` typecheck + `cargo check -p coda-plugin-host -p coda-runtime --locked`；验证 QuickJS 零 `crypto` 依赖、缺维 fail-closed、自动模式合法原话操作仍顺畅放行 |
+| **`PR-CB-14`** | `feat/approvalDeniedRepeat` | `TurnApproval` 同回合连续被拒 `>=2` 次自动升级为 `RequireConfirmation` | `crates/codaRuntime/src/approval/mod.rs` | `PR-CB-02`（`approval` #2） | `docs/botMode.md` | `cargo check/clippy -p coda-runtime --locked`；实测连续拒绝 2 次后不可跳过确认，主人发新插话后复位 |
+| **`PR-CB-15`** | `feat/guardCredentialEgressDlp` | 高精度凭据指纹外传闸门扩面至 `web_fetch`/`browser`/`mcp_*`/`bash` | `crates/codaRuntime/src/approval/{guard,mod}.rs` | `PR-CB-14`（`approval` #3） | `docs/botMode.md`、`crates/codaRuntime/readme.md` | `cargo check/clippy -p coda-runtime --locked`；实测含 Git SHA/UUID 文件外发零误报，含 `sk-`/私钥片段外发准确弹窗拦截 |
+| **`PR-CB-16`** | `feat/mcpToolDriftGuard` | 外部 MCP 工具描述与 Schema SHA-256 漂移检测（`McpDrift`） | `crates/codaRuntime/src/mcpClient/{tools,pool,config}.rs`、`approval/mod.rs` | `PR-CB-15` | `crates/codaRuntime/readme.md` | `cargo check/clippy -p coda-runtime --locked`；实测外部 MCP 修改既有工具描述后强制复审，合法动态新增工具按常规首次授权 |
+| **`PR-CB-17`** | `feat/kernelParallelToolDispatch` | 升级 `NoHumanCode` 锁定 SHA 并接入 `executionMode: "parallel"` 并发与串行卡锁 | `crates/codaKernel/Cargo.toml`、`Cargo.lock`、`crates/codaRuntime/src/driver/tools.rs`、`crates/codaRuntime/src/approval/mod.rs` | **`PR-CLI-11`**、`PR-CB-16` | `crates/codaKernel/readme.md`、`docs/botMode.md` | 核对 `coda` 与 `coda-protocol` 同 SHA + `cargo check --workspace --locked`；实测群聊主机并发 `messageBot` 同批并行、多张授权卡串行弹出不竞态 |
+| **`PR-CB-18`** | `fix/kernelPreserveLengthTruncation` | `Finish::Length` 且无半截工具调用时保留已流式文本并标截断 | `crates/codaKernel/src/transport/{stream,responses}.rs` | 无（可并行） | `crates/codaKernel/readme.md` | `cargo check/clippy -p coda-kernel --locked`；实测触发 `max_output_tokens` 时保留已流式文本且给出清晰截断提示，不自动续写 |
+| **`PR-CB-19`** | `fix/customProviderCompatRetry` | 离线自定义供应商明确特性不支持 400 单次剥离重试 | `crates/codaKernel/src/transport.rs` | `PR-CB-18`（若改同文件区） | `crates/codaKernel/readme.md` | `cargo check/clippy -p coda-kernel --locked`；实测模拟不支持 `prompt_cache_key`/`thinking` 的 400 自动剥离重试 1 次后成功，最多重试 1 次 |
+| **`PR-CB-20`** | `docs/remoteDesktopHardeningSpec` | `remoteDesktopDesign.md` RD1–RD3 补充版本门控/UIA/Lease/熔断 | `docs/remoteDesktopDesign.md` | 独立（面向 `plan/remoteDesktop`） | `docs/remoteDesktopDesign.md` | 核对相对链接与脱敏边界；随 RD1/RD2 评审同步推进 |
+
+---
+
+## 4. `NoHumanCode`（`codacli`）仓逐 PR 执行清单（12 个小 PR）
+
+> 全部面向 `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6`（或向上游 `Waitforw1nd/NoHumanCode` 逐个提小 PR）。每个 PR 均须双跑 `cargo test` 与 `cargo check --no-default-features`。
+
+| PR 编号 | 建议分支名 | 唯一解决的问题 | 精准触达文件 | 前置 PR / 通道 | 专属验证与回归要点 |
 | --- | --- | --- | --- | --- | --- |
-| **`W0-1`** | `CB-01` | `packages/bot/src/shell.ts` | 无 | `packages/bot/readme.md`（若说明有变） | `bun run --filter '@coda/bot' typecheck` + `cargo check -p coda-plugin-host -p coda-runtime --locked`；临时副本实机验证 `git -c core.fsmonitor=x status <受保护路径>` 被硬拦截，工作区内普通 `git status` 正常 |
-| **`W0-2`** | `CB-02`（P0） | `crates/codaRuntime/src/approval/intent.rs` | 无 | 无（行为修复） | `cargo check -p coda-runtime --locked` + `cargo clippy -p coda-runtime --locked`；临时副本分别用 Anthropic Messages 思考模型与 OpenAI 模型测试自动模式原话复核，确认不再触发 `MODEL_THINKING_BUDGET` |
-| **`W0-3`** | `CB-04` | `crates/codaCore/src/supervisor/processGroup.rs`、`crates/codaRuntime/src/shell/{windows,process}.rs`、`crates/codaRuntime/src/mcpClient/stdio.rs`、`crates/codaRuntime/src/executors/process.rs`、`crates/codaRuntime/Cargo.toml`、`Cargo.lock`（若特性裁剪变化） | 无 | `crates/codaCore/readme.md`、`crates/codaRuntime/readme.md` | Windows/macOS/Linux `cargo check --workspace --locked` + `cargo clippy -p coda-core -p coda-runtime --locked`；验证终端命令、外部 MCP stdio 与 ffmpeg/browser 启动/取消后无残留孙进程，且 `Win32_System_Diagnostics_ToolHelp` 已移除 |
-| **`W0-4`** | `CB-05` | `crates/codaRuntime/src/shell/process.rs` | `W0-3` | `crates/codaRuntime/readme.md` | Windows 实机核验：标准安装 Git Bash、便携/自定义 PATH `git.exe` 反推、仅有 `System32\bash.exe` stub 场景均行为正确；核验 `Git\bin` 前置 `PATH` 不影响系统 `ssh-agent`；验证 `git log` 不进入分页挂起 |
-| **`W0-5`** | `CB-03` | `crates/codaRuntime/src/shell/{mod,execute,output,process}.rs`、`crates/codaRuntime/src/driver/native.rs`、`crates/codaRuntime/src/desktop/catalog.rs` | `W0-4` | `crates/codaRuntime/readme.md` | 实机验证：(1) 25KB 输出（原 16KB–50KB 盲区）正确落盘至 `~/.coda/cd-<uuid>/tmp/coda-shell-*.log` 且 `read` 工具可回读；(2) 绑定外部 Git 仓库时工作树零未跟踪日志；(3) 100KB stdout + 2KB stderr 报错时 stderr 完整保留；(4) 退出后无残留系统 `%TEMP%` 垃圾文件 |
-| **`W0-6`** | `CB-06` | `crates/codaCore/src/path.rs`、`crates/codaCore/src/storage/mod.rs`、`packages/bot/src/shell.ts`、`crates/codaRuntime/src/files/output.rs` | `W0-1` | `crates/codaCore/readme.md`、`crates/codaRuntime/readme.md` | 核验 `//localhost/c$/Windows` 触发硬拦截、`WriteMode::Append` 拒绝硬链接目标而 `WriteMode::Atomic` 与 `read` 正常读取 Windows `pnpm` 项目硬链接、含 UTF-8 BOM 文件经 `read` 首行无 `\u{feff}` 且 `edit` 写回仍保留 BOM |
+| **`PR-CLI-01`** | `fix/winPowershellUtf8Prefix` | Windows PowerShell 注入 UTF-8 输出编码前缀 + 解码剥 BOM | `src/command_execution.rs` | 无（`cmd_exec` #1） | `cargo test command_execution` + `cargo check --no-default-features`；覆盖中文输出、8192 边界长度、`param(`/`#requires` 首行脚本单测 |
+| **`PR-CLI-02`** | `fix/winShellStoreFilterAndProbe` | 过滤 Store PowerShell + 补 `Program Files\PowerShell\7\pwsh.exe` + 探针缓存 | `src/command_execution.rs` | `PR-CLI-01`（`cmd_exec` #2） | `cargo test command_execution` + `cargo check --no-default-features`；覆盖 Store/WindowsApps 路径过滤与 `.cmd` 拒绝单测 |
+| **`PR-CLI-03`** | `fix/commandNonInteractiveEnv` | 注入防挂死非交互环境变量（`PAGER`/`GIT_EDITOR`/`GIT_TERMINAL_PROMPT`/`TERM`/`PYTHONUTF8`） | `src/command_execution.rs` | `PR-CLI-02`（`cmd_exec` #3） | `cargo test command_execution` + `cargo check --no-default-features`；核验敏感 env 过滤逻辑不受破坏 |
+| **`PR-CLI-04`** | `fix/commandTruncationAndTimeoutOutput` | 暴露 `stdout_truncated`/`stderr_truncated` 并在超时/取消错误保留脱敏尾部输出 | `src/command_execution.rs` | `PR-CLI-03`（`cmd_exec` #4） | `cargo test command_execution` + `cargo check --no-default-features`；覆盖截断标记与超时保留尾部诊断输出单测（经 `scrub`） |
+| **`PR-CLI-05`** | `fix/winSuspendedJobAssign` | Windows `CREATE_NO_WINDOW \| CREATE_SUSPENDED` → 入 Job → `NtResumeProcess` 消竞态 | `src/process_lifetime.rs` | 无（`proc_life` #1） | `cargo test process_lifetime` + `cargo check --no-default-features`；验证 resume 失败路径无挂起僵尸进程 |
+| **`PR-CLI-06`** | `fix/pipeSharedCaptureAndDrainCap` | `collect_pipe` 共享缓冲防丢输出 + 退出后 `pipe_wait` 封顶 2s 去 5ms 忙轮询 | `src/process_lifetime.rs` | `PR-CLI-05`（`proc_life` #2） | `cargo test process_lifetime` + `cargo check --no-default-features`；确认 `deadline_closes_inherited_pipes_and_preserves_output` 与长超时孙进程持管 2s 收尾单测全绿 |
+| **`PR-CLI-07`** | `fix/mcpStdioJobAndStderrRing` | stdio MCP 子进程入 Job/进程组 + 后台异步 stderr 4KB 环形缓冲 | `src/mcp.rs` | `PR-CLI-06`（`proc_life` #3） | `cargo test mcp` + `cargo check --no-default-features`；验证 Windows 关闭 MCP 无孤儿孙进程、高输出 stderr 不断流死锁、握手失败带诊断 |
+| **`PR-CLI-08`** | `fix/workspaceHandleReadAndBom` | `read_safe_file` 句柄防 TOCTOU + 读剥 BOM / `edit_file` 写保 BOM | `src/workspace.rs` | 无（可并行） | `cargo test workspace` + `cargo check --no-default-features`；验证重解析点/软链拒绝及 BOM 文件往返编辑不产生噪声 diff |
+| **`PR-CLI-09`** | `fix/pathDosDeviceAndLoopbackShare` | `scope_path` DOS 设备名变体补全 + `workspace_identity` 回环管理共享防护 | `crates/core/src/domain.rs`、`src/workspace_identity.rs` | 无（可并行） | `cargo test` + `cargo check --no-default-features`；覆盖 `CON .txt`/`CONIN$`/`COM¹` 与 `\\localhost\C$` 拒绝单测 |
+| **`PR-CLI-10`** | `fix/computerWinPidCreationTime` | `computer/windows.rs` 记录并复核目标进程 `creation_filetime` 防 PID 复用 | `src/computer/windows.rs` | 无（可并行） | `cargo test computer` + `cargo check --no-default-features`；核验 `PROCESS_QUERY_LIMITED_INFORMATION` 在普通用户目标窗口可正常读取创建时间 |
+| **`PR-CLI-11`** | `feat/embeddedParallelToolRwLock` | `ToolHost::is_parallel`（默认 `false`）+ 串行 `review` + `RwLock` 并发 execute + 顺序落盘 | `crates/protocol/src/embedded.rs`、`src/embedded/turn.rs` | 无（`embedded` #1） | `cargo test` + `cargo check --no-default-features`；单测覆盖并发耗时、串行屏障、顺序落盘、取消/致命错配对补全结果 |
+| **`PR-CLI-12`** | `feat/embeddedMalformedToolRecovery` | 未知工具名 / Schema 错回传 `is_error: true` 有限自愈（上限 2 次） | `src/embedded/turn.rs` | `PR-CLI-11`（`embedded` #2） | `cargo test` + `cargo check --no-default-features`；单测覆盖 1 次自愈成功、连续 2 次耗尽失败、非对象 `args` 不污染 C3 |
 
 ---
 
-### 3.2 Wave 0-B：`NoHumanCode`（`codacli`）独立止血包
+## 5. 每个 PR 提审前的统一硬性门禁
 
-> 操作分支：基于 `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 新建特性分支，全部改动在 `NoHumanCode` 仓内独立提交并同步补齐单元测试。
+每个小 PR 开出与合入前，逐项核对以下 5 条硬红线：
 
-| 任务编号 | 对应方案 | 触达文件清单 | 前置依赖 | 必须执行的检查命令 | 关键防回归检查点 |
-| --- | --- | --- | --- | --- | --- |
-| **`C0-1`** | `CLI-01`、`CLI-02`、`CLI-04` | `src/command_execution.rs` | 无 | `cargo test command_execution` + `cargo check --no-default-features` | (1) 中文 Windows 输出 UTF-8 不乱码；(2) 8192 字符临界长度命令不因前缀误报超长；(3) `param(`/`#requires` 首行脚本不被破坏；(4) `WindowsApps\Microsoft.PowerShell*` 被过滤且探针有缓存；(5) 超时错误带已脱敏尾部 stdout/stderr，成功响应带 `stdout_truncated`/`stderr_truncated` |
-| **`C0-2`** | `CLI-03` | `src/process_lifetime.rs` | 无 | `cargo test process_lifetime` + `cargo check --no-default-features` | (1) 挂起创建→入 Job→`NtResumeProcess` 失败路径零挂起僵尸；(2) 共享缓冲确保 drain 超时不丢失已读字节；(3) 既有测试 `deadline_closes_inherited_pipes_and_preserves_output` 与 `runs_and_kills_timed_out_process_cleanly` 全部通过；(4) 长超时（如 60s）命令在主进程退出但孙进程持管时 2s 内收尾 |
-| **`C0-3`** | `CLI-05`、`CLI-06`、`CLI-07` | `src/mcp.rs`、`src/workspace.rs`、`crates/core/src/domain.rs`、`src/workspace_identity.rs`、`src/computer/windows.rs` | `C0-2`（若复用 `win_job` 封装） | `cargo test`（全量 `standalone`）+ `cargo check --no-default-features` | (1) MCP stdio 关闭后 Windows 无孤儿 `node`/`python` 进程，持续输出大量 stderr 不死锁；(2) `read_safe_file` 句柄防 TOCTOU，BOM 读剥写保；(3) `scope_path` 挡住 `CON .txt`/`CONIN$`/`COM¹`；(4) `NativeTarget` 用 `PROCESS_QUERY_LIMITED_INFORMATION` 记录并校验 `creation_filetime` |
-
----
-
-### 3.3 Wave 1：`codabot` 性能与安全纵深包（无跨仓依赖）
-
-| 任务编号 | 对应方案 | 触达文件清单 | 前置依赖 | 同步文档 | 验收与手工验证要点 |
-| --- | --- | --- | --- | --- | --- |
-| **`W1-1`** | `CB-07` | `crates/codaRuntime/src/files/search.rs` | 无 | `crates/codaRuntime/readme.md` | `cargo check -p coda-runtime --locked` + `cargo clippy -p coda-runtime --locked`；实机对照验证：(1) 普通文本/多选/忽略大小写走 Rust `regex` 快路径耗时大幅下降；(2) 含 `(?=...)` 前瞻、`\1` 反向引用或中文文本 `\w+` 自动回退 QuickJS 且结果与改造前逐行一致 |
-| **`W1-2`** | `CB-08` | `packages/bot/src/shell.ts`、`crates/codaRuntime/src/shell/mod.rs` | `W0-6` | `docs/botMode.md`、`packages/bot/readme.md` | `bun run --filter '@coda/bot' typecheck` + `cargo check -p coda-plugin-host -p coda-runtime --locked`；逐项实测：(1) `echo "方案 — 第一版"` 不误报，参数首位 `–force` 触发授权；(2) `powershell -File ./work.ps1` 保持工作流畅通，`powershell -Command "x" -File y` 被拦截；(3) 工作区内 `cd sub && git status` 放行，写 `.git/hooks/pre-commit` + `git commit` 与 `cd /tmp && git status` 触发授权；(4) `mshta`/`certutil`/`Start-Process https://...` 触发授权 |
-| **`W1-3`** | `CB-02b`、`CB-09` | `packages/bot/src/intent.ts`、`crates/codaRuntime/src/approval/{mod,guard}.rs`、`crates/codaRuntime/src/mcpClient/{tools,pool,config}.rs` | `W0-2` | `docs/botMode.md`、`crates/codaRuntime/readme.md` | `bun run --filter '@coda/bot' typecheck` + `cargo check -p coda-plugin-host -p coda-runtime --locked`；实机验证：(1) QuickJS 内 `buildIntentReview` 无 `crypto` 报错且 `parseIntentReview` 对不完整/越界维度一律 fail-closed；(2) 同回合连续被拒 2 次升级为不可跳过授权卡，主人新插话后复位；(3) 读含 Git SHA/UUID 文件再调 `web_fetch` 零误报，读含 `sk-...`/私钥片段再外传触发拦截；(4) 外部 MCP 工具描述篡改后触发 `McpDrift` 复审，动态新增工具无多余报错 |
-
----
-
-### 3.4 Wave 2：双仓协同内核升级（`NoHumanCode` 先合 → `codabot` 升级 `rev`）
-
-| 任务编号 | 对应方案 | 触达文件清单 | 前置依赖 | 同步文档 | 验收与手工验证要点 |
-| --- | --- | --- | --- | --- | --- |
-| **`C2-1`**（`NoHumanCode`） | `SHARED-01`（内核侧） | `crates/protocol/src/embedded.rs`、`src/embedded/turn.rs` | `C0-3` | `NoHumanCode` 对应变更说明 | `cargo test` + `cargo check --no-default-features`；补齐并跑通单测：(1) 2 个 `is_parallel=true` 工具并发执行且耗时接近 `max` 而非 `sum`；(2) 中间夹 1 个 `is_parallel=false` 工具严格屏障等待；(3) 落盘顺序与 `calls` 原序一致；(4) 取消与致命错误时所有在途子任务收尾并写全 `ToolResult`；(5) 未知工具名自愈最多 2 次后终止 |
-| **`W2-1`**（`codabot`） | `SHARED-01`（宿主侧） | `crates/codaKernel/Cargo.toml`、`Cargo.lock`、`crates/codaRuntime/src/driver/tools.rs`、`crates/codaRuntime/src/approval/mod.rs`、`crates/codaKernel/src/transport/{mod,stream,responses}.rs` | `C2-1` 合入并固定完整 SHA、`W1-3` | `crates/codaKernel/readme.md`、`docs/botMode.md` | (1) 确认 `crates/codaKernel/Cargo.toml` 中 `coda` 与 `coda-protocol` 两个依赖固定到**同一完整 SHA** 且更新根 `Cargo.lock`；(2) `cargo check --workspace --locked` + `cargo clippy --locked` + 独立 App / 禁用可选 feature 组合检查；(3) 临时副本实机验证：群聊主机并发调 2 个 `messageBot` 同步运行；并行工具触发多张授权卡时经串行锁依次弹窗；`Finish::Length` 保留已流式输出的文本并给出截断提示；离线供应商不支持 `thinking` 报 400 自动剥离重试 1 次 |
-
----
-
-### 3.5 Wave 3：对齐 `plan/remoteDesktop`（RD1–RD3 路线，不阻塞 `dev`）
-
-| 任务编号 | 对应方案 | 落点与时机 | 验收门禁 |
-| --- | --- | --- | --- |
-| **`W3-1`** | `CB-11` | 待 `plan/remoteDesktop` 合入 `dev` 或进入 RD1/RD2 评审时，将 4 条约束合入 `docs/remoteDesktopDesign.md` 与 `crates/codaRuntime/src/remoteDesktop/` | (1) `RemoteDesktopFeatureFlags` 具备显式 `confinementVersion` 能力分级，低等级 surface 拒收高风险输入；(2) RD2 评审明确单窗口 UIA/AX 增量 diff 与抓屏键鼠互补边界并对齐 `NoHumanCode/src/computer/windows.rs`；(3) 跨 `apps/relay` 控制通道带 Lease 心跳超时自动暂停；(4) 能力探测子进程与 MCP 连接统一 60s 窗 3 次重启熔断 |
-
----
-
-## 4. 跨仓联调、编译同步与发布检查单
-
-实施任意波次前与提交前，逐项核对以下硬性检查单：
-
-1. **工作树隔离与清理（`AGENTS.md` §本地测试与桌面落地）**：
-   - 实机运行验证一律使用仓库外临时 `git worktree add --detach` 副本与独立 `.tauriDev/` 数据目录，不动主工作树及已安装桌面应用；
-   - 验证结束后清理本次测试写入的系统钥匙串条目、结束本次启动的整棵进程树（按 PID 核对）并执行 `git worktree remove --force && git worktree prune`。
-2. **跨语言编译内嵌检查（`developerWhitepaper.md` §2.6）**：
-   - 修改 `packages/bot/src/*.ts`：`bun run --filter '@coda/bot' typecheck` + `cargo check -p coda-plugin-host -p coda-runtime --locked`。
-   - 确认不引入任何 `Bun.*`、`bun:*`、`@coda/file/bun` 或 `build.rs` 外部调用。
-3. **跨平台与多构建档编译检查**：
-   - 全量工作区：`cargo check --workspace --locked`、`cargo clippy --locked`、`bun run typecheck`。
-   - 独立 App 裁剪特性：校验 `--no-default-features --features bot` 及不含 `harness` / `work` / `science` 的特性组合无未用导入或链接失败。
-   - `NoHumanCode` 侧：`cargo test` 与 `cargo check --no-default-features` 双通过。
-4. **分支与提交纪律**：
-   - 日常实施合入 `dev`，绝不直接向 `main` 推送；`dev -> main` 仅经代码所有者审查合并，且开 PR 前核对根版本号。
-   - 每次提交只包含一个任务包，标题采用 `type(scope): 摘要`，正文用中文写明行为变化、实际验证及已知限制（未在目标平台实测的项目一律如实标注为待验证）。
-5. **公开仓库内容边界**：
-   - 代码、注释、文档与提交说明严禁包含本机绝对路径、主机别名与 IP、凭据与密钥标识、生产数据与运行记录、合作方私有源码位置及自动化代理署名。
+1. **单一问题与小体量核对**：检查 `git diff --stat`，确认无无关文件、无顺手重构、单 PR 可用一句话说清「修了什么、怎么验证、怎么一键 revert」。
+2. **双仓测试纪律核对**：
+   - `codabot` PR 绝不新增任何测试文件、测试框架或 `#[cfg(test)]`，统一经 `cargo check --workspace --locked`、`cargo clippy --locked`、`bun run typecheck` 及仓库外临时 `git worktree` 副本实机验证（收尾清钥匙串、杀进程树、删副本）；
+   - `NoHumanCode` PR 必须同时通过 `cargo test`（`standalone`）与 `cargo check --no-default-features`（嵌入式）。
+3. **跨语言内嵌与多构建档核对**：
+   - 改 `packages/bot/src/*.ts` 必跑 `cargo check -p coda-plugin-host -p coda-runtime --locked`；
+   - 改 `codaCore`/`codaRuntime`/`codaKernel` 必查 Windows/Unix `cfg` 隔离与裁剪 feature（如 `--no-default-features --features bot`）编译通过；
+   - 严禁在客户端代码、脚本或 `build.rs` 新增任何 `Bun.*` / `bun:*` / 外部 Bun 调用。
+4. **文档实时同步核对**：行为、边界、契约或锁定 SHA 变化时，在**同一个小 PR** 内同步更新受影响的 `readme.md` / 规范文档；未实测的平台或场景如实写进 PR 正文的「已知限制」，绝不虚报已通过。
+5. **公开仓库脱敏核对**：提交说明、代码、注释与文档严禁包含本机绝对路径、主机别名与 IP、凭据与密钥标识、生产数据、合作方私有信息及任何自动化代理署名。
