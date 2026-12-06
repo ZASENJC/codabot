@@ -184,7 +184,7 @@
                 class="mirrorTag"
                 :title="`镜像自 ${currentMirror.hostAlias}：${currentMirror.binding.remotePath}`">
                 <icon-cloud :size="12" aria-hidden="true" />
-                <span>{{ currentMirror.hostAlias }}</span>
+                <span class="mirrorHost">{{ currentMirror.hostAlias }}</span>
                 <span
                   v-if="writerOf(currentDirectory)"
                   class="writerTag"
@@ -259,10 +259,12 @@
                 v-if="reconnectTarget"
                 type="button"
                 class="reconnectCapsule"
-                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停`"
+                :aria-label="`连接 ${reconnectTarget.hostAlias} 并恢复同步`"
+                :title="`${reconnectTarget.hostAlias} 未连接，镜像同步已暂停；点击连接并恢复同步`"
                 @click="reconnectMirror(reconnectTarget.binding.hostId)">
                 <icon-plug-connected :size="13" aria-hidden="true" />
-                <span>连接 {{ reconnectTarget.hostAlias }} 并恢复同步</span>
+                <!-- 主机名已在左侧镜像标签里，这里不再重复，免得顶栏变窄时挤到左侧上面 -->
+                <span>连接并恢复同步</span>
               </button>
 
               <!-- 会话面板顶栏双内核滑块切换（仅检测到本机安装 agy 时显示，常驻滑块，置于分支选择旁并保持同等胶囊尺度） -->
@@ -595,7 +597,7 @@
                     class="mirrorTag"
                     :title="`镜像自 ${mirrorOf(item.directory)?.hostAlias}：${mirrorOf(item.directory)?.binding.remotePath}`">
                     <icon-cloud :size="12" aria-hidden="true" />
-                    <span>{{ mirrorOf(item.directory)?.hostAlias }}</span>
+                    <span class="mirrorHost">{{ mirrorOf(item.directory)?.hostAlias }}</span>
                     <span
                       v-if="writerOf(item.directory)"
                       class="writerTag"
@@ -2519,6 +2521,20 @@ onBeforeUnmount(() => {
         padding: 0 var(--uiSpace8);
         -webkit-user-select: none;
         user-select: none;
+        container-type: inline-size;
+
+        // 顶栏很窄时镜像标签只留云图标与状态点（主机名在悬停提示里），给工程名与对话名让出位置
+        @container (max-width: 480px) {
+          .mirrorTag {
+            flex-shrink: 0;
+            min-width: 0;
+
+            .mirrorHost,
+            .writerTag {
+              display: none;
+            }
+          }
+        }
 
         .barLeft,
         .barRight {
@@ -2528,14 +2544,22 @@ onBeforeUnmount(() => {
           min-width: 0;
         }
 
-        .barLeft { flex: 1; }
+        // 左侧在顶栏变窄时让出空间：工程名、镜像主机名先截断，仍放不下时裁掉，不会压到右侧的按钮下面。
+        // 撑满栏高，聚焦时的底板不被上下裁掉。
+        .barLeft {
+          flex: 1;
+          align-self: stretch;
+          overflow: hidden;
+        }
+
         .barRight { flex-shrink: 0; }
 
         .stageProjectPill {
           display: inline-flex;
           align-items: center;
           gap: var(--uiSpace4);
-          flex-shrink: 0;
+          flex-shrink: 1;
+          min-width: 56px;
           max-width: 160px;
           height: 24px;
           padding: 0 var(--uiSpace8);
@@ -2544,6 +2568,10 @@ onBeforeUnmount(() => {
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           font-weight: 500;
+
+          svg {
+            flex-shrink: 0;
+          }
 
           span {
             overflow: hidden;
@@ -3179,8 +3207,10 @@ onBeforeUnmount(() => {
 
   .mirrorTag {
     display: inline-flex;
-    flex-shrink: 0;
+    flex-shrink: 1;
     align-items: center;
+    min-width: 64px;
+    max-width: 200px;
     gap: var(--uiSpace4);
     padding: 0 var(--uiSpace6);
     height: 22px;
@@ -3189,6 +3219,18 @@ onBeforeUnmount(() => {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
     white-space: nowrap;
+
+    svg,
+    .writerTag,
+    .mirrorDot {
+      flex-shrink: 0;
+    }
+
+    .mirrorHost {
+      overflow: hidden;
+      min-width: 0;
+      text-overflow: ellipsis;
+    }
   }
 
   .writerTag {
