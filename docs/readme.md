@@ -32,7 +32,7 @@
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0.3 修订定稿（H1a-1、H1a-2、H1b、H2a、H2b 与 H3 已合入 `dev`、入口暂藏于本机预览开关待实机验收，M6 独立 App 发布验收待用户同意），涵盖 `russh` + `ring` SSH 与单条多路复用事件流、`PtyHub` 唯一终端应答者、独立 `tmux` 确认式持久化、参照 Magpie 的原生 TUI 操控（不做无头委派）、人机同控（接管与立即收回）、文件拖进拖出与三级自动清理、零驱动工作树镜像（不做 OS 级挂盘；先单向镜像加显式推回、再实时双向单写者）与本地构建闭环、传输调优与前台优先、信任门、外传闸门与单向隔离红线及 H1a–H3 路线。
 - [Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](./harnessAcpDesign.md)：A1–A3 已合入 `dev`（macOS 后端真机 E2E 与前后端构建通过，开发模式默认开启、正式构建入口暂藏于本机预览开关待双平台界面实机验收），涵盖 6 条官方合规防封禁红线（`C-1`～`C-6`）、会话面板顶栏双内核切换（`codacli` / `agy`）与左栏会话合流、纯 Rust ACP v1 客户端托管与单条多路复用事件流、`/api/harness/acp/*` 13 条严格本机路由、首期纯原生工具边界及 A1–A3 路线。
-- [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：立项设计（规划中 · 已按评审修订，待维护者确认），为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
+- [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：立项设计（规划中 · 已按两轮评审修订，待拍板项已收口），为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
 
 ## 主目录、应用、Crate 与包说明
 
