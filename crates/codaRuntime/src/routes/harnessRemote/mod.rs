@@ -649,7 +649,7 @@ async fn handleBinding(
         }
         Op::BindingArchive => {
             let request: SyncArchiveRequest = required(op, parts, body).await?;
-            data(&hub.archiveWorktreeProject(id, request).await.map_err(fail)?)
+            data(&hub.archiveWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
         }
         _ => Err(invalidBody()),
     }

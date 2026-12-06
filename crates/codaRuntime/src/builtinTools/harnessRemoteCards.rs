@@ -1,9 +1,8 @@
 //! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程。
-//! 全部经本回合的页面提问通道弹出，不受权限模式、接管或「本轮都允许」豁免；没有提问通道时一律拒绝。
+//! 全部经调用方的授权通道弹出（Coda 回合为本回合页面提问通道），不受权限模式、接管或「本轮都允许」豁免；没有通道时一律拒绝。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::{BuiltinCallContext, cancelledFailure, forbidden, hostFailure};
-use crate::approval::Asker;
+use super::{cancelledFailure, forbidden, harnessRemoteCaller::RemoteCaller, hostFailure};
 use coda_harness::remote::{
     agentApi::{DialogInfo, SendAction, TerminalSummary},
     api::AgentState,
@@ -13,7 +12,6 @@ use coda_harness::remote::syncTools::PushPreview;
 use serde_json::{Value, json};
 
 const allowChoice: &str = "允许";
-const allowTurnChoice: &str = "本轮都允许";
 const denyChoice: &str = "拒绝";
 const cardTitle: &str = "需要你授权";
 /// 卡片展示用的单段文字上限（完整内容放在 `toolArgs`）。
@@ -89,16 +87,22 @@ fn targetLine(terminal: &TerminalSummary) -> String {
     )
 }
 
-/// 询问主人。无提问通道返回 403；主人跳过或拒绝为 [`Verdict::Deny`]。
+/// 询问主人。无授权通道返回 403；主人跳过或拒绝为 [`Verdict::Deny`]。`allowAll` 时多一个「本轮都允许」类选项。
 async fn ask(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     question: String,
-    options: &[&str],
+    allowAll: bool,
     toolArgs: Value,
 ) -> Result<Verdict, HostFailure> {
-    if ctx.cancel.is_cancelled() {
+    if caller.cancel.is_cancelled() {
         return Err(cancelledFailure());
     }
+    let allowAllChoice = caller.allowAllLabel();
+    let options: Vec<&str> = if allowAll {
+        vec![allowChoice, allowAllChoice, denyChoice]
+    } else {
+        vec![allowChoice, denyChoice]
+    };
     let request = json!({
         "title": cardTitle,
         "question": question,
@@ -106,39 +110,36 @@ async fn ask(
         "toolArgs": toolArgs,
         "permission": true,
     });
-    let noChannel = || forbidden("当前宿主回合未开放提问服务，无法取得主人授权");
-    let Some(pages) = ctx.pages else {
-        return Err(noChannel());
+    let Some(asker) = caller.asker() else {
+        return Err(forbidden("当前调用没有可用的主人授权通道，无法取得主人授权"));
     };
-    let outcome = if let Some(single) = &pages.singleQuestion {
-        single.ask(ctx.toolCallId, request, &ctx.cancel).await
-    } else if let Some(channel) = &pages.question {
-        channel.ask(ctx.toolCallId, request, &ctx.cancel).await
-    } else {
-        return Err(noChannel());
-    };
-    let answer = outcome.map_err(|msg| {
-        if ctx.cancel.is_cancelled() {
+    let answer = asker.ask(&caller.toolCallId, request, &caller.cancel).await.map_err(|msg| {
+        if caller.cancel.is_cancelled() {
             cancelledFailure()
         } else {
             hostFailure(502, "UPSTREAM_ERROR", msg)
         }
     })?;
-    if ctx.cancel.is_cancelled() {
+    if caller.cancel.is_cancelled() {
         return Err(cancelledFailure());
     }
     let skipped = answer.get("skipped") == Some(&Value::Bool(true));
     Ok(match answer.get("answer").and_then(Value::as_str) {
         _ if skipped => Verdict::Deny,
         Some(choice) if choice == allowChoice => Verdict::Allow,
-        Some(choice) if choice == allowTurnChoice => Verdict::AllowTurn,
+        Some(choice) if allowAll && choice == allowAllChoice => Verdict::AllowTurn,
         _ => Verdict::Deny,
     })
 }
 
+/// 只允许本次的授权卡（删除、外传、推回等不缓存的操作）。
+pub(super) async fn confirm(caller: &RemoteCaller, question: String, toolArgs: Value) -> Result<bool, HostFailure> {
+    Ok(ask(caller, question, false, toolArgs).await? == Verdict::Allow)
+}
+
 /// 借用授权卡（「我控制」时 `vpsTerminalSend`）：允许本次 / 本轮都允许 / 拒绝。
 pub(super) async fn borrowCard(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     terminal: &TerminalSummary,
     actions: &[SendAction],
     toolArgs: Value,
@@ -148,12 +149,12 @@ pub(super) async fn borrowCard(
         targetLine(terminal),
         describeActions(actions)
     );
-    ask(ctx, question, &[allowChoice, allowTurnChoice, denyChoice], toolArgs).await
+    ask(caller, question, true, toolArgs).await
 }
 
 /// 对话框代批卡：展示远端对话框原文、选项与将按下的键；只能允许本次，不缓存。
 pub(super) async fn dialogCard(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     terminal: &TerminalSummary,
     dialog: &DialogInfo,
     actions: &[SendAction],
@@ -177,12 +178,12 @@ pub(super) async fn dialogCard(
         options,
         describeActions(actions)
     );
-    Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+    confirm(caller, question, toolArgs).await
 }
 
 /// 外传闸门卡：待发往远端的内容疑似包含本回合读到的本机内容。接管与「本轮都允许」均不豁免。
 pub(super) async fn exfilCard(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     alias: &str,
     what: &str,
     hits: &[String],
@@ -202,12 +203,12 @@ pub(super) async fn exfilCard(
     let question = format!(
         "{what}即将发往远端 {alias}，其中疑似包含本回合从本机读取的内容（可能被远端输出诱导外传）。\n疑似来源：\n{listed}{more}\n仍要发送吗？"
     );
-    Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+    confirm(caller, question, toolArgs).await
 }
 
 /// 文件上传卡：`files` 动作总是列出本机路径让主人过目。
 pub(super) async fn filesCard(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     terminal: &TerminalSummary,
     paths: &[String],
     toolArgs: Value,
@@ -227,19 +228,19 @@ pub(super) async fn filesCard(
         "将把以下本机文件上传到远端 {} 并把远端路径粘贴进终端「{}」：\n{listed}{more}\n允许吗？",
         terminal.hostAlias, terminal.title
     );
-    Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+    confirm(caller, question, toolArgs).await
 }
 
 /// 推回授权卡：交接把本机待推回改动发往远端前总是弹出，列出路径、数量与总字节数。
 pub(super) async fn pushCard(
-    ctx: &BuiltinCallContext<'_>,
+    caller: &RemoteCaller,
     preview: &PushPreview,
     toolArgs: Value,
 ) -> Result<bool, HostFailure> {
-    Ok(ask(ctx, preview.cardText(), &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+    confirm(caller, preview.cardText(), toolArgs).await
 }
 
 /// 工作树工程授权卡（`vpsWorktreeOpen`）：总是弹出，说明将在远端与本机建立什么、对话仍留在原工程。
-pub(super) async fn worktreeCard(ctx: &BuiltinCallContext<'_>, question: String, toolArgs: Value) -> Result<bool, HostFailure> {
-    Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+pub(super) async fn worktreeCard(caller: &RemoteCaller, question: String, toolArgs: Value) -> Result<bool, HostFailure> {
+    confirm(caller, question, toolArgs).await
 }

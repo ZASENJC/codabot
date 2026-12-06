@@ -1116,7 +1116,9 @@ export type HarnessRemoteEvent =
   | { type: "sync.status"; status: HarnessSyncStatus }
   | { type: "sync.removed"; bindingId: string }
   /** 新的工作树工程已建立；`source` 为 `tool` 时来自左侧对话，工程尚未在左侧打开。 */
-  | { type: "sync.worktreeProject"; bindingId: string; localDirectory: string; remotePath: string; branch?: string; source: "ui" | "tool" };
+  | { type: "sync.worktreeProject"; bindingId: string; localDirectory: string; remotePath: string; branch?: string; source: "ui" | "tool" }
+  /** 工作树工程已归档（本机工作树已删除）；`source` 为 `tool` 时来自左侧对话，界面据此把它移出左侧工程列表。 */
+  | { type: "sync.worktreeArchived"; bindingId: string; localDirectory: string; parentDirectory: string; source: "ui" | "tool" };
 
 /** 路由错误码（`{ code, data, message }` 信封中的 `code` 字段）。 */
 export type HarnessRemoteErrorCode =

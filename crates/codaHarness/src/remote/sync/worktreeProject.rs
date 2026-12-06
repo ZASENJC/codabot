@@ -475,7 +475,7 @@ async fn removeRemote(hub: &RemoteHub, hostId: &str, main: &str, path: &str, mes
 }
 
 /// `POST /sync/bindings/:bindingId/archive`。
-pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncArchiveRequest) -> Result<SyncArchiveResult, RemoteError> {
+pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncArchiveRequest, source: SyncWorktreeProjectSource) -> Result<SyncArchiveResult, RemoteError> {
     let b = rt.binding();
     let origin = b.worktreeOf.clone().ok_or_else(|| RemoteError::conflict("NOT_WORKTREE_PROJECT", "只有经 Harness 新建或打开的工作树工程可以归档"))?;
     let local = rt.root();
@@ -576,6 +576,12 @@ pub(crate) async fn archive(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: Sy
     if !removed {
         return Err(RemoteError::new(500, None, format!("同步已停止、本机文件已保留，但删除本机工作树目录 {} 失败，请手动删除", pathText(&local))));
     }
+    hub.streams.broadcast(Event::SyncWorktreeArchived {
+        bindingId: b.bindingId.clone(),
+        localDirectory: pathText(&local),
+        parentDirectory: origin.localMain.clone(),
+        source,
+    });
     Ok(SyncArchiveResult {
         scope: request.scope,
         localDirectory: pathText(&local),

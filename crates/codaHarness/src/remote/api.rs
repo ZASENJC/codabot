@@ -703,6 +703,15 @@ pub enum Event {
         branch: Option<String>,
         source: super::syncApi::SyncWorktreeProjectSource,
     },
+    /// 工作树工程已归档（本机工作树已删除）；来自对话工具时界面据此把它移出左侧工程列表。
+    #[serde(rename = "sync.worktreeArchived", rename_all = "camelCase")]
+    SyncWorktreeArchived {
+        bindingId: String,
+        localDirectory: String,
+        /// 会话并入的主工程目录。
+        parentDirectory: String,
+        source: super::syncApi::SyncWorktreeProjectSource,
+    },
 }
 
 /// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。

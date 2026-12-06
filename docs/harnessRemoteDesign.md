@@ -614,6 +614,18 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | `vpsSyncStatus` | 查询绑定状态、写者端、待传队列、熔断、冲突与待审清单 | `bindingId?` / `directory?` | 只读（自动放行） |
 | `vpsSyncHandoff` | 同步屏障：清空两端待传队列、核对一致，可选切换写者（H2a 用于推回） | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`；存在未决冲突时返回冲突清单而不覆写 | 按工作区写入过审；推回内容受外传闸门约束 |
 | `vpsWorktreeOpen` | 在来源绑定的远端仓库新建工作树（或打开已有的远端工作树），并在本机主克隆旁建立同名工作树工程与新的同步绑定（§3.4） | `bindingId?` / `directory?`（来源绑定，二选一）、`branch?` / `path?`（二选一）、`base?`；返回新 `bindingId`、`localDirectory`、`remotePath` 与本机检出情况；对话留在原工程，可用 `vpsTerminalOpen` 以 `remotePath` 为 `cwd` 在新分支上工作 | **每次弹授权卡**（说明两端将新建什么）；打开已有远端工作树（`path`）时结果里的分支名取自远端，该次结果计为污点源 |
+| `vpsWorktreeArchive` | 归档工作树工程：停止同步、本机未同步文件与会话并入主工程、删除本机工作树；`scope: "both"` 时远端工作树一并删除（分支与提交两端保留） | `bindingId?` / `directory?`、`scope: "local" \| "both"`、`stashRemote?`；不能归档本对话所在的工程（`ARCHIVE_SELF`）；完成后广播 `sync.worktreeArchived`（`source: "tool"`），界面据此把它移出左侧工程列表 | **每次弹授权卡** |
+| `vpsHostConnect` | 连接或断开已保存的主机 | `hostId`、`action: "connect" \| "disconnect"`；指纹未信任或需要录入凭据时返回 `NEEDS_OWNER`（只由主人在侧边栏处理） | 连接自动放行；断开**每次弹授权卡** |
+| `vpsFilesList` / `vpsFileRead` | 列远端目录 / 预览远端文件（文本截断、图片直接返回图像） | `hostId`、`path?`、`showHidden?` / `hostId`、`path` | 只读（自动放行）；污点源 |
+| `vpsFilesTransfer` | 本机与远端之间上传、下载文件或文件夹 | `hostId`、`direction: "upload" \| "download"`、`localPaths` + `remoteDir` / `remotePaths` + `localDir`、`overwrite?` | **每次弹授权卡**（列出文件与目的地）；下载结果为条件污点源 |
+| `vpsFilesMkdir` / `vpsFilesDelete` | 远端新建文件夹 / 删除文件或文件夹（根目录、家目录及其上级拒绝） | `hostId`、`path` / `hostId`、`paths`（≤ 50） | 新建自动放行；删除**每次弹授权卡** |
+| `vpsPortsList` / `vpsPortForward` | 发现远端监听端口与本机现有转发 / 开关本机回环端口转发（不替主人打开浏览器） | `hostId` / `hostId`、`action: "open" \| "close"`、`remotePort?`、`remoteHost?`、`localPort?`、`forwardId?` | 查看只读（污点源）；开关**每次弹授权卡** |
+| `vpsGitReview` | 只读审阅远端仓库：状态或单个文件差异 | `hostId`、`path`、`file?`、`origPath?`、`staged?`、`untracked?` | 只读（自动放行）；污点源 |
+| `vpsSyncDetail` | 同步面板明细：冲突、待推回与待审、回收批次、工作树列表、单文件两端差异 | `bindingId?` / `directory?`、`view`、`relPath?`、`source?`；列表最多 50 项 | 只读（自动放行）；污点源 |
+| `vpsSyncControl` | 暂停 / 恢复同步、拉取或推送提交历史、切换同步的工作树 | `bindingId?` / `directory?`、`action`、`path?` | 暂停与恢复自动放行；提交历史与切换工作树**每次弹授权卡** |
+| `vpsSyncResolve` | 处理冲突（保留本机 / 采用远端 / 已手动合并）、从回收目录恢复、答复熔断与分支切换暂停 | `bindingId?` / `directory?`、`action`、`relPath?`、`batchId?`、`pauseAction?`、`rules?` | **每次弹授权卡**（附两端差异摘要）；批准信任门待审改动不做成工具 |
+
+`vpsWorktreeArchive` 起的 13 个工具与执行器抽象 `RemoteCaller`、只给真人的操作清单见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §2–§3。
 
 ### 8.3 原生路由分区（`/api/harness/remote/*`）
 
@@ -637,7 +649,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | `crates/codaHarness` 与 `crates/codaRuntime/src/routes/harnessRemote/` | **必须** | 仅在 `harness` feature 启用时编译与挂载；`isHarnessRoutePath` 目前无调用方，H1a-1 接入路由挂载与裁剪判定，非 Harness 独立 App 零残留 |
 | `crates/codaRuntime/src/routes/guard.rs` | **必须** | `relayLocalOnly` 与 `pairedLocalOnly` 加入 `/api/harness/remote`；新增严格本机守卫 |
 | `crates/codaRuntime/src/routes/mod.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 全部路由纳入 `Route::lookup` 与 C4 清单并通过 `validate:inventory` |
-| `crates/codaRuntime/src/builtinTools/` 与 `registry/tools.rs` | **必须** | 注册 10 个工具规格与执行器，消费一次性 `ApprovedCall` 并响应 `CancellationToken` |
+| `crates/codaRuntime/src/builtinTools/` 与 `registry/tools.rs` | **必须** | 注册 24 个工具规格与执行器（按终端、文件与同步分模块，经 `RemoteCaller` 分派），消费一次性 `ApprovedCall` 并响应 `CancellationToken` |
 | `packages/bot/src/index.ts`（`reviewToolCall`、`builtinToolPlugins`、`botToolGroups`） | **必须** | 登记 10 个工具分级、折叠组 `"harnessRemote"`、借用 / 接管 / 开新会话授权卡、对话框代批强制授权、回合污点护栏与外传闸门，重编 `crates/codaPluginHost` 内嵌策略 |
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` | **必须** | 10 个工具的 `[动词, 宾语]` 进度标签 |
 | `packages/contracts/src/desktop.ts`、`crates/codaHarness/src/lib.rs`、`apps/desktop/web/src/lib/harness.ts` | **必须** | `harnessHostVersion` 由 `2` 升至 `3`，落地 `remote` 通用桥 |

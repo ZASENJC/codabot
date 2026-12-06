@@ -645,7 +645,7 @@ pub struct SyncWorktreeProjectRequest {
 pub enum SyncWorktreeProjectSource {
     /// 同步界面。
     Ui,
-    /// 左侧对话的 `vpsWorktreeOpen`（主人已在授权卡上允许）。
+    /// 左侧对话的 `vpsWorktreeOpen` / `vpsWorktreeArchive`（主人已在授权卡上允许）。
     Tool,
 }
 

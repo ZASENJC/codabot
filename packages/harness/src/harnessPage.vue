@@ -1603,6 +1603,13 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
   refreshAllProjectSessions();
 }
 
+// 左侧对话经工具归档的工作树工程：与归档对话框同样移出工程列表（当前在它上面时先切回主工程）。
+watch(() => syncStore.toolArchived.value, async event => {
+  if (!event || props.embedded) return;
+  syncStore.toolArchived.value = null;
+  await onWorktreeArchived(event, event.parentDirectory);
+});
+
 // 左侧对话经工具新建的工作树工程：加入工程列表（不切换当前工程），并提示可切过去。
 watch(() => syncStore.toolProject.value, async event => {
   if (!event || props.embedded) return;

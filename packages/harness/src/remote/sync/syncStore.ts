@@ -24,6 +24,8 @@ const worktreePick = ref<{ bindingId: string; path: string; action: WorktreePick
 const terminalRequest = ref<{ hostId: string; directory: string } | null>(null);
 // 左侧对话经工具新建的工作树工程：Harness 页面消费（加入工程列表并提示切换）。
 const toolProject = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeProject" }> | null>(null);
+// 左侧对话经工具归档的工作树工程：Harness 页面消费（移出工程列表，当前在它上面时切回主工程）。
+const toolArchived = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeArchived" }> | null>(null);
 // 左栏请求归档的工作树工程：归档对话框消费。
 const archiveRequest = ref<{ bindingId: string } | null>(null);
 
@@ -77,6 +79,8 @@ function handleEvent(event: HarnessRemoteEvent) {
   else if (event.type === "sync.removed") remove(event.bindingId);
   else if (event.type === "sync.worktreeProject") {
     if (event.source === "tool") toolProject.value = event;
+  } else if (event.type === "sync.worktreeArchived") {
+    if (event.source === "tool") toolArchived.value = event;
   } else return false;
   return true;
 }
@@ -116,7 +120,7 @@ function openDetail(bindingId: string, tab: DetailTab) {
 export function useSyncStore() {
   return {
     bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
-    terminalRequest, toolProject, archiveRequest, worktreeProjects,
+    terminalRequest, toolProject, toolArchived, archiveRequest, worktreeProjects,
     setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
     pickWorktree: (bindingId: string, path = "", action: WorktreePickAction = "switch") => { worktreePick.value = { bindingId, path, action }; },

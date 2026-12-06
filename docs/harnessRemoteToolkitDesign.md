@@ -1,6 +1,6 @@
 # Coda Harness 远程工具包开放立项设计（T0）
 
-> 状态：**规划中**（2026-12-06 立项，立项分支 `plan/harnessRemoteToolkit`）。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
+> 状态：**规划中**（2026-12-06 立项，立项分支 `plan/harnessRemoteToolkit`）；T1（`RemoteCaller` 重构与 13 个新工具，只对 Coda 回合开放）已在立项分支提交，待对测试主机与实机验收。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
 
 ## 1. 目标与已定决策
 
@@ -50,7 +50,7 @@
 | --- | --- | --- | --- |
 | `vpsHostConnect` | 主机栏连接 / 断开 | `hostId`、`action: "connect" \| "disconnect"` | 连接：自动放行，但只连已保存且指纹已信任的主机；遇首次指纹、指纹变更、密码或键盘交互提问返回 `NEEDS_OWNER`，由主人在侧边栏完成。断开：**每次弹卡**（普通终端会随之结束） |
 | `vpsFilesList` | 远端文件栏列目录 | `hostId`、`path?`、`showHidden?` | 只读；污点源 |
-| `vpsFileRead` | 文件预览 | `hostId`、`path` | 只读；文本按预览上限截断，图片与二进制只给类型与大小；污点源 |
+| `vpsFileRead` | 文件预览 | `hostId`、`path` | 只读；文本按预览上限截断，图片按预览上限直接作为图像返回，其余只给类型与大小；污点源 |
 | `vpsFilesTransfer` | 拖进上传 / 下载到本机 | `hostId`、`direction: "upload" \| "download"`；上传 `localPaths` + `remoteDir`，下载 `remotePaths` + `localDir`；`overwrite?` | **每次弹卡**（列出文件与落点）；本机路径须在调用方的本机范围内（§3.1）；上传过外传闸门 |
 | `vpsFilesMkdir` | 新建文件夹 | `hostId`、`path` | 自动放行（只在远端新建目录） |
 | `vpsFilesDelete` | 删除 | `hostId`、`paths` | **每次弹卡**；沿用侧边栏的根目录与家目录保护 |
@@ -60,7 +60,7 @@
 | `vpsSyncDetail` | 同步面板：冲突 / 待推回 / 回收目录 / 工作树列表 / 差异 | `bindingId` 或 `directory`；`view: "conflicts" \| "pending" \| "trash" \| "worktrees" \| "diff"`；`diff` 另带 `relPath` 与 `source: "review" \| "conflict" \| "push"` | 只读；污点源 |
 | `vpsSyncControl` | 同步状态条：暂停 / 恢复 / 拉取并跟上 / 推送提交历史 / 切换工作树 | `bindingId` 或 `directory`；`action: "pause" \| "resume" \| "historyPull" \| "historyPush" \| "switchWorktree"`；`switchWorktree` 带 `path` | 暂停与恢复自动放行；其余**每次弹卡**（会改本机仓库、把本机提交发往远端或覆盖本机文件） |
 | `vpsSyncResolve` | 冲突页、熔断页、回收目录恢复 | `bindingId` 或 `directory`；`action`：`keepLocal` / `takeRemote` / `resolved`（带 `relPath`）、`restoreTrash`（带 `batchId`）、`resolvePause`（带 `pauseAction`，`exclude` 时带 `rules`） | **每次弹卡**（卡片附差异摘要） |
-| `vpsWorktreeArchive` | 工作树工程归档 | `bindingId` 或 `directory`；`scope: "local" \| "both"`；`stashRemote?` | **每次弹卡** |
+| `vpsWorktreeArchive` | 工作树工程归档 | `bindingId` 或 `directory`；`scope: "local" \| "both"`；`stashRemote?` | **每次弹卡**；调用方所在的工程不能归档（`ARCHIVE_SELF`）；完成后广播 `sync.worktreeArchived`（`source: "tool"`），界面据此把工程移出左侧列表 |
 
 合计 24 个工具，仍是一个折叠组 `"harnessRemote"`；对外按 §5.2 的子集授权。
 
@@ -178,11 +178,14 @@
 
 | 位置 | 改动 | 阶段 |
 | --- | --- | --- |
-| `crates/codaRuntime/src/builtinTools/harnessRemote.rs`（拆出子模块） | `RemoteCaller`；13 个新工具；外部来源构造入口 | T1 / T2 |
+| `crates/codaRuntime/src/builtinTools/harnessRemote.rs`（拆出子模块） | 插件外壳；`harnessRemoteCaller.rs`（`RemoteCaller`）、`harnessRemoteTerminal.rs`、`harnessRemoteFiles.rs`、`harnessRemoteSync.rs`；外部来源构造入口 | T1 / T2 |
 | `crates/codaRuntime/src/builtinTools/harnessRemoteCards.rs` | 卡片经 `RemoteCaller` 的授权通道；「本会话都允许」文案 | T1 / T2 |
 | `crates/codaRuntime/src/tools.rs`（`harnessRemote` 可见性） | 不变：Coda 回合规则照旧；外部来源不经此处 | — |
 | `packages/bot/src/index.ts` | `vpsTools`、`builtinToolPlugins.harnessRemote`、`reviewVpsTool`、`taintSafeVpsTools`、`autoTools`、进度文案 | T1 |
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` | 13 个新工具的 `[动词, 宾语]` | T1 |
+| `crates/codaRuntime/src/approval/guard.rs` | 只读新工具登记为污点源，传输、同步控制与处理登记为条件污点源 | T1 |
+| `crates/codaRuntime/src/plugins/installer.rs`、`src/tools/entries.rs` | 新工具名进保留名单（插件与 MCP 来源不得占用）与团队成员排除名单 | T1 |
+| `crates/codaHarness/src/remote/{api,hubSync}.rs`、`sync/worktreeProject.rs` | `sync.worktreeArchived` 事件，归档注明来源 | T1 |
 | `crates/codaRuntime/src/harnessToolkit/`（新） | `ToolkitApprovals`（`Asker` 实现）、授权登记与令牌校验、ACP 注入实现 | T2 / T3 |
 | `crates/codaRuntime/src/mcpServer/{access,http,handler,source}.rs` | 授权令牌鉴权、会话身份绑定、`CallContext.grant` | T2 |
 | `crates/codaRuntime/src/registry/mcpSource.rs` | 授权会话的列举与调用走 `harnessRemote` 执行器 | T2 |
