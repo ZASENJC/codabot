@@ -77,6 +77,21 @@ export function pathWithin(inner: string, outer: string) {
   return Boolean(b) && (a === b || a.startsWith(`${b}/`));
 }
 
+/** 工作树工程的目录名：分支名的 `/` 换为 `-`，只留字母数字与 `._-`（与后端一致；重名时后端再加 `-2` 等后缀）。 */
+export function worktreeDirName(branch: string) {
+  return branch.replace(/\//g, "-").replace(/[^A-Za-z0-9._-]/g, "").replace(/^[.-]+/, "").replace(/\.+$/, "").slice(0, 80);
+}
+
+/** 分支名预检（与 `git check-ref-format --branch` 大致一致，远端仍会再查）：合法时返回空串。 */
+export function branchProblem(name: string) {
+  if (!name) return "";
+  if (name.length > 200) return "分支名太长";
+  if (/[\s~^:?*[\\]|\p{Cc}/u.test(name)) return "分支名不能含空格或 ~ ^ : ? * [ \\";
+  if (/^[-/.]|[/.]$|\.lock$|\.\.|\/\/|@\{|\/\.|\.lock\//.test(name)) return "分支名格式不对";
+  if (!worktreeDirName(name)) return "分支名里没有可用作目录名的字符";
+  return "";
+}
+
 /** 工作树的显示名：分支名；分离状态时为短提交号。 */
 export function worktreeName(worktree: HarnessSyncWorktree) {
   if (worktree.branch) return worktree.branch;

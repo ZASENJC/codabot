@@ -310,6 +310,22 @@ pub struct SyncBinding {
     /// 当前工作树被删除后仍能据此列出工作树并切回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repoRoot: Option<String>,
+    /// 工作树工程的来历（设计 §3.4、`H-D22`）：经 Harness 新建或打开的工作树工程才有，归档只对它们开放。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktreeOf: Option<SyncWorktreeOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeOrigin {
+    /// 本机主工作树（本机不是 git 仓库时为来源工程目录）：工作树工程放在它旁边的 `<目录名>.worktrees/<name>/`。
+    pub localMain: String,
+    /// 远端主工作树：远端工作树同样放在它旁边（远端 CLI 自建在别处的照常接受）。
+    pub remoteMain: String,
+    /// 两端一致的目录名，取自分支名。
+    pub name: String,
+    /// 本机是否为 git 工作树（否则为普通目录，只靠同步落文件）。
+    pub localGit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,6 +620,89 @@ pub struct SyncWorktreeSwitchResult {
     /// 内容与本机一致、按远端摘要核对后无需传输的文件数。
     pub unchanged: u32,
     pub git: SyncGitFollow,
+}
+
+/// `POST /sync/bindings/:bindingId/worktreeProject`：在新工作树中开发（`branch`），或把已有的远端工作树开成工程（`path`），二选一。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeProjectRequest {
+    /// 已有的远端工作树（来自工作树列表）。
+    #[serde(default)]
+    pub path: Option<String>,
+    /// 新工作树检出的分支：远端已有就检出它，没有就新建。
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// 新建分支时基于的分支或提交，缺省为当前同步工作树的 `HEAD`。
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncWorktreeProjectSource {
+    /// 同步界面。
+    Ui,
+    /// 左侧对话的 `vpsWorktreeOpen`（主人已在授权卡上允许）。
+    Tool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeProjectResult {
+    /// 新工程的同步绑定（首轮同步在后台进行）。
+    pub status: SyncStatus,
+    pub localDirectory: String,
+    pub remotePath: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 远端是否新建了分支（否则检出的是已有分支或已有工作树）。
+    pub createdBranch: bool,
+    /// 远端是否新建了工作树（否则打开的是已有工作树）。
+    pub createdWorktree: bool,
+    /// 本机的检出方式：`branch` 检出同名分支，`detached` 分离在同一提交，`skipped` 本机不是 git 仓库、只靠同步落文件。
+    pub git: SyncGitFollow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncArchiveScope {
+    /// 只归档本机：停止同步、删除本机工作树，远端工作树保留。
+    Local,
+    /// 两端归档：远端工作树一并删除（未提交改动先存入 git stash）。
+    Both,
+}
+
+/// `POST /sync/bindings/:bindingId/archive`。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncArchiveRequest {
+    pub scope: SyncArchiveScope,
+    /// 两端归档且远端工作树有未提交改动时须为 `true`（主人已确认先存入 git stash）。
+    #[serde(default)]
+    pub stashRemote: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncArchiveResult {
+    pub scope: SyncArchiveScope,
+    pub localDirectory: String,
+    pub remotePath: String,
+    /// 两端都保留的分支。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 并入主工程会话列表的会话数。
+    pub sessions: u32,
+    /// 没有同步到远端、移入归档目录保留的本机文件数（构建缓存目录除外）。
+    pub keptFiles: u32,
+    /// 本机归档目录（在主工程的 `.agent/archive/worktrees/` 下）；没有需要保留的内容时为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archiveDirectory: Option<String>,
+    /// 远端未提交改动存入的 git stash 说明（两端归档且有改动时）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remoteStash: Option<String>,
+    /// 远端工作树是否已删除。
+    pub remoteRemoved: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

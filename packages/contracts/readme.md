@@ -45,7 +45,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（共计 395 条前端登记路由）。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（共计 397 条前端登记路由）。 |
 
 ## 相关规范
 

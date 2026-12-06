@@ -166,6 +166,7 @@
               class="projectGroup"
               :class="{
                 current: project.directory === currentDirectory,
+                worktreeChild: worktreeProjects?.[project.directory]?.nested,
                 pinnedBoundary: project.directory === lastPinnedDirectory,
                 isDragging: draggingDirectory === project.directory,
                 dropBefore: dropIndicator?.directory === project.directory && dropIndicator.position === 'before',
@@ -184,11 +185,17 @@
                   class="projectMainBtn"
                   :disabled="switchingDirectory"
                   :aria-expanded="isProjectExpanded(project.directory)"
-                  :title="`${project.name}\n${project.directory}`"
+                  :title="projectTitle(project)"
                   @pointerdown="onProjectPointerDown(project.directory, $event)"
                   @click="onClickProject(project.directory)">
+                  <icon-git-branch
+                    v-if="worktreeProjects?.[project.directory]"
+                    :size="15"
+                    class="projectIcon"
+                    :class="{ current: project.directory === currentDirectory }"
+                    aria-label="工作树工程" />
                   <icon-folder-open
-                    v-if="isProjectExpanded(project.directory)"
+                    v-else-if="isProjectExpanded(project.directory)"
                     :size="15"
                     class="projectIcon"
                     :class="{ current: project.directory === currentDirectory }"
@@ -369,6 +376,13 @@
             {{ isProjectExpanded(menuTarget.project.directory) ? "折叠会话" : "展开会话" }}
           </dropdownItem>
           <dropdownItem
+            v-if="worktreeProjects?.[menuTarget.project.directory]"
+            command="archiveWorktree"
+            :icon="IconArchive"
+            divided>
+            归档工作树…
+          </dropdownItem>
+          <dropdownItem
             v-if="menuTarget.project.directory !== currentDirectory && canRemoveProject"
             command="removeProject"
             :icon="IconTrash"
@@ -413,11 +427,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  IconArchive,
   IconArrowLeft,
   IconDots,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
+  IconGitBranch,
   IconLayoutSidebarLeftCollapse,
   IconMessagePlus,
   IconPencil,
@@ -449,6 +465,8 @@ const props = defineProps<{
   sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
   loadingDirectories?: Readonly<Record<string, boolean>>;
   canRemoveProject?: boolean;
+  /** 工作树工程（设计 §3.4）：分支名、主工程名，`nested` 时缩进在主工程之下。 */
+  worktreeProjects?: Readonly<Record<string, { label: string; parentName: string; nested: boolean }>>;
   switchingDirectory?: boolean;
   pickingDirectory?: boolean;
   history: readonly HarnessAgentHistory[];
@@ -469,6 +487,7 @@ const emit = defineEmits<{
   pickDirectory: [];
   selectProject: [directory: string];
   removeProject: [directory: string];
+  archiveProject: [directory: string];
   reorderProject: [dragDirectory: string, targetDirectory: string, position: "before" | "after"];
   togglePinProject: [directory: string];
   togglePinSession: [directory: string, file: string];
@@ -769,6 +788,11 @@ function openSessionContextMenu(directory: string, session: HarnessAgentHistory,
   );
 }
 
+function projectTitle(project: HarnessProject) {
+  const tree = props.worktreeProjects?.[project.directory];
+  return [project.name, project.directory, tree && `工作树 ${tree.label} · 主工程 ${tree.parentName}`].filter(Boolean).join("\n");
+}
+
 function onItemMenuVisible(visible: boolean) {
   if (visible) {
     openMenuKey.value = menuTarget.value?.key ?? null;
@@ -792,6 +816,8 @@ function onItemMenuCommand(command: unknown) {
       toggleProjectFold(dir);
     } else if (command === "removeProject") {
       emit("removeProject", dir);
+    } else if (command === "archiveWorktree") {
+      emit("archiveProject", dir);
     }
     return;
   }
@@ -1348,6 +1374,11 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
             }
           }
         }
+      }
+
+      &.worktreeChild > .projectRow,
+      &.worktreeChild > .projectSessions {
+        margin-left: var(--uiSpace12);
       }
 
       .projectSessions {

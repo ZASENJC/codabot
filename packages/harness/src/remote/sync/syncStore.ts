@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import type { HarnessRemoteEvent, HarnessSyncHandoffResult, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import * as api from "./syncApi";
-import { pathWithin, samePath } from "./syncFormat";
+import { normalizePath, pathWithin, samePath } from "./syncFormat";
 
 export type DetailTab = "push" | "review" | "conflict" | "trash";
 
@@ -17,8 +17,15 @@ const detail = ref<{ bindingId: string; tab: DetailTab } | null>(null);
 const settingsId = ref("");
 // 项目切换器请求「连接该主机」：远程面板挂载后消费。
 const pendingConnectHostId = ref("");
-// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的切换确认）：状态条上的菜单消费。
-const worktreePick = ref<{ bindingId: string; path: string } | null>(null);
+// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的切换或「在新工程中打开」确认；`create` 进入新建表单）：状态条上的菜单消费。
+export type WorktreePickAction = "switch" | "project" | "create";
+const worktreePick = ref<{ bindingId: string; path: string; action: WorktreePickAction } | null>(null);
+// 新建工作树工程后请求在该主机新开终端（起始目录随当前工程的绑定）：远程面板消费。
+const terminalRequest = ref<{ hostId: string; directory: string } | null>(null);
+// 左侧对话经工具新建的工作树工程：Harness 页面消费（加入工程列表并提示切换）。
+const toolProject = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeProject" }> | null>(null);
+// 左栏请求归档的工作树工程：归档对话框消费。
+const archiveRequest = ref<{ bindingId: string } | null>(null);
 
 // 最近一次「推回远端」的结果与「同步并在本地构建」的进度，按绑定保存。
 const lastHandoff = ref<Record<string, HarnessSyncHandoffResult>>({});
@@ -68,11 +75,25 @@ async function load() {
 function handleEvent(event: HarnessRemoteEvent) {
   if (event.type === "sync.status") apply(event.status);
   else if (event.type === "sync.removed") remove(event.bindingId);
-  else return false;
+  else if (event.type === "sync.worktreeProject") {
+    if (event.source === "tool") toolProject.value = event;
+  } else return false;
   return true;
 }
 
 const forHost = (hostId: string) => list.value.filter(item => item.binding.hostId === hostId);
+/** 工作树工程：以工程目录为键，值为该工程（目录本身）的绑定，只含经 Harness 新建或打开的工作树工程。 */
+const worktreeProjects = computed(() => {
+  const out: Record<string, HarnessSyncStatus> = {};
+  for (const item of list.value) if (item.binding.worktreeOf) out[normalizePath(item.binding.localDirectory)] = item;
+  return out;
+});
+
+/** 同一主机上已开成工程的远端目录（用于工作树菜单的「打开工程」）。 */
+function boundAt(hostId: string, remotePath: string) {
+  return list.value.find(item => item.binding.hostId === hostId && samePath(item.binding.remotePath, remotePath));
+}
+
 /** 工程内的同步绑定：落在工程目录本身的在前，其次是落在工程子目录里的（按创建先后）。 */
 function forProject(directory: string) {
   if (!directory) return [];
@@ -95,9 +116,10 @@ function openDetail(bindingId: string, tab: DetailTab) {
 export function useSyncStore() {
   return {
     bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
-    setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail,
+    terminalRequest, toolProject, archiveRequest, worktreeProjects,
+    setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
-    pickWorktree: (bindingId: string, path = "") => { worktreePick.value = { bindingId, path }; },
+    pickWorktree: (bindingId: string, path = "", action: WorktreePickAction = "switch") => { worktreePick.value = { bindingId, path, action }; },
   };
 }
 

@@ -348,7 +348,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
 | mailbox | mailbox | `mailbox/mailboxPanel.vue` |
 | fishPet | fishPet | `fishPet/fishPetCard.vue` |
-| harnessRemote（仅 `harness` feature，不进对外 MCP） | vpsListSessions、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec、vpsSyncStatus、vpsSyncHandoff | `codaRuntime::builtinTools::harnessRemote`（授权卡在 `harnessRemoteCards.rs`；同步信任门与写者申请挂钩在 `harnessRemoteGate.rs` 与 `approval/syncGate.rs`） |
+| harnessRemote（仅 `harness` feature，不进对外 MCP） | vpsListSessions、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec、vpsSyncStatus、vpsSyncHandoff、vpsWorktreeOpen | `codaRuntime::builtinTools::harnessRemote`（授权卡在 `harnessRemoteCards.rs`；同步信任门与写者申请挂钩在 `harnessRemoteGate.rs` 与 `approval/syncGate.rs`） |
 
 原 `packages/tools/*` 15 个内置工具包及 `build/toolsV2` 随包构建已于 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/` 与 `apps/desktop/web/src/components/builtinTools/` 后退役移除；`<data>/toolsV2/` 专供用户导入或经 `pluginBuilder` 生成的自定义第三方 v2 插件（在 `codaPluginHost` QuickJS 中运行）。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
 

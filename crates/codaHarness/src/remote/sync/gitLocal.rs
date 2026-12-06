@@ -88,20 +88,91 @@ const followReason: &str = "coda: follow remote worktree";
 
 /// 该分支是否已在本机的另一个工作树里检出（那时移动它会改到别人的工作树）。
 fn checkedOutElsewhere(root: &Path, refName: &str) -> bool {
+    checkedOutExcept(root, refName, std::fs::canonicalize(root).ok().as_deref())
+}
+
+/// 该分支是否在 `except` 之外的某个本机工作树里检出（`except` 为空时任何工作树都算）。
+fn checkedOutExcept(root: &Path, refName: &str, except: Option<&Path>) -> bool {
     let Some(text) = output(root, &["worktree", "list", "--porcelain"]) else { return false };
-    let here = std::fs::canonicalize(root).ok();
     let mut path: Option<&str> = None;
     for line in text.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
             path = Some(p);
         } else if line.strip_prefix("branch ") == Some(refName)
             && let Some(p) = path
-            && std::fs::canonicalize(p).ok() != here
+            && (except.is_none() || std::fs::canonicalize(p).ok().as_deref() != except)
         {
             return true;
         }
     }
     false
+}
+
+/// 本机仓库的主工作树（`git worktree list` 的第一项）；`root` 须是某个工作树的根目录。裸仓库返回 `None`。
+pub(crate) fn mainWorktree(root: &Path) -> Option<std::path::PathBuf> {
+    let text = output(root, &["worktree", "list", "--porcelain"])?;
+    let mut blocks = text.split("\n\n");
+    let first = blocks.next()?;
+    if first.lines().any(|l| l == "bare") {
+        return None;
+    }
+    first.lines().find_map(|l| l.strip_prefix("worktree ")).map(std::path::PathBuf::from)
+}
+
+/// `root` 是否为 git 工作树的根目录（`Some(true)`）、仓库里的子目录（`Some(false)`），或不在任何仓库里（`None`）。
+pub(crate) fn worktreeRoot(root: &Path) -> Option<bool> {
+    let top = output(root, &["rev-parse", "--show-toplevel"])?;
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    Some(canon(Path::new(&top)).is_some_and(|t| Some(t) == canon(root)))
+}
+
+/// 从本机仓库新建工作树到 `target`，检出远端工作树的同一提交（提交须已在本机）。分支规则与 [`followHead`] 一致：
+/// 同名分支不存在就新建；落后且没在任何工作树检出就快进后检出；否则分离在该提交上，不动本机分支。
+pub(crate) fn addWorktree(main: &Path, target: &Path, head: &GitHead) -> Result<SyncGitFollow, String> {
+    let commit = head.commit.as_str();
+    if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !hasCommit(main, commit) {
+        return Err("本机没有远端工作树的提交".to_owned());
+    }
+    let path = target.to_string_lossy().into_owned();
+    let add = |args: &[&str]| git(main).args(["worktree", "add", "-q"]).args(args).stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+    let branch = head.branch.as_deref().filter(|b| run(main, &["check-ref-format", "--branch", b]));
+    if let Some(branch) = branch {
+        let refName = format!("refs/heads/{branch}");
+        let current = output(main, &["rev-parse", "-q", "--verify", &format!("{refName}^{{commit}}")]);
+        match current.as_deref() {
+            None if add(&["-b", branch, &path, commit]) => {
+                return Ok(SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机新建分支 {branch}（{}）并检出到新工作树", short(commit)) });
+            }
+            Some(c) if (c == commit || isAncestor(main, c, commit)) && !checkedOutExcept(main, &refName, None) => {
+                let moved = c == commit || run(main, &["update-ref", "-m", followReason, &refName, commit, c]);
+                if moved && add(&[&path, branch]) {
+                    let how = if c == commit { "检出本机分支" } else { "把本机分支快进后检出" };
+                    return Ok(SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机{how} {branch}（{}）", short(commit)) });
+                }
+            }
+            _ => {}
+        }
+        if add(&["--detach", &path, commit]) {
+            return Ok(SyncGitFollow {
+                outcome: SyncGitFollowOutcome::Detached,
+                branch: Some(branch.to_owned()),
+                message: format!("本机分支 {branch} 与远端不一致（有远端没有的提交，或已在本机别的工作树检出），没有改动它；新工作树分离在 {} 上", short(commit)),
+            });
+        }
+        return Err("本机 git worktree add 失败".to_owned());
+    }
+    if add(&["--detach", &path, commit]) {
+        return Ok(SyncGitFollow { outcome: SyncGitFollowOutcome::Detached, branch: None, message: format!("远端工作树处于分离状态，本机新工作树也分离在 {} 上", short(commit)) });
+    }
+    Err("本机 git worktree add 失败".to_owned())
+}
+
+/// 删除本机工作树（含未跟踪与被忽略的文件）并清理工作树记录；分支与提交保留。
+pub(crate) fn removeWorktree(main: &Path, target: &Path) -> bool {
+    let path = target.to_string_lossy().into_owned();
+    let removed = run(main, &["worktree", "remove", "--force", &path]);
+    let _ = run(main, &["worktree", "prune"]);
+    removed
 }
 
 fn short(commit: &str) -> &str {

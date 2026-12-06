@@ -1,4 +1,4 @@
-//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门与文件上传。
+//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程。
 //! 全部经本回合的页面提问通道弹出，不受权限模式、接管或「本轮都允许」豁免；没有提问通道时一律拒绝。
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -237,4 +237,9 @@ pub(super) async fn pushCard(
     toolArgs: Value,
 ) -> Result<bool, HostFailure> {
     Ok(ask(ctx, preview.cardText(), &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
+}
+
+/// 工作树工程授权卡（`vpsWorktreeOpen`）：总是弹出，说明将在远端与本机建立什么、对话仍留在原工程。
+pub(super) async fn worktreeCard(ctx: &BuiltinCallContext<'_>, question: String, toolArgs: Value) -> Result<bool, HostFailure> {
+    Ok(ask(ctx, question, &[allowChoice, denyChoice], toolArgs).await? == Verdict::Allow)
 }

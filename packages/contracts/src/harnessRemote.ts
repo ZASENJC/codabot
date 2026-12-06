@@ -180,6 +180,8 @@ export interface HarnessRemoteTerminal {
   createdAt: number;
   /** `tmux` 时的受管会话名（含本机短标识）。 */
   sessionName?: string;
+  /** 新建时的起始目录（接入已有会话或用默认目录时缺省）；当前目录以受管会话列表的 `cwd` 为准。 */
+  cwd?: string;
   agent: HarnessRemoteAgent;
   control: HarnessRemoteControl;
   openedBy: HarnessRemoteOpenedBy;
@@ -658,6 +660,19 @@ export interface HarnessSyncBinding {
   createdAt: number;
   /** 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树）。 */
   repoRoot?: string;
+  /** 工作树工程的来历（设计 §3.4）：经 Harness 新建或打开的工作树工程才有，归档只对它们开放。 */
+  worktreeOf?: HarnessSyncWorktreeOrigin;
+}
+
+export interface HarnessSyncWorktreeOrigin {
+  /** 本机主工作树（本机不是 git 仓库时为来源工程目录）：工作树工程放在它旁边的 `<目录名>.worktrees/<name>/`。 */
+  localMain: string;
+  /** 远端主工作树。 */
+  remoteMain: string;
+  /** 两端一致的目录名，取自分支名。 */
+  name: string;
+  /** 本机是否为 git 工作树（否则为普通目录，只靠同步落文件）。 */
+  localGit: boolean;
 }
 
 /** 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）。 */
@@ -812,6 +827,52 @@ export interface HarnessSyncWorktreeSwitchResult {
   /** 内容与本机一致、按远端摘要核对后无需传输的文件数。 */
   unchanged: number;
   git: HarnessSyncGitFollow;
+}
+
+/** 在新工作树中开发（`branch`）或把已有的远端工作树开成工程（`path`），二选一。 */
+export interface HarnessSyncWorktreeProjectRequest {
+  path?: string;
+  /** 远端已有该分支就检出它，没有就新建。 */
+  branch?: string;
+  /** 新建分支时基于的分支或提交，缺省为当前同步工作树的 HEAD。 */
+  base?: string;
+}
+
+export interface HarnessSyncWorktreeProjectResult {
+  /** 新工程的同步绑定（首轮同步在后台进行）。 */
+  status: HarnessSyncStatus;
+  localDirectory: string;
+  remotePath: string;
+  branch?: string;
+  createdBranch: boolean;
+  createdWorktree: boolean;
+  /** 本机检出方式：`branch` 同名分支，`detached` 分离在同一提交，`skipped` 本机不是 git 仓库。 */
+  git: HarnessSyncGitFollow;
+}
+
+/** `local` 只归档本机（远端工作树保留）；`both` 两端归档（远端未提交改动先存入 git stash）。 */
+export type HarnessSyncArchiveScope = "local" | "both";
+
+export interface HarnessSyncArchiveRequest {
+  scope: HarnessSyncArchiveScope;
+  /** 两端归档且远端有未提交改动（`ARCHIVE_REMOTE_DIRTY`）时，主人确认后置为 `true`。 */
+  stashRemote?: boolean;
+}
+
+export interface HarnessSyncArchiveResult {
+  scope: HarnessSyncArchiveScope;
+  localDirectory: string;
+  remotePath: string;
+  branch?: string;
+  /** 并入主工程会话列表的会话数。 */
+  sessions: number;
+  /** 没同步到远端、移入归档目录保留的本机文件数（构建缓存目录除外）。 */
+  keptFiles: number;
+  /** 主工程 `.agent/archive/worktrees/` 下的归档目录；没有需要保留的内容时缺省。 */
+  archiveDirectory?: string;
+  /** 远端未提交改动存入的 git stash 说明。 */
+  remoteStash?: string;
+  remoteRemoved: boolean;
 }
 
 export interface HarnessSyncPreflightRequest {
@@ -989,7 +1050,9 @@ export type HarnessRemoteEvent =
   | { type: "host.state"; state: HarnessRemoteHostState }
   | { type: "files.progress"; progress: HarnessRemoteFileProgress }
   | { type: "sync.status"; status: HarnessSyncStatus }
-  | { type: "sync.removed"; bindingId: string };
+  | { type: "sync.removed"; bindingId: string }
+  /** 新的工作树工程已建立；`source` 为 `tool` 时来自左侧对话，工程尚未在左侧打开。 */
+  | { type: "sync.worktreeProject"; bindingId: string; localDirectory: string; remotePath: string; branch?: string; source: "ui" | "tool" };
 
 /** 路由错误码（`{ code, data, message }` 信封中的 `code` 字段）。 */
 export type HarnessRemoteErrorCode =
@@ -1041,4 +1104,19 @@ export type HarnessRemoteErrorCode =
   | "SYNC_CONFLICT"
   | "CONFLICT_NOT_FOUND"
   | "TRASH_NOT_FOUND"
-  | "HISTORY_UNAVAILABLE";
+  | "HISTORY_UNAVAILABLE"
+  | "NOT_A_REPOSITORY"
+  | "WORKTREE_NOT_FOUND"
+  | "WORKTREE_MISSING"
+  | "WORKTREE_BLOCKED"
+  | "WORKTREE_BOUND"
+  | "WORKTREE_EXISTS"
+  | "WORKTREE_PARTIAL"
+  | "WORKTREE_LOCKED"
+  | "BRANCH_CHECKED_OUT"
+  | "LOCAL_NOT_SUPPORTED"
+  | "NOT_WORKTREE_PROJECT"
+  | "ARCHIVE_BLOCKED"
+  | "ARCHIVE_BUSY"
+  | "ARCHIVE_REMOTE_DIRTY"
+  | "ARCHIVE_TOO_LARGE";

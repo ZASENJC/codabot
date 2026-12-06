@@ -43,7 +43,7 @@
 | `H-D19` | 本地构建闭环 | 每个镜像绑定可保存本地构建命令；状态条「同步并在本地构建」先执行同步屏障，再交由左侧 Harness 在本机执行并在对话中展示结果；Harness 可把失败日志发回远端 CLI 修复并循环 | §6.11 |
 | `H-D20` | 传输性能与前台优先 | 终端与传输共用一条 SSH 连接（不另开数据连接）；开启 `nodelay`；按 OpenSSH 默认 `MaxSessions 10` 管理会话通道配额，终端优先；上传把 SFTP 并发用满服务端每通道 2 MiB 窗口，下载与大文件按剩余配额多通道并行；增量改动超过阈值改走 `tar` + `zstd` 打包流；终端有输入或交互延迟上升时批量传输自动降档，每台主机可设速率上限 | §4.1、§6.12 |
 | `H-D21` | 工作树跟随 | 同步绑定记下仓库主工作树与当前同步的工作树；状态条「工作树」下拉列出远端仓库的全部工作树，远端新建工作树时提示「切换过去 / 忽略」；切换前确认本机没有未推回改动、冲突与待审（实时双向先推到旧工作树），再以新工作树为准对齐——内容相同的按远端摘要跳过传输，被覆盖与删除的本机文件进回收目录，被忽略的构建缓存保留；本机 git 只移动 `HEAD`、分支引用与暂存区跟到同一提交；本机始终是同一个工程文件夹，新建终端默认进入当前工作树；嵌套在当前工作树里的其他工作树与仓库两端都不同步 | §6.1、§7.1 |
-| `H-D22` | 工作树工程与工作区文件夹规范 | 一个工作树对应一个本机文件夹、一个 Harness 工程与一条同步绑定，会话随工程归属，同一工程里的会话不分绑不同工作树；两端一致的同级布局 `<仓库目录名>.worktrees/<名称>/`，名称取分支名；本机工作树一律取自本机主克隆（`git worktree add`）；`.agent/` 等本机专属目录硬排除；新建、归档与对话内开工作树（`vpsWorktreeOpen`）按 §3.4 分期实现 | §3.4 |
+| `H-D22` | 工作树工程与工作区文件夹规范 | 一个工作树对应一个本机文件夹、一个 Harness 工程与一条同步绑定，会话随工程归属，同一工程里的会话不分绑不同工作树；两端一致的同级布局 `<仓库目录名>.worktrees/<名称>/`，名称取分支名；本机工作树一律取自本机主克隆（`git worktree add`）；`.agent/` 等本机专属目录硬排除；新建、左栏分组、归档（只归档本机 / 两端归档，分支保留、会话并入主工程）与对话内开工作树（`vpsWorktreeOpen`） | §3.4 |
 
 ### 1.3 修订依据（源码对照结论，H0.1 与 H0.3）
 
@@ -218,14 +218,20 @@ flowchart TB
 6. **端口**：转发按工程记住（§4.1 第 4 项）；两个工作树同时运行同一服务时，本机端口由后端另选；远端端口由各工作树不同步的本地配置（如 `.env.local`）区分。
 7. **开启同步时的未提交改动**：两端都有内容且不同时必须三选一（§3.2），`.git/` 与提交历史从不被同步改动；预检点名「内容不同且属于某端未提交改动」的文件，所选方向会覆盖它们时在选项旁与选中后明确警告，被覆盖的版本进回收目录（两端均保留 7 天）。不确定时选「双向合并」，或先提交、`git stash`。
 
-**生命周期**（分期实现）：
+**生命周期**：
 
-- **新建**（5b、5d）：入口为状态条工作树下拉与侧边栏「在新工作树中开发…」（填分支名与基于哪个分支）、远端新建工作树提醒卡的「在新工程中打开」、左侧对话经授权卡调用 `vpsWorktreeOpen`。步骤：远端 `git worktree add <远端代码根>/<仓库目录名>.worktrees/<名称> -b <分支> <基于>` → 本机缺的提交先经 `git bundle` 取入，再从主克隆 `git worktree add` 检出同一提交 → 建立同步绑定（同一提交下只传远端未提交改动）→ 注册为工程并切过去 → 开新会话与远端终端。
-- **开发**（5c）：左栏把同仓库的工作树工程归在主工程下，标出分支与同步状态；会话横条的终端标出所在工作树，点到其他工作树的终端时提示切到对应工程。
-- **归档**（5c）：分两种范围，都保留两端的分支与提交（删分支交给合并流程）。
-  - **只归档本机**：确认没有待推回、冲突与待审 → 删除同步绑定 → 会话记录并入主工程（标注工作树名）→ `git worktree remove` 本机文件夹（未提交且未同步的文件先进回收目录）。远端工作树不动，远端 CLI 可继续在其中工作，之后可重新打开为工程。
-  - **两端归档**：在此基础上，远端工作树有未提交改动时先列出并要求确认（移入远端回收目录），再在远端 `git worktree remove`。
-  - 不要在文件管理器里直接删除工作树文件夹（会留下 git 工作树记录与失效绑定）；工程列表对此标「目录已不存在」并提供清理。
+- **新建**：入口为状态条「工作树 ▾」下拉的「在新工作树中开发…」（填分支名与起点，起点缺省为当前同步的提交，可勾选建好后在新工作树里新开远端终端）、下拉列表里每个非主工作树的「在新工程中打开」（远端 CLI 自建在别处的工作树同样可以，远端路径不变；已开成工程的改为「打开工程」）、远端新建工作树提醒卡的「在新工程中打开… / 切换过去… / 忽略」（已开成工程的不再提醒），以及左侧对话经授权卡调用 `vpsWorktreeOpen`（§8.2）。路由为 `POST .../sync/bindings/:bindingId/worktreeProject`（`branch` 与 `path` 二选一），以该绑定为来源。步骤：
+  1. 远端：分支名过 `git check-ref-format --branch`；在主工作树旁选第一个两端都不存在的名称（最多试 20 个，否则 `WORKTREE_EXISTS`）；分支已存在时若已在别的工作树检出则 `BRANCH_CHECKED_OUT`，否则 `git worktree add` 检出它；不存在时从起点 `-b` 新建。打开已有工作树时须是该仓库的工作树、不是主工作树或当前同步的、目录仍在、没有被别的绑定占用（`WORKTREE_BOUND`）。
+  2. 本机：缺的提交经 `git bundle` 取入（落在 `refs/remotes/coda-remote/<分支>`）；从本机主克隆 `git worktree add`：本机没有同名分支则新建；同名分支等于或落后于远端提交且没在任何工作树检出时快进后检出；否则分离在同一提交，不改写本机分支。本机不是 git 仓库时新工程是来源目录旁的普通目录，内容只靠同步落下；来源绑定的本机目录是仓库子目录时拒绝（`LOCAL_NOT_SUPPORTED`）。
+  3. 建立同步绑定：继承来源绑定的过滤规则、限额、构建预设与自动恢复，绑定记下来历 `worktreeOf`（本机与远端主工作树、名称、本机是否 git）。首轮以远端为准，但本机尚无基准、两端大小相同的文件先比摘要，内容相同的不传、不进回收目录，同一提交下实际只传远端未提交的改动。绑定建立失败时撤掉刚建的本机工作树，远端已建的保留并报 `WORKTREE_PARTIAL`。
+  4. 广播 `sync.worktreeProject`；界面切到新工程并按需新开远端终端（起始目录随新工程的绑定落在新工作树）。来自对话工具的只把新工程加入工程列表并提示可切过去，对话本身留在原工程。
+- **开发**：左栏把工作树工程排在主工程之后并缩进，以分支图标标出（悬停显示分支与主工程），更多菜单有「归档工作树…」；会话横条的终端标出所在工作树工程的分支（tmux 终端按远端当前目录，其余按新建时的起始目录，终端视图新增 `cwd`）。
+- **归档**：路由为 `POST .../sync/bindings/:bindingId/archive`（`scope: "local" | "both"`、`stashRemote?`），只对带 `worktreeOf` 且本机目录仍在约定位置的工程开放（`NOT_WORKTREE_PROJECT`）；两种范围都保留两端的分支与提交（删分支交给合并流程）。
+  - **前置检查**：主机已连接；在同步操作锁内先跑一轮完整同步，之后不得有暂停（`SYNC_PAUSED`）、待推回、冲突或待审（`ARCHIVE_BLOCKED`）；30 秒内有会话文件写入视为对话仍在进行（`ARCHIVE_BUSY`）；本机工作树里有嵌套仓库，或需保留的文件超过 5000 个或 64 MiB 时拒绝（`ARCHIVE_BLOCKED` / `ARCHIVE_TOO_LARGE`）。
+  - **只归档本机**：删除同步绑定 → 本机没同步到远端的文件（被忽略的 `.env` 等；`target/`、`node_modules/` 等构建缓存目录与同步临时文件不保留）移入主工程 `.agent/archive/worktrees/<名称>-<UTC 时间>/files/` → 会话记录与附件并入主工程的 `.agent/`（重名的留在归档目录 `agent/`）→ 本机 `git worktree remove --force` 并 `prune`（普通目录直接删除）。远端工作树不动，远端 CLI 可继续在其中工作，之后可重新在新工程中打开。
+  - **两端归档**：另要求远端工作树未锁定（`WORKTREE_LOCKED`）；远端有未提交改动时先返回 `ARCHIVE_REMOTE_DIRTY` 并列出，主人确认后带 `stashRemote: true` 重试：`git stash push -u` 存入仓库共享的 stash（说明为「coda 归档工作树 <名称>」，可在任一工作树 `git stash list` 找回），再在远端 `git worktree remove --force` 并 `prune`。
+  - **界面**：归档对话框选范围，远端有未提交改动时确认按钮变为「存入 stash 并归档」；成功后正看着该工程时先切回主工程，再移出工程列表，主工程的会话列表重读。
+  - 不要在文件管理器里直接删除工作树文件夹：会留下 git 工作树记录与失效绑定，需在主克隆执行 `git worktree prune` 并在同步设置里删除绑定。
 
 ---
 
@@ -257,7 +263,7 @@ flowchart TB
   - `term.snapshot`：整屏快照（`vt100` `contents_formatted()` 与光标、模式状态），订阅或重连时先发；
   - `term.output`：`seq` + base64 原始字节，约 16ms 合批；
   - `term.state`：适配器状态、控制权、尺寸；
-  - `sync.*`、`host.*`：同步进度、熔断、冲突、待审与连接状态。
+  - `sync.*`、`host.*`：同步进度、熔断、冲突、待审与连接状态；`sync.worktreeProject` 报告新建的工作树工程（`source: "ui" | "tool"`）。
 - **背压**：某终端未送达积压超过阈值（如 1 MiB）时丢弃积压并改发一次 `term.snapshot` 重同步；Rust 侧始终读空 SSH 通道，`vt100` 状态不因前端慢而落后。
 - **输入**：`POST /api/harness/remote/terminals/:terminalId/input`，正文 `{ inputSeq, origin: "key" | "paste" | "mouse" | "focus", data }`。同一终端前端同一时刻只有一个在途请求，期间的输入合并进下一个；服务端按 `inputSeq` 去重排序后写入 PTY。只有 `key`、`paste` 计为真人输入（§5.5）。
 - **尺寸**：`POST .../resize` 同步调整远端 PTY 与 `vt100` 的 `cols × rows`；侧边栏未挂载时保持最后尺寸。
@@ -588,6 +594,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | `vpsExec` | 经同一连接非交互执行命令（探测环境、查远端 `git status` 等），不干扰 TUI | `hostId`、`command`、`cwd?`、`timeoutMs?`；返回脱敏截断的 `stdout`、`stderr` 与 `exitCode` | 远端命令执行（同 `shell` 分级，消费一次性 `ApprovedCall`）；命令内容受外传闸门约束；输出为污点源 |
 | `vpsSyncStatus` | 查询绑定状态、写者端、待传队列、熔断、冲突与待审清单 | `bindingId?` / `directory?` | 只读（自动放行） |
 | `vpsSyncHandoff` | 同步屏障：清空两端待传队列、核对一致，可选切换写者（H2a 用于推回） | `bindingId?` / `directory?`、`to?: "local" \| "remote"`、`timeoutMs?`；存在未决冲突时返回冲突清单而不覆写 | 按工作区写入过审；推回内容受外传闸门约束 |
+| `vpsWorktreeOpen` | 在来源绑定的远端仓库新建工作树（或打开已有的远端工作树），并在本机主克隆旁建立同名工作树工程与新的同步绑定（§3.4） | `bindingId?` / `directory?`（来源绑定，二选一）、`branch?` / `path?`（二选一）、`base?`；返回新 `bindingId`、`localDirectory`、`remotePath` 与本机检出情况；对话留在原工程，可用 `vpsTerminalOpen` 以 `remotePath` 为 `cwd` 在新分支上工作 | **每次弹授权卡**（说明两端将新建什么）；打开已有远端工作树（`path`）时结果里的分支名取自远端，该次结果计为污点源 |
 
 ### 8.3 原生路由分区（`/api/harness/remote/*`）
 
@@ -602,7 +609,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
   - `GET/POST /api/harness/remote/terminals`（`persistence: "tmux" | "plain"`、`adapter: "claudeCode" | "codex" | "generic"`、`attachSession?`）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
 - **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
-- **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）
+- **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）
 

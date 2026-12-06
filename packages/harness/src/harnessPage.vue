@@ -36,6 +36,7 @@
               :sessionsByDirectory="displaySessionsByDirectory"
               :loadingDirectories="loadingDirectories"
               :canRemoveProject="Boolean(workspaceStore.removeProject)"
+              :worktreeProjects="worktreeRail"
               :switchingDirectory="switchingDirectory"
               :pickingDirectory="pickingDirectory"
               :history="displayHistory"
@@ -53,6 +54,7 @@
               @pickDirectory="pickProjectDirectory"
               @selectProject="selectProjectDirectory"
               @removeProject="onRemoveProject"
+              @archiveProject="onArchiveProject"
               @reorderProject="onReorderProject"
               @togglePinProject="onTogglePinProject"
               @togglePinSession="onTogglePinSession"
@@ -105,6 +107,7 @@
                 :sessionsByDirectory="displaySessionsByDirectory"
                 :loadingDirectories="loadingDirectories"
                 :canRemoveProject="Boolean(workspaceStore.removeProject)"
+                :worktreeProjects="worktreeRail"
                 :switchingDirectory="switchingDirectory"
                 :pickingDirectory="pickingDirectory"
                 :history="displayHistory"
@@ -122,6 +125,7 @@
                 @pickDirectory="pickProjectDirectory"
                 @selectProject="onSelectProjectFromDrawer"
                 @removeProject="onRemoveProject"
+                @archiveProject="onArchiveProject"
                 @reorderProject="onReorderProject"
                 @togglePinProject="onTogglePinProject"
                 @togglePinSession="onTogglePinSession"
@@ -584,6 +588,7 @@
     </component>
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
+    <archiveDialog v-if="remoteTerminalEnabled && !embedded" @archived="onWorktreeArchived" />
     <harnessSearchModal
       v-if="!embedded"
       v-model="searchModalVisible"
@@ -637,7 +642,9 @@ import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type SidebarTab } from "./remote/remoteSession";
-import { syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
+import archiveDialog from "./remote/sync/archiveDialog.vue";
+import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
+import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
@@ -792,6 +799,7 @@ watch(
   { immediate: true, deep: true },
 );
 
+const worktreeGroups = useWorktreeGroups();
 const displayProjects = computed<readonly HarnessProject[]>(() => {
   if (!projectList.value.length && !currentDirectory.value) {
     return isGuidePreview.value ? [...previewProjects] : [];
@@ -821,13 +829,15 @@ const displayProjects = computed<readonly HarnessProject[]>(() => {
       seen.add(item.directory);
     }
   }
-  if (!pinnedProjects.value.length) return ordered;
   const pinnedSet = new Set(pinnedProjects.value);
-  return [
-    ...ordered.filter(item => pinnedSet.has(item.directory)),
-    ...ordered.filter(item => !pinnedSet.has(item.directory)),
-  ];
+  const sorted = pinnedSet.size
+    ? [...ordered.filter(item => pinnedSet.has(item.directory)), ...ordered.filter(item => !pinnedSet.has(item.directory))]
+    : ordered;
+  return worktreeGroups.group(sorted);
 });
+
+// 工作树工程（设计 §3.4）：左栏把工作树工程缩进排在主工程之后，并标出分支。
+const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.value));
 
 const displaySessionsByDirectory = computed<Readonly<Record<string, readonly HarnessAgentHistory[]>>>(() => {
   if (!currentDirectory.value && isGuidePreview.value) {
@@ -1416,6 +1426,40 @@ function openRemoteAdd() {
   remoteSession.pendingAddHost.value = true;
   remoteSession.start();
 }
+
+function onArchiveProject(directory: string) {
+  const status = syncStore.worktreeProjects.value[normalizePath(directory)];
+  if (status) syncStore.archiveRequest.value = { bindingId: status.binding.bindingId };
+}
+
+// 归档成功：正在看的就是它时先切回主工程，再移出工程列表；主工程的会话列表重读（并入了归档工程的会话）。
+async function onWorktreeArchived(result: { localDirectory: string }, parentDirectory: string) {
+  const archived = displayProjects.value.find(item => samePath(item.directory, result.localDirectory))?.directory ?? result.localDirectory;
+  const parent = displayProjects.value.find(item => samePath(item.directory, parentDirectory))?.directory ?? parentDirectory;
+  if (currentDirectory.value === archived) await activateDirectory(parent);
+  if (currentDirectory.value !== archived) onRemoveProject(archived);
+  refreshAllProjectSessions();
+}
+
+// 左侧对话经工具新建的工作树工程：加入工程列表（不切换当前工程），并提示可切过去。
+watch(() => syncStore.toolProject.value, async event => {
+  if (!event || props.embedded) return;
+  syncStore.toolProject.value = null;
+  const keep = currentDirectory.value;
+  try {
+    await workspaceStore.addProject(event.localDirectory);
+    // addProject 会把仓库里记的「当前工程」改成新工程：再登记一次当前工程，重启后仍恢复到原来的工程
+    if (keep) await workspaceStore.addProject(keep);
+  } catch {
+    // 目录校验失败时只给提示，不加入列表
+  }
+  toast.info({
+    message: `对话已建立工作树工程 ${event.branch ?? projectBaseName(event.localDirectory)}，点此切换过去`,
+    duration: 8000,
+    showClose: true,
+    onClick: () => void activateDirectory(event.localDirectory),
+  });
+});
 
 // 同步界面经这里切换左侧工作区、向左侧对话发消息。
 syncStore.hooks.openWorkspace = async directory => {

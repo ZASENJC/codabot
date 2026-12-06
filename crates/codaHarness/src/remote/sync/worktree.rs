@@ -191,7 +191,7 @@ fn notConnected() -> RemoteError {
 }
 
 /// 先在当前工作树里列；它已被删除时退回主工作树。返回当前工作树是否还在。
-async fn refresh(hub: &RemoteHub, rt: &Arc<Runtime>) -> Result<bool, RemoteError> {
+pub(crate) async fn refresh(hub: &RemoteHub, rt: &Arc<Runtime>) -> Result<bool, RemoteError> {
     let b = rt.binding();
     if hub.connections.epoch(&b.hostId).is_none() {
         return Err(notConnected());

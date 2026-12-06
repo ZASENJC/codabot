@@ -9,7 +9,7 @@
     :popperStyle="{ padding: '10px' }"
     panelLabel="远端工作树">
     <template #reference>
-      <button type="button" class="treeChip" :class="{ open }" :title="chipTitle" :aria-label="`切换远端工作树，当前 ${currentName}`">
+      <button type="button" class="treeChip" :class="{ open }" :title="chipTitle" :aria-label="`远端工作树，当前 ${currentName}`">
         <icon-git-branch :size="12" aria-hidden="true" />
         <span class="chipName">{{ currentName }}</span>
         <span v-if="newCount" class="newDot" :title="`${newCount} 个新工作树`" aria-hidden="true" />
@@ -21,13 +21,88 @@
       <div class="panelHead">
         <span class="panelTitle">远端工作树</span>
         <span class="headMeta">{{ worktrees.length }} 个</span>
+        <button
+          type="button"
+          class="iconButton"
+          aria-label="在新工作树中开发"
+          title="在新工作树中开发…"
+          :disabled="Boolean(projectBusy) || Boolean(busy)"
+          @click="startCreate">
+          <icon-plus :size="14" aria-hidden="true" />
+        </button>
         <button type="button" class="iconButton" aria-label="重新列出远端工作树" title="重新列出" :disabled="loading" @click="refresh">
           <icon-refresh :size="14" :class="{ spinning: loading }" aria-hidden="true" />
         </button>
       </div>
       <p v-if="loadError" class="notice danger" role="alert">{{ loadError }}</p>
 
-      <div v-if="pending" class="confirmBox" role="group" aria-label="确认切换工作树">
+      <form v-if="creating" class="confirmBox" aria-label="在新工作树中开发" @submit.prevent="create">
+        <p class="confirmTitle">在新工作树中开发</p>
+        <label class="field">
+          <span class="fieldLabel">分支</span>
+          <input
+            ref="branchInput"
+            v-model.trim="draftBranch"
+            class="fieldInput"
+            dir="ltr"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="如 feat/login"
+            aria-label="分支名" />
+        </label>
+        <label class="field">
+          <span class="fieldLabel">起点</span>
+          <input
+            v-model.trim="draftBase"
+            class="fieldInput"
+            dir="ltr"
+            spellcheck="false"
+            autocomplete="off"
+            :placeholder="basePlaceholder"
+            aria-label="新分支的起点（分支或提交）" />
+        </label>
+        <ul class="confirmList">
+          <li>
+            远端与本机都放在主工作树旁的
+            <code dir="ltr">{{ siblingText }}</code>
+          </li>
+          <li>远端已有该分支就检出它，没有就从起点新建；本机检出同一分支与提交</li>
+          <li>新工作树是单独的工程，有自己的同步与会话；当前工程 {{ localName }} 不受影响</li>
+        </ul>
+        <label class="checkRow">
+          <input v-model="draftTerminal" type="checkbox" />
+          <span>建好后在新工作树里新开远端终端</span>
+        </label>
+        <p v-if="draftProblem" class="notice" role="status">{{ draftProblem }}</p>
+        <div class="confirmActions">
+          <button type="button" class="rowButton" :disabled="Boolean(projectBusy)" @click="creating = false">取消</button>
+          <button type="submit" class="rowButton primary strong" :disabled="Boolean(projectBusy) || !draftBranch || Boolean(draftProblem)">
+            {{ projectBusy ? "建立中…" : "新建并打开" }}
+          </button>
+        </div>
+      </form>
+
+      <div v-else-if="pendingOpen" class="confirmBox" role="group" aria-label="确认在新工程中打开">
+        <p class="confirmTitle">在新工程中打开 {{ worktreeName(pendingOpen) }}？</p>
+        <p class="confirmPath" dir="ltr">{{ pendingOpen.path }}</p>
+        <ul class="confirmList">
+          <li>
+            本机在主工作树旁的
+            <code dir="ltr">{{ openSiblingText }}</code>
+            建立{{ pendingOpen.branch ? "同一分支" : "同一提交" }}的工作树，远端目录不变
+          </li>
+          <li>远端未提交的改动会同步到本机；新工程有自己的同步与会话</li>
+          <li>当前工程 {{ localName }} 不受影响</li>
+        </ul>
+        <div class="confirmActions">
+          <button type="button" class="rowButton" :disabled="Boolean(projectBusy)" @click="pendingOpen = null">取消</button>
+          <button type="button" class="rowButton primary strong" :disabled="Boolean(projectBusy)" @click="openExisting">
+            {{ projectBusy ? "建立中…" : "打开" }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="pending" class="confirmBox" role="group" aria-label="确认切换工作树">
         <p class="confirmTitle">切换到 {{ worktreeName(pending) }}？</p>
         <p class="confirmPath" dir="ltr">{{ pending.path }}</p>
         <ul class="confirmList">
@@ -46,65 +121,102 @@
       </div>
 
       <div v-else class="treeList" role="list">
-        <button
-          v-for="item in worktrees"
-          :key="item.path"
-          type="button"
-          role="listitem"
-          class="treeRow"
-          :class="{ current: item.current }"
-          :disabled="item.current || item.prunable"
-          :data-path="item.path"
-          :title="item.prunable ? '该工作树的目录已不存在' : item.current ? '正在同步' : `切换到 ${item.path}`"
-          @click="pick(item)">
-          <span class="rowLine">
-            <span class="treeName">{{ worktreeName(item) }}</span>
-            <span v-if="item.current" class="rowBadge brand">当前</span>
-            <span v-if="item.main" class="rowBadge">主工作树</span>
-            <span v-if="item.isNew" class="rowBadge fresh">新</span>
-            <span v-if="item.locked" class="rowBadge">已锁定</span>
-            <span v-if="item.prunable" class="rowBadge">目录已删除</span>
-          </span>
-          <span class="rowMeta" dir="ltr">{{ worktreeLocation(item, mainPath) }}</span>
-        </button>
+        <div v-for="item in worktrees" :key="item.path" role="listitem" class="treeItem" :class="{ current: item.current }">
+          <button
+            type="button"
+            class="treeRow"
+            :disabled="item.current || item.prunable"
+            :data-path="item.path"
+            :title="item.prunable ? '该工作树的目录已不存在' : item.current ? '正在同步' : `本工程改为同步 ${item.path}`"
+            @click="pick(item)">
+            <span class="rowLine">
+              <span class="treeName">{{ worktreeName(item) }}</span>
+              <span v-if="item.current" class="rowBadge brand">当前</span>
+              <span v-if="item.main" class="rowBadge">主工作树</span>
+              <span v-if="item.isNew" class="rowBadge fresh">新</span>
+              <span v-if="item.locked" class="rowBadge">已锁定</span>
+              <span v-if="item.prunable" class="rowBadge">目录已删除</span>
+            </span>
+            <span class="rowMeta" dir="ltr">{{ worktreeLocation(item, mainPath) }}</span>
+          </button>
+          <button
+            v-if="projectOf(item)"
+            type="button"
+            class="rowButton projectButton"
+            :data-open-project="item.path"
+            :title="`切到工程 ${projectOf(item)!.binding.localDirectory}`"
+            :disabled="Boolean(projectBusy)"
+            @click="enterBound(item)">
+            打开工程
+          </button>
+          <button
+            v-else-if="!item.current && !item.main && !item.prunable"
+            type="button"
+            class="rowButton projectButton"
+            :data-new-project="item.path"
+            title="每个工作树一个本机文件夹，互不影响"
+            :disabled="Boolean(projectBusy)"
+            @click="pendingOpen = item">
+            在新工程中打开
+          </button>
+        </div>
         <p v-if="!worktrees.length" class="emptyText">没有列出工作树</p>
       </div>
 
-      <p class="footNote">切换只改变同步的远端目录，本机始终是同一个工程文件夹。</p>
+      <p class="footNote">点工作树：本工程改为同步它（同一个本机文件夹）；「在新工程中打开」：每个工作树一个本机文件夹，各自同步与会话。</p>
     </div>
   </popoverPanel>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { IconChevronDown, IconGitBranch, IconRefresh } from "@tabler/icons-vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { IconChevronDown, IconGitBranch, IconPlus, IconRefresh } from "@tabler/icons-vue";
 import type { HarnessSyncStatus, HarnessSyncWorktree } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { listWorktrees, syncErrorText } from "./syncApi";
-import { baseName, worktreeLocation, worktreeName } from "./syncFormat";
+import { baseName, branchProblem, samePath, worktreeDirName, worktreeLocation, worktreeName } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
+import { useWorktreeProject } from "./worktreeProject";
 import { useWorktreeSwitch } from "./worktreeSwitch";
 
 const props = defineProps<{ status: HarnessSyncStatus }>();
 const { components: { popoverPanel } } = useHost();
 const store = useSyncStore();
 const { busy, switchTo } = useWorktreeSwitch();
+const { busy: projectBusy, enter, open: openProject } = useWorktreeProject();
 
 const open = ref(false);
 const pending = ref<HarnessSyncWorktree | null>(null);
+const pendingOpen = ref<HarnessSyncWorktree | null>(null);
 const loading = ref(false);
 const loadError = ref("");
+// 新建工作树的表单
+const creating = ref(false);
+const draftBranch = ref("");
+const draftBase = ref("");
+const draftTerminal = ref(true);
+const branchInput = ref<HTMLInputElement>();
 
 const id = computed(() => props.status.binding.bindingId);
+const hostId = computed(() => props.status.binding.hostId);
 const worktrees = computed(() => props.status.worktrees);
 const current = computed(() => worktrees.value.find(item => item.current));
-// 只有一个工作树时没有可切换的；切换过（记下了主工作树）则一直显示，便于看清当前同步的是哪个
-const visible = computed(() => worktrees.value.length > 1 || Boolean(props.status.binding.repoRoot));
-const newCount = computed(() => worktrees.value.filter(item => item.isNew && !item.prunable).length);
+// 远端是 git 仓库（列得出工作树）或切换过工作树时显示：菜单同时是「在新工作树中开发」的入口
+const visible = computed(() => worktrees.value.length > 0 || Boolean(props.status.binding.repoRoot));
+const newCount = computed(() => worktrees.value.filter(item => item.isNew && !item.prunable && !projectOf(item)).length);
 const mainPath = computed(() => worktrees.value.find(item => item.main)?.path ?? props.status.binding.repoRoot);
 const currentName = computed(() => (current.value ? worktreeName(current.value) : props.status.remoteHead?.branch ?? baseName(props.status.binding.remotePath)));
 const chipTitle = computed(() => `正在同步远端工作树 ${props.status.binding.remotePath}${newCount.value ? `；有 ${newCount.value} 个新工作树` : ""}`);
 const localName = computed(() => baseName(props.status.binding.localDirectory));
+const repoName = computed(() => baseName(mainPath.value ?? props.status.binding.remotePath));
+const siblingText = computed(() => `${repoName.value}.worktrees/${worktreeDirName(draftBranch.value) || "<分支名>"}/`);
+const openSiblingText = computed(() => {
+  const item = pendingOpen.value;
+  const name = item?.branch ? worktreeDirName(item.branch) : baseName(item?.path ?? "");
+  return `${props.status.binding.worktreeOf ? baseName(props.status.binding.worktreeOf.localMain) : localName.value}.worktrees/${name}/`;
+});
+const basePlaceholder = computed(() => `缺省：${current.value?.branch ?? props.status.remoteHead?.branch ?? "当前提交"}`);
+const draftProblem = computed(() => branchProblem(draftBranch.value) || (draftBase.value && !/^[A-Za-z0-9._/~^-]+$/.test(draftBase.value) ? "起点只能是分支名或提交号" : ""));
 
 // 后端同样会拦：这里提前说明原因并禁用按钮。当前工作树已被删除时没有地方可推，后端不拦，这里也不拦
 const blockedText = computed(() => {
@@ -116,6 +228,12 @@ const blockedText = computed(() => {
   if (counts.pendingReview) parts.push(`${counts.pendingReview} 个待审改动`);
   return parts.length ? `还有${parts.join("、")}，请先处理再切换。` : "";
 });
+
+/** 已开成另一个工程的工作树（同主机、同远端目录、不是本绑定）。 */
+function projectOf(item: HarnessSyncWorktree) {
+  const bound = store.boundAt(hostId.value, item.path);
+  return bound && bound.binding.bindingId !== id.value && !samePath(bound.binding.localDirectory, props.status.binding.localDirectory) ? bound : undefined;
+}
 
 async function refresh() {
   loading.value = true;
@@ -143,18 +261,62 @@ async function confirm() {
   }
 }
 
+function startCreate() {
+  pending.value = null;
+  pendingOpen.value = null;
+  creating.value = true;
+  void nextTick(() => branchInput.value?.focus());
+}
+
+async function create() {
+  if (!draftBranch.value || draftProblem.value) return;
+  const request = { branch: draftBranch.value, ...(draftBase.value ? { base: draftBase.value } : {}) };
+  if (await openProject(id.value, request, draftTerminal.value)) {
+    creating.value = false;
+    open.value = false;
+  }
+}
+
+async function openExisting() {
+  const target = pendingOpen.value;
+  if (!target) return;
+  if (await openProject(id.value, { path: target.path }, false)) {
+    pendingOpen.value = null;
+    open.value = false;
+  }
+}
+
+async function enterBound(item: HarnessSyncWorktree) {
+  const bound = projectOf(item);
+  if (!bound) return;
+  open.value = false;
+  await enter(bound.binding.localDirectory, hostId.value);
+}
+
 watch(open, value => {
   if (value) void refresh();
-  else pending.value = null;
+  else {
+    pending.value = null;
+    pendingOpen.value = null;
+    creating.value = false;
+    draftBranch.value = "";
+    draftBase.value = "";
+  }
 });
 
-// 新工作树提示的「切换过去」：打开菜单并直接进入该工作树的确认
+// 新工作树提示的「切换过去」「在新工程中打开」「新建工作树」：打开菜单并直接进入对应的确认
 watch(store.worktreePick, request => {
   if (!request || request.bindingId !== id.value) return;
   store.worktreePick.value = null;
   open.value = true;
+  if (request.action === "create") {
+    startCreate();
+    return;
+  }
   const target = request.path ? worktrees.value.find(item => item.path === request.path) : undefined;
-  if (target) pick(target);
+  if (!target) return;
+  if (request.action === "project") pendingOpen.value = target;
+  else pick(target);
 }, { immediate: true });
 </script>
 
@@ -297,9 +459,6 @@ watch(store.worktreePick, request => {
     cursor: default;
   }
 
-  &.current {
-    background: var(--uiFillSubtle);
-  }
 }
 
 .rowLine {
@@ -415,5 +574,71 @@ watch(store.worktreePick, request => {
   margin: 0;
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
+}
+
+.treeItem {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  border-radius: var(--uiRadiusSm);
+
+  &.current {
+    background: var(--uiFillSubtle);
+  }
+
+  .treeRow {
+    flex: 1;
+  }
+
+  .projectButton {
+    opacity: 0;
+  }
+
+  &:hover .projectButton,
+  &:focus-within .projectButton,
+  .projectButton:focus-visible {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .treeItem .projectButton {
+    opacity: 1;
+  }
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.fieldLabel {
+  flex-shrink: 0;
+  width: 32px;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+.fieldInput {
+  @include fieldInput;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-family: var(--uiFontMono);
+}
+
+.confirmList code {
+  font-family: var(--uiFontMono);
+  overflow-wrap: anywhere;
+}
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
 }
 </style>

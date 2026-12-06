@@ -278,6 +278,9 @@ pub struct TerminalView {
     pub createdAt: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessionName: Option<String>,
+    /// 新建时的起始目录（接入已有会话或用默认目录时缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub agent: AgentView,
     pub control: ControlView,
     pub openedBy: OpenedBy,
@@ -690,6 +693,16 @@ pub enum Event {
     SyncStatus { status: Box<super::syncApi::SyncStatus> },
     #[serde(rename = "sync.removed", rename_all = "camelCase")]
     SyncRemoved { bindingId: String },
+    /// 新的工作树工程已建立（界面据此提示切过去；来自对话工具时工程尚未在左侧打开）。
+    #[serde(rename = "sync.worktreeProject", rename_all = "camelCase")]
+    SyncWorktreeProject {
+        bindingId: String,
+        localDirectory: String,
+        remotePath: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        source: super::syncApi::SyncWorktreeProjectSource,
+    },
 }
 
 /// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。

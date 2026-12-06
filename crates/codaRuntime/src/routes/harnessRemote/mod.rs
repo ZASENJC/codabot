@@ -29,7 +29,8 @@ use coda_harness::remote::{
         SyncBindingInput, SyncBindingPatch, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
         SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
-        SyncWorktreeSwitchRequest,
+        SyncWorktreeSwitchRequest, SyncWorktreeProjectRequest, SyncWorktreeProjectSource,
+        SyncArchiveRequest,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -105,6 +106,8 @@ pub(super) enum Op {
     BindingWorktrees,
     BindingSwitchWorktree,
     BindingDismissWorktrees,
+    BindingWorktreeProject,
+    BindingArchive,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -221,6 +224,8 @@ impl Op {
             "historypull" => Self::BindingHistoryPull,
             "switchworktree" => Self::BindingSwitchWorktree,
             "dismissworktrees" => Self::BindingDismissWorktrees,
+            "worktreeproject" => Self::BindingWorktreeProject,
+            "archive" => Self::BindingArchive,
             _ => return None,
         })
     }
@@ -631,6 +636,14 @@ async fn handleBinding(
         Op::BindingDismissWorktrees => {
             let request: SyncWorktreeDismissRequest = required(op, parts, body).await?;
             data(&hub.dismissWorktrees(id, request).await.map_err(fail)?)
+        }
+        Op::BindingWorktreeProject => {
+            let request: SyncWorktreeProjectRequest = required(op, parts, body).await?;
+            data(&hub.openWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
+        }
+        Op::BindingArchive => {
+            let request: SyncArchiveRequest = required(op, parts, body).await?;
+            data(&hub.archiveWorktreeProject(id, request).await.map_err(fail)?)
         }
         _ => Err(invalidBody()),
     }

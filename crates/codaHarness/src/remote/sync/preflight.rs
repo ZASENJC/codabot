@@ -155,7 +155,7 @@ fn localSide(dir: &Path, scan: Option<&super::localScan::LocalScan>) -> SidePref
 }
 
 /// 远端同步根之下未提交的改动路径（含未跟踪文件），相对同步根：第一行是 `--show-prefix`，其后是 `git status -z` 输出。
-async fn remoteDirtyPaths(hub: &RemoteHub, hostId: &str, root: &str) -> Vec<String> {
+pub(crate) async fn remoteDirtyPaths(hub: &RemoteHub, hostId: &str, root: &str) -> Vec<String> {
     let script = format!(
         "cd -- {} 2>/dev/null || exit 0\nP=$(git rev-parse --show-prefix 2>/dev/null) || exit 0\nprintf '%s\\n' \"$P\"\ngit status --porcelain=v1 -z -uall -- . 2>/dev/null | head -c 8388608\nexit 0\n",
         shellQuote(root)

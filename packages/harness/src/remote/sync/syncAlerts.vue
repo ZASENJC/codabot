@@ -61,11 +61,13 @@
 
     <div v-if="newWorktrees.length" class="alertCard info" role="status">
       <p class="alertText">远端新建了工作树 {{ newWorktrees.map(worktreeName).join("、") }}</p>
-      <p class="alertMeta">可以切换过去：本机工程改为该工作树的内容，本机 git 跟到同一分支。</p>
+      <p class="alertMeta">可以在新工程中打开（本机建同一分支的工作树，各自同步与会话），或把本工程切换过去。</p>
       <div class="alertActions">
-        <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees.length === 1 ? newWorktrees[0]!.path : '')">
-          {{ newWorktrees.length === 1 ? "切换过去…" : "选择工作树…" }}
-        </button>
+        <template v-if="newWorktrees.length === 1">
+          <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">在新工程中打开…</button>
+          <button type="button" class="chip" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'switch')">切换过去…</button>
+        </template>
+        <button v-else type="button" class="chip primary" @click="store.pickWorktree(id)">选择工作树…</button>
         <button type="button" class="chip" :disabled="Boolean(worktreeBusy)" @click="dismiss(id, newWorktrees.map(item => item.path))">忽略</button>
       </div>
     </div>
@@ -123,7 +125,8 @@ const kindText = { added: "新增", modified: "修改", deleted: "删除" } as c
 const nonWriterSide = computed(() => (props.status.binding.writer === "local" ? "远端" : "本机"));
 const excluding = ref(false);
 const excludeRule = ref("");
-const newWorktrees = computed(() => props.status.worktrees.filter(item => item.isNew && !item.prunable));
+// 已在别的工程中打开的工作树不再提示
+const newWorktrees = computed(() => props.status.worktrees.filter(item => item.isNew && !item.prunable && !store.boundAt(props.status.binding.hostId, item.path)));
 
 const hasAny = computed(() => {
   const status = props.status;

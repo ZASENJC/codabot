@@ -131,6 +131,9 @@
               @click="session.activeTerminalId.value = item.terminalId">
               <span class="tabDot" :data-status="item.status" aria-hidden="true" />
               <span class="tabTitle">{{ item.title }}</span>
+              <span v-if="treeOf(item)" class="tabState tree" :title="treeTitle(item)">
+                <icon-git-branch :size="11" aria-hidden="true" />{{ treeOf(item)!.label }}
+              </span>
               <span v-if="item.openedBy === 'harness'" class="tabState" title="由 Harness 打开">H</span>
               <span v-if="item.control.kind === 'harness'" class="tabState control" title="Harness 接管中">{{ item.control.borrowed ? "发送中" : "接管中" }}</span>
               <span v-if="badgeOf(item)" class="tabState agent" :data-tone="badgeOf(item)?.tone" :title="`Agent 状态：${badgeOf(item)?.text}`">{{ badgeOf(item)?.text }}</span>
@@ -229,7 +232,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconFileImport, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { IconArrowsTransferDown, IconFileImport, IconGitBranch, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -252,6 +255,8 @@ import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
 import { resumeBinding } from "./sync/syncApi";
+import { samePath } from "./sync/syncFormat";
+import { useWorktreeGroups } from "./sync/worktreeGroups";
 import terminalView from "./terminalView.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
@@ -390,6 +395,26 @@ const emptyTerminalText = computed(() => {
   if (session.hostTerminals.value.length) return "选择一个标签查看终端";
   return backgroundSessions.value.length ? "点击上方的后台会话接入，或新建终端" : "该主机还没有终端";
 });
+
+// 终端所在的工作树工程（设计 §3.4）：只标经 Harness 开成工程的工作树。
+const worktreeGroups = useWorktreeGroups();
+const treeOf = (item: HarnessRemoteTerminal) => worktreeGroups.terminalTree(item, managedSessions.value);
+
+function treeTitle(item: HarnessRemoteTerminal) {
+  const tree = treeOf(item);
+  return tree ? `工作树 ${tree.label}\n远端 ${tree.remotePath}\n本机工程 ${tree.localDirectory}` : "";
+}
+
+// 新建工作树工程后在新工作树里开终端：左侧切到新工程后主机选择随新绑定，起始目录随之落在新工作树。
+watch(
+  [() => syncStore.terminalRequest.value, hostId, status, () => syncStore.workspaceDirectory.value],
+  ([request]) => {
+    if (!request || request.hostId !== hostId.value || status.value !== "connected" || !samePath(syncStore.workspaceDirectory.value, request.directory)) return;
+    syncStore.terminalRequest.value = null;
+    opener.openNew("shell");
+  },
+  { immediate: true },
+);
 
 // 标签名用「前台程序 · 目录名」，读不到时退回会话名。
 function sessionLabel(item: HarnessRemoteTmuxSession) {
@@ -830,6 +855,18 @@ onBeforeUnmount(() => {
 
       &.agent[data-tone="working"] {
         color: var(--uiBrandText);
+      }
+
+      &.tree {
+        display: inline-flex;
+        overflow: hidden;
+        align-items: center;
+        gap: 2px;
+        max-width: 120px;
+        color: var(--uiTextSecondary);
+        font-family: var(--uiFontMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
     }
 

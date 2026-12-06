@@ -40,6 +40,7 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         cols: request.cols,
         rows: request.rows,
         title: request.title,
+        cwd: if request.attachSession.is_some() { None } else { request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) },
         openedBy,
         sessionId,
     }

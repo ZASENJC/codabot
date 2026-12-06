@@ -145,6 +145,13 @@ fn route(inputs: &Inputs<'_>, rel: &str, row: Option<FileRow>, remote: Option<En
         && (rChanged || (lDiff && inputs.remote.isFull()))
         && let Some(e) = remote.clone()
     {
+        // 首次对齐（还没有记录）时两端大小相同的文件先比摘要：相同的只记基准、不传输，不同的再强制拉取（见 `resolveBoths`）
+        if row.is_none()
+            && e.kind == EntryKind::File
+            && let Some(l) = local.clone().filter(|l| l.kind == EntryKind::File && l.size == e.size)
+        {
+            return Decision::Both { rel, remote: e, local: l, row };
+        }
         return Decision::Pull(PullItem { rel, entry: e, row, force: true });
     }
     if prefer == Some(SyncSide::Local) && rChanged && (local.is_some() || row.is_some()) {

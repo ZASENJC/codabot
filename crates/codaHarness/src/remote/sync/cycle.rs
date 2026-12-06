@@ -258,7 +258,7 @@ async fn saveRemoteCopies(hub: &RemoteHub, hostId: &str, root: &str, conflictsDi
 }
 
 /// 解决「两端都改动」：摘要相同视为已收敛；文本文件且基准内容在库时尝试三方自动合并；其余登记冲突并保存远端版本。
-async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, plan: &mut Plan) -> Result<(), RemoteError> {
+async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, plan: &mut Plan, prefer: Option<SyncSide>) -> Result<(), RemoteError> {
     if plan.boths.is_empty() {
         return Ok(());
     }
@@ -284,6 +284,11 @@ async fn resolveBoths(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
             (r.localMtime, r.localSize, r.remoteMtime, r.remoteSize) = (Some(local.mtimeMs), Some(local.size as i64), Some(remote.mtimeMs), Some(remote.size as i64));
             (r.pushState, r.conflictState, r.origin) = ("none".to_owned(), "none".to_owned(), "both".to_owned());
             plan.touches.push(r);
+            continue;
+        }
+        // 以远端为准的首次对齐：内容不同就强制拉取（本机旧版本进回收目录），不尝试合并
+        if prefer == Some(SyncSide::Remote) && row.is_none() {
+            plan.pulls.push(PullItem { rel, entry: remote, row, force: true });
             continue;
         }
         match tryMerge(hub, rt, &ctx, hostId, root, (&rel, &remote, &local), (row.as_ref(), rSha.as_deref(), lSha.as_deref())).await {
@@ -594,7 +599,7 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
         heldBoths += u32::from(defer);
         !defer
     });
-    resolveBoths(hub, rt, hostId, root, &mut plan).await?;
+    resolveBoths(hub, rt, hostId, root, &mut plan, prefer).await?;
     let bypass = std::mem::take(&mut rt.st.lock().bypassBurst) || opts.ignoreBurst;
     if !bypass && let Some(burst) = burstOf(rt, &plan) {
         pauseForBurst(rt, burst, &plan);

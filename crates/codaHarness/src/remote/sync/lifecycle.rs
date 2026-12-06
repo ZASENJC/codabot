@@ -171,6 +171,11 @@ impl RemoteHub {
     }
 
     pub(crate) async fn createBindingImpl(self: &Arc<Self>, input: SyncBindingInput) -> Result<SyncStatus, RemoteError> {
+        self.createBindingWith(input, None).await
+    }
+
+    /// 建立绑定；`origin` 为工作树工程的来历（由 `worktreeProject` 传入），同时记下远端主工作树。
+    pub(crate) async fn createBindingWith(self: &Arc<Self>, input: SyncBindingInput, origin: Option<SyncWorktreeOrigin>) -> Result<SyncStatus, RemoteError> {
         let host = self.hosts.get(&input.hostId).await?;
         if self.connections.epoch(&input.hostId).is_none() {
             return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
@@ -223,7 +228,8 @@ impl RemoteHub {
             buildPresets: normalizePresets(input.buildPresets),
             autoResume: input.autoResume,
             createdAt: nowMs(),
-            repoRoot: None,
+            repoRoot: origin.as_ref().map(|o| o.remoteMain.clone()),
+            worktreeOf: origin,
         };
         self.sync.store.put(binding.clone())?;
         let Some(rt) = self.buildRuntime(binding) else {
