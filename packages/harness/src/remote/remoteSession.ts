@@ -75,6 +75,9 @@ export function createRemoteSession() {
   const pendingCommands = new Map<string, string>();
   // tmux 终端的历史缓存：同一终端只拉取一次，重连后失效。
   const histories = new Map<string, Uint8Array>();
+  // 已移除的终端（id 不会复用）。后端发出 `term.removed` 之后仍可能再发它的 `term.state`：关闭时 PTY 读取任务补发的「已结束」、
+  // Agent 跟踪任务的状态更新；移除之前发出的列表请求也可能在之后才返回。这些都不能把标签加回来，否则留下一个要刷新才消失的占位。
+  const removedIds = new Set<string>();
 
   const selectedHost = computed(() => hosts.value.find(item => item.hostId === selectedHostId.value));
   const selectedState = computed(() => hostStates.value[selectedHostId.value]);
@@ -96,8 +99,14 @@ export function createRemoteSession() {
   }
 
   function applyTerminals(list: HarnessRemoteTerminal[]) {
-    terminals.value = list;
+    terminals.value = list.filter(item => !removedIds.has(item.terminalId));
     ensureActiveTerminal();
+  }
+
+  // 只记最近一批，足够挡住这类迟到的事件与应答。
+  function markRemoved(terminalId: string) {
+    removedIds.add(terminalId);
+    if (removedIds.size > 200) removedIds.delete(removedIds.values().next().value!);
   }
 
   // 自动选中不会落到「由 Harness 打开」的标签上：它们只在标签栏出现，由真人点击后才激活。
@@ -162,6 +171,7 @@ export function createRemoteSession() {
   );
 
   function upsertTerminal(terminal: HarnessRemoteTerminal) {
+    if (removedIds.has(terminal.terminalId)) return;
     const index = terminals.value.findIndex(item => item.terminalId === terminal.terminalId);
     if (index >= 0) terminals.value.splice(index, 1, terminal);
     else terminals.value.push(terminal);
@@ -180,12 +190,14 @@ export function createRemoteSession() {
     } else if (event.type === "term.snapshot" || event.type === "term.output") {
       feeds.get(event.terminalId)?.(event);
     } else if (event.type === "term.state") {
+      if (removedIds.has(event.terminal.terminalId)) return;
       const before = terminals.value.find(item => item.terminalId === event.terminal.terminalId);
       if (before?.status === "reconnecting" && event.terminal.status === "running") histories.delete(before.terminalId);
       upsertTerminal(event.terminal);
       notifyAgentChange(before, event.terminal);
       if (event.terminal.hostId === selectedHostId.value && !activeTerminalId.value && event.terminal.openedBy !== "harness") activeTerminalId.value = event.terminal.terminalId;
     } else if (event.type === "term.removed") {
+      markRemoved(event.terminalId);
       terminals.value = terminals.value.filter(item => item.terminalId !== event.terminalId);
       forgetTerminal(event.terminalId);
       ensureActiveTerminal();
