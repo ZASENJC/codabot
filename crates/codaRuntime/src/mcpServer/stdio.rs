@@ -54,6 +54,8 @@ enum CliAction {
 struct CliOptions {
     url: Option<String>,
     tokenEnv: String,
+    /// 显式给出 `--token-env`：`--runtime` 模式下令牌改从该环境变量读（远程工具包授权，运行信息文件不含令牌）。
+    tokenEnvExplicit: bool,
     runtime: Option<PathBuf>,
 }
 
@@ -67,6 +69,7 @@ struct Target {
 struct RuntimeInfo {
     pid: u32,
     url: String,
+    #[serde(default)]
     token: String,
 }
 
@@ -86,7 +89,7 @@ fn runCli(args: &[OsString]) -> i32 {
     let options = match parseArgs(args) {
         Ok(CliAction::Help) => {
             eprintln!(
-                "coda-desktop {stdioWorkerArg} --url <MCP URL> --token-env <环境变量名>\ncoda-desktop {stdioWorkerArg} --runtime <运行信息文件>"
+                "coda-desktop {stdioWorkerArg} --url <MCP URL> --token-env <环境变量名>\ncoda-desktop {stdioWorkerArg} --runtime <运行信息文件> [--token-env <环境变量名>]"
             );
             return 0;
         }
@@ -134,6 +137,7 @@ fn runCli(args: &[OsString]) -> i32 {
 fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
     let mut url: Option<String> = None;
     let mut tokenEnv = defaultTokenEnv.to_owned();
+    let mut tokenEnvExplicit = false;
     let mut runtime: Option<PathBuf> = None;
     let mut index = 0;
 
@@ -159,6 +163,7 @@ fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
                     .to_str()
                     .ok_or_else(|| "--token-env 参数不是有效的 UTF-8 文本".to_owned())?;
                 tokenEnv = value.to_owned();
+                tokenEnvExplicit = true;
             }
             Some("--runtime") => {
                 index += 1;
@@ -172,6 +177,7 @@ fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
             }
             Some(flag) if flag.starts_with("--token-env=") => {
                 tokenEnv = flag["--token-env=".len()..].to_owned();
+                tokenEnvExplicit = true;
             }
             Some(flag) if flag.starts_with("--runtime=") => {
                 runtime = Some(PathBuf::from(&flag["--runtime=".len()..]));
@@ -186,12 +192,13 @@ fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
     if url.is_some() == runtime.is_some() {
         return Err("请指定 --url 或 --runtime，二者只能选择一个".to_owned());
     }
-    if url.is_some() && tokenEnv.trim().is_empty() {
+    if (url.is_some() || tokenEnvExplicit) && tokenEnv.trim().is_empty() {
         return Err("--token-env 不能为空".to_owned());
     }
     Ok(CliAction::Run(CliOptions {
         url,
         tokenEnv,
+        tokenEnvExplicit,
         runtime,
     }))
 }
@@ -199,7 +206,19 @@ fn parseArgs(args: &[OsString]) -> Result<CliAction, String> {
 fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
     let (endpoint, token, fromRuntime) = if let Some(runtimePath) = &options.runtime {
         let info = readRuntimeFile(runtimePath)?;
-        (info.url, info.token, true)
+        let token = if options.tokenEnvExplicit {
+            std::env::var(&options.tokenEnv).unwrap_or_default()
+        } else {
+            info.token
+        };
+        if token.is_empty() {
+            return Err(if options.tokenEnvExplicit {
+                format!("未找到 MCP 访问凭证，请设置环境变量 {}", options.tokenEnv)
+            } else {
+                "运行信息文件不含访问凭证，请用 --token-env 指定存放令牌的环境变量".to_owned()
+            });
+        }
+        (info.url, token, true)
     } else {
         let endpoint = options
             .url
@@ -270,8 +289,8 @@ fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
 
     let info: RuntimeInfo =
         serde_json::from_slice(&raw).map_err(|_| "运行信息文件格式无效".to_owned())?;
-    if info.pid == 0 || info.token.is_empty() {
-        return Err("运行信息文件缺少有效进程号或访问凭证".to_owned());
+    if info.pid == 0 {
+        return Err("运行信息文件缺少有效进程号".to_owned());
     }
     ensureProcessAlive(info.pid)?;
     Ok(info)

@@ -710,6 +710,25 @@ pub enum Event {
         branch: Option<String>,
         source: super::syncApi::SyncWorktreeProjectSource,
     },
+    /// 外部来源（ACP 会话、对外 MCP 授权）需要主人授权的卡片（设计 harnessRemoteToolkitDesign §4）。
+    #[serde(rename = "toolkit.approval")]
+    ToolkitApproval { approval: super::toolkit::ToolkitApproval },
+    /// 卡片已作答或已撤下（调用取消、会话结束）；`choice` 为空表示未作答即撤下。
+    #[serde(rename = "toolkit.approvalResolved", rename_all = "camelCase")]
+    ToolkitApprovalResolved {
+        approvalId: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choice: Option<String>,
+    },
+    /// 工作树工程已归档（本机工作树已删除）；来自对话工具时界面据此把它移出左侧工程列表。
+    #[serde(rename = "sync.worktreeArchived", rename_all = "camelCase")]
+    SyncWorktreeArchived {
+        bindingId: String,
+        localDirectory: String,
+        /// 会话并入的主工程目录。
+        parentDirectory: String,
+        source: super::syncApi::SyncWorktreeProjectSource,
+    },
 }
 
 /// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。

@@ -1123,7 +1123,70 @@ export type HarnessRemoteEvent =
   | { type: "sync.status"; status: HarnessSyncStatus }
   | { type: "sync.removed"; bindingId: string }
   /** 新的工作树工程已建立；`source` 为 `tool` 时来自左侧对话，工程尚未在左侧打开。 */
-  | { type: "sync.worktreeProject"; bindingId: string; localDirectory: string; remotePath: string; branch?: string; source: "ui" | "tool" };
+  | { type: "sync.worktreeProject"; bindingId: string; localDirectory: string; remotePath: string; branch?: string; source: "ui" | "tool" }
+  /** 工作树工程已归档（本机工作树已删除）；`source` 为 `tool` 时来自左侧对话，界面据此把它移出左侧工程列表。 */
+  | { type: "sync.worktreeArchived"; bindingId: string; localDirectory: string; parentDirectory: string; source: "ui" | "tool" }
+  /** 外部来源（ACP 会话、对外 MCP 授权）需要主人授权的卡片；新开的事件流在 `hello` 后补发全部待批。 */
+  | { type: "toolkit.approval"; approval: HarnessToolkitApproval }
+  /** 卡片已作答或已撤下（调用取消、会话结束）；`choice` 缺省表示未作答即撤下。 */
+  | { type: "toolkit.approvalResolved"; approvalId: string; choice?: string };
+
+/** 外部授权收件箱的一张待批卡片（设计 harnessRemoteToolkitDesign §4）。只能在 Coda 桌面作答，外部客户端自己的确认不算数。 */
+export type HarnessToolkitApproval = {
+  approvalId: string;
+  /** 来源，如「Antigravity 会话 · <目录名>」「外部 Agent · <授权名称>」。 */
+  source: string;
+  title: string;
+  question: string;
+  options: string[];
+  /** 工具参数（超长时为截断后的文字）。 */
+  toolArgs: unknown;
+  createdAt: number;
+};
+
+/** `POST /api/harness/remote/toolkit/approvals/:approvalId`。 */
+export type HarnessToolkitApprovalReply = { choice: string };
+
+/** 远程工具包的工具子集（§5.2）；`vpsListSessions` 始终包含。 */
+export type HarnessToolkitSubset = "terminal" | "files" | "ports" | "git" | "sync";
+
+/** 对外 MCP 授权（不含令牌与摘要）。 */
+export type HarnessToolkitGrant = {
+  grantId: string;
+  kind: "acp" | "client";
+  name: string;
+  subsets: HarnessToolkitSubset[];
+  /** 主机范围；缺省为全部主机。 */
+  hosts?: string[];
+  /** 本机工程目录（上传、附加文件与下载落点的范围）。 */
+  localRoot: string;
+  createdAt: number;
+  lastUsedAt?: number;
+};
+
+/** `POST /api/harness/remote/toolkit/grants`。 */
+export type HarnessToolkitGrantCreate = {
+  name: string;
+  subsets: HarnessToolkitSubset[];
+  hosts?: string[] | null;
+  directory: string;
+  /** 主人已勾选剩余风险说明。 */
+  acceptRisk: boolean;
+};
+
+/** 签发结果：令牌只在这里出现一次。 */
+export type HarnessToolkitGrantIssued = {
+  grant: HarnessToolkitGrant;
+  token: string;
+  connection: {
+    /** 当前 `/mcp` 地址（端口随 Coda 重启变化）。 */
+    url?: string | null;
+    /** stdio 桥（经运行信息文件找当前端口，令牌从 `tokenEnv` 环境变量读）。 */
+    command?: string | null;
+    args: string[];
+    tokenEnv: string;
+  };
+};
 
 /** 路由错误码（`{ code, data, message }` 信封中的 `code` 字段）。 */
 export type HarnessRemoteErrorCode =
@@ -1190,4 +1253,7 @@ export type HarnessRemoteErrorCode =
   | "ARCHIVE_BLOCKED"
   | "ARCHIVE_BUSY"
   | "ARCHIVE_REMOTE_DIRTY"
-  | "ARCHIVE_TOO_LARGE";
+  | "ARCHIVE_TOO_LARGE"
+  | "OWNER_UNAVAILABLE"
+  | "APPROVAL_NOT_FOUND"
+  | "TOO_MANY_APPROVALS";

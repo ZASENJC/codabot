@@ -187,6 +187,19 @@ impl StreamRegistry {
         }
     }
 
+    /// 当前打开中的流数（外部授权收件箱据此判断有没有页面能接住卡片）。
+    pub fn count(&self) -> usize {
+        self.streams.read().len()
+    }
+
+    /// 只向一条流推送（新开的流补发待批卡片）；流不存在时忽略。
+    pub(crate) fn sendTo(&self, streamId: &str, event: &Event) {
+        let Some(line) = encodeLine(event) else { return };
+        let Some(shared) = self.streams.read().get(streamId).cloned() else { return };
+        shared.inner.lock().control.push_back(line);
+        shared.wake.notify_one();
+    }
+
     /// 该流是否订阅了同步事件（`sync` 事件由后续阶段使用）。
     pub fn wantsSync(&self, streamId: &str) -> bool {
         self.streams.read().get(streamId).is_some_and(|s| s.inner.lock().sync)

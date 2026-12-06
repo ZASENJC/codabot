@@ -411,6 +411,7 @@ pub fn parsePermissionRequest(requestId: String, params: &Value) -> Option<AcpPe
         args: tool.args,
         diffs: tool.diffs,
         options,
+        tainted: false,
     })
 }
 

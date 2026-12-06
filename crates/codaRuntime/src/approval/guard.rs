@@ -13,6 +13,12 @@ const taintSources: &[&str] = &[
     "vpsTerminalWait",
     "vpsAgentTranscript",
     "vpsExec",
+    // 远端文件名与内容、进程名与目录、Git 差异、同步面板明细（harnessRemoteToolkitDesign §2.2）。
+    "vpsFilesList",
+    "vpsFileRead",
+    "vpsPortsList",
+    "vpsGitReview",
+    "vpsSyncDetail",
 ];
 
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
@@ -34,9 +40,17 @@ const localSources: &[&str] = &[
     "assetOperator",
 ];
 
-/// 结果里只有含远端可控名字时才带污点的同步工具（结果详情 `untrusted` 为 true 时）：
-/// 待审 / 冲突里的远端文件名，或打开已有远端工作树时取自远端的分支名。
-const conditionalTaintSources: &[&str] = &["vpsSyncStatus", "vpsSyncHandoff", "vpsWorktreeOpen"];
+/// 结果里只有含远端可控名字时才带污点的工具（结果详情 `untrusted` 为 true 时）：
+/// 待审 / 冲突里的远端文件名、打开已有远端工作树时取自远端的分支名、下载下来的远端文件名，
+/// 以及提交历史与冲突处理结果里的远端分支名与路径。
+const conditionalTaintSources: &[&str] = &[
+    "vpsSyncStatus",
+    "vpsSyncHandoff",
+    "vpsWorktreeOpen",
+    "vpsFilesTransfer",
+    "vpsSyncControl",
+    "vpsSyncResolve",
+];
 
 pub(super) fn isTaintSource(name: &str) -> bool {
     taintSources.contains(&name)
