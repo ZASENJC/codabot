@@ -31,7 +31,7 @@
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0.3 修订定稿（H1a-1、H1a-2、H1b、H2a、H2b 与 H3 已合入 `dev`、入口暂藏于本机预览开关待实机验收，M6 独立 App 发布验收待用户同意），涵盖 `russh` + `ring` SSH 与单条多路复用事件流、`PtyHub` 唯一终端应答者、独立 `tmux` 确认式持久化、参照 Magpie 的原生 TUI 操控（不做无头委派）、人机同控（接管与立即收回）、文件拖进拖出与三级自动清理、零驱动工作树镜像（不做 OS 级挂盘；先单向镜像加显式推回、再实时双向单写者）与本地构建闭环、传输调优与前台优先、信任门、外传闸门与单向隔离红线及 H1a–H3 路线。
-- [Coda Bot 图形桌面远程适配与原生桌面操控立项规划（占位）](./remoteDesktopDesign.md)：RD0 计划占位，定义与 `harnessRemoteDesign.md` 互补的个人电脑图形桌面远程适配边界（MIT/AGPL 进程隔离、原生桌面 Computer-Use、复用 `apps/relay` 信令的 WebRTC 轻流媒体 + L3 帧流降级、Human-First 人机仲裁、后台常驻自愈与可插拔外部远控槽位）及 RD1–RD3 分期路线。
+- [Coda Bot 宿主机桌面远程控制立项设计（规划中）](./remoteDesktopDesign.md)：RD0.1 规划中，基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；授权安全、平台矩阵与 RD1–RD5 路线。
 
 ## 主目录、应用、Crate 与包说明
 

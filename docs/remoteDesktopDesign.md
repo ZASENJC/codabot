@@ -1,72 +1,432 @@
-# Coda Bot 图形桌面远程适配与原生桌面操控立项规划（占位）
+# Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态：**RD0 计划占位（Plan Draft）**，尚未进入运行时源码实施；本分支仅保留架构设计、模块开发空位与契约骨架，不改变任何现行运行行为。
-> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与内置工具规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，跨端接力与设备互联边界服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，远程 VPS 终端与 TUI 操控边界服从 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。
+> 状态（2026-12-06）：**RD0.1 规划中**（RD0 原草案经源码对照评审，并按维护者方向重写：主轴调整为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案，以性能、视频流与快捷键映射等周边功能为重点；决策 `RD-D1`～`RD-D14` 为草案、待拍板，尚未进入实施，本立项分支只含设计文档与占位骨架）。
+> 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
 
-## 1. 立项定位与既有能力分工
+## 1. 立项定位
 
-### 1.1 补齐 Personal Agent 的图形桌面一环
+### 1.1 目标
 
-Coda 生态已在 API、文件、对话、工作台、受控浏览器（`builtinTools::browser`）、跨端接力（`apps/relay` + `lanTls`）以及 Harness 远程 VPS 终端/TUI（`docs/harnessRemoteDesign.md`）层面形成闭环。面向个人常驻 Agent（**Coda Bot**）的跨端协同，仍缺少**个人电脑图形桌面层**的最后闭环：
+把现有跨端接力从「打开宿主机上的项目继续操作」推进到**完整远程控制宿主机桌面**：在任意一台登录同账号的设备上，像坐在宿主机前一样查看并操作它的整个图形桌面，包括任意软件、系统弹窗、登录验证与复杂 GUI。
 
-1. **人类跨端桌面接管**：人在异地通过手机、另一台电脑或线上 Web 使用接力时，需要能够查看并接管宿主机桌面上的任意图形软件、系统弹窗、登录验证或复杂 GUI 界面。
-2. **Agent 原生桌面操控（Computer Use）**：与 `browser` 同构，让 Coda Bot 在宿主机本机受控地查看屏幕/单窗口并执行用户态键鼠与快捷键操作，同时向远端对话卡片推送实时预览画面、允许主人随时抢占接管。
-3. **无窗后台常驻自愈**：补强桌面端脱离主窗口的后台守护与系统休眠唤醒后的 `RelayAgent` 快速自愈重连，保证个人电脑作为个人 Agent 宿主随时在线。
+体验对标成熟远控软件的日常使用：低延迟、文字清晰、键鼠与快捷键顺手、剪贴板与文件互通。但完全基于本仓库自有代码与现有账号接力体系，不依赖、不捆绑任何第三方远控软件。
 
-### 1.2 与 `harnessRemoteDesign.md` 的明确边界
+### 1.2 端与角色
 
-| 维度 | `docs/harnessRemoteDesign.md`（已推进至 H1b / H2a） | 本规划 `docs/remoteDesktopDesign.md`（RD0 占位） |
+| 角色 | 平台 | 说明 |
 | --- | --- | --- |
-| **目标对象** | 远程 Linux VPS 的 SSH 终端、原生 CLI/TUI、远端文件栏与本地工作树镜像 | 用户个人电脑（Windows / macOS / Linux）的图形桌面、原生桌面应用与跨端桌面接管 |
-| **承载形态** | 仅桌面端（Coda Harness 模块与独立 App），不进 Web 与移动端 | Coda Bot 核心远程适配，覆盖桌面、Android 与线上 Web 接力入口 |
-| **复用关系** | 已建立单条多路复用事件流、人机同控（借用/接管/收回）、回合污点护栏（`approval/guard.rs`）与本机端口转发 | **不重复造终端与端口转发**；图形桌面操控直接复用同一套人机控制权模型与回合安全护栏范式 |
+| **被控端（宿主机）** | 桌面版 Coda Bot：Windows x64、macOS arm64 首发；Linux x64（先 X11 后 Wayland）后续 | 采集、编码、输入注入都在宿主机本机完成 |
+| **查看端（控制端）** | 桌面版 Coda Bot（三平台）、Android App、iOS 轻客户端、线上 Web 浏览器接力 | 解码与渲染用各端 WebView / 浏览器内置的 WebRTC，不另写解码器 |
+
+Android 与 iOS **只做查看端**：Android 宿主固定为 `Platform::Phone` + `chatOnly`，不执行工具；移动系统也不允许常规应用被全局远控（采集需 MediaProjection 逐次授权，注入需无障碍服务且受商店政策限制）。
+
+### 1.3 与现有能力的关系
+
+| 现有能力 | 本立项如何使用 |
+| --- | --- |
+| 账号接力 `apps/relay`（Cloudflare Worker，每账号一个 `RelayAccount` Durable Object；只有桌面持有 WebSocket，其余端是经转发的 HTTP 客户端） | 只承载**会话控制与 WebRTC 信令**：作为宿主机上的普通 `/api/remoteDesktop/*` 路由经现有请求转发。**不改中继协议，不承载视频流** |
+| 内网直连（`transport: "lan"`，默认端口 `43124`，`lanTls` 证书固定） | 同一内网时信令走内网直连；媒体走 WebRTC 局域网候选 |
+| 浏览器画面推流（`crates/codaRuntime/src/executors/browser/session.rs` 与 `/api/browser/stream`） | 借鉴其「按订阅启停、只保留最新帧、NDJSON 事件流」的模式，用于会话事件流；不用它的 JPEG 通道传主视频流 |
+| `crates/codaCore/src/desktopAccount/relayAgent.rs`（2→15 s 退避、25 s ping / 65 s pong 超时、`loopWake`） | RD1 补无窗常驻、开机自启，以及睡眠唤醒和网络变化时即刻重连 |
+| `crates/codaCore/src/credentials.rs`（系统钥匙串） | 保存自建服务器的 TURN 共享密钥，明文不出 Rust |
+| `crates/codaRuntime/src/routes/guard.rs`（`relayLocalOnly` / `pairedLocalOnly`） | 登记远控路由的来源边界（§7） |
+| `crates/codaRuntime/src/docExtract.rs` 隐藏参数工作进程 + `crates/codaCore/src/supervisor/processGroup.rs` | 媒体工作进程沿用同一套启动与回收方式 |
+| Harness 人机同控（`crates/codaHarness/src/remote/terminal.rs` 的控制权持有者与租约） | RD5 做 Agent 桌面操控时照搬其控制权模式 |
+
+### 1.4 不做
+
+- **自研内核或虚拟驱动**：键鼠驱动、虚拟显示器、虚拟声卡、隐私黑屏都需要驱动签名，还要与杀软对抗。
+- **首版不穿透**：Windows UAC 安全桌面、锁屏与登录界面。这些需要 SYSTEM 服务，列入 RD5 的可选「服务模式」。
+- **游戏串流级规格**：120/144 fps、HDR、手柄映射。
+- **集成或唤起第三方远控软件**：原草案的 RustDesk / UU远程槽位降为 §11 待决，不进路线。
+- **其他**：移动端作被控端；多人同时控制（首版只有一个控制者）。
 
 ---
 
-## 2. 关键架构决策（RD0 草案）
+## 2. 关键决策（RD0.1 草案）
 
-| 编号 | 议题 | 规划方向 |
+| 编号 | 议题 | 决定（草案，待拍板） |
 | --- | --- | --- |
-| `RD-D1` | **许可与外部项目红线** | 严守本仓库 **MIT** 许可与 `AGENTS.md`「外部项目只作参考」：绝不引入或静态/动态链接 AGPL-3.0（如 RustDesk 客户端/服务端）或 GPLv3（如 Sunshine）源码；不逆向、不二次分发闭源商业远控软件（如 UU远程）。客户端新增依赖严格限定 MIT / Apache-2.0 / BSD。 |
-| `RD-D2` | **分层融合总体架构** | 采用「**原生 MIT Rust 桌面操控 + 复用 `apps/relay` 信令的 WebRTC 轻流媒体（失败自动降级 L3 HTTP 帧流）+ 可插拔外部远控槽位**」的分层路线，兼顾全端（含线上 Web）内嵌体验、Agent 操控精度与重度远控兜底。 |
-| `RD-D3` | **Agent 执行位置优先本机** | 跨端接力下 Agent 与工具均在宿主机本机 `codaRuntime` 内执行。喂给多模态模型的桌面视觉输入直接取自宿主机本地无损/高质量抓帧与精确逻辑坐标，不绕道外部远控视频编码流。 |
-| `RD-D4` | **画质策略（面向 Agent 与办公）** | 不同于游戏串流的 144fps 帧率优先策略：桌面轻预览流默认**静止 0fps 零带宽（变化驱动）+ 文字锐度优先**，并按当前链路（`lan` 内网直连 vs `relay` 云端中继）自动分级降码率；无订阅者时停止推流（沿用 `executors/browser/session.rs` 模型）。 |
-| `RD-D5` | **捕获粒度与防御探测** | 捕获源拆分为全屏与**单窗口捕获**（优先保护主机隐私）；抓屏与硬件编解码能力探测放入独立短生命周期子进程并按硬件指纹缓存，避免显卡驱动异常拖垮主宿主。 |
-| `RD-D6` | **输入注入与 Human-First 仲裁** | 仅采用用户态跨平台标准输入 API（Windows `SendInput`、macOS `CGEvent`、Linux X11 / Wayland Portal），**不自研内核键鼠/声卡/手柄/虚拟显示器驱动**（规避 EV/WHQL 签名与杀软对抗）。建立 Human-First 控制权仲裁：主人在本机或远端动鼠标/按键即刻抢占暂停 Agent 桌面执行。 |
-| `RD-D7` | **可插拔外部远控槽位** | 遇到 Windows UAC/锁屏穿透或 60fps 重度图形交互时，经进程外桥接一键切换专业外部远控：<br>① **RustDesk（深度适配）**：进程外探测安装与服务、`--get-id` 读取本机 ID、随 `apps/relay` 同步非敏感元数据（ID 与自建中继地址，严禁传密码）、桌面 `rustdesk://`/`--connect` 与 Android Intent 一键直连；<br>② **UU远程等商业客户端（快捷兼容）**：仅做合规的本机/移动端安装探测与一键唤起主界面，不触碰私有协议。 |
-| `RD-D8` | **信令复用与能力协商** | WebRTC 信令复用于现有 `apps/relay` 的 `RelayAccount` Durable Object（扩展可选信令帧）与动态 ICE 服务器下发（零硬编码）；建连前支持轻量 UDP 预审与 `FeatureFlag` 版本能力交集协商，WebRTC 建连失败自动回退现有 `apps/relay` L3 帧流通道。 |
-| `RD-D9` | **凭据与权限审查** | 一切自建中继 Key、TURN 凭证与可选外部远控凭据一律由 `codaCore` 系统钥匙串 / Android Keystore 保管，**凭据不出 Rust**，中继与设置快照绝不落明文密码。新增原生工具统一走 `packages/bot` `reviewToolCall()` 分级审查（桌面键鼠归高风险，非主人与无人值守定时任务默认拒绝）、`TurnApproval` 授权卡与 `ToolCatalog` / MCP 统一注册。 |
-| `RD-D10` | **后台常驻韧性** | 强化 `codaCore::supervisor` 与 `desktopAccount::RelayAgent` 的托盘无窗常驻、系统登录自启（LaunchAgent / 任务计划 / systemd user）及休眠唤醒快速重连心跳。 |
+| `RD-D1` | **许可与外部项目** | 本仓库 MIT。新增依赖只用 MIT / Apache-2.0 / BSD / ISC / Zlib，禁止引入或链接 GPL / AGPL 组件：x264、x265、GPL 构建的 FFmpeg、RustDesk、Sunshine 等。外部远控项目只参考公开协议与产品形态，不搬运代码。用户自建服务器上跑的 TURN 软件（如 coturn）属于用户自行部署的外部服务，不入库、不链接。 |
+| `RD-D2` | **总体分层** | 分三层：<br>① **控制面** `codaRuntime::remoteDesktop`：会话、授权、信令、设置、审计；<br>② **媒体面**（独立工作进程）：采集、编码、WebRTC、输入注入、剪贴板、文件；<br>③ **查看端**：Vue 查看器 + 浏览器原生 WebRTC 解码。 |
+| `RD-D3` | **传输协议** | 采用 WebRTC。查看端用 WebView / 浏览器内置实现，硬解、抖动缓冲、NAT 穿透、DTLS-SRTP 都是现成的。宿主机用 Rust sans-IO 实现 `str0m`（候选）。视频走 RTP，输入、光标、剪贴板与文件走 DataChannel。 |
+| `RD-D4` | **两种服务器方案** | 视频流只走两条路：<br>① **方案 A 本地直连**：局域网 + 公网 STUN 打洞，不经任何中转；<br>② **方案 B 自建服务器中转**：用户 VPS 上的标准 TURN。<br>官方 Cloudflare 中继只做信令，不承载视频，见 §4。 |
+| `RD-D5` | **信令** | 复用现有接力的请求转发。查看端 `POST /api/remoteDesktop/sessions` 提交 SDP offer，宿主机返回 answer；ICE 候选与会话事件走流式响应（同 `/api/browser/stream` 的 NDJSON 模式）。`apps/relay` 零改动。 |
+| `RD-D6` | **视频编码** | 优先硬件 H.264（全端可解）；查看端也支持时可协商 HEVC / AV1；没有可用硬编时用软件 VP9（libvpx 屏幕内容模式）兜底。统一采用低延迟参数，见 §5.4。 |
+| `RD-D7` | **屏幕内容优化** | 变化驱动（静止 0 fps）、静止补清晰、光标分离本地绘制、按查看端视口编码与局部放大流、帧率随内容与带宽自适应，见 §5.5。 |
+| `RD-D8` | **输入与快捷键** | 默认物理按键（扫描码）模式，可切文本模式（输入法上屏）。另有跨系统修饰键映射方案、桌面查看端系统组合键捕获、快捷键面板与自定义组合键/宏，以及移动端触控板模式与额外按键行，见 §6。 |
+| `RD-D9` | **授权与安全** | 远控总开关默认关闭；只有同账号接力设备能发起，本地配对设备默认拒绝。每次连接都要宿主机确认，「信任设备」与「无人值守」需在本机显式开启。宿主机常驻提示条，可一键断开。媒体用 DTLS-SRTP 端到端加密，中转服务器只见密文。见 §7。 |
+| `RD-D10` | **进程隔离与资源** | 媒体面放在宿主可执行文件的隐藏参数工作进程里（沿用 `--coda-doc-extract-worker` 模式，由进程组 / Job 托管），无会话时不运行。显卡驱动或编码器崩溃只断开会话，不拖垮宿主。编码能力探测在短生命周期子进程里做，结果按「显卡 + 驱动版本」指纹缓存。 |
+| `RD-D11` | **后台常驻** | 支持无窗（仅托盘）启动、三平台开机自启（macOS LaunchAgent、Windows 任务计划或 Run 键、Linux XDG autostart）。睡眠唤醒与网络变化时即刻触发 `RelayAgent` 重连。远控会话期间阻止宿主机休眠与息屏。 |
+| `RD-D12` | **平台优先级** | 被控端 Windows / macOS 首发；Linux 先 X11 后 Wayland（受 portal 授权弹窗与输入限制，见 §8）。 |
+| `RD-D13` | **可观测** | 查看端提供统计浮层：路径、RTT、丢包、码率、帧率、编解码耗时、延迟估算。宿主机只记会话审计（谁、何时、从哪台设备、走哪条路径、时长），不记录画面与键入内容。 |
+| `RD-D14` | **Agent 复用（后期）** | RD5 让 Coda Bot `desktop` 内置工具复用同一采集与注入管线，约束如下：<br>• 工具声明 `requireConfirmation`，非主人与定时任务自动拒绝；<br>• 截图登记为回合污点源；<br>• 不进对外 `/mcp`；<br>• 人类物理输入即刻抢占（需系统级输入钩子）；<br>• 人类远控会话进行中时，Agent 桌面操作一律暂停。 |
 
 ---
 
-## 3. 预留开发空位清单（本次占位范围）
+## 3. 总体架构
 
-为便于后续按阶段增量落地且保持主干编译零负担，本占位分支预留以下模块与文档空位（**不向 `ToolCatalog` 注册未实现工具、不新增前端假界面或占位文案、不修改现有路由与中继转发行为**）：
+### 3.1 组件与数据流
 
-| 层级 | 预留位置 | 当前内容（占位期） | 后续阶段落点 |
+```mermaid
+flowchart LR
+  subgraph viewer["查看端：桌面 / Android / iOS / 浏览器"]
+    V["远控查看器（Vue）<br/>RTCPeerConnection + video"]
+  end
+  subgraph cf["官方接力 apps/relay"]
+    R["RelayAccount DO<br/>请求转发，协议不改"]
+  end
+  subgraph host["宿主机 Coda Bot"]
+    C["codaRuntime::remoteDesktop<br/>会话 / 授权 / 信令 / 设置"]
+    W["媒体工作进程<br/>采集 → 编码 → WebRTC<br/>输入注入 / 剪贴板 / 文件"]
+    C <-->|"本机管道"| W
+  end
+  T[("方案 B：自建 TURN<br/>用户 VPS")]
+  V -->|"信令：云端接力"| R
+  R --> C
+  V -->|"信令：内网直连"| C
+  V <-.->|"方案 A：WebRTC 直连（局域网 / 打洞）"| W
+  V <-.->|"方案 B：中转（只见密文）"| T
+  T <-.-> W
+```
+
+### 3.2 会话建立流程
+
+1. **查询状态**：查看端在设备列表（`relayDialog.vue` / 设置「设备互联」）里对在线宿主机点「远程控制」，先 `GET /api/remoteDesktop/status`。返回内容：宿主机开关状态、能力（编码器、显示器列表、平台限制）、选路策略，以及本次可用的 ICE 服务器（STUN 地址与自建 TURN 的会话级短期凭据）。
+2. **提交 offer**：查看端创建 `RTCPeerConnection`，添加只收不发的视频 transceiver 与数据通道（§6.1），再 `POST /api/remoteDesktop/sessions`，提交 offer、查看端视口尺寸与 DPR、请求的模式（仅查看 / 控制）。
+3. **宿主机应答**：宿主机按 §7 校验来源。设备未被信任时，在宿主机弹出本机确认（允许 / 拒绝 / 信任此设备）。通过后启动或复用媒体工作进程，由工作进程生成 answer，路由返回 answer 与会话 ID。
+4. **建立连接**：ICE 按「局域网 → STUN 直连 → 自建 TURN」的优先级连通，DTLS 握手完成后开始推流。会话事件（选路结果、宿主机断开、显示器变化、权限缺失）经 `GET /api/remoteDesktop/sessions/{id}/events` 流式下发。
+5. **断线恢复**：网络切换或连通失败时，由查看端发起 ICE restart（重新提交 offer）；超时仍无法恢复就结束会话，并提示原因与排查建议。
+6. **会话结束**：任一方断开、宿主机一键断开、空闲超时或令牌失效，都会结束会话。工作进程先释放该会话按下的全部键与鼠标按钮，再停止采集；没有会话时工作进程退出。
+
+### 3.3 目录与落点（规划）
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 控制面 | `crates/codaRuntime/src/remoteDesktop/` + `crates/codaRuntime/src/routes/remoteDesktop.rs` | 会话管理、授权与确认、信令转交、设置、审计；`/api/remoteDesktop/*` 路由 |
+| 媒体面 | 新 crate `crates/codaRemoteDesktop`（包名 `coda-remote-desktop`），由 `coda-desktop` 以隐藏参数 `--coda-remote-desktop-worker` 启动 | 重依赖（WebRTC、各平台采集与编码 API）只进这个 crate，不拖慢 `codaRuntime` 的编译；内部按平台 `cfg` 拆出 `capture/`、`encode/`、`input/`、`clipboard/` |
+| 常驻 | `apps/desktop/shell/src/window.rs`（托盘、无窗启动、开机自启）、`relayAgent.rs`（唤醒与网络变化重连） | 宿主机随时在线 |
+| 查看端 | `apps/desktop/web/src/components/remoteDesktop/`：查看器、工具栏、快捷键面板、统计浮层 | 桌面端以独立窗口打开，便于全屏与捕获系统键；Web 与移动端整页打开 |
+| 设置 | 设置「设备互联」（`settings/panels/deviceLink.vue`）新增「远程控制」分区，内容多时拆成独立面板 | 总开关、确认策略、信任设备、选路策略、自建服务器、画质与键位方案、会话审计 |
+| 中继 | `apps/relay` | 不改动 |
+
+---
+
+## 4. 服务器方案：本地直连与自建服务器
+
+### 4.1 方案 A：本地直连（默认，不经中转）
+
+- **局域网**：宿主机公布真实局域网地址候选。查看端浏览器出于隐私，会把自己的本地地址混淆成 mDNS `.local` 候选，宿主机不必解析：查看端会主动探测宿主机候选，宿主机从入站的连通性检查里学到对端反射候选，就能连通。
+- **跨网打洞**：双方经 STUN 取得公网映射地址后直接用 UDP 连通。STUN 只交换地址，不经手画面。STUN 服务器可以用自建服务器（方案 B 的 TURN 同时提供 STUN），也可以用公共 STUN（默认值见 §11 待决）。
+- **固定端口（可选）**：宿主机可以绑定固定 UDP 端口，方便用户在路由器上做端口映射，不用打洞就能直达；没配置时用随机端口。
+- **适用范围**：同一内网、家宽之间、多数手机网络。对称 NAT、公司防火墙或封 UDP 的网络可能打不通，这时需要方案 B。
+
+### 4.2 方案 B：自建服务器中转
+
+- **形态**：用户在自己的 VPS 上运行标准 TURN 服务（RFC 8656；UDP 3478 为主，TCP / TLS 443 兜底穿透严格防火墙）。仓库在 RD2 提供部署说明与 Compose 模板，模板只引用上游镜像，不打包第三方二进制。只依赖标准协议，任何兼容实现都能用。
+- **配置**：在宿主机「设置 → 设备互联 → 远程控制 → 自建服务器」填写 TURN 地址与共享密钥：
+  - 共享密钥存系统钥匙串（`codaCore::credentials`），设置文件只存地址与凭据句柄。
+  - 这项设置只能在宿主机本机修改（§7 路由守卫）。
+  - 提供「连通性测试」：实际分配一次中继地址，回报 RTT 与可用的传输方式（UDP / TCP / TLS）。
+- **凭据**：宿主机按 TURN REST 约定（共享密钥 + HMAC，coturn 的 `use-auth-secret` 模式）为每个会话签发短期用户名和密码，随 ICE 服务器一起下发给查看端，过期即失效。共享密钥本身永远不离开宿主机。
+- **隐私**：TURN 只转发 DTLS-SRTP 密文，看不到画面和键入内容。
+- **流量与成本**：中转流量计入 VPS 流量。办公场景 1080p 大约 2–6 Mbps（静止时接近 0），视频或动画 8–15 Mbps，相当于每小时 1–7 GB。统计浮层与会话审计会显示本次中转流量。
+- **适用范围**：方案 A 打不通的网络；或者用户希望隐藏双方公网 IP（「仅中转」策略）。
+
+### 4.3 选路策略
+
+| 策略 | 行为 |
+| --- | --- |
+| **自动**（默认） | 同时收集局域网、STUN、TURN 候选，ICE 按「局域网 > 直连 > 自建中转」的优先级选路；直连失败时自动落到中转 |
+| **仅直连** | 不使用中转；没配置自建服务器时等同于此项 |
+| **仅中转** | 只用自建 TURN，用于隐藏双方 IP 或穿透严格网络 |
+
+- **网络切换**：会话中网络变化（Wi-Fi ↔ 蜂窝、换网）时由查看端发起 ICE restart，目标是 3 秒内恢复画面。统计浮层实时显示当前路径：局域网 / 直连 / 自建中转。
+- **官方中继不承载视频**：Cloudflare Durable Object 是单账号单实例、按请求计费，而且不是端到端加密（DO 内存里能看到明文），不适合跑视频。两种方案都失败时，会话直接报错，并给出排查建议（配置自建服务器、检查 UDP 是否被封）。是否保留低帧率应急画面见 §11。
+
+---
+
+## 5. 视频流与性能
+
+### 5.1 目标（RD1 实测后校准）
+
+| 指标 | 局域网 | 跨网（直连或中转） |
+| --- | --- | --- |
+| 端到端延迟（采集到显示，P50） | ≤ 40 ms（1080p60） | ≤ RTT + 60 ms |
+| 静止桌面 | 0 fps，只有保活流量（数 kbps） | 同左 |
+| 文字清晰度 | 停止变化后 300 ms 内补到接近无损 | 停止变化后 500 ms 内补清晰 |
+| 宿主机开销（硬编 1080p60） | 工作进程 CPU ≤ 单核 15%，内存 ≤ 200 MB | 同左 |
+| 抗丢包 | — | 5% 随机丢包不花屏、不卡死 |
+| 网络切换恢复 | — | ≤ 3 s |
+
+### 5.2 延迟预算（局域网 1080p60）
+
+| 环节 | 目标耗时 |
+| --- | --- |
+| 采集（GPU 纹理，无 CPU 回读） | ≤ 3 ms |
+| 色彩转换 + 硬件编码 | ≤ 6 ms |
+| 打包与节奏发送 | ≤ 1 ms |
+| 网络 | 1–5 ms |
+| 查看端抖动缓冲（压到最小） | ≤ 10 ms |
+| 硬件解码 | ≤ 5 ms |
+| 合成上屏 | ≤ 1 帧（16.7 ms） |
+
+上屏的一帧是主要的不可压缩项。光标分离（§5.5）让鼠标手感不受它影响。
+
+### 5.3 采集（按平台）
+
+| 平台 | 全屏 | 单窗口 | 变化信息 | 光标 |
+| --- | --- | --- | --- | --- |
+| Windows | DXGI Desktop Duplication（输出 GPU 纹理，只在画面变化时出帧）；混合显卡笔记本上不可用时回退 Windows.Graphics.Capture | Windows.Graphics.Capture（Windows 11 可去掉黄色边框） | 脏矩形 + 移动矩形 | 形状与位置单独获取，不合成进画面 |
+| macOS | ScreenCaptureKit `SCStream`（macOS 12.3+） | 同上，按窗口过滤 | 帧状态（idle / complete）+ 脏矩形 | 关闭画面内光标，形状获取方式待实测；不可行时回退为合成进画面 |
+| Linux X11 | XShm + XDamage | XComposite | XDamage 区域 | XFixes |
+| Linux Wayland | xdg-desktop-portal ScreenCast + PipeWire（DMA-BUF） | 在 portal 里选择窗口 | PipeWire damage | portal 光标元数据模式 |
+
+### 5.4 编码
+
+- **零拷贝优先**：GPU 纹理直接进硬件编码器，色彩转换（BGRA → NV12）在 GPU 上完成，任何环节不支持时回退 CPU 路径。
+  - Windows：D3D11 视频处理器 + Media Foundation 硬件 H.264 编码器；NVENC / AMF / QSV 都经 MFT 统一接入，后续可按需直连厂商 SDK。
+  - macOS：IOSurface → VideoToolbox，开启低延迟码控。
+  - Linux：DMA-BUF → VA-API。
+- **编码器协商**：建连时取宿主机编码能力（来自 `RD-D10` 的探测缓存）与查看端 `RTCRtpReceiver.getCapabilities()` 的交集，优先级如下：
+  1. 硬件 H.264（默认）；
+  2. HEVC / AV1（双方都有硬件支持时）；
+  3. 软件 VP9（libvpx，屏幕内容模式、实时速度档）兜底。
+- **低延迟参数**：
+  - 无 B 帧、无前瞻；
+  - 单帧 VBV，控制码率尖峰；
+  - 关闭周期 IDR，改用帧内刷新（intra refresh）把关键帧开销分摊到多帧；
+  - 查看端的关键帧请求（PLI）限流；
+  - 编码器支持时启用长期参考帧：丢包后参考已确认的帧恢复，避免整帧关键帧造成的尖峰。
+
+### 5.5 屏幕内容特化（核心优化）
+
+1. **变化驱动**：采集层只在画面有变化时出帧，无变化就不编码、不发送，静止桌面的带宽接近 0。
+2. **静止补清晰**：画面运动时允许较粗的量化以保住帧率；运动停止约 150–300 ms 后，补发一帧低量化的高质量刷新帧，让文字恢复锐利。这样滚动流畅和静止清晰可以兼得。
+3. **光标分离**：光标形状（位图 + 热点，按哈希缓存，只传一次）与位置经数据通道发送，由查看端本地绘制。控制时查看端光标即时跟手，不受视频延迟影响，宿主机再回传实际位置做校正。
+4. **按视口编码**：查看端上报窗口的实际像素尺寸与 DPR，宿主机在 GPU 上缩放后再编码，不会向手机推 4K。查看端窗口大小改变时平滑切换分辨率。
+5. **局部放大流**：查看端（尤其是手机）捏合放大时上报可见区域，宿主机只裁切并编码这块区域。放大后仍是 1:1 原生清晰，而不是把整屏画面放大得模糊。
+6. **帧率自适应**：按内容变化率与带宽在 5–60 fps 之间调节；滚动、拖动、播放视频时临时提帧，静止后回落。
+7. **多显示器**：首版用单路视频流切换显示器，切换时立即发关键帧；之后再评估多路并行。
+
+### 5.6 拥塞控制与抗丢包
+
+- **带宽估计**：用传输层带宽估计（TWCC 反馈 + 延迟梯度）驱动编码器，按「码率 → 帧率 → 分辨率」的顺序降级，恢复时反向。
+- **丢包恢复**：低 RTT 链路（局域网、近距离直连）以 NACK 重传为主；高丢包链路启用 FEC。关键帧请求限流，避免丢包时出现关键帧风暴。
+- **发送节奏**：发送侧做包节奏控制（pacing），避免一帧的数据突发塞满 Wi-Fi 队列。
+
+### 5.7 查看端播放
+
+- **解码与缓冲**：用 `<video>` 播放 WebRTC 轨道，走硬件解码。Chromium 系（WebView2、Android WebView、Chrome / Edge）设置 `RTCRtpReceiver.jitterBufferTarget`，把抖动缓冲压到最小；Safari / WKWebView 按默认策略实测。
+- **统计**：用 `requestVideoFrameCallback` 统计实际上屏帧率与延迟，交给统计浮层。
+- **窗口**：桌面查看端以独立窗口打开，支持全屏、窗口自适应与 1:1 原始像素模式。
+- **Linux 查看端风险**：Tauri 在 Linux 上用 WebKitGTK，各发行版构建的 WebRTC 支持不一，需在 RD1 实测。不可用时回退为「在系统浏览器中打开」，走现有的浏览器接力入口。
+
+### 5.8 音频（RD4，默认关闭）
+
+- **采集**：Windows WASAPI loopback、macOS ScreenCaptureKit 音频（macOS 13+）、Linux PipeWire monitor。
+- **编码**：Opus（libopus，10 ms 帧）。
+- **同步**：音视频不强制同步，视频以低延迟优先。
+
+### 5.9 资源与韧性
+
+- **按需运行**：没有会话时工作进程不运行；会话结束立即释放 GPU 编码器与采集句柄。
+- **崩溃隔离**：工作进程崩溃时会话报错，宿主机与接力不受影响，查看端可一键重连。同一编码器连续失败时，自动降到下一档编码器，并记入能力缓存。
+- **防休眠**：会话期间阻止宿主机休眠与息屏（Windows `SetThreadExecutionState`、macOS IOPMAssertion、Linux systemd-inhibit）。
+
+---
+
+## 6. 输入、快捷键映射与周边功能
+
+### 6.1 数据通道
+
+| 通道 | 可靠性 | 内容 |
+| --- | --- | --- |
+| `input` | 可靠、有序 | 按键、鼠标按键、滚轮、文本 |
+| `pointer` | 不可靠、不重传，只取最新 | 鼠标移动 |
+| `cursor` | 可靠、有序 | 光标形状与位置 |
+| `control` | 可靠、有序 | 视口、显示器切换、画质、关键帧请求、统计 |
+| `clipboard` | 可靠、有序 | 剪贴板内容 |
+| `file` | 可靠、有序，带背压 | 文件分块传输 |
+
+### 6.2 键盘
+
+- **物理按键模式（默认）**：传 `KeyboardEvent.code`（对应 USB HID 用法码），宿主机转换成平台扫描码注入（`SendInput` 扫描码、`CGEvent` 虚拟键码、X11 keycode 或 portal）。这种方式与两端键盘布局无关，游戏和快捷键都可靠。
+- **文本模式**：传输入法上屏后的文字，宿主机按 Unicode 注入。手机软键盘默认用文本模式，桌面可一键切换。适用于两端布局不同，或想在宿主机输入中文而不切换宿主机输入法的场景。
+- **长按与防卡键**：注入的按下事件不会自动重复，长按重复由查看端按本机节奏补发。查看端失焦、断开或切换会话时，宿主机释放该会话按下的全部键与鼠标按钮。
+
+### 6.3 修饰键与跨系统映射
+
+- **内置方案**：「原样」「Mac 控 Windows」（⌘ → Ctrl，⌥ → Alt）「Windows 控 Mac」（Ctrl → ⌘，Alt → ⌥）。建连时按两端系统自动推荐，可按目标设备保存。
+- **自定义映射表**：任意键可映射为另一个键或组合键，例如把查看端的 CapsLock 映射为 Ctrl。
+
+### 6.4 系统组合键捕获
+
+| 查看端 | 捕获方式 | 可捕获 | 无法捕获 |
 | --- | --- | --- | --- |
-| **立项文档与索引** | `docs/remoteDesktopDesign.md`、`docs/docMap.md`、`docs/readme.md` | 架构规划、决策草案与导航登记 | 随 RD1–RD3 实施同步更新为现行规范 |
-| **Rust 后端契约与模块空位** | `crates/codaRuntime/src/remoteDesktop/{mod.rs,readme.md}`、`crates/codaRuntime/src/lib.rs` | `RemoteDesktopProviderKind`、`RemoteDesktopFeatureFlags`、`RemoteDesktopMetadata`、`ControlOwner` 等纯数据契约与边界说明 | RD1 接入外部远控桥接探测与状态；RD2 接入 `executors/desktop/` 与 `builtinTools/desktop.rs`；RD3 接入 WebRTC 轻流媒体 |
-| **中继扩展位说明** | `apps/relay/readme.md`、`apps/relay/src/relayAccount.ts` | 在 `DeviceRecord` 与文档中标注可选非敏感 `remoteDesktop` 元数据及 WebRTC 信令帧预留槽位（零运行逻辑改动） | RD1 开放 `remoteDesktop` 非敏感元数据校验；RD3 开放 `rtcOffer`/`rtcAnswer`/`rtcIce` 信令帧 |
-| **前端内置工具卡片空位** | `apps/desktop/web/src/components/builtinTools/remoteDesktop/readme.md` | 标注懒加载对话卡片与配置面板目录归属（遵守 `AGENTS.md` 不写占位 UI） | RD1 落地「请求远程接管」卡片与 `deviceLink.vue` 外部远控槽位；RD2/RD3 落地实时画面预览与接管交互 |
+| Windows 桌面 | 远控窗口聚焦且开启「捕获系统快捷键」时，用低级键盘钩子 | Win、Alt+Tab、Alt+Esc、Ctrl+Esc 等 | Ctrl+Alt+Del、Win+L（系统保留） |
+| macOS 桌面 | CGEventTap（需在查看端本机授予辅助功能权限） | ⌘Tab、⌘Space、⌃ + 方向键等 | 系统保留的安全组合键 |
+| Linux 桌面 | X11 键盘抓取；Wayland 依赖桌面环境的快捷键抑制协议 | 视桌面环境而定 | — |
+| 浏览器 | Keyboard Lock API（Chromium 系，全屏时） | Esc 以外的多数组合键 | Safari / Firefox 不支持 |
+| 移动端 | 不涉及，改用 §6.5 快捷键面板 | — | — |
+
+无法捕获的组合键由快捷键面板上的按钮代发。
+
+### 6.5 快捷键面板与宏
+
+- **工具栏**：常驻、可收起。内置按钮：
+  - Ctrl+Alt+Del 的替代：首版映射为任务管理器（Ctrl+Shift+Esc），真正的安全注意序列（SAS）需要 RD5 服务模式；
+  - Win / ⌘、Alt+Tab、显示桌面、截图、锁定宿主机；
+  - 切换显示器、切换仅查看 / 控制、调整画质、断开。
+- **自定义按钮**：组合键，或带延时的按键序列（宏），按目标设备保存，可以绑定一个查看端本地快捷键来触发。
+- **本地保留快捷键**：呼出工具栏、退出全屏这些快捷键留在查看端，不会发往宿主机，可自定义。
+
+### 6.6 鼠标与触控
+
+- **绝对坐标**：按显示器归一化到 0–65535，宿主机再按各显示器的 DPI 与排列方式映射，兼容多屏和不同缩放比例。
+- **相对模式**（Pointer Lock）：用于 3D 软件、游戏，或需要无限拖动的软件。
+- **高精度滚轮**：传像素级增量，宿主机按平台换算（Windows 按 `WHEEL_DELTA` 的分数步进，macOS 连续滚动）。
+- **移动端两种模式**：
+  - 触控板模式（默认）：手指移动光标，适合精确点选；
+  - 直接点按模式：点哪按哪。
+- **移动端手势**：单指点按 = 左键，双指点按 = 右键，长按 = 拖拽，双指滑动 = 滚动，捏合 = 局部放大（§5.5），三指 = 呼出工具栏。
+- **移动端额外按键行**：Esc、Tab、Ctrl、Alt、⌘ / Win、Shift、方向键、F1–F12，修饰键可锁定。
+
+### 6.7 剪贴板
+
+- **同步范围**：文本、富文本与图片双向同步。默认开启，可按设备关闭，或改为「仅手动同步」。
+- **限制**：单次大小上限可配置；复制的文件走文件传输。
+- **执行位置**：宿主机侧的剪贴板读写在媒体工作进程里完成。
+
+### 6.8 文件传输
+
+- **上传**：在桌面查看端把文件拖进远控窗口，就上传到宿主机，默认放在宿主机的「下载」目录，可以改。
+- **下载**：在文件面板里浏览宿主机目录，下载到查看端。
+- **通道**：走 `file` 数据通道，与画面同路径，直连时满速，支持断点续传。传输期间画面优先，靠背压避免挤占画面带宽。
+
+### 6.9 会话控制与宿主机侧体验
+
+- **模式**：仅查看 / 控制，可随时切换；宿主机主人可以临时阻止远程输入。
+- **提示与断开**：宿主机常驻「正在被远程控制（设备名 · 路径）」提示条，托盘图标随之变化，可一键断开，也可设置全局断开快捷键。
+- **断开后锁定**：可选「断开后自动锁定宿主机」。
+- **空闲超时**：无操作时自动断开，默认 30 分钟，可配置。
+- **单会话**：首版只允许一个会话。另一台设备请求连接时，由主人确认是否接管，交互与现有「单端占用」一致。
+
+### 6.10 画质预设与统计
+
+- **预设**：清晰优先（文字 / 办公）、均衡、流畅优先（视频 / 动画）。
+- **自定义**：分辨率、帧率上限、码率上限、编码器，按目标设备保存。
+- **统计浮层**：可一键开关。
 
 ---
 
-## 4. 分期实施路线（待后续评审启动）
+## 7. 授权、安全与隐私
 
-| 阶段 | 目标范围 | 关键验收边界 |
+| 项 | 规则 |
+| --- | --- |
+| **谁能连** | 只有同账号接力设备，经云端中继或内网直连，已核验 SSO 身份。本地配对设备没有核验账号，一律拒绝 |
+| **总开关** | 宿主机「远程控制」默认关闭，只能在宿主机本机开启 |
+| **连接确认** | 默认每次连接都在宿主机弹窗确认。「信任此设备」与「无人值守访问」需在宿主机本机显式开启，可设有效期，随时可撤销 |
+| **路由守卫** | • `/api/remoteDesktop/status` 与 `/api/remoteDesktop/sessions*` 允许同账号接力访问；<br>• `/api/remoteDesktop/settings*`（含自建服务器与信任设备管理）登记 `relayLocalOnly`；<br>• 整个 `/api/remoteDesktop` 登记 `pairedLocalOnly`；<br>• 不能用 `/api/desktop` 前缀，它已整体登记为 `relayLocalOnly` |
+| **媒体加密** | DTLS-SRTP 端到端加密，自建 TURN 与官方中继都只见密文。信令的信任基础与现有接力一致（中继认证的设备列表 + SSO 令牌）。可选「安全码」：两端显示由 DTLS 指纹派生的短码，供人工比对，防止信令被篡改 |
+| **凭据** | TURN 共享密钥只存在系统钥匙串；查看端只拿到会话级短期凭据；设置文件与中继里不落任何密钥 |
+| **系统权限引导** | • macOS：首次启用时引导授予「屏幕录制」与「辅助功能」权限，并检测授权状态。打包已用固定证书签名，升级不会丢授权；macOS 15 起屏幕录制授权会周期性复核，需实测。<br>• Windows：提示普通权限无法控制以管理员身份运行的窗口（UIPI），需要时走 RD5 服务模式 |
+| **审计** | 宿主机记录每次会话的设备、时间、路径、时长与模式，可在设置里查看与清除；不记录画面与键入内容 |
+| **Agent** | 人类远控不涉及 Agent；RD5 的 `desktop` 内置工具按 `RD-D14` 另行处理，需在 `AGENTS.md` 登记不经对外 MCP 暴露的例外 |
+
+---
+
+## 8. 平台支持矩阵
+
+**被控端**（单元格为计划落地阶段）：
+
+| 能力 | Windows | macOS | Linux X11 | Linux Wayland |
+| --- | --- | --- | --- | --- |
+| 全屏采集 | RD1（DXGI） | RD1（ScreenCaptureKit） | RD5（XShm） | RD5（portal，首次弹窗授权，可保存授权令牌免复弹） |
+| 单窗口采集 | RD3（WGC） | RD3 | RD5 | RD5 |
+| 硬件编码 | RD1（Media Foundation） | RD1（VideoToolbox） | RD5（VA-API） | RD5（VA-API） |
+| 键鼠注入 | RD1（`SendInput`） | RD1（`CGEvent`，需辅助功能授权） | RD5（XTest） | RD5（portal / libei） |
+| UAC / 锁屏 / 登录界面 | RD5 可选服务模式 | 不做 | 不做 | 不做 |
+
+**查看端**：
+
+| 查看端 | WebRTC | 备注 |
 | --- | --- | --- |
-| **RD1：常驻守护 + 外部远控桥接** | 补强 `RelayAgent` 关窗常驻与唤醒自愈；实现 RustDesk 进程外探测/ID 同步/桌面与 Android 一键直连 + UU远程快捷唤起；落地对话内「请求远程接管」工具与授权卡片 | 休眠唤醒后自动恢复接力在线；跨端点击卡片一键拉起外部远控；零 AGPL 代码入库、中继零密码明文 |
-| **RD2：原生桌面操控 + L3 轻预览** | 实现 `codaRuntime` 原生 `desktop` 内置工具（全屏/单窗口捕获 + 用户态键鼠注入 + Human-First 仲裁 + `reviewToolCall()` + MCP）；复用 `apps/relay` 推送变化驱动低帧率预览流到桌面/Android/Web 对话卡片 | Agent 完成受控桌面任务；人类动鼠标/按键即刻抢占暂停 Agent；全端卡片可预览并轻点接管 |
-| **RD3：WebRTC 轻流媒体升级** | 复用 `apps/relay` DO 承载 WebRTC 信令与动态 STUN/TURN 下发；接入独立探测子进程与 UDP 预审；WebRTC 失败自动降级 RD2 L3 帧流 | 局域网与中继场景交互低延迟流畅；静止 0fps；封 UDP 环境下自动回退不白屏 |
+| Windows 桌面（WebView2） | 可用 | 支持压低抖动缓冲与键盘捕获 |
+| macOS 桌面（WKWebView） | 可用 | 抖动缓冲行为需实测 |
+| Linux 桌面（WebKitGTK） | 待实测 | 不可用时回退系统浏览器 |
+| Android（WebView） | 可用 | 触控板模式与额外按键行 |
+| iOS 轻客户端（WKWebView） | 可用 | 同 Android |
+| 浏览器接力 | Chrome / Edge / Safari / Firefox | 键盘锁定仅限 Chromium 系 |
 
 ---
 
-## 5. 待决事项与验证边界
+## 9. 依赖与许可（候选）
 
-1. **基础设施选型待定**：RD3 阶段 WebRTC TURN 中继采用自建 `coturn`、托管 TURN 服务，还是默认仅允许用户自配地址，待 RD3 开工前拍板。
-2. **跨平台权限实测待补**：macOS「屏幕录制 + 辅助功能」授权引导、Linux Wayland Portal 输入/捕获适配，以及 Android 端唤起 RustDesk / UU远程的 Intent 参数需在对应阶段真机核验。
-3. **本占位分支验证范围**：仅验证文档链接、Rust 编译（`cargo check` / `cargo clippy`）与 `apps/relay` TypeScript 类型检查，不声称已验证任何远控运行时功能。
+引入前须逐项核验许可证与三平台可安装性（`AGENTS.md`「依赖跨平台」）；C 库还需在 Windows MSVC 上验证构建。
+
+| 用途 | 候选 | 许可 |
+| --- | --- | --- |
+| WebRTC（宿主机） | `str0m` | MIT / Apache-2.0 |
+| Windows 采集、编码、注入 | `windows`（DXGI、Windows.Graphics.Capture、Media Foundation、`SendInput`） | MIT / Apache-2.0 |
+| macOS 采集、编码、注入 | `objc2` 系列绑定（ScreenCaptureKit、VideoToolbox）、`core-graphics` | 引入时核验 |
+| Linux 采集与注入 | `x11rb`、`ashpd`、`pipewire` | 引入时核验 |
+| 软件编码兜底 | libvpx（VP9） | BSD-3-Clause |
+| 音频 | libopus | BSD-3-Clause |
+| 剪贴板 | `arboard` | MIT / Apache-2.0 |
+| 自建服务器 | 标准 TURN（如 coturn），由用户自行部署 | 不入库、不链接 |
+| **禁止** | x264、x265、GPL 构建的 FFmpeg、RustDesk / Sunshine 源码 | GPL / AGPL |
+
+---
+
+## 10. 分期路线
+
+每个阶段单独合入 `dev`，未完成验收的入口藏在本机预览开关后（`AGENTS.md`「立项分支」）。
+
+| 阶段 | 范围 | 关键验收 |
+| --- | --- | --- |
+| **RD1：常驻与局域网远控 MVP** | • 常驻：无窗常驻、开机自启、唤醒与网络变化重连；<br>• 控制面：`/api/remoteDesktop/*` 会话与授权、守卫登记、宿主机确认与提示条；<br>• 媒体面：工作进程；Windows DXGI / macOS ScreenCaptureKit 全屏采集 + 硬件 H.264 + WebRTC 局域网直连；光标分离；<br>• 交互：物理按键与鼠标；仅查看 / 控制；统计浮层；<br>• 查看端：桌面与浏览器 | • 局域网 1080p60 端到端 P50 ≤ 40 ms；<br>• 静止 0 fps；<br>• 工作进程崩溃不影响宿主；<br>• 配对设备访问 `/api/remoteDesktop/*` 返回 `403`；<br>• 宿主机休眠唤醒后 10 s 内恢复接力在线 |
+| **RD2：跨网与两种服务器方案** | • 方案 A：STUN 打洞直连；<br>• 方案 B：自建 TURN 设置、钥匙串、会话级短期凭据、连通性测试、部署模板；<br>• 选路策略与 ICE restart；<br>• 带宽估计与抗丢包；<br>• Android / iOS 查看端 | • 家宽 ↔ 4G 经直连或自建中转可用；<br>• Wi-Fi ↔ 蜂窝切换 ≤ 3 s 恢复；<br>• 5% 丢包不花屏；<br>• 中继与设置文件里没有任何密钥 |
+| **RD3：视频流深度优化** | • GPU 零拷贝管线；<br>• 静止补清晰；<br>• 按视口编码与局部放大流；<br>• 帧率自适应；<br>• 帧内刷新与长期参考帧；<br>• 编码能力探测与缓存；<br>• HEVC / AV1 协商、软件 VP9 兜底；<br>• 单窗口采集 | • 办公文字在停止变化后 300 ms 内清晰；<br>• 手机放大后仍 1:1 清晰；<br>• 无硬编的机器也能用；<br>• 硬编 1080p60 时宿主 CPU ≤ 单核 15% |
+| **RD4：快捷键与周边功能** | • 键盘：修饰键映射方案与自定义映射；系统组合键捕获；快捷键面板与宏；文本模式；<br>• 移动端：触控板模式、手势与额外按键行；<br>• 周边：剪贴板、文件传输、多显示器切换、音频、画质预设 | • 跨系统常用快捷键（复制粘贴、切换窗口、截图）一致可用；<br>• 手机可完成精确点选与文字输入；<br>• 文件传输不明显拖慢画面 |
+| **RD5：平台扩展与 Agent** | • Linux X11 / Wayland 被控端；<br>• Windows 可选服务模式（UAC、锁屏、登录界面）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
+
+---
+
+## 11. 待决事项
+
+1. **公共 STUN 默认值**：没配置自建服务器时，是内置公共 STUN（会向第三方暴露公网 IP），还是要求用户显式配置。倾向：默认给出一组可关闭的公共 STUN，并在设置里写明。
+2. **自建服务器形态**：只支持标准 TURN（倾向；不用自研服务端），还是另做 Coda 自有的轻量中转。后者能统一部署与鉴权，但须按 `AGENTS.md` 的服务端技术栈实现，并自行承担中转性能。
+3. **完全脱离 Cloudflare 的自建信令**：自建服务器是否同时承担信令，使账号接力不可用时也能远控。这会牵涉鉴权体系，影响面较大。
+4. **文字无损层**：4:2:0 色度采样下彩色文字边缘会发虚。RD3 之后是否引入 4:4:4 编码或无损文字图块。
+5. **应急画面**：两种方案都失败时，是否经官方中继提供低帧率 JPEG 应急画面（复用 `/api/browser/stream` 模式）。画面会以明文经过 Cloudflare，若做需默认关闭并醒目提示。倾向不做。
+6. **外部远控**：是否保留原草案的 RustDesk 唤起入口作为兜底（进程外、只唤起，不链接 AGPL 代码）。倾向不做。
+7. **Windows 服务模式**：SYSTEM 服务的安装、卸载、更新与签名流程，以及如何与安装器、自动更新衔接。
+8. **远程唤醒**：是否支持经同一内网里另一台在线设备发送 Wake-on-LAN。
+9. **macOS 光标形状**：ScreenCaptureKit 下单独获取光标形状的可行方式；不可行时光标只能合成进画面，会失去本地光标的跟手感。
+
+---
+
+## 12. 本立项分支的占位范围
+
+按 `AGENTS.md`「立项分支」：本设计（本文件及 `docs/docMap.md`、`docs/readme.md` 条目）经确认后先合入 `dev`；占位骨架只留在立项分支，不先于实现进入 `dev`。
+
+| 位置 | 占位内容 |
+| --- | --- |
+| `crates/codaRuntime/src/remoteDesktop/`（`mod.rs`、`readme.md`） | 控制面纯数据契约：选路策略、媒体路径、会话模式、视频编码、宿主机能力、自建服务器公开配置。无运行时副作用，不注册路由 |
+| `apps/desktop/web/src/components/remoteDesktop/readme.md` | 查看器目录说明，不写占位组件 |
+| `apps/relay/readme.md` | 说明远控不改中继协议 |
+
+---
+
+## 附：相对 RD0 草案的主要调整
+
+- **主轴**：从「Agent 桌面操控 + 外部远控槽位 + 轻预览」改为「自研宿主机桌面远控」，Agent 桌面工具后移到 RD5。
+- **视频流路径**：明确为「本地直连 / 自建服务器」两种方案，官方中继只做信令。
+- **删除「L3 帧流」**：`crossDeviceHandoff.md` 里没有这个概念。
+- **删除「扩展 DO 信令帧」**：现有中继只有桌面持有 WebSocket，其余端都是 HTTP 转发，信令作为宿主机上的普通路由即可，中继零改动。
+- **删除「`DeviceRecord` 同步远控元数据」**：`DeviceRecord` 是固定结构；远控状态改由查看端经转发直接向宿主机查询。
+- **端与暴露范围**：Android 只作查看端；远控能力不经对外 `/mcp` 暴露。
+- **外部远控**：RustDesk / UU远程槽位降为待决。
