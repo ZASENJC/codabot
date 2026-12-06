@@ -155,7 +155,7 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 6`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，并在预览开关开启时集成远程终端与远端文件标签），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
+  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 6`，签名 `kind: "harness"`）已拆出并升级为三栏式编程工作台（左栏多工程与历史会话、中栏对话与可点击分支切换、右栏文件预览编辑 / Git Diff 与分支切换 `/api/harness/git/{status,diff,branches,checkout}` / 工程记忆，并在预览开关开启时右栏另有独立顶栏的远程面：终端与远端文件），通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
   - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行）。
   - 远程 VPS 侧边栏 H1a-1 已合入 `dev`：`crates/codaHarness/src/remote/`（`russh` + `ring` 连接池、`PtyHub`、单条多路复用事件流）、`/api/harness/remote/*` 严格本机路由、系统钥匙串 `harnessSsh` 凭据作用域与 `HarnessHost` v3 `remote` 桥；入口仍藏在本机预览开关后，待 macOS arm64 / Windows x64 实机验收后开放；H1a-2（tmux 持久化与断线接回、单跳 `ProxyJump`、转发、文件拖入与自动清理）已合入 `dev`；H1b（原生 TUI 操控与人机同控、`harnessRemote` 8 个原生工具）已合入 `dev`；H2a（远端文件栏与单向镜像）、H2b（实时双向、三方自动合并、可选远端助手 `crates/codaHarness/agent`）、H3（多跳 `ProxyJump`、远端 Git 审阅）及工作树工程与端口发现增强已合入 `dev`，`harnessRemote` 共 11 个工具（含 `vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`），`/api/harness/remote/*` 共 61 条路由。
@@ -236,6 +236,7 @@ flowchart TB
 | A1 | 外部 ACP 内核：Rust ACP v1 客户端、`agy` 合规启动器与 `/api/harness/acp/*` 严格本机路由 | A0 设计合入 `dev` | **已合入 `dev` 并通过 macOS 真机 E2E**：`crates/codaHarness/src/acp/*` 与 `crates/codaRuntime/src/routes/harnessAcp/*`（13 条路由）完成，已实测真实 `agy 1.5.0` 握手、权限放行、回放与零残留退出 |
 | A2 | 外部 ACP 内核：会话面板顶栏切换 UI、左栏双内核合流与工具卡片映射（预览开关内） | A1 合入 `dev` | **已合入 `dev`**：`packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏滑块胶囊、引导/登录卡与右栏 Diff 刷新通过类型检查与构建，开发模式默认开启、正式构建入口暂藏于 `localStorage.codaHarnessAcpPreview` |
 | A3 | 外部 ACP 内核：Steering、图片/文件上下文、Slash Commands、`--sandbox` 与双平台开放 | A2 合入 `dev` | **已合入 `dev`**：Steering、附件、斜线命令与 `--sandbox` 已实现，待 macOS 界面点测与 Windows x64 实机验收后移除预览开关 |
+| T0 | Coda Harness 远程工具包开放立项（侧栏 VPS 功能补齐为工具并开放给内嵌 codacli、外部 ACP 内核与对外 MCP） | 用户拍板 `T-D1`～`T-D10` | **已合入 `dev`**（2026-12-06，详见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)），**T1–T4 已合入 `dev`**（T1 工具补齐、T2 外部授权收件箱与作用域授权及 agy 注入、T3 对外授权签发界面、T4 文档与实机验收清单）；2026-12-07 完成 macOS / Windows 首轮实机验收，存在 7 项缺陷待修复并复验（详见 §11），入口仍在远程预览开关之后 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 

@@ -1440,7 +1440,7 @@ fn runTeamMcpDescriptor(teams: &[Value]) -> Value {
 }
 
 /// 将任意工具结果映射为 MCP `CallToolResult`（对齐 `packages/mcp/src/index.ts::toToolResult`）。
-fn toMcpCallToolResult(value: Value) -> CallToolResult {
+pub(crate) fn toMcpCallToolResult(value: Value) -> CallToolResult {
     if let Some(obj) = value.as_object()
         && let Some(contentArr) = obj.get("content").and_then(Value::as_array)
     {

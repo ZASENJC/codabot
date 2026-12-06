@@ -1,29 +1,7 @@
 <template>
   <section ref="rootRef" class="fileBrowser" :class="{ dropOver: Boolean(path) && hoverDir === path }" aria-label="远端文件" data-file-panel @contextmenu.prevent="openMenu(undefined, $event)">
-    <div class="hostBar">
-      <selectBox
-        :modelValue="hostId"
-        size="small"
-        class="hostSelect"
-        placeholder="选择远程主机"
-        ariaLabel="选择远程主机"
-        :disabled="!hostOptions.length"
-        @change="session.selectHost(String($event))">
-        <selectOption v-for="item in hostOptions" :key="item.hostId" :label="item.alias" :value="item.hostId">
-          <span class="hostOptionName">{{ item.alias }}</span>
-          <span class="hostOptionAddr" dir="ltr">{{ item.username }}@{{ item.host }}</span>
-        </selectOption>
-      </selectBox>
-    </div>
-
-    <div v-if="!session.hosts.value.length" class="emptyPane">
-      <p>{{ session.loaded.value ? "还没有远程主机，请先在“远程终端”中添加" : "正在读取远程主机…" }}</p>
-    </div>
-    <div v-else-if="!connected" class="emptyPane">
-      <p>该主机尚未连接，请先在“远程终端”中连接</p>
-    </div>
-
-    <template v-else>
+    <!-- 主机选择、未连接与没有主机的空态都在远程面板（终端与文件共用），这里只有已连接时的文件内容 -->
+    <template v-if="connected">
       <div class="pathBar">
         <button type="button" class="barButton" aria-label="上一级目录" title="上一级目录" :disabled="!parent" @click="load(parent)">
           <icon-arrow-up :size="15" aria-hidden="true" />
@@ -75,7 +53,15 @@
         <p v-if="truncated" class="panelNotice">仅显示前 {{ harnessRemoteFileListMax }} 项，请进入子目录或用路径栏缩小范围</p>
       </div>
 
-      <filePreview v-if="previewVisible" :path="previewPath" :data="previewData" :loading="previewLoading" :error="previewError" @close="previewHidden = true" />
+      <filePreview
+        v-if="previewVisible"
+        :hostId="hostId ?? ''"
+        :path="previewPath"
+        :data="previewData"
+        :loading="previewLoading"
+        :error="previewError"
+        @close="previewHidden = true"
+        @open="(path, kind) => hostId && requestFileReveal({ hostId, path, kind })" />
 
       <ul v-if="transfers.items.value.length" class="transferList" aria-label="传输进度">
         <li v-for="item in transfers.items.value" :key="item.opId" class="transferItem" :data-status="item.status">
@@ -146,13 +132,14 @@ import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
 import { useFileTransfers } from "./fileTransfers";
 import { deleteRemoteFiles, listRemoteFiles, makeRemoteDir, previewRemoteFile } from "./filesApi";
+import { fileRevealRequest, requestFileReveal, takeFileReveal, type FileRevealRequest } from "./fileReveal";
 import { joinRemote, pathCrumbs } from "./filesFormat";
 import fileRows from "./fileRows.vue";
 import filePreview from "./filePreview.vue";
 
 const props = defineProps<{ active: boolean }>();
 
-const { toast, components: { selectBox, selectOption, modalDialog, actionButton, workspacePicker } } = useHost();
+const { toast, components: { modalDialog, actionButton, workspacePicker } } = useHost();
 const session = useRemoteSession();
 
 const hiddenKey = "codaHarnessFilesShowHidden";
@@ -163,7 +150,6 @@ const pickerRef = ref<WorkspacePickerHandle>();
 const hostId = computed(() => session.selectedHostId.value);
 const connected = computed(() => session.selectedState.value?.status === "connected");
 // 选择器只列已连接的主机，当前选中的主机始终保留以显示其名称。
-const hostOptions = computed(() => session.hosts.value.filter(item => item.hostId === hostId.value || session.hostStates.value[item.hostId]?.status === "connected"));
 
 const path = ref("");
 const parent = ref<string | undefined>();
@@ -221,8 +207,44 @@ watch([hostId, connected], ([id, ok]) => {
   if (id && ok) void load(lastPaths.get(id));
 }, { immediate: true });
 
-// 回到本标签时静默刷新，文件可能已在终端里变化。
-watch(() => props.active, active => { if (active && connected.value && path.value) void load(path.value); });
+// 回到本标签时静默刷新，文件可能已在终端里变化；正由终端路径切过来时不刷新旧目录，否则会盖掉要进入的目录。
+let revealing = 0;
+watch(() => props.active, active => { if (active && !revealing && connected.value && path.value) void load(path.value); });
+
+// 远程终端里点开的路径（或查看框的「在远端文件中显示」）：切到对应主机，进入目录并选中文件。
+async function reveal(request: FileRevealRequest) {
+  revealing += 1;
+  try {
+    await revealIn(request);
+  } finally {
+    revealing -= 1;
+  }
+}
+
+async function revealIn(request: FileRevealRequest) {
+  if (request.hostId !== hostId.value) {
+    session.selectHost(request.hostId);
+    await nextTick();
+  }
+  if (!connected.value) return;
+  const cut = request.path.lastIndexOf("/");
+  const dir = request.kind === "dir" ? request.path : request.path.slice(0, cut) || "/";
+  const name = request.kind === "dir" ? "" : request.path.slice(cut + 1);
+  // 隐藏文件只在本次显示，不改记住的偏好。
+  if (name.startsWith(".")) showHidden.value = true;
+  selection.value = [];
+  await load(dir);
+  if (!name || !entries.value.some(entry => entry.name === name)) return;
+  selection.value = [name];
+  anchor = name;
+  await nextTick();
+  rootRef.value?.querySelector(".fileRow.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+watch(fileRevealRequest, () => {
+  const request = takeFileReveal();
+  if (request) void reveal(request);
+}, { immediate: true });
 
 function toggleHidden() {
   showHidden.value = !showHidden.value;
@@ -469,39 +491,22 @@ async function copyPath() {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace6);
   min-width: 0;
   min-height: 0;
-  padding-bottom: var(--uiSpace8);
-  border-radius: var(--uiRadiusMd);
+  border-radius: var(--uiRadiusSm);
   overflow: hidden;
 
   &.dropOver {
     background: var(--uiBrandTint);
   }
 
-  .hostBar,
   .pathBar {
     display: flex;
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace4);
     min-width: 0;
-  }
-
-  .hostSelect {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .hostOptionName {
-    font-weight: 600;
-  }
-
-  .hostOptionAddr {
-    margin-left: var(--uiSpace8);
-    color: var(--uiTextTertiary);
-    font-size: var(--uiFontCaption);
   }
 
   .barButton {
@@ -639,19 +644,6 @@ async function copyPath() {
     }
   }
 
-  .emptyPane {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: center;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    text-align: center;
-
-    p {
-      margin: 0;
-    }
-  }
 
   .hintLine {
     flex-shrink: 0;

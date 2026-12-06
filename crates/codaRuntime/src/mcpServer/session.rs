@@ -24,6 +24,8 @@ pub(super) struct Session {
     pub inbound: mpsc::Sender<ClientJsonRpcMessage>,
     pub streams: Arc<Mutex<Streams>>,
     pub ct: CancellationToken,
+    /// 建立会话的远程工具包授权；全局令牌会话为 `None`。之后每个请求必须是同一身份。
+    pub grantId: Option<String>,
 }
 
 pub(super) type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
@@ -73,6 +75,7 @@ pub(super) fn open(
     id: String,
     handler: Handler,
     ct: CancellationToken,
+    grantId: Option<String>,
 ) -> Arc<Session> {
     let (inbound, receiver) = mpsc::channel(32);
     let streams = Arc::<Mutex<Streams>>::default();
@@ -80,6 +83,7 @@ pub(super) fn open(
         inbound,
         streams: streams.clone(),
         ct: ct.clone(),
+        grantId,
     });
     sessions.lock().insert(id.clone(), session.clone());
     let sessions = sessions.clone();

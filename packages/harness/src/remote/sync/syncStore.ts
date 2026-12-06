@@ -17,13 +17,15 @@ const detail = ref<{ bindingId: string; tab: DetailTab } | null>(null);
 const settingsId = ref("");
 // 项目切换器请求「连接该主机」：远程面板挂载后消费。
 const pendingConnectHostId = ref("");
-// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的切换或「在新工程中打开」确认；`create` 进入新建表单）：状态条上的菜单消费。
+// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的「改为同步它」或「开成新工程」确认；`create` 进入新建表单）：状态条上的菜单消费。
 export type WorktreePickAction = "switch" | "project" | "create";
 const worktreePick = ref<{ bindingId: string; path: string; action: WorktreePickAction } | null>(null);
 // 新建工作树工程后请求在该主机新开终端（起始目录随当前工程的绑定）：远程面板消费。
 const terminalRequest = ref<{ hostId: string; directory: string } | null>(null);
 // 左侧对话经工具新建的工作树工程：Harness 页面消费（加入工程列表并提示切换）。
 const toolProject = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeProject" }> | null>(null);
+// 左侧对话经工具归档的工作树工程：Harness 页面消费（移出工程列表，当前在它上面时切回主工程）。
+const toolArchived = ref<Extract<HarnessRemoteEvent, { type: "sync.worktreeArchived" }> | null>(null);
 // 左栏请求归档的工作树工程：归档对话框消费。
 const archiveRequest = ref<{ bindingId: string } | null>(null);
 
@@ -77,6 +79,8 @@ function handleEvent(event: HarnessRemoteEvent) {
   else if (event.type === "sync.removed") remove(event.bindingId);
   else if (event.type === "sync.worktreeProject") {
     if (event.source === "tool") toolProject.value = event;
+  } else if (event.type === "sync.worktreeArchived") {
+    if (event.source === "tool") toolArchived.value = event;
   } else return false;
   return true;
 }
@@ -89,7 +93,7 @@ const worktreeProjects = computed(() => {
   return out;
 });
 
-/** 同一主机上已开成工程的远端目录（用于工作树菜单的「打开工程」）。 */
+/** 同一主机上已开成工程的远端目录（用于工作树菜单的「切到工程」）。 */
 function boundAt(hostId: string, remotePath: string) {
   return list.value.find(item => item.binding.hostId === hostId && samePath(item.binding.remotePath, remotePath));
 }
@@ -116,7 +120,7 @@ function openDetail(bindingId: string, tab: DetailTab) {
 export function useSyncStore() {
   return {
     bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
-    terminalRequest, toolProject, archiveRequest, worktreeProjects,
+    terminalRequest, toolProject, toolArchived, archiveRequest, worktreeProjects,
     setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
     pickWorktree: (bindingId: string, path = "", action: WorktreePickAction = "switch") => { worktreePick.value = { bindingId, path, action }; },

@@ -42,12 +42,20 @@ import { useMenuCommand } from "@/lib/menuCommand";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
 import { locale } from "@coda/i18n/vue";
+import { defineAsyncComponent } from "vue";
 
 // Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
 const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
 
 function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {
   return Object.assign(new Error(message), { status, code });
+}
+
+// 运行时失败信封为 `{ code: HTTP 状态, data: { code: 错误码 }, message }`：路由错误码在 `data.code`，顶层 `code` 是数字。
+function envelopeCode(result: unknown) {
+  const envelope = result as { code?: unknown; data?: { code?: unknown } | null } | null;
+  const code = envelope?.data?.code ?? envelope?.code;
+  return typeof code === "string" ? code : "";
 }
 
 async function remoteRequest<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -63,7 +71,7 @@ async function remoteRequest<T>(method: string, path: string, body?: unknown, si
   const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
   if (!response.ok) {
     const message = typeof result?.message === "string" && result.message ? result.message : `远程请求失败（${response.status}）`;
-    throw remoteError(response.status, typeof result?.code === "string" ? result.code : "", message);
+    throw remoteError(response.status, envelopeCode(result), message);
   }
   return result?.data as T;
 }
@@ -73,7 +81,7 @@ async function remoteStream(path: string, onEvent: (event: unknown) => void, sig
   const response = await fetch(`${harnessRemoteApiBase}${path}`, { headers: remoteHeaders(), signal });
   if (!response.ok) {
     const result = await response.json().catch(() => null);
-    throw remoteError(response.status, typeof result?.code === "string" ? result.code : "", typeof result?.message === "string" ? result.message : `事件流请求失败（${response.status}）`);
+    throw remoteError(response.status, envelopeCode(result), typeof result?.message === "string" ? result.message : `事件流请求失败（${response.status}）`);
   }
   if (!response.body) throw remoteError(0, "", "未收到事件流");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -129,7 +137,7 @@ const acp: HarnessAcpBridge = {
     const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
     if (!response.ok) {
       const message = typeof result?.message === "string" && result.message ? result.message : `ACP 请求失败（${response.status}）`;
-      throw Object.assign(new Error(message), { status: response.status, code: typeof result?.code === "string" ? result.code : "" }) as HarnessAcpRequestError;
+      throw Object.assign(new Error(message), { status: response.status, code: envelopeCode(result) }) as HarnessAcpRequestError;
     }
     return result?.data as T;
   },
@@ -139,7 +147,7 @@ const acp: HarnessAcpBridge = {
       const result = await response.json().catch(() => null);
       throw Object.assign(
         new Error(typeof result?.message === "string" && result.message ? result.message : `ACP 事件流请求失败（${response.status}）`),
-        { status: response.status, code: typeof result?.code === "string" ? result.code : "" },
+        { status: response.status, code: envelopeCode(result) },
       ) as HarnessAcpRequestError;
     }
     if (!response.body) throw Object.assign(new Error("未收到 ACP 事件流"), { status: 0, code: "" }) as HarnessAcpRequestError;
@@ -198,6 +206,7 @@ function createHarnessHost(): HarnessHost {
       modelIcon,
       glowField,
       spinnerIcon,
+      markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
     },
   };
 }

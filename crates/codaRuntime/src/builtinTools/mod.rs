@@ -15,11 +15,23 @@ pub mod files;
 #[cfg(feature = "harness")]
 mod harnessRemote;
 #[cfg(feature = "harness")]
+mod harnessRemoteCaller;
+#[cfg(feature = "harness")]
 mod harnessRemoteCards;
+#[cfg(feature = "harness")]
+mod harnessRemoteFiles;
 #[cfg(feature = "harness")]
 mod harnessRemoteGate;
 #[cfg(feature = "harness")]
+mod harnessRemoteSync;
+#[cfg(feature = "harness")]
+mod harnessRemoteTerminal;
+#[cfg(feature = "harness")]
 pub(crate) use harnessRemoteGate::{syncGateFor, withheldInstructions};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemote::{runExternal, toolkitInstructions, toolkitSpecs};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemoteCaller::RemoteCaller;
 #[cfg(feature = "bot")]
 mod fishPet;
 #[cfg(feature = "bot")]
