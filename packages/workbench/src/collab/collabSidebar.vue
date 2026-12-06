@@ -382,7 +382,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }
@@ -414,7 +414,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -489,7 +489,7 @@ function onWorkspaceCommand(command: unknown) {
     &:focus {
       outline: none;
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
   }
 }
@@ -508,7 +508,7 @@ function onWorkspaceCommand(command: unknown) {
   padding: var(--uiSpace6);
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   backdrop-filter: blur(24px) saturate(160%);
 
@@ -683,7 +683,7 @@ function onWorkspaceCommand(command: unknown) {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }

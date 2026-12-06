@@ -258,7 +258,7 @@ watch(allEntries, () => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
@@ -317,7 +317,7 @@ watch(allEntries, () => {
 
         :deep(.el-tree-node:focus-visible > .el-tree-node__content) {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
           color: var(--uiTextPrimary);
         }
 
@@ -386,7 +386,7 @@ watch(allEntries, () => {
 
           &:hover { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
           &[aria-current="page"] { color: var(--uiTextPrimary); font-weight: 500; }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         }
       }
 
@@ -464,7 +464,7 @@ watch(allEntries, () => {
           span { color: var(--uiTextTertiary); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; }
           &:hover:not(.active) { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
           &.active { color: var(--uiTextPrimary); background: var(--uiFillDefault); font-weight: 600; }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         }
       }
     }
@@ -500,7 +500,7 @@ watch(allEntries, () => {
           border: 0;
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
 
           .assetOpen {
             display: block;
@@ -516,7 +516,7 @@ watch(allEntries, () => {
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
             &[type="button"] { cursor: pointer; }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 
             .assetVisual {
               position: relative;
@@ -557,7 +557,7 @@ watch(allEntries, () => {
                 border: 0;
                 border-radius: var(--uiRadiusFull);
                 background: var(--uiMaterialGlass);
-                box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+                box-shadow: var(--uiShadowFloat);
 
                 svg { margin-left: 2px; }
               }

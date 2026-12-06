@@ -317,7 +317,7 @@ const chunks = computed(() => {
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(12px) saturate(160%);
     backdrop-filter: blur(12px) saturate(160%);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
   }
 
   :deep([data-stream-markdown="table-inner-wrapper"]) {
@@ -385,7 +385,7 @@ const chunks = computed(() => {
     cursor: pointer;
 
     &:hover { opacity: 0.85; }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); border-radius: var(--uiRadiusSm); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); border-radius: var(--uiRadiusSm); }
   }
 
   :deep(.markdownLinkLoading) {
@@ -431,7 +431,7 @@ const chunks = computed(() => {
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
     overflow: hidden;
 
     .markdownModalHeader {

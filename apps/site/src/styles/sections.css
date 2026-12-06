@@ -28,7 +28,7 @@
   padding: var(--uiSpace20) var(--uiSpace24) var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--trustTint);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 
   h3 {
     display: flex;
@@ -148,9 +148,9 @@
     [data-download] {
       background: var(--uiBrandFill);
       color: var(--uiTextOnBrand);
-      box-shadow: var(--uiBrandRim);
+      box-shadow: none;
 
-      &:hover { background: var(--uiBrandFillHover); }
+      &:hover { background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)); }
       &:active, &:focus-visible { background: var(--uiBrandFillPressed); }
     }
   }
@@ -234,7 +234,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
   }
 
   &[open] summary::after { transform: translateY(1px) rotate(-135deg); }
@@ -330,7 +330,7 @@
     }
 
     &:hover { background: var(--uiFillSubtle); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   }
 
   details[open] summary::after { transform: translateY(2px) rotate(-135deg); }
@@ -413,7 +413,7 @@
 
   .icon { width: 14px; height: 14px; }
   &:hover { background: var(--uiBrandTint); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
 }
 
 .qrCard {
@@ -427,7 +427,7 @@
   padding: var(--uiSpace32) var(--uiSpace24) var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgFixedWhite);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextSecondary);
 
   > .codaFace {
@@ -489,7 +489,7 @@
     transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { color: var(--uiTextPrimary); text-decoration: underline; }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     &[aria-disabled="true"] { opacity: 0.4; pointer-events: none; }
   }
 }

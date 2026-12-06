@@ -107,7 +107,7 @@ async function copyText() {
   .editorToolbar { display: flex; flex-wrap: wrap; gap: var(--uiSpace4); padding: var(--uiSpace4) 0 var(--uiSpace8); flex-shrink: 0;
     button { border: 0; border-radius: var(--uiRadiusFull); padding: 4px 10px; color: var(--uiTextPrimary); background: var(--uiFillDefault); font-size: var(--uiFontLabel); font-weight: 500; cursor: pointer; transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
       &:hover:not(:disabled) { background: var(--uiFillStrong); }
-      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       &[aria-pressed="true"] { background: var(--uiInkFill); color: var(--uiTextOnInk); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
@@ -115,7 +115,7 @@ async function copyText() {
   }
   .editorError { flex-shrink: 0; margin: 0 0 var(--uiSpace6); color: var(--uiDangerText); font-size: var(--uiFontLabel); }
   .sourceEditor, .richHost { box-sizing: border-box; width: 100%; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillDefault); caret-color: var(--uiBrand); transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-    &:focus, &:focus-within { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+    &:focus, &:focus-within { outline: none; background: var(--uiBgElevated); box-shadow: none; }
   }
   .sourceEditor { flex: 1; min-height: 0; resize: none; padding: var(--uiSpace12); color: var(--uiTextPrimary); font: 14px/1.8 var(--uiFontMono); }
   .richHost { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;

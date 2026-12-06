@@ -153,7 +153,7 @@ defineExpose({ choose });
 
       &.isChecked {
         background: var(--uiBrandTint);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
 
         .radioIndicator {
           border-color: var(--uiAccent);
@@ -167,7 +167,7 @@ defineExpose({ choose });
       }
 
       &.isChecked:focus-visible {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       .optionInfo {

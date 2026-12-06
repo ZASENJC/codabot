@@ -399,7 +399,7 @@ function onKeydown(event: KeyboardEvent) {
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(28px) saturate(180%);
     backdrop-filter: blur(28px) saturate(180%);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
     transition: width var(--uiDurationBase) var(--uiEaseOutExpo);
 
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -471,7 +471,7 @@ function onKeydown(event: KeyboardEvent) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
@@ -733,7 +733,7 @@ function onKeydown(event: KeyboardEvent) {
     color: var(--uiTextSecondary);
 
     &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
   }
 
   .dockNext {
@@ -741,7 +741,7 @@ function onKeydown(event: KeyboardEvent) {
     color: var(--uiTextOnInk);
     font-weight: 600;
 
-    &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); }
     &:active:not(:disabled), &:focus-visible { background: var(--uiInkFillPressed); }
     &:disabled { opacity: 0.6; cursor: default; }
   }
@@ -772,7 +772,7 @@ function onKeydown(event: KeyboardEvent) {
 
       &:focus-visible {
         outline: none;
-        box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
+        box-shadow: 0 0 0 2px var(--uiBrandContainer);
       }
     }
   }

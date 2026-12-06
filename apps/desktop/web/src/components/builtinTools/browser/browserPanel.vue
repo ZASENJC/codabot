@@ -528,7 +528,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   .browserHeader { flex-shrink: 0; height: 30px; padding: 0 var(--uiSpace6) 0 var(--uiSpace8); }
   .browserFooter {
     display: flex;
@@ -601,7 +601,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   .el-dialog__header { margin: 0; padding: 0 0 var(--uiSpace10); }
   .el-dialog__body { padding: 0; }
   .browserNavigation {

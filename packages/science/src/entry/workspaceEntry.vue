@@ -478,7 +478,7 @@ async function removeProject(project: ScienceProjectSummary) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
     }
@@ -542,7 +542,7 @@ async function removeProject(project: ScienceProjectSummary) {
       padding: var(--uiSpace64) var(--uiSpace24);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       text-align: center;
 
       .emptyHeroMark {
@@ -586,7 +586,7 @@ async function removeProject(project: ScienceProjectSummary) {
         display: flex;
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         animation:
           sciCardRise var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--staggerIndex, 0) * 36ms) both,
           sciCardFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(var(--staggerIndex, 0) * 36ms) both;

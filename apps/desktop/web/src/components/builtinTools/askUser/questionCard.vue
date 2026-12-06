@@ -176,7 +176,7 @@ async function submitAnswer(skip: boolean) {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .questionHeader {
     display: flex;
@@ -266,7 +266,7 @@ async function submitAnswer(skip: boolean) {
       box-shadow: none !important;
 
       &:hover:not(.is-disabled) {
-        background: var(--uiInkFillHover) !important;
+        background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important;
         color: var(--uiTextOnInk) !important;
       }
 

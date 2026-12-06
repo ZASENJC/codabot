@@ -930,12 +930,12 @@ defineExpose({
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
     &:focus-within {
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .mentionAutocomplete {
@@ -951,7 +951,7 @@ defineExpose({
       padding: var(--uiSpace6);
       border-radius: var(--uiRadiusLg);
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
 
       .mentionCandidate {
         display: flex;
@@ -1104,7 +1104,7 @@ defineExpose({
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
           color: var(--uiTextPrimary);
         }
       }
@@ -1116,14 +1116,14 @@ defineExpose({
         padding: var(--uiSpace4) var(--uiSpace8);
         border-radius: var(--uiRadiusSm);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         transition:
           background-color var(--uiDurationFast) var(--uiEaseStandard),
           box-shadow var(--uiDurationFast) var(--uiEaseStandard);
 
         &:focus-within {
           background: var(--uiBgSurface);
-          box-shadow: 0 0 0 1px var(--uiBrandTintStrong), var(--uiSurfaceRim);
+          box-shadow: 0 0 0 1px var(--uiBrandContainer);
         }
 
         .quoteCommentIcon {
@@ -1208,7 +1208,7 @@ defineExpose({
             width: calc(50% - var(--uiSpace2));
             border-radius: var(--uiRadiusFull);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
             pointer-events: none;
             transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
@@ -1233,7 +1233,7 @@ defineExpose({
             transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.4; cursor: not-allowed; }
             &[aria-selected="true"] {
               color: var(--uiTextPrimary);
@@ -1260,18 +1260,18 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.94); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
 
           &.active {
             background: var(--uiBrandTint);
             color: var(--uiBrandText);
 
-            &:hover:not(:disabled) { background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+            &:hover:not(:disabled) { background: var(--uiBrandContainer); color: var(--uiBrandText); }
           }
 
           &.open {
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiBrandText);
           }
         }
@@ -1299,7 +1299,7 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.97); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &.open { background: var(--uiBrandTint); color: var(--uiBrandText); }
           &.warn:not(.open) { background: var(--uiWarningTint); color: var(--uiWarningText); }
@@ -1407,7 +1407,7 @@ defineExpose({
   background: var(--uiGlassMenu);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
 
   .popoverSearchRow {
     display: flex;
@@ -1448,7 +1448,7 @@ defineExpose({
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     }
   }
 

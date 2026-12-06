@@ -202,14 +202,14 @@ async function answer(cancel: boolean) {
       }
 
       &.selected:hover:not(:disabled) {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
       &:focus-visible,
       &.selected:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
@@ -260,7 +260,7 @@ async function answer(cancel: boolean) {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
     }
 
     pre {

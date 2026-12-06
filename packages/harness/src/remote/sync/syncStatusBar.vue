@@ -296,7 +296,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 
@@ -323,7 +323,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .presetItem {

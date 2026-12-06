@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
 
@@ -445,7 +445,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -512,7 +512,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
@@ -591,7 +591,7 @@ onBeforeUnmount(() => {
       cursor: pointer;
 
       &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     }
   }
 }

@@ -241,7 +241,7 @@ defineExpose({
         cursor: pointer;
 
         &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         &.current { color: var(--uiTextPrimary); font-weight: 600; }
       }
 
@@ -387,7 +387,7 @@ defineExpose({
             cursor: pointer;
 
             &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           }
         }
       }
@@ -408,7 +408,7 @@ defineExpose({
     cursor: pointer;
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
     &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   }

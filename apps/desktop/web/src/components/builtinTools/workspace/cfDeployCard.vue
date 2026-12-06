@@ -596,7 +596,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .cardHeader {
     display: flex;
@@ -671,7 +671,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiBrandText);
       }
     }
@@ -738,7 +738,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
     padding: 3px var(--uiSpace10);
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     color: var(--uiBrandText);
     font-size: var(--uiFontCaption);
     font-weight: 500;
@@ -750,7 +750,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
 
@@ -843,7 +843,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
       &:focus {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:disabled {
@@ -872,7 +872,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 
@@ -919,7 +919,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
     }
@@ -1063,7 +1063,7 @@ async function enterDeployedWorkspace(workspaceId: string) {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
         }
       }
     }

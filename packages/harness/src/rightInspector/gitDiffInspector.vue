@@ -862,11 +862,11 @@ defineExpose({
           color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         &.active {
           background: var(--uiBgElevated);
           color: var(--uiTextPrimary);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
         }
       }
     }
@@ -1008,7 +1008,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .diffCardHead {
         display: flex;
@@ -1055,7 +1055,7 @@ defineExpose({
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillStrong); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); }
             &.open {
               background: var(--uiFillStrong);
 
@@ -1250,7 +1250,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           }
 
           .diffStepStack {
@@ -1278,7 +1278,7 @@ defineExpose({
               color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           }
 
           .diffStepBtn {
@@ -1396,7 +1396,7 @@ defineExpose({
     cursor: pointer;
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
     &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
   }

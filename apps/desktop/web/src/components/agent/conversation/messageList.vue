@@ -1125,7 +1125,7 @@ const welcomeSuggestions = [
       // 浮在消息列表之上，fillDefault 叠在不透明的 bgElevated 上，避免滚过操作栏或气泡时透底叠印。
       background: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgElevated);
       color: var(--uiTextPrimary);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
 
       &:hover:not(:disabled),
       &:active:not(:disabled) {
@@ -1134,11 +1134,11 @@ const welcomeSuggestions = [
 
       &:focus,
       &:focus-visible {
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
       }
 
       &:focus-visible:not(:disabled) {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 
@@ -1171,7 +1171,7 @@ const welcomeSuggestions = [
         height: 48px;
         border-radius: var(--uiRadiusMd);
         background: var(--uiFillDefault);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         color: var(--uiTextPrimary);
       }
 
@@ -1243,7 +1243,7 @@ const welcomeSuggestions = [
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiTextPrimary);
           }
 
@@ -1313,7 +1313,7 @@ const welcomeSuggestions = [
         padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiFillSubtle);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
 
         .introQuestion {
           margin: 0 0 var(--uiSpace8);
@@ -1498,7 +1498,7 @@ const welcomeSuggestions = [
           padding: 8px 12px;
           border-radius: var(--uiRadiusMd);
           background: var(--uiChatBubbleUser, var(--uiFillDefault));
-          box-shadow: var(--uiGlassRim, none);
+          box-shadow: none;
         }
       }
     }
@@ -1643,7 +1643,7 @@ const welcomeSuggestions = [
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
           &:hover { transform: scale(1.08); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); transform: scale(1.08); }
         }
 
         .memberBubbles {
@@ -1665,7 +1665,7 @@ const welcomeSuggestions = [
           padding: 8px 12px;
           border-radius: var(--uiRadiusMd);
           background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
-          box-shadow: var(--uiGlassRim, none);
+          box-shadow: none;
         }
 
         .memberName {
@@ -1781,7 +1781,7 @@ const welcomeSuggestions = [
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiTextPrimary);
           }
 
@@ -1928,7 +1928,7 @@ const welcomeSuggestions = [
 
             &:focus-visible {
               outline: none;
-              background: var(--uiBrandTintStrong);
+              background: var(--uiBrandContainer);
               color: var(--uiTextPrimary);
             }
 

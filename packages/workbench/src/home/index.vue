@@ -653,7 +653,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -693,7 +693,7 @@ async function createProject(name?: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 
@@ -734,7 +734,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -759,7 +759,7 @@ async function createProject(name?: string) {
 
       &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
       &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
     }
   }
 
@@ -858,7 +858,7 @@ async function createProject(name?: string) {
     box-sizing: border-box;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     text-align: center;
   }
 
@@ -924,7 +924,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     cursor: pointer;
     transition:
       transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
@@ -948,7 +948,7 @@ async function createProject(name?: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
 
       .wsRemoveBtn { opacity: 1; }
     }
@@ -1052,7 +1052,7 @@ async function createProject(name?: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
   }

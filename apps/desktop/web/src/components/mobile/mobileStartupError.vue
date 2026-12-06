@@ -129,7 +129,7 @@ async function copyLogs() {
       font-size: var(--uiFontLabel);
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     }
 
     pre {

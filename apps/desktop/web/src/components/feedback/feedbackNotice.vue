@@ -64,7 +64,7 @@ onBeforeUnmount(pause);
   padding: var(--uiSpace8);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   pointer-events: auto;
@@ -106,7 +106,7 @@ onBeforeUnmount(pause);
 
     &:hover { background: var(--uiFillSubtle); }
     &:active { background: var(--uiFillDefault); transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   }
 }
 

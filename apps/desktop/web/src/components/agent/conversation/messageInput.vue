@@ -1475,7 +1475,7 @@ defineExpose({
                 &:focus-within,
                 &.expanded {
                   background: var(--uiBgElevated);
-                  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+                  box-shadow: none;
                   clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
                 }
 
@@ -1817,7 +1817,7 @@ defineExpose({
         padding: var(--uiSpace8) var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .senderBody {
@@ -1827,11 +1827,11 @@ defineExpose({
         padding: var(--uiSpace6);
         border-radius: var(--uiRadiusLg);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
         &:focus-within {
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+          box-shadow: var(--uiShadowFloat);
         }
       }
 
@@ -1875,7 +1875,7 @@ defineExpose({
         background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-        &:focus-visible { background: var(--uiBrandTintStrong); }
+        &:focus-visible { background: var(--uiBrandContainer); }
       }
 
       .senderInput { flex: 1; min-width: 0; }

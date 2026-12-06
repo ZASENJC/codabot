@@ -737,7 +737,7 @@ async function removeServer(server: McpServerConfig) {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       @media (max-width: 640px), (pointer: coarse) {

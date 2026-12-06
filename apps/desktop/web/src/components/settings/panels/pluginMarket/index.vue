@@ -727,7 +727,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
           background: var(--uiBgElevated);
           color: var(--uiTextPrimary);
           font-weight: 500;
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          box-shadow: var(--uiShadowFloat);
         }
 
         &:focus-visible {
@@ -853,7 +853,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         text-decoration: underline;
       }
     }
@@ -863,7 +863,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
   }
 
   .pluginReadme {
@@ -913,6 +913,6 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
 :global(html.dark) .pluginMarket .marketToolbar .typeFilters .filterButton[aria-pressed="true"] {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

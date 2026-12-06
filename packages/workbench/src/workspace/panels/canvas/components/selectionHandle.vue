@@ -169,7 +169,7 @@ defineExpose({ clear });
   border-radius: var(--uiRadiusFull);
   color: var(--uiTextSecondary);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   cursor: crosshair;
   touch-action: none;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
@@ -181,7 +181,7 @@ defineExpose({ clear });
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }

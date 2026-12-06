@@ -909,7 +909,7 @@ onBeforeUnmount(() => {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 
@@ -924,7 +924,7 @@ onBeforeUnmount(() => {
 
     &:hover:not(:disabled),
     &.isOpen:not(:disabled) {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiBrandText);
     }
   }
@@ -1013,7 +1013,7 @@ onBeforeUnmount(() => {
     height: auto;
     padding: var(--uiSpace4) var(--uiSpace12);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     line-height: var(--uiLineCaption);
 
     &.isExplicit {
@@ -1102,7 +1102,7 @@ onBeforeUnmount(() => {
   background: var(--uiGlassMenu);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   cursor: pointer;
   touch-action: none;
   user-select: none;
@@ -1112,7 +1112,7 @@ onBeforeUnmount(() => {
 
   &:focus-visible {
     outline: none;
-    background: color-mix(in oklch, var(--uiBrandTintStrong) 35%, var(--uiGlassMenu));
+    background: color-mix(in oklch, var(--uiBrandContainer) 35%, var(--uiGlassMenu));
   }
 
   &.isMax {

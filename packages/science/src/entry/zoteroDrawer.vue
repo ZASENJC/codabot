@@ -340,7 +340,7 @@ async function syncSelected() {
   border-radius: var(--uiRadiusLg);
   overflow: hidden;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .drawerHeader {
@@ -413,7 +413,7 @@ async function syncSelected() {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .pathRow,
     .filterRow {
@@ -549,7 +549,7 @@ async function syncSelected() {
       padding: var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),

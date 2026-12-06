@@ -258,7 +258,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
   padding: var(--uiSpace20);
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .dragBar { display: none; }
@@ -292,7 +292,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
@@ -318,8 +318,8 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-      &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+      &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: none; }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -353,13 +353,13 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
   border: 0;
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiBrand);
   cursor: pointer;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 }
 
 @media (prefers-reduced-motion: reduce) { .audioEditPanel *, .audioEditBall { transition: none; } }

@@ -749,10 +749,10 @@ onBeforeUnmount(() => {
         height: 64px;
         border: 0;
         border-radius: var(--uiRadiusSm);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         overflow: hidden;
         &.selected {
-          box-shadow: inset 0 0 0 2px var(--uiBrand), var(--uiShadowNode);
+          box-shadow: inset 0 0 0 2px var(--uiBrand);
         }
         .referenceImage {
           display: flex;
@@ -768,7 +768,7 @@ onBeforeUnmount(() => {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
           }
           img {
             width: 100%;

@@ -133,7 +133,7 @@
 | `--uiAccent` | `#14171D` | `#E7E9EE` | 控件强调：开关开启轨道、复选与单选选中、滑块已选段、进度填充、标签页指示条、菜单对勾 |
 | `--uiOnAccent` | `#FFFFFF` | `#0D0E11` | `accent` 上的滑块、对勾与圆点 |
 
-墨色按钮不再有独立悬停色：悬停叠 8% 内容色（§12）。兼容别名 `--uiInkFillHover` 折算为 `color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk))`。
+墨色按钮不再有独立悬停色：悬停叠 8% 内容色（§12）。v2.0 的 `--uiInkFillHover` 已在 W4 删除，原引用处展开为 `color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk))`。
 
 **B. Coda Blue 十一阶（OKLCH 色相 245°，暗阶渐移至 258°）**
 
@@ -170,7 +170,7 @@
 - **规则 2（D69）**：Coda Blue 只出现在三类地方——**点火**（`brand` 按钮）、**光**（G1–G3 与思考光点）、**记号**（输入光标、未读点、产品 Mark、语音输入与拖放目标淡底、键盘焦点底板）。开关、复选、单选、滑块、进度、标签页指示条与菜单对勾用 `--uiAccent`；选中 Chip 与切换按钮用 `fillStrong`；链接是主文字加 35% 下划线。
 - **规则 3**：品牌色不做大面积背景，大面积只能用 `--uiBrandTint` / `--uiBrandContainer`。
 - **键盘焦点底板**：中性控件的键盘焦点为品牌色 16% 叠在当前底色上（`color-mix(in srgb, var(--uiBrand) 16%, <底色>)`；浅色白底合成 `#DEECF9`，主文字 14.93；深色 elevated 上合成 `#2F3B47`，主文字 9.41），不加外环（D15）。Token 为 `--uiFocusPlate`（`color-mix(in srgb, var(--uiBrand) 16%, transparent)`），直接叠在组件现有底色上。
-- **兼容别名**：`--uiBrandTintStrong` → `--uiBrandContainer`；`--uiBrandFillHover` 折算为 `color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand))`。
+- **已删除的 v2.0 名字（W4）**：`--uiBrandTintStrong` 的引用全部改为 `--uiBrandContainer`；`--uiBrandFillHover` 的引用展开为 `color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand))`。
 
 ### 2.4 语义色与代码 Diff 语义色（浅 / 深双模式完整对照）
 
@@ -401,7 +401,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiHairline` | `rgba(255,255,255,0)` | `rgba(255,255,255,0.07)` | 浮层白细边（只在深色可见） |
 | `--uiCardTintMix` / `--uiFolderTintMix` | `14%` / `9%` | `7%` / `5%` | Coda 卡牌与分组牌淡色：`color-mix(in oklch, <头像色> var(--uiCardTintMix), var(--uiBgElevated))` |
 
-**已移除（保留一个版本的兼容别名，W4 清除引用后删除）**：`--uiSurfaceRim`、`--uiGlassRim`、`--uiBrandRim`、`--uiShadowNode`、`--uiInputFocusShadow` 置为空阴影 `0 0 #0000`；`--uiShadowMenu` 指向 `--uiShadowFloat`，`--uiShadowDialog` 指向 `--uiShadowModal`。新代码不得再引用这些名字。画布节点只在被拖起时临时获得 Float 阴影。
+**已删除（W4）**：`--uiSurfaceRim`、`--uiGlassRim`、`--uiBrandRim`、`--uiShadowNode`、`--uiInputFocusShadow`（W1 起为空阴影，引用处从阴影列表中去掉，列表为空时写 `none`）；`--uiShadowMenu` 的引用改为 `--uiShadowFloat`，`--uiShadowDialog` 的引用改为 `--uiShadowModal`。画布节点只在被拖起时临时获得 Float 阴影。
 
 ### 7.2 双态材质协议（实色底座 vs macOS `macGlass`，D49）
 
@@ -781,7 +781,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | `--el-color-danger` | `dangerText`（danger 按钮覆盖为淡底） |
 | `--el-color-success` / `-warning` / `-info` | 对应 `Icon` 色（提示条用 `Tint + Text + Icon`） |
 | `--el-border-radius-small` / `-base` / `-round` | `radiusSm` / `radiusControl` / `radiusFull`（卡片 `md 16`、浮层 `lg 24`、对话框 `xl 28`） |
-| `--el-box-shadow` / `-light` / `-lighter` / `-dark` | `shadowFloat` / `shadowFloat` / 无 / `shadowModal`（v2.0 的 `shadowMenu` / `shadowNode` / `shadowDialog` 为兼容别名） |
+| `--el-box-shadow` / `-light` / `-lighter` / `-dark` | `shadowFloat` / `shadowFloat` / 无 / `shadowModal`（v2.0 的 `shadowMenu` / `shadowNode` / `shadowDialog` 已在 W4 删除） |
 | `--el-font-family` / `--el-font-size-*` | `--uiFontSans` / 字号 token |
 | `--el-mask-color` | `materialGlass`；`.el-overlay` 背景为 `scrim` |
 
@@ -890,9 +890,9 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | **W1 Token 换值** | `packages/tokens`：冷中性、Coda Blue、墨色强调 `uiAccent`、品牌 container、反色面、辉光浓度与参数、两档阴影与滑钮、圆角梯度、字号与 ROND、控件尺寸、五档弹簧 + 效果弹簧、状态层；旧 token 置为兼容别名；`index.ts` 的 `uiMotion` / `uiBrandHex` 同步；原生壳层与镜像色值同步（`macChrome.rs` 原生色膜、`macSplash.rs` 启动字标与光晕、`winChrome.js` 回退色、启动底色、官网 `theme-color`、`main.scss` 的 `macGlass` 与减弱透明度覆写、终端回退色、画布连线自定义色默认值）；Science 编辑器选区菜单「提交」按钮由硬编码白字改为 `ink` | **已完成**（2026-12-06） |
 | **W2 自有原语** | `components/ui/` 原语：`actionButton` 五档尺寸（xs 28 / sm 32 / md 36 / lg 44 / xl 56）与 `tonal` 变体、按下质感（下沉、缩放、顶部内阴影、Press 弹簧回弹）、统一状态层（`_interaction.scss`）、点火按钮 G1 微光；输入框 / 数值 / 选择器 36 高、聚焦只换底板、表单标签聚焦加深；开关（形制不变）、复选（18、描边对勾）、滑块（Apple 形制、`--uiShadowKnob`、刻度线）、进度（4px、32% 不定段）改用 `uiAccent`；新增 8 辐条 `spinnerIcon`；Toast 与 Tooltip 反色面；分段控件 `uiSegIndicator`；菜单与下拉行 36 高胶囊、选中 600 + 墨色对勾；浮层 Float、对话框 28 圆角 + 24 内边距 + Modal；菜单与弹出层 `scale(0.96)` + Gentle 入场。另修正原语 `dense` 规则的选择器错误（此前整条规则落到 Harness 根节点上，控件从未真正变紧凑），Harness 根节点显式声明原本实际生效的 `12/16` 基准字号；Science 内联复选 / 开关、零散原生 `checkbox` / `radio` / `range` 的 `accent-color`、遗留 EP 复选 / 单选 / 开关 / 滑块 / 标签页指示条改用 `uiAccent`；深色遮罩与媒体上的文字由 `uiTextOnBrand` 改为固定白（W1 换色后会变成深蓝看不清）。思考强度滑块与归档通知的自有动效不改 | **已完成**（2026-12-06） |
 | **W3 辉光组件** | 新增共享 `glowField`：五团光云的位移 / 缩放 / 透明度三条独立往复动画并随机相位，`glowBreath.ts` 驱动 4.6–5.4s 随机抖动的呼吸并随吸气鼓起，静息 × `uiGlowRest`、悬停与聚焦 500ms 渐变到满档、AI 回复中外扩 `uiGlowLiveSpread`，亮起从底边中点铺开、熄灭 900ms 淡出；光彗沿宿主真实圆角轮廓顺时针绕行，十段余光，落地摊开，原本亮着时只鼓起一下；离屏、后台标签页与 `macLiveResizing` 暂停，减弱动效静止在静息强度，减弱透明度 / 强制配色关闭光云并让宿主回到 Float 阴影，不支持 `offset-path` 时改为从底边铺开。Harness 输入浮岛与 ACP 内核对话浮岛换用它（原双光团绕转与两份 5 团光云样式删除，卡片去掉兼容别名阴影），Coda 输入条与 Science 输入浮岛在 AI 回复中亮起。新增 `thinkingOrb` 取代 Coda、Science 单模型与圆桌的 6px 脉冲；新增 `playGlowBloom` G3 绽放，接在 Coda 任务规划全部完成与模块首次下载完成 | **已完成**（2026-12-06） |
-| **W4 产品与清理** | codemod 清除 `uiSurfaceRim` / `uiGlassRim` / `uiShadowNode` / `uiBrandRim` / `uiInputFocusShadow` / `uiShadowMenu` / `uiShadowDialog` / `uiBrandTintStrong` / `uiBrandFillHover` / `uiInkFillHover` 引用后删除别名；收拢组件内残留的暖色硬编码（如 Token 活跃度热力图的 Ember 色板、Work 项目封面线稿、引导海报、思考滑块折射色）；Work、Harness、Science 与官网逐页走查；macOS / Windows / Android 实机浅深双模式验收 | 待实施 |
+| **W4 产品与清理** | codemod 清除 `uiSurfaceRim` / `uiGlassRim` / `uiShadowNode` / `uiBrandRim` / `uiInputFocusShadow` / `uiShadowMenu` / `uiShadowDialog` / `uiBrandTintStrong` / `uiBrandFillHover` / `uiInkFillHover` 引用后删除别名；收拢组件内残留的暖色硬编码（如 Token 活跃度热力图的 Ember 色板、Work 项目封面线稿、引导海报、思考滑块折射色）；Work、Harness、Science 与官网逐页走查；macOS / Windows / Android 实机浅深双模式验收 | 进行中：别名清理已完成（2026-12-06：约 900 处引用按当前解析值等值替换——阴影列表去掉空阴影、空列表写 `none`，`uiShadowMenu` / `uiShadowDialog` / `uiBrandTintStrong` 改名为 `uiShadowFloat` / `uiShadowModal` / `uiBrandContainer`，两个悬停色展开为 `color-mix`；别名定义已从 `tokens.css` 删除） |
 
-**W3 之后的已知过渡状态**：原语以外的产品组件仍有不少 `IconLoader2` 转圈、自绘按钮与卡片阴影写法，以及对兼容别名的引用，W4 统一清理；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`。
+**W3 之后的已知过渡状态**：原语以外的产品组件仍有不少 `IconLoader2` 转圈与自绘按钮，W4 统一清理（兼容别名已删除）；`components/ui/` 里只剩归档通知（`archiveToast`）保留自有样式。单选没有独立原语，零散单选沿用原生控件 + `accent-color`。iOS 远程控制页（`apps/desktop/shell/iosAssets/`）自带独立的旧色值副本，未接入 `@coda/tokens`。
 
 ### v2.0 全量落地摘要（波次 1–3 已完成）
 

@@ -929,7 +929,7 @@ async function submitImport() {
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBrandTint);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent);
+  box-shadow: none;
 
   .aiGuideInfo {
     display: flex;
@@ -1000,12 +1000,12 @@ async function submitImport() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1107,7 +1107,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1134,7 +1134,7 @@ async function submitImport() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
   }
@@ -1170,12 +1170,12 @@ async function submitImport() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1237,7 +1237,7 @@ async function submitImport() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:disabled {
@@ -1267,7 +1267,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 

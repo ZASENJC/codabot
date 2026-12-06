@@ -742,14 +742,14 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
       &.active {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         color: var(--uiTextPrimary);
         font-weight: 600;
       }
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
     }
@@ -769,7 +769,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
     --dv-tab-divider-color: var(--uiBorderDefault);
     --dv-separator-border: var(--uiBorderDefault);
     --dv-tabs-and-actions-container-height: 35px;
-    --dv-drag-over-background-color: var(--uiBrandTintStrong);
+    --dv-drag-over-background-color: var(--uiBrandContainer);
     --dv-drag-over-border-color: var(--uiBrand);
     .dv-tab {
       position: relative;
@@ -792,6 +792,6 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
 
 html.dark .documentPanel .documentNavigation .segmentOption.active {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

@@ -656,7 +656,7 @@ onBeforeUnmount(() => {
     inset: 0;
     z-index: 1;
     background: var(--uiBgCanvas);
-    box-shadow: var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
   }
 
   .overlayPage {
@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
     inset: 0;
     z-index: 2;
     background: var(--uiBgCanvas);
-    box-shadow: var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
   }
 
   // 进入会话、详情、新建与创作：滑入同时渐显，退出滑出同时渐隐。
@@ -697,7 +697,7 @@ onBeforeUnmount(() => {
       height: calc(100% - env(safe-area-inset-top, 0px) - var(--uiSpace16));
       overflow: hidden;
       border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
-      box-shadow: var(--uiShadowDialog);
+      box-shadow: var(--uiShadowModal);
 
       &::before {
         content: "";
@@ -741,13 +741,13 @@ onBeforeUnmount(() => {
   .mobileIconButton {
     display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--uiRadiusFull);
-    background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); cursor: pointer;
+    background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiShadowFloat); cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
     &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
-  .mobileGroup { margin-bottom: var(--uiSpace24); border-radius: var(--uiRadiusMd); overflow: hidden; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim); }
+  .mobileGroup { margin-bottom: var(--uiSpace24); border-radius: var(--uiRadiusMd); overflow: hidden; background: var(--uiBgElevated); box-shadow: none; }
   @at-root .mobileRow {
     display: flex; align-items: center; gap: var(--uiSpace12); width: 100%; min-height: 60px; padding: var(--uiSpace16);
     border: 0; background: transparent; color: var(--uiTextPrimary); font: inherit; font-size: var(--uiFontTitle); text-align: start; cursor: pointer;
@@ -780,7 +780,7 @@ onBeforeUnmount(() => {
     flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain;
     .syncBanner {
       display: flex; align-items: center; gap: var(--uiSpace12); margin-bottom: var(--uiSpace12); padding: var(--uiSpace12) var(--uiSpace16);
-      border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
       > svg { flex-shrink: 0; color: var(--uiBrand); }
       .syncBannerText {
         display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0;
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
     &[data-sort-id] .groupHeading { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
     // 拖动中的分组浮起跟随手指，插入位置用品牌色细线标出。
     &.isDragging {
-      position: relative; z-index: 2; border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      position: relative; z-index: 2; border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
       .groupHeading { color: var(--uiTextPrimary); }
     }
     &.isDropBefore, &.isDropAfter { position: relative; }
@@ -838,19 +838,19 @@ onBeforeUnmount(() => {
       }
     }
     .conversationSearch {
-      display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiShadowFloat);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
       input { flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; caret-color: var(--uiBrand); font-size: var(--uiFontTitle); outline: none; }
-      &:focus-within { box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); background: var(--uiBgElevated); }
+      &:focus-within { box-shadow: none; background: var(--uiBgElevated); }
     }
   }
   .mobileChatPage { background: var(--uiBgCanvas); }
   .chatHeader {
     .chatIdentity {
-      display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
+      display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
       strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
       &:active { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
     }
   }
@@ -925,7 +925,7 @@ onBeforeUnmount(() => {
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
     }
   }
   .mobileDetail { background: var(--uiBgCanvas); .detailScroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--uiSpace16); } .detailHero { display: flex; flex-direction: column; align-items: center; gap: var(--uiSpace16); padding: var(--uiSpace24) 0 var(--uiSpace32); h1 { margin: 0; font-size: var(--uiFontHeading); font-weight: 600; } } }

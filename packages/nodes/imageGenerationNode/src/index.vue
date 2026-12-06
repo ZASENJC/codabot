@@ -590,7 +590,7 @@ nodeTools.register({
       background: var(--uiInkFill) !important;
       color: var(--uiTextOnInk) !important;
       box-shadow: none !important;
-      &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+      &:hover:not(:disabled):not(.is-disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important; color: var(--uiTextOnInk) !important; }
       &:active:not(:disabled):not(.is-disabled),
       &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
     }
@@ -609,10 +609,10 @@ nodeTools.register({
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill) !important;
         color: var(--uiTextOnBrand) !important;
-        box-shadow: var(--uiBrandRim) !important;
+        box-shadow: none !important;
 
         &:hover:not(:disabled):not(.is-disabled) {
-          background: var(--uiBrandFillHover) !important;
+          background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)) !important;
           color: var(--uiTextOnBrand) !important;
         }
 

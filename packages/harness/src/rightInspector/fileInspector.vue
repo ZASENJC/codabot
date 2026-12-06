@@ -918,7 +918,7 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
         &.active {
           background: var(--uiBrandTint);
           color: var(--uiBrandText);
@@ -980,7 +980,7 @@ defineExpose({
             font-size: var(--uiFontCaption);
             cursor: pointer;
 
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 
             .dirtyDot {
               flex-shrink: 0;
@@ -1011,7 +1011,7 @@ defineExpose({
             cursor: pointer;
 
             &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           }
         }
       }
@@ -1087,7 +1087,7 @@ defineExpose({
         max-width: 100%;
         max-height: 100%;
         border-radius: var(--uiRadiusSm);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .mediaAudio {
@@ -1103,7 +1103,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .lineGutter {
         flex-shrink: 0;
@@ -1181,7 +1181,7 @@ defineExpose({
       color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 

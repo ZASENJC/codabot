@@ -94,7 +94,7 @@ watch(() => [expanded.value, props.featureReady, props.feature, props.disabled, 
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       .templateTitleGroup {

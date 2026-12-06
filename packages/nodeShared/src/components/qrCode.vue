@@ -234,7 +234,7 @@ const pathData = computed(() => {
   display: block;
   flex-shrink: 0;
   border-radius: var(--uiRadiusSm);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   overflow: hidden;
 
   &.borderless {

@@ -532,7 +532,7 @@ onBeforeUnmount(() => {
         }
       }
       .stageShell {
-        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillStrong); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillStrong); box-shadow: none;
         .viewport {
           position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; flex-shrink: 0; overflow: hidden; cursor: grab; touch-action: none;
           &.dragging { cursor: grabbing; }
@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
         display: flex; flex-direction: column; gap: var(--uiSpace12); overflow-y: auto; min-height: 0; padding-right: var(--uiSpace8); scrollbar-width: thin; scrollbar-color: var(--uiBorderDefault) transparent;
         .correctionGroup {
           padding: var(--uiSpace12); border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillSubtle); transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-          &.enabled { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          &.enabled { background: var(--uiBgElevated); box-shadow: none; }
           .groupHeader { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); min-height: 24px; strong { font-size: var(--uiFontLabel); font-weight: 500; } }
           .groupHint { margin: 3px 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); line-height: 1.6; }
           .groupControls {

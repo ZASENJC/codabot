@@ -207,7 +207,7 @@ watch(() => props.result.overview, overview => {
 
           &:hover { background: var(--uiFillDefault); }
           &.selected { background: var(--uiBrandTint); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 
           .sceneItemHeading {
             display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8);
@@ -243,7 +243,7 @@ watch(() => props.result.overview, overview => {
         border: 0;
         border-radius: var(--uiRadiusMd);
         background: var(--uiFillSubtle);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         img, video { display: block; width: 100%; height: 100%; object-fit: contain; }
         .previewMessage { margin: 0; padding: var(--uiSpace24); text-align: center; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }

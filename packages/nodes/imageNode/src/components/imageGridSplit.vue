@@ -229,7 +229,7 @@ async function splitImage() {
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); }
       &.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       &:disabled { cursor: wait; opacity: 0.4; }
 
       .presetIcon {

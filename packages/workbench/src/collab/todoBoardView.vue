@@ -1189,12 +1189,12 @@ function jumpToLinkedDoc() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1262,7 +1262,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }
@@ -1293,7 +1293,7 @@ function jumpToLinkedDoc() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:disabled {
@@ -1320,7 +1320,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.dragOver {
@@ -1389,7 +1389,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }
@@ -1401,7 +1401,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace10);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -1463,7 +1463,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1495,7 +1495,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   cursor: pointer;
   transition:
     transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
@@ -1511,7 +1511,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 
   &:focus-within .cardQuickMoves {
@@ -1588,7 +1588,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }
@@ -1642,7 +1642,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1721,7 +1721,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 }
@@ -1742,7 +1742,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace6) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   flex-shrink: 0;
 
   .listQuickIcon {
@@ -1778,7 +1778,7 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   font-size: var(--uiFontBodySm);
 
   .batchCount {
@@ -1798,7 +1798,7 @@ function jumpToLinkedDoc() {
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
   color: var(--uiTextTertiary);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 
   p {
     margin: 0;
@@ -1814,7 +1814,7 @@ function jumpToLinkedDoc() {
   list-style: none;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -1869,7 +1869,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 
@@ -1940,7 +1940,7 @@ function jumpToLinkedDoc() {
   &:focus-visible {
     opacity: 1;
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 
   @media (hover: none), (any-pointer: coarse) {
@@ -2032,7 +2032,7 @@ function jumpToLinkedDoc() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 
   &:disabled {
@@ -2092,7 +2092,7 @@ function jumpToLinkedDoc() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 

@@ -804,7 +804,7 @@ defineExpose({
 
           &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           &.pinned,
           &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
           &:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -826,7 +826,7 @@ defineExpose({
             padding: var(--uiSpace4);
             border-radius: var(--uiRadiusMd);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
 
             .exportOption {
               display: flex;
@@ -888,7 +888,7 @@ defineExpose({
         border: 0;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         color: var(--uiBrandText);
         font-size: var(--uiFontCaption);
         font-weight: 600;
@@ -940,8 +940,8 @@ defineExpose({
         font-size: var(--uiFontCaption);
         cursor: pointer;
 
-        &:hover { background: var(--uiBrandTintStrong); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:hover { background: var(--uiBrandContainer); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
       }
     }
   }
@@ -966,7 +966,7 @@ defineExpose({
         background-color var(--uiDurationFast) var(--uiEaseStandard),
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-      &:hover:not(:disabled) { background: var(--uiBrandTintStrong); }
+      &:hover:not(:disabled) { background: var(--uiBrandContainer); }
       &:active:not(:disabled) { transform: scale(0.96); }
       &:disabled { opacity: 0.55; cursor: not-allowed; }
     }

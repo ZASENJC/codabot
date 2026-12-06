@@ -983,7 +983,7 @@ onBeforeUnmount(() => {
     min-width: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     overflow: hidden;
   }
 
@@ -1033,7 +1033,7 @@ onBeforeUnmount(() => {
         background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
         font-weight: 600;
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:focus-visible {
@@ -1134,7 +1134,7 @@ onBeforeUnmount(() => {
     color: var(--uiTextOnInk);
 
     &:hover:not(:disabled) {
-      background: var(--uiInkFillHover);
+      background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
     }
 
     &:focus-visible {
@@ -1149,7 +1149,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
 
@@ -1453,7 +1453,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
         }
       }
 
@@ -1545,7 +1545,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: 0;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       text-decoration: underline;
     }
   }
@@ -1654,6 +1654,6 @@ onBeforeUnmount(() => {
 
 :global(html.dark) .accountPanel .channelSegment .segmentItem.active {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

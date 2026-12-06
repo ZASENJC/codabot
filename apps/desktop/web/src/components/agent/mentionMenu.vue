@@ -396,7 +396,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
     padding: 0;
     border-radius: var(--uiRadiusLg);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
     backdrop-filter: blur(24px) saturate(160%);
     overflow-y: auto;
@@ -430,7 +430,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
 
         &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
       }
     }
     .mentionBreadcrumb {
@@ -487,7 +487,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
 
           &.checked { background: var(--uiBrandTint); }
           &.active { background: var(--uiFillDefault); }
-          &.active.checked { background: var(--uiBrandTintStrong); }
+          &.active.checked { background: var(--uiBrandContainer); }
           &:focus-visible { outline: none; }
           &.unavailable { opacity: 0.5; cursor: not-allowed; }
           .mentionContent {

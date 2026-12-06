@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
     height: 220px;
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     overflow: hidden;
 
     canvas {
@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
       }
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
   }

@@ -105,7 +105,7 @@ async function choose(value: PermissionMode) {
   }
 
   &.full { color: var(--uiWarningIcon); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   @media (max-width: 640px) {
     &:not(.capsule) { width: 40px; height: 40px; }
   }

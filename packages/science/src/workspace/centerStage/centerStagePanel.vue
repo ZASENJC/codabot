@@ -1611,7 +1611,7 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
@@ -1645,7 +1645,7 @@ defineExpose({
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
@@ -1834,7 +1834,7 @@ defineExpose({
             padding: var(--uiSpace6) var(--uiSpace10);
             border-radius: var(--uiRadiusSm);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
 
             .userBoundQuoteSource {
               display: flex;
@@ -1944,7 +1944,7 @@ defineExpose({
         padding: var(--uiSpace16) var(--uiSpace20);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         .assistantHead {
           display: flex;
@@ -2019,7 +2019,7 @@ defineExpose({
             border-left: 2px solid var(--uiBrand);
             border-radius: var(--uiRadiusSm);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
             color: var(--uiTextPrimary);
             font-size: var(--uiFontCaption);
             text-align: left;
@@ -2175,7 +2175,7 @@ defineExpose({
             padding: var(--uiSpace10) var(--uiSpace12);
             border-radius: var(--uiRadiusMd);
             background: var(--uiFillSubtle);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
 
             .approvalHeader {
               display: flex;
@@ -2274,7 +2274,7 @@ defineExpose({
             background: var(--uiMaterialGlass);
             -webkit-backdrop-filter: blur(12px) saturate(160%);
             backdrop-filter: blur(12px) saturate(160%);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
           }
 
           :deep([data-stream-markdown="table-inner-wrapper"]) {

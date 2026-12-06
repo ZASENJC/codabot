@@ -48,7 +48,7 @@ function copy() {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .menuItem {

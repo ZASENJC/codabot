@@ -225,7 +225,7 @@ function getUpdateError(error: unknown) {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         text-decoration: underline;
       }
     }

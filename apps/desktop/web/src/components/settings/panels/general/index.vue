@@ -221,7 +221,7 @@ function onEdgeColorChange(event: Event) {
 
     &:has(:focus-visible) {
       background: var(--uiInputFocusBg);
-      box-shadow: var(--uiInputFocusShadow);
+      box-shadow: none;
     }
 
     .colorPickerDot {

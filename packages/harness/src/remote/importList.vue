@@ -314,7 +314,7 @@ function isConnected(alias: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 

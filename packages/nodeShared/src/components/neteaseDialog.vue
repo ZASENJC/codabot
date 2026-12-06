@@ -169,7 +169,7 @@ function duration(milliseconds: number) {
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
   color: var(--uiTextPrimary);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   font-size: var(--uiFontBodySm);
 
   &::backdrop {
@@ -234,7 +234,7 @@ function duration(milliseconds: number) {
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:disabled {
@@ -248,7 +248,7 @@ function duration(milliseconds: number) {
     background: var(--uiInkFill);
 
     &:hover:not(:disabled) {
-      background: var(--uiInkFillHover);
+      background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
     }
 
     &:active:not(:disabled),
@@ -283,7 +283,7 @@ function duration(milliseconds: number) {
       &:focus-visible {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
   }
@@ -349,7 +349,7 @@ function duration(milliseconds: number) {
       background: var(--uiInkFill);
 
       &:hover:not(:disabled) {
-        background: var(--uiInkFillHover);
+        background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
       }
 
       &:active:not(:disabled),

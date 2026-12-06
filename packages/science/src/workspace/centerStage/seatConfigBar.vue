@@ -479,7 +479,7 @@ function removeSeat(index: number) {
   padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .configHeader {
     display: flex;
@@ -520,7 +520,7 @@ function removeSeat(index: number) {
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &:active:not(:disabled) { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
         &.active { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
       }
@@ -609,7 +609,7 @@ function removeSeat(index: number) {
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &:active:not(:disabled) { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
         &.active { background: var(--uiBrandTint); color: var(--uiBrandText); }
       }
@@ -641,7 +641,7 @@ function removeSeat(index: number) {
       &:focus {
         outline: none;
         background: var(--uiInputFocusBg);
-        box-shadow: var(--uiInputFocusShadow);
+        box-shadow: none;
       }
     }
 
@@ -662,7 +662,7 @@ function removeSeat(index: number) {
       color: var(--uiTextOnInk);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+      &:hover:not(:disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); }
       &:active:not(:disabled) { transform: scale(0.96); }
       &:focus-visible { outline: none; background: var(--uiInkFillPressed); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -753,7 +753,7 @@ function removeSeat(index: number) {
         &:focus {
           outline: none;
           background: var(--uiInputFocusBg);
-          box-shadow: var(--uiInputFocusShadow);
+          box-shadow: none;
         }
         &:disabled { opacity: 0.5; cursor: not-allowed; }
       }
@@ -835,7 +835,7 @@ function removeSeat(index: number) {
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active:not(:disabled) { transform: scale(0.96); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 

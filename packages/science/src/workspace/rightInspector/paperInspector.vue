@@ -648,7 +648,7 @@ defineExpose({
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         &.pinned { background: var(--uiBrandTint); color: var(--uiBrandText); }
       }
     }
@@ -735,10 +735,10 @@ defineExpose({
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover { color: var(--uiTextPrimary); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
             color: var(--uiTextPrimary);
           }
         }
@@ -771,7 +771,7 @@ defineExpose({
 
             &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
             &:active:not(:disabled) { transform: scale(0.94); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.35; cursor: not-allowed; }
           }
 
@@ -807,7 +807,7 @@ defineExpose({
 
           &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active { transform: scale(0.96); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
           &.open {
             background: var(--uiFillDefault);
             color: var(--uiTextPrimary);
@@ -923,7 +923,7 @@ defineExpose({
           padding: var(--uiSpace8) var(--uiSpace10);
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
 
           .snowballInfo {
             display: flex;
@@ -1000,7 +1000,7 @@ defineExpose({
         padding: var(--uiSpace12) var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         font-size: var(--uiFontBody);
         line-height: var(--uiLineBody);
         text-wrap: pretty;
@@ -1038,7 +1038,7 @@ defineExpose({
 
         &.activePage {
           background: var(--uiBgElevated);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          box-shadow: var(--uiShadowFloat);
 
           .pageAnchorBadge {
             background: var(--uiBrandTint);
@@ -1067,7 +1067,7 @@ defineExpose({
         padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         font-size: var(--uiFontProse);
         line-height: var(--uiLineProse);
         text-wrap: pretty;

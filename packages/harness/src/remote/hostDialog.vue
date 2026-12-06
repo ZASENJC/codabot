@@ -326,7 +326,7 @@ async function removeHost() {
   &:focus {
     outline: none;
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
+    box-shadow: none;
   }
 }
 
@@ -378,7 +378,7 @@ async function removeHost() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 

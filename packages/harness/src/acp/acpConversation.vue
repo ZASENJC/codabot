@@ -1334,7 +1334,7 @@ defineExpose({ focusInput });
     padding: 28px 24px 20px;
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgSurface);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     gap: var(--uiSpace12);
 
     .acpAuthIconBox {
@@ -1345,7 +1345,7 @@ defineExpose({ focusInput });
       height: 48px;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
 
       .acpAuthWarnBadge {
@@ -2136,7 +2136,7 @@ defineExpose({ focusInput });
               &:focus-visible {
                 outline: none;
                 background: var(--uiBgElevated);
-                box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+                box-shadow: none;
               }
 
               &:disabled {
@@ -2192,7 +2192,7 @@ defineExpose({ focusInput });
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiTextPrimary);
           }
 
@@ -2202,7 +2202,7 @@ defineExpose({ focusInput });
 
             &:hover:not(:disabled),
             &.isOpen:not(:disabled) {
-              background: var(--uiBrandTintStrong);
+              background: var(--uiBrandContainer);
               color: var(--uiBrandText);
             }
           }
@@ -2269,7 +2269,7 @@ defineExpose({ focusInput });
       z-index: 20;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
       padding: var(--uiSpace6);
     }
 

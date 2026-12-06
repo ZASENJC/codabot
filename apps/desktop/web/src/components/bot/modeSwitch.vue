@@ -148,7 +148,7 @@ useMenuCommand("new", () => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 
@@ -171,7 +171,7 @@ useMenuCommand("new", () => {
     height: var(--entrySize);
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillStrong);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     pointer-events: none;
     transform: translateY(calc(var(--activeIndex, 0) * (var(--entrySize) + var(--uiSpace2))));
     transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
@@ -204,7 +204,7 @@ useMenuCommand("new", () => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:hover .entryTooltip,
@@ -224,7 +224,7 @@ useMenuCommand("new", () => {
     padding: var(--uiSpace4) var(--uiSpace8);
     border-radius: var(--uiRadiusSm);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     font-size: var(--uiFontLabel);
     font-weight: 500;

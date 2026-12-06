@@ -111,11 +111,11 @@ const problems = computed(() => ruleProblems(props.modelValue.rules));
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 
   &.active {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 

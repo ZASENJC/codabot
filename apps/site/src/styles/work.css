@@ -59,7 +59,7 @@
   width: 224px;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   cursor: grab;
   touch-action: pan-x pan-y;
   user-select: none;
@@ -173,7 +173,7 @@
       margin: -20px 0 0 -20px;
       border-radius: var(--uiRadiusFull);
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
     }
 
     &.isAudio {
@@ -253,7 +253,7 @@
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
 
@@ -313,7 +313,7 @@
   height: 104px;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   overflow: hidden;
 
   i {
@@ -360,13 +360,13 @@
   border-radius: var(--uiRadiusFull);
   background: var(--uiBrandFill);
   color: var(--uiTextOnBrand);
-  box-shadow: var(--uiBrandRim);
+  box-shadow: none;
   cursor: pointer;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
   .icon { width: 18px; height: 18px; }
 
-  &:hover { background: var(--uiBrandFillHover); }
+  &:hover { background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)); }
   &:active { background: var(--uiBrandFillPressed); transform: scale(0.97); }
   &:focus-visible { outline: none; background: var(--uiBrandFillPressed); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -384,7 +384,7 @@
   padding: 0 var(--uiSpace12);
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextSecondary);
 
   span {

@@ -113,7 +113,7 @@ html {
     }
 
     .floatButton {
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
     }
 
     // 取消 Coda 对话底部实色遮块，改为消息列表下沿柔和渐隐，让输入框与卡牌栏直接悬浮在原生玻璃上。
@@ -142,19 +142,19 @@ html {
       // 回复中光云亮起时垫在光上的底：玻璃不能对自己的子层取样模糊，改用 92% 菜单玻璃色。
       --inputGlowCover: var(--uiGlassMenu);
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
 
       &:focus-within {
         background: var(--uiGlassMenu);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
 
     .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell {
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
     }
@@ -162,14 +162,14 @@ html {
     .agentConversation .messageInput.harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
     .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .botCard:where(:not(.add):not(.open)) .surface {
       background: var(--uiGlassSurface);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .botCard.tinted:where(:not(.add):not(.open)) .surface {
@@ -194,7 +194,7 @@ html {
       background: var(--uiGlassMenu) !important;
       -webkit-backdrop-filter: blur(24px) saturate(160%);
       backdrop-filter: blur(24px) saturate(160%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
+      box-shadow: var(--uiShadowFloat) !important;
     }
 
     // 轻量确认框走 92% 磨砂玻璃，重阅读工作弹窗与双栏工作窗（.workDialog / .settingsDialog / .dualPaneDialog）保持实底 bgElevated（§7.2）。
@@ -593,7 +593,7 @@ textarea {
   border: none;
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   color: var(--uiTextPrimary);
@@ -611,7 +611,7 @@ textarea {
 
   &:hover:not(:disabled) { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active:not(:disabled) { transform: scale(0.94); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 

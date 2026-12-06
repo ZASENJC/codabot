@@ -833,7 +833,7 @@ const rainDots = computed(() => {
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   color: var(--uiTextSecondary);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
@@ -944,7 +944,7 @@ const rainDots = computed(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
           color: var(--uiBrandText);
         }
       }

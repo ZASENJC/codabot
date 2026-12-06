@@ -128,7 +128,7 @@ function emitRoundtable() {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
 
   .menuButtonsRow {
     display: flex;
@@ -191,7 +191,7 @@ function emitRoundtable() {
 
       &:focus-visible {
         outline: none;
-        box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
+        box-shadow: 0 0 0 2px var(--uiBrandContainer);
       }
 
       &.primary {

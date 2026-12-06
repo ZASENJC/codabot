@@ -381,7 +381,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 
@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
 
     &:hover { background: var(--uiFillDefault); }
     &:active { background: var(--uiFillStrong); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   }
 
   .pillOpen {
@@ -477,7 +477,7 @@ onBeforeUnmount(() => {
     height: 100%;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
 
     .printerSlot {
       position: absolute;
@@ -593,7 +593,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace4) var(--uiSpace12);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
     color: var(--uiTextSecondary);

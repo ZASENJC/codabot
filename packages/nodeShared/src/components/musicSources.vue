@@ -200,7 +200,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
     &:focus-visible:not(:disabled):not(.disabled) {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:disabled,
@@ -241,7 +241,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
       &:focus-visible {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
   }
@@ -315,7 +315,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
         &:focus-visible:not(:disabled) {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
           color: var(--uiTextPrimary);
         }
 
@@ -325,7 +325,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
           &:hover:not(:disabled) {
             color: var(--uiTextOnInk);
-            background: var(--uiInkFillHover);
+            background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
           }
 
           &:active:not(:disabled),
@@ -387,7 +387,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
       &:focus-visible:not(:disabled) {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       &:disabled {

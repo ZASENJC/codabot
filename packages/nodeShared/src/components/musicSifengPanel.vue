@@ -254,7 +254,7 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:disabled {
@@ -302,7 +302,7 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
       &:focus-visible {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
   }
@@ -337,14 +337,14 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
 
       &:focus-visible:not(:disabled) {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
       &[aria-pressed="true"] {
         color: var(--uiTextPrimary);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:disabled {

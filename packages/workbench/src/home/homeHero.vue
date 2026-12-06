@@ -100,7 +100,7 @@ onMounted(async () => {
 
       &::placeholder { color: var(--uiTextTertiary); }
       &:hover:not(:focus, :disabled) { background: var(--uiFillStrong); }
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus { background: var(--uiBgElevated); box-shadow: none; }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -122,7 +122,7 @@ onMounted(async () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); }
     &:active:not(:disabled) { background: var(--uiInkFillPressed); transform: scale(0.97); }
     &:focus-visible { outline: none; background: var(--uiInkFillPressed); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }

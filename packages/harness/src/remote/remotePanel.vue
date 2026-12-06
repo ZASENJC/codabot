@@ -638,7 +638,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
 
@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
       height: 14px;
       padding: 0 3px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiBrandText);
       font-size: 10px;
       font-weight: 600;
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 
@@ -890,7 +890,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
   }
@@ -951,7 +951,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
 
     .menuItem {
       height: 28px;
@@ -994,7 +994,7 @@ onBeforeUnmount(() => {
       padding: var(--uiSpace4);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
     }
 
     .menuItem {

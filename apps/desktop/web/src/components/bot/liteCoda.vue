@@ -401,7 +401,7 @@ void load();
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
         &:disabled { cursor: not-allowed; opacity: 0.6; }
       }
     }

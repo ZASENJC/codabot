@@ -101,7 +101,7 @@ function sendInstruction() {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
         &:is(button) { cursor: pointer; }
         &:is(button):hover { background: var(--uiFillDefault); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         > svg { flex-shrink: 0; }
         .itemContent { flex: 1; min-width: 0;
@@ -126,7 +126,7 @@ function sendInstruction() {
     border: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
     &:focus-within { background: var(--uiBgElevated); }
@@ -155,7 +155,7 @@ function sendInstruction() {
           border-radius: var(--uiRadiusControl);
 
           &:hover:not(.is-disabled) { background: var(--uiFillDefault); }
-          &.is-focused { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          &.is-focused { background: var(--uiBgElevated); box-shadow: none; }
         }
 
         :deep(.el-select__selected-item) { color: var(--uiTextPrimary); }

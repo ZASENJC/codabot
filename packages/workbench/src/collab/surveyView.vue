@@ -1120,7 +1120,7 @@ onBeforeUnmount(() => {
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1161,7 +1161,7 @@ onBeforeUnmount(() => {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
@@ -1183,7 +1183,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1218,10 +1218,10 @@ onBeforeUnmount(() => {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 }
 
 .emptySurveyCard {
@@ -1235,7 +1235,7 @@ onBeforeUnmount(() => {
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
   color: var(--uiTextSecondary);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
   text-align: center;
 
   .emptyIconBox {
@@ -1279,7 +1279,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   h3 {
     margin: 0;
@@ -1291,7 +1291,7 @@ onBeforeUnmount(() => {
 
 .publishCard {
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 
 .twoCol {
@@ -1339,7 +1339,7 @@ onBeforeUnmount(() => {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 
@@ -1374,7 +1374,7 @@ onBeforeUnmount(() => {
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
@@ -1461,7 +1461,7 @@ onBeforeUnmount(() => {
     color: var(--uiDangerIcon);
   }
 
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   &:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 
@@ -1594,7 +1594,7 @@ onBeforeUnmount(() => {
   overflow: auto;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .tableEmpty {
@@ -1656,7 +1656,7 @@ onBeforeUnmount(() => {
 
   &.valid { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
   &.invalid { background: var(--uiDangerTint); color: var(--uiDangerText); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandContainer); }
 }
 
 .reportControlLeft,
@@ -1681,7 +1681,7 @@ onBeforeUnmount(() => {
   color: var(--uiTextPrimary);
   font-size: var(--uiFontLabel);
   font-variant-numeric: tabular-nums;
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 
   &.safe { background: var(--uiSuccessTint); color: var(--uiSuccessText); box-shadow: none; }
 }
@@ -1693,7 +1693,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .readingMeasure {
@@ -1741,7 +1741,7 @@ onBeforeUnmount(() => {
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover { background: var(--uiFillDefault); }
-  &.active { background: var(--uiFillDefault); box-shadow: var(--uiSurfaceRim); }
+  &.active { background: var(--uiFillDefault); box-shadow: none; }
 
   input { margin-top: 3px; accent-color: var(--uiAccent); }
 

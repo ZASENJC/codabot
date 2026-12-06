@@ -12,7 +12,7 @@ html:root {
   --el-color-primary-light-3: var(--uiBrand);
   --el-color-primary-light-5: color-mix(in oklch, var(--uiBrand) 62%, var(--uiBgSurface));
   --el-color-primary-light-7: color-mix(in oklch, var(--uiBrand) 38%, var(--uiBgSurface));
-  --el-color-primary-light-8: var(--uiBrandTintStrong);
+  --el-color-primary-light-8: var(--uiBrandContainer);
   --el-color-primary-light-9: var(--uiBrandTint);
   --el-color-primary-dark-2: var(--uiBrandFillPressed);
 
@@ -65,10 +65,10 @@ html:root {
   --el-border-radius-base: var(--uiRadiusControl);
   --el-border-radius-round: var(--uiRadiusFull);
 
-  --el-box-shadow: var(--uiShadowMenu);
+  --el-box-shadow: var(--uiShadowFloat);
   --el-box-shadow-light: var(--uiShadowFloat);
-  --el-box-shadow-lighter: var(--uiShadowNode);
-  --el-box-shadow-dark: var(--uiShadowDialog);
+  --el-box-shadow-lighter: none;
+  --el-box-shadow-dark: var(--uiShadowModal);
   --el-mask-color: var(--uiMaterialGlass);
   --el-mask-color-extra-light: var(--uiFillSubtle);
 
@@ -85,10 +85,10 @@ html:root {
 
 html.dark {
   --el-color-primary: var(--uiBrandText);
-  --el-color-primary-light-3: var(--uiBrandFillHover);
+  --el-color-primary-light-3: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
   --el-color-primary-light-5: color-mix(in oklch, var(--uiBrand) 56%, var(--uiBgSurface));
   --el-color-primary-light-7: color-mix(in oklch, var(--uiBrand) 36%, var(--uiBgSurface));
-  --el-color-primary-light-8: var(--uiBrandTintStrong);
+  --el-color-primary-light-8: var(--uiBrandContainer);
   --el-color-primary-light-9: var(--uiBrandTint);
   --el-color-primary-dark-2: var(--uiBrandFillPressed);
   --el-mask-color: var(--uiMaterialGlass);
@@ -137,7 +137,7 @@ html {
     }
 
     &:focus-visible:not(:disabled) {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
   }
@@ -153,7 +153,7 @@ html {
     }
 
     &:focus-visible:not(:disabled) {
-      background: var(--uiBrandTintStrong) !important;
+      background: var(--uiBrandContainer) !important;
       color: var(--uiTextPrimary);
     }
 
@@ -165,10 +165,10 @@ html {
   &.el-button--primary:not(.is-text):not(.is-link) {
     background: var(--uiBrandFill);
     color: var(--uiTextOnBrand);
-    box-shadow: var(--uiBrandRim) !important;
+    box-shadow: none !important;
 
     &:hover:not(:disabled) {
-      background: var(--uiBrandFillHover);
+      background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
       color: var(--uiTextOnBrand);
     }
 
@@ -220,7 +220,7 @@ html {
   &.is-focused,
   &:focus,
   &:focus-within {
-    box-shadow: var(--uiInputFocusShadow) !important;
+    box-shadow: none !important;
     outline: none !important;
     background-color: var(--uiInputFocusBg);
   }
@@ -292,7 +292,7 @@ html {
   border: none !important;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 }
 
 /* 11.3 浮层容器：菜单 / 下拉 / Popover */
@@ -304,7 +304,7 @@ html {
   border: none !important;
   border-radius: var(--uiRadiusLg) !important;
   background: var(--uiGlassMenu) !important;
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
+  box-shadow: var(--uiShadowFloat) !important;
 
   .el-popper__arrow {
     display: none !important;
@@ -492,7 +492,7 @@ html {
   border-radius: var(--uiRadiusLg) !important;
   padding: 20px !important;
   background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
+  box-shadow: var(--uiShadowModal) !important;
 
   .el-message-box__header {
     padding: 0 0 12px !important;

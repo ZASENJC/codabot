@@ -253,7 +253,7 @@ defineProps<{
       padding: var(--uiSpace12) var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       .coreMark {
         display: inline-flex;
@@ -333,7 +333,7 @@ defineProps<{
         padding: 0 var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       .branchTitle {
@@ -360,7 +360,7 @@ defineProps<{
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: color-mix(in oklch, var(--uiBgCanvas) 74%, transparent);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
   }
 
   .botShowcase {
@@ -399,7 +399,7 @@ defineProps<{
         width: 100%;
         height: auto;
         border-radius: 6px;
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
       }
 
       .posterLightBg { fill: var(--uiBgSurface); }
@@ -505,7 +505,7 @@ defineProps<{
         padding: var(--uiSpace6) var(--uiSpace8);
         border-radius: 4px;
         background: var(--uiBgSurface);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         color: var(--uiTextSecondary);
         font-size: 10.5px;
         line-height: 1.45;
@@ -528,7 +528,7 @@ defineProps<{
       padding: var(--uiSpace8) var(--uiSpace10);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextSecondary);
       font-size: 11px;
 
@@ -578,7 +578,7 @@ defineProps<{
       overflow: hidden;
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       font-family: var(--uiFontMono);
       font-size: 10.5px;
       line-height: 20px;
@@ -618,7 +618,7 @@ defineProps<{
       padding: var(--uiSpace8) var(--uiSpace12);
       border-radius: var(--uiRadiusSm);
       background: var(--uiTerminalBg);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       font-family: var(--uiFontMono);
       font-size: 11px;
 
@@ -645,7 +645,7 @@ defineProps<{
       padding: var(--uiSpace12) var(--uiSpace16);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
 
       .quoteTag {
         color: var(--uiBrandText);
@@ -671,7 +671,7 @@ defineProps<{
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
 
       .plotSvg {
         display: block;
@@ -771,7 +771,7 @@ defineProps<{
       padding: var(--uiSpace6) var(--uiSpace12);
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .coreFrame {

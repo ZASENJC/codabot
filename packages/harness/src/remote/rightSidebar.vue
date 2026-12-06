@@ -164,7 +164,7 @@ onBeforeUnmount(stopResize);
     &:hover,
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
 
@@ -207,7 +207,7 @@ onBeforeUnmount(stopResize);
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
 
@@ -235,7 +235,7 @@ onBeforeUnmount(stopResize);
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
   }

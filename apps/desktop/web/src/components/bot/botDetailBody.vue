@@ -427,7 +427,7 @@ async function runFileCommand(command: unknown) {
     padding: var(--uiSpace10) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--detailCardBg, var(--uiFillSubtle));
-    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
+    box-shadow: none;
 
     .workspaceActions {
       display: flex;
@@ -545,7 +545,7 @@ async function runFileCommand(command: unknown) {
     padding: var(--uiSpace10) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--detailCardBg, var(--uiFillSubtle));
-    box-shadow: var(--detailCardShadow, var(--uiSurfaceRim));
+    box-shadow: none;
   }
 
   .fileItem {
@@ -570,7 +570,7 @@ async function runFileCommand(command: unknown) {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
   }
 
   .itemIcon { flex-shrink: 0; color: var(--uiTextSecondary); }
@@ -679,14 +679,14 @@ async function runFileCommand(command: unknown) {
       }
 
       &.selected:hover:not(:disabled) {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 
       &:focus-visible,
       &.selected:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         color: var(--uiTextPrimary);
       }
 

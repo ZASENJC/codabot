@@ -111,7 +111,7 @@ async function answer(choice: string) {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); }
     }
 
     pre {

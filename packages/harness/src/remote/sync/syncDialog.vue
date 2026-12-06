@@ -508,7 +508,7 @@ async function create() {
   background: var(--uiFillDefault);
   cursor: pointer;
 
-  &.active { background: var(--uiBrandTintStrong); }
+  &.active { background: var(--uiBrandContainer); }
   input { grid-row: span 2; align-self: center; }
   .choiceTitle { font-weight: 600; }
   .choiceHint { color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }

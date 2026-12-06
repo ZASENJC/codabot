@@ -200,26 +200,26 @@ function applyCustomFont() {
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover {
         border: 0;
         background: var(--uiFillDefault);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
       }
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
-        box-shadow: var(--uiSurfaceRim);
+        background: var(--uiBrandContainer);
+        box-shadow: none;
       }
 
       &[aria-checked="true"] {
         border: 0;
         background: var(--uiBrandTint);
-        box-shadow: var(--uiSurfaceRim);
+        box-shadow: none;
         color: var(--uiBrandText);
 
         .systemIcon,
@@ -339,7 +339,7 @@ function applyCustomFont() {
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font: inherit;
       cursor: pointer;
@@ -362,7 +362,7 @@ function applyCustomFont() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       &[aria-checked="true"] {
@@ -389,7 +389,7 @@ function applyCustomFont() {
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font: inherit;
       cursor: pointer;
@@ -421,7 +421,7 @@ function applyCustomFont() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       &[aria-checked="true"] {

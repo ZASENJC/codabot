@@ -262,7 +262,7 @@ onBeforeUnmount(() => {
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
 
   &.docked {
     padding-top: var(--windowControlsTop, 0px);
@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
 
     .dockedDragStrip {
       position: absolute;
@@ -310,7 +310,7 @@ onBeforeUnmount(() => {
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
 
     &::before {
       content: "";

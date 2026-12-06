@@ -89,7 +89,7 @@ function navigateLanguages(event: KeyboardEvent) {
     border: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     color: var(--uiTextPrimary);
     font: inherit;
     text-align: start;
@@ -122,7 +122,7 @@ function navigateLanguages(event: KeyboardEvent) {
       background: var(--uiFillDefault);
     }
     &[aria-checked="true"]:focus-visible {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
   .systemCard {

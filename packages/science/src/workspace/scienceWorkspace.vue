@@ -1337,7 +1337,7 @@ defineExpose({
     opacity: 1;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgSurface);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     contain: layout style;
     overflow: hidden;
     transition:
@@ -1545,7 +1545,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+      box-shadow: var(--uiShadowModal);
       transition:
         width var(--uiDurationSlow) var(--uiEaseOutExpo),
         flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
@@ -1661,7 +1661,7 @@ defineExpose({
       height: 100%;
       max-width: calc(100vw - var(--uiSpace32));
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+      box-shadow: var(--uiShadowModal);
       overflow: hidden;
 
       :deep(.leftRail) {

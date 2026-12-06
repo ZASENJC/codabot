@@ -365,7 +365,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: var(--uiRadiusSm);
   background: radial-gradient(ellipse at 50% 35%, var(--uiBgElevated), var(--uiFillSubtle));
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   canvas {
     display: block;
@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
       span { color: var(--uiTextPrimary); }
     }
     &:active { cursor: grabbing; }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); }
     &:disabled { cursor: not-allowed; opacity: 0.4; }
   }
   .imageError,

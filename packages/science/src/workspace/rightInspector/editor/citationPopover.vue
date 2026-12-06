@@ -210,7 +210,7 @@ function applyLocator() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .popoverHead {
@@ -311,7 +311,7 @@ function applyLocator() {
       }
 
       &:hover:not(:disabled) {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
   }
@@ -389,7 +389,7 @@ function applyLocator() {
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       &:active {

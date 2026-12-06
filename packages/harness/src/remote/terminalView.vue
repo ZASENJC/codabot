@@ -161,7 +161,7 @@ function readTheme() {
     background: read("--uiTerminalBg", "#0d0e11"),
     foreground: read("--uiTextPrimary", "#e7e9ee"),
     cursor: read("--uiTextPrimary", "#e7e9ee"),
-    selectionBackground: read("--uiBrandTintStrong", "#1c3b63"),
+    selectionBackground: read("--uiBrandContainer", "#1c3b63"),
   };
 }
 
@@ -447,7 +447,7 @@ defineExpose({ focus: () => term?.focus() });
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:disabled {
@@ -528,7 +528,7 @@ defineExpose({ focus: () => term?.focus() });
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
   }

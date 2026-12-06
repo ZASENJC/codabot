@@ -888,7 +888,7 @@ function formatTime(ts: number): string {
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 
   h3 {
     margin: 0;
@@ -980,7 +980,7 @@ function formatTime(ts: number): string {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 
@@ -1063,7 +1063,7 @@ function formatTime(ts: number): string {
   }
 
   &[aria-checked="true"]:focus-visible {
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 

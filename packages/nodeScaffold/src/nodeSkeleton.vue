@@ -878,7 +878,7 @@ watch(
   &:not(.documentNode) {
     border-radius: var(--uiRadiusMd);
     background-color: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &.selected {
@@ -914,7 +914,7 @@ watch(
       .contentCard {
         border-radius: var(--uiRadiusMd);
         background-color: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
   }
@@ -948,7 +948,7 @@ watch(
       background: var(--uiMaterialGlass);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
       backdrop-filter: blur(16px) saturate(140%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       transform: translateZ(0);
       backface-visibility: hidden;
     }
@@ -1034,7 +1034,7 @@ watch(
       &:focus-visible {
         outline: none;
         border-radius: var(--uiRadiusSm);
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 
@@ -1058,7 +1058,7 @@ watch(
 
       &:focus {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         caret-color: var(--uiBrand);
       }
     }
@@ -1351,7 +1351,7 @@ watch(
 
     &:focus-visible:not(:disabled) {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:disabled {

@@ -402,7 +402,7 @@ function diamondPoints(node: { x: number; y: number; width: number; height: numb
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: none;
 }
 
 .mermaidHeader {
@@ -456,7 +456,7 @@ function diamondPoints(node: { x: number; y: number; width: number; height: numb
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 }
 

@@ -119,7 +119,7 @@ function selectPreset(preset: typeof lightingPresets[number]) {
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
   color: var(--uiTextPrimary);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   font-size: var(--uiFontLabel);
 
   .panelHeader {
@@ -148,7 +148,7 @@ function selectPreset(preset: typeof lightingPresets[number]) {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
         }
         button:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
         button[aria-pressed="true"] { color: var(--uiBrandText); background: var(--uiBrandTint); }
         button:disabled { opacity: 0.4; cursor: not-allowed; }
       }
@@ -166,8 +166,8 @@ function selectPreset(preset: typeof lightingPresets[number]) {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
         }
         button:hover:not(:disabled) { color: var(--uiTextPrimary); }
-        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-        button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
+        button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: none; }
         button:disabled { opacity: 0.4; cursor: not-allowed; }
       }
       .rangeControl {
@@ -195,7 +195,7 @@ function selectPreset(preset: typeof lightingPresets[number]) {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
       }
       button:hover:not(:disabled) { background: var(--uiFillStrong); }
-      button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       button.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
       button:disabled { opacity: 0.4; cursor: not-allowed; }
     }

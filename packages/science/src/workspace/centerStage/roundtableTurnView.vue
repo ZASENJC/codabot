@@ -991,7 +991,7 @@ function saveSynthesisCard() {
       border-left: 2px solid var(--uiBrand);
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font-size: var(--uiFontCaption);
       text-align: left;
@@ -1143,7 +1143,7 @@ function saveSynthesisCard() {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   .clickableCard {
@@ -1272,7 +1272,7 @@ function saveSynthesisCard() {
     transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { opacity: 0.88; }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
   }
 
   .seatModelMeta,
@@ -1347,7 +1347,7 @@ function saveSynthesisCard() {
     cursor: pointer;
 
     &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
   }
 
   .seatMarkdown,
@@ -1380,7 +1380,7 @@ function saveSynthesisCard() {
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
     }
 
     .thinkingBody {
@@ -1673,7 +1673,7 @@ function saveSynthesisCard() {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
 
     .synthesisHeader {
       display: flex;
@@ -1863,7 +1863,7 @@ function saveSynthesisCard() {
       }
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
@@ -1931,7 +1931,7 @@ function saveSynthesisCard() {
         cursor: pointer;
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiTextPrimary); }
       }
 
       .thinkingBody {

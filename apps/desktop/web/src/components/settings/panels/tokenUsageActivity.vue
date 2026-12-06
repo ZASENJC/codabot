@@ -636,7 +636,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace16) var(--uiSpace16) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--emberCardBg);
-  box-shadow: var(--emberCardRim), var(--uiShadowNode);
+  box-shadow: var(--emberCardRim);
   -webkit-user-select: none;
   user-select: none;
 
@@ -898,7 +898,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace6) var(--uiSpace10);
   border-radius: var(--uiRadiusSm);
   background: #201E1D;
-  box-shadow: inset 0 0 0 1px rgba(255, 252, 240, 0.1), var(--uiShadowMenu);
+  box-shadow: inset 0 0 0 1px rgba(255, 252, 240, 0.1), var(--uiShadowFloat);
   color: #F1EFE8;
   font-family: var(--uiFontSans);
   pointer-events: none;

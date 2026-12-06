@@ -152,7 +152,7 @@ function selectOutput() {
 
         &:hover { background: var(--uiFillDefault); }
         &.selected { background: var(--uiBrandTint); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiBrandContainer); }
         .fileName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .currentLabel { color: var(--uiBrandText); font-size: var(--uiFontLabel); }
       }
@@ -166,7 +166,7 @@ function selectOutput() {
       padding: var(--uiSpace4);
       background: var(--uiFillSubtle);
       border-radius: var(--uiRadiusMd);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
 
       img, video { width: 100%; max-height: 232px; border-radius: var(--uiRadiusSm); object-fit: contain; }
     }
@@ -181,7 +181,7 @@ function selectOutput() {
   box-shadow: none !important;
 
   &:hover:not(:disabled):not(.is-disabled) {
-    background: var(--uiInkFillHover) !important;
+    background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)) !important;
     color: var(--uiTextOnInk) !important;
   }
 

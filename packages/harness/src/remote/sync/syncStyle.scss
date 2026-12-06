@@ -13,7 +13,7 @@
   &:focus {
     outline: none;
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
+    box-shadow: none;
   }
 }
 
@@ -40,7 +40,7 @@
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
     color: var(--uiTextPrimary);
   }
 

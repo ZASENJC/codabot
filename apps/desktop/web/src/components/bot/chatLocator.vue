@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
     &.active i { background: var(--uiTickActive); }
     &.hovered i { background: var(--uiTextPrimary); }
     &:focus { outline: none; }
-    &:focus-visible { background: var(--uiBrandTintStrong); }
+    &:focus-visible { background: var(--uiBrandContainer); }
   }
 
   // 音乐律动：刻度按所对应频段的强度（--pulse，0–1）在平时长度上向左伸长，节拍到来时整体提亮一下；
@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     opacity: 0;
     visibility: hidden;
     translate: var(--uiSpace4) -50%;

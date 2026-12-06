@@ -1878,7 +1878,7 @@ defineExpose({
         vertical-align: baseline;
 
         &:hover {
-          background: var(--uiBrandTintStrong);
+          background: var(--uiBrandContainer);
         }
       }
 
@@ -1955,7 +1955,7 @@ defineExpose({
         vertical-align: middle;
 
         &.active {
-          box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
+          box-shadow: 0 0 0 2px var(--uiBrandContainer);
         }
 
         .diffInsText {

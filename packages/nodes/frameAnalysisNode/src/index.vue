@@ -529,10 +529,10 @@ async function processVideo() {
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill) !important;
         color: var(--uiTextOnBrand) !important;
-        box-shadow: var(--uiBrandRim) !important;
+        box-shadow: none !important;
 
         &:hover:not(:disabled):not(.is-disabled) {
-          background: var(--uiBrandFillHover) !important;
+          background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand)) !important;
           color: var(--uiTextOnBrand) !important;
         }
 

@@ -409,7 +409,7 @@ async function submit() {
     height: 480px;
     margin: -240px 0 0 -240px;
     border-radius: 50%;
-    background: radial-gradient(circle, var(--uiBrandTintStrong) 0%, transparent 62%);
+    background: radial-gradient(circle, var(--uiBrandContainer) 0%, transparent 62%);
     opacity: 0.6;
     pointer-events: none;
     transition: transform 900ms var(--uiEaseStandard), opacity 600ms var(--uiEaseStandard);
@@ -441,7 +441,7 @@ async function submit() {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
         transform: scale(1.03);
       }
 
@@ -462,7 +462,7 @@ async function submit() {
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       opacity: 0.85;
       transform: scale(0.95);
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
@@ -518,7 +518,7 @@ async function submit() {
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder { color: var(--uiTextTertiary); }
-      &:focus { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
+      &:focus { background: var(--uiInputFocusBg); box-shadow: none; }
     }
 
     .submit {
@@ -538,9 +538,9 @@ async function submit() {
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
       &.ready { background: var(--uiInkFill); color: var(--uiTextOnInk); }
-      &.ready:hover { background: var(--uiInkFillHover); transform: translateY(-2px); }
+      &.ready:hover { background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk)); transform: translateY(-2px); }
       &.ready:active, &.ready:focus-visible { outline: none; background: var(--uiInkFillPressed); color: var(--uiTextOnInk); }
-      &:not(.ready):focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:not(.ready):focus-visible { outline: none; background: var(--uiBrandContainer); }
       &:disabled { cursor: default; }
 
       .spin { animation: spin 0.9s linear infinite; }
@@ -623,9 +623,9 @@ async function submit() {
       &.cardChip { padding: 0 var(--uiSpace12); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       &:hover { background: var(--uiFillDefault); }
-      &.on { background: var(--uiBrandTintStrong); color: var(--uiBrandText); transform: translateY(-2px); }
+      &.on { background: var(--uiBrandContainer); color: var(--uiBrandText); transform: translateY(-2px); }
       &:disabled { opacity: 0.4; cursor: default; }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiBrandContainer); color: var(--uiBrandText); }
     }
   }
 }

@@ -451,21 +451,6 @@
   --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23AFB3BB' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-/* v2.0 兼容别名：保留一个版本，W4 清除引用后删除。被移除的棱线与节点阴影置为空阴影；
-   悬停色按 D63 状态层折算为「填充叠 8% 内容色」。 */
-:root {
-  --uiSurfaceRim: 0 0 #0000;
-  --uiGlassRim: 0 0 #0000;
-  --uiBrandRim: 0 0 #0000;
-  --uiShadowNode: 0 0 #0000;
-  --uiInputFocusShadow: 0 0 #0000;
-  --uiShadowMenu: var(--uiShadowFloat);
-  --uiShadowDialog: var(--uiShadowModal);
-  --uiBrandTintStrong: var(--uiBrandContainer);
-  --uiBrandFillHover: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
-  --uiInkFillHover: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
-}
-
 /* 2.5 固定白纸（D38）：小票等实物纸张恒定浅色白纸黑字，不随主题变化。 */
 .uiPaperSurface {
   color-scheme: light;
@@ -490,7 +475,6 @@
   --uiBrandTint: #F0F8FF;
   --uiBrandContainer: #DEEFFF;
   --uiOnBrandContainer: #20538D;
-  --uiBrandTintStrong: #DEEFFF;
   --uiAccent: #14171D;
   --uiOnAccent: #FFFFFF;
   --uiShadowPress: inset 0 1px 2px rgba(0, 0, 0, 0.1);

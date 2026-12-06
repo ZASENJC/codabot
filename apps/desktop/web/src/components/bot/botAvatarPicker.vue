@@ -357,14 +357,14 @@ async function resetAvatar() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiBrandContainer);
   }
 
   &.active {
     background: var(--uiBrandTint);
 
     &:hover:not(:disabled) {
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
   }
 

@@ -809,7 +809,7 @@ defineExpose({
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
 
   &.docked {
     border: 0;
@@ -817,7 +817,7 @@ defineExpose({
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
   }
 
   &:not(.docked) .taskLogHeader {
@@ -979,7 +979,7 @@ defineExpose({
 
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiTextPrimary);
           }
         }
@@ -1039,7 +1039,7 @@ defineExpose({
           border: 0;
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          box-shadow: none;
 
           .taskRow {
             display: flex;

@@ -522,7 +522,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
       color: var(--uiTextPrimary);
     }
 
@@ -568,7 +568,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     &:not(:first-child)::before {
@@ -601,7 +601,7 @@ async function copyPath() {
     &:focus {
       outline: none;
       background: var(--uiInputFocusBg);
-      box-shadow: var(--uiInputFocusShadow);
+      box-shadow: none;
     }
   }
 
@@ -736,7 +736,7 @@ async function copyPath() {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
 
     .menuItem {
       height: 28px;
