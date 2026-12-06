@@ -58,19 +58,28 @@ fn failed(error: impl std::fmt::Display) -> Outcome {
     Outcome::Failed(error.to_string())
 }
 
-/// 逐级确认父目录是真实目录（不穿过符号链接），缺失则创建。
-fn ensureParents(root: &Path, rel: &str) -> Result<(), &'static str> {
+/// 逐级确认父目录是真实目录（不穿过符号链接），缺失则创建。上级不是目录属于确定性跳过；创建失败是暂时错误，记为失败留待重试（不能被当作永久跳过而漏掉文件）。
+fn ensureParents(root: &Path, rel: &str) -> Result<(), Outcome> {
     let mut cur = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for part in &parts[..parts.len() - 1] {
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err("本机路径的上级不是普通目录"),
-            Err(_) => std::fs::create_dir(&cur).map_err(|_| "无法创建本机目录")?,
+            Ok(_) => return Err(Outcome::Skipped),
+            Err(_) => makeDir(&cur)?,
         }
     }
     Ok(())
+}
+
+/// 创建单级目录。同一批并发落盘的文件会同时创建同一个父目录，已被别的线程建好不算失败，须复查它确是真实目录。
+fn makeDir(path: &Path) -> Result<(), Outcome> {
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => Ok(()),
+        Err(_) => Err(failed("无法创建本机目录")),
+    }
 }
 
 fn siblingNames(abs: &Path) -> Vec<String> {
@@ -115,8 +124,8 @@ impl LandCtx {
         if localInvalid(rel, self.windows) {
             return Outcome::Conflict(SyncConflictReason::InvalidName);
         }
-        if ensureParents(&self.root, rel).is_err() {
-            return Outcome::Skipped;
+        if let Err(outcome) = ensureParents(&self.root, rel) {
+            return outcome;
         }
         let abs = self.root.join(rel);
         let temp = abs.with_file_name(format!("{tempPrefix}{}", uuid::Uuid::new_v4().simple()));
@@ -222,8 +231,8 @@ impl LandCtx {
         if !super::names::linkTargetInside(rel, target) {
             return Outcome::Skipped;
         }
-        if ensureParents(&self.root, rel).is_err() {
-            return Outcome::Skipped;
+        if let Err(outcome) = ensureParents(&self.root, rel) {
+            return outcome;
         }
         let abs = self.root.join(rel);
         let sha = hex(&Sha256::digest(format!("link:{target}").as_bytes()));
