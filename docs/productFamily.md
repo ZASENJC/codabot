@@ -164,7 +164,7 @@ flowchart TB
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
   - 三种形态：Coda Bot 模块（已完成 M2）、独立 App Coda Harness（共用构建档与 `coda-harness` 底座已在 M6 就绪，产品本身待后续单独立项开发，7.6）、终端 CLI（codacli 终端程序，7.5）。
   - 远程 VPS 侧边栏与本地工作树镜像（H0 已立项、H0.3 已修订，详见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 与 7.11）：在侧边栏提供纯 Rust SSH 真实 TUI（运行远端 Claude Code / Codex，文件与截图可直接拖入远端 TUI；人机同控：真人直接操作，或经授权交给本地 Harness 接管并随时立即收回，Harness 只经远端 CLI 的原生交互 TUI 操控它，不做无头委派）、零驱动工作树镜像同步（不做 OS 级挂盘；支持本机快速构建安装测试、文件栏拖进拖出与本地 Harness 接力开发）以及严格单向隔离边界（禁止远端触碰本机环境，同步内容在本机执行前经主人确认）。
-  - 外部 ACP 内核接入（规划中，A0 已立项定稿于 `plan/harnessAcp`，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：仅限桌面端 Harness 会话面板，在顶栏支持新对话草稿切换 `codacli` 或官方 `agy acp`，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），首期纯使用 `agy` 原生工具，左栏双内核会话合流显示。
+  - 外部 ACP 内核接入（A1–A3 已落地于 `plan/harnessAcp`，入口暂藏于本机预览开关，详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12）：仅限桌面端 Harness 会话面板，在顶栏支持新对话草稿切换 `codacli` 或官方 `agy acp`，遵循官方合规红线（未修改官方运行程序与公开参数白名单、如实申报 `clientInfo`、凭据零接触、禁止用作底层模型代理、严格本机单人可用），首期纯使用 `agy` 原生工具，左栏双内核会话合流显示。
   - 不进线上 Web（D7，已落实）。
 
 ### 4.5 Coda for Science
@@ -232,10 +232,10 @@ flowchart TB
 | H2a | 远程 VPS：工作树单向镜像、远端文件栏与本地构建闭环 | H1b 合入 | **已合入 `dev`**（远端文件栏、拖出到系统、单向镜像同步引擎、`vpsSyncStatus` / `vpsSyncHandoff` 与信任门）；待实机验收：macOS / Windows 外壳原生拖出、真实授权卡与 `AGENTS.md` 暂不载入提示、大工作树耗时 |
 | H2b | 远程 VPS：实时双向与单写者令牌、三方自动合并、可选会话级远端助手 | H2a 合入 | **已合入 `dev`**（实时双向与写者交接屏障、基准内容三方自动合并、运行时写者申请与读后延迟落盘、签名 musl 远端助手与主机级同意）；待实机验收：真实 Claude Code / Codex 下的「交回远端」提示、aarch64 助手实机与真实发布密钥下载链路、同意卡与面板 |
 | H3 | 远程 VPS：多跳 `ProxyJump` 与远端 Git 审阅视图，衔接 M6 发布验收 | H2b 合入 | 多跳（最多 4 跳）与只读 Git 审阅视图**已合入 `dev`**；M6 独立 `Coda Harness` App 发布验收**待用户同意**并在真实设备上进行；待实机验收：跨真实服务器的跳板链、交互认证跳板与长链断网恢复 |
-| A0 | Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项 | 用户拍板 `A-D1`～`A-D10` | **规划中（A0 已定稿，2026-12-06）**：详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12，立项分支 `plan/harnessAcp`，A1–A3 尚未开工 |
-| A1 | 外部 ACP 内核：Rust ACP v1 客户端、`agy` 合规启动器与 `/api/harness/acp/*` 严格本机路由 | A0 设计合入 `dev` | 规划中：`crates/codaHarness/src/acp/*` 与 `crates/codaRuntime/src/routes/harnessAcp/*` 落地，通过真实 `agy acp` 握手、官方认证、串流、权限审批与无残留退出的本机验证 |
-| A2 | 外部 ACP 内核：会话面板顶栏切换 UI、左栏双内核合流与工具卡片映射（预览开关内） | A1 合入 `dev` | 规划中：`packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏切换胶囊、登录/安装引导卡与右栏 Diff 刷新落地，入口暂藏于 `localStorage.codaHarnessAcpPreview` |
-| A3 | 外部 ACP 内核：Steering、图片/文件上下文、Slash Commands、`--sandbox` 与双平台开放 | A2 合入 `dev` | 规划中：macOS arm64 与 Windows x64 实机全链路验收通过后移除预览开关并删除立项分支 |
+| A0 | Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项 | 用户拍板 `A-D1`～`A-D10` | **已完成（2026-12-06）**：详见 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 与 7.12，立项分支 `plan/harnessAcp` |
+| A1 | 外部 ACP 内核：Rust ACP v1 客户端、`agy` 合规启动器与 `/api/harness/acp/*` 严格本机路由 | A0 设计合入 `dev` | **已落地于 `plan/harnessAcp` 并通过 macOS 真机 E2E**：`crates/codaHarness/src/acp/*` 与 `crates/codaRuntime/src/routes/harnessAcp/*`（13 条路由）完成，已实测真实 `agy 1.5.0` 握手、权限放行、回放与零残留退出 |
+| A2 | 外部 ACP 内核：会话面板顶栏切换 UI、左栏双内核合流与工具卡片映射（预览开关内） | A1 合入 `dev` | **已落地于 `plan/harnessAcp`**：`packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏切换胶囊、引导/登录卡与右栏 Diff 刷新通过类型检查与四模式构建，入口暂藏于 `localStorage.codaHarnessAcpPreview` |
+| A3 | 外部 ACP 内核：Steering、图片/文件上下文、Slash Commands、`--sandbox` 与双平台开放 | A2 合入 `dev` | **源码已落地于 `plan/harnessAcp`**：Steering、附件、斜线命令与 `--sandbox` 已实现，待 macOS 界面点测与 Windows x64 实机验收后移除预览开关 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 

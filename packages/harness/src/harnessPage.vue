@@ -41,9 +41,9 @@
               :history="displayHistory"
               :activeSessionFile="displaySessionFile"
               :activeSessionName="displaySessionName"
-              :parentFile="agentState.parentFile"
-              :subAgents="agentState.subAgents"
-              :runningFiles="agentState.runningFiles"
+              :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
+              :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
+              :runningFiles="displayRunningFiles"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
               @exitPage="exitPage"
@@ -203,13 +203,67 @@
               <span
                 v-else
                 class="stageTitle"
-                :class="{ editable: Boolean(agentState.sessionFile && !agentState.parentFile && currentDirectory) }"
+                :class="{ editable: Boolean(activeKernel === 'codacli' && agentState.sessionFile && !agentState.parentFile && currentDirectory) }"
                 :title="displaySessionName"
-                :tabindex="agentState.sessionFile && !agentState.parentFile && currentDirectory ? 0 : -1"
+                :tabindex="activeKernel === 'codacli' && agentState.sessionFile && !agentState.parentFile && currentDirectory ? 0 : -1"
                 @dblclick="startTitleEdit"
                 @keydown.enter.prevent="startTitleEdit">
                 {{ displaySessionName || "新对话" }}
               </span>
+
+              <!-- 会话面板顶栏双内核切换（A-D4：草稿态分段胶囊即时切核，已有历史态只读徽章支持切核开新对话） -->
+              <template v-if="acpKernelEnabled && !isGuidePreview && currentDirectory && !agentState.parentFile">
+                <div
+                  v-if="isCurrentSessionDraft"
+                  class="kernelSwitcher"
+                  role="group"
+                  aria-label="选择会话内核">
+                  <button
+                    type="button"
+                    class="kernelSwitchBtn"
+                    :class="{ active: activeKernel === 'codacli' }"
+                    :aria-pressed="activeKernel === 'codacli'"
+                    @click="switchKernelOnDraft('codacli')">
+                    Coda
+                  </button>
+                  <button
+                    type="button"
+                    class="kernelSwitchBtn"
+                    :class="{ active: activeKernel === 'acp:agy' }"
+                    :aria-pressed="activeKernel === 'acp:agy'"
+                    @click="switchKernelOnDraft('acp:agy')">
+                    Antigravity
+                  </button>
+                </div>
+                <popoverPanel
+                  v-else
+                  v-model:visible="kernelSwitchPopoverOpen"
+                  trigger="click"
+                  placement="bottom-start"
+                  :width="230"
+                  panelLabel="会话内核">
+                  <template #reference>
+                    <button
+                      type="button"
+                      class="kernelBadgeBtn"
+                      :class="{ acp: activeKernel === 'acp:agy' }"
+                      :title="activeKernel === 'acp:agy' ? '当前会话使用官方 Antigravity (ACP) 内核' : '当前会话使用 Coda (codacli) 内核'">
+                      <span>{{ activeKernel === "acp:agy" ? "Antigravity" : "Coda" }}</span>
+                    </button>
+                  </template>
+                  <div class="kernelSwitchPopover">
+                    <p class="kernelSwitchHint">
+                      当前会话固定使用 <strong>{{ activeKernel === "acp:agy" ? "Antigravity (ACP)" : "Coda (codacli)" }}</strong> 内核。
+                    </p>
+                    <actionButton
+                      variant="ink"
+                      size="small"
+                      @click="switchKernelWithNewChat(activeKernel === 'acp:agy' ? 'codacli' : 'acp:agy')">
+                      使用 {{ activeKernel === "acp:agy" ? "Coda" : "Antigravity" }} 新建对话
+                    </actionButton>
+                  </div>
+                </popoverPanel>
+              </template>
             </div>
 
             <div class="barRight">
@@ -304,10 +358,18 @@
             <div v-if="currentDirectory" class="piStage">
               <agent
                 ref="agentView"
+                v-show="activeKernel === 'codacli'"
                 v-model="agentVisible"
                 hideMenu
                 @stateChange="onAgentStateChange"
                 @turnSettled="onAgentTurnSettled" />
+              <acpConversation
+                v-if="acpKernelEnabled && activeKernel === 'acp:agy'"
+                ref="acpViewRef"
+                :directory="currentDirectory"
+                :store="acpStore"
+                :mirrorPendingCount="mirrorPendingCount"
+                @switchToCoda="switchKernelOnDraft('codacli')" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -633,6 +695,9 @@ import {
   type HarnessProject,
   type WorkspacePickerHandle,
 } from "./host";
+import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import acpConversation from "./acp/acpConversation.vue";
+import { acpFileKey, acpKernelEnabled, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
@@ -829,11 +894,41 @@ const displayProjects = computed<readonly HarnessProject[]>(() => {
   ];
 });
 
+const activeKernel = ref<HarnessKernelId>("codacli");
+const kernelSwitchPopoverOpen = ref(false);
+const acpViewRef = ref<{ focusInput?: () => void }>();
+
+const acpStore = createAcpSessionStore({
+  onTurnSettled: () => {
+    rightInspectorRef.value?.refreshAfterTurn();
+    if (currentDirectory.value) void acpStore.loadDirectorySessions(currentDirectory.value);
+  },
+});
+
+function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
+  if (!acpKernelEnabled) return [...codacliList];
+  const acpList = acpStore.historyItemsForDirectory(directory);
+  if (!acpList.length) return [...codacliList];
+  return [...codacliList, ...acpList].sort((a, b) => {
+    const ta = a.modified ? Date.parse(a.modified) : 0;
+    const tb = b.modified ? Date.parse(b.modified) : 0;
+    return tb - ta;
+  });
+}
+
 const displaySessionsByDirectory = computed<Readonly<Record<string, readonly HarnessAgentHistory[]>>>(() => {
   if (!currentDirectory.value && isGuidePreview.value) {
     return { [previewProjects[0]!.directory]: previewHistory };
   }
-  return sessionsByDirectory;
+  const merged: Record<string, HarnessAgentHistory[]> = {};
+  const dirs = new Set<string>([
+    ...Object.keys(sessionsByDirectory),
+    ...(acpKernelEnabled ? Object.keys(acpStore.sessionsByDirectory) : []),
+  ]);
+  for (const dir of dirs) {
+    merged[dir] = mergeDirectoryHistory(dir, sessionsByDirectory[dir] ?? []);
+  }
+  return merged;
 });
 
 const agentView = ref<AgentHandle>();
@@ -881,15 +976,38 @@ const gitSummary = reactive<GitSummary>({
 });
 
 const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
-  currentDirectory.value ? agentState.history : isGuidePreview.value ? previewHistory : [],
+  currentDirectory.value
+    ? mergeDirectoryHistory(currentDirectory.value, agentState.history)
+    : isGuidePreview.value
+      ? previewHistory
+      : [],
 );
-const displaySessionFile = computed(() =>
-  currentDirectory.value ? agentState.sessionFile : isGuidePreview.value ? previewHistory[0]?.file : undefined,
+const displaySessionFile = computed(() => {
+  if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
+  if (activeKernel.value === "acp:agy") {
+    const active = acpStore.activeSession.value;
+    return active && active.messages.length > 0 ? acpFileKey(active.sessionId) : undefined;
+  }
+  return agentState.sessionFile;
+});
+const displaySessionName = computed(() => {
+  if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
+  if (activeKernel.value === "acp:agy") {
+    return acpStore.activeSession.value?.title || "新对话";
+  }
+  return agentState.name;
+});
+const displayRunningFiles = computed<readonly string[]>(() =>
+  acpKernelEnabled ? [...agentState.runningFiles, ...acpStore.runningFileKeys.value] : agentState.runningFiles,
 );
-const displaySessionName = computed(() =>
-  currentDirectory.value ? agentState.name : isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "",
-);
-const isAnySessionRunning = computed(() => agentState.runningFiles.length > 0);
+const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
+const isCurrentSessionDraft = computed(() => {
+  if (activeKernel.value === "acp:agy") {
+    const active = acpStore.activeSession.value;
+    return !active || active.messages.length === 0;
+  }
+  return !agentState.sessionFile;
+});
 
 // 三栏布局状态（与 Science 三栏停靠卡体系保持一致）
 const columnWidthStorageKey = "coda.harness.columnWidths";
@@ -1343,6 +1461,7 @@ provide(agentScopeKey, {
 // ---- 镜像工程与远程 VPS 侧边栏状态联动 ----
 const mirrorOf = (directory: string) => syncStore.forDirectory(directory);
 const currentMirror = computed(() => (currentDirectory.value ? mirrorOf(currentDirectory.value) : undefined));
+const mirrorPendingCount = computed(() => currentMirror.value?.counts.pendingReview ?? 0);
 const toneOf = (directory: string): SyncTone => {
   const mirror = mirrorOf(directory);
   if (!mirror) return "offline";
@@ -1427,6 +1546,9 @@ syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
+  if (acpKernelEnabled && directory && activeKernel.value === "acp:agy" && !pendingProjectAction.value) {
+    void prepareAcpDraft(directory);
+  }
 }, { immediate: true });
 
 // 从空态远程侧边栏发起同步并打开本地工程时，切入三栏右栏对应远程页保持衔接。
@@ -1438,7 +1560,9 @@ watch(hasWorkspace, (opened, prev) => {
   }
 });
 
-defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
+defineExpose({
+  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.runningIds.value.size > 0,
+});
 
 async function loadProjectSessions(directory: string) {
   if (!directory || props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
@@ -1453,6 +1577,9 @@ async function loadProjectSessions(directory: string) {
     if (sessionLoadSeq.get(directory) !== seq) return;
     if (data.code === 200 && Array.isArray(data.data)) {
       sessionsByDirectory[directory] = data.data;
+    }
+    if (acpKernelEnabled) {
+      void acpStore.loadDirectorySessions(directory);
     }
   } catch {
     if (sessionLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
@@ -1494,7 +1621,7 @@ function onAgentTurnSettled() {
 }
 
 async function startTitleEdit() {
-  if (!currentDirectory.value || !agentState.sessionFile || agentState.parentFile) return;
+  if (activeKernel.value !== "codacli" || !currentDirectory.value || !agentState.sessionFile || agentState.parentFile) return;
   titleDraft.value = agentState.name;
   editingTitle.value = true;
   await nextTick();
@@ -1515,7 +1642,48 @@ function selectSubAgentFromPopover(file: string) {
   void agentView.value?.selectConversation?.(file);
 }
 
+async function prepareAcpDraft(directory: string) {
+  if (!acpKernelEnabled || !directory) return;
+  const reusable = Object.values(acpStore.openSessions).find(
+    item => item.directory === directory && item.messages.length === 0 && !item.running,
+  );
+  if (reusable) {
+    acpStore.activeSessionId.value = reusable.sessionId;
+    return;
+  }
+  acpStore.clearActiveDraft();
+  const status = (!acpStore.status.value || !acpStore.status.value.connected)
+    ? await acpStore.refreshStatus(true)
+    : acpStore.status.value;
+  if (status?.available && status.authState === "authenticated") {
+    await acpStore.createSession(directory);
+    void acpStore.loadDirectorySessions(directory);
+  }
+}
+
+function switchKernelOnDraft(target: HarnessKernelId) {
+  if (activeKernel.value === target) return;
+  activeKernel.value = target;
+  if (target === "acp:agy" && currentDirectory.value) {
+    void prepareAcpDraft(currentDirectory.value);
+  }
+}
+
+function switchKernelWithNewChat(target: HarnessKernelId) {
+  kernelSwitchPopoverOpen.value = false;
+  activeKernel.value = target;
+  if (target === "acp:agy") {
+    if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
+  } else {
+    void agentView.value?.newConversation?.();
+  }
+}
+
 function onNewChat() {
+  if (activeKernel.value === "acp:agy" && acpKernelEnabled) {
+    if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
+    return;
+  }
   void agentView.value?.newConversation?.();
 }
 
@@ -1542,10 +1710,20 @@ function onNewChatInProjectFromDrawer(directory: string) {
 
 function onRefreshSessions() {
   void agentView.value?.loadHistory?.(false);
+  if (acpKernelEnabled && currentDirectory.value) {
+    void acpStore.loadDirectorySessions(currentDirectory.value);
+  }
   refreshAllProjectSessions();
 }
 
 function onSelectSession(file: string) {
+  const acpId = parseAcpFileKey(file);
+  if (acpId && acpKernelEnabled && currentDirectory.value) {
+    activeKernel.value = "acp:agy";
+    void acpStore.openSession(currentDirectory.value, acpId);
+    return;
+  }
+  activeKernel.value = "codacli";
   void agentView.value?.selectConversation?.(file);
 }
 
@@ -1654,12 +1832,24 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
 }
 
 function onRemoveSession(file: string) {
+  const acpId = parseAcpFileKey(file);
+  if (acpId && acpKernelEnabled) {
+    void acpStore.closeSession(acpId);
+    if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
+    return;
+  }
   void agentView.value?.removeConversation?.(file);
   if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
+  const acpId = parseAcpFileKey(file);
+  if (acpId && acpKernelEnabled) {
+    await acpStore.closeSession(acpId);
+    prunePinnedSession(directory, file);
+    return;
+  }
   if (directory === currentDirectory.value) {
     onRemoveSession(file);
     return;
@@ -1831,11 +2021,15 @@ function onWindowKeydown(event: KeyboardEvent) {
     && !shouldIgnoreSpaceActivation(event)
   ) {
     event.preventDefault();
+    const focusActiveInput = () => {
+      if (activeKernel.value === "acp:agy") acpViewRef.value?.focusInput?.();
+      else agentView.value?.focusInput?.();
+    };
     if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
       maximizedChatOpen.value = true;
-      void nextTick(() => agentView.value?.focusInput?.());
+      void nextTick(focusActiveInput);
     } else {
-      agentView.value?.focusInput?.();
+      focusActiveInput();
     }
     return;
   }
@@ -1897,9 +2091,18 @@ watch(
     if (!action || dir !== action.directory || !initialized || loading || historyLoading) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
-      if (agentState.sessionFile !== action.file) {
-        void agentView.value?.selectConversation?.(action.file);
+      const acpId = parseAcpFileKey(action.file);
+      if (acpId && acpKernelEnabled) {
+        activeKernel.value = "acp:agy";
+        void acpStore.openSession(dir, acpId);
+      } else {
+        activeKernel.value = "codacli";
+        if (agentState.sessionFile !== action.file) {
+          void agentView.value?.selectConversation?.(action.file);
+        }
       }
+    } else if (activeKernel.value === "acp:agy" && acpKernelEnabled) {
+      void prepareAcpDraft(dir);
     } else if (agentState.sessionFile || agentState.history.length > 0) {
       void agentView.value?.newConversation?.();
     }
@@ -1968,6 +2171,15 @@ onMounted(() => {
       }
     });
   }
+  if (acpKernelEnabled && !isGuidePreview.value) {
+    void acpStore.refreshStatus(true).then(res => {
+      if (res?.available && res.authState === "authenticated") {
+        for (const project of displayProjects.value) {
+          void acpStore.loadDirectorySessions(project.directory);
+        }
+      }
+    });
+  }
   if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
 });
 
@@ -1975,6 +2187,7 @@ onBeforeUnmount(() => {
   syncStore.hooks.openWorkspace = undefined;
   syncStore.hooks.send = undefined;
   remoteSession.stop();
+  acpStore.stop();
   if (resizeRafId !== null) {
     cancelAnimationFrame(resizeRafId);
     resizeRafId = null;
@@ -2255,6 +2468,82 @@ onBeforeUnmount(() => {
           &.editable {
             cursor: text;
             user-select: text;
+          }
+        }
+
+        .kernelSwitcher {
+          display: inline-flex;
+          align-items: center;
+          flex-shrink: 0;
+          padding: 2px;
+          gap: 2px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+          border: 1px solid var(--uiBorderDefault);
+
+          .kernelSwitchBtn {
+            height: 22px;
+            padding: 0 9px;
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+            cursor: pointer;
+            transition:
+              background-color var(--uiDurationFast) var(--uiEaseStandard),
+              color var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover:not(.active) {
+              color: var(--uiTextPrimary);
+            }
+
+            &.active {
+              background: var(--uiBgSurface);
+              color: var(--uiTextPrimary);
+              font-weight: 600;
+              box-shadow: var(--uiShadowNode);
+            }
+          }
+        }
+
+        .kernelBadgeBtn {
+          display: inline-flex;
+          align-items: center;
+          flex-shrink: 0;
+          height: 22px;
+          padding: 0 8px;
+          border: 1px solid var(--uiBorderDefault);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          font-weight: 600;
+          cursor: pointer;
+
+          &.acp {
+            background: var(--uiBrandTint);
+            border-color: transparent;
+            color: var(--uiBrandText);
+          }
+
+          &:hover {
+            color: var(--uiTextPrimary);
+          }
+        }
+
+        .kernelSwitchPopover {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace8);
+          padding: var(--uiSpace4);
+
+          .kernelSwitchHint {
+            margin: 0;
+            font-size: var(--uiFontCaption);
+            line-height: 1.5;
+            color: var(--uiTextSecondary);
           }
         }
 

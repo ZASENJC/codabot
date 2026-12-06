@@ -59,7 +59,7 @@ export type workbenchFileName = typeof workbenchFileNames[number];
 export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
 
 // harnessHostVersion 是 Coda Harness 宿主注入接口（packages/harness/src/host.ts 的 HarnessHost）的版本，接口变化时加一。
-export const harnessHostVersion = 5;
+export const harnessHostVersion = 6;
 export const harnessFileNames = ["harness.js", "harness.css"] as const;
 export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };

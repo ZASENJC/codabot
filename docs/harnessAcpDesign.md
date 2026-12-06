@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-06）：**A0 立项定稿（规划中）**（立项分支 `plan/harnessAcp`，决策 `A-D1`～`A-D10` 已拍板，A1–A3 尚未开工）。  
+> 状态（2026-12-06）：**A1–A3 源码已落地于立项分支 `plan/harnessAcp`**（决策 `A-D1`～`A-D10` 已实现；macOS arm64 编译、clippy、前端四模式构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；前端入口按 `A-D10` 暂藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS 界面点测与 Windows x64 编译/实机验收通过后移除开关并合入 `dev`）。  
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -253,10 +253,10 @@ sequenceDiagram
 
 | 阶段 | 交付范围 | 必做检查与实机验证边界 |
 | --- | --- | --- |
-| **A0：立项定稿** | 本设计文档 `docs/harnessAcpDesign.md` 及 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 同步更新，经 Draft PR 优先合入 `dev` | 核对 Markdown 相对链接、公开边界与规则唯一性 |
-| **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | `cargo check --workspace --locked`、`cargo clippy -p coda-harness -p coda-runtime --locked -- -D warnings`；本机实测真实 `agy acp`：核查 `initialize` 如实上报 `clientInfo`、未登录触发 `oauth-personal`、新建/列出/恢复会话、流式输出、权限 Allow/Deny、取消回合、关闭桌面后核对无残留 `agy` 进程；验证接力/配对来源一律 `403` |
-| **A2：会话面板双内核切换 UI（预览开关内）** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏 `[ Coda \| Antigravity ]` 切换胶囊与只读徽章、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流、Diff/终端卡片映射、右栏 Git Diff 自动刷新；入口默认藏于 `localStorage.codaHarnessAcpPreview` | `bun run --cwd packages/harness typecheck`、`bun run --cwd apps/desktop/web typecheck`、`bun run --cwd packages/harness build`、`bun run --cwd apps/desktop/web build`；在本地副本启动 `bun run dev` 开启预览开关完成双内核切换、权限审批、历史重开与 Diff 联动实机验收 |
-| **A3：交互补齐与双平台开放** | 补齐回合中 Steering（插话）、图片与 `@` 文件上下文、Slash Commands、镜像目录待审提醒横幅、`--sandbox` 开关；macOS arm64 与 Windows x64 实机验收（含 Windows 路径探测与 Job Object 清理）后移除预览开关并开放 | macOS arm64 与 Windows x64 实机全链路验收通过，同步更新受影响 `readme.md` 与 `docs/docMap.md` 状态，删除 `plan/harnessAcp` 分支 |
+| **A0：立项定稿** | 本设计文档 `docs/harnessAcpDesign.md` 及 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 同步更新，经 Draft PR 优先合入 `dev` | **已完成**（`plan/harnessAcp` 设计提交在前） |
+| **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记、`frontendApi.json`（13 条路由）与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | **已落地并完成 macOS 实测**：`coda-harness` clippy `-D warnings` 零警告、`coda-runtime` 无 `harness` 特性编译通过、桌面 workspace 编译与 404 条 API 清单校验通过；隔离启动 `coda-desktop` 实测真实 `agy 1.5.0` 通过 `strictLocal` 403、`/status`、`/events`、会话创建/配置、实时写文件授权放行与 Diff 回传、`session/load` 历史回放、`session/list` 与停服零残留 |
+| **A2：会话面板双内核切换 UI（预览开关内）** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏 `[ Coda \| Antigravity ]` 切换胶囊与只读徽章、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流、Diff/终端卡片映射、右栏 Git Diff 自动刷新；入口默认藏于 `localStorage.codaHarnessAcpPreview` | **已落地并通过检查**：`contracts` / `harness` / `web` 类型检查、独立包、桌面默认、`CODA_WEB_HARNESS=installed` 与线上 `--mode web` 构建全部通过；待人工界面实机点测 |
+| **A3：交互补齐与双平台开放** | 已随 A2 同步补齐回合中 Steering（`activePrompts` 计数）、图片与工作区 `@` 文件上下文、Slash Commands、镜像目录待审提醒横幅、`--sandbox` 与透明运行参数面板；待 macOS arm64 界面点测与 Windows x64（路径探测与 Job Object 清理）实机验收后移除预览开关并删除立项分支 | **源码已落地，待 Windows x64 与界面实机验收后移除预览开关** |
 
 ---
 
