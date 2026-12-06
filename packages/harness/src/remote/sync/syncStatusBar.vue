@@ -2,11 +2,12 @@
   <section class="syncBar" :class="{ independent: !status }" aria-label="同步状态">
     <template v-if="status">
       <div class="barMain">
+        <!-- 分支（远端工作树）选择放最左：先看在哪个分支上，再看同步关系 -->
+        <worktreeMenu :status="status" />
         <span class="toneDot" :data-tone="tone" :title="toneTexts[tone]" aria-hidden="true" />
         <span class="barText" :title="barTitle">
           <span v-if="stateText" class="stateText">{{ stateText }}</span>{{ barText }}
         </span>
-        <worktreeMenu :status="status" />
         <button
           v-if="writer"
           type="button"

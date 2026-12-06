@@ -206,7 +206,7 @@ const visible = computed(() => worktrees.value.length > 0 || Boolean(props.statu
 const newCount = computed(() => worktrees.value.filter(item => item.isNew && !item.prunable && !projectOf(item)).length);
 const mainPath = computed(() => worktrees.value.find(item => item.main)?.path ?? props.status.binding.repoRoot);
 const currentName = computed(() => (current.value ? worktreeName(current.value) : props.status.remoteHead?.branch ?? baseName(props.status.binding.remotePath)));
-const chipTitle = computed(() => `正在同步远端工作树 ${props.status.binding.remotePath}${newCount.value ? `；有 ${newCount.value} 个新工作树` : ""}`);
+const chipTitle = computed(() => `${currentName.value}\n正在同步远端工作树 ${props.status.binding.remotePath}${newCount.value ? `；有 ${newCount.value} 个新工作树` : ""}`);
 const localName = computed(() => baseName(props.status.binding.localDirectory));
 const repoName = computed(() => baseName(mainPath.value ?? props.status.binding.remotePath));
 const siblingText = computed(() => `${repoName.value}.worktrees/${worktreeDirName(draftBranch.value) || "<分支名>"}/`);
@@ -329,7 +329,7 @@ watch(store.worktreePick, request => {
   flex-shrink: 0;
   align-items: center;
   gap: var(--uiSpace4);
-  max-width: 200px;
+  max-width: 160px;
   height: 20px;
   padding: 0 var(--uiSpace6);
   background: var(--uiFillDefault);
