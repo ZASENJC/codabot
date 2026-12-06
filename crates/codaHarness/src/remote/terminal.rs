@@ -44,6 +44,8 @@ pub struct TerminalSpec {
     pub cols: u16,
     pub rows: u16,
     pub title: Option<String>,
+    /// 新建时请求的起始目录（接入已有会话或用默认目录时为 `None`）。
+    pub cwd: Option<String>,
     pub openedBy: OpenedBy,
     /// 以 `--session-id` 启动的 Claude Code 会话 id（设计 §5.3）。
     pub sessionId: Option<String>,
@@ -100,6 +102,7 @@ pub struct Terminal {
     launch: Launch,
     persistence: Persistence,
     createdAt: u64,
+    cwd: Option<String>,
     tmux: Option<TmuxBinding>,
     state: Mutex<TermState>,
     control: Mutex<Arc<dyn PtyControl>>,
@@ -225,6 +228,7 @@ impl Terminal {
             exitCode: st.exitCode,
             createdAt: self.createdAt,
             sessionName: self.tmux.as_ref().map(|t| t.sessionName.clone()),
+            cwd: self.cwd.clone(),
             agent: st.agent,
             control: holderView(&st.holder),
             openedBy: self.openedBy,
@@ -717,6 +721,7 @@ impl TerminalRegistry {
             launch: spec.launch,
             persistence: spec.persistence,
             createdAt: nowMillis(),
+            cwd: spec.cwd,
             closedTx: spec.tmux.is_some().then(|| self.closedTx.clone()),
             tmux: spec.tmux,
             state: Mutex::new(state),

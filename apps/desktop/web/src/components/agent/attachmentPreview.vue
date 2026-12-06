@@ -159,7 +159,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     border: none;
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .textAttachmentButton,
     .fileAttachmentCard {
@@ -176,7 +176,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       font-size: var(--uiFontLabel);
       &.textAttachmentButton {
         cursor: pointer;
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       }
 
       svg { flex-shrink: 0; color: var(--uiBrandText); }
@@ -198,13 +198,13 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     border: none;
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     color: var(--uiTextSecondary);
     cursor: pointer;
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
 
     video {
@@ -217,7 +217,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       position: absolute;
       right: 3px;
       bottom: 3px;
-      color: var(--uiTextOnBrand);
+      color: var(--uiBgFixedWhite);
       filter: drop-shadow(0 1px 2px var(--uiScrimStrong));
     }
   }

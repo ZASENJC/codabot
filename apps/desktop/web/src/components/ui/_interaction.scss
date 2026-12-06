@@ -1,0 +1,51 @@
+// 设计规范 §12 统一状态层（D63）：只供 components/ui 原语内部 @use。
+// 在当前底色上叠一层内容色（currentColor）：悬停 8%、按下 12%；键盘聚焦默认是品牌色 16% 底板（中性控件），
+// 有色实底控件传 $focus: layer 改为叠 12% 内容色。图层在底色之上、内容之下，并继承圆角。
+// 使用方的根元素需要是定位元素（position: relative / absolute / fixed），且不能再占用 ::after。
+@mixin stateLayer($focus: plate) {
+  isolation: isolate;
+
+  &::after {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+    pointer-events: none;
+    content: "";
+    transition:
+      opacity var(--uiDurationFast) var(--uiEaseStandard),
+      background-color var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  &:hover:not(:disabled)::after {
+    opacity: var(--uiStateHover);
+  }
+
+  @if $focus == layer {
+    &:focus-visible::after {
+      opacity: var(--uiStateFocus);
+    }
+  } @else {
+    &:focus-visible::after {
+      background: var(--uiFocusPlate);
+      opacity: 1;
+    }
+  }
+
+  &:active:not(:disabled)::after {
+    background: currentColor;
+    opacity: var(--uiStatePressed);
+  }
+
+  &:disabled::after {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &::after {
+      transition: none;
+    }
+  }
+}

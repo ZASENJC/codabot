@@ -1078,6 +1078,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "tar",
  "tokio",
  "unicode-normalization",
@@ -1085,6 +1086,18 @@ dependencies = [
  "vt100",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "coda-harness-agent"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "inotify",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

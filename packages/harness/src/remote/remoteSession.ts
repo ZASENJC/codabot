@@ -1,4 +1,4 @@
-import { computed, inject, ref, type InjectionKey } from "vue";
+import { computed, inject, ref, watch, type InjectionKey } from "vue";
 import type {
   HarnessRemoteEvent,
   HarnessRemoteFileProgress,
@@ -9,6 +9,7 @@ import type {
 } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { agentName } from "./agentBadge";
+import { forgetForward, rememberForward, rememberedForwards, sameTarget } from "./ports/portMemory";
 import * as api from "./remoteApi";
 import { useSyncStore } from "./sync/syncStore";
 
@@ -59,7 +60,7 @@ export function createRemoteSession() {
   const loaded = ref(false);
   const loadError = ref("");
   const streamOnline = ref(false);
-  // 首页「连接远程 VPS」请求：远程标签挂载后消费，打开添加主机对话框。
+  // 首页「连接远程 VPS」请求：远程标签挂载后消费（已有主机时打开添加主机对话框，否则先展示本机导入列表）。
   const pendingAddHost = ref(false);
   const uploads = ref<Record<string, UploadItem[]>>({});
   const portHints = ref<Record<string, PortHint[]>>({});
@@ -140,6 +141,22 @@ export function createRemoteSession() {
     activeTerminalId.value = "";
     ensureActiveTerminal();
   }
+
+  // 当前工程的同步绑定（工程根目录的优先，其次工程子目录的）即该工程的远端工作区：打开或切换工程（含重启后恢复）、绑定载入、绑定所在主机出现在主机列表时选中该主机；
+  // 只在这几样变化时生效，之后用户手动切换主机、主机列表照常刷新都不会被改回。
+  const projectBinding = computed(() => syncStore.forProject(syncStore.workspaceDirectory.value)[0]?.binding);
+  watch(
+    () => {
+      const binding = projectBinding.value;
+      if (!binding || !hosts.value.some(item => item.hostId === binding.hostId)) return "";
+      return `${syncStore.workspaceDirectory.value}|${binding.bindingId}`;
+    },
+    key => {
+      const hostId = projectBinding.value?.hostId;
+      if (key && hostId && hostId !== selectedHostId.value) selectHost(hostId);
+    },
+    { immediate: true },
+  );
 
   function upsertTerminal(terminal: HarnessRemoteTerminal) {
     const index = terminals.value.findIndex(item => item.terminalId === terminal.terminalId);
@@ -237,6 +254,71 @@ export function createRemoteSession() {
     }
   }
 
+  // 建立转发：给了本机端口（记住的原端口）时先试它，被占用（FORWARD_FAILED）再交给后端另选；打开工程时按工程记住，供重连、重启后恢复。
+  // 只建转发，打开浏览器由调用方在用户点击时做。
+  type ForwardTarget = { remotePort: number; remoteHost?: string; localPort?: number };
+  async function establish(hostId: string, target: ForwardTarget, project: string) {
+    const { localPort, ...rest } = target;
+    let forward: HarnessRemoteForward | undefined;
+    if (localPort) {
+      try {
+        forward = await api.openForward(hostId, { ...rest, localPort });
+      } catch (error) {
+        if (api.errorCode(error) !== "FORWARD_FAILED") throw error;
+      }
+    }
+    forward ??= await api.openForward(hostId, rest);
+    upsertForward(forward);
+    rememberForward(project, hostId, forward);
+    return forward;
+  }
+
+  const forwardPort = (hostId: string, target: ForwardTarget) => establish(hostId, target, syncStore.workspaceDirectory.value);
+
+  // 用户停止转发：同时从当前工程的记忆中删除（其他工程记住的同一目标不受影响）；后端已经没有这条转发时按已停止处理。
+  async function stopForward(forward: HarnessRemoteForward) {
+    try {
+      await api.closeForward(forward.forwardId);
+    } catch (error) {
+      if (api.errorCode(error) !== "FORWARD_NOT_FOUND") throw error;
+    }
+    forwards.value = { ...forwards.value, [forward.hostId]: (forwards.value[forward.hostId] ?? []).filter(item => item.forwardId !== forward.forwardId) };
+    forgetForward(syncStore.workspaceDirectory.value, forward.hostId, forward);
+  }
+
+  // 恢复当前工程在该主机上记住的转发：先读后端现有转发、跳过已在的，其余按原本机端口重建；失败的留在记忆里，端口面板可重试或忘记。从不打开浏览器。
+  const restoring = new Set<string>();
+  async function restoreForwards(hostId: string) {
+    const project = syncStore.workspaceDirectory.value;
+    const key = `${project}|${hostId}`;
+    if (!rememberedForwards(project, hostId).length || restoring.has(key)) return;
+    restoring.add(key);
+    try {
+      await loadForwards(hostId);
+      for (const item of rememberedForwards(project, hostId)) {
+        if (hostStates.value[hostId]?.status !== "connected") return;
+        if ((forwards.value[hostId] ?? []).some(active => sameTarget(active, item))) continue;
+        await establish(hostId, item, project).catch(() => undefined);
+      }
+    } finally {
+      restoring.delete(key);
+    }
+  }
+
+  // 主机连上（含重连、Coda 重启后重新连接）或切换工程时，为每台已连接主机恢复当前工程记住的转发。
+  watch(
+    () => {
+      const connected = Object.values(hostStates.value).filter(item => item.status === "connected").map(item => item.hostId).sort();
+      return `${syncStore.workspaceDirectory.value}|${connected.join(",")}`;
+    },
+    () => {
+      for (const state of Object.values(hostStates.value)) {
+        if (state.status === "connected") void restoreForwards(state.hostId);
+      }
+    },
+    { immediate: true },
+  );
+
   // 休眠唤醒、网络恢复后立即核实连接：失效则后端马上断开并重连，不必等 keepalive 超时。
   let verifyTimer: ReturnType<typeof setTimeout> | undefined;
   function verifyConnections() {
@@ -321,7 +403,7 @@ export function createRemoteSession() {
   return {
     hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
-    dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward,
+    dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
     refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
   };

@@ -764,7 +764,7 @@ onBeforeUnmount(() => {
           padding: var(--uiSpace12);
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgElevated);
-          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          box-shadow: var(--uiShadowFloat);
 
           .deviceMain {
             display: flex;

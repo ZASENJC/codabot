@@ -15,6 +15,7 @@ mod connection;
 mod execStream;
 mod forwards;
 mod hosts;
+mod helper;
 mod hubAgent;
 mod browseOps;
 mod browseXfer;
@@ -29,6 +30,7 @@ mod keys;
 mod knownHosts;
 mod persist;
 mod portHints;
+mod portScan;
 mod probe;
 mod procTree;
 pub mod pty;
@@ -41,6 +43,8 @@ mod sftp;
 mod sshConfig;
 mod stageCache;
 pub mod stream;
+pub mod gitApi;
+mod gitReview;
 pub mod syncApi;
 pub mod syncTools;
 mod sync;
@@ -51,6 +55,8 @@ mod tracker;
 mod transcript;
 mod transport;
 mod uploads;
+
+pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -112,6 +118,7 @@ pub struct RemoteHub {
     pub(crate) forwards: forwards::ForwardRegistry,
     pub(crate) borrows: hubAgent::BorrowBook,
     pub(crate) sync: sync::SyncHub,
+    pub(crate) helper: helper::HelperHub,
 }
 
 impl RemoteHub {
@@ -128,10 +135,16 @@ impl RemoteHub {
             forwards: forwards::ForwardRegistry::new(),
             borrows: hubAgent::BorrowBook::default(),
             sync: syncHub,
+            helper: helper::HelperHub::default(),
         });
         hub.startSync();
         housekeeping::start(&hub);
         hub
+    }
+
+    /// 以本机设备标识派生本机短标识（受管会话名前缀），须在首次使用远程能力之前调用；不调用时按数据目录各自生成。
+    pub fn useMachineId(&self, machineId: &str) {
+        self.hosts.seedLocalId(machineId);
     }
 
     /// 应用退出时优雅关闭全部终端与 SSH 连接。

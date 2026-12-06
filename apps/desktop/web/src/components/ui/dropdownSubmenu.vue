@@ -436,20 +436,21 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
   width: 100%;
-  min-height: 34px;
+  min-height: var(--uiControlMd);
   box-sizing: border-box;
   margin: 0;
   padding: var(--uiSpace6) var(--uiMenuItemPaddingX);
   border: 0;
-  border-radius: var(--uiRadiusMd);
+  // §6 同心：菜单容器 24 − 内边距 6 = 18，行高 36 正好是胶囊。
+  border-radius: 18px;
   background: transparent;
   box-shadow: none;
   color: var(--uiTextPrimary);
   font: inherit;
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
+  font-size: var(--uiFontControl);
+  line-height: var(--uiLineControl);
   text-align: left;
   cursor: pointer;
   -webkit-user-select: none;
@@ -535,6 +536,12 @@ onBeforeUnmount(() => {
   }
 }
 
+[data-density="dense"] .dropdownSubmenuTrigger {
+  min-height: var(--uiControlSm);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+}
+
 .dropdownSubmenuSurface {
   position: fixed;
   display: flex;
@@ -551,7 +558,7 @@ onBeforeUnmount(() => {
   border: none;
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -561,19 +568,20 @@ onBeforeUnmount(() => {
   }
 }
 
+// §9.2：从触发点 scale(0.96 → 1) + 淡入（Gentle），退出只淡出（效果弹簧）。
 .dropdownSubmenuFade-enter-active {
   transition:
-    opacity var(--uiDurationBase) var(--uiEaseEnter),
-    transform var(--uiDurationBase) var(--uiEaseEnter);
+    opacity var(--uiDurationEffects) var(--uiEaseEffects),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .dropdownSubmenuFade-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects);
 }
 
 .dropdownSubmenuFade-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .dropdownSubmenuFade-leave-to {

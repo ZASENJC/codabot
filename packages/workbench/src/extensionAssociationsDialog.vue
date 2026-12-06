@@ -12,7 +12,7 @@
       </div>
 
       <div v-if="loading" class="stateMessage" role="status" aria-live="polite">
-        <icon-loader-2 class="spinIcon" :size="16" aria-hidden="true" />
+        <component :is="spinnerIcon" class="spinIcon" :size="16" />
         <span>正在读取文件扩展…</span>
       </div>
 
@@ -65,12 +65,12 @@
 
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
-import { IconAlertCircle, IconChevronDown, IconLoader2, IconSettings } from "@tabler/icons-vue";
+import { IconAlertCircle, IconChevronDown, IconSettings } from "@tabler/icons-vue";
 import { useHost } from "./host";
 import collabModal from "./collab/collabModal.vue";
 import { extensionAssociations, listExtensions, setExtensionAssociation, type InstalledExtension } from "./workspace/panels/document/extensions";
 
-const { toast, components: { dropdownItem, dropdownMenu } } = useHost();
+const { toast, components: { spinnerIcon, dropdownItem, dropdownMenu } } = useHost();
 
 const visible = defineModel<boolean>({ required: true });
 const extensions = shallowRef<InstalledExtension[]>([]);

@@ -64,7 +64,7 @@ function onPlay() { emit("play", (instance?.proxy?.$el as HTMLElement | undefine
       &:hover,
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
 

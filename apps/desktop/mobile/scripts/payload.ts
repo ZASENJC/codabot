@@ -5,7 +5,6 @@ import { join, resolve } from "node:path";
 const projectRoot = resolve(import.meta.dir, "../../../..");
 
 export async function buildMobileWeb() {
-  await $`${process.execPath} run build:musicAudio`.cwd(projectRoot);
   await $`${process.execPath} run build`.cwd(join(projectRoot, "apps/desktop/web"));
 }
 

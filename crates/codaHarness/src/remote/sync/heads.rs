@@ -3,7 +3,7 @@
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
 use super::gitLocal;
-use super::remoteScan::{remoteHead, runSh};
+use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::super::remoteShell::shellQuote;
 use std::sync::Arc;
@@ -63,7 +63,12 @@ pub(crate) async fn checkHeads(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: 
     }
     let binding = rt.binding();
     let root = rt.root();
-    let remote = remoteHead(hub, hostId, &binding.remotePath).await;
+    // 同一条 exec 顺带列出仓库的工作树（新工作树提示、切换列表）
+    let probe = super::worktree::probe(hub, hostId, &binding.remotePath).await;
+    let remote = probe.as_ref().and_then(|p| p.head.clone());
+    if let Some(p) = probe {
+        super::worktree::note(rt, Some(p.real), p.worktrees);
+    }
     let localRoot = root.clone();
     let local = tokio::task::spawn_blocking(move || gitLocal::localHead(&localRoot)).await.unwrap_or(None);
     let (prevR, prevL) = {
@@ -109,15 +114,27 @@ pub(crate) async fn checkHeads(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: 
     }
 }
 
-/// 远端有而本机没有的提交数：本机已有的远端提交视为 0；否则在远端数出本机 `HEAD` 之后的提交。
+/// 本机 git 还没跟上的远端提交数：本机已取入远端提交时，本机 `HEAD` 落后（是远端 `HEAD` 的祖先）才在本机数出差几个，
+/// 本机有远端没有的提交则为 0（「拉取并跟上」不会动它）；本机还没有远端提交时在远端数出本机 `HEAD` 之后的提交。
 async fn newRemoteCommits(hub: &RemoteHub, hostId: &str, remoteRoot: &str, localRoot: &std::path::Path, remote: &Option<GitHead>, local: &Option<GitHead>) -> u32 {
     let (Some(r), Some(l)) = (remote, local) else { return 0 };
     if r.commit == l.commit {
         return 0;
     }
-    let (root, commit) = (localRoot.to_path_buf(), r.commit.clone());
-    if tokio::task::spawn_blocking(move || gitLocal::hasCommit(&root, &commit)).await.unwrap_or(false) {
-        return 0;
+    let (root, commit, mine) = (localRoot.to_path_buf(), r.commit.clone(), l.commit.clone());
+    let behindLocally = tokio::task::spawn_blocking(move || {
+        if !gitLocal::hasCommit(&root, &commit) {
+            return None;
+        }
+        if !gitLocal::isAncestor(&root, &mine, &commit) {
+            return Some(0);
+        }
+        Some(gitLocal::output(&root, &["rev-list", "--count", &format!("{mine}..{commit}")]).and_then(|n| n.trim().parse().ok()).unwrap_or(0))
+    })
+    .await
+    .unwrap_or(Some(0));
+    if let Some(count) = behindLocally {
+        return count;
     }
     let script = format!("cd -- {} || exit 0\ngit rev-list --count HEAD ^{} 2>/dev/null || git rev-list --count HEAD 2>/dev/null\nexit 0\n", shellQuote(remoteRoot), l.commit);
     if !l.commit.bytes().all(|b| b.is_ascii_hexdigit()) {

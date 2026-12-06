@@ -1,7 +1,7 @@
 <template>
-  <div class="scienceAppRoot">
+  <div ref="rootRef" class="scienceAppRoot">
     <transition name="sciPage" mode="out-in">
-      <workspaceEntry v-if="!displayProject" key="entry" @enterWorkspace="onEnterWorkspace" />
+      <workspaceEntry v-if="!displayProject" ref="entryRef" key="entry" @enterWorkspace="onEnterWorkspace" />
       <scienceWorkspace
         v-else
         :key="displayProject.directory"
@@ -27,6 +27,8 @@ import scienceWorkspace from "./workspace/scienceWorkspace.vue";
 const {
   toast,
   confirmDialog,
+  appMode,
+  useMenuCommand,
   acquireLease,
   releaseLease,
   registerLeaveGuard,
@@ -34,10 +36,30 @@ const {
   components: { userMenu, settings },
 } = useScienceHost();
 
+const rootRef = ref<HTMLElement>();
+const entryRef = ref<InstanceType<typeof workspaceEntry>>();
 const activeProject = ref<ScienceProjectSummary | null>(null);
 const workspaceRef = ref<InstanceType<typeof scienceWorkspace>>();
 const settingsVisible = ref(false);
 const settingsPanel = ref<string>();
+
+function isScienceActive(): boolean {
+  if (rootRef.value?.closest("[inert]")) return false;
+  return !appMode || appMode.value === "science";
+}
+
+useMenuCommand?.("settings", () => {
+  if (isScienceActive()) openSettingsPanel();
+});
+
+useMenuCommand?.("new", () => {
+  if (!isScienceActive()) return;
+  if (activeProject.value) {
+    void workspaceRef.value?.createNewSession?.();
+  } else {
+    entryRef.value?.openCreateDialog?.();
+  }
+});
 
 let leaseLost = false;
 let leaseReleased = false;

@@ -62,8 +62,18 @@ pub(crate) struct RtState {
     /// 越权写计数与样本（自上次交接写者起）。
     pub overreachCount: u32,
     pub overreachSamples: Vec<SyncOverreachSample>,
+    /// 自动合并计数与最近记录。
+    pub mergeCount: u32,
+    pub recentMerges: Vec<SyncMergeEntry>,
     /// 与本绑定匹配、正在工作的远端终端（用于「交回远端」提示）。
     pub remoteWorking: HashSet<String>,
+    /// 远端仓库的工作树（随 `HEAD` 检查刷新）与当前工作树的真实路径（`pwd -P`）。
+    pub worktrees: Vec<super::worktree::RemoteWorktree>,
+    pub remoteReal: Option<String>,
+    /// 已见过的工作树路径（持久化在状态库）；`None` 表示还没列出过，第一次列出的全部视为已见。
+    pub knownWorktrees: Option<HashSet<String>>,
+    /// 本机扫描遇到的嵌套仓库或工作树（相对路径，gitignore 模式）。
+    pub nestedLocal: Vec<String>,
 }
 
 pub(crate) struct Rules {
@@ -91,6 +101,8 @@ pub(crate) struct Runtime {
     pub trust: TrustGate,
     pub streams: Arc<StreamRegistry>,
     pub caseInsensitive: bool,
+    /// 本机回合读过的文件的远端改动延迟（设计 §6.5 第 6 项）。
+    pub deferral: super::deferral::Deferral,
 }
 
 impl Runtime {
@@ -122,7 +134,13 @@ impl Runtime {
                 emitScheduled: false,
                 overreachCount: 0,
                 overreachSamples: Vec::new(),
+                mergeCount: 0,
+                recentMerges: Vec::new(),
                 remoteWorking: HashSet::new(),
+                worktrees: Vec::new(),
+                remoteReal: None,
+                knownWorktrees: None,
+                nestedLocal: Vec::new(),
             }),
             op: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
@@ -134,6 +152,7 @@ impl Runtime {
             rules: Mutex::new(Rules { local: None, remote: None }),
             trust: TrustGate::new(),
             streams,
+            deferral: super::deferral::Deferral::default(),
         });
         rt.reloadReviews();
         rt
@@ -213,6 +232,15 @@ impl Runtime {
         }
     }
 
+    /// 记录一次自动合并（保留最近 20 条）。
+    pub(crate) fn recordMerge(&self, relPath: &str, added: u32, removed: u32) {
+        let mut st = self.st.lock();
+        st.mergeCount = st.mergeCount.saturating_add(1);
+        st.recentMerges.push(SyncMergeEntry { relPath: relPath.to_owned(), at: super::model::nowMs(), added, removed });
+        let extra = st.recentMerges.len().saturating_sub(20);
+        st.recentMerges.drain(..extra);
+    }
+
     pub(crate) fn reloadReviews(&self) {
         let items = self.db.reviews().unwrap_or_default();
         let list = items
@@ -222,6 +250,7 @@ impl Runtime {
                 category: if r.reviewCategory.as_deref() == Some("agent") { SyncReviewCategory::Agent } else { SyncReviewCategory::Exec },
                 kind: changeKind(r.reviewKind.as_deref()),
                 at: r.reviewAt.unwrap_or(0),
+                committed: None,
             })
             .collect();
         *self.reviews.lock() = list;
@@ -244,6 +273,7 @@ impl Runtime {
             SyncTransfer { direction: t.direction, files: t.files, bytes: t.bytes, doneBytes: done, rateBps: rate, etaMs }
         });
         let handBackHint = binding.delivery == SyncDelivery::Live && binding.writer == SyncSide::Local && !st.remoteWorking.is_empty();
+        let worktrees = super::worktree::views(&st, &binding.remotePath);
         SyncStatus {
             binding,
             hostAlias: self.alias.lock().clone(),
@@ -257,7 +287,9 @@ impl Runtime {
             newRemoteCommits: st.newRemoteCommits,
             error: st.error.clone(),
             overreach: SyncOverreach { count: st.overreachCount, samples: st.overreachSamples.clone() },
+            merges: SyncMerges { count: st.mergeCount, recent: st.recentMerges.clone() },
             handBackHint,
+            worktrees,
         }
     }
 

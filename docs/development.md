@@ -78,7 +78,7 @@ git clone https://github.com/ZASENJC/codabot.git
 cd codabot
 bun install
 
-# 首次开发或修改插件后，构建 musicAudio、节点、扩展与团队
+# 首次开发或修改插件后，构建节点、扩展与团队
 bun run dev:plugins
 
 # 打开 Tauri 开发窗口
@@ -143,7 +143,7 @@ bun run build:desktop
 | `bun run dev`、`bun run dev:server`、`bun run dev:desktop` | 启动 Vite 与源码运行的 Tauri 单 Rust 宿主。 |
 | `bun run dev:webWorkbench` | 启动线上 Web 工作台的 Vite 开发服务，默认地址为 `http://localhost:5173`。 |
 | `bun run dev:liteServer` | 启动线上 Web 工作台的 Lite Server，默认监听 `3000`。 |
-| `bun run dev:plugins` | 构建 `musicAudio` 与节点、扩展、团队的开发产物。 |
+| `bun run dev:plugins` | 构建节点、扩展、团队的开发产物。 |
 | `bun run build`、`bun run build:desktop` | 组装当前平台的 Tauri 应用；macOS 同时生成 DMG。 |
 | `bun run build:webWorkbench` | 构建线上 Web 工作台到 `build/webWorkbench/`。 |
 | `bun run build:liteServer` | 构建线上 Web 工作台后端到 `build/liteServer/`。 |
@@ -155,7 +155,7 @@ bun run build:desktop
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
 | `bun run --cwd packages/i18n extract` | 手动抽取中文源文案和来源索引，不生成其他语言的译文。 |
 
-构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
+构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。音频工作台前端采用标准 Vue 3 + Web Audio 实时试听，导出、变速变调与格式转换统一交由宿主 FFmpeg 执行，不再需要单独编译 WASM。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
 音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增或修改桌面原生路由按[开发者规则与架构白皮书](./developerWhitepaper.md)第 2.5 节在 `crates/codaRuntime/src/routes/mod.rs` 登记并同步 `packages/contracts/frontendApi.json`；`apps/lite/server` 路由变更后执行 `bun run --cwd apps/lite/server routes`。
 
@@ -258,7 +258,7 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 
 GitHub 仓库本身不保存任何发布与签名密钥，GitHub Actions 仅保留 [PR checks](../.github/workflows/pr.yml)（校验开向 `main` 的 PR 必须来自本仓库 `dev` 分支）。PR 自动审查与多平台构建发布均由维护者在自有受控环境完成（编排配置经环境变量注入，不入公开仓库）：
 
-1. **分支与审查**：日常开发推送到 `dev`；PR 过来后由维护者自部署的只读审查服务拉取 diff 做自动代码审查并写回 PR 评论与状态（不执行 PR 中的任何代码）。
+1. **分支与审查**：日常开发推送到 `dev`，独立功能在立项分支 `plan/<主题>` 开发并分阶段以 merge commit 合入 `dev`（见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#立项分支)）；PR 过来后由维护者自部署的只读审查服务拉取 diff 做自动代码审查并写回 PR 评论与状态（不执行 PR 中的任何代码）。
 2. **确认合入 `main` 后构建发布**：`dev` → `main` PR 经审查并由代码所有者手动合入 `main`（仅限 merge commit）后，若 `package.json` 版本号尚无对应 `v*` 标签，自有编排服务自动检出干净的 `main` 提交，通过 [`selfBuild.ts`](../apps/desktop/shell/scripts/selfBuild.ts) 在各目标平台指定机器并行构建、签名并运行启动检查，默认跳过失败平台并自动将已通过启动检查的平台经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布（全部失败才中止，需强全量门禁时可传 `--strictAll`）。
 
 所有正式发布均经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则如下：
@@ -409,7 +409,7 @@ Base64 只是编码，不是加密；P12、P8、Base64 与密码均不得提交�
 
 缺少凭据、没有唯一有效的 Developer ID Application 身份、Apple 拒绝公证或验收失败都会中止构建，不回退为未签名或未公证包。临时 P12、P8 与临时钥匙串在构建或清理阶段从临时目录移除。
 
-请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；自部署构建会执行所选提交的代码，本机构建默认不启用签名公证，公证通过后仍建议在实际 Mac 上核对下载、安装、启动及升级，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
+请保持 `main`、`dev`、立项分支 `plan/*`（`protect-plan`，禁止强推、允许合入后删除）与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；自部署构建会执行所选提交的代码，本机构建默认不启用签名公证，公证通过后仍建议在实际 Mac 上核对下载、安装、启动及升级，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
 
 若凭据准备步骤提示“未找到唯一有效的 Developer ID Application 身份”，查看该步骤后续输出的证书类别、有效期和系统诊断。`Apple Development`、`Apple Distribution`、`Developer ID Installer` 均不能替代当前所需的 `Developer ID Application`。若类别正确，仍需检查是否含匹配私钥、是否过期，以及证书信任链；成功导入 P12 不等于存在有效的代码签名身份。诊断不会打印私钥、密码或证书姓名。
 

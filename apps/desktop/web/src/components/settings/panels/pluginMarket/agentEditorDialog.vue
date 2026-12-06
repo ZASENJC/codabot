@@ -186,7 +186,7 @@ async function save() {
         background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
         font-weight: 500;
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:focus-visible {
@@ -215,8 +215,8 @@ async function save() {
   }
 }
 
-:global(html.dark) .agentEditor .fileList .fileTab[aria-pressed="true"] {
+html.dark .agentEditor .fileList .fileTab[aria-pressed="true"] {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

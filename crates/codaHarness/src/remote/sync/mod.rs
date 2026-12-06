@@ -1,10 +1,15 @@
 //! 工作树镜像同步引擎（设计 §3.1～§3.3、§6）：绑定存储与状态库、规则集、本机与远端检测、
 //! 打包传输与落盘、熔断与待审、回收目录、同步屏障与历史回流。对外只经 [`RemoteHub`](super::RemoteHub) 的同步方法暴露。
 
+pub(crate) mod base;
 pub(crate) mod classify;
+pub(crate) mod conflictOrigin;
 pub(crate) mod cycle;
 pub(crate) mod db;
+pub(crate) mod deferral;
+pub(crate) mod gitAlign;
 pub(crate) mod gitLocal;
+pub(crate) mod gitTrust;
 pub(crate) mod handoff;
 pub(crate) mod heads;
 pub(crate) mod history;
@@ -14,11 +19,13 @@ pub(crate) mod lifecycle;
 pub(crate) mod localScan;
 pub(crate) mod localWatch;
 pub(crate) mod loops;
+pub(crate) mod merge3;
 pub(crate) mod model;
 pub(crate) mod names;
 pub(crate) mod pack;
 pub(crate) mod preflight;
 pub(crate) mod push;
+pub(crate) mod record;
 pub(crate) mod remoteScan;
 pub(crate) mod remoteWatch;
 pub(crate) mod resolve;
@@ -26,6 +33,8 @@ pub(crate) mod rules;
 pub(crate) mod runtime;
 pub(crate) mod store;
 pub(crate) mod trash;
+pub(crate) mod worktree;
+pub(crate) mod worktreeProject;
 pub(crate) mod writer;
 
 use super::RemoteHub;

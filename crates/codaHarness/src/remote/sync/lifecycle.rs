@@ -11,7 +11,7 @@ use super::handoff::pushPending;
 use super::heads::restoreHeads;
 use super::loops;
 use super::model::nowMs;
-use super::preflight::{defaultFilter, pathInvalid, preflight};
+use super::preflight::{defaultFilter, pathInvalid, preflightWith};
 use super::remoteScan::runSh;
 use super::runtime::Runtime;
 use super::rules::firstInvalidRule;
@@ -78,6 +78,7 @@ impl RemoteHub {
         let userPaused = db.metaGet("userPaused").is_some();
         let rt = Runtime::new(binding, String::new(), db, dir, self.streams.clone());
         restoreHeads(&rt);
+        super::worktree::restoreKnown(&rt);
         if userPaused {
             rt.st.lock().userPaused = true;
             rt.st.lock().pause = Some(userPause("已暂停"));
@@ -170,6 +171,11 @@ impl RemoteHub {
     }
 
     pub(crate) async fn createBindingImpl(self: &Arc<Self>, input: SyncBindingInput) -> Result<SyncStatus, RemoteError> {
+        self.createBindingWith(input, None).await
+    }
+
+    /// 建立绑定；`origin` 为工作树工程的来历（由 `worktreeProject` 传入），同时记下远端主工作树。
+    pub(crate) async fn createBindingWith(self: &Arc<Self>, input: SyncBindingInput, origin: Option<SyncWorktreeOrigin>) -> Result<SyncStatus, RemoteError> {
         let host = self.hosts.get(&input.hostId).await?;
         if self.connections.epoch(&input.hostId).is_none() {
             return Err(RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"));
@@ -178,6 +184,10 @@ impl RemoteHub {
         let local = Path::new(&input.localDirectory);
         if self.sync.store.all().iter().any(|b| sameDirectory(&b.localDirectory, &input.localDirectory)) {
             return Err(RemoteError::conflict("BINDING_EXISTS", "该本机目录已有同步绑定"));
+        }
+        // 同步可落在工程子目录后，上下级目录各自绑定会让两条同步写同一批文件：一律拒绝嵌套。
+        if let Some(other) = self.sync.store.all().into_iter().find(|b| containsDirectory(&b.localDirectory, &input.localDirectory) || containsDirectory(&input.localDirectory, &b.localDirectory)) {
+            return Err(RemoteError::conflict("BINDING_EXISTS", format!("本机目录与已有同步目录「{}」互相包含，不能嵌套同步", other.localDirectory)));
         }
         let createdDir = prepareLocal(&input, local)?;
         let rollback = |lock: Option<coda_core::lease::SyncBindingLock>| {
@@ -218,6 +228,8 @@ impl RemoteHub {
             buildPresets: normalizePresets(input.buildPresets),
             autoResume: input.autoResume,
             createdAt: nowMs(),
+            repoRoot: origin.as_ref().map(|o| o.remoteMain.clone()),
+            worktreeOf: origin,
         };
         self.sync.store.put(binding.clone())?;
         let Some(rt) = self.buildRuntime(binding) else {
@@ -234,17 +246,20 @@ impl RemoteHub {
         Ok(rt.snapshot())
     }
 
-    /// 预检并确定首次初始化方向：需要三选一而未选时 `INITIAL_REQUIRED`。
+    /// 预检并确定首次初始化方向：远端是 git 工作树时默认按 git 对齐；需要三选一而未选时 `INITIAL_REQUIRED`。
     async fn initialChoice(&self, input: &SyncBindingInput) -> Result<Option<SyncInitial>, RemoteError> {
         let request = SyncPreflightRequest { hostId: input.hostId.clone(), remotePath: input.remotePath.clone(), localDirectory: input.localDirectory.clone(), landing: input.landing, filter: Some(input.filter.clone()) };
-        let result = preflight(self, request).await?;
+        let (result, alignable) = preflightWith(self, request, false).await?;
         if !result.remote.exists {
             return Err(RemoteError::notFound("FILE_NOT_FOUND", "远端目录不存在"));
+        }
+        if input.initial == Some(SyncInitial::Git) && !alignable {
+            return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端不能按 git 对齐（远端不是 git 工作树或本机是另一个仓库，且没有这对目录的同步记录），请选择以远端为准、以本机为准或双向合并"));
         }
         if result.needsChoice && input.initial.is_none() {
             return Err(RemoteError::conflict("INITIAL_REQUIRED", "两端都有内容且存在差异，请先选择以远端为准、以本机为准或双向合并"));
         }
-        Ok(input.initial)
+        Ok(input.initial.or(alignable.then_some(SyncInitial::Git)))
     }
 
     /// 首次初始化：按所选方向做第一轮对账，必要时推回，随后启动持续同步。
@@ -262,6 +277,9 @@ impl RemoteHub {
 
     async fn initialRound(self: &Arc<Self>, rt: &Arc<Runtime>, initial: Option<SyncInitial>) -> Result<(), RemoteError> {
         let _op = rt.op.lock().await;
+        if initial == Some(SyncInitial::Git) {
+            return self.gitInitialRound(rt).await;
+        }
         rt.st.lock().prefer = match initial {
             Some(SyncInitial::Remote) => Some(SyncSide::Remote),
             Some(SyncInitial::Local) => Some(SyncSide::Local),
@@ -271,6 +289,29 @@ impl RemoteHub {
         let pushAll = matches!(initial, Some(SyncInitial::Local | SyncInitial::Merge)) || (initial.is_none() && rt.db.count("WHERE baseSha IS NULL AND pushState='added'") > 0 && rt.db.count("WHERE remoteMtime IS NOT NULL") == 0);
         if pushAll {
             pushPending(self, rt, SyncTrashReason::Initial).await?;
+        }
+        Ok(())
+    }
+
+    /// 按 git 对齐的首轮：写入判定好的基准记录后跑一轮常规对账（不推回，本机改动留在「待推回」），
+    /// 本机 git 落后时再把远端提交取入本机并让 `HEAD` 跟过去。调用方须已持有 `rt.op`。
+    async fn gitInitialRound(self: &Arc<Self>, rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+        rt.st.lock().prefer = None;
+        let plan = super::gitAlign::seedInitial(self, rt).await?;
+        if let Some(head) = plan.as_ref().and_then(|p| p.localHead.as_ref()) {
+            // 对齐前本机检出的提交是主人自己的内容：信任门据此认出远端改回来的已知版本
+            rt.db.metaSet(super::gitTrust::trustHeadKey, &head.commit);
+        }
+        rt.requestFull();
+        runCycle(self, rt, CycleOptions { forceHeads: true, ignoreBurst: true }).await?;
+        if plan.is_some_and(|p| p.follow) {
+            let _ = super::worktree::follow(self, rt).await;
+            {
+                let mut st = rt.st.lock();
+                (st.remoteHead, st.localHead) = (None, None);
+            }
+            let hostId = rt.binding().hostId;
+            super::heads::checkHeads(self, rt, &hostId, true).await?;
         }
         Ok(())
     }
@@ -315,10 +356,14 @@ impl RemoteHub {
         self.sync.store.remove(bindingId)?;
         self.sync.forget(bindingId);
         let b = rt.binding();
+        // 留存同步记录：同一对目录日后重建绑定时，首次对齐据此认出本机仍是上次从远端同步来的内容
+        if let Ok(rows) = rt.db.all() {
+            super::record::save(&self.sync.store.recordDir(), &b.hostId, &b.remotePath, &b.localDirectory, &rows);
+        }
         let _ = std::fs::remove_dir_all(&rt.dir);
         self.streams.broadcast(Event::SyncRemoved { bindingId: bindingId.to_owned() });
         if self.connections.epoch(&b.hostId).is_some() {
-            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\"\nexit 0\n");
+            let script = format!("rm -rf -- \"{cacheRootExpr}/sync/{bindingId}\" \"{cacheRootExpr}/sync/{bindingId}.marker\" \"{cacheRootExpr}/sync/{bindingId}.marker.new\"\nexit 0\n");
             let _ = runSh(self, &b.hostId, &script, None, Duration::from_secs(20)).await;
         }
         Ok(())
@@ -388,6 +433,13 @@ fn validateInput(input: &SyncBindingInput) -> Result<(), RemoteError> {
     Ok(())
 }
 
+/// `inner` 相对 `outer` 的路径（相等为空串，分隔符统一为 `/`）；`inner` 不在 `outer` 之内返回 `None`。
+pub(crate) fn relativeDirectory(outer: &str, inner: &str) -> Option<String> {
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+    let rel = canon(inner).strip_prefix(canon(outer)).ok()?.to_path_buf();
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+
 /// 落点校验：独立落点要求空目录或新目录（返回是否新建）；绑定当前工作区要求目录已存在。
 fn prepareLocal(input: &SyncBindingInput, local: &Path) -> Result<bool, RemoteError> {
     match input.landing {
@@ -417,8 +469,12 @@ async fn trashSweeper(weak: Weak<RemoteHub>) {
         {
             let Some(hub) = weak.upgrade() else { return };
             for rt in hub.sync.all() {
-                let dir = rt.dir.clone();
-                let _ = tokio::task::spawn_blocking(move || super::trash::sweepLocal(&dir)).await;
+                let (dir, db) = (rt.dir.clone(), rt.db.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::trash::sweepLocal(&dir);
+                    super::base::BaseStore::new(&dir).sweep(&db.baseShas(), super::base::graceDefault);
+                })
+                .await;
             }
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -439,12 +495,24 @@ impl RemoteHub {
         self.sync.nudge(hostId);
     }
 
-    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）。
+    /// 本机目录（含其子目录）所属绑定的待审项（信任门，纯内存，无 I/O）；目录不在任何绑定内时见 [`Self::reviewBindingFor`]。
     pub fn syncReviewsFor(&self, directory: &str) -> Vec<SyncReviewItem> {
-        match self.bindingFor(directory) {
+        match self.reviewBindingFor(directory) {
             Some(rt) => rt.reviews.lock().clone(),
             None => Vec::new(),
         }
+    }
+
+    /// 信任门对应的绑定：目录所属的绑定；目录本身不在任何绑定内（同步落在工程子目录）时，
+    /// 取目录之内第一个有待审项的绑定，在工程根目录执行的命令同样要先确认子目录里远端写入的可执行配置。
+    pub(crate) fn reviewBindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {
+        if let Some(rt) = self.bindingFor(directory) {
+            return Some(rt);
+        }
+        self.sync.all().into_iter().find(|rt| {
+            let root = rt.binding.lock().localDirectory.clone();
+            containsDirectory(directory, &root) && !rt.reviews.lock().is_empty()
+        })
     }
 
     /// 本机目录（含其子目录）所属绑定的编号。
@@ -456,9 +524,7 @@ impl RemoteHub {
     pub(crate) fn syncRelativeDirImpl(&self, directory: &str) -> Option<String> {
         let rt = self.bindingFor(directory)?;
         let root = rt.binding.lock().localDirectory.clone();
-        let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
-        let rel = canon(directory).strip_prefix(canon(&root)).ok()?.to_path_buf();
-        Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+        relativeDirectory(&root, directory)
     }
 
     pub(crate) fn bindingFor(&self, directory: &str) -> Option<Arc<Runtime>> {

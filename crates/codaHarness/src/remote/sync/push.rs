@@ -56,6 +56,8 @@ fn trashExpr(bindingId: &str, batch: &str) -> String {
 pub(crate) async fn pushItems(env: &PushEnv<'_>, files: Vec<PushItem>, deletes: Vec<String>) -> Result<String, RemoteError> {
     let batch = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     let stage = stageExpr(env.bindingId, &batch);
+    // 可选远端助手：已有远端版本的大文件按分块差分原地写入，其余走暂存区
+    let files = super::super::helper::tryPushes(env, &batch, files).await;
     let (links, regular): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.entry.kind == EntryKind::Link);
     if !regular.is_empty() {
         prepareStage(env, &stage, &regular).await?;

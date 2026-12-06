@@ -236,6 +236,9 @@ pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMa
         let outcome = env.ctx.landLink(&item.rel, item.row.as_ref(), &target, item.force);
         results.insert(item.rel, outcome);
     }
+    // 可选远端助手：大文件按分块差分只拉变化的块（未授权或不适用时原样放行）
+    let (files, deltaDone) = super::super::helper::tryPulls(env, files).await;
+    results.extend(deltaDone);
     if files.is_empty() {
         return results;
     }
@@ -384,7 +387,9 @@ async fn pullSftp(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMap<String, Ou
             (rel, size, pullOne(link, path, item, ctx, foreground).await)
         });
     }
-    while let Some(Ok((rel, size, outcome))) = set.join_next().await {
+    // 单个任务异常只丢它自己的结果（由下一轮重试），不能提前结束收集、连带中止其余仍在传输的文件
+    while let Some(joined) = set.join_next().await {
+        let Ok((rel, size, outcome)) = joined else { continue };
         env.progress.doneBytes.fetch_add(size, Ordering::Relaxed);
         results.insert(rel, outcome);
     }

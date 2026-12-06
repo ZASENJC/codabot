@@ -73,7 +73,13 @@
       </div>
       <transition name="mobilePageSlide">
         <div v-if="panel" class="settingsScroll settingsSubPage" :class="{ isFlush: panel === 'about' }">
-          <accountPanel v-if="panel === 'account'" offlineEntry @authenticated="loadAccount" @openProviders="emit('openPanel', 'providers')" />
+          <accountPanel
+            v-if="panel === 'account'"
+            offlineEntry
+            showUsageActivity
+            :visible="panel === 'account'"
+            @authenticated="loadAccount"
+            @openProviders="emit('openPanel', 'providers')" />
           <providersPanel v-else-if="panel === 'providers'" />
           <personalizationPanel v-else-if="panel === 'personalization'" visible />
           <memoryConfigPanel v-else-if="panel === 'memory'" visible />
@@ -207,7 +213,7 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
   }
   .settingsSubPage {
     z-index: 1;
-    box-shadow: var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
 
     // 「关于」自己铺满背景字符画，不要外层留白。
     &.isFlush { padding: 0; }

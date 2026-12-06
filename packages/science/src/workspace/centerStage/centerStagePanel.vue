@@ -269,7 +269,7 @@
               <div v-for="tool in msg.tools" :key="tool.id" class="toolRowGroup">
                 <details class="toolStatusRow" :data-status="tool.status">
                   <summary class="toolSummary">
-                    <icon-loader-2 v-if="tool.status === 'running'" :size="13" class="spin" aria-hidden="true" />
+                    <component :is="spinnerIcon" v-if="tool.status === 'running'" :size="13" class="spin" />
                     <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
                     <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
                     <icon-tool v-else :size="13" aria-hidden="true" />
@@ -326,7 +326,7 @@
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
             <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
-              <span class="pulseCore" aria-hidden="true" />
+              <component :is="thinkingOrb" />
               <span class="pulseLabel">正在推演回复…</span>
             </div>
 
@@ -458,7 +458,6 @@ import {
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightExpand,
   IconLink,
-  IconLoader2,
   IconMessagePlus,
   IconMessages,
   IconPin,
@@ -512,7 +511,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
-  components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -1534,6 +1533,7 @@ function sendQuickRoundtablePrompt(prompt: string): boolean {
 defineExpose({
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
+  createNewSession,
   quoteSelection,
   quickAskQuote,
   saveQuoteAsCard,
@@ -1610,7 +1610,7 @@ defineExpose({
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:active { transform: scale(0.94); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
@@ -1644,7 +1644,7 @@ defineExpose({
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
         color: var(--uiTextPrimary);
       }
 
@@ -1677,8 +1677,8 @@ defineExpose({
       white-space: nowrap;
 
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
         font-weight: 500;
       }
     }
@@ -1780,10 +1780,11 @@ defineExpose({
       display: flex;
       flex-direction: column;
       border-radius: var(--uiRadiusMd);
-      transition: box-shadow var(--uiDurationNormal) var(--uiEaseStandard);
+      transition: background-color var(--uiDurationNormal) var(--uiEaseStandard);
 
+      // 跳转定位的消息短暂铺一层品牌淡底，不画描边环（规则 3、D15）。
       &.flashTarget {
-        box-shadow: 0 0 0 2px var(--uiBrand);
+        background: var(--uiBrandTint);
       }
 
       &.user {
@@ -1833,7 +1834,7 @@ defineExpose({
             padding: var(--uiSpace6) var(--uiSpace10);
             border-radius: var(--uiRadiusSm);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
 
             .userBoundQuoteSource {
               display: flex;
@@ -1842,7 +1843,7 @@ defineExpose({
               width: 100%;
               padding: 0 0 0 var(--uiSpace8);
               border: 0;
-              border-left: 2px solid var(--uiBrand);
+              border-left: 2px solid var(--uiBorderControl);
               background: transparent;
               color: var(--uiTextPrimary);
               text-align: left;
@@ -1943,7 +1944,7 @@ defineExpose({
         padding: var(--uiSpace16) var(--uiSpace20);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
 
         .assistantHead {
           display: flex;
@@ -2015,10 +2016,10 @@ defineExpose({
             width: 100%;
             padding: var(--uiSpace6) var(--uiSpace8);
             border: 0;
-            border-left: 2px solid var(--uiBrand);
+            border-left: 2px solid var(--uiBorderControl);
             border-radius: var(--uiRadiusSm);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
             color: var(--uiTextPrimary);
             font-size: var(--uiFontCaption);
             text-align: left;
@@ -2174,7 +2175,7 @@ defineExpose({
             padding: var(--uiSpace10) var(--uiSpace12);
             border-radius: var(--uiRadiusMd);
             background: var(--uiFillSubtle);
-            box-shadow: var(--uiSurfaceRim);
+            box-shadow: none;
 
             .approvalHeader {
               display: flex;
@@ -2273,7 +2274,7 @@ defineExpose({
             background: var(--uiMaterialGlass);
             -webkit-backdrop-filter: blur(12px) saturate(160%);
             backdrop-filter: blur(12px) saturate(160%);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
           }
 
           :deep([data-stream-markdown="table-inner-wrapper"]) {
@@ -2326,26 +2327,9 @@ defineExpose({
         .thinkingPulse {
           display: inline-flex;
           align-items: center;
-          gap: var(--uiSpace8);
-          padding: var(--uiSpace6) 0;
-
-          .pulseCore {
-            position: relative;
-            width: 6px;
-            height: 6px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrand);
-            animation: sciencePulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
-
-            &::after {
-              position: absolute;
-              inset: -4px;
-              border-radius: var(--uiRadiusFull);
-              background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
-              animation: sciencePulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
-              content: "";
-            }
-          }
+          // §9.4 思考光点（8px 实心点 + 32px 光云，与输入浮岛光云同一呼吸）。
+          gap: var(--uiSpace10);
+          padding: var(--uiSpace6) 0 var(--uiSpace6) 2px;
 
           .pulseLabel {
             font-size: var(--uiFontLabel);
@@ -2482,22 +2466,12 @@ defineExpose({
 
 .spin { animation: scienceSpin 1s linear infinite; }
 @keyframes scienceSpin { to { transform: rotate(360deg); } }
-@keyframes sciencePulseCore {
-  0%, 100% { transform: scale(0.9); opacity: 0.8; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-@keyframes sciencePulseHalo {
-  0% { transform: scale(0.7); opacity: 0.55; }
-  100% { transform: scale(2.1); opacity: 0; }
-}
 @keyframes scienceShimmer {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spin,
-  .thinkingPulse .pulseCore,
-  .thinkingPulse .pulseCore::after,
   .thinkingPulse .pulseLabel {
     animation: none;
   }

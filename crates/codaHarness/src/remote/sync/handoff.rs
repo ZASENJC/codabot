@@ -85,6 +85,8 @@ async fn guardRemoteUnchanged(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, 
             conflicted.push(row);
         }
     }
+    // 远端的新版本再走一轮对账：两端文本改动不重叠时在那里自动合并
+    rt.markDirtyRemote(conflicted.iter().map(|r| r.relPath.clone()));
     rt.db.putMany(&conflicted)?;
     Ok(keep)
 }
@@ -107,6 +109,9 @@ async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &s
         verified &= ok;
         let (Some(row), Some(r)) = (byRel.get(f.rel.as_str()), remote.get(&f.rel)) else { continue };
         if ok {
+            if let Some(sha) = &local {
+                super::base::BaseStore::new(&rt.dir).capture(&localRoot.join(&f.rel), sha);
+            }
             let mut n = (*row).clone();
             (n.baseSha, n.size, n.pushState, n.pushAt, n.origin) = (local, f.entry.size as i64, "none".to_owned(), None, "both".to_owned());
             (n.localMtime, n.localSize, n.remoteMtime, n.remoteSize) = (Some(f.entry.mtimeMs), Some(f.entry.size as i64), Some(r.mtimeMs), Some(r.size as i64));
@@ -151,6 +156,8 @@ async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Resul
         return super::writer::liveBarrier(hub, rt, to).await;
     }
     let _op = rt.op.lock().await;
+    // 显式同步屏障同样放行因本机回合读过而延迟的落盘，否则「先拉齐再构建」永远核对不一致（设计 §6.5 第 6 项）
+    let _bypass = rt.deferral.bypass();
     rt.requestFull();
     let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: false }).await?;
     if report.paused || rt.isPaused() {

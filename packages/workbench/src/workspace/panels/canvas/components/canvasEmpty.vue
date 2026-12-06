@@ -75,7 +75,7 @@ const actions = [
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font: inherit;
       font-size: var(--uiFontBody);
@@ -91,7 +91,7 @@ const actions = [
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
 
       &:disabled {

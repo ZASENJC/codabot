@@ -1,8 +1,8 @@
 <template>
-  <div class="modules">
+  <div ref="root" class="modules">
     <p v-if="isRemoteConnection" class="moduleHint" role="status">当前连接到远程电脑，请在电脑本机管理模块。</p>
     <template v-else>
-      <div v-for="entry in moduleEntries" :key="entry.id" class="settingRow moduleCard">
+      <div v-for="entry in moduleEntries" :key="entry.id" class="settingRow moduleCard" :data-module-id="entry.id">
         <div class="settingRowText">
           <span :id="`moduleTitle-${entry.id}`" class="settingRowTitle">{{ entry.displayName }}</span>
           <span class="settingRowDesc">{{ entry.description }}</span>
@@ -64,12 +64,13 @@
 
 <script setup lang="ts">
 import { IconDownload, IconSettings, IconTrash } from "@tabler/icons-vue";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { productModuleList, type ProductModuleId } from "@coda/contracts/productModules";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import { playGlowBloom } from "@/components/ui/glowBloom";
 import { harnessEnabled, harnessInstalled, scienceEnabled, scienceInstalled, workbenchEnabled } from "@/lib/appMode";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { downloadHarness, harnessDisabled, harnessDownloadable, harnessState, refreshHarnessState } from "@/lib/harnessState";
@@ -227,14 +228,29 @@ async function startDownload(entry: ModuleEntry) {
   }
 }
 
+// §9.4 G3 绽放：模块首次下载完成（随即可用）时，从该行的开关处放射一次淡蓝光。
+const root = ref<HTMLElement>();
+function bloomModule(id: ProductModuleId) {
+  void nextTick(() => {
+    const row = root.value?.querySelector<HTMLElement>(`[data-module-id="${id}"]`);
+    playGlowBloom(row, row?.querySelector(".settingRowControl"));
+  });
+}
+
 watch(() => workbenchState.value?.downloading, (downloading, previous) => {
-  if (previous && !downloading && workbenchInstalled.value) toast.success("Coda for Work 已下载");
+  if (!previous || downloading || !workbenchInstalled.value) return;
+  toast.success("Coda for Work 已下载");
+  bloomModule("work");
 });
 watch(() => harnessState.value?.downloading, (downloading, previous) => {
-  if (previous && !downloading && harnessInstalled.value) toast.success("Coda Harness 已下载");
+  if (!previous || downloading || !harnessInstalled.value) return;
+  toast.success("Coda Harness 已下载");
+  bloomModule("harness");
 });
 watch(() => scienceState.value?.downloading, (downloading, previous) => {
-  if (previous && !downloading && scienceInstalled.value) toast.success("Coda for Science 已下载");
+  if (!previous || downloading || !scienceInstalled.value) return;
+  toast.success("Coda for Science 已下载");
+  bloomModule("science");
 });
 
 async function removeInstalledModule(entry: ModuleEntry) {

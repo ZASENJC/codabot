@@ -24,7 +24,9 @@
       </div>
     </transition>
 
-    <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族） -->
+    <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族）；回复中浮岛下方亮起光云（§9.4 G2） -->
+    <div class="inputHalo" :class="{ glowLit: streaming }">
+    <component :is="glowField" v-if="glowField" class="inputGlowField" :on="streaming" :live="streaming" />
     <div ref="inputShellRef" class="inputShell">
       <transition name="sciPopover">
         <div v-if="mentionMenuOpen && filteredMentionSeats.length" class="mentionAutocomplete" role="listbox" aria-label="选择要 @ 的圆桌席位">
@@ -258,6 +260,7 @@
         </div>
       </div>
     </div>
+    </div>
   </div>
 </template>
 
@@ -304,7 +307,7 @@ const {
   defaultModelId,
   defaultThinkingLevel,
   toast,
-  components: { actionButton, thinkingSlider },
+  components: { actionButton, thinkingSlider, glowField },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -890,6 +893,33 @@ defineExpose({
     font-size: var(--uiFontLabel);
   }
 
+  // 光云藏在浮岛卡片下方；亮起时卡片换成不透明底并卸下 Float 阴影，由光托起。
+  .inputHalo {
+    position: relative;
+    isolation: isolate;
+    border-radius: var(--uiRadiusLg);
+
+    > .inputGlowField {
+      z-index: 0;
+    }
+
+    > .inputShell {
+      z-index: 1;
+    }
+
+    &.glowLit > .inputShell {
+      background: var(--uiGlassMenu);
+      box-shadow: none;
+    }
+
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      &.glowLit > .inputShell {
+        background: var(--uiMaterialGlass);
+        box-shadow: var(--uiShadowFloat);
+      }
+    }
+  }
+
   .inputShell {
     position: relative;
     display: flex;
@@ -900,12 +930,12 @@ defineExpose({
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
     &:focus-within {
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .mentionAutocomplete {
@@ -921,7 +951,7 @@ defineExpose({
       padding: var(--uiSpace6);
       border-radius: var(--uiRadiusLg);
       background: var(--uiGlassMenu);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      box-shadow: var(--uiShadowFloat);
 
       .mentionCandidate {
         display: flex;
@@ -1034,7 +1064,7 @@ defineExpose({
         display: -webkit-box;
         overflow: hidden;
         padding-left: var(--uiSpace8);
-        border-left: 2px solid var(--uiBrand);
+        border-left: 2px solid var(--uiBorderControl);
         color: var(--uiTextPrimary);
         font-family: var(--uiFontSerif);
         font-size: var(--uiFontBodySm);
@@ -1074,7 +1104,7 @@ defineExpose({
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
           color: var(--uiTextPrimary);
         }
       }
@@ -1086,14 +1116,11 @@ defineExpose({
         padding: var(--uiSpace4) var(--uiSpace8);
         border-radius: var(--uiRadiusSm);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim);
-        transition:
-          background-color var(--uiDurationFast) var(--uiEaseStandard),
-          box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+        // 与 textInput 一致：聚焦只换底板，不加描边（D15、D64）。
         &:focus-within {
-          background: var(--uiBgSurface);
-          box-shadow: 0 0 0 1px var(--uiBrandTintStrong), var(--uiSurfaceRim);
+          background: var(--uiInputFocusBg);
         }
 
         .quoteCommentIcon {
@@ -1178,7 +1205,7 @@ defineExpose({
             width: calc(50% - var(--uiSpace2));
             border-radius: var(--uiRadiusFull);
             background: var(--uiBgElevated);
-            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            box-shadow: var(--uiShadowFloat);
             pointer-events: none;
             transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
@@ -1203,7 +1230,7 @@ defineExpose({
             transition: color var(--uiDurationFast) var(--uiEaseStandard);
 
             &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
             &:disabled { opacity: 0.4; cursor: not-allowed; }
             &[aria-selected="true"] {
               color: var(--uiTextPrimary);
@@ -1230,18 +1257,18 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.94); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
 
           &.active {
             background: var(--uiBrandTint);
             color: var(--uiBrandText);
 
-            &:hover:not(:disabled) { background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+            &:hover:not(:disabled) { background: var(--uiBrandContainer); color: var(--uiBrandText); }
           }
 
           &.open {
-            background: var(--uiBrandTintStrong);
+            background: var(--uiBrandContainer);
             color: var(--uiBrandText);
           }
         }
@@ -1269,7 +1296,7 @@ defineExpose({
 
           &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
           &:active:not(:disabled) { transform: scale(0.97); }
-          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &.open { background: var(--uiBrandTint); color: var(--uiBrandText); }
           &.warn:not(.open) { background: var(--uiWarningTint); color: var(--uiWarningText); }
@@ -1377,7 +1404,7 @@ defineExpose({
   background: var(--uiGlassMenu);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
 
   .popoverSearchRow {
     display: flex;
@@ -1418,7 +1445,7 @@ defineExpose({
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     }
   }
 
@@ -1472,9 +1499,9 @@ defineExpose({
       &:hover { background: var(--uiFillSubtle); }
       &:focus-visible { outline: none; background: var(--uiFillDefault); }
       &.active {
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-        font-weight: 500;
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
       }
     }
   }

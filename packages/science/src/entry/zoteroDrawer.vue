@@ -322,7 +322,7 @@ async function syncSelected() {
   background: var(--uiScrim);
 }
 
-:global(html.windowsWindow) .scienceDrawerOverlay {
+html.windowsWindow .scienceDrawerOverlay {
   --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px));
 }
 
@@ -340,7 +340,7 @@ async function syncSelected() {
   border-radius: var(--uiRadiusLg);
   overflow: hidden;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .drawerHeader {
@@ -413,7 +413,7 @@ async function syncSelected() {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .pathRow,
     .filterRow {
@@ -549,7 +549,7 @@ async function syncSelected() {
       padding: var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
@@ -558,7 +558,7 @@ async function syncSelected() {
       &:hover { background: var(--uiFillDefault); }
       &:active { transform: scale(0.99); }
       &:focus-visible { outline: none; background: var(--uiFillStrong); }
-      &.selected { background: var(--uiBrandTint); }
+      &.selected { background: var(--uiFillSubtle); }
 
       .checkBox {
         display: inline-flex;
@@ -572,9 +572,9 @@ async function syncSelected() {
         box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
 
         &.checked {
-          background: var(--uiBrand);
+          background: var(--uiAccent);
           box-shadow: none;
-          color: var(--uiTextOnBrand);
+          color: var(--uiOnAccent);
         }
       }
 

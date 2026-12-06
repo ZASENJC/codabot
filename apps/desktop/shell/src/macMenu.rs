@@ -6,11 +6,11 @@ use tauri::{
 };
 
 const MENU_SETTINGS: &str = "menu:settings";
-const MENU_NEW_CODA: &str = "menu:newCoda";
+const MENU_NEW: &str = "menu:new";
 const MENU_RELOAD: &str = "menu:reload";
 const MENU_QUIT: &str = "menu:quit";
 
-// macOS 原生選單列與系統快速鍵：編輯與視窗類由系統原生角色提供，設定（⌘,）、新建 Coda（⌘N）、重新載入（⌘R）與退出（⌘Q）由宿主接管。
+// macOS 原生選單列與系統快速鍵：編輯與視窗類由系統原生角色提供，設定（⌘,）、新建（⌘N，由當前所在頁面各自響應）、重新載入（⌘R）與退出（⌘Q）由宿主接管。
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let pkg = app.package_info();
     let appName = crate::native::currentAppName();
@@ -45,15 +45,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let is_bot = crate::native::currentAppProduct() == "bot";
     let close_window = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
-    let file_menu = if is_bot {
-        let new_coda = MenuItem::with_id(app, MENU_NEW_CODA, "新建 Coda", true, Some("CmdOrCtrl+N"))?;
-        let sep = PredefinedMenuItem::separator(app)?;
-        Submenu::with_items(app, "文件", true, &[&new_coda, &sep, &close_window])?
-    } else {
-        Submenu::with_items(app, "文件", true, &[&close_window])?
-    };
+    let new_item = MenuItem::with_id(app, MENU_NEW, "新建", true, Some("CmdOrCtrl+N"))?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let file_menu = Submenu::with_items(app, "文件", true, &[&new_item, &sep, &close_window])?;
 
     let edit_menu = Submenu::with_items(
         app,
@@ -103,7 +98,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     app.on_menu_event(move |app, event| match event.id().as_ref() {
         MENU_QUIT => app.exit(0),
         MENU_SETTINGS => dispatch_page_command(app, "settings"),
-        MENU_NEW_CODA if is_bot => dispatch_page_command(app, "newCoda"),
+        MENU_NEW => dispatch_page_command(app, "new"),
         MENU_RELOAD => reload_main_page(app),
         _ => (),
     });

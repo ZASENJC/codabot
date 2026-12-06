@@ -91,20 +91,25 @@
       <p class="hintLine">从本机拖入文件即可上传；右键可下载到本机或同步目录。</p>
     </template>
 
-    <div v-if="menu" class="filesMenu" role="menu" :style="menuStyle">
-      <template v-if="menu.entry">
-        <button v-if="menuSingle?.kind === 'dir' || menuSingle?.kind === 'symlink'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => openEntry(menuSingle!))">打开</button>
-        <button type="button" role="menuitem" class="menuItem" @click="runMenu(downloadSelected)">下载到…</button>
-        <button v-if="menuSingle?.kind === 'dir'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(joinRemote(path, menuSingle!.name)))">同步此目录到本地工作区</button>
-        <button v-if="menuSingle" type="button" role="menuitem" class="menuItem" @click="runMenu(copyPath)">复制路径</button>
-        <button type="button" role="menuitem" class="menuItem danger" @click="runMenu(askDelete)">删除{{ selection.length > 1 ? `（${selection.length} 项）` : "" }}</button>
-      </template>
-      <template v-else>
-        <button type="button" role="menuitem" class="menuItem" @click="runMenu(startCreate)">新建文件夹</button>
-        <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => load(path))">刷新</button>
-        <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(path))">同步当前目录到本地工作区</button>
-      </template>
-    </div>
+    <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
+    <Teleport to="body">
+      <div v-if="menu" class="filesMenu" role="menu" :style="menuStyle">
+        <template v-if="menu.entry">
+          <button v-if="menuSingle?.kind === 'dir' || menuSingle?.kind === 'symlink'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => openEntry(menuSingle!))">打开</button>
+          <button type="button" role="menuitem" class="menuItem" @click="runMenu(downloadSelected)">下载到…</button>
+          <button v-if="menuSingle?.kind === 'dir'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(joinRemote(path, menuSingle!.name)))">同步此目录到本地工作区</button>
+          <button v-if="menuSingle?.kind === 'dir'" type="button" role="menuitem" class="menuItem" @click="runMenu(() => reviewGit(joinRemote(path, menuSingle!.name)))">审阅 Git 改动</button>
+          <button v-if="menuSingle" type="button" role="menuitem" class="menuItem" @click="runMenu(copyPath)">复制路径</button>
+          <button type="button" role="menuitem" class="menuItem danger" @click="runMenu(askDelete)">删除{{ selection.length > 1 ? `（${selection.length} 项）` : "" }}</button>
+        </template>
+        <template v-else>
+          <button type="button" role="menuitem" class="menuItem" @click="runMenu(startCreate)">新建文件夹</button>
+          <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => load(path))">刷新</button>
+          <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => syncDir(path))">同步当前目录到本地工作区</button>
+          <button type="button" role="menuitem" class="menuItem" @click="runMenu(() => reviewGit(path))">审阅 Git 改动</button>
+        </template>
+      </div>
+    </Teleport>
 
     <modalDialog v-model="deleteAsk.open" title="删除远端文件" width="400px" :closeOnClickModal="false">
       <p class="dialogText">将从远端永久删除以下内容（目录会连同其中所有文件），无法恢复：</p>
@@ -135,6 +140,7 @@ import { harnessRemoteFileListMax, type HarnessRemoteFileEntry, type HarnessRemo
 import { useHost, type WorkspacePickerHandle } from "../../host";
 import { errorCode, errorMessage } from "../remoteApi";
 import { useRemoteSession } from "../remoteSession";
+import { requestGitReview } from "../git/gitEntry";
 import { requestSyncDialog } from "../syncEntry";
 import { dragOut, canDragOut } from "./fileDragOut";
 import { useRemoteFileDrop } from "./fileDropTarget";
@@ -418,7 +424,7 @@ async function confirmDelete() {
 // ---- 右键菜单与同步入口 ----
 const menu = ref<{ x: number; y: number; entry?: HarnessRemoteFileEntry } | null>(null);
 const menuSingle = computed(() => (selection.value.length === 1 ? selectedEntries.value[0] : undefined));
-const menuStyle = computed(() => ({ left: `${Math.min(menu.value?.x ?? 0, window.innerWidth - 220)}px`, top: `${Math.min(menu.value?.y ?? 0, window.innerHeight - 190)}px` }));
+const menuStyle = computed(() => ({ left: `${Math.min(menu.value?.x ?? 0, window.innerWidth - 220)}px`, top: `${Math.min(menu.value?.y ?? 0, window.innerHeight - 230)}px` }));
 
 function openMenu(entry: HarnessRemoteFileEntry | undefined, event: MouseEvent) {
   if (!connected.value) return;
@@ -440,6 +446,10 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
 
 function syncDir(remotePath: string) {
   if (!requestSyncDialog({ hostId: hostId.value, remotePath })) toast.info("同步到本地工作区的功能暂未开放");
+}
+
+function reviewGit(remotePath: string) {
+  if (!requestGitReview({ hostId: hostId.value, path: remotePath })) toast.info("Git 审阅界面尚未就绪");
 }
 
 async function copyPath() {
@@ -515,7 +525,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -561,7 +571,7 @@ async function copyPath() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
 
     &:not(:first-child)::before {
@@ -594,7 +604,7 @@ async function copyPath() {
     &:focus {
       outline: none;
       background: var(--uiInputFocusBg);
-      box-shadow: var(--uiInputFocusShadow);
+      box-shadow: none;
     }
   }
 
@@ -719,42 +729,6 @@ async function copyPath() {
     }
   }
 
-  .filesMenu {
-    position: fixed;
-    z-index: var(--uiZPopover);
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    width: 208px;
-    padding: var(--uiSpace4);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
-
-    .menuItem {
-      height: 28px;
-      padding: 0 var(--uiMenuItemPaddingX);
-      border: 0;
-      border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      font: inherit;
-      font-size: var(--uiFontBodySm);
-      text-align: left;
-      cursor: pointer;
-
-      &.danger {
-        color: var(--uiDangerText);
-      }
-
-      &:hover,
-      &:focus-visible {
-        outline: none;
-        background: var(--uiFillSubtle);
-      }
-    }
-  }
-
   .dialogText {
     margin: 0 0 var(--uiSpace8);
     color: var(--uiTextSecondary);
@@ -766,6 +740,43 @@ async function copyPath() {
     padding-left: var(--uiSpace16);
     color: var(--uiTextPrimary);
     font-size: var(--uiFontBodySm);
+  }
+}
+
+// 右键菜单经 Teleport 挂在 body 下，样式不能嵌在 .fileBrowser 里。
+.filesMenu {
+  position: fixed;
+  z-index: var(--uiZPopover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  width: 208px;
+  padding: var(--uiSpace4);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowFloat);
+
+  .menuItem {
+    height: 28px;
+    padding: 0 var(--uiMenuItemPaddingX);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    font-size: var(--uiFontBodySm);
+    text-align: left;
+    cursor: pointer;
+
+    &.danger {
+      color: var(--uiDangerText);
+    }
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillSubtle);
+    }
   }
 }
 </style>

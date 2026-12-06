@@ -93,6 +93,8 @@ impl Drop for ExecStream {
         let write = self.write.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                // 先 EOF 再 close：远端进程读到标准输入结束即可自行收尾
+                let _ = write.eof().await;
                 let _ = write.close().await;
             });
         }

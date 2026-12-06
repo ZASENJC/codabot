@@ -235,8 +235,8 @@ function onInputKeydown(entry: ConfirmDialogEntry, event: KeyboardEvent) {
     }
 
     &.brand {
-      background: var(--uiBrandTint);
-      color: var(--uiBrandFill);
+      background: var(--uiBrandContainer);
+      color: var(--uiOnBrandContainer);
     }
   }
 

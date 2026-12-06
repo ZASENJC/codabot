@@ -399,6 +399,8 @@ import {
 } from "./api";
 
 const {
+  appMode,
+  useMenuCommand,
   hostCapabilities,
   isStandaloneWorkApp,
   narrowScreen,
@@ -836,6 +838,12 @@ function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && mobileNavOpen.value) mobileNavOpen.value = false;
 }
 
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || !isOnCollabRoute()) return;
+  if (!activeWorkspace.value || offlineReadOnly.value || activeWorkspace.value.role === "viewer") return;
+  openCreateDocModal(spaces.value[0]?.id || "sp-general");
+});
+
 onMounted(() => {
   registerCollabLeaveGuard(confirmDiscardIfDirty);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
@@ -1074,7 +1082,7 @@ function reloadCurrentWorkspace() {
     padding: var(--uiSpace32) var(--uiSpace24);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     text-align: center;
 
     h1 {
@@ -1131,7 +1139,7 @@ function reloadCurrentWorkspace() {
   min-height: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   contain: layout style;
   overflow: hidden;
 }
@@ -1174,7 +1182,7 @@ function reloadCurrentWorkspace() {
   &:focus-visible::after {
     opacity: 1;
     transform: translate(-50%, -50%) scaleY(1.15);
-    background: var(--uiBrand);
+    background: var(--uiAccent);
   }
 
   &:focus-visible {
@@ -1254,7 +1262,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1285,8 +1293,8 @@ function reloadCurrentWorkspace() {
   }
 
   &.active {
-    background: var(--uiBrandTint);
-    color: var(--uiBrandText);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
   }
 
   &:active {
@@ -1295,7 +1303,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
     color: var(--uiTextPrimary);
   }
 }
@@ -1311,7 +1319,7 @@ function reloadCurrentWorkspace() {
     width: min(280px, calc(100vw - var(--uiSpace32)));
     height: 100%;
     background: var(--uiBgSurface);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    box-shadow: var(--uiShadowModal);
     overflow: hidden;
   }
 }
@@ -1359,7 +1367,7 @@ function reloadCurrentWorkspace() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 }
 
@@ -1392,7 +1400,7 @@ function reloadCurrentWorkspace() {
   &.active {
     background: var(--uiFillStrong);
     color: var(--uiTextPrimary);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
 
     .kindTitle {
       font-weight: 600;
@@ -1401,7 +1409,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 
   .kindTitle {
@@ -1439,7 +1447,7 @@ function reloadCurrentWorkspace() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 

@@ -85,6 +85,11 @@ export type ScienceHostComponents = {
   selectGroup: Component;
   selectOption: Component;
   textInput: Component;
+  // 设计规范 §9.4：输入浮岛下的光云与思考光点。
+  glowField: Component;
+  thinkingOrb: Component;
+  // 设计规范 §11.4：8 辐条加载转圈。
+  spinnerIcon: Component;
   scienceMark?: Component;
 };
 
@@ -100,6 +105,8 @@ export type ScienceHost = {
   isStandaloneApp?: boolean;
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
+  appMode?: Readonly<Ref<string>>;
+  useMenuCommand?: (command: "settings" | "new", handler: () => void) => void;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
   clientId?: () => string;

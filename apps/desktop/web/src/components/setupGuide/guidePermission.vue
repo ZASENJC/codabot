@@ -38,7 +38,7 @@ async function choose(value: PermissionMode) {
 </script>
 
 <style scoped lang="scss">
-// 三种模式做成单选卡片（12px 圆角 + --uiSurfaceRim）：选中只换底板（品牌淡底），不加外框环（D15）。
+// 三种模式做成单选卡片（12px 圆角、零阴影）：选中只换底板（品牌淡底），不加外框环（D15）。
 .guidePermission {
   display: flex;
   flex-direction: column;
@@ -54,7 +54,7 @@ async function choose(value: PermissionMode) {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
@@ -68,8 +68,8 @@ async function choose(value: PermissionMode) {
 
     &:hover { background: var(--uiFillDefault); }
     &:focus-within { background: var(--uiFillStrong); }
-    &.checked { background: var(--uiBrandTint); }
-    &.checked:focus-within { background: var(--uiBrandTintStrong); }
+    &.checked { background: var(--uiFillStrong); }
+    &.checked:focus-within { background: var(--uiFocusPlate); }
     &:has(input:disabled) { cursor: default; }
 
     .optionIcon {
@@ -80,12 +80,12 @@ async function choose(value: PermissionMode) {
       height: 36px;
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
       color: var(--uiTextSecondary);
     }
 
     &.full .optionIcon { color: var(--uiWarningIcon); }
-    &.checked:not(.full) .optionIcon { color: var(--uiBrandText); }
+    &.checked:not(.full) .optionIcon { color: var(--uiAccent); }
 
     .optionText {
       display: flex;

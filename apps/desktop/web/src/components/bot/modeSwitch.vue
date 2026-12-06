@@ -125,11 +125,9 @@ onBeforeUnmount(() => {
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });
 
-// 新建 Coda 在其他入口里也能用：先回到 Coda，再打开新建页。
-// 没有可用模块时按钮隐藏但组件保留，菜单的新建 Coda 照常可用。
-useMenuCommand("newCoda", () => {
-  creatingBot.value = true;
-  if (!onCoda.value) void switchTo("bot");
+// 仅在 Coda Bot 主页响应新建命令，不在 Work / Harness / Science 等其他页面抢占或跳回 Bot。
+useMenuCommand("new", () => {
+  if (appMode.value === "bot" && onCoda.value) creatingBot.value = true;
 });
 </script>
 
@@ -150,7 +148,7 @@ useMenuCommand("newCoda", () => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 
@@ -173,7 +171,7 @@ useMenuCommand("newCoda", () => {
     height: var(--entrySize);
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillStrong);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     pointer-events: none;
     transform: translateY(calc(var(--activeIndex, 0) * (var(--entrySize) + var(--uiSpace2))));
     transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
@@ -206,7 +204,7 @@ useMenuCommand("newCoda", () => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
 
     &:hover .entryTooltip,
@@ -226,7 +224,7 @@ useMenuCommand("newCoda", () => {
     padding: var(--uiSpace4) var(--uiSpace8);
     border-radius: var(--uiRadiusSm);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     font-size: var(--uiFontLabel);
     font-weight: 500;

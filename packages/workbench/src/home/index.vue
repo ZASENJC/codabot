@@ -91,7 +91,7 @@
         </div>
 
         <div v-if="collabLoading && !displayCollabWorkspaces.length" class="collabEmptyCard">
-          <icon-loader-2 :size="32" class="spin emptyIcon" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="32" class="spin emptyIcon" />
           <p class="emptyText">正在读取协作空间列表…</p>
         </div>
 
@@ -214,7 +214,6 @@ import {
   IconLayoutBoard,
   IconLibraryPhoto,
   IconLink,
-  IconLoader2,
   IconPlus,
   IconRefresh,
   IconRocket,
@@ -241,6 +240,8 @@ import {
 
 const {
   workspace: workspaceStore,
+  appMode,
+  useMenuCommand,
   generalSettings,
   hostCapabilities,
   requireLogin,
@@ -253,7 +254,7 @@ const {
   confirmDialog,
   toast,
   startCfDeployGuide,
-  components: { actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
+  components: { spinnerIcon, actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
 // 首页双轨显示开关（设置 → 模块 → Coda for Work 设置）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。
@@ -327,6 +328,15 @@ function openSetup(tab: SetupTab) {
   setupInitialTab.value = tab;
   setupVisible.value = true;
 }
+
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || route.path !== "/work") return;
+  if (activeTrack.value === "collab") {
+    openSetup("local");
+    return;
+  }
+  void createProject();
+});
 
 async function triggerQuickAiGuide() {
   if (aiGuideBusy.value) return;
@@ -642,7 +652,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -682,7 +692,7 @@ async function createProject(name?: string) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -723,7 +733,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -748,7 +758,7 @@ async function createProject(name?: string) {
 
       &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
       &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     }
   }
 
@@ -847,7 +857,7 @@ async function createProject(name?: string) {
     box-sizing: border-box;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     text-align: center;
   }
 
@@ -913,7 +923,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     cursor: pointer;
     transition:
       transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
@@ -937,7 +947,7 @@ async function createProject(name?: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
 
       .wsRemoveBtn { opacity: 1; }
     }
@@ -1041,7 +1051,7 @@ async function createProject(name?: string) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }

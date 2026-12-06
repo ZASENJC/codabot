@@ -72,9 +72,6 @@ if (isMac) {
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
   // 只构建有 package.json 的目录：已删除插件被忽略的残留（如 node_modules）检出后仍在，否则 bun run 会向上落到根 build 脚本。
-  if (profile.copyWorkAssets) {
-    await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
-  }
   const groups = profile.copyWorkAssets ? ["nodes", "ext", "teams"] : [];
   for (const group of groups) {
     const groupDir = resolve(projectDir, "packages", group);

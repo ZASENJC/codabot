@@ -1,0 +1,1832 @@
+<template>
+  <aside class="leftRail" :class="{ isDraggingProject: Boolean(draggingDirectory) }" aria-label="工程与会话导航">
+    <header class="railHeader">
+      <button
+        v-if="embedded || !isStandaloneApp"
+        type="button"
+        class="railIconBtn"
+        :aria-label="exitLabel"
+        :title="exitLabel"
+        @click="emit('exitPage')">
+        <icon-arrow-left :size="16" aria-hidden="true" />
+      </button>
+      <div ref="brandRef" class="railBrand" :title="embedded ? (currentProjectName || 'Coda Harness') : 'Coda Harness'">
+        <component :is="harnessMark" v-if="harnessMark && !embedded" :size="18" />
+        <svg v-else-if="!embedded" class="harnessMarkFallback" viewBox="0 0 24 24" aria-hidden="true">
+          <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
+          <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
+          <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
+          <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+        </svg>
+        <span
+          ref="titleRef"
+          class="railTitle"
+          :class="{ embeddedTitle: embedded, brandTitle: !embedded, iconOnlyHidden: !embedded && titleCollapsed }"
+          :aria-hidden="(!embedded && titleCollapsed) || undefined">
+          {{ embedded ? (currentProjectName || "Harness") : "Harness" }}
+        </span>
+      </div>
+      <div class="headerBtns">
+        <button
+          v-if="!embedded"
+          type="button"
+          class="railIconBtn"
+          aria-label="全局快速搜索"
+          title="搜索会话、文件、工程与命令 (Cmd/Ctrl+K)"
+          @click="emit('openSearch')">
+          <icon-search :size="15" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="railIconBtn"
+          :disabled="loadingSessions"
+          aria-label="刷新会话列表"
+          title="刷新会话列表"
+          @click="emit('refreshSessions')">
+          <icon-refresh :size="15" :class="{ spin: loadingSessions }" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="railIconBtn"
+          aria-label="收起左栏"
+          title="收起左栏"
+          @click="emit('collapse')">
+          <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+
+    <div class="railActionRow">
+      <actionButton
+        variant="ink"
+        size="small"
+        compactTouch
+        class="newChatAction"
+        :disabled="!currentDirectory || loadingSessions || switchingDirectory"
+        @click="emit('newChat')">
+        <icon-message-plus :size="14" aria-hidden="true" />
+        <span>新建对话</span>
+      </actionButton>
+      <button
+        v-if="!embedded"
+        type="button"
+        class="openFolderIconBtn"
+        :disabled="pickingDirectory"
+        aria-label="打开项目文件夹"
+        title="打开项目文件夹"
+        @click="emit('pickDirectory')">
+        <icon-folder-plus :size="15" aria-hidden="true" />
+      </button>
+    </div>
+
+    <div ref="railScrollRef" class="railScroll projectSelect" :aria-busy="loadingSessions || switchingDirectory">
+      <!-- 嵌入 Work 模式：锁定当前工程，只展示本工程历史会话 -->
+      <template v-if="embedded">
+        <section class="treeGroup" aria-label="当前工程会话">
+          <div class="groupHeader">
+            <span class="groupTitle">
+              <span>历史会话</span>
+              <span v-if="sortedEmbeddedHistory.length" class="groupCount tabularNums">{{ sortedEmbeddedHistory.length }}</span>
+            </span>
+          </div>
+
+          <ul v-if="showDraftRow || sortedEmbeddedHistory.length" class="sessionList embeddedList">
+            <li v-if="showDraftRow" class="sessionItem active">
+              <div class="sessionMain">
+                <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
+                <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
+              </div>
+              <div class="sessionTrailing">
+                <span class="sessionMeta">
+                  <span class="sessionTime tabularNums">now</span>
+                </span>
+              </div>
+            </li>
+            <li
+              v-for="sess in sortedEmbeddedHistory"
+              :key="sess.file"
+              class="sessionItem"
+              :class="{
+                active: sess.file === activeSessionFile && !parentFile,
+                hasMenu: !isGuidePreview,
+                menuOpen: openMenuKey === sessionMenuKey(currentDirectory, sess.file),
+              }"
+              @contextmenu="openSessionContextMenu(currentDirectory, sess, true, $event)">
+              <button
+                type="button"
+                class="sessionMain"
+                :aria-current="sess.file === activeSessionFile && !parentFile ? 'true' : undefined"
+                :title="sess.name || '未命名对话'"
+                @click="emit('selectSession', sess.file)">
+                <span v-if="isSessionRunning(sess.file)" class="livePulseDot" aria-label="运行中" />
+                <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
+                <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
+              </button>
+              <div class="sessionTrailing" @click.stop>
+                <span class="sessionMeta">
+                  <icon-pinned
+                    v-if="isSessionPinned(currentDirectory, sess.file)"
+                    :size="11"
+                    class="sessionPinMark"
+                    aria-label="已置顶" />
+                  <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                    {{ formatShortTime(sess.modified) }}
+                  </span>
+                </span>
+                <span v-if="!isGuidePreview" class="sessionMenuWrap">
+                  <button
+                    type="button"
+                    class="miniIconBtn sessionMenuBtn"
+                    aria-haspopup="menu"
+                    :aria-expanded="openMenuKey === sessionMenuKey(currentDirectory, sess.file) ? 'true' : 'false'"
+                    :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
+                    title="更多操作"
+                    @click="openSessionButtonMenu(currentDirectory, sess, true, $event)">
+                    <icon-dots :size="14" aria-hidden="true" />
+                  </button>
+                </span>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="groupEmpty">{{ loadingSessions ? "正在加载会话…" : "点击上方「新建对话」开始编程。" }}</p>
+        </section>
+      </template>
+
+      <!-- 独立 Harness 模式：多工程置顶与拖拽排序 + 各工程独立折叠展开历史会话 -->
+      <template v-else>
+        <section class="treeGroup" aria-label="工程与会话">
+          <p v-if="!projects.length" class="groupEmpty">
+            暂无工程，点击上方打开项目文件夹图标选择本地目录。
+          </p>
+
+          <ul v-else ref="projectListRef" class="projectList">
+            <li
+              v-for="project in projects"
+              :key="project.directory"
+              :data-project-dir="project.directory"
+              class="projectGroup"
+              :class="{
+                current: project.directory === currentDirectory,
+                worktreeChild: worktreeProjects?.[project.directory]?.nested,
+                pinnedBoundary: project.directory === lastPinnedDirectory,
+                isDragging: draggingDirectory === project.directory,
+                dropBefore: dropIndicator?.directory === project.directory && dropIndicator.position === 'before',
+                dropAfter: dropIndicator?.directory === project.directory && dropIndicator.position === 'after',
+              }">
+              <div
+                class="projectRow"
+                :class="{
+                  current: project.directory === currentDirectory,
+                  pinned: isProjectPinned(project.directory),
+                  menuOpen: openMenuKey === projectMenuKey(project.directory),
+                }"
+                @contextmenu="openProjectContextMenu(project, $event)">
+                <button
+                  type="button"
+                  class="projectMainBtn"
+                  :disabled="switchingDirectory"
+                  :aria-expanded="isProjectExpanded(project.directory)"
+                  :title="projectTitle(project)"
+                  @pointerdown="onProjectPointerDown(project.directory, $event)"
+                  @click="onClickProject(project.directory)">
+                  <icon-git-branch
+                    v-if="worktreeProjects?.[project.directory]"
+                    :size="15"
+                    class="projectIcon"
+                    :class="{ current: project.directory === currentDirectory }"
+                    aria-label="工作树工程" />
+                  <icon-folder-open
+                    v-else-if="isProjectExpanded(project.directory)"
+                    :size="15"
+                    class="projectIcon"
+                    :class="{ current: project.directory === currentDirectory }"
+                    aria-hidden="true" />
+                  <icon-folder
+                    v-else
+                    :size="15"
+                    class="projectIcon"
+                    :class="{ current: project.directory === currentDirectory }"
+                    aria-hidden="true" />
+                  <span class="projectName">{{ project.name }}</span>
+                </button>
+                <div class="projectTrailing" @click.stop>
+                  <span v-if="isProjectPinned(project.directory)" class="projectPinWrap">
+                    <icon-pinned :size="12" class="projectPinMark" aria-label="已置顶" />
+                  </span>
+                  <div class="rowTrailingActions">
+                    <button
+                      type="button"
+                      class="miniIconBtn"
+                      :aria-label="`在 ${project.name} 新建对话`"
+                      title="新建对话"
+                      @click="onNewChatInProject(project.directory)">
+                      <icon-plus :size="13" aria-hidden="true" />
+                    </button>
+                    <button
+                      v-if="!isGuidePreview"
+                      type="button"
+                      class="miniIconBtn projectMenuBtn"
+                      aria-haspopup="menu"
+                      :aria-expanded="openMenuKey === projectMenuKey(project.directory) ? 'true' : 'false'"
+                      :aria-label="`更多操作 ${project.name}`"
+                      title="更多操作"
+                      @click="openProjectButtonMenu(project, $event)">
+                      <icon-dots :size="14" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 每个工程下均可独立折叠展开会话；若当前激活会话在此工程中，折叠时固定保留当前会话 -->
+              <div class="projectSessions">
+                <ul v-if="showProjectDraft(project.directory) || sessionsForProject(project.directory).length" class="sessionList">
+                  <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
+                    <div class="sessionItem active">
+                      <div class="sessionMain">
+                        <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
+                        <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
+                      </div>
+                      <div class="sessionTrailing">
+                        <span class="sessionMeta">
+                          <span class="sessionTime tabularNums">now</span>
+                        </span>
+                      </div>
+                    </div>
+                  </li>
+                  <li
+                    v-for="sess in sessionsForProject(project.directory)"
+                    :key="`${project.directory}::${sess.file}`"
+                    class="sessionFold"
+                    :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
+                    :aria-hidden="(!isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
+                    <div class="sessionFoldInner">
+                      <div class="sessionBlock">
+                        <div
+                          class="sessionItem"
+                          :class="{
+                            active: isProjectSessionActive(project.directory, sess.file),
+                            hasMenu: !isGuidePreview,
+                            menuOpen: openMenuKey === sessionMenuKey(project.directory, sess.file),
+                          }"
+                          @contextmenu="openSessionContextMenu(project.directory, sess, false, $event)">
+                          <button
+                            type="button"
+                            class="sessionMain"
+                            :aria-current="isProjectSessionActive(project.directory, sess.file) ? 'true' : undefined"
+                            :title="sess.name || '未命名对话'"
+                            @click="emit('selectProjectSession', project.directory, sess.file)">
+                            <span
+                              v-if="isProjectSessionRunning(project.directory, sess.file)"
+                              class="livePulseDot"
+                              aria-label="运行中" />
+                            <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
+                            <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
+                          </button>
+                          <div class="sessionTrailing" @click.stop>
+                            <span class="sessionMeta">
+                              <icon-pinned
+                                v-if="isSessionPinned(project.directory, sess.file)"
+                                :size="11"
+                                class="sessionPinMark"
+                                aria-label="已置顶" />
+                              <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                                {{ formatShortTime(sess.modified) }}
+                              </span>
+                            </span>
+                            <span v-if="!isGuidePreview" class="sessionMenuWrap">
+                              <button
+                                type="button"
+                                class="miniIconBtn sessionMenuBtn"
+                                aria-haspopup="menu"
+                                :aria-expanded="openMenuKey === sessionMenuKey(project.directory, sess.file) ? 'true' : 'false'"
+                                :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
+                                title="更多操作"
+                                @click="openSessionButtonMenu(project.directory, sess, false, $event)">
+                                <icon-dots :size="14" aria-hidden="true" />
+                              </button>
+                            </span>
+                          </div>
+                        </div>
+
+                        <!-- 若当前激活会话或父会话有子 Agent，直接内嵌展示 -->
+                        <ul
+                          v-if="project.directory === currentDirectory && subAgents.length && (sess.file === activeSessionFile || sess.file === parentFile)"
+                          class="subAgentList"
+                          aria-label="子 Agent 列表">
+                          <li v-for="sub in subAgents" :key="sub.file">
+                            <button
+                              type="button"
+                              class="subAgentBtn"
+                              :class="{ active: sub.file === activeSessionFile }"
+                              :title="sub.task || sub.name"
+                              @click="emit('selectSession', sub.file)">
+                              <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
+                              <span class="subAgentName">{{ sub.name }}</span>
+                            </button>
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
+                  </li>
+                </ul>
+                <div
+                  v-else
+                  class="sessionFold"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                  <div class="sessionFoldInner">
+                    <p v-if="isProjectLoading(project.directory)" class="sessionEmpty">
+                      正在加载会话…
+                    </p>
+                    <button
+                      v-else
+                      type="button"
+                      class="emptyNewChatBtn"
+                      @click="onNewChatInProject(project.directory)">
+                      <icon-plus :size="12" aria-hidden="true" />
+                      <span>新建对话</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </template>
+    </div>
+
+    <dropdownMenu
+      ref="itemMenuRef"
+      virtualTriggering
+      :virtualRef="menuAnchor"
+      :placement="menuPlacement"
+      :offset="menuOffset"
+      :menuLabel="menuLabel"
+      @visibleChange="onItemMenuVisible"
+      @command="onItemMenuCommand">
+      <template #dropdown>
+        <template v-if="menuTarget?.kind === 'project'">
+          <dropdownItem command="newChat" :icon="IconMessagePlus">新建对话</dropdownItem>
+          <dropdownItem
+            command="togglePin"
+            :icon="isProjectPinned(menuTarget.project.directory) ? IconPinnedOff : IconPinned">
+            {{ isProjectPinned(menuTarget.project.directory) ? "取消置顶" : "置顶项目" }}
+          </dropdownItem>
+          <dropdownItem
+            command="toggleFold"
+            :icon="isProjectExpanded(menuTarget.project.directory) ? IconFolder : IconFolderOpen">
+            {{ isProjectExpanded(menuTarget.project.directory) ? "折叠会话" : "展开会话" }}
+          </dropdownItem>
+          <dropdownItem
+            v-if="worktreeProjects?.[menuTarget.project.directory]"
+            command="archiveWorktree"
+            :icon="IconArchive"
+            divided>
+            归档工作树…
+          </dropdownItem>
+          <dropdownItem
+            v-if="menuTarget.project.directory !== currentDirectory && canRemoveProject"
+            command="removeProject"
+            :icon="IconTrash"
+            divided
+            danger>
+            从列表移除
+          </dropdownItem>
+        </template>
+        <template v-else-if="menuTarget?.kind === 'session'">
+          <dropdownItem
+            command="togglePin"
+            :icon="isSessionPinned(menuTarget.directory, menuTarget.session.file) ? IconPinnedOff : IconPinned">
+            {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
+          </dropdownItem>
+          <dropdownItem
+            v-if="menuTarget.session.kernel !== 'acp:agy'"
+            command="rename"
+            :icon="IconPencil">
+            重命名
+          </dropdownItem>
+          <dropdownItem
+            v-if="canRemoveMenuSession"
+            command="remove"
+            :icon="IconTrash"
+            divided
+            danger>
+            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
+          </dropdownItem>
+        </template>
+      </template>
+    </dropdownMenu>
+
+    <footer v-if="!embedded" class="railFooter">
+      <button
+        type="button"
+        class="railFooterBtn"
+        aria-label="设置"
+        title="设置"
+        @click="emit('openSettings')">
+        <icon-settings :size="15" aria-hidden="true" />
+        <span>设置</span>
+      </button>
+    </footer>
+  </aside>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  IconArchive,
+  IconArrowLeft,
+  IconDots,
+  IconFolder,
+  IconFolderOpen,
+  IconFolderPlus,
+  IconGitBranch,
+  IconLayoutSidebarLeftCollapse,
+  IconMessagePlus,
+  IconPencil,
+  IconPinned,
+  IconPinnedOff,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconSettings,
+  IconTrash,
+} from "@tabler/icons-vue";
+import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import { formatShortTime, projectBaseName } from "../format";
+import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
+
+const {
+  isStandaloneApp = false,
+  confirmDialog,
+  components: { actionButton, dropdownMenu, dropdownItem, harnessMark },
+} = useHost();
+
+const props = defineProps<{
+  embedded?: boolean;
+  isGuidePreview?: boolean;
+  currentDirectory: string;
+  projects: readonly HarnessProject[];
+  pinnedProjects?: readonly string[];
+  pinnedSessions?: Readonly<Record<string, readonly string[]>>;
+  sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
+  loadingDirectories?: Readonly<Record<string, boolean>>;
+  canRemoveProject?: boolean;
+  /** 工作树工程（设计 §3.4）：分支名、主工程名，`nested` 时缩进在主工程之下。 */
+  worktreeProjects?: Readonly<Record<string, { label: string; parentName: string; nested: boolean }>>;
+  switchingDirectory?: boolean;
+  pickingDirectory?: boolean;
+  history: readonly HarnessAgentHistory[];
+  activeSessionFile?: string;
+  activeSessionName?: string;
+  parentFile?: string;
+  subAgents: readonly AgentSubAgent[];
+  runningFiles: readonly string[];
+  loadingSessions?: boolean;
+  initialized?: boolean;
+}>();
+
+const emit = defineEmits<{
+  exitPage: [];
+  collapse: [];
+  openSearch: [];
+  openSettings: [];
+  pickDirectory: [];
+  selectProject: [directory: string];
+  removeProject: [directory: string];
+  archiveProject: [directory: string];
+  reorderProject: [dragDirectory: string, targetDirectory: string, position: "before" | "after"];
+  togglePinProject: [directory: string];
+  togglePinSession: [directory: string, file: string];
+  newChat: [];
+  newChatInProject: [directory: string];
+  refreshSessions: [];
+  selectSession: [file: string];
+  selectProjectSession: [directory: string, file: string];
+  renameSession: [file: string, name: string];
+  renameProjectSession: [directory: string, file: string, name: string];
+  removeSession: [file: string];
+  removeProjectSession: [directory: string, file: string];
+}>();
+
+type DropdownMenuHandle = {
+  handleOpen?: () => void | Promise<void>;
+  handleClose?: () => void;
+};
+type MenuAnchor = HTMLElement | { getBoundingClientRect: () => DOMRect };
+type ItemMenuTarget =
+  | { kind: "project"; project: HarnessProject; key: string }
+  | { kind: "session"; directory: string; session: HarnessAgentHistory; embedded: boolean; key: string };
+type ProjectDropIndicator = {
+  directory: string;
+  position: "before" | "after";
+};
+type PendingProjectDrag = {
+  directory: string;
+  pinned: boolean;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  active: boolean;
+};
+
+const collapsedProjects = ref<Set<string>>(new Set());
+const openMenuKey = ref<string | null>(null);
+const itemMenuRef = ref<DropdownMenuHandle>();
+const menuTarget = ref<ItemMenuTarget | null>(null);
+const menuAnchor = ref<MenuAnchor | null>(null);
+const menuPlacement = ref<"bottom-start" | "bottom-end">("bottom-end");
+const menuOffset = ref(4);
+const railScrollRef = ref<HTMLElement>();
+const projectListRef = ref<HTMLElement>();
+const brandRef = ref<HTMLElement>();
+const titleRef = ref<HTMLElement>();
+const titleCollapsed = ref(false);
+const draggingDirectory = ref<string | null>(null);
+const dropIndicator = ref<ProjectDropIndicator | null>(null);
+
+let brandObserver: ResizeObserver | undefined;
+let lastClosedKey: string | null = null;
+let lastClosedAt = 0;
+let pendingDrag: PendingProjectDrag | null = null;
+let suppressClickUntil = 0;
+let prevBodyCursor = "";
+
+function updateTitleCollapsed() {
+  if (props.embedded || !brandRef.value || !titleRef.value) {
+    titleCollapsed.value = false;
+    return;
+  }
+  const available = brandRef.value.clientWidth - 26;
+  const needed = titleRef.value.offsetWidth;
+  titleCollapsed.value = needed > available;
+}
+
+onMounted(() => {
+  updateTitleCollapsed();
+  if (typeof ResizeObserver !== "undefined" && brandRef.value) {
+    brandObserver = new ResizeObserver(updateTitleCollapsed);
+    brandObserver.observe(brandRef.value);
+    if (titleRef.value) brandObserver.observe(titleRef.value);
+  }
+  void document.fonts?.ready.then(updateTitleCollapsed);
+});
+
+onBeforeUnmount(() => {
+  brandObserver?.disconnect();
+  cleanupProjectDrag();
+});
+
+const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
+const currentProjectName = computed(() => {
+  const dir = props.currentDirectory;
+  if (!dir) return "";
+  return props.projects.find(item => item.directory === dir)?.name || projectBaseName(dir);
+});
+
+const pinnedProjectSet = computed(() => new Set(props.pinnedProjects ?? []));
+
+function isProjectPinned(directory: string): boolean {
+  return pinnedProjectSet.value.has(directory);
+}
+
+const lastPinnedDirectory = computed(() => {
+  if (!props.projects.length || !pinnedProjectSet.value.size) return "";
+  let last = "";
+  let hasUnpinned = false;
+  for (const project of props.projects) {
+    if (pinnedProjectSet.value.has(project.directory)) last = project.directory;
+    else hasUnpinned = true;
+  }
+  return hasUnpinned ? last : "";
+});
+
+function pinnedSessionList(directory: string): readonly string[] {
+  return props.pinnedSessions?.[directory] ?? [];
+}
+
+function isSessionPinned(directory: string, file: string): boolean {
+  return pinnedSessionList(directory).includes(file);
+}
+
+function sortSessionsByPinned(directory: string, list: readonly HarnessAgentHistory[]): readonly HarnessAgentHistory[] {
+  const pinned = pinnedSessionList(directory);
+  if (!pinned.length || list.length <= 1) return list;
+  const order = new Map<string, number>();
+  pinned.forEach((file, idx) => order.set(file, idx));
+  const pinnedItems: HarnessAgentHistory[] = [];
+  const rest: HarnessAgentHistory[] = [];
+  for (const item of list) {
+    if (order.has(item.file)) pinnedItems.push(item);
+    else rest.push(item);
+  }
+  if (!pinnedItems.length) return list;
+  pinnedItems.sort((a, b) => (order.get(a.file) ?? 0) - (order.get(b.file) ?? 0));
+  return [...pinnedItems, ...rest];
+}
+
+const sortedEmbeddedHistory = computed(() => sortSessionsByPinned(props.currentDirectory, props.history));
+
+function rawSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  const cached = props.sessionsByDirectory?.[directory];
+  if (cached) return cached;
+  return directory === props.currentDirectory ? props.history : [];
+}
+
+function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  return sortSessionsByPinned(directory, rawSessionsForProject(directory));
+}
+
+const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
+// 仅在草稿真实发出请求进入运行态时在左栏展示占位条目；单纯新建草稿或切换内核不提前占坑。
+const showDraftRow = computed(() =>
+  Boolean(props.currentDirectory)
+  && !props.activeSessionFile
+  && !props.parentFile
+  && isDraftRunning.value,
+);
+
+function showProjectDraft(directory: string): boolean {
+  return directory === props.currentDirectory && showDraftRow.value;
+}
+
+function isProjectLoading(directory: string): boolean {
+  if (props.loadingDirectories?.[directory]) return true;
+  return directory === props.currentDirectory && Boolean(props.loadingSessions) && !rawSessionsForProject(directory).length;
+}
+
+function isSessionRunning(file: string): boolean {
+  return props.runningFiles.includes(file);
+}
+
+function isProjectSessionRunning(directory: string, file: string): boolean {
+  return directory === props.currentDirectory && isSessionRunning(file);
+}
+
+function isProjectSessionActive(directory: string, file: string): boolean {
+  return directory === props.currentDirectory && file === props.activeSessionFile && !props.parentFile;
+}
+
+function isCollapsedSessionKept(directory: string, file: string): boolean {
+  if (directory !== props.currentDirectory || showDraftRow.value) return false;
+  return file === props.activeSessionFile || file === props.parentFile;
+}
+
+function projectMenuKey(directory: string): string {
+  return `project::${directory}`;
+}
+
+function sessionMenuKey(directory: string, file: string): string {
+  return `session::${directory}::${file}`;
+}
+
+function isProjectExpanded(directory: string): boolean {
+  return !collapsedProjects.value.has(directory);
+}
+
+function expandProject(directory: string) {
+  if (!collapsedProjects.value.has(directory)) return;
+  const next = new Set(collapsedProjects.value);
+  next.delete(directory);
+  collapsedProjects.value = next;
+}
+
+function toggleProjectFold(directory: string) {
+  const next = new Set(collapsedProjects.value);
+  if (next.has(directory)) next.delete(directory);
+  else next.add(directory);
+  collapsedProjects.value = next;
+}
+
+function onClickProject(directory: string) {
+  if (performance.now() < suppressClickUntil) return;
+  toggleProjectFold(directory);
+}
+
+function onNewChatInProject(directory: string) {
+  expandProject(directory);
+  emit("newChatInProject", directory);
+}
+
+watch(
+  () => props.currentDirectory,
+  dir => {
+    itemMenuRef.value?.handleClose?.();
+    openMenuKey.value = null;
+    if (dir) expandProject(dir);
+  },
+);
+
+const menuLabel = computed(() => {
+  const target = menuTarget.value;
+  if (!target) return "操作菜单";
+  if (target.kind === "project") return `工程 ${target.project.name} 操作`;
+  return `对话 ${target.session.name || "未命名对话"} 操作`;
+});
+
+const canRemoveMenuSession = computed(() => {
+  const target = menuTarget.value;
+  if (!target || target.kind !== "session") return false;
+  return target.embedded ? props.history.length > 1 : rawSessionsForProject(target.directory).length > 1;
+});
+
+function createPointAnchor(x: number, y: number): MenuAnchor {
+  return {
+    getBoundingClientRect: () => new DOMRect(x, y, 0, 0),
+  };
+}
+
+function openVirtualMenu(
+  target: ItemMenuTarget,
+  anchor: MenuAnchor,
+  placement: "bottom-start" | "bottom-end",
+  offset: number,
+) {
+  menuTarget.value = target;
+  menuAnchor.value = anchor;
+  menuPlacement.value = placement;
+  menuOffset.value = offset;
+  openMenuKey.value = target.key;
+  void nextTick(() => {
+    void itemMenuRef.value?.handleOpen?.();
+  });
+}
+
+function openMenuFromButton(target: ItemMenuTarget, event: MouseEvent) {
+  if (props.isGuidePreview) return;
+  if (openMenuKey.value === target.key) {
+    itemMenuRef.value?.handleClose?.();
+    return;
+  }
+  if (lastClosedKey === target.key && performance.now() - lastClosedAt < 250) {
+    lastClosedKey = null;
+    return;
+  }
+  const triggerEl = event.currentTarget as HTMLElement | null;
+  if (!triggerEl) return;
+  openVirtualMenu(target, triggerEl, "bottom-end", 4);
+}
+
+function openMenuFromContext(target: ItemMenuTarget, event: MouseEvent) {
+  if (props.isGuidePreview) return;
+  event.preventDefault();
+  lastClosedKey = null;
+  openVirtualMenu(target, createPointAnchor(event.clientX, event.clientY), "bottom-start", 2);
+}
+
+function openProjectButtonMenu(project: HarnessProject, event: MouseEvent) {
+  openMenuFromButton({ kind: "project", project, key: projectMenuKey(project.directory) }, event);
+}
+
+function openProjectContextMenu(project: HarnessProject, event: MouseEvent) {
+  openMenuFromContext({ kind: "project", project, key: projectMenuKey(project.directory) }, event);
+}
+
+function openSessionButtonMenu(directory: string, session: HarnessAgentHistory, embedded: boolean, event: MouseEvent) {
+  openMenuFromButton(
+    { kind: "session", directory, session, embedded, key: sessionMenuKey(directory, session.file) },
+    event,
+  );
+}
+
+function openSessionContextMenu(directory: string, session: HarnessAgentHistory, embedded: boolean, event: MouseEvent) {
+  openMenuFromContext(
+    { kind: "session", directory, session, embedded, key: sessionMenuKey(directory, session.file) },
+    event,
+  );
+}
+
+function projectTitle(project: HarnessProject) {
+  const tree = props.worktreeProjects?.[project.directory];
+  return [project.name, project.directory, tree && `工作树 ${tree.label} · 主工程 ${tree.parentName}`].filter(Boolean).join("\n");
+}
+
+function onItemMenuVisible(visible: boolean) {
+  if (visible) {
+    openMenuKey.value = menuTarget.value?.key ?? null;
+  } else {
+    lastClosedKey = openMenuKey.value;
+    lastClosedAt = performance.now();
+    openMenuKey.value = null;
+  }
+}
+
+function onItemMenuCommand(command: unknown) {
+  const target = menuTarget.value;
+  if (!target) return;
+  if (target.kind === "project") {
+    const dir = target.project.directory;
+    if (command === "newChat") {
+      onNewChatInProject(dir);
+    } else if (command === "togglePin") {
+      emit("togglePinProject", dir);
+    } else if (command === "toggleFold") {
+      toggleProjectFold(dir);
+    } else if (command === "removeProject") {
+      emit("removeProject", dir);
+    } else if (command === "archiveWorktree") {
+      emit("archiveProject", dir);
+    }
+    return;
+  }
+  if (command === "togglePin") {
+    emit("togglePinSession", target.directory, target.session.file);
+  } else if (command === "rename") {
+    void promptRename(target.session, target.embedded ? undefined : target.directory);
+  } else if (command === "remove") {
+    void confirmRemoveSession(target.session, target.embedded ? undefined : target.directory);
+  }
+}
+
+function onProjectPointerDown(directory: string, event: PointerEvent) {
+  if (props.embedded || props.isGuidePreview || props.switchingDirectory) return;
+  if (event.button !== 0 || event.ctrlKey || event.pointerType === "touch") return;
+  const pinned = isProjectPinned(directory);
+  const samePartitionCount = props.projects.filter(item => isProjectPinned(item.directory) === pinned).length;
+  if (samePartitionCount <= 1) return;
+  cleanupProjectDrag();
+  pendingDrag = {
+    directory,
+    pinned,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+  };
+  window.addEventListener("pointermove", onProjectPointerMove, { passive: false });
+  window.addEventListener("pointerup", onProjectPointerUp);
+  window.addEventListener("pointercancel", onProjectPointerCancel);
+  window.addEventListener("keydown", onProjectDragKeydown, true);
+}
+
+function updateProjectDropIndicator(clientY: number) {
+  if (!pendingDrag || !projectListRef.value) {
+    dropIndicator.value = null;
+    return;
+  }
+  const elements = Array.from(projectListRef.value.querySelectorAll<HTMLElement>(":scope > .projectGroup"));
+  const entries: { dir: string; splitY: number }[] = [];
+  for (const el of elements) {
+    const dir = el.dataset.projectDir;
+    if (!dir || isProjectPinned(dir) !== pendingDrag.pinned) continue;
+    const rect = el.getBoundingClientRect();
+    const rowRect = el.querySelector<HTMLElement>(":scope > .projectRow")?.getBoundingClientRect();
+    // 折叠态取整项中线；展开态以项目标题行底边上限约束切分点，避免拖过长会话列表时迟钝。
+    const splitY = rowRect ? Math.min(rect.top + rect.height / 2, rowRect.bottom) : rect.top + rect.height / 2;
+    entries.push({ dir, splitY });
+  }
+  if (entries.length <= 1) {
+    dropIndicator.value = null;
+    return;
+  }
+  const dragIdx = entries.findIndex(item => item.dir === pendingDrag?.directory);
+  if (dragIdx < 0) {
+    dropIndicator.value = null;
+    return;
+  }
+  let slotIdx = entries.length;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (clientY < entries[i]!.splitY) {
+      slotIdx = i;
+      break;
+    }
+  }
+  if (slotIdx === dragIdx || slotIdx === dragIdx + 1) {
+    dropIndicator.value = null;
+    return;
+  }
+  if (slotIdx < entries.length) {
+    dropIndicator.value = { directory: entries[slotIdx]!.dir, position: "before" };
+  } else {
+    dropIndicator.value = { directory: entries[entries.length - 1]!.dir, position: "after" };
+  }
+}
+
+function onProjectPointerMove(event: PointerEvent) {
+  if (!pendingDrag || event.pointerId !== pendingDrag.pointerId) return;
+  if (!pendingDrag.active) {
+    if (Math.hypot(event.clientX - pendingDrag.startX, event.clientY - pendingDrag.startY) < 6) return;
+    pendingDrag.active = true;
+    draggingDirectory.value = pendingDrag.directory;
+    itemMenuRef.value?.handleClose?.();
+    prevBodyCursor = document.body.style.cursor;
+    document.body.style.cursor = "grabbing";
+  }
+  event.preventDefault();
+  const scrollEl = railScrollRef.value;
+  if (scrollEl) {
+    const rect = scrollEl.getBoundingClientRect();
+    if (event.clientY < rect.top + 28) scrollEl.scrollTop -= 8;
+    else if (event.clientY > rect.bottom - 28) scrollEl.scrollTop += 8;
+  }
+  updateProjectDropIndicator(event.clientY);
+}
+
+function onProjectPointerUp(event: PointerEvent) {
+  if (!pendingDrag || event.pointerId !== pendingDrag.pointerId) return;
+  const activeDrag = pendingDrag.active ? pendingDrag : null;
+  const target = dropIndicator.value;
+  cleanupProjectDrag();
+  if (activeDrag) {
+    suppressClickUntil = performance.now() + 250;
+    if (target) {
+      emit("reorderProject", activeDrag.directory, target.directory, target.position);
+    }
+  }
+}
+
+function onProjectPointerCancel(event: PointerEvent) {
+  if (!pendingDrag || event.pointerId !== pendingDrag.pointerId) return;
+  cleanupProjectDrag();
+}
+
+function onProjectDragKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  if (pendingDrag?.active) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  cleanupProjectDrag();
+}
+
+function cleanupProjectDrag() {
+  if (pendingDrag?.active) {
+    document.body.style.cursor = prevBodyCursor;
+    prevBodyCursor = "";
+  }
+  pendingDrag = null;
+  draggingDirectory.value = null;
+  dropIndicator.value = null;
+  window.removeEventListener("pointermove", onProjectPointerMove);
+  window.removeEventListener("pointerup", onProjectPointerUp);
+  window.removeEventListener("pointercancel", onProjectPointerCancel);
+  window.removeEventListener("keydown", onProjectDragKeydown, true);
+}
+
+async function promptRename(item: HarnessAgentHistory, directory?: string) {
+  const result = await confirmDialog
+    .prompt("请输入新的对话名称", "重命名对话", {
+      inputValue: item.name,
+      confirmButtonText: "保存",
+      cancelButtonText: "取消",
+      inputValidator: value => Boolean(value?.trim() && value.trim().length <= 80) || "请输入 1–80 个字符的对话名称",
+    })
+    .catch(() => null);
+  if (result) {
+    const trimmed = result.value.trim();
+    if (directory) emit("renameProjectSession", directory, item.file, trimmed);
+    else emit("renameSession", item.file, trimmed);
+  }
+}
+
+async function confirmRemoveSession(item: HarnessAgentHistory, directory?: string) {
+  const confirmed = await confirmDialog
+    .confirm(`确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`, "移除历史对话", {
+      type: "warning",
+      confirmButtonText: "移除",
+      cancelButtonText: "取消",
+    })
+    .catch(() => null);
+  if (confirmed) {
+    if (directory) emit("removeProjectSession", directory, item.file);
+    else emit("removeSession", item.file);
+  }
+}
+</script>
+
+<style scoped lang="scss">
+.leftRail {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+  color: var(--uiTextPrimary);
+  -webkit-user-select: none;
+  user-select: none;
+
+  .railHeader {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    flex-shrink: 0;
+    height: 44px;
+    padding: var(--uiSpace6) var(--uiSpace8) 0;
+
+    .railBrand {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+
+      .harnessMarkFallback {
+        flex-shrink: 0;
+        width: 18px;
+        height: 18px;
+
+        .markTile { fill: var(--uiTextPrimary); }
+        .markSlash {
+          fill: none;
+          stroke: var(--uiBgCanvas);
+          stroke-width: 2.1;
+          stroke-linecap: round;
+        }
+        .markCursor { fill: var(--uiBrand); }
+      }
+
+      .railTitle {
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
+        font-weight: 600;
+        letter-spacing: -0.006em;
+        white-space: nowrap;
+
+        &.embeddedTitle {
+          flex-shrink: 1;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        &.brandTitle {
+          position: absolute;
+          top: 50%;
+          left: 24px;
+          opacity: 1;
+          filter: blur(0px);
+          transform: translate(0, -50%) scale(1);
+          transform-origin: left center;
+          will-change: opacity, filter, transform;
+          transition:
+            opacity var(--uiDurationBase) var(--uiEaseOutExpo),
+            filter var(--uiDurationBase) var(--uiEaseOutExpo),
+            transform var(--uiDurationBase) var(--uiEaseOutExpo);
+        }
+
+        &.iconOnlyHidden {
+          opacity: 0;
+          filter: blur(6px);
+          transform: translate(-6px, -50%) scale(0.96);
+          pointer-events: none;
+          transition:
+            opacity var(--uiDurationFast) var(--uiEaseExit),
+            filter var(--uiDurationFast) var(--uiEaseExit),
+            transform var(--uiDurationFast) var(--uiEaseExit);
+        }
+      }
+    }
+
+    .headerBtns {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace2);
+      flex-shrink: 0;
+    }
+
+    .railIconBtn {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
+      &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+    }
+  }
+
+  .railActionRow {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    flex-shrink: 0;
+    padding: var(--uiSpace8) var(--uiSpace8) var(--uiSpace4);
+
+    .newChatAction {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .openFolderIconBtn {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover:not(:disabled) { background: var(--uiFillStrong); }
+      &:active:not(:disabled) { transform: scale(0.95); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
+    }
+  }
+
+  .railScroll {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    min-height: 0;
+    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace12);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .railFooter {
+    flex-shrink: 0;
+    padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace8);
+    border-top: 1px solid var(--uiBorderSubtle);
+
+    .railFooterBtn {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      width: 100%;
+      height: 32px;
+      padding: 0 var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: 18px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+      &:active { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+    }
+  }
+
+  .treeGroup {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+
+    .groupHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace6);
+      padding: 0 var(--uiSpace6);
+
+      .groupTitle {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        font-weight: 600;
+
+        .groupCount {
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+        }
+      }
+    }
+
+    .groupEmpty {
+      margin: 0;
+      padding: var(--uiSpace8) var(--uiSpace10);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+  }
+
+  .projectList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    .projectGroup {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+      &.pinnedBoundary {
+        padding-bottom: var(--uiSpace6);
+        border-bottom: 1px solid var(--uiBorderSubtle);
+      }
+
+      &.isDragging {
+        opacity: 0.42;
+      }
+
+      &.dropBefore::before,
+      &.dropAfter::after {
+        content: "";
+        position: absolute;
+        left: var(--uiSpace6);
+        right: var(--uiSpace6);
+        height: 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        pointer-events: none;
+        z-index: 3;
+      }
+
+      &.dropBefore::before {
+        top: -4px;
+      }
+
+      &.dropAfter::after {
+        bottom: -4px;
+      }
+
+      .projectRow {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        border-radius: var(--uiRadiusSm);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover,
+        &.menuOpen {
+          background: var(--uiFillSubtle);
+        }
+
+        &:hover,
+        &.menuOpen,
+        &:has(:focus-visible) {
+          .projectTrailing {
+            .projectPinWrap {
+              opacity: 0;
+            }
+
+            .rowTrailingActions {
+              opacity: 1;
+              pointer-events: auto;
+            }
+          }
+        }
+
+        &.menuOpen .projectMenuBtn {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &.current {
+          .projectName {
+            color: var(--uiTextPrimary);
+            font-weight: 600;
+          }
+        }
+
+        .projectMainBtn {
+          display: flex;
+          flex: 1;
+          align-items: center;
+          gap: var(--uiSpace6);
+          min-width: 0;
+          height: 30px;
+          padding: 0 var(--uiSpace6);
+          border: 0;
+          border-radius: inherit;
+          background: transparent;
+          color: var(--uiTextSecondary);
+          text-align: left;
+          cursor: pointer;
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFillDefault);
+          }
+
+          &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+          }
+
+          .projectIcon {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+
+            &.current { color: var(--uiTextSecondary); }
+          }
+
+          .projectName {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontBodySm);
+            line-height: 18px;
+            font-weight: 500;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        .projectTrailing {
+          display: grid;
+          align-items: center;
+          justify-items: end;
+          flex-shrink: 0;
+          padding-right: var(--uiSpace4);
+
+          > .projectPinWrap,
+          > .rowTrailingActions {
+            grid-area: 1 / 1;
+            transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+          }
+
+          .projectPinWrap {
+            display: inline-flex;
+            align-items: center;
+            padding-right: var(--uiSpace2);
+            color: var(--uiTextTertiary);
+            pointer-events: none;
+
+            .projectPinMark {
+              display: block;
+            }
+          }
+        }
+      }
+
+      &.worktreeChild > .projectRow,
+      &.worktreeChild > .projectSessions {
+        margin-left: var(--uiSpace12);
+      }
+
+      .projectSessions {
+        min-height: 0;
+
+        > .sessionList {
+          padding-top: var(--uiSpace4);
+        }
+
+        .sessionEmpty {
+          margin: 0;
+          padding: var(--uiSpace8) var(--uiSpace6) var(--uiSpace6);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+        }
+
+        .emptyNewChatBtn {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+          width: 100%;
+          height: 28px;
+          margin-top: var(--uiSpace4);
+          padding: 0 var(--uiSpace6);
+          border: 0;
+          border-radius: var(--uiRadiusSm);
+          background: transparent;
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          text-align: left;
+          cursor: pointer;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        }
+      }
+    }
+  }
+
+  .sessionList {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    .sessionDraftSlot {
+      // 选中胶囊从文件夹图标右侧起始，配合 sessionMain 6px 左内边距与项目名精确对齐
+      padding: 0 0 var(--uiSpace2) calc(var(--uiSpace6) + 15px);
+    }
+
+    .sessionBlock {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      padding-bottom: var(--uiSpace2);
+    }
+
+    .sessionItem {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      border-radius: var(--uiRadiusSm);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &.menuOpen {
+        background: var(--uiFillSubtle);
+      }
+
+      &.hasMenu:hover,
+      &.hasMenu.menuOpen,
+      &.hasMenu:has(:focus-visible) {
+        .sessionTrailing {
+          .sessionMeta {
+            opacity: 0;
+          }
+
+          .sessionMenuWrap {
+            opacity: 1;
+            pointer-events: auto;
+          }
+        }
+      }
+
+      &.menuOpen .sessionMenuBtn {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiFillDefault);
+
+        .kernelMiniTag {
+          flex-shrink: 0;
+          padding: 0 4px;
+          height: 15px;
+          line-height: 15px;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: 9.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+        }
+
+        .sessionTitle {
+          color: var(--uiTextPrimary);
+          font-weight: 600;
+        }
+      }
+
+      .sessionMain {
+        position: relative;
+        display: flex;
+        flex: 1;
+        align-items: center;
+        min-width: 0;
+        height: 30px;
+        // 与项目名称文字严格左对齐：projectSessions padding-left (21px) + 此处 6px = 27px
+        padding: 0 var(--uiSpace2) 0 var(--uiSpace6);
+        border: 0;
+        border-radius: inherit;
+        background: transparent;
+        color: var(--uiTextPrimary);
+        text-align: left;
+        cursor: pointer;
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFillStrong);
+        }
+
+        .livePulseDot {
+          position: absolute;
+          top: 0;
+          bottom: 0;
+          left: -10.5px;
+          margin: auto 0;
+          flex-shrink: 0;
+          width: 6px;
+          height: 6px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrand);
+          box-shadow: 0 0 0 3px var(--uiBrandTint);
+          animation: harnessPulse var(--uiDurationPulse, 1.6s) var(--uiEaseStandard) infinite;
+        }
+
+        .kernelMiniTag {
+          flex-shrink: 0;
+          padding: 0 4px;
+          height: 15px;
+          line-height: 15px;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: 9.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+        }
+
+        .sessionTitle {
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+          line-height: 18px;
+          font-weight: 500;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+
+      .sessionTrailing {
+        display: grid;
+        align-items: center;
+        justify-items: end;
+        flex-shrink: 0;
+        padding-right: var(--uiSpace4);
+
+        > .sessionMeta,
+        > .sessionMenuWrap {
+          grid-area: 1 / 1;
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+        }
+
+        .sessionMeta {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          padding-right: var(--uiSpace2);
+          color: var(--uiTextTertiary);
+          pointer-events: none;
+
+          .sessionPinMark {
+            flex-shrink: 0;
+            opacity: 0.85;
+          }
+
+          .sessionTime {
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontCaption);
+            line-height: 1;
+            white-space: nowrap;
+          }
+        }
+
+        .sessionMenuWrap {
+          display: inline-flex;
+          align-items: center;
+          opacity: 0;
+          pointer-events: none;
+        }
+      }
+    }
+
+    &.embeddedList {
+      gap: var(--uiSpace2);
+
+      .sessionItem .sessionMain {
+        gap: var(--uiSpace6);
+        padding: 0 var(--uiSpace2) 0 var(--uiSpace8);
+
+        .livePulseDot {
+          position: static;
+          margin: 0;
+        }
+      }
+    }
+
+    .subAgentList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      margin: 0;
+      padding: 0 0 var(--uiSpace2) var(--uiSpace6);
+      list-style: none;
+
+      .subAgentBtn {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        width: 100%;
+        padding: var(--uiSpace4) var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        text-align: left;
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+        &.active { background: var(--uiFillDefault); color: var(--uiTextPrimary); font-weight: 600; }
+
+        .subStatusDot {
+          flex-shrink: 0;
+          width: 6px;
+          height: 6px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiTextTertiary);
+
+          &[data-status="running"] { background: var(--uiBrand); }
+          &[data-status="completed"] { background: var(--uiSuccessIcon); }
+          &[data-status="error"] { background: var(--uiDangerIcon); }
+          &[data-status="limited"],
+          &[data-status="inputRequired"],
+          &[data-status="pending"] { background: var(--uiWarningIcon); }
+        }
+
+        .subAgentName {
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+    }
+  }
+
+  .sessionFold {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    transition:
+      grid-template-rows var(--uiDurationBase) var(--uiEaseOutExpo),
+      opacity var(--uiDurationBase) var(--uiEaseOutExpo),
+      visibility 0s;
+
+    &.collapsed {
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        grid-template-rows var(--uiDurationBase) var(--uiEaseOutExpo),
+        opacity var(--uiDurationFast) var(--uiEaseExit),
+        visibility 0s linear var(--uiDurationBase);
+    }
+
+    .sessionFoldInner {
+      min-height: 0;
+      overflow: hidden;
+      // 水平左内边距在 padding-box 内，保证运行中圆点（left: -10.5px）不被裁切，同时收起时纵向高度归零
+      padding-left: calc(var(--uiSpace6) + 15px);
+    }
+  }
+
+  &.isDraggingProject {
+    .projectList .projectGroup .projectRow {
+      &:hover {
+        background: transparent;
+
+        .projectTrailing {
+          .projectPinWrap { opacity: 1; }
+          .rowTrailingActions { opacity: 0; pointer-events: none; }
+        }
+      }
+
+      .projectMainBtn {
+        cursor: grabbing;
+      }
+    }
+
+    .sessionList .sessionItem:hover {
+      background: transparent;
+    }
+  }
+
+  .rowTrailingActions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace2);
+    flex-shrink: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  .miniIconBtn {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextTertiary);
+    cursor: pointer;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+    &.danger:hover { background: var(--uiDangerTint); color: var(--uiDangerText); }
+  }
+
+  @media (pointer: coarse) {
+    .projectList .projectGroup .projectRow .projectTrailing {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      > .projectPinWrap,
+      > .rowTrailingActions {
+        grid-area: auto;
+      }
+
+      .projectPinWrap { opacity: 1; }
+      .rowTrailingActions { opacity: 1; pointer-events: auto; }
+    }
+
+    .sessionList .sessionItem.hasMenu .sessionTrailing,
+    .sessionList .sessionItem .sessionTrailing {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      > .sessionMeta,
+      > .sessionMenuWrap {
+        grid-area: auto;
+      }
+
+      .sessionMeta {
+        opacity: 1;
+      }
+
+      .sessionMenuWrap {
+        opacity: 1;
+        pointer-events: auto;
+      }
+    }
+  }
+
+  .tabularNums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .spin {
+    animation: harnessSpin 0.9s linear infinite;
+  }
+}
+
+@keyframes harnessPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.18); opacity: 0.72; }
+}
+
+@keyframes harnessSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leftRail {
+    .railHeader .railBrand .railTitle.brandTitle {
+      transition: none;
+      filter: none;
+      transform: translate(0, -50%);
+    }
+
+    .sessionFold {
+      transition: none;
+    }
+
+    .sessionList .sessionItem .sessionMain .livePulseDot,
+    .spin {
+      animation: none;
+    }
+  }
+}
+</style>
