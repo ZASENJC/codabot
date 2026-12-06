@@ -132,6 +132,7 @@ async fn localView(rt: &Arc<Runtime>, dirty: &mut super::runtime::Dirty) -> View
     if full {
         dirty.local.clear();
         let scan = tokio::task::spawn_blocking(move || scanLocal(&root, &filter)).await.unwrap_or_else(|_| panic!("本机扫描任务异常"));
+        rt.st.lock().nestedLocal = scan.nested;
         rt.rules.lock().local = Some(Arc::new(scan.rules));
         return View::full(scan.entries);
     }
@@ -559,10 +560,14 @@ async fn process(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, hostId: &str, root: &s
         rt.requestFull();
         return Ok(CycleReport::default());
     };
-    let prefer = rt.st.lock().prefer;
+    let remotePath = rt.binding().remotePath;
+    let (prefer, nested) = {
+        let st = rt.st.lock();
+        (st.prefer, super::worktree::nestedDirs(&st, &remotePath))
+    };
     let localRoot = rt.root();
     let decisions = tokio::task::spawn_blocking(move || {
-        let inputs = Inputs { root: &localRoot, remote: &rview, local: &lview, rows: &rows, localRules: &localRules, remoteRules: &remoteRules, prefer };
+        let inputs = Inputs { root: &localRoot, remote: &rview, local: &lview, rows: &rows, localRules: &localRules, remoteRules: &remoteRules, prefer, nested: &nested };
         let list = candidates(&inputs, &HashSet::new());
         let mut forgets = Vec::new();
         let decisions: Vec<Decision> = list

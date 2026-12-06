@@ -306,6 +306,10 @@ pub struct SyncBinding {
     pub autoResume: bool,
     /// Unix 毫秒。
     pub createdAt: i64,
+    /// 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树），
+    /// 当前工作树被删除后仍能据此列出工作树并切回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repoRoot: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +528,82 @@ pub struct SyncStatus {
     pub merges: SyncMerges,
     /// 写者在本机而远端终端正在工作：界面提示「把写者交回远端？」（不会自动交回）。
     pub handBackHint: bool,
+    /// 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录或尚未检查时为空）。
+    pub worktrees: Vec<SyncWorktree>,
+}
+
+/// 远端仓库的一个工作树（`git worktree list` 的一项，裸仓库不列）。
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktree {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// 主工作树（仓库根目录）。
+    pub main: bool,
+    /// 当前同步的就是它。
+    pub current: bool,
+    /// 绑定后才出现、尚未切换过去也未忽略的工作树。
+    pub isNew: bool,
+    pub locked: bool,
+    /// 目录已不存在（等待 `git worktree prune`），不能切换。
+    pub prunable: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeList {
+    pub bindingId: String,
+    pub worktrees: Vec<SyncWorktree>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeSwitchRequest {
+    /// 目标工作树的远端绝对路径（取自工作树列表）。
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncWorktreeDismissRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncGitFollowOutcome {
+    /// 本机 `HEAD` 已指向与远端同名的分支，且与远端工作树同一提交。
+    Branch,
+    /// 本机同名分支与远端不一致（或远端本身是分离状态）：没动本机分支，`HEAD` 分离在远端提交上。
+    Detached,
+    /// 没有跟随（本机不是 git 仓库、取入远端提交失败等）。
+    Skipped,
+}
+
+/// 切换后本机 git 的跟随结果：只移动 `HEAD`、分支引用与暂存区，从不改动工作区文件。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncGitFollow {
+    pub outcome: SyncGitFollowOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWorktreeSwitchResult {
+    pub status: SyncStatus,
+    /// 从新工作树落到本机（新增或覆盖）的文件数。
+    pub pulled: u32,
+    /// 新工作树里没有、已从本机移入回收目录的文件数。
+    pub deleted: u32,
+    /// 内容与本机一致、按远端摘要核对后无需传输的文件数。
+    pub unchanged: u32,
+    pub git: SyncGitFollow,
 }
 
 #[derive(Clone, Debug, Deserialize)]

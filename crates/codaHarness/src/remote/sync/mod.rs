@@ -29,6 +29,7 @@ pub(crate) mod rules;
 pub(crate) mod runtime;
 pub(crate) mod store;
 pub(crate) mod trash;
+pub(crate) mod worktree;
 pub(crate) mod writer;
 
 use super::RemoteHub;

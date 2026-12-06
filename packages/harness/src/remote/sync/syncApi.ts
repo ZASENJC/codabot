@@ -18,6 +18,10 @@ import type {
   HarnessSyncRestoreResult,
   HarnessSyncStatus,
   HarnessSyncTrashBatch,
+  HarnessSyncWorktreeDismissRequest,
+  HarnessSyncWorktreeList,
+  HarnessSyncWorktreeSwitchRequest,
+  HarnessSyncWorktreeSwitchResult,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessRemoteRequestError } from "../../host";
 
@@ -42,6 +46,9 @@ export const listTrash = (bindingId: string) => bridge().request<HarnessSyncTras
 export const getPending = (bindingId: string) => bridge().request<HarnessSyncPending>("GET", `${base(bindingId)}/pending`);
 export const getDiff = (bindingId: string, body: HarnessSyncDiffRequest) => bridge().request<HarnessSyncDiff>("POST", `${base(bindingId)}/diff`, body);
 export const pullHistory = (bindingId: string, body: HarnessSyncHistoryRequest) => bridge().request<HarnessSyncHistoryResult>("POST", `${base(bindingId)}/historyPull`, body);
+export const listWorktrees = (bindingId: string) => bridge().request<HarnessSyncWorktreeList>("GET", `${base(bindingId)}/worktrees`);
+export const switchWorktree = (bindingId: string, body: HarnessSyncWorktreeSwitchRequest) => bridge().request<HarnessSyncWorktreeSwitchResult>("POST", `${base(bindingId)}/switchWorktree`, body);
+export const dismissWorktrees = (bindingId: string, body: HarnessSyncWorktreeDismissRequest) => bridge().request<HarnessSyncStatus>("POST", `${base(bindingId)}/dismissWorktrees`, body);
 
 /** 后端尚未实现同步功能（501）。 */
 export function isNotReady(error: unknown) {

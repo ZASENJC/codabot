@@ -1,4 +1,4 @@
-import type { HarnessSyncStatus } from "@coda/contracts/harnessRemote";
+import type { HarnessSyncStatus, HarnessSyncWorktree } from "@coda/contracts/harnessRemote";
 
 // 同步状态的展示辅助：状态点颜色、速率、体积与路径。
 export type SyncTone = "synced" | "transferring" | "attention" | "paused" | "offline" | "error";
@@ -75,6 +75,18 @@ export function pathWithin(inner: string, outer: string) {
   const a = normalizePath(inner);
   const b = normalizePath(outer);
   return Boolean(b) && (a === b || a.startsWith(`${b}/`));
+}
+
+/** 工作树的显示名：分支名；分离状态时为短提交号。 */
+export function worktreeName(worktree: HarnessSyncWorktree) {
+  if (worktree.branch) return worktree.branch;
+  return worktree.commit ? `分离 ${worktree.commit.slice(0, 7)}` : baseName(worktree.path);
+}
+
+/** 工作树的位置：在主工作树之内时给相对路径（如 `.worktrees/feat`），否则给完整路径。 */
+export function worktreeLocation(worktree: HarnessSyncWorktree, mainPath?: string) {
+  if (worktree.main || !mainPath || !pathWithin(worktree.path, mainPath)) return worktree.path;
+  return normalizePath(worktree.path).slice(normalizePath(mainPath).length + 1);
 }
 
 /** 自定义规则的基础语法检查：只拦明显写错的规则，真正的匹配以后端为准。 */

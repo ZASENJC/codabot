@@ -1,7 +1,7 @@
-//! 本机 git 调用：`HEAD`、祖先判断、历史回流用的 `bundle` 与 `fetch`。
-//! 一律禁用钩子（`core.hooksPath` 指向空设备）、不读用户交互、不触碰工作树与当前分支。
+//! 本机 git 调用：`HEAD`、祖先判断、历史回流用的 `bundle` 与 `fetch`，以及切换工作树后的 `HEAD` 跟随。
+//! 一律禁用钩子（`core.hooksPath` 指向空设备）、不读用户交互、不触碰工作区文件；只有跟随会移动分支引用、`HEAD` 与暂存区。
 
-use super::super::syncApi::GitHead;
+use super::super::syncApi::{GitHead, SyncGitFollow, SyncGitFollowOutcome};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -47,4 +47,83 @@ pub(crate) fn hasCommit(root: &Path, commit: &str) -> bool {
 
 pub(crate) fn dirtyCount(root: &Path) -> u32 {
     output(root, &["status", "--porcelain", "-uall"]).map(|t| t.lines().count() as u32).unwrap_or(0)
+}
+
+fn run(root: &Path, args: &[&str]) -> bool {
+    git(root).args(args).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+const followReason: &str = "coda: follow remote worktree";
+
+/// 该分支是否已在本机的另一个工作树里检出（那时移动它会改到别人的工作树）。
+fn checkedOutElsewhere(root: &Path, refName: &str) -> bool {
+    let Some(text) = output(root, &["worktree", "list", "--porcelain"]) else { return false };
+    let here = std::fs::canonicalize(root).ok();
+    let mut path: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p);
+        } else if line.strip_prefix("branch ") == Some(refName)
+            && let Some(p) = path
+            && std::fs::canonicalize(p).ok() != here
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..8).unwrap_or(commit)
+}
+
+/// 让本机 `HEAD` 跟到远端工作树的提交（提交须已在本机）：同名分支不存在就新建，落后就快进，再把 `HEAD` 指过去；
+/// 本机同名分支有远端没有的提交（或在本机别的工作树检出）时不动它，`HEAD` 分离在远端提交上。
+/// 最后 `git reset`（mixed）让暂存区与 `HEAD` 一致；工作区文件由同步负责，这里不改。
+pub(crate) fn followHead(root: &Path, head: &GitHead) -> SyncGitFollow {
+    let commit = head.commit.as_str();
+    let fail = |message: &str| SyncGitFollow { outcome: SyncGitFollowOutcome::Skipped, branch: None, message: message.to_owned() };
+    if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !hasCommit(root, commit) {
+        return fail("本机没有远端工作树的提交，git 没有跟随");
+    }
+    if let Some(branch) = head.branch.as_deref().filter(|b| run(root, &["check-ref-format", "--branch", b])) {
+        let refName = format!("refs/heads/{branch}");
+        let current = output(root, &["rev-parse", "-q", "--verify", &format!("{refName}^{{commit}}")]);
+        let movable = match current.as_deref() {
+            None => true,
+            Some(c) => c == commit || isAncestor(root, c, commit),
+        };
+        if movable && !checkedOutElsewhere(root, &refName) {
+            let moved = match current.as_deref() {
+                Some(c) if c == commit => true,
+                Some(c) => run(root, &["update-ref", "-m", followReason, &refName, commit, c]),
+                None => run(root, &["update-ref", "-m", followReason, &refName, commit, ""]),
+            };
+            if !moved || !run(root, &["symbolic-ref", "-m", followReason, "HEAD", &refName]) || !run(root, &["reset", "-q"]) {
+                return fail("本机 git 跟随失败（移动分支或 HEAD 时出错）");
+            }
+            let how = match current.as_deref() {
+                None => "新建了本机分支",
+                Some(c) if c == commit => "切到本机分支",
+                Some(_) => "把本机分支快进后切到",
+            };
+            return SyncGitFollow { outcome: SyncGitFollowOutcome::Branch, branch: Some(branch.to_owned()), message: format!("本机 git {how} {branch}（{}）", short(commit)) };
+        }
+        if !detach(root, commit) {
+            return fail("本机 git 跟随失败（分离 HEAD 时出错）");
+        }
+        return SyncGitFollow {
+            outcome: SyncGitFollowOutcome::Detached,
+            branch: Some(branch.to_owned()),
+            message: format!("本机分支 {branch} 与远端不一致（有远端没有的提交，或已在本机别的工作树检出），没有改动它；本机 HEAD 暂时分离在远端提交 {} 上", short(commit)),
+        };
+    }
+    if !detach(root, commit) {
+        return fail("本机 git 跟随失败（分离 HEAD 时出错）");
+    }
+    SyncGitFollow { outcome: SyncGitFollowOutcome::Detached, branch: None, message: format!("远端工作树处于分离状态，本机 HEAD 也分离在 {} 上", short(commit)) }
+}
+
+fn detach(root: &Path, commit: &str) -> bool {
+    run(root, &["update-ref", "--no-deref", "-m", followReason, "HEAD", commit]) && run(root, &["reset", "-q"])
 }

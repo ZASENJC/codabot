@@ -52,6 +52,8 @@ pub(crate) struct Inputs<'a> {
     pub localRules: &'a RuleSet,
     pub remoteRules: &'a RuleSet,
     pub prefer: Option<SyncSide>,
+    /// 嵌套的工作树与仓库（相对路径）：两端都不同步其中的内容。
+    pub nested: &'a [String],
 }
 
 /// 候选路径：两端视图内的条目、视图覆盖范围内已有记录的路径。
@@ -96,6 +98,9 @@ fn localState(inputs: &Inputs<'_>, rel: &str) -> Option<Entry> {
 /// 对一个候选路径给出决定。
 pub(crate) fn decide(inputs: &Inputs<'_>, rel: &str) -> Decision {
     let row = inputs.rows.get(rel).cloned();
+    if inputs.nested.iter().any(|dir| rel.strip_prefix(dir.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
+        return if row.is_some() { Decision::Forget } else { Decision::Nothing };
+    }
     if !inputs.localRules.allowed(rel, false) || (inputs.remote.isFull() && !inputs.remoteRules.allowed(rel, false)) {
         return if row.is_some() { Decision::Forget } else { Decision::Nothing };
     }
@@ -145,6 +150,10 @@ fn route(inputs: &Inputs<'_>, rel: &str, row: Option<FileRow>, remote: Option<En
     if prefer == Some(SyncSide::Local) && rChanged && (local.is_some() || row.is_some()) {
         let kind = pushKind(local.as_ref(), row.as_ref());
         return Decision::Push { rel, kind, local, row };
+    }
+    // 本机新建、还没推到远端就又删掉：两端都没有，直接忘掉，不留一条空的「删除」待推回（否则会挡住交接与切换工作树）
+    if local.is_none() && remote.is_none() && row.as_ref().is_some_and(|r| r.baseSha.is_none() && r.remoteMtime.is_none()) {
+        return Decision::Forget;
     }
     match (rChanged, lDiff) {
         (false, false) => touch(row, &local, lHashed),

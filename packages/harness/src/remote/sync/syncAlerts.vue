@@ -59,6 +59,17 @@
       </div>
     </div>
 
+    <div v-if="newWorktrees.length" class="alertCard info" role="status">
+      <p class="alertText">远端新建了工作树 {{ newWorktrees.map(worktreeName).join("、") }}</p>
+      <p class="alertMeta">可以切换过去：本机工程改为该工作树的内容，本机 git 跟到同一分支。</p>
+      <div class="alertActions">
+        <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees.length === 1 ? newWorktrees[0]!.path : '')">
+          {{ newWorktrees.length === 1 ? "切换过去…" : "选择工作树…" }}
+        </button>
+        <button type="button" class="chip" :disabled="Boolean(worktreeBusy)" @click="dismiss(id, newWorktrees.map(item => item.path))">忽略</button>
+      </div>
+    </div>
+
     <div v-if="status.newRemoteCommits > 0" class="alertCard info" role="status">
       <p class="alertText">远端有 {{ status.newRemoteCommits }} 个新提交</p>
       <div class="alertActions">
@@ -93,13 +104,15 @@ import type { HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from
 import { useHost } from "../../host";
 import { handoff, pullHistory, resolvePause } from "./syncApi";
 import { useSyncAction } from "./syncActions";
-import { formatBytes, formatDuration } from "./syncFormat";
+import { formatBytes, formatDuration, worktreeName } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
+import { useWorktreeSwitch } from "./worktreeSwitch";
 
 const props = defineProps<{ status: HarnessSyncStatus }>();
 const { toast } = useHost();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
+const { busy: worktreeBusy, dismiss } = useWorktreeSwitch();
 
 const id = computed(() => props.status.binding.bindingId);
 const build = computed(() => store.buildProgress.value[id.value]);
@@ -110,11 +123,12 @@ const kindText = { added: "新增", modified: "修改", deleted: "删除" } as c
 const nonWriterSide = computed(() => (props.status.binding.writer === "local" ? "远端" : "本机"));
 const excluding = ref(false);
 const excludeRule = ref("");
+const newWorktrees = computed(() => props.status.worktrees.filter(item => item.isNew && !item.prunable));
 
 const hasAny = computed(() => {
   const status = props.status;
   const pausedCard = status.pause && status.pause.kind !== "user";
-  return Boolean(status.state === "error" || status.error || pausedCard || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
+  return Boolean(status.state === "error" || status.error || pausedCard || newWorktrees.value.length || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
 });
 
 function burstText(burst: HarnessSyncBurst) {

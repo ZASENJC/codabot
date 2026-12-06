@@ -17,6 +17,8 @@ const detail = ref<{ bindingId: string; tab: DetailTab } | null>(null);
 const settingsId = ref("");
 // 项目切换器请求「连接该主机」：远程面板挂载后消费。
 const pendingConnectHostId = ref("");
+// 新工作树提示请求打开工作树菜单（`path` 非空时直接进入该工作树的切换确认）：状态条上的菜单消费。
+const worktreePick = ref<{ bindingId: string; path: string } | null>(null);
 
 // 最近一次「推回远端」的结果与「同步并在本地构建」的进度，按绑定保存。
 const lastHandoff = ref<Record<string, HarnessSyncHandoffResult>>({});
@@ -92,9 +94,10 @@ function openDetail(bindingId: string, tab: DetailTab) {
 
 export function useSyncStore() {
   return {
-    bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress,
+    bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
     setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
+    pickWorktree: (bindingId: string, path = "") => { worktreePick.value = { bindingId, path }; },
   };
 }
 

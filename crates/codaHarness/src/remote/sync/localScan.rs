@@ -19,6 +19,8 @@ pub(crate) struct LocalScan {
     pub skipped: Vec<(String, &'static str)>,
     pub rules: RuleSet,
     pub isGit: bool,
+    /// gitignore 模式下遇到的嵌套仓库或工作树（含 `.git` 的子目录）：与 git 一样整体视为不透明，不进入。
+    pub nested: Vec<String>,
 }
 
 pub(crate) fn entryOf(meta: &std::fs::Metadata, path: &Path, rel: &str) -> Result<Entry, &'static str> {
@@ -102,6 +104,10 @@ impl Walker<'_> {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() {
             if self.out.rules.decide(rel, true) == Verdict::Include {
+                if self.gitignoreMode && std::fs::symlink_metadata(path.join(".git")).is_ok() {
+                    self.out.nested.push(rel.to_owned());
+                    return;
+                }
                 self.walk(rel);
             }
             return;
@@ -127,7 +133,7 @@ pub(crate) fn scanLocal(root: &Path, filter: &SyncFilter) -> LocalScan {
     if gitignoreMode && let Some(text) = readText(&root.join(".git").join("info").join("exclude")) {
         rules.setInfo(&text);
     }
-    let out = LocalScan { entries: HashMap::new(), dirs: Vec::new(), skipped: Vec::new(), rules, isGit };
+    let out = LocalScan { entries: HashMap::new(), dirs: Vec::new(), skipped: Vec::new(), rules, isGit, nested: Vec::new() };
     let mut walker = Walker { root, gitignoreMode, out };
     walker.walk("");
     walker.out

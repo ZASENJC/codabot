@@ -28,7 +28,8 @@ use coda_harness::remote::{
         FilePreviewRequest, FileStageRequest, FileUploadRequest, SyncApproveRequest,
         SyncBindingInput, SyncBindingPatch, SyncDiffRequest, SyncHandoffRequest,
         SyncHistoryRequest, SyncPreflightRequest, SyncResolveConflictRequest,
-        SyncResolvePauseRequest, SyncRestoreRequest,
+        SyncResolvePauseRequest, SyncRestoreRequest, SyncWorktreeDismissRequest,
+        SyncWorktreeSwitchRequest,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -101,6 +102,9 @@ pub(super) enum Op {
     BindingPending,
     BindingDiff,
     BindingHistoryPull,
+    BindingWorktrees,
+    BindingSwitchWorktree,
+    BindingDismissWorktrees,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -198,6 +202,7 @@ impl Op {
             "conflicts" => Self::BindingConflicts,
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
+            "worktrees" => Self::BindingWorktrees,
             _ => return None,
         })
     }
@@ -214,6 +219,8 @@ impl Op {
             "restore" => Self::BindingRestore,
             "diff" => Self::BindingDiff,
             "historypull" => Self::BindingHistoryPull,
+            "switchworktree" => Self::BindingSwitchWorktree,
+            "dismissworktrees" => Self::BindingDismissWorktrees,
             _ => return None,
         })
     }
@@ -615,6 +622,15 @@ async fn handleBinding(
         Op::BindingHistoryPull => {
             let request: SyncHistoryRequest = required(op, parts, body).await?;
             data(&hub.historyPull(id, request).await.map_err(fail)?)
+        }
+        Op::BindingWorktrees => data(&hub.listWorktrees(id).await.map_err(fail)?),
+        Op::BindingSwitchWorktree => {
+            let request: SyncWorktreeSwitchRequest = required(op, parts, body).await?;
+            data(&hub.switchWorktree(id, request).await.map_err(fail)?)
+        }
+        Op::BindingDismissWorktrees => {
+            let request: SyncWorktreeDismissRequest = required(op, parts, body).await?;
+            data(&hub.dismissWorktrees(id, request).await.map_err(fail)?)
         }
         _ => Err(invalidBody()),
     }

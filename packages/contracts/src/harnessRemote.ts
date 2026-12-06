@@ -656,6 +656,8 @@ export interface HarnessSyncBinding {
   autoResume: boolean;
   /** Unix 毫秒。 */
   createdAt: number;
+  /** 远端仓库的主工作树：第一次切换工作树时记下（`remotePath` 始终是当前同步的工作树）。 */
+  repoRoot?: string;
 }
 
 /** 首次初始化方向：以远端为准 / 以本机为准 / 双向合并（不同的进入冲突列表）。 */
@@ -759,6 +761,57 @@ export interface HarnessSyncStatus {
   merges: HarnessSyncMerges;
   /** 写者在本机而远端终端正在工作：提示「把写者交回远端？」（不会自动交回）。 */
   handBackHint: boolean;
+  /** 远端仓库的工作树（随 `HEAD` 检查刷新；非 git 目录时为空）。 */
+  worktrees: HarnessSyncWorktree[];
+}
+
+/** 远端仓库的一个工作树（`git worktree list` 的一项，裸仓库不列）。 */
+export interface HarnessSyncWorktree {
+  path: string;
+  branch?: string;
+  commit?: string;
+  /** 主工作树（仓库根目录）。 */
+  main: boolean;
+  /** 当前同步的就是它。 */
+  current: boolean;
+  /** 绑定后才出现、尚未切换过去也未忽略的工作树。 */
+  isNew: boolean;
+  locked: boolean;
+  /** 目录已不存在（等待 `git worktree prune`），不能切换。 */
+  prunable: boolean;
+}
+
+export interface HarnessSyncWorktreeList {
+  bindingId: string;
+  worktrees: HarnessSyncWorktree[];
+}
+
+export interface HarnessSyncWorktreeSwitchRequest {
+  /** 目标工作树的远端绝对路径（取自工作树列表）。 */
+  path: string;
+}
+
+export interface HarnessSyncWorktreeDismissRequest {
+  paths: string[];
+}
+
+/** 切换后本机 git 的跟随结果：只移动 `HEAD`、分支引用与暂存区，从不改动工作区文件。 */
+export interface HarnessSyncGitFollow {
+  /** `branch`：本机 `HEAD` 指向同名分支；`detached`：本机同名分支与远端不一致（或远端本身分离），`HEAD` 分离在远端提交上；`skipped`：没有跟随。 */
+  outcome: "branch" | "detached" | "skipped";
+  branch?: string;
+  message: string;
+}
+
+export interface HarnessSyncWorktreeSwitchResult {
+  status: HarnessSyncStatus;
+  /** 从新工作树落到本机（新增或覆盖）的文件数。 */
+  pulled: number;
+  /** 新工作树里没有、已从本机移入回收目录的文件数。 */
+  deleted: number;
+  /** 内容与本机一致、按远端摘要核对后无需传输的文件数。 */
+  unchanged: number;
+  git: HarnessSyncGitFollow;
 }
 
 export interface HarnessSyncPreflightRequest {

@@ -78,6 +78,7 @@ impl RemoteHub {
         let userPaused = db.metaGet("userPaused").is_some();
         let rt = Runtime::new(binding, String::new(), db, dir, self.streams.clone());
         restoreHeads(&rt);
+        super::worktree::restoreKnown(&rt);
         if userPaused {
             rt.st.lock().userPaused = true;
             rt.st.lock().pause = Some(userPause("已暂停"));
@@ -222,6 +223,7 @@ impl RemoteHub {
             buildPresets: normalizePresets(input.buildPresets),
             autoResume: input.autoResume,
             createdAt: nowMs(),
+            repoRoot: None,
         };
         self.sync.store.put(binding.clone())?;
         let Some(rt) = self.buildRuntime(binding) else {

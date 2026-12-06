@@ -4,6 +4,7 @@
       <div class="barMain">
         <span class="toneDot" :data-tone="tone" aria-hidden="true" />
         <span class="barText" :title="barTitle">{{ barText }}</span>
+        <worktreeMenu :status="status" />
         <span v-if="writer" class="writerChip" :title="writerTitle">{{ writer }}</span>
         <button v-if="overreachCount" type="button" class="count attention" :title="overreachTitle" @click="overreachOpen = !overreachOpen">越权写 {{ overreachCount }}</button>
         <span v-if="transfer" class="barMeta">{{ transfer }}</span>
@@ -58,6 +59,7 @@ import syncAlerts from "./syncAlerts.vue";
 import { syncAndBuild } from "./syncBuild";
 import { baseName, normalizePath, pathWithin, syncTone, toneTexts, transferText, writerText } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
+import worktreeMenu from "./worktreeMenu.vue";
 
 const props = defineProps<{ hostId: string }>();
 const { remote, toast } = useHost();

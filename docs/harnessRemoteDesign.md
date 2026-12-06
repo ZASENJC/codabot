@@ -42,6 +42,7 @@
 | `H-D18` | 人机同控 | 每个终端有明确控制权：默认「我控制」，本地 Harness 只能读，单次发送须逐次弹授权卡（借用）；在对话中经授权卡交给 Harness 接管后可连续操作，经授权卡可开新会话；真人在终端按任意键或点「收回」立即收回控制权，触发收回的按键不发往远端，远端正在运行的任务继续运行；接管随发起回合结束自动交还 | §5.5 |
 | `H-D19` | 本地构建闭环 | 每个镜像绑定可保存本地构建命令；状态条「同步并在本地构建」先执行同步屏障，再交由左侧 Harness 在本机执行并在对话中展示结果；Harness 可把失败日志发回远端 CLI 修复并循环 | §6.11 |
 | `H-D20` | 传输性能与前台优先 | 终端与传输共用一条 SSH 连接（不另开数据连接）；开启 `nodelay`；按 OpenSSH 默认 `MaxSessions 10` 管理会话通道配额，终端优先；上传把 SFTP 并发用满服务端每通道 2 MiB 窗口，下载与大文件按剩余配额多通道并行；增量改动超过阈值改走 `tar` + `zstd` 打包流；终端有输入或交互延迟上升时批量传输自动降档，每台主机可设速率上限 | §4.1、§6.12 |
+| `H-D21` | 工作树跟随 | 同步绑定记下仓库主工作树与当前同步的工作树；状态条「工作树」下拉列出远端仓库的全部工作树，远端新建工作树时提示「切换过去 / 忽略」；切换前确认本机没有未推回改动、冲突与待审（实时双向先推到旧工作树），再以新工作树为准对齐——内容相同的按远端摘要跳过传输，被覆盖与删除的本机文件进回收目录，被忽略的构建缓存保留；本机 git 只移动 `HEAD`、分支引用与暂存区跟到同一提交；本机始终是同一个工程文件夹，新建终端默认进入当前工作树；嵌套在当前工作树里的其他工作树与仓库两端都不同步 | §6.1、§7.1 |
 
 ### 1.3 修订依据（源码对照结论，H0.1 与 H0.3）
 
@@ -375,13 +376,15 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 ---
 
-## 6. 本地工作树镜像同步引擎（`H-D5`、`H-D6`、`H-D15`、`H-D16`、`H-D19`、`H-D20`）
+## 6. 本地工作树镜像同步引擎（`H-D5`、`H-D6`、`H-D15`、`H-D16`、`H-D19`～`H-D21`）
 
 ### 6.1 工作树共享、`.git` 各自独立
 
 - **只同步工作树**：`.git/` 两端各自独立，任何模式都不同步（硬底线）。两端各自持有同一仓库的克隆，本机 `git status` 会把远端未提交改动显示为本地改动，这正是「源码共享」。
 - **提交历史回流**：远端 `HEAD` 前进时侧边栏提示「远端有 N 个新提交」，一键经 `exec` 通道生成只含本机缺失提交的 `git bundle` 流回本机并执行 `git fetch <bundle>`（只传数据，不执行任何钩子）；本机推往远端同理。
 - **依赖与构建产物各端独立**：跟随 `.gitignore` 时 `node_modules/`、`target/` 等天然不同步，两端各自原生构建、互不覆盖；需要拉回远端产物（如 `dist/`、`release/`、`*.apk`）时把对应目录加入例外。
+- **嵌套工作树与仓库不透明**：与 `git status` 一致，当前工作树之下的其他工作树（如 `.claude/worktrees/x`、`.worktrees/x`，来自远端 `git worktree list`）与本机扫描遇到的嵌套仓库（含 `.git` 的子目录，跟随 `.gitignore` 模式）两端都不同步其中的内容；在远端刚 `git worktree add` 时，同一轮先刷新工作树列表再处理改动，检出的文件不会先落到本机。
+- **工作树跟随（`H-D21`）**：绑定的 `remotePath` 始终是当前同步的工作树，第一次切换时另记 `repoRoot`（主工作树），当前工作树被删除后仍可经它列出并切回。工作树列表随每次 `HEAD` 检查在同一条 `exec` 里刷新，绑定后才出现的标为「新」（已见集合存在状态库，第一次列出的全部视为已见；删除后从中去掉，同一路径再建会再次提示）。切换（`POST …/switchWorktree`）依次：拒绝用户暂停与熔断、占用等暂停（分支切换暂停可直接切换）→ 在旧工作树上补扫一次本机，实时双向把待推回改动先推到旧工作树 → 仍有未推回改动、冲突或待审时拒绝（`WORKTREE_BLOCKED`；当前工作树已被删除时不拦）→ 改路径并按远端摘要把内容相同的文件记为已一致 → 以远端为准跑一轮（不触发熔断，被覆盖与删除的本机文件进回收目录）→ 本机 git 跟随：缺的提交经 `git bundle` 取入，本机没有同名分支就新建、落后就快进，再把 `HEAD` 指过去；同名分支有远端没有的提交或已在本机别的工作树检出时不动它，`HEAD` 分离在远端提交上；最后 `git reset`（mixed）让暂存区与 `HEAD` 一致，工作区文件不动，`git status` 只剩远端工作树的未提交改动。
 
 ### 6.2 两段交付与单写者令牌（`H-D5`）
 
@@ -502,7 +505,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 2. **顶栏**：`projectSelect` 统一呈现本地工程与镜像工程；右上角「工程记忆」旁新增 **「远程终端（VPS）」** 切换按钮（带在线连接数与同步状态点）；当前工作区绑定的 VPS 未连接时显示 `[连接 <hostAlias>]` 胶囊。
 3. **右侧统一可调宽侧边栏**（替代单一 `harnessMemorySide`，支持拖拽调宽与半屏/全屏）：
    - 顶部分段 Tab：**`工程记忆` · `远程终端` · `远端文件`**；
-   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、单独一行的会话横条（已打开的终端标签在前，远端后台受管会话以「程序 · 目录」弱化标签排在后，点击即 attach；最右侧 `+` 只新建 Claude Code / Codex / Shell，附加文件、端口转发与断开主机移到主机栏）；关联状态条显示同步关系、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡，主机栏「端口转发」弹层发现远端监听端口、手动添加并管理按工程记住的转发（§4.1 第 4 项）；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
+   - **`远程终端` Tab**：主机选择器、新建/管理主机入口、单独一行的会话横条（已打开的终端标签在前，远端后台受管会话以「程序 · 目录」弱化标签排在后，点击即 attach；最右侧 `+` 只新建 Claude Code / Codex / Shell，附加文件、端口转发与断开主机移到主机栏）；关联状态条显示同步关系、「工作树 ▾」下拉（远端仓库有多个工作树时出现，列出分支、位置与「当前 / 主工作树 / 新 / 已锁定 / 目录已删除」标记，点选后先说明影响再确认切换；远端新建工作树时另有「切换过去… / 忽略」提醒卡）、写者端、待审数与 `[同步并在本地构建]` / `[在左侧 Harness 打开]` / `[打开文件夹]` / `[暂停/设置同步]` / `[端口转发]`；每个终端 Tab 显示控制权（「我控制」/「Harness 接管中」）；主画布为 `xterm.js` 终端，支持拖入文件或粘贴图片（§5.7）、选中文字右键「发到 Harness 对话」，出现 `localhost:<port>` 时浮现转发提议气泡，主机栏「端口转发」弹层发现远端监听端口、手动添加并管理按工程记住的转发（§4.1 第 4 项）；Harness 接管中时终端加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」（§5.5）。
    - **`远端文件` Tab**：SFTP 目录树、面包屑、拖进上传与拖出到本机（§6.9）、右键「同步此目录到本地工作区」「排除/强制同步」。
 4. **弹窗引导流**：
    - **新增/编辑主机**：别名、地址、端口、用户名、认证方式（ssh-agent / 本机密钥路径 / 导入私钥 / 密码）、可选跳板机与默认目录（主机已连接时可点「浏览…」从远端目录树选择），以及「从 `~/.ssh/config` 导入」；凭据直交本机 Rust 写入钥匙串，再次打开只显示「已保存在系统钥匙串（点击替换）」。
@@ -567,7 +570,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
   - `GET/POST /api/harness/remote/terminals`（`persistence: "tmux" | "plain"`、`adapter: "claudeCode" | "codex" | "generic"`、`attachSession?`）、`DELETE .../terminals/:terminalId`（`mode: "detach" | "kill"`）
   - `POST .../terminals/:terminalId/{input,resize,reclaim,files}`（`reclaim` 真人收回控制权，`files` 上传文件并粘贴路径，`keep: true` 放入终端当前目录）、`GET .../terminals/:terminalId/history`
 - **SFTP 与端口转发**：`GET .../hosts/:hostId/files`、`POST .../files/upload`、`GET .../files/download`、`POST .../files/stage`（下载到本机拖拽缓存供拖出）、`POST .../files/mkdir`、`DELETE .../files`；`GET/POST .../hosts/:hostId/forwards`（仅 `-L` 本机回环）、`DELETE .../forwards/:forwardId`、`GET .../hosts/:hostId/ports`（只读发现远端监听端口）
-- **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolveBurst,resolveConflict,approveReview,restore}`、`GET .../sync/bindings/:bindingId/{conflicts,trash}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）
+- **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）
 
@@ -642,6 +645,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **远端助手**：aarch64 只验证过构建；远端缺少 `sha256sum` / `shasum` 时不使用助手；完整性依赖启动前的哈希核对；监听数不足的降级路径未实测；发布构建机须安装两个 musl rustup 目标。
 - **多跳**：各跳恢复按跳依次进行，链越长恢复越慢（4 段约 15 秒）；中间跳指纹变化以「跳板主机连接失败」报告，未单列错误码；跨不同真实服务器与交互认证跳板需实机验收。
 - **Git 审阅视图**：只读，不提供暂存、提交或丢弃；工作区 `.gitattributes` 的 clean / smudge 过滤器在查看脏文件时仍可能在远端运行；未跟踪文件不统计行数；非 UTF-8 文件名按有损解码展示。
+- **工作树跟随**：新工作树最迟在下一次 `HEAD` 检查（约 5 秒）出现；当前工作树被删除时切换不拦未推回改动（无处可推），被新工作树覆盖的本机文件照常进回收目录；嵌套仓库在本机只在跟随 `.gitignore` 模式下识别，远端只认 `git worktree list` 列出的工作树（远端不是 git 仓库根、改用 `find` 列出时，子模块与另行克隆的嵌套仓库仍会同步）；本机 git 跟随只在本机工程本身是 git 仓库时进行，取入提交失败或同名分支分叉时如实提示而不改本机分支。
 - **文件栏与拖出**：每台主机同一时刻只跑一批传输；同名冲突确认后重传整个含冲突的顶层目录；桌面外壳的原生拖出代码未在 macOS / Windows 上经过编译与实测。
 
 ### 10.2 后续实施时须同步更新的现行文档
