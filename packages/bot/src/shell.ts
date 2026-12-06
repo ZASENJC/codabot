@@ -368,7 +368,8 @@ function tokenizeInspectionSegments(command: string): string[][] | undefined {
       i++;
       continue;
     }
-    if (ch === "#") {
+    // 与 bash 一致：# 只在词首才开始注释，词中的 # 是普通字符（如 a#;rm 里 ; 之后仍是新命令）。
+    if (ch === "#" && !hasToken) {
       while (i < source.length && source[i] !== "\n") i++;
       push();
       segments.push([]);
