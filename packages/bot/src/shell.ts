@@ -380,10 +380,12 @@ function tokenizeInspectionSegments(command: string): string[][] | undefined {
       segments.push([]);
       continue;
     }
-    if (/\s/.test(ch)) {
+    // bash 只把空格与制表符当词边界（换行已在上面分段）；\r、\v、不换行空格等在 bash 里是普通字符，无法确认只读。
+    if (ch === " " || ch === "\t") {
       push();
       continue;
     }
+    if (/\s/.test(ch)) return undefined;
     hasToken = true;
     current += ch;
   }
