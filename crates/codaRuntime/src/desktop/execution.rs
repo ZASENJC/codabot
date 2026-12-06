@@ -61,7 +61,7 @@ pub(super) struct Execution {
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
     own: Weak<Self>,
-    handles: Mutex<Option<DriverHandles>>,
+    pub(super) handles: Mutex<Option<DriverHandles>>,
     sink: OnceLock<mpsc::Sender<Value>>,
     tracker: Mutex<EventTracker>,
     pages: Mutex<Option<Pages>>,
@@ -458,7 +458,14 @@ impl Execution {
         } else if isChild {
             base.withChild(WorkChild::resume(&history, &signals.cancelled)?)?
         } else {
-            base
+            // 分叉预览开关是非特权字段：只在本机主人（非账号接力、非配对设备）的顶层 Work 回合采信（subagentForkDesign F-D10）。
+            let forkPreview = req.is_some_and(|r| r.input.subagentForkPreview)
+                && resource.profile.isLocalHost()
+                && matches!(
+                    resource.profile.entry(),
+                    crate::profile::Entry::Work { child: false, .. }
+                );
+            base.withForkPreview(forkPreview)
         };
         let previous = history.work()?;
         let prior = previous.detail(
@@ -583,6 +590,7 @@ impl Execution {
                 host: Some(self.host.clone()),
                 source: ctx.source.clone(),
                 lease: ctx.lease.clone(),
+                seed: child.as_ref().map(|c| c.seed.clone()).unwrap_or_default(),
             },
             &signals.cancelled,
         )
@@ -632,9 +640,12 @@ impl Execution {
             req.is_some_and(|r| r.entry == Entry::Bot),
             tx.clone(),
         );
+        let forked = delegated.forked();
         host.route = Some(delegated);
+        // 分叉子会话含复制来的父对话，压缩时再提取记忆会重复入库（subagentForkDesign §4「记忆」）。
         host.extraction = resource
             .memory
+            .filter(|_| !forked)
             .map(|m| (self.host.memory.clone(), m, model.clone()));
         let public = if !attachments.attachments.is_empty() || !attachments.mentions.is_empty() {
             Some(

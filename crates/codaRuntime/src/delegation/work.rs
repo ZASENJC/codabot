@@ -52,6 +52,10 @@ impl WorkChild {
         })
     }
 
+    /// 以父会话快照为起点的分叉子会话（设计 subagentForkDesign F-D3）。
+    pub fn forked(&self) -> bool {
+        self.info["context"] == "fork"
+    }
     pub fn file(&self) -> &str {
         self.info["file"].as_str().expect("validated child file")
     }

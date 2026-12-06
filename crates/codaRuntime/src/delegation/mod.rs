@@ -1,12 +1,13 @@
 //! 已批准的子任务由同一个宿主驱动执行。持久文件、内存团队与远端任务分别持有自己的状态。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub mod background;
+mod fork;
 pub mod remote;
 pub mod team;
 mod tools;
 mod work;
 use crate::{
-    approval::ApprovedCall,
+    approval::{ApprovedCall, GuardSeed},
     history::{History, HistoryDirectory},
 };
 use anyhow::{Context, Result, ensure};
@@ -28,6 +29,10 @@ pub struct Delegation {
     host: Arc<dyn DelegationHost>,
     child: Option<WorkChild>,
     member: Option<MemberRoute>,
+    /// 分叉预览开关（只在本机主人的顶层 Work 回合为真）；子回合沿用以保持工具 Schema 与父回合一致。
+    forkPreview: bool,
+    /// 当前回合是分叉子回合：不上报、不再委派子代理或调用团队，也不做压缩记忆提取。
+    forked: bool,
 }
 pub struct ChildTurn {
     pub prompt: String,
@@ -35,6 +40,8 @@ pub struct ChildTurn {
     pub tools: Vec<String>,
     pub cancel: CancellationToken,
     pub routing: Delegation,
+    /// 子回合安全护栏初值：分叉子回合继承发起回合的污点与本机内容指纹。
+    pub seed: GuardSeed,
 }
 pub struct ChildReply {
     pub status: String,
@@ -48,6 +55,10 @@ pub trait DelegationHost: Send + Sync {
     /// 返回当前可信的已启用团队。None 表示交给受信远端传输按名称查找。
     async fn team(&self, name: &str, cancel: &CancellationToken) -> Result<Option<Team>>;
     async fn remote(&self, task: &Value, cancel: CancellationToken) -> Result<Value>;
+    /// 发起回合当前分支（含 pending）的原始 C3 行，供分叉子会话复制。
+    async fn branch(&self) -> Result<Vec<Value>> {
+        anyhow::bail!("当前入口不支持分叉子代理")
+    }
     async fn teamTools(
         &self,
         _team: &str,
@@ -101,11 +112,26 @@ impl Delegation {
             host,
             child: None,
             member: None,
+            forkPreview: false,
+            forked: false,
         }
+    }
+    pub fn withForkPreview(self, forkPreview: bool) -> Self {
+        Self {
+            forkPreview,
+            ..self
+        }
+    }
+    pub fn forked(&self) -> bool {
+        self.forked
     }
     pub fn withChild(self, child: WorkChild) -> Result<Self> {
         ensure!(self.file == child.file(), "子会话文件不匹配");
+        // 续开分叉子会话时恢复限制，并沿用分叉时的工具 Schema（含 context）以保持提示缓存前缀。
+        let forked = child.forked();
         Ok(Self {
+            forked,
+            forkPreview: self.forkPreview || forked,
             child: Some(child),
             ..self
         })
@@ -175,27 +201,61 @@ impl Delegation {
             json!({"result":{"name":name,"status":status,"result":reply.text},"usage":usage}),
         ))
     }
-    async fn workTask(&self, name: &str, task: &str, cancel: CancellationToken) -> Result<Value> {
-        let spec = json!({"name":name,"task":task,"modelId":self.model["modelId"],"providerId":self.model["providerId"],"thinkingLevel":self.model["thinkingLevel"]});
-        let (child, history) = WorkChild::create(&self.directory, &self.file, &spec, &cancel)?;
+    async fn workTask(
+        &self,
+        call: &ApprovedCall,
+        name: &str,
+        task: &str,
+        fork: bool,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        let mut spec = json!({"name":name,"task":task,"modelId":self.model["modelId"],"providerId":self.model["providerId"],"thinkingLevel":self.model["thinkingLevel"]});
+        // 分叉：先取发起回合的模型可见区间（不含发起消息），子会话建档后整批复制（F-D2、F-D11）。
+        let snapshot = if fork {
+            let branch = self.host.branch().await?;
+            let rows = fork::range(&branch, call.toolCallId())?.to_vec();
+            spec["context"] = json!("fork");
+            spec["forkedFrom"] =
+                json!({"file":self.file,"leafId":rows.last().map(|r| r["id"].clone())});
+            Some(rows)
+        } else {
+            None
+        };
+        let (child, mut history) = WorkChild::create(&self.directory, &self.file, &spec, &cancel)?;
         self.publishState(&child, "running", None).await?;
         let routing = Self {
             child: Some(child.clone()),
             file: child.file().into(),
+            forked: fork,
             ..self.clone()
         };
-        let completed = self
-            .run(
+        let completed = async {
+            if let Some(rows) = &snapshot {
+                let copied = fork::copy(rows, history.leaf());
+                history.appendEntries(&copied)?;
+            }
+            self.run(
                 history,
                 ChildTurn {
-                    prompt: task.into(),
+                    prompt: if fork {
+                        fork::prompt(name, task)
+                    } else {
+                        task.into()
+                    },
                     name: name.into(),
                     tools: self.tools.clone(),
                     cancel: child.cancel.clone(),
                     routing,
+                    seed: if fork {
+                        call.guardSeed()
+                    } else {
+                        GuardSeed::default()
+                    },
                 },
             )
-            .await;
+            .await
+        }
+        .await;
         let result = match completed {
             Ok((_, r)) => r,
             Err(err) => failure(name, &err, &cancel),

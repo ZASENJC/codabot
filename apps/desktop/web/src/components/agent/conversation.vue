@@ -98,6 +98,16 @@ const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
+// 分叉子代理（subAgent 的 context: "fork"）实机验收前默认关闭；本机预览：开发者工具执行
+// localStorage.setItem("codaSubagentForkPreview", "1") 后发下一条消息即生效。宿主只在本机主人的顶层 Work 回合采信。验收通过后删除本开关。
+function readSubagentForkPreview() {
+  try {
+    return globalThis.localStorage?.getItem("codaSubagentForkPreview") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
 }
@@ -578,7 +588,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
-        ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory }),
+        ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory, subagentForkPreview: readSubagentForkPreview() || undefined }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,

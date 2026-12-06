@@ -1,6 +1,6 @@
 # 分叉子代理（Subagent Fork）立项设计
 
-> 状态（2026-12-07）：**立项设计（规划中 · 已按两轮评审修订，待拍板项已收口）**。本立项分支只含设计文档与索引条目，尚未进入源码实现、构建验证或实机验收；两轮对照源码的评审处理记录见 §8，维护者拍板结论见 §7 并已落进对应决策。§1.1 行号以 `origin/dev`（2026-12-07）为准。
+> 状态（2026-12-07）：**F1 已在立项分支实现（预览开关内 · 待构建复核与实机验收）**，F2、F3 未开始。两轮对照源码的评审处理记录见 §8，维护者拍板结论见 §7 并已落进对应决策，F1 实现落点与已知限制见 §5.1。§1.1 行号以 `origin/dev`（2026-12-07）为准，实现后部分行号已偏移。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C3 会话契约与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，对话回合与权限审查服从 [`docs/botMode.md`](./botMode.md)，上下文压缩服从 [`docs/memoryAndContext.md`](./memoryAndContext.md)。与立项分支 `plan/sessionGoal` 的 `docs/sessionGoalDesign.md`（持久化会话目标，规划中，尚未进入 `dev`）共用「以初始污点创建 `TurnApproval`」的入口，落地顺序见 §5、§6。
 
 ---
@@ -65,16 +65,16 @@
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
 | `F-D1` | 工具形态 | 不新增工具名。`subAgent` 每个任务项新增可选字段 `context: "fresh" \| "fork"`（缺省 `fresh`）；`fork` 与 `team`、`taskId`、`contextId` 互斥，整批校验时拒绝混用 |
-| `F-D2` | 快照来源与范围 | 经内核持有的运行中历史（`NativeHistory::view()`，需把只读历史句柄传入 `Delegation`）取父会话当前分支，不读落盘文件；按发起调用的 `toolCallId` 定位发起本次 `subAgent` 的 assistant 消息，快照截至它的父节点（不含该消息，避免未配对的 `tool_use`）。起点：有 `compaction` 时取最近一次 `compaction` 的 `firstKeptEntryId`（与 `driver/projection.rs` 的投影一致），没有时取分支首行 |
-| `F-D3` | 子会话格式 | 仍用 `createWork` 新建独立 `.jsonl`（`parentSession` 不变）；`codaSubAgentInfo.data` 增加 `context:"fork"` 与 `forkedFrom:{file,leafId}`。快照行在头部之后按原顺序经 `appendHost` 写入：`id`、`parentId`、`timestamp` 由历史重新分配，逐行追加自然串成单链（区间首行挂在头部末行下，被剔除的行直接跳过、不断链），边写边记旧→新 `id` 映射表；哪些行剔除、哪些引用改写见 `F-D11`。分叉指令不另写 `user` 行，经 `ChildTurn.prompt` 作为子回合首条 `user` 消息（含任务名、任务正文与「完成后直接给出结论」的固定说明） |
+| `F-D2` | 快照来源与范围 | 经内核持有的运行中历史取父会话当前分支的原始 C3 行（`DelegationHost::branch()` → 发起回合 `DriverHistory::branch()` → `NativeTurn::branch()`，含 pending），不读落盘文件、不经页面投影；按发起调用的 `toolCallId` 定位发起本次 `subAgent` 的 assistant 消息，快照截至它的父节点（不含该消息，避免未配对的 `tool_use`）。起点：有 `compaction` 时取最近一次 `compaction` 的 `firstKeptEntryId`（与 `driver/projection.rs` 的投影一致），没有时取分支首行 |
+| `F-D3` | 子会话格式 | 仍用 `createWork` 新建独立 `.jsonl`（`parentSession` 不变）；`codaSubAgentInfo.data` 增加 `context:"fork"` 与 `forkedFrom:{file,leafId}`。快照行在头部之后按原顺序整批写入（`History::appendEntries`）：`id`、`parentId`、`timestamp` 由历史重新分配，逐行追加自然串成单链（区间首行挂在头部末行下，被剔除的行直接跳过、不断链），边写边记旧→新 `id` 映射表；哪些行剔除、哪些引用改写见 `F-D11`。分叉指令不另写 `user` 行，经 `ChildTurn.prompt` 作为子回合首条 `user` 消息（含任务名、任务正文与「完成后直接给出结论」的固定说明） |
 | `F-D4` | 模型与工具 | 模型与思考级别沿用现状（`subTaskProps` 本就无覆盖字段，`workTask` 固定用父模型），不新增参数。子回合工具目录仍按子 Profile 计算，不为对齐父回合放开任何工具；父回合展开了 `harnessRemote` 等对子回合关闭的工具时，工具列表必然不同，此时不承诺缓存命中 |
 | `F-D5` | `report` 与结果 | 分叉子回合不追加 `report` 描述符；结论以子回合最终文本经现有 `run` → `reply.text` 路径交回父代理，结果结构与 `fresh` 相同 |
-| `F-D6` | 深度限制（已拍板：禁嵌套委派） | `context:"fork"` 只接受顶层 Work 回合发起，任何子回合（含 `fresh` 子回合）里一律拒绝；分叉子回合内 `subAgent` 一律拒绝（`fresh` 与 `fork` 都不行），`fresh` 子回合内的 `fresh` 嵌套沿用现状。为保持工具列表一致，`subAgent` 描述符在分叉子回合保留、执行时拒绝；`subAgent` 说明同步改为「fresh 子代理可继续委派，fork 子代理不能再委派任何子代理」，避免模型看到的说明与行为矛盾 |
+| `F-D6` | 深度限制（已拍板：禁嵌套委派） | `context:"fork"` 只接受顶层 Work 回合发起，任何子回合（含 `fresh` 子回合）里一律拒绝；分叉子回合内 `subAgent` 与 `runTeam` 一律拒绝（`fresh` 与 `fork` 都不行，团队同样算委派），`fresh` 子回合内的 `fresh` 嵌套沿用现状。为保持工具列表一致，`subAgent` 描述符在分叉子回合保留、执行时拒绝；`subAgent` 说明同步改为「fresh 子代理可继续委派，fork 子代理不能上报、委派或调用团队」，避免模型看到的说明与行为矛盾 |
 | `F-D7` | 缓存键（已拍板：网关新增缓存头，就绪前只做离线） | F2 再做。分叉子回合的会话存储、审计与用量仍归子会话 `id`；只在 `crates/codaKernel` 传输层按会话做缓存键映射。离线 Responses：分叉子会话的请求以父会话 `id` 作 `prompt_cache_key`，`x-session-id` 保持子会话 `id`。在线网关：`x-coda-session-id` 保持子会话 `id`，由网关新增只作缓存路由的请求头承载父会话 `id`（头名随网关契约确定）；网关就绪前在线路径不做缓存共享。不改内核 `ModelRequest`，不动 `driver/operation.rs` 中用于内核会话中止与压缩的会话 ID |
 | `F-D8` | 权限与污点 | 每个分叉子回合仍创建独立 `TurnApproval`，`ownerWords` 仍为空，不继承「本轮都允许」与一次性许可。`executeTasks` 从发起调用的 `ApprovedCall` 导出父回合当前的 `tainted` 与本机内容指纹，经 `CatalogInput` → `ApprovalOptions` 注入子回合 `State` 初值；只继承发起分叉的当前回合状态，历史回合读过的远端内容进入快照后不带污点，与父会话后续回合的现状一致。F1 先于 `sessionGoal` G1 落地，由 F1 提供统一的初始污点与指纹入口，G1 复用（§6） |
 | `F-D9` | 并发与取消 | 沿用现有 `join_all` 与 `cancel.child_token()`；同批多个分叉各自复制同一快照，互不共享写入；父回合停止时全部分叉随之取消 |
 | `F-D10` | 预览开关（已拍板：`localStorage` 开关） | 未完成实机验收前由前端本机开关 `localStorage.codaSubagentForkPreview === "1"` 控制，经顶层 Work 回合的 `TurnInput` 非特权布尔字段告知宿主，构造 `Delegation` 时带入；不进 `settings.json`。开关打开时 `subAgent` 参数 Schema 才出现 `context`；`executeTasks` 另行独立校验开关与入口，开关关闭、非主人回合、受限设备或子回合一律拒绝 `context:"fork"`，不只靠 Schema 隐藏。开关翻转会改变工具 Schema，从而打断当次会话的提示缓存，可接受；F3 验收后整段删除 |
-| `F-D11` | 复制过滤与引用改写 | 全部在宿主侧复制逻辑中完成，保证子会话逐行通过 `Session::push` 校验。**剔除**：`usage`（避免重复计费）；末次 `compaction` 之前的 `compaction` 行（其 `firstKeptEntryId` 可能指向区间之前，投影本就不选）；会话级行 `session_info`、`model_change`、`thinking_level_change`、`codaReasoning`（以子会话头部为准，避免「末条生效」覆盖子会话名称、模型与思考级别）；`codaSubAgent`（父会话已有子代理的状态，避免混入子会话的子 Agent 列表）；`codaRequestReceipt`（父会话请求收据，避免子会话请求去重错位）。**改写或剔除**：末次 `compaction.firstKeptEntryId` 改写为区间首个写入行的新 `id`；`context_edit` / `label` 的 `targetId` 在映射表中则改写，否则整行剔除；`branch_summary.fromId` 在映射表中则改写，否则改为 `"root"`；`codaUserMessage`、`codaAttachments`、`codaRelay`、`codaDirectTalk` 的 `data.messageId` 与 `codaStatusReply(Source)` 的 `data.sourceMessageId` 在映射表中则改写，否则整行剔除。被剔除的行要么不在模型投影内，要么只作用于区间之前的条目，子会话的模型可见内容与父会话一致 |
+| `F-D11` | 复制过滤与引用改写 | 全部在宿主侧复制逻辑中完成，保证子会话逐行通过 `Session::push` 校验。**剔除**：`usage`（避免重复计费）；末次 `compaction` 之前的 `compaction` 行（其 `firstKeptEntryId` 可能指向区间之前，投影本就不选）；会话级行 `session_info`、`model_change`、`thinking_level_change`、`codaReasoning`（以子会话头部为准，避免「末条生效」覆盖子会话名称、模型与思考级别）；`codaSubAgent`（父会话已有子代理的状态，避免混入子会话的子 Agent 列表）；`codaRequestReceipt`（父会话请求收据，避免子会话请求去重错位）；`codaArchive`（父会话归档状态）与 `codaTiming`（父会话计时，避免并入子会话速度统计）。**改写或剔除**：末次 `compaction.firstKeptEntryId` 改写为区间首个写入行的新 `id`；`context_edit` / `label` 的 `targetId` 在映射表中则改写，否则整行剔除；`branch_summary.fromId` 在映射表中则改写，否则改为 `"root"`；`codaUserMessage`、`codaAttachments`、`codaRelay`、`codaDirectTalk` 的 `data.messageId` 与 `codaStatusReplySource` 的 `data.sourceMessageId` 在映射表中则改写（`codaStatusReply` 不含消息引用，原样复制），否则整行剔除。被剔除的行要么不在模型投影内，要么只作用于区间之前的条目，子会话的模型可见内容与父会话一致 |
 | `F-D12` | 审查登记与暴露面（已拍板） | `subAgent` 在 `reviewToolCall()` 登记为「消耗算力」（并入 `costTools` 同类处理）：每次询问与自动模式下需主人授权（与现状兜底行为一致），完全访问模式放行，回合污点时仍逐次确认；授权卡写明 `context:"fork"` 会把当前对话上下文整段交给子代理。暴露面按 AGENTS.md「工具化与 MCP」统一条文（§4「对外 MCP」）登记为会话内控制与编排原语，只在 Coda 对话与内置 Agent 回合内开放（`subAgent` 现状只在 Work 入口），不经对外 MCP 暴露 |
 
 ---
@@ -97,11 +97,11 @@ sequenceDiagram
   D-->>P: tasks 结果（与 fresh 同结构）
 ```
 
-快照建档步骤（`forkTask` 内，任一步失败则该任务返回 `error`）：
+快照建档步骤（`workTask` 的分叉分支内，任一步失败则该任务返回 `error`）：
 
 1. 取 `[firstKeptEntryId .. 发起消息的父节点]`（无 `compaction` 时从分支首行起）。
 2. `createWork` 写头部（含 `context:"fork"`、`forkedFrom`）。
-3. 逐行判定：命中 `F-D11` 剔除规则的跳过；其余先按映射表改写 `firstKeptEntryId`、`targetId`、`fromId`、`data.messageId`、`data.sourceMessageId`，目标缺失时按 `F-D11` 剔除或改为 `"root"`，再 `appendHost` 并把旧→新 `id` 记入映射表。
+3. 逐行判定：命中 `F-D11` 剔除规则的跳过；其余先按映射表改写 `firstKeptEntryId`、`targetId`、`fromId`、`data.messageId`、`data.sourceMessageId`，目标缺失时按 `F-D11` 剔除或改为 `"root"`，分配新 `id` 并记入映射表；全部改写完后经 `History::appendEntries` 整体校验、一次落盘。
 4. 写满 128 MiB 返回 `EFBIG` 时整个任务失败，不截断。
 
 落点：
@@ -109,11 +109,11 @@ sequenceDiagram
 | 层 | 文件 | 改动 |
 | --- | --- | --- |
 | 参数与校验 | `crates/codaRuntime/src/delegation/tools.rs` | `subTaskProps` 按预览开关增加 `context`；`executeTasks` 校验互斥、入口与深度（分叉子回合拒绝一切 `subAgent`）、开关；`subAgent` 说明改为「fork 子代理不能再委派」 |
-| 快照与建档 | `crates/codaRuntime/src/delegation/{mod,work}.rs`、`history/storage.rs` | `workTask` 分出 `forkTask`；`Delegation` 带入只读历史句柄与开关；`WorkChild::create` 接受快照行并按 `F-D11` 过滤与改写；`createWork` 写入 `context`/`forkedFrom` |
+| 快照与建档 | `crates/codaRuntime/src/delegation/{mod,work,fork}.rs`、`history/{mod,native}.rs`、`driver/history.rs`、`desktop/children.rs` | `workTask` 按 `context` 分支；`DelegationHost::branch()` 读发起回合原始分支；`fork.rs` 截取区间并按 `F-D11` 过滤与改写；`History::appendEntries` 整批校验后一次落盘；`codaSubAgentInfo` 写入 `context`/`forkedFrom` |
 | 回合装配 | `crates/codaRuntime/src/desktop/{execution,children,catalog}.rs` | 分叉子回合不追加 `report`、`CatalogInput` 带入初始污点与指纹、不装配 `OutputHost.extraction`（§4「记忆」） |
 | 审查 | `crates/codaRuntime/src/approval/mod.rs`、`packages/bot/src/index.ts` | `ApprovalOptions` 支持初始污点与指纹；`subAgent` 登记为「消耗算力」，授权卡标明 `fork`（`F-D12`） |
 | 传输（F2） | `crates/codaKernel/src/transport.rs` | 按会话的缓存键映射（`F-D7`），先只做离线 Responses |
-| 前端 | `apps/desktop/web/src/components/agent/menu.vue`、Work 回合输入 | 子 Agent 列表标注「分叉」并展示 `forkedFrom` 来源；读取预览开关并写入 `TurnInput` |
+| 前端 | `apps/desktop/web/src/components/agent/menu.vue`、Work 回合输入 | 子 Agent 列表标注「分叉」（`forkedFrom` 只落在会话数据中，F1 不单独展示）；读取预览开关并写入 `TurnInput` |
 | 文档 | `crates/codaRuntime/readme.md`、`docs/botMode.md`、`AGENTS.md` | 同步 `subAgent` 两种模式说明；`AGENTS.md` 按 §4「对外 MCP」的统一条文核对或补入 |
 
 ---
@@ -141,6 +141,25 @@ sequenceDiagram
 | **F1：分叉核心（预览开关内）** | `context:"fork"` 参数与校验、经内核视图取快照、`F-D11` 复制过滤与引用改写、跳过 `report`、入口与深度限制（分叉子回合禁一切委派）、污点与指纹继承（提供统一初始污点入口）、跳过记忆提取、`subAgent` 登记「消耗算力」、`localStorage` 预览开关、前端「分叉」标注、`AGENTS.md` 统一条文核对或补入 | 分叉子代理能直接引用父会话已读内容而无需在 `task` 里转述；含多次 `compaction`、且保留区间内有 `context_edit` / `label` 指向区间之前条目、有 `branch_summary.fromId` 指向区间之前的父会话，分叉后子会话可正常打开与续跑，不报 `unknown entry reference`；子会话页面中复制来的用户消息附件、接力来源与私聊对象显示正确，无父会话请求收据与子代理状态，会话名与模型为子会话自身；同批两个分叉并行互不干扰；父回合停止时分叉全部取消；父回合污点后分叉子回合的高风险操作逐次确认；子回合内发起 `fork` 被拒、分叉子回合内发起任何 `subAgent` 被拒；自动模式下 `subAgent` 弹授权卡且卡面标明 `fork` |
 | **F2：缓存共享** | 传输层缓存键映射：先只做离线 Responses（`prompt_cache_key` 用父会话 `id`）；在线网关新增缓存头就绪后再接在线路径；先实测父回合无 `harnessRemote` 时子回合工具列表与顺序是否与父回合一致，不一致则调整子回合目录排序（不增删工具） | 离线 Responses 下分叉子回合首个请求出现缓存命中；在线路径接入后同样命中；计费与会话审计仍按子会话归属（`x-coda-session-id`、`x-session-id` 均为子会话 `id`） |
 | **F3：验收与去开关** | Windows / macOS 实机验收，删除预览开关，同步文档 | 维护者在自有环境验证通过 |
+
+### 5.1 F1 实现落点与已知限制
+
+| 项 | 落点 |
+| --- | --- |
+| 参数、校验与说明 | `delegation/tools.rs`：开关打开时 `subTaskProps` 增加 `context` 并改写 `task` 说明、`subAgent` 说明补「fork 子代理不能上报、委派或调用团队」；`executeTasks` 先拒绝分叉子回合内的一切委派，再校验 `context` 取值、开关、顶层入口与互斥字段 |
+| 快照读取 | `DelegationHost::branch()`（缺省拒绝）由 `desktop/children.rs` 实现：取发起回合 `Execution` 的 `DriverHandles.history`，在阻塞线程调用 `DriverHistory::branch()`，由历史线程执行 `NativeTurn::branch()`（内核快照合并 pending 后取当前分支原始 C3 行） |
+| 区间、过滤与改写 | `delegation/fork.rs`：`range` 按 `toolCallId` 定位发起消息并按 `firstKeptEntryId` 定起点；`copy` 按 `F-D11` 剔除与改写并重新分配 `id` / `parentId` / `timestamp`；`prompt` 生成分叉指令 |
+| 建档 | `delegation/mod.rs` `workTask`：`codaSubAgentInfo` 增加 `context:"fork"`、`forkedFrom:{file,leafId}`；先发布 `running` 状态再整批写快照，写入失败时该任务以 `error` 结束；`history/mod.rs` `History::appendEntries` 拼接后整体校验、一次落盘 |
+| 回合装配 | `Delegation` 增加 `forkPreview`、`forked`（续开已有分叉子会话时由 `WorkChild::forked()` 恢复限制并沿用含 `context` 的 Schema）；分叉子回合不追加 `report`；`desktop/execution.rs` 只在本机主人（`Profile::isLocalHost()`，排除账号接力与配对设备）的顶层 Work 回合采信开关，分叉子回合不装配 `OutputHost.extraction` |
+| 污点继承 | `approval/mod.rs` 新增不透明的 `GuardSeed`（污点 + 本机内容指纹），`ApprovedCall::guardSeed()` 导出，经 `ChildTurn.seed` → `CatalogInput.seed` → `ApprovalOptions.seed` 注入子回合 `State`；其他回合传缺省值。`sessionGoal` G1 可复用同一入口 |
+| 审查 | `packages/bot/src/index.ts`：`subAgent` 在每次询问与自动模式下按「消耗算力」请主人授权，分叉任务的理由写明会把当前对话上下文整段交给子代理 |
+| 前端 | `agent/conversation.vue` 读 `localStorage.codaSubagentForkPreview` 写入 Work 回合的 `subagentForkPreview`；`agent/menu.vue` 子 Agent 列表给分叉子代理标「分叉」；`@coda/contracts` 的 `AgentSubAgent` 增加 `context`、`forkedFrom` |
+
+已知限制：
+
+- 本回合运行中由输出宿主写入的 pending 行（本回合用户消息的 `codaUserMessage`、`codaRequestReceipt` 等）在合并视图里挂在内核末叶之后，不在复制区间内；子会话页面里本回合那条用户消息不显示附件与提及等页面信息，模型可见内容不受影响。
+- 快照行的 `timestamp` 统一改为复制时刻。
+- 子会话建档后才写快照，写入失败时会留下一个状态为 `error` 的空子会话，与 `fresh` 子会话中途失败的表现一致。
 
 **跨立项落地顺序**：F1 属第二批，须先于 `sessionGoal` 的 G1 合入（两者共用 `TurnApproval` 初始污点入口），且与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 串行；第一批（`memorySidecarExtractor` 的 M4a、`remoteDesktop` 的 RD1a）与本立项互不冲突，可先行；F2、F3 不受批次约束，但不早于 F1。
 

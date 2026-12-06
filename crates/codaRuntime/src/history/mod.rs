@@ -247,6 +247,24 @@ impl History {
         legacy::convertPiEntry(&body)
     }
 
+    /// 整批追加调用方已分配好 `id` / `parentId` 的 C3 原始行（分叉子会话复制父分支用）：
+    /// 与磁盘原档拼接后按 C3 与引用规则整体校验，通过才一次落盘，叶子移到最后一行；任一行无效则整批不写。
+    pub fn appendEntries(&mut self, rows: &[Value]) -> Result<()> {
+        self.writable()?;
+        if self.resend.is_some() {
+            return Err(KernelError("SESSION_BUSY"));
+        }
+        let mut bytes = self.bytes.clone();
+        for row in rows {
+            if !SessionFile::isEntry(row) {
+                return Err(KernelError("INVALID_ENTRY"));
+            }
+            bytes.extend_from_slice(row.to_string().as_bytes());
+            bytes.push(b'\n');
+        }
+        self.commit(bytes, Selection::Last)
+    }
+
     /// 追加宿主格式的行主体。节点 ID、parent 和 timestamp 由持锁的历史分配。
     pub fn appendHost(&mut self, body: Value) -> Result<String> {
         let row = self.hostEntry(body, self.leaf())?;

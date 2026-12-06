@@ -80,7 +80,7 @@ const labelChars: usize = 60;
 const maxHitLabels: usize = 5;
 
 /// 本机内容指纹表：哈希到来源标签序号。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Fingerprints {
     prints: HashMap<u64, u16>,
     labels: Vec<String>,

@@ -33,6 +33,9 @@ export type AgentSubAgent = {
   providerId?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  /** 分叉子代理以父会话快照为起点；缺省为全新子代理。 */
+  context?: "fresh" | "fork";
+  forkedFrom?: { file: string; leafId: string | null };
 };
 
 export type AgentEvent =

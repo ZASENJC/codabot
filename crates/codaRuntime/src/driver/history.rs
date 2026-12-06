@@ -6,6 +6,7 @@ use uuid::Uuid;
 enum Command {
     Abandon,
     View(Sender<Result<(WorkHistory, Option<String>)>>),
+    Branch(Sender<Result<Vec<Value>>>),
     Append(Option<Uuid>, Value, Sender<Result<String>>),
     Close(Sender<Result<History>>),
 }
@@ -67,6 +68,9 @@ impl DriverHistory {
                         Command::View(reply) => {
                             let _ = reply.send(native.view().map_err(Into::into));
                         }
+                        Command::Branch(reply) => {
+                            let _ = reply.send(native.branch().map_err(Into::into));
+                        }
                         Command::Append(id, body, reply) => {
                             let result = match id {
                                 Some(id) => (|| {
@@ -111,6 +115,10 @@ impl DriverHistory {
     }
     pub fn view(&self) -> Result<(WorkHistory, Option<String>)> {
         self.call(Command::View)
+    }
+    /// 当前分支（含 pending）的原始 C3 行，按时间顺序；供分叉子会话复制。
+    pub fn branch(&self) -> Result<Vec<Value>> {
+        self.call(Command::Branch)
     }
     pub fn append(&self, body: Value) -> Result<String> {
         self.call(|reply| Command::Append(None, body, reply))

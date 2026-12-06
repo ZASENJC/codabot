@@ -100,6 +100,16 @@ impl DelegationHost for Children {
         })
         .await?
     }
+    async fn branch(&self) -> Result<Vec<Value>> {
+        let history = self
+            .exec
+            .handles
+            .lock()
+            .as_ref()
+            .map(|h| h.history.clone())
+            .context("父回合尚未就绪")?;
+        tokio::task::spawn_blocking(move || history.branch()).await?
+    }
     async fn remote(&self, task: &Value, cancel: CancellationToken) -> Result<Value> {
         let name = task["team"].as_str().context("缺少远端团队名称")?;
         let prompt = task["task"].as_str().context("缺少远端团队任务")?;

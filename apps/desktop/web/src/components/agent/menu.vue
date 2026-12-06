@@ -37,7 +37,10 @@
                 @click="selectSubAgent(item.file)">
                 <span class="statusDot" :data-status="item.status" role="img" :aria-label="subAgentStatusLabels[item.status] ?? '状态待确认'" :title="subAgentStatusLabels[item.status] ?? '状态待确认'" />
                 <span class="subAgentInfo">
-                  <span class="subAgentName" :title="item.name">{{ item.name }}</span>
+                  <span class="subAgentTitle">
+                    <span class="subAgentName" :title="item.name">{{ item.name }}</span>
+                    <span v-if="item.context === 'fork'" class="subAgentFork" title="以当前对话的副本为起点">分叉</span>
+                  </span>
                   <span v-if="item.result || item.task" class="subAgentSummary">{{ item.result || item.task }}</span>
                 </span>
                 <icon-check v-if="item.file === sessionFile" class="selectedIcon" :size="15" aria-hidden="true" />
@@ -406,12 +409,26 @@ async function renameHistory(item: AgentHistory) {
           flex-direction: column;
           gap: 4px;
 
-          .subAgentName {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            font-size: 13px;
-            line-height: 20px;
+          .subAgentTitle {
+            display: flex;
+            min-width: 0;
+            align-items: center;
+            gap: 6px;
+
+            .subAgentName {
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+              font-size: 13px;
+              line-height: 20px;
+            }
+
+            .subAgentFork {
+              flex-shrink: 0;
+              color: var(--uiTextSecondary);
+              font-size: 12px;
+              line-height: 18px;
+            }
           }
 
           .subAgentSummary {

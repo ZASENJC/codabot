@@ -159,6 +159,17 @@ impl NativeTurn<'_> {
         Ok((WorkHistory::fromCoda(&tree)?, leaf))
     }
 
+    /// 运行中带 pending 的当前分支原始 C3 行（不经页面投影），按时间顺序。
+    pub fn branch(&self) -> Result<Vec<Value>> {
+        let (leaf, bytes) = self.kernel.historySnapshot(&self.doc.id)?;
+        let (tree, leaf) = self.merged(&bytes, leaf.as_deref())?;
+        tree.branch(leaf.as_deref())
+            .map_err(|_| invalid)?
+            .into_iter()
+            .map(|line| serde_json::from_str(line).map_err(|_| invalid))
+            .collect()
+    }
+
     pub fn finish(mut self) -> Result<()> {
         let (leaf, native) = self.kernel.closeHistory(&self.doc.id)?;
         let revision = sha(&native);

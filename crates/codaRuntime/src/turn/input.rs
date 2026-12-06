@@ -23,6 +23,9 @@ pub struct TurnInput {
     #[serde(default)]
     pub stop: bool,
     pub directTo: Option<String>,
+    /// 分叉子代理本机预览开关（前端 `localStorage.codaSubagentForkPreview`）。非特权：宿主只在本机主人的顶层 Work 回合采信。
+    #[serde(default)]
+    pub subagentForkPreview: bool,
 }
 
 fn validFile(name: &str) -> bool {
@@ -41,7 +44,7 @@ impl TurnInput {
         // 与原端点的字段选择一致，Work 不能借用 Coda 的停止、追加或群传话语义。
         let allowed = match entry {
             Entry::Bot => &["clientRequestId", "append", "stop", "directTo"][..],
-            Entry::Work => &["directory", "canvas"][..],
+            Entry::Work => &["directory", "canvas", "subagentForkPreview"][..],
         };
         fields.retain(|name, _| {
             matches!(

@@ -195,6 +195,7 @@ impl Delegation {
                 tools,
                 cancel,
                 routing,
+                seed: Default::default(),
             },
         )
         .await

@@ -105,13 +105,23 @@ impl Delegation {
         }
         let teamsJson = serde_json::to_string(&self.teams).unwrap_or_else(|_| "[]".into());
         let teamName = json!({"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,95}$"});
-        let subTaskProps = json!({
+        let mut subTaskProps = json!({
             "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Task name"},
             "task": {"type": "string", "minLength": 1, "maxLength": 24000, "description": "Full task, needed context, relative paths, granted authorizations and expected deliverables; the main conversation history is not inherited"},
             "team": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,95}$", "description": "Installed team or remote A2A connection name; omit to create a temporary sub-agent"},
             "taskId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A task awaiting input"},
             "contextId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A conversation"}
         });
+        // 预览开关打开时才出现 context；分叉子回合沿用同一开关，工具 Schema 与父回合保持一致。
+        if self.forkPreview {
+            subTaskProps["task"]["description"] = json!("Full task, needed context, relative paths, granted authorizations and expected deliverables; with context fresh the main conversation history is not inherited, with context fork the sub-agent already sees this conversation and the task only needs the specific instruction");
+            subTaskProps["context"] = json!({"type": "string", "enum": ["fresh", "fork"], "description": "fresh (default): start a blank sub-agent. fork: start the sub-agent from a copy of this conversation so far; cannot be combined with team, taskId or contextId"});
+        }
+        let delegationNote = if self.forkPreview {
+            "Fresh sub-agents can delegate further; fork sub-agents cannot report, delegate or run teams."
+        } else {
+            ""
+        };
         let runTaskProps = json!({
             "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Task name; defaults to the team name"},
             "team": teamName,
@@ -143,9 +153,10 @@ impl Delegation {
                 "subAgent",
                 "子任务与团队",
                 &format!(
-                    "Run delegated independent tasks in parallel. Omit team to create a sub-agent that can continue the conversation and inherits the host tools, including asking questions, further delegation and report; set team to call an installed team or external A2A. Host tools: {}. Teams: {}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.",
+                    "Run delegated independent tasks in parallel. Omit team to create a sub-agent that can continue the conversation and inherits the host tools, including asking questions, further delegation and report; set team to call an installed team or external A2A. Host tools: {}. Teams: {}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.{}",
                     hostNames.join(", "),
-                    teamsJson
+                    teamsJson,
+                    if delegationNote.is_empty() { String::new() } else { format!(" {delegationNote}") }
                 ),
                 object(
                     json!({"tasks": {"type": "array", "minItems": 1, "items": object(subTaskProps, &["name", "task"])}}),
@@ -171,7 +182,7 @@ impl Delegation {
                 ],
             ),
         ];
-        if self.child.is_some() {
+        if self.child.is_some() && !self.forked {
             items.push(descriptor(
                 "report",
                 "上报父 Agent",
@@ -210,6 +221,7 @@ impl Delegation {
             &single
         };
         ensure!(!tasks.is_empty(), "任务列表为空");
+        ensure!(!self.forked, "分叉子代理不能再委派子代理或调用团队");
         let mut parent = self.clone();
         if name == "runTeam" {
             for key in ["modelId", "thinkingLevel"] {
@@ -236,6 +248,27 @@ impl Delegation {
                 }
                 if name == "subAgent" || task.get("name").is_some() {
                     field(task, "name", 80)?;
+                }
+                if let Some(context) = task.get("context") {
+                    ensure!(name == "subAgent", "仅 subAgent 接受 context");
+                    match context.as_str() {
+                        Some("fresh") => (),
+                        // 预览开关只由本机主人的顶层 Work 回合带入；子回合与团队成员一律拒绝（F-D6、F-D10）。
+                        Some("fork") => {
+                            ensure!(self.forkPreview, "分叉子代理未开启");
+                            ensure!(
+                                self.child.is_none() && self.member.is_none(),
+                                "只有顶层对话能发起分叉子代理"
+                            );
+                            ensure!(
+                                ["team", "taskId", "contextId"]
+                                    .iter()
+                                    .all(|k| task.get(*k).is_none()),
+                                "分叉任务不能指定团队或远端续开标识"
+                            );
+                        }
+                        _ => anyhow::bail!("无效字段 context"),
+                    }
                 }
                 for k in ["taskId", "contextId"] {
                     if task.get(k).is_some() {
@@ -304,7 +337,8 @@ impl Delegation {
                 );
                 return Ok(json!({"result":out,"usage":emptyUsage()}));
             }
-            self.workTask(name, prompt, cancel.clone()).await
+            self.workTask(call, name, prompt, task["context"] == "fork", cancel.clone())
+                .await
         }
         .await;
         match result {

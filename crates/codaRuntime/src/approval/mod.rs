@@ -185,6 +185,15 @@ pub struct ApprovalOptions {
     /// 已认证主人的本轮原话。仅主人 Coda 的 profile 启用意图复核。
     pub ownerWords: Vec<String>,
     pub profile: Profile,
+    /// 回合安全护栏初值：分叉子回合继承发起回合的污点与本机内容指纹，其余回合为空。
+    pub seed: GuardSeed,
+}
+
+/// 回合安全护栏状态的不透明副本（污点与本机内容指纹），只能从已审定的调用导出、在新建回合时注入。
+#[derive(Clone, Default)]
+pub struct GuardSeed {
+    tainted: bool,
+    local: guard::Fingerprints,
 }
 
 /// 每次回复（一个 run）创建一份：同意集合、模型选择与许可都只在本轮有效。
@@ -313,6 +322,8 @@ impl TurnApproval {
             end: CancellationToken::new(),
             state: Arc::new(Mutex::new(State {
                 words,
+                tainted: options.seed.tainted,
+                local: options.seed.local,
                 ..State::default()
             })),
         }
@@ -791,6 +802,14 @@ impl ApprovedCall {
     }
     pub fn sessionId(&self) -> &str {
         &self.target.sessionId
+    }
+    /// 导出发起回合当前的污点与本机内容指纹，供分叉子回合以同样的护栏状态开始。
+    pub fn guardSeed(&self) -> GuardSeed {
+        let state = self.state.lock();
+        GuardSeed {
+            tainted: state.tainted,
+            local: state.local.clone(),
+        }
     }
     pub fn runId(&self) -> &str {
         &self.target.runId

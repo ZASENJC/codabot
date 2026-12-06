@@ -1054,6 +1054,12 @@ const autoTools = new Set<string>([
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
+// subAgent 会启动子代理回合消耗算力；分叉任务（context: "fork"）还会把当前对话上下文整段复制给子代理，授权卡须写明。
+function reviewSubAgent(args: Record<string, unknown>): ToolReview {
+  const tasks = Array.isArray(args.tasks) ? args.tasks : [];
+  const fork = tasks.some((task) => task && typeof task === "object" && (task as Record<string, unknown>).context === "fork");
+  return { allow: false, reason: fork ? "会启动分叉子代理并把当前对话上下文整段交给它，消耗算力" : "会启动子代理执行委派任务，消耗算力" };
+}
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
 const autoModeTools = new Set<string>([
   "browser", "ffmpeg", "transcribeAudio", "openDocument", "writeDocument", "switchPanel",
@@ -1488,6 +1494,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   }
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
   if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
+  if (name === "subAgent") return reviewSubAgent(args);
   if (name === "transcribeAudio") return { allow: false, reason: "会调用音频转写引擎识别工作区音频" };
   if (name === "openDocument" || name === "switchPanel") return { allow: false, reason: "会切换或打开 Work 页面中的文档面板" };
   if (name === "writeDocument") return { allow: false, reason: "会修改 Work 页面中打开的文档" };
@@ -1555,6 +1562,7 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
   if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
+  if (name === "subAgent") return reviewSubAgent(args);
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
       ? { allow: true }
