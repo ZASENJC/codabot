@@ -22,7 +22,7 @@
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
 - [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体的模块划分、共享运行时、与 Work 模块的切换桥接及权限边界。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：内核、插件接入、Bot 工具调用审查时序与数据边界（桌面 Rust 与 Android 双端对照）。
-- [上下文压缩与记忆系统](./memoryAndContext.md)：三层上下文压缩、长期记忆分层与向量混合检索现状；高低熵分层、周期整理、遗忘机制（M1–M3 已落地）与旁路提取 `SidecarExtractor` 三脑分工（M4 规划中，已按评审修订、待维护者确认）见 [Coda Bot 分层记忆、周期整理与遗忘系统立项设计](./tieredMemoryDesign.md)。
+- [上下文压缩与记忆系统](./memoryAndContext.md)：三层上下文压缩、长期记忆分层与向量混合检索现状；高低熵分层、周期整理、遗忘机制（M1–M3 已落地）与旁路提取 `SidecarExtractor` 三脑分工（M4 规划中，已按两轮评审修订、待拍板项已拍板）见 [Coda Bot 分层记忆、周期整理与遗忘系统立项设计](./tieredMemoryDesign.md)。
 - [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)：严格工程清单、本地目录权威、Web 端 Coda Cloud 生成产物 24h 保存与跨端接力规则。
 - [双端模块边界](./moduleBoundaries.md)：共享业务核心与轻量在线版、客户端的组装边界及独立 Harness 模块现状。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的对象存储、任务幂等与会话边界。
