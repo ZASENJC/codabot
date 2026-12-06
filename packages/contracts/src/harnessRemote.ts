@@ -1096,6 +1096,8 @@ export interface HarnessSyncHistoryRequest {
 export interface HarnessSyncHistoryResult {
   commits: number;
   branch?: string;
+  /** 拉取后本机 git 已跟到远端提交（本机落后时）；本机有远端没有的提交时为 false，只取入不跟随。 */
+  followed: boolean;
   message: string;
 }
 

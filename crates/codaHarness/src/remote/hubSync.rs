@@ -149,7 +149,7 @@ impl RemoteHub {
         let hub = self.arcSelf()?;
         let _op = rt.op.lock().await;
         match request.direction {
-            SyncDirection::Pull => history::historyPull(&hub, &rt).await,
+            SyncDirection::Pull => history::pullAndFollow(&hub, &rt).await,
             SyncDirection::Push => history::historyPush(&hub, &rt).await,
         }
     }

@@ -1125,6 +1125,8 @@ pub struct SyncHistoryResult {
     pub commits: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// 拉取后本机 git 已跟到远端提交（本机落后时）；本机有远端没有的提交时为 `false`，只取入不跟随。推回时恒为 `false`。
+    pub followed: bool,
     pub message: String,
 }
 
