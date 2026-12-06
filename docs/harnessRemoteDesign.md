@@ -123,8 +123,8 @@ flowchart TB
 | **Harness 远端原生引擎** | `crates/codaHarness` | **原生 Rust** | SSH 连接池、主机指纹校验、tmux 探针与受管会话、`PtyHub`、TUI 适配器、工作树镜像引擎与 SFTP 客户端；仅依赖 `coda-core`、`coda-contracts` 与跨平台第三方 crate（`russh` 以 `default-features = false` + `ring` 及显式算法 feature 引入，另有 `russh-sftp`、`vt100`、`notify`、`rusqlite`、`ignore` 等）；`ring` 自带 C/汇编但已在根锁文件，不新增工具链；**不引入 OpenSSL / `aws-lc`**，实施验收要求 `cargo tree -i aws-lc-sys` 与 `cargo tree -i openssl-sys` 为空；**严禁反向依赖 `coda-runtime`** |
 | **宿主路由、工具装配与审查** | `crates/codaRuntime` | **原生 Rust** | 在 `harness` Cargo feature 门控下挂载 `/api/harness/remote/*` 路由（`routes/harnessRemote/`）与严格本机守卫、在 `routes/guard.rs` 清单登记、把 `harnessRemote` 工具注册进 `ToolCatalog`、执行 `reviewToolCall()` 与一次性 `ApprovedCall` 校验 |
 | **底层原语与凭据权威** | `crates/codaCore` | **原生 Rust** | `DataRoots::resolve`、`WriteQueue`、`Leases`（扩展跨 App 同步绑定锁，复用其现有 Windows 命名互斥与 Unix 文件锁）、系统钥匙串 `Vault`（复用 `chunkedSecretLimit = 16 KiB` 分片存储私钥与密码）与回环 `Gateway` |
-| **前端模块包** | `packages/harness`（`@coda/harness`） | **Vue 3 + TypeScript** | 侧边栏多 Tab `xterm.js` 终端、SFTP 文件栏、主机管理与同步引导弹窗、顶栏统一工作区切换；不导入 `apps/*` 或其他模块包，宿主交互只经 `HarnessHost` v4 |
-| **策略与跨语言契约** | `packages/bot`、`packages/contracts` | **纯逻辑 TypeScript** | `packages/bot` 登记 10 个工具的审查分级、折叠组 `"harnessRemote"`、借用 / 接管 / 开新会话授权卡、对话框代批强制授权、回合污点护栏与外传闸门；`@coda/contracts` 升级 `harnessHostVersion`（H1a-1 升至 3，引入 `checkBox` 后为 4）并同步 C4 `frontendApi.json` |
+| **前端模块包** | `packages/harness`（`@coda/harness`） | **Vue 3 + TypeScript** | 侧边栏多 Tab `xterm.js` 终端、SFTP 文件栏、主机管理与同步引导弹窗、顶栏统一工作区切换（工作区内融入三栏右栏 Tab，空态保留独立远程侧边栏）；不导入 `apps/*` 或其他模块包，宿主交互只经 `HarnessHost` v5 |
+| **策略与跨语言契约** | `packages/bot`、`packages/contracts` | **纯逻辑 TypeScript** | `packages/bot` 登记 10 个工具的审查分级、折叠组 `"harnessRemote"`、借用 / 接管 / 开新会话授权卡、对话框代批强制授权、回合污点护栏与外传闸门；`@coda/contracts` 升级 `harnessHostVersion`（H1a-1 升至 3，引入 `checkBox` 升至 4，融合三栏编程工作台升至 5）并同步 C4 `frontendApi.json` |
 
 ### 2.3 双安装形态与门控边界
 
@@ -132,7 +132,7 @@ flowchart TB
 
 | 维度 | 形态一：装入 Coda Bot 的 Harness 模块 | 形态二：独立 `Coda Harness` 桌面 App |
 | --- | --- | --- |
-| **构建链接与分发** | `coda-harness` 随宿主常驻链接；前端 `@coda/harness` 按需下载同版本 Ed25519 签名包（`kind: "harness"`，`harnessHostVersion = 4`） | 构建档仅链接共用核心 + `coda-harness`（不含 Work / Science 后端）；`@coda/harness` 随安装包内置 |
+| **构建链接与分发** | `coda-harness` 随宿主常驻链接；前端 `@coda/harness` 按需下载同版本 Ed25519 签名包（`kind: "harness"`，`harnessHostVersion = 5`） | 构建档仅链接共用核心 + `coda-harness`（不含 Work / Science 后端）；`@coda/harness` 随安装包内置 |
 | **模块关闭与删除行为** | 关闭界面或删除前端包前，先弹窗提示并优雅断开活跃 SSH 连接、暂停后台同步（受管 tmux 会话在远端继续运行；保留 `<data>/harness/`、钥匙串凭据与本地镜像文件夹）；Work / Science 独立 App 通过 `--no-default-features` 完全裁剪本能力 | 常驻启用，使用独立数据目录（`data-harness`）与独立钥匙串条目 |
 | **同机共存** | 两种形态数据目录不同、各存一套主机档案与同步绑定；同一本地目录的同步绑定由跨 App 绑定锁互斥，后绑定方返回 `409` 并提示占用方 | 同左 |
 | **Work 覆盖层嵌入（`embedded: true`）** | Work 工作区顶部切出的嵌入 Harness 覆盖层复用同一 `harnessPage.vue`，可唤出同一全局常驻 SSH 侧边栏 | 无 Work 覆盖层 |
@@ -509,7 +509,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
    - **开启同步**：落点（方式 A / B）、过滤模式、初始化方向与交付段（H2a 单向镜像 / H2b 双向）。
    - **借用 / 接管 / 开新会话授权卡**（在左侧对话中）、**待审 diff 卡**、**熔断提醒卡**、**冲突处理面板**、**远端助手确认**（H2b）。
 
-### 7.2 `HarnessHost` 契约演进（`harnessHostVersion`：`2 → 3 → 4`）
+### 7.2 `HarnessHost` 契约演进（`harnessHostVersion`：`2 → 3 → 4 → 5`）
 
 - 严守模块隔离红线：`packages/harness` 不导入 `apps/*`，不绕过宿主契约。
 - `@coda/contracts/desktop` 的 `harnessHostVersion` 由 `2` 升至 `3`（同步 `crates/codaHarness/src/lib.rs` 中 `harnessSpec.expectedHostVersion = 3` 与 `apps/desktop/web/src/lib/harness.ts`）。现有 `HarnessHost` 没有请求与流能力，v3 一次加入通用 `remote` 桥：
@@ -519,6 +519,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
   - `onFileDrop(handler)`：转发桌面外壳的系统拖放事件（本机路径与落点坐标）；
   - `startFileDrag(paths)`：对本机拖拽缓存中的文件发起系统原生拖拽。
 - v4 在 `components` 中加入设计规范 §15.2 的自有原语 `checkBox`（导入列表、持久化确认与同步设置等 Harness 内全部勾选框统一使用，不再用原生勾选框），同步 `harnessSpec.expectedHostVersion = 4`。
+- v5 融合三栏编程工作台（新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 与 `AgentHandle` 会话控制方法），同步 `harnessSpec.expectedHostVersion = 5`。
 
   H1b、H2 只新增路由，不再改契约版本。
 - 前端依赖：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`、`@xterm/addon-webgl`（不可用时回退默认渲染）；不引入 `addon-clipboard`（OSC 52 按 §4.5 自管）。仅桌面构建与按需模块包引入；线上 Web（`--mode web`）继续映射到 `harnessUnavailable.ts`。

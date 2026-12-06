@@ -59,6 +59,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
     "/api/usage",
+    "/api/harness/git",
     "/api/science/install",
     "/api/science/remove",
     "/api/science/projects/create",

@@ -8,20 +8,27 @@ import { agentScopeKey } from "@/components/agent/scope";
 import workspacePicker from "@/components/workspacePicker.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import checkBox from "@/components/ui/checkBox.vue";
+import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
+import { clientId } from "@/lib/projectLease";
+import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
-import { appMode } from "@/lib/appMode";
+import { narrowScreen } from "@/lib/viewport";
+import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { locale } from "@coda/i18n/vue";
 
 // Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
@@ -99,24 +106,34 @@ const remote: HarnessRemoteBridge = {
 function createHarnessHost(): HarnessHost {
   return {
     remote,
-    workspace: useWorkspaceStore(),
+    workspace: useHarnessWorkspaceStore(),
+    pendingDirectory: pendingHarnessDirectory,
+    useWorkspaceFiles,
+    isMediaFile,
+    leaseClientId: clientId,
     hostCapabilities,
     hasInsetTitlebar,
     isStandaloneApp,
+    narrowScreen,
     appMode,
     useMenuCommand,
     agentScopeKey,
     toast,
+    confirmDialog,
     exitHarness: () => router.push("/coda"),
     components: {
       agent,
       settings: settingsPanel,
       workspacePicker,
       actionButton,
+      dropdownMenu,
+      dropdownItem,
       modalDialog,
+      popoverPanel,
       selectBox,
       selectOption,
       checkBox,
+      textInput,
       memoryPanel,
       harnessMark,
     },

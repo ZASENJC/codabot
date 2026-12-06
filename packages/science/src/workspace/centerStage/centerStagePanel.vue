@@ -1534,6 +1534,7 @@ function sendQuickRoundtablePrompt(prompt: string): boolean {
 defineExpose({
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
+  createNewSession,
   quoteSelection,
   quickAskQuote,
   saveQuoteAsCard,

@@ -241,6 +241,8 @@ import {
 
 const {
   workspace: workspaceStore,
+  appMode,
+  useMenuCommand,
   generalSettings,
   hostCapabilities,
   requireLogin,
@@ -327,6 +329,15 @@ function openSetup(tab: SetupTab) {
   setupInitialTab.value = tab;
   setupVisible.value = true;
 }
+
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || route.path !== "/work") return;
+  if (activeTrack.value === "collab") {
+    openSetup("local");
+    return;
+  }
+  void createProject();
+});
 
 async function triggerQuickAiGuide() {
   if (aiGuideBusy.value) return;

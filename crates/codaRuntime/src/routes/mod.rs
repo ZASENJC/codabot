@@ -28,6 +28,8 @@ mod relay;
 mod shell;
 mod update;
 pub(crate) mod usage;
+#[cfg(feature = "harness")]
+mod harnessGit;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
 pub(crate) mod workbench;
 #[cfg(feature = "work")]
@@ -576,6 +578,9 @@ enum Route {
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
+    /// Coda Harness Git 状态、Diff 与分支切换路由（4 条）。
+    #[cfg(feature = "harness")]
+    HarnessGit(harnessGit::Op),
     /// Coda for Work 协作空间原生路由（52 条）。
     #[cfg(feature = "work")]
     WorkspaceCollab(workspaceCollab::Op),
@@ -686,6 +691,10 @@ impl Route {
                     if let Some(op) = workbench::Op::lookup(method, other) {
                         return Some(Self::Workbench(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessGit::Op::lookup(method, other) {
+                        return Some(Self::HarnessGit(op));
+                    }
                     #[cfg(feature = "work")]
                     if let Some(op) = workspaceCollab::Op::lookup(method, other) {
                         return Some(Self::WorkspaceCollab(op));
@@ -756,6 +765,10 @@ impl Route {
         if matches!(self, Self::Workbench(_)) {
             return false;
         }
+        #[cfg(feature = "harness")]
+        if matches!(self, Self::HarnessGit(_)) {
+            return false;
+        }
         #[cfg(feature = "science")]
         if matches!(self, Self::Science(_)) {
             return false;
@@ -800,6 +813,8 @@ impl Route {
             Self::Update(_) => true,
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
+            #[cfg(feature = "harness")]
+            Self::HarnessGit(op) => op.noStore(),
             #[cfg(feature = "work")]
             Self::WorkspaceCollab(op) => op.noStore(),
             #[cfg(feature = "science")]
@@ -970,6 +985,11 @@ impl ControlRoutes {
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(op) => self
+                .harnessGitRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             #[cfg(feature = "work")]
@@ -1158,6 +1178,23 @@ impl ControlRoutes {
             parts.uri.query(),
         )?;
         workbench::handle(op, &self.control, caller, parts).await
+    }
+
+    #[cfg(feature = "harness")]
+    async fn harnessGitRoute(
+        &self,
+        op: harnessGit::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        harnessGit::handle(op, &self.control, caller, parts, body).await
     }
 
     #[cfg(feature = "work")]
@@ -1408,6 +1445,8 @@ impl ControlRoutes {
             Route::Ffmpeg(_) => Err(unavailable()),
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(_) => Err(unavailable()),
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(_) => Err(unavailable()),
             #[cfg(feature = "science")]
             Route::Science(_) => Err(unavailable()),
             #[cfg(feature = "bot")]

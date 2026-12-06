@@ -7,7 +7,7 @@
 - 默认 feature 为 `default = ["bot", "work", "harness", "science"]`（供 Coda Bot 桌面全能力使用，保持全部路由与 `packages/contracts/frontendApi.json` 一致）。
 - `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）、Bot 定时调度挂载，以及内置个人伴侣与社交连接器（`fishPet`、`mailbox`、`qqOfficial`）和 `BackgroundPlugins` 后台协调器。
 - `work = ["dep:coda-work"]`：链接 `coda-work`，控制 `/api/workbench/*`、52 条 `/api/workspace/*`（`src/routes/workspaceCollab/`）、`/api/nodes/*`、`/api/ext/*`、`/api/agents/*`、`/a2a/*`、`/api/workspaces/projects/{list,save}` 及原生内置协作空间工具组 `"workspace"`（`src/builtinTools/workspace.rs`、`src/workspaceCollab/`）。
-- `harness = ["dep:coda-harness", "coda-core/harnessSsh"]`：链接 `coda-harness`，控制 `/api/harness/*`、`/api/harness/remote/*`（远程 VPS 主机、终端与事件流，`src/routes/harnessRemote/`）与 `coda_harness::validateCodingDirectory`，并启用 `coda-core` 的 Harness SSH 钥匙串作用域；Android 与移动端不启用该 feature，移动端宿主不创建、也不关闭远程中枢。
+- `harness = ["dep:coda-harness", "coda-core/harnessSsh"]`：链接 `coda-harness`，控制 `/api/harness/*`（含 4 条签名包管理路由、`routes/harnessGit.rs` 的 4 条 Git 状态/Diff/分支切换路由 `/api/harness/git/{status,diff,branches,checkout}`，以及 `routes/harnessRemote/` 的 54 条远程 VPS 主机、终端、文件栏、同步与事件流路由）与 `coda_harness::validateCodingDirectory`，并启用 `coda-core` 的 Harness SSH 钥匙串作用域；Android 与移动端不启用该 feature，移动端宿主不创建、也不关闭远程中枢。
 - `science = ["dep:coda-science"]`：链接 `coda-science`，控制 `/api/science/*`（含 4 条签名包管理路由与 50 条科研工作区业务路由，共 54 条前端登记路由；含 `routes/science/sessions.rs` 研讨会话归档与 `routes/science/manuscript.rs` 复用 `coda_science::manuscriptFormat` 与 `docExtract` 实现 36 种格式分层直编/兼容预览、`.coda/science/backups/` 首写备份、`upgradeDocx` 升级、`applyTrackChanges` 原生修订写回与 8 种导出）及 Coda for Science 三态门控（未启用时 `DesktopHost::science()` 固定返回 `ScienceState::Missing`）。
 
 ## 模块分区

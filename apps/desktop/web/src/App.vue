@@ -79,6 +79,7 @@ import { hasAvailableModules, workRoute } from "@/lib/appMode";
 import { canAutoUpdateLeave, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
+import { dispatchMenuCommand } from "@/lib/menuCommand";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -252,7 +253,21 @@ function preventGestureZoom(event: Event) {
   event.preventDefault();
 }
 function preventPageZoomShortcut(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) event.preventDefault();
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) {
+    event.preventDefault();
+    return;
+  }
+  // 非 macOS 桌面端没有原生菜单拦截 CmdOrCtrl+N / CmdOrCtrl+,，统一经菜单命令总线交给当前前台页面处理。
+  if (isDesktop && !isMacWindow && !event.defaultPrevented && !event.isComposing && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    const key = event.key.toLowerCase();
+    if (key === "n") {
+      event.preventDefault();
+      dispatchMenuCommand("new");
+    } else if (key === ",") {
+      event.preventDefault();
+      dispatchMenuCommand("settings");
+    }
+  }
 }
 // 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。
 window.addEventListener("wheel", preventPageZoom, { capture: true, passive: false });

@@ -1,31 +1,36 @@
 # Coda Harness（`@coda/harness`）
 
-`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供基于 `codacli` 内核的独立编程 Agent 界面（`/harness`）及嵌入 Coda for Work 工作区顶栏切换的 Harness 覆盖层。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost` 取用。内置 Agent 的后端回合能力（`/api/agent/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。
+`@coda/harness` 是产品系列中 **Coda Harness** 的前端模块包，提供基于 `codacli` 内核的三栏式独立编程 Agent 工作台（`/harness`）及嵌入 Coda for Work 工作区顶栏切换的 Harness 覆盖层。本包不导入任何 `apps/*` 或 `@coda/workbench` 源码；共享能力统一经宿主在加载前注入的 `HarnessHost`（`harnessHostVersion = 5`）取用。内置 Agent 的后端回合能力（`/api/agent/*`）、Git 状态/Diff/分支切换路由（`/api/harness/git/{status,diff,branches,checkout}`）与远程 VPS 路由（`/api/harness/remote/*`）常驻客户端 Rust 宿主（`crates/codaRuntime`），不随本包下载或删除。
 
-## 公开入口
+## 公开入口与页面结构
 
 | 入口 | 源文件 | 职责 |
 | --- | --- | --- |
 | `@coda/harness` | `src/index.ts` | `installHarness(host)` 安装宿主；`loadHarnessPage()` 与 `harnessPage` 导出页面组件；导出 `HarnessHost` 等契约类型 |
 
-内部文件只经公开入口取用，`package.json` 的 `exports` 不开放深层路径。
+内部文件只经公开入口取用，`package.json` 的 `exports` 不开放深层路径。主要内部结构：
+
+- `src/harnessPage.vue`：空态入口与三栏悬浮停靠工作区容器（对齐 `@coda/science` 三栏骨架，支持左右 12px 隐形列宽拖拽、双击复位、键盘微调与 `localStorage` 记忆、左右栏折叠展开、中右互换、右栏一键放大 `Cmd/Ctrl+Shift+M` + 滑出保活对话抽屉、非输入态按 `Space` 快速展开并聚焦会话输入框，以及 `≤ 1100px` 窄屏左右侧滑抽屉）。
+- `src/leftRail/harnessLeftRail.vue`：左栏聚焦多工程与历史会话管理（顶部返回/品牌/全局搜索触发/刷新/收起、多工程支持置顶与拖拽排序且各自独立折叠展开历史会话、活跃工程折叠时固定保留当前会话、点击任意工程内会话直接切换工程与对话、子 Agent 条目、运行中脉冲指示、项目与会话均支持右键或三点按钮呼出菜单执行置顶/重命名/删除/折叠与移除、新建对话与底部设置入口；不做本地文件树）。
+- `src/harnessSearchModal.vue`：居中悬浮快速搜索面板（点击左栏搜索图标或 `Cmd/Ctrl+K` 呼出），支持顶部下拉切换「命令 / 文件 / 会话 / 工程」四类检索，会话聚合所有已添加工程并显示所属工程标签与英文短时间（支持仅当前工程筛选），文件支持快速扫描定位并在右栏打开，全程支持 `↑↓` / `Enter` / `Esc` 键盘导航。
+- `src/rightInspector/harnessInspectorPanel.vue`：右栏可扩展 Tab 停靠卡，内置「文件」（`fileInspector.vue` + `fileDirList.vue`，经宿主 `useWorkspaceFiles` 提供多标签带行号 CAS 文本/代码编辑与媒体预览，窄宽度收起目录为点击弹层选择、宽宽度左代码右目录且目录支持收起与拖拽调宽）、「变更」（`gitDiffInspector.vue` + `gitChangedList.vue` + `gitBranchPicker.vue`，经 `src/gitApi.ts` 调用 `/api/harness/git/{status,diff,branches,checkout}` 展示与切换/新建分支、范围筛选、可展开上下文且自动折行的单行号行/词级高亮 Diff 与变更文件清单，窄宽度收起清单为点击弹层切换、宽宽度左 Diff 右目录且目录支持收起与拖拽调宽，并支持一键跳入「文件」页编辑，共用 `useDirDock.ts` 持久化宽度与折叠态）、「记忆」（复用宿主 `memoryPanel` 维护工作区 `.memory/MEMORY.md`），并在开启远程预览开关后接入「远程」（`remotePanel.vue`）与「远端文件」（`fileBrowser.vue`）标签页。
 
 ## 宿主契约
 
-`src/host.ts` 的 `HarnessHost` 列出 Coda Harness 对宿主的全部依赖：
+`src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 5`）列出 Coda Harness 对宿主的全部依赖：
 
-- 工程与作用域：`workspace`（当前工程与最近工程列表，打开或新增本地项目文件夹）、`agentScopeKey`。
-- 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`appMode`、`useMenuCommand`、`exitHarness`。
-- 远程 VPS 桥（v3 新增）：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（H2a 起由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。`harnessHostVersion` 因此升至 `3`（与 `crates/codaHarness` 的 `expectedHostVersion` 同步）。
-- 提示与宿主界面组件：`toast`、`components`（`agent`、`settings`、`workspacePicker`、`actionButton`、`modalDialog`、`selectBox`、`selectOption`、`checkBox`（v4 新增，Harness 内勾选框统一使用，不用原生勾选框）、`memoryPanel`、可选 `harnessMark`）。打开工程后顶栏支持切换右侧无底板工程记忆竖栏（窄屏回落弹窗），维护工作区 `.memory/MEMORY.md`（Git 仓库默认写入 `$GIT_DIR/info/exclude` 不追踪）并与 Coda Bot 双向跨会话/跨工作区共享检索。
+- 工程与文件：`workspace`（由宿主独立 Pinia store `useHarnessWorkspaceStore` 提供，持久化键 `coda.harness.projectList`，仅走 `/api/workspaces/check` 校验目录而不生成 `.coda.json`，与 Work 的 `coda.projectList` 完全隔离）、可选 `pendingDirectory`（供 Science 等其他模块转接目标目录）、`useWorkspaceFiles`、`isMediaFile`、可选 `leaseClientId`、`agentScopeKey`。
+- 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`useMenuCommand`、`exitHarness`。
+- 远程 VPS 桥：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（H2a 起由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。
+- 提示、弹窗与宿主界面组件：`toast`、`confirmDialog`、`components`（`agent`（支持 `hideMenu`、`stateChange`、`turnSettled`、`send(text)` 与会话控制方法暴露）、`settings`、`workspacePicker`、`actionButton`、`dropdownMenu`、`dropdownItem`、`modalDialog`、`popoverPanel`、`selectBox`、`selectOption`、`checkBox`、`textInput`、`memoryPanel`、可选 `harnessMark`）。
 
-宿主实现在 `apps/desktop/web/src/lib/harness.ts`：`loadHarness()` 动态导入本包并安装宿主；Work 工作区内的 Harness 覆盖层由宿主通过 `WorkbenchHost.embeddedHarness` 转接渲染本包页面（`embedded: true`），两个模块包互不导入。
+宿主实现在 `apps/desktop/web/src/lib/harness.ts`：`loadHarness()` 动态导入本包并安装宿主；Work 工作区内的 Harness 覆盖层由宿主通过 `WorkbenchHost.embeddedHarness` 转接渲染本包页面（`embedded: true`，默认收起右栏），两个模块包互不导入。
 
 ## 右侧栏与远程终端
 
 `src/remote/` 提供页面右侧的统一侧边栏，路由与协议见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)，类型来自 `@coda/contracts/harnessRemote`：
 
-- `rightSidebar.vue`：分段标签「工程记忆 / 远程终端」，左缘拖动调宽（宽度存 `localStorage`），窄屏回落为弹窗；顶栏与首页「连接远程 VPS」入口在 `harnessPage.vue`。
+- `rightSidebar.vue`：空态页右侧可拖宽远程侧边栏（分段标签「远程终端 / 远端文件」，窄屏回落弹窗），工作区三栏模式下由 `harnessInspectorPanel.vue` 承载同名远程标签，共用页面顶层 `remoteSession`；顶栏与首页「连接远程 VPS」入口在 `harnessPage.vue`。
 - `remoteSession.ts`：每页一个远程会话，持有主机、终端状态与唯一事件流（`GET /events` 后以 `POST /events/:streamId/subscribe` 订阅可见终端，断线指数退避重连并重新订阅取快照）；终端与连接由服务端保持，侧边栏隐藏或切换工作区不影响。
 - `remotePanel.vue`：主机选择与连接状态、终端标签页、新建终端（Shell / Claude Code / Codex）；还没有任何主机时空态直接内嵌 `~/.ssh/config` 导入列表（配置里没有主机时退回「添加主机」空态，首页「连接远程 VPS」同样先展示该列表）；`hostDialog.vue`（主机档案，凭据只写不读）、`importDialog.vue`（导入对话框）与 `importList.vue` + `sshImport.ts`（两处共用的导入列表：全选 / 取消全选，新主机默认勾选，已存在主机与配置不一致时列为「可更新」并逐项展示差异、默认不勾，未成功的条目逐条展示原因，暂不支持的配置默认收起）、`connectDialog.vue` 与 `connectFlow.ts`（指纹确认、keyboard-interactive 作答、`HOST_KEY_CHANGED` 阻断与忘记指纹）。
 - `terminalView.vue`、`terminalGuards.ts`、`terminalInput.ts`：xterm.js 终端（Unicode 11、WebGL 可回退），按 `term.snapshot` / `term.output` 的 `seq` 还原画面并在缺口时重订阅；吞掉光标位置、设备属性等回读查询与 OSC 52，由后端 `PtyHub` 作为唯一应答者；输入按终端单飞队列合并发送，附单调 `inputSeq` 与来源（`key` / `paste` / `mouse` / `focus`）；链接只允许 http(s) 并经宿主 `openExternal` 打开。
@@ -37,7 +42,7 @@
   - `git/`：远端 Git 改动只读审阅窗口（`gitReview.vue`：按暂存 / 未暂存 / 未跟踪分组、差异按纯文本着色并提示截断与二进制、可刷新），入口为文件栏目录右键与空白处的「审阅 Git 改动」及同步状态条。
   - `jumpPath.ts` 与 `hostDialog.vue`：多跳 `ProxyJump` 的路径显示（「连接路径：经 A → B → 本主机」，主机下拉与状态提示同样展示）与只列不会成环、不超过 4 跳的跳板候选。
 - 预览开关：远程入口在 H1a-1 实机验收（macOS arm64 / Windows x64）完成前默认隐藏，开发者可在开发者工具执行 `localStorage.setItem("codaHarnessRemotePreview", "1")` 后重新打开 Harness 页面启用（见 `remoteSession.ts`）；验收通过后将删除该开关，入口随之正式开放。
-- 宿主契约版本为 `harnessHostVersion = 4`（v3 加入通用 `remote` 桥，v4 在 `components` 加入 `checkBox`）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a / H2b / H3 的文件栏、镜像同步、远端助手同意与 Git 审阅请求复用同一 `request` / `stream` 桥，不再升版本（`onFileDrop` 与 `startFileDrag` 为可选成员，宿主缺省时对应能力自动关闭）；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用，同样不升版本。
+- 宿主契约版本为 `harnessHostVersion = 5`（v3 加入通用 `remote` 桥，v4 在 `components` 加入 `checkBox`，v5 融合三栏工作台新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 及会话控制方法，与 `crates/codaHarness` 的 `expectedHostVersion` 同步）；H1a-2 的历史、文件上传、探针、痕迹与转发请求以及 H1b 的收回请求、H2a / H2b / H3 的文件栏、镜像同步、远端助手同意与 Git 审阅请求复用同一 `request` / `stream` 桥（`onFileDrop` 与 `startFileDrag` 为可选成员，宿主缺省时对应能力自动关闭）；H2a 给 `AgentHandle` 增加可选成员 `send(text)`（向左侧当前对话代发消息，对话正忙或输入框有未发送草稿时拒绝），供「同步并在本地构建」与「发到 Harness 对话」使用。
 
 ## 构建与签名包
 
@@ -52,6 +57,7 @@
 
 ## 相关规范
 
+- [设计规范 v2.0 §11.11 Coda Harness](../../docs/designSystem.md)
 - [产品系列与模块架构](../../docs/productFamily.md)
 - [Harness 远程 VPS 侧边栏、原生 TUI 操控、人机同控与工作树镜像立项设计（H0.3；H1a-1 至 H3 已合入）](../../docs/harnessRemoteDesign.md)
 - [仓库模块边界](../../AGENTS.md#模块边界)

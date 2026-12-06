@@ -1,6 +1,6 @@
 <template>
   <div v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
-    <actionButton class="skillButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" aria-hidden="true" /></actionButton>
+    <actionButton v-if="!hideTrigger" class="skillButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" aria-hidden="true" /></actionButton>
     <div v-if="visible" class="skillPopup">
       <div class="skillScroll">
         <div :id="listId" class="skillList" role="listbox" aria-label="技能指令" :aria-busy="loading">
@@ -22,7 +22,7 @@ import { IconBook } from "@tabler/icons-vue";
 import { vClickOutside } from "@/lib/clickOutside";
 import actionButton from "@/components/ui/actionButton.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; hideTrigger?: boolean }>();
 const emit = defineEmits<{ select: [name: string]; dismiss: [] }>();
 const listId = useId();
 const buttonVisible = ref(false);
@@ -36,7 +36,13 @@ const filteredSkills = computed(() => {
   return skills.value.filter(skill => `skill:${skill.name} ${skill.description}`.toLowerCase().includes(query));
 });
 
+function openMenu() {
+  if (props.disabled || !props.active) return;
+  buttonVisible.value = true;
+}
+
 function closeMenu() {
+  if (!buttonVisible.value && props.query === undefined) return;
   buttonVisible.value = false;
   emit("dismiss");
 }
@@ -64,14 +70,19 @@ watch(filteredSkills, () => { activeIndex.value = 0; });
 watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
   await nextTick();
   const editor = props.editor?.querySelector('[role="textbox"]');
-  editor?.setAttribute("aria-haspopup", "listbox");
-  editor?.setAttribute("aria-expanded", String(visible.value));
-  editor?.setAttribute("aria-controls", listId);
-  if (visible.value && !loading.value && !loadError.value && filteredSkills.value.length) {
-    const id = `${listId}-${activeIndex.value}`;
-    editor?.setAttribute("aria-activedescendant", id);
-    document.getElementById(id)?.scrollIntoView({ block: "nearest" });
-  } else editor?.removeAttribute("aria-activedescendant");
+  if (visible.value) {
+    editor?.setAttribute("aria-haspopup", "listbox");
+    editor?.setAttribute("aria-expanded", "true");
+    editor?.setAttribute("aria-controls", listId);
+    if (!loading.value && !loadError.value && filteredSkills.value.length) {
+      const id = `${listId}-${activeIndex.value}`;
+      editor?.setAttribute("aria-activedescendant", id);
+      document.getElementById(id)?.scrollIntoView({ block: "nearest" });
+    } else editor?.removeAttribute("aria-activedescendant");
+  } else if (editor?.getAttribute("aria-controls") === listId) {
+    editor.setAttribute("aria-expanded", "false");
+    editor.removeAttribute("aria-activedescendant");
+  }
 });
 
 watch(visible, async (open, _previous, onCleanup) => {
@@ -94,7 +105,7 @@ watch(visible, async (open, _previous, onCleanup) => {
   }
 });
 
-defineExpose({ handleKeydown });
+defineExpose({ handleKeydown, openMenu, closeMenu });
 </script>
 
 <style lang="scss" scoped>

@@ -315,6 +315,7 @@ const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value &&
 provide("canvas", getCanvasContext);
 defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   openNodeSearch: () => nodeSearchRef.value?.open(),
+  addCanvas: (name?: string, signal?: AbortSignal) => canvasMenuRef.value?.addCanvas(name, signal),
   getCanvases: (signal?: AbortSignal) => {
     if (!canvasMenuRef.value) throw new Error("工作台菜单尚未就绪");
     return canvasMenuRef.value.getCanvases(signal);
