@@ -9,7 +9,7 @@ mod routes;
 pub(crate) use embedding::{embedTexts, resolveScienceEmbeddingModel};
 pub(crate) use routes::isEmbedding;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use coda_contracts::RunOptionsThinkingLevel;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountError, DesktopAccountSnapshot},
@@ -166,6 +166,7 @@ impl ModelAuthority {
         Ok(BoundModel {
             authority: self.clone(),
             inputs,
+            workspace: workspace.to_owned(),
             selection,
             identity: resolved.identity,
             description: resolved.description,
@@ -207,6 +208,7 @@ struct ResolvedModel {
 pub struct BoundModel {
     authority: ModelAuthority,
     inputs: Arc<dyn ModelInputs>,
+    workspace: String,
     selection: ModelSelection,
     identity: Identity,
     description: ModelDescription,
@@ -224,6 +226,99 @@ impl BoundModel {
     }
     pub fn description(&self) -> &ModelDescription {
         &self.description
+    }
+    pub(crate) fn isLocalOwner(&self) -> bool {
+        self.selection.device == DeviceAccess::LocalOwner
+    }
+    pub(crate) fn isCustom(&self) -> bool {
+        self.selection.customProviderId.is_some()
+    }
+    /// 保留原会话的工程绑定、设备访问级别、原账号快照、接力身份与目录表，只替换 modelId 重新授权绑定。
+    pub(crate) async fn rebind(&self, modelId: &str, cancel: &CancellationToken) -> Result<Self> {
+        let changed = KernelError("MODEL_GRANT_CHANGED");
+        ensure!(!self.revoked.load(Ordering::Acquire), changed);
+        if let Identity::Account { snapshot, .. } = &self.identity {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(KernelError("CANCELLED").into()),
+                res = self.authority.account.assertAccountSnapshot(snapshot) => res?,
+            }
+        }
+        struct ReboundInputs {
+            base: Arc<dyn ModelInputs>,
+            modelId: String,
+            expectedProject: ProjectBinding,
+            expectedDevice: DeviceAccess,
+        }
+        impl ModelInputs for ReboundInputs {
+            fn current(&self) -> BoxFuture<'_, Result<ModelSelection>> {
+                Box::pin(async {
+                    let mut selection = self.base.current().await?;
+                    ensure!(
+                        selection.project == self.expectedProject
+                            && selection.device == self.expectedDevice,
+                        KernelError("MODEL_GRANT_CHANGED")
+                    );
+                    let provider = self
+                        .modelId
+                        .strip_prefix("custom:")
+                        .map(|rest| -> Result<String> {
+                            let (id, model) =
+                                rest.split_once(':').context("自定义模型标识无效")?;
+                            ensure!(!id.is_empty() && !model.is_empty(), "自定义模型标识无效");
+                            Ok(id.to_owned())
+                        })
+                        .transpose()?;
+                    selection.modelId = self.modelId.clone();
+                    selection.customProviderId = provider;
+                    Ok(selection)
+                })
+            }
+            fn relayIdentity(&self) -> Option<(Tenant, String)> {
+                self.base.relayIdentity()
+            }
+            fn official(&self, upstream: &str) -> CatalogDefaults {
+                self.base.official(upstream)
+            }
+            fn providerCatalog(
+                &self,
+                providerId: &str,
+                baseUrl: &str,
+                updatedAt: u64,
+                upstream: &str,
+            ) -> ProviderCatalog {
+                self.base
+                    .providerCatalog(providerId, baseUrl, updatedAt, upstream)
+            }
+            fn observedOpenAi(&self, modelId: &str) -> Option<ModelProtocol> {
+                self.base.observedOpenAi(modelId)
+            }
+        }
+        let inputs: Arc<dyn ModelInputs> = Arc::new(ReboundInputs {
+            base: self.inputs.clone(),
+            modelId: modelId.to_owned(),
+            expectedProject: self.selection.project.clone(),
+            expectedDevice: self.selection.device,
+        });
+        let rebound = self.authority.open(inputs, &self.workspace, cancel).await?;
+        ensure!(!self.revoked.load(Ordering::Acquire), changed);
+        if let Identity::Account {
+            snapshot: origSnap, ..
+        } = &self.identity
+        {
+            if let Identity::Account {
+                snapshot: newSnap, ..
+            } = &rebound.identity
+            {
+                ensure!(newSnap == origSnap, changed);
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(KernelError("CANCELLED").into()),
+                res = self.authority.account.assertAccountSnapshot(origSnap) => res?,
+            }
+        }
+        Ok(rebound)
     }
     pub async fn revalidate(&self, cancel: &CancellationToken) -> Result<()> {
         let result = tokio::select! { biased; _ = cancel.cancelled() => return Err(KernelError("CANCELLED").into()), result = self.check() => result };

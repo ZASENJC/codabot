@@ -6,7 +6,14 @@ import { replaceCardMacros } from "./characterCard.ts";
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
 export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
-export { buildMemoryExtraction, buildQqGroupMemoryExtraction, parseMemoryExtraction, type MemoryCandidate, type MemoryOperation } from "./memory.ts";
+export {
+  buildMemoryExtraction,
+  buildQqGroupMemoryExtraction,
+  parseMemoryExtraction,
+  type MemoryCandidate,
+  type MemoryExtractionOptions,
+  type MemoryOperation,
+} from "./memory.ts";
 export {
   extractPngCardPayload,
   maxCharacterCardBytes,
