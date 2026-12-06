@@ -6,20 +6,18 @@
       isOn: on,
       isLive: on && live,
       isRise: phase === 'rise',
-      isEntering: phase === 'entering',
-      isKeep: phase === 'entering' && keep,
+      isAppear: phase === 'appear',
       isPaused: paused,
       isDormant: dormant,
     }"
     aria-hidden="true">
-    <span class="glowRest">
+    <span ref="rest" class="glowRest">
       <span class="glowLevel">
         <span ref="breath" class="glowBreath">
           <i v-for="cloud in clouds" :key="cloud.name" class="glowCloud" :style="cloud.style" />
         </span>
       </span>
     </span>
-    <span v-if="phase === 'entering' && panelStyle" :key="panelRun" class="glowPanel" :style="panelStyle" />
   </span>
 </template>
 
@@ -31,22 +29,19 @@ import { prefersReducedMotion, readDurationToken, startGlowBreath } from "./glow
 // 放在浮岛卡片下方（宿主让卡片实体层盖住它），宿主负责定位与层级，本组件铺满宿主（inset: 0）。
 // - on：光云亮着；由暗转亮时从底边中点向两侧铺开，转暗时缓慢淡出。
 // - live：AI 回复中，满档并以底边为原点外扩。
-// - enter()：从其他一级入口切入时播放一次入场光晕：卡片背后一块同形灯板沿小椭圆晃一圈，只露出溢出四周的柔光。
+// - appear()：从其他一级入口切入时调用，光云整层渐显一次，不播入场动画。
 const props = withDefaults(defineProps<{ on: boolean; live?: boolean; radius?: number }>(), { live: false, radius: undefined });
 
 const root = ref<HTMLElement>();
+const rest = ref<HTMLElement>();
 const breath = ref<HTMLElement>();
-const phase = ref<"idle" | "rise" | "entering">("idle");
-const keep = ref(false);
+const phase = ref<"idle" | "rise" | "appear">("idle");
 const paused = ref(false);
 const dormant = ref(!props.on);
-const panelStyle = ref<Record<string, string>>();
-const panelRun = ref(0);
 let phaseTimer: ReturnType<typeof setTimeout> | undefined;
 let dormantTimer: ReturnType<typeof setTimeout> | undefined;
 let stopBreath: (() => void) | undefined;
-
-const supportsOffsetPath = typeof CSS !== "undefined" && Boolean(CSS.supports?.("offset-path", "path(\"M0 0H1\")"));
+let appearAnimation: Animation | undefined;
 
 // 五团光云：宽为宿主宽度百分比、高为 px，中心贴着底边；每团的位移 / 缩放 / 透明度三条往复周期互不相同。
 const cloudSpecs = [
@@ -75,43 +70,11 @@ const clouds = cloudSpecs.map(spec => ({
   },
 }));
 
-// 入场灯板：与卡片同形、四边各缩进「晃动半径 + 2px」，无论晃到哪里本体都藏在卡片下，只有 box-shadow 柔光溢出卡片。
-// 灯板中心沿以卡片中心为圆心的椭圆移动：从左侧出发，顺时针经过上方与右侧，落到下方。
-function measurePanel() {
-  const element = root.value;
-  if (!element) return undefined;
-  const width = element.offsetWidth;
-  const height = element.offsetHeight;
-  if (width <= 0 || height <= 0) return undefined;
-  const hostRadius = props.radius ?? (parseFloat(getComputedStyle(element.parentElement ?? element).borderTopLeftRadius) || 28);
-  const round = (value: number) => +value.toFixed(1);
-  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-  const swayX = clamp(width * 0.06, 16, 30);
-  const swayY = clamp(height * 0.35, 10, 20);
-  const insetX = swayX + 2;
-  const insetY = swayY + 2;
-  const panelWidth = Math.max(width - insetX * 2, 8);
-  const panelHeight = Math.max(height - insetY * 2, 4);
-  // 至少 12px 圆角：box-shadow 的扩展柔光沿用灯板圆角，灯板为直角时柔光四角会发方。
-  const panelRadius = clamp(hostRadius - Math.min(insetX, insetY), Math.min(12, panelHeight / 2), panelHeight / 2);
-  const centerX = width / 2;
-  const centerY = height / 2;
-  return {
-    width: `${round(panelWidth)}px`,
-    height: `${round(panelHeight)}px`,
-    borderRadius: `${round(panelRadius)}px`,
-    // 灯板居中时，光恰好探出卡片上下边约 4px；晃向哪侧，哪侧的光就变宽。
-    "--panelSpread": `${round(insetY + 4)}px`,
-    offsetPath: `path("M${round(centerX - swayX)} ${round(centerY)} A${round(swayX)} ${round(swayY)} 0 1 1 ${round(centerX + swayX)} ${round(centerY)} A${round(swayX)} ${round(swayY)} 0 0 1 ${round(centerX)} ${round(centerY + swayY)}")`,
-  };
-}
-
 function settleLater(ms: number) {
   clearTimeout(phaseTimer);
   phaseTimer = setTimeout(() => {
     phaseTimer = undefined;
     phase.value = "idle";
-    keep.value = false;
   }, ms);
 }
 
@@ -122,24 +85,17 @@ function rise() {
   settleLater(readDurationToken(element, "--uiGlowSpread", 900) + 120);
 }
 
-// 入场光晕：光云原本亮着时灯板晃动期间不熄灭，只在落地时鼓起一下；不支持 offset-path 时改为从底边铺开。
-function enter() {
-  const element = root.value;
+// 切入渐显：光云整层从 0 渐显到当前强度（--uiGlowFade，与熄灭同一缓动）；原本亮着时也重新渐显一次。
+// 渐显期间关掉 .glowRest 的 opacity 过渡，免得过渡层盖过这段动画。
+function appear() {
+  const element = rest.value;
   if (!element || prefersReducedMotion()) return;
-  const wasOn = props.on && !dormant.value;
   dormant.value = false;
-  const panel = supportsOffsetPath ? measurePanel() : undefined;
-  if (!panel) {
-    if (!wasOn) rise();
-    return;
-  }
-  panelStyle.value = panel;
-  panelRun.value += 1;
-  keep.value = wasOn;
-  phase.value = "entering";
-  const comet = readDurationToken(element, "--uiGlowComet", 1800);
-  const spread = readDurationToken(element, "--uiGlowSpread", 900);
-  settleLater(comet * 0.72 + spread + 160);
+  appearAnimation?.cancel();
+  phase.value = "appear";
+  const duration = readDurationToken(element, "--uiGlowFade", 900);
+  appearAnimation = element.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: "cubic-bezier(0.4, 0, 0.2, 1)" });
+  settleLater(duration + 60);
 }
 
 function syncBreath(on: boolean) {
@@ -157,14 +113,15 @@ watch(() => props.on, (on, was) => {
   if (on && !was) {
     dormant.value = false;
     syncBreath(true);
-    if (phase.value !== "entering") rise();
+    if (phase.value !== "appear") rise();
     return;
   }
   if (!on && was) {
     clearTimeout(phaseTimer);
     phaseTimer = undefined;
     phase.value = "idle";
-    keep.value = false;
+    appearAnimation?.cancel();
+    appearAnimation = undefined;
     // 等淡出走完再停呼吸与漂移，免得最后一段光突然定住。
     const fade = root.value ? readDurationToken(root.value, "--uiGlowFade", 900) : 900;
     dormantTimer = setTimeout(() => {
@@ -182,10 +139,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearTimeout(phaseTimer);
   clearTimeout(dormantTimer);
+  appearAnimation?.cancel();
   syncBreath(false);
 });
 
-defineExpose({ enter });
+defineExpose({ appear });
 </script>
 
 <style scoped lang="scss">
@@ -221,12 +179,8 @@ defineExpose({ enter });
   animation: glowSpread var(--uiGlowSpread) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.isEntering .glowRest {
-  animation: glowSpread var(--uiGlowSpread) cubic-bezier(0.22, 1, 0.36, 1) calc(var(--uiGlowComet) * 0.72) both;
-}
-
-.isEntering.isKeep .glowRest {
-  animation-name: glowSwell;
+.isAppear .glowRest {
+  transition: none;
 }
 
 // 强弱：静息整层 × --uiGlowRest；悬停与聚焦渐变到满档；AI 回复中满档并外扩。
@@ -279,27 +233,6 @@ defineExpose({ enter });
   visibility: hidden;
 }
 
-// 入场灯板：底色与第一层柔光同色，本体始终藏在卡片下，看得见的只有溢出卡片四周的模糊柔光；
-// 第二层更宽更淡，作环境光。模糊只在挂载时绘制一次，动画只动 offset-distance、opacity 与 transform。
-.glowPanel {
-  position: absolute;
-  top: 0;
-  left: 0;
-  background: var(--uiGlowMid);
-  box-shadow:
-    0 0 36px var(--panelSpread) var(--uiGlowMid),
-    0 0 72px calc(var(--panelSpread) + 12px) var(--uiGlowSoft);
-  opacity: 0;
-  pointer-events: none;
-  offset-anchor: 50% 50%;
-  offset-distance: 0%;
-  offset-rotate: 0deg;
-  will-change: offset-distance, opacity, transform;
-  animation:
-    glowPanelSway var(--uiGlowComet) var(--uiGlowCometEase) both,
-    glowPanelFade var(--uiGlowComet) linear both;
-}
-
 @keyframes glowDriftX {
   from { translate: calc(var(--dx) * -1) 0; }
   to { translate: var(--dx) 0; }
@@ -327,37 +260,7 @@ defineExpose({ enter });
   }
 }
 
-@keyframes glowSwell {
-  0%,
-  100% { transform: none; }
-  40% { transform: scale(1.05, 1.3); }
-}
-
-@keyframes glowPanelSway {
-  from { offset-distance: 0%; }
-  to { offset-distance: 100%; }
-}
-
-// 前 18% 渐显，72% 后一边淡出一边轻轻横向摊开，交给从底边铺开的光云。
-@keyframes glowPanelFade {
-  0% {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-
-  18%,
-  72% {
-    opacity: 1;
-    transform: none;
-  }
-
-  100% {
-    opacity: 0;
-    transform: scale(1.06, 0.92);
-  }
-}
-
-// 减弱动效：没有入场光晕，不漂移、不呼吸，直接停在静息强度。
+// 减弱动效：不渐显、不铺开、不漂移、不呼吸，直接停在静息强度。
 @media (prefers-reduced-motion: reduce) {
   .glowRest,
   .glowLevel {
@@ -365,13 +268,8 @@ defineExpose({ enter });
   }
 
   .isRise .glowRest,
-  .isEntering .glowRest,
   .glowCloud {
     animation: none;
-  }
-
-  .glowPanel {
-    display: none;
   }
 }
 

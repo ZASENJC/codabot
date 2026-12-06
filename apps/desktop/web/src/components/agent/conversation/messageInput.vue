@@ -198,7 +198,7 @@
 import { ref as moduleRef, watch as moduleWatch } from "vue";
 import { appMode } from "@/lib/appMode";
 
-// 每次从其他一级入口（Coda / Work / Science）切入 Harness 时递增序号，触发一次入场光晕；
+// 每次从其他一级入口（Coda / Work / Science）切入 Harness 时递增序号，光云整层渐显一次；
 // 停留在 Harness 内部切换工程或会话时不递增，避免频繁重播。
 const harnessGlowEntrySeq = moduleRef(appMode.value === "harness" ? 1 : 0);
 let lastHarnessGlowSweptSeq = 0;
@@ -288,7 +288,7 @@ const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
 const harnessContainerWidth = ref(0);
 const harnessGlow = ref<InstanceType<typeof glowField>>();
-// 光云在会话就绪前保持熄灭；切入时由入场光晕点亮，其余情况直接从底边铺开。
+// 光云在会话就绪前保持熄灭；切入时整层渐显，其余情况直接从底边铺开。
 const harnessGlowOn = ref(false);
 let harnessIntroDelayTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessOverflowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -541,7 +541,7 @@ watch(harnessExpanded, expanded => {
   sender.chatElement.rollBox.style.minHeight = expanded ? "36px" : "42px";
 });
 
-function triggerHarnessGlowSweep(delayMs = 40) {
+function triggerHarnessGlowAppear(delayMs = 40) {
   clearTimeout(harnessIntroDelayTimer);
   harnessIntroDelayTimer = undefined;
   if (prefersReducedMotion()) {
@@ -550,8 +550,8 @@ function triggerHarnessGlowSweep(delayMs = 40) {
   }
   harnessIntroDelayTimer = setTimeout(() => {
     harnessIntroDelayTimer = undefined;
-    // 先起入场光晕再点亮：光云原本熄灭时等光晕落地再从落点铺开，原本亮着时只在落地时鼓起一下。
-    harnessGlow.value?.enter();
+    // 先起渐显再点亮：光云原本熄灭时不走从底边铺开，原本亮着时也从 0 重新渐显一次。
+    harnessGlow.value?.appear();
     harnessGlowOn.value = true;
   }, delayMs);
 }
@@ -559,20 +559,20 @@ function triggerHarnessGlowSweep(delayMs = 40) {
 watch(
   () => [harnessSurface, props.active, !props.disabled, Boolean(messageInputRef.value), appMode.value, harnessGlowEntrySeq.value] as const,
   ([isHarness, isActive, isReady, mounted, mode, entrySeq]) => {
-    // 必须等会话加载就绪（!props.disabled）再认领序号，避免 agent/index.vue 首帧占位空会话抢先消耗掉入场光晕入场。
+    // 必须等会话加载就绪（!props.disabled）再认领序号，避免 agent/index.vue 首帧占位空会话抢先消耗掉切入渐显。
     if (!isHarness || !isActive || !isReady || !mounted) return;
     if (mode === "harness") {
       if (entrySeq > lastHarnessGlowSweptSeq) {
         lastHarnessGlowSweptSeq = entrySeq;
-        triggerHarnessGlowSweep();
+        triggerHarnessGlowAppear();
       } else if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
         harnessGlowOn.value = true;
       }
       return;
     }
-    // Work 顶栏切入的嵌入版 Harness：每次打开覆盖层挂载时播一次入场光晕，不与独立 Harness 序号冲突。
+    // Work 顶栏切入的嵌入版 Harness：每次打开覆盖层挂载时渐显一次，不与独立 Harness 序号冲突。
     if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
-      triggerHarnessGlowSweep();
+      triggerHarnessGlowAppear();
     }
   },
   { immediate: true },
