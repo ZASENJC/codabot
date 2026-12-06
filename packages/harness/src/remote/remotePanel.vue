@@ -26,9 +26,15 @@
       <button type="button" class="barButton" aria-label="添加远程主机" title="添加远程主机" @click="openAdd">
         <icon-plus :size="15" aria-hidden="true" />
       </button>
-      <button type="button" class="barButton" aria-label="从 ~/.ssh/config 导入" title="从 ~/.ssh/config 导入" @click="importVisible = true">
-        <icon-file-import :size="15" aria-hidden="true" />
-      </button>
+      <dropdownMenu placement="bottom-end" menuLabel="更多远程操作" @command="onMore">
+        <button type="button" class="barButton" aria-label="更多远程操作" title="更多">
+          <icon-dots :size="15" aria-hidden="true" />
+        </button>
+        <template #dropdown>
+          <dropdownItem command="import" :icon="IconFileImport">从 ~/.ssh/config 导入</dropdownItem>
+          <dropdownItem command="grants" :icon="IconKey">外部 Agent 授权…</dropdownItem>
+        </template>
+      </dropdownMenu>
       <button
         v-if="session.selectedHost.value"
         type="button"
@@ -221,6 +227,7 @@
     <syncLayer />
     <hostDialog v-model="hostDialogVisible" :host="editingHost" @saved="onHostSaved" @deleted="onHostDeleted" />
     <importDialog v-model="importVisible" @imported="session.refresh()" />
+    <grantDialog v-model="grantsVisible" />
     <connectDialog
       :flow="connector.flow.value"
       :busy="connector.busy.value"
@@ -235,7 +242,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconFileImport, IconGitBranch, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
+import { IconArrowsTransferDown, IconDots, IconFileImport, IconGitBranch, IconKey, IconPaperclip, IconPlugConnectedX, IconPlus, IconSettings, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -261,9 +268,10 @@ import { resumeBinding } from "./sync/syncApi";
 import { samePath } from "./sync/syncFormat";
 import { useWorktreeGroups } from "./sync/worktreeGroups";
 import terminalView from "./terminalView.vue";
+import grantDialog from "./toolkit/grantDialog.vue";
 import { uploadBlobFiles } from "./terminalUpload";
 
-const { toast, remote, components: { actionButton, popoverPanel, selectBox, selectOption } } = useHost();
+const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, popoverPanel, selectBox, selectOption } } = useHost();
 const session = useRemoteSession();
 
 const connector = useConnectFlow(session);
@@ -271,6 +279,13 @@ const syncStore = useSyncStore();
 const hostDialogVisible = ref(false);
 const editingHost = ref<HarnessRemoteHost>();
 const importVisible = ref(false);
+const grantsVisible = ref(false);
+
+// 主机栏「⋯」：导入与外部 Agent 授权（次要操作收进菜单）。
+function onMore(command: string | number) {
+  if (command === "import") importVisible.value = true;
+  else if (command === "grants") grantsVisible.value = true;
+}
 const importer = useSshImport();
 const menuOpen = ref(false);
 const menuRef = ref<HTMLElement>();

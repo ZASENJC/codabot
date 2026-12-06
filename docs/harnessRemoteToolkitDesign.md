@@ -151,7 +151,7 @@
 - `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭时通知吊销。
 - 条目：`{ "name": "coda-remote", "command": "<Coda 可执行文件>", "args": ["--coda-mcp-stdio", "--url", "http://127.0.0.1:<网关端口>/mcp", "--token-env", "CODA_HARNESS_REMOTE_TOKEN"], "env": [{ "name": "CODA_HARNESS_REMOTE_TOKEN", "value": "<会话令牌>" }] }`。
 - 只在 Harness 远程功能可用（模块启用、远程预览开关开启）且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；本机路径范围为会话 `cwd`。
-- **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。`agy 1.5.0` 实际是否加载注入的服务器在 T2 实测，结果写回本节。
+- **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。`agy 1.5.0` 实际是否加载注入的服务器尚未实测（开发服务器上没有 `agy`，也无法运行桌面外壳），列入 §11 实机验收第一项；若 `agy` 不加载，注入对其无害（多出的条目被忽略），以后接入的 ACP 内核照常可用。
 - **污点联动**（`T-D10`）：ACP 会话的授权在调用污点源工具后置位 `tainted`；之后该会话的 `session/request_permission` 授权卡标出提示，并隐藏 `allow_always` 类选项。
 
 ---

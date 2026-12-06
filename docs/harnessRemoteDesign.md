@@ -33,7 +33,7 @@
 | `H-D9` | 工作区切换与连接保活 | 镜像目录统一纳入左上角现有工程下拉框（带 `☁ <hostAlias>`、写者端与同步态指示）；右侧 SSH 连接池应用级常驻，切换左侧工作区或暂离 Harness 均不断线；首页空态提供 `[连接远程 VPS]`，同步栏提供 `[在左侧 Harness 打开]` | §3.3、§7.1 |
 | `H-D10` | 单向隔离与信任门 | 协议、终端、凭据三层硬隔离：不实现 `-A`/`-R`/X11 且显式拒绝服务端发起的此类通道；OSC 52 读永久禁用、写默认禁用；凭据不出 Rust。同步内容一律视为不可信输入：远端改动命中可执行配置或 Agent 指令文件时进入「待审」，本地构建、执行类工具与指令加载前必须经主人确认；回合污点护栏默认开启；外传闸门阻止本地 Agent 被诱导把镜像目录以外的本机内容发往远端 | §4.5、§6.8、§9 |
 | `H-D11` | 回环流式通道 | 保持 `crates/codaCore/src/gateway/guard.rs` 拒绝 HTTP Upgrade 的边界：每个页面只开**一条多路复用流**（`GET /api/harness/remote/events`），按订阅推送全部终端与同步事件，规避回环网关 HTTP/1.1 下 WebView 同主机 6 连接上限；输入走 `POST .../input`，前端单飞队列合并按键并附 `inputSeq`，服务端按序去重 | §4.2 |
-| `H-D12` | 工具暴露与路由守卫 | 10 个原生工具由 `crates/codaHarness` 实现、经 `crates/codaRuntime` 注册进 `ToolCatalog`，以 `botToolGroups` 折叠组 `"harnessRemote"` 按需展开；只对本机桌面主人的 Harness 与 Coda 对话回合开放（接力、配对设备、例行任务、群聊协作与连接器回合不展开），不经对外 MCP；`/api/harness/remote` 登记进 `relayLocalOnly` 与 `pairedLocalOnly`，全部路由（含 GET 与事件流）要求本机来源的严格守卫 | §2.3、§8 |
+| `H-D12` | 工具暴露与路由守卫 | 10 个原生工具由 `crates/codaHarness` 实现、经 `crates/codaRuntime` 注册进 `ToolCatalog`，以 `botToolGroups` 折叠组 `"harnessRemote"` 按需展开；只对本机桌面主人的 Harness 与 Coda 对话回合开放（接力、配对设备、例行任务、群聊协作与连接器回合不展开），全局 MCP 令牌看不到；2026-12-06 起另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D7`）；`/api/harness/remote` 登记进 `relayLocalOnly` 与 `pairedLocalOnly`，全部路由（含 GET 与事件流）要求本机来源的严格守卫 | §2.3、§8 |
 | `H-D13` | 原生 TUI 操控 | 本地 Harness 只经远端 CLI Agent 的**原生交互 TUI** 操控它，不使用 `claude -p`、`codex exec --json` 等无头结构化委派；参照 Magpie（`yetone/magpie`）`internal/tuidrive` 与 `internal/claudetui` 的做法，以 Rust 原生重写 CLI 适配器（就绪/忙碌/空闲/对话框判定、清洗后分段粘贴、回显确认、回车重试至会话记录出现、从会话记录读回答）；信任、登录、权限类对话框只由真人或主人授权卡作答 | §5.1–§5.4、§5.6 |
 | `H-D14` | 拖文件、截图直达与自动清理 | 拖进终端的任意文件或粘贴的图片经 SFTP 上传到远端 `~/.cache/coda-harness/uploads/<terminalId>/`，再把远端路径粘贴进 TUI（图片额外确认 `[Image #n]`）；按住 Option / Alt 拖入则放进终端当前目录并长期保留；本机不生成临时副本；上传目录三级自动清理：CLI 已读入会话即删、终端会话结束即删（tmux `session-closed` 钩子在远端兜底，不依赖本机在线）、连接时与连接期间定时清扫孤儿与超期文件；文件栏支持拖进上传与拖出到本机（经本机拖拽缓存发起系统原生拖拽） | §5.7、§4.6、§6.9 |
 | `H-D15` | 同步可恢复性 | 覆盖与删除前旧版本先入回收目录（本机 `<data>`、远端 `~/.cache/coda-harness/trash/`）；冲突副本不进工作树；小文本保存基准内容以自动合并不重叠修改；不跨端传播 mtime | §6.6 |
@@ -595,7 +595,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **折叠组**：在 `packages/bot` 的 `botToolGroups` 登记 `"harnessRemote"`，默认只占一行组摘要，模型以 `loadTools({ groups: ["harnessRemote"] })` 展开；回合内工具列表稳定，不随连接状态增减。
 - **展开条件**：回合来自本机桌面主人（`RequestSource::Local`，Harness 页或 Coda 对话），且 Harness 模块已安装启用；接力、配对设备、例行任务、群聊协作与连接器回合不展开（在 `toolsForSender()` 之外另加来源判定）。
-- **对外 MCP**：不暴露（`AGENTS.md`「工具化与 MCP」已登记此例外）。
+- **对外 MCP**：全局 MCP 令牌的会话不暴露（`AGENTS.md`「工具化与 MCP」登记的例外）。2026-12-06 起经作用域授权开放（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)）：agy 会话由 Coda 随会话签发授权并经 ACP `mcpServers` 注入；其他 MCP 客户端由主人在远程面板「⋯ → 外部 Agent 授权」签发 `coda_hrt_` 令牌，限定工具子集、主机范围与本机工程目录。外部来源需要主人授权的调用只在 Harness 页面弹卡（外部授权收件箱），接管随外部会话结束交还，发往远端的文字做密钥特征扫描、本机路径限授权目录；外部 Agent 自己的本机工具不归 Coda 审查，签发时由主人确认这一剩余风险。
 - **执行域标注**：工具卡片与授权卡统一标注「本机」或「远端 `<hostAlias>`」。
 - **回合污点护栏与外传闸门**：默认开启（§9）。
 
@@ -670,7 +670,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | **2. 中间人劫持** | 假冒 VPS 窃取口令或篡改源码 | 强制校验 `knownHosts.json`；首次连接人工核对（可参考本机 `known_hosts`）；指纹变更硬阻断，只能由主人显式移除旧指纹后重新确认 |
 | **3. 终端转义与粘贴注入** | 伪造 OSC 52 读写剪贴板；借 OSC 8 或回读类查询触发本机协议或伪造输入；粘贴内容嵌入 `\x1b[201~` 提前结束粘贴 | OSC 52 读永久禁用、写默认禁用（开启后逐次确认）；超链接只允许 `http(s)`；只有 `PtyHub` 回答光标位置与设备属性查询，不回答标题回报等回读查询；发送前按 §5.4 清洗控制字符 |
 | **4. 同步目录逃逸与 Git 投毒** | 远端写入指向本机 `~/.ssh` 的符号链接，或篡改 `.git/hooks`、`.git/config` 使本机 git 执行命令 | `.git/` 永不同步；拒绝越界符号链接、硬链接与设备文件；首次镜像逐条目校验；本机写入一律经 `WriteQueue` 原子落盘与跨平台文件名校验 |
-| **5. 跨设备 / 接力越权** | 配对设备、局域网访客或接力会话调用本机已连的 VPS | `/api/harness/remote` 列入 `relayLocalOnly` 与 `pairedLocalOnly`，路由（含 GET 与事件流）过严格本机守卫；工具组不在非本机回合展开；不进对外 `/mcp` |
+| **5. 跨设备 / 接力越权** | 配对设备、局域网访客或接力会话调用本机已连的 VPS | `/api/harness/remote` 列入 `relayLocalOnly` 与 `pairedLocalOnly`，路由（含 GET 与事件流）过严格本机守卫；工具组不在非本机回合展开；对外 `/mcp` 只认本机签发的作用域授权（`/mcp` 同样列入 `relayLocalOnly` / `pairedLocalOnly` 且要求回环 `Host`），全局令牌看不到 `vps*` |
 | **6. 经远端输出的提示词注入** | 远端终端输出、会话记录或命令输出隐藏指令，诱导拥有本机工具的本地 Harness 执行危险命令或外传文件 | **回合污点护栏默认开启**：回合内一旦读取 `vpsTerminalSnapshot`、`vpsTerminalWait` 画面、`vpsAgentTranscript`、`vpsExec` 输出或镜像工作区中「待审」的文件，本回合后续的本机高危操作（本机 shell、工作区外读写、对外发送或上传）即使在自动模式也必须弹授权卡；工具卡片区分「本机」与「远端」执行域 |
 | **7. 同步内容在本机被执行** | 远端改 `package.json` 的 `postinstall`、`build.rs`、`.cargo/config*`、`.vscode/tasks.json` 等，本机构建或打开即执行 | §6.8 信任门：命中可执行配置清单的远端改动进入待审，本地 Harness 在该工作区运行 shell、构建或安装类命令前弹 diff 确认卡 |
 | **8. 指令文件注入** | 远端 Agent 改写 `AGENTS.md`、`CLAUDE.md` 或 skills，本地 Harness 以本机权限读取 | §6.8：指令文件清单命中即待审，本地 Harness 加载前经主人确认 |

@@ -212,7 +212,11 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
             info.token
         };
         if token.is_empty() {
-            return Err(format!("未找到 MCP 访问凭证，请设置 {}", options.tokenEnv));
+            return Err(if options.tokenEnvExplicit {
+                format!("未找到 MCP 访问凭证，请设置环境变量 {}", options.tokenEnv)
+            } else {
+                "运行信息文件不含访问凭证，请用 --token-env 指定存放令牌的环境变量".to_owned()
+            });
         }
         (info.url, token, true)
     } else {
