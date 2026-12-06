@@ -91,13 +91,15 @@ async function load(target: PathTarget) {
     if (seq !== loadSeq) return;
     data.value = result;
     pendingScroll = true;
-    await nextTick();
-    scrollToLine();
   } catch (failure) {
     if (seq === loadSeq) error.value = errorMessage(failure, "读取远端文件失败");
   } finally {
     if (seq === loadSeq) loading.value = false;
   }
+  // 「正在读取…」撤下后滚动框才渲染出来：此时先试一次，滚动框还没有尺寸（对话框入场中）就交给尺寸监听。
+  if (seq !== loadSeq) return;
+  await nextTick();
+  scrollToLine();
 }
 
 // 目标行放在可视区上方三分之一处。

@@ -1,3 +1,5 @@
+import { schemeSpans } from "./terminalUrls";
+
 // 远程终端输出里的文件路径识别（纯文本层，不访问远端）：找出像路径的片段及其行列号后缀，
 // 是否真实存在、相对哪个目录由 `terminalLinks.ts` 经 `files/stat` 核实后才做成链接。
 
@@ -19,7 +21,6 @@ export const pathRunsMax = 16;
 
 // 路径字符：字母（含中文等）、数字与常见文件名符号；空白、引号、括号、冒号与中文标点都会截断。
 const runPattern = /[\p{L}\p{N}_\-.~/@+%]+/gu;
-const urlPattern = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/giu;
 const extName = /^[\p{L}\p{N}_\-.@+%~]*[\p{L}\p{N}_]\.[A-Za-z][A-Za-z0-9_]{0,15}$/u;
 const nonAscii = /[^\x00-\x7f]/u;
 const leadingForeign = /^[^\x00-\x7f]+(?=[\x00-\x7f])/u;
@@ -87,17 +88,30 @@ function variantsOf(text: string, start: number, raw: string): PathVariant[] {
   return variants;
 }
 
-/** 找出一行文字里所有像路径的片段（跳过网址），最多 [`pathRunsMax`] 处。 */
-export function findPathRuns(text: string): PathRun[] {
-  const urls = [...text.matchAll(urlPattern)].map(found => [found.index, found.index + found[0].length] as const);
+/**
+ * 找出一行文字里所有像路径的片段（跳过网址），最多 [`pathRunsMax`] 处。`joins` 为拼接 CLI 折断行的位置：
+ * 跨过拼接点的片段先给出拼接后的整体，再给出各段单独的写法（核实时与已选中链接重叠的跳过）。
+ */
+export function findPathRuns(text: string, joins: readonly number[] = []): PathRun[] {
+  const urls = schemeSpans(text);
   const inUrl = (from: number, to: number) => urls.some(([start, end]) => from < end && to > start);
   const runs: PathRun[] = [];
+  const add = (start: number, raw: string) => {
+    const variants = runs.length < pathRunsMax ? variantsOf(text, start, raw) : [];
+    if (variants.length) runs.push({ variants });
+  };
   for (const found of text.matchAll(runPattern)) {
     if (runs.length >= pathRunsMax) break;
     const start = found.index;
-    if (inUrl(start, start + found[0].length)) continue;
-    const variants = variantsOf(text, start, found[0]);
-    if (variants.length) runs.push({ variants });
+    const end = start + found[0].length;
+    if (inUrl(start, end)) continue;
+    add(start, found[0]);
+    let from = start;
+    for (const cut of joins.filter(join => join > start && join < end)) {
+      add(from, text.slice(from, cut));
+      from = cut;
+    }
+    if (from > start) add(from, text.slice(from, end));
   }
   return runs;
 }
