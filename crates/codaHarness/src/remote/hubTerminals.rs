@@ -40,6 +40,7 @@ fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerm
         cols: request.cols,
         rows: request.rows,
         title: request.title,
+        cwd: if request.attachSession.is_some() { None } else { request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) },
         openedBy,
         sessionId,
     }
@@ -159,6 +160,20 @@ impl RemoteHub {
                 Ok(())
             }
         }
+    }
+
+    /// `DELETE /hosts/:hostId/sessions/:name`：结束一个受管会话。本机已有终端接入时按该终端的 `kill` 关闭处理；
+    /// 否则直接在远端结束（会话已不存在视为成功，`session-closed` 钩子清扫上传目录）。
+    pub async fn killSession(&self, hostId: &str, name: &str) -> Result<(), RemoteError> {
+        self.hosts.get(hostId).await?;
+        if !validSessionName(name) {
+            return Err(RemoteError::bad("会话名无效"));
+        }
+        if let Some(terminalId) = self.terminals.sessionTerminals(hostId).remove(name) {
+            return self.closeTerminal(&terminalId, Some(CloseMode::Kill)).await;
+        }
+        let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
+        self.connections.exec(hostId, &killSessionCommand(name), options).await.map(|_| ())
     }
 
     /// 先结束远端会话再移除终端；连接不通时保留终端并报错（会话已不在的 `ended` 终端除外，可直接移除）。

@@ -1,14 +1,14 @@
-//! 每日文本模型用量账本（`<data>/dailyUsage.json`）与 `GET /api/usage/daily`。
+//! 每日文本模型用量账本（`<data>/dailyUsage.json`）与 `GET /api/usage/{daily,activity}`。
 //! 对照 `apps/desktop/server/src/utils/usage/index.ts` 与 `routes/usage/daily.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
-use super::{Caller, Control, Fail, Reply, invalidField};
+use super::{Caller, Control, Fail, Reply, invalidField, strictObject};
 use crate::{
     dispatch::RequestSource,
     media::{storage::writeAtomicFile, validation::hasMediaModelPrice},
     turn::TurnError,
 };
 use axum::http::StatusCode;
-use chrono::{Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate};
 use coda_core::storage::{LockKind, PathKey, WriteQueue};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,9 @@ use std::{
     sync::LazyLock,
 };
 
-const keepDays: i64 = 62;
+// 保留超过完整 53 周（371 天），供账号页近一年 Token 活跃度热力图与每日小票查询。
+const keepDays: i64 = 380;
+const maxActivityDays: i64 = 371;
 
 static datePattern: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("static regex"));
@@ -303,6 +305,106 @@ pub(super) async fn handleDaily(
     let dataDir = control.data.clone();
     let dateOwned = date.to_owned();
     let result = tokio::task::spawn_blocking(move || readDailyUsageSync(&dataDir, &dateOwned))
+        .await
+        .map_err(|_| super::unavailable())??;
+    Ok((result, "成功"))
+}
+
+fn readActivitySync(dataDir: &Path, daysOpt: Option<i64>) -> Result<Value, Fail> {
+    let ledger = loadLedgerSync(dataDir)?;
+    let today = Local::now().date_naive();
+    let start = match daysOpt {
+        Some(days) => today - Duration::days(days - 1),
+        None => {
+            // 默认返回覆盖近 53 周（含本周至今）的完整网格区间，起始日固定为周日。
+            let weekdayFromSun = today.weekday().num_days_from_sunday() as i64;
+            today - Duration::days(52 * 7 + weekdayFromSun)
+        }
+    };
+    let startStr = start.format("%Y-%m-%d").to_string();
+    let endStr = today.format("%Y-%m-%d").to_string();
+
+    let mut days = Vec::new();
+    let mut totalTokens = 0.0_f64;
+    let mut totalRequests = 0.0_f64;
+    let mut activeDays = 0_u64;
+
+    for (day, entries) in ledger.days.range(startStr.clone()..=endStr.clone()) {
+        let mut requests = 0.0_f64;
+        let mut input = 0.0_f64;
+        let mut output = 0.0_f64;
+        let mut cacheRead = 0.0_f64;
+        let mut cacheWrite = 0.0_f64;
+        let mut usd = 0.0_f64;
+        let mut unpricedTokens = 0.0_f64;
+        for entry in entries.values() {
+            requests += entry.requests;
+            input += entry.input;
+            output += entry.output;
+            cacheRead += entry.cacheRead;
+            cacheWrite += entry.cacheWrite;
+            usd += entry.usd;
+            unpricedTokens += entry.unpricedTokens;
+        }
+        let tokens = input + output + cacheRead + cacheWrite;
+        if tokens <= 0.0 && requests <= 0.0 {
+            continue;
+        }
+        totalTokens += tokens;
+        totalRequests += requests;
+        if tokens > 0.0 {
+            activeDays += 1;
+        }
+        days.push(json!({
+            "date": day,
+            "tokens": tokens,
+            "requests": requests,
+            "input": input,
+            "output": output,
+            "cacheRead": cacheRead,
+            "cacheWrite": cacheWrite,
+            "usd": usd,
+            "unpricedTokens": unpricedTokens,
+        }));
+    }
+
+    Ok(json!({
+        "startDate": startStr,
+        "endDate": endStr,
+        "totalTokens": totalTokens,
+        "totalRequests": totalRequests,
+        "activeDays": activeDays,
+        "days": days,
+    }))
+}
+
+/// `GET /api/usage/activity[?days=N]`。只允许本机主人查看近一年每日 Token 活跃度汇总。
+pub(super) async fn handleActivity(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Reply {
+    if !matches!(caller.source, RequestSource::Local) || !caller.localOwner {
+        return Err(TurnError::forbidden("请在桌面端或服务器本机查看模型用量").into());
+    }
+    strictObject(input, &["days"])?;
+    let daysOpt = match input.get("days") {
+        None => None,
+        Some(Value::String(raw)) => Some(
+            raw.parse::<i64>()
+                .ok()
+                .filter(|n| (1..=maxActivityDays).contains(n))
+                .ok_or_else(|| invalidField("days"))?,
+        ),
+        Some(Value::Number(n)) => Some(
+            n.as_i64()
+                .filter(|n| (1..=maxActivityDays).contains(n))
+                .ok_or_else(|| invalidField("days"))?,
+        ),
+        Some(_) => return Err(invalidField("days")),
+    };
+    let dataDir = control.data.clone();
+    let result = tokio::task::spawn_blocking(move || readActivitySync(&dataDir, daysOpt))
         .await
         .map_err(|_| super::unavailable())??;
     Ok((result, "成功"))

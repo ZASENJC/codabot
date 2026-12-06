@@ -1,11 +1,12 @@
 //! 工作树镜像同步（设计 §3.1～§3.3、§6）的 [`RemoteHub`] 门面：绑定管理、预检、状态、暂停与恢复、同步屏障、
 //! 熔断与冲突处理、待审、回收目录与历史回流。引擎在 `sync/` 下，此处只做参数校验与转发。
 
-use super::sync::{handoff, history, preflight, resolve};
+use super::sync::{handoff, history, preflight, resolve, worktree, worktreeProject};
 use super::syncApi::{
     SyncApproveRequest, SyncBindingInput, SyncBindingPatch, SyncConflict, SyncDiff, SyncDiffRequest, SyncDirection, SyncHandoffRequest, SyncHandoffResult, SyncHistoryRequest,
     SyncHistoryResult, SyncPending, SyncPreflight, SyncPreflightRequest, SyncResolveConflictRequest, SyncResolvePauseRequest, SyncRestoreRequest, SyncRestoreResult, SyncStatus,
-    SyncTrashBatch,
+    SyncTrashBatch, SyncWorktreeDismissRequest, SyncWorktreeList, SyncWorktreeSwitchRequest, SyncWorktreeSwitchResult, SyncArchiveRequest, SyncArchiveResult,
+    SyncWorktreeProjectRequest, SyncWorktreeProjectResult, SyncWorktreeProjectSource,
 };
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
@@ -100,6 +101,36 @@ impl RemoteHub {
 
     pub async fn syncDiff(&self, bindingId: &str, request: SyncDiffRequest) -> Result<SyncDiff, RemoteError> {
         resolve::diff(self, &self.runtimeFor(bindingId)?, request).await
+    }
+
+    /// 远端仓库的工作树（现场列一次，同时刷新状态里的列表）。
+    pub async fn listWorktrees(&self, bindingId: &str) -> Result<SyncWorktreeList, RemoteError> {
+        worktree::list(self, &self.runtimeFor(bindingId)?).await
+    }
+
+    /// 切换同步的工作树：本机工程改为该工作树的内容，本机 git 跟到同一提交。
+    pub async fn switchWorktree(&self, bindingId: &str, request: SyncWorktreeSwitchRequest) -> Result<SyncWorktreeSwitchResult, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        worktree::switch(&self.arcSelf()?, &rt, request).await
+    }
+
+    /// 忽略新工作树提示。
+    pub async fn dismissWorktrees(&self, bindingId: &str, request: SyncWorktreeDismissRequest) -> Result<SyncStatus, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        worktree::dismiss(&rt, &request.paths);
+        Ok(rt.snapshot())
+    }
+
+    /// 工作树工程（设计 §3.4）：在该绑定同步的仓库里新建工作树或打开已有的，本机放同名工作树并建立新的同步绑定。
+    pub async fn openWorktreeProject(&self, bindingId: &str, request: SyncWorktreeProjectRequest, source: SyncWorktreeProjectSource) -> Result<SyncWorktreeProjectResult, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        worktreeProject::create(&self.arcSelf()?, &rt, request, source).await
+    }
+
+    /// 归档工作树工程：停止同步、删除本机工作树（会话并入主工程），两端归档时远端工作树一并删除；分支与提交保留。
+    pub async fn archiveWorktreeProject(&self, bindingId: &str, request: SyncArchiveRequest) -> Result<SyncArchiveResult, RemoteError> {
+        let rt = self.runtimeFor(bindingId)?;
+        worktreeProject::archive(&self.arcSelf()?, &rt, request).await
     }
 
     pub async fn historyPull(&self, bindingId: &str, request: SyncHistoryRequest) -> Result<SyncHistoryResult, RemoteError> {

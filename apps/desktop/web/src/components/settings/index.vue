@@ -86,7 +86,10 @@
                   :data-part="part.id">
                   <component
                     :is="part.component"
-                    v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id && activePartId(tab) === part.id } : {}" />
+                    v-bind="{
+                      ...part.props,
+                      ...(part.needsVisible ? { visible: visible && activeTab.id === tab.id && activePartId(tab) === part.id } : {}),
+                    }" />
                 </div>
               </template>
             </template>
@@ -120,11 +123,22 @@ import {
 } from "@tabler/icons-vue";
 
 type SettingsGroup = "primary" | "capabilities" | "bottom";
-type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean };
+type SettingsPart = {
+  id: string;
+  label: string;
+  component: Component;
+  needsVisible?: boolean;
+  props?: Record<string, unknown>;
+};
 type SettingsTab = { id: string; group: SettingsGroup; label: string; icon: Component; parts: SettingsPart[] };
 
-const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false): SettingsPart =>
-  ({ id, label, component: defineAsyncComponent(load), needsVisible });
+const part = (
+  id: string,
+  label: string,
+  load: () => Promise<{ default: Component }>,
+  needsVisible = false,
+  props?: Record<string, unknown>,
+): SettingsPart => ({ id, label, component: defineAsyncComponent(load), needsVisible, props });
 
 // 独立 App 或远程连接无「模块」栏时，仍在原位置保留对应模块设置入口；桌面 Coda Bot 统一在「模块」弹窗配置。
 const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
@@ -150,7 +164,7 @@ const settingsTabs: SettingsTab[] = ([
           group: "primary",
           label: "账号",
           icon: IconUserCircle,
-          parts: [part("account", "账号", () => import("./panels/account.vue"))],
+          parts: [part("account", "账号", () => import("./panels/account.vue"), true, { showUsageActivity: true })],
         },
         {
           id: "providers",

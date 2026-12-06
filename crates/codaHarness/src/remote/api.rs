@@ -278,6 +278,9 @@ pub struct TerminalView {
     pub createdAt: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessionName: Option<String>,
+    /// 新建时的起始目录（接入已有会话或用默认目录时缺省）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub agent: AgentView,
     pub control: ControlView,
     pub openedBy: OpenedBy,
@@ -479,6 +482,8 @@ pub struct TmuxSession {
     pub terminalId: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -588,6 +593,38 @@ pub struct ForwardList {
     pub forwards: Vec<Forward>,
 }
 
+/// 远端正在监听的 TCP 端口（`GET /hosts/:hostId/ports`），按端口合并 IPv4 / IPv6 套接字。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPort {
+    pub port: u16,
+    /// 归一后的绑定地址，如 `127.0.0.1`、`0.0.0.0`、`::`。
+    pub addresses: Vec<String>,
+    /// 转发时连向的远端地址。
+    pub connectHost: String,
+    /// 只绑定回环地址（只能从服务器本机访问，典型的开发服务）。
+    pub loopbackOnly: bool,
+    /// 进程名；非 root 登录时只有自己的进程看得到。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// 进程的工作目录（绝对路径）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPortList {
+    pub hostId: String,
+    /// 扫描方式：`ss`、`proc`，或 `none`（远端既没有 `ss` 也读不到 `/proc/net/tcp`，无法发现）。
+    pub method: &'static str,
+    pub ports: Vec<ListeningPort>,
+    /// Unix 毫秒。
+    pub scannedAt: u64,
+}
+
 /// Coda 在远端缓存目录与受管 tmux 的痕迹。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -656,6 +693,16 @@ pub enum Event {
     SyncStatus { status: Box<super::syncApi::SyncStatus> },
     #[serde(rename = "sync.removed", rename_all = "camelCase")]
     SyncRemoved { bindingId: String },
+    /// 新的工作树工程已建立（界面据此提示切过去；来自对话工具时工程尚未在左侧打开）。
+    #[serde(rename = "sync.worktreeProject", rename_all = "camelCase")]
+    SyncWorktreeProject {
+        bindingId: String,
+        localDirectory: String,
+        remotePath: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        source: super::syncApi::SyncWorktreeProjectSource,
+    },
 }
 
 /// 可选远端助手的授权状态（每台主机一份，存于主机档案；未设置时不上传、不使用）。

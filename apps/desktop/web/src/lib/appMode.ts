@@ -121,6 +121,8 @@ export const scienceRoute = shallowRef<RouteLocationNormalizedLoaded>();
 
 // bot 请求在工作台内置 Agent 中打开的会话；对应工程的 Agent 面板取走后清空。
 export const harnessSession = shallowRef<{ directory: string; file: string }>();
+// Science 或其他模块请求在 Coda Harness 中直接打开的目标目录；Harness 页面取走后清空。
+export const pendingHarnessDirectory = ref<string | undefined>();
 // bot 或对外 MCP 请求在 Coda for Science 中直接打开的论文工作区目录；Science 页面取走后清空。
 export const pendingScienceDirectory = ref<string | undefined>();
 // bot openInWorkspace 卡片或外部命令请求在 Coda for Work 中直接进入的协作空间 ID；协作空间页面取走后清空。

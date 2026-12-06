@@ -125,11 +125,9 @@ onBeforeUnmount(() => {
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });
 
-// 新建 Coda 在其他入口里也能用：先回到 Coda，再打开新建页。
-// 没有可用模块时按钮隐藏但组件保留，菜单的新建 Coda 照常可用。
-useMenuCommand("newCoda", () => {
-  creatingBot.value = true;
-  if (!onCoda.value) void switchTo("bot");
+// 仅在 Coda Bot 主页响应新建命令，不在 Work / Harness / Science 等其他页面抢占或跳回 Bot。
+useMenuCommand("new", () => {
+  if (appMode.value === "bot" && onCoda.value) creatingBot.value = true;
 });
 </script>
 

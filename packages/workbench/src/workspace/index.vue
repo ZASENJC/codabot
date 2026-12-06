@@ -305,9 +305,15 @@ function openSettingsPanel(panel?: string) {
   settingsPanel.value = panel;
   settingsVisible.value = true;
 }
-// 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置；切离 Work 时关闭本页设置弹窗。
+// 工作台在 Coda 时隐藏保留，这时由前台页打开设置或新建；切离 Work 时关闭本页设置弹窗。
 watch(appMode, mode => { if (mode !== "work") settingsVisible.value = false; });
-useMenuCommand("settings", () => { if (appMode.value === "work") openSettingsPanel(); });
+useMenuCommand("settings", () => {
+  if (appMode.value === "work" && route.path === "/workbench") openSettingsPanel();
+});
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || route.path !== "/workbench" || harnessOpen.value) return;
+  if (activePanel.value === "canvas") void canvasPanelRef.value?.addCanvas?.();
+});
 const helpVisible = ref(false);
 const contactVisible = ref(false);
 const contactType = ref<"community" | "business">("community");

@@ -35,3 +35,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 uuid = { version = "1", features = ["v4"] }
 vt100 = "0.18"
 zeroize = "1"
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+coda-core = { path = "../codaCore", features = ["storage", "supervisor"] }

@@ -20,6 +20,9 @@
 - **Science 对话框上方情境化五态矢量进度条（2026-12-04）**：在 Coda for Science 输入浮岛正上方引入 `md 12` `bgNode` 状态条，以 `24×24`（`stroke-width: 2`、`textPrimary`）单色几何矢量动画对应当前实时阶段（`点阵下落` 思考推演、`书本翻页` 论文检索与文稿研读、`像素扫描` 科研绘图与视觉 OCR、`地球自转` 信源拉取与圆桌并发互评、`流式文本` 回复输出与改稿撰写），支持 `prefers-reduced-motion` 静态定格与后台零开销停转。
 - **四产品共用对话栏思考强度横向滑块与最高档像素虹彩动效（2026-12-05）**：新增 `apps/desktop/web/src/components/thinkingSlider.vue`（经 `messageInput.vue` 服务 Coda Bot 桌面/移动端、Coda for Work 与 Coda Harness，并经 `ScienceHost` v3 注入 `@coda/science` 的 `composerBox.vue`）。点击对话栏右侧思考胶囊无多余外层底板、默认居中对齐按钮并在其上方 `24px` 处弹出紧凑型单一横向胶囊滑块（`38px` 高、`38px` 槽宽，弹出后通过 `popoverPanel` 的 `lockPosition` 锁定位置、不随触发胶囊文字增减或滑块拖动而移动；仅含模型实际档位、去除「默认」项，思考程度内嵌显示在滑块内，拖动带每档机械卡扣吸附、紧绷微拉蓄力、过界清脆脱扣回弹与端点内壁微压缩反馈）；内缩置底的进度颜色条（四边内缩 `6px`、`26px` 高）自左向右由暗到亮平滑过渡，常规各档滑块延续「关闭」态中性基调并覆盖在颜色条之上，以克制的光学折射与微弧高光呈现真实透叠层次；滑至模型最高思考档位时自动适配双色主题（浅色保持瓷白玻璃底 + 高饱和同色相 Bayer 像素点阵与深墨文字，深色切换为墨底 + 亮色 Bayer 像素点阵），触发 4×4 有序 Bayer 像素矩阵自右向左的翠绿→湖青→钴蓝→电紫虹彩扫光、短暂色差脉冲与沿胶囊轮廓流动的像素微光边（`prefers-reduced-motion` 定格单帧静态像素边，后台零开销停帧）。
 - **会话归档倒计时可撤销通知动效（2026-12-06）**：新增 `apps/desktop/web/src/components/ui/archiveToast.vue` 并扩展 `toast.archive()`，在默认顶部居中通知位（`.toastContainer`）承接 Coda Harness 与 Coda for Science 的会话归档反馈（经 `ScienceHost` v4 同步注入 `@coda/science`）。完整还原五段拟物动效：中性胶囊开盖落入三张迷你文档 → 胶囊弹簧延展并切至既有 `--uiWarning*` 语义色体系（`--uiWarningTint` / `--uiWarningText` / `--uiWarningIcon` + `oklch` 混色，浅/深双模式原生适配）、文字竖向卷轴滚入「已归档 ▪ 撤销」并围绕箱体渲染 12 点顺时针消退的同心圆环倒计时（悬停与键盘聚焦自动暂停、D15 无外环纯底板悬停反馈）→ 点击「撤销」原地反向开盖弹出文档并恢复中性「已撤销」后淡出；倒计时自然结束则收窄胶囊、提手横杠变形绘制箱内对勾定格「已归档」后淡出（完整适配 `prefers-reduced-motion`）。
+- **Coda Harness 升级为三栏悬浮停靠工作台（2026-12-05，与远程 VPS 侧边栏融合）**：对齐 §11.12 Science 三栏停靠卡骨架升级 `packages/harness/`（`HarnessHost` v5），整屏继承 `--uiBgApp` 衔接 `macGlass` 与左侧 `--modeSwitchRailOffset`：左栏（默认 `248px`，可拖拽 `200–400px`）采用 `md 12` `bgSurface` 悬浮卡聚焦多工程切换、活跃工程历史会话与子 Agent 导航；中栏（`≥ 360px`）保留通透对话舞台与单行顶栏（含对话标题双击重命名、镜像状态标记、重连胶囊与可点击 Git 分支切换胶囊）；右栏（默认 `440px`，可拖拽 `320–780px`）采用可扩展下划线 Tab 停靠卡承载「文件」（多标签带行号 CAS 编辑器与媒体预览，窄屏弹层目录、宽屏左代码右可收起/调宽目录）、「变更」（原生 `/api/harness/git/{status,diff,branches,checkout}` 单行号自动折行可展开上下文 Diff 与分支切换，窄屏弹层、宽屏左 Diff 右可收起/调宽目录）、「记忆」（`memoryPanel`），并在预览开关开启时接入「远程」终端与「远端文件」标签（空态页保留「连接远程 VPS」与停靠远程侧边栏），同时支持 `Cmd/Ctrl+K` 居中全局快速搜索弹窗、中右互换、右栏一键放大（`Cmd/Ctrl+Shift+M`）并从右侧滑出保活对话抽屉与 `≤ 1100px` 窄屏左右侧滑抽屉。
+
+- **设置 → 账号近一年 Token 活跃度热力图（2026-12-06）**：新增 `apps/desktop/web/src/components/settings/panels/tokenUsageActivity.vue`（仅在桌面与移动端「设置 → 账号」展示，不出现在紧凑登录弹窗中），经 `GET /api/usage/activity` 读取 `<data>/dailyUsage.json`（保留 380 天）汇总的近 53 周每日文本模型 Token 消耗；采用 `md 12` 圆角暖炭黑煤火底面（`#151413` / 深色 `#141312`）与 Ember 5 阶渐亮色板（`#22201E` → `#431A15` → `#7E291D` → `#C44F2D` → `#F7AD7D` 柔光），消耗越多越明亮，支持首次加载左向右对角渐亮波纹、悬停/键盘焦点共享浮层详情卡及 `prefers-reduced-motion` 静帧。
 
 ### v1.2（2026-11-06）
 
@@ -518,7 +521,8 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingBlock`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
 - 左侧导览按三组区分主次：顶部主区（通用 / 账号 / 模型供应商 / 个性化）、中部弱标题「能力与扩展」（模块 / 插件与 MCP / 设备与工具）、底部沉底「关于」；
 - 右侧不重复展示左侧菜单大标题：多子项分类直接在顶栏左侧放置极简下划线 Tab（高 `36px`，激活项底部 `2px --uiBrand` 指示条与顶栏底线平齐），单页分类顶栏仅保留右上角关闭按钮，不再使用自动折叠小节；
-- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸。
+- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸；
+- **账号页 Token 活跃度热力图**（`panels/tokenUsageActivity.vue`）：仅在「设置 → 账号」展示（桌面双栏与移动端子页，不挂入紧凑登录弹窗），`md 12` 圆角暖炭黑底板配 Ember 5 阶渐亮方块矩阵（53 周 × 7 天，周一/周三/周五纵轴与月份横轴、右下「少—多」图例及单实例悬浮详情卡），严格以 Token 消耗量越高越明亮映射（共享/接力远端无权限时静默隐藏）。
 
 ### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 
@@ -539,7 +543,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
   - **02 Coda Bot（`splitRight`，`780px`）**：叠在真实 `/coda` 上，聚光灯高光框选底部 `.botDock .dockTrack` 多卡栏；
   - **03 画布工作台（`splitLeft`，`780px`）**：叠在真实工程内画布页面 `/workbench?guidePreview=1` 上（空数据时呈现真实顶栏、底栏工具条与四节点连线只读画布示例，绝不落盘），聚光灯框选 `.workspacePage .panelSwitcher`；
   - **04 协作空间（`splitRight`，`780px`）**：作为独立同级步骤叠在真实空间内看板工作区 `/workspace?guidePreview=1` 上（空数据时呈现左侧导航栏 + 三列 TODO 看板只读示例），聚光灯框选 `.collabRoot .todoBoardView .moduleHeader`；
-  - **05 Coda Harness（`splitLeft`，`780px`）**：叠在真实 `/harness?guidePreview=1` 上（空数据时呈现项目选择器示例与执行时间线/Diff/终端只读示例界面），聚光灯框选 `.projectSelect`；
+  - **05 Coda Harness（`splitLeft`，`780px`）**：叠在真实 `/harness?guidePreview=1` 上（空数据时呈现三栏只读预览：左栏示例工程与历史会话、中栏执行时间线/Diff/终端、右栏 Git 变更 Diff），聚光灯框选 `.projectSelect`；
   - **06 Coda for Science（`editorial`，`800px`）**：叠在真实科研三栏工作区 `/science?guidePreview=1`（`scienceWorkspace`：左文献与知识脉络栏 + 中圆桌研讨流 + 右共识结论卡 Markdown 检视），聚光灯框选 `.scienceWorkspace .stageTopBar`；
   - **07 电脑权限（`compact`，`820px`）**：切回真实 `/coda`，聚光灯框选输入栏 `.permissionButton` 盾牌按钮，上方双栏毛玻璃浮窗内左栏呈现 `reviewToolCall()` 网关与高危拦截说明，右栏呈现三档权限单选；
   - **08 登录与社区收尾（`finale`，`740px`）**：叠在真实 `/coda` 上，半透双列卡片呈现账号登录与自有离线供应商入口，下方置 GitHub 点 Star（`ZASENJC/codabot`）与 QQ 交流群（二维码 Popover + 直接加群链接），外链点击兼容 Tauri 外部浏览器与普通浏览器弹窗回退。
@@ -551,11 +555,11 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | 部位 | 规格 |
 |---|---|
 | 密度档与间距 | 页面根启用 `data-density="dense"`（控件 `28px`、输入圆角 `sm 8px`、顶栏高 `44px`）。**标题栏与下方内容/卡片之间不加分隔细线，统一留白 `16px`；同级卡片间距 `12px`；所有卡片圆角统一 `12px`** |
-| 顶栏与空态 | 左置退出/返回胶囊（独立 App 展示 `harnessMark` + 项目名）与项目选择器；右置打开文件夹与设置钮。空态居中展示 `harnessMark (48px)` + 定位短句 + `ink` 主按钮「打开项目文件夹」+ 最近工程单列快捷行（高 `36`、等宽缩短路径） |
+| 三栏编程工作区与空态 | 整屏继承 `--uiBgApp`（`macGlass` 下直接透出原生液态玻璃，Work 嵌入覆盖层保留 `--uiBgAppNested`），内容按 `--modeSwitchRailOffset` 避让；空态居中展示 `harnessMark (48px)` + 定位短句 + `ink` 主按钮「打开项目文件夹」+ 最近工程单列快捷行（高 `36`、等宽缩短路径）。打开工程后呈现对齐 Science 的三栏悬浮停靠工作台：<br>• **左栏（工程与会话，默认 `248px`，可拖拽 `200–400px`）**：`md 12` `bgSurface` 悬浮卡（叠 `--uiSurfaceRim, --uiShadowNode`），承载返回/品牌头、搜索筛选、新建对话、多工程分组（活跃工程置顶展开历史会话与子 Agent，运行中会话显示 6px 油墨红呼吸脉冲点，不做本地文件树）；<br>• **中栏（编程对话，最小宽 `≥ 360px`）**：通透阅读舞台与无底线 `44px` 单行顶栏（展开左右栏、对话标题双击重命名、子 Agent 弹层、可点击 Git 分支/变更胶囊与新建对话），居中列宽 `min(100%, 880px)` 挂载宿主 `agent`；<br>• **右栏（代码与变更检视，默认 `440px`，可拖拽 `320–780px`）**：`md 12` `bgSurface` 悬浮卡，顶部下划线 Tab 栏承载「文件」（目录浏览 + 多标签带行号 CAS 文本编辑与媒体预览）、「变更」（Git 状态筛选 + 行/词级高亮 Diff）与「记忆」（`memoryPanel`），宽幅 `≥ 620px` 或放大态自动切为左右分栏，并预留后续远程终端/远端文件 Tab 扩展位；<br>• 三栏间 `12px` 隐形拖拽手柄（悬停 `3×36px` 胶囊、双击复位、键盘微调与 `localStorage` 记忆），支持中右互换、右栏一键放大（`Cmd/Ctrl+Shift+M`）并滑出保活对话抽屉；`≤ 1100px` 退化为带 `--uiScrim` 的左右侧滑抽屉（Work 嵌入覆盖层默认收起右栏，可随时展开） |
 | 对话与执行时间线 | 居中阅读列宽 `min(100%, 880px)`；连续工具调用收束为可展开执行时间线，左侧 `1.5px borderDefault` 竖轨串联步骤，尾部 `tabular-nums` 展示耗时与增删行数 |
 | 代码 Diff 块 | 容器 `bgNode` + `--uiSurfaceRim, --uiShadowNode`，圆角 `md 12`，头部无多余横线仅用 `fillSubtle` 底板区隔，正文使用 §2.4 双模式 `--uiDiffAdd*` / `--uiDiffDel*` 与 `--uiFontMono`（`tabular-nums slashed-zero`） |
 | 终端输出块 | 底板采用 `--uiTerminalBg`（浅 `#F3F2EE` / 深 `#100F0F`），圆角 `md 12`，最大高 `280px` 内部滚动，退出码 `0` 用 `successTint`、非零用 `dangerTint` |
-| 输入区 | 底部悬浮软圆角容器（`md 12`，支持附件/上下文 Chip），左下紧凑模型/思考档位与权限模式胶囊，右下 `ink` 发送钮 |
+| 输入区 | 底部居中收起式悬浮浮岛：未聚焦且无草稿时收敛为紧凑单条胶囊（`max-width: 440px`、高 `42px`、圆角 `21px`），每次从其他页面切入 Harness 时主题色（`--uiBrand`）双光弧自顶部中点向左右对称绕转一周后柔和淡化，并在底部与两侧呈现错落漂移的多团漫反射外辉光（顶部无光、无硬描线），以人类平静呼吸节律（`5s` 周期，约 12 次/分）常驻明暗呼吸，右侧常驻 `ink` 发送/停止钮；点击、敲空格或有内容时以顺滑缓动展开至 `max-width: 660px`（圆角 `14px`）显露单行底栏（左下 `+` 功能弹层按钮［收纳添加附件 / `@` 引用上下文 / `/` 调用技能］紧邻模型选择框，窄宽度时模型框自动收敛为 `28px` 图标并在悬停/点击时浮层展开选模，始终保持单行不折行；右下依次为思考滑块［按模型显示］/上下文用量圆环/权限模式盾牌钮/语音钮/发送钮）且延续底部与两侧呼吸辉光，输入区高度随文本自动伸缩并封顶 `164px` 内部滚动 |
 
 ### 11.12 Coda for Science 界面规范（D51，双模式）
 

@@ -682,6 +682,7 @@ function syncNarrowMedia() {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
+  if (workspaceRef.value?.closest("[inert]")) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && !effectiveNarrow.value) {
     event.preventDefault();
     toggleInspectorMaximize();
@@ -1232,6 +1233,7 @@ async function onManuscriptSuggestionsUpdated(updatedPath: string) {
 defineExpose({
   isStreaming: () => centerStageRef.value?.isStreaming() ?? false,
   stopStream: () => centerStageRef.value?.stopStream(),
+  createNewSession: () => centerStageRef.value?.createNewSession(),
   isMarkdownDirty: () => rightInspectorRef.value?.isMarkdownDirty() ?? false,
   flushMarkdownSave: () => rightInspectorRef.value?.flushMarkdownSave() ?? Promise.resolve(),
 });

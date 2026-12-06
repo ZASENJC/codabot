@@ -1,6 +1,7 @@
 <template>
   <section v-show="visible" class="agent">
     <agentMenu
+      v-if="!props.hideMenu"
       :key="conversationKey"
       :name="name"
       :history="history"
@@ -32,7 +33,9 @@
       :disabled="loading || !initialized"
       @session="setSessionFile(item, $event)"
       @event="receiveAgentEvent"
-      @sent="updateConversationName(item, $event)" />
+      @sent="updateConversationName(item, $event)"
+      @busy="setConversationBusy(item, $event)"
+      @settled="emit('turnSettled')" />
   </section>
 </template>
 
@@ -50,12 +53,33 @@ import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
 import { useAgentScope } from "./scope";
 
+const props = defineProps<{ hideMenu?: boolean }>();
+export type AgentSessionState = {
+  name: string;
+  sessionFile?: string;
+  parentFile?: string;
+  subAgents: AgentSubAgent[];
+  history: AgentHistory[];
+  runningFiles: string[];
+  loading: boolean;
+  historyLoading: boolean;
+  initialized: boolean;
+};
+const emit = defineEmits<{ stateChange: [state: AgentSessionState]; turnSettled: [] }>();
 const visible = defineModel<boolean>({ default: false });
 type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; subAgents: AgentSubAgent[]; archived?: boolean; session: AgentConversation | null };
 // ACT: 会话实例保留到工作区关闭，让切换后的回复继续接收流式内容。
 const conversations = ref<OpenConversation[]>([]);
 const conversationKey = ref(0);
+const busyKeys = ref<Set<number>>(new Set());
 const selectedConversation = computed(() => conversations.value.find(item => item.key === conversationKey.value));
+const runningFiles = computed(() => {
+  const active: string[] = [];
+  for (const item of conversations.value) {
+    if (busyKeys.value.has(item.key)) active.push(item.file || "__draft__");
+  }
+  return active;
+});
 // ACT: 新对话是现有自动命名逻辑使用的保留值；仅翻译显示，不改变存储或比较值。
 const name = computed(() => {
   const value = selectedConversation.value?.name;
@@ -96,15 +120,26 @@ function showConversation(session: AgentConversation | null, activate = true) {
   return conversations.value[conversations.value.length - 1]!;
 }
 
+function setConversationBusy(item: OpenConversation, active: boolean) {
+  const has = busyKeys.value.has(item.key);
+  if (has === active) return;
+  const next = new Set(busyKeys.value);
+  if (active) next.add(item.key);
+  else next.delete(item.key);
+  busyKeys.value = next;
+}
+
 function setConversationRef(item: OpenConversation, instance: Element | ComponentPublicInstance | null) {
   if (!instance) {
-    conversationRefs.delete(item.key);
-    conversationRefSeq.value++;
+    if (conversationRefs.delete(item.key)) conversationRefSeq.value++;
+    setConversationBusy(item, false);
     return;
   }
   const view = instance as InstanceType<typeof conversation>;
-  conversationRefs.set(item.key, view);
-  conversationRefSeq.value++;
+  if (conversationRefs.get(item.key) !== view) {
+    conversationRefs.set(item.key, view);
+    conversationRefSeq.value++;
+  }
   for (const event of pendingEvents.get(item.key) ?? []) view.receiveEvent(event);
   pendingEvents.delete(item.key);
 }
@@ -395,6 +430,7 @@ watch(() => scope.directory(), directory => {
   requestId++;
   history.value = [];
   conversations.value = [];
+  busyKeys.value = new Set();
   conversationRefs.clear();
   pendingEvents.clear();
   initialized.value = false;
@@ -417,6 +453,21 @@ watch(() => [harnessSession.value, initialized.value, loading.value, historyLoad
   if (opened && !conversationRefs.get(opened.key)?.isBusy()) conversations.value = conversations.value.filter(item => item !== opened);
   void selectConversation(request.file);
 }, { immediate: true });
+watch(
+  () => ({
+    name: name.value,
+    sessionFile: sessionFile.value,
+    parentFile: selectedConversation.value?.parentFile,
+    subAgents: selectedConversation.value?.subAgents ? [...selectedConversation.value.subAgents] : [],
+    history: [...history.value],
+    runningFiles: [...runningFiles.value],
+    loading: loading.value,
+    historyLoading: historyLoading.value,
+    initialized: initialized.value,
+  }),
+  state => emit("stateChange", state),
+  { immediate: true, deep: true },
+);
 onBeforeUnmount(() => { requestId++; });
 // 宿主扩展点：向当前打开的对话发送一条消息；加载中、没有对话、回复进行中或输入框里有主人未发送的草稿时返回 false。
 function send(text: string) {
@@ -425,7 +476,18 @@ function send(text: string) {
   void view.sendPrompt(text);
   return true;
 }
-defineExpose({ isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()), send });
+defineExpose({
+  isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()),
+  send,
+  newConversation,
+  selectConversation,
+  renameConversation,
+  removeConversation,
+  archiveConversation,
+  loadHistory,
+  backToParent,
+  focusInput: () => conversationRefs.get(conversationKey.value)?.focusInput(),
+});
 
 </script>
 

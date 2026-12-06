@@ -1,17 +1,49 @@
-import type { Component, InjectionKey, Ref } from "vue";
+import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
+import type { AgentSubAgent } from "@coda/contracts/agent/types";
 
-// Coda Harness 对宿主的全部依赖：宿主（apps/desktop/web）实现并在加载前安装，包内只经 useHost() 取用，不导入宿主或工作台源码。
+// Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
+// 包内只经 useHost() 取用，不导入宿主或工作台源码。
 
 export type HarnessProject = {
   directory: string;
   name: string;
+  lastOpenedAt?: number;
 };
 
 export type HarnessWorkspace = {
   project: HarnessProject | null;
   readonly projectList: readonly HarnessProject[];
   addProject(path: string, name?: string, signal?: AbortSignal, previousDirectory?: string): Promise<{ project: HarnessProject }>;
+  removeProject?(path: string): void;
+};
+
+export type HarnessTextSnapshot = {
+  text: string;
+  revision: string;
+  encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be";
+};
+
+export type HarnessWorkspaceEntry = {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+};
+
+export type HarnessWorkspaceFiles = {
+  list(path?: string, signal?: AbortSignal): Promise<{ directory: string; empty: boolean; entries: HarnessWorkspaceEntry[] }>;
+  stat(path: string, signal?: AbortSignal): Promise<{ size: number }>;
+  read(path: string): Promise<ArrayBuffer>;
+  acquireUrl(path: string, mimeType?: string): { url: Promise<string>; release(): void };
+  readText(path: string, maxBytes?: number, signal?: AbortSignal): Promise<string>;
+  readTextSnapshot(path: string, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<HarnessTextSnapshot>;
+  writeTextSnapshot(path: string, text: string, snapshot: Pick<HarnessTextSnapshot, "revision" | "encoding">): Promise<string>;
+  write(path: string, content: string | Blob | ArrayBuffer, exclusive?: boolean, signal?: AbortSignal): Promise<void>;
+  rename(path: string, target: string): Promise<void>;
+  remove(path: string, recursive?: boolean): Promise<void>;
+  mkdir(path: string, recursive?: boolean): Promise<void>;
+  reveal(path: string): Promise<void>;
+  openFile(path: string): Promise<void>;
 };
 
 type ToastInput = string | {
@@ -28,11 +60,61 @@ type ToastInput = string | {
 type ShowToast = (options: ToastInput) => { close(): void };
 export type HarnessToast = ShowToast & { success: ShowToast; error: ShowToast; warning: ShowToast; info: ShowToast };
 
+type ConfirmOptions = {
+  confirmButtonText?: string;
+  cancelButtonText?: string;
+  type?: "warning" | "info" | "success" | "error";
+  inputValue?: string;
+  inputPlaceholder?: string;
+  inputPattern?: RegExp;
+  inputErrorMessage?: string;
+  inputValidator?: (value: string) => boolean | string;
+  closeOnClickModal?: boolean;
+  closeOnPressEscape?: boolean;
+  showClose?: boolean;
+};
+
+export type HarnessConfirmDialog = {
+  confirm(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<"confirm">;
+  alert(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<"confirm">;
+  prompt(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<{ value: string; action: "confirm" }>;
+};
+
+export type HarnessAgentHistory = {
+  file: string;
+  name: string;
+  modified: string;
+  messageCount: number;
+  archived?: boolean;
+  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`。 */
+  kernel?: "codacli" | "acp:agy";
+};
+
+export type HarnessAgentState = {
+  name: string;
+  sessionFile?: string;
+  parentFile?: string;
+  subAgents: AgentSubAgent[];
+  history: HarnessAgentHistory[];
+  runningFiles: string[];
+  loading: boolean;
+  historyLoading: boolean;
+  initialized: boolean;
+};
+
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
+  newConversation?: () => Promise<void> | void;
+  selectConversation?: (file: string) => Promise<void> | void;
+  renameConversation?: (file: string, value: string) => Promise<void> | void;
+  removeConversation?: (file: string) => Promise<void> | void;
+  archiveConversation?: (file: string, archived: boolean) => Promise<void> | void;
+  loadHistory?: (openLatest?: boolean) => Promise<void> | void;
+  backToParent?: () => void;
+  focusInput?: () => void;
 };
 export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
 
@@ -62,30 +144,52 @@ export type HarnessRemoteBridge = {
   startFileDrag?(paths: string[]): Promise<void>;
 };
 
+/** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */
+export type HarnessAcpRequestError = Error & { status: number; code: string };
+
+/** 宿主提供的外部 ACP 内核桥（`/api/harness/acp/*`，严格本机守卫）。 */
+export type HarnessAcpBridge = {
+  request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+};
+
 export type HarnessHost = {
   remote: HarnessRemoteBridge;
+  acp: HarnessAcpBridge;
   workspace: HarnessWorkspace;
+  pendingDirectory?: Ref<string | undefined>;
+  useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>): HarnessWorkspaceFiles;
+  isMediaFile(path: string): boolean;
+  leaseClientId?: () => string;
   hostCapabilities: {
     readonly agent: boolean;
   };
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
+  narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings", handler: () => void): void;
+  useMenuCommand(command: "settings" | "new", handler: () => void): void;
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
+  confirmDialog: HarnessConfirmDialog;
   exitHarness(): Promise<unknown> | unknown;
   components: {
     agent: Component;
     settings: Component;
     workspacePicker: Component;
     actionButton: Component;
+    dropdownMenu: Component;
+    dropdownItem: Component;
     modalDialog: Component;
+    popoverPanel: Component;
     selectBox: Component;
     selectOption: Component;
     checkBox: Component;
+    textInput: Component;
     memoryPanel: Component;
     harnessMark?: Component;
+    thinkingSlider?: Component;
+    modelIcon?: Component;
   };
 };
 

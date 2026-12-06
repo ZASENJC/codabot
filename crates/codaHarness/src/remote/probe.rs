@@ -5,7 +5,7 @@ use super::api::Terminfo;
 use super::connection::ConnectionPool;
 use super::remoteExec::ExecOptions;
 use super::remoteShell::{shellQuote, tmuxBase};
-use super::tmux::{parseVersion, shWrap, versionUsable};
+use super::tmux::{parseVersion, shWrap, validSessionName, versionUsable};
 use super::RemoteError;
 
 /// 探针里的一个受管会话（时间为毫秒）。
@@ -15,6 +15,8 @@ pub(crate) struct RawSession {
     pub lastActivity: u64,
     pub attachedClients: u32,
     pub command: Option<String>,
+    /// 活动窗格的当前目录。
+    pub cwd: Option<String>,
 }
 
 /// 探针的原始结果。
@@ -38,7 +40,7 @@ impl ProbeData {
     }
 }
 
-/// 只读探针脚本：每行 `键=值`，会话行以 `S|` 开头（字段依次为创建时间、最近活动、附着数、前台命令、会话名；名字放最后，tmux 在非 UTF-8 环境会把制表符替换成下划线，故不用制表符）。无 `loginctl`、`tmux` 等时对应项留空，整体始终以 0 退出。
+/// 只读探针脚本：每行 `键=值`，会话行以 `S|` 开头（字段依次为创建时间、最近活动、附着数、前台命令、当前目录、会话名；名字放最后且字符集受限，目录可含 `|` 故按首尾切分，tmux 在非 UTF-8 环境会把制表符替换成下划线，故不用制表符）。无 `loginctl`、`tmux` 等时对应项留空，整体始终以 0 退出。
 fn script() -> String {
     format!(
         r#"echo "uname=$(uname -sm 2>/dev/null)"
@@ -52,7 +54,7 @@ if command -v loginctl >/dev/null 2>&1; then
   echo "kill=$(loginctl show -p KillUserProcesses --value 2>/dev/null)"
   echo "linger=$(loginctl show-user "$u" -p Linger --value 2>/dev/null)"
 fi
-{tmuxBase} -u list-sessions -F "S|#{{session_created}}|#{{session_activity}}|#{{session_attached}}|#{{pane_current_command}}|#{{session_name}}" 2>/dev/null
+{tmuxBase} -u list-sessions -F "S|#{{session_created}}|#{{session_activity}}|#{{session_attached}}|#{{pane_current_command}}|#{{pane_current_path}}|#{{session_name}}" 2>/dev/null
 exit 0"#
     )
 }
@@ -109,15 +111,20 @@ fn parse(text: &str) -> ProbeData {
     data
 }
 
+/// 只保留受管会话名（`coda-` 前缀且字符集安全）：同一 socket 上用户自建的会话不列出，也无法接入。
 fn parseSession(rest: &str) -> Option<RawSession> {
+    let (rest, name) = rest.rsplit_once('|')?;
+    if !validSessionName(name) {
+        return None;
+    }
     let mut fields = rest.splitn(5, '|');
     let created: u64 = fields.next()?.trim().parse().ok()?;
     let activity: u64 = fields.next()?.trim().parse().ok()?;
     let attached: u32 = fields.next()?.trim().parse().ok()?;
-    let command = fields.next()?.trim();
-    let name = fields.next()?.to_owned();
-    let command = (!command.is_empty()).then(|| command.to_owned());
-    Some(RawSession { name, createdAt: created * 1000, lastActivity: activity * 1000, attachedClients: attached, command })
+    let nonEmpty = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+    let command = nonEmpty(fields.next()?.trim());
+    let cwd = nonEmpty(fields.next()?);
+    Some(RawSession { name: name.to_owned(), createdAt: created * 1000, lastActivity: activity * 1000, attachedClients: attached, command, cwd })
 }
 
 /// 按发行版给出安装 tmux 的明文命令（由用户确认后在可见终端里执行）。

@@ -1,26 +1,30 @@
 import type { HarnessSyncBuildPreset, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { handoff, syncErrorText } from "./syncApi";
-import { samePath } from "./syncFormat";
+import { normalizePath, pathWithin } from "./syncFormat";
 import { useSyncStore } from "./syncStore";
 
 const sendRetries = 8;
 const sendRetryMs = 350;
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-/** 发给左侧 Harness 对话的构建请求（命令仍经本机审批与信任门）。 */
-export function buildRequestText(preset: HarnessSyncBuildPreset) {
-  return `在本机工作区执行构建预设「${preset.name}」：${preset.command}，并汇报输出（失败时整理关键错误）。`;
+/** 发给左侧 Harness 对话的构建请求（命令仍经本机审批与信任门）；镜像落在工程子目录时注明在该子目录执行。 */
+export function buildRequestText(preset: HarnessSyncBuildPreset, subdirectory = "") {
+  const where = subdirectory ? `本机工作区的 \`${subdirectory}\` 目录下` : "本机工作区";
+  return `在${where}执行构建预设「${preset.name}」：${preset.command}，并汇报输出（失败时整理关键错误）。`;
 }
 
-// 左侧工作区不是该镜像目录时先切过去；切换后对话视图会重建，发送失败时短暂重试。
-async function deliver(status: HarnessSyncStatus, text: string) {
+// 镜像目录不在左侧当前工程之内时先切到镜像目录；切换后对话视图会重建，发送失败时短暂重试。
+async function deliver(status: HarnessSyncStatus, preset: HarnessSyncBuildPreset) {
   const store = useSyncStore();
   const { hooks } = store;
   if (!hooks.send) return false;
-  if (!samePath(store.workspaceDirectory.value, status.binding.localDirectory)) {
-    if (!hooks.openWorkspace || !(await hooks.openWorkspace(status.binding.localDirectory))) return false;
-  }
+  const workspace = store.workspaceDirectory.value;
+  const inside = pathWithin(status.binding.localDirectory, workspace);
+  if (!inside && (!hooks.openWorkspace || !(await hooks.openWorkspace(status.binding.localDirectory)))) return false;
+  // 切到镜像目录后它就是工作区根目录；本来就在当前工程内时注明相对工程根的子目录
+  const subdirectory = inside ? normalizePath(status.binding.localDirectory).slice(normalizePath(workspace).length).replace(/^\//, "") : "";
+  const text = buildRequestText(preset, subdirectory);
   for (let attempt = 0; attempt < sendRetries; attempt += 1) {
     if (hooks.send(text)) return true;
     await wait(sendRetryMs);
@@ -52,7 +56,7 @@ export async function syncAndBuild(status: HarnessSyncStatus, preset: HarnessSyn
     return;
   }
   progress("sending", "已同步，正在发送给左侧 Harness 对话…");
-  if (await deliver(status, buildRequestText(preset))) {
+  if (await deliver(status, preset)) {
     progress("done", `已发送构建预设「${preset.name}」，请在左侧对话查看执行与输出。`);
     toast.success("已发送给左侧 Harness 对话");
   } else {

@@ -17,11 +17,11 @@
 | 本地引用读取 | `crates/codaRuntime/src/media/` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
 | 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧凭据冲突阻断，不使用旧内存队列 |
 | Work 前端 | `@coda/workbench` | 仅桌面与按需下载（不进线上 Web）：Work 首页、画布、文件面板与素材库；不导入 `apps/*` 或 `@coda/harness` / `@coda/science`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost`（`workbenchHostVersion = 6`）后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
-| Harness 前端 | `@coda/harness` | 仅桌面与按需下载（不进线上 Web）：独立编程 Agent 页（`/harness`）及经宿主 `embeddedHarness` 转接进 Work 工作区顶部的覆盖层；宿主经 `apps/desktop/web/src/lib/harness.ts` 的 `loadHarness()` 注入 `HarnessHost`（`harnessHostVersion = 4`，含共享 `memoryPanel`）。详见 [Harness 包说明](../packages/harness/readme.md) |
+| Harness 前端 | `@coda/harness` | 仅桌面与按需下载（不进线上 Web）：三栏式编程 Agent 工作台（`/harness`，左栏多工程与历史会话、中栏对话舞台与顶栏可选 ACP 内核切换、右栏文件预览编辑 / Git Diff / 工程记忆及远程 VPS 终端与远端文件）及经宿主 `embeddedHarness` 转接进 Work 工作区顶部的覆盖层；宿主经 `apps/desktop/web/src/lib/harness.ts` 的 `loadHarness()` 注入 `HarnessHost`（`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥、`useWorkspaceFiles`、`confirmDialog`、`checkBox`、`textInput` 与共享 `memoryPanel`）。详见 [Harness 包说明](../packages/harness/readme.md) |
 | Science 前端 | `@coda/science` | 仅桌面与按需下载（不进线上 Web）：论文工作区入口、文献与知识脉络、异构多模型圆桌与对照/图表/记忆检视（`/science`）；宿主经 `apps/desktop/web/src/lib/science.ts` 的 `loadScience()` 注入 `ScienceHost`（`scienceHostVersion = 4`，含共享 `memoryPanel`、`thinkingSlider` 与 `toast.archive`），安装版经 `moduleBundleInstalled.ts` 同时挂载 `codaScienceHost`。详见 [Science 包说明](../packages/science/readme.md) |
 | 跨端接力 | `apps/relay`（Worker）；客户端：`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/` | 独立中继服务只依赖在线身份服务：核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
 
-核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/musicAudioWorkbench` 提供，依赖 `@coda/music-audio`；公共音频操作组件将 Worker 与 WASM 内联在节点插件中，并通过工作区接口写入新素材和创建普通音频节点。
+核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/audioWorkbench` 提供：前端使用标准 Vue 3、Element Plus、Web Audio API 与纯 TS FFT/ZIP 完成即时试听、波形与频谱分析，剪辑导出、变速变调与多格式转换统一经宿主 FFmpeg（`useNodeFfmpeg()`）执行，并通过工作区接口写入新素材和创建普通音频节点。
 
 `@coda/tools-scaffold/runtime` 与媒体工具公开同一组纯 `modelId` 类型和校验；旧 `[providerId, modelId]` 只在读取旧选择值时取第二项。`@coda/task-queue`、动态供应商目录、余额/估价刷新和本地直连生成装配已删除。
 

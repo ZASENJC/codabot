@@ -22,7 +22,7 @@
 
 ### 2.1 Cargo Workspace 与命名约定
 
-- **统一锁文件**：所有客户端 Rust 包（`apps/desktop/shell` 与 `crates/*` 当前共 13 个成员，含 R1 新增的 `codaBundler`、R4 新增的 `codaTask`，以及 H2b 新增的远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）同入根 workspace）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。唯一例外是 `packages/musicAudio`（独立构建的 `wasm32-unknown-unknown` 音频核心，保留自有锁文件）。
+- **统一锁文件**：所有客户端 Rust 包（`apps/desktop/shell` 与 `crates/*` 当前共 13 个成员，含 R1 新增的 `codaBundler`、R4 新增的 `codaTask`，以及 H2b 新增的远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）同入根 workspace）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。
 - **命名规则**：
   - 目录名使用**小驼峰**（如 `crates/codaCore`、`crates/codaPluginHost`、`crates/codaTask`）。
   - Cargo 包名使用 Cargo 惯例短横线小写（如 `coda-core`、`coda-plugin-host`、`coda-task`）。

@@ -17,6 +17,7 @@ import type {
   HarnessRemoteImportRequest,
   HarnessRemoteInput,
   HarnessRemoteInputAck,
+  HarnessRemoteListeningPortList,
   HarnessRemoteOpenTerminal,
   HarnessRemoteProbe,
   HarnessRemoteResize,
@@ -40,6 +41,7 @@ export const importHosts = (body: HarnessRemoteImportRequest) => bridge().reques
 export const connectHost = (hostId: string, body: HarnessRemoteConnectRequest) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, body);
 export const verifyHost = (hostId: string) => bridge().request<HarnessRemoteConnectResult>("POST", `/hosts/${hostId}/connect`, { verify: true } satisfies HarnessRemoteConnectRequest);
 export const probeHost = (hostId: string) => bridge().request<HarnessRemoteProbe>("GET", `/hosts/${hostId}/probe`);
+export const killSession = (hostId: string, name: string) => bridge().request<unknown>("DELETE", `/hosts/${hostId}/sessions/${name}`);
 export const getFootprint = (hostId: string) => bridge().request<HarnessRemoteFootprint>("GET", `/hosts/${hostId}/footprint`);
 export const getHelper = (hostId: string) => bridge().request<HarnessRemoteHelperStatus>("GET", `/hosts/${hostId}/helper`);
 export const setHelperConsent = (hostId: string, consent: HarnessRemoteHelperConsentRequest["consent"]) => bridge().request<HarnessRemoteHelperStatus>("POST", `/hosts/${hostId}/helper`, { consent } satisfies HarnessRemoteHelperConsentRequest);
@@ -47,6 +49,7 @@ export const clearFootprint = (hostId: string, killSessions: boolean) => bridge(
 export const listForwards = (hostId: string) => bridge().request<HarnessRemoteForwardList>("GET", `/hosts/${hostId}/forwards`);
 export const openForward = (hostId: string, body: HarnessRemoteForwardRequest) => bridge().request<HarnessRemoteForward>("POST", `/hosts/${hostId}/forwards`, body);
 export const closeForward = (forwardId: string) => bridge().request<unknown>("DELETE", `/forwards/${forwardId}`);
+export const listListeningPorts = (hostId: string) => bridge().request<HarnessRemoteListeningPortList>("GET", `/hosts/${hostId}/ports`);
 export const disconnectHost = (hostId: string) => bridge().request<unknown>("POST", `/hosts/${hostId}/disconnect`, {});
 
 export const listTerminals = () => bridge().request<HarnessRemoteTerminalList>("GET", "/terminals");

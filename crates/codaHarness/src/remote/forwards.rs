@@ -110,13 +110,14 @@ impl ForwardRegistry {
         forwards
     }
 
-    /// 已有同目标的转发且未指定本机端口时直接复用（重复点击「转发并打开」不会堆出多条）。
+    /// 已有同目标的转发时直接复用：未指定本机端口，或指定的正是它的本机端口（重复点击「转发并打开」、
+    /// 多个窗口同时恢复同一条记住的转发都不会堆出多条）。
     fn reusable(&self, hostId: &str, remoteHost: &str, request: &ForwardRequest) -> Option<Forward> {
-        if request.localPort.is_some() {
-            return None;
-        }
         let items = self.items.lock();
-        items.values().find(|e| e.hostId == hostId && e.remoteHost == remoteHost && e.remotePort == request.remotePort).map(|e| e.view())
+        items
+            .values()
+            .find(|e| e.hostId == hostId && e.remoteHost == remoteHost && e.remotePort == request.remotePort && request.localPort.is_none_or(|port| port == e.localPort))
+            .map(|e| e.view())
     }
 
     pub(crate) async fn open(&self, pool: &ConnectionPool, streams: &Arc<StreamRegistry>, hostId: &str, request: ForwardRequest) -> Result<Forward, RemoteError> {
@@ -270,9 +271,11 @@ async fn pump(socket: TcpStream, channel: russh::Channel<russh::client::Msg>) {
         let _ = write.eof().await;
         std::future::pending::<()>().await;
     };
+    // 远端收尾时 drain 结束并丢弃 overflowTx，recv 随即返回 None：只把真正的超限信号当作结束，
+    // 否则会在 writer 把最后一段数据写给本机之前就拆掉连接（短响应整段丢失）。
     tokio::select! {
         _ = async { tokio::join!(drain, writer) } => {}
-        _ = overflowRx.recv() => {}
+        Some(()) = overflowRx.recv() => {}
         _ = upstream => {}
     }
     let _ = write.close().await;

@@ -166,7 +166,7 @@ xtask = "run --package coda-task --"
 | `cargo xtask` 子命令 | 替代的原 Bun TS 脚本 | 核心职责与复用原语 |
 | --- | --- | --- |
 | `cargo xtask dev` | `apps/desktop/shell/scripts/dev.ts`、`webviewSdk.ts` | 启动前端 Vite 开发服务并拉起 `cargo run -p coda-desktop`（支持 `CODA_DEV_ROOT` 与 `CODA_APP_PRODUCT`），进程组统一回收 |
-| `cargo xtask build-assets` | `packages/musicAudio/scripts/build.ts`、`packages/teamScaffold`、根 `build:nodes` / `build:ext` / `build:teams` | 编排 `musicAudio` WASM（`cargo` + `wasm-bindgen`）、内置画布节点与扩展 Vite 构建，并用原生 `zip` + JSON 校验直接打包内置团队（`build/agents/*.agent.zip`） |
+| `cargo xtask build-assets` | `packages/teamScaffold`、根 `build:nodes` / `build:ext` / `build:teams` | 编排内置画布节点与扩展 Vite 构建，并用原生 `zip` + JSON 校验直接打包内置团队（`build/agents/*.agent.zip`） |
 | `cargo xtask build` / `package` | `shell/scripts/{build,desktopConfig,stage,packageTauri,packageWindows,packageLinux,windowsSigning}.ts` | 解析 `appVersion` 与产品构建档（`bot` / `work` / `harness` / `science`），组装布局 2 目录树，驱动 Tauri 产出 macOS `.app`/`.dmg`、Windows NSIS、Linux `.deb`/`.rpm`/`.tar.zst` 及平台签名 |
 | `cargo xtask pack-module` | `shell/scripts/{packModule,packWorkbench,packHarness,packScience}.ts` | 构建并签名打包按需下载模块（`kind: "workbench" \| "harness" \| "science"`），直接调用 `coda_core::update` 同一套 tar SHA-256 与 Ed25519 签名格式 |
 | `cargo xtask pack-cli` | `shell/scripts/{packCli,cliRelease}.ts` | 使用 `toml` crate 解析 `Cargo.toml`/`Cargo.lock` 中内嵌的 `codacli` 提交与版本，构建并打包多平台 `coda-cli` 归档及 `cli-<ver>.sig.json` |
