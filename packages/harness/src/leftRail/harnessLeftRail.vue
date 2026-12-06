@@ -619,11 +619,12 @@ function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
 }
 
 const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
+// 仅在草稿真实发出请求进入运行态时在左栏展示占位条目；单纯新建草稿或切换内核不提前占坑。
 const showDraftRow = computed(() =>
   Boolean(props.currentDirectory)
   && !props.activeSessionFile
   && !props.parentFile
-  && (Boolean(props.initialized) || isDraftRunning.value),
+  && isDraftRunning.value,
 );
 
 function showProjectDraft(directory: string): boolean {

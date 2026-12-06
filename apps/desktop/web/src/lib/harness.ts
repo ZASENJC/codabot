@@ -10,6 +10,8 @@ import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
+import thinkingSlider from "@/components/thinkingSlider.vue";
+import { modelIcon } from "@coda/model-icons";
 import settingsPanel from "@/components/settings/index.vue";
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -190,6 +192,8 @@ function createHarnessHost(): HarnessHost {
       textInput,
       memoryPanel,
       harnessMark,
+      thinkingSlider,
+      modelIcon,
     },
   };
 }

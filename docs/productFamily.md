@@ -370,7 +370,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 1. **产品范围与合规红线（`A-D1`、`C-1`～`C-6`）**：仅限桌面端 Coda Harness（Coda Bot 内置模块与独立 App 共用，不进 Bot 主对话、Work、Science、Android 与线上 Web）。仅调用用户本机未修改的官方 `agy acp` 与公开参数白名单；`initialize.clientInfo` 如实申报 `Coda Harness`（无需向 Google 申请，绝不伪装白名单 IDE，如实使用官方开放的 Gemini 模型）；凭据零接触、零提取、不入钥匙串，认证完全委托 `agy` 官方流程；严禁改造成底层模型代理（不入 `modelProxy` / `offlineProviders`）；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`，仅本机桌面主人可用。
 2. **Rust ACP 引擎与事件流（`A-D2`、`A-D3`、`A-D7`）**：后端落在 `crates/codaHarness/src/acp/`（仅 `harness` feature 编译），以「通用 ACP v1 客户端 + `agy` 官方适配」两层实现，子进程统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object 并随 `Control::shutdownHarness()` 回收；提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`，规避回环网关 HTTP/1.1 连接上限。
-3. **会话面板顶栏切换与首期纯原生工具（`A-D4`～`A-D6`、`A-D8`～`A-D10`）**：单会话固定绑定单内核，新对话草稿在顶栏通过 `[ Coda | Antigravity ]` 胶囊即时切换，已有历史会话顶栏显示只读徽章并支持切核开新对话；左栏合并展示两类会话并附内核徽章；未安装或未登录时提供内嵌引导与官方登录卡；首期完全使用 `agy` 原生工具与本机权限规则（不桥接 Coda MCP，镜像目录存在待审改动时顶栏提醒），`HarnessHost` 升至 v6，验收前藏于 `localStorage.codaHarnessAcpPreview`。
+3. **会话面板顶栏切换与首期纯原生工具（`A-D4`～`A-D6`、`A-D8`～`A-D10`）**：单会话固定绑定单内核，顶栏右侧分支选择旁常驻同等尺度的 `[ Coda | Antigravity ]` 滑块胶囊（草稿态即时切核，已有历史会话点击另一侧直接以目标内核开新对话，不使用弹层）；左栏合并展示两类会话并附内核徽章；未安装或未登录时提供内嵌引导与官方登录卡；首期完全使用 `agy` 原生工具与本机权限规则（不桥接 Coda MCP，镜像目录存在待审改动时顶栏提醒），`HarnessHost` 升至 v6，验收前藏于 `localStorage.codaHarnessAcpPreview`。
 
 ## 8. 已定决策
 

@@ -319,6 +319,7 @@ impl AcpHub {
     }
 
     /// 探测本机官方 `agy` 并按需建立 ACP 握手与认证态检查。
+    /// `probeConnect = false` 仅做轻量二进制探测（不常驻子进程），供前端决定是否显示切换入口。
     pub async fn status(self: &Arc<Self>, probeConnect: bool) -> AcpStatusResponse {
         if probeConnect {
             match self.ensureConnected().await {
@@ -332,6 +333,35 @@ impl AcpHub {
                         Some((err.code.map(str::to_owned), err.message));
                     return self.buildStatus(false);
                 }
+            }
+        }
+        let needProbe = self.meta.lock().probe.is_none();
+        if needProbe {
+            let configuredPath = self.settings.lock().agyPath.clone();
+            let probed = tokio::task::spawn_blocking(move || {
+                let binary = resolveAgyBinary(&configuredPath)?;
+                probeAgy(&binary)
+            })
+            .await;
+            match probed {
+                Ok(Ok(info)) => {
+                    let mut meta = self.meta.lock();
+                    meta.probe = Some(info);
+                    if meta
+                        .lastError
+                        .as_ref()
+                        .and_then(|(code, _)| code.as_deref())
+                        .is_some_and(|c| c == "AGY_NOT_FOUND" || c == "AGY_PROBE_FAILED")
+                    {
+                        meta.lastError = None;
+                    }
+                }
+                Ok(Err(err)) => {
+                    let mut meta = self.meta.lock();
+                    meta.probe = None;
+                    meta.lastError = Some((err.code.map(str::to_owned), err.message));
+                }
+                Err(_) => {}
             }
         }
         let connected = self
@@ -555,6 +585,13 @@ impl AcpHub {
     ) -> Result<AcpListSessionsResponse, AcpError> {
         let dir = validateCodingDirectory(&request.directory).map_err(mapDirError)?;
         let dirStr = dir.to_string_lossy().into_owned();
+        let dirIndex = self.sessionDirs.lock().clone();
+        // 本工作区尚未在 Coda Harness 发起过 ACP 会话时直接返回空列表，不提前拉起常驻 agy 子进程。
+        if !dirIndex.values().any(|saved| pathsEqual(saved, &dirStr)) {
+            return Ok(AcpListSessionsResponse {
+                sessions: Vec::new(),
+            });
+        }
         let conn = self.ensureConnected().await?;
         let res = conn
             .request("session/list", json!({}), Some(rpcTimeout))
@@ -570,7 +607,6 @@ impl AcpHub {
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
         let all = parseSessionList(&res);
-        let dirIndex = self.sessionDirs.lock().clone();
         let runningMap: HashMap<String, bool> = self
             .sessions
             .lock()
@@ -580,10 +616,11 @@ impl AcpHub {
 
         let mut matched = Vec::new();
         for mut item in all {
+            // 仅返回本机 Coda Harness 实际发起过对话的 ACP 会话：
+            // 当前官方 agy 的 session/load 仅回放经 ACP 创建的会话历史，不回放原 Antigravity App 旧消息。
             let belongs = dirIndex
                 .get(&item.sessionId)
-                .is_some_and(|saved| pathsEqual(saved, &dirStr))
-                || (!item.cwd.is_empty() && pathsEqual(&item.cwd, &dirStr));
+                .is_some_and(|saved| pathsEqual(saved, &dirStr));
             if belongs {
                 item.running = runningMap.get(&item.sessionId).copied().unwrap_or(false);
                 matched.push(item);
@@ -646,7 +683,6 @@ impl AcpHub {
             }
             guard.insert(sessionId.clone(), state.clone());
         }
-        self.recordSessionDir(&sessionId, &dirStr);
 
         Ok(self.buildSessionDetail(&state))
     }
@@ -743,7 +779,6 @@ impl AcpHub {
             }
             entry.clone()
         };
-        self.recordSessionDir(&sessionId, &dirStr);
         Ok(self.buildSessionDetail(&snapshot))
     }
 
@@ -757,6 +792,7 @@ impl AcpHub {
         }
         self.cancelPendingForSession(sessionId);
         self.sessions.lock().remove(sessionId);
+        self.removeSessionDir(sessionId);
         let conn = self.conn.lock().await.clone();
         if let Some(conn) = conn
             && !conn.isClosed()
@@ -854,6 +890,8 @@ impl AcpHub {
             state.messages.push(userMessage.clone());
             wasRunning
         };
+        // 仅在用户真实发出请求后才登记到工作区会话索引，切换模式空草稿不落左栏。
+        self.recordSessionDir(sessionId, &directory);
 
         self.broadcast(AcpStreamEvent::TurnStart {
             sessionId: sessionId.to_owned(),
@@ -1167,6 +1205,17 @@ impl AcpHub {
                 return;
             }
             guard.insert(sessionId.to_owned(), directory.to_owned());
+            guard.clone()
+        };
+        let _ = saveSessionDirs(&self.harnessDir, &snapshot);
+    }
+
+    fn removeSessionDir(&self, sessionId: &str) {
+        let snapshot = {
+            let mut guard = self.sessionDirs.lock();
+            if guard.remove(sessionId).is_none() {
+                return;
+            }
             guard.clone()
         };
         let _ = saveSessionDirs(&self.harnessDir, &snapshot);

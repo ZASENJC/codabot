@@ -27,13 +27,15 @@ export function isAcpFileKey(file: string | undefined): boolean {
   return parseAcpFileKey(file) !== null;
 }
 
-// A2/A3 实机验收（macOS / Windows）完成前默认藏在本机预览开关后；
-// 本机预览：开发者工具执行 localStorage.setItem("codaHarnessAcpPreview", "1") 后重新打开 Harness 页面。
+// A2/A3 实机验收（macOS / Windows）完成前，正式构建默认藏在本机预览开关后；
+// 开发/测试模式（import.meta.env.DEV）默认开启（除非显式设 localStorage.codaHarnessAcpPreview = "0"），避免每次重启换端口反复手开。
 function readAcpPreviewFlag(): boolean {
   try {
-    return globalThis.localStorage?.getItem("codaHarnessAcpPreview") === "1";
+    const raw = globalThis.localStorage?.getItem("codaHarnessAcpPreview");
+    if (import.meta.env.DEV) return raw !== "0";
+    return raw === "1";
   } catch {
-    return false;
+    return Boolean(import.meta.env.DEV);
   }
 }
 
@@ -99,6 +101,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
+  const draftIds = ref<Set<string>>(new Set());
 
   let controller: AbortController | undefined;
   let backoff = 500;
@@ -111,6 +114,18 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   const runningFileKeys = computed<string[]>(() =>
     Array.from(runningIds.value).map(id => acpFileKey(id)),
   );
+
+  function markDraft(sessionId: string, draft: boolean) {
+    if (draftIds.value.has(sessionId) === draft) return;
+    const next = new Set(draftIds.value);
+    if (draft) next.add(sessionId);
+    else next.delete(sessionId);
+    draftIds.value = next;
+  }
+
+  function isDraft(sessionId: string): boolean {
+    return draftIds.value.has(sessionId);
+  }
 
   function markRunning(sessionId: string, active: boolean) {
     const next = new Set(runningIds.value);
@@ -159,6 +174,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         return;
       }
       case "acp.turn.start": {
+        markDraft(event.sessionId, false);
         const detail = openSessions[event.sessionId];
         if (detail && event.userMessage) {
           const exists = detail.messages.some(m => m.id === event.userMessage!.id);
@@ -283,12 +299,12 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
 
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
     if (!acpKernelEnabled) return null;
-    start();
     loadingStatus.value = true;
     lastError.value = "";
     try {
       const res = await api.fetchAcpStatus(connect);
       status.value = res;
+      if (res.available) start();
       return res;
     } catch (error) {
       lastError.value = error instanceof Error ? error.message : "检测 Antigravity 状态失败";
@@ -347,6 +363,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     try {
       const detail = await api.createAcpSession(directory);
       openSessions[detail.sessionId] = detail;
+      markDraft(detail.sessionId, true);
       activeSessionId.value = detail.sessionId;
       return detail;
     } catch (error) {
@@ -367,9 +384,15 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     loadingSession.value = true;
     try {
       const detail = await api.openAcpSession(directory, sessionId, "load");
+      if (!detail.title) {
+        const summary = sessionsByDirectory[directory]?.find(item => item.sessionId === detail.sessionId);
+        if (summary?.title) detail.title = summary.title;
+      }
       openSessions[detail.sessionId] = detail;
+      markDraft(detail.sessionId, false);
       activeSessionId.value = detail.sessionId;
       markRunning(detail.sessionId, detail.running);
+      if (!status.value) void refreshStatus(false);
       return detail;
     } catch (error) {
       const err = error as { code?: string; message?: string };
@@ -390,6 +413,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     } catch { /* 忽略远端关闭异常 */ }
     const detail = openSessions[sessionId];
     delete openSessions[sessionId];
+    markDraft(sessionId, false);
     markRunning(sessionId, false);
     if (detail?.directory && sessionsByDirectory[detail.directory]) {
       sessionsByDirectory[detail.directory] = sessionsByDirectory[detail.directory]!.filter(
@@ -400,11 +424,16 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   async function setConfig(sessionId: string, configId: string, value: string) {
+    const detail = openSessions[sessionId];
+    const opt = detail?.configOptions.find(item => item.id === configId);
+    const prevValue = opt?.currentValue;
+    if (opt) opt.currentValue = value;
     try {
       const res = await api.setAcpConfigOption(sessionId, configId, value);
-      const detail = openSessions[sessionId];
-      if (detail) detail.configOptions = res.configOptions;
+      const current = openSessions[sessionId];
+      if (current) current.configOptions = res.configOptions;
     } catch (error) {
+      if (opt && prevValue !== undefined) opt.currentValue = prevValue;
       toast.error(error instanceof Error ? error.message : "切换配置项失败");
     }
   }
@@ -493,6 +522,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     replyPermission,
     replyElicit,
     historyItemsForDirectory,
+    isDraft,
     clearActiveDraft,
   };
 }

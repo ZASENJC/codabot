@@ -4,7 +4,7 @@
     <div v-if="mirrorPendingCount > 0" class="acpMirrorWarn" role="alert">
       <icon-alert-triangle :size="15" aria-hidden="true" />
       <span>
-        当前镜像工作区存在 {{ mirrorPendingCount }} 项待审远端改动；Antigravity（agy）在独立子进程中执行本地命令，不受 Coda 信任门拦截，建议先在同步面板完成审阅或开启 <code>--sandbox</code>。
+        当前镜像工作区存在 {{ mirrorPendingCount }} 项待审远端改动；Antigravity（agy）在独立子进程中执行本地命令，不受 Coda 信任门拦截，建议先在同步面板完成审阅。
       </span>
     </div>
 
@@ -45,35 +45,73 @@
         </div>
       </div>
 
-      <!-- 未登录官方认证卡（C-3：凭据零接触，完全委派 agy） -->
-      <div v-else-if="status && status.authState === 'authRequired'" class="acpCenterCard">
-        <div class="acpCardHead">
-          <icon-shield-check :size="20" aria-hidden="true" />
-          <h3>请登录官方 Antigravity 账号</h3>
+      <!-- 已安装但未登录官方认证引导卡（C-3：凭据零接触，完全委派 agy） -->
+      <div v-else-if="status && status.authState === 'authRequired'" class="acpAuthStage">
+        <div class="acpAuthCard" role="region" aria-label="登录官方 Antigravity 账号">
+          <div class="acpAuthIconBox" aria-hidden="true">
+            <modelIcon v-if="modelIcon" model="gemini" :size="24" />
+            <icon-sparkles v-else :size="22" />
+            <span class="acpAuthWarnBadge" />
+          </div>
+
+          <div class="acpAuthStatusPill">
+            <span class="acpAuthStatusDot" aria-hidden="true" />
+            <span>{{ status.agyVersion ? `已检测到本机 agy ${status.agyVersion} · 尚未登录` : "已检测到本机 agy · 尚未登录" }}</span>
+          </div>
+
+          <h3 class="acpAuthTitle">登录官方 Antigravity 账号</h3>
+          <p class="acpAuthDesc">
+            登录完成后即可在 Coda Harness 中直接使用官方 Antigravity 内核与工具链。认证全程由本机官方 <code>agy</code> 完成，Coda 不会读取或保存你的账号凭据。
+          </p>
+
+          <div class="acpAuthPrimaryList">
+            <actionButton
+              v-if="primaryOauthMethod"
+              class="acpAuthMethodBtn"
+              variant="ink"
+              size="medium"
+              :disabled="store.authenticating.value"
+              @click="onAuthenticate(primaryOauthMethod.id)">
+              <icon-loader-2 v-if="store.authenticating.value && activeAuthMethod === primaryOauthMethod.id" class="acpSpin" :size="15" aria-hidden="true" />
+              <span>{{ authMethodLabel(primaryOauthMethod.id, primaryOauthMethod.name) }}</span>
+            </actionButton>
+            <div v-if="secondaryAuthMethods.length" class="acpAuthSecondaryRow">
+              <actionButton
+                v-for="method in secondaryAuthMethods"
+                :key="method.id"
+                class="acpAuthSecondaryBtn"
+                variant="default"
+                size="small"
+                :disabled="store.authenticating.value"
+                @click="onAuthenticate(method.id)">
+                <icon-loader-2 v-if="store.authenticating.value && activeAuthMethod === method.id" class="acpSpin" :size="14" aria-hidden="true" />
+                <span>{{ authMethodShortLabel(method.id, method.name) }}</span>
+              </actionButton>
+            </div>
+          </div>
+
+          <div class="acpAuthFooter">
+            <span class="acpAuthFootHint">
+              已在终端执行 <code>agy --login</code>？
+              <button
+                type="button"
+                class="acpAuthTextLink"
+                :disabled="store.loadingStatus.value"
+                @click="store.refreshStatus(true)">
+                {{ store.loadingStatus.value ? "正在检查…" : "刷新状态" }}
+              </button>
+            </span>
+            <button type="button" class="acpAuthTextLink muted" @click="emit('switchToCoda')">
+              切回 Coda
+            </button>
+          </div>
         </div>
-        <p class="acpCardDesc">
-          认证由本机官方 <code>agy acp</code> 直接完成，Coda 不会读取、保存或中转任何凭据。登录完成后即可使用账号下的 Gemini 系列模型。
-        </p>
-        <div class="acpAuthBtns">
-          <actionButton
-            v-for="method in primaryAuthMethods"
-            :key="method.id"
-            :variant="method.id === 'oauth-personal' ? 'ink' : 'default'"
-            size="small"
-            :disabled="store.authenticating.value"
-            @click="onAuthenticate(method.id)">
-            <icon-loader-2 v-if="store.authenticating.value && activeAuthMethod === method.id" class="acpSpin" :size="14" aria-hidden="true" />
-            <span>{{ authMethodLabel(method.id, method.name) }}</span>
-          </actionButton>
-        </div>
-        <div class="acpCardActions">
-          <actionButton size="small" :disabled="store.loadingStatus.value" @click="store.refreshStatus(true)">
-            我已在终端登录，刷新状态
-          </actionButton>
-          <actionButton size="small" @click="emit('switchToCoda')">
-            切回 Coda 内核
-          </actionButton>
-        </div>
+      </div>
+
+      <!-- 会话加载中 -->
+      <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
+        <icon-loader-2 class="acpSpin" :size="20" aria-hidden="true" />
+        <p class="acpCardTitle">正在载入 Antigravity 会话…</p>
       </div>
 
       <!-- 空会话欢迎态 -->
@@ -82,7 +120,6 @@
           <span class="acpEnginePill">Antigravity · ACP v1</span>
           <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
           <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-          <span v-if="status?.sandbox" class="acpSandboxPill">Sandbox</span>
         </div>
         <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
         <p class="acpEmptySub">
@@ -224,10 +261,37 @@
       </div>
     </div>
 
-    <!-- 底部输入浮岛 -->
-    <div v-if="isReady" class="acpComposerDock">
+    <!-- 底部输入浮岛（视觉与展开/收起交互与 Coda Harness messageInput.harnessSurface 保持一致） -->
+    <div
+      v-if="isReady"
+      ref="composerRef"
+      class="acpComposer harnessSurface"
+      :class="{
+        harnessExpanded: composerExpanded,
+        harnessCollapsed: !composerExpanded,
+        harnessOverflowVisible: composerOverflowVisible,
+        draggingAttachments,
+      }"
+      @pointerdown="onComposerPointerDown"
+      @focusin="onComposerFocusIn"
+      @focusout="onComposerFocusOut"
+      @dragenter.capture="onDragEnter"
+      @dragover.capture="onDragOver"
+      @dragleave.capture="onDragLeave"
+      @drop.capture="onDropFiles">
+      <!-- 底部柔和呼吸辉光场 -->
+      <span class="harnessGlowField isResting" aria-hidden="true">
+        <span class="harnessGlowRestLayer">
+          <span class="glowCloud cloudLeft" />
+          <span class="glowCloud cloudMidLeft" />
+          <span class="glowCloud cloudMidRight" />
+          <span class="glowCloud cloudRight" />
+          <span class="glowCloud cloudDrift" />
+        </span>
+      </span>
+
       <!-- Slash Command 自动补全浮层 -->
-      <div v-if="matchingCommands.length" class="acpSlashPopup" role="listbox" aria-label="Antigravity 斜线命令">
+      <div v-if="matchingCommands.length" class="acpFloatingPopup acpSlashPopup" role="listbox" aria-label="Antigravity 斜线命令">
         <button
           v-for="cmd in matchingCommands"
           :key="cmd.name"
@@ -239,183 +303,367 @@
         </button>
       </div>
 
-      <!-- 附件预览行 -->
-      <div v-if="draftAttachments.length" class="acpDraftAttachments">
-        <span v-for="(item, idx) in draftAttachments" :key="idx" class="acpDraftChip">
-          <icon-paperclip :size="12" aria-hidden="true" />
-          <span>{{ item.label }}</span>
-          <button type="button" class="acpChipRemove" aria-label="移除附件" @click="draftAttachments.splice(idx, 1)">×</button>
-        </span>
+      <!-- 工作区文件引用浮层（+ 菜单或 @ 触发） -->
+      <div v-if="filePickerOpen" class="acpFloatingPopup acpFilePopup" role="dialog" aria-label="附加工作区文件">
+        <div class="acpFilePopHead">
+          <textInput
+            ref="fileFilterInputRef"
+            v-model="fileFilter"
+            size="small"
+            placeholder="输入相对路径或筛选工作区文件…"
+            aria-label="筛选工作区文件"
+            @keydown.esc.prevent="filePickerOpen = false"
+            @keydown.enter.prevent="confirmFirstFileMatch" />
+          <button type="button" class="acpPopupClose" aria-label="关闭文件选择" @click="filePickerOpen = false">×</button>
+        </div>
+        <ul class="acpFileList">
+          <li v-for="entry in filteredFiles" :key="entry.path">
+            <button type="button" class="acpFileItem" @click="addFileAttachment(entry.path)">
+              <span>{{ entry.path }}</span>
+            </button>
+          </li>
+          <li v-if="fileFilter.trim() && !filteredFiles.some(f => f.path === fileFilter.trim())">
+            <button type="button" class="acpFileItem custom" @click="addFileAttachment(fileFilter.trim())">
+              附加路径：{{ fileFilter.trim() }}
+            </button>
+          </li>
+        </ul>
       </div>
 
-      <div class="acpInputShell">
-        <textarea
-          ref="textareaRef"
-          v-model="inputText"
-          class="acpTextarea"
-          rows="2"
-          :disabled="store.loadingSession.value"
-          :placeholder="session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令，支持 / 命令、粘贴截图或附加工作区文件…'"
-          @keydown="onKeydown"
-          @paste="onPaste" />
+      <div class="harnessCardShell">
+        <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
+          <icon-paperclip :size="20" aria-hidden="true" />
+          <span>松开添加图片</span>
+          <small>支持常见图片格式</small>
+        </div>
 
-        <div class="acpToolbar">
-          <div class="acpToolLeft">
-            <!-- 动态 ACP 配置项（Model / Thinking Level / Mode） -->
-            <template v-if="session?.configOptions?.length">
-              <label
-                v-for="opt in session.configOptions"
-                :key="opt.id"
-                class="acpSelectWrap"
-                :title="opt.id === 'model' ? '依 Antigravity 官方 ACP 规范，显示账号可用的 Gemini 系列模型' : opt.name">
-                <select
-                  class="acpMiniSelect"
-                  :value="opt.currentValue"
-                  :aria-label="opt.name"
-                  @change="onChangeConfig(opt.id, ($event.target as HTMLSelectElement).value)">
-                  <option v-for="choice in opt.options" :key="choice.value" :value="choice.value">
-                    {{ choice.name }}
-                  </option>
-                </select>
-              </label>
-            </template>
+        <!-- 附件预览行 -->
+        <div v-if="draftAttachments.length" class="acpDraftAttachments">
+          <span v-for="(item, idx) in draftAttachments" :key="idx" class="acpDraftChip">
+            <icon-paperclip :size="12" aria-hidden="true" />
+            <span>{{ item.label }}</span>
+            <button type="button" class="acpChipRemove" aria-label="移除附件" @click="draftAttachments.splice(idx, 1)">×</button>
+          </span>
+        </div>
 
-            <!-- 附加工作区文件 -->
-            <popoverPanel
-              v-model:visible="filePickerOpen"
-              trigger="click"
-              placement="top-start"
-              :width="300"
-              panelLabel="附加工作区文件">
-              <template #reference>
-                <button
-                  type="button"
-                  class="acpIconBtn"
-                  title="附加工作区文件作为上下文"
-                  aria-label="附加工作区文件"
-                  @click="loadRootFiles">
-                  <icon-at :size="15" aria-hidden="true" />
-                </button>
-              </template>
-              <div class="acpFilePop">
-                <textInput v-model="fileFilter" size="small" placeholder="输入相对路径或筛选当前目录…" />
-                <ul class="acpFileList">
-                  <li v-for="entry in filteredFiles" :key="entry.path">
-                    <button type="button" class="acpFileItem" @click="addFileAttachment(entry.path)">
-                      <span>{{ entry.path }}</span>
-                    </button>
-                  </li>
-                  <li v-if="fileFilter.trim() && !filteredFiles.some(f => f.path === fileFilter.trim())">
-                    <button type="button" class="acpFileItem custom" @click="addFileAttachment(fileFilter.trim())">
-                      附加路径：{{ fileFilter.trim() }}
-                    </button>
-                  </li>
-                </ul>
-              </div>
-            </popoverPanel>
-
-            <!-- 附加图片 -->
-            <button
-              v-if="status?.promptCapabilities?.image"
-              type="button"
-              class="acpIconBtn"
-              title="附加图片"
-              aria-label="附加图片"
-              @click="imageInputRef?.click()">
-              <icon-photo :size="15" aria-hidden="true" />
-            </button>
-            <input
-              ref="imageInputRef"
-              type="file"
-              accept="image/*"
-              class="acpHiddenInput"
-              @change="onImageSelected" />
-
-            <!-- 透明运行参数与沙盒开关（C-6） -->
-            <popoverPanel
-              v-model:visible="settingsPopOpen"
-              trigger="click"
-              placement="top-start"
-              :width="320"
-              panelLabel="Antigravity 运行配置">
-              <template #reference>
-                <button
-                  type="button"
-                  class="acpIconBtn"
-                  :class="{ active: status?.sandbox }"
-                  title="Antigravity 启动参数与沙盒设置"
-                  aria-label="Antigravity 运行配置">
-                  <icon-settings :size="15" aria-hidden="true" />
-                </button>
-              </template>
-              <div class="acpSettingsPop">
-                <div class="acpSettingsRow">
-                  <span class="acpSettingsLabel">可执行路径</span>
-                  <code class="acpSettingsVal">{{ status?.agyPath || "自动探测" }}</code>
-                </div>
-                <div class="acpSettingsRow">
-                  <span class="acpSettingsLabel">生效参数</span>
-                  <code class="acpSettingsVal">agy {{ (status?.launchArgs ?? ["acp"]).join(" ") }}</code>
-                </div>
-                <div class="acpSettingsToggle">
-                  <checkBox v-model="sandboxDraft" label="启用终端沙盒（--sandbox）" />
-                </div>
-                <div class="acpPathRow">
-                  <textInput v-model="pathDraft" size="small" placeholder="留空自动探测 PATH 中的 agy" />
-                  <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">
-                    应用
-                  </actionButton>
-                </div>
-                <p class="acpSettingsHint">
-                  如实申报 Coda Harness 客户端身份，依官方 ACP 规范提供账号可用的 Gemini 模型；默认不跳过权限确认。
-                </p>
-              </div>
-            </popoverPanel>
+        <div class="senderBody">
+          <div class="senderInput">
+            <textarea
+              ref="textareaRef"
+              v-model="inputText"
+              class="acpTextarea"
+              rows="1"
+              :disabled="store.loadingSession.value"
+              :placeholder="session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
+              @input="adjustTextareaHeight"
+              @keydown="onKeydown"
+              @paste="onPaste" />
           </div>
 
-          <div class="acpToolRight">
-            <span v-if="session?.usage?.totalTokens" class="acpUsageChip tabularNums" title="本会话累计 Token">
-              {{ formatTokens(session.usage.totalTokens) }} tok
-            </span>
-            <button
-              v-if="session?.running"
-              type="button"
-              class="acpStopBtn"
-              title="中止当前回合"
-              aria-label="中止当前回合"
+          <div
+            class="senderActionsShell harnessActionsDrawer"
+            :inert="!composerExpanded ? true : undefined"
+            :aria-hidden="!composerExpanded ? 'true' : undefined">
+            <div class="senderActionsInner">
+              <div class="senderActions">
+                <!-- 左侧：+ 功能菜单 + 模型选择（与 Coda Harness 布局一致） -->
+                <div class="harnessLeadingControls">
+                  <dropdownMenu
+                    trigger="click"
+                    placement="top-start"
+                    :offset="8"
+                    :disabled="store.loadingSession.value"
+                    menuClass="harnessPlusMenu"
+                    menuLabel="添加附件与功能"
+                    @command="onPlusCommand">
+                    <actionButton
+                      class="harnessPlusButton"
+                      iconOnly
+                      compactTouch
+                      :disabled="store.loadingSession.value"
+                      aria-label="更多功能"
+                      title="添加图片、引用文件或调用命令">
+                      <icon-plus :size="16" aria-hidden="true" />
+                    </actionButton>
+                    <template #dropdown>
+                      <dropdownItem v-if="status?.promptCapabilities?.image" command="image" :icon="IconPhoto">
+                        <span class="harnessPlusItemLabel">添加图片</span>
+                      </dropdownItem>
+                      <dropdownItem command="file" :icon="IconAt">
+                        <span class="harnessPlusItemLabel">引用工作区文件</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
+                      </dropdownItem>
+                      <dropdownItem command="slash" :icon="IconBook">
+                        <span class="harnessPlusItemLabel">调用斜线命令</span>
+                        <kbd class="harnessPlusShortcut" aria-hidden="true">/</kbd>
+                      </dropdownItem>
+                      <dropdownItem command="agyPath" :icon="IconTerminal2">
+                        <span class="harnessPlusItemLabel">设置 agy 路径</span>
+                      </dropdownItem>
+                    </template>
+                  </dropdownMenu>
+
+                  <!-- 动态模型选择器（替代原生 select，视觉对齐 modelPopover） -->
+                  <div v-if="modelOption" class="acpModelSlot">
+                    <popoverPanel
+                      v-model:visible="modelPopOpen"
+                      trigger="click"
+                      placement="top-start"
+                      :offset="10"
+                      :width="268"
+                      :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                      panelLabel="选择 Antigravity 模型">
+                      <template #reference>
+                        <button
+                          type="button"
+                          class="acpModelTrigger"
+                          :class="{ isOpen: modelPopOpen }"
+                          :disabled="store.loadingSession.value"
+                          title="依 Antigravity 官方 ACP 规范，显示账号可用的 Gemini 系列模型"
+                          :aria-label="`当前模型：${currentOptionLabel(modelOption)}`">
+                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpModelIcon" />
+                          <icon-sparkles v-else :size="15" class="acpModelIcon" aria-hidden="true" />
+                          <span class="acpModelName">{{ currentOptionLabel(modelOption) }}</span>
+                          <icon-chevron-down :size="13" class="acpModelChevron" aria-hidden="true" />
+                        </button>
+                      </template>
+                      <div class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 模型列表">
+                        <button
+                          v-for="choice in modelOption.options"
+                          :key="choice.value"
+                          type="button"
+                          role="radio"
+                          class="acpOptionRow"
+                          :aria-checked="choice.value === modelOption.currentValue"
+                          @click="pickConfigOption(modelOption.id, choice.value, 'model')">
+                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpOptionLeadIcon" />
+                          <span class="acpOptionText">
+                            <strong>{{ choice.name }}</strong>
+                            <span v-if="choice.description">{{ choice.description }}</span>
+                          </span>
+                          <icon-check v-if="choice.value === modelOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                        <p class="acpOptionFoot">官方 ACP 提供当前账号可用的 Gemini 系列模型</p>
+                      </div>
+                    </popoverPanel>
+                  </div>
+                </div>
+
+                <!-- 右侧：思考强度（复用 Coda 同款 thinkingSlider 滑块）、额外配置、Token 用量、执行模式与透明设置 -->
+                <thinkingSlider
+                  v-if="thinkingSlider && thinkingSliderState"
+                  :modelValue="thinkingSliderState.current"
+                  :levels="thinkingSliderState.levels"
+                  :active="true"
+                  :disabled="store.loadingSession.value"
+                  @commit="onCommitThinkingLevel" />
+                <popoverPanel
+                  v-else-if="thinkingOption"
+                  v-model:visible="thinkingPopOpen"
+                  trigger="click"
+                  placement="top-end"
+                  :offset="10"
+                  :width="220"
+                  :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                  panelLabel="思考强度">
+                  <template #reference>
+                    <button
+                      type="button"
+                      class="acpThinkingTrigger"
+                      :class="{ isOpen: thinkingPopOpen, isExplicit: thinkingOption.currentValue !== 'off' }"
+                      :disabled="store.loadingSession.value"
+                      :title="`思考强度：${currentOptionLabel(thinkingOption)}`"
+                      :aria-label="`思考强度：${currentOptionLabel(thinkingOption)}`">
+                      <span>思考 · {{ shortThinkingLabel(currentOptionLabel(thinkingOption)) }}</span>
+                    </button>
+                  </template>
+                  <div class="acpOptionMenu" role="radiogroup" aria-label="思考强度">
+                    <button
+                      v-for="choice in thinkingOption.options"
+                      :key="choice.value"
+                      type="button"
+                      role="radio"
+                      class="acpOptionRow"
+                      :aria-checked="choice.value === thinkingOption.currentValue"
+                      @click="pickConfigOption(thinkingOption.id, choice.value, 'thinking')">
+                      <span class="acpOptionText">
+                        <strong>{{ choice.name }}</strong>
+                        <span v-if="choice.description">{{ choice.description }}</span>
+                      </span>
+                      <icon-check v-if="choice.value === thinkingOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                    </button>
+                  </div>
+                </popoverPanel>
+
+                <!-- 动态额外配置项兜底 -->
+                <popoverPanel
+                  v-for="extra in extraConfigOptions"
+                  :key="extra.id"
+                  v-model:visible="extraPopOpen[extra.id]"
+                  trigger="click"
+                  placement="top-end"
+                  :offset="10"
+                  :width="220"
+                  :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                  :panelLabel="extra.name">
+                  <template #reference>
+                    <button
+                      type="button"
+                      class="acpThinkingTrigger"
+                      :disabled="store.loadingSession.value"
+                      :title="`${extra.name}：${currentOptionLabel(extra)}`">
+                      <span>{{ currentOptionLabel(extra) }}</span>
+                    </button>
+                  </template>
+                  <div class="acpOptionMenu" role="radiogroup" :aria-label="extra.name">
+                    <button
+                      v-for="choice in extra.options"
+                      :key="choice.value"
+                      type="button"
+                      role="radio"
+                      class="acpOptionRow"
+                      :aria-checked="choice.value === extra.currentValue"
+                      @click="pickConfigOption(extra.id, choice.value, extra.id)">
+                      <span class="acpOptionText">
+                        <strong>{{ choice.name }}</strong>
+                        <span v-if="choice.description">{{ choice.description }}</span>
+                      </span>
+                      <icon-check v-if="choice.value === extra.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                    </button>
+                  </div>
+                </popoverPanel>
+
+                <span v-if="session?.usage?.totalTokens" class="acpUsageChip tabularNums" title="本会话累计 Token">
+                  {{ formatTokens(session.usage.totalTokens) }}
+                </span>
+
+                <!-- 权限 / 执行模式（视觉对齐 Coda permissionMode 图标按钮） -->
+                <popoverPanel
+                  v-if="modeOption"
+                  v-model:visible="modePopOpen"
+                  trigger="click"
+                  placement="top-end"
+                  :offset="10"
+                  :width="248"
+                  :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                  panelLabel="Antigravity 执行模式">
+                  <template #reference>
+                    <actionButton
+                      class="acpActionIconBtn"
+                      :class="{ isWarn: isBroadMode(modeOption.currentValue) }"
+                      iconOnly
+                      compactTouch
+                      :disabled="store.loadingSession.value"
+                      :title="`执行模式：${currentOptionLabel(modeOption)}`"
+                      :aria-label="`执行模式：${currentOptionLabel(modeOption)}`">
+                      <component :is="modeIcon(modeOption.currentValue)" :size="18" aria-hidden="true" />
+                    </actionButton>
+                  </template>
+                  <div class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 执行模式">
+                    <button
+                      v-for="choice in modeOption.options"
+                      :key="choice.value"
+                      type="button"
+                      role="radio"
+                      class="acpOptionRow"
+                      :aria-checked="choice.value === modeOption.currentValue"
+                      @click="pickConfigOption(modeOption.id, choice.value, 'mode')">
+                      <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                      <span class="acpOptionText">
+                        <strong>{{ choice.name }}</strong>
+                        <span v-if="choice.description">{{ choice.description }}</span>
+                      </span>
+                      <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                    </button>
+                  </div>
+                </popoverPanel>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右下角锚定发送/中止圆形按钮簇（与 Coda Harness harnessSendCluster 一致） -->
+          <div class="harnessSendCluster">
+            <actionButton
+              v-if="session?.running && hasDraftContent"
+              class="sendButton stopButton"
+              variant="brand"
+              iconOnly
+              compactTouch
+              aria-label="停止生成"
+              title="停止生成"
               @click="store.cancelTurn(session.sessionId)">
-              <icon-player-stop :size="14" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              class="acpSendBtn"
-              :disabled="!canSend"
-              :title="session?.running ? '发送插话引导' : '发送消息'"
-              aria-label="发送消息"
-              @click="onSubmit">
-              <icon-send :size="14" aria-hidden="true" />
-            </button>
+              <icon-player-stop-filled :size="14" aria-hidden="true" />
+            </actionButton>
+            <actionButton
+              class="sendButton"
+              :variant="session?.running && !hasDraftContent ? 'brand' : 'ink'"
+              iconOnly
+              compactTouch
+              :disabled="!session?.running && store.loadingSession.value"
+              :aria-label="sendButtonLabel"
+              :title="sendButtonLabel"
+              @click="onSendClusterClick">
+              <icon-player-stop-filled v-if="session?.running && !hasDraftContent" :size="14" aria-hidden="true" />
+              <icon-arrow-up v-else :size="16" aria-hidden="true" />
+            </actionButton>
           </div>
         </div>
+
+        <input
+          ref="imageInputRef"
+          type="file"
+          accept="image/*"
+          class="acpHiddenInput"
+          @change="onImageSelected" />
       </div>
     </div>
+
+    <modalDialog
+      v-model="pathDialogOpen"
+      title="设置 agy 可执行路径"
+      width="440px"
+      alignCenter>
+      <div class="acpPathDialogBody">
+        <div class="acpPathCurrent">
+          <span class="acpPathLabel">当前生效路径</span>
+          <code class="acpPathVal">{{ status?.agyPath || "自动探测" }}</code>
+        </div>
+        <textInput
+          v-model="pathDraft"
+          size="small"
+          placeholder="留空自动探测 PATH 中的 agy"
+          aria-label="agy 可执行文件绝对路径"
+          @keydown.enter.prevent="applyPathSettings" />
+      </div>
+      <template #footer>
+        <actionButton variant="ghost" size="small" @click="pathDialogOpen = false">取消</actionButton>
+        <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">保存</actionButton>
+      </template>
+    </modalDialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
-import type { AcpMessage, AcpMessagePart, AcpPromptAttachment, AcpToolCall } from "@coda/contracts/harnessAcp";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import type { AcpConfigOption, AcpMessage, AcpMessagePart, AcpPromptAttachment, AcpToolCall } from "@coda/contracts/harnessAcp";
+import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
   IconAlertTriangle,
+  IconArrowUp,
   IconAt,
+  IconBook,
+  IconCheck,
+  IconChevronDown,
   IconFileDiff,
   IconLoader2,
   IconPaperclip,
   IconPhoto,
-  IconPlayerStop,
-  IconSend,
-  IconSettings,
+  IconPlayerStopFilled,
+  IconPlus,
   IconShieldCheck,
+  IconShieldOff,
+  IconShieldQuestion,
+  IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
@@ -433,22 +681,40 @@ const emit = defineEmits<{
   sessionCreated: [sessionId: string];
 }>();
 
-const { useWorkspaceFiles, toast, components: { actionButton, textInput, popoverPanel, checkBox } } = useHost();
+const {
+  useWorkspaceFiles,
+  toast,
+  components: { actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon },
+} = useHost();
 
 const scrollRef = ref<HTMLElement>();
+const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
+const fileFilterInputRef = ref<{ focus?: () => void }>();
 
 const inputText = ref("");
 const pathDraft = ref("");
-const sandboxDraft = ref(false);
 const activeAuthMethod = ref("");
 const filePickerOpen = ref(false);
-const settingsPopOpen = ref(false);
+const pathDialogOpen = ref(false);
+const modelPopOpen = ref(false);
+const thinkingPopOpen = ref(false);
+const modePopOpen = ref(false);
+const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
 const expandedTools = reactive<Record<string, boolean>>({});
 const elicitDrafts = reactive<Record<string, string>>({});
+
+const composerEngaged = ref(false);
+const composerOverflowVisible = ref(false);
+const draggingAttachments = ref(false);
+let attachmentDragDepth = 0;
+let composerBlurRaf: number | undefined;
+let overflowTimer: ReturnType<typeof setTimeout> | undefined;
+const composerOverlaySelector =
+  ".popoverSurface, .dropdownMenuSurface, .thinkingSliderPopper, .selectPopper, .modalDialogOverlay, .modalDialogPanel, [data-coda-floating-surface]";
 
 type DraftAttachment = { label: string; payload: AcpPromptAttachment };
 const draftAttachments = ref<DraftAttachment[]>([]);
@@ -458,6 +724,50 @@ const session = computed(() => props.store.activeSession.value);
 const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
 const activeTierName = computed(() => session.value?.tier?.name || status.value?.tier?.name || "");
 
+const configOptions = computed<AcpConfigOption[]>(() => session.value?.configOptions ?? []);
+const modelOption = computed(() => configOptions.value.find(opt => opt.id === "model" || opt.category === "model"));
+const thinkingOption = computed(() => configOptions.value.find(opt => opt.id === "thought_level" || opt.category === "thought_level"));
+const modeOption = computed(() => configOptions.value.find(opt => opt.id === "mode" || opt.category === "mode"));
+const extraConfigOptions = computed(() =>
+  configOptions.value.filter(opt => opt !== modelOption.value && opt !== thinkingOption.value && opt !== modeOption.value),
+);
+
+const validThinkingSet = new Set<string>(thinkingLevels);
+
+function normalizeThinkingLevel(raw: string): ThinkingLevel | null {
+  const key = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (validThinkingSet.has(key)) return key as ThinkingLevel;
+  if (key === "none" || key === "disabled" || key === "false") return "off";
+  if (key === "min") return "minimal";
+  if (key === "med" || key === "normal" || key === "default") return "medium";
+  if (key === "very_high" || key === "extra_high") return "xhigh";
+  return null;
+}
+
+const thinkingSliderState = computed(() => {
+  const opt = thinkingOption.value;
+  if (!opt || !opt.options.length) return null;
+  const levels: ThinkingLevel[] = [];
+  const levelToRaw = new Map<ThinkingLevel, string>();
+  for (const choice of opt.options) {
+    const normalized = normalizeThinkingLevel(choice.value);
+    if (!normalized || levelToRaw.has(normalized)) return null;
+    levels.push(normalized);
+    levelToRaw.set(normalized, choice.value);
+  }
+  const current = normalizeThinkingLevel(opt.currentValue) ?? levels[0] ?? "medium";
+  return { levels, current, levelToRaw };
+});
+
+async function onCommitThinkingLevel(level: string) {
+  const opt = thinkingOption.value;
+  const state = thinkingSliderState.value;
+  if (!opt || !state) return;
+  const raw = state.levelToRaw.get(level as ThinkingLevel);
+  if (!raw || raw === opt.currentValue) return;
+  await onChangeConfig(opt.id, raw);
+}
+
 const primaryAuthMethods = computed(() => {
   const list = status.value?.authMethods ?? [];
   if (list.length) return list;
@@ -466,6 +776,12 @@ const primaryAuthMethods = computed(() => {
     { id: "oauth-business", name: "Log in with Gemini Enterprise", description: "" },
   ];
 });
+const primaryOauthMethod = computed(() =>
+  primaryAuthMethods.value.find(m => m.id === "oauth-personal") ?? primaryAuthMethods.value[0],
+);
+const secondaryAuthMethods = computed(() =>
+  primaryAuthMethods.value.filter(m => m.id !== primaryOauthMethod.value?.id),
+);
 
 const matchingCommands = computed(() => {
   const raw = inputText.value;
@@ -486,12 +802,243 @@ const canSend = computed(() =>
   Boolean(isReady.value && !props.store.loadingSession.value && (inputText.value.trim() || draftAttachments.value.length)),
 );
 
+const hasDraftContent = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
+const hasAnyOpenPopover = computed(() =>
+  filePickerOpen.value
+  || pathDialogOpen.value
+  || modelPopOpen.value
+  || thinkingPopOpen.value
+  || modePopOpen.value
+  || Object.values(extraPopOpen).some(Boolean),
+);
+const composerExpanded = computed(() =>
+  composerEngaged.value
+  || hasDraftContent.value
+  || hasAnyOpenPopover.value
+  || matchingCommands.value.length > 0
+  || draggingAttachments.value,
+);
+const sendButtonLabel = computed(() => {
+  if (session.value?.running && !hasDraftContent.value) return "停止生成";
+  if (session.value?.running) return "发送插话引导";
+  return "发送消息";
+});
+
+watch(composerExpanded, expanded => {
+  if (overflowTimer !== undefined) {
+    clearTimeout(overflowTimer);
+    overflowTimer = undefined;
+  }
+  if (!expanded) {
+    composerOverflowVisible.value = false;
+    return;
+  }
+  overflowTimer = setTimeout(() => {
+    overflowTimer = undefined;
+    if (composerExpanded.value) composerOverflowVisible.value = true;
+  }, 240);
+});
+
+watch(composerEngaged, engaged => {
+  if (typeof window === "undefined") return;
+  if (engaged) window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+  else window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+});
+
+function hasDomExpandedPopover(): boolean {
+  if (hasAnyOpenPopover.value || matchingCommands.value.length > 0) return true;
+  return Boolean(composerRef.value?.querySelector('[aria-expanded="true"]'));
+}
+
+function expandComposer(focusEditor = false) {
+  composerEngaged.value = true;
+  if (focusEditor && !props.store.loadingSession.value) {
+    void nextTick(() => textareaRef.value?.focus());
+  }
+}
+
+function onComposerPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".harnessSendCluster")) return;
+  if (composerBlurRaf !== undefined) {
+    cancelAnimationFrame(composerBlurRaf);
+    composerBlurRaf = undefined;
+  }
+  if (!composerEngaged.value) {
+    composerEngaged.value = true;
+    if (!props.store.loadingSession.value && !target?.closest("textarea, button, input, [role='button']")) {
+      requestAnimationFrame(() => {
+        if (composerEngaged.value && !props.store.loadingSession.value) textareaRef.value?.focus();
+      });
+    }
+  }
+}
+
+function onComposerFocusIn() {
+  if (composerBlurRaf !== undefined) {
+    cancelAnimationFrame(composerBlurRaf);
+    composerBlurRaf = undefined;
+  }
+  composerEngaged.value = true;
+}
+
+function onComposerFocusOut(event: FocusEvent) {
+  if (!composerEngaged.value) return;
+  const nextTarget = event.relatedTarget as HTMLElement | null;
+  if (nextTarget && (composerRef.value?.contains(nextTarget) || nextTarget.closest(composerOverlaySelector))) return;
+  if (composerBlurRaf !== undefined) cancelAnimationFrame(composerBlurRaf);
+  composerBlurRaf = requestAnimationFrame(() => {
+    composerBlurRaf = undefined;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (!activeEl || activeEl === document.body || activeEl === document.documentElement) return;
+    if (composerRef.value?.contains(activeEl) || activeEl.closest(composerOverlaySelector)) return;
+    if (hasDomExpandedPopover()) return;
+    composerEngaged.value = false;
+  });
+}
+
+function handleOutsidePointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (composerRef.value?.contains(target) || target.closest(composerOverlaySelector)) return;
+  filePickerOpen.value = false;
+  composerEngaged.value = false;
+  const activeEl = document.activeElement as HTMLElement | null;
+  if (activeEl && composerRef.value?.contains(activeEl)) activeEl.blur();
+}
+
+function adjustTextareaHeight() {
+  const el = textareaRef.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(164, el.scrollHeight)}px`;
+}
+
+watch(inputText, () => {
+  void nextTick(adjustTextareaHeight);
+});
+
+function currentOptionLabel(opt: AcpConfigOption): string {
+  return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
+}
+
+function shortThinkingLabel(raw: string): string {
+  return raw.replace(/^Thinking\s*[-·:]?\s*/i, "").trim() || raw;
+}
+
+function isBroadMode(value: string): boolean {
+  const v = value.toLowerCase();
+  return v.includes("full") || v.includes("bypass") || v.includes("yolo");
+}
+
+function modeIcon(value: string) {
+  const v = value.toLowerCase();
+  if (isBroadMode(v)) return IconShieldOff;
+  if (v.includes("auto") || v.includes("accept")) return IconShieldCheck;
+  return IconShieldQuestion;
+}
+
+async function pickConfigOption(configId: string, value: string, kind: string) {
+  if (kind === "model") modelPopOpen.value = false;
+  else if (kind === "thinking") thinkingPopOpen.value = false;
+  else if (kind === "mode") modePopOpen.value = false;
+  else extraPopOpen[kind] = false;
+  await onChangeConfig(configId, value);
+}
+
+function onPlusCommand(command: string | number) {
+  expandComposer(false);
+  if (command === "image") {
+    imageInputRef.value?.click();
+    return;
+  }
+  if (command === "file") {
+    filePickerOpen.value = true;
+    void loadRootFiles();
+    void nextTick(() => fileFilterInputRef.value?.focus?.());
+    return;
+  }
+  if (command === "slash") {
+    if (!inputText.value.startsWith("/")) inputText.value = "/";
+    void nextTick(() => textareaRef.value?.focus());
+    return;
+  }
+  if (command === "agyPath") {
+    pathDraft.value = status.value?.configuredPath ?? "";
+    pathDialogOpen.value = true;
+  }
+}
+
+function confirmFirstFileMatch() {
+  const first = filteredFiles.value[0];
+  if (first) {
+    addFileAttachment(first.path);
+  } else if (fileFilter.value.trim()) {
+    addFileAttachment(fileFilter.value.trim());
+  }
+}
+
+function resetDrag() {
+  attachmentDragDepth = 0;
+  draggingAttachments.value = false;
+}
+
+function onDragEnter(event: DragEvent) {
+  if (!status.value?.promptCapabilities?.image || !event.dataTransfer?.types.includes("Files")) return;
+  attachmentDragDepth += 1;
+  onDragOver(event);
+}
+
+function onDragOver(event: DragEvent) {
+  if (!status.value?.promptCapabilities?.image || !event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  draggingAttachments.value = true;
+  event.dataTransfer.dropEffect = "copy";
+}
+
+function onDragLeave(event: DragEvent) {
+  if (!attachmentDragDepth) return;
+  event.stopPropagation();
+  if (--attachmentDragDepth === 0) resetDrag();
+}
+
+function onDropFiles(event: DragEvent) {
+  resetDrag();
+  if (!status.value?.promptCapabilities?.image) return;
+  const files = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
+  if (!files.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  for (const file of files) readImageFile(file);
+  expandComposer(true);
+}
+
+function onSendClusterClick() {
+  if (session.value?.running && !hasDraftContent.value) {
+    void props.store.cancelTurn(session.value.sessionId);
+    return;
+  }
+  if (!composerExpanded.value) {
+    expandComposer(true);
+    return;
+  }
+  void onSubmit();
+}
+
+onBeforeUnmount(() => {
+  if (typeof window !== "undefined") {
+    window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }
+  if (composerBlurRaf !== undefined) cancelAnimationFrame(composerBlurRaf);
+  if (overflowTimer !== undefined) clearTimeout(overflowTimer);
+});
+
 watch(
   status,
   next => {
     if (!next) return;
     pathDraft.value = next.configuredPath ?? "";
-    sandboxDraft.value = Boolean(next.sandbox);
   },
   { immediate: true },
 );
@@ -514,6 +1061,13 @@ function authMethodLabel(id: string, fallback: string): string {
   return fallback;
 }
 
+function authMethodShortLabel(id: string, fallback: string): string {
+  if (id === "oauth-business") return "Gemini Enterprise";
+  if (id === "terminal-login") return "终端贴码登录";
+  if (id === "gemini-api-key") return "GEMINI_API_KEY";
+  return fallback;
+}
+
 async function onAuthenticate(methodId: string) {
   activeAuthMethod.value = methodId;
   const ok = await props.store.authenticate(methodId);
@@ -526,9 +1080,8 @@ async function onAuthenticate(methodId: string) {
 async function applyPathSettings() {
   await props.store.saveSettings({
     agyPath: pathDraft.value.trim(),
-    sandbox: sandboxDraft.value,
   });
-  settingsPopOpen.value = false;
+  pathDialogOpen.value = false;
   if (props.directory && status.value?.available && status.value.authState === "authenticated") {
     void props.store.loadDirectorySessions(props.directory);
   }
@@ -663,6 +1216,22 @@ async function onChangeConfig(configId: string, value: string) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const val = inputText.value;
+    const pos = textareaRef.value?.selectionStart ?? val.length;
+    if (pos === 0 || /\s/.test(val[pos - 1] ?? "")) {
+      event.preventDefault();
+      filePickerOpen.value = true;
+      void loadRootFiles();
+      void nextTick(() => fileFilterInputRef.value?.focus?.());
+      return;
+    }
+  }
+  if (event.key === "Escape" && filePickerOpen.value) {
+    event.preventDefault();
+    filePickerOpen.value = false;
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     void onSubmit();
@@ -695,7 +1264,7 @@ async function submitElicit(requestId: string) {
 }
 
 function focusInput() {
-  textareaRef.value?.focus();
+  expandComposer(true);
 }
 
 defineExpose({ focusInput });
@@ -756,6 +1325,182 @@ defineExpose({ focusInput });
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
+  }
+
+  .acpAuthStage {
+    margin: auto;
+    width: 100%;
+    max-width: 432px;
+    padding: var(--uiSpace12);
+  }
+
+  .acpAuthCard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 28px 24px 20px;
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgSurface);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    gap: var(--uiSpace12);
+
+    .acpAuthIconBox {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 48px;
+      height: 48px;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      box-shadow: var(--uiSurfaceRim);
+      color: var(--uiTextPrimary);
+
+      .acpAuthWarnBadge {
+        position: absolute;
+        right: -3px;
+        bottom: -3px;
+        width: 12px;
+        height: 12px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiWarningIcon);
+        box-shadow: 0 0 0 2.5px var(--uiBgSurface);
+      }
+    }
+
+    .acpAuthStatusPill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 10px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+
+      .acpAuthStatusDot {
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiWarningIcon);
+        flex-shrink: 0;
+      }
+    }
+
+    .acpAuthTitle {
+      margin: 2px 0 0;
+      font-size: 16px;
+      line-height: 1.35;
+      font-weight: 600;
+      color: var(--uiTextPrimary);
+    }
+
+    .acpAuthDesc {
+      margin: 0;
+      max-width: 360px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--uiTextSecondary);
+
+      code {
+        padding: 1px 5px;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+        font-family: var(--uiFontMono);
+        font-size: 12px;
+        color: var(--uiTextPrimary);
+      }
+    }
+
+    .acpAuthPrimaryList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace8);
+      width: 100%;
+      margin-top: var(--uiSpace4);
+
+      .acpAuthMethodBtn {
+        width: 100%;
+        justify-content: center;
+      }
+
+      .acpAuthSecondaryRow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--uiSpace8);
+        width: 100%;
+
+        .acpAuthSecondaryBtn {
+          flex: 1 1 0;
+          justify-content: center;
+          background: var(--uiFillSubtle);
+
+          &:hover:not(:disabled) {
+            background: var(--uiFillDefault);
+          }
+        }
+      }
+    }
+
+    .acpAuthFooter {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace10);
+      width: 100%;
+      margin-top: var(--uiSpace6);
+      padding-top: var(--uiSpace12);
+      border-top: 1px solid var(--uiBorderSubtle);
+      font-size: var(--uiFontCaption);
+      color: var(--uiTextTertiary);
+
+      .acpAuthFootHint {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        text-align: left;
+
+        code {
+          font-family: var(--uiFontMono);
+          font-size: 11.5px;
+          color: var(--uiTextSecondary);
+        }
+      }
+
+      .acpAuthTextLink {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--uiBrandText);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        cursor: pointer;
+
+        &:hover:not(:disabled) {
+          text-decoration: underline;
+        }
+
+        &:disabled {
+          opacity: 0.5;
+          cursor: progress;
+        }
+
+        &.muted {
+          color: var(--uiTextSecondary);
+          flex-shrink: 0;
+
+          &:hover:not(:disabled) {
+            color: var(--uiTextPrimary);
+            text-decoration: none;
+          }
+        }
+      }
+    }
   }
 
   .acpCardHead {
@@ -1151,256 +1896,547 @@ defineExpose({ focusInput });
     }
   }
 
-  .acpComposerDock {
+  // 底部浮岛输入区：与 Coda Harness messageInput.harnessSurface 保持一致的展开/收起、底部呼吸辉光与工具栏密度。
+  .acpComposer.harnessSurface {
+    --harnessRadius: 21px;
+    --harnessCloudCore: 32%;
+    --harnessCloudMid: 17%;
+    --harnessCloudSoft: 6%;
     position: relative;
+    z-index: 3;
+    isolation: isolate;
     flex-shrink: 0;
-    padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace12);
-    max-width: 852px;
-    width: 100%;
-    margin: 0 auto;
-  }
+    width: calc(100% - 48px);
+    max-width: 440px;
+    margin: 14px auto 28px;
+    border-radius: var(--harnessRadius);
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+    transition:
+      max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  .acpSlashPopup {
-    position: absolute;
-    left: var(--uiSpace16);
-    right: var(--uiSpace16);
-    bottom: calc(100% - 4px);
-    max-height: 220px;
-    overflow-y: auto;
-    border-radius: var(--uiRadiusMd);
-    border: 1px solid var(--uiBorderControl);
-    background: var(--uiBgSurface);
-    box-shadow: var(--uiShadowDialog);
-    padding: 4px;
-    z-index: 20;
+    .harnessGlowField {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      overflow: visible;
+      pointer-events: none;
 
-    .acpSlashItem {
-      width: 100%;
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
-      padding: 6px 8px;
-      border: none;
-      border-radius: var(--uiRadiusSm);
-      background: transparent;
-      text-align: left;
-      cursor: pointer;
+      .harnessGlowRestLayer {
+        position: absolute;
+        inset: 0;
+        overflow: visible;
+        pointer-events: none;
+        opacity: 1;
+        animation: acpHarnessBreathe 5s ease-in-out infinite;
+      }
 
-      &:hover {
-        background: var(--uiFillSubtle);
+      .glowCloud {
+        position: absolute;
+        border-radius: var(--uiRadiusFull);
+        pointer-events: none;
+        background: radial-gradient(
+          ellipse 50% 50% at 50% 50%,
+          color-mix(in oklch, var(--uiBrand) var(--harnessCloudCore), transparent) 0%,
+          color-mix(in oklch, var(--uiBrand) var(--harnessCloudMid), transparent) 28%,
+          color-mix(in oklch, var(--uiBrand) var(--harnessCloudSoft), transparent) 52%,
+          transparent 72%
+        );
+        will-change: transform, opacity;
+      }
+
+      .cloudLeft {
+        left: -14px;
+        bottom: -14px;
+        width: 38%;
+        height: 42px;
+        animation: acpCloudDriftA 11.3s ease-in-out infinite;
+      }
+
+      .cloudMidLeft {
+        left: 16%;
+        bottom: -16px;
+        width: 34%;
+        height: 38px;
+        animation: acpCloudDriftB 13.7s ease-in-out infinite;
+      }
+
+      .cloudMidRight {
+        left: 46%;
+        bottom: -17px;
+        width: 38%;
+        height: 40px;
+        animation: acpCloudDriftC 16.9s ease-in-out infinite;
+      }
+
+      .cloudRight {
+        right: -14px;
+        bottom: -13px;
+        width: 34%;
+        height: 40px;
+        animation: acpCloudDriftD 9.7s ease-in-out infinite;
+      }
+
+      .cloudDrift {
+        left: 30%;
+        bottom: -15px;
+        width: 34%;
+        height: 36px;
+        animation: acpCloudDriftE 19.3s ease-in-out infinite;
       }
     }
 
-    .acpSlashName {
-      font-family: var(--uiFontMono);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--uiBrandText);
-      flex-shrink: 0;
+    > .harnessCardShell {
+      position: relative;
+      z-index: 2;
+      border-radius: inherit;
+      background: var(--uiBgSurface);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        box-shadow var(--uiDurationFast) var(--uiEaseStandard);
     }
 
-    .acpSlashDesc {
-      font-size: 12px;
-      color: var(--uiTextSecondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    &.harnessCollapsed {
+      cursor: text;
+
+      &:hover {
+        --harnessCloudCore: 38%;
+        --harnessCloudMid: 21%;
+        --harnessCloudSoft: 8%;
+      }
+
+      .acpTextarea {
+        padding: 10px 44px 10px 14px;
+        min-height: 42px;
+      }
     }
-  }
 
-  .acpDraftAttachments {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 6px;
-  }
+    &.harnessExpanded {
+      --harnessRadius: 14px;
+      max-width: 660px;
+      border-radius: var(--harnessRadius);
+      transition:
+        max-width 250ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  .acpDraftChip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillSubtle);
-    border: 1px solid var(--uiBorderDefault);
-    font-size: 11.5px;
-    color: var(--uiTextPrimary);
+      .acpTextarea {
+        padding: 10px 14px 4px 14px;
+        min-height: 36px;
+      }
 
-    .acpChipRemove {
-      border: none;
-      background: transparent;
-      color: var(--uiTextTertiary);
-      cursor: pointer;
-      padding: 0 2px;
+      .harnessActionsDrawer {
+        grid-template-rows: 1fr;
+        transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+
+        .senderActions {
+          opacity: 1;
+          transform: translate3d(0, 0, 0);
+          pointer-events: auto;
+          transition:
+            opacity 170ms cubic-bezier(0.22, 1, 0.36, 1) 25ms,
+            transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 20ms;
+        }
+      }
     }
-  }
 
-  .acpInputShell {
-    border: 1px solid var(--uiBorderControl);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
-    padding: var(--uiSpace10) var(--uiSpace12) var(--uiSpace8);
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace8);
-
-    &:focus-within {
-      border-color: var(--uiBrand);
+    &.harnessOverflowVisible .harnessActionsDrawer > .senderActionsInner {
+      overflow: visible;
     }
-  }
 
-  .acpTextarea {
-    width: 100%;
-    resize: none;
-    border: none;
-    outline: none;
-    background: transparent;
-    color: var(--uiTextPrimary);
-    font-family: inherit;
-    font-size: 13.5px;
-    line-height: 1.55;
-    min-height: 44px;
-    max-height: 180px;
-  }
-
-  .acpToolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .acpToolLeft,
-  .acpToolRight {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .acpMiniSelect {
-    height: 26px;
-    max-width: 165px;
-    padding: 0 8px;
-    border-radius: var(--uiRadiusSm);
-    border: 1px solid var(--uiBorderDefault);
-    background: var(--uiFillSubtle);
-    color: var(--uiTextPrimary);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-
-  .acpIconBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border: none;
-    border-radius: var(--uiRadiusSm);
-    background: transparent;
-    color: var(--uiTextSecondary);
-    cursor: pointer;
-
-    &:hover,
-    &.active {
-      background: var(--uiFillSubtle);
+    .attachmentDropHint {
+      position: absolute;
+      inset: 0;
+      z-index: 13;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--uiSpace4);
+      border-radius: inherit;
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
+      font-size: var(--uiFontBody);
+      font-weight: 500;
+      pointer-events: none;
+
+      > svg { color: var(--uiTextSecondary); }
+      small { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); font-weight: 400; }
     }
-  }
 
-  .acpHiddenInput {
-    display: none;
-  }
-
-  .acpUsageChip {
-    font-size: 11px;
-    color: var(--uiTextTertiary);
-  }
-
-  .acpStopBtn,
-  .acpSendBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: none;
-    border-radius: var(--uiRadiusFull);
-    cursor: pointer;
-  }
-
-  .acpStopBtn {
-    background: var(--uiDiffDelTint);
-    color: var(--uiDangerIcon);
-  }
-
-  .acpSendBtn {
-    background: var(--uiBrand);
-    color: var(--uiTextOnBrand);
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
+    .acpDraftAttachments {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--uiSpace6);
+      padding: 10px 12px 0;
     }
-  }
 
-  .acpFilePop,
-  .acpSettingsPop {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 4px;
-  }
-
-  .acpFileList {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    max-height: 200px;
-    overflow-y: auto;
-  }
-
-  .acpFileItem {
-    width: 100%;
-    text-align: left;
-    border: none;
-    background: transparent;
-    padding: 5px 8px;
-    border-radius: var(--uiRadiusSm);
-    font-family: var(--uiFontMono);
-    font-size: 11.5px;
-    color: var(--uiTextPrimary);
-    cursor: pointer;
-
-    &:hover {
+    .acpDraftChip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: var(--uiRadiusFull);
       background: var(--uiFillSubtle);
+      border: 1px solid var(--uiBorderDefault);
+      font-size: 11.5px;
+      color: var(--uiTextPrimary);
+
+      .acpChipRemove {
+        border: none;
+        background: transparent;
+        color: var(--uiTextTertiary);
+        cursor: pointer;
+        padding: 0 2px;
+
+        &:hover { color: var(--uiTextPrimary); }
+      }
     }
-  }
 
-  .acpSettingsRow {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
+    .senderBody {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
 
-  .acpSettingsLabel {
-    font-size: 11px;
-    color: var(--uiTextTertiary);
-  }
+    .senderInput {
+      position: relative;
+      display: flex;
+    }
 
-  .acpSettingsVal {
-    font-family: var(--uiFontMono);
-    font-size: 11px;
-    color: var(--uiTextPrimary);
-    word-break: break-all;
-  }
+    .acpTextarea {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      resize: none;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 22px;
+      max-height: 164px;
+      overflow-y: auto;
 
-  .acpSettingsHint {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--uiTextTertiary);
+      &::placeholder {
+        color: var(--uiTextTertiary);
+      }
+
+      &::-webkit-scrollbar { width: 5px; }
+      &::-webkit-scrollbar-track { background: transparent; }
+      &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
+    }
+
+    .harnessActionsDrawer {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
+      > .senderActionsInner {
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .senderActions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: nowrap;
+        gap: 4px;
+        padding: 4px 44px 7px 10px;
+        opacity: 0;
+        transform: translate3d(0, -4px, 0);
+        pointer-events: none;
+        transition:
+          opacity 110ms var(--uiEaseExit),
+          transform 140ms var(--uiEaseExit);
+        will-change: transform, opacity;
+
+        > :not(.harnessLeadingControls) {
+          flex-shrink: 0;
+        }
+
+        .harnessLeadingControls {
+          display: flex;
+          flex: 1 1 0;
+          flex-wrap: nowrap;
+          align-items: center;
+          gap: var(--uiSpace4);
+          min-width: 0;
+          margin-right: auto;
+
+          .harnessPlusButton {
+            width: 28px;
+            height: 28px;
+            flex-shrink: 0;
+            margin: 0;
+            padding: 0;
+            border-radius: var(--uiRadiusFull);
+            color: var(--uiTextSecondary);
+
+            &[aria-expanded="true"] {
+              background: var(--uiFillDefault);
+              color: var(--uiTextPrimary);
+            }
+          }
+
+          .acpModelSlot {
+            flex: 1 1 0;
+            min-width: 0;
+            max-width: 220px;
+
+            .acpModelTrigger {
+              display: inline-flex;
+              align-items: center;
+              gap: 6px;
+              max-width: 100%;
+              min-height: 28px;
+              padding: 0 8px;
+              border: 0;
+              border-radius: var(--uiRadiusFull);
+              background: transparent;
+              color: var(--uiTextPrimary);
+              font-family: inherit;
+              font-size: var(--uiFontCaption);
+              font-weight: 500;
+              cursor: pointer;
+              transition:
+                background-color var(--uiDurationFast) var(--uiEaseStandard),
+                box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+              &:hover:not(:disabled):not(.isOpen) {
+                background: var(--uiFillSubtle);
+              }
+
+              &.isOpen:not(:disabled),
+              &:focus-visible {
+                outline: none;
+                background: var(--uiBgElevated);
+                box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+              }
+
+              &:disabled {
+                opacity: 0.45;
+                cursor: not-allowed;
+              }
+
+              .acpModelIcon {
+                flex-shrink: 0;
+                color: var(--uiTextSecondary);
+              }
+
+              .acpModelName {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+
+              .acpModelChevron {
+                flex-shrink: 0;
+                color: var(--uiTextTertiary);
+              }
+            }
+          }
+        }
+
+        .acpThinkingTrigger {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          height: 24px;
+          padding: 0 var(--uiSpace8);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillDefault);
+          color: var(--uiTextSecondary);
+          font-family: inherit;
+          font-size: var(--uiFontCaption);
+          line-height: 1;
+          font-weight: 500;
+          white-space: nowrap;
+          cursor: pointer;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover:not(:disabled) {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiBrandTintStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &.isExplicit {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+
+            &:hover:not(:disabled),
+            &.isOpen:not(:disabled) {
+              background: var(--uiBrandTintStrong);
+              color: var(--uiBrandText);
+            }
+          }
+
+          &:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+          }
+        }
+
+        .acpUsageChip {
+          font-size: var(--uiFontCaption);
+          color: var(--uiTextTertiary);
+          padding: 0 4px;
+        }
+
+        .acpActionIconBtn {
+          width: 28px;
+          height: 28px;
+          flex-shrink: 0;
+          margin: 0;
+          padding: 0;
+          border-radius: var(--uiRadiusFull);
+          color: var(--uiTextSecondary);
+
+          &.isWarn { color: var(--uiWarningIcon); }
+          &.isActive { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        }
+      }
+    }
+
+    .harnessSendCluster {
+      position: absolute;
+      right: 6px;
+      bottom: 6px;
+      z-index: 12;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      .sendButton {
+        width: 30px;
+        height: 30px;
+        margin-left: 0;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+
+        &:active:not(:disabled) {
+          transform: scale(0.92);
+        }
+      }
+    }
+
+    .acpHiddenInput {
+      display: none;
+    }
+
+    .acpFloatingPopup {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 8px);
+      z-index: 20;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+      padding: var(--uiSpace6);
+    }
+
+    .acpSlashPopup {
+      max-height: 220px;
+      overflow-y: auto;
+
+      .acpSlashItem {
+        width: 100%;
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 6px 8px;
+        border: none;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+
+        &:hover { background: var(--uiFillSubtle); }
+      }
+
+      .acpSlashName {
+        font-family: var(--uiFontMono);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--uiBrandText);
+        flex-shrink: 0;
+      }
+
+      .acpSlashDesc {
+        font-size: 12px;
+        color: var(--uiTextSecondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .acpFilePopup {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace6);
+
+      .acpFilePopHead {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+
+        .acpPopupClose {
+          width: 24px;
+          height: 24px;
+          flex-shrink: 0;
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextSecondary);
+          font-size: 16px;
+          line-height: 1;
+          cursor: pointer;
+
+          &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+        }
+      }
+
+      .acpFileList {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        max-height: 200px;
+        overflow-y: auto;
+      }
+
+      .acpFileItem {
+        width: 100%;
+        text-align: left;
+        border: none;
+        background: transparent;
+        padding: 5px 8px;
+        border-radius: var(--uiRadiusSm);
+        font-family: var(--uiFontMono);
+        font-size: 11.5px;
+        color: var(--uiTextPrimary);
+        cursor: pointer;
+
+        &:hover { background: var(--uiFillSubtle); }
+      }
+    }
   }
 
   .acpSpin {
@@ -1408,8 +2444,168 @@ defineExpose({ focusInput });
   }
 }
 
+:global(:root.dark .acpConversation .acpComposer.harnessSurface),
+:global(:root[data-theme="dark"] .acpConversation .acpComposer.harnessSurface) {
+  --harnessCloudCore: 46%;
+  --harnessCloudMid: 25%;
+  --harnessCloudSoft: 9%;
+}
+
+:global(:root.dark .acpConversation .acpComposer.harnessSurface.harnessCollapsed:hover),
+:global(:root[data-theme="dark"] .acpConversation .acpComposer.harnessSurface.harnessCollapsed:hover) {
+  --harnessCloudCore: 54%;
+  --harnessCloudMid: 30%;
+  --harnessCloudSoft: 11%;
+}
+
+:global(.acpOptionMenu) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  max-height: min(50vh, 320px);
+  overflow-y: auto;
+}
+
+:global(.acpOptionMenu .acpOptionRow) {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  width: 100%;
+  padding: var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: transparent;
+  color: var(--uiTextPrimary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+}
+
+:global(.acpOptionMenu .acpOptionRow[aria-checked="true"]) {
+  background: var(--uiFillSubtle);
+}
+
+:global(.acpOptionMenu .acpOptionRow:hover) {
+  background: var(--uiFillDefault);
+}
+
+:global(.acpOptionMenu .acpOptionLeadIcon) {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--uiTextSecondary);
+}
+
+:global(.acpOptionMenu .acpOptionText) {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+:global(.acpOptionMenu .acpOptionText strong) {
+  font-size: var(--uiFontCaption);
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+}
+
+:global(.acpOptionMenu .acpOptionText span) {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--uiTextSecondary);
+}
+
+:global(.acpOptionMenu .acpOptionCheck) {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--uiBrand);
+}
+
+:global(.acpOptionMenu .acpOptionFoot) {
+  margin: var(--uiSpace4) 0 0;
+  padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace2);
+  border-top: 1px solid var(--uiBorderSubtle);
+  font-size: 11px;
+  color: var(--uiTextTertiary);
+}
+
+:global(.acpPathDialogBody) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace10);
+}
+
+:global(.acpPathDialogBody .acpPathCurrent) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+:global(.acpPathDialogBody .acpPathLabel) {
+  font-size: var(--uiFontCaption);
+  color: var(--uiTextTertiary);
+}
+
+:global(.acpPathDialogBody .acpPathVal) {
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  color: var(--uiTextPrimary);
+  word-break: break-all;
+}
+
 @keyframes acpSpinAnim {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@keyframes acpHarnessBreathe {
+  0% { opacity: 1; }
+  44% { opacity: 0.42; }
+  58% { opacity: 0.4; }
+  94%, 100% { opacity: 1; }
+}
+
+@keyframes acpCloudDriftA {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); opacity: 0.92; }
+  38% { transform: translate3d(12px, 1px, 0) scale(1.06, 0.95); opacity: 0.54; }
+  72% { transform: translate3d(5px, -1px, 0) scale(0.96, 1.03); opacity: 1; }
+}
+
+@keyframes acpCloudDriftB {
+  0%, 100% { transform: translate3d(-8px, 0, 0) scale(0.96, 1.02); opacity: 0.62; }
+  46% { transform: translate3d(16px, -1px, 0) scale(1.08, 0.93); opacity: 1; }
+  78% { transform: translate3d(4px, 1px, 0) scale(0.92, 1.04); opacity: 0.46; }
+}
+
+@keyframes acpCloudDriftC {
+  0%, 100% { transform: translate3d(10px, 0, 0) scale(1.05, 0.96); opacity: 0.96; }
+  34% { transform: translate3d(-12px, 1px, 0) scale(0.94, 1.04); opacity: 0.5; }
+  68% { transform: translate3d(2px, -1px, 0) scale(1.03, 0.98); opacity: 0.88; }
+}
+
+@keyframes acpCloudDriftD {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.98, 1.03); opacity: 0.58; }
+  42% { transform: translate3d(-10px, -1px, 0) scale(1.05, 0.95); opacity: 0.96; }
+  76% { transform: translate3d(-3px, 1px, 0) scale(0.94, 1.02); opacity: 0.72; }
+}
+
+@keyframes acpCloudDriftE {
+  0%, 100% { transform: translate3d(-18px, 0, 0) scale(0.95, 1); opacity: 0.34; }
+  52% { transform: translate3d(22px, 0, 0) scale(1.08, 0.96); opacity: 0.82; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acpConversation .acpComposer.harnessSurface {
+    transition: none;
+
+    .harnessGlowField .harnessGlowRestLayer,
+    .harnessGlowField .glowCloud,
+    .harnessActionsDrawer,
+    .harnessActionsDrawer .senderActions {
+      animation: none;
+      transition: none;
+    }
+  }
 }
 </style>

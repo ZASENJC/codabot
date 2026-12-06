@@ -188,6 +188,8 @@ export type HarnessHost = {
     textInput: Component;
     memoryPanel: Component;
     harnessMark?: Component;
+    thinkingSlider?: Component;
+    modelIcon?: Component;
   };
 };
 
