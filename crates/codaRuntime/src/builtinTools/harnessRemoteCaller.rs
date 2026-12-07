@@ -78,7 +78,7 @@ impl RemoteCaller {
                 .clone()
                 .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
         });
-        let hub = router.control.control().harnessHub();
+        let hub = router.control().control().harnessHub();
         let linkHost = hub.linkRunHost(ctx.runId);
         Ok(Self {
             hub,

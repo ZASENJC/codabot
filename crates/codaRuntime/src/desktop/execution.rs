@@ -753,7 +753,9 @@ impl Execution {
         catalog.attach(handles.clone())?;
         *self.handles.lock() = Some(handles);
         let key = (self.workspace.clone(), self.file.clone());
-        self.host.runs.lock().insert(key.clone(), self.own.clone());
+        if let Some(arc) = self.own.upgrade() {
+            self.host.registerRun(key.clone(), arc);
+        }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
                 .await?;

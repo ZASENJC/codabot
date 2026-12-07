@@ -58,41 +58,45 @@ function sdkIsAtLeast26(sdkLink: string): boolean {
   }
 }
 
+const tasks: Promise<unknown>[] = [];
 if (isMac) {
   const nativeDirectory = resolve(projectDir, "build/desktop/native");
   mkdirSync(nativeDirectory, { recursive: true });
   const macSdk = await findMacos26DeveloperDir();
   const compileEnv = macSdk ? { ...process.env, DEVELOPER_DIR: macSdk } : process.env;
-  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`.env(compileEnv);
-  // 系统音频律动用 Process Tap（macOS 14.2+），运行时按 @available 判断，较早系统退出码 2。
-  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemAudioTap.swift")} -o ${resolve(nativeDirectory, "systemAudioTap")}`.env(compileEnv);
-  // 系统级离线 OCR（macOS 13.0+ Vision 实况文本 + PDFKit 渲染）。
-  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemOcr.swift")} -o ${resolve(nativeDirectory, "systemOcr")}`.env(compileEnv);
+  // 三个原生 Swift 辅助程序互不依赖：audioTranscriber（macOS 26+ Speech）、systemAudioTap（14.2+ Process Tap）、systemOcr（13.0+ Vision）。
+  for (const name of ["audioTranscriber", "systemAudioTap", "systemOcr"]) {
+    tasks.push(
+      $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, `apps/desktop/shell/native/${name}.swift`)} -o ${resolve(nativeDirectory, name)}`.env(compileEnv),
+    );
+  }
 }
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
   // 只构建有 package.json 的目录：已删除插件被忽略的残留（如 node_modules）检出后仍在，否则 bun run 会向上落到根 build 脚本。
   const groups = profile.copyWorkAssets ? ["nodes", "ext", "teams"] : [];
-  for (const group of groups) {
-    const groupDir = resolve(projectDir, "packages", group);
-    const outputDirectory = group === "teams" ? "agents" : group;
-    rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
-    for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
-      await $`${process.execPath} run build`
-        .cwd(resolve(groupDir, entry.name))
-        .env({ ...process.env, NODE_ENV: "production" });
-    }
+  if (groups.length) {
+    tasks.push((async () => {
+      for (const group of groups) {
+        const groupDir = resolve(projectDir, "packages", group);
+        const outputDirectory = group === "teams" ? "agents" : group;
+        rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
+        for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
+          await $`${process.execPath} run build`
+            .cwd(resolve(groupDir, entry.name))
+            .env({ ...process.env, NODE_ENV: "production" });
+        }
+      }
+    })());
   }
-} else {
-  if (profile.copyWorkAssets) {
-    for (const script of [
-      "build:nodes",
-      "build:ext",
-      "build:teams",
-    ]) {
-      await $`${process.execPath} run ${script}`.cwd(projectDir);
-    }
+} else if (profile.copyWorkAssets) {
+  for (const script of [
+    "build:nodes",
+    "build:ext",
+    "build:teams",
+  ]) {
+    tasks.push($`${process.execPath} run ${script}`.cwd(projectDir));
   }
 }
 const webEnv: NodeJS.ProcessEnv = {
@@ -102,5 +106,6 @@ const webEnv: NodeJS.ProcessEnv = {
   CODA_WEB_HARNESS: process.env.CODA_WEB_HARNESS ?? profile.harnessMode,
   CODA_WEB_SCIENCE: process.env.CODA_WEB_SCIENCE ?? profile.scienceMode,
 };
-await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir).env(webEnv);
+tasks.push($`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir).env(webEnv));
+await Promise.all(tasks);
 await stage(projectDir);

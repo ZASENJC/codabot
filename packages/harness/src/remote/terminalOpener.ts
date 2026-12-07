@@ -17,9 +17,10 @@ export function useTerminalOpener(session: RemoteSession) {
   // 读取序号：只采用最后一次发起的读取结果，结束或断开会话后的重读不会被更早的结果覆盖。
   let loadSeq = 0;
 
-  // 新建终端的起始目录：当前工程（含其子目录）在这台主机上有同步绑定时用绑定的远端目录，否则用主机默认目录，都没有时由远端落在家目录。
+  // 新建终端的起始目录：侧边栏改看了别的绑定时用它的远端目录，其次当前工程（含其子目录）在这台主机上的同步绑定，
+  // 否则用主机默认目录，都没有时由远端落在家目录。
   function startDirectory(host: HarnessRemoteHost) {
-    const binding = syncStore.forProject(syncStore.workspaceDirectory.value).find(item => item.binding.hostId === host.hostId)?.binding;
+    const binding = (syncStore.pinnedFor(host.hostId) ?? syncStore.forProject(syncStore.workspaceDirectory.value).find(item => item.binding.hostId === host.hostId))?.binding;
     return (binding ? binding.remotePath : host.defaultRemoteDir) || undefined;
   }
 

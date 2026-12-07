@@ -50,8 +50,9 @@ pub struct NativeServices {
     model: Option<ModelAuthority>,
     companion: Companion,
     routes: Arc<LoopbackRouteManager>,
+    // 类型擦除断开 `DesktopHost → PluginRuntime → PluginServices → NativeServices → DesktopHost` 环。
     #[cfg(feature = "bot")]
-    desktopHost: parking_lot::RwLock<Option<Arc<DesktopHost>>>,
+    desktopHost: parking_lot::RwLock<Option<Arc<dyn std::any::Any + Send + Sync>>>,
     media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
 }
 
@@ -77,7 +78,8 @@ impl NativeServices {
     /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
     #[cfg(feature = "bot")]
     pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
-        *self.desktopHost.write() = Some(host);
+        let erased: Arc<dyn std::any::Any + Send + Sync> = host;
+        *self.desktopHost.write() = Some(erased);
     }
 
     /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
@@ -130,7 +132,11 @@ impl NativeServices {
             HostServiceInputService::MailboxDelivery => {
                 #[cfg(feature = "bot")]
                 {
-                    let host = self.desktopHost.read().clone();
+                    let host = self
+                        .desktopHost
+                        .read()
+                        .as_ref()
+                        .and_then(|h| h.clone().downcast::<DesktopHost>().ok());
                     mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
                 }
                 #[cfg(not(feature = "bot"))]

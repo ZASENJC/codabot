@@ -4,7 +4,7 @@
 
 `update` 沿用桌面与模块共用的单一 Ed25519 信任根验签协议，通过 `AppTarget` 按产品（`bot`、`work`、`harness`、`science`）绑定 `identifier`、顶层程序目录（`topDir`、`inspectArchiveForApp`、`inspectArchiveAnyApp`）与更新前缀（`bot` 沿用 `local.coda.desktop` 与 `{channel}-{platform}-{arch}-tauri-`，独立 App 使用 `local.coda.<product>` 与 `{channel}-{product}-{platform}-{arch}-tauri-`；提供 `verifyReleaseForApp` 与 `Feed::checkForApp`），并以 `ModuleSpec` / `verifyModule` 提供通用前端模块签名包验签（`kind` 仅限 `"workbench" | "harness" | "science"`，具体模块的 `expectedHostVersion` 由各业务 crate 的 `ModuleSpec` 单一声明）。`systemOcr` 提供跨产品共用的系统级 OCR 语言规范化、辅助程序路径解析与受监管探测原语（`SystemOcrStatus`、`normalizeOcrLanguage`、`resolveSystemOcrBinary`、`probeSystemOcr`）。可选 feature `gateway` 提供本机 HTTP 入口；不启用时更新器不需要 axum 或 Tokio。
 
-本 crate 另带两个二进制：`codaUpdate`（已安装外壳的私有更新助手，由 `apps/desktop/shell/scripts/packageTauri.ts` 构建并随包发布）与 `pack`（发布工具，由 `apps/desktop/shell/scripts/release.ts` 调用生成发布包与增量补丁，不上传数据）。
+本 crate 另带两个二进制：`codaUpdate`（已安装外壳的私有更新助手，由 `apps/desktop/shell/scripts/packageTauri.ts` 构建并随包发布）与 `pack`（发布工具，由 `apps/desktop/shell/scripts/release.ts` 调用，并行执行完整包 zstd 压缩与上一版基线拉取验签以生成完整包与增量补丁，不上传数据）。
 
 ## 桌面外壳接线
 

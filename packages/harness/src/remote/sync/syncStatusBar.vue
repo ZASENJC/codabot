@@ -59,6 +59,7 @@
             </button>
             <template #dropdown>
               <dropdownItem v-if="!workspaceOpen" command="openLeft" :icon="IconLayoutSidebarLeftExpand">在左侧 Harness 打开</dropdownItem>
+              <dropdownItem v-if="pinnedAway" command="unpin" :icon="IconArrowBackUp">回到工程 {{ baseName(store.workspaceDirectory.value) }}</dropdownItem>
               <dropdownItem command="gitReview" :icon="IconGitCompare">查看远端 Git 改动</dropdownItem>
               <dropdownItem command="reveal" :icon="IconFolderOpen">{{ revealLabel }}</dropdownItem>
               <dropdownItem command="trash" :icon="IconTrash">回收站</dropdownItem>
@@ -83,7 +84,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconArrowsExchange, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowsExchange, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
 import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
@@ -108,7 +109,13 @@ const linkStore = useLinkStore();
 const linkOn = linkPreviewEnabled();
 
 const host = computed(() => session.hosts.value.find(item => item.hostId === props.hostId));
-const status = computed(() => store.pickForHost(props.hostId, host.value?.defaultRemoteDir));
+// 点了不在当前工程同步处的终端标签后改看该终端所在的绑定（`syncStore.pin`），否则是当前工程的绑定。
+const status = computed(() => store.shownForHost(props.hostId, host.value?.defaultRemoteDir));
+// 正在改看别的工程的绑定：「⋯」里给出回到当前工程。
+const pinnedAway = computed(() => {
+  const pinned = store.pinnedFor(props.hostId);
+  return Boolean(store.workspaceDirectory.value && pinned && pinned.binding.bindingId !== store.pickForHost(props.hostId)?.binding.bindingId);
+});
 const id = computed(() => status.value?.binding.bindingId ?? "");
 const link = computed(() => (id.value ? linkStore.links.value[id.value] : undefined));
 const linkStuck = computed(() => linkStore.stuckBindings.value.has(id.value));
@@ -169,6 +176,7 @@ function openDialog() {
 
 function onMore(command: unknown) {
   if (command === "openLeft") void openLeft();
+  else if (command === "unpin") store.pin(props.hostId, "");
   else if (command === "gitReview") reviewRemote();
   else if (command === "reveal") reveal();
   else if (command === "trash") store.openDetail(id.value, "trash");
@@ -198,7 +206,8 @@ function startBuild(preset: HarnessSyncBuildPreset) {
 
 async function openLeft() {
   if (!status.value || !store.hooks.openWorkspace) return;
-  await store.hooks.openWorkspace(status.value.binding.localDirectory);
+  // 绑定落在工程子目录里时打开工程本身
+  await store.hooks.openWorkspace(store.projectFor(status.value.binding.localDirectory));
 }
 
 function reveal() {
