@@ -39,8 +39,10 @@ pub(crate) struct Exclusions {
     extra: Gitignore,
 }
 
+/// 排除规则不区分大小写：macOS、Windows 默认的文件系统上 `.ENV`、`ID_RSA` 就是 `.env`、`id_rsa`（多排除只会更严）。
 fn build(lines: &[impl AsRef<str>]) -> Gitignore {
     let mut builder = GitignoreBuilder::new("/");
+    let _ = builder.case_insensitive(true);
     for line in lines {
         let _ = builder.add_line(None, line.as_ref());
     }
@@ -58,22 +60,24 @@ impl Exclusions {
     }
 
     /// 被排除的原因；`None` 表示可以访问。对路径本身与每一级上级目录都检查。
+    /// 按 [`fold`] 后的路径段比较：大小写不敏感的文件系统上 `.GIT/config` 就是 `.git/config`。
     pub(crate) fn reason(&self, rel: &str) -> Option<&'static str> {
         if rel.is_empty() {
             return None;
         }
-        let parts: Vec<&str> = rel.split('/').collect();
-        if matches!(parts[0], ".coda" | ".coda.json" | ".agent" | ".memory") {
+        let parts: Vec<String> = rel.split('/').map(fold).collect();
+        if matches!(parts[0].as_str(), ".coda" | ".coda.json" | ".agent" | ".memory") {
             return Some("属于本机专属目录（.coda/、.agent/、.memory/），不对远端开放");
         }
-        if parts.iter().any(|p| *p == ".git" || p.starts_with(crate::remote::sync::rules::tempPrefix)) {
+        let temp = crate::remote::sync::rules::tempPrefix.to_lowercase();
+        if parts.iter().any(|p| p == ".git" || p.starts_with(&temp)) {
             return Some("属于 .git/ 或同步临时文件，不对远端开放");
         }
-        let name = parts[parts.len() - 1];
+        let name = parts[parts.len() - 1].as_str();
         if secretNames.contains(&name) || matches!(self.secrets.matched(name, false), Match::Ignore(_)) {
             return Some("像密钥或凭据文件，不对远端开放");
         }
-        if matches!(self.extra.matched_path_or_any_parents(rel, false), Match::Ignore(_)) {
+        if matches!(self.extra.matched_path_or_any_parents(parts.join("/"), false), Match::Ignore(_)) {
             return Some("被主人追加的排除规则排除");
         }
         None
@@ -86,6 +90,11 @@ impl Exclusions {
         }
         isDir && matches!(self.extra.matched(rel, true), Match::Ignore(_))
     }
+}
+
+/// 比较用的路径段：转小写（macOS、Windows 默认的文件系统不区分大小写），并去掉段尾的点和空格（Windows 打开文件时会去掉）。
+fn fold(part: &str) -> String {
+    part.trim_end_matches(['.', ' ']).to_lowercase()
 }
 
 /// 词法规范化：拼接、去掉 `.`、解析 `..`；越过根目录返回错误。结果为相对工作区的路径（根为空）。
@@ -146,6 +155,34 @@ pub(crate) fn existing(root: &Path, rel: &str) -> Result<PathBuf, LinkFail> {
         return Err(LinkFail::outside("路径经符号链接指向了本机工作区以外"));
     }
     Ok(real)
+}
+
+/// 写入目标在本机的真实相对路径：已存在的部分按真实路径取，尚不存在的部分原样接上；经符号链接穿出工作区即拒绝。
+/// 大小写不敏感的文件系统（`.GIT/config`）、Windows 短文件名（`GIT~1/config`）与 `.git::$INDEX_ALLOCATION/config`
+/// 这类写法都会落到 `.git/` 里，写入前须按这里的结果再判一次排除清单、同步范围与信任门。
+/// Windows 会去掉段尾的点和空格、把冒号当作备用数据流，尚不存在的段无法按真实路径核对，这类写法在 Windows 上一律拒绝。
+pub(crate) fn realRel(root: &Path, rel: &str) -> Result<String, LinkFail> {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    if cfg!(windows) && parts.iter().any(|p| p.ends_with(['.', ' ']) || p.contains(':')) {
+        return Err(LinkFail::outside("路径段以点或空格结尾或含冒号：Windows 会改写这类路径，不能经联调写入"));
+    }
+    let mut cur = root.to_path_buf();
+    let mut found = 0;
+    for part in &parts {
+        cur.push(part);
+        if std::fs::symlink_metadata(&cur).is_err() {
+            break;
+        }
+        found += 1;
+    }
+    let mut real: Vec<String> = Vec::new();
+    if found > 0 {
+        let path = dunce::canonicalize(localPath(root, &parts[..found].join("/"))).map_err(|e| LinkFail::io(format!("无法解析本机路径：{e}")))?;
+        let inner = path.strip_prefix(root).map_err(|_| LinkFail::outside("路径经符号链接指向了本机工作区以外"))?;
+        real.extend(inner.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    }
+    real.extend(parts[found..].iter().map(|p| (*p).to_owned()));
+    Ok(real.join("/"))
 }
 
 /// 写入前准备父目录：逐级必须是真实目录（不穿过符号链接），缺失则创建。

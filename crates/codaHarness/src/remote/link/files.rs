@@ -291,24 +291,37 @@ pub(super) async fn write(ctx: &Ctx, args: &Value, payload: Vec<u8>) -> Result<i
     if rel.is_empty() {
         return Err(LinkFail::usage("不能写工作区根目录"));
     }
-    if let Some(reason) = ctx.exclusions().reason(&rel) {
-        return Err(LinkFail::outside(format!("{}：{reason}", display(&rel))));
-    }
     let base = match arg(args, "base") {
         Some(text) => Some(hexDecode(text).ok_or_else(|| LinkFail::usage("--base 需要 read 给出的 sha256 摘要"))?),
         None => None,
     };
     let rt = ctx.hub.sync.runtime(&ctx.binding.bindingId).ok_or_else(|| LinkFail::unavailable("同步绑定不可用"))?;
     let rules = rt.rules.lock().local.clone().ok_or_else(|| LinkFail::temp("同步规则尚未就绪，请稍后再试"))?;
-    if rules.allowed(&rel, false) {
-        return Err(LinkFail::outside(format!("{} 在同步范围内：请直接修改远端副本，同步会把它带到本机", display(&rel))));
-    }
-    if let Some(category) = rt.trust.classify(&rel) {
-        let what = match category {
-            crate::remote::syncApi::SyncReviewCategory::Agent => "Agent 指令文件",
-            crate::remote::syncApi::SyncReviewCategory::Exec => "可执行配置",
-        };
-        return Err(LinkFail::outside(format!("{} 属于{what}（信任门清单），不能经联调写入；需要改动时请主人在本机处理", display(&rel))));
+    let exclusions = ctx.exclusions();
+    let refuse = |target: &str| -> Result<(), LinkFail> {
+        if let Some(reason) = exclusions.reason(target) {
+            return Err(LinkFail::outside(format!("{}：{reason}", display(target))));
+        }
+        if rules.allowed(target, false) {
+            return Err(LinkFail::outside(format!("{} 在同步范围内：请直接修改远端副本，同步会把它带到本机", display(target))));
+        }
+        if let Some(category) = rt.trust.classify(target) {
+            let what = match category {
+                crate::remote::syncApi::SyncReviewCategory::Agent => "Agent 指令文件",
+                crate::remote::syncApi::SyncReviewCategory::Exec => "可执行配置",
+            };
+            return Err(LinkFail::outside(format!("{} 属于{what}（信任门清单），不能经联调写入；需要改动时请主人在本机处理", display(target))));
+        }
+        Ok(())
+    };
+    refuse(&rel)?;
+    // 按本机真实路径再判一次：大小写不敏感的文件系统、Windows 短文件名等写法会落到另一个路径上（如 `.GIT/config` 落进 `.git/`）
+    let real = {
+        let (root, rel) = (ctx.root.clone(), rel.clone());
+        blocking(move || paths::realRel(&root, &rel)).await?
+    };
+    if real != rel {
+        refuse(&real)?;
     }
     let root = ctx.root.clone();
     let bindingDir = rt.dir.clone();
