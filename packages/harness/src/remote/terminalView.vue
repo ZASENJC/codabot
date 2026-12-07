@@ -87,7 +87,7 @@ import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
-const { remote } = useHost();
+const { remote, toast } = useHost();
 
 const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
@@ -109,7 +109,8 @@ const menuHeight = 72;
 // 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
 const viewing = ref<PathTarget | null>(null);
 const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
-const openKey = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
+const isMac = /Mac/i.test(navigator.platform);
+const openKey = isMac ? "⌘" : "Ctrl";
 const tipWidth = 220;
 // 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
 const tipDelayMs = 300;
@@ -170,12 +171,26 @@ function routeInput(data: string, encoding: "utf8" | "binary") {
   gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
 }
 
-// 复制快捷键（Ctrl+Shift+C、Ctrl+Insert、macOS 的 Cmd+C）交给浏览器复制，不进入终端输入，也就不会触发收回。
-function isCopyShortcut(event: KeyboardEvent) {
+// 复制键：macOS 为 ⌘C；其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（再按一次即中断），与 Windows Terminal 一致。
+// 由这里直接写剪贴板：WebView2 里 Ctrl+Shift+C 不会触发浏览器复制，WKWebView 在终端的隐藏输入框里也没有可复制的选区。
+// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。
+function copyKey(event: KeyboardEvent) {
   const key = event.key.toLowerCase();
-  if (event.ctrlKey && event.shiftKey && key === "c") return true;
-  if (event.ctrlKey && !event.shiftKey && key === "insert") return true;
-  return event.metaKey && key === "c";
+  if (isMac) return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
+  if (!event.ctrlKey || event.altKey || event.metaKey) return false;
+  if (key === "insert") return !event.shiftKey;
+  return key === "c" && (event.shiftKey || Boolean(term?.hasSelection()));
+}
+
+function handleCopyKey(event: KeyboardEvent) {
+  if (!copyKey(event)) return false;
+  if (event.type !== "keydown") return true;
+  event.preventDefault();
+  const text = term?.getSelection() ?? "";
+  if (!text) return true;
+  if (!isMac && !event.shiftKey && event.key.toLowerCase() === "c") term?.clearSelection();
+  void navigator.clipboard.writeText(text).catch(() => toast.error("复制失败"));
+  return true;
 }
 
 function decode(base64: string) {
@@ -449,7 +464,7 @@ function createTerminal(element: HTMLElement) {
 }
 
 function bindInput(created: Terminal) {
-  created.attachCustomKeyEventHandler(event => !isCopyShortcut(event));
+  created.attachCustomKeyEventHandler(event => !handleCopyKey(event));
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
