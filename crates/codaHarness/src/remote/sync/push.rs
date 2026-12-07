@@ -59,17 +59,22 @@ pub(crate) async fn pushItems(env: &PushEnv<'_>, files: Vec<PushItem>, deletes: 
     // 可选远端助手：已有远端版本的大文件按分块差分原地写入，其余走暂存区
     let files = super::super::helper::tryPushes(env, &batch, files).await;
     let (links, regular): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.entry.kind == EntryKind::Link);
-    if !regular.is_empty() {
-        prepareStage(env, &stage, &regular).await?;
-        let total: u64 = regular.iter().map(|f| f.entry.size).sum();
-        if regular.len() <= smallFiles && total <= smallBytes {
-            uploadSftp(env, &batch, &regular).await?;
-        } else {
-            uploadPack(env, &stage, regular.clone()).await?;
+    let landed = async {
+        if !regular.is_empty() {
+            prepareStage(env, &stage, &regular).await?;
+            let total: u64 = regular.iter().map(|f| f.entry.size).sum();
+            if regular.len() <= smallFiles && total <= smallBytes {
+                uploadSftp(env, &batch, &regular).await?;
+            } else {
+                uploadPack(env, &stage, regular.clone()).await?;
+            }
         }
+        commit(env, &batch, &stage, &files, &links, &deletes).await
     }
-    commit(env, &batch, &stage, &files, &links, &deletes).await?;
+    .await;
+    // 成败都清掉本批暂存区：失败的批次下一轮会重新上传，留着只会让远端暂存目录每轮增长。
     let _ = runSh(env.hub, env.hostId, &format!("rm -rf -- {stage}\nexit 0\n"), None, Duration::from_secs(60)).await;
+    landed?;
     Ok(batch)
 }
 
@@ -247,6 +252,11 @@ const commitOk: &str = "codaSyncCommitOk";
 async fn commit(env: &PushEnv<'_>, batch: &str, stage: &str, files: &[PushItem], links: &[PushItem], deletes: &[String]) -> Result<(), RemoteError> {
     let trash = trashExpr(env.bindingId, batch);
     let mut lines: Vec<String> = Vec::new();
+    // 删除排在落地之前：本机把文件 `a` 换成目录 `a/…` 时，要先删掉远端的文件 `a` 才能建目录。
+    for rel in deletes {
+        let q = shellQuote(rel);
+        lines.push(format!("keep {q}; rm -f -- \"$R\"/{q}"));
+    }
     for f in files.iter().filter(|f| f.entry.kind == EntryKind::File) {
         let rel = shellQuote(&f.rel);
         lines.push(format!(
@@ -258,10 +268,6 @@ async fn commit(env: &PushEnv<'_>, batch: &str, stage: &str, files: &[PushItem],
         let rel = shellQuote(&f.rel);
         let target = shellQuote(f.entry.linkTarget.as_deref().unwrap_or(""));
         lines.push(format!("keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; rm -f \"$R\"/{rel}.codaSync-tmp; ln -s {target} \"$R\"/{rel}.codaSync-tmp; mv -fT \"$R\"/{rel}.codaSync-tmp \"$R\"/{rel}"));
-    }
-    for rel in deletes {
-        let q = shellQuote(rel);
-        lines.push(format!("keep {q}; rm -f -- \"$R\"/{q}"));
     }
     let header = format!(
         "R={root}\nS={stage}\nT={trash}\nmkdir -p \"$T\" && printf '%s' {reason} > \"$T/.reason\"\nkeep() {{ if [ -e \"$R\"/\"$1\" ] || [ -L \"$R\"/\"$1\" ]; then mkdir -p \"$(dirname \"$T\"/\"$1\")\"; ln \"$R\"/\"$1\" \"$T\"/\"$1\" 2>/dev/null || cp -a \"$R\"/\"$1\" \"$T\"/\"$1\"; fi; }}\n",
