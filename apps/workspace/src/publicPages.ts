@@ -77,14 +77,35 @@ const pageStyles = `
     border-radius: 16px;
     padding: 28px 28px 32px;
   }
-  .metaBar {
+  /* 公开页顶栏：左上角品牌，右上角两行说明（右对齐、次要色），与标题分开。 */
+  .pageHead {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .brandMark {
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
-    margin-bottom: 14px;
-    font-size: 13px;
+    flex-shrink: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .brandMark img { display: block; width: 28px; height: 28px; border-radius: 0; }
+  .pageMeta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 0;
+    max-width: 60%;
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--muted);
+    text-align: right;
+    overflow-wrap: anywhere;
   }
   h1 { margin: 0 0 18px; font-size: 26px; line-height: 1.3; letter-spacing: -0.01em; }
   h2 { margin: 24px 0 10px; font-size: 20px; }
@@ -217,6 +238,18 @@ function renderPageShell(title: string, bodyHtml: string, noindex = false): stri
 </html>`;
 }
 
+// 公开页（文档 / 调研）顶栏：左上角 Coda 标志与「Coda for Work」，右上角逐行放说明。说明只出现在页面里，
+// 浏览器标签标题（<title>）只用文档或调研标题。
+function renderPageHead(metaLines: string[] = []): string {
+  const metaHtml = metaLines.length
+    ? `<div class="pageMeta">${metaLines.map(line => `<span>${escapeHtml(line)}</span>`).join("")}</div>`
+    : "";
+  return `<header class="pageHead">
+      <div class="brandMark"><img src="/brand/codaMark.svg" width="28" height="28" alt="" /><span>Coda for Work</span></div>
+      ${metaHtml}
+    </header>`;
+}
+
 function parseCookies(headerValue: string | null): Map<string, string> {
   const map = new Map<string, string>();
   if (!headerValue) return map;
@@ -273,7 +306,7 @@ function renderPasswordGateHtml(title: string, slug: string, errorMessage?: stri
   return renderPageShell(
     title,
     `<section class="card">
-      <div class="metaBar"><span>公开只读文档</span><span>需要访问密码</span></div>
+      ${renderPageHead(["公开只读文档", "需要访问密码"])}
       <h1>${escapeHtml(title)}</h1>
       ${errHtml}
       <form method="POST" action="/p/${encodeURIComponent(slug)}">
@@ -298,7 +331,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (!doc) {
     return htmlResponse(
-      renderPageShell("文档不存在", `<section class="card"><h1>文档不存在或已取消公开</h1></section>`, true),
+      renderPageShell("文档不存在", `<section class="card">${renderPageHead()}<h1>文档不存在或已取消公开</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -309,7 +342,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (!config.enabled) {
     return htmlResponse(
-      renderPageShell("文档未公开", `<section class="card"><h1>该文档当前未对外公开</h1></section>`, true),
+      renderPageShell("文档未公开", `<section class="card">${renderPageHead()}<h1>该文档当前未对外公开</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -317,7 +350,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (typeof config.expiresAt === "number" && config.expiresAt > 0 && Date.now() > config.expiresAt) {
     return htmlResponse(
-      renderPageShell("分享已过期", `<section class="card"><h1>该公开分享链接已过期</h1></section>`, noindex),
+      renderPageShell("分享已过期", `<section class="card">${renderPageHead()}<h1>该公开分享链接已过期</h1></section>`, noindex),
       410,
       { noindex },
     );
@@ -328,7 +361,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
     const signingKey = meta.get("publicSigningKey")?.trim() || env.ADMIN_SECRET?.trim() || "";
     if (!signingKey) {
       return htmlResponse(
-        renderPageShell("服务尚未就绪", `<section class="card"><h1>公开分享签名密钥未配置</h1><p>请联系空间管理员完成初始化后再访问。</p></section>`, true),
+        renderPageShell("服务尚未就绪", `<section class="card">${renderPageHead()}<h1>公开分享签名密钥未配置</h1><p>请联系空间管理员完成初始化后再访问。</p></section>`, true),
         503,
         { noindex: true },
       );
@@ -377,7 +410,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
   }
 
   if (request.method !== "GET" && request.method !== "POST") {
-    return htmlResponse(renderPageShell("Method Not Allowed", `<section class="card"><h1>方法不支持</h1></section>`, noindex), 405, {
+    return htmlResponse(renderPageShell("Method Not Allowed", `<section class="card">${renderPageHead()}<h1>方法不支持</h1></section>`, noindex), 405, {
       noindex,
     });
   }
@@ -389,7 +422,7 @@ function renderPublicDocBody(doc: { title: string; contentMd: string; updatedAt:
   const updatedText = new Date(doc.updatedAt).toISOString().slice(0, 16).replace("T", " ");
   const contentHtml = renderMarkdownToSafeHtml(doc.contentMd);
   return `<article class="card">
-    <div class="metaBar"><span>公开只读文档</span><span>更新时间: ${escapeHtml(updatedText)} UTC</span></div>
+    ${renderPageHead(["公开只读文档", `更新于 ${updatedText} UTC`])}
     <h1>${escapeHtml(doc.title)}</h1>
     <div class="docBody">${contentHtml}</div>
   </article>`;
@@ -496,7 +529,7 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
   if (!survey) {
     return htmlResponse(
-      renderPageShell("调研不存在", `<section class="card"><h1>调研表单不存在</h1></section>`, true),
+      renderPageShell("调研不存在", `<section class="card">${renderPageHead()}<h1>调研表单不存在</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -505,7 +538,7 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   const openCheck = isSurveyOpenNow(survey);
   if (!openCheck.ok) {
     return htmlResponse(
-      renderPageShell(survey.title, `<section class="card"><h1>${escapeHtml(survey.title)}</h1><p>${escapeHtml(openCheck.reason ?? "调研未开放")}</p></section>`, true),
+      renderPageShell(survey.title, `<section class="card">${renderPageHead()}<h1>${escapeHtml(survey.title)}</h1><p>${escapeHtml(openCheck.reason ?? "调研未开放")}</p></section>`, true),
       403,
       { noindex: true },
     );
@@ -525,10 +558,11 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
     : "";
 
+  const limitText = survey.limitPerIp > 0 ? `单 IP 上限 ${survey.limitPerIp} 次` : "单 IP 不限次数";
   const html = renderPageShell(
     survey.title,
     `<section class="card">
-      <div class="metaBar"><span>匿名调研问卷</span><span>单 IP 上限 ${survey.limitPerIp > 0 ? survey.limitPerIp : "不限"} 次</span></div>
+      ${renderPageHead(["匿名调研问卷", limitText])}
       <h1>${escapeHtml(survey.title)}</h1>
       ${introHtml}
       <div class="notice">${escapeHtml(survey.privacyNotice)}</div>
@@ -615,7 +649,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       return jsonError(status, message);
     }
     return htmlResponse(
-      renderPageShell("提交失败", `<section class="card"><h1>无法提交</h1><div class="errorBox">${escapeHtml(message)}</div></section>`, true),
+      renderPageShell("提交失败", `<section class="card">${renderPageHead()}<h1>无法提交</h1><div class="errorBox">${escapeHtml(message)}</div></section>`, true),
       status,
       { noindex: true },
     );
@@ -941,9 +975,9 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       renderPageShell(
         "提交成功",
         `<section class="card">
-          <div class="metaBar"><span>${escapeHtml(survey.title)}</span><span>已接收</span></div>
+          ${renderPageHead(["匿名调研问卷", "已接收"])}
           <h1>感谢参与调研</h1>
-          <p>您的回复已成功记录，可以关闭本页面。</p>
+          <p>您对「${escapeHtml(survey.title)}」的回复已成功记录，可以关闭本页面。</p>
         </section>`,
         true,
       ),

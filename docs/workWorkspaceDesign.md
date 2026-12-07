@@ -150,6 +150,7 @@ flowchart TB
   - `/api/v1/*`：桌面端管理与读写 API（成员 Token Bearer 鉴权，区分 `owner/admin/editor/viewer`）。
   - `/p/<slug>`：公开只读文档渲染页（匿名访问，可选访问密码与过期时间，内置严格 CSP 与 XSS 清洗）。
   - `/f/<slug>` 与 `POST /f/<slug>/submit`：对外匿名调研填表页与提交接口（强制记录 `CF-Connecting-IP` 与 IP 限频）。
+  - `GET /brand/codaMark.svg`：公开页共用顶栏的 Coda 品牌标记（文档页与调研页左上角为 Coda 标志与「Coda for Work」，右上角两行说明，说明不进浏览器标签标题）。
   - `/mcp`：标准 MCP Streamable HTTP 远端接口（独立最小权限 Agent Token 鉴权，见 §7.1）。
 - **版本兼容**：桌面端连接在线 Worker 时核验 `apiVersion` 与 `schemaVersion`；当客户端新版带来新增 SQL 迁移时，拥有 `owner` 权限的用户可在桌面端一键触发幂等升级。
 
