@@ -504,6 +504,15 @@ export function upsertSurvey(input: {
   return unwrap(axios.post("/api/workspace/surveys/upsert", input, { headers: requestHeaders }));
 }
 
+/** 删除调研：连同全部回复样本与受访者附件永久删除；在线空间只允许 owner / admin。 */
+export function deleteSurvey(input: {
+  workspaceId: string;
+  surveyId: string;
+  expectedRevision?: number;
+}): Promise<{ deleted: boolean; responsesDeleted: number; attachmentsDeleted: number }> {
+  return unwrap(axios.post("/api/workspace/surveys/delete", input, { headers: requestHeaders }));
+}
+
 export function listSurveyResponses(input: {
   workspaceId: string;
   surveyId: string;

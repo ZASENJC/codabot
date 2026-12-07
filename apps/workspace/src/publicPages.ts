@@ -10,10 +10,20 @@ import {
   type SurveyFieldDefinition,
   type SurveyRow,
 } from "./domainOps";
-import { ApiError, htmlResponse, jsonError, jsonOk, maxPublicSubmitBytes, readLimitedBytes, safeJsonParse } from "./http";
+import {
+  ApiError,
+  baseSecurityHeaders,
+  htmlResponse,
+  jsonError,
+  jsonOk,
+  maxPublicSubmitBytes,
+  readLimitedBytes,
+  safeJsonParse,
+} from "./http";
 import { escapeHtml, renderMarkdownToSafeHtml } from "./markdown";
 import { checkRateLimit, extractClientIp } from "./rateLimit";
 import { deleteAttachments, isR2Enabled, uploadAttachment } from "./storage";
+import { decodeCoverBytes, readSurveyCover } from "./surveyCover";
 import type { D1Database, Env } from "./workerTypes";
 
 export interface PublicDocConfig {
@@ -90,11 +100,29 @@ const pageStyles = `
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
+    margin: -4px -6px;
+    padding: 4px 6px;
+    border-radius: 10px;
+    color: var(--ink);
     font-size: 15px;
     font-weight: 600;
     line-height: 1.3;
+    text-decoration: none;
+    transition: background-color 120ms ease;
   }
+  .brandMark:hover, .brandMark:focus-visible { outline: none; background: var(--surface); }
   .brandMark img { display: block; width: 28px; height: 28px; border-radius: 0; }
+  /* 调研头图：贴卡片顶边铺满，最高 320px，超出部分居中裁切。 */
+  .surveyCover {
+    display: block;
+    width: calc(100% + 56px);
+    max-width: none;
+    height: auto;
+    max-height: 320px;
+    margin: -28px -28px 24px;
+    object-fit: cover;
+    border-radius: 16px 16px 0 0;
+  }
   .pageMeta {
     display: flex;
     flex-direction: column;
@@ -218,6 +246,7 @@ const pageStyles = `
   @media (max-width: 600px) {
     body { padding: 16px 10px 40px; }
     .card { padding: 20px 16px 24px; }
+    .surveyCover { width: calc(100% + 32px); margin: -20px -16px 20px; max-height: 220px; }
   }
 `;
 
@@ -238,14 +267,14 @@ function renderPageShell(title: string, bodyHtml: string, noindex = false): stri
 </html>`;
 }
 
-// 公开页（文档 / 调研）顶栏：左上角 Coda 标志与「Coda for Work」，右上角逐行放说明。说明只出现在页面里，
+// 公开页（文档 / 调研）顶栏：左上角 Coda 标志与「Coda for Work」（点击在新页面打开官网），右上角逐行放说明。说明只出现在页面里，
 // 浏览器标签标题（<title>）只用文档或调研标题。
 function renderPageHead(metaLines: string[] = []): string {
   const metaHtml = metaLines.length
     ? `<div class="pageMeta">${metaLines.map(line => `<span>${escapeHtml(line)}</span>`).join("")}</div>`
     : "";
   return `<header class="pageHead">
-      <div class="brandMark"><img src="/brand/codaMark.svg" width="28" height="28" alt="" /><span>Coda for Work</span></div>
+      <a class="brandMark" href="https://codabot.app/" target="_blank" rel="noopener noreferrer" title="访问 Coda 官网"><img src="/brand/codaMark.svg" width="28" height="28" alt="" /><span>Coda for Work</span></a>
       ${metaHtml}
     </header>`;
 }
@@ -559,9 +588,14 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
     : "";
 
   const limitText = survey.limitPerIp > 0 ? `单 IP 上限 ${survey.limitPerIp} 次` : "单 IP 不限次数";
+  // 头图走单独的 /f/:slug/cover，带上版本号让改图后浏览器换新缓存。
+  const coverHtml = readSurveyCover(survey.introJson)
+    ? `<img class="surveyCover" src="/f/${encodeURIComponent(slug)}/cover?v=${survey.revision}" alt="" />`
+    : "";
   const html = renderPageShell(
     survey.title,
     `<section class="card">
+      ${coverHtml}
       ${renderPageHead(["匿名调研问卷", limitText])}
       <h1>${escapeHtml(survey.title)}</h1>
       ${introHtml}
@@ -576,6 +610,28 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   );
 
   return htmlResponse(html, 200, { allowTurnstile: turnstileEnabled, noindex: true });
+}
+
+// 公开调研头图：只在问卷当前可填写时给出，内容类型取自白名单并禁止嗅探；改图会换 ?v= 版本号，所以可以缓存一天。
+export async function handlePublicSurveyCover(env: Env, slug: string): Promise<Response> {
+  const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
+  const cover = survey && isSurveyOpenNow(survey).ok ? readSurveyCover(survey.introJson) : null;
+  if (!cover) {
+    return new Response("Not Found", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...baseSecurityHeaders },
+    });
+  }
+  return new Response(decodeCoverBytes(cover), {
+    status: 200,
+    headers: {
+      "Content-Type": cover.mime,
+      "Content-Length": String(cover.bytes),
+      "Cache-Control": "public, max-age=86400",
+      "Content-Security-Policy": "default-src 'none'",
+      ...baseSecurityHeaders,
+    },
+  });
 }
 
 function wantsJsonResponse(request: Request): boolean {

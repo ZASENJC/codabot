@@ -4,8 +4,8 @@ use crate::{
     types::{
         AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
         InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SecretScanFlag, SpaceRecord,
-        SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
-        WorkspaceExportSnapshot, WorkspaceMode, WorkspaceOverview, WorkspaceRole,
+        SurveyDeleteResult, SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary,
+        TodoRecord, WorkspaceExportSnapshot, WorkspaceMode, WorkspaceOverview, WorkspaceRole,
         WorkspaceSummary,
     },
     vaultStore::{WorkspaceVaultStore, normalizeAndValidateWorkerOrigin},
@@ -1090,6 +1090,38 @@ impl RemoteWorkspaceClient {
             )
             .await?;
         normalizeSurveyValue(unwrapFieldOrSelf(&data, "survey"))
+    }
+
+    pub async fn deleteSurvey(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        surveyId: &str,
+        expectedRevision: Option<i64>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyDeleteResult> {
+        let path = format!("/api/v1/surveys/{}/delete", encodePathSegment(surveyId));
+        let body = match expectedRevision {
+            Some(rev) => json!({ "expectedRevision": rev }),
+            None => json!({}),
+        };
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&body), cancel)
+            .await
+            .map_err(|err| {
+                // 还没更新到带删除接口的 Worker 会回「未知接口路径」，换成能照着做的提示。
+                if err.status == 404 && err.message.contains("未知接口路径") {
+                    WorkError::conflict("WORKER_OUTDATED", "在线空间的 Worker 版本过旧，不支持删除调研：请先在协作空间设置里更新 Worker")
+                } else {
+                    err
+                }
+            })?;
+        let count = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+        Ok(SurveyDeleteResult {
+            deleted: data.get("deleted").and_then(Value::as_bool).unwrap_or(true),
+            responsesDeleted: count("responsesDeleted"),
+            attachmentsDeleted: count("attachmentsDeleted"),
+        })
     }
 
     pub async fn listSurveyResponses(

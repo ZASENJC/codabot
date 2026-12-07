@@ -45,7 +45,9 @@ import {
 } from "./http";
 import type { PublicDocConfig } from "./publicPages";
 import { scanSecrets } from "./secretScan";
+import { normalizeSurveyIntroJson } from "./surveyCover";
 import {
+  deleteAttachments,
   isR2Enabled,
   maxAdminAttachmentBytes,
   readAttachmentResponse,
@@ -769,6 +771,41 @@ async function handleKbProposalReview(
   return jsonOk({ proposal: updatedProposal, document: sanitizeDocument(publishedDoc) });
 }
 
+// 删除调研：连同全部回复样本（含原始 IP）与受访者附件（R2 对象）一起永久删除，公开链接随即失效。
+// 不可恢复，所以只给 owner / admin；关联的洞察报告文档是独立文档，保留不动。
+async function handleSurveyDelete(request: Request, env: Env, member: AuthenticatedMember, surveyId: string): Promise<Response> {
+  requireRole(member, ["owner", "admin"]);
+  const body = await readJsonBody(request);
+  const expectedRevision = asOptionalInteger(body.expectedRevision, "expectedRevision", 1);
+  const survey = await env.DB.prepare("SELECT * FROM surveys WHERE id = ? LIMIT 1").bind(surveyId).first<SurveyRow>();
+  if (!survey) throw new ApiError(404, "调研表不存在");
+  if (expectedRevision !== undefined && survey.revision !== expectedRevision) {
+    throw new ApiError(409, "调研表已在其他端更新，请刷新后再删除", { conflict: true, latest: survey });
+  }
+
+  const attachmentRows = await env.DB
+    .prepare(
+      "SELECT id, storageKey FROM attachments WHERE ownerType = 'surveyResponse' AND ownerId IN (SELECT id FROM surveyResponses WHERE surveyId = ?)",
+    )
+    .bind(survey.id)
+    .all<{ id: string; storageKey: string }>();
+  const [responsesRes, surveyRes] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM surveyResponses WHERE surveyId = ?").bind(survey.id),
+    env.DB.prepare("DELETE FROM surveys WHERE id = ? AND revision = ?").bind(survey.id, survey.revision),
+  ]);
+  if ((surveyRes?.meta.changes ?? 0) === 0) {
+    throw new ApiError(409, "调研表已在其他端更新，请刷新后再删除");
+  }
+  const attachments = attachmentRows.results ?? [];
+  await deleteAttachments(env.DB, env, attachments);
+  return jsonOk({
+    id: survey.id,
+    deleted: true,
+    responsesDeleted: responsesRes?.meta.changes ?? 0,
+    attachmentsDeleted: attachments.length,
+  });
+}
+
 async function handleSurveyUpsert(request: Request, env: Env, member: AuthenticatedMember): Promise<Response> {
   requireRole(member, ["owner", "admin", "editor"]);
   const body = await readJsonBody(request);
@@ -777,7 +814,7 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
   const titleOpt = asOptionalString(body.title, "title", 240)?.trim();
   const introMdOpt = asOptionalString(body.introMd, "introMd", 200_000);
   const introJsonOpt =
-    body.introJson !== undefined && body.introJson !== null ? safeJsonStringify(body.introJson, "{}") : undefined;
+    body.introJson !== undefined && body.introJson !== null ? normalizeSurveyIntroJson(body.introJson) : undefined;
   let schemaJsonOpt: string | undefined;
   if (body.schema !== undefined && body.schema !== null) {
     schemaJsonOpt = JSON.stringify(validateSurveySchema(body.schema));
@@ -1681,6 +1718,10 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
 
   if (path === "/api/v1/surveys/upsert" && method === "POST") {
     return handleSurveyUpsert(request, env, member);
+  }
+
+  if ((params = matchPath(path, /^\/api\/v1\/surveys\/([^/]+)\/delete$/)) && method === "POST") {
+    return handleSurveyDelete(request, env, member, params[0]!);
   }
 
   if ((params = matchPath(path, /^\/api\/v1\/surveys\/([^/]+)$/)) && method === "GET") {

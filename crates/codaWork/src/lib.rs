@@ -32,7 +32,8 @@ pub use localStore::{
     CreateDocInput, CreateSurveyInput, CreateTodoInput, KbProposeInput, KbReviewInput,
     LocalRegistryRecord, LocalWorkspaceStore, UpdateDocInput, UpdateSurveyInput, UpdateTodoInput,
     UpsertSpaceInput, UpsertSurveyInput, UpsertTodoInput, formatSurveyCsv, listLocalRegistry,
-    nowEpochMs, summarizeSurveyResponses, unregisterLocalWorkspace,
+    maxSurveyCoverBytes, normalizeSurveyIntroJson, nowEpochMs, summarizeSurveyResponses,
+    unregisterLocalWorkspace,
 };
 pub use remoteClient::{
     BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, TokenOverviewOutcome,
@@ -54,9 +55,9 @@ pub use tools::{
 pub use types::{
     AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
     InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SecretScanFlag, SpaceRecord,
-    SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
-    WorkspaceExportSnapshot, WorkspaceManifest, WorkspaceMode, WorkspaceOverview, WorkspaceRole,
-    WorkspaceSummary,
+    SurveyDeleteResult, SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary,
+    TodoRecord, WorkspaceExportSnapshot, WorkspaceManifest, WorkspaceMode, WorkspaceOverview,
+    WorkspaceRole, WorkspaceSummary,
 };
 pub use vaultStore::{
     SaveRemoteWorkspaceInput, VaultWorkspaceRecord, WorkspaceVaultStore,

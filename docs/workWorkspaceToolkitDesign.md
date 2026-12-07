@@ -22,7 +22,7 @@
 | `WT-D3` | 风险分级 | 每个工具在目录里声明风险：`read`（只读）、`write`（团队内可回滚写入：CAS / 待审提案 / 软锁）、`guarded`（触及公网暴露时执行器强制弹卡）、`ownerCard`（每次强制弹卡）、`localOwner`（仅本机主人对话） | §2.1 |
 | `WT-D4` | 强制主人授权卡 | 删除文档 / TODO、历史版本覆盖恢复、开启公开分享、开启调研收集或修改已开放的调研、CSV 导入、本机文件上传：**执行器**弹卡，不依赖 `reviewToolCall()` 的模式；没有主人授权通道的调用方（团队成员、后台例程、无收件箱订阅）一律拒绝（fail closed） | §2.2、§3 |
 | `WT-D5` | 外部来源的授权卡 | 同 `T-D3`：外部来源（本机 MCP、`coda_wst_` 授权、ACP 注入）的授权卡进入 Coda 桌面的**协作空间外部授权收件箱**，只在桌面弹出、只由主人作答；外部客户端自己的确认（MCP elicitation、ACP 自动批准）一律不算；桌面未订阅时直接 `OWNER_UNAVAILABLE` | §4 |
-| `WT-D6` | 只给真人的操作 | 运维知识库审稿发布与驳回（严守 `W-D5`）、成员角色升降与停用、邀请码签发 / 查看 / 吊销、Agent Token 签发 / 查看 / 吊销、调研原始 IP（`submitterIp`）读取与导出、CF 凭据明文入模、新建 / 打开 / 连接 / 切换地址 / 移除整个协作空间、整空间归档导入导出，以及工具包自身的收件箱与授权管理：**不做成工具**，在 `Op::binding()` 里登记为 `HumanOnly` 并写明理由 | §2.3 |
+| `WT-D6` | 只给真人的操作 | 运维知识库审稿发布与驳回（严守 `W-D5`）、成员角色升降与停用、邀请码签发 / 查看 / 吊销、Agent Token 签发 / 查看 / 吊销、调研原始 IP（`submitterIp`）读取与导出、删除调研（连同回复样本与附件永久删除）、CF 凭据明文入模、新建 / 打开 / 连接 / 切换地址 / 移除整个协作空间、整空间归档导入导出，以及工具包自身的收件箱与授权管理：**不做成工具**，在 `Op::binding()` 里登记为 `HumanOnly` 并写明理由 | §2.3 |
 | `WT-D7` | 调研默认草稿 | 工具新建调研**默认不开放收集**（`isOpen: false`），人机校验站点密钥不经工具设置；开放收集或修改已开放调研时弹卡，纯关闭不弹卡 | §2.2 |
 | `WT-D8` | 授权模型 | 同 `T-D7`：外部来源凭作用域令牌 `coda_wst_`（子集、空间范围、本机目录）；ACP 授权随会话签发、只在内存、会话结束吊销；对外授权由主人在 Work 设置签发、可吊销，只存 SHA-256 摘要；全局 MCP 令牌可见本机出口的工具但没有本机目录 | §5 |
 | `WT-D9` | 不可信内容与污点 | 调研样本 / 统计 / CSV（公网受访者输入）、附件内容、待审提案（他人提交）标为不可信来源：Coda 回合记入污点，`coda_wst_` / ACP 授权会话读过后标记污点，agy 的权限卡据此去掉「总是允许」 | §7 |
@@ -103,6 +103,7 @@
 | `/api/workspace/remove` | 移除整个协作空间属于高危管理操作 |
 | `/api/workspace/cf/abort` | 中止部署由安全交互卡上的真人按钮触发 |
 | `/api/workspace/kb/review` | 运维知识库审稿发布与驳回必须由有权限的真人核验（`W-D5`） |
+| `/api/workspace/surveys/delete` | 删除调研会连同全部回复样本（含原始 IP）与受访者附件永久删除，只给真人（在线空间另限 owner / admin） |
 | `/api/workspace/members/update` | 成员角色升降与停用只给真人 |
 | `/api/workspace/invites/list`、`/api/workspace/invites/create`、`/api/workspace/invites/revoke` | 邀请码属于成员准入凭据，签发、查看与吊销只给真人 |
 | `/api/workspace/agentTokens/list`、`/api/workspace/agentTokens/create`、`/api/workspace/agentTokens/revoke` | Agent Token 管理只给真人 |
