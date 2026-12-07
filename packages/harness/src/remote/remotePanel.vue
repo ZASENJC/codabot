@@ -144,7 +144,7 @@
         <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
         <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
         <div class="sessionStrip">
-          <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
+          <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu" @wheel="onTabWheel">
             <div
               v-for="item in orderedTerminals"
               :key="item.terminalId"
@@ -496,7 +496,7 @@ const orderedTerminals = computed(() => sortTerminals(hostId.value, session.host
 // 被拖的标签跟着指针平移，指针越过其他标签的中线就换位并立即记住顺序。
 // 拖动结束的时刻：松手时浏览器还会在标签上补发一次点击，据此忽略。
 let dragEndedAt = Number.NEGATIVE_INFINITY;
-type TabDrag = { key: string; pointerId: number; startX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
+type TabDrag = { key: string; pointerId: number; startX: number; lastX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
 const tabListRef = ref<HTMLElement>();
 const tabDrag = ref<TabDrag | null>(null);
 const draggingKey = computed(() => (tabDrag.value?.moved ? tabDrag.value.key : ""));
@@ -511,7 +511,7 @@ function visualLeft(el: HTMLElement) {
 function onTabPointerDown(item: HarnessRemoteTerminal, event: PointerEvent) {
   if (event.button !== 0 || event.pointerType === "touch" || (event.target as HTMLElement).closest(".tabClose")) return;
   const el = event.currentTarget as HTMLElement;
-  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
+  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, lastX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
   window.addEventListener("pointermove", onTabDragMove);
   window.addEventListener("pointerup", endTabDrag);
   window.addEventListener("pointercancel", endTabDrag);
@@ -526,9 +526,31 @@ function onTabDragMove(event: PointerEvent) {
     closeMenu.value = null;
   }
   event.preventDefault();
+  state.lastX = event.clientX;
   scrollNearEdge(event.clientX);
-  moveDraggedTo(state, event.clientX);
-  state.dx = event.clientX - state.startX - (visualLeft(state.el) - state.originLeft);
+  followPointer(state);
+}
+
+// 按指针所在位置换位，并让被拖的标签贴着指针（横条贴边自动滚、滚轮滚动后同样适用）。
+// 换位后标签要到下一次渲染才挪进新槽位，届时按新槽位再贴一次，否则指针停下（或只滚滚轮）时标签会偏开一个槽位。
+function followPointer(state: TabDrag) {
+  moveDraggedTo(state, state.lastX);
+  const stick = () => {
+    if (tabDrag.value === state) state.dx = state.lastX - state.startX - (visualLeft(state.el) - state.originLeft);
+  };
+  stick();
+  void nextTick(stick);
+}
+
+// 一行放不下时，鼠标竖向滚轮在横条上左右滚动（拖动标签途中也可以，用来把远处的位置滚出来）。
+// 横向为主的滚动（触控板横滑、多数浏览器的 Shift+滚轮）浏览器本来就横向滚，不拦；Ctrl / ⌘ + 滚轮留给缩放。
+function onTabWheel(event: WheelEvent) {
+  const list = tabListRef.value;
+  if (!list || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || list.scrollWidth <= list.clientWidth) return;
+  event.preventDefault();
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+  list.scrollLeft += event.deltaY * unit;
+  if (tabDrag.value?.moved) followPointer(tabDrag.value);
 }
 
 function scrollNearEdge(x: number) {
