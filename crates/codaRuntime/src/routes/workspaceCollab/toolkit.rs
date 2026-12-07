@@ -163,26 +163,33 @@ async fn create(
 
 /// 外部授权收件箱事件流（SSE）：首帧为当前全部待批，之后推送 `approval` / `approvalResolved`；连接即「主人在线」。
 fn events(hub: &Arc<WorkspaceHub>) -> Out {
-    let (guard, rx, pending) = hub.approvals().subscribe();
+    let approvals = hub.approvals().clone();
+    let (guard, rx, pending) = approvals.subscribe();
     let snapshot = json!({ "type": "snapshot", "approvals": pending });
     let stream = futures_util::stream::unfold(
-        (guard, rx, tokio::time::interval(Duration::from_secs(20)), Some(snapshot)),
-        |(guard, mut rx, mut heartbeat, first)| async move {
+        (guard, rx, tokio::time::interval(Duration::from_secs(20)), Some(snapshot), approvals),
+        |(guard, mut rx, mut heartbeat, first, approvals)| async move {
             if let Some(frame) = first {
                 heartbeat.reset();
-                return Some((Ok::<Bytes, std::convert::Infallible>(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None)));
+                return Some((
+                    Ok::<Bytes, std::convert::Infallible>(Bytes::from(format!("data: {frame}\n\n"))),
+                    (guard, rx, heartbeat, None, approvals),
+                ));
             }
             loop {
                 tokio::select! {
                     _ = heartbeat.tick() => {
-                        return Some((Ok(Bytes::from_static(b": keepalive\n\n")), (guard, rx, heartbeat, None)));
+                        return Some((Ok(Bytes::from_static(b": keepalive\n\n")), (guard, rx, heartbeat, None, approvals)));
                     }
                     next = rx.recv() => match next {
                         Ok(frame) => {
-                            return Some((Ok(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None)));
+                            return Some((Ok(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None, approvals)));
                         }
-                        // 落后时补发一次快照由页面重连兜底；这里继续读最新事件。
-                        Err(RecvError::Lagged(_)) => continue,
+                        // 页面读得慢、事件被挤掉时补发一帧当前快照，页面以快照为准，不漏卡也不留已撤的卡。
+                        Err(RecvError::Lagged(_)) => {
+                            let frame = json!({ "type": "snapshot", "approvals": approvals.list() });
+                            return Some((Ok(Bytes::from(format!("data: {frame}\n\n"))), (guard, rx, heartbeat, None, approvals)));
+                        }
                         Err(RecvError::Closed) => return None,
                     }
                 }

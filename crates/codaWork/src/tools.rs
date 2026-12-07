@@ -528,6 +528,8 @@ async fn executeInner(
             let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let includeInvalid = args.get("includeInvalid").and_then(Value::as_bool).unwrap_or(true);
             let rows = ctx.adapter.listSurveyResponses(&wsId, reqArg(args, "surveyId")?, limit, offset, cancel).await?;
+            // 分页按全部样本计；排除无效样本是在本页内过滤，返回条数可能少于 limit，翻页以 nextOffset / hasMore 为准。
+            let scanned = rows.len();
             // 物理剥离原始 IP、IP 哈希与 UA：这些字段不进模型上下文。
             let responses: Vec<Value> = rows
                 .into_iter()
@@ -535,7 +537,14 @@ async fn executeInner(
                 .filter_map(|r| serde_json::to_value(r).ok())
                 .map(|r| stripKeys(r, &["submitterIp", "submitterIpHash", "userAgent"]))
                 .collect();
-            Ok(json!({ "responses": responses, "limit": limit, "offset": offset, "untrusted": true }))
+            Ok(json!({
+                "responses": responses,
+                "limit": limit,
+                "offset": offset,
+                "nextOffset": offset + scanned,
+                "hasMore": scanned >= limit,
+                "untrusted": true,
+            }))
         }
         "workspaceSurveyExportCsv" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
