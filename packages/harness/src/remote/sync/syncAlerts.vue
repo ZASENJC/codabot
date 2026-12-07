@@ -1,126 +1,130 @@
 <template>
+  <!-- 状态条上方的提示：每条一块，固定两行、宽度随内容，排满一行再换行；完整说明放在标题与按钮的悬停提示里。
+       需要处理才能继续的（出错、暂停）排在前面；关闭类操作（不再提示、忽略、暂不、关闭、收起）一律是右上角的 ×。 -->
   <div v-if="hasAny" class="syncAlerts">
-    <!-- 正在看的终端不在当前工程同步的工作树里：说清两边各在哪，给出跟过去的办法（不自动改文件）。
-         「左侧」在左栏收起或中右栏互换时找不到，一律写工程名 -->
-    <div v-if="away" class="alertCard info" role="status">
-      <p class="alertText">这个终端在 {{ away.label }}<template v-if="away.own">（工程 {{ baseName(away.own.binding.localDirectory) }}）</template>，当前工程 {{ projectName }} 同步的是 {{ syncedName }}</p>
-      <p v-if="!away.own" class="alertMeta">
-        <template v-if="!away.worktree.main">「开成新工程」在本机另建同一分支的文件夹，与 {{ projectName }} 互不影响；</template>「让 {{ projectName }} 改为同步它」会换掉 {{ projectName }} 的本机文件。
-      </p>
-      <div class="alertActions">
-        <button v-if="away.own" type="button" class="chip primary" :title="away.own.binding.localDirectory" @click="enterOwn">切到工程 {{ baseName(away.own.binding.localDirectory) }}</button>
-        <template v-else>
-          <button v-if="!away.worktree.main" type="button" class="chip primary" @click="store.pickWorktree(id, away.worktree.path, 'project')">开成新工程…</button>
-          <button type="button" class="chip" @click="store.pickWorktree(id, away.worktree.path, 'switch')">让 {{ projectName }} 改为同步它…</button>
-        </template>
-        <button type="button" class="chip" @click="dismissAway">不再提示</button>
-      </div>
-    </div>
+    <alertBlock v-if="status.state === 'error' || status.error" tone="danger" :icon="IconAlertCircle" title="同步出错" :meta="status.error ?? ''" urgent />
 
-    <div v-if="status.state === 'error' || status.error" class="alertCard danger" role="alert">
-      <p class="alertText">同步出错{{ status.error ? `：${status.error}` : "" }}</p>
-    </div>
-
-    <div v-if="status.pause?.kind === 'burst' && status.pause.burst" class="alertCard warn" role="alert">
-      <p class="alertText">{{ status.pause.message }}</p>
-      <p class="alertMeta">{{ burstText(status.pause.burst) }}</p>
-      <p v-if="status.pause.burst.side === 'local'" class="alertMeta">这是本机一侧的改动，继续后才会推送到远端。</p>
-      <ul v-if="status.pause.burst.samples.length" class="sampleList">
-        <li v-for="item in status.pause.burst.samples.slice(0, 5)" :key="item" dir="ltr">{{ item }}</li>
-      </ul>
-      <div v-if="excluding" class="excludeRow">
-        <input v-model.trim="excludeRule" class="ruleInput" spellcheck="false" placeholder="排除规则，如 dist/" aria-label="排除规则" />
-        <button type="button" class="chip primary" :disabled="Boolean(busy) || !excludeRule" @click="exclude">加入</button>
+    <alertBlock
+      v-if="status.pause?.kind === 'burst' && status.pause.burst"
+      tone="warn"
+      :icon="IconPlayerPause"
+      :title="`已暂停：${burstShort(status.pause.burst)}`"
+      :tip="burstTip"
+      urgent>
+      <template v-if="excluding">
+        <input v-model.trim="excludeRule" class="ruleInput" spellcheck="false" placeholder="如 dist/" aria-label="排除规则" title="排除规则，如 dist/" @keydown.enter="excludeRule && exclude()" />
+        <button type="button" class="chip primary" :disabled="Boolean(busy) || !excludeRule" @click="exclude">排除</button>
         <button type="button" class="chip" @click="excluding = false">取消</button>
-      </div>
-      <div v-else class="alertActions">
+      </template>
+      <template v-else>
         <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('continue')">{{ status.pause.burst.side === "local" ? "继续推送" : "继续同步" }}</button>
-        <button type="button" class="chip" :disabled="Boolean(busy)" @click="startExclude">加入排除规则</button>
+        <button type="button" class="chip" :disabled="Boolean(busy)" title="把这批改动所在目录加入排除规则" @click="startExclude">排除…</button>
         <button v-if="status.pause.burst.side !== 'local'" type="button" class="chip danger" :disabled="Boolean(busy)" title="从回收目录恢复本批改动" @click="resolve('undo')">撤销本批</button>
-      </div>
-    </div>
+      </template>
+    </alertBlock>
 
-    <div v-else-if="status.pause?.kind === 'head'" class="alertCard warn" role="alert">
-      <p class="alertText">{{ headText }}</p>
-      <p class="alertMeta">分支切换或历史改写会让两端内容大幅变化，已暂停同步，请选择以哪一端为准。</p>
-      <div class="alertActions">
-        <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('preferRemote')">以远端为准</button>
-        <button type="button" class="chip" :disabled="Boolean(busy)" @click="resolve('preferLocal')">以本机为准</button>
-        <button type="button" class="chip" :disabled="Boolean(busy)" @click="resolve('stayPaused')">保持暂停</button>
-      </div>
-    </div>
+    <alertBlock
+      v-else-if="status.pause?.kind === 'head'"
+      tone="warn"
+      :icon="IconGitBranch"
+      :title="`已暂停：${headText}`"
+      tip="分支切换或历史改写会让两端内容大幅变化，已暂停同步，请选择以哪一端为准"
+      urgent>
+      <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('preferRemote')">以远端为准</button>
+      <button type="button" class="chip" :disabled="Boolean(busy)" @click="resolve('preferLocal')">以本机为准</button>
+      <button type="button" class="chip" :disabled="Boolean(busy)" @click="resolve('stayPaused')">保持暂停</button>
+    </alertBlock>
 
-    <div v-else-if="status.pause && status.pause.kind !== 'user'" class="alertCard warn" role="status">
-      <p class="alertText">{{ status.pause.message }}</p>
-      <div v-if="status.pause.kind === 'attention'" class="alertActions">
-        <button type="button" class="chip" @click="store.openDetail(id, status.counts.conflicts ? 'conflict' : 'review')">查看</button>
-      </div>
-    </div>
+    <alertBlock v-else-if="status.pause && status.pause.kind !== 'user'" tone="warn" :icon="IconPlayerPause" title="同步已暂停" :meta="status.pause.message">
+      <button v-if="status.pause.kind === 'attention'" type="button" class="chip" @click="store.openDetail(id, status.counts.conflicts ? 'conflict' : 'review')">查看</button>
+    </alertBlock>
 
-    <div v-if="status.handBackHint && !hintDismissed" class="alertCard info" role="status">
-      <p class="alertText">远端终端正在工作，把写者交回远端？</p>
-      <p class="alertMeta">当前写者在本机；远端的写入会被记为越权写。交回前会先排空两端并核对一致，不会自动交回。</p>
-      <div class="alertActions">
-        <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="handBack">{{ busy === "handBack" ? "交接中…" : "交回远端" }}</button>
-        <button type="button" class="chip" @click="hintDismissed = true">暂不</button>
-      </div>
-    </div>
+    <alertBlock
+      v-if="build"
+      :tone="build.phase === 'failed' ? 'danger' : 'info'"
+      :icon="IconHammer"
+      :title="buildTitles[build.phase]"
+      :meta="build.message"
+      :closeLabel="build.phase === 'done' || build.phase === 'failed' ? '关闭' : ''"
+      @close="store.setRecord(store.buildProgress, id, undefined)" />
 
-    <div v-if="overreachOpen && status.overreach.count > 0" class="alertCard warn" role="status">
-      <p class="alertText">自上次交接写者以来，非写者一侧（{{ nonWriterSide }}）写入了 {{ status.overreach.count }} 处，已照常同步</p>
-      <ul class="sampleList">
-        <li v-for="item in status.overreach.samples.slice(-8)" :key="`${item.relPath}-${item.at}`" dir="ltr">{{ item.side === "local" ? "本机" : "远端" }} · {{ kindText[item.kind] }} · {{ item.relPath }}</li>
-      </ul>
-      <div class="alertActions">
-        <button type="button" class="chip" @click="overreachOpen = false">收起</button>
-      </div>
-    </div>
+    <alertBlock
+      v-if="handoffResult"
+      :tone="handoffResult.conflicts.length ? 'warn' : 'info'"
+      :icon="IconArrowsExchange"
+      :title="handoffTitle"
+      :meta="`推送 ${handoffResult.pushed} · 拉取 ${handoffResult.pulled} · ${formatDuration(handoffResult.durationMs)}`"
+      closeLabel="关闭"
+      @close="store.setRecord(store.lastHandoff, id, undefined)">
+      <button v-if="handoffResult.conflicts.length" type="button" class="chip primary" @click="store.openDetail(id, 'conflict')">处理冲突</button>
+    </alertBlock>
 
-    <div v-if="newWorktrees.length" class="alertCard info" role="status">
-      <p class="alertText">远端新建了工作树 {{ newWorktrees.map(worktreeName).join("、") }}</p>
-      <p class="alertMeta">可以开成新工程（本机建同一分支的文件夹，各自同步与会话），或让当前工程 {{ projectName }} 改为同步它。</p>
-      <div class="alertActions">
-        <template v-if="newWorktrees.length === 1">
-          <button type="button" class="chip primary" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">开成新工程…</button>
-          <button type="button" class="chip" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'switch')">让 {{ projectName }} 改为同步它…</button>
-        </template>
-        <button v-else type="button" class="chip primary" @click="store.pickWorktree(id)">选择工作树…</button>
-        <button type="button" class="chip" :disabled="Boolean(worktreeBusy)" @click="dismiss(id, newWorktrees.map(item => item.path))">忽略</button>
-      </div>
-    </div>
+    <!-- 正在看的终端不在当前工程同步的工作树里：说清两边各在哪，给出跟过去的办法。文案写工程名，不用「本工程」「左侧」 -->
+    <alertBlock
+      v-if="away"
+      :icon="IconTerminal2"
+      :title="`终端在 ${away.label}`"
+      :tip="awayTip"
+      :meta="`${projectName} 同步 ${syncedName}`"
+      closeLabel="不再提示"
+      @close="dismissAway">
+      <button v-if="away.own" type="button" class="chip primary" :title="`切到工程 ${away.own.binding.localDirectory}`" @click="enterOwn">切到 {{ baseName(away.own.binding.localDirectory) }}</button>
+      <template v-else>
+        <button v-if="!away.worktree.main" type="button" class="chip primary" :title="`在本机另建同一分支的文件夹，与 ${projectName} 互不影响`" @click="store.pickWorktree(id, away.worktree.path, 'project')">开成新工程…</button>
+        <button type="button" class="chip" :title="`让 ${projectName} 改为同步 ${away.label}（会换掉 ${projectName} 的本机文件，先确认）`" @click="store.pickWorktree(id, away.worktree.path, 'switch')">改为同步…</button>
+      </template>
+    </alertBlock>
 
-    <div v-if="status.newRemoteCommits > 0" class="alertCard info" role="status">
-      <p class="alertText">远端有 {{ status.newRemoteCommits }} 个新提交</p>
-      <div class="alertActions">
-        <button type="button" class="chip" :disabled="Boolean(busy)" title="取入远端提交；本机落后时让本机 git 跟到远端提交（工作区不动）" @click="pullCommits">拉取并跟上</button>
-      </div>
-    </div>
+    <alertBlock
+      v-if="newWorktrees.length"
+      :icon="IconGitBranch"
+      :title="newWorktrees.length === 1 ? `新工作树 ${worktreeName(newWorktrees[0]!)}` : `${newWorktrees.length} 个新工作树`"
+      :tip="newWorktreesTip"
+      :meta="newWorktrees.length === 1 ? '' : newWorktrees.map(worktreeName).join('、')"
+      closeLabel="忽略这些新工作树"
+      @close="!worktreeBusy && dismiss(id, newWorktrees.map(item => item.path))">
+      <template v-if="newWorktrees.length === 1">
+        <button type="button" class="chip primary" :title="`在本机另建同一分支的文件夹，与 ${projectName} 互不影响`" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'project')">开成新工程…</button>
+        <button type="button" class="chip" :title="`让 ${projectName} 改为同步它（会换掉 ${projectName} 的本机文件，先确认）`" @click="store.pickWorktree(id, newWorktrees[0]!.path, 'switch')">改为同步…</button>
+      </template>
+      <button v-else type="button" class="chip primary" @click="store.pickWorktree(id)">选择…</button>
+    </alertBlock>
 
-    <div v-if="build" class="alertCard" :class="build.phase === 'failed' ? 'danger' : 'info'" role="status">
-      <p class="alertText">{{ build.message }}</p>
-      <div class="alertActions">
-        <button v-if="build.phase === 'done' || build.phase === 'failed'" type="button" class="chip" @click="store.setRecord(store.buildProgress, id, undefined)">关闭</button>
-      </div>
-    </div>
+    <alertBlock v-if="status.newRemoteCommits > 0" :icon="IconGitCommit" :title="`远端有 ${status.newRemoteCommits} 个新提交`">
+      <button type="button" class="chip" :disabled="Boolean(busy)" title="取入远端提交；本机落后时让本机 git 跟到远端提交（工作区不动）" @click="pullCommits">拉取并跟上</button>
+    </alertBlock>
 
-    <div v-if="handoffResult" class="alertCard" :class="handoffResult.conflicts.length ? 'warn' : 'info'" role="status">
-      <p class="alertText">
-        已推送 {{ handoffResult.pushed }} · 已拉取 {{ handoffResult.pulled }} ·
-        {{ handoffResult.verified ? "两端已核对一致" : "尚未核对一致" }}（{{ formatDuration(handoffResult.durationMs) }}）
-      </p>
-      <p v-if="handoffResult.conflicts.length" class="alertMeta">{{ handoffResult.conflicts.length }} 个冲突需要处理。</p>
-      <div class="alertActions">
-        <button v-if="handoffResult.conflicts.length" type="button" class="chip primary" @click="store.openDetail(id, 'conflict')">处理冲突</button>
-        <button type="button" class="chip" @click="store.setRecord(store.lastHandoff, id, undefined)">关闭</button>
-      </div>
-    </div>
+    <alertBlock
+      v-if="status.handBackHint && !hintDismissed"
+      :icon="IconArrowsExchange"
+      title="远端终端在工作"
+      tip="当前写者在本机，远端的写入会记为越权写；交回前会先排空两端并核对一致，不会自动交回"
+      meta="写者在本机"
+      closeLabel="暂不"
+      @close="hintDismissed = true">
+      <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="handBack">{{ busy === "handBack" ? "交接中…" : "交回远端" }}</button>
+    </alertBlock>
+
+    <alertBlock
+      v-if="overreachOpen && status.overreach.count > 0"
+      tone="warn"
+      :icon="IconAlertTriangle"
+      :title="`${nonWriterSide}越权写 ${status.overreach.count} 处`"
+      :tip="overreachTip"
+      :meta="overreachLatest"
+      :metaTip="overreachTip"
+      metaLtr
+      closeLabel="收起"
+      @close="overreachOpen = false" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { IconAlertCircle, IconAlertTriangle, IconArrowsExchange, IconGitBranch, IconGitCommit, IconHammer, IconPlayerPause, IconTerminal2 } from "@tabler/icons-vue";
 import type { HarnessSyncBurst, HarnessSyncPauseAction, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
+import alertBlock from "./alertBlock.vue";
 import { handoff, pullHistory, resolvePause } from "./syncApi";
 import { useSyncAction } from "./syncActions";
 import { useRemoteSession } from "../remoteSession";
@@ -175,6 +179,15 @@ const away = computed(() => {
   return { key, label: tree.label, worktree, own: trees.projectOf(props.status.binding.hostId, worktree, props.status) };
 });
 
+const awayTip = computed(() => {
+  const item = away.value;
+  if (!item) return "";
+  const own = item.own ? `（工程 ${baseName(item.own.binding.localDirectory)}）` : "";
+  return `这个终端在 ${item.label}${own}，当前工程 ${projectName.value} 同步的是 ${syncedName.value}`;
+});
+
+const newWorktreesTip = computed(() => `远端新建了工作树 ${newWorktrees.value.map(worktreeName).join("、")}：可以开成新工程（本机建同一分支的文件夹，各自同步与会话），或让 ${projectName.value} 改为同步它`);
+
 function dismissAway() {
   if (away.value) dismissedAway.value = new Set([...dismissedAway.value, away.value.key]);
 }
@@ -188,6 +201,38 @@ const hasAny = computed(() => {
   const status = props.status;
   const pausedCard = status.pause && status.pause.kind !== "user";
   return Boolean(away.value || status.state === "error" || status.error || pausedCard || newWorktrees.value.length || status.newRemoteCommits > 0 || build.value || handoffResult.value || (status.handBackHint && !hintDismissed.value) || (overreachOpen.value && status.overreach.count > 0));
+});
+
+// 标题只写哪一侧、做了什么、多少个文件；大小、目录与示例放悬停提示
+function burstShort(burst: HarnessSyncBurst) {
+  return `${burst.side === "local" ? "本机" : "远端"}${burst.kind === "add" ? "变更" : "删除"} ${burst.files} 个文件`;
+}
+
+const burstTip = computed(() => {
+  const pause = props.status.pause;
+  const burst = pause?.burst;
+  if (!pause || !burst) return "";
+  const lines = [pause.message, burstText(burst)];
+  if (burst.side === "local") lines.push("这是本机一侧的改动，继续后才会推送到远端");
+  if (burst.samples.length) lines.push("", ...burst.samples.slice(0, 5));
+  return lines.join("\n");
+});
+
+const buildTitles = { syncing: "构建前同步中", sending: "正在发送构建", done: "构建已发送", failed: "构建已停止" } as const;
+
+const handoffTitle = computed(() => {
+  const result = handoffResult.value;
+  if (!result) return "";
+  if (result.conflicts.length) return `${result.conflicts.length} 个冲突待处理`;
+  return result.verified ? "两端已核对一致" : "两端尚未核对一致";
+});
+
+// 越权写：补充写最近一处的路径，完整列表（最近 8 处）放悬停提示
+const overreachLatest = computed(() => props.status.overreach.samples.at(-1)?.relPath ?? "");
+const overreachTip = computed(() => {
+  const { count, samples } = props.status.overreach;
+  const head = `自上次交接写者以来，非写者一侧（${nonWriterSide.value}）写入了 ${count} 处，已照常同步`;
+  return [head, "", ...samples.slice(-8).map(item => `${item.side === "local" ? "本机" : "远端"} · ${kindText[item.kind]} · ${item.relPath}`)].join("\n");
 });
 
 function burstText(burst: HarnessSyncBurst) {
@@ -239,52 +284,25 @@ async function pullCommits() {
 <style lang="scss" scoped>
 @use "./syncStyle" as *;
 
+// 块与块横排、排满换行；每块的版式见 alertBlock.vue
 .syncAlerts {
   display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace6);
-}
-
-.alertCard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace4);
-  @include noticeBox("Warning");
-
-  &.danger { @include noticeBox("Danger"); }
-  &.info { @include noticeBox("Info"); }
-  &.warn { @include noticeBox("Warning"); }
-}
-
-.alertText,
-.alertMeta {
-  margin: 0;
-}
-
-.alertText { font-weight: 600; }
-.alertMeta { opacity: 0.85; }
-
-.sampleList {
-  margin: 0;
-  padding-left: var(--uiSpace16);
-  font-family: var(--uiFontMono);
-}
-
-.alertActions,
-.excludeRow {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--uiSpace6);
 }
 
-.chip { @include chipButton; }
+// 块内第二行的按钮与输入框与块等高（22）
+.chip {
+  @include chipButton;
+  height: 22px;
+}
 
 .ruleInput {
   @include fieldInput;
-  flex: 1;
-  height: 24px;
-  min-width: 120px;
+  width: 120px;
+  height: 22px;
+  padding: 0 var(--uiSpace8);
   font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
 }
 </style>
