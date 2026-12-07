@@ -1,6 +1,7 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import type { HarnessLinkAuditEntry, HarnessLinkMessage, HarnessLinkStatus, HarnessRemoteEvent } from "@coda/contracts/harnessRemote";
 import { samePath } from "../sync/syncFormat";
+import { useSyncStore } from "../sync/syncStore";
 import * as api from "./linkApi";
 
 // 远程联调的页面状态（设计 harnessRemoteLinkDesign §3、§9）：由 `GET /link` 与事件流里的 `link.*` 驱动，整页只有一份。
@@ -44,6 +45,16 @@ const hooks = reactive<{
   currentSession?: () => LinkSessionRef | null;
   openSession?: (directory: string, file: string) => Promise<boolean>;
 }>({});
+
+// 各绑定的联调会话交给同步层（`syncStore.linkSessions`）：点终端标签时只有终端所在绑定有联调会话，左侧才跳到该会话。
+watch(links, current => {
+  const next: Record<string, { directory: string; file: string }> = {};
+  for (const item of Object.values(current)) {
+    const { sessionDirectory, sessionFile } = item.settings;
+    if (item.active && sessionDirectory && sessionFile) next[item.bindingId] = { directory: sessionDirectory, file: sessionFile };
+  }
+  useSyncStore().linkSessions.value = next;
+});
 
 const queuedOf = (bindingId: string) => Object.values(messages.value)
   .filter(item => item.bindingId === bindingId && item.state === "queued")
