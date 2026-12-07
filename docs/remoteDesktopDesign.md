@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态（2026-12-07）：**RD0.2 设计已合入 `dev`；RD1a（常驻）已在立项分支实现待验收，RD1b–RD5 规划中**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连，不含远控代码）已在立项分支完成实现、两轮只读代码审查签收与 Windows 临时副本实机验证（无窗启动、自启开关及零残留、本机守卫、懒建窗零死锁），待维护者在自有已登录环境完成休眠唤醒 10 s 恢复与多平台验收后合入 `dev`；RD1b 及之后尚未实施。
+> 状态（2026-12-07）：**RD0.2 设计已合入 `dev`；RD1a（常驻）与 RD1b（Windows 局域网仅查看）已在立项分支实现待验收，RD1c–RD5 未启动（严格按 §1.4 止损判据待维护者拍板）**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连）与 RD1b（Windows 局域网仅查看：`crates/codaRemoteDesktop` DXGI/GDI + MF H.264 硬编 + `str0m` WebRTC 独立工作进程、系统钥匙串宿主机 DTLS 证书与双向指纹固定、14 条 `/api/remoteDesktop/*` 控制面路由与 20 s 心跳 NDJSON 事件流、查看器/统计浮层/宿主机确认窗/提示条/设备互联远控分区，且仅在桌面 `product-bot` 档链接、Android 与独立 App 档均零链接）已在 `plan/remoteDesktop` 完成实现、多轮只读代码审查与 Windows 临时副本实机验证（含硬件 H.264 探测、403 守卫、默认关闭、钥匙串证书、`pending` 秒回 + 20 s 心跳 + 单流替换、`str0m` Answer + `abs-capture-time` + 篡改指纹 403 拒连、worker 崩溃隔离与 30 天信任设备）；待维护者在自有局域网环境实测拍屏法 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复及 Android 目标回归，其中 RD1b 合入 `dev` 排在 F1/G1 之后，RD1c 及之后未经维护者明确指示不开工。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
@@ -118,7 +118,7 @@ flowchart LR
 4. **宿主机确认**：offer 中的指纹不在信任记录里时，宿主机在本机弹出确认（允许 / 拒绝 / 信任此设备），同时在两端显示由**两端** DTLS 证书指纹（查看端指纹取自 offer，宿主机指纹取自宿主机持久证书、随 `pending` 响应返回，之后 answer 与 DTLS 握手中的宿主机指纹都须与之一致）共同派生的短码供主人核对，任一端指纹被篡改都会使两端短码不一致；确认限时 60 秒，超时按拒绝。同一时刻只保留一个待确认请求，确认请求按账号限频，防止拿到账号令牌的一方刷弹窗。宿主机无窗常驻时由外壳在本机拉起确认窗口。结果经事件流下发 `confirmed` / `rejected`。
 5. **应答与候选**：确认通过（或指纹已受信任）后，宿主机启动或复用媒体工作进程，由工作进程以宿主机持久证书生成 answer 经事件流下发，宿主机候选随后逐条下发；查看端自己的候选经 `POST /api/remoteDesktop/sessions/{id}/candidates`（可批量）提交。
 6. **建立连接**：ICE 按「局域网 → STUN 直连 → 自建 TURN」的优先级连通。DTLS 握手完成后双向核对指纹：宿主机核对查看端证书指纹与 offer 及信任记录一致；查看端核对宿主机证书指纹与 answer 一致，已记住过该宿主机的还须与记住的指纹一致，首次核对短码通过的则在此时记住。无人值守会话还须在 `control` 数据通道上通过 PIN 校验（§7.1），查看端只在宿主机指纹核对通过后才计算并发送 PIN 证明。全部通过后才开始采集与推流。`control` 数据通道连通后查看端即关闭 HTTP 事件流，此后显示器变化、权限缺失、模式切换与断开原因等宿主机通知全部经已加密的 `control` 通道下发，中继上不再保留这次会话的长连接，`RelayAccount` DO 可照常休眠。
-7. **断线恢复**：网络切换或连通失败时，由查看端在同一会话上发起 ICE restart：先重开事件流，再 `POST /api/remoteDesktop/sessions/{id}/offer` 重新提交 offer（不重复确认，但两端证书指纹都必须不变），新的 answer 与候选经事件流下发，`control` 通道恢复后再次关闭事件流；超时仍无法恢复就结束会话，并提示原因与排查建议。
+7. **断线恢复**：网络切换或连通失败时，由查看端在同一会话上发起 ICE restart：先 `POST /api/remoteDesktop/sessions/{id}/offer` 重新提交 offer（宿主机校验两端证书指纹不变后清空旧事件缓冲，不重复确认），再重开事件流接收新的 answer 与候选，`control` 通道恢复后再次关闭事件流；超时仍无法恢复就结束会话，并提示原因与排查建议。
 8. **会话结束**：任一方断开（查看端经 `control` 通道通知，或 `DELETE /api/remoteDesktop/sessions/{id}`）、宿主机一键断开（数据通道可用时经 `control` 通道告知原因）、空闲超时或令牌失效，都会结束会话。工作进程先释放该会话按下的全部键与鼠标按钮，再停止采集；没有会话时工作进程退出。
 
 ### 3.3 目录与落点（规划）
@@ -507,7 +507,7 @@ A 组已由维护者于 2026-12-07 拍板；B 组在对应阶段开工前确定�
 骨架与本设计有两处差异，明确留到对应阶段实现时一并修改（骨架由占位作者维护，设计修订不改动）：
 
 - `SelfHostedServer` 只有 `urls`，没有 §4.2 所说的凭据句柄字段：**RD2** 实现自建服务器设置时补上；
-- `crates/codaRuntime/src/lib.rs` 无条件声明 `pub mod remoteDesktop;`，而 `RD-D16` 要求控制面受 `remoteDesktop` feature 门控并排除移动目标：**RD1b** 实现时改为 `#[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]`，同时在 `apps/desktop/shell/Cargo.toml` 把 `coda-remote-desktop` 登记到 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`（`optional = true`），由 `product-bot` 以 `dep:coda-remote-desktop` 与 `coda-runtime/remoteDesktop` 启用。`coda-desktop` 的 `default = ["product-bot"]` 且 Android 共用此 crate，不这样登记就会把媒体 crate 拖进 Android 构建；RD1b 验收以 Android 目标 `cargo tree` / `cargo check` 不引入该 crate 为准（§10）。
+- `crates/codaRuntime/src/lib.rs` 原占位无条件声明 `pub mod remoteDesktop;`，已在 **RD1b** 落地 `#[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]` 门控，同时在 `apps/desktop/shell/Cargo.toml` 把 `coda-remote-desktop` 登记到 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`（`optional = true`），仅由 `product-bot` 以 `dep:coda-remote-desktop` 与 `coda-runtime/remoteDesktop` 启用。`coda-desktop` 的 `default = ["product-bot"]` 且 Android 共用此 crate，按此登记保证 Android 与独立 App 档（`product-work`/`product-harness`/`product-science`）均不引入该 crate（已通过 `cargo tree` 验证，§10）。
 
 ---
 

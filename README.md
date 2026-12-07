@@ -236,7 +236,7 @@ bun run --cwd packages/ext/myViewer build
 | **客户端统一前端** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Vue 3 前端、自有 UI 原语、内置工具懒加载组件） |
 | **三大产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science） |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) · [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内 Rust 宿主） |
-| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（11 个 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务与 417 条前端登记路由） |
+| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（12 个 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务、桌面远控媒体进程与 433 条前端登记路由） |
 | **策略、契约与 Token** | [`packages/bot`](./packages/bot/readme.md) · [`packages/contracts`](./packages/contracts/readme.md) · [`packages/tokens`](./packages/tokens/readme.md) |
 | **插件脚手架与内置集合** | [`toolScaffold`](./packages/toolScaffold/readme.md) · [`host`](./packages/host/readme.md) · [`nodes`](./packages/nodes/readme.md) · [`ext`](./packages/ext/readme.md) · [`teams`](./packages/teams/readme.md) · [`skills`](./packages/skills/readme.md) |
 | **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md) · [`apps/relay`](./apps/relay/readme.md) · [`apps/workspace`](./apps/workspace/readme.md) · [`apps/site`](./apps/site/readme.md) · [`apps/feedback`](./apps/feedback/readme.md) · [`apps/telemetry`](./apps/telemetry/readme.md) |
@@ -260,7 +260,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | 命令 | 说明 |
 | --- | --- |
 | `bun run dev` | 启动 Tauri 2 单 Rust 宿主并连接 Vite 热更新 |
-| `cargo check --workspace --locked` | 检查全部 13 个 Cargo workspace 成员 |
+| `cargo check --workspace --locked` | 检查全部 14 个 Cargo workspace 成员 |
 | `cargo clippy --workspace --locked` | 运行 Rust 静态 lint 检查 |
 | `bun run typecheck` | 运行全仓 TypeScript / Vue 类型检查 |
 | `bun run build` | 组装当前平台 Tauri 应用（可设 `CODA_APP_PRODUCT` 构建独立 App） |
