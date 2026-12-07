@@ -5,13 +5,21 @@
 //! 执行原话复核与意图模型复核、弹授权卡或模型选择卡，最后发放只能消费一次的许可。
 //! 执行器只能拿到许可里复核后的实际参数，页面、插件或工具结果都不能改写权限决定。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod guard;
 mod intent;
 mod media;
 mod redact;
+mod syncGate;
 
 pub use intent::boundIntentText;
+pub use syncGate::{GateTicket, SyncGate};
 pub use media::{action as modelChoiceAction, requested as requestedModelId, withModelId};
 pub use redact::{redactResult, redactSecrets};
+
+/// 远程工具的结果是否带远端不可信内容（与回合污点护栏同一判定）；外部来源据此给授权置污点。
+pub(crate) fn remoteTainted(name: &str, result: &coda_contracts::KernelToolResult) -> bool {
+    guard::isTaintSource(name) || guard::taintedByResult(name, result)
+}
 pub(crate) use redact::{secretKey, truthy};
 
 use crate::policy::{
@@ -47,6 +55,10 @@ pub trait ApprovalHost: Send + Sync {
     async fn reviewContext(&self) -> anyhow::Result<TrustedReviewContext>;
     /// listMediaModels 是否在本轮工具集里；不在时不弹模型选择卡。
     fn hasMediaModels(&self) -> bool;
+    /// 同步工作区信任门的数据面；未装配 Harness 中枢的宿主缺省没有。
+    fn syncGate(&self) -> Option<Arc<dyn SyncGate>> {
+        None
+    }
     /// 执行 listMediaModels 取当前目录（旧实现取其 details 数组）。
     async fn mediaModels(&self, cancel: &CancellationToken) -> anyhow::Result<Vec<Value>>;
     /// 用本轮对话的模型跑一次意图复核（最多 200 个输出 token），返回文字部分。任何失败都返回 Err。
@@ -147,6 +159,22 @@ struct State {
     reviewed: HashSet<String>,
     permits: HashMap<String, Granted>,
     closed: bool,
+    /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
+    tainted: bool,
+    /// 本回合读到的本机内容指纹，供外传闸门比对。
+    local: guard::Fingerprints,
+    /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
+    gateLock: Arc<tokio::sync::Mutex<()>>,
+    /// 本回合受信审查上下文里的工作区，供同步挂钩解析相对路径。
+    workspace: Option<String>,
+    /// 本回合已挂上「回合结束放行延迟」的观察者。
+    readWatched: bool,
+    /// 申请写者的串行锁：并行写入只跑一次屏障。
+    claimLock: Arc<tokio::sync::Mutex<()>>,
+    /// 本回合写者申请失败的绑定及原因。
+    claimFailed: HashMap<String, String>,
+    /// 随工具结果回传给模型的同步说明，按调用编号。
+    notes: HashMap<String, String>,
 }
 
 pub struct ApprovalOptions {
@@ -467,20 +495,29 @@ impl TurnApproval {
             biased;
             _ = self.end.cancelled() => Err(denied("本轮回复已结束，工具调用已取消")),
             _ = cancel.cancelled() => Err(denied("工具调用已取消")),
-            result = self.prepare(call, cancel) => result,
+            result = self.prepareThenSync(call, cancel) => result,
         }
+    }
+
+    async fn prepareThenSync(&self, call: &ToolCall, cancel: &CancellationToken) -> Result<(), Denied> {
+        self.prepare(call, cancel).await?;
+        self.syncWorkspaceAccess(call).await;
+        Ok(())
     }
 
     async fn prepare(&self, call: &ToolCall, cancel: &CancellationToken) -> Result<(), Denied> {
         let Value::Object(params) = &call.params else {
             return Err(toolDenied("工具参数必须是对象"));
         };
-        let context = self
+        let mut context = self
             .host
             .reviewContext()
             .await
             .map_err(|err| denied(err.to_string()))?;
+        context.tainted = self.state.lock().tainted;
         let mode = context.mode;
+        let workspace = context.workspace.clone();
+        self.state.lock().workspace = workspace.clone();
         let input = ReviewInput {
             name: call.name.clone(),
             params: params.clone(),
@@ -503,6 +540,9 @@ impl TurnApproval {
                 "不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。"
             };
             return Err(toolDenied(format!("「{label}」{reason}。{guidance}")));
+        }
+        if let Some(workspace) = &workspace {
+            self.syncTrustGate(call, label, workspace, cancel).await?;
         }
         if !matches!(decision, ReviewDecision::RequireConfirmation { .. })
             && let Some((actual, finish)) = self.chooseModel(call, cancel).await?
@@ -703,6 +743,20 @@ impl CapabilityConfirmer {
     }
 }
 
+/// 回合级安全护栏的只读句柄（设计 harnessRemoteDesign §9 第 6、10 项）：执行器据此做外传闸门比对。
+/// 回合污点与本机内容指纹由 `ApprovedCall::finish` 按工具名统一记录（H1b 工作包 I2 实现）。
+#[derive(Clone)]
+pub struct TurnGuard {
+    state: Arc<Mutex<State>>,
+}
+
+impl TurnGuard {
+    /// 待发往远端的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
+    pub fn localContentHits(&self, text: &str) -> Vec<String> {
+        self.state.lock().local.hits(text)
+    }
+}
+
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。
 pub struct ApprovedCall {
     ownerIntent: bool,
@@ -740,6 +794,13 @@ impl ApprovedCall {
     }
     pub fn runId(&self) -> &str {
         &self.target.runId
+    }
+    /// 回合结束（完成、出错或主人点停止）时取消的令牌：回合级资源（如远端终端接管）据此交还。
+    pub fn runEnd(&self) -> CancellationToken {
+        self.end.clone()
+    }
+    pub fn turnGuard(&self) -> TurnGuard {
+        TurnGuard { state: self.state.clone() }
     }
     pub fn toolCallId(&self) -> &str {
         &self.toolCallId
@@ -794,9 +855,30 @@ impl ApprovedCall {
         Ok(())
     }
 
+    /// 回合安全护栏记账：远端来源置污点，本机来源记指纹。在脱敏前记，未脱敏的原文才能比对出外传。
+    fn noteGuard(&self, result: &KernelToolResult) {
+        if guard::isTaintSource(&self.name) || guard::taintedByResult(&self.name, result) {
+            self.state.lock().tainted = true;
+        }
+        if !guard::isLocalSource(&self.name) {
+            return;
+        }
+        let prints = guard::printsOf(&guard::resultText(result));
+        if prints.is_empty() {
+            return;
+        }
+        let label = guard::sourceLabel(&self.name, &redactSecrets(&self.params));
+        self.state.lock().local.record(&label, prints);
+    }
+
     /// 结果文字与结构化详情统一脱敏；模型改参说明随对应许可返回。
     pub fn finish(&self, result: KernelToolResult, taskNotCreated: bool) -> KernelToolResult {
+        self.noteGuard(&result);
         let mut result = redactResult(result);
+        let note = self.state.lock().notes.remove(&self.toolCallId);
+        if let Some(text) = note {
+            result.content.push(KernelContent::Text { text });
+        }
         match &self.finish {
             Finish::Plain => {}
             Finish::Media { note, modelId } if result.is_error == Some(true) => {

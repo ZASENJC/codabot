@@ -31,6 +31,9 @@ pub struct TrustedReviewContext {
     pub isBuiltinTeamContext: bool,
     pub readonlyOperations: BTreeSet<String>,
     pub builtinNames: BTreeMap<BuiltinKind, BTreeSet<String>>,
+    /// 本回合已读过远端终端或命令输出；由审批层按回合状态填入，宿主装配时恒为 false。
+    #[serde(default)]
+    pub tainted: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

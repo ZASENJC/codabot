@@ -1,17 +1,49 @@
-import type { Component, InjectionKey, Ref } from "vue";
+import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
+import type { AgentSubAgent } from "@coda/contracts/agent/types";
 
-// Coda Harness 对宿主的全部依赖：宿主（apps/desktop/web）实现并在加载前安装，包内只经 useHost() 取用，不导入宿主或工作台源码。
+// Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
+// 包内只经 useHost() 取用，不导入宿主或工作台源码。
 
 export type HarnessProject = {
   directory: string;
   name: string;
+  lastOpenedAt?: number;
 };
 
 export type HarnessWorkspace = {
   project: HarnessProject | null;
   readonly projectList: readonly HarnessProject[];
   addProject(path: string, name?: string, signal?: AbortSignal, previousDirectory?: string): Promise<{ project: HarnessProject }>;
+  removeProject?(path: string): void;
+};
+
+export type HarnessTextSnapshot = {
+  text: string;
+  revision: string;
+  encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be";
+};
+
+export type HarnessWorkspaceEntry = {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+};
+
+export type HarnessWorkspaceFiles = {
+  list(path?: string, signal?: AbortSignal): Promise<{ directory: string; empty: boolean; entries: HarnessWorkspaceEntry[] }>;
+  stat(path: string, signal?: AbortSignal): Promise<{ size: number }>;
+  read(path: string): Promise<ArrayBuffer>;
+  acquireUrl(path: string, mimeType?: string): { url: Promise<string>; release(): void };
+  readText(path: string, maxBytes?: number, signal?: AbortSignal): Promise<string>;
+  readTextSnapshot(path: string, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<HarnessTextSnapshot>;
+  writeTextSnapshot(path: string, text: string, snapshot: Pick<HarnessTextSnapshot, "revision" | "encoding">): Promise<string>;
+  write(path: string, content: string | Blob | ArrayBuffer, exclusive?: boolean, signal?: AbortSignal): Promise<void>;
+  rename(path: string, target: string): Promise<void>;
+  remove(path: string, recursive?: boolean): Promise<void>;
+  mkdir(path: string, recursive?: boolean): Promise<void>;
+  reveal(path: string): Promise<void>;
+  openFile(path: string): Promise<void>;
 };
 
 type ToastInput = string | {
@@ -28,32 +60,143 @@ type ToastInput = string | {
 type ShowToast = (options: ToastInput) => { close(): void };
 export type HarnessToast = ShowToast & { success: ShowToast; error: ShowToast; warning: ShowToast; info: ShowToast };
 
+type ConfirmOptions = {
+  confirmButtonText?: string;
+  cancelButtonText?: string;
+  type?: "warning" | "info" | "success" | "error";
+  inputValue?: string;
+  inputPlaceholder?: string;
+  inputPattern?: RegExp;
+  inputErrorMessage?: string;
+  inputValidator?: (value: string) => boolean | string;
+  closeOnClickModal?: boolean;
+  closeOnPressEscape?: boolean;
+  showClose?: boolean;
+};
+
+export type HarnessConfirmDialog = {
+  confirm(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<"confirm">;
+  alert(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<"confirm">;
+  prompt(message: string | VNode, title?: string, options?: ConfirmOptions): Promise<{ value: string; action: "confirm" }>;
+};
+
+export type HarnessAgentHistory = {
+  file: string;
+  name: string;
+  modified: string;
+  messageCount: number;
+  archived?: boolean;
+  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`。 */
+  kernel?: "codacli" | "acp:agy";
+};
+
+export type HarnessAgentState = {
+  name: string;
+  sessionFile?: string;
+  parentFile?: string;
+  subAgents: AgentSubAgent[];
+  history: HarnessAgentHistory[];
+  runningFiles: string[];
+  loading: boolean;
+  historyLoading: boolean;
+  initialized: boolean;
+};
+
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
-export type AgentHandle = { isBusy(): boolean };
+export type AgentHandle = {
+  isBusy(): boolean;
+  /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
+  send?(text: string): boolean;
+  newConversation?: () => Promise<void> | void;
+  selectConversation?: (file: string) => Promise<void> | void;
+  renameConversation?: (file: string, value: string) => Promise<void> | void;
+  removeConversation?: (file: string) => Promise<void> | void;
+  archiveConversation?: (file: string, archived: boolean) => Promise<void> | void;
+  loadHistory?: (openLatest?: boolean) => Promise<void> | void;
+  backToParent?: () => void;
+  focusInput?: () => void;
+};
 export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
 
+/** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
+export type HarnessRemoteRequestError = Error & { status: number; code: string };
+
+/** 桌面外壳转发的系统拖放事件：`x`、`y` 为窗口内容区的物理像素坐标（用 `devicePixelRatio` 换算为 CSS 像素）。 */
+export type HarnessFileDropEvent = {
+  phase: "enter" | "over" | "drop" | "leave";
+  paths: string[];
+  x: number;
+  y: number;
+};
+
+/** 宿主提供的远程 VPS 桥：只封装请求头、信封与本机能力，业务路由由包内按 `@coda/contracts/harnessRemote` 调用。 */
+export type HarnessRemoteBridge = {
+  /** 请求 `/api/harness/remote` 下的路由并解开 `{code,data,message}` 信封；失败抛 `HarnessRemoteRequestError`。 */
+  request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  /** 读取 NDJSON 事件流，逐行回调（忽略空心跳行）；流结束或中断时 resolve / reject，由调用方决定重连。 */
+  stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+  revealInFileManager(path: string): Promise<void>;
+  /** 仅 http / https。 */
+  openExternal(url: string): Promise<void>;
+  /** 订阅桌面外壳转发的系统文件拖放（仅桌面外壳提供）；返回取消订阅函数。 */
+  onFileDrop?(handler: (event: HarnessFileDropEvent) => void): () => void;
+  /** H2a：从远端拖出文件到本机。 */
+  startFileDrag?(paths: string[]): Promise<void>;
+};
+
+/** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */
+export type HarnessAcpRequestError = Error & { status: number; code: string };
+
+/** 宿主提供的外部 ACP 内核桥（`/api/harness/acp/*`，严格本机守卫）。 */
+export type HarnessAcpBridge = {
+  request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
+};
+
 export type HarnessHost = {
+  remote: HarnessRemoteBridge;
+  acp: HarnessAcpBridge;
   workspace: HarnessWorkspace;
+  pendingDirectory?: Ref<string | undefined>;
+  useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>): HarnessWorkspaceFiles;
+  isMediaFile(path: string): boolean;
+  leaseClientId?: () => string;
   hostCapabilities: {
     readonly agent: boolean;
   };
   hasInsetTitlebar: boolean;
   isStandaloneApp?: boolean;
+  narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings", handler: () => void): void;
+  useMenuCommand(command: "settings" | "new", handler: () => void): void;
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
+  confirmDialog: HarnessConfirmDialog;
   exitHarness(): Promise<unknown> | unknown;
   components: {
     agent: Component;
     settings: Component;
     workspacePicker: Component;
     actionButton: Component;
+    dropdownMenu: Component;
+    dropdownItem: Component;
     modalDialog: Component;
+    popoverPanel: Component;
     selectBox: Component;
     selectOption: Component;
+    checkBox: Component;
+    textInput: Component;
     memoryPanel: Component;
     harnessMark?: Component;
+    thinkingSlider?: Component;
+    modelIcon?: Component;
+    // 设计规范 §9.4：输入浮岛下的光云。
+    glowField?: Component;
+    // 设计规范 §11.4：8 辐条加载转圈。
+    spinnerIcon: Component;
+    // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址
+    // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
+    markdownView?: Component;
   };
 };
 

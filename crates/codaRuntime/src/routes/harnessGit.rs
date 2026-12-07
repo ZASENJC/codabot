@@ -1,0 +1,1065 @@
+//! Coda Harness Git 状态、行级 Diff 与分支切换原生路由（`/api/harness/git/{status,diff,branches,checkout}`）。
+//!
+//! 仅在启用 `harness` Cargo feature 时编译挂载；严格复用 `guard::devicePolicy`、`guard::appRequest`
+//! 与 `workspace::resolveWorkspace`，不经 shell 拼接命令、禁用外部 diff/fsmonitor 钩子、
+//! 读操作禁用可选锁文件（`GIT_OPTIONAL_LOCKS=0`）、分支切换校验本机主人与租约并兼容 Windows WSL UNC 目录。
+use super::{
+    Caller, Control, Fail, Out,
+    files::fsPath,
+    input, invalidField, queryMap, strictObject, text, trimmed,
+};
+use crate::turn::TurnError;
+use axum::{
+    body::Body,
+    http::{Method, StatusCode, request::Parts},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, process::Command};
+
+const gitTimeout: Duration = Duration::from_secs(10);
+const maxStatusEntries: usize = 1000;
+const maxStatusBytes: usize = 2 * 1024 * 1024;
+const maxBranchEntries: usize = 500;
+const maxBranchesBytes: usize = 512 * 1024;
+const maxDiffBytes: usize = 512 * 1024;
+const maxDiffLines: usize = 2500;
+const maxStderrBytes: usize = 16 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Op {
+    Status,
+    Diff,
+    Branches,
+    Checkout,
+}
+
+impl Op {
+    pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        let get = matches!(*method, Method::GET | Method::HEAD);
+        let post = *method == Method::POST;
+        match path {
+            "/api/harness/git/status" if get => Some(Self::Status),
+            "/api/harness/git/diff" if get => Some(Self::Diff),
+            "/api/harness/git/branches" if get => Some(Self::Branches),
+            "/api/harness/git/checkout" if post => Some(Self::Checkout),
+            _ => None,
+        }
+    }
+
+    pub(super) fn noStore(self) -> bool {
+        let _ = self;
+        true
+    }
+}
+
+struct GitOutput {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    truncated: bool,
+}
+
+enum GitRunError {
+    NotFound,
+    Timeout,
+    Failed,
+}
+
+async fn readCapped<R: AsyncReadExt + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(out.len());
+        if n > remaining {
+            out.extend_from_slice(&buf[..remaining]);
+            truncated = true;
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok((out, truncated))
+}
+
+async fn runGitWithOptions(
+    dir: &Path,
+    args: &[&str],
+    maxStdout: usize,
+    disableOptionalLocks: bool,
+) -> Result<GitOutput, GitRunError> {
+    let safetyArgs = [
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "diff.external=",
+    ];
+    let mut cmd = if let Some((distro, linuxPath)) = coda_core::path::parseWslUncPath(dir) {
+        let mut wsl = Command::new("wsl.exe");
+        wsl.arg("-d")
+            .arg(distro)
+            .arg("--cd")
+            .arg(linuxPath)
+            .arg("--")
+            .arg("env");
+        if disableOptionalLocks {
+            wsl.arg("GIT_OPTIONAL_LOCKS=0");
+        }
+        wsl.arg("GIT_TERMINAL_PROMPT=0").arg("git");
+        for item in safetyArgs {
+            wsl.arg(item);
+        }
+        for item in args {
+            wsl.arg(item);
+        }
+        wsl
+    } else {
+        let mut git = Command::new("git");
+        git.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
+        if disableOptionalLocks {
+            git.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        for item in safetyArgs {
+            git.arg(item);
+        }
+        for item in args {
+            git.arg(item);
+        }
+        git
+    };
+    #[cfg(windows)]
+    {
+        const createNoWindow: u32 = 0x0800_0000;
+        cmd.creation_flags(createNoWindow);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            GitRunError::NotFound
+        } else {
+            GitRunError::Failed
+        }
+    })?;
+    let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
+    let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
+
+    let ioTask = async {
+        let ((stdout, truncated), (stderr, _stderrTrunc)) = tokio::try_join!(
+            readCapped(stdoutPipe, maxStdout),
+            readCapped(stderrPipe, maxStderrBytes),
+        )?;
+        if truncated {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Ok::<_, io::Error>(GitOutput {
+                code: Some(0),
+                stdout,
+                stderr,
+                truncated: true,
+            });
+        }
+        let status = child.wait().await?;
+        Ok(GitOutput {
+            code: status.code(),
+            stdout,
+            stderr,
+            truncated: false,
+        })
+    };
+
+    match tokio::time::timeout(gitTimeout, ioTask).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(_)) => Err(GitRunError::Failed),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(GitRunError::Timeout)
+        }
+    }
+}
+
+async fn runGit(dir: &Path, args: &[&str], maxStdout: usize) -> Result<GitOutput, GitRunError> {
+    runGitWithOptions(dir, args, maxStdout, true).await
+}
+
+#[derive(Default)]
+struct BranchInfo {
+    branch: String,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    detached: bool,
+    unborn: bool,
+}
+
+fn parseBranchHeader(raw: &str) -> BranchInfo {
+    let mut info = BranchInfo::default();
+    let header = raw.trim();
+    if let Some(rest) = header
+        .strip_prefix("No commits yet on ")
+        .or_else(|| header.strip_prefix("Initial commit on "))
+    {
+        info.unborn = true;
+        info.branch = rest.trim().to_owned();
+        return info;
+    }
+    if header.starts_with("HEAD (no branch)") {
+        info.detached = true;
+        info.branch = "HEAD".to_owned();
+        return info;
+    }
+    let (headPart, trackPart) = match header.rfind(" [") {
+        Some(idx) if header.ends_with(']') => (&header[..idx], Some(&header[idx + 2..header.len() - 1])),
+        _ => (header, None),
+    };
+    if let Some((local, remote)) = headPart.split_once("...") {
+        info.branch = local.trim().to_owned();
+        let remote = remote.trim();
+        if !remote.is_empty() {
+            info.upstream = Some(remote.to_owned());
+        }
+    } else {
+        info.branch = headPart.trim().to_owned();
+    }
+    if let Some(track) = trackPart {
+        for part in track.split(',') {
+            let part = part.trim();
+            if let Some(num) = part.strip_prefix("ahead ") {
+                info.ahead = num.trim().parse().unwrap_or(0);
+            } else if let Some(num) = part.strip_prefix("behind ") {
+                info.behind = num.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    info
+}
+
+#[derive(Clone, Copy, Default)]
+struct DiffStat {
+    added: u64,
+    removed: u64,
+    binary: bool,
+}
+
+fn parseNumstatZ(bytes: &[u8]) -> HashMap<String, DiffStat> {
+    let mut map = HashMap::new();
+    let tokens: Vec<&[u8]> = bytes.split(|&b| b == 0).collect();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let token = tokens[idx];
+        idx += 1;
+        if token.is_empty() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(token);
+        let mut parts = line.splitn(3, '\t');
+        let Some(addStr) = parts.next() else { continue };
+        let Some(delStr) = parts.next() else { continue };
+        let Some(pathPart) = parts.next() else { continue };
+        let stat = if addStr == "-" || delStr == "-" {
+            DiffStat {
+                added: 0,
+                removed: 0,
+                binary: true,
+            }
+        } else {
+            DiffStat {
+                added: addStr.parse().unwrap_or(0),
+                removed: delStr.parse().unwrap_or(0),
+                binary: false,
+            }
+        };
+        let path = if pathPart.is_empty() {
+            // 重命名/复制在 `--numstat -z` 下后跟两个 NUL 分隔路径：旧路径、新路径。
+            let _oldPath = tokens.get(idx).copied();
+            let newPath = tokens.get(idx + 1).copied();
+            idx += 2;
+            match newPath {
+                Some(raw) if !raw.is_empty() => String::from_utf8_lossy(raw).into_owned(),
+                _ => continue,
+            }
+        } else {
+            pathPart.to_owned()
+        };
+        let normalized = path.replace('\\', "/");
+        let entry = map.entry(normalized).or_insert_with(DiffStat::default);
+        entry.added = entry.added.saturating_add(stat.added);
+        entry.removed = entry.removed.saturating_add(stat.removed);
+        entry.binary |= stat.binary;
+    }
+    map
+}
+
+fn stripPrefixPath(rawPath: &str, prefix: &str) -> Option<String> {
+    let normalized = rawPath.replace('\\', "/");
+    if prefix.is_empty() {
+        return Some(normalized);
+    }
+    normalized
+        .strip_prefix(prefix)
+        .map(str::to_owned)
+        .filter(|rest| !rest.is_empty())
+}
+
+fn isConflictPair(x: char, y: char) -> bool {
+    matches!(
+        (x, y),
+        ('D', 'D') | ('A', 'U') | ('U', 'D') | ('U', 'A') | ('D', 'U') | ('A', 'A') | ('U', 'U')
+    )
+}
+
+async fn handleStatus(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
+    let query = queryMap(parts);
+    strictObject(&query, &["directory"])?;
+    let directory = text(&query, "directory", 1, 4096)?;
+    let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+
+    let probe = match runGit(
+        &root,
+        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
+        16 * 1024,
+    )
+    .await
+    {
+        Ok(out) => out,
+        Err(GitRunError::NotFound) => {
+            return Ok(Out::Data(json!({
+                "isRepo": false,
+                "gitAvailable": false,
+                "reason": "未检测到 git 命令",
+                "entries": [],
+                "totalAdded": 0,
+                "totalRemoved": 0,
+            })));
+        }
+        Err(GitRunError::Timeout) => {
+            return Err(TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 状态超时").into());
+        }
+        Err(GitRunError::Failed) => {
+            return Err(super::unavailable());
+        }
+    };
+
+    if probe.code != Some(0) {
+        return Ok(Out::Data(json!({
+            "isRepo": false,
+            "gitAvailable": true,
+            "entries": [],
+            "totalAdded": 0,
+            "totalRemoved": 0,
+        })));
+    }
+
+    let probeText = String::from_utf8_lossy(&probe.stdout);
+    let mut probeLines = probeText.lines();
+    let inside = probeLines.next().unwrap_or("").trim() == "true";
+    if !inside {
+        return Ok(Out::Data(json!({
+            "isRepo": false,
+            "gitAvailable": true,
+            "entries": [],
+            "totalAdded": 0,
+            "totalRemoved": 0,
+        })));
+    }
+    let rawPrefix = probeLines.next().unwrap_or("").trim().replace('\\', "/");
+    let prefix = if rawPrefix.is_empty() || rawPrefix == "./" {
+        String::new()
+    } else if rawPrefix.ends_with('/') {
+        rawPrefix
+    } else {
+        format!("{rawPrefix}/")
+    };
+
+    let statusOut = runGit(
+        &root,
+        &["status", "--porcelain=v1", "-b", "-z", "--untracked-files=all", "--", "."],
+        maxStatusBytes,
+    )
+    .await
+    .map_err(|err| match err {
+        GitRunError::Timeout => TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 状态超时").into(),
+        _ => super::unavailable(),
+    })?;
+    if statusOut.code != Some(0) {
+        return Err(TurnError::bad("读取 Git 仓库状态失败").into());
+    }
+
+    let tokens: Vec<&[u8]> = statusOut.stdout.split(|&b| b == 0).collect();
+    let mut branch = BranchInfo::default();
+    let mut startIdx = 0usize;
+    if let Some(first) = tokens.first()
+        && let Some(rest) = first.strip_prefix(b"## ")
+    {
+        branch = parseBranchHeader(&String::from_utf8_lossy(rest));
+        startIdx = 1;
+    }
+
+    // 统计已跟踪文件增删行数；无提交（unborn）时合并暂存与未暂存统计。
+    let statsMap = if branch.unborn {
+        let mut merged = HashMap::new();
+        if let Ok(staged) = runGit(
+            &root,
+            &["diff", "--numstat", "-z", "--relative", "--cached", "--no-ext-diff", "--no-textconv", "--", "."],
+            maxStatusBytes,
+        )
+        .await
+            && staged.code == Some(0)
+        {
+            merged.extend(parseNumstatZ(&staged.stdout));
+        }
+        if let Ok(unstaged) = runGit(
+            &root,
+            &["diff", "--numstat", "-z", "--relative", "--no-ext-diff", "--no-textconv", "--", "."],
+            maxStatusBytes,
+        )
+        .await
+            && unstaged.code == Some(0)
+        {
+            for (path, stat) in parseNumstatZ(&unstaged.stdout) {
+                let item = merged.entry(path).or_insert_with(DiffStat::default);
+                item.added = item.added.saturating_add(stat.added);
+                item.removed = item.removed.saturating_add(stat.removed);
+                item.binary |= stat.binary;
+            }
+        }
+        merged
+    } else {
+        match runGit(
+            &root,
+            &["diff", "--numstat", "-z", "--relative", "--no-ext-diff", "--no-textconv", "HEAD", "--", "."],
+            maxStatusBytes,
+        )
+        .await
+        {
+            Ok(out) if out.code == Some(0) => parseNumstatZ(&out.stdout),
+            _ => HashMap::new(),
+        }
+    };
+
+    let mut entries = Vec::new();
+    let mut truncated = statusOut.truncated;
+    let mut totalAdded = 0u64;
+    let mut totalRemoved = 0u64;
+    let mut idx = startIdx;
+    while idx < tokens.len() {
+        let token = tokens[idx];
+        idx += 1;
+        if token.len() < 4 || token[2] != b' ' {
+            continue;
+        }
+        let x = token[0] as char;
+        let y = token[1] as char;
+        let rawPath = String::from_utf8_lossy(&token[3..]).into_owned();
+        let rawOldPath = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            let next = tokens.get(idx).copied();
+            idx += 1;
+            next.map(|raw| String::from_utf8_lossy(raw).into_owned())
+        } else {
+            None
+        };
+
+        let Some(relPath) = stripPrefixPath(&rawPath, &prefix) else {
+            continue;
+        };
+        let oldRelPath = rawOldPath.and_then(|old| stripPrefixPath(&old, &prefix).or(Some(old.replace('\\', "/"))));
+
+        if entries.len() >= maxStatusEntries {
+            truncated = true;
+            break;
+        }
+
+        let untracked = x == '?' && y == '?';
+        let conflicted = isConflictPair(x, y);
+        let staged = !untracked && !conflicted && x != ' ' && x != '?';
+        let unstaged = !untracked && !conflicted && y != ' ' && y != '?';
+        let stat = if untracked {
+            None
+        } else {
+            statsMap.get(&relPath).copied()
+        };
+        if let Some(s) = stat {
+            totalAdded = totalAdded.saturating_add(s.added);
+            totalRemoved = totalRemoved.saturating_add(s.removed);
+        }
+
+        entries.push(json!({
+            "path": relPath,
+            "oldPath": oldRelPath,
+            "indexStatus": x.to_string(),
+            "worktreeStatus": y.to_string(),
+            "staged": staged,
+            "unstaged": unstaged,
+            "untracked": untracked,
+            "conflicted": conflicted,
+            "added": stat.map(|s| s.added),
+            "removed": stat.map(|s| s.removed),
+            "binary": stat.is_some_and(|s| s.binary),
+        }));
+    }
+
+    Ok(Out::Data(json!({
+        "isRepo": true,
+        "gitAvailable": true,
+        "branch": branch.branch,
+        "upstream": branch.upstream,
+        "ahead": branch.ahead,
+        "behind": branch.behind,
+        "detached": branch.detached,
+        "unborn": branch.unborn,
+        "prefix": prefix,
+        "truncated": truncated,
+        "totalAdded": totalAdded,
+        "totalRemoved": totalRemoved,
+        "entries": entries,
+    })))
+}
+
+fn countUnifiedDiff(diff: &str) -> (u64, u64, bool) {
+    let mut added = 0u64;
+    let mut removed = 0u64;
+    let mut binary = false;
+    let mut inHunk = false;
+    for line in diff.lines() {
+        if line.starts_with("Binary files ") || line == "GIT binary patch" {
+            binary = true;
+        }
+        if line.starts_with("@@ ") {
+            inHunk = true;
+            continue;
+        }
+        if line.starts_with("diff --git ") {
+            inHunk = false;
+            continue;
+        }
+        if !inHunk {
+            continue;
+        }
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added = added.saturating_add(1);
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed = removed.saturating_add(1);
+        }
+    }
+    (added, removed, binary)
+}
+
+fn buildUntrackedDiff(root: &Path, relPath: &str) -> Result<Value, Fail> {
+    let target = fsPath::resolve(root, relPath, false)?;
+    let meta = std::fs::symlink_metadata(&target).map_err(fsPath::ioFail)?;
+    if coda_core::path::isSymlinkMeta(&meta) {
+        return Err(fsPath::forbidden("不能通过符号链接读取未跟踪文件"));
+    }
+    if !meta.is_file() {
+        return Ok(json!({
+            "path": relPath,
+            "scope": "unstaged",
+            "untracked": true,
+            "binary": false,
+            "truncated": false,
+            "added": 0,
+            "removed": 0,
+            "diff": "",
+        }));
+    }
+    let _guard = fsPath::readLock(&target)?;
+    let mut file = File::open(&target).map_err(fsPath::ioFail)?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = file.read(&mut buf).map_err(fsPath::ioFail)?;
+        if n == 0 {
+            break;
+        }
+        let remaining = maxDiffBytes.saturating_sub(raw.len());
+        if n > remaining {
+            raw.extend_from_slice(&buf[..remaining]);
+            truncated = true;
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let probeLen = raw.len().min(8192);
+    if raw[..probeLen].contains(&0) {
+        return Ok(json!({
+            "path": relPath,
+            "scope": "unstaged",
+            "untracked": true,
+            "binary": true,
+            "truncated": false,
+            "added": 0,
+            "removed": 0,
+            "diff": "",
+        }));
+    }
+    let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+    let mut lines: Vec<&str> = if text.is_empty() {
+        Vec::new()
+    } else {
+        let mut split: Vec<&str> = text.split('\n').collect();
+        if split.len() > 1 && split.last() == Some(&"") {
+            split.pop();
+        }
+        split
+    };
+    if lines.len() > maxDiffLines {
+        lines.truncate(maxDiffLines);
+        truncated = true;
+    }
+    let count = lines.len();
+    let mut diff = String::new();
+    diff.push_str(&format!("--- /dev/null\n+++ b/{relPath}\n"));
+    if count > 0 {
+        diff.push_str(&format!("@@ -0,0 +1,{count} @@\n"));
+        for line in &lines {
+            diff.push('+');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+    }
+    Ok(json!({
+        "path": relPath,
+        "scope": "unstaged",
+        "untracked": true,
+        "binary": false,
+        "truncated": truncated,
+        "added": count,
+        "removed": 0,
+        "diff": diff,
+    }))
+}
+
+async fn runGitDiff(
+    root: &Path,
+    relPath: &str,
+    extraArgs: &[&str],
+) -> Result<GitOutput, GitRunError> {
+    let mut args = vec![
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--relative",
+        "--unified=3",
+    ];
+    args.extend_from_slice(extraArgs);
+    args.push("--");
+    args.push(relPath);
+    runGit(root, &args, maxDiffBytes).await
+}
+
+async fn handleDiff(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
+    let query = queryMap(parts);
+    strictObject(&query, &["directory", "path", "scope"])?;
+    let directory = text(&query, "directory", 1, 4096)?;
+    let rawPath = text(&query, "path", 1, 2048)?;
+    let scope = match query.get("scope") {
+        None => "all",
+        Some(Value::String(s)) if matches!(s.as_str(), "all" | "staged" | "unstaged") => s.as_str(),
+        Some(_) => return Err(invalidField("scope")),
+    };
+
+    let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+    let segments = fsPath::normalize(rawPath)?;
+    if segments.is_empty() {
+        return Err(invalidField("path"));
+    }
+    let relPath = segments.join("/");
+
+    // 检查是否未跟踪文件（staged 视图下不展示未跟踪文件）。
+    if scope != "staged" {
+        let untrackedCheck = runGit(
+            &root,
+            &["ls-files", "--others", "--exclude-standard", "--", &relPath],
+            16 * 1024,
+        )
+        .await;
+        if let Ok(out) = untrackedCheck
+            && out.code == Some(0)
+            && !out.stdout.iter().all(u8::is_ascii_whitespace)
+        {
+            let rootClone = root.clone();
+            let relClone = relPath.clone();
+            let payload = tokio::task::spawn_blocking(move || buildUntrackedDiff(&rootClone, &relClone))
+                .await
+                .map_err(|_| super::unavailable())??;
+            return Ok(Out::Data(payload));
+        }
+    }
+
+    let diffOut = match scope {
+        "staged" => runGitDiff(&root, &relPath, &["--cached"]).await,
+        "unstaged" => runGitDiff(&root, &relPath, &[]).await,
+        _ => {
+            let hasHead = runGit(&root, &["rev-parse", "--verify", "--quiet", "HEAD"], 1024)
+                .await
+                .is_ok_and(|out| out.code == Some(0));
+            if hasHead {
+                runGitDiff(&root, &relPath, &["HEAD"]).await
+            } else {
+                match runGitDiff(&root, &relPath, &["--cached"]).await {
+                    Ok(staged) if !staged.stdout.is_empty() => Ok(staged),
+                    Ok(_) => runGitDiff(&root, &relPath, &[]).await,
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    }
+    .map_err(|err| match err {
+        GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
+        GitRunError::Timeout => TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git Diff 超时").into(),
+        GitRunError::Failed => super::unavailable(),
+    })?;
+
+    if diffOut.code != Some(0) && !diffOut.truncated {
+        return Err(TurnError::bad("读取 Git Diff 失败").into());
+    }
+
+    let mut diffText = String::from_utf8_lossy(&diffOut.stdout).into_owned();
+    let mut truncated = diffOut.truncated;
+    if truncated
+        && let Some(lastNewline) = diffText.rfind('\n')
+    {
+        diffText.truncate(lastNewline + 1);
+    }
+    let lineCount = diffText.lines().count();
+    if lineCount > maxDiffLines {
+        diffText = diffText
+            .lines()
+            .take(maxDiffLines)
+            .collect::<Vec<_>>()
+            .join("\n");
+        diffText.push('\n');
+        truncated = true;
+    }
+
+    let (added, removed, binary) = countUnifiedDiff(&diffText);
+    Ok(Out::Data(json!({
+        "path": relPath,
+        "scope": scope,
+        "untracked": false,
+        "binary": binary,
+        "truncated": truncated,
+        "added": added,
+        "removed": removed,
+        "diff": if binary { String::new() } else { diffText },
+    })))
+}
+
+fn isValidBranchName(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || name == "HEAD"
+        || name == "@"
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+        || name.contains('\\')
+    {
+        return false;
+    }
+    if name.bytes().any(|b| {
+        b < 0x20 || b == 0x7f || matches!(b, b' ' | b'\t' | b'~' | b'^' | b':' | b'?' | b'*' | b'[')
+    }) {
+        return false;
+    }
+    for segment in name.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('.')
+            || segment.ends_with(".lock")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn translateCheckoutError(stderrBytes: &[u8]) -> TurnError {
+    let raw = String::from_utf8_lossy(stderrBytes);
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("already used by worktree") || lower.contains("already checked out at") {
+        return TurnError::new(
+            StatusCode::CONFLICT,
+            "该分支已在其他工作树（worktree）中检出，无法重复切换",
+        );
+    }
+    if lower.contains("would be overwritten by")
+        || lower.contains("local changes to the following files")
+        || lower.contains("untracked working tree files would be overwritten")
+    {
+        return TurnError::new(
+            StatusCode::CONFLICT,
+            "工作区存在未提交改动，切换分支会覆盖这些文件，请先提交或暂存",
+        );
+    }
+    if lower.contains("already exists") {
+        return TurnError::new(StatusCode::CONFLICT, "同名分支已存在");
+    }
+    if lower.contains("invalid reference") || lower.contains("not a valid branch name") {
+        return TurnError::bad("分支名称无效");
+    }
+    let detail = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            line.strip_prefix("fatal:")
+                .or_else(|| line.strip_prefix("error:"))
+                .map(str::trim)
+                .unwrap_or(line)
+        })
+        .unwrap_or("");
+    if detail.is_empty() {
+        TurnError::new(StatusCode::CONFLICT, "切换分支失败")
+    } else {
+        TurnError::new(StatusCode::CONFLICT, format!("切换分支失败：{detail}"))
+    }
+}
+
+async fn handleBranches(control: &Control, caller: &Caller, parts: &Parts) -> Result<Out, Fail> {
+    let query = queryMap(parts);
+    strictObject(&query, &["directory"])?;
+    let directory = text(&query, "directory", 1, 4096)?;
+    let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+
+    let probe = runGit(&root, &["rev-parse", "--is-inside-work-tree"], 4096)
+        .await
+        .map_err(|err| match err {
+            GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
+            GitRunError::Timeout => {
+                TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 分支超时").into()
+            }
+            GitRunError::Failed => super::unavailable(),
+        })?;
+    if probe.code != Some(0) || String::from_utf8_lossy(&probe.stdout).trim() != "true" {
+        return Ok(Out::Data(json!({
+            "isRepo": false,
+            "current": "",
+            "detached": false,
+            "branches": [],
+        })));
+    }
+
+    let refsOut = runGit(
+        &root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(HEAD)%00%(refname:short)%00%(refname)%00%(upstream:short)%00%(worktreepath)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+        maxBranchesBytes,
+    )
+    .await
+    .map_err(|err| match err {
+        GitRunError::Timeout => {
+            TurnError::new(StatusCode::GATEWAY_TIMEOUT, "读取 Git 分支超时").into()
+        }
+        _ => super::unavailable(),
+    })?;
+    if refsOut.code != Some(0) && !refsOut.truncated {
+        return Err(TurnError::bad("读取 Git 分支列表失败").into());
+    }
+
+    let mut currentBranch = String::new();
+    let mut localBranches = Vec::new();
+    let mut remoteBranches = Vec::new();
+
+    for line in refsOut.stdout.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split(|&b| b == 0);
+        let headMark = String::from_utf8_lossy(fields.next().unwrap_or_default());
+        let shortName = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let fullRef = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let upstream = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        let worktreePath = String::from_utf8_lossy(fields.next().unwrap_or_default()).into_owned();
+        if shortName.is_empty() || fullRef.is_empty() {
+            continue;
+        }
+        let isLocal = fullRef.starts_with("refs/heads/");
+        let isRemote = fullRef.starts_with("refs/remotes/");
+        if !isLocal && !isRemote {
+            continue;
+        }
+        if isRemote && (fullRef.ends_with("/HEAD") || !shortName.contains('/')) {
+            continue;
+        }
+        let isCurrent = headMark.trim() == "*";
+        if isCurrent {
+            currentBranch = shortName.clone();
+        }
+        let inOtherWorktree = isLocal && !isCurrent && !worktreePath.trim().is_empty();
+        let item = json!({
+            "name": shortName,
+            "kind": if isLocal { "local" } else { "remote" },
+            "current": isCurrent,
+            "upstream": if upstream.trim().is_empty() { Value::Null } else { Value::String(upstream) },
+            "inOtherWorktree": inOtherWorktree,
+        });
+        if isLocal {
+            if localBranches.len() < maxBranchEntries {
+                localBranches.push(item);
+            }
+        } else if remoteBranches.len() < maxBranchEntries {
+            remoteBranches.push(item);
+        }
+    }
+
+    let mut detached = false;
+    if currentBranch.is_empty() {
+        if let Ok(sym) = runGit(&root, &["symbolic-ref", "--short", "-q", "HEAD"], 1024).await
+            && sym.code == Some(0)
+        {
+            currentBranch = String::from_utf8_lossy(&sym.stdout).trim().to_owned();
+        } else {
+            detached = true;
+            currentBranch = "HEAD".to_owned();
+        }
+    }
+
+    let mut branches = localBranches;
+    let remaining = maxBranchEntries.saturating_sub(branches.len());
+    branches.extend(remoteBranches.into_iter().take(remaining));
+
+    Ok(Out::Data(json!({
+        "isRepo": true,
+        "current": currentBranch,
+        "detached": detached,
+        "branches": branches,
+    })))
+}
+
+async fn handleCheckout(
+    control: &Control,
+    caller: &Caller,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    if !caller.allowLocalCustom() {
+        return Err(TurnError::forbidden("仅本机客户端可切换 Git 分支").into());
+    }
+    let map = input(parts, body).await?;
+    strictObject(&map, &["directory", "branch", "create"])?;
+    let directory = text(&map, "directory", 1, 4096)?;
+    let branch = trimmed(&map, "branch", 1, 255)?;
+    let create = match map.get("create") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err(invalidField("create")),
+    };
+    if !isValidBranchName(branch) {
+        return Err(invalidField("branch"));
+    }
+
+    let root = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+    let lease = parts
+        .headers
+        .get("x-coda-lease")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    fsPath::assertLease(&root, lease)?;
+
+    let refCheck = runGit(&root, &["check-ref-format", "--branch", branch], 1024)
+        .await
+        .map_err(|err| match err {
+            GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
+            GitRunError::Timeout => {
+                TurnError::new(StatusCode::GATEWAY_TIMEOUT, "校验分支名称超时").into()
+            }
+            GitRunError::Failed => super::unavailable(),
+        })?;
+    if refCheck.code != Some(0) {
+        return Err(invalidField("branch"));
+    }
+
+    let switchOut = if create {
+        runGitWithOptions(&root, &["switch", "-c", branch], 16 * 1024, false).await
+    } else {
+        let localRef = format!("refs/heads/{branch}");
+        let hasLocal = runGit(&root, &["show-ref", "--verify", "--quiet", &localRef], 256)
+            .await
+            .is_ok_and(|out| out.code == Some(0));
+        if hasLocal {
+            runGitWithOptions(&root, &["switch", "--", branch], 16 * 1024, false).await
+        } else {
+            let remoteRef = format!("refs/remotes/{branch}");
+            let hasRemote = runGit(&root, &["show-ref", "--verify", "--quiet", &remoteRef], 256)
+                .await
+                .is_ok_and(|out| out.code == Some(0));
+            if !hasRemote {
+                return Err(TurnError::new(StatusCode::NOT_FOUND, "目标分支不存在").into());
+            }
+            runGitWithOptions(&root, &["switch", "--track", "--", branch], 16 * 1024, false).await
+        }
+    }
+    .map_err(|err| match err {
+        GitRunError::NotFound => TurnError::bad("未检测到 git 命令").into(),
+        GitRunError::Timeout => {
+            TurnError::new(StatusCode::GATEWAY_TIMEOUT, "切换分支超时").into()
+        }
+        GitRunError::Failed => super::unavailable(),
+    })?;
+
+    if switchOut.code != Some(0) {
+        return Err(translateCheckoutError(&switchOut.stderr).into());
+    }
+
+    let resolved = runGit(&root, &["symbolic-ref", "--short", "-q", "HEAD"], 1024)
+        .await
+        .ok()
+        .filter(|out| out.code == Some(0))
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| branch.to_owned());
+
+    Ok(Out::Data(json!({
+        "branch": resolved,
+        "created": create,
+    })))
+}
+
+pub(super) async fn handle(
+    op: Op,
+    control: &Control,
+    caller: &Caller,
+    parts: &Parts,
+    body: Body,
+) -> Result<Out, Fail> {
+    match op {
+        Op::Status => handleStatus(control, caller, parts).await,
+        Op::Diff => handleDiff(control, caller, parts).await,
+        Op::Branches => handleBranches(control, caller, parts).await,
+        Op::Checkout => handleCheckout(control, caller, parts, body).await,
+    }
+}

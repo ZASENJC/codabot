@@ -624,6 +624,8 @@ export type ScienceSessionSummary = {
   mode?: "single" | "roundtable";
   updatedAt: string | number;
   messageCount?: number;
+  archived?: boolean;
+  archivedAt?: string;
 };
 
 export type ScienceChatStreamEvent =
@@ -1046,6 +1048,8 @@ export const scienceApi = {
     sciencePost<ScienceSessionSummary>("/api/science/sessions/create", payload, signal),
   getSessionHistory: (directory: string, sessionId: string, signal?: AbortSignal) =>
     scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>("/api/science/sessions/history", { directory, sessionId }, signal),
+  archiveSession: (payload: { directory: string; sessionId: string; archived: boolean }, signal?: AbortSignal) =>
+    sciencePost<ScienceSessionSummary>("/api/science/sessions/archive", payload, signal),
   streamChat: (
     payload: {
       directory: string;

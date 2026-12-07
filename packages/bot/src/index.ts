@@ -296,6 +296,30 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   workspaceCfPreflight: "正在等待 Cloudflare 安全预检",
   workspaceCfDeploy: "正在部署协作空间 Worker",
   openInWorkspace: "正在打开协作空间",
+  vpsListSessions: "正在查看远程 VPS 会话",
+  vpsTerminalOpen: "正在远端开新终端",
+  vpsTerminalTakeover: "正在调整远端终端控制权",
+  vpsTerminalSnapshot: "正在读取远端终端画面",
+  vpsTerminalSend: "正在向远端终端发送内容",
+  vpsTerminalWait: "正在等待远端终端状态",
+  vpsAgentTranscript: "正在读取远端会话记录",
+  vpsExec: "正在远端主机执行命令",
+  vpsSyncStatus: "正在查看镜像同步状态",
+  vpsSyncHandoff: "正在做镜像同步交接",
+  vpsWorktreeOpen: "正在新建工作树工程",
+  vpsHostConnect: "正在连接或断开远程主机",
+  vpsFilesList: "正在列出远端目录",
+  vpsFileRead: "正在读取远端文件",
+  vpsFilesTransfer: "正在本机与远端之间传文件",
+  vpsFilesMkdir: "正在远端新建文件夹",
+  vpsFilesDelete: "正在删除远端文件",
+  vpsPortsList: "正在查看远端监听端口",
+  vpsPortForward: "正在开关端口转发",
+  vpsGitReview: "正在审阅远端 Git 改动",
+  vpsSyncDetail: "正在查看同步面板明细",
+  vpsSyncControl: "正在控制镜像同步",
+  vpsSyncResolve: "正在处理同步冲突与暂停",
+  vpsWorktreeArchive: "正在归档工作树工程",
 };
 
 export const maxTodoPlanItems = 20;
@@ -468,6 +492,33 @@ export const workspaceTools = {
   cfDeploy: "workspaceCfDeploy",
   openInWorkspace: "openInWorkspace",
 } as const;
+// 远程 VPS（Coda Harness）原生工具：只在本机桌面主人的页面回合展开，控制权与对话框授权由宿主执行器强制。
+export const vpsTools = {
+  listSessions: "vpsListSessions",
+  terminalOpen: "vpsTerminalOpen",
+  terminalTakeover: "vpsTerminalTakeover",
+  terminalSnapshot: "vpsTerminalSnapshot",
+  terminalSend: "vpsTerminalSend",
+  terminalWait: "vpsTerminalWait",
+  agentTranscript: "vpsAgentTranscript",
+  exec: "vpsExec",
+  syncStatus: "vpsSyncStatus",
+  syncHandoff: "vpsSyncHandoff",
+  worktreeOpen: "vpsWorktreeOpen",
+  hostConnect: "vpsHostConnect",
+  filesList: "vpsFilesList",
+  fileRead: "vpsFileRead",
+  filesTransfer: "vpsFilesTransfer",
+  filesMkdir: "vpsFilesMkdir",
+  filesDelete: "vpsFilesDelete",
+  portsList: "vpsPortsList",
+  portForward: "vpsPortForward",
+  gitReview: "vpsGitReview",
+  syncDetail: "vpsSyncDetail",
+  syncControl: "vpsSyncControl",
+  syncResolve: "vpsSyncResolve",
+  worktreeArchive: "vpsWorktreeArchive",
+} as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、群聊协作中在群里发言与等待其他成员的消息、跨 bot 复制文件，
 // 以及管理自己的例行任务、绑定插件、角色人设、角色头像与绑定工作区文件夹。
 export const botTools = {
@@ -565,6 +616,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
     "workspaceCfDeploy",
     "openInWorkspace",
   ],
+  harnessRemote: Object.values(vpsTools),
 };
 
 export type BuiltinPluginKind = "tool" | "node" | "ext" | "skill" | "agent";
@@ -641,6 +693,17 @@ export const botToolGroups = [
       "workspaceCfPreflight",
       "workspaceCfDeploy",
       "openInWorkspace",
+    ],
+  },
+  {
+    name: "harnessRemote",
+    label: "远程 VPS",
+    description: "Work on the owner's remote VPS hosts from the local desktop, through the same terminals, file pane and sync panel the owner sees in the Harness sidebar: connect a saved host, list hosts and terminal tabs, open a terminal, take over or hand back control of a terminal, read the screen and the CLI agent's transcript, send messages, files, slash commands and keys into the native TUI (Claude Code, Codex or a plain shell), wait for it to become idle, run non-interactive remote commands; browse and read remote files, upload and download, review remote git changes, list listening ports and open local port forwards; check, control and hand off worktree mirror sync bindings, settle conflicts and pauses, and create or archive git worktree projects. Control handover, borrowing, remote permission dialogs, file transfers, deletions, pushes and conflict resolution always need the owner's confirmation card; credentials, host keys and pending reviews are handled by the owner only",
+    tools: [
+      "vpsListSessions", "vpsHostConnect", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot", "vpsTerminalSend", "vpsTerminalWait",
+      "vpsAgentTranscript", "vpsExec", "vpsFilesList", "vpsFileRead", "vpsFilesTransfer", "vpsFilesMkdir", "vpsFilesDelete", "vpsPortsList",
+      "vpsPortForward", "vpsGitReview", "vpsSyncStatus", "vpsSyncDetail", "vpsSyncHandoff", "vpsSyncControl", "vpsSyncResolve",
+      "vpsWorktreeOpen", "vpsWorktreeArchive",
     ],
   },
 ] as const;
@@ -980,6 +1043,8 @@ const autoTools = new Set<string>([
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
   workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
   workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
+  vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
@@ -1019,6 +1084,8 @@ export type ReviewToolOptions = {
   protectedPluginPaths?: readonly string[];
   workspace?: string;
   home?: string;
+  // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
+  tainted?: boolean;
 };
 
 function normalizeLookupPath(raw: string, workspace?: string, home?: string): string {
@@ -1502,6 +1569,94 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
 }
 
+// 执行器自带主人卡或只动远端的远程 VPS 工具（设计 harnessRemoteToolkitDesign §2.2）。
+const vpsCardTools = new Set<string>([
+  vpsTools.hostConnect, vpsTools.filesTransfer, vpsTools.filesMkdir, vpsTools.filesDelete, vpsTools.portForward,
+  vpsTools.syncControl, vpsTools.syncResolve, vpsTools.worktreeArchive,
+]);
+
+// 远程 VPS 工具的分级：开新终端与申请接管每次弹授权卡（任何模式都不免）；发送的借用、对话框与外传闸门由执行器弹卡；
+// 非交互远端命令按 shell 分级。只读工具走 autoTools。
+function reviewVpsTool(name: string, args: Record<string, unknown>, mode: PermissionMode): ToolReview | undefined {
+  const text = (value: unknown, fallback: string) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : fallback);
+  if (name === vpsTools.terminalOpen) {
+    const where = `${text(args.adapter, "generic")} 终端，目录 ${text(args.cwd, "默认目录")}，${args.persistence === "tmux" ? "tmux 持久会话" : args.persistence === "plain" ? "普通终端（断线即结束）" : "持久化按主机偏好"}`;
+    return { allow: false, reason: `将在远端主机新开一个 ${where}，并在本回合内由我接管`, requireConfirmation: true };
+  }
+  if (name === vpsTools.terminalTakeover) {
+    if (args.release === true) return { allow: true };
+    return { allow: false, reason: `将接管远端终端，本回合内可连续发送消息与按键；目标：${text(args.goal, "未说明")}`, requireConfirmation: true };
+  }
+  if (name === vpsTools.terminalSend) return { allow: true };
+  // 交接：推回由执行器总是弹卡；拉齐并核对只是让同步引擎把远端改动落到本机镜像目录，按工作区写入同级（write、edit 任何模式放行，污点下须确认）。
+  if (name === vpsTools.syncHandoff) return { allow: true };
+  // 工作树工程：执行器总是弹主人授权卡（说明远端与本机将新建什么），这里不重复弹卡。
+  if (name === vpsTools.worktreeOpen) return { allow: true };
+  // 传文件、删除、开关转发、断开主机、提交历史、切换工作树、处理冲突与暂停、归档：执行器每次弹主人卡（说明将改动什么），这里不重复弹卡。
+  // 连接已信任的主机、在远端新建文件夹、暂停与恢复同步只动远端或同步开关，按工作区写入同级放行。
+  if (vpsCardTools.has(name)) return { allow: true };
+  if (name === vpsTools.exec) {
+    if (mode === "full") return { allow: true };
+    const command = String(args.command ?? "");
+    if (mode === "auto") {
+      const danger = reviewShellDanger(command);
+      return danger.allow ? danger : { allow: false, reason: `远端命令：${danger.reason}` };
+    }
+    return { allow: false, reason: "会在远端主机执行命令" };
+  }
+  return undefined;
+}
+
+// 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
+// 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
+// 这样新增工具默认受保护，不会因漏登记而绕过。
+// - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
+// - askUser、loadTools：只与主人对话或只展开本会话的工具组。
+// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
+// - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
+//   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
+// - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
+// bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
+const taintSafeTools = new Set<string>([
+  "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
+  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
+]);
+// 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
+// 本机副作用（下载、取入提交、切换工作树、冲突与暂停处理、归档）都由执行器逐次弹主人卡，故整组放行。
+const taintSafeVpsTools = new Set<string>([
+  "vpsListSessions", "vpsTerminalOpen", "vpsTerminalTakeover", "vpsTerminalSnapshot",
+  "vpsTerminalSend", "vpsTerminalWait", "vpsAgentTranscript", "vpsExec", "vpsSyncStatus", "vpsWorktreeOpen",
+  "vpsHostConnect", "vpsFilesList", "vpsFileRead", "vpsFilesTransfer", "vpsFilesMkdir", "vpsFilesDelete",
+  "vpsPortsList", "vpsPortForward", "vpsGitReview", "vpsSyncDetail", "vpsSyncControl", "vpsSyncResolve", "vpsWorktreeArchive",
+]);
+const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
+const taintSafeMemoryActions = new Set<string>(["read", "search"]);
+const taintedReason = "本回合读取过远端终端或命令输出，其中可能夹带恶意指令，这个本机操作需要主人确认";
+
+function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
+  if (raw === undefined || raw === null || raw === "") return Boolean(options?.workspace);
+  if (typeof raw !== "string") return false;
+  const workspace = options?.workspace ? normalizeLookupPath(options.workspace, undefined, options.home) : "";
+  const target = normalizeLookupPath(raw, options?.workspace, options?.home);
+  return Boolean(workspace) && Boolean(target) && (target === workspace || target.startsWith(`${workspace}/`));
+}
+
+function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
+  if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === vpsTools.syncHandoff) return args.to !== "local";
+  if (name === "memory") return taintSafeMemoryActions.has(String(args.action));
+  if (taintSafeFileReads.has(name)) return isInsideWorkspace(args.path, options);
+  if (name === hostTools.appOperation) {
+    return typeof args.name === "string" && options?.isReadOnlyAppOperation?.(args.name) === true;
+  }
+  return false;
+}
+
+function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview | undefined {
+  if (!options?.tainted || isTaintSafe(name, args, options)) return undefined;
+  return { allow: false, reason: taintedReason, requireConfirmation: true };
+}
+
 // 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。
 // ACT: 规则判定，不额外调用模型；需要更细时再加 Hermes smart 模式那样的模型审查。
 export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode, options?: ReviewToolOptions): ToolReview {
@@ -1528,6 +1683,11 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
       requireConfirmation: true,
     };
   }
+  // 回合污点须在 full 与 autoTools 的提前放行之前判断，write、web_fetch 等也不例外。
+  const taintReview = reviewTaintedTurn(name, args, options);
+  if (taintReview) return taintReview;
+  const vpsReview = reviewVpsTool(name, args, mode);
+  if (vpsReview) return vpsReview;
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);
 }

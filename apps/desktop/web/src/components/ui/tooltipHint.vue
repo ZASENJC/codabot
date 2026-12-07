@@ -50,7 +50,7 @@ const props = withDefaults(
     content: "",
     placement: "top",
     disabled: false,
-    showAfter: 0,
+    showAfter: 400,
     enterable: true,
     offset: 6,
   },
@@ -208,14 +208,15 @@ onBeforeUnmount(() => {
   position: fixed;
   box-sizing: border-box;
   max-width: min(280px, calc(100vw - 24px));
-  padding: var(--uiSpace6) var(--uiSpace8);
+  padding: var(--uiSpace6) var(--uiSpace10);
   border: none;
+  // 设计规范 §11.3（D67）：反色面、无阴影，12/16 500。
   border-radius: var(--uiRadiusSm);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
-  color: var(--uiTextPrimary);
+  background: var(--uiInverseSurface);
+  color: var(--uiInverseText);
   font-family: var(--uiFontSans);
   font-size: var(--uiFontLabel);
+  font-weight: 500;
   line-height: var(--uiLineLabel);
   overflow-wrap: anywhere;
   -webkit-user-select: none;
@@ -228,17 +229,17 @@ onBeforeUnmount(() => {
 
 .tooltipFade-enter-active {
   transition:
-    opacity var(--uiDurationBase) var(--uiEaseEnter),
-    transform var(--uiDurationBase) var(--uiEaseEnter);
+    opacity var(--uiDurationEffects) var(--uiEaseEffects),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .tooltipFade-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects);
 }
 
 .tooltipFade-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .tooltipFade-leave-to {

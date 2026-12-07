@@ -185,7 +185,7 @@ const mouthPath = computed(() => {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .petHeader {
     display: flex;

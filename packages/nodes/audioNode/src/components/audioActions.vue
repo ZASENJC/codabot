@@ -24,8 +24,14 @@
         <button v-for="item in tools" :key="item.id" type="button" :aria-pressed="mode === item.id" :disabled="closing" @click="mode = item.id">{{ item.label }}</button>
       </div>
       <div class="panelBody">
-        <musicAudioWorkbench v-if="inputFiles" ref="workbench" :tool="mode" :files="inputFiles" @output="saveOutput" @closeError="showCloseError" />
-        <p v-else role="status">正在读取音频…</p>
+        <audioWorkbench
+          v-if="initialSource && activeWorkspace"
+          ref="workbench"
+          :tool="mode"
+          :initialSource="initialSource"
+          :workspace="activeWorkspace"
+          :loadFfmpeg="prepareFfmpeg"
+          @output="saveOutput" />
       </div>
     </section>
     <button
@@ -48,7 +54,7 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElMessage } from "element-plus";
 import { IconMinus, IconWaveSine, IconX } from "@tabler/icons-vue";
 import { useNodeFiles, useNodeFfmpeg, type NodeMediaValue, type WorkspaceFiles } from "@coda/nodes-scaffold/runtime";
-import musicAudioWorkbench from "@coda/node-shared/musicAudioWorkbench";
+import audioWorkbench, { type InitialAudioSource } from "@coda/node-shared/audioWorkbench";
 import { showNodeError } from "@coda/node-shared/showNodeError";
 
 type Tool = "editor" | "converter" | "transform" | "spectrum";
@@ -78,21 +84,14 @@ const ballId = Symbol();
 // 画布左下控件最高到距底 112px（窄画布时上移），悬浮球从其上方 16px 起排，避免重叠。
 const ballBaseBottom = 128;
 let moving: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
-const inputFiles = shallowRef<File[]>();
-const workbench = ref<InstanceType<typeof musicAudioWorkbench>>();
+const initialSource = shallowRef<InitialAudioSource>();
+const activeWorkspace = shallowRef<WorkspaceFiles>();
+const workbench = ref<InstanceType<typeof audioWorkbench>>();
 const closing = ref(false);
 const processing = computed(() => !!mode.value || closing.value);
-let workspace: WorkspaceFiles | undefined;
 let generation = 0;
 let outputJob: Promise<void> = Promise.resolve();
 let closeJob: Promise<void> | undefined;
-let reportedCloseError: unknown;
-
-function showCloseError(error: unknown) {
-  if (reportedCloseError === error) return;
-  reportedCloseError = error;
-  showNodeError(error, "音频工具清理失败");
-}
 
 function releaseBall() {
   const index = balls.indexOf(ballId);
@@ -148,24 +147,23 @@ async function open(value: Tool | "clip" | "speed") {
   if (mode.value && !closing.value) return restore();
   if (processing.value || props.disabled || !props.file || !props.src) return;
   const source = props.file;
-  const token = ++generation;
-  reportedCloseError = undefined;
+  ++generation;
   emit("pause");
-  mode.value = value === "clip" ? "editor" : value === "speed" ? "transform" : value;
-  position.value = undefined;
-  void placePanel();
   try {
-    const current = files.getWorkspaceFiles();
-    workspace = current;
-    const bytes = await current.read(source.url);
-    if (token !== generation) return;
-    inputFiles.value = [new File([bytes], source.url.split(/[\\/]/).at(-1) || "audio", { type: source.mimeType })];
+    activeWorkspace.value = files.getWorkspaceFiles();
+    initialSource.value = {
+      path: source.url,
+      name: source.url.split(/[\\/]/).at(-1) || "audio",
+      mimeType: source.mimeType,
+    };
+    mode.value = value === "clip" ? "editor" : value === "speed" ? "transform" : value;
+    position.value = undefined;
+    void placePanel();
   } catch (error) {
-    if (token === generation) {
-      showNodeError(error, "音频读取失败");
-      mode.value = undefined;
-      workspace = undefined;
-    }
+    showNodeError(error, "音频工具打开失败");
+    activeWorkspace.value = undefined;
+    initialSource.value = undefined;
+    mode.value = undefined;
   }
 }
 
@@ -174,17 +172,15 @@ function close() {
   ++generation;
   closing.value = true;
   closeJob = (async () => {
-    let failure: unknown;
     const instance = workbench.value;
     await nextTick();
-    try { await (instance ?? workbench.value)?.dispose(); } catch (error) { failure = error; showCloseError(error); }
+    await (instance ?? workbench.value)?.dispose();
     await outputJob;
-    inputFiles.value = undefined;
+    initialSource.value = undefined;
+    activeWorkspace.value = undefined;
     mode.value = undefined;
     minimized.value = false;
     releaseBall();
-    workspace = undefined;
-    if (failure) throw failure;
   })().finally(() => { closing.value = false; closeJob = undefined; });
   return closeJob;
 }
@@ -204,7 +200,7 @@ onBeforeUnmount(() => {
 defineExpose({ open, mode: compatibilityMode, processing, cancelAndWait });
 
 function saveOutput(file: AudioFile) {
-  const current = workspace;
+  const current = activeWorkspace.value;
   const token = generation;
   if (!current || closing.value) return;
   outputJob = outputJob.then(() => persistOutput(current, file, token)).catch(error => showNodeError(error, "音频结果保存失败"));
@@ -262,7 +258,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
   padding: var(--uiSpace20);
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .dragBar { display: none; }
@@ -296,7 +292,7 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-    &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
@@ -322,8 +318,8 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { color: var(--uiTextPrimary); }
-      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-      &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: none; }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -357,13 +353,13 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
   border: 0;
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiBrand);
   cursor: pointer;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
 }
 
 @media (prefers-reduced-motion: reduce) { .audioEditPanel *, .audioEditBall { transition: none; } }

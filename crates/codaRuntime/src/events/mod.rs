@@ -62,11 +62,20 @@ pub(crate) fn channelUntil(
     stop: tokio_util::sync::CancellationToken,
     onDrop: impl FnOnce() + Send + 'static,
 ) -> (EventWriter, Response) {
+    let (writer, reader) = mpsc::channel::<Bytes>(32);
+    (EventWriter(writer, stop), pipe(kind, reader, onDrop))
+}
+
+/// 把已有的 NDJSON 行接收端包成带心跳的响应；响应体被丢弃（页面断开）时调用 `onDrop`。
+pub(crate) fn pipe(
+    kind: StreamKind,
+    mut reader: mpsc::Receiver<Bytes>,
+    onDrop: impl FnOnce() + Send + 'static,
+) -> Response {
     let (period, cache) = match kind {
         StreamKind::Persistent => (Duration::from_secs(20), "no-cache, no-transform"),
         StreamKind::Single => (Duration::from_secs(1), "no-store, no-transform"),
     };
-    let (writer, mut reader) = mpsc::channel::<Bytes>(32);
     let mut timer = interval_at(Instant::now() + period, period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let guard = OnDrop(Some(onDrop));
@@ -86,8 +95,5 @@ pub(crate) fn channelUntil(
         ("cache-control", cache),
         ("x-accel-buffering", "no"),
     ];
-    (
-        EventWriter(writer, stop),
-        (headers, Body::from_stream(frames)).into_response(),
-    )
+    (headers, Body::from_stream(frames)).into_response()
 }

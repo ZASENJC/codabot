@@ -172,7 +172,7 @@ async function toggleCollabVisible(value: boolean) {
   }
 }
 
-const defaultEdgeColor = "#C03E35";
+const defaultEdgeColor = "#2F8ADC";
 
 function normalizeHexColor(value: string | undefined): string {
   const trimmed = value?.trim() ?? "";
@@ -221,7 +221,7 @@ function onEdgeColorChange(event: Event) {
 
     &:has(:focus-visible) {
       background: var(--uiInputFocusBg);
-      box-shadow: var(--uiInputFocusShadow);
+      box-shadow: none;
     }
 
     .colorPickerDot {

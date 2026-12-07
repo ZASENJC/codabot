@@ -1,0 +1,240 @@
+//! [`RemoteHub`] 的终端与事件流方法（路由 `/terminals*`、`/events*`）。
+
+use super::api::{
+    Launch, CloseMode, History, InputAck, OpenTerminal, OpenedBy, Persistence, Resize, Subscribe, TerminalInput, TerminalList, TerminalStatus, TerminalView,
+};
+use super::pty::{PtyProgram, PtySpec};
+use super::procTree::pidFileExpr;
+use super::remoteExec::ExecOptions;
+use super::remoteShell::uploadsDirExpr;
+use super::tracker;
+use super::terminal::{Terminal, TerminalSpec, validateSize};
+use super::tmux::{TmuxBinding, TmuxTarget, attachCommand, historyCommand, killSessionCommand, newSessionCommand, newSessionName, shWrap, validSessionName};
+use super::{RemoteError, RemoteHub, persist, probe};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as base64Std;
+use bytes::Bytes;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
+const historyMaxBytes: usize = 32 * 1024 * 1024;
+
+fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>) -> PtySpec {
+    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId }
+}
+
+/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录。
+fn newClaudeSession(request: &OpenTerminal) -> Option<String> {
+    (request.launch == Launch::ClaudeCode && request.attachSession.is_none()).then(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy, sessionId: Option<String>) -> TerminalSpec {
+    TerminalSpec {
+        terminalId,
+        tmux,
+        hostId: request.hostId,
+        launch: request.launch,
+        persistence: request.persistence,
+        cols: request.cols,
+        rows: request.rows,
+        title: request.title,
+        cwd: if request.attachSession.is_some() { None } else { request.cwd.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()) },
+        openedBy,
+        sessionId,
+    }
+}
+
+/// 把 `\n` 换成 `\r\n`（`capture-pane` 只输出 LF，xterm.js 回放需要 CRLF）。
+fn toCrlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 32);
+    for &b in bytes {
+        if b == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// 已打开的事件流：`lines` 产出以 `\n` 结尾的 NDJSON 行（首行为 `hello`）；路由层负责心跳，
+/// 并在响应体被丢弃（客户端断开）时调用 [`RemoteHub::closeStream`]。
+pub struct EventStream {
+    pub streamId: String,
+    pub lines: mpsc::Receiver<Bytes>,
+}
+
+impl RemoteHub {
+    pub async fn listTerminals(&self) -> TerminalList {
+        TerminalList { terminals: self.terminals.list() }
+    }
+
+    /// 打开终端：普通终端运行在带上传目录清理的 `sh` 包装里；tmux 终端新建或接入受管会话，断线后自动接回。
+    pub async fn openTerminal(self: &Arc<Self>, request: OpenTerminal) -> Result<TerminalView, RemoteError> {
+        self.openTerminalAs(request, OpenedBy::Human).await
+    }
+
+    pub(crate) async fn openTerminalAs(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+        validateSize(request.cols, request.rows)?;
+        if request.attachSession.is_some() && request.persistence != Persistence::Tmux {
+            return Err(RemoteError::bad("接入已有会话须使用 tmux 持久会话"));
+        }
+        persist::ensureStarted(self);
+        match request.persistence {
+            Persistence::Plain => self.openPlain(request, openedBy).await,
+            Persistence::Tmux => self.openTmux(request, openedBy).await,
+        }
+    }
+
+    async fn openPlain(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+        let terminalId = self.terminals.newTerminalId();
+        let sessionId = newClaudeSession(&request);
+        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone());
+        let io = self.connections.openPty(&request.hostId, spec).await?;
+        let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
+        tracker::start(self, &term);
+        Ok(term.view())
+    }
+
+    async fn openTmux(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+        let target = self.tmuxTarget(&request.hostId).await?;
+        let sessionId = newClaudeSession(&request);
+        let (sessionName, command) = match request.attachSession.as_deref() {
+            Some(name) => (name.to_owned(), self.attachExisting(&request.hostId, name, target).await?),
+            None => {
+                let name = newSessionName(&self.hosts.localId().await?);
+                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), sessionId.as_deref())?;
+                (name, command)
+            }
+        };
+        let terminalId = self.terminals.newTerminalId();
+        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None)).await?;
+        let binding = TmuxBinding { sessionName, target };
+        let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
+        tracker::start(self, &term);
+        Ok(term.view())
+    }
+
+    /// 接入已有会话：名字合法且会话确实存在，返回附着命令。
+    async fn attachExisting(&self, hostId: &str, name: &str, target: TmuxTarget) -> Result<String, RemoteError> {
+        if !validSessionName(name) {
+            return Err(RemoteError::bad("会话名无效"));
+        }
+        if !persist::sessionExists(self, hostId, name).await? {
+            return Err(RemoteError::notFound("SESSION_NOT_FOUND", "远端会话不存在，可能已结束"));
+        }
+        Ok(attachCommand(name, target))
+    }
+
+    /// 该主机上可用的受管 tmux 环境：探针结果按连接代次缓存；未安装或版本过低返回 409 `TMUX_UNAVAILABLE`。
+    pub(super) async fn tmuxTarget(&self, hostId: &str) -> Result<TmuxTarget, RemoteError> {
+        let epoch = self.connections.epoch(hostId).ok_or_else(|| RemoteError::conflict("NOT_CONNECTED", "主机尚未连接"))?;
+        if let Some(target) = self.terminals.cachedTmuxTarget(hostId, epoch) {
+            return Ok(target);
+        }
+        let data = probe::collect(&self.connections, hostId).await?;
+        let target = match (data.tmuxVersion, data.tmuxUsable()) {
+            (Some(version), true) => TmuxTarget { terminfo: data.terminfo, version },
+            (_, _) if data.tmuxInstalled => {
+                let shown = data.tmuxVersionText.as_deref().unwrap_or("未知");
+                return Err(RemoteError::conflict("TMUX_UNAVAILABLE", format!("远端 tmux 版本过低（{shown}），需要 3.0 及以上")));
+            }
+            _ => return Err(RemoteError::conflict("TMUX_UNAVAILABLE", "远端未安装 tmux")),
+        };
+        self.terminals.cacheTmuxTarget(hostId, epoch, target);
+        Ok(target)
+    }
+
+    /// 关闭并移除终端：普通终端结束远端进程（并补删上传目录）；tmux 终端 `detach`（缺省）只断开侧边栏，
+    /// `kill` 结束远端会话（`session-closed` 钩子清扫上传目录）。
+    pub async fn closeTerminal(&self, terminalId: &str, mode: Option<CloseMode>) -> Result<(), RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        match term.tmux().map(|b| b.sessionName.clone()) {
+            Some(name) if mode == Some(CloseMode::Kill) => self.killTmuxTerminal(&term, &name).await,
+            Some(_) => self.terminals.remove(terminalId).await,
+            None => {
+                let hostId = term.hostId().to_owned();
+                self.terminals.remove(terminalId).await?;
+                self.cleanPlainUploads(hostId, terminalId.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// `DELETE /hosts/:hostId/sessions/:name`：结束一个受管会话。本机已有终端接入时按该终端的 `kill` 关闭处理；
+    /// 否则直接在远端结束（会话已不存在视为成功，`session-closed` 钩子清扫上传目录）。
+    pub async fn killSession(&self, hostId: &str, name: &str) -> Result<(), RemoteError> {
+        self.hosts.get(hostId).await?;
+        if !validSessionName(name) {
+            return Err(RemoteError::bad("会话名无效"));
+        }
+        if let Some(terminalId) = self.terminals.sessionTerminals(hostId).remove(name) {
+            return self.closeTerminal(&terminalId, Some(CloseMode::Kill)).await;
+        }
+        let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
+        self.connections.exec(hostId, &killSessionCommand(name), options).await.map(|_| ())
+    }
+
+    /// 先结束远端会话再移除终端；连接不通时保留终端并报错（会话已不在的 `ended` 终端除外，可直接移除）。
+    async fn killTmuxTerminal(&self, term: &Arc<Terminal>, name: &str) -> Result<(), RemoteError> {
+        term.setClosing(true);
+        let options = ExecOptions { timeout: Duration::from_secs(10), ..ExecOptions::default() };
+        let killed = self.connections.exec(term.hostId(), &killSessionCommand(name), options).await;
+        if let Err(e) = killed
+            && term.status() != TerminalStatus::Ended
+        {
+            term.setClosing(false);
+            return Err(e);
+        }
+        self.terminals.remove(term.terminalId()).await
+    }
+
+    /// 普通终端本地关闭后补发一次删除（包装 shell 的 trap 已是主路径，这里兜住连接已断等情形）；失败静默。
+    fn cleanPlainUploads(&self, hostId: String, terminalId: String) {
+        let pool = self.connections.clone();
+        tokio::spawn(async move {
+            let command = shWrap(&format!("rm -rf {} \"{}\"", uploadsDirExpr(&terminalId), pidFileExpr(&terminalId)));
+            let options = ExecOptions { timeout: Duration::from_secs(5), ..ExecOptions::default() };
+            let _ = pool.exec(&hostId, &command, options).await;
+        });
+    }
+
+    /// `GET /terminals/:terminalId/history`：tmux 可见屏幕之上的历史（`capture-pane -e -J`，至多 50000 行，行以 CRLF 结尾）。
+    pub async fn history(&self, terminalId: &str) -> Result<History, RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        let Some(binding) = term.tmux() else {
+            return Err(RemoteError::bad("普通终端没有 tmux 历史"));
+        };
+        let options = ExecOptions { timeout: Duration::from_secs(20), maxOutput: historyMaxBytes, ..ExecOptions::default() };
+        let output = self.connections.exec(term.hostId(), &historyCommand(&binding.sessionName), options).await?;
+        if !output.success() {
+            return Err(RemoteError::notFound("SESSION_NOT_FOUND", "远端会话不存在，无法取得历史"));
+        }
+        let crlf = toCrlf(&output.stdout);
+        let lines = crlf.iter().filter(|b| **b == b'\n').count() as u32;
+        Ok(History { data: base64Std.encode(&crlf), lines })
+    }
+
+    pub async fn input(&self, terminalId: &str, input: TerminalInput) -> Result<InputAck, RemoteError> {
+        self.terminals.get(terminalId)?.input(input).await
+    }
+
+    pub async fn resize(&self, terminalId: &str, size: Resize) -> Result<(), RemoteError> {
+        self.terminals.get(terminalId)?.resize(size.cols, size.rows).await
+    }
+
+    pub fn openStream(&self) -> EventStream {
+        let (streamId, lines) = self.streams.openStream();
+        self.toolkit.replayTo(&streamId);
+        EventStream { streamId, lines }
+    }
+
+    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
+        self.terminals.subscribe(streamId, request)
+    }
+
+    pub fn closeStream(&self, streamId: &str) {
+        self.streams.closeStream(streamId);
+    }
+}

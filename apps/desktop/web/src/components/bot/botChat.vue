@@ -542,7 +542,7 @@ defineExpose({ canEvict, queueStarterPrompt });
       padding: 10px 14px;
       border-radius: var(--uiRadiusMd);
       background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
-      box-shadow: var(--uiGlassRim, none);
+      box-shadow: none;
 
       & + .messageMarkdown {
         margin-top: var(--uiSpace2);
@@ -575,8 +575,8 @@ defineExpose({ canEvict, queueStarterPrompt });
     z-index: 2;
 
     &.on {
-      color: var(--uiBrandText);
-      background: var(--uiBrandTint);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillStrong);
     }
 
     .activeDot {

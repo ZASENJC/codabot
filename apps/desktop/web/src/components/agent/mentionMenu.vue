@@ -1,6 +1,6 @@
 <template>
   <div v-click-outside:[clickOutsideExclude]="closeMenu" class="mentionMenu" @keydown.capture="handleKeydown">
-    <actionButton class="mentionButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="提及节点输出或素材" title="提及节点输出或素材" @mousedown.prevent @click="visible ? closeMenu() : openMenu()"><icon-at :size="16" aria-hidden="true" /></actionButton>
+    <actionButton v-if="!hideTrigger" class="mentionButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="提及节点输出或素材" title="提及节点输出或素材" @mousedown.prevent @click="visible ? closeMenu() : openMenu()"><icon-at :size="16" aria-hidden="true" /></actionButton>
     <teleport to="body">
       <div v-if="visible" ref="popupElement" class="mentionMenu mentionOverlay" :style="popupStyle" @keydown.capture="handleKeydown">
         <div class="mentionPopup" :style="{ maxHeight: `${popupHeight}px` }">
@@ -51,7 +51,7 @@ import { useMentionSources, type MentionAsset, type MentionNode, type MentionOut
 import actionButton from "@/components/ui/actionButton.vue";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string; hideTrigger?: boolean }>();
 const emit = defineEmits<{ select: [mentions: AgentMention[]]; dismiss: []; open: [] }>();
 const sources = useMentionSources(() => props.directory);
 const listId = useId();
@@ -396,7 +396,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
     padding: 0;
     border-radius: var(--uiRadiusLg);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
     backdrop-filter: blur(24px) saturate(160%);
     overflow-y: auto;
@@ -429,8 +429,8 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-        &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &.selected { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
       }
     }
     .mentionBreadcrumb {
@@ -485,9 +485,9 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
           cursor: pointer;
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-          &.checked { background: var(--uiBrandTint); }
+          &.checked { background: var(--uiFillSubtle); }
           &.active { background: var(--uiFillDefault); }
-          &.active.checked { background: var(--uiBrandTintStrong); }
+          &.active.checked { background: var(--uiFillDefault); }
           &:focus-visible { outline: none; }
           &.unavailable { opacity: 0.5; cursor: not-allowed; }
           .mentionContent {
@@ -513,7 +513,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
             border: 1px solid var(--uiBorderControl);
             border-radius: 4px;
 
-            &.selected { background: var(--uiBrand); border-color: var(--uiBrand); color: var(--uiTextOnBrand); }
+            &.selected { background: var(--uiAccent); border-color: var(--uiAccent); color: var(--uiOnAccent); }
           }
         }
       }

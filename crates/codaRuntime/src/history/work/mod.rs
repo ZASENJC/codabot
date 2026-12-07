@@ -136,6 +136,15 @@ impl WorkHistory {
             .filter(|s| !s.is_empty())
     }
 
+    pub fn archived(&self) -> bool {
+        self.rows
+            .iter()
+            .rev()
+            .find(|r| isCustom(r, "codaArchive"))
+            .and_then(|r| r["data"]["archived"].as_bool())
+            .unwrap_or(false)
+    }
+
     /// 对应单个列表项。子会话也能生成摘要，顶层列表用 parentSession() 排除它们。
     pub fn summary(&self, file: &str) -> Value {
         let mut count = 0;
@@ -161,7 +170,7 @@ impl WorkHistory {
                 v.with_timezone(&Utc)
                     .to_rfc3339_opts(SecondsFormat::Millis, true)
             });
-        json!({"file":file,"name":name,"messageCount":count,"modified":modified})
+        json!({"file":file,"name":name,"messageCount":count,"modified":modified,"archived":self.archived()})
     }
 
     pub fn detail(&self, file: &str, leaf: Option<&str>) -> Result<Value> {
@@ -203,7 +212,7 @@ impl WorkHistory {
             .filter(|r| isCustom(r, "codaRequestReceipt"))
             .filter_map(|r| r["data"]["requestId"].as_str())
             .collect();
-        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running});
+        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived()});
         if let Some(parent) = self
             .parentSession()
             .filter(|_| self.subAgentInfo().is_some())

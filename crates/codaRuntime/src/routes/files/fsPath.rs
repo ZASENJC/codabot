@@ -146,7 +146,7 @@ fn windowsReserved(part: &str) -> bool {
 }
 
 /// 工作区内相对路径：拒绝绝对路径、上级目录、控制字符与 Windows 保留名。
-pub(super) fn normalize(path: &str) -> Result<Vec<&str>, Fail> {
+pub(in crate::routes) fn normalize(path: &str) -> Result<Vec<&str>, Fail> {
     let rooted = path.starts_with('/') || (cfg!(windows) && path.starts_with('\\'));
     let invalid = rooted
         || Path::new(path).is_absolute()
@@ -269,7 +269,7 @@ pub(super) fn assertAncestorsIdle(path: &Path) -> Result<(), Fail> {
 }
 
 /// 须在持有目标文件锁后调用：他端持有占用或本端已失去占用时拒绝写入。
-pub(super) fn assertLease(directory: &Path, client: Option<&str>) -> Result<(), Fail> {
+pub(in crate::routes) fn assertLease(directory: &Path, client: Option<&str>) -> Result<(), Fail> {
     Leases::assertWrite(directory, client).map_err(|error| match error {
         StorageError::Lost => coded(
             StatusCode::CONFLICT,

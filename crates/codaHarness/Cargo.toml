@@ -6,5 +6,35 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-coda-core = { path = "../codaCore" }
+base64 = "0.22"
+bytes = "1"
+coda-core = { path = "../codaCore", features = ["storage"] }
 dunce = "1"
+filetime = "0.2"
+# `.gitignore` 规则解析（同步过滤，两端对称：不读全局忽略文件）。
+ignore = "0.4"
+# 本机工作树变化监听（同步引擎）。
+notify = "9"
+parking_lot = "0.12"
+regex = "1"
+# 同步状态库（`syncBindings/<bindingId>/state.db`）。
+rusqlite = { version = "0.37", features = ["bundled"] }
+# 关闭默认的 aws-lc-rs，只用 ring（`cargo tree -i aws-lc-sys` 必须为空）；不启用 zlib 压缩与 CBC 等弱算法。
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4.0"
+sha2 = "0.10"
+# 镜像打包流（远端 `tar` + `zstd` / `gzip`），本机逐条目校验后落盘。
+tar = "0.4"
+flate2 = "1"
+zstd = "0.13"
+unicode-normalization = "0.1"
+similar = "2.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18"
+zeroize = "1"
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+coda-core = { path = "../codaCore", features = ["storage", "supervisor"] }

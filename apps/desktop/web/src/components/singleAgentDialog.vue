@@ -398,7 +398,7 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
               cursor: pointer;
               border-radius: var(--uiRadiusSm);
               &::-webkit-details-marker { display: none; }
-              &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+              &:focus-visible { outline: none; background: var(--uiFocusPlate); }
               .thinkingChevron { flex-shrink: 0; }
             }
             &[open] summary { margin-bottom: var(--uiSpace8); }
@@ -418,7 +418,7 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
           border-radius: var(--uiRadiusMd);
           background: var(--uiFillDefault);
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-          &:focus-within { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
+          &:focus-within { background: var(--uiInputFocusBg); box-shadow: none; }
 
           .composerInput {
             min-height: 80px;

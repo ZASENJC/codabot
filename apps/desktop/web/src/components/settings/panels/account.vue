@@ -11,7 +11,7 @@
     <inlineAlert v-if="notice" :title="notice" type="success" showIcon />
 
     <div v-if="!loaded && !error && busy" class="loadingState" role="status" aria-live="polite">
-      <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
+      <spinnerIcon class="loadingSpinner" :size="18" />
       <span class="loadingText">正在读取账号状态…</span>
     </div>
 
@@ -52,7 +52,7 @@
                   class="mobileRefreshBtn"
                   :disabled="busy"
                   aria-label="刷新账号状态"
-                  @click="load"
+                  @click="refreshStatus"
                 >
                   <icon-refresh :size="18" aria-hidden="true" />
                 </button>
@@ -77,6 +77,11 @@
                   <span class="mobileInfoValue">{{ entitlement.modelIds.length }} 个</span>
                 </div>
               </div>
+            </section>
+
+            <section v-if="canShowUsageActivity" class="mobileSectionGroup" aria-label="Token 活跃度">
+              <h3 class="mobileSectionHeading">Token 活跃度</h3>
+              <tokenUsageActivity :visible="visible" :refreshKey="usageRefreshKey" @unavailable="usageUnavailable = $event" />
             </section>
 
             <section v-if="switcherSites.length" class="mobileSectionGroup" aria-label="切换账号渠道">
@@ -164,7 +169,7 @@
                     :aria-busy="busy"
                     @click="poll"
                   >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <spinnerIcon v-if="busy" class="loadingSpinner btnSpinner" :size="18" />
                     <span>{{ busy ? "正在同步登录状态…" : "已完成授权，立即同步" }}</span>
                   </button>
                   <button
@@ -184,7 +189,7 @@
                     :aria-busy="busy"
                     @click="start(siteId)"
                   >
-                    <icon-loader-2 v-if="busy" class="loadingSpinner btnSpinner" :size="18" aria-hidden="true" />
+                    <spinnerIcon v-if="busy" class="loadingSpinner btnSpinner" :size="18" />
                     <span>
                       {{ !currentSite?.available ? "当前渠道不可用" : busy ? "正在发起授权…" : `前往浏览器登录 ${siteName(siteId)}` }}
                     </span>
@@ -204,6 +209,11 @@
                 </span>
                 <icon-chevron-right :size="18" aria-hidden="true" />
               </button>
+            </section>
+
+            <section v-if="canShowUsageActivity && !pending" class="mobileSectionGroup" aria-label="Token 活跃度">
+              <h3 class="mobileSectionHeading">Token 活跃度</h3>
+              <tokenUsageActivity :visible="visible" :refreshKey="usageRefreshKey" @unavailable="usageUnavailable = $event" />
             </section>
           </template>
         </template>
@@ -247,7 +257,7 @@
                 <actionButton v-if="canManageAvatar && customAvatarUrl" size="medium" compactTouch :disabled="busy || avatarSaving" @click="handleResetAvatar">
                   <span>恢复默认头像</span>
                 </actionButton>
-                <actionButton size="medium" compactTouch :disabled="busy" @click="load">
+                <actionButton size="medium" compactTouch :disabled="busy" @click="refreshStatus">
                   <icon-refresh :size="16" aria-hidden="true" />
                   <span>刷新状态</span>
                 </actionButton>
@@ -294,7 +304,7 @@
             </section>
             <section v-else-if="pending" class="authorizationInfo">
               <div class="authHeader">
-                <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
+                <spinnerIcon class="loadingSpinner" :size="18" />
                 <h3 class="authTitle">等待浏览器完成登录</h3>
               </div>
               <div v-if="pending.userCode" class="settingRow">
@@ -356,6 +366,10 @@
               </div>
             </section>
           </div>
+          <section v-if="canShowUsageActivity && !pending" class="usageActivitySection" aria-label="Token 活跃度">
+            <div class="settingSubTitle">Token 活跃度</div>
+            <tokenUsageActivity :visible="visible" :refreshKey="usageRefreshKey" @unavailable="usageUnavailable = $event" />
+          </section>
           <footer v-if="user && switcherSites.length" class="siteFooter">
             <div class="settingSubTitle">切换账号渠道</div>
             <div class="siteSwitcher" role="group" aria-label="切换站点">
@@ -382,6 +396,10 @@
           <actionButton variant="secondary" size="medium" compactTouch :disabled="busy" @click="load">重试连接</actionButton>
           <actionButton variant="secondary" size="medium" compactTouch @click="openOfflineProviders">配置离线自定义供应商</actionButton>
         </div>
+        <section v-if="canShowUsageActivity" class="usageActivitySection" aria-label="Token 活跃度">
+          <div class="settingSubTitle">Token 活跃度</div>
+          <tokenUsageActivity :visible="visible" :refreshKey="usageRefreshKey" @unavailable="usageUnavailable = $event" />
+        </section>
       </div>
     </template>
     <div v-else-if="!busy" class="disabledAccount">
@@ -394,11 +412,11 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   IconChevronRight,
   IconExternalLink,
-  IconLoader2,
   IconLogout,
   IconRefresh,
   IconServerCog,
@@ -418,10 +436,19 @@ import { isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import tokenUsageActivity from "./tokenUsageActivity.vue";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
-const { offlineEntry = false } = defineProps<{ offlineEntry?: boolean }>();
+// showUsageActivity：仅在「设置 → 账号」中展示近一年 Token 活跃度热力图，紧凑登录弹窗不展示。
+const { offlineEntry = false, showUsageActivity = false, visible = true } = defineProps<{
+  offlineEntry?: boolean;
+  showUsageActivity?: boolean;
+  visible?: boolean;
+}>();
 const emit = defineEmits<{ authenticated: [user: IdentityUser]; openProviders: [] }>();
+const usageRefreshKey = ref(0);
+const usageUnavailable = ref(false);
+const canShowUsageActivity = computed(() => showUsageActivity && !isWeb && !usageUnavailable.value);
 
 function openOfflineProviders() {
   emit("openProviders");
@@ -694,6 +721,14 @@ function load() {
   });
 }
 
+function refreshStatus() {
+  if (showUsageActivity && !isWeb) {
+    usageUnavailable.value = false;
+    usageRefreshKey.value += 1;
+  }
+  return load();
+}
+
 function resetSite() {
   generation++;
   clearTimeout(timer);
@@ -948,7 +983,7 @@ onBeforeUnmount(() => {
     min-width: 0;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim);
+    box-shadow: none;
     overflow: hidden;
   }
 
@@ -998,7 +1033,7 @@ onBeforeUnmount(() => {
         background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
         font-weight: 600;
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
 
       &:focus-visible {
@@ -1099,7 +1134,7 @@ onBeforeUnmount(() => {
     color: var(--uiTextOnInk);
 
     &:hover:not(:disabled) {
-      background: var(--uiInkFillHover);
+      background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
     }
 
     &:focus-visible {
@@ -1114,7 +1149,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -1418,7 +1453,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFocusPlate);
         }
       }
 
@@ -1510,7 +1545,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: 0;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       text-decoration: underline;
     }
   }
@@ -1565,6 +1600,18 @@ onBeforeUnmount(() => {
     }
   }
 
+  .usageActivitySection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    width: 100%;
+    min-width: 0;
+
+    .settingSubTitle {
+      margin: var(--uiSpace4) 0 0;
+    }
+  }
+
   .siteFooter {
     display: flex;
     flex-direction: column;
@@ -1605,8 +1652,8 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(html.dark) .accountPanel .channelSegment .segmentItem.active {
+html.dark .accountPanel .channelSegment .segmentItem.active {
   background: var(--uiFillStrong);
-  box-shadow: var(--uiSurfaceRim);
+  box-shadow: none;
 }
 </style>

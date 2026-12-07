@@ -41,7 +41,7 @@
 
       <div class="excerptBody">
         <div v-if="loading" class="excerptState">
-          <icon-loader-2 :size="14" class="spin" aria-hidden="true" />
+          <component :is="spinnerIcon" :size="14" class="spin" />
           <span>正在加载原文页摘录…</span>
         </div>
         <div v-else-if="loadError" class="excerptState error">{{ loadError }}</div>
@@ -75,9 +75,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { IconArrowUpRight, IconBook, IconLoader2 } from "@tabler/icons-vue";
+import { IconArrowUpRight, IconBook } from "@tabler/icons-vue";
 import { scienceApi, scienceErrorMessage, type SciencePaper, type SciencePaperExcerpt } from "../../../api";
 import { parseCitationLocatorPages, type CitationHoverDetail } from "./citationExtension";
+import { useScienceHost } from "../../../host";
+
+const { components: { spinnerIcon } } = useScienceHost();
 
 const props = defineProps<{
   visible: boolean;
@@ -210,7 +213,7 @@ function applyLocator() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .popoverHead {
@@ -281,16 +284,18 @@ function applyLocator() {
       min-width: 0;
       height: 24px;
       padding: 0 var(--uiSpace6);
-      border: 1px solid var(--uiBorderSubtle);
+      border: 0;
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgSurface);
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
       font-family: var(--uiFontMono);
       font-size: var(--uiFontCaption);
       outline: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+      // 与 textInput 一致：无描边，聚焦只换底板（D64）。
       &:focus {
-        border-color: var(--uiBrand);
+        background: var(--uiInputFocusBg);
       }
     }
 
@@ -311,7 +316,7 @@ function applyLocator() {
       }
 
       &:hover:not(:disabled) {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
     }
   }
@@ -389,7 +394,7 @@ function applyLocator() {
         transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover {
-        background: var(--uiBrandTintStrong);
+        background: var(--uiBrandContainer);
       }
 
       &:active {

@@ -12,6 +12,9 @@ packages/nodeScaffold/
   src/nodeInputs.ts        按目标节点、输入端口读取上游值
   src/nodeEvent.ts         统一注册节点输入、输出、删除和连接校验事件
   src/workspaceFiles.ts    使用宿主文件能力、上传节点文件
+  src/connection.ts        端口类型与连接校验
+  src/nodeTools.ts         Agent 节点函数注册
+  src/nodeAi.ts、nodeFfmpeg.ts、nodeAsr.ts  模型调用、FFmpeg 与音频转文本
 packages/nodeShared/       跨插件共享组件与业务逻辑，独立包 @coda/node-shared
 packages/nodes/imageNode/
   package.json             当前节点自己的依赖
@@ -21,7 +24,7 @@ packages/nodes/imageNode/
 build/nodes/
   imageNode.umd.js          单个节点的元数据、组件、子组件、依赖和样式
 data/nodes/
-  imageNode.umd.js          开发时同步，供 server 加载
+  imageNode.umd.js          开发时同步，供桌面 Rust 宿主加载
 ```
 
 在节点自身的 `src/components/` 中封装子组件、在其它目录放工具函数，正常 import 即可；它们不会单独生成节点入口。
@@ -30,7 +33,7 @@ data/nodes/
 
 ## 共享 Markdown 编辑依赖
 
-Tiptap、marked 和 DOMPurify 通过构建配置的 external 复用宿主依赖。编辑器、预览组件、工具栏和生命周期由各扩展或节点在自己的包内实现，不导入宿主组件，也没有组件转发层。子包使用这些依赖时声明与宿主兼容的 peerDependencies：当前 Tiptap 各包为 `3.31.3`，`marked` 为 `18.0.13`，`dompurify` 为 `3.4.16`。
+Tiptap、marked 和 DOMPurify 通过构建配置的 external 复用宿主依赖。编辑器、预览组件、工具栏和生命周期由各扩展或节点在自己的包内实现，不导入宿主组件，也没有组件转发层。子包使用这些依赖时声明与宿主兼容的 peerDependencies：当前 Tiptap 各包为 `3.31.3`，`marked` 为 `18.0.13`，`dompurify` 为 `3.4.17`。
 
 直接使用依赖原有 API：
 
@@ -70,7 +73,7 @@ const { refList, referenceMentions, setReferencePreview, removeReference } = use
 
 从 `@coda/nodes-scaffold/runtime` 导入 `nodeSkeleton` 和 `useNode`，在节点入口用 `<nodeSkeleton v-bind="nodeProps">` 包裹内容。`label` 默认是“未命名节点”，上方标题栏无边框，下方内容使用 Element Plus Card，默认插槽用于节点内容。节点入口保留 `defineOptions({ inheritAttrs: false })`，避免 VueFlow 传入的顶层属性覆盖骨架的 `label` 等参数。
 
-标题左侧显示 16px 图标，默认使用 `IconBox`；节点入口在 `defineOptions({ icon: IconPhoto })` 声明图标，`useNode()` 和工作台节点列表复用同一个组件。单个实例仍可通过 `useNode({ icon })` 或骨架的 `:icon` 覆盖，图标无需写入节点的 `data`。
+标题栏依次显示节点编号 `#N`、16px 图标与标题，未声明图标时不显示图标；节点入口在 `defineOptions({ icon: IconPhoto })` 声明图标，`useNode()` 和工作台节点列表复用同一个组件。单个实例仍可通过 `useNode({ icon })` 或骨架的 `:icon` 覆盖，图标无需写入节点的 `data`。
 
 通过 `handles` 数组定义连接点，默认没有连接点。每项包含节点内唯一且稳定的 `id`、`type`（`target` 为左侧输入，`source` 为右侧输出）、数据类型 `dataType`，以及可选提示 `label`。同一侧支持多个连接点，按数组顺序均匀排列；单个连接点居中。Card 会按连接点数量增高。
 
@@ -98,13 +101,13 @@ const { nodeProps, outputs } = useNode({
 </script>
 ```
 
-`useNode(options?)` 接受 `label`、`icon`、`handles`、`outputs`，返回 `id`、`node`、`config`、`nodeProps`、`handles`、`outputs`、`nodeEvent`、`nodeTools`、`files`、`ai`、`ffmpeg`、`asr`、`cardScale`、`updateNodeInternals`。`nodeProps` 是供骨架绑定的 computed，包含标题、图标、端口和输出；`outputs` 根据默认值推导类型，并恢复当前节点保存的合法输出，只接受仍存在的 source 端口及匹配类型。文本默认值保持 `STRING`；图片节点无已保存输出时保持为空。
+`useNode(options?)` 接受 `label`、`icon`、`handles`、`outputs`，返回 `id`、`node`、`config`、`previewReady`、`nodeProps`、`handles`、`outputs`、`nodeEvent`、`nodeTools`、`files`、`ai`、`ffmpeg`、`asr`、`cardScale`、`updateNodeInternals`、`fitMediaWidth`（按媒体宽高比计算或改写卡片宽度）。`nodeProps` 是供骨架绑定的 computed，包含标题、图标、端口和输出；`outputs` 根据默认值推导类型，并恢复当前节点保存的合法输出，只接受仍存在的 source 端口及匹配类型。文本默认值保持 `STRING`；图片节点无已保存输出时保持为空。
 
 `files.uploadFile(file)`、`files.removeNodeFiles()` 和 `updateNodeInternals()` 已绑定当前节点，无需再次传 ID；`files` 同时提供 `getWorkspaceFiles()`、`useFileUrl()`。端口定义、具体 UI、上传校验和上传/删除互斥仍由业务节点管理。选中状态可直接使用 `node.selected`，例如绑定 `v-model:bottomVisible="node.selected"`。
 
 `useNode()` 还返回 `previewReady`，并通过 `nodeProps` 传给骨架：节点首次靠近视口时才挂载默认槽位，之后保留预览和 UI 状态。工具注册、输出及生成任务应放在节点自身的 `setup` 中，不依赖预览子组件挂载；需要立即挂载内容时，可在骨架上显式设置 `:previewReady="true"`。框选或拖动时上下槽位不挂载，单击单个节点后恢复。
 
-连接点未连接时使用 `IconCircleDashed`，连接后使用 `IconCircleDot`，最后一条连线移除后恢复虚线圆。图标为 18px，透明鼠标交互区域向外扩大 8px（总计 34px），不会显示原来的实心圆背景。工作台中的非只读节点支持拖拽边框与四角自由调整尺寸，并按工作台 `snapGrid`（默认 16px）对齐背景网格。
+连接点为 10px 圆点：未连接时为空心环，连接后填实，最后一条连线移除后恢复空心；悬停或拖线时放大，拒绝连接时显示危险色。透明鼠标交互区域向外扩大 12px。工作台中的非只读节点支持拖拽边框与四角自由调整尺寸，并按工作台 `snapGrid`（默认 16px）对齐背景网格。
 
 宿主新建的卡片（节点菜单、空工作台、工作台工具、拖入文件）经 `newCard()` 写入持久字段 `cardScale: 1.25`；复制、粘贴沿用来源值，旧卡片和节点插件派生的卡片没有该字段，按 1 倍保持原尺寸。骨架据此设置 CSS 变量 `--nodeCardScale`，并放大默认宽度 224px、卡片最小高度及 `--nodeMediaMaxHeight`（240px）。节点插件中的默认尺寸常量需同时乘以倍率：JS 中使用 `useNode()` 返回的 `cardScale`，CSS 中写 `calc(144px * var(--nodeCardScale, 1))`。手动调整过尺寸的卡片仍以 `style` 的宽高为准。
 
@@ -138,13 +141,13 @@ async function compose(signal?: AbortSignal) {
 }
 ```
 
-链式调用通过 `/api/ffmpeg/execute` 交给宿主的 `@coda/ffmpeg` 执行，节点 UMD 不包含 Node.js 执行库。支持 `start`、`progress`、`stderr`、`codecData`、`filenames`、`end`、`error` 事件及 `on/once/off`；配置在执行前完成，并行使用独立命令或 `clone()`。目录在获取工厂时固定，切换工作区后不会写入新项目。
+链式调用经 `@coda/ffmpeg/browser` 序列化后通过 `/api/ffmpeg/execute` 交给桌面 Rust 宿主（`crates/codaRuntime/src/routes/ffmpeg/`）执行，节点 UMD 不包含 Node.js 执行库。支持 `start`、`progress`、`stderr`、`codecData`、`filenames`、`end`、`error` 事件及 `on/once/off`；配置在执行前完成，并行使用独立命令或 `clone()`。目录在获取工厂时固定，切换工作区后不会写入新项目。
 
 输入输出使用工作区文件路径，上传和读取二进制复用 `files`。浏览器不能传递 Node.js Stream、logger 或子进程，不提供 `.pipe()`、执行程序路径 setter 和服务器预设文件加载；`preset(command => ...)` 可在节点内复用配置。类型使用 `BrowserFfmpegFactory` / `BrowserFfmpegCommand`，不冒充原生 Node.js 对象。
 
 节点卸载、传入 signal 取消或 `command.kill()` 会取消请求并终止转换；开始前取消也会阻止随后启动的 FFmpeg 继续执行。FFprobe/能力查询的原生库未暴露子进程，取消仅停止等待查询结果。缺少 FFmpeg 时复用设置中的下载提示，不自动安装或重试。
 
-显式输入输出与截图路径沿用宿主的工作区、符号链接检查；原始参数、滤镜和媒体清单中的间接 I/O 仍仅供可信节点使用，**不是文件系统沙箱**。服务端原生 API 参见 `packages/toolScaffold/readme.md`。
+显式输入输出与截图路径沿用宿主的工作区、符号链接检查；原始参数、滤镜和媒体清单中的间接 I/O 仍仅供可信节点使用，**不是文件系统沙箱**。工具插件侧的 FFmpeg 类型与能力参见 `packages/toolScaffold/readme.md`。
 
 ### 音频转文本
 
@@ -181,7 +184,7 @@ await ai.generate({
 - `ai.generate(input)`：始终返回 `{ text, reasoning? }`。`input` 包含 `modelId`、`prompt`，可选 `systemPrompt`、`references`、`directory`、`tools`、`onEvent` 和 `signal`。
 - `onEvent` 接收正文或思考增量 `{ type: "text" | "reasoning", delta }`，以及工具开始 `{ type: "toolStart", id, name, args }`、工具完成 `{ type: "toolEnd", id, name, result, isError }`。不传回调也使用相同执行流程，等待最终结果即可。
 - `references` 按列表顺序传入 `STRING`、`IMAGE`、`VIDEO` 的 `{ dataType, value }`，对应 `{{ref 1}}` 等编号；文本携带原文，媒体携带工作区相对路径与 MIME 类型，后端校验目录并读取为附件。媒体参考必须传入工作区绝对路径 `directory`。节点不预判模型附件能力，接口错误原样回传；视频使用 Chat Completions 的 `video_url`，是否接受取决于站点模型协议。
-- 组件卸载会中止浏览器请求；Bun 1.3.14 在部分静默 SSE 场景下不能及时感知断连，上游生成可能继续到结束。需要提前中止时传入 `signal: controller.signal`。HTTP 错误、流内错误和缺少完成事件的断流都会抛错，调用方负责显示错误；客户端不自动重试。
+- 组件卸载会中止浏览器请求；需要提前中止时传入 `signal: controller.signal`。HTTP 错误、流内错误和缺少完成事件的断流都会抛错，调用方负责显示错误；客户端不自动重试。
 - 文本节点保留上次输出，直到收到新文本；流中断时保留已生成部分。
 
 需要工具调用时向同一个入口传入 `tools: localTools`，类型为 `NodeAiTool[]`，从运行时入口导出。每个工具包含 `{ name, description, parameters, execute }`；`parameters` 是 JSON Schema，`execute(args, signal)` 在节点侧执行并校验参数。脚手架经 `NodeAiHost.run` 调用 `WorkbenchHost.ai.run`。浏览器宿主 `workbenchAi.ts` 维护本次上下文，接收 SSE 并按声明的 JSON Schema 校验工具参数。显式 `type` 字段支持常见的标量转换、单项数组和可选空值。组合与引用按完整 schema 校验，节点应传符合声明的 JSON 值；校验失败时向模型返回工具错误，以便下一轮修正。单轮模型传输与附件处理由桌面 Rust 宿主执行，在线模型经网关 `/v1` 调用。私有工具不注册到 `nodeTools`，后者仅用于外部总 Agent 操作节点。
@@ -192,9 +195,11 @@ await ai.generate({
 
 
 - `ai.getMediaModels(signal?)`：读取当前站点目录与权益交集，返回 `modelId`、名称、类型及模式参数。图片模型可通过 `imageSizes`、`imageRatios` 声明支持的分辨率与比例选项，节点生成时使用 `size`、`ratio` 传入选择值。
+- `ai.getMediaPrice(input, signal?)`：按 `mediaType` 与生成参数查询预估价格，返回 `{ price, tips }` 或 `null`。
 - `ai.generateImage(input, signal?)`：提交后等待生成并下载，返回 `{ path, mimeType, mediaType: "image" }[]`。`input` 包含工作区绝对路径 `directory`、`modelId`、`prompt`、工作区相对目录 `outputDirectory`；可传 `images: { path, mimeType }[]`、`ratio`、`size`。图片参考只传工作区相对路径，由后端读取并上传。
 - `ai.generateVideo(input, signal?)`：视频生成并下载，返回 `{ path, mimeType, mediaType: "video" }[]`。基础字段同图片生成；使用 `duration`、`resolution`、`ratio`、`generateAudio`、`mode` 配置视频，可传 `images`、`videos`、`audios` 和 `firstFrame`、`lastFrame`，素材均为工作区内 `{ path, mimeType }` 引用。
-- `ai.generateMusic(directory, request, signal?)` 使用调用方原 requestId；`ai.musicStatus(directory, taskId, signal?)` 只读查询并更新任务日志，`ai.recoverMusic(directory, taskId, signal?)` 显式恢复原任务，`ai.stopMusic(directory, taskId)` 停止跟踪。恢复调用只启动任务，节点须继续查询结果；查询中断时可用 `ai.musicTrackingUnavailable(directory, taskId, message)` 将任务日志标为待确认。提交结果未知时应保留原 ID，不重新提交。
+- `ai.generateAudio(input, signal?)`：语音合成并下载，返回 `{ path, mimeType, mediaType: "audio" }[]`，另可传 `voice`、`speed`、`volume`、`pitch`、`language`、`format`、`sampleRate`。三种媒体生成都可传第三个参数 `requestId`；`ai.resumeMedia(mediaType, task, signal?)` 按原 `requestId` 继续查询，`ai.cancelMedia(directory, requestId)` 请求停止。
+- `ai.generateMusic(directory, request, signal?)` 使用调用方原 requestId；`ai.musicStatus(directory, taskId, signal?)` 只读查询并更新任务日志，`ai.recoverMusic(directory, taskId, signal?)` 显式恢复原任务，`ai.stopMusic(directory, taskId)` 停止跟踪。恢复调用只启动任务，节点须继续查询结果；查询中断时可用 `ai.musicTrackingUnavailable(directory, taskId, message)` 将任务日志标为待确认。提交结果未知时应保留原 ID，不重新提交。音乐连接、上传、作品与 B 站来源等其余操作经 `ai.musicRequest(directory, action, input?, signal?)` 调用。
 
 `directory` 在生成前通过 `files.getWorkspaceFiles().list()` 取得快照。生成结果位于 `assets/generated/<assetId>.<ext>`，可直接赋给 `outputs.value.image = { dataType: "IMAGE", value: { url: result.path, mimeType: result.mimeType } }`；使用 `files.useFileUrl` 预览。图片生成节点会合并文本参考、传入图片参考，成功后替换输出，失败或停止时保留上次图片；删除节点前取消请求。当前工作台为支持撤销而保留节点素材，不随节点删除物理文件。
 
@@ -239,7 +244,7 @@ nodeTools.register({
 
 节点与连线每页最多扫描 2000 项，`totalNodes/totalEdges` 是工作台总量而非筛选命中数，`selectedOnly` 读取现场选择状态；名称匹配全文，但列表中的名称预览最多 512 字符。详情和函数查询的 `nodeIds` 必须去重，正数 `textOffset/valueOffset` 必须配合 `path`。路径最多 64 层、JSON UTF-8 编码最多 2048 字节；`pathDepthLimit` 表示达到深度边界。结构操作的 ID 回执最多 100 项，整理、适配视口、删除分别带 `arrangedCount`、`nodeCount`、`removedEdgeCount`；`truncated` 仅表示回执缩略，不应重执行。`nodeTools` 业务返回值维持节点定义，不适用五个读取工具的 64 KiB 限制。
 
-工作台基础变更包括 `addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes` 和 `fitCanvas`。节点内容仍通过已注册函数修改，不向 Agent 开放任意写入节点 `data`。删除会先触发节点的 `delete` 回调并清理连接边；连接复用端口方向、数据类型和节点的 `canConnect` 校验。
+工作台基础变更包括 `addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas` 和 `fitCanvas`。节点内容仍通过已注册函数修改，不向 Agent 开放任意写入节点 `data`。删除会先触发节点的 `delete` 回调并清理连接边；连接复用端口方向、数据类型和节点的 `canConnect` 校验。
 
 异步回调可从第二个参数取得 `{ signal }`，传给 `fetch` 等操作并在修改状态前检查 `signal.throwIfAborted()`。单次调用最多等待 120 秒；取消或切换工作台会停止等待，但回调内部的异步工作需要配合 signal 才能停止。浏览器直接断开且运行时未触发关闭事件时，服务端由超时清理等待。
 
@@ -360,7 +365,7 @@ const workspaceFiles = files.getWorkspaceFiles();
 const bytes = await workspaceFiles.read(path);
 ```
 
-`getWorkspaceFiles()` 返回宿主的完整文件方法：`list`、`read`、`readText`、`readJson`、`write`、`writeAudioResult`、`writeJson`、`rename`、`remove`、`mkdir`。`writeAudioResult` 仅用于独占写入指定音频结果路径，最多 128 MiB；服务端以文件签名及 FFprobe 验证容器和音频流，FFprobe 不可用时拒绝写入。普通写入仍限 100 MiB。每次调用绑定当时的工作目录，多步操作复用同一个返回值；`uploadFile` 内部也只取得一次，避免上传中切换项目导致文件写到另一目录。文件类型和大小校验由具体节点负责。
+`getWorkspaceFiles()` 返回宿主的完整文件方法：`list`、`read`、`readText`、`readTextSnapshot`、`writeTextSnapshot`、`readJson`、`write`、`writeAudioResult`、`writeJson`、`rename`、`remove`、`mkdir`，以及可选的 `acquireUrl`。`writeAudioResult` 仅用于独占写入指定音频结果路径，最多 128 MiB；服务端以文件签名及 FFprobe 验证容器和音频流，FFprobe 不可用时拒绝写入。普通写入仍限 100 MiB。每次调用绑定当时的工作目录，多步操作复用同一个返回值；`uploadFile` 内部也只取得一次，避免上传中切换项目导致文件写到另一目录。文件类型和大小校验由具体节点负责。
 
 工作台通过 Vue `provide("workspaceFiles", factory)` 提供宿主文件能力，脚手架负责注入，不打包 Axios 或 Pinia。宿主通过可选的 `acquireUrl(path, mimeType)` 共享相同工作区文件的读取与 Blob URL，返回 `{ url: Promise<string>, release() }`；最后一个使用者释放后撤销 URL，文件写入、改名或删除后使缓存失效。工作台 JSON 只持久化相对路径与 MIME 类型。
 
@@ -433,22 +438,22 @@ bun run --cwd packages/nodes/imageNode build
 bun run --cwd packages/nodes/imageNode dev
 ```
 
-节点监听命令与根目录 `bun run dev` 分别在两个终端运行；修改源码后刷新宿主页面。默认构建只输出到根目录 `build/nodes`；`dev:plugins` 设置 `NODE_ENV=dev`，节点监听或 Vite `--mode development` 也会同步当前节点到 `data/nodes`。同步先写临时文件，再替换正式文件，避免服务读取到未写完的脚本；同步失败会报告构建错误。
+节点监听命令与根目录 `bun run dev` 分别在两个终端运行；修改源码后刷新宿主页面。默认构建只输出到根目录 `build/nodes`；`dev:plugins` 设置 `NODE_ENV=dev`，节点监听或 Vite `--mode development` 也会同步当前节点到 `data/nodes`。同步先写临时文件，再替换正式文件，避免宿主读取到未写完的脚本；同步失败会报告构建错误。
 
 单包构建不清空这两个目录，避免删掉其它节点的产物。根目录 `bun run build:nodes` 先清空 `build/nodes` 再构建全部节点，不改动 `data/nodes`。已安装但不再需要的节点通过设置页卸载。
 
-server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/nodes/files?name=<节点名>` 提供脚本。首页自动读取列表，加载对应 `window.codaNodes[节点名]` 并注册到 VueFlow，右键菜单中可添加已加载的节点；无需配置 `VITE_NODES_URL` 或单独启动产物服务。
+桌面 Rust 宿主（`crates/codaRuntime/src/routes/plugins/nodes.rs`）从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/nodes/files?name=<节点名>` 提供脚本。Work 画布读取列表，加载对应 `window.codaNodes[节点名]` 并注册到 VueFlow，右键菜单中可添加已加载的节点，无需单独启动产物服务。
 
 节点菜单默认将音频、图片和视频生成节点连续排列；在设置中自定义过的顺序和分组继续保留，恢复默认后使用默认顺序。连接线拖出的菜单沿用同一顺序，并只显示兼容的节点。
 
 已安装列表支持启用、禁用和卸载。禁用状态存为 `data/nodes/<节点名>.disabled` 标记，开发同步不会重置；禁用包仍显示在已安装列表，后端停止提供它的脚本。卸载只删除 `data/nodes` 中对应的 UMD 和状态标记，保留源码及 `build/nodes` 产物；重新安装或开发同步会再次添加该节点。操作后工作台添加菜单立即同步，当前工作台已有实例和连线保留，刷新页面后仅加载已启用包。
-桌面启动时通过 `initializeBundled` 与 `data/nodes/bundled.json` 哈希同步内置节点；用户卸载节点时会写入 `<节点名>.removed` 标记，普通重启或应用升级不会自动恢复已卸载的节点。`environments` 含 `"web"` 仅为清单兼容保留，线上 Web 已移除工作台，节点当前只在桌面加载。
+桌面启动时由 `syncBundledNodes`（`crates/codaRuntime/src/plugins/installer.rs`）按 `data/nodes/bundled.json` 记录的哈希同步内置节点；用户卸载节点时会写入 `<节点名>.removed` 标记，普通重启或应用升级不会自动恢复已卸载的节点。`environments` 含 `"web"` 仅为清单兼容保留，线上 Web 已移除工作台，节点当前只在桌面加载。
 
 ## 新增节点
 
 1. 参考 `packages/nodes/imageNode`，在尚不存在的目录（例如 `packages/nodes/exampleNode`）创建源码与配置，按新节点需求编写内容，修改 `package.json` 的包名，例如 `@coda/node-example`，并把 `vite.config.ts` 的节点名改为 `exampleNode`。
 2. 修改 `src/index.vue`。宿主已提供的 `vue`、`@vue-flow/core`、`element-plus` 写在 `peerDependencies`；随节点打包的第三方库（如 `@tabler/icons-vue`）写在 `dependencies`；`@coda/nodes-scaffold`、`@coda/node-shared` 等 workspace 包以及 `vite`、`vue-tsc`、`typescript`、Sass 等构建工具写在 `devDependencies`。
-3. 根目录运行 `bun install` 和 `bun run dev:plugins`，得到 `build/nodes/exampleNode.umd.js` 并同步到 `data/nodes/exampleNode.umd.js`；启动 `bun run dev` 或刷新已打开的首页即可加载，浏览器导出为 `window.codaNodes.exampleNode`。仅生成发布产物使用 `bun run build:nodes`。
+3. 根目录运行 `bun install` 和 `bun run dev:plugins`，得到 `build/nodes/exampleNode.umd.js` 并同步到 `data/nodes/exampleNode.umd.js`；启动 `bun run dev` 或刷新已打开的工作台即可加载，浏览器导出为 `window.codaNodes.exampleNode`。仅生成发布产物使用 `bun run build:nodes`。
 
 节点名必须唯一且使用小驼峰；显式指定名字可避免 Windows 工具链路径大小写变化影响导出名。以 `packages/nodeScaffold/index.ts` 为准，各包的 `package.json`、`vite.config.ts` 与首行清单示例如下：
 
@@ -476,7 +481,7 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
     "@coda/node-shared": "workspace:*",
     "@coda/nodes-scaffold": "workspace:*",
     "typescript": "~6.0.3",
-    "vite": "^8.2.2",
+    "vite": "^8.2.4",
     "vue-tsc": "^3.3.11"
   }
 }
@@ -504,21 +509,21 @@ export default createNodeConfig({
   description: "示例节点功能说明",
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot", // 不含凭据的 https:// 仓库地址
-  environments: ["desktop", "web"], // 可选，缺省为 ["desktop"]
+  environments: ["desktop"], // 可选，缺省即 ["desktop"]
 }, import.meta.url);
 ```
 
 构建后写入 `build/nodes/exampleNode.umd.js` 首行的元数据格式：
 
 ```js
-/*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
+/*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop"],"configRules":[]} */
 ```
 
-`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空（省略 `description` 时首行清单不写该键，解析后为空字符串）；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。新节点无需改宿主即可加载；如需自定义菜单默认顺序、设置页图标或匿名统计，见 [`docs/developerWhitepaper.md` 第 6.2 节](../../docs/developerWhitepaper.md#62-新增内置节点扩展团队与技能登记表)。
+`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空（省略 `description` 时首行清单不写该键，解析后为空字符串）；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境，缺省为 `["desktop"]`（`"web"` 仅为清单兼容保留，见上文）。新节点无需改宿主即可加载；如需自定义菜单默认顺序、设置页图标或匿名统计，见 [`docs/developerWhitepaper.md` 第 6.2 节](../../docs/developerWhitepaper.md#62-新增内置节点扩展团队与技能登记表)。
 
 版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "0.0.1"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
 
-构建通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 与 `pluginHeader("node", metadata)` 把 `schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、`displayName`、`description`、`version`、`author`、`repository`、`license`、`readme`、`environments` 和 `configRules` 写入 UMD 第一行的 `/*! codaNode:<JSON> */` 注释，无需额外清单文件。服务端只解析首行 JSON，不执行节点代码，且不做无头部或旧版格式兼容层：缺少或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 会直接报错（HTTP `400`），在已安装列表中写入 `loadError`。非强制安装同名节点时要求新版本严格高于已安装版本，否则返回 HTTP `409`。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
+构建通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 与 `pluginHeader("node", metadata)` 把 `schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、`displayName`、`description`、`version`、`author`、`repository`、`license`、`readme`、`environments` 和 `configRules` 写入 UMD 第一行的 `/*! codaNode:<JSON> */` 注释，无需额外清单文件。宿主只解析首行 JSON，不执行节点代码，且不做无头部或旧版格式兼容层：缺少或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 会直接报错（HTTP `400`），在已安装列表中写入 `loadError`。非强制安装同名节点时要求新版本严格高于已安装版本，否则返回 HTTP `409`。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 需要额外 alias、插件等配置时，在该节点的 `vite.config.ts` 中用 Vite 的 `mergeConfig` 合并。保持共享配置中的 UMD 格式、输出目录和所有共享依赖的 external/globals 设置。
 
@@ -533,7 +538,6 @@ export default createNodeConfig({
   description: "示例节点功能说明",
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot",
-  environments: ["desktop", "web"],
   configRules: [{
     type: "input",
     field: "apiKey",
@@ -560,6 +564,7 @@ const apiKey = computed(() => String(config.value.apiKey ?? ""));
 - `vue` 和 `@vue-flow/core` 是节点的 peer dependency，UMD 直接使用宿主提供的 `window.codaNodeHost.vue`、`.vueFlow`；节点内不创建 Vue app，`useVueFlow()` 继承所在工作台。
 - `element-plus` 同样声明为 peer dependency，复用 `window.codaNodeHost.elementPlus`。组件从根入口按需导入，例如 `import { ElButton } from "element-plus"`，模板使用 `<el-button>`；不要导入 `element-plus/es/...` 或其 CSS。宿主统一加载 Element Plus 组件与样式，节点产物不重复打包。
 - `three` 核心通过 external 复用 `window.codaNodeHost.three`，宿主提供完整 API。节点继续声明与宿主一致的 `three` 版本（当前 `0.184.0`），正常使用 `import { WebGLRenderer, Vector3 } from "three"`，无需直接访问全局对象。`three/addons/*`、`three/examples/jsm/*` 扩展仍按需打入节点，扩展内部的 `three` 引用同样复用宿主核心；不要从 `three/src/*` 深层导入核心。节点 UMD 与宿主需要使用配套版本。
+- `@coda/model-icons` 同样通过 external 复用 `window.codaNodeHost.modelIcons`，不随节点打包。
 - 宿主接口 v4 只通过 `useNode().ai.generate()` 或 `useNodeAi().generate()` 提供节点文本生成。使用旧 `window.codaNodeHost.ai` 的第三方节点会显示重建提示。维护者须将旧调用改用上述入口，再用新版脚手架构建并重新安装 UMD。
 - 第三方库直接引用 `@vue/runtime-core` 或 `@vue/runtime-dom` 时，也使用宿主的 Vue 导出。各节点的 Vue/VueFlow 版本必须与宿主兼容；不要引入自行内嵌 Vue 的库或直接导入 Vue 的 `dist` 产物。
 - 其它依赖随各节点独立打包；不同节点可以使用不同 UI 框架和第三方库版本，同一个库也可能重复出现在不同 UMD 中。

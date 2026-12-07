@@ -33,6 +33,8 @@ pub(super) struct Live {
     checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     pub active: RwLock<Option<Active>>,
     pub approval: OnceLock<Weak<TurnApproval>>,
+    /// 同步工作区信任门的数据面（装配了 Harness 中枢的桌面回合才有）。
+    pub syncGate: OnceLock<Arc<dyn crate::approval::SyncGate>>,
     pub handles: OnceLock<crate::driver::WeakDriverHandles>,
 }
 impl Live {
@@ -74,6 +76,7 @@ impl Live {
             checkScience,
             active: RwLock::new(None),
             approval: OnceLock::new(),
+            syncGate: OnceLock::new(),
             handles: OnceLock::new(),
         }
     }
@@ -296,6 +299,9 @@ impl ApprovalHost for Live {
                 .is_some_and(|names| names.iter().any(|name| name.eq_ignore_ascii_case(team)));
         }
         Ok(context)
+    }
+    fn syncGate(&self) -> Option<Arc<dyn crate::approval::SyncGate>> {
+        self.syncGate.get().cloned()
     }
     fn hasMediaModels(&self) -> bool {
         self.active.read().as_ref().is_some_and(|a| {

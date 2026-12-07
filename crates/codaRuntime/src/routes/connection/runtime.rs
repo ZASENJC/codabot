@@ -176,6 +176,9 @@ pub(crate) struct MutableClientState {
     heartbeatCancel: Option<(u64, CancellationToken)>,
 }
 
+/// 公开入口端口确定时的回调。
+pub type GatewayListener = Box<dyn Fn(u16) + Send + Sync>;
+
 pub struct RemoteClient {
     pub(crate) dataDir: PathBuf,
     pub(crate) vaultProfile: String,
@@ -193,6 +196,7 @@ pub struct RemoteClient {
     a2aShutdown: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) caVerifier: Arc<dyn ServerCertVerifier>,
     localGatewayPort: AtomicU16,
+    gatewayListeners: SyncMutex<Vec<GatewayListener>>,
     pub(crate) state: SyncMutex<MutableClientState>,
     pub(super) commitLock: AsyncMutex<()>,
     pub(super) activeLanProbeLock: AsyncMutex<()>,
@@ -256,6 +260,7 @@ impl RemoteClient {
             a2aShutdown: OnceLock::new(),
             caVerifier,
             localGatewayPort: AtomicU16::new(0),
+            gatewayListeners: SyncMutex::new(Vec::new()),
             state: SyncMutex::new(MutableClientState {
                 active: loaded.active,
                 savedDirect: loaded.savedDirect,
@@ -280,6 +285,23 @@ impl RemoteClient {
 
     pub fn setLocalGatewayPort(&self, port: u16) {
         self.localGatewayPort.store(port, Ordering::Release);
+        for listener in self.gatewayListeners.lock().iter() {
+            listener(port);
+        }
+    }
+
+    /// 公开入口端口确定时回调（远程工具包据此写运行信息文件）；端口已确定时立即回调一次。
+    pub fn onLocalGatewayPort(&self, listener: GatewayListener) {
+        let port = self.localGatewayPort();
+        if port != 0 {
+            listener(port);
+        }
+        self.gatewayListeners.lock().push(listener);
+    }
+
+    /// 本机公开入口端口（尚未启动为 0）；远程工具包给 ACP 注入的 stdio 桥据此连回 `/mcp`。
+    pub fn localGatewayPort(&self) -> u16 {
+        self.localGatewayPort.load(Ordering::Acquire)
     }
 
     pub fn setMcpServer(&self, mcp: McpReconciler) {

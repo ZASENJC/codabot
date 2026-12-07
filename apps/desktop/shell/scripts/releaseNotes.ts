@@ -168,7 +168,7 @@ export async function writeNotes(options: {
   }
   const result = await translate(sections, desktopProductProfiles[product].name);
   if (typeof result === "string") {
-    console.warn(`::warning::DeepSeek 未写出发布说明：${result}`);
+    console.warn(`DeepSeek 未写出发布说明：${result}`);
     return {
       body: `${render(options.version, sections, fallbackNotice, fallbackKernel)}\n\n${[...markers, pendingMarker].join("\n")}\n`,
       bodyWithoutNotice: `${render(options.version, sections, undefined, fallbackKernel)}\n\n${[...baseMarkers, pendingMarker].join("\n")}\n`,
@@ -186,8 +186,8 @@ export function reportMissingNotes(repo: string, tag: string, reason: string) {
   const message = [
     `${tag} 已发布，但 DeepSeek 没有写出中英文说明，正文暂为提交标题。`,
     `原因：${reason}`,
-    "`insufficient_balance` 表示 DeepSeek 余额不足；未配置时设置 `DEEPSEEK_API_KEY`（CI 为仓库 Secret）。",
-    "恢复后运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`（CI 的 Release notes 工作流每小时也会补写），只改带 `<!-- notes:pending -->` 标记的发布。",
+    "`insufficient_balance` 表示 DeepSeek 余额不足；未配置时在发布机上设置 `DEEPSEEK_API_KEY` 或 `CODA_DEEPSEEK_API_KEY_FILE`。",
+    "恢复后在发布机上运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`，只改带 `<!-- notes:pending -->` 标记的发布。",
   ].join("\n\n");
   try {
     const found = gh(["issue", "list", "--state", "open", "--search", `"${issueTitle}" in:title`, "--json", "number,title",
@@ -196,11 +196,11 @@ export function reportMissingNotes(repo: string, tag: string, reason: string) {
     else gh(["issue", "create", "--title", issueTitle, "--body-file", "-"], { repo, input: message });
     console.log(found ? `已在 issue #${found} 留言` : "已新建发布说明提醒 issue");
   } catch (error) {
-    console.warn(`::warning::提醒 issue 写入失败：${error instanceof Error ? error.message : String(error)}\n${message}`);
+    console.warn(`提醒 issue 写入失败：${error instanceof Error ? error.message : String(error)}\n${message}`);
   }
 }
 
-// 补写：只处理带待补标记的发布，DeepSeek 一失败就停，等下一次再试。
+// 补写：只处理带待补标记的发布，DeepSeek 一失败就停，等下次手动运行 retry 再补。
 async function retry(tags: string[]) {
   const repo = currentRepo();
   const releases = listReleases(repo);
@@ -216,7 +216,7 @@ async function retry(tags: string[]) {
     const manualReinstallNotice = release.body.includes(manualReinstallMarker);
     const notes = await writeNotes({ repo, version, commit: git("rev-list", "-n", "1", release.tag), selected, buildMarker, manualReinstallNotice, product, tag: release.tag });
     if (!notes.complete) {
-      console.warn(`::warning::${release.tag}：${notes.reason}；下次再试`);
+      console.warn(`${release.tag}：${notes.reason}；恢复后再运行 retry`);
       return;
     }
     gh(["release", "edit", release.tag, "--notes-file", "-"], { repo, input: notes.body });

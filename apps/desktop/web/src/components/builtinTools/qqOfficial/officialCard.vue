@@ -380,7 +380,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgSurface);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
 
   .cardHeader {
     display: flex;
@@ -417,7 +417,7 @@ onBeforeUnmount(() => {
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgFixedWhite);
       padding: var(--uiSpace6);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      box-shadow: none;
     }
 
     .qrHint {

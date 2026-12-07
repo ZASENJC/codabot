@@ -103,6 +103,11 @@ pub trait Shell: Send + Sync {
     async fn writeClipboardImage(&self, png: Vec<u8>) -> Result<(), String>;
     /// 弹出系统目录选择对话框；用户取消返回 `Ok(None)`。
     async fn selectDirectory(&self) -> Result<Option<PathBuf>, String>;
+    /// 从主窗口发起系统原生文件拖拽（拖到 Finder / 资源管理器等）；仅在拖拽会话结束（放下或取消）后返回。
+    /// 调用方必须已校验 `paths` 都是拖拽暂存目录内的真实文件；默认实现表示当前外壳不支持。
+    async fn startFileDrag(&self, _paths: Vec<PathBuf>) -> Result<(), String> {
+        Err("当前平台不支持拖出文件到系统".to_owned())
+    }
     /// 弹出系统另存为对话框；用户取消返回 `Ok(None)`。
     async fn selectSaveFile(&self, fileName: String) -> Result<Option<PathBuf>, String>;
     /// 订阅系统混音音乐律动；当前系统不支持时返回 `None`。

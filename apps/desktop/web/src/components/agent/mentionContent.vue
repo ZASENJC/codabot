@@ -126,7 +126,7 @@ defineExpose({ preview });
     &:hover,
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiBrandContainer);
     }
 
     svg { flex-shrink: 0; }

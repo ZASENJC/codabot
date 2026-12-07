@@ -1,0 +1,144 @@
+//! 远端进程树探测：识别终端里手动启动的 `claude` / `codex`（设计 §5.3「手动启动识别」），
+//! 并在 `vpsTerminalWait` 超时时列出前台进程的子进程与运行时长（设计 §5.2「在等什么」）。
+//! 根进程：tmux 终端取窗格进程（`tmux display -p '#{pane_pid}'`），普通终端取包装 shell 记录在缓存目录里的 pid。
+
+use super::RemoteHub;
+use super::RemoteError;
+use super::agentApi::RemoteProcess;
+use super::api::Adapter;
+use super::remoteExec::{ExecOptions, ExecOutput};
+use super::remoteShell::{cacheRootExpr, shellQuote, tmuxBase, validUploadKey};
+use super::terminal::Terminal;
+use bytes::Bytes;
+use std::time::Duration;
+
+/// 远端 `sh` 的启动命令：先读完 stdin 再 `eval`。
+const shellRunner: &str = "sh -c 'eval \"$(cat)\"'";
+/// 命令行展示的最大字符数。
+const argsShown: usize = 100;
+/// `waitingOn` 最多列出的子进程数。
+const childrenMax: usize = 12;
+
+/// 经 stdin 把脚本交给远端 `sh` 执行（不受登录 shell 种类与引号规则影响）。
+pub(crate) async fn runSh(hub: &RemoteHub, hostId: &str, script: &str, timeout: Duration, maxOutput: usize) -> Result<ExecOutput, RemoteError> {
+    let options = ExecOptions { timeout, maxOutput, stdin: Some(Bytes::from(script.to_owned())) };
+    hub.connections.exec(hostId, shellRunner, options).await
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProcInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub elapsed: u64,
+    pub args: String,
+}
+
+/// 一次进程快照。
+pub(crate) struct ProcSnapshot {
+    /// 远端当前时间（Unix 秒）。
+    pub now: u64,
+    pub root: Option<u32>,
+    pub procs: Vec<ProcInfo>,
+}
+
+/// 记录根进程 pid 的位置（普通终端的包装 shell 写入，见 `ptyChannel`）。
+pub(crate) fn pidFileExpr(terminalId: &str) -> String {
+    format!("{cacheRootExpr}/pids/{terminalId}")
+}
+
+fn rootScript(term: &Terminal) -> Option<String> {
+    if let Some(binding) = term.tmux() {
+        let target = shellQuote(&format!("={}:", binding.sessionName));
+        return Some(format!("R=$({tmuxBase} display -p -t {target} '#{{pane_pid}}' 2>/dev/null)"));
+    }
+    validUploadKey(term.terminalId()).then(|| format!("R=$(cat \"{}\" 2>/dev/null)", pidFileExpr(term.terminalId())))
+}
+
+fn snapshotScript(term: &Terminal) -> Option<String> {
+    let root = rootScript(term)?;
+    Some(format!("{root}\necho \"ROOT ${{R:-0}}\"\necho \"NOW $(date +%s)\"\nps -e -o pid=,ppid=,etimes=,args= 2>/dev/null\nexit 0\n"))
+}
+
+fn parseSnapshot(text: &str) -> ProcSnapshot {
+    let (mut now, mut root, mut procs) = (0u64, None, Vec::new());
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("ROOT ") {
+            root = v.trim().parse::<u32>().ok().filter(|p| *p > 0);
+        } else if let Some(v) = line.strip_prefix("NOW ") {
+            now = v.trim().parse().unwrap_or(0);
+        } else if let Some(p) = parseProc(line) {
+            procs.push(p);
+        }
+    }
+    ProcSnapshot { now, root, procs }
+}
+
+fn parseProc(line: &str) -> Option<ProcInfo> {
+    let mut it = line.split_whitespace();
+    let (pid, ppid, elapsed) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    let args: Vec<&str> = it.collect();
+    Some(ProcInfo { pid, ppid, elapsed, args: args.join(" ") })
+}
+
+/// 取该终端的进程快照；窗格进程取不到（如 tmux 会话已不在）时 `root` 为空。
+pub(crate) async fn snapshot(hub: &RemoteHub, term: &Terminal) -> Result<ProcSnapshot, RemoteError> {
+    let script = snapshotScript(term).ok_or_else(|| RemoteError::bad("终端标识无效"))?;
+    let out = runSh(hub, term.hostId(), &script, Duration::from_secs(8), 512 * 1024).await?;
+    Ok(parseSnapshot(&out.stdoutText()))
+}
+
+fn baseName(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// 命令行是否是某个 CLI Agent：可执行文件名为 `claude` / `codex`，或由 `node` / `bun` 运行其脚本。
+fn agentOf(args: &str) -> Option<Adapter> {
+    let mut words = args.split_whitespace();
+    let program = baseName(words.next()?);
+    let script = words.next().unwrap_or("");
+    let byName = |name: &str| program == name || (matches!(program, "node" | "bun") && (baseName(script) == name || script.contains(&format!("/{name}/")) || script.contains(&format!("{name}-code/"))));
+    if byName("claude") || (matches!(program, "node" | "bun") && script.contains("claude-code/")) {
+        return Some(Adapter::ClaudeCode);
+    }
+    byName("codex").then_some(Adapter::Codex)
+}
+
+impl ProcSnapshot {
+    /// `root` 的全部后代（含自身），由浅到深。
+    pub(crate) fn subtree(&self, root: u32) -> Vec<&ProcInfo> {
+        let mut out: Vec<&ProcInfo> = self.procs.iter().filter(|p| p.pid == root).collect();
+        let mut at = 0;
+        while at < out.len() && out.len() < 4096 {
+            let pid = out[at].pid;
+            out.extend(self.procs.iter().filter(|p| p.ppid == pid && p.pid != pid));
+            at += 1;
+        }
+        out
+    }
+
+    /// 根进程下最新启动的 CLI Agent 进程。
+    pub(crate) fn findAgent(&self) -> Option<(Adapter, &ProcInfo)> {
+        let root = self.root?;
+        self.subtree(root).into_iter().filter_map(|p| agentOf(&p.args).map(|a| (a, p))).min_by_key(|(_, p)| p.elapsed)
+    }
+
+    /// 「在等什么」：优先列出 CLI Agent 进程的后代，否则列出根进程的后代（不含根与 Agent 本身）。
+    pub(crate) fn waitingOn(&self) -> Vec<RemoteProcess> {
+        let base = self.findAgent().map(|(_, p)| p.pid).or(self.root);
+        let Some(base) = base else { return Vec::new() };
+        self.subtree(base)
+            .into_iter()
+            .filter(|p| p.pid != base)
+            .take(childrenMax)
+            .map(|p| RemoteProcess { pid: p.pid, command: p.args.chars().take(argsShown).collect(), elapsedSecs: p.elapsed })
+            .collect()
+    }
+}
+
+/// 进程的当前工作目录；取不到返回 `None`。
+pub(crate) async fn processCwd(hub: &RemoteHub, hostId: &str, pid: u32) -> Option<String> {
+    let script = format!("readlink /proc/{pid}/cwd 2>/dev/null\nexit 0\n");
+    let out = runSh(hub, hostId, &script, Duration::from_secs(8), 4096).await.ok()?;
+    let cwd = out.stdoutText().trim().to_owned();
+    (cwd.starts_with('/') && !cwd.contains('\n')).then_some(cwd)
+}

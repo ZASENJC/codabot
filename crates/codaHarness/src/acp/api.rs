@@ -1,0 +1,451 @@
+//! `/api/harness/acp/*` 路由与 NDJSON 事件流的序列化契约（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 磁盘持久化设置（仅非机密项，存于 `<data>/harness/acpSettings.json`，严禁保存任何凭据）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSettings {
+    #[serde(default)]
+    pub agyPath: String,
+    #[serde(default)]
+    pub sandbox: bool,
+    /// 是否向会话注入 Harness 远程工具包（`A-D11`，默认开启）。
+    #[serde(default = "enabledByDefault")]
+    pub remoteToolkit: bool,
+    /// 完全放行（`A-D12`）：主人在权限菜单里明确开启并确认后，才给 `agy acp` 附 `--dangerously-skip-permissions`；默认关闭。
+    #[serde(default)]
+    pub fullAccess: bool,
+    /// 主人最近选定的 agy 会话模式（如 `default` / `accept-edits` / `auto` / `plan`），之后新建与载入的会话都切到它；
+    /// 空串表示沿用 agy 自己的默认（`A-D12`）。
+    #[serde(default)]
+    pub mode: String,
+}
+
+fn enabledByDefault() -> bool {
+    true
+}
+
+impl Default for AcpSettings {
+    fn default() -> Self {
+        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true, fullAccess: false, mode: String::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpAuthState {
+    #[default]
+    Unknown,
+    Authenticated,
+    AuthRequired,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAuthMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigChoice {
+    pub value: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    pub currentValue: String,
+    pub options: Vec<AcpConfigChoice>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSlashCommand {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpTierInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptCapabilities {
+    pub image: bool,
+    pub embeddedContext: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpStatusResponse {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agyPath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agyVersion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agentName: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agentVersion: Option<String>,
+    pub launchArgs: Vec<String>,
+    pub connected: bool,
+    pub authState: AcpAuthState,
+    pub authMethods: Vec<AcpAuthMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<AcpTierInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errorCode: Option<String>,
+    pub sandbox: bool,
+    /// 新建与载入的会话是否注入远程工具包。
+    pub remoteToolkit: bool,
+    /// 是否已开启完全放行（`--dangerously-skip-permissions`）。
+    pub fullAccess: bool,
+    pub configuredPath: String,
+    pub promptCapabilities: AcpPromptCapabilities,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSettingsUpdateRequest {
+    #[serde(default)]
+    pub agyPath: Option<String>,
+    #[serde(default)]
+    pub sandbox: Option<bool>,
+    #[serde(default)]
+    pub remoteToolkit: Option<bool>,
+    #[serde(default)]
+    pub fullAccess: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAuthRequest {
+    pub methodId: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAuthResponse {
+    pub ok: bool,
+    pub status: AcpStatusResponse,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpListSessionsRequest {
+    pub directory: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSessionSummary {
+    pub sessionId: String,
+    pub cwd: String,
+    pub title: String,
+    pub updatedAt: String,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpListSessionsResponse {
+    pub sessions: Vec<AcpSessionSummary>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCreateSessionRequest {
+    pub directory: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpOpenSessionRequest {
+    pub directory: String,
+    pub sessionId: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCloseSessionRequest {
+    pub sessionId: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSetConfigRequest {
+    pub configId: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSetConfigResponse {
+    pub configOptions: Vec<AcpConfigOption>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AcpPromptAttachment {
+    Image {
+        data: String,
+        mimeType: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    File {
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptRequest {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<AcpPromptAttachment>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptResponse {
+    pub accepted: bool,
+    pub steered: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPermissionOption {
+    pub optionId: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpDiffBlock {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldText: Option<String>,
+    pub newText: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpToolCall {
+    pub toolCallId: String,
+    pub name: String,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub args: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<AcpDiffBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPermissionRequest {
+    pub requestId: String,
+    pub sessionId: String,
+    pub toolCallId: String,
+    pub toolName: String,
+    pub title: String,
+    pub kind: String,
+    pub args: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<AcpDiffBlock>,
+    pub options: Vec<AcpPermissionOption>,
+    /// 本会话读过远端不可信内容（经注入的远程工具包）：卡片标出提示，「总是允许」类选项已去掉（`T-D10`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tainted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPermissionReplyRequest {
+    pub requestId: String,
+    #[serde(default)]
+    pub optionId: Option<String>,
+    #[serde(default)]
+    pub cancelled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpElicitRequest {
+    pub requestId: String,
+    pub sessionId: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpElicitReplyRequest {
+    pub requestId: String,
+    pub action: String,
+    #[serde(default)]
+    pub content: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUsage {
+    pub inputTokens: u64,
+    pub outputTokens: u64,
+    pub cachedReadTokens: u64,
+    pub cachedWriteTokens: u64,
+    pub thoughtTokens: u64,
+    pub totalTokens: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpMessageAttachment {
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimeType: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AcpMessagePart {
+    Text { text: String },
+    Thinking { text: String },
+    Tool { tool: AcpToolCall },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpMessage {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<AcpMessagePart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AcpMessageAttachment>,
+    pub createdAt: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSessionDetail {
+    pub sessionId: String,
+    pub directory: String,
+    pub title: String,
+    pub running: bool,
+    pub configOptions: Vec<AcpConfigOption>,
+    pub commands: Vec<AcpSlashCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<AcpTierInfo>,
+    pub messages: Vec<AcpMessage>,
+    pub pendingPermissions: Vec<AcpPermissionRequest>,
+    pub pendingElicitations: Vec<AcpElicitRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AcpUsage>,
+}
+
+/// 单条多路复用 NDJSON 事件流帧（`GET /api/harness/acp/events`）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type")]
+pub enum AcpStreamEvent {
+    #[serde(rename = "hello", rename_all = "camelCase")]
+    Hello { streamId: String },
+    #[serde(rename = "acp.status", rename_all = "camelCase")]
+    Status { status: AcpStatusResponse },
+    #[serde(rename = "acp.session.updated", rename_all = "camelCase")]
+    SessionUpdated {
+        sessionId: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        configOptions: Option<Vec<AcpConfigOption>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        commands: Option<Vec<AcpSlashCommand>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        running: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<AcpUsage>,
+    },
+    #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
+    TurnStart {
+        sessionId: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        userMessage: Option<AcpMessage>,
+    },
+    #[serde(rename = "acp.turn.text", rename_all = "camelCase")]
+    TurnText { sessionId: String, delta: String },
+    #[serde(rename = "acp.turn.thinking", rename_all = "camelCase")]
+    TurnThinking { sessionId: String, delta: String },
+    #[serde(rename = "acp.turn.tool", rename_all = "camelCase")]
+    TurnTool {
+        sessionId: String,
+        tool: AcpToolCall,
+    },
+    #[serde(rename = "acp.turn.done", rename_all = "camelCase")]
+    TurnDone {
+        sessionId: String,
+        stopReason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<AcpUsage>,
+    },
+    #[serde(rename = "acp.turn.error", rename_all = "camelCase")]
+    TurnError {
+        sessionId: String,
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
+    #[serde(rename = "acp.permission.requested", rename_all = "camelCase")]
+    PermissionRequested { permission: AcpPermissionRequest },
+    #[serde(rename = "acp.permission.resolved", rename_all = "camelCase")]
+    PermissionResolved {
+        sessionId: String,
+        requestId: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        optionId: Option<String>,
+        cancelled: bool,
+    },
+    #[serde(rename = "acp.elicit.requested", rename_all = "camelCase")]
+    ElicitRequested { elicit: AcpElicitRequest },
+    #[serde(rename = "acp.elicit.resolved", rename_all = "camelCase")]
+    ElicitResolved {
+        sessionId: String,
+        requestId: String,
+        action: String,
+    },
+}

@@ -97,7 +97,7 @@ defineExpose({
   padding: var(--uiSpace6);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  box-shadow: var(--uiShadowModal);
   color: var(--uiTextPrimary);
 
   .pickerHeader {
@@ -147,7 +147,7 @@ defineExpose({
 
       &:hover,
       &.active {
-        background: var(--uiBrandTint);
+        background: var(--uiFillDefault);
       }
 
       .optionHead {

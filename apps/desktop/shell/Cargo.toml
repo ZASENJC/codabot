@@ -59,6 +59,9 @@ coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+drag = "2.1.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }

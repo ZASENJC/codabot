@@ -71,7 +71,7 @@
         </span>
       </div>
       <span ref="suffixRef" class="selectSuffix" aria-hidden="true">
-        <icon-loader-2 v-if="loading" class="selectSpinner" :size="14" />
+        <spinnerIcon v-if="loading" class="selectSpinner" :size="16" />
         <icon-chevron-down v-else class="selectCaret" :class="{ isOpen: isOpen }" :size="14" />
       </span>
     </div>
@@ -135,7 +135,8 @@ let selectIdSeq = 0;
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, toRef, watch, type CSSProperties } from "vue";
-import { IconChevronDown, IconLoader2 } from "@tabler/icons-vue";
+import { IconChevronDown } from "@tabler/icons-vue";
+import spinnerIcon from "./spinnerIcon.vue";
 import {
   acquireOverlayZIndex,
   computeFloatingPosition,
@@ -704,15 +705,6 @@ defineExpose({
 </script>
 
 <style scoped lang="scss">
-@keyframes selectSpin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .selectBox {
   display: inline-flex;
   width: 100%;
@@ -720,6 +712,7 @@ defineExpose({
   max-width: 100%;
 }
 
+// 设计规范 §11.4（D64）：选择器触发器与单行输入框同规格，聚焦 / 展开只换底板，无阴影。
 .selectTrigger {
   display: inline-flex;
   align-items: center;
@@ -727,34 +720,32 @@ defineExpose({
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 32px;
-  padding: 0 var(--uiSpace12);
+  min-height: var(--uiControlMd);
+  padding: 0 var(--uiSpace10) 0 14px;
   border: none;
   border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
+  font-size: var(--uiFontControl);
+  line-height: var(--uiLineControl);
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
   touch-action: manipulation;
-  transition:
-    background-color var(--uiDurationFast) var(--uiEaseStandard),
-    box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.sizeSmall {
-    min-height: 28px;
-    padding: 0 var(--uiSpace8);
+    min-height: var(--uiControlDense);
+    padding: 0 var(--uiSpace8) 0 var(--uiSpace10);
     border-radius: var(--uiRadiusSm);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 
   &.sizeLarge {
-    min-height: 40px;
-    padding: 0 var(--uiSpace12);
+    min-height: var(--uiControlLg);
+    padding: 0 var(--uiSpace12) 0 14px;
     border-radius: var(--uiRadiusControl);
     font-size: var(--uiFontBody);
     line-height: var(--uiLineBody);
@@ -768,7 +759,6 @@ defineExpose({
   &.isFocused:not(.isDisabled),
   &:focus-within:not(.isDisabled) {
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.isDisabled {
@@ -888,9 +878,6 @@ defineExpose({
   }
 }
 
-.selectSpinner {
-  animation: selectSpin 0.9s linear infinite;
-}
 
 .selectPopper {
   position: fixed;
@@ -904,7 +891,7 @@ defineExpose({
   border: none;
   border-radius: var(--uiRadiusLg);
   background: var(--uiGlassMenu);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+  box-shadow: var(--uiShadowFloat);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -926,37 +913,39 @@ defineExpose({
   user-select: none;
 }
 
+// §9.2：从触发点 scale(0.96 → 1) + 淡入（Gentle），退出只淡出（效果弹簧）。
 .selectPopperFade-enter-active {
   transition:
-    opacity var(--uiDurationBase) var(--uiEaseEnter),
-    transform var(--uiDurationBase) var(--uiEaseEnter);
+    opacity var(--uiDurationEffects) var(--uiEaseEffects),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .selectPopperFade-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationEffects) var(--uiEaseEffects);
 }
 
 .selectPopperFade-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .selectPopperFade-leave-to {
   opacity: 0;
 }
 
-:global([data-density="dense"]) .selectTrigger:not(.sizeLarge) {
-  min-height: 28px;
+[data-density="dense"] .selectTrigger:not(.sizeLarge):not(.sizeSmall) {
+  min-height: var(--uiControlSm);
+  padding: 0 var(--uiSpace8) 0 var(--uiSpace10);
   border-radius: var(--uiRadiusSm);
-  font-size: var(--uiFontLabel);
-  line-height: var(--uiLineLabel);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 }
 
 @media (max-width: 640px), (pointer: coarse) {
   .selectTrigger,
   .selectTrigger.sizeSmall,
   .selectTrigger.sizeLarge {
-    min-height: 40px;
+    min-height: var(--uiControlLg);
     border-radius: var(--uiRadiusControl);
   }
 
@@ -982,10 +971,6 @@ defineExpose({
 
   .selectPopperFade-enter-from {
     transform: none;
-  }
-
-  .selectSpinner {
-    animation: none;
   }
 }
 </style>

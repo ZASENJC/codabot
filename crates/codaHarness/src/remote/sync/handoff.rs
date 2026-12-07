@@ -1,0 +1,208 @@
+//! 推回与同步屏障（设计 §6.2）：本机待推回改动经远端暂存区就位；`handoff` 依次拉齐远端、检测冲突、推回、核对两端摘要。
+
+use super::super::syncApi::*;
+use super::super::{RemoteError, RemoteHub};
+use super::cycle::{CycleOptions, runCycle, toolsFor};
+use super::db::FileRow;
+use super::localScan::{hashEntry, statLocal};
+use super::model::{EntryKind, nowMs};
+use super::pack::Progress;
+use super::push::{PushEnv, PushItem, pushItems};
+use super::remoteScan::{hashPaths, statPaths};
+use super::runtime::{Runtime, TransferInfo};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const handoffDefault: Duration = Duration::from_secs(180);
+
+pub(crate) fn syncPaused() -> RemoteError {
+    RemoteError::conflict("SYNC_PAUSED", "同步已暂停（熔断或分支切换），请先在同步面板处理后再交接")
+}
+
+pub(crate) fn syncBusy() -> RemoteError {
+    RemoteError::conflict("SYNC_BUSY", "另一次同步交接正在进行")
+}
+
+/// 推回结果：已推数量与摘要核对是否一致。
+pub(crate) struct PushReport {
+    pub pushed: u32,
+    pub verified: bool,
+}
+
+/// 推回本机全部待推回改动（跳过有冲突的路径）。调用方须持有 `rt.op`。
+pub(crate) async fn pushPending(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, reason: SyncTrashReason) -> Result<PushReport, RemoteError> {
+    let b = rt.binding();
+    let rows: Vec<FileRow> = rt.db.pushes()?.into_iter().filter(|r| !r.hasConflict()).collect();
+    if rows.is_empty() {
+        return Ok(PushReport { pushed: 0, verified: true });
+    }
+    let rows = guardRemoteUnchanged(hub, rt, &b.hostId, &b.remotePath, rows).await?;
+    let root = rt.root();
+    let (mut files, mut deletes, mut done) = (Vec::new(), Vec::new(), Vec::new());
+    for row in &rows {
+        match (row.pushState.as_str(), statLocal(&root, &row.relPath).ok().flatten()) {
+            ("deleted", _) | (_, None) => deletes.push(row.relPath.clone()),
+            (_, Some(entry)) => {
+                let exec = if cfg!(unix) { entry.exec() } else { row.mode & 0o111 != 0 };
+                files.push(PushItem { rel: row.relPath.clone(), entry, exec });
+            }
+        }
+        done.push(row.clone());
+    }
+    let tools = toolsFor(hub, &b.hostId).await?;
+    let progress = Arc::new(Progress::default());
+    let bytes: u64 = files.iter().map(|f| f.entry.size).sum();
+    rt.st.lock().transfer = Some(TransferInfo { direction: SyncDirection::Push, files: files.len() as u32, bytes, progress: progress.clone(), started: Instant::now() });
+    rt.emit();
+    let env = PushEnv { hub, hostId: &b.hostId, root: &b.remotePath, localRoot: root.clone(), bindingId: &rt.id, tools, progress: &progress, reason };
+    let result = pushItems(&env, files.clone(), deletes.clone()).await;
+    rt.st.lock().transfer = None;
+    result?;
+    let verified = settlePushed(hub, rt, &b.hostId, &b.remotePath, &done, &files, &deletes).await?;
+    Ok(PushReport { pushed: done.len() as u32, verified })
+}
+
+/// 推回前确认远端自上次同步后没有再变（变了则转为冲突，不覆盖）。
+async fn guardRemoteUnchanged(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, rows: Vec<FileRow>) -> Result<Vec<FileRow>, RemoteError> {
+    let paths: Vec<String> = rows.iter().map(|r| r.relPath.clone()).collect();
+    let (now, _, _) = statPaths(hub, hostId, root, &paths).await?;
+    let mut keep = Vec::new();
+    let mut conflicted = Vec::new();
+    for mut row in rows {
+        let current = now.get(&row.relPath);
+        let same = match (current, row.remoteMtime) {
+            (None, None) => true,
+            (Some(e), Some(m)) => e.mtimeMs == m && Some(e.size as i64) == row.remoteSize,
+            _ => row.pushState == "deleted" && current.is_none(),
+        };
+        if same {
+            keep.push(row);
+        } else {
+            row.conflictState = "bothModified".to_owned();
+            row.conflictAt = Some(nowMs());
+            row.conflictRemoteSize = current.map(|e| e.size as i64);
+            conflicted.push(row);
+        }
+    }
+    // 远端的新版本再走一轮对账：两端文本改动不重叠时在那里自动合并
+    rt.markDirtyRemote(conflicted.iter().map(|r| r.relPath.clone()));
+    rt.db.putMany(&conflicted)?;
+    Ok(keep)
+}
+
+/// 推回后：取远端新状态与摘要，核对一致并更新基准。
+async fn settlePushed(hub: &RemoteHub, rt: &Arc<Runtime>, hostId: &str, root: &str, rows: &[FileRow], files: &[PushItem], deletes: &[String]) -> Result<bool, RemoteError> {
+    let localRoot = rt.root();
+    let paths: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+    let (remote, _, _) = statPaths(hub, hostId, root, &paths).await?;
+    let regular: Vec<String> = files.iter().filter(|f| f.entry.kind == EntryKind::File).map(|f| f.rel.clone()).collect();
+    let hashes = hashPaths(hub, hostId, root, &regular).await?;
+    let (mut verified, mut update, mut remove): (bool, Vec<FileRow>, Vec<String>) = (true, Vec::new(), deletes.to_vec());
+    let byRel: HashMap<&str, &FileRow> = rows.iter().map(|r| (r.relPath.as_str(), r)).collect();
+    for f in files {
+        let local = hashEntry(&localRoot, &f.rel, &f.entry);
+        let ok = match f.entry.kind {
+            EntryKind::File => local.is_some() && hashes.get(&f.rel) == local.as_ref(),
+            _ => remote.get(&f.rel).is_some_and(|r| r.linkTarget == f.entry.linkTarget),
+        };
+        verified &= ok;
+        let (Some(row), Some(r)) = (byRel.get(f.rel.as_str()), remote.get(&f.rel)) else { continue };
+        if ok {
+            if let Some(sha) = &local {
+                super::base::BaseStore::new(&rt.dir).capture(&localRoot.join(&f.rel), sha);
+            }
+            let mut n = (*row).clone();
+            (n.baseSha, n.size, n.pushState, n.pushAt, n.origin) = (local, f.entry.size as i64, "none".to_owned(), None, "both".to_owned());
+            (n.localMtime, n.localSize, n.remoteMtime, n.remoteSize) = (Some(f.entry.mtimeMs), Some(f.entry.size as i64), Some(r.mtimeMs), Some(r.size as i64));
+            update.push(n);
+        }
+    }
+    let gone = if deletes.is_empty() { Vec::new() } else { statPaths(hub, hostId, root, deletes).await?.1 };
+    verified &= gone.len() == deletes.len();
+    remove.retain(|d| gone.contains(d));
+    rt.db.putMany(&update)?;
+    rt.db.removeMany(&remove)?;
+    Ok(verified)
+}
+
+/// 同步屏障（`to: remote` 默认）：暂停新事件 → 拉齐远端 → 检测冲突（不覆盖）→ 推回 → 核对两端摘要 → 恢复。
+pub(crate) async fn handoff(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, request: SyncHandoffRequest) -> Result<SyncHandoffResult, RemoteError> {
+    let started = Instant::now();
+    let timeout = request.timeoutMs.map_or(handoffDefault, Duration::from_millis);
+    if rt.isPaused() {
+        return Err(syncPaused());
+    }
+    {
+        let mut st = rt.st.lock();
+        if st.handoffBusy {
+            return Err(syncBusy());
+        }
+        st.handoffBusy = true;
+    }
+    let outcome = tokio::time::timeout(timeout, barrier(hub, rt, request.to.unwrap_or(SyncSide::Remote))).await;
+    rt.st.lock().handoffBusy = false;
+    rt.wake.notify_one();
+    let mut result = match outcome {
+        Ok(r) => r?,
+        Err(_) => return Err(RemoteError::new(504, None, "同步交接超时")),
+    };
+    result.durationMs = started.elapsed().as_millis() as u64;
+    Ok(result)
+}
+
+async fn barrier(hub: &Arc<RemoteHub>, rt: &Arc<Runtime>, to: SyncSide) -> Result<SyncHandoffResult, RemoteError> {
+    if super::live::isLive(rt) {
+        return super::writer::liveBarrier(hub, rt, to).await;
+    }
+    let _op = rt.op.lock().await;
+    // 显式同步屏障同样放行因本机回合读过而延迟的落盘，否则「先拉齐再构建」永远核对不一致（设计 §6.5 第 6 项）
+    let _bypass = rt.deferral.bypass();
+    rt.requestFull();
+    let report = runCycle(hub, rt, CycleOptions { forceHeads: true, ignoreBurst: false }).await?;
+    if report.paused || rt.isPaused() {
+        return Err(syncPaused());
+    }
+    let conflicts = listConflicts(rt);
+    let mut pushed = 0;
+    let mut verified = report.retry == 0;
+    if to == SyncSide::Remote && conflicts.is_empty() {
+        let p = pushPending(hub, rt, SyncTrashReason::Overwrite).await?;
+        (pushed, verified) = (p.pushed, verified && p.verified);
+    }
+    verified &= conflicts.is_empty() && verifyPulled(hub, rt, &report.touched).await?;
+    Ok(SyncHandoffResult { pushed, pulled: report.pulled + report.deleted, verified, conflicts, durationMs: 0, writer: rt.binding.lock().writer })
+}
+
+/// 核对本轮拉取的文件两端摘要一致。
+pub(crate) async fn verifyPulled(hub: &RemoteHub, rt: &Arc<Runtime>, touched: &[String]) -> Result<bool, RemoteError> {
+    if touched.is_empty() {
+        return Ok(true);
+    }
+    let b = rt.binding();
+    let root = rt.root();
+    let remote = hashPaths(hub, &b.hostId, &b.remotePath, touched).await?;
+    let mut ok = true;
+    for rel in touched {
+        let Some(entry) = statLocal(&root, rel).ok().flatten() else { continue };
+        if entry.kind == EntryKind::File {
+            ok &= hashEntry(&root, rel, &entry).as_ref() == remote.get(rel);
+        }
+    }
+    Ok(ok)
+}
+
+pub(crate) fn listConflicts(rt: &Runtime) -> Vec<SyncConflict> {
+    rt.db
+        .conflicts()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| SyncConflict {
+            relPath: r.relPath,
+            reason: super::cycle::conflictOf(&r.conflictState),
+            at: r.conflictAt.unwrap_or(0),
+            localSize: r.conflictLocalSize.map(|n| n as u64),
+            remoteSize: r.conflictRemoteSize.map(|n| n as u64),
+        })
+        .collect()
+}

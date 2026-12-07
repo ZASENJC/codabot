@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness' }">
+  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness', botSurface: scope.kind === 'bot' }">
     <messageList
       ref="list"
       :messages="messages"
@@ -27,7 +27,7 @@
     <div ref="dock" class="composerDock" :class="{ covering: scope.kind === 'bot' }">
       <botProgress v-if="scope.kind === 'bot'" :messages="messages" :retryAttempt="retryAttempt" :running="busy || remoteRunning" :compacting="compacting" />
       <div v-else-if="compacting" class="compactionStatus" role="status">
-        <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+        <spinnerIcon class="spinIcon" :size="14" />
         <span>正在压缩上下文…</span>
       </div>
       <messageInput
@@ -40,7 +40,7 @@
         v-model:voiceActive="voiceActive"
         v-model:restoringAttachment="restoringAttachment"
         :active="active"
-        :disabled="disabled || modelSaving"
+        :disabled="disabled"
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
@@ -63,12 +63,12 @@
 </template>
 
 <script setup lang="ts">
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId } from "@/lib/projectLease";
 import axios from "axios";
-import { IconLoader2 } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -92,7 +92,7 @@ import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: [] }>();
+const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean] }>();
 const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
@@ -111,6 +111,7 @@ const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
 const busy = ref(false);
+watch(() => busy.value || remoteRunning.value, active => emit("busy", active), { immediate: true });
 const compacting = ref(false);
 const retryAttempt = ref(props.initialSession?.modelRetry);
 function reconcileSend(id: string, optimistic: AgentMessage) {
@@ -324,6 +325,12 @@ defineExpose({
   refresh,
   talkTo,
   sendPrompt,
+  // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
+  hasDraft: () => {
+    const draft = input.value?.getDraft();
+    return Boolean(draft && (draft.prompt.trim() || draft.attachments.length || draft.mentionedIds.length));
+  },
+  focusInput: () => input.value?.focus(),
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>
@@ -558,8 +565,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (!source && !resend) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
-    // bot 家目录不是工程，不登记到最近项目。
-    if (scope.kind === "project") {
+    // bot 家目录与独立 Harness 代码目录不强绑 Work 的 .coda.json 清单，也不登记到 Work 最近项目列表。
+    if (scope.kind === "project" && scope.surface !== "harness") {
       const prepared = await prepareCloudProject(directory);
       workspaceStore.updateManifest(directory, prepared.manifest);
     }
@@ -922,6 +929,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+
+  // Coda 输入条在回复中亮起光云（§9.4），光要从输入条底边向下透出约 26px：纵向不裁切，横向仍裁切。
+  &.botSurface {
+    overflow: clip visible;
+  }
 
   .composerDock {
     display: flex;

@@ -26,12 +26,23 @@ export type ScienceToastInput = string | {
   onClick?: () => void;
 };
 
+export type ScienceArchiveToastOptions = {
+  archivingLabel?: string;
+  archivedLabel?: string;
+  undoLabel?: string;
+  undoneLabel?: string;
+  countdownMs?: number;
+  onUndo: () => void | Promise<void>;
+  onComplete?: () => void;
+};
+
 export type ScienceShowToast = (options: ScienceToastInput) => { close(): void };
 export type ScienceToast = ScienceShowToast & {
   success: ScienceShowToast;
   error: ScienceShowToast;
   warning: ScienceShowToast;
   info: ScienceShowToast;
+  archive: (options: ScienceArchiveToastOptions) => { close(): void };
 };
 
 export type ScienceConfirmOptions = {
@@ -74,6 +85,11 @@ export type ScienceHostComponents = {
   selectGroup: Component;
   selectOption: Component;
   textInput: Component;
+  // 设计规范 §9.4：输入浮岛下的光云与思考光点。
+  glowField: Component;
+  thinkingOrb: Component;
+  // 设计规范 §11.4：8 辐条加载转圈。
+  spinnerIcon: Component;
   scienceMark?: Component;
 };
 
@@ -89,6 +105,8 @@ export type ScienceHost = {
   isStandaloneApp?: boolean;
   harnessAvailable?: Readonly<Ref<boolean>>;
   narrowScreen?: Readonly<Ref<boolean>>;
+  appMode?: Readonly<Ref<string>>;
+  useMenuCommand?: (command: "settings" | "new", handler: () => void) => void;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
   clientId?: () => string;

@@ -28,10 +28,16 @@ mod relay;
 mod shell;
 mod update;
 pub(crate) mod usage;
+#[cfg(feature = "harness")]
+mod harnessGit;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
 pub(crate) mod workbench;
 #[cfg(feature = "work")]
 mod workspaceCollab;
+#[cfg(feature = "harness")]
+mod harnessAcp;
+#[cfg(feature = "harness")]
+mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
 mod settings;
@@ -220,6 +226,15 @@ pub struct Control {
     workbench: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "harness")]
     harness: Arc<workbench::ModuleBundleManager>,
+    /// 远程 VPS 中枢：首次使用时创建（钥匙串 profile 由启动期注入），应用退出时由 `shutdownHarness` 关闭。
+    #[cfg(feature = "harness")]
+    harnessRemote: std::sync::OnceLock<Arc<coda_harness::remote::RemoteHub>>,
+    /// 外部 ACP 内核中枢（首期官方 `agy acp`）：首次使用时创建，应用退出时由 `shutdownHarness` 关闭。
+    #[cfg(feature = "harness")]
+    harnessAcp: std::sync::OnceLock<Arc<coda_harness::acp::AcpHub>>,
+    /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
+    #[cfg(feature = "harness")]
+    harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
@@ -295,6 +310,10 @@ impl Control {
             workbench: Default::default(),
             #[cfg(feature = "harness")]
             harness: Default::default(),
+            #[cfg(feature = "harness")]
+            harnessRemote: std::sync::OnceLock::new(),
+            #[cfg(feature = "harness")]
+            harnessAcp: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             science: Default::default(),
             #[cfg(feature = "science")]
@@ -313,6 +332,8 @@ impl Control {
             nativeBot,
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
+            #[cfg(feature = "harness")]
+            harnessToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
@@ -328,8 +349,75 @@ impl Control {
         self.a2aServer.shutdown();
     }
 
+    /// 优雅关闭远程 VPS 终端/连接与外部 ACP 子进程；未启用 Harness 或中枢尚未创建时无事可做。
+    pub async fn shutdownHarness(&self) {
+        #[cfg(feature = "harness")]
+        if let Some(hub) = self.harnessRemote.get() {
+            hub.shutdown().await;
+        }
+        #[cfg(feature = "harness")]
+        if let Some(hub) = self.harnessAcp.get() {
+            hub.shutdown().await;
+        }
+        #[cfg(feature = "harness")]
+        if let Some(toolkit) = self.harnessToolkit.get() {
+            toolkit.shutdown();
+        }
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn acpHub(&self) -> Arc<coda_harness::acp::AcpHub> {
+        self.harnessAcp
+            .get_or_init(|| {
+                let hub = coda_harness::acp::AcpHub::new(
+                    self.data.join("harness"),
+                    env!("CARGO_PKG_VERSION"),
+                );
+                // 远程工具包经 `mcpServers` 注入 agy 会话（`A-D11`）。
+                hub.setMcpInjector(self.harnessToolkit());
+                hub
+            })
+            .clone()
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
+        self.harnessToolkit
+            .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .clone()
+    }
+
+    /// 信任门取中枢：已创建则直接用；未创建时仅当模块启用且磁盘上有同步绑定才创建（让持久化的待审项恢复），否则为 `None`。
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
+        if let Some(hub) = self.harnessRemote.get() {
+            return Some(hub.clone());
+        }
+        let hasBindings = self.data.join("harness/syncBindings/index.json").is_file();
+        (hasBindings && workbench::isHarnessEnabled(&self.data)).then(|| self.harnessHub())
+    }
+
+    #[cfg(feature = "harness")]
+    pub(crate) fn harnessHub(&self) -> Arc<coda_harness::remote::RemoteHub> {
+        self.harnessRemote
+            .get_or_init(|| {
+                let hub = coda_harness::remote::RemoteHub::new(
+                    self.data.join("harness"),
+                    Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
+                );
+                hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
+                hub
+            })
+            .clone()
+    }
+
     /// 注入桌面作为客户端连接另一台电脑的原生运行时。
     pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
+        #[cfg(feature = "harness")]
+        {
+            let toolkit = self.harnessToolkit();
+            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+        }
         let _ = self.remoteClient.set(client);
     }
 
@@ -443,6 +531,9 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
+        // `/mcp` 认远程工具包授权令牌（设计 harnessRemoteToolkitDesign §5.3）。
+        #[cfg(feature = "harness")]
+        access.setGrantAuthority(self.harnessToolkit());
         let _ = self.pageControl.set(pageControl);
         let _ = self.mcpAccess.set(access);
     }
@@ -539,6 +630,9 @@ enum Route {
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
+    /// Coda Harness Git 状态、Diff 与分支切换路由（4 条）。
+    #[cfg(feature = "harness")]
+    HarnessGit(harnessGit::Op),
     /// Coda for Work 协作空间原生路由（52 条）。
     #[cfg(feature = "work")]
     WorkspaceCollab(workspaceCollab::Op),
@@ -573,6 +667,12 @@ enum Route {
     Browser(browser::Op),
     /// N4-H1 / N2-E：插件、节点与扩展管理路由（桌面缺省启用）。
     Plugins(plugins::Op),
+    /// H1a-1：Harness 远程 VPS 主机、终端与事件流（仅 `harness` feature，仅本机桌面主人）。
+    #[cfg(feature = "harness")]
+    HarnessRemote(harnessRemote::Op),
+    /// A1：Harness 外部 ACP 内核路由（首期官方 `agy acp`，仅 `harness` feature，仅本机桌面主人）。
+    #[cfg(feature = "harness")]
+    HarnessAcp(harnessAcp::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
     /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
@@ -646,6 +746,10 @@ impl Route {
                     if let Some(op) = workbench::Op::lookup(method, other) {
                         return Some(Self::Workbench(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessGit::Op::lookup(method, other) {
+                        return Some(Self::HarnessGit(op));
+                    }
                     #[cfg(feature = "work")]
                     if let Some(op) = workspaceCollab::Op::lookup(method, other) {
                         return Some(Self::WorkspaceCollab(op));
@@ -685,6 +789,14 @@ impl Route {
                     if let Some(op) = browser::Op::lookup(method, other) {
                         return Some(Self::Browser(op));
                     }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessRemote::Op::lookup(method, other) {
+                        return Some(Self::HarnessRemote(op));
+                    }
+                    #[cfg(feature = "harness")]
+                    if let Some(op) = harnessAcp::Op::lookup(method, other) {
+                        return Some(Self::HarnessAcp(op));
+                    }
                     if let Some(op) = plugins::Op::lookup(method, other) {
                         return Some(Self::Plugins(op));
                     }
@@ -712,6 +824,10 @@ impl Route {
         if matches!(self, Self::Workbench(_)) {
             return false;
         }
+        #[cfg(feature = "harness")]
+        if matches!(self, Self::HarnessGit(_)) {
+            return false;
+        }
         #[cfg(feature = "science")]
         if matches!(self, Self::Science(_)) {
             return false;
@@ -722,6 +838,11 @@ impl Route {
         }
         #[cfg(feature = "bot")]
         if matches!(self, Self::Bot(_)) {
+            return false;
+        }
+        // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
+        #[cfg(feature = "harness")]
+        if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_)) {
             return false;
         }
         !matches!(
@@ -751,6 +872,8 @@ impl Route {
             Self::Update(_) => true,
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
+            #[cfg(feature = "harness")]
+            Self::HarnessGit(op) => op.noStore(),
             #[cfg(feature = "work")]
             Self::WorkspaceCollab(op) => op.noStore(),
             #[cfg(feature = "science")]
@@ -771,6 +894,10 @@ impl Route {
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
+            #[cfg(feature = "harness")]
+            Self::HarnessRemote(op) => op.noStore(),
+            #[cfg(feature = "harness")]
+            Self::HarnessAcp(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
@@ -921,6 +1048,11 @@ impl ControlRoutes {
                 .workbenchRoute(op, &parts, &caller)
                 .await
                 .map(renderOut),
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(op) => self
+                .harnessGitRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             #[cfg(feature = "work")]
             Route::WorkspaceCollab(op) => self
                 .workspaceCollabRoute(op, &parts, body, &caller)
@@ -955,6 +1087,16 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Plugins(op) => self
                 .pluginsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(op) => self
+                .harnessRemoteRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "harness")]
+            Route::HarnessAcp(op) => self
+                .harnessAcpRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             Route::Agent(op) => self
@@ -1104,6 +1246,23 @@ impl ControlRoutes {
         workbench::handle(op, &self.control, caller, parts).await
     }
 
+    #[cfg(feature = "harness")]
+    async fn harnessGitRoute(
+        &self,
+        op: harnessGit::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        harnessGit::handle(op, &self.control, caller, parts, body).await
+    }
+
     #[cfg(feature = "work")]
     async fn workspaceCollabRoute(
         &self,
@@ -1237,6 +1396,40 @@ impl ControlRoutes {
         plugins::handle(op, &self.control, caller, parts, body).await
     }
 
+    #[cfg(feature = "harness")]
+    async fn harnessRemoteRoute(
+        &self,
+        op: harnessRemote::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        harnessRemote::handle(op, &self.control, caller, parts, body).await
+    }
+
+    #[cfg(feature = "harness")]
+    async fn harnessAcpRoute(
+        &self,
+        op: harnessAcp::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        harnessAcp::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn agentRoute(
         &self,
         op: agent::Op,
@@ -1335,6 +1528,8 @@ impl ControlRoutes {
             Route::Ffmpeg(_) => Err(unavailable()),
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(_) => Err(unavailable()),
+            #[cfg(feature = "harness")]
+            Route::HarnessGit(_) => Err(unavailable()),
             #[cfg(feature = "science")]
             Route::Science(_) => Err(unavailable()),
             #[cfg(feature = "bot")]
@@ -1350,6 +1545,8 @@ impl ControlRoutes {
             | Route::Plugins(_)
             | Route::Agent(_)
             | Route::Connection(_) => Err(unavailable()),
+            #[cfg(feature = "harness")]
+            Route::HarnessRemote(_) | Route::HarnessAcp(_) => Err(unavailable()),
         }
     }
 }

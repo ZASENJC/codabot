@@ -43,7 +43,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
   position: relative;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-shadow: none;
   transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
   // 卡片是可拿起的实体：悬停上浮时在下方补上等高的感应区，指针停在底边也不会来回抖动。
@@ -74,7 +74,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
     &:active:not(:disabled) { transform: scale(0.97); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
@@ -126,7 +126,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    box-shadow: var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
     color: var(--uiTextSecondary);
@@ -142,7 +142,7 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     &:hover:not(:disabled) { background: var(--uiBgElevated); color: var(--uiTextPrimary); }
     &.danger { color: var(--uiDangerIcon); }
     &.danger:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerText); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 

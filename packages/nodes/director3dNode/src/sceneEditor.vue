@@ -41,7 +41,7 @@
             <span>{{ focalLength.toFixed(0) }} mm</span>
           </div>
           <div v-if="!ready" class="stageLoading">
-            <icon-loader-2 class="loadingIcon" :size="24" />
+            <nodeSpinner class="loadingIcon" :size="24" />
             <span>正在载入场景</span>
           </div>
         </div>
@@ -161,9 +161,10 @@
 </template>
 
 <script setup lang="ts">
+import { nodeSpinner } from "@coda/nodes-scaffold/runtime";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElButton, ElDialog, ElMessage, ElSlider, ElSelect, ElOption, ElPopover, ElSwitch, ElColorPicker, ElInputNumber } from "element-plus";
-import { IconCube3dSphere, IconCamera, IconLoader2, IconPlayerPause, IconPlayerPlay, IconPlus, IconTrash, IconMovie, IconPhotoPlus, IconSun, IconSettings, IconUserPlus } from "@tabler/icons-vue";
+import { IconCube3dSphere, IconCamera, IconPlayerPause, IconPlayerPlay, IconPlus, IconTrash, IconMovie, IconPhotoPlus, IconSun, IconSettings, IconUserPlus } from "@tabler/icons-vue";
 import directorPanel from "./directorPanel.vue";
 import directorTour from "./directorTour.vue";
 import lightDirection from "./lightDirection.vue";
@@ -660,7 +661,7 @@ onBeforeUnmount(() => {
         right: 16px;
         display: flex;
         justify-content: space-between;
-        color: var(--uiTextOnBrand);
+        color: var(--uiBgFixedWhite);
         font-size: var(--uiFontCaption);
         text-shadow: 0 1px 4px var(--uiScrimStrong);
         pointer-events: none;
@@ -749,10 +750,10 @@ onBeforeUnmount(() => {
         height: 64px;
         border: 0;
         border-radius: var(--uiRadiusSm);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
         overflow: hidden;
         &.selected {
-          box-shadow: inset 0 0 0 2px var(--uiBrand), var(--uiShadowNode);
+          box-shadow: inset 0 0 0 2px var(--uiBrand);
         }
         .referenceImage {
           display: flex;
@@ -768,7 +769,7 @@ onBeforeUnmount(() => {
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
           &:focus-visible {
             outline: none;
-            background: var(--uiBrandTintStrong);
+            background: var(--uiFocusPlate);
           }
           img {
             width: 100%;
@@ -779,7 +780,7 @@ onBeforeUnmount(() => {
             position: absolute;
             bottom: 5px;
             left: 7px;
-            color: var(--uiTextOnBrand);
+            color: var(--uiBgFixedWhite);
             background: var(--uiScrimStrong);
             padding: 1px 5px;
             border-radius: var(--uiRadiusFull);

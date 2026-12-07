@@ -279,7 +279,7 @@
           </div>
 
           <p v-if="busy" class="deployWaitHint" role="status">
-            <icon-loader-2 class="spinIcon" :size="14" aria-hidden="true" />
+            <component :is="spinnerIcon" class="spinIcon" :size="14" />
             <span>正在自动创建云数据库、上传服务并等待全球节点生效（首次约需 10–25 秒，请勿关闭窗口）…</span>
           </p>
 
@@ -514,7 +514,6 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconLink,
-  IconLoader2,
   IconRocket,
   IconShieldLock,
   IconSparkles,
@@ -554,7 +553,7 @@ const {
   workspace,
   toast,
   startCfDeployGuide,
-  components: { actionButton, workspacePicker },
+  components: { spinnerIcon, actionButton, workspacePicker },
 } = useHost();
 
 const tabs: { id: SetupTab; label: string; icon: Component }[] = [
@@ -929,7 +928,7 @@ async function submitImport() {
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBrandTint);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent);
+  box-shadow: none;
 
   .aiGuideInfo {
     display: flex;
@@ -1000,12 +999,12 @@ async function submitImport() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1107,7 +1106,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1134,7 +1133,7 @@ async function submitImport() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
   }
@@ -1170,12 +1169,12 @@ async function submitImport() {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1237,7 +1236,7 @@ async function submitImport() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   &:disabled {
@@ -1267,7 +1266,7 @@ async function submitImport() {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFocusPlate);
   }
 }
 
@@ -1366,7 +1365,7 @@ async function submitImport() {
   input[type="checkbox"] {
     width: 16px;
     height: 16px;
-    accent-color: var(--uiBrand);
+    accent-color: var(--uiAccent);
   }
 
   &.disabled {

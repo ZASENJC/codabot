@@ -16,6 +16,8 @@
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`）、固定一级入口顺序与包/设置键元数据 |
+| `@coda/contracts/harnessAcp` | [src/harnessAcp.ts](./src/harnessAcp.ts) | Coda Harness 外部 ACP 内核（`/api/harness/acp/*`）前后端共用契约 |
+| `@coda/contracts/harnessRemote` | [src/harnessRemote.ts](./src/harnessRemote.ts) | Coda Harness 远程 VPS（`/api/harness/remote/*`）前后端共用契约，含远程工具包外部授权卡（`toolkit.approval` / `toolkit.approvalResolved` 事件、`/toolkit/approvals`）与对外 MCP 授权（`/toolkit/grants`） |
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |
@@ -32,9 +34,9 @@
 ## 职责与边界
 
 - C1–C4 跨语言契约入口：`./hostApi`（C1，面向自定义 v2 工具插件）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）、`./canvas`（画布上下文与操作 Schema）。修改契约后须按[白皮书第 3.4 节](../../docs/developerWhitepaper.md#34-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
-- C3 v2 的 `./kernelEvent` 提供嚴格 schema、`prepareKernelWriteText` 與 `prepareKernelToolResult`；後兩者只供新正文的可信生產端，不可用於讀取或遷移。`./sessionFile` 嚴格驗證 v2，舊檔先辨識版本。見[詳細邊界](../agentKernel/readme.md)。
-- 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
-- [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
+- C3 v2 的 `./kernelEvent` 提供严格 schema、`prepareKernelWriteText` 与 `prepareKernelToolResult`；后两者只供新正文的可信生产端，不可用于读取或迁移。`./sessionFile` 严格验证 v2，旧文件先识别版本。详见[写入边界](../agentKernel/readme.md)。
+- 运行时只依赖 `@coda/identity` 与 Zod，不依赖 `@coda/tools-scaffold` 或任何插件实现包；四个插件脚手架和 [`@coda/server-kit`](../serverKit) 反向依赖本包。
+- [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/host`](../host)、[`@coda/agent-kernel`](../agentKernel)、Work / Harness / Science 模块包（[`@coda/workbench`](../workbench)、[`@coda/harness`](../harness)、[`@coda/science`](../science)）、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
 - 工程清单入口只定义结构、解析和路径规则；清单文件的读写由宿主负责。清单中的站点和用户标识只用于提示，不是授权依据。
 - 本包不提供 Agent 运行时或桌面宿主的具体实现；宿主按契约装配相应能力。
 
@@ -45,7 +47,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（共计 329 条前端登记路由）。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（2026-12-07 共 417 条前端登记路由）。 |
 
 ## 相关规范
 

@@ -300,7 +300,7 @@ onMounted(() => {
       height: 36px;
       border-radius: var(--uiRadiusSm);
       background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
+      box-shadow: none;
     }
 
     .moduleInfo {

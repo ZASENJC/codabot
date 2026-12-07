@@ -1,0 +1,732 @@
+<template>
+  <div
+    ref="rootRef"
+    class="remoteTerminal"
+    :class="{ dropActive: session.dropTargetId.value === terminal.terminalId, harnessControl: control?.kind === 'harness' && !control.borrowed, harnessBorrow: control?.kind === 'harness' && control.borrowed }"
+    :data-terminal-id="terminal.terminalId">
+    <div v-if="control?.kind === 'harness'" class="controlBar" role="status">
+      <span class="controlText">
+        <template v-if="control.borrowed">Harness 正在发送…</template>
+        <template v-else>Harness 接管中</template>
+        <template v-if="control.goal"> · {{ control.goal }}</template>
+      </span>
+      <button type="button" class="controlButton" :disabled="gate.busy" @click="reclaimClick">收回</button>
+    </div>
+    <div v-else-if="terminal.openedBy === 'harness' && !markerDismissed" class="openedBar" role="note">
+      <span class="controlText">由 Harness 打开</span>
+      <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
+    </div>
+    <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
+    <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
+    <Teleport to="body">
+      <selectionMenu
+        v-if="selectionMenuState"
+        :x="selectionMenuState.x"
+        :y="selectionMenuState.y"
+        :text="selectionMenuState.text"
+        :title="terminal.title"
+        :hostAlias="hostAlias"
+        @close="selectionMenuState = null" />
+    </Teleport>
+    <div v-if="linkTip" class="linkTip" :style="{ left: `${linkTip.x}px`, top: `${linkTip.y}px` }" aria-hidden="true">{{ linkTip.text }}</div>
+    <fileViewer :hostId="terminal.hostId" :target="viewing" @close="closeViewer" @navigate="viewing = $event" />
+    <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
+      <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
+    </div>
+    <div v-if="hints.length || uploadList.length || openRequests.length" class="terminalStrips">
+      <div v-for="request in openRequests" :key="request.url" class="stripItem" data-open-request>
+        <span class="stripText" :title="request.url">远端程序请求打开 <span dir="ltr">{{ shortUrl(request.url) }}</span></span>
+        <button type="button" class="stripButton primary" @click="acceptOpenRequest(request.url)">打开</button>
+        <button type="button" class="stripButton" @click="dismissOpenRequest(request.url)">忽略</button>
+      </div>
+      <div v-for="hint in hints" :key="hint.port" class="stripItem">
+        <span class="stripText">检测到 localhost:{{ hint.port }} — 转发到本机并打开</span>
+        <button type="button" class="stripButton primary" :disabled="forwarding === hint.port" @click="forwardHint(hint)">转发并打开</button>
+        <button type="button" class="stripButton" @click="session.dismissPortHint(terminal.terminalId, hint.port)">忽略</button>
+      </div>
+      <div v-for="item in uploadList" :key="item.uploadId" class="stripItem" :data-status="item.status">
+        <span class="stripText">
+          {{ item.name }} ·
+          {{ item.status === "done" ? "已上传" : item.status === "failed" ? `上传失败${item.error ? `：${item.error}` : ""}` : `${item.percent}%` }}
+        </span>
+        <button v-if="item.status === 'failed'" type="button" class="stripButton" @click="session.dismissUpload(terminal.terminalId, item.uploadId)">关闭</button>
+      </div>
+    </div>
+    <div v-if="notice" class="terminalNotice" role="status">{{ notice }}</div>
+    <div v-else-if="terminal.status === 'ended'" class="terminalNotice" role="status">
+      终端已结束{{ terminal.exitCode === undefined ? "" : `（退出码 ${terminal.exitCode}）` }}
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
+import "@xterm/xterm/css/xterm.css";
+import type { HarnessRemoteTerminal } from "@coda/contracts/harnessRemote";
+import { useHost } from "../host";
+import { createControlGate } from "./controlGate";
+import fileViewer from "./files/fileViewer.vue";
+import { requestFileReveal } from "./files/fileReveal";
+import { statRemoteFiles } from "./files/filesApi";
+import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
+import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { installReplyGuards } from "./terminalGuards";
+import { classifyOrigin, createInputQueue } from "./terminalInput";
+import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
+import { dirsOf } from "./terminalTree";
+import { loopbackTarget, parseFileUri } from "./terminalUrls";
+import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
+import selectionMenu from "./sync/selectionMenu.vue";
+import { uploadBlobFiles } from "./terminalUpload";
+import { installWheelBoost } from "./terminalWheel";
+
+const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
+const session = useRemoteSession();
+const { remote } = useHost();
+
+const rootRef = ref<HTMLElement>();
+const screenRef = ref<HTMLElement>();
+const notice = ref("");
+const forwarding = ref(0);
+const markerDismissed = ref(false);
+const control = computed(() => props.terminal.control);
+const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
+const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
+const isTmux = () => props.terminal.persistence === "tmux";
+const inputBlocked = () => props.terminal.status === "ended" || props.terminal.status === "reconnecting";
+const resizeDebounceMs = 120;
+// 选中文字后的右键菜单（发到 Harness 对话 / 复制）。
+const selectionMenuState = ref<{ x: number; y: number; text: string } | null>(null);
+const hostAlias = computed(() => session.hosts.value.find(item => item.hostId === props.terminal.hostId)?.alias ?? "远端主机");
+const menuWidth = 170;
+const menuHeight = 72;
+
+// 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
+const viewing = ref<PathTarget | null>(null);
+const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
+const openKey = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
+const tipWidth = 220;
+// 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
+const tipDelayMs = 300;
+let tipTimer: ReturnType<typeof setTimeout> | undefined;
+
+let term: Terminal | undefined;
+let fit: FitAddon | undefined;
+let terminalLinks: { dispose(): void } | undefined;
+let detach: (() => void) | undefined;
+let observer: ResizeObserver | undefined;
+let themeObserver: MutationObserver | undefined;
+let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+let lastSeq = 0;
+let awaitingSnapshot = true;
+let reportedSize = { cols: props.terminal.cols, rows: props.terminal.rows };
+let pasting = false;
+// 快照写入前需先取历史：期间到达的事件排队，写完后按序处理。
+let applying = false;
+const queuedEvents: TerminalFeedEvent[] = [];
+let disposed = false;
+const input = createInputQueue(props.terminal.terminalId, message => { notice.value = message; });
+// 收回闸门挡在输入队列之前：Harness 控制期间首次击键 / 粘贴单独发给后端判定收回，其后的输入经队列照常送达。
+const gate = createControlGate({
+  isHarness: () => props.terminal.control.kind === "harness",
+  reclaim: () => session.reclaimTerminal(props.terminal.terminalId),
+  send: (origin, encoding, data) => input.push(origin, encoding, data),
+  sendAlone: (origin, encoding, data) => input.pushAlone(origin, encoding, data),
+  onReclaimError: message => { notice.value = message; },
+});
+// 备用屏里滚轮会被 xterm 转成方向键：这类输入按鼠标处理，不触发收回。
+const wheelWindowMs = 120;
+let lastWheelAt = 0;
+const wheelKeys = new Set(["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~"]);
+
+function onContextMenu(event: MouseEvent) {
+  const text = term?.getSelection() ?? "";
+  if (!text.trim()) return;
+  event.preventDefault();
+  selectionMenuState.value = {
+    x: Math.min(event.clientX, window.innerWidth - menuWidth),
+    y: Math.min(event.clientY, window.innerHeight - menuHeight),
+    text,
+  };
+}
+
+function closeSelectionMenu() {
+  selectionMenuState.value = null;
+}
+
+function reclaimClick() {
+  void gate.reclaimNow();
+  term?.focus();
+}
+
+function routeInput(data: string, encoding: "utf8" | "binary") {
+  if (inputBlocked()) return;
+  const wheeled = !pasting && Date.now() - lastWheelAt < wheelWindowMs && wheelKeys.has(data);
+  gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
+}
+
+// 复制快捷键（Ctrl+Shift+C、Ctrl+Insert、macOS 的 Cmd+C）交给浏览器复制，不进入终端输入，也就不会触发收回。
+function isCopyShortcut(event: KeyboardEvent) {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey && event.shiftKey && key === "c") return true;
+  if (event.ctrlKey && !event.shiftKey && key === "insert") return true;
+  return event.metaKey && key === "c";
+}
+
+function decode(base64: string) {
+  const text = atob(base64);
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index);
+  return bytes;
+}
+
+function readTheme() {
+  const style = getComputedStyle(screenRef.value as HTMLElement);
+  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    background: read("--uiTerminalBg", "#0d0e11"),
+    foreground: read("--uiTextPrimary", "#e7e9ee"),
+    cursor: read("--uiTextPrimary", "#e7e9ee"),
+    selectionBackground: read("--uiBrandContainer", "#1c3b63"),
+  };
+}
+
+function applyTheme() {
+  if (term && screenRef.value) term.options.theme = readTheme();
+}
+
+// 输出缺口（丢包或背压）时放弃增量，等服务端重发快照。
+function requestResync() {
+  if (awaitingSnapshot) return;
+  awaitingSnapshot = true;
+  session.resubscribe();
+}
+
+function onFeed(event: TerminalFeedEvent) {
+  if (!term) return;
+  if (applying) { queuedEvents.push(event); return; }
+  if (event.type === "term.snapshot") { void applySnapshot(event); return; }
+  applyOutput(event);
+}
+
+function applyOutput(event: Extract<TerminalFeedEvent, { type: "term.output" }>) {
+  if (!term || awaitingSnapshot) return;
+  const bytes = decode(event.data);
+  const start = event.seq - bytes.length;
+  if (event.seq <= lastSeq) return;
+  if (start > lastSeq) { requestResync(); return; }
+  term.write(start < lastSeq ? bytes.subarray(lastSeq - start) : bytes);
+  lastSeq = event.seq;
+}
+
+// tmux 终端的历史每个终端只拉取一次（缓存在会话里，重连后失效）；失败时不阻塞快照。
+async function loadHistory() {
+  if (!isTmux()) return undefined;
+  const cached = session.histories.get(props.terminal.terminalId);
+  if (cached) return cached;
+  try {
+    const result = await terminalHistory(props.terminal.terminalId);
+    const bytes = result.lines > 0 ? decode(result.data) : new Uint8Array();
+    session.histories.set(props.terminal.terminalId, bytes);
+    return bytes;
+  } catch {
+    return undefined;
+  }
+}
+
+// 顺序：重置 → 历史 → 足量换行把历史推入回滚区 → 快照重绘可见屏幕。
+async function applySnapshot(event: Extract<TerminalFeedEvent, { type: "term.snapshot" }>) {
+  applying = true;
+  try {
+    const history = await loadHistory();
+    if (!term || disposed) return;
+    term.reset();
+    term.resize(event.cols, event.rows);
+    if (history?.length) {
+      term.write(history);
+      term.write("\r\n".repeat(event.rows));
+    }
+    term.write(decode(event.data));
+    lastSeq = event.seq;
+    awaitingSnapshot = false;
+    reportedSize = { cols: event.cols, rows: event.rows };
+    scheduleResize();
+    runPendingCommand();
+  } finally {
+    applying = false;
+    for (const queued of queuedEvents.splice(0)) onFeed(queued);
+  }
+}
+
+// 用户确认过的命令（如 linger、安装 tmux）在可见终端内键入并回车，用户可在此输入 sudo 密码。
+function runPendingCommand() {
+  const command = session.pendingCommands.get(props.terminal.terminalId);
+  if (!command) return;
+  session.pendingCommands.delete(props.terminal.terminalId);
+  input.push("key", "utf8", `${command}\r`);
+}
+
+function scheduleResize() {
+  if (resizeTimer) clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => void syncSize(), resizeDebounceMs);
+}
+
+async function syncSize() {
+  resizeTimer = undefined;
+  if (!term || !fit || disposed || !screenRef.value?.clientWidth) return;
+  fit.fit();
+  const { cols, rows } = term;
+  if (cols === reportedSize.cols && rows === reportedSize.rows) return;
+  reportedSize = { cols, rows };
+  try {
+    await resizeTerminal(props.terminal.terminalId, { cols, rows });
+  } catch (error) {
+    notice.value = error instanceof Error ? error.message : "调整终端尺寸失败";
+  }
+}
+
+const withOpenKey = (event: MouseEvent) => event.ctrlKey || event.metaKey;
+
+function openTarget(target: LinkTarget) {
+  hideLinkTip();
+  if (target.kind === "url") void openUrl(target.url);
+  else openPath(target);
+}
+
+async function openUrl(url: string) {
+  try {
+    await openRemoteUrl(session, remote.openExternal, props.terminal.hostId, url);
+  } catch (error) {
+    notice.value = errorMessage(error, loopbackTarget(url) ? "端口转发失败" : "打开链接失败");
+  }
+}
+
+// 远端程序要打开网址（Claude Code 里单击链接、`gh auth login`、`xdg-open` 等，经远端 `BROWSER` 转交脚本发来 OSC 7766）：
+// 用户刚在这个终端里点过鼠标（3 秒内，Coda 自己拦下的 Ctrl / ⌘ 点击不算）视为本人操作，直接打开，一次点击只放行一个；
+// 否则只在提示条里列出，由用户点「打开」（设计 §4.5）。回车不算：命令输出里夹带的请求不能借回车自行打开。
+const openRequests = ref<Array<{ url: string }>>([]);
+const gestureMs = 3000;
+const openRequestsMax = 3;
+let lastGesture = 0;
+
+function onOpenRequest(data: string) {
+  const url = parseOpenRequest(data);
+  if (!url) return;
+  if (Date.now() - lastGesture < gestureMs) {
+    lastGesture = 0;
+    void openUrl(url);
+    return;
+  }
+  openRequests.value = [{ url }, ...openRequests.value.filter(item => item.url !== url)].slice(0, openRequestsMax);
+}
+
+function acceptOpenRequest(url: string) {
+  dismissOpenRequest(url);
+  void openUrl(url);
+}
+
+function dismissOpenRequest(url: string) {
+  openRequests.value = openRequests.value.filter(item => item.url !== url);
+}
+
+// 文件在查看框里打开；目录交给「远端文件」标签进入。
+function openPath(target: PathTarget) {
+  if (target.kind === "dir") requestFileReveal({ hostId: props.terminal.hostId, path: target.path, kind: "dir" });
+  else viewing.value = target;
+}
+
+// 程序输出的超链接（OSC 8）：网址同上；`file://` 与编辑器链接（如 Codex 的 `vscode://file/…`）指向远端路径，核实后在远端打开，
+// 绝不交给本机去打开；其他协议不处理。
+function oscTarget(uri: string): LinkTarget | null {
+  if (/^https?:\/\//iu.test(uri)) return { kind: "url", url: uri, local: Boolean(loopbackTarget(uri)) };
+  const file = parseFileUri(uri);
+  return file ? { kind: "file", ...file } : null;
+}
+
+async function openOscLink(event: MouseEvent, uri: string) {
+  if (!withOpenKey(event)) return;
+  const target = oscTarget(uri);
+  if (!target) return;
+  event.preventDefault();
+  if (target.kind === "url") {
+    openTarget(target);
+    return;
+  }
+  hideLinkTip();
+  try {
+    const [item] = await statPaths([target.path]);
+    if (item?.kind === "file" || item?.kind === "dir") openPath({ ...target, path: item.path, kind: item.kind });
+    else notice.value = `远端没有找到 ${target.path}`;
+  } catch (error) {
+    notice.value = errorMessage(error, "读取远端文件失败");
+  }
+}
+
+function tipText(target: LinkTarget) {
+  if (target.kind === "url") return `${openKey} + 点击${target.local ? "转发端口并打开" : "在浏览器打开"}`;
+  return `${openKey} + 点击${target.kind === "dir" ? "在远端文件中打开" : "查看"}`;
+}
+
+function showLinkTip(target: LinkTarget, event: MouseEvent) {
+  hideLinkTip();
+  const box = rootRef.value?.getBoundingClientRect();
+  if (!box) return;
+  const tip = {
+    x: Math.max(4, Math.min(event.clientX - box.left, box.width - tipWidth)),
+    y: Math.min(event.clientY - box.top + 18, box.height - 28),
+    text: tipText(target),
+  };
+  tipTimer = setTimeout(() => { linkTip.value = tip; }, tipDelayMs);
+}
+
+function hideLinkTip() {
+  clearTimeout(tipTimer);
+  linkTip.value = null;
+}
+
+function closeViewer(revealed: boolean) {
+  viewing.value = null;
+  if (!revealed) term?.focus();
+}
+
+async function statPaths(paths: string[]) {
+  return (await statRemoteFiles(props.terminal.hostId, paths)).items;
+}
+
+function createTerminal(element: HTMLElement) {
+  const style = getComputedStyle(element);
+  const created = new Terminal({
+    allowProposedApi: true,
+    cursorBlink: true,
+    scrollback: isTmux() ? 50000 : 5000,
+    // 远端程序接管鼠标时（如 Claude Code 全屏界面）拖动会交给程序：macOS 上按住 Option 拖动改为终端自己选中文字，
+    // 与 Windows / Linux 上按住 Shift 一致（代价是 macOS 上不再用 Option 做列选）。
+    macOptionClickForcesSelection: true,
+    fontSize: 13,
+    fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
+    theme: readTheme(),
+    linkHandler: {
+      allowNonHttpProtocols: true,
+      activate: (event, uri) => void openOscLink(event, uri),
+      hover: (event, uri) => {
+        const target = oscTarget(uri);
+        if (target) showLinkTip(target, event);
+      },
+      leave: () => hideLinkTip(),
+    },
+    cols: props.terminal.cols,
+    rows: props.terminal.rows,
+  });
+  fit = new FitAddon();
+  created.loadAddon(fit);
+  created.loadAddon(new Unicode11Addon());
+  created.unicode.activeVersion = "11";
+  installReplyGuards(created);
+  created.parser.registerOscHandler(7766, data => {
+    onOpenRequest(data);
+    return true;
+  });
+  terminalLinks = installTerminalLinks(created, {
+    host: element,
+    bases: () => dirsOf(props.terminal),
+    stat: statPaths,
+    open: openTarget,
+    hover: showLinkTip,
+    leave: hideLinkTip,
+  });
+  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求的点击
+  element.addEventListener("mousedown", event => {
+    if (event.button === 0 && !event.defaultPrevented) lastGesture = Date.now();
+  }, true);
+  created.open(element);
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    created.loadAddon(webgl);
+  } catch {
+    // WebGL 不可用时沿用默认渲染器。
+  }
+  return created;
+}
+
+function bindInput(created: Terminal) {
+  created.attachCustomKeyEventHandler(event => !isCopyShortcut(event));
+  created.onData(data => routeInput(data, "utf8"));
+  created.onBinary(data => routeInput(data, "binary"));
+  created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
+  installWheelBoost(created, {
+    tmux: isTmux,
+    sendTmux: data => { if (!inputBlocked()) gate.feed("mouse", "utf8", data); },
+  });
+  created.element?.addEventListener("paste", onPaste, true);
+}
+
+// 粘贴内容含图片时改为上传到远端并插入路径；纯文本粘贴保持原样交给 xterm。
+function onPaste(event: ClipboardEvent) {
+  const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+  if (images.length && !inputBlocked()) {
+    event.preventDefault();
+    event.stopPropagation();
+    void uploadBlobFiles(props.terminal.terminalId, images).then(message => { if (message) notice.value = message; });
+    return;
+  }
+  pasting = true;
+  setTimeout(() => { pasting = false; });
+}
+
+async function forwardHint(hint: PortHint) {
+  forwarding.value = hint.port;
+  try {
+    const forward = await session.forwardPort(hint.hostId, { remotePort: hint.port });
+    session.dismissPortHint(props.terminal.terminalId, hint.port);
+    await remote.openExternal(forward.url);
+  } catch (error) {
+    notice.value = errorMessage(error, "端口转发失败");
+  } finally {
+    forwarding.value = 0;
+  }
+}
+
+onMounted(async () => {
+  const element = screenRef.value as HTMLElement;
+  term = createTerminal(element);
+  bindInput(term);
+  observer = new ResizeObserver(scheduleResize);
+  observer.observe(element);
+  themeObserver = new MutationObserver(applyTheme);
+  themeObserver.observe(document.documentElement, { attributes: true });
+  // 先按容器尺寸对齐远端，再订阅，使首个快照即是目标尺寸。
+  await syncSize();
+  if (disposed) return;
+  document.addEventListener("pointerdown", closeSelectionMenu);
+  detach = session.attachTerminal(props.terminal.terminalId, onFeed);
+  if (props.terminal.openedBy !== "harness") term.focus();
+});
+
+watch(() => props.terminal.status, status => {
+  if (term) term.options.disableStdin = status === "ended" || status === "reconnecting";
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  document.removeEventListener("pointerdown", closeSelectionMenu);
+  if (resizeTimer) clearTimeout(resizeTimer);
+  clearTimeout(tipTimer);
+  detach?.();
+  gate.discard();
+  input.close();
+  observer?.disconnect();
+  themeObserver?.disconnect();
+  terminalLinks?.dispose();
+  term?.dispose();
+});
+
+defineExpose({ focus: () => term?.focus() });
+</script>
+
+<style lang="scss" scoped>
+.remoteTerminal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--uiTerminalBg);
+  border-radius: var(--uiRadiusSm);
+  overflow: hidden;
+
+  .terminalScreen {
+    flex: 1;
+    min-height: 0;
+    padding: var(--uiSpace4) var(--uiSpace6);
+    overflow: hidden;
+
+    :deep(.xterm) {
+      height: 100%;
+    }
+
+    :deep(.xterm-viewport) {
+      background: transparent !important;
+    }
+  }
+
+  &.dropActive {
+    box-shadow: inset 0 0 0 2px var(--uiBrandText);
+  }
+
+  // Harness 接管中：整个终端加醒目边框；单次借用只用细边框提示。
+  &.harnessControl {
+    box-shadow: inset 0 0 0 2px var(--uiWarningIcon);
+  }
+
+  &.harnessBorrow {
+    box-shadow: inset 0 0 0 1px var(--uiWarningIcon);
+  }
+
+  .controlBar,
+  .openedBar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+  }
+
+  .controlBar {
+    background: var(--uiWarningTint, var(--uiFillDefault));
+    color: var(--uiTextPrimary);
+  }
+
+  .openedBar {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+  }
+
+  .controlText {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .controlButton {
+    flex-shrink: 0;
+    height: 20px;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font: inherit;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--uiFillStrong);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+
+  .linkTip {
+    position: absolute;
+    z-index: 3;
+    max-width: 220px;
+    padding: var(--uiSpace2) var(--uiSpace6);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgElevatedHigh);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .terminalOverlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace6);
+    background: color-mix(in srgb, var(--uiTerminalBg) 72%, transparent);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+
+    .overlayDot {
+      width: 8px;
+      height: 8px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningIcon);
+      animation: remoteReconnectPulse 1.2s ease-in-out infinite;
+    }
+  }
+
+  .terminalStrips {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace4) var(--uiSpace8);
+    background: var(--uiFillSubtle);
+
+    .stripItem {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+
+      &[data-status="failed"] {
+        color: var(--uiDangerText);
+      }
+    }
+
+    .stripText {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .stripButton {
+      flex-shrink: 0;
+      height: 20px;
+      padding: 0 var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      cursor: pointer;
+
+      &.primary {
+        color: var(--uiBrandText);
+      }
+
+      &:hover:not(:disabled) {
+        background: var(--uiFillDefault);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
+    }
+  }
+
+  .terminalNotice {
+    flex-shrink: 0;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+  }
+}
+</style>
+
+@keyframes remoteReconnectPulse {
+  50% {
+    opacity: 0.35;
+  }
+}

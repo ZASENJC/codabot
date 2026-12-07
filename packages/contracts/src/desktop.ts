@@ -59,13 +59,13 @@ export type workbenchFileName = typeof workbenchFileNames[number];
 export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
 
 // harnessHostVersion 是 Coda Harness 宿主注入接口（packages/harness/src/host.ts 的 HarnessHost）的版本，接口变化时加一。
-export const harnessHostVersion = 2;
+export const harnessHostVersion = 6;
 export const harnessFileNames = ["harness.js", "harness.css"] as const;
 export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };
 
 // scienceHostVersion 是 Coda for Science 宿主注入接口（packages/science/src/host.ts 的 ScienceHost）的版本，接口变化时加一。
-export const scienceHostVersion = 3;
+export const scienceHostVersion = 4;
 export const scienceFileNames = ["science.js", "science.css"] as const;
 export type scienceFileName = typeof scienceFileNames[number];
 export const scienceFileLimits: Record<scienceFileName, number> = { "science.js": 32 * 1024 * 1024, "science.css": 8 * 1024 * 1024 };
@@ -112,6 +112,35 @@ export function parseHarnessReleasePayload(text: string): harnessReleasePayload 
 
 export function parseScienceReleasePayload(text: string): scienceReleasePayload {
   return parseModuleReleasePayload(text, "science", scienceFileNames, scienceFileLimits, "Science");
+}
+
+// 可选远端助手（crates/codaHarness/agent）：Linux 静态 musl 二进制，随版本单独签名发布（kind: "harnessAgent"，与 cli、模块包隔离）。
+// 签名载荷覆盖版本、协议号与每个架构的大小和 SHA-256；协议号与助手包 main.rs 的 `protocol` 一致。
+export const harnessAgentProtocol = 1;
+export const harnessAgentArches = ["linuxX64", "linuxArm64"] as const;
+export type harnessAgentArch = typeof harnessAgentArches[number];
+export const harnessAgentSizeLimit = 16 * 1024 * 1024;
+export type harnessAgentReleasePayload = {
+  kind: "harnessAgent";
+  version: string;
+  protocol: number;
+  files: Partial<Record<harnessAgentArch, { sha256: string; size: number }>>;
+};
+
+// 严格解析已验签的助手 payload 原文；格式不符时抛错，不做修正。
+export function parseHarnessAgentReleasePayload(text: string): harnessAgentReleasePayload {
+  const value = JSON.parse(text) as Partial<harnessAgentReleasePayload> | null;
+  const files = value?.files as Record<string, { sha256?: unknown; size?: unknown }> | undefined;
+  const names = files && typeof files === "object" ? Object.keys(files) : [];
+  const valid = value?.kind === "harnessAgent" && typeof value.version === "string" && /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/.test(value.version)
+    && value.protocol === harnessAgentProtocol && names.length > 0
+    && names.every(name => {
+      const file = files![name];
+      return (harnessAgentArches as readonly string[]).includes(name) && typeof file?.sha256 === "string" && /^[a-f0-9]{64}$/.test(file.sha256)
+        && Number.isSafeInteger(file.size) && (file.size as number) > 0 && (file.size as number) <= harnessAgentSizeLimit;
+    });
+  if (!valid) throw new Error("远端助手签名声明格式无效");
+  return value as harnessAgentReleasePayload;
 }
 
 export type updateSnapshot = {
@@ -193,4 +222,25 @@ export type DailyUsage = {
   date: string;
   vendors: { vendor: string; tokens: number; usd: number; models: DailyUsageModel[] }[];
   totals: { requests: number; tokens: number; usd: number; unpricedTokens: number };
+};
+
+// GET /api/usage/activity[?days=N]：近一年（默认 53 周，起始日为周日）经本机发起的每日文本模型 Token 活跃度汇总。
+export type UsageActivityDay = {
+  date: string;
+  tokens: number;
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  usd: number;
+  unpricedTokens: number;
+};
+export type UsageActivity = {
+  startDate: string;
+  endDate: string;
+  totalTokens: number;
+  totalRequests: number;
+  activeDays: number;
+  days: UsageActivityDay[];
 };

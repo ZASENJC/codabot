@@ -1,7 +1,7 @@
 <template>
   <div
     class="rangeSlider"
-    :class="[rootClass, sizeClass, toneClass, { disabled }]"
+    :class="[rootClass, sizeClass, toneClass, { disabled, hasStops: stops.length > 0 }]"
     :style="rootStyle">
     <input
       v-bind="inputAttrs"
@@ -17,16 +17,16 @@
       :disabled="disabled"
       @input="onInput"
       @change="onChange" />
-    <div class="sliderVisual" aria-hidden="true">
+    <div class="sliderVisual" :style="{ '--sliderRatio': percent / 100 }" aria-hidden="true">
       <div class="sliderTrack">
-        <div class="sliderFill" :style="{ width: `${percent}%` }" />
-        <span
-          v-for="(stop, index) in stops"
-          :key="index"
-          class="sliderStop"
-          :style="{ left: `${stop}%` }" />
+        <div class="sliderFill" />
       </div>
-      <span class="sliderThumb" :style="{ left: `${percent}%` }" />
+      <span
+        v-for="(stop, index) in stops"
+        :key="index"
+        class="sliderStop"
+        :style="{ '--stopRatio': stop / 100 }" />
+      <span class="sliderThumb" />
     </div>
   </div>
 </template>
@@ -135,11 +135,16 @@ function onChange(event: Event) {
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4（D69）Apple 形制滑块：4px 全圆角轨道，已选段 --uiAccent；22px 白色滑钮带 --uiShadowKnob，
+// 在轨道两端内收不越出（与原生 range 拇指行程一致）；拖动略暗；键盘聚焦给滑钮垫品牌色 16% 圆形底板；
+// 离散档位在轨道下方画 2 × 5 刻度线，滑钮吸附走 Snappy。
 .rangeSlider {
   --trackH: 4px;
   --trackBg: var(--uiFillStrong);
-  --fillBg: var(--uiBrand);
-  --thumbSize: 16px;
+  --fillBg: var(--uiAccent);
+  --thumbSize: 22px;
+  // 滑钮中心的行程：从左端半个滑钮到右端半个滑钮。
+  --thumbTravel: calc(100% - var(--thumbSize));
 
   position: relative;
   display: flex;
@@ -147,18 +152,14 @@ function onChange(event: Event) {
   width: 100%;
   height: 32px;
   box-sizing: border-box;
-  // 两端预留半个圆钮宽度，确保圆钮在 0% / 100% 端点不被容器裁切且与原生 range 拇指对齐。
-  padding-inline: calc(var(--thumbSize) / 2);
   border-radius: var(--uiRadiusFull);
   -webkit-user-select: none;
   user-select: none;
   touch-action: pan-y;
 
   &.small {
-    --trackH: 3px;
-    --trackBg: var(--uiFillDefault);
-    --thumbSize: 12px;
-    height: 18px;
+    --thumbSize: 16px;
+    height: 20px;
   }
 
   &.neutral {
@@ -202,83 +203,96 @@ function onChange(event: Event) {
       outline: none;
     }
 
-    &:focus-visible + .sliderVisual::before {
-      opacity: 1;
+    &:active:not(:disabled) + .sliderVisual .sliderThumb {
+      background: var(--uiKnobPressed);
+    }
+
+    &:focus-visible + .sliderVisual .sliderThumb {
+      box-shadow: var(--uiShadowKnob), 0 0 0 6px var(--uiFocusPlate);
     }
   }
 
   .sliderVisual {
     position: relative;
-    display: flex;
-    align-items: center;
     width: 100%;
     height: 100%;
     pointer-events: none;
+  }
 
-    // 键盘焦点底板（D15：只改底板，不画外框）。
-    &::before {
-      position: absolute;
-      inset-block: 0;
-      inset-inline: calc(var(--thumbSize) / -2);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBrandTintStrong);
-      opacity: 0;
-      content: "";
-      transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-    }
+  .sliderTrack {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    left: 0;
+    height: var(--trackH);
+    border-radius: var(--uiRadiusFull);
+    background: var(--trackBg);
+    transform: translateY(-50%);
+  }
 
-    .sliderTrack {
-      position: relative;
-      width: 100%;
-      height: var(--trackH);
-      border-radius: var(--uiRadiusFull);
-      background: var(--trackBg);
-    }
+  .sliderFill {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: calc(var(--thumbSize) / 2 + var(--thumbTravel) * var(--sliderRatio));
+    border-radius: var(--uiRadiusFull);
+    background: var(--fillBg);
+  }
 
+  .sliderStop {
+    position: absolute;
+    top: calc(50% + var(--trackH) / 2 + 4px);
+    left: calc(var(--thumbSize) / 2 + var(--thumbTravel) * var(--stopRatio));
+    width: 2px;
+    height: 5px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiTextDisabled);
+    transform: translateX(-50%);
+  }
+
+  .sliderThumb {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--thumbSize) / 2 + var(--thumbTravel) * var(--sliderRatio));
+    width: var(--thumbSize);
+    height: var(--thumbSize);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBgFixedWhite);
+    box-shadow: var(--uiShadowKnob);
+    transform: translate(-50%, -50%);
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  &.hasStops {
     .sliderFill {
-      position: absolute;
-      inset-block: 0;
-      left: 0;
-      border-radius: var(--uiRadiusFull);
-      background: var(--fillBg);
-    }
-
-    .sliderStop {
-      position: absolute;
-      top: 50%;
-      width: var(--trackH);
-      height: var(--trackH);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiTextTertiary);
-      transform: translate(-50%, -50%);
+      transition: width var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
     }
 
     .sliderThumb {
-      position: absolute;
-      top: 50%;
-      width: var(--thumbSize);
-      height: var(--thumbSize);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBgFixedWhite);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
-      transform: translate(-50%, -50%);
-      transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
+      transition:
+        left var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        box-shadow var(--uiDurationFast) var(--uiEaseStandard);
     }
   }
 
   @media (max-width: 640px), (pointer: coarse) {
-    --thumbSize: 20px;
+    --thumbSize: 22px;
     height: 44px;
 
     &.small {
-      --thumbSize: 20px;
+      --thumbSize: 22px;
       height: 44px;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sliderVisual::before,
-    .sliderVisual .sliderThumb {
+    .sliderFill,
+    .sliderThumb,
+    &.hasStops .sliderFill,
+    &.hasStops .sliderThumb {
       transition: none;
     }
   }

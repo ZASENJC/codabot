@@ -12,7 +12,7 @@
   </button>
   <popoverPanel v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="userMenuPopper" panelLabel="用户菜单" @show="onMenuShow" @hide="onMenuHide">
     <template #reference>
-      <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel">
+      <button ref="userTriggerRef" type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel">
         <img v-if="showCustomAvatar" class="userAvatarImg" :src="avatarUrl!" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
         <span v-else-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
@@ -158,6 +158,7 @@ const relayDialog = defineAsyncComponent(() => import("@/components/relayDialog.
 // ACT: 还没有独立的文档站，先指向仓库里的文档目录；有了公开地址后换掉。
 const docsUrl = "https://github.com/ZASENJC/codabot/tree/HEAD/docs";
 
+const userTriggerRef = ref<HTMLElement>();
 const open = ref(false);
 const menuElement = ref<HTMLElement>();
 const keyboardNav = ref(false);
@@ -292,7 +293,13 @@ function openSettings(panel?: string) {
   settingsMounted.value = true;
   settingsVisible.value = true;
 }
-useMenuCommand("settings", () => { if (coda === (appMode.value === "bot")) openSettings(); });
+useMenuCommand("settings", () => {
+  // 宿主外层自带 settings 实例时由外层按当前激活路由响应，避免保活后台层误触或重复打开。
+  if (externalSettings) return;
+  if (coda ? appMode.value !== "bot" : appMode.value === "bot") return;
+  if (userTriggerRef.value?.closest("[inert]")) return;
+  openSettings();
+});
 watch(appMode, () => { open.value = false; });
 function openFeedbackDialog() {
   open.value = false;
@@ -535,7 +542,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace6);
     border-radius: var(--uiRadiusLg);
     background: var(--uiGlassMenu);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    box-shadow: var(--uiShadowFloat);
     animation: flyoutIn var(--uiDurationBase) var(--uiEaseStandard);
 
     // 补上与所在行之间的空隙，指针移过去时不收起。

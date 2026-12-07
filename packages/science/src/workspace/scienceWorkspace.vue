@@ -682,6 +682,7 @@ function syncNarrowMedia() {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
+  if (workspaceRef.value?.closest("[inert]")) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && !effectiveNarrow.value) {
     event.preventDefault();
     toggleInspectorMaximize();
@@ -1232,6 +1233,7 @@ async function onManuscriptSuggestionsUpdated(updatedPath: string) {
 defineExpose({
   isStreaming: () => centerStageRef.value?.isStreaming() ?? false,
   stopStream: () => centerStageRef.value?.stopStream(),
+  createNewSession: () => centerStageRef.value?.createNewSession(),
   isMarkdownDirty: () => rightInspectorRef.value?.isMarkdownDirty() ?? false,
   flushMarkdownSave: () => rightInspectorRef.value?.flushMarkdownSave() ?? Promise.resolve(),
 });
@@ -1335,7 +1337,7 @@ defineExpose({
     opacity: 1;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgSurface);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
     contain: layout style;
     overflow: hidden;
     transition:
@@ -1423,7 +1425,7 @@ defineExpose({
     &:focus-visible::after {
       opacity: 1;
       transform: translate(-50%, -50%) scaleY(1.15);
-      background: var(--uiBrand);
+      background: var(--uiAccent);
     }
 
     &:focus-visible {
@@ -1543,7 +1545,7 @@ defineExpose({
       overflow: hidden;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+      box-shadow: var(--uiShadowModal);
       transition:
         width var(--uiDurationSlow) var(--uiEaseOutExpo),
         flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
@@ -1659,7 +1661,7 @@ defineExpose({
       height: 100%;
       max-width: calc(100vw - var(--uiSpace32));
       background: var(--uiBgSurface);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+      box-shadow: var(--uiShadowModal);
       overflow: hidden;
 
       :deep(.leftRail) {
@@ -1675,7 +1677,7 @@ defineExpose({
   }
 }
 
-:global(html.macLiveResizing) .scienceWorkspace {
+html.macLiveResizing .scienceWorkspace {
   .leftDockWrap,
   .rightDockWrap,
   .centerDockWrap,

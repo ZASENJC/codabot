@@ -1,0 +1,21 @@
+[package]
+name = "coda-harness-agent"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Coda Harness 可选会话级远端助手：经 SSH exec 通道 stdio 运行，通道关闭即退出。"
+
+# 刻意不依赖 coda-harness（russh、ring、rusqlite 等重依赖不进静态 musl 助手）。
+[[bin]]
+name = "codaHarnessAgent"
+path = "src/main.rs"
+
+[dependencies]
+# 与同步引擎同一套 `.gitignore` 规则语义（只用其 gitignore 匹配器，不读全局忽略文件）。
+ignore = "0.4"
+inotify = { version = "0.11", default-features = false }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

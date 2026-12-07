@@ -7,13 +7,13 @@
       <line x1="24" y1="106" x2="112" y2="106" stroke="var(--uiBorderControl)" stroke-width="2" />
     </svg>
     <svg v-else-if="previewKind === 'canvas-2'" class="previewArt" viewBox="0 0 160 120" fill="none">
-      <rect width="160" height="120" fill="#181716" />
-      <rect x="18" y="22" width="124" height="58" rx="6" stroke="#CECDC3" stroke-opacity="0.24" />
+      <rect width="160" height="120" fill="#17181C" />
+      <rect x="18" y="22" width="124" height="58" rx="6" stroke="#C3C7CF" stroke-opacity="0.24" />
       <path d="M72 41 L92 51 L72 61 Z" fill="var(--uiBrand)" />
-      <rect x="22" y="90" width="22" height="10" rx="2" fill="#CECDC3" fill-opacity="0.45" />
-      <rect x="48" y="90" width="22" height="10" rx="2" fill="#CECDC3" fill-opacity="0.7" />
+      <rect x="22" y="90" width="22" height="10" rx="2" fill="#C3C7CF" fill-opacity="0.45" />
+      <rect x="48" y="90" width="22" height="10" rx="2" fill="#C3C7CF" fill-opacity="0.7" />
       <rect x="74" y="90" width="22" height="10" rx="2" fill="var(--uiBrand)" />
-      <rect x="100" y="90" width="38" height="10" rx="2" fill="#CECDC3" fill-opacity="0.3" />
+      <rect x="100" y="90" width="38" height="10" rx="2" fill="#C3C7CF" fill-opacity="0.3" />
     </svg>
     <svg v-else-if="previewKind === 'canvas-3'" class="previewArt" viewBox="0 0 160 120" fill="none">
       <rect width="160" height="120" fill="var(--uiBgSurface)" />

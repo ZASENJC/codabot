@@ -463,7 +463,7 @@ onBeforeUnmount(stopPolling);
     padding: var(--uiSpace6);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgFixedWhite);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
   }
 
   .boundHint {

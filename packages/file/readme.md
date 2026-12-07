@@ -1,6 +1,6 @@
 # 文件基础能力
 
-`@coda/file` 是仓库内所有 TypeScript / Bun 代码（云端服务端与构建发布脚本）唯一允许使用的文件操作原语，负责原子提交与进程内文件队列；客户端（Tauri 桌面与 Android）运行时的文件队列已统一收敛至原生 Rust `coda_core::storage::WriteQueue`（见 [`docs/developerWhitepaper.md` 第 2.4 节](../../docs/developerWhitepaper.md#24-存储根工程租约与-writequeue-锁规范)）。全局文件由所属模块决定路径；工作区文件须先经过宿主的工作区边界校验、业务租约和接口权限核验。模块保留安装事务、回滚、数据格式及错误提示。
+`@coda/file` 是仓库内所有 TypeScript / Bun 代码（云端服务端、本地更新服务与构建发布脚本）唯一允许使用的文件操作原语，负责原子提交与进程内文件队列；客户端（Tauri 桌面与 Android）运行时不含 Bun，文件队列由原生 Rust `coda_core::storage::WriteQueue` 单一持有（见 [`docs/developerWhitepaper.md` 第 2.4 节](../../docs/developerWhitepaper.md#24-存储根工程租约与-writequeue-锁规范)）。全局文件由所属模块决定路径；工作区文件须先经过宿主的工作区边界校验、业务租约和接口权限核验。模块保留安装事务、回滚、数据格式及错误提示。
 
 ```ts
 import { readFile, writeAtomic } from "@coda/file";
@@ -22,3 +22,9 @@ Bun 文件方法从 `@coda/file/bun` 导入 `file`、`write`。返回值保持�
 `write` 和 `file(...).write` 只接受非流数据；`Response`、`Request`、`ReadableStream` 使用标准 `pipeline` 配合 `createWriteStream`，并向流和 `pipeline` 同时传入取消信号。Bun 1.3.14 的部分异常输入流会使原生 `Bun.write` 永不结束，本包直接拒绝这些输入，避免占住文件队列。
 
 本包不接管第三方库内部文件系统、外部进程、C#/NSIS 或操作系统的文件锁；SDK 持久化、配置、HTTP、FFmpeg 和安装器保持各自模块边界。不在这里引入业务 SDK，也不全局修改 `node:fs`。
+
+## 常用命令
+
+```sh
+bun run --cwd packages/file typecheck
+```

@@ -1,0 +1,888 @@
+//! SSH 连接池：每主机一条 `russh` 连接（`nodelay`、keepalive、断线指数退避重连、会话通道配额），
+//! 认证（agent / keyFile / vaultKey / password / keyboard-interactive）、主机公钥校验，
+//! 拒绝一切服务端发起的通道，并按 [`super::pty::PtySpec`] 打开 PTY 通道（设计 §3.1、§4.1）。
+
+use super::api::{ConnectRequest, ConnectResult, ConnectionStatus, Event, HostState, KnownHostsMatch};
+use super::auth::{self, AuthStep, KiPrompt};
+use super::hosts::{HostRecord, HostStore};
+use super::knownHosts::{UserKnownHosts, checkUserKnownHosts};
+use super::ptyChannel::{self, OpenFail};
+use super::execStream::{ExecStream, StreamClass};
+use super::remoteExec::{self, ExecOptions, ExecOutput, execTimeout};
+use super::pty::{PtyIo, PtySpec};
+use super::stream::StreamRegistry;
+use super::transport::{self, ClientHandler, DialError, Presented, Via};
+use super::{RemoteError, SecretStore};
+use parking_lot::Mutex;
+use russh::Disconnect;
+use russh::Channel;
+use russh::client::{Handle, Msg};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::task::JoinHandle;
+
+/// OpenSSH 服务端默认的每连接会话数（`MaxSessions`）。
+const sessionsDefault: u32 = 10;
+/// 为后续 SFTP、改动监听与短命令预留的会话数；终端最多占用 `limit - reserved`（设计 §4.1）。
+const sessionsReserved: u32 = 4;
+/// 半认证（等待用户作答）会话的保留时间。
+const promptTtl: Duration = Duration::from_secs(120);
+const reconnectFirst: Duration = Duration::from_secs(1);
+const reconnectMax: Duration = Duration::from_secs(60);
+const rttInterval: Duration = Duration::from_secs(30);
+/// `verify` 探活的等待上限：睡眠唤醒或切换网络后，半死连接须在此时间内被识别并重连。
+const verifyTimeout: Duration = Duration::from_secs(3);
+/// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用且同时最多 2 个）。
+const shortCommandsMax: usize = 2;
+/// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
+const auxMax: u32 = 2;
+/// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
+const watchStreamsMax: usize = 2;
+const bulkStreamsMax: usize = 2;
+
+/// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
+#[derive(Clone, Debug)]
+pub(crate) enum PoolEvent {
+    /// 认证完成、连接可用（含自动重连成功）。
+    Connected { hostId: String },
+    /// 连接意外中断；`retrying` 为正在自动重连，`false` 表示已放弃（需用户手动重连）。
+    Lost { hostId: String, retrying: bool },
+    /// 用户断开或删除主机。
+    Disconnected { hostId: String },
+}
+
+/// 长驻辅助会话通道（如常驻 SFTP）；丢弃时归还配额。连接代次变化后该通道随旧连接失效。
+pub(crate) struct AuxChannel {
+    pub channel: Channel<Msg>,
+    /// 打开时的连接代次，供调用方判断缓存是否属于当前连接。
+    pub epoch: u64,
+    _guard: AuxGuard,
+}
+
+struct AuxGuard {
+    conn: Arc<HostConn>,
+    epoch: u64,
+}
+
+impl Drop for AuxGuard {
+    fn drop(&mut self) {
+        let mut d = self.conn.data.lock();
+        if d.epoch == self.epoch {
+            d.aux = d.aux.saturating_sub(1);
+        }
+    }
+}
+
+type SshHandle = Handle<ClientHandler>;
+
+#[derive(Clone)]
+pub(crate) struct ConnectionPool {
+    inner: Arc<PoolInner>,
+}
+
+struct PoolInner {
+    /// 凭据由 [`HostStore`] 统一读取；此处仅持有以满足构造签名与保持生命周期一致。
+    _secrets: Arc<dyn SecretStore>,
+    streams: Arc<StreamRegistry>,
+    conns: Mutex<HashMap<String, Arc<HostConn>>>,
+    attempts: Mutex<HashMap<String, Attempt>>,
+    events: broadcast::Sender<PoolEvent>,
+}
+
+struct HostConn {
+    hostId: String,
+    data: Mutex<ConnData>,
+    /// 短命令并发配额（跨连接代次共用）。
+    shortCommands: Arc<Semaphore>,
+    /// 同步引擎的流式通道配额：常驻改动监听与批量传输各自独立。
+    watchSlots: Arc<Semaphore>,
+    bulkSlots: Arc<Semaphore>,
+}
+
+struct ConnData {
+    status: ConnectionStatus,
+    error: Option<String>,
+    used: u32,
+    /// 已占用的长驻辅助通道数（不计入终端配额）。
+    aux: u32,
+    limit: u32,
+    /// 服务器曾拒绝开通道：`limit` 已是实测上限，不再扣预留。
+    limitLearned: bool,
+    rttMs: Option<u32>,
+    handle: Option<Arc<SshHandle>>,
+    /// 连接代次：用户操作或新连接建立都会递增，使旧监控、旧通道与旧重连任务自动失效。
+    epoch: u64,
+    /// 本次连接经过了人工交互认证（断线后不能静默重连）。
+    interactive: bool,
+    store: Option<HostStore>,
+    reconnect: Option<JoinHandle<()>>,
+}
+
+impl ConnData {
+    fn new() -> Self {
+        Self {
+            status: ConnectionStatus::Disconnected,
+            error: None,
+            used: 0,
+            aux: 0,
+            limit: sessionsDefault,
+            limitLearned: false,
+            rttMs: None,
+            handle: None,
+            epoch: 0,
+            interactive: false,
+            store: None,
+            reconnect: None,
+        }
+    }
+
+    fn terminalCap(&self) -> u32 {
+        if self.limitLearned { self.limit } else { self.limit.saturating_sub(sessionsReserved) }
+    }
+}
+
+/// 等待用户作答 keyboard-interactive 的半认证会话。
+struct Attempt {
+    hostId: String,
+    handle: SshHandle,
+    closed: watch::Receiver<bool>,
+    promptCount: usize,
+    epoch: u64,
+    timer: JoinHandle<()>,
+}
+
+/// 开始连接前的判定。
+enum Begin {
+    AlreadyConnected(HostState),
+    Go(u64),
+}
+
+/// 重连尝试的结局。
+enum Retry {
+    Again,
+    Stop(String),
+}
+
+fn connectFailed(message: impl Into<String>) -> RemoteError {
+    RemoteError::new(502, Some("CONNECT_FAILED"), message)
+}
+
+fn notConnected() -> RemoteError {
+    RemoteError::conflict("NOT_CONNECTED", "主机尚未连接")
+}
+
+fn promptExpired() -> RemoteError {
+    RemoteError::conflict("PROMPT_EXPIRED", "验证已过期，请重新连接")
+}
+
+fn sessionLimit(terminals: u32) -> RemoteError {
+    RemoteError::conflict("SESSION_LIMIT", format!("已达远端会话上限（最多 {terminals} 个终端），请关闭不用的终端，或在服务器调大 MaxSessions"))
+}
+
+impl ConnectionPool {
+    pub(crate) fn new(secrets: Arc<dyn SecretStore>, streams: Arc<StreamRegistry>) -> Self {
+        let (events, _) = broadcast::channel(64);
+        Self { inner: Arc::new(PoolInner { _secrets: secrets, streams, conns: Mutex::new(HashMap::new()), attempts: Mutex::new(HashMap::new()), events }) }
+    }
+
+    // ---- 状态 ----
+
+    fn conn(&self, hostId: &str) -> Arc<HostConn> {
+        let mut conns = self.inner.conns.lock();
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)) })).clone()
+    }
+
+    fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
+        self.inner.conns.lock().get(hostId).cloned()
+    }
+
+    /// 某主机当前的连接状态；从未连接过为 `None`。
+    pub(crate) fn status(&self, hostId: &str) -> Option<ConnectionStatus> {
+        self.existing(hostId).map(|conn| conn.data.lock().status)
+    }
+
+    fn snapshot(conn: &HostConn) -> HostState {
+        Self::stateOf(&conn.hostId, &conn.data.lock())
+    }
+
+    fn stateOf(hostId: &str, d: &ConnData) -> HostState {
+        HostState { hostId: hostId.to_owned(), status: d.status, error: d.error.clone(), sessionsUsed: d.used, sessionsLimit: d.limit, rttMs: d.rttMs }
+    }
+
+    fn publish(&self, conn: &HostConn) {
+        self.inner.streams.broadcast(Event::HostState { state: Self::snapshot(conn) });
+    }
+
+    /// 各主机的当前状态（未连接过的主机返回默认的 `disconnected`）。
+    pub(crate) fn states(&self, hostIds: &[String]) -> Vec<HostState> {
+        hostIds
+            .iter()
+            .map(|id| match self.existing(id) {
+                Some(conn) => Self::snapshot(&conn),
+                None => Self::stateOf(id, &ConnData::new()),
+            })
+            .collect()
+    }
+
+    /// 仅当代次未变时修改状态（过期的后台任务不得覆盖用户之后的操作）。
+    fn setStatus(&self, conn: &HostConn, epoch: Option<u64>, status: ConnectionStatus, error: Option<String>) -> bool {
+        {
+            let mut d = conn.data.lock();
+            if epoch.is_some_and(|e| e != d.epoch) {
+                return false;
+            }
+            d.status = status;
+            d.error = error;
+        }
+        self.publish(conn);
+        true
+    }
+
+    // ---- 连接 ----
+
+    pub(crate) async fn connect(&self, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
+        if let Some(attemptId) = request.attemptId.clone() {
+            return self.resume(&record.hostId, &attemptId, request.answers).await;
+        }
+        let conn = self.conn(&record.hostId);
+        let torn = request.verify && self.verifyConnection(&conn).await;
+        let result = self.connectFresh(&conn, store, record, request).await;
+        // 探活失败拆除了旧连接而新连接又没建成：旧连接上的 tmux 终端不必再等，随即结束。
+        if torn && !matches!(result, Ok(ConnectResult::Connected { .. })) {
+            let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
+        }
+        result
+    }
+
+    async fn connectFresh(&self, conn: &Arc<HostConn>, store: &HostStore, record: HostRecord, request: ConnectRequest) -> Result<ConnectResult, RemoteError> {
+        let conn = conn.clone();
+        let epoch = match self.begin(&conn, store)? {
+            Begin::AlreadyConnected(state) => return Ok(ConnectResult::Connected { host: state }),
+            Begin::Go(epoch) => epoch,
+        };
+        let result = self.runConnect(&conn, store, &record, request.trustFingerprint, epoch).await;
+        match &result {
+            Ok(ConnectResult::HostKeyUntrusted { .. }) => {
+                self.setStatus(&conn, Some(epoch), ConnectionStatus::Disconnected, None);
+            }
+            Err(e) => {
+                self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(e.message.clone()));
+            }
+            Ok(_) => {}
+        }
+        result
+    }
+
+    fn begin(&self, conn: &Arc<HostConn>, store: &HostStore) -> Result<Begin, RemoteError> {
+        let pending = self.inner.attempts.lock().values().any(|a| a.hostId == conn.hostId);
+        let epoch = {
+            let mut d = conn.data.lock();
+            if d.status == ConnectionStatus::Connected && d.handle.as_ref().is_some_and(|h| !h.is_closed()) {
+                return Ok(Begin::AlreadyConnected(Self::stateOf(&conn.hostId, &d)));
+            }
+            if d.status == ConnectionStatus::Connecting && !pending {
+                return Err(RemoteError::new(409, None, "该主机正在连接中"));
+            }
+            d.epoch += 1;
+            if let Some(task) = d.reconnect.take() {
+                task.abort();
+            }
+            d.handle = None;
+            d.status = ConnectionStatus::Connecting;
+            d.error = None;
+            d.used = 0;
+            d.limit = sessionsDefault;
+            d.limitLearned = false;
+            d.rttMs = None;
+            d.store = Some(store.clone());
+            d.epoch
+        };
+        self.dropAttempts(&conn.hostId);
+        self.publish(conn);
+        Ok(Begin::Go(epoch))
+    }
+
+    async fn runConnect(&self, conn: &Arc<HostConn>, store: &HostStore, record: &HostRecord, trust: Option<String>, epoch: u64) -> Result<ConnectResult, RemoteError> {
+        let confirmed = store.knownGet(&record.host, record.port).await?.map(|k| k.fingerprint);
+        let via = self.openVia(store, record).await?;
+        let dialed = match transport::dial(&record.host, record.port, confirmed.clone(), trust, via).await {
+            Ok(d) => d,
+            Err(DialError::Untrusted(p)) => return untrusted(record, *p).await,
+            Err(DialError::Changed(p)) => return Err(keyChanged(record, &p)),
+            Err(DialError::Failed(m)) => return Err(connectFailed(m)),
+        };
+        if confirmed.is_none()
+            && let Err(e) = self.persistTrust(store, record, &dialed.presented).await
+        {
+            closeHandle(&dialed.handle).await;
+            return Err(e);
+        }
+        let mut handle = dialed.handle;
+        match auth::authenticate(&mut handle, record, store).await {
+            Ok(AuthStep::Authenticated) => self.finalize(conn, handle, dialed.closed, epoch, false),
+            Ok(AuthStep::Prompt(p)) => Ok(self.stash(&record.hostId, handle, dialed.closed, epoch, None, p)),
+            Err(e) => {
+                closeHandle(&handle).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn persistTrust(&self, store: &HostStore, record: &HostRecord, p: &Presented) -> Result<(), RemoteError> {
+        // 即使带着用户的信任指纹，也要再对照一次本机 known_hosts：不一致一律阻断。
+        let source = match userKnownHosts(record, p).await {
+            UserKnownHosts::Mismatch => return Err(knownHostsChanged(record, p)),
+            UserKnownHosts::Match => "knownHosts",
+            UserKnownHosts::Absent => "user",
+        };
+        store.knownPut(&record.host, record.port, &p.keyType, &p.fingerprint, source).await
+    }
+
+    /// 保存半认证会话并启动过期计时；`reuse` 为继续作答时沿用的 attemptId。
+    fn stash(&self, hostId: &str, handle: SshHandle, closed: watch::Receiver<bool>, epoch: u64, reuse: Option<String>, p: KiPrompt) -> ConnectResult {
+        let attemptId = reuse.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+        let timer = self.expiryTimer(attemptId.clone());
+        let attempt = Attempt { hostId: hostId.to_owned(), handle, closed, promptCount: p.prompts.len(), epoch, timer };
+        self.inner.attempts.lock().insert(attemptId.clone(), attempt);
+        ConnectResult::Prompt { attemptId, name: p.name, instructions: p.instructions, prompts: p.prompts }
+    }
+
+    fn expiryTimer(&self, attemptId: String) -> JoinHandle<()> {
+        let pool = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(promptTtl).await;
+            let attempt = pool.inner.attempts.lock().remove(&attemptId);
+            if let Some(a) = attempt {
+                closeHandle(&a.handle).await;
+                if let Some(conn) = pool.existing(&a.hostId) {
+                    pool.setStatus(&conn, Some(a.epoch), ConnectionStatus::Failed, Some("验证已超时".to_owned()));
+                }
+            }
+        })
+    }
+
+    fn dropAttempts(&self, hostId: &str) {
+        let removed: Vec<Attempt> = {
+            let mut attempts = self.inner.attempts.lock();
+            let ids: Vec<String> = attempts.iter().filter(|(_, a)| a.hostId == hostId).map(|(id, _)| id.clone()).collect();
+            ids.iter().filter_map(|id| attempts.remove(id)).collect()
+        };
+        for a in removed {
+            a.timer.abort();
+            tokio::spawn(async move { closeHandle(&a.handle).await });
+        }
+    }
+
+    /// 用户对 keyboard-interactive 提示作答后继续认证。
+    async fn resume(&self, hostId: &str, attemptId: &str, answers: Option<Vec<String>>) -> Result<ConnectResult, RemoteError> {
+        let taken = {
+            let mut attempts = self.inner.attempts.lock();
+            match attempts.get(attemptId) {
+                Some(a) if a.hostId == hostId => attempts.remove(attemptId),
+                _ => None,
+            }
+        };
+        let mut attempt = taken.ok_or_else(promptExpired)?;
+        attempt.timer.abort();
+        let conn = self.conn(hostId);
+        let valid = answers.as_ref().is_some_and(|a| a.len() == attempt.promptCount);
+        if !valid {
+            attempt.timer = self.expiryTimer(attemptId.to_owned());
+            self.inner.attempts.lock().insert(attemptId.to_owned(), attempt);
+            return Err(RemoteError::bad("回答数量与提示数量不一致"));
+        }
+        let step = auth::kiRespond(&mut attempt.handle, answers.unwrap_or_default()).await;
+        match step {
+            Ok(AuthStep::Authenticated) => {
+                let result = self.finalize(&conn, attempt.handle, attempt.closed, attempt.epoch, true);
+                self.failOnError(&conn, attempt.epoch, &result);
+                result
+            }
+            Ok(AuthStep::Prompt(p)) => Ok(self.stash(hostId, attempt.handle, attempt.closed, attempt.epoch, Some(attemptId.to_owned()), p)),
+            Err(e) => {
+                closeHandle(&attempt.handle).await;
+                self.setStatus(&conn, Some(attempt.epoch), ConnectionStatus::Failed, Some(e.message.clone()));
+                Err(e)
+            }
+        }
+    }
+
+    fn failOnError(&self, conn: &HostConn, epoch: u64, result: &Result<ConnectResult, RemoteError>) {
+        if let Err(e) = result {
+            self.setStatus(conn, Some(epoch), ConnectionStatus::Failed, Some(e.message.clone()));
+        }
+    }
+
+    /// 认证完成：登记句柄、启动监控并广播。若期间用户已断开或重连（代次变化），丢弃这条连接。
+    fn finalize(&self, conn: &Arc<HostConn>, handle: SshHandle, closed: watch::Receiver<bool>, epoch: u64, interactive: bool) -> Result<ConnectResult, RemoteError> {
+        let handle = Arc::new(handle);
+        let (state, newEpoch) = {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                drop(d);
+                let h = handle.clone();
+                tokio::spawn(async move { closeHandle(&h).await });
+                return Err(RemoteError::new(409, None, "连接已被取消"));
+            }
+            d.epoch += 1;
+            d.handle = Some(handle.clone());
+            d.status = ConnectionStatus::Connected;
+            d.error = None;
+            d.interactive = interactive;
+            (Self::stateOf(&conn.hostId, &d), d.epoch)
+        };
+        self.inner.streams.broadcast(Event::HostState { state: state.clone() });
+        tokio::spawn(self.clone().monitor(conn.clone(), handle, closed, newEpoch));
+        let _ = self.inner.events.send(PoolEvent::Connected { hostId: conn.hostId.clone() });
+        Ok(ConnectResult::Connected { host: state })
+    }
+
+    // ---- 探活与多跳 ProxyJump ----
+
+    /// `verify`：已连接时 ping（3 秒）；失败则就地拆除旧连接（返回 `true`），使随后的连接流程立即重连、不等退避。
+    async fn verifyConnection(&self, conn: &Arc<HostConn>) -> bool {
+        let live = {
+            let d = conn.data.lock();
+            match (&d.handle, d.status) {
+                (Some(h), ConnectionStatus::Connected) => Some((h.clone(), d.epoch)),
+                _ => None,
+            }
+        };
+        let Some((handle, epoch)) = live else { return false };
+        // `send_ping` 在会话结束时也会返回成功，故再核对一次 `is_closed`。
+        let replied = tokio::time::timeout(verifyTimeout, handle.send_ping()).await;
+        if matches!(replied, Ok(Ok(()))) && !handle.is_closed() {
+            return false;
+        }
+        if !self.tearDown(conn, epoch) {
+            return false;
+        }
+        tokio::spawn(async move { closeHandle(&handle).await });
+        true
+    }
+
+    /// 把一条失效的连接标记为「重连中」并广播中断（旧代次随之失效）；代次已变则不处理。
+    fn tearDown(&self, conn: &Arc<HostConn>, epoch: u64) -> bool {
+        {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return false;
+            }
+            d.epoch += 1;
+            d.handle = None;
+            d.used = 0;
+            d.aux = 0;
+            d.rttMs = None;
+            d.status = ConnectionStatus::Reconnecting;
+            d.error = Some("连接已失效，正在重新连接".to_owned());
+        }
+        self.publish(conn);
+        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: true });
+        true
+    }
+
+    /// 第一段承载：无跳板直连；有跳板则先确保整条跳板链已连接，再经最近一跳的 `direct-tcpip` 通道到达目标。
+    async fn openVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, RemoteError> {
+        if record.jumpHostId.is_none() {
+            return Ok(Via::Direct);
+        }
+        let chain = store.jumpChain(record).await?;
+        self.ensureJump(store, &chain).await?;
+        let channel = self.openDirectTcpip(&chain[0].hostId, &record.host, record.port, 0).await.map_err(|e| connectFailed(format!("经跳板主机连接 {}:{} 失败（{}）", record.host, record.port, e.message)))?;
+        Ok(Via::Jump(channel))
+    }
+
+    /// 重连路径同样经跳板链：任一上游跳板在重连则稍后再试；用户已断开任一上游跳板则停止；其余按需无交互地连接。
+    async fn reconnectVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, Retry> {
+        if record.jumpHostId.is_some() {
+            let chain = store.jumpChain(record).await.map_err(|e| Retry::Stop(e.message))?;
+            for hop in &chain {
+                match self.status(&hop.hostId) {
+                    Some(ConnectionStatus::Reconnecting | ConnectionStatus::Connecting) => return Err(Retry::Again),
+                    Some(ConnectionStatus::Disconnected) => return Err(Retry::Stop(format!("跳板主机「{}」已断开", hop.alias))),
+                    _ => {}
+                }
+            }
+        }
+        self.openVia(store, record).await.map_err(|e| if e.code == Some("JUMP_HOST_INVALID") { Retry::Stop(e.message) } else { Retry::Again })
+    }
+
+    /// 确保最近一跳（`chain[0]`）已连接；其自身的上游跳板由它的连接流程递归处理。
+    /// 未连接的跳板仅当指纹已确认且认证无需交互才自动连接，否则点名请用户先单独连接一次。
+    async fn ensureJump(&self, store: &HostStore, chain: &[HostRecord]) -> Result<(), RemoteError> {
+        let invalid = |message: String| RemoteError::conflict("JUMP_HOST_INVALID", message);
+        let jump = &chain[0];
+        if self.status(&jump.hostId) == Some(ConnectionStatus::Connected) {
+            return Ok(());
+        }
+        // 已连接的一跳之外的更上游无需再连；其余按由远及近检查，优先点名最该先单独连接的那一跳。
+        let pending = chain.iter().position(|hop| self.status(&hop.hostId) == Some(ConnectionStatus::Connected)).unwrap_or(chain.len());
+        for hop in chain[..pending].iter().rev() {
+            if store.knownGet(&hop.host, hop.port).await?.is_none() {
+                return Err(invalid(format!("请先单独连接一次跳板主机「{}」并确认其指纹，再连接经它跳转的主机", hop.alias)));
+            }
+        }
+        match Box::pin(self.connect(store, jump.clone(), ConnectRequest::default())).await {
+            Ok(ConnectResult::Connected { .. }) => Ok(()),
+            Ok(ConnectResult::Prompt { .. }) => {
+                self.dropAttempts(&jump.hostId);
+                if let Some(conn) = self.existing(&jump.hostId) {
+                    self.setStatus(&conn, None, ConnectionStatus::Disconnected, None);
+                }
+                Err(invalid(format!("跳板主机「{}」需要交互验证，请先单独连接它", jump.alias)))
+            }
+            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请先单独连接它", jump.alias))),
+            Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(e),
+            Err(e) => Err(connectFailed(format!("跳板主机「{}」连接失败：{}", jump.alias, e.message))),
+        }
+    }
+
+    // ---- 监控与重连 ----
+
+    /// 定期测量往返延迟，并在连接结束时触发断线处理。
+    async fn monitor(self, conn: Arc<HostConn>, handle: Arc<SshHandle>, mut closed: watch::Receiver<bool>, epoch: u64) {
+        let mut wait = Duration::from_secs(1);
+        loop {
+            tokio::select! {
+                _ = async { let _ = closed.wait_for(|c| *c).await; } => break,
+                () = tokio::time::sleep(wait) => {
+                    wait = rttInterval;
+                    self.updateRtt(&conn, &handle, epoch).await;
+                }
+            }
+        }
+        self.onClosed(&conn, epoch);
+    }
+
+    async fn updateRtt(&self, conn: &HostConn, handle: &SshHandle, epoch: u64) {
+        let started = Instant::now();
+        let replied = tokio::time::timeout(Duration::from_secs(5), handle.send_ping()).await;
+        if !matches!(replied, Ok(Ok(()))) {
+            return;
+        }
+        let rtt = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        let changed = {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return;
+            }
+            let changed = d.rttMs.is_none_or(|old| old.abs_diff(rtt) > 20);
+            d.rttMs = Some(rtt);
+            changed
+        };
+        if changed {
+            self.publish(conn);
+        }
+    }
+
+    /// 连接意外结束：无需交互的认证走指数退避重连，否则标记失败。
+    fn onClosed(&self, conn: &Arc<HostConn>, epoch: u64) {
+        let retry = {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return;
+            }
+            d.epoch += 1;
+            d.handle = None;
+            d.used = 0;
+            d.aux = 0;
+            d.rttMs = None;
+            let store = d.store.clone().filter(|_| !d.interactive);
+            match &store {
+                Some(_) => {
+                    d.status = ConnectionStatus::Reconnecting;
+                    d.error = Some("连接已断开，正在重连".to_owned());
+                }
+                None => {
+                    d.status = ConnectionStatus::Failed;
+                    d.error = Some("连接已断开".to_owned());
+                }
+            }
+            store.map(|s| (s, d.epoch))
+        };
+        self.publish(conn);
+        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: retry.is_some() });
+        if let Some((store, epoch)) = retry {
+            let task = tokio::spawn(self.clone().reconnectLoop(conn.clone(), store, epoch));
+            let mut d = conn.data.lock();
+            if d.epoch == epoch {
+                d.reconnect = Some(task);
+            } else {
+                task.abort();
+            }
+        }
+    }
+
+    async fn reconnectLoop(self, conn: Arc<HostConn>, store: HostStore, epoch: u64) {
+        let mut delay = reconnectFirst;
+        loop {
+            tokio::time::sleep(delay).await;
+            if conn.data.lock().epoch != epoch {
+                return;
+            }
+            match self.reestablish(&conn, &store, epoch).await {
+                Ok(()) => return,
+                Err(Retry::Again) => delay = (delay * 2).min(reconnectMax),
+                Err(Retry::Stop(message)) => {
+                    if self.setStatus(&conn, Some(epoch), ConnectionStatus::Failed, Some(message)) {
+                        let _ = self.inner.events.send(PoolEvent::Lost { hostId: conn.hostId.clone(), retrying: false });
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn reestablish(&self, conn: &Arc<HostConn>, store: &HostStore, epoch: u64) -> Result<(), Retry> {
+        let record = store.get(&conn.hostId).await.map_err(|_| Retry::Stop("主机档案已不存在".to_owned()))?;
+        let confirmed = store.knownGet(&record.host, record.port).await.ok().flatten().map(|k| k.fingerprint);
+        let Some(confirmed) = confirmed else {
+            return Err(Retry::Stop("服务器公钥尚未确认，请手动重新连接".to_owned()));
+        };
+        let via = self.reconnectVia(store, &record).await?;
+        let dialed = match transport::dial(&record.host, record.port, Some(confirmed), None, via).await {
+            Ok(d) => d,
+            Err(DialError::Failed(_)) => return Err(Retry::Again),
+            Err(_) => return Err(Retry::Stop("服务器公钥已变化，已阻断重连".to_owned())),
+        };
+        let mut handle = dialed.handle;
+        let step = auth::authenticate(&mut handle, &record, store).await;
+        let outcome = match step {
+            Ok(AuthStep::Authenticated) => Ok(()),
+            Ok(AuthStep::Prompt(_)) => Err(Retry::Stop("服务器要求交互验证，请手动重新连接".to_owned())),
+            Err(e) if e.code == Some("CONNECT_FAILED") || e.code == Some("VAULT_UNAVAILABLE") => Err(Retry::Again),
+            Err(e) => Err(Retry::Stop(e.message)),
+        };
+        if let Err(e) = outcome {
+            closeHandle(&handle).await;
+            return Err(e);
+        }
+        self.finalize(conn, handle, dialed.closed, epoch, false).map(|_| ()).map_err(|e| Retry::Stop(e.message))
+    }
+
+    // ---- 断开 ----
+
+    /// 断开主机连接；该主机上的通道随之关闭（终端层收到 `Closed`）。
+    pub(crate) async fn disconnect(&self, hostId: &str) {
+        self.dropAttempts(hostId);
+        let Some(conn) = self.existing(hostId) else { return };
+        let handle = {
+            let mut d = conn.data.lock();
+            d.epoch += 1;
+            if let Some(task) = d.reconnect.take() {
+                task.abort();
+            }
+            d.status = ConnectionStatus::Disconnected;
+            d.error = None;
+            d.used = 0;
+            d.aux = 0;
+            d.limit = sessionsDefault;
+            d.limitLearned = false;
+            d.rttMs = None;
+            d.handle.take()
+        };
+        self.publish(&conn);
+        let _ = self.inner.events.send(PoolEvent::Disconnected { hostId: hostId.to_owned() });
+        if let Some(h) = handle {
+            closeHandle(&h).await;
+        }
+    }
+
+    /// 删除主机时清除其连接条目（调用前应已 [`disconnect`](Self::disconnect)）。
+    pub(crate) fn forget(&self, hostId: &str) {
+        self.inner.conns.lock().remove(hostId);
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let ids: Vec<String> = self.inner.conns.lock().keys().cloned().collect();
+        for id in ids {
+            self.disconnect(&id).await;
+        }
+    }
+
+    // ---- PTY ----
+
+    /// 在已连接的主机上打开 PTY 会话通道；未连接返回 `NOT_CONNECTED`，配额用尽返回 `SESSION_LIMIT`。
+    pub(crate) async fn openPty(&self, hostId: &str, spec: PtySpec) -> Result<PtyIo, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let (handle, epoch) = self.reserveSlot(&conn)?;
+        self.publish(&conn);
+        let release = {
+            let (pool, conn) = (self.clone(), conn.clone());
+            Arc::new(move || pool.releaseSlot(&conn, epoch))
+        };
+        let onClose = {
+            let release = release.clone();
+            Box::new(move || release()) as Box<dyn FnOnce() + Send>
+        };
+        match ptyChannel::open(&handle, &spec, onClose).await {
+            Ok(io) => Ok(io),
+            Err(OpenFail::Refused) => {
+                let error = self.shrinkLimit(&conn, epoch);
+                release();
+                Err(error)
+            }
+            Err(OpenFail::Other(e)) => {
+                release();
+                Err(e)
+            }
+        }
+    }
+
+    fn reserveSlot(&self, conn: &HostConn) -> Result<(Arc<SshHandle>, u64), RemoteError> {
+        let mut d = conn.data.lock();
+        let handle = match (&d.handle, d.status) {
+            (Some(h), ConnectionStatus::Connected) if !h.is_closed() => h.clone(),
+            _ => return Err(notConnected()),
+        };
+        if d.used >= d.terminalCap() {
+            return Err(sessionLimit(d.terminalCap()));
+        }
+        d.used += 1;
+        Ok((handle, d.epoch))
+    }
+
+    fn releaseSlot(&self, conn: &HostConn, epoch: u64) {
+        {
+            let mut d = conn.data.lock();
+            if d.epoch != epoch {
+                return;
+            }
+            d.used = d.used.saturating_sub(1);
+        }
+        self.publish(conn);
+    }
+
+    /// 服务器拒绝开通道：把上限收紧到实际在用的数量（本次预留不计）。
+    fn shrinkLimit(&self, conn: &HostConn, epoch: u64) -> RemoteError {
+        let mut d = conn.data.lock();
+        let inUse = d.used.saturating_sub(1);
+        if d.epoch != epoch || inUse == 0 {
+            return connectFailed("服务器拒绝打开会话通道");
+        }
+        d.limit = inUse;
+        d.limitLearned = true;
+        sessionLimit(inUse)
+    }
+}
+
+impl ConnectionPool {
+    // ---- 短命令、辅助通道与转发通道 ----
+
+    /// 订阅连接池对内事件。
+    pub(crate) fn events(&self) -> broadcast::Receiver<PoolEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// 当前已连接时的连接代次；未连接为 `None`。
+    pub(crate) fn epoch(&self, hostId: &str) -> Option<u64> {
+        let conn = self.existing(hostId)?;
+        let d = conn.data.lock();
+        (d.status == ConnectionStatus::Connected).then_some(d.epoch)
+    }
+
+    fn liveHandle(conn: &HostConn) -> Result<(Arc<SshHandle>, u64), RemoteError> {
+        let d = conn.data.lock();
+        match (&d.handle, d.status) {
+            (Some(h), ConnectionStatus::Connected) if !h.is_closed() => Ok((h.clone(), d.epoch)),
+            _ => Err(notConnected()),
+        }
+    }
+
+    /// 执行一条远端短命令（同一主机同时最多 2 条，其余排队；排队时间计入 `options.timeout`）。
+    pub(crate) async fn exec(&self, hostId: &str, command: &str, options: ExecOptions) -> Result<ExecOutput, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let started = Instant::now();
+        let permit = tokio::time::timeout(options.timeout, conn.shortCommands.clone().acquire_owned()).await.map_err(|_| execTimeout())?;
+        let _permit = permit.map_err(|_| notConnected())?;
+        let (handle, _) = Self::liveHandle(&conn)?;
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        let remaining = options.timeout.saturating_sub(started.elapsed());
+        remoteExec::run(channel, command, &options, remaining).await
+    }
+
+    /// 打开长驻辅助会话通道（如常驻 SFTP 子系统），不占终端配额；同一主机同时最多 2 个。
+    pub(crate) async fn openAux(&self, hostId: &str) -> Result<AuxChannel, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let (handle, epoch) = {
+            let (handle, epoch) = Self::liveHandle(&conn)?;
+            let mut d = conn.data.lock();
+            if d.epoch != epoch || d.aux >= auxMax {
+                return Err(RemoteError::conflict("SESSION_LIMIT", "辅助通道已达上限"));
+            }
+            d.aux += 1;
+            (handle, epoch)
+        };
+        let guard = AuxGuard { conn: conn.clone(), epoch };
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        Ok(AuxChannel { channel, epoch, _guard: guard })
+    }
+
+    /// 打开流式 `exec`：命令经 `/bin/sh -c` 执行，输出以事件流送出，丢弃返回值即取消。
+    /// 批量类最多等待 `wait`（配额被占满时），监听类不等待。
+    pub(crate) async fn openStream(&self, hostId: &str, script: &str, class: StreamClass, wait: Duration) -> Result<ExecStream, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let slots = if class == StreamClass::Watch { conn.watchSlots.clone() } else { conn.bulkSlots.clone() };
+        let permit = match tokio::time::timeout(wait, slots.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),
+        };
+        let (handle, _) = Self::liveHandle(&conn)?;
+        let channel = handle.channel_open_session().await.map_err(|e| match e {
+            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
+            _ => connectFailed("打开远端会话通道失败"),
+        })?;
+        Ok(ExecStream::start(channel, permit, format!("/bin/sh -c {}", super::remoteShell::shellQuote(script))))
+    }
+
+    /// 打开 `direct-tcpip` 通道（本机正向转发或跳板第二段），不占会话配额。
+    pub(crate) async fn openDirectTcpip(&self, hostId: &str, host: &str, port: u16, originPort: u16) -> Result<Channel<Msg>, RemoteError> {
+        let conn = self.existing(hostId).ok_or_else(notConnected)?;
+        let (handle, _) = Self::liveHandle(&conn)?;
+        handle
+            .channel_open_direct_tcpip(host.to_owned(), u32::from(port), "127.0.0.1".to_owned(), u32::from(originPort))
+            .await
+            .map_err(|_| RemoteError::new(502, Some("FORWARD_FAILED"), format!("远端拒绝连接 {host}:{port}")))
+    }
+}
+
+async fn closeHandle(handle: &SshHandle) {
+    let _ = tokio::time::timeout(Duration::from_secs(3), handle.disconnect(Disconnect::ByApplication, "", "en")).await;
+}
+
+async fn userKnownHosts(record: &HostRecord, p: &Presented) -> UserKnownHosts {
+    let (host, port, key) = (record.host.clone(), record.port, p.key.clone());
+    tokio::task::spawn_blocking(move || checkUserKnownHosts(&host, port, &key)).await.unwrap_or(UserKnownHosts::Absent)
+}
+
+/// 首次连接：与本机 known_hosts 一致或无记录时请用户确认；不一致按指纹变更硬阻断（设计 §3.1）。
+async fn untrusted(record: &HostRecord, p: Presented) -> Result<ConnectResult, RemoteError> {
+    let knownHosts = match userKnownHosts(record, &p).await {
+        UserKnownHosts::Mismatch => return Err(knownHostsChanged(record, &p)),
+        UserKnownHosts::Match => KnownHostsMatch::Match,
+        UserKnownHosts::Absent => KnownHostsMatch::Absent,
+    };
+    Ok(ConnectResult::HostKeyUntrusted { keyType: p.keyType, fingerprint: p.fingerprint, knownHosts })
+}
+
+fn knownHostsChanged(record: &HostRecord, p: &Presented) -> RemoteError {
+    RemoteError::conflict(
+        "HOST_KEY_CHANGED",
+        format!("服务器 {}:{} 的公钥与本机 known_hosts 中的记录不一致（现为 {}）。若确认是服务器重装，请先更新本机 known_hosts（Coda 不会改写该文件）后再连接", record.host, record.port, p.fingerprint),
+    )
+}
+
+fn keyChanged(record: &HostRecord, p: &Presented) -> RemoteError {
+    RemoteError::conflict(
+        "HOST_KEY_CHANGED",
+        format!("服务器 {}:{} 的公钥与已确认的指纹不一致（现为 {}）。若确认是服务器重装，请先在主机设置中移除旧指纹再重新确认", record.host, record.port, p.fingerprint),
+    )
+}

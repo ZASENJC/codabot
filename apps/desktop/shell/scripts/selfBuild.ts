@@ -1,5 +1,6 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
-// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish]
+// 默认在部分平台构建或启动检查失败时跳过失败平台、自动发布已通过的平台（传入 --strictAll 可恢复任一失败即中止）。
+// 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
 //   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO。
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
@@ -18,7 +19,7 @@ import {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" } },
+  options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" }, strictAll: { type: "boolean" } },
 });
 const profile = desktopConfig.app;
 const product = profile.product;
@@ -41,9 +42,9 @@ const origins = {
   CODA_DESKTOP_UPDATE_PUBLIC_KEYS: process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "",
 };
 if (!origins.CODA_DESKTOP_UPDATE_PUBLIC_KEYS) throw new Error("缺少 CODA_DESKTOP_UPDATE_PUBLIC_KEYS：没有它构建出的客户端无法验证更新。");
-const androidKeystore = process.env.CODA_ANDROID_KEYSTORE?.trim();
-const androidSigningEnv = androidKeystore ? { CODA_ANDROID_KEYSTORE: resolve(projectDir, androidKeystore) } : {};
-if (selected.includes("androidArm64")) {
+function prepareAndroidSigningEnv() {
+  const androidKeystore = process.env.CODA_ANDROID_KEYSTORE?.trim();
+  const androidSigningEnv = androidKeystore ? { CODA_ANDROID_KEYSTORE: resolve(projectDir, androidKeystore) } : {};
   const keystorePath = androidSigningEnv.CODA_ANDROID_KEYSTORE ?? "";
   const keystoreBase64 = process.env.CODA_ANDROID_KEYSTORE_BASE64?.trim() ?? "";
   const missing = [
@@ -63,11 +64,12 @@ if (selected.includes("androidArm64")) {
       throw new Error("Android 发布构建禁止使用仓库内的默认签名密钥 defaultSigning.keystore。");
     }
   }
+  return androidSigningEnv;
 }
+
 // Windows 发布包必须签名：证书与口令经 ssh 标准输入交给 Windows 构建机，不写入远端文件。
 // 两项都编成单行 Base64（口令先转 UTF-8），远端按 UTF-8 解码，不受远端输入代码页与换行影响。
-let windowsSigningInput: string | undefined;
-if (selected.includes("windowsX64")) {
+function prepareWindowsSigningInput() {
   const pfxPath = process.env.CODA_WINDOWS_SIGNING_PFX?.trim();
   const password = process.env.CODA_WINDOWS_SIGNING_PASSWORD ?? "";
   if ((!pfxPath && !process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.trim()) || !password) {
@@ -75,7 +77,7 @@ if (selected.includes("windowsX64")) {
   }
   if (pfxPath && !existsSync(resolve(projectDir, pfxPath))) throw new Error(`找不到 CODA_WINDOWS_SIGNING_PFX 指定的证书：${resolve(projectDir, pfxPath)}`);
   const pfxBase64 = process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.replace(/\s+/g, "") || readFileSync(resolve(projectDir, pfxPath!)).toString("base64");
-  windowsSigningInput = `${pfxBase64}\n${Buffer.from(password, "utf8").toString("base64")}\n`;
+  return `${pfxBase64}\n${Buffer.from(password, "utf8").toString("base64")}\n`;
 }
 
 // 本机同一时间只跑一次自构建：两次并行会互相覆盖构建机上的检出与容器。锁放在各工作树共用的 Git 目录；
@@ -119,20 +121,13 @@ process.on("exit", () => {
 
 const releasesRoot = join(projectDir, "build/desktop/releases");
 // 发布构建用远端专用目录（不要与远端的日常验证仓库或服务部署目录共用，发布时强制检出会冲掉它们的状态）。
-// 专用目录首次使用时自动 git init，再从 bundle 取提交。只在选中对应平台时才要求配置。
-function remoteSetting(name: string, needed: boolean) {
+// 专用目录首次使用时自动 git init，再从 bundle 取提交。各平台在自身 builder 内按需读取与探测，单个平台离线不阻断其他平台。
+function remoteSetting(name: string) {
   const value = process.env[name]?.trim() ?? "";
-  if (needed && !value) throw new Error(`缺少自构建配置 ${name}；写在本机发布环境文件中。`);
+  if (!value) throw new Error(`缺少自构建配置 ${name}；写在本机发布环境文件中。`);
   return value;
 }
-const needWindows = selected.includes("windowsX64");
-const needLinux = selected.includes("linuxX64");
-const winHost = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOST", needWindows);
-const winHome = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOME", needWindows);
-const winRepo = remoteSetting("CODA_SELF_BUILD_WINDOWS_REPO", needWindows);
 const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:USERPROFILE + '\\.bun\\bin;' + $env:USERPROFILE + '\\.cargo\\bin;C:\\Program Files (x86)\\NSIS'";
-const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST", needLinux);
-const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO", needLinux);
 
 const startedAt = Date.now();
 const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
@@ -176,24 +171,11 @@ async function run(command: string[], label: string, capture = false, input?: st
 const ssh = (host: string, command: string, input?: string) => run(["ssh", ...keepAlive, host, command], host, false, input);
 const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
 
-// 构建开始前核对远端：连得上、Windows 构建机的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
+// 远端前置检查（连通性、bun 版本、剩余空间）由各平台 builder 独立执行，单机异常不阻断其余健康平台。
 const minFreeGb = 5;
 const assertFree = (host: string, freeGb: number) => {
   if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
 };
-if (needWindows) {
-  // 远端 OpenSSH 默认壳可能是 cmd 也可能是 PowerShell，用 -EncodedCommand 规避双引号内变量提前展开。
-  const probeScript = `$ProgressPreference = 'SilentlyContinue'; ${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)`;
-  const encodedProbe = Buffer.from(probeScript, "utf16le").toString("base64");
-  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, winHost,
-    `powershell -NoProfile -OutputFormat Text -EncodedCommand ${encodedProbe}`], winHost, true)).split(/\r?\n/);
-  if (remoteBun?.trim() !== bunVersion) throw new Error(`${winHost} 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
-  assertFree(winHost, Number(freeGb));
-}
-if (needLinux) {
-  assertFree(linuxHost, Number(await run(["ssh", ...keepAlive, linuxHost,
-    `mkdir -p ${posix.dirname(linuxRepo)} && docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
-}
 
 const workDir = join(tmpdir(), `codaSelfBuild-${product}-${version}`);
 rmSync(workDir, { recursive: true, force: true });
@@ -219,6 +201,7 @@ async function buildMac() {
 }
 
 async function buildAndroid() {
+  const androidSigningEnv = prepareAndroidSigningEnv();
   const env = {
     ...buildEnvironment(), ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
     ANDROID_HOME: process.env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools",
@@ -233,6 +216,18 @@ async function buildAndroid() {
 
 // Windows：PowerShell 脚本里设好环境，检出同一提交，构建并启动检查，产物取回本机。
 async function buildWindows() {
+  const winHost = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOST");
+  const winHome = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOME");
+  const winRepo = remoteSetting("CODA_SELF_BUILD_WINDOWS_REPO");
+  const windowsSigningInput = prepareWindowsSigningInput();
+  // 远端 OpenSSH 默认壳可能是 cmd 也可能是 PowerShell，用 -EncodedCommand 规避双引号内变量提前展开。
+  const probeScript = `$ProgressPreference = 'SilentlyContinue'; ${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)`;
+  const encodedProbe = Buffer.from(probeScript, "utf16le").toString("base64");
+  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, winHost,
+    `powershell -NoProfile -OutputFormat Text -EncodedCommand ${encodedProbe}`], winHost, true)).split(/\r?\n/);
+  if (remoteBun?.trim() !== bunVersion) throw new Error(`${winHost} 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
+  assertFree(winHost, Number(freeGb));
+
   const winOutRel = isStandalone ? `build\\desktop\\releases\\${product}\\windowsX64\\${version}` : `build\\desktop\\releases\\windowsX64\\${version}`;
   const remoteRel = winOutRel.replace(/\\/g, "/");
   const smokeRunId = crypto.randomUUID().replaceAll("-", "");
@@ -391,6 +386,11 @@ async function buildWindows() {
 
 // Linux：在 Linux 构建机用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
 async function buildLinux() {
+  const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST");
+  const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO");
+  assertFree(linuxHost, Number(await run(["ssh", ...keepAlive, linuxHost,
+    `mkdir -p ${posix.dirname(linuxRepo)} && docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
+
   const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}='${value.replace(/'/g, "'\\''")}'`).join(" ");
   const output = isStandalone ? `build/desktop/releases/${product}/linuxX64/${version}` : `build/desktop/releases/linuxX64/${version}`;
   await scp(bundle, `${linuxHost}:/tmp/coda.bundle`);
@@ -420,66 +420,103 @@ async function buildLinux() {
 const builders: Record<TargetName, () => Promise<void>> = {
   macArm64: buildMac, androidArm64: buildAndroid, windowsX64: buildWindows, linuxX64: buildLinux,
 };
-// 每个平台单独计时并记下是否通过，失败时据此给出只重建失败平台的命令。
+const kernel = readKernelInfo();
+// 每个平台单独计时、核验产物并记下成功或失败原因，单个平台失败不阻断其他平台继续构建与发布。
 const passed = new Set<TargetName>();
+const errors = new Map<TargetName, string>();
 const build = async (name: TargetName) => {
   const since = Date.now();
   await builders[name]();
+  const files = readdirSync(productReleaseDir(name, version, product));
+  for (const installer of productTargets[name].installers(version)) {
+    if (!files.includes(installer)) throw new Error(`${name} 缺少安装包 ${installer}`);
+  }
+  if (!isStandalone && isCliTarget(name)) {
+    const cliArchive = cliArchiveName(name, kernel.version);
+    if (!files.includes(cliArchive)) throw new Error(`${name} 缺少 CLI 归档 ${cliArchive}`);
+  }
   passed.add(name);
   console.log(`${productTargets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
 };
-// 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建。
+const runTarget = async (name: TargetName) => {
+  try {
+    await build(name);
+  } catch (error) {
+    errors.set(name, error instanceof Error ? error.message : String(error));
+    // 清理失败平台可能留下的半成品目录，避免干扰后续重试或被误发布。
+    rmSync(productReleaseDir(name, version, product), { recursive: true, force: true });
+  }
+};
+// 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建，单个失败不阻断另一个。
 const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
 const jobs = [
-  ...selected.filter(name => !local.includes(name)).map(name => ({ names: [name], run: () => build(name) })),
-  ...(local.length ? [{ names: local, run: async () => { for (const name of local) await build(name); } }] : []),
+  ...selected.filter(name => !local.includes(name)).map(name => () => runTarget(name)),
+  ...(local.length ? [async () => { for (const name of local) await runTarget(name); }] : []),
 ];
-const results = await Promise.allSettled(jobs.map(job => job.run()));
-const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
+await Promise.all(jobs.map(job => job()));
+const passedList = selected.filter(name => passed.has(name));
+const failedList = selected.filter(name => !passed.has(name));
+const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);
 const commandEnv = isStandalone ? `CODA_APP_PRODUCT=${product} bun --env-file <发布环境文件>` : "bun --env-file <发布环境文件>";
-const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
+const retryCommand = `${commandEnv} apps/desktop/shell/scripts/selfBuild.ts ${version} ${failedList.join(",")} --skipPublish`;
+const publishPassedCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")}`;
+const publishFailedCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${failedList.join(",")}`;
 rmSync(workDir, { recursive: true, force: true });
-if (failed.length) {
-  const retry = selected.filter(name => !passed.has(name));
+
+if (!passedList.length) {
   throw new Error([
-    "以下平台构建或启动检查失败，未发布：", ...failed,
-    "若是网络、磁盘或远端锁等环境问题，排除后只重建失败的平台，再一起发布（失败平台若已留下本机产物目录，先删掉）：",
-    `  ${commandEnv} apps/desktop/shell/scripts/selfBuild.ts ${version} ${retry.join(",")} --skipPublish`,
-    `  ${publishCommand}`,
+    "全部选定平台构建或启动检查失败，未发布：", ...failedLines,
+    "排除环境问题后可重试：",
+    `  ${retryCommand}`,
     "需要改代码时，换新版本号重新发布。",
   ].join("\n"));
 }
-
-const kernel = readKernelInfo();
-for (const target of selected) {
-  const files = readdirSync(productReleaseDir(target, version, product));
-  for (const installer of productTargets[target].installers(version)) {
-    if (!files.includes(installer)) throw new Error(`${target} 缺少安装包 ${installer}`);
-  }
-  if (!isStandalone && isCliTarget(target)) {
-    const cliArchive = cliArchiveName(target, kernel.version);
-    if (!files.includes(cliArchive)) throw new Error(`${target} 缺少 CLI 归档 ${cliArchive}`);
-  }
+if (values.strictAll && failedList.length) {
+  throw new Error([
+    "以下平台构建或启动检查失败，因启用 --strictAll 已中止发布：", ...failedLines,
+    "排除后只重建失败的平台，再一起发布：",
+    `  ${retryCommand}`,
+    `  ${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`,
+    "需要改代码时，换新版本号重新发布。",
+  ].join("\n"));
 }
-console.log(`全部平台构建并启动检查通过：${selected.join(", ")}，用时 ${minutes(startedAt)}`);
+if (failedList.length) {
+  console.warn([
+    `部分平台构建或启动检查失败，跳过失败平台，仅继续处理已通过平台（${passedList.join(", ")}），总用时 ${minutes(startedAt)}：`,
+    ...failedLines.map(line => `  - ${line}`),
+  ].join("\n"));
+} else {
+  console.log(`全部平台构建并启动检查通过：${passedList.join(", ")}，用时 ${minutes(startedAt)}`);
+}
+
 if (values.skipPublish) {
-  console.log(`已跳过发布；之后运行：${publishCommand}`);
+  console.log(`已跳过发布；发布已通过平台可运行：${publishPassedCommand}`);
+  if (failedList.length) console.log(`补建失败平台可运行：${retryCommand}`);
+  console.log(`[selfBuild] skipped=true passed=${passedList.join(",")} failed=${failedList.join(",")}`);
 } else {
   const publishStart = Date.now();
   try {
-    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")} --source selfBuild`
+    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")}`
       .cwd(projectDir)
       .env({ ...process.env, ...productEnv(profile) });
   } catch (error) {
     // 发布可安全重跑：已有草稿会追加文件，已上传的对象会覆盖。
-    throw new Error(`发布失败，产物已保留；排除原因后重跑：${publishCommand}`, { cause: error });
+    throw new Error(`发布失败，产物已保留；排除原因后重跑：${publishPassedCommand}`, { cause: error });
   }
-  console.log(`发布完成，用时 ${minutes(publishStart)}；全程 ${minutes(startedAt)}`);
+  console.log(`发布完成（${passedList.join(", ")}），用时 ${minutes(publishStart)}；全程 ${minutes(startedAt)}`);
+  if (failedList.length) {
+    console.warn([
+      `以下平台本次未发布（${failedList.join(", ")}），修复后可按同提交补发：`,
+      `  ${retryCommand}`,
+      `  ${publishFailedCommand}`,
+    ].join("\n"));
+  }
   // 已发布的旧版本在 GitHub Release 与更新源各有一份，补丁基线也取自线上，本机只留本次版本。
   const productReleasesBase = isStandalone ? join(releasesRoot, product) : releasesRoot;
-  for (const target of selected) {
+  for (const target of passedList) {
     for (const old of readdirSync(join(productReleasesBase, target))) {
       if (versionPattern.test(old) && compareVersions(old, version) < 0) rmSync(join(productReleasesBase, target, old), { recursive: true, force: true });
     }
   }
+  console.log(`[selfBuild] published=${passedList.join(",")} failed=${failedList.join(",")}`);
 }

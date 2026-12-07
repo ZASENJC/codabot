@@ -221,6 +221,20 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
         "mailbox" => profile.mainMailbox(),
         "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
         "files" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
+        "harnessRemote" => {
+            !matches!(profile.entry(), Entry::Mcp)
+                && !profile.restricted()
+                && profile.isLocalHost()
+                && !matches!(
+                    profile.entry(),
+                    Entry::Bot {
+                        seat: BotSeat::GroupHost,
+                        ..
+                    } | Entry::Work { child: true, .. }
+                )
+                // 只开放给本机页面回合：连接器、例行任务、转达与今后新增的渠道一律不展开
+                && matches!(profile.channel(), None | Some(BotChannel::Page { .. }))
+        }
         "workspace" => {
             if profile.workbench() == Workbench::Missing {
                 return false;

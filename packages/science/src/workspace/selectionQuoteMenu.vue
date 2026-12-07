@@ -239,7 +239,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  box-shadow: var(--uiShadowFloat);
 
   .quoteAction {
     position: relative;
@@ -307,7 +307,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: none;
-      box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
     }
   }
 

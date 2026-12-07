@@ -301,4 +301,9 @@ impl ScienceRunRegistry {
             map.remove(&key);
         }
     }
+
+    pub fn isSessionActive(&self, dir: &Path, sessionId: &str) -> bool {
+        let key = (canonicalKey(dir), sessionId.to_owned());
+        self.chatRuns.read().contains_key(&key) || self.roundtableRuns.read().contains_key(&key)
+    }
 }

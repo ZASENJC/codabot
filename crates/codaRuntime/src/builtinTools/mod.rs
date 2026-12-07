@@ -12,6 +12,26 @@ mod browser;
 mod canvas;
 pub mod ffmpeg;
 pub mod files;
+#[cfg(feature = "harness")]
+mod harnessRemote;
+#[cfg(feature = "harness")]
+mod harnessRemoteCaller;
+#[cfg(feature = "harness")]
+mod harnessRemoteCards;
+#[cfg(feature = "harness")]
+mod harnessRemoteFiles;
+#[cfg(feature = "harness")]
+mod harnessRemoteGate;
+#[cfg(feature = "harness")]
+mod harnessRemoteSync;
+#[cfg(feature = "harness")]
+mod harnessRemoteTerminal;
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemoteGate::{syncGateFor, withheldInstructions};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemote::{runExternal, toolkitInstructions, toolkitSpecs};
+#[cfg(feature = "harness")]
+pub(crate) use harnessRemoteCaller::RemoteCaller;
 #[cfg(feature = "bot")]
 mod fishPet;
 #[cfg(feature = "bot")]
@@ -100,6 +120,12 @@ pub struct BuiltinCallContext<'a> {
     pub workspaceAccess: Option<&'a WorkspaceAccess>,
     pub callKind: CallKind,
     pub toolCallId: &'a str,
+    /// 所属对话回合；后台与管理调用为空串。
+    pub runId: &'a str,
+    /// 回合结束时取消（后台与管理调用为永不取消的新令牌）。
+    pub runEnd: CancellationToken,
+    /// 回合安全护栏（后台与管理调用为 `None`）。
+    pub turnGuard: Option<crate::approval::TurnGuard>,
     pub capabilityConfirmer: Option<&'a CapabilityConfirmer>,
     pub update: Option<&'a UpdateSink>,
     pub cancel: CancellationToken,
@@ -273,7 +299,7 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 16 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控）。
+/// 全部 17 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控，`harnessRemote` 远程 VPS 受 `feature = "harness"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &files::FilesBuiltinToolPlugin,
     #[cfg(feature = "work")]
@@ -284,6 +310,8 @@ const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &assetOperator::assetOperatorPlugin,
     &webFetch::webFetchPlugin,
     &skillOperator::skillOperatorPlugin,
+    #[cfg(feature = "harness")]
+    &harnessRemote::plugin,
     &askUser::plugin,
     &browser::plugin,
     &canvas::plugin,
@@ -640,6 +668,9 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             workspaceAccess: self.workspaceAccess.as_ref(),
             callKind: CallKind::Tool,
             toolCallId: approved.toolCallId(),
+            runId: approved.runId(),
+            runEnd: approved.runEnd(),
+            turnGuard: Some(approved.turnGuard()),
             capabilityConfirmer: Some(&capabilityConfirmer),
             update: Some(&guardedUpdate),
             cancel: callCancel.clone(),

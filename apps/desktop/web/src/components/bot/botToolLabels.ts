@@ -1,4 +1,4 @@
-import { botTools, harnessTools, hostTools, scienceTools, workspaceTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools, scienceTools, vpsTools, workspaceTools } from "@coda/bot";
 import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
@@ -28,6 +28,30 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [workspaceTools.cfPreflight]: ["预检", "Cloudflare 部署"],
   [workspaceTools.cfDeploy]: ["部署", "Cloudflare 协作空间"],
   [workspaceTools.openInWorkspace]: ["打开", "协作空间"],
+  [vpsTools.listSessions]: ["查看", "远程 VPS 会话"],
+  [vpsTools.terminalOpen]: ["开启", "远端终端"],
+  [vpsTools.terminalTakeover]: ["调整", "远端终端控制权"],
+  [vpsTools.terminalSnapshot]: ["读取", "远端终端画面"],
+  [vpsTools.terminalSend]: ["发送", "远端终端内容"],
+  [vpsTools.terminalWait]: ["等待", "远端终端"],
+  [vpsTools.agentTranscript]: ["读取", "远端会话记录"],
+  [vpsTools.exec]: ["执行", "远端命令"],
+  [vpsTools.syncStatus]: ["查看", "镜像同步状态"],
+  [vpsTools.syncHandoff]: ["交接", "镜像同步"],
+  [vpsTools.worktreeOpen]: ["新建", "工作树工程"],
+  [vpsTools.hostConnect]: ["连接", "远程主机"],
+  [vpsTools.filesList]: ["列出", "远端目录"],
+  [vpsTools.fileRead]: ["读取", "远端文件"],
+  [vpsTools.filesTransfer]: ["传输", "远端文件"],
+  [vpsTools.filesMkdir]: ["新建", "远端文件夹"],
+  [vpsTools.filesDelete]: ["删除", "远端文件"],
+  [vpsTools.portsList]: ["查看", "远端监听端口"],
+  [vpsTools.portForward]: ["调整", "端口转发"],
+  [vpsTools.gitReview]: ["审阅", "远端 Git 改动"],
+  [vpsTools.syncDetail]: ["查看", "同步面板明细"],
+  [vpsTools.syncControl]: ["控制", "镜像同步"],
+  [vpsTools.syncResolve]: ["处理", "同步冲突"],
+  [vpsTools.worktreeArchive]: ["归档", "工作树工程"],
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],

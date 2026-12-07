@@ -1,0 +1,215 @@
+// Coda Harness 外部 ACP 内核（`/api/harness/acp/*`，首期官方 `agy acp`）前后端共用契约，
+// 与 `crates/codaHarness/src/acp/api.rs` 逐字段对应。
+
+export const harnessAcpApiBase = "/api/harness/acp";
+
+export type HarnessKernelId = "codacli" | "acp:agy";
+
+export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
+
+export type AcpAuthMethod = {
+  id: string;
+  name: string;
+  description?: string;
+};
+
+export type AcpConfigChoice = {
+  value: string;
+  name: string;
+  description?: string;
+};
+
+export type AcpConfigOption = {
+  id: string;
+  name: string;
+  category?: string;
+  currentValue: string;
+  options: AcpConfigChoice[];
+};
+
+export type AcpSlashCommand = {
+  name: string;
+  description?: string;
+};
+
+export type AcpTierInfo = {
+  name: string;
+  id?: string;
+};
+
+export type AcpPromptCapabilities = {
+  image: boolean;
+  embeddedContext: boolean;
+};
+
+export type AcpStatusResponse = {
+  available: boolean;
+  agyPath?: string;
+  agyVersion?: string;
+  agentName?: string;
+  agentVersion?: string;
+  launchArgs: string[];
+  connected: boolean;
+  authState: AcpAuthState;
+  authMethods: AcpAuthMethod[];
+  tier?: AcpTierInfo;
+  error?: string;
+  errorCode?: string;
+  sandbox: boolean;
+  /** 新建与载入的会话是否注入 Harness 远程工具包（`A-D11`，默认开启）。 */
+  remoteToolkit: boolean;
+  /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
+  fullAccess: boolean;
+  configuredPath: string;
+  promptCapabilities: AcpPromptCapabilities;
+};
+
+export type AcpSettingsUpdateRequest = {
+  agyPath?: string;
+  sandbox?: boolean;
+  remoteToolkit?: boolean;
+  fullAccess?: boolean;
+};
+
+export type AcpAuthResponse = {
+  ok: boolean;
+  status: AcpStatusResponse;
+};
+
+export type AcpSessionSummary = {
+  sessionId: string;
+  cwd: string;
+  title: string;
+  updatedAt: string;
+  running: boolean;
+};
+
+export type AcpListSessionsResponse = {
+  sessions: AcpSessionSummary[];
+};
+
+export type AcpPermissionOption = {
+  optionId: string;
+  name: string;
+  kind: string;
+};
+
+export type AcpDiffBlock = {
+  path: string;
+  oldText?: string;
+  newText: string;
+};
+
+export type AcpToolCall = {
+  toolCallId: string;
+  name: string;
+  title: string;
+  kind: string;
+  status: string;
+  args: unknown;
+  output?: string;
+  diffs?: AcpDiffBlock[];
+  locations?: string[];
+};
+
+export type AcpPermissionRequest = {
+  requestId: string;
+  sessionId: string;
+  toolCallId: string;
+  toolName: string;
+  title: string;
+  kind: string;
+  args: unknown;
+  diffs?: AcpDiffBlock[];
+  options: AcpPermissionOption[];
+  /** 本会话经注入的远程工具包读过远端不可信内容：卡片标出提示，「总是允许」类选项已去掉（`T-D10`）。 */
+  tainted?: boolean;
+};
+
+export type AcpElicitRequest = {
+  requestId: string;
+  sessionId: string;
+  message: string;
+  schema?: unknown;
+};
+
+export type AcpUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+};
+
+export type AcpMessageAttachment = {
+  kind: string;
+  name: string;
+  path?: string;
+  mimeType?: string;
+};
+
+export type AcpMessagePart =
+  | { type: "text"; text: string }
+  /** `startedAt` / `endedAt` 只在前端实时收流时记下（毫秒），用来显示思考用时；回放的历史没有。 */
+  | { type: "thinking"; text: string; startedAt?: number; endedAt?: number }
+  | { type: "tool"; tool: AcpToolCall };
+
+export type AcpMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  parts?: AcpMessagePart[];
+  attachments?: AcpMessageAttachment[];
+  createdAt: number;
+};
+
+export type AcpSessionDetail = {
+  sessionId: string;
+  directory: string;
+  title: string;
+  running: boolean;
+  configOptions: AcpConfigOption[];
+  commands: AcpSlashCommand[];
+  tier?: AcpTierInfo;
+  messages: AcpMessage[];
+  pendingPermissions: AcpPermissionRequest[];
+  pendingElicitations: AcpElicitRequest[];
+  usage?: AcpUsage;
+};
+
+export type AcpPromptAttachment =
+  | { type: "image"; data: string; mimeType: string; name?: string }
+  | { type: "file"; path: string };
+
+export type AcpPromptResponse = {
+  accepted: boolean;
+  steered: boolean;
+};
+
+export type AcpSetConfigResponse = {
+  configOptions: AcpConfigOption[];
+};
+
+export type AcpStreamEvent =
+  | { type: "hello"; streamId: string }
+  | { type: "acp.status"; status: AcpStatusResponse }
+  | {
+      type: "acp.session.updated";
+      sessionId: string;
+      title?: string;
+      configOptions?: AcpConfigOption[];
+      commands?: AcpSlashCommand[];
+      running?: boolean;
+      usage?: AcpUsage;
+    }
+  | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
+  | { type: "acp.turn.text"; sessionId: string; delta: string }
+  | { type: "acp.turn.thinking"; sessionId: string; delta: string }
+  | { type: "acp.turn.tool"; sessionId: string; tool: AcpToolCall }
+  | { type: "acp.turn.done"; sessionId: string; stopReason: string; usage?: AcpUsage }
+  | { type: "acp.turn.error"; sessionId: string; message: string; code?: string }
+  | { type: "acp.permission.requested"; permission: AcpPermissionRequest }
+  | { type: "acp.permission.resolved"; sessionId: string; requestId: string; optionId?: string; cancelled: boolean }
+  | { type: "acp.elicit.requested"; elicit: AcpElicitRequest }
+  | { type: "acp.elicit.resolved"; sessionId: string; requestId: string; action: string };

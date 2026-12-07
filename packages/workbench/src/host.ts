@@ -163,7 +163,7 @@ export type WorkbenchHost = {
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
   harnessAvailable: Readonly<Ref<boolean>>;
-  useMenuCommand(command: "settings", handler: () => void): void;
+  useMenuCommand(command: "settings" | "new", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 登录状态
   requireLogin(): boolean;
@@ -209,6 +209,8 @@ export type WorkbenchHost = {
     actionButton: Component;
     dropdownMenu: Component;
     dropdownItem: Component;
+    // 设计规范 §11.4：8 辐条加载转圈。
+    spinnerIcon: Component;
   };
 };
 

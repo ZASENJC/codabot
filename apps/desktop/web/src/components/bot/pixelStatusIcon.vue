@@ -492,7 +492,7 @@ const cells = computed<PixelCell[]>(() => {
   }
 }
 
-:global(html.dark) .pixelStatusIcon {
+html.dark .pixelStatusIcon {
   &.thinking {
     --pixelTone1: #4B36BA;
     --pixelTone2: #6C54E4;

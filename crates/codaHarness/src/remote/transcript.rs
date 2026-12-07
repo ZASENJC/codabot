@@ -1,0 +1,443 @@
+//! 会话记录（transcript）：定位远端 CLI 写下的会话文件，经 `exec` 通道按字节偏移增量读取，
+//! 并把 Claude Code 与 Codex 的 JSONL 记录规范化为 [`TranscriptEntry`]（设计 §5.1、§5.3）。
+//! 解析一律宽容：未知记录类型与坏行直接跳过。格式依据公开文档与开源实现，并在一次性 HOME 内核对过 CLI 实际写出的文件。
+
+use super::RemoteError;
+use super::RemoteHub;
+use super::agentApi::{ToolCallSummary, TranscriptEntry, TranscriptPage, TranscriptRole};
+use super::api::Adapter;
+use super::procTree::runSh;
+use super::remoteShell::shellQuote;
+use serde_json::Value;
+use std::time::Duration;
+
+/// 单条记录文字上限（字符数）。
+const entryTextMax: usize = 4000;
+/// 工具结果文字上限。
+const toolResultMax: usize = 1200;
+/// 工具调用摘要上限。
+const toolSummaryMax: usize = 120;
+/// 一页条目文字的总字节上限。
+const pageBytesMax: usize = 64 * 1024;
+/// 一次从远端读取的字节数。
+const chunkBytes: usize = 1024 * 1024;
+/// 核对用户消息时一次读取的字节数（整条消息可能很长）。
+const verifyChunk: usize = 4 * 1024 * 1024;
+/// `limit` 的缺省与上限（条目数）。
+const limitDefault: usize = 100;
+const limitMax: usize = 500;
+/// 从会话记录末尾读多少字节找最近的工作目录：先读一小段，找不到（末尾是很长的工具输出）再多读一些。
+const workDirTails: [usize; 2] = [64 * 1024, 512 * 1024];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    Claude,
+    Codex,
+}
+
+impl Format {
+    pub(crate) fn of(adapter: Adapter) -> Option<Self> {
+        match adapter {
+            Adapter::ClaudeCode => Some(Self::Claude),
+            Adapter::Codex => Some(Self::Codex),
+            Adapter::Generic => None,
+        }
+    }
+}
+
+/// 已定位的会话文件。
+#[derive(Clone, Debug)]
+pub(crate) struct TranscriptRef {
+    pub path: String,
+    pub format: Format,
+}
+
+fn unavailable() -> RemoteError {
+    RemoteError::notFound("TRANSCRIPT_UNAVAILABLE", "该终端没有可读取的会话记录，请改读屏幕")
+}
+
+pub(crate) fn transcriptUnavailable() -> RemoteError {
+    unavailable()
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str("…（已截断）");
+    out
+}
+
+fn compact(text: &str, max: usize) -> String {
+    clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// 工具入参里最能说明「做什么」的字段。
+fn toolSummary(input: &Value) -> String {
+    const keys: &[&str] = &["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "cmd"];
+    if let Some(text) = keys.iter().find_map(|k| input.get(k).and_then(Value::as_str)) {
+        return compact(text, toolSummaryMax);
+    }
+    if let Some(items) = input.get("command").and_then(Value::as_array) {
+        let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+        return compact(&words.join(" "), toolSummaryMax);
+    }
+    match input {
+        Value::String(s) => compact(s, toolSummaryMax),
+        Value::Null => String::new(),
+        other => compact(&other.to_string(), toolSummaryMax),
+    }
+}
+
+fn entry(role: TranscriptRole, text: String) -> TranscriptEntry {
+    TranscriptEntry { role, text, tools: Vec::new() }
+}
+
+/// 文本块、图片块与其他块 → 文字（图片换成 `[图片]`）。
+fn blockText(block: &Value) -> Option<String> {
+    match block.get("type").and_then(Value::as_str)? {
+        "text" | "input_text" | "output_text" => block.get("text").and_then(Value::as_str).map(str::to_owned),
+        "image" | "input_image" => Some("[图片]".to_owned()),
+        _ => None,
+    }
+}
+
+fn contentText(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().filter_map(blockText).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+// ---- Claude Code ----
+
+fn claudeEntries(rec: &Value) -> Vec<TranscriptEntry> {
+    if rec.get("isSidechain").and_then(Value::as_bool) == Some(true) || rec.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        return Vec::new();
+    }
+    let content = rec.pointer("/message/content").unwrap_or(&Value::Null);
+    match rec.get("type").and_then(Value::as_str) {
+        Some("user") => claudeUser(content),
+        Some("assistant") => claudeAssistant(content),
+        _ => Vec::new(),
+    }
+}
+
+fn claudeUser(content: &Value) -> Vec<TranscriptEntry> {
+    let Value::Array(items) = content else {
+        let text = contentText(content);
+        return if text.trim().is_empty() { Vec::new() } else { vec![entry(TranscriptRole::User, clip(&text, entryTextMax))] };
+    };
+    let mut out = Vec::new();
+    let mut texts = Vec::new();
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("tool_result") {
+            let text = contentText(item.get("content").unwrap_or(&Value::Null));
+            out.push(entry(TranscriptRole::Tool, clip(&text, toolResultMax)));
+        } else if let Some(text) = blockText(item) {
+            texts.push(text);
+        }
+    }
+    if !texts.is_empty() {
+        out.insert(0, entry(TranscriptRole::User, clip(&texts.join("\n"), entryTextMax)));
+    }
+    out
+}
+
+fn claudeAssistant(content: &Value) -> Vec<TranscriptEntry> {
+    let mut texts = Vec::new();
+    let mut tools = Vec::new();
+    match content {
+        Value::String(s) => texts.push(s.clone()),
+        Value::Array(items) => {
+            for item in items {
+                if item.get("type").and_then(Value::as_str) == Some("tool_use") {
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("tool").to_owned();
+                    tools.push(ToolCallSummary { name, summary: toolSummary(item.get("input").unwrap_or(&Value::Null)) });
+                } else if item.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = item.get("text").and_then(Value::as_str)
+                {
+                    texts.push(text.to_owned());
+                }
+            }
+        }
+        _ => {}
+    }
+    let text = clip(texts.join("\n").trim(), entryTextMax);
+    if text.is_empty() && tools.is_empty() {
+        return Vec::new();
+    }
+    vec![TranscriptEntry { role: TranscriptRole::Assistant, text, tools }]
+}
+
+// ---- Codex ----
+
+/// Codex 在用户角色下注入的上下文消息，不是真人输入。
+fn isInjected(text: &str) -> bool {
+    let t = text.trim_start();
+    ["<environment_context", "<user_instructions", "<permissions", "<collaboration_mode", "<skills_instructions", "# AGENTS.md", "<INSTRUCTIONS", "<user_shell_command", "<turn_aborted"].iter().any(|p| t.starts_with(p))
+}
+
+fn codexEntries(rec: &Value) -> Vec<TranscriptEntry> {
+    if rec.get("type").and_then(Value::as_str) != Some("response_item") {
+        return Vec::new();
+    }
+    let Some(payload) = rec.get("payload") else { return Vec::new() };
+    match payload.get("type").and_then(Value::as_str) {
+        Some("message") => codexMessage(payload),
+        Some("function_call" | "custom_tool_call" | "local_shell_call") => codexCall(payload),
+        Some("function_call_output" | "custom_tool_call_output") => codexOutput(payload),
+        _ => Vec::new(),
+    }
+}
+
+fn codexMessage(payload: &Value) -> Vec<TranscriptEntry> {
+    let role = match payload.get("role").and_then(Value::as_str) {
+        Some("user") => TranscriptRole::User,
+        Some("assistant") => TranscriptRole::Assistant,
+        _ => return Vec::new(),
+    };
+    let text = contentText(payload.get("content").unwrap_or(&Value::Null));
+    if text.trim().is_empty() || (role == TranscriptRole::User && isInjected(&text)) {
+        return Vec::new();
+    }
+    vec![entry(role, clip(&text, entryTextMax))]
+}
+
+fn codexCall(payload: &Value) -> Vec<TranscriptEntry> {
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("shell").to_owned();
+    let raw = payload.get("arguments").or_else(|| payload.get("input")).or_else(|| payload.get("action"));
+    let input = match raw {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone())),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    vec![TranscriptEntry { role: TranscriptRole::Assistant, text: String::new(), tools: vec![ToolCallSummary { name, summary: toolSummary(&input) }] }]
+}
+
+fn codexOutput(payload: &Value) -> Vec<TranscriptEntry> {
+    let output = payload.get("output").unwrap_or(&Value::Null);
+    let text = match output {
+        Value::String(s) => s.clone(),
+        other => other.get("content").map(contentText).filter(|t| !t.is_empty()).unwrap_or_else(|| other.to_string()),
+    };
+    vec![entry(TranscriptRole::Tool, clip(&text, toolResultMax))]
+}
+
+/// 解析一行记录：非 JSON、未知类型返回空。
+pub(crate) fn parseLine(format: Format, line: &str) -> Vec<TranscriptEntry> {
+    let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    match format {
+        Format::Claude => claudeEntries(&rec),
+        Format::Codex => codexEntries(&rec),
+    }
+}
+
+// ---- 增量读取 ----
+
+fn entryBytes(e: &TranscriptEntry) -> usize {
+    e.text.len() + e.tools.iter().map(|t| t.name.len() + t.summary.len()).sum::<usize>() + 16
+}
+
+/// 一次读取的结果。
+pub(crate) struct Read {
+    pub page: TranscriptPage,
+}
+
+/// 只取用户消息的原文（不截断），供发送后核对会话记录。
+pub(crate) fn userTexts(format: Format, line: &str) -> Vec<String> {
+    let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    match format {
+        Format::Claude => {
+            let user = rec.get("type").and_then(Value::as_str) == Some("user") && rec.get("isSidechain").and_then(Value::as_bool) != Some(true);
+            let content = rec.pointer("/message/content").unwrap_or(&Value::Null);
+            let blocks = !matches!(content, Value::Array(items) if items.iter().any(|i| i.get("type").and_then(Value::as_str) == Some("tool_result")));
+            if user && blocks { vec![contentText(content)] } else { Vec::new() }
+        }
+        Format::Codex => {
+            let payload = rec.get("payload");
+            let isUser = rec.get("type").and_then(Value::as_str) == Some("response_item")
+                && payload.and_then(|p| p.get("type")).and_then(Value::as_str) == Some("message")
+                && payload.and_then(|p| p.get("role")).and_then(Value::as_str) == Some("user");
+            let text = payload.map(|p| contentText(p.get("content").unwrap_or(&Value::Null))).unwrap_or_default();
+            if isUser && !isInjected(&text) { vec![text] } else { Vec::new() }
+        }
+    }
+}
+
+/// 读取 `offset` 起的原始字节（至多 `chunk`），返回（文件大小，数据）。
+async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u64, chunk: usize) -> Result<(u64, Vec<u8>), RemoteError> {
+    let script = format!("f={}\nprintf 'SIZE %s\\n' \"$(wc -c < \"$f\" 2>/dev/null || echo -1)\"\ntail -c +{} \"$f\" 2>/dev/null | head -c {chunk}\nexit 0\n", shellQuote(path), offset + 1);
+    let out = runSh(hub, hostId, &script, Duration::from_secs(20), chunk + 64).await?;
+    let (size, data) = splitSize(&out.stdout)?;
+    Ok((size, data.to_vec()))
+}
+
+/// `offset` 之后出现的用户消息原文（各带其所在行末尾的偏移），以及读到的完整行末尾偏移。
+pub(crate) async fn readUsers(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64) -> Result<(Vec<(String, u64)>, u64), RemoteError> {
+    let (_, data) = readRaw(hub, hostId, &tr.path, offset, verifyChunk).await?;
+    let end = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut texts = Vec::new();
+    let mut at = offset;
+    for line in data[..end].split_inclusive(|b| *b == b'\n') {
+        at += line.len() as u64;
+        texts.extend(userTexts(tr.format, &String::from_utf8_lossy(line)).into_iter().map(|t| (t, at)));
+    }
+    Ok((texts, offset + end as u64))
+}
+
+/// 从 `offset` 起读一页：偏移只前进到完整行末尾；`limit` 为条目数上限。
+pub(crate) async fn readPage(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64, limit: Option<u32>) -> Result<Read, RemoteError> {
+    let limit = limit.map_or(limitDefault, |l| (l as usize).clamp(1, limitMax));
+    let (size, data) = readRaw(hub, hostId, &tr.path, offset, chunkBytes).await?;
+    Ok(Read { page: pageOf(tr.format, &data, offset, size, limit) })
+}
+
+fn splitSize(raw: &[u8]) -> Result<(u64, &[u8]), RemoteError> {
+    let end = raw.iter().position(|b| *b == b'\n').ok_or_else(unavailable)?;
+    let head = String::from_utf8_lossy(&raw[..end]);
+    let size: i64 = head.strip_prefix("SIZE ").and_then(|s| s.trim().parse().ok()).unwrap_or(-1);
+    if size < 0 {
+        return Err(unavailable());
+    }
+    Ok((size as u64, &raw[end + 1..]))
+}
+
+fn pageOf(format: Format, data: &[u8], offset: u64, size: u64, limit: usize) -> TranscriptPage {
+    let mut entries = Vec::new();
+    let (mut consumed, mut bytes) = (0usize, 0usize);
+    let mut truncated = false;
+    let mut rest = data;
+    while let Some(nl) = rest.iter().position(|b| *b == b'\n') {
+        let parsed = parseLine(format, &String::from_utf8_lossy(&rest[..nl]));
+        let added: usize = parsed.iter().map(entryBytes).sum();
+        if !entries.is_empty() && (entries.len() + parsed.len() > limit || bytes + added > pageBytesMax) {
+            truncated = true;
+            break;
+        }
+        bytes += added;
+        entries.extend(parsed);
+        consumed += nl + 1;
+        rest = &rest[nl + 1..];
+    }
+    // 整块读满却没有换行：单行超过块大小，跳过它避免卡死
+    if consumed == 0 && data.len() >= chunkBytes && !data.contains(&b'\n') {
+        consumed = data.len();
+    }
+    let nextOffset = offset + consumed as u64;
+    TranscriptPage { entries, nextOffset, truncated: truncated || (data.len() >= chunkBytes && nextOffset < size) }
+}
+
+/// CLI Agent 最近一次记录的工作目录与分支。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkDir {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+/// 读会话记录末尾，取最后一条带工作目录的记录：Claude Code 每条记录带 `cwd` 与 `gitBranch`；
+/// Codex 的 `turn_context` / `session_meta` 在 `payload.cwd`，分支只在 `session_meta` 的 `payload.git.branch`。
+pub(crate) async fn readWorkDir(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef) -> Option<WorkDir> {
+    for tail in workDirTails {
+        let script = format!("tail -c {tail} {} 2>/dev/null\nexit 0\n", shellQuote(&tr.path));
+        let out = runSh(hub, hostId, &script, Duration::from_secs(15), tail + 64).await.ok()?;
+        // 第一行可能从中间截断，解析失败自然跳过；从最新的一行往前找
+        if let Some(found) = String::from_utf8_lossy(&out.stdout).lines().rev().find_map(|line| workDirOf(tr.format, line)) {
+            return Some(found);
+        }
+        if out.stdout.len() < tail {
+            // 整个文件都读过了
+            return None;
+        }
+    }
+    None
+}
+
+fn workDirOf(format: Format, line: &str) -> Option<WorkDir> {
+    if !line.contains("\"cwd\"") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    let (holder, branch) = match format {
+        Format::Claude => (&value, value.get("gitBranch")),
+        Format::Codex => {
+            let payload = value.get("payload")?;
+            (payload, payload.get("git").and_then(|git| git.get("branch")))
+        }
+    };
+    let path = holder.get("cwd")?.as_str()?;
+    let clean = |text: &str| !text.is_empty() && text.len() < 1024 && !text.chars().any(char::is_control);
+    if !path.starts_with('/') || !clean(path) {
+        return None;
+    }
+    let branch = branch.and_then(Value::as_str).filter(|b| clean(b) && *b != "HEAD").map(str::to_owned);
+    Some(WorkDir { path: path.to_owned(), branch })
+}
+
+/// 会话文件当前大小（字节）；文件不存在返回 `None`。
+pub(crate) async fn fileSize(hub: &RemoteHub, hostId: &str, path: &str) -> Option<u64> {
+    let script = format!("wc -c < {} 2>/dev/null\nexit 0\n", shellQuote(path));
+    let out = runSh(hub, hostId, &script, Duration::from_secs(8), 64).await.ok()?;
+    out.stdoutText().trim().parse().ok()
+}
+
+// ---- 定位 ----
+
+/// 路径输出的校验：绝对路径、单行、不含控制字符。
+fn validPath(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim();
+    (line.starts_with('/') && line.len() < 1024 && !line.chars().any(char::is_control)).then(|| line.to_owned())
+}
+
+fn validSessionId(id: &str) -> bool {
+    (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// Claude Code 会话文件：`<配置目录>/projects/*/<sessionId>.jsonl`。
+pub(crate) async fn locateClaudeBySession(hub: &RemoteHub, hostId: &str, sid: &str) -> Option<TranscriptRef> {
+    if !validSessionId(sid) {
+        return None;
+    }
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nfor f in \"$H\"/projects/*/{sid}.jsonl; do [ -f \"$f\" ] && {{ echo \"$f\"; break; }}; done\nexit 0\n");
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Claude })
+}
+
+/// 手动启动的 Claude Code：先读进程自己登记的会话（`<配置目录>/sessions/<pid>.json`），
+/// 取不到再按工作目录与启动时间找最新的会话文件。
+pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, cwd: Option<&str>, startedAt: u64) -> Option<TranscriptRef> {
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nhead -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1\nexit 0\n");
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let text = out.stdoutText();
+    if let Some(sid) = text.trim().strip_prefix("\"sessionId\":\"").and_then(|s| s.strip_suffix('"'))
+        && let Some(found) = locateClaudeBySession(hub, hostId, sid).await
+    {
+        return Some(found);
+    }
+    locateClaudeByCwd(hub, hostId, cwd?, startedAt).await
+}
+
+/// 工作目录在 Claude Code 项目目录名里的写法：非字母数字一律换成 `-`。
+fn claudeProjectDir(cwd: &str) -> String {
+    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+async fn locateClaudeByCwd(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64) -> Option<TranscriptRef> {
+    let dir = claudeProjectDir(cwd);
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nfind \"$H/projects/\"{} -maxdepth 1 -name '*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\") $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\nexit 0\n", shellQuote(&dir));
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Claude })
+}
+
+/// Codex 会话文件：`<CODEX_HOME>/sessions/**/rollout-*.jsonl`，按启动时间之后创建且首行 `cwd` 一致的最新文件。
+pub(crate) async fn locateCodex(hub: &RemoteHub, hostId: &str, cwd: &str, startedAt: u64) -> Option<TranscriptRef> {
+    if cwd.contains(['"', '\\', '\n']) {
+        return None;
+    }
+    let needle = shellQuote(&format!("\"cwd\":\"{cwd}\""));
+    let script = format!("H=\"${{CODEX_HOME:-$HOME/.codex}}\"\nfind \"$H/sessions\" -name 'rollout-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | sort -r | head -n 40 | while read -r f; do\n  if head -c 6000 \"$f\" | grep -q -F -- {needle}; then echo \"$f\"; break; fi\ndone\nexit 0\n");
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    validPath(&out.stdoutText()).map(|path| TranscriptRef { path, format: Format::Codex })
+}

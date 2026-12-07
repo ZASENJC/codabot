@@ -283,24 +283,25 @@ defineExpose({ focus: () => inputEl.value?.focus() });
 </script>
 
 <style scoped lang="scss">
+// 设计规范 §11.4（D64）：与单行输入框同高同圆角，聚焦只换底板，无阴影。
 .numberInput {
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
   width: 140px;
-  height: 32px;
+  height: var(--uiControlMd);
   border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   overflow: hidden;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.sizeSmall {
-    height: 28px;
+    height: var(--uiControlDense);
     border-radius: var(--uiRadiusSm);
 
     .inputField {
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
     }
 
     .stepButton {
@@ -322,7 +323,6 @@ defineExpose({ focus: () => inputEl.value?.focus() });
 
   &:focus-within:not(.disabled) {
     background: var(--uiInputFocusBg);
-    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.disabled {
@@ -342,8 +342,8 @@ defineExpose({ focus: () => inputEl.value?.focus() });
     background: transparent;
     color: var(--uiTextPrimary);
     font: inherit;
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
+    font-size: var(--uiFontControl);
+    line-height: var(--uiLineControl);
     font-variant-numeric: tabular-nums;
     text-align: center;
     caret-color: var(--uiBrand);
@@ -359,7 +359,7 @@ defineExpose({ focus: () => inputEl.value?.focus() });
 
   &.controlsRight {
     .inputField {
-      padding: 0 var(--uiSpace4) 0 var(--uiSpace12);
+      padding: 0 var(--uiSpace4) 0 14px;
       text-align: left;
     }
   }
@@ -369,7 +369,7 @@ defineExpose({ focus: () => inputEl.value?.focus() });
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 28px;
+    width: 32px;
     height: 100%;
     margin: 0;
     padding: 0;
@@ -412,10 +412,10 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   }
 
   @media (max-width: 640px), (pointer: coarse) {
-    height: 40px;
+    height: var(--uiControlLg);
 
     &.sizeSmall {
-      height: 40px;
+      height: var(--uiControlLg);
       border-radius: var(--uiRadiusControl);
     }
 
@@ -449,13 +449,13 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   }
 }
 
-:global([data-density="dense"]) .numberInput {
-  height: 28px;
+[data-density="dense"] .numberInput:not(.sizeSmall) {
+  height: var(--uiControlSm);
   border-radius: var(--uiRadiusSm);
 
   .inputField {
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 
   .stepButton {

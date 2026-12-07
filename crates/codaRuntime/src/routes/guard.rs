@@ -15,6 +15,8 @@ const relayLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
+    "/api/harness/acp",
+    "/api/harness/remote",
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
@@ -40,6 +42,8 @@ const pairedLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
+    "/api/harness/acp",
+    "/api/harness/remote",
     "/api/settings/personalization",
     "/api/settings/memory",
     "/api/settings/systemprompt",
@@ -57,6 +61,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
     "/api/usage",
+    "/api/harness/git",
     "/api/science/install",
     "/api/science/remove",
     "/api/science/projects/create",
@@ -214,6 +219,21 @@ pub fn desktopPost(caller: &Caller) -> Result<(), TurnError> {
         return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。"));
     }
     Ok(())
+}
+
+/// 远程 VPS 接口（含 GET 与事件流）只给本机桌面客户端页面里的本机主人；不复用对非本机来源放行的 `localClient`。
+#[cfg(feature = "harness")]
+pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
+    let local = matches!(caller.source, RequestSource::Local)
+        && caller.appPage
+        && caller.desktop
+        && caller.localClient
+        && caller.localOwner;
+    if local {
+        Ok(())
+    } else {
+        Err(TurnError::forbidden("仅允许本机桌面客户端访问远程主机。"))
+    }
 }
 
 /// 全局素材接口只核对页面来源（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。

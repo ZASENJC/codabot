@@ -28,6 +28,8 @@ pub(super) struct Admission {
 pub(super) struct Handler {
     pub source: Arc<dyn ToolSource>,
     pub sessionId: String,
+    /// 会话结束令牌。
+    pub ended: CancellationToken,
 }
 
 impl Handler {
@@ -43,6 +45,7 @@ impl Handler {
             CallContext {
                 locale: admission.locale.clone(),
                 sessionId: self.sessionId.clone(),
+                ended: self.ended.clone(),
             },
             admission.epoch.clone(),
         ))
@@ -65,7 +68,7 @@ impl ServerHandler for Handler {
         );
         let mut info = ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("coda", "0.0.0"))
-            .with_instructions(instructions);
+            .with_instructions(self.source.instructions().unwrap_or_else(|| instructions.to_owned()));
         info.protocol_version = ProtocolVersion::V_2025_11_25;
         info
     }

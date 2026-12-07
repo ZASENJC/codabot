@@ -9,12 +9,13 @@
 | 环境变量 | 用途 |
 | --- | --- |
 | `CODA_SERVER_PORT` | 监听端口，默认 3000 |
-| `CODA_SERVER_HOST` | 可选监听地址；本地验证可设为 `127.0.0.1` |
+| `CODA_SERVER_HOST` | 可选监听地址，默认 `0.0.0.0`；本地验证可设为 `127.0.0.1` |
 | `CODA_DATA_DIR` | 独立的数据目录；云端数据保存在其中的 `cloud/` |
 | `CODA_CLOUD_ORIGIN` | 实际网页访问 Origin，必须精确匹配协议、域名和端口；生产使用 HTTPS（线上为 `https://web.codabot.app`） |
 | `CODA_SSO_ORIGIN` | 必填。SSO 对外 Origin；生产必须 HTTPS，本机验收允许 loopback HTTP |
 | `CODA_GATEWAY_ORIGIN` | 可选。网关 `/v1` 对外 Origin（线上为 `https://gateway.codabot.app`），未设置时与 SSO 同源 |
 | `CODA_WORKBENCH_CLIENT_SECRET` | 必填。SSO 中 `codaWorkbench` 机密客户端的密钥，仅供工作台服务端使用 |
+| `CODA_RELAY_TICKET_SECRET` | 浏览器接力入口必填。64 位十六进制密钥，与中继服务 `apps/relay` 的 `RELAY_TICKET_SECRET` 相同，用于 AES-256-GCM 密封进入与浏览器票据；未配置时 `/relay/open` 返回 503，其余接口不受影响 |
 | `CODA_CLOUD_SECRET` | 必填，与对象存储无关。固定的 64 位十六进制随机密钥（32 字节），用于加密私有记录；可用 `openssl rand -hex 32` 生成一次并安全保管，不要复用 R2 密钥或写入仓库、镜像、日志 |
 | `CODA_CLOUD_QUOTA_BYTES` | 每用户素材配额，默认 1 GiB；预留中及待清理文件仍占用配额 |
 | `CODA_CLOUD_GENERATION_ENABLED=1` | 显式启用媒体生成，默认关闭；启用时必须配置下载来源，不再读取旧供应商列表或用户手工凭据 |
@@ -28,11 +29,11 @@
 | `CODA_S3_SESSION_TOKEN` | 可选。临时凭据的会话令牌；与 access key 成对使用。设置后请求签名会附带 `X-Amz-Security-Token`，临时凭据失效后上传、预览和下载会一起失败，需重启并换用有效凭据。R2 临时凭据使用同一字段，但该集成仍未验证 |
 | `CODA_S3_VIRTUAL_HOSTED_STYLE=1` | 可选。使用虚拟主机风格地址；默认 path-style。需与 Bucket 的 DNS 和证书匹配；R2 默认 path-style，虚拟主机风格仍未验证 |
 
-站点 Origin 与模型声明不在本服务配置。cloud 模式缺少任一必填 `CODA_S3_*` 配置时，服务在监听前直接退出，不会回退到服务器本地素材目录。切换 Bucket、Endpoint 或密钥前先按下方「素材迁移与备份」处理已有对象。
+站点 Origin 与模型声明不在本服务配置。缺少任一必填 `CODA_S3_*` 配置时，服务在监听前直接退出，不会回退到服务器本地素材目录。切换 Bucket、Endpoint 或密钥前先按下方「素材迁移与备份」处理已有对象。
 
 ### 音乐辅助接口
 
-本服务仅以当前已认证的会话调用远端身份接口及提供 B 站公开视频音频提取辅助，不在本地配置上游站点密钥。历史伙伴音乐任务只查不重发；新任务的伙伴专用来源上传和作品引用暂不开放。
+本服务仅以当前已认证的会话调用远端身份接口及提供 B 站公开视频音频提取辅助，不在本地配置上游站点密钥。音乐功能开关（`CODA_SIFENG_ENABLED`、`CODA_BILIBILI_ENABLED`、`CODA_NETEASE_API_BASE` 等）由 `@coda/music-server` 读取，见 [`packages/musicServer/readme.md`](../packages/musicServer/readme.md)。历史伙伴音乐任务只查不重发；新任务的伙伴专用来源上传和作品引用暂不开放。
 
 ### Cloudflare R2（主要目标）
 
@@ -109,10 +110,10 @@ bun run --cwd apps/lite/server start
 - `s3:prefix` 条件下的 403/404 行为按 AWS 文档说明编写，**未在真实 AWS 账号验证**；文档不据此宣称已验证。R2 文档不依赖该 AWS 条件。
 - 代码只有明确收到 404 才把对象判定为不存在；403、5xx 和无法确定大小的响应都按存储故障处理，不会当成“对象不存在”。
 - 新 AWS Bucket 默认启用 BucketOwnerEnforced，会直接拒绝 PutObject ACL；这也是不再依赖对象 ACL 的原因之一。
-- 上传只经工具服务端，浏览器不直传 S3，因此**无需为上传开放 CORS**。预览 `302` 是浏览器直接 GET 签名地址，只需该地址对终端网络可达，不需要 CORS 配置。
+- 写入只经本服务端，浏览器不直传 S3，因此**无需为上传开放 CORS**。预览 `302` 是浏览器直接 GET 签名地址，只需该地址对终端网络可达，不需要 CORS 配置。
 - 建议为 Bucket 配置约 1 天的 `AbortIncompleteMultipartUpload` 生命周期规则，兜底清理异常中断的残留分片。S3 写入按对象大小选择传输方式：小对象走单次 PUT，达到客户端阈值的对象由 Bun 自动分片，因此中断可能留下未完成的分片上传，需由该规则清理。正常失败路径仍由服务端删除对象，该规则属于 Bucket 侧保险，不是应用逻辑。
 
-配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server`；`dev:server` 是本地 Tauri 桌面开发的别名。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
+配置完成后按上方命令启动 `apps/lite/server`（根 `dev:server` 是本地 Tauri 桌面开发的别名，与本服务无关）。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
 
 ### 反向代理要求
 
@@ -153,7 +154,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## API 入口
 
-所有路径以 `/api/cloud` 开头（用户设置沿用 `/api/settings/{get,save}`），沿用 `{ code, data, message }` 响应格式。写操作需要与 `CODA_CLOUD_ORIGIN` 完全一致的 Origin。Work 退出线上 Web 后，旧工作台节点（`/api/nodes/*`）、扩展（`/api/ext/*`）、工作台生成兼容代理（`/api/ai/*`、`/api/cloud/ai/*`）、本地文件夹工程登记（`/api/cloud/projects/*`）、浏览器素材上传（`/api/cloud/assets/upload`、`list`、`remove`）及未使用的云端偏好/音乐子路由已移除；桌面端音乐伙伴连接与 B 站音频提取接口仍按 Rust 宿主实际调用保留。
+所有路径以 `/api/cloud` 开头（用户设置沿用 `/api/settings/{get,save}`），沿用 `{ code, data, message }` 响应格式。写操作需要与 `CODA_CLOUD_ORIGIN` 完全一致的 Origin。线上 Web 只提供下表接口（以 `src/routes/` 为准）；Work 退出线上 Web 时移除的工作台节点、扩展、生成兼容代理、本地文件夹工程登记与浏览器上传接口不再恢复，桌面端音乐伙伴连接与 B 站音频提取接口按 Rust 宿主实际调用保留。
 
 | 分类 | 接口 |
 | --- | --- |
@@ -169,13 +170,13 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | 文本对话 | `GET /chat/models`、`POST /chat/send`、`GET /chat/list`、`GET /chat/status` |
 | 音乐来源（桌面调用） | `POST /music/connection/{start,disconnect}`、`POST /music/bilibili/{resolve,extract}` |
 
-素材上传路由 `/api/cloud/assets/upload` 与前端 `webRelay.ts` 已随 Work 退出线上 Web 一并移除，不提供浏览器或桌面直传对象存储的接口；R2 仅保存 Coda Cloud 异步生成产物（`kind:"generated"`，24 小时后由定时清理删除）与内部音乐提取写入（`bilibiliSources.ts`）。
+本服务不提供浏览器或桌面直传对象存储的接口；R2 仅保存 Coda Cloud 异步生成产物（`kind:"generated"`，24 小时后由定时清理删除）与内部音乐提取写入（`bilibiliSources.ts`）。
 
 ### 工程来源与能力矩阵
 
 `projects.origin` 在创建时确定且不可改：网页 Cookie 会话只能创建 `cloud`，设备 Bearer 会话只能创建 `desktop`，服务端不从请求体读取来源。`desktop` 来源工程在线只读——`read` 对网页和设备开放，`manage` 两端均拒绝，`produce`/`export` 仅设备开放；`cloud` 来源沿用个人工程规则。`POST /tasks/status` 是读语义（网页读取 `desktop` 工程的任务状态仍返回 200），不能按 HTTP 方法拦截。
 
-数据库 `user_version=4` 增加 `projects.origin`（默认 `cloud`）、`assets.kind`（默认 `input`，可选 `generated`/`export`）、`assets.clientRef` 以及部分唯一索引 `(userId, projectId, clientRef) WHERE clientRef IS NOT NULL`；`user_version=5` 增加 `aiRequests` 表；`user_version=6` 不可逆删除 `credentials` 表；版本 7–13 依次补齐 `taskCursors`、`taskSchedule`、清理旧设备表以及线上工作区/云端副本同步表的建表与撤回清理（当前版本为 `13`，以 `apps/lite/server/src/utils/cloud/database.ts` 与 `retireWorkspace.ts` 为准）。
+数据库 `user_version=4` 增加 `projects.origin`（默认 `cloud`）、`assets.kind`（默认 `input`，可选 `generated`/`export`）、`assets.clientRef` 以及部分唯一索引 `(userId, projectId, clientRef) WHERE clientRef IS NOT NULL`；完整版本序列见下方「当前容量与运维边界」。
 
 ### 任务请求格式
 
@@ -185,7 +186,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 元数据在 SQLite，字节在 S3 兼容私有 Bucket，二者由 `apps/lite/server/src/utils/cloud/assets.ts` 协调，S3 调用只经 `apps/lite/server/src/utils/cloud/objectStorage.ts`。
 
-浏览器/桌面上传接口已移除；`assets.ts` 只经 `save()` 保存 Coda Cloud 生成结果与内部音乐提取写入，仍受类型白名单、大小上限与配额约束。
+`assets.ts` 只经 `save()` 保存 Coda Cloud 生成结果与内部音乐提取写入，仍受类型白名单、大小上限与配额约束。
 
 内容类型白名单在 `packages/media/src/assets.ts` 统一维护：`storage.read` 使用 `isSupportedMediaMime` 判断。常见别名（`image/jpg`、`audio/mp3`、`audio/x-wav`、`audio/x-flac` 等）先归一到标准 MIME 再比较，BMP 与 TIFF 按魔法字节识别；无法可靠嗅探的格式（如原始 PCM）仍会被拒绝，生成结果路径不因此改变。
 
@@ -224,8 +225,8 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 > **限定**：下面列出的“已验证”结果全部来自隔离 MinIO 与本地 stub，**真实 Cloudflare R2 和真实 AWS 都没有执行**。它们只证明应用在 S3 兼容实现上的行为，不构成 R2/AWS 验收。
 
 - 单进程运行；`runtime.close` 目前无调用方，正常退出依赖操作系统回收，进程信号不会主动停定时器或释放数据库句柄。若宿主需要优雅关闭，必须自行调用 `close()` 并等待在途任务，本阶段不提供 SIGTERM/SIGINT 编排。
-- 启动失败（缺少 `CODA_S3_*`、旧素材校验失败、迁移冲突等）只打印固定文案 `云端服务启动失败`，不带具体原因、配置项或数据目录。这是有意的排障边界：不把路径、URL 或密钥带回日志，也不按错误消息白名单分类。定位需依赖退出码（`1`）、外部编排和人工检查数据目录与 Bucket。端口占用时由 Bun 打印 `EADDRINUSE` 堆栈，含 bundle 文件路径但不含数据目录、密钥或签名地址。`[服务启动成功]` 只在监听回调中打印，可用于确认初始化和监听均已完成。
-- 已用真实 MinIO、隔离账号和真实浏览器验证：登录、项目、图片/音频/视频上传、预览、下载文件名、Range/206/416、删除、配额、S3 暂停与恢复、重启前后一致、跨用户 404、24 小时清理，以及迁移哈希一致和重启不重写对象；后续定向修复另验证了迁移冲突拒绝、空 Bucket 首次迁移、无对象 ACL、全局并发 429、别名与 BMP/TIFF 识别、缺失对象 409 与存储故障 503、点号路径下 Web 首页（当时为旧 cloudWeb）、上传 MIME 归一一致性和 local 启动隔离。MinIO 只作为 S3 兼容实现用于本机验证，不代表 Cloudflare R2：未验证真实 R2、真实 AWS、虚拟主机风格、临时会话令牌、HTTPS 生产 Endpoint 和真实付费生成。
+- 启动失败（缺少 `CODA_S3_*`、旧素材校验失败、迁移冲突等）只打印固定文案 `云端服务启动失败`，不带具体原因、配置项或数据目录。这是有意的排障边界：不把路径、URL 或密钥带回日志，也不按错误消息白名单分类。定位需依赖退出码（`1`）、外部编排和人工检查数据目录与 Bucket。端口占用时由 Bun 打印 `EADDRINUSE` 堆栈，含 bundle 文件路径但不含数据目录、密钥或签名地址。`[轻量端服务启动成功]` 只在监听回调中打印，可用于确认初始化和监听均已完成。
+- 已用真实 MinIO、隔离账号和真实浏览器验证：登录、预览、下载文件名、Range/206/416、删除、配额、S3 暂停与恢复、重启前后一致、跨用户 404、24 小时清理、迁移哈希一致与冲突拒绝、空 Bucket 首次迁移、无对象 ACL、别名与 BMP/TIFF 识别、缺失对象 409 与存储故障 503。MinIO 只作为 S3 兼容实现用于本机验证，不代表 Cloudflare R2：未验证真实 R2、真实 AWS、虚拟主机风格、临时会话令牌、HTTPS 生产 Endpoint 和真实付费生成。
 
 ## 持久任务与恢复
 
@@ -248,9 +249,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ACT：非流式对话每用户最多同时执行 1 条、保留 10000 条记录；上下文取当前项目最近 20 条成功记录，历史最多 64000 字符，输入最多 32000 字符，输出请求上限 4096 token。非流式 `chat/send` 仍不提供多模态、工具调用或流式分支，Agent SSE 能力以各文本模型的部署声明为准，未声明 `streaming`/`toolCalls` 时不从模型名反推，也不自动换模型。
 
-网页在提交前把原请求标识及正文存入按用户、项目、类型区分的 localStorage；写入失败时停止提交，不保存 API Key 或身份令牌。断线或刷新后先查询原请求，用户也可明确选择「按原标识确认提交」，始终沿用同一 requestId 及正文。收到受理结果后清理本机记录。退出不删除尚待确认的记录，以便同一账号恢复；使用共享设备时应保留对浏览器本机数据的隐私意识。
-
-账号切换会卸载旧页面、清空显示状态并拒绝旧账号在途结果。偏好保存继续使用修订号；主题不覆盖用户的其他偏好。素材按页读取；轻量生成表单先支持文本生成及视频首尾帧，首尾帧选择器读取当前项目最近 100 项素材中的图片。图片参考目前未开放，不提供选择入口；未覆盖完整客户端的全部参数或多模态引用能力。
+线上 Web 的 Coda Cloud 页面（`apps/desktop/web/src/components/bot/liteCoda.vue`）只有一个会话：文本对话走 `/chat/*`，图片、视频与音乐只传提示词走 `/tasks/generate`，打开时经 `/chat/list` 与 `/tasks/list` 取最近 100 条记录并轮询未完成项；不提供参考素材、首尾帧或完整客户端的多模态参数，也不在浏览器本地保存待确认请求。账号切换由上方跨标签页会话规则整页重载。
 
 ## 当前容量与运维边界
 

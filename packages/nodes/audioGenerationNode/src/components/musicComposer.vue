@@ -480,7 +480,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       color: var(--uiTextPrimary);
     }
 
@@ -534,7 +534,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       &[aria-pressed="true"] {
         color: var(--uiTextPrimary);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
   }
@@ -560,8 +560,8 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       }
 
       &[aria-pressed="true"] {
-        color: var(--uiBrandText);
-        background: var(--uiBrandTint);
+        color: var(--uiTextPrimary);
+        background: var(--uiFillStrong);
       }
     }
   }
@@ -659,7 +659,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       width: 13px;
       height: 13px;
       margin: 0;
-      accent-color: var(--uiBrand);
+      accent-color: var(--uiAccent);
       cursor: inherit;
     }
 
@@ -669,8 +669,8 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     }
 
     &.checked {
-      color: var(--uiBrandText);
-      background: var(--uiBrandTint);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillStrong);
     }
 
     &.disabled {
@@ -751,7 +751,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       &:focus-visible {
         outline: none;
         background: var(--uiBgElevated);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        box-shadow: none;
       }
     }
 
@@ -817,7 +817,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       &:focus-visible {
         outline: none;
         border-radius: var(--uiRadiusSm);
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
       }
     }
 
@@ -862,11 +862,11 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       border-radius: var(--uiRadiusFull);
       color: var(--uiTextOnBrand);
       background: var(--uiBrandFill);
-      box-shadow: var(--uiBrandRim);
+      box-shadow: none;
       font-weight: 500;
 
       &:hover:not(:disabled) {
-        background: var(--uiBrandFillHover);
+        background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
       }
 
       &:active:not(:disabled),

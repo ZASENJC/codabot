@@ -6,6 +6,8 @@ mod child;
 mod clipboard;
 #[cfg(desktop)]
 mod desktop;
+#[cfg(all(desktop, any(target_os = "macos", windows)))]
+mod fileDrag;
 #[cfg(desktop)]
 mod handoff;
 #[cfg(desktop)]

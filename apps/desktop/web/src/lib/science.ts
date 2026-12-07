@@ -11,6 +11,9 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import glowField from "@/components/ui/glowField.vue";
+import thinkingOrb from "@/components/ui/thinkingOrb.vue";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectGroup from "@/components/ui/selectGroup.vue";
@@ -19,12 +22,12 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { changeTheme, darkTheme, ensureAiModelsLoaded, modelChoices, saveSettings, settings, type ResolvedAiModel } from "@/stores/settings";
-import { useWorkspaceStore } from "@/stores/workspace";
 import { hostCapabilities } from "@/lib/host";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
-import { harnessAvailable, pendingScienceDirectory } from "@/lib/appMode";
+import { appMode, harnessAvailable, pendingHarnessDirectory, pendingScienceDirectory } from "@/lib/appMode";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { registerScienceLeaveGuard } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -59,21 +62,14 @@ async function openInHarness(directory: string) {
     toast.warning("Coda Harness 已关闭或尚未下载，可在「设置 → 模块」中开启或下载");
     return;
   }
-  const workspaceStore = useWorkspaceStore();
-  const previousProject = workspaceStore.project;
+  pendingHarnessDirectory.value = directory;
   try {
-    // 仅在内存中先设定目标目录供 Harness 挂载读取；离开守卫保存并释放租约之后，再由 harnessPage 写入项目清单，避免取消跳转留下磁盘副作用。
-    workspaceStore.project = {
-      directory,
-      name: directory.split(/[\\/]/).filter(Boolean).at(-1) || directory,
-      lastOpenedAt: Date.now(),
-    };
     const failure = await router.push("/harness");
-    if (isNavigationFailure(failure)) {
-      workspaceStore.project = previousProject;
+    if (isNavigationFailure(failure) && pendingHarnessDirectory.value === directory) {
+      pendingHarnessDirectory.value = undefined;
     }
   } catch (error) {
-    workspaceStore.project = previousProject;
+    if (pendingHarnessDirectory.value === directory) pendingHarnessDirectory.value = undefined;
     toast.error(error instanceof Error ? error.message : "无法在 Harness 中打开工作区");
   }
 }
@@ -116,6 +112,8 @@ function createScienceHost(): ScienceHost {
     isStandaloneApp,
     harnessAvailable,
     narrowScreen,
+    appMode,
+    useMenuCommand,
     selectDirectory,
     clientId,
     confirmLeaseAfterRejection,
@@ -139,6 +137,9 @@ function createScienceHost(): ScienceHost {
       selectGroup,
       selectOption,
       textInput,
+      glowField,
+      thinkingOrb,
+      spinnerIcon,
       scienceMark,
     },
   };

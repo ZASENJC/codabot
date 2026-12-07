@@ -256,6 +256,14 @@ impl History {
         let row = work::renameRow(&uid(), self.leaf(), &now(), name)?;
         self.appendLine(&row, self.reserved()).map(|_| ())
     }
+    pub fn setArchived(&mut self, archived: bool) -> Result<()> {
+        self.appendHost(json!({
+            "type": "custom",
+            "customType": "codaArchive",
+            "data": { "archived": archived }
+        }))
+        .map(|_| ())
+    }
     pub fn deleteMessages(&mut self, target: DeleteTarget<'_>) -> Result<()> {
         self.writable()?;
         if self.resend.is_some() {

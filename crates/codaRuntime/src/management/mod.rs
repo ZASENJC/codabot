@@ -22,6 +22,7 @@ pub enum WorkAction {
     Get,
     Create,
     Rename,
+    Archive,
     Message,
     Answer,
     CanvasResult,
@@ -44,6 +45,7 @@ impl WorkAction {
             (Method::GET, "get", Self::Get),
             (Method::POST, "create", Self::Create),
             (Method::PATCH, "rename", Self::Rename),
+            (Method::PATCH, "archive", Self::Archive),
             (Method::DELETE, "message", Self::Message),
         ]
         .into_iter()
@@ -219,6 +221,23 @@ fn execute(
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.rename(name).map_err(historyError)?;
             Ok(json!({"name":history.work().map_err(historyError)?.summary(file)["name"]}))
+        }
+        WorkAction::Archive => {
+            let archived = request
+                .archived
+                .ok_or_else(|| TurnError::bad("参数错误"))?;
+            if host.activeHistory(target, file)?.is_some() {
+                return Err(TurnError::new(
+                    StatusCode::CONFLICT,
+                    "对话正在进行中，请等待结束后再归档",
+                ));
+            }
+            let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            history.setArchived(archived).map_err(historyError)?;
+            Ok(json!({
+                "file": file,
+                "archived": history.work().map_err(historyError)?.archived(),
+            }))
         }
         WorkAction::Message => {
             let delete = match (&request.ids, &request.reply) {

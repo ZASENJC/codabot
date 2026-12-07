@@ -47,9 +47,9 @@ bun install
 
 ### 桌面开发
 
-首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：单 Rust 宿主从源码 `cargo run` 启动（不再携带 Bun sidecar），Vite 提供前端热更新。
+首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：单 Rust 宿主从源码 `cargo run` 启动，Vite 提供前端热更新。
 
-安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。插件中的音频 WASM 需要 `wasm32-unknown-unknown` 和 wasm-bindgen-cli 0.2.105。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
+安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
 
 线上 Web 工作台单独使用 `bun run dev:webWorkbench` 与 `bun run dev:liteServer`。更新服务按需使用 `bun run dev:updateServer`。
 
@@ -124,6 +124,16 @@ PR 标题直接说明解决的问题，正文建议包含：
 - **兼容性影响**：需要用户迁移配置或调整现有流程时，说明具体影响。
 
 根据评审意见继续更新同一个 PR。讨论中有不明确的地方，可以补充背景或解释取舍；提交 PR 不代表改动一定会被合并。
+
+### 立项分支
+
+规模较大、需要先规划再交给协作者开发的独立功能，使用立项分支 `plan/<主题>`（主题用小驼峰，如 `plan/remoteDesktop`）。一个立项分支只承载一个功能，从立项到全部合入的流程如下：
+
+1. **立项**：基于最新 `dev` 建立 `plan/<主题>`，开一个目标为 `dev` 的 **Draft PR** 跟踪全程。设计文档（含 `docs/docMap.md`、`docs/readme.md` 的索引条目）与占位骨架代码分开提交，设计提交在前，不要把两者放进同一个提交。
+2. **设计先进 `dev`**：维护者确认设计后，把分支上的设计提交 merge 进 `dev`，并在 `docs/docMap.md` 条目中标注“规划中”，让在 `dev` 上开发的人和代理都能看到这项规划，避免改到同一模块或契约。占位骨架代码只留在立项分支，等实现完成后随实现一起合入。
+3. **开发与同步**：协作者在立项分支上开发，每次开工前（至少每周）把最新 `dev` merge 进来，合并提交标题用 `merge(<主题>): …`。立项分支受仓库规则集 `protect-plan` 保护，禁止强推（允许删除），因此不要 rebase 已推送的提交，同步一律用 merge。没有仓库写权限的贡献者，请 Fork 后把 PR 开向对应的立项分支。
+4. **分阶段合入**：按立项文档划分的阶段逐段合入 `dev`，不要等全部完成后一次性合并；尚未完成验收的功能入口用预览开关隐藏。每段合入前先同步最新 `dev`，在 PR 中按上文写明验证方式与验证边界，由维护者在自有环境验证（涉及平台差异时含 Windows 验证）后，以 **merge commit** 合入（不要 squash，以保留各提交供发布说明按标题归类）。
+5. **收尾**：全部阶段合入后删除立项分支，并把 `docs/docMap.md` 中的状态更新为实际进度。立项分支上不要推进版本号，版本号只在 `dev` 上推进。
 
 ## 许可与素材
 

@@ -5,6 +5,7 @@ pub(super) struct Input {
     pub file: Option<String>,
     pub leaf: Option<String>,
     pub name: Option<String>,
+    pub archived: Option<bool>,
     pub ids: Option<Vec<String>>,
     pub reply: Option<String>,
 }
@@ -21,7 +22,7 @@ impl Input {
         let directory = text(&v["directory"], 4096)?.into();
         let file = if matches!(
             action,
-            WorkAction::Get | WorkAction::Rename | WorkAction::Message
+            WorkAction::Get | WorkAction::Rename | WorkAction::Archive | WorkAction::Message
         ) {
             let s = v["sessionFile"]
                 .as_str()
@@ -43,6 +44,7 @@ impl Input {
             file,
             leaf: None,
             name: None,
+            archived: None,
             ids: None,
             reply: None,
         };
@@ -64,6 +66,10 @@ impl Input {
                     return Err(invalid());
                 }
                 request.name = Some(name.into());
+            }
+            WorkAction::Archive => {
+                let archived = v.get("archived").and_then(Value::as_bool).ok_or_else(invalid)?;
+                request.archived = Some(archived);
             }
             WorkAction::Message => {
                 request.ids = v

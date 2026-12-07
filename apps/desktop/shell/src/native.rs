@@ -446,6 +446,10 @@ impl Shell for NativeShell {
             .map(Some)
             .map_err(|e| e.to_string())
     }
+    #[cfg(any(target_os = "macos", windows))]
+    async fn startFileDrag(&self, paths: Vec<PathBuf>) -> Result<(), String> {
+        crate::fileDrag::start(&self.app, paths).await
+    }
     async fn selectSaveFile(&self, fileName: String) -> Result<Option<PathBuf>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.app

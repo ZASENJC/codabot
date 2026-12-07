@@ -48,7 +48,8 @@
           size="small"
           tone="neutral"
           :aria-label="slider.label"
-          @update:modelValue="emit('limit', slider.key, $event)" />
+          @update:modelValue="emit('limit', slider.key, $event, false)"
+          @change="emit('limit', slider.key, $event, true)" />
       </div>
       <div v-for="spec in detail.specs" :key="spec.label" class="modelDetailRow">
         <span class="detailLabel">{{ spec.label }}</span>
@@ -82,7 +83,8 @@ defineProps<{
   };
   limits?: boolean;
 }>();
-const emit = defineEmits<{ reasoning: [value: string]; limit: [key: "context" | "output", value: number] }>();
+// limit 的 commit：拖动中为 false（只跟手改值），松手或键盘调节为 true（这时才保存）。
+const emit = defineEmits<{ reasoning: [value: string]; limit: [key: "context" | "output", value: number, commit: boolean] }>();
 const reasoningId = useId();
 function formatTokenCount(value: number) {
   if (value >= 1048576 && value % 1048576 === 0) return `${value / 1048576}M`;
@@ -224,7 +226,7 @@ function formatTokenCount(value: number) {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFocusPlate);
       border-radius: var(--uiRadiusFull);
     }
   }
@@ -274,7 +276,7 @@ function formatTokenCount(value: number) {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFocusPlate);
         border-radius: var(--uiRadiusSm);
       }
     }

@@ -1207,7 +1207,7 @@ watch(() => [directory, backend.value], () => {
 
     strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); font-weight: 600; }
     > svg { flex-shrink: 0; color: var(--uiTextTertiary); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.97); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1331,15 +1331,15 @@ watch(() => [directory, backend.value], () => {
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       color: var(--uiTextSecondary);
       font: inherit;
       font-size: var(--uiFontBody);
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
-      &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &.on { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); }
       &:active:not(:disabled) { transform: scale(0.94); transition-duration: var(--uiDurationInstant); }
       &:disabled { cursor: not-allowed; opacity: 0.4; }
     }
@@ -1348,7 +1348,7 @@ watch(() => [directory, backend.value], () => {
       flex: 1;
       min-width: 0;
 
-      :deep(.selectTrigger) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
+      :deep(.selectTrigger) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); }
     }
 
     .inputBar {
@@ -1358,10 +1358,10 @@ watch(() => [directory, backend.value], () => {
       padding: var(--uiSpace6) var(--uiSpace6) var(--uiSpace6) var(--uiSpace16);
       border-radius: var(--uiRadiusLg);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:focus-within { box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus-within { box-shadow: none; }
     }
 
     .promptInput {
@@ -1427,7 +1427,7 @@ watch(() => [directory, backend.value], () => {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFocusPlate); }
     &:active:not(:disabled) { background: var(--uiFillSubtle); transform: scale(0.98); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }

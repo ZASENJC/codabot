@@ -9,7 +9,7 @@ license.workspace = true
 default = ["bot", "work", "harness", "science"]
 bot = []
 work = ["dep:coda-work"]
-harness = ["dep:coda-harness"]
+harness = ["dep:coda-harness", "coda-core/harnessSsh"]
 science = ["dep:coda-science"]
 
 [build-dependencies]
@@ -86,4 +86,4 @@ tokio = { version = "1", features = ["io-std", "signal"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }

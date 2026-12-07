@@ -18,8 +18,8 @@ if (
 }
 // 在 /Applications 下找一个带 macOS 26 SDK 的 Xcode，返回它的 Developer 目录；找不到返回 undefined。
 // audioTranscriber.swift 使用 macOS 26 SDK 的 SpeechTranscriber 等 API：deployment target 保持 13.0
-//（运行时经 @available 降级），但必须用含 macOS 26 SDK 的工具链编译；CI 的 macos-15 镜像默认选中
-// Xcode 16.4（macosx15.5 SDK），找不到这些符号，所以显式挑一个带 MacOSX26 SDK 的 Xcode。
+//（运行时经 @available 降级），但必须用含 macOS 26 SDK 的工具链编译；默认选中的 Xcode 若是 16.x
+//（macosx15.x SDK）会找不到这些符号，所以显式挑一个带 MacOSX26 SDK 的 Xcode。
 // 本机常用的是 CommandLineTools（SDK 较新），找不到匹配 Xcode 时回退默认工具链。
 async function findMacos26DeveloperDir(): Promise<string | undefined> {
   const applications = "/Applications";
@@ -72,9 +72,6 @@ if (isMac) {
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
   // 只构建有 package.json 的目录：已删除插件被忽略的残留（如 node_modules）检出后仍在，否则 bun run 会向上落到根 build 脚本。
-  if (profile.copyWorkAssets) {
-    await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
-  }
   const groups = profile.copyWorkAssets ? ["nodes", "ext", "teams"] : [];
   for (const group of groups) {
     const groupDir = resolve(projectDir, "packages", group);

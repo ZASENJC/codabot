@@ -305,9 +305,15 @@ function openSettingsPanel(panel?: string) {
   settingsPanel.value = panel;
   settingsVisible.value = true;
 }
-// 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置；切离 Work 时关闭本页设置弹窗。
+// 工作台在 Coda 时隐藏保留，这时由前台页打开设置或新建；切离 Work 时关闭本页设置弹窗。
 watch(appMode, mode => { if (mode !== "work") settingsVisible.value = false; });
-useMenuCommand("settings", () => { if (appMode.value === "work") openSettingsPanel(); });
+useMenuCommand("settings", () => {
+  if (appMode.value === "work" && route.path === "/workbench") openSettingsPanel();
+});
+useMenuCommand("new", () => {
+  if (appMode.value !== "work" || route.path !== "/workbench" || harnessOpen.value) return;
+  if (activePanel.value === "canvas") void canvasPanelRef.value?.addCanvas?.();
+});
 const helpVisible = ref(false);
 const contactVisible = ref(false);
 const contactType = ref<"community" | "business">("community");
@@ -656,7 +662,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       background: var(--uiMaterialGlass);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
       backdrop-filter: blur(16px) saturate(140%);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       font-size: var(--uiFontBodySm);
 
       :deep(.el-segmented__item) {
@@ -695,7 +701,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         background: var(--uiMaterialGlass);
         -webkit-backdrop-filter: blur(16px) saturate(140%);
         backdrop-filter: blur(16px) saturate(140%);
-        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        box-shadow: var(--uiShadowFloat);
         transition: none;
 
         .toolMenuContent {
@@ -727,7 +733,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
               border: 0;
 
               &:hover:not(:disabled) {
-                background: var(--uiInkFillHover);
+                background: color-mix(in srgb, var(--uiInkFill) 92%, var(--uiTextOnInk));
                 color: var(--uiTextOnInk);
               }
 
@@ -774,13 +780,13 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBrandFill);
-      box-shadow: var(--uiBrandRim), var(--uiShadowFloat);
+      box-shadow: var(--uiShadowFloat);
       color: var(--uiTextOnBrand);
       pointer-events: auto;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover {
-        background: var(--uiBrandFillHover);
+        background: color-mix(in srgb, var(--uiBrandFill) 92%, var(--uiTextOnBrand));
         color: var(--uiTextOnBrand);
       }
 
@@ -857,7 +863,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     padding: var(--uiSpace10);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    box-shadow: none;
 
     .nodeHead {
       display: flex;
