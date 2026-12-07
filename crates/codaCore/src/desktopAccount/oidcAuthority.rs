@@ -45,8 +45,17 @@ pub(crate) const defaultBodyLimit: usize = 2 * 1024 * 1024;
 const maxClockSkewSecs: u64 = 30;
 const maxCallbackQueryBytes: usize = 4096;
 
+/// Loopback / plain-HTTP service origins are a debug-build-only development affordance.
+/// Release builds are always production, whatever `NODE_ENV` says at runtime.
 pub(crate) fn isNonProduction() -> bool {
-    std::env::var("NODE_ENV").as_deref() != Ok("production")
+    nonProduction(
+        cfg!(debug_assertions),
+        std::env::var("NODE_ENV").ok().as_deref(),
+    )
+}
+
+fn nonProduction(debugBuild: bool, nodeEnv: Option<&str>) -> bool {
+    debugBuild && nodeEnv != Some("production")
 }
 
 pub(crate) fn isLoopbackUrl(url: &Url) -> bool {
@@ -61,6 +70,10 @@ pub(crate) fn isLoopbackUrl(url: &Url) -> bool {
 /// Validate and normalize a root origin URL.
 /// Enforces strict HTTPS for public origins; allows `http://localhost|127.0.0.1|[::1]` only in non-production.
 pub fn validateRootOrigin(raw: &str) -> Result<String, DesktopAccountError> {
+    validateRootOriginWith(raw, isNonProduction())
+}
+
+fn validateRootOriginWith(raw: &str, allowLoopback: bool) -> Result<String, DesktopAccountError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 {
         return Err(DesktopAccountError::badRequest(
@@ -81,14 +94,15 @@ pub fn validateRootOrigin(raw: &str) -> Result<String, DesktopAccountError> {
             "客户端账号服务地址必须为 HTTPS 站点根地址",
         ));
     }
-    let allowLoopbackHttp = isNonProduction() && isLoopbackUrl(&url) && url.scheme() == "http";
+    let loopback = allowLoopback && isLoopbackUrl(&url);
+    let allowLoopbackHttp = loopback && url.scheme() == "http";
     if url.scheme() != "https" && !allowLoopbackHttp {
         return Err(DesktopAccountError::badRequest(
             "客户端账号服务地址必须为 HTTPS 站点根地址",
         ));
     }
     let originStr = url.origin().ascii_serialization();
-    if url.scheme() == "https" && !isLoopbackUrl(&url) && !origin::publicOrigin(&originStr) {
+    if url.scheme() == "https" && !loopback && !origin::publicOrigin(&originStr) {
         return Err(DesktopAccountError::badRequest(
             "客户端账号服务地址必须为公网 HTTPS 站点根地址",
         ));
@@ -991,4 +1005,50 @@ fn handleCallbackRequest(
         "授权已提交",
         "正在完成客户端登录，请返回应用查看结果。",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{nonProduction, validateRootOriginWith};
+
+    #[test]
+    fn releaseBuildIsAlwaysProduction() {
+        assert!(!nonProduction(false, None));
+        assert!(!nonProduction(false, Some("dev")));
+        assert!(!nonProduction(false, Some("production")));
+        assert!(nonProduction(true, None));
+        assert!(nonProduction(true, Some("dev")));
+        assert!(!nonProduction(true, Some("production")));
+    }
+
+    #[test]
+    fn productionRejectsLoopbackOrigins() {
+        for raw in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "https://127.0.0.1:8787",
+            "https://[::1]",
+        ] {
+            assert!(validateRootOriginWith(raw, false).is_err(), "{raw}");
+        }
+        assert_eq!(
+            validateRootOriginWith("https://auth.codabot.app", false)
+                .ok()
+                .as_deref(),
+            Some("https://auth.codabot.app")
+        );
+    }
+
+    #[test]
+    fn developmentAllowsLoopbackOnly() {
+        assert_eq!(
+            validateRootOriginWith("http://127.0.0.1:8787", true)
+                .ok()
+                .as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert!(validateRootOriginWith("https://localhost:8787", true).is_ok());
+        assert!(validateRootOriginWith("http://auth.codabot.app", true).is_err());
+        assert!(validateRootOriginWith("http://192.168.1.2:8787", true).is_err());
+    }
 }

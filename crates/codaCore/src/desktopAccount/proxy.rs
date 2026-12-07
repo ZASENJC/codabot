@@ -1161,7 +1161,7 @@ impl DesktopAccountAuthority {
             ))
         })?;
         let isLoopback = super::oidcAuthority::isLoopbackUrl(&targetUrl);
-        let allowDevLoopback = cfg!(debug_assertions) && super::oidcAuthority::isNonProduction();
+        let allowDevLoopback = super::oidcAuthority::isNonProduction();
         if isLoopback && !allowDevLoopback {
             return Err(RelayTransportError::fromAccount(
                 DesktopAccountError::unavailable("FORBIDDEN_ORIGIN", serviceUnavailableMessage),
