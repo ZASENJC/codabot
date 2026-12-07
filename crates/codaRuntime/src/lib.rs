@@ -37,6 +37,7 @@ pub(crate) mod loopback;
 pub mod routes;
 pub mod plugins;
 pub mod registry;
+#[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
 pub mod remoteDesktop;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod executors;

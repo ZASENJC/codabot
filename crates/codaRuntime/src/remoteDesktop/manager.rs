@@ -1,0 +1,2930 @@
+//! 宿主机桌面远程控制的控制面状态机与生命周期监管。
+//!
+//! 协调配置、安全凭据与审计、单待确认窗口、单活跃会话、查看端与宿主机 NDJSON 事件流，
+//! 以及媒体工作进程的异步监管与异常隔离。
+#![allow(non_snake_case, non_upper_case_globals)]
+
+use crate::{
+    remoteDesktop::{
+        HostCapabilities, IceCandidateWire, IceServerConfig, MediaPath, RoutePolicy, SessionMode,
+        ViewportSpec,
+        security::{
+            AuditEntry, HostDtlsMaterial, SecurityStore, TrustedDevice, deriveShortCode,
+            extractSdpFingerprint, fingerprintsMatch,
+        },
+        settings::{RemoteDesktopSettingsPatch, SettingsHandle, buildIceServers},
+        workerClient::{
+            HostToWorker, ProbeResult, WorkerEvent, WorkerSession, WorkerToHost,
+            fallbackProbeResult, isHostPlatformSupported, runProbe,
+        },
+    },
+    routes::Shell,
+};
+use axum::{
+    body::{Body, Bytes},
+    http::{HeaderName, HeaderValue, StatusCode, header},
+    response::Response,
+};
+use futures_util::stream;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    convert::Infallible,
+    path::PathBuf,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::mpsc;
+use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
+use uuid::Uuid;
+
+const maxOfferSdpBytes: usize = 256 * 1024;
+const maxBufferedCandidates: usize = 256;
+const maxSessionEventBuffer: usize = 512;
+const maxClosedSessionRetained: usize = 32;
+const closedSessionTtlMs: i64 = 5 * 60 * 1000;
+const pendingConfirmTimeoutMs: i64 = 60_000;
+const rateLimitWindow: Duration = Duration::from_secs(60);
+const rateLimitMaxRequests: usize = 5;
+const heartbeatInterval: Duration = Duration::from_secs(20);
+const defaultViewportWidth: u32 = 1920;
+const defaultViewportHeight: u32 = 1080;
+const defaultMaxFps: u32 = 60;
+const defaultBitrateBps: u32 = 8_000_000;
+const maxDeviceNameChars: usize = 120;
+const defaultDeviceName: &str = "未命名设备";
+const maxDisplayIdChars: usize = 128;
+
+/// 控制面业务错误（携带 HTTP 状态码与可选机器可读错误码）。
+#[derive(Clone, Debug)]
+pub struct ManagerError {
+    pub status: StatusCode,
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+
+impl ManagerError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            code: None,
+        }
+    }
+
+    fn withCode(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            code: Some(code),
+        }
+    }
+
+    fn bad(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, message)
+    }
+
+    fn notFound(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, message)
+    }
+
+    fn tooMany(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, message)
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+}
+
+/// `GET /api/remoteDesktop/status` 返回结构。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDesktopStatus {
+    pub enabled: bool,
+    pub supported: bool,
+    pub hostDeviceId: String,
+    pub hostFingerprint: Option<String>,
+    pub capabilities: HostCapabilities,
+    pub routePolicy: RoutePolicy,
+    pub iceServers: Vec<IceServerConfig>,
+    pub publicStunEnabled: bool,
+    pub activeSession: bool,
+    pub platformNote: Option<String>,
+}
+
+/// `POST /api/remoteDesktop/sessions` 请求正文。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionRequest {
+    pub offerSdp: String,
+    #[serde(default)]
+    pub mode: SessionMode,
+    #[serde(default)]
+    pub viewport: Option<ViewportSpec>,
+    #[serde(default)]
+    pub displayId: Option<String>,
+    #[serde(default)]
+    pub viewerName: Option<String>,
+    #[serde(default)]
+    pub deviceName: Option<String>,
+}
+
+/// `POST /api/remoteDesktop/sessions` 响应正文。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionResponse {
+    pub sessionId: String,
+    pub state: &'static str,
+    pub hostDeviceId: String,
+    pub hostFingerprint: String,
+    pub viewerFingerprint: String,
+    pub shortCode: String,
+    pub mode: SessionMode,
+    pub trusted: bool,
+    pub willReplaceActive: bool,
+    pub expiresAt: i64,
+    pub iceServers: Vec<IceServerConfig>,
+}
+
+/// 宿主机侧待确认连接摘要。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSessionSummary {
+    pub sessionId: String,
+    pub accountKey: String,
+    pub viewerFingerprint: String,
+    pub hostFingerprint: String,
+    pub shortCode: String,
+    pub selfReportedName: String,
+    pub mode: SessionMode,
+    pub willReplaceActive: bool,
+    pub createdAt: i64,
+    pub expiresAt: i64,
+}
+
+/// 宿主机侧活跃会话摘要（供提示条与设置页展示）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSessionSummary {
+    pub sessionId: String,
+    pub accountKey: String,
+    pub viewerFingerprint: String,
+    pub selfReportedName: String,
+    pub mode: SessionMode,
+    pub trusted: bool,
+    pub connected: bool,
+    pub controlOpen: bool,
+    pub mediaPath: Option<MediaPath>,
+    pub encoder: Option<String>,
+    pub hardwareEncode: Option<bool>,
+    pub captureBackend: Option<String>,
+    pub startedAt: i64,
+}
+
+/// `GET /api/remoteDesktop/settings` 返回的宿主机管理视图。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSettingsView {
+    pub enabled: bool,
+    pub publicStunEnabled: bool,
+    pub routePolicy: RoutePolicy,
+    pub trustDays: u32,
+    pub supported: bool,
+    pub hostFingerprint: Option<String>,
+    pub hostIdentityError: Option<String>,
+    pub capabilities: HostCapabilities,
+    pub platformNote: Option<String>,
+    pub pending: Option<PendingSessionSummary>,
+    pub activeSession: Option<ActiveSessionSummary>,
+    pub trustedDevices: Vec<TrustedDevice>,
+    pub audit: Vec<AuditEntry>,
+}
+
+/// `POST /api/remoteDesktop/settings/confirm` 响应正文。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmSessionResponse {
+    pub ok: bool,
+    pub sessionId: String,
+    pub allowed: bool,
+    pub trusted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// `POST /api/remoteDesktop/settings/disconnect` 响应正文。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisconnectResponse {
+    pub ok: bool,
+    pub disconnected: bool,
+}
+
+/// `POST /api/remoteDesktop/settings/trusted/revoke` 响应正文。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokeTrustedResponse {
+    pub ok: bool,
+    pub revoked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionPhase {
+    Pending,
+    Approved,
+    Connected,
+    Closed,
+}
+
+#[derive(Clone, Debug)]
+enum SessionStreamItem {
+    Line(String),
+    Final(String),
+}
+
+struct SessionStreamHandle {
+    streamId: u64,
+    tx: mpsc::UnboundedSender<SessionStreamItem>,
+}
+
+struct SessionRecord {
+    sessionId: String,
+    accountKey: String,
+    viewerFingerprint: String,
+    hostFingerprint: String,
+    shortCode: String,
+    selfReportedDeviceName: String,
+    mode: SessionMode,
+    displayId: Option<String>,
+    viewportWidth: u32,
+    viewportHeight: u32,
+    offerSdp: Option<String>,
+    phase: SessionPhase,
+    trusted: bool,
+    willReplaceActive: bool,
+    createdAt: i64,
+    expiresAt: Option<i64>,
+    closedAt: Option<i64>,
+    controlOpen: bool,
+    mediaPath: Option<MediaPath>,
+    encoder: Option<String>,
+    hardwareEncode: Option<bool>,
+    captureBackend: Option<String>,
+    lastStats: Option<SessionStatsSnapshot>,
+    bufferedViewerCandidates: Vec<IceCandidateWire>,
+    eventBuffer: VecDeque<String>,
+    activeStream: Option<SessionStreamHandle>,
+    worker: Option<Arc<WorkerSession>>,
+    workerGeneration: u64,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct SessionStatsSnapshot {
+    fps: f64,
+    bitrateBps: u64,
+    encodeMs: f64,
+    width: u32,
+    height: u32,
+    framesSent: u64,
+    absCaptureTimeEnabled: bool,
+}
+
+impl SessionRecord {
+    fn isClosed(&self) -> bool {
+        self.phase == SessionPhase::Closed
+    }
+
+    fn pendingSummary(&self) -> PendingSessionSummary {
+        PendingSessionSummary {
+            sessionId: self.sessionId.clone(),
+            accountKey: self.accountKey.clone(),
+            viewerFingerprint: self.viewerFingerprint.clone(),
+            hostFingerprint: self.hostFingerprint.clone(),
+            shortCode: self.shortCode.clone(),
+            selfReportedName: self.selfReportedDeviceName.clone(),
+            mode: self.mode,
+            willReplaceActive: self.willReplaceActive,
+            createdAt: self.createdAt,
+            expiresAt: self.expiresAt.unwrap_or(self.createdAt),
+        }
+    }
+
+    fn activeSummary(&self) -> ActiveSessionSummary {
+        ActiveSessionSummary {
+            sessionId: self.sessionId.clone(),
+            accountKey: self.accountKey.clone(),
+            viewerFingerprint: self.viewerFingerprint.clone(),
+            selfReportedName: self.selfReportedDeviceName.clone(),
+            mode: self.mode,
+            trusted: self.trusted,
+            connected: self.phase == SessionPhase::Connected,
+            controlOpen: self.controlOpen,
+            mediaPath: self.mediaPath,
+            encoder: self.encoder.clone(),
+            hardwareEncode: self.hardwareEncode,
+            captureBackend: self.captureBackend.clone(),
+            startedAt: self.createdAt,
+        }
+    }
+
+    fn pushEvent(&mut self, value: &Value, isFinal: bool) {
+        let mut line = value.to_string();
+        line.push('\n');
+        if self.eventBuffer.len() >= maxSessionEventBuffer {
+            self.eventBuffer.pop_front();
+        }
+        self.eventBuffer.push_back(line.clone());
+
+        if let Some(stream) = self.activeStream.as_ref() {
+            let item = if isFinal {
+                SessionStreamItem::Final(line)
+            } else {
+                SessionStreamItem::Line(line)
+            };
+            let _ = stream.tx.send(item);
+        }
+        if isFinal {
+            self.activeStream = None;
+        }
+    }
+}
+
+struct PendingSlot {
+    sessionId: String,
+    expiresAt: i64,
+    approving: bool,
+}
+
+#[derive(Default)]
+struct ManagerState {
+    sessions: HashMap<String, SessionRecord>,
+    pending: Option<PendingSlot>,
+    activeSessionId: Option<String>,
+    rateLimits: HashMap<String, VecDeque<Instant>>,
+    nextWorkerGen: u64,
+}
+
+impl ManagerState {
+    fn nextGeneration(&mut self) -> u64 {
+        self.nextWorkerGen = self.nextWorkerGen.saturating_add(1);
+        self.nextWorkerGen
+    }
+
+    fn pruneClosedSessions(&mut self, now: i64) {
+        let active = self.activeSessionId.as_deref();
+        let pending = self.pending.as_ref().map(|p| p.sessionId.as_str());
+        let mut closedIds: Vec<(String, i64)> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.isClosed()
+                    && Some(s.sessionId.as_str()) != active
+                    && Some(s.sessionId.as_str()) != pending
+            })
+            .map(|s| (s.sessionId.clone(), s.closedAt.unwrap_or(s.createdAt)))
+            .collect();
+
+        for (id, closedAt) in &closedIds {
+            if now.saturating_sub(*closedAt) >= closedSessionTtlMs {
+                self.sessions.remove(id);
+            }
+        }
+
+        closedIds.retain(|(id, _)| self.sessions.contains_key(id));
+        if closedIds.len() > maxClosedSessionRetained {
+            closedIds.sort_by_key(|(_, closedAt)| *closedAt);
+            let removeCount = closedIds.len() - maxClosedSessionRetained;
+            for (id, _) in closedIds.into_iter().take(removeCount) {
+                self.sessions.remove(&id);
+            }
+        }
+    }
+}
+
+struct ProbeCache {
+    result: Option<ProbeResult>,
+}
+
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(callback) = self.0.take() {
+            callback();
+        }
+    }
+}
+
+/// 确认流程 RAII 守卫：未显式 `disarm()` 时，在早退、任务取消或 panic 路径自动复位
+/// 匹配 `sessionId` 的 `pending.approving = false`，防止待确认槽位永久锁死。
+struct ApprovingGuard {
+    manager: Arc<RemoteDesktopManager>,
+    sessionId: String,
+    armed: bool,
+}
+
+impl ApprovingGuard {
+    fn new(manager: Arc<RemoteDesktopManager>, sessionId: String) -> Self {
+        Self {
+            manager,
+            sessionId,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ApprovingGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.manager.state.lock();
+        if let Some(pending) = state.pending.as_mut()
+            && pending.sessionId == self.sessionId
+        {
+            pending.approving = false;
+        }
+    }
+}
+
+/// 宿主机桌面远程控制中枢（经 `Arc<Self>` 在控制面路由与后台任务间共享）。
+pub struct RemoteDesktopManager {
+    dataDir: PathBuf,
+    hostDeviceId: OnceLock<String>,
+    settings: SettingsHandle,
+    security: Arc<SecurityStore>,
+    shell: Arc<dyn Shell>,
+    probeCache: Mutex<ProbeCache>,
+    state: Mutex<ManagerState>,
+    hostStreams: Mutex<HashMap<u64, mpsc::UnboundedSender<String>>>,
+    nextStreamId: AtomicU64,
+    shuttingDown: AtomicBool,
+}
+
+impl RemoteDesktopManager {
+    pub fn new(dataDir: PathBuf, vaultProfile: String, shell: Arc<dyn Shell>) -> Arc<Self> {
+        let settings = SettingsHandle::new(dataDir.clone());
+        let security = Arc::new(SecurityStore::new(dataDir.clone(), vaultProfile));
+        Arc::new(Self {
+            dataDir,
+            hostDeviceId: OnceLock::new(),
+            settings,
+            security,
+            shell,
+            probeCache: Mutex::new(ProbeCache { result: None }),
+            state: Mutex::new(ManagerState::default()),
+            hostStreams: Mutex::new(HashMap::new()),
+            nextStreamId: AtomicU64::new(1),
+            shuttingDown: AtomicBool::new(false),
+        })
+    }
+
+    async fn resolveHostDeviceId(&self) -> String {
+        if let Some(cached) = self.hostDeviceId.get() {
+            return cached.clone();
+        }
+        let dataDir = self.dataDir.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            crate::routes::mobileLink::identity::getUniqueDeviceId(&dataDir)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            crate::routes::mobileLink::identity::getUniqueDeviceId(&self.dataDir)
+        });
+        self.hostDeviceId.get_or_init(|| resolved).clone()
+    }
+
+    async fn getProbe(&self, forceRefresh: bool) -> ProbeResult {
+        if !forceRefresh
+            && let Some(cached) = self.probeCache.lock().result.clone()
+        {
+            return cached;
+        }
+        let fresh = runProbe().await;
+        self.probeCache.lock().result = Some(fresh.clone());
+        fresh
+    }
+
+    async fn loadHostFingerprint(&self) -> Result<String, String> {
+        let security = Arc::clone(&self.security);
+        tokio::task::spawn_blocking(move || security.hostFingerprint())
+            .await
+            .map_err(|_| "加载宿主机远程控制证书指纹失败".to_owned())?
+    }
+
+    async fn loadHostDtls(&self) -> Result<HostDtlsMaterial, String> {
+        let security = Arc::clone(&self.security);
+        tokio::task::spawn_blocking(move || security.ensureHostDtls())
+            .await
+            .map_err(|_| "加载宿主机远程控制证书材料失败".to_owned())?
+    }
+
+    /// 查询宿主机远控能力、总开关与 ICE 服务器列表（`GET /api/remoteDesktop/status`）。
+    pub async fn status(&self, refreshProbe: bool) -> RemoteDesktopStatus {
+        self.expirePendingIfNeeded();
+        let settings = self.settings.get();
+        let supported = isHostPlatformSupported();
+        let probe = if supported {
+            self.getProbe(refreshProbe).await
+        } else {
+            fallbackProbeResult()
+        };
+
+        let mut hostFingerprint = None;
+        let mut identityNote = None;
+        if settings.enabled {
+            match self.loadHostFingerprint().await {
+                Ok(fp) => hostFingerprint = Some(fp),
+                Err(err) => identityNote = Some(err),
+            }
+        }
+
+        let platformNote = if !supported {
+            probe.platformNote.clone()
+        } else {
+            identityNote.or(probe.platformNote.clone())
+        };
+
+        let hostDeviceId = self.resolveHostDeviceId().await;
+        let activeSession = self.state.lock().activeSessionId.is_some();
+        let iceServers = buildIceServers(&settings);
+
+        RemoteDesktopStatus {
+            enabled: settings.enabled,
+            supported,
+            hostDeviceId,
+            hostFingerprint,
+            capabilities: probe.toCapabilities(),
+            routePolicy: settings.routePolicy,
+            iceServers,
+            publicStunEnabled: settings.publicStunEnabled,
+            activeSession,
+            platformNote,
+        }
+    }
+
+    /// 创建远控会话（`POST /api/remoteDesktop/sessions`），立即返回，绝不阻塞等待本机确认。
+    pub async fn createSession(
+        self: &Arc<Self>,
+        accountKey: String,
+        request: CreateSessionRequest,
+        headerDeviceName: Option<&str>,
+    ) -> Result<CreateSessionResponse, ManagerError> {
+        if self.shuttingDown.load(Ordering::Acquire) {
+            return Err(ManagerError::unavailable("宿主机正在关闭，无法建立远控会话"));
+        }
+
+        self.expirePendingIfNeeded();
+
+        let settings = self.settings.get();
+        if !settings.enabled {
+            return Err(ManagerError::forbidden("宿主机未开启远程控制"));
+        }
+        if !isHostPlatformSupported() {
+            return Err(ManagerError::unavailable(
+                "当前阶段（RD1b）仅支持 Windows 宿主机桌面远程控制",
+            ));
+        }
+        if request.mode != SessionMode::ViewOnly {
+            return Err(ManagerError::bad("当前阶段仅支持仅查看模式（RD1b）"));
+        }
+
+        let offerSdp = request.offerSdp;
+        if offerSdp.trim().is_empty() || offerSdp.len() > maxOfferSdpBytes {
+            return Err(ManagerError::bad("SDP Offer 无效或超出长度上限"));
+        }
+        let viewerFingerprint =
+            extractSdpFingerprint(&offerSdp).map_err(ManagerError::bad)?;
+
+        let (viewportWidth, viewportHeight) = normalizeViewport(request.viewport)?;
+        let displayId = normalizeDisplayId(request.displayId)?;
+        let rawDeviceName = request
+            .viewerName
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                request
+                    .deviceName
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or(headerDeviceName)
+            .unwrap_or("");
+        let selfReportedDeviceName = sanitizeDeviceName(rawDeviceName);
+
+        // 先做账号限频与待确认槽位预检。
+        {
+            let mut state = self.state.lock();
+            checkRateLimit(&mut state.rateLimits, &accountKey)?;
+            if let Some(pending) = state.pending.as_ref()
+                && (pending.approving || pending.expiresAt > nowMillis())
+            {
+                return Err(ManagerError::conflict(
+                    "宿主机正等待另一台设备确认，请稍后再试",
+                ));
+            }
+        }
+
+        // 在锁外加载宿主机权威设备标识与持久 DTLS 证书材料。
+        let hostDeviceId = self.resolveHostDeviceId().await;
+        let hostMaterial = self
+            .loadHostDtls()
+            .await
+            .map_err(ManagerError::unavailable)?;
+        let hostFingerprint = hostMaterial.fingerprint.clone();
+        let shortCode = deriveShortCode(&hostFingerprint, &viewerFingerprint)
+            .map_err(ManagerError::bad)?;
+
+        // 查询设备信任状态（磁盘读，在锁外执行）。
+        let securityForTrust = Arc::clone(&self.security);
+        let acctForTrust = accountKey.clone();
+        let viewerFpForTrust = viewerFingerprint.clone();
+        let isTrustedDevice = tokio::task::spawn_blocking(move || {
+            securityForTrust.isTrusted(&acctForTrust, &viewerFpForTrust)
+        })
+        .await
+        .unwrap_or(false);
+
+        let sessionId = Uuid::new_v4().to_string();
+        let now = nowMillis();
+        let iceServers = buildIceServers(&settings);
+
+        enum CreateBranch {
+            Pending {
+                summary: PendingSessionSummary,
+                expiresAt: i64,
+                willReplaceActive: bool,
+            },
+            AutoApproved {
+                activeSummary: ActiveSessionSummary,
+            },
+        }
+
+        let branch = {
+            let mut state = self.state.lock();
+            // 二次核查避免钥匙串异步读取期间产生并发竞态。
+            if !self.settings.get().enabled {
+                return Err(ManagerError::forbidden("宿主机未开启远程控制"));
+            }
+            if let Some(pending) = state.pending.as_ref()
+                && (pending.approving || pending.expiresAt > now)
+            {
+                return Err(ManagerError::conflict(
+                    "宿主机正等待另一台设备确认，请稍后再试",
+                ));
+            }
+
+            let hasActive = state.activeSessionId.is_some();
+            let autoApprove = isTrustedDevice && !hasActive;
+            let willReplaceActive = hasActive;
+
+            if autoApprove {
+                let mut record = SessionRecord {
+                    sessionId: sessionId.clone(),
+                    accountKey: accountKey.clone(),
+                    viewerFingerprint: viewerFingerprint.clone(),
+                    hostFingerprint: hostFingerprint.clone(),
+                    shortCode: shortCode.clone(),
+                    selfReportedDeviceName: selfReportedDeviceName.clone(),
+                    mode: request.mode,
+                    displayId: displayId.clone(),
+                    viewportWidth,
+                    viewportHeight,
+                    offerSdp: None,
+                    phase: SessionPhase::Approved,
+                    trusted: true,
+                    willReplaceActive: false,
+                    createdAt: now,
+                    expiresAt: None,
+                    closedAt: None,
+                    controlOpen: false,
+                    mediaPath: None,
+                    encoder: None,
+                    hardwareEncode: None,
+                    captureBackend: None,
+                    lastStats: None,
+                    bufferedViewerCandidates: Vec::new(),
+                    eventBuffer: VecDeque::new(),
+                    activeStream: None,
+                    worker: None,
+                    workerGeneration: 0,
+                };
+                record.pushEvent(
+                    &json!({
+                        "type": "state",
+                        "sessionId": sessionId,
+                        "state": "approved",
+                        "hostFingerprint": hostFingerprint,
+                        "shortCode": shortCode,
+                    }),
+                    false,
+                );
+                record.pushEvent(
+                    &json!({
+                        "type": "confirmed",
+                        "sessionId": sessionId,
+                        "trusted": true,
+                    }),
+                    false,
+                );
+                let activeSummary = record.activeSummary();
+                state.activeSessionId = Some(sessionId.clone());
+                state.sessions.insert(sessionId.clone(), record);
+                state.pruneClosedSessions(now);
+                CreateBranch::AutoApproved { activeSummary }
+            } else {
+                let expiresAt = now.saturating_add(pendingConfirmTimeoutMs);
+                let mut record = SessionRecord {
+                    sessionId: sessionId.clone(),
+                    accountKey: accountKey.clone(),
+                    viewerFingerprint: viewerFingerprint.clone(),
+                    hostFingerprint: hostFingerprint.clone(),
+                    shortCode: shortCode.clone(),
+                    selfReportedDeviceName: selfReportedDeviceName.clone(),
+                    mode: request.mode,
+                    displayId: displayId.clone(),
+                    viewportWidth,
+                    viewportHeight,
+                    offerSdp: Some(offerSdp.clone()),
+                    phase: SessionPhase::Pending,
+                    trusted: false,
+                    willReplaceActive,
+                    createdAt: now,
+                    expiresAt: Some(expiresAt),
+                    closedAt: None,
+                    controlOpen: false,
+                    mediaPath: None,
+                    encoder: None,
+                    hardwareEncode: None,
+                    captureBackend: None,
+                    lastStats: None,
+                    bufferedViewerCandidates: Vec::new(),
+                    eventBuffer: VecDeque::new(),
+                    activeStream: None,
+                    worker: None,
+                    workerGeneration: 0,
+                };
+                record.pushEvent(
+                    &json!({
+                        "type": "state",
+                        "sessionId": sessionId,
+                        "state": "pending",
+                        "hostFingerprint": hostFingerprint,
+                        "shortCode": shortCode,
+                        "expiresAt": expiresAt,
+                        "willReplaceActive": willReplaceActive,
+                    }),
+                    false,
+                );
+                let summary = record.pendingSummary();
+                state.pending = Some(PendingSlot {
+                    sessionId: sessionId.clone(),
+                    expiresAt,
+                    approving: false,
+                });
+                state.sessions.insert(sessionId.clone(), record);
+                state.pruneClosedSessions(now);
+                CreateBranch::Pending {
+                    summary,
+                    expiresAt,
+                    willReplaceActive,
+                }
+            }
+        };
+
+        let initialOutcome = match &branch {
+            CreateBranch::Pending { .. } => "pending",
+            CreateBranch::AutoApproved { .. } => "approved_trusted",
+        };
+        let auditEntry = AuditEntry {
+            id: sessionId.clone(),
+            accountKey: accountKey.clone(),
+            viewerFingerprint: viewerFingerprint.clone(),
+            selfReportedDeviceName: selfReportedDeviceName.clone(),
+            startedAt: now,
+            endedAt: None,
+            durationMs: None,
+            mediaPath: None,
+            mode: request.mode,
+            outcome: initialOutcome.to_owned(),
+        };
+        self.recordAuditAsync(auditEntry);
+
+        match branch {
+            CreateBranch::Pending {
+                summary,
+                expiresAt,
+                willReplaceActive,
+            } => {
+                // 待确认阶段不持有私钥，立刻销毁材料。
+                drop(hostMaterial);
+                self.broadcastHostEvent(&json!({
+                    "type": "pending",
+                    "pending": summary,
+                }));
+                // 唤醒无窗常驻的宿主机窗口以展示确认弹窗。
+                self.shell.activateWindow();
+
+                // 启动 60 秒确认超时定时器。
+                let manager = Arc::clone(self);
+                let pendingId = sessionId.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(pendingConfirmTimeoutMs as u64)).await;
+                    manager.timeoutPendingSession(&pendingId);
+                });
+
+                Ok(CreateSessionResponse {
+                    sessionId,
+                    state: "pending",
+                    hostDeviceId,
+                    hostFingerprint,
+                    viewerFingerprint,
+                    shortCode,
+                    mode: request.mode,
+                    trusted: false,
+                    willReplaceActive,
+                    expiresAt,
+                    iceServers,
+                })
+            }
+            CreateBranch::AutoApproved { activeSummary } => {
+                let secTouch = Arc::clone(&self.security);
+                let acctTouch = accountKey;
+                let fpTouch = viewerFingerprint.clone();
+                tokio::task::spawn_blocking(move || secTouch.touchTrusted(&acctTouch, &fpTouch));
+
+                self.broadcastHostEvent(&json!({
+                    "type": "sessionUpdated",
+                    "activeSession": activeSummary,
+                }));
+
+                // 立即在后台拉起媒体工作进程，不阻塞当前 HTTP 响应。
+                let manager = Arc::clone(self);
+                let sid = sessionId.clone();
+                let expectedFp = viewerFingerprint.clone();
+                tokio::spawn(async move {
+                    manager
+                        .launchWorker(
+                            sid,
+                            hostMaterial,
+                            expectedFp,
+                            offerSdp,
+                            displayId,
+                            viewportWidth,
+                            viewportHeight,
+                        )
+                        .await;
+                });
+
+                Ok(CreateSessionResponse {
+                    sessionId,
+                    state: "approved",
+                    hostDeviceId,
+                    hostFingerprint,
+                    viewerFingerprint,
+                    shortCode,
+                    mode: request.mode,
+                    trusted: true,
+                    willReplaceActive: false,
+                    expiresAt: 0,
+                    iceServers,
+                })
+            }
+        }
+    }
+
+    /// 订阅查看端会话事件流（`GET /api/remoteDesktop/sessions/{id}/events`）。
+    ///
+    /// 单会话同时仅保留一条事件流（§7.2），新订阅立即替换并关闭旧流。
+    pub fn subscribeSessionEvents(
+        self: &Arc<Self>,
+        sessionId: &str,
+        accountKey: &str,
+    ) -> Result<Response, ManagerError> {
+        self.expirePendingIfNeeded();
+
+        let streamId = self.nextStreamId.fetch_add(1, Ordering::Relaxed);
+        let (replay, rxOpt) = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return Err(ManagerError::notFound("远控会话不存在"));
+            };
+            if session.accountKey != accountKey {
+                return Err(ManagerError::forbidden("无权访问该远控会话"));
+            }
+            let replay = session.eventBuffer.clone();
+            if session.isClosed() {
+                (replay, None)
+            } else {
+                let (tx, rx) = mpsc::unbounded_channel::<SessionStreamItem>();
+                // 替换旧发送端时自动 drop 旧 sender，旧流读端立刻收 None 退出。
+                session.activeStream = Some(SessionStreamHandle { streamId, tx });
+                (replay, Some(rx))
+            }
+        };
+
+        let manager = Arc::clone(self);
+        let ownedSessionId = sessionId.to_owned();
+        let guard = OnDrop(Some(move || {
+            let mut state = manager.state.lock();
+            if let Some(session) = state.sessions.get_mut(&ownedSessionId)
+                && session
+                    .activeStream
+                    .as_ref()
+                    .is_some_and(|h| h.streamId == streamId)
+            {
+                session.activeStream = None;
+            }
+        }));
+
+        struct StreamState<F: FnOnce()> {
+            queued: VecDeque<String>,
+            rx: Option<mpsc::UnboundedReceiver<SessionStreamItem>>,
+            heartbeat: tokio::time::Interval,
+            done: bool,
+            _guard: OnDrop<F>,
+        }
+
+        let mut heartbeat = interval_at(
+            TokioInstant::now() + heartbeatInterval,
+            heartbeatInterval,
+        );
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        let initialDone = rxOpt.is_none();
+        let st = StreamState {
+            queued: replay,
+            rx: rxOpt,
+            heartbeat,
+            done: initialDone,
+            _guard: guard,
+        };
+
+        let bodyStream = stream::unfold(st, |mut st| async move {
+            if let Some(line) = st.queued.pop_front() {
+                return Some((Ok::<_, Infallible>(Bytes::from(line)), st));
+            }
+            if st.done {
+                return None;
+            }
+            let rx = st.rx.as_mut()?;
+            tokio::select! {
+                biased;
+                maybeItem = rx.recv() => match maybeItem {
+                    Some(SessionStreamItem::Line(line)) => {
+                        Some((Ok(Bytes::from(line)), st))
+                    }
+                    Some(SessionStreamItem::Final(line)) => {
+                        st.done = true;
+                        Some((Ok(Bytes::from(line)), st))
+                    }
+                    None => None,
+                },
+                _ = st.heartbeat.tick() => {
+                    Some((Ok(Bytes::from_static(b"{\"type\":\"heartbeat\"}\n")), st))
+                }
+            }
+        });
+
+        Ok(buildNdjsonResponse(bodyStream))
+    }
+
+    /// 查看端提交 ICE 候选（`POST /api/remoteDesktop/sessions/{id}/candidates`）。
+    pub fn addViewerCandidates(
+        &self,
+        sessionId: &str,
+        accountKey: &str,
+        candidates: Vec<IceCandidateWire>,
+    ) -> Result<usize, ManagerError> {
+        self.expirePendingIfNeeded();
+
+        if candidates.len() > maxBufferedCandidates {
+            return Err(ManagerError::bad("单次提交的 ICE 候选数量超出上限"));
+        }
+        for item in &candidates {
+            if item.candidate.len() > 4096 || item.candidate.contains(['\0', '\r', '\n']) {
+                return Err(ManagerError::bad("ICE 候选格式无效"));
+            }
+            if let Some(mid) = &item.sdpMid
+                && (mid.len() > 128 || mid.contains(['\0', '\r', '\n']))
+            {
+                return Err(ManagerError::bad("ICE 候选 sdpMid 格式无效"));
+            }
+        }
+        if candidates.is_empty() {
+            let state = self.state.lock();
+            let Some(session) = state.sessions.get(sessionId) else {
+                return Err(ManagerError::notFound("远控会话不存在"));
+            };
+            if session.accountKey != accountKey {
+                return Err(ManagerError::forbidden("无权访问该远控会话"));
+            }
+            if session.isClosed() {
+                return Err(ManagerError::conflict("远控会话已结束"));
+            }
+            return Ok(0);
+        }
+
+        let forwardWorker: Option<Arc<WorkerSession>> = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return Err(ManagerError::notFound("远控会话不存在"));
+            };
+            if session.accountKey != accountKey {
+                return Err(ManagerError::forbidden("无权访问该远控会话"));
+            }
+            if session.isClosed() {
+                return Err(ManagerError::conflict("远控会话已结束"));
+            }
+            if let Some(worker) = session.worker.as_ref() {
+                Some(Arc::clone(worker))
+            } else {
+                let remaining = maxBufferedCandidates
+                    .saturating_sub(session.bufferedViewerCandidates.len());
+                let takeCount = candidates.len().min(remaining);
+                session
+                    .bufferedViewerCandidates
+                    .extend(candidates.into_iter().take(takeCount));
+                return Ok(takeCount);
+            }
+        };
+
+        if let Some(worker) = forwardWorker {
+            let count = candidates.len();
+            worker
+                .send(HostToWorker::AddCandidates { candidates })
+                .map_err(|_| ManagerError::unavailable("媒体工作进程暂不可用"))?;
+            return Ok(count);
+        }
+        Ok(0)
+    }
+
+    /// 查看端发起 ICE restart（`POST /api/remoteDesktop/sessions/{id}/offer`）。
+    ///
+    /// 强制校验查看端 DTLS 指纹与初始会话完全一致；一旦不符立即终止会话与工作进程并记录审计。
+    pub async fn reoffer(
+        &self,
+        sessionId: &str,
+        accountKey: &str,
+        offerSdp: String,
+    ) -> Result<(), ManagerError> {
+        self.expirePendingIfNeeded();
+
+        if offerSdp.trim().is_empty() || offerSdp.len() > maxOfferSdpBytes {
+            return Err(ManagerError::bad("SDP Offer 无效或超出长度上限"));
+        }
+        let newFingerprint = extractSdpFingerprint(&offerSdp).map_err(ManagerError::bad)?;
+
+        let (workerToForward, expectedFp, mismatchWorker) = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return Err(ManagerError::notFound("远控会话不存在"));
+            };
+            if session.accountKey != accountKey {
+                return Err(ManagerError::forbidden("无权访问该远控会话"));
+            }
+            match session.phase {
+                SessionPhase::Pending => {
+                    return Err(ManagerError::conflict("远控会话尚未经宿主机确认"));
+                }
+                SessionPhase::Closed => {
+                    return Err(ManagerError::conflict("远控会话已结束"));
+                }
+                SessionPhase::Approved | SessionPhase::Connected => {}
+            }
+
+            if !fingerprintsMatch(&newFingerprint, &session.viewerFingerprint) {
+                let now = nowMillis();
+                let startedAt = session.createdAt;
+                session.phase = SessionPhase::Closed;
+                session.closedAt = Some(now);
+                let killedWorker = session.worker.take();
+                session.pushEvent(
+                    &json!({
+                        "type": "error",
+                        "sessionId": sessionId,
+                        "code": "fingerprint_mismatch",
+                        "message": "查看端证书指纹与初始会话不一致，已强制终止会话",
+                    }),
+                    false,
+                );
+                session.pushEvent(
+                    &json!({
+                        "type": "closed",
+                        "sessionId": sessionId,
+                        "reason": "fingerprint_mismatch",
+                    }),
+                    true,
+                );
+                if state.activeSessionId.as_deref() == Some(sessionId) {
+                    state.activeSessionId = None;
+                }
+                (None, None, Some((killedWorker, startedAt, now)))
+            } else {
+                let Some(worker) = session.worker.as_ref().map(Arc::clone) else {
+                    return Err(ManagerError::conflict("媒体工作进程尚未就绪，请稍后重试"));
+                };
+                // ICE restart 开始新一轮协商，清理旧的建连回放缓冲避免重放过期 Answer。
+                session.eventBuffer.clear();
+                (Some(worker), Some(session.viewerFingerprint.clone()), None)
+            }
+        };
+
+        if let Some((killedWorker, startedAt, now)) = mismatchWorker {
+            self.finishAuditAsync(sessionId, startedAt, now, "fingerprint_mismatch", None);
+            self.broadcastHostEvent(&json!({
+                "type": "sessionClosed",
+                "sessionId": sessionId,
+                "reason": "fingerprint_mismatch",
+            }));
+            if let Some(worker) = killedWorker {
+                stopWorkerAsync(worker, "fingerprint_mismatch").await;
+            }
+            return Err(ManagerError::withCode(
+                StatusCode::FORBIDDEN,
+                "FINGERPRINT_MISMATCH",
+                "查看端证书指纹与初始会话不一致，已强制终止会话",
+            ));
+        }
+
+        if let (Some(worker), Some(expectedViewerFingerprint)) = (workerToForward, expectedFp) {
+            worker
+                .send(HostToWorker::Reoffer {
+                    offerSdp,
+                    expectedViewerFingerprint,
+                })
+                .map_err(|_| ManagerError::unavailable("媒体工作进程已断开，请重新发起连接"))?;
+        }
+        Ok(())
+    }
+
+    /// 查看端主动结束会话（`DELETE /api/remoteDesktop/sessions/{id}`）。
+    pub async fn closeSession(
+        &self,
+        sessionId: &str,
+        accountKey: &str,
+        reason: &str,
+    ) -> Result<(), ManagerError> {
+        self.expirePendingIfNeeded();
+
+        let normalizedReason = if reason.trim().is_empty() {
+            "viewer_closed"
+        } else {
+            reason.trim()
+        };
+
+        enum CloseEffect {
+            AlreadyClosed,
+            CancelledPending {
+                startedAt: i64,
+                now: i64,
+            },
+            ClosedActive {
+                worker: Option<Arc<WorkerSession>>,
+                startedAt: i64,
+                now: i64,
+            },
+        }
+
+        let effect = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return Err(ManagerError::notFound("远控会话不存在"));
+            };
+            if session.accountKey != accountKey {
+                return Err(ManagerError::forbidden("无权操作该远控会话"));
+            }
+            if session.isClosed() {
+                CloseEffect::AlreadyClosed
+            } else {
+                let now = nowMillis();
+                let startedAt = session.createdAt;
+                let wasPending = session.phase == SessionPhase::Pending;
+                session.phase = SessionPhase::Closed;
+                session.closedAt = Some(now);
+                session.offerSdp = None;
+                let worker = session.worker.take();
+                session.pushEvent(
+                    &json!({
+                        "type": "closed",
+                        "sessionId": sessionId,
+                        "reason": normalizedReason,
+                    }),
+                    true,
+                );
+                if state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.sessionId == sessionId)
+                {
+                    state.pending = None;
+                }
+                if state.activeSessionId.as_deref() == Some(sessionId) {
+                    state.activeSessionId = None;
+                }
+                if wasPending {
+                    CloseEffect::CancelledPending { startedAt, now }
+                } else {
+                    CloseEffect::ClosedActive {
+                        worker,
+                        startedAt,
+                        now,
+                    }
+                }
+            }
+        };
+
+        match effect {
+            CloseEffect::AlreadyClosed => {}
+            CloseEffect::CancelledPending { startedAt, now } => {
+                self.finishAuditAsync(sessionId, startedAt, now, "viewer_cancelled", None);
+                self.broadcastHostEvent(&json!({
+                    "type": "pendingCleared",
+                    "sessionId": sessionId,
+                    "reason": "viewer_cancelled",
+                }));
+            }
+            CloseEffect::ClosedActive {
+                worker,
+                startedAt,
+                now,
+            } => {
+                self.finishAuditAsync(sessionId, startedAt, now, normalizedReason, None);
+                self.broadcastHostEvent(&json!({
+                    "type": "sessionClosed",
+                    "sessionId": sessionId,
+                    "reason": normalizedReason,
+                }));
+                if let Some(worker) = worker {
+                    stopWorkerAsync(worker, normalizedReason).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 宿主机本机确认或拒绝待确认会话（`POST /api/remoteDesktop/settings/confirm`）。
+    pub async fn hostConfirm(
+        self: &Arc<Self>,
+        sessionId: &str,
+        allow: bool,
+        trustDevice: bool,
+    ) -> Result<ConfirmSessionResponse, ManagerError> {
+        self.expirePendingIfNeeded();
+
+        let targetId = sessionId.trim();
+        if targetId.is_empty() {
+            return Err(ManagerError::bad("缺少 sessionId 参数"));
+        }
+
+        if !allow {
+            let rejected = {
+                let mut state = self.state.lock();
+                let Some(pending) = state.pending.as_ref() else {
+                    return Err(ManagerError::notFound("没有待确认的远程控制请求"));
+                };
+                if pending.sessionId != targetId {
+                    return Err(ManagerError::conflict("待确认请求不匹配或已过期"));
+                }
+                if pending.approving {
+                    return Err(ManagerError::conflict("该远程控制请求正在建立连接，请直接断开"));
+                }
+                state.pending = None;
+                let now = nowMillis();
+                let startedAt = if let Some(session) = state.sessions.get_mut(targetId) {
+                    session.phase = SessionPhase::Closed;
+                    session.closedAt = Some(now);
+                    session.offerSdp = None;
+                    session.pushEvent(
+                        &json!({
+                            "type": "rejected",
+                            "sessionId": targetId,
+                            "reason": "host_rejected",
+                        }),
+                        false,
+                    );
+                    session.pushEvent(
+                        &json!({
+                            "type": "closed",
+                            "sessionId": targetId,
+                            "reason": "host_rejected",
+                        }),
+                        true,
+                    );
+                    session.createdAt
+                } else {
+                    now
+                };
+                (startedAt, now)
+            };
+
+            self.finishAuditAsync(targetId, rejected.0, rejected.1, "rejected", None);
+            self.broadcastHostEvent(&json!({
+                "type": "pendingCleared",
+                "sessionId": targetId,
+                "reason": "host_rejected",
+            }));
+            return Ok(ConfirmSessionResponse {
+                ok: true,
+                sessionId: targetId.to_owned(),
+                allowed: false,
+                trusted: false,
+                warning: None,
+            });
+        }
+
+        // 允许分支：先独占标记 `approving = true`，并立即挂上 RAII 守卫防早退/取消/panic 永久锁死确认槽。
+        let approveCtx = {
+            let mut state = self.state.lock();
+            let now = nowMillis();
+            let Some(pending) = state.pending.as_ref() else {
+                return Err(ManagerError::notFound("没有待确认的远程控制请求"));
+            };
+            if pending.sessionId != targetId {
+                return Err(ManagerError::conflict("待确认请求不匹配或已过期"));
+            }
+            if pending.expiresAt <= now {
+                return Err(ManagerError::conflict("该远程控制确认请求已超时"));
+            }
+            if pending.approving {
+                return Err(ManagerError::conflict("该远程控制请求正在确认处理中"));
+            }
+            let Some(session) = state.sessions.get(targetId) else {
+                state.pending = None;
+                return Err(ManagerError::notFound("待确认的远程控制会话不存在"));
+            };
+            let ctx = (
+                session.accountKey.clone(),
+                session.viewerFingerprint.clone(),
+                session.hostFingerprint.clone(),
+                session.selfReportedDeviceName.clone(),
+                session.displayId.clone(),
+                session.viewportWidth,
+                session.viewportHeight,
+            );
+            if let Some(pending) = state.pending.as_mut() {
+                pending.approving = true;
+            }
+            ctx
+        };
+        let mut approvingGuard = ApprovingGuard::new(Arc::clone(self), targetId.to_owned());
+
+        let (
+            accountKey,
+            viewerFingerprint,
+            expectedHostFingerprint,
+            selfReportedDeviceName,
+            displayId,
+            viewportWidth,
+            viewportHeight,
+        ) = approveCtx;
+
+        // 锁外仅加载宿主机持久 DTLS 证书材料，在二次锁核对生效前绝不写入设备信任表。
+        let hostMaterial = match self.loadHostDtls().await {
+            Ok(material) => material,
+            Err(err) => {
+                self.failApprovingPending(targetId, "host_identity_unavailable", &err);
+                approvingGuard.disarm();
+                return Err(ManagerError::unavailable(err));
+            }
+        };
+
+        if !fingerprintsMatch(&hostMaterial.fingerprint, &expectedHostFingerprint) {
+            drop(hostMaterial);
+            self.failApprovingPending(
+                targetId,
+                "host_identity_changed",
+                "宿主机远程控制证书已发生变化，请重新发起连接",
+            );
+            approvingGuard.disarm();
+            return Err(ManagerError::conflict(
+                "宿主机远程控制证书已发生变化，请重新发起连接",
+            ));
+        }
+
+        // 二次加锁核对总开关与待确认槽位；满足后原子提交批准状态，若有旧活跃会话则一并取代并取出旧 worker。
+        struct ApprovedTransition {
+            offerSdp: String,
+            replaced: Option<(String, Option<Arc<WorkerSession>>, i64, i64)>,
+        }
+        enum ConfirmCommitError {
+            Disabled,
+            PendingGone,
+            InvalidSession,
+        }
+
+        let commitResult: Result<ApprovedTransition, ConfirmCommitError> = {
+            let mut state = self.state.lock();
+            if !self.settings.get().enabled {
+                Err(ConfirmCommitError::Disabled)
+            } else if !state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.sessionId == targetId)
+            {
+                Err(ConfirmCommitError::PendingGone)
+            } else if !state
+                .sessions
+                .get(targetId)
+                .is_some_and(|s| !s.isClosed() && s.offerSdp.is_some())
+            {
+                state.pending = None;
+                Err(ConfirmCommitError::InvalidSession)
+            } else {
+                state.pending = None;
+
+                let now = nowMillis();
+                let mut replaced = None;
+                if let Some(oldActiveId) = state.activeSessionId.take()
+                    && oldActiveId != targetId
+                    && let Some(oldSession) = state.sessions.get_mut(&oldActiveId)
+                    && !oldSession.isClosed()
+                {
+                    let oldStarted = oldSession.createdAt;
+                    oldSession.phase = SessionPhase::Closed;
+                    oldSession.closedAt = Some(now);
+                    oldSession.offerSdp = None;
+                    let oldWorker = oldSession.worker.take();
+                    oldSession.pushEvent(
+                        &json!({
+                            "type": "closed",
+                            "sessionId": oldActiveId,
+                            "reason": "replaced_by_new_session",
+                        }),
+                        true,
+                    );
+                    replaced = Some((oldActiveId, oldWorker, oldStarted, now));
+                }
+
+                let session = state
+                    .sessions
+                    .get_mut(targetId)
+                    .expect("validated pending session exists");
+                let offerSdp = session
+                    .offerSdp
+                    .take()
+                    .expect("validated pending session offerSdp exists");
+                session.phase = SessionPhase::Approved;
+                session.trusted = false;
+                session.expiresAt = None;
+                state.activeSessionId = Some(targetId.to_owned());
+                approvingGuard.disarm();
+
+                Ok(ApprovedTransition { offerSdp, replaced })
+            }
+        };
+
+        let transition = match commitResult {
+            Ok(transition) => transition,
+            Err(ConfirmCommitError::Disabled) => {
+                drop(hostMaterial);
+                self.failApprovingPending(targetId, "host_disabled", "宿主机已关闭远程控制");
+                approvingGuard.disarm();
+                return Err(ManagerError::forbidden("宿主机已关闭远程控制"));
+            }
+            Err(ConfirmCommitError::PendingGone) => {
+                drop(hostMaterial);
+                approvingGuard.disarm();
+                return Err(ManagerError::conflict("待确认请求已被取消或过期"));
+            }
+            Err(ConfirmCommitError::InvalidSession) => {
+                drop(hostMaterial);
+                approvingGuard.disarm();
+                return Err(ManagerError::conflict("远控会话状态无效"));
+            }
+        };
+
+        self.broadcastHostEvent(&json!({
+            "type": "pendingCleared",
+            "sessionId": targetId,
+            "reason": "approved",
+        }));
+
+        // 清理被取代的旧会话（审计、通知、强杀旧 worker）。
+        if let Some((oldId, oldWorker, oldStarted, now)) = transition.replaced {
+            self.finishAuditAsync(&oldId, oldStarted, now, "replaced", None);
+            self.broadcastHostEvent(&json!({
+                "type": "sessionClosed",
+                "sessionId": oldId,
+                "reason": "replaced_by_new_session",
+            }));
+            if let Some(worker) = oldWorker {
+                stopWorkerAsync(worker, "replaced_by_new_session").await;
+            }
+        }
+
+        // 批准状态已原子提交后，若勾选记住此设备，此时再持久化信任记录；落盘失败绝不静默忽略。
+        let mut effectiveTrusted = false;
+        let mut trustWarning: Option<String> = None;
+        if trustDevice {
+            let trustDays = self.settings.get().trustDays;
+            let security = Arc::clone(&self.security);
+            let acct = accountKey.clone();
+            let fp = viewerFingerprint.clone();
+            let devName = selfReportedDeviceName.clone();
+            let trustResult = tokio::task::spawn_blocking(move || {
+                security.trustDevice(&acct, &fp, &devName, trustDays)
+            })
+            .await;
+            match trustResult {
+                Ok(Ok(_)) => {
+                    effectiveTrusted = true;
+                }
+                Ok(Err(err)) => {
+                    let warnMsg = format!("已允许本次连接，但保存已信任设备失败：{err}");
+                    eprintln!("[remoteDesktop] {warnMsg}");
+                    self.broadcastHostEvent(&json!({
+                        "type": "warning",
+                        "code": "trust_save_failed",
+                        "sessionId": targetId,
+                        "message": warnMsg,
+                    }));
+                    trustWarning = Some(warnMsg);
+                }
+                Err(_) => {
+                    let warnMsg = "已允许本次连接，但保存已信任设备任务异常".to_owned();
+                    eprintln!("[remoteDesktop] {warnMsg}");
+                    self.broadcastHostEvent(&json!({
+                        "type": "warning",
+                        "code": "trust_save_failed",
+                        "sessionId": targetId,
+                        "message": warnMsg,
+                    }));
+                    trustWarning = Some(warnMsg);
+                }
+            }
+        }
+
+        // 核对会话未在收尾阶段被主动断开后，写入最终信任标记、推送 confirmed 并拉起媒体工作进程。
+        let activeSummaryOpt = {
+            let mut state = self.state.lock();
+            if state.activeSessionId.as_deref() == Some(targetId)
+                && let Some(session) = state.sessions.get_mut(targetId)
+                && !session.isClosed()
+            {
+                session.trusted = effectiveTrusted;
+                session.pushEvent(
+                    &json!({
+                        "type": "confirmed",
+                        "sessionId": targetId,
+                        "trusted": effectiveTrusted,
+                    }),
+                    false,
+                );
+                Some(session.activeSummary())
+            } else {
+                None
+            }
+        };
+
+        let Some(activeSummary) = activeSummaryOpt else {
+            drop(hostMaterial);
+            return Ok(ConfirmSessionResponse {
+                ok: true,
+                sessionId: targetId.to_owned(),
+                allowed: true,
+                trusted: effectiveTrusted,
+                warning: trustWarning,
+            });
+        };
+
+        let secAudit = Arc::clone(&self.security);
+        let auditId = targetId.to_owned();
+        let auditOutcome = if effectiveTrusted {
+            "approved_and_trusted"
+        } else if trustDevice {
+            "approved_trust_save_failed"
+        } else {
+            "approved"
+        };
+        tokio::task::spawn_blocking(move || {
+            let _ = secAudit.updateAudit(&auditId, |entry| {
+                entry.outcome = auditOutcome.to_owned();
+            });
+        });
+
+        self.broadcastHostEvent(&json!({
+            "type": "sessionUpdated",
+            "activeSession": activeSummary,
+        }));
+
+        // 后台拉起媒体工作进程并立即转发 Init + 暂存候选。
+        let manager = Arc::clone(self);
+        let sid = targetId.to_owned();
+        let expectedViewerFp = viewerFingerprint;
+        let offerSdp = transition.offerSdp;
+        tokio::spawn(async move {
+            manager
+                .launchWorker(
+                    sid,
+                    hostMaterial,
+                    expectedViewerFp,
+                    offerSdp,
+                    displayId,
+                    viewportWidth,
+                    viewportHeight,
+                )
+                .await;
+        });
+
+        Ok(ConfirmSessionResponse {
+            ok: true,
+            sessionId: targetId.to_owned(),
+            allowed: true,
+            trusted: effectiveTrusted,
+            warning: trustWarning,
+        })
+    }
+
+    /// 宿主机一键断开指定或当前全部会话（`POST /api/remoteDesktop/settings/disconnect`）。
+    pub async fn hostDisconnect(
+        &self,
+        sessionIdOption: Option<String>,
+    ) -> DisconnectResponse {
+        self.expirePendingIfNeeded();
+        let disconnected = match sessionIdOption
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(targetId) => self.disconnectSpecific(targetId, "host_disconnected").await,
+            None => self.disconnectAll("host_disconnected").await,
+        };
+        DisconnectResponse {
+            ok: true,
+            disconnected,
+        }
+    }
+
+    /// 订阅宿主机本机管理事件流（`GET /api/remoteDesktop/settings/events`）。
+    pub fn subscribeHostEvents(self: &Arc<Self>) -> Response {
+        self.expirePendingIfNeeded();
+
+        let streamId = self.nextStreamId.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        self.hostStreams.lock().insert(streamId, tx);
+
+        let initialSnapshot = format!("{}\n", self.buildHostSnapshotJson());
+
+        let manager = Arc::clone(self);
+        let guard = OnDrop(Some(move || {
+            manager.hostStreams.lock().remove(&streamId);
+        }));
+
+        struct HostStreamState<F: FnOnce()> {
+            initial: Option<String>,
+            rx: mpsc::UnboundedReceiver<String>,
+            heartbeat: tokio::time::Interval,
+            _guard: OnDrop<F>,
+        }
+
+        let mut heartbeat = interval_at(
+            TokioInstant::now() + heartbeatInterval,
+            heartbeatInterval,
+        );
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        let st = HostStreamState {
+            initial: Some(initialSnapshot),
+            rx,
+            heartbeat,
+            _guard: guard,
+        };
+
+        let bodyStream = stream::unfold(st, |mut st| async move {
+            if let Some(first) = st.initial.take() {
+                return Some((Ok::<_, Infallible>(Bytes::from(first)), st));
+            }
+            tokio::select! {
+                biased;
+                maybeLine = st.rx.recv() => {
+                    maybeLine.map(|line| (Ok(Bytes::from(line)), st))
+                }
+                _ = st.heartbeat.tick() => {
+                    Some((Ok(Bytes::from_static(b"{\"type\":\"heartbeat\"}\n")), st))
+                }
+            }
+        });
+
+        buildNdjsonResponse(bodyStream)
+    }
+
+    /// 读取宿主机本机管理视图（`GET /api/remoteDesktop/settings`）。
+    pub async fn getSettingsView(&self, refreshProbe: bool) -> HostSettingsView {
+        self.expirePendingIfNeeded();
+
+        let settings = self.settings.get();
+        let supported = isHostPlatformSupported();
+        let probe = if supported {
+            self.getProbe(refreshProbe).await
+        } else {
+            fallbackProbeResult()
+        };
+
+        let (hostFingerprint, hostIdentityError) = if settings.enabled {
+            match self.loadHostFingerprint().await {
+                Ok(fp) => (Some(fp), None),
+                Err(err) => (None, Some(err)),
+            }
+        } else {
+            (None, None)
+        };
+
+        let securityForLists = Arc::clone(&self.security);
+        let (trustedDevices, audit) = tokio::task::spawn_blocking(move || {
+            (securityForLists.listTrusted(), securityForLists.listAudit())
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+
+        let (pending, activeSession) = self.snapshotSummaries();
+        let platformNote = if !supported {
+            probe.platformNote.clone()
+        } else {
+            hostIdentityError.clone().or(probe.platformNote.clone())
+        };
+
+        HostSettingsView {
+            enabled: settings.enabled,
+            publicStunEnabled: settings.publicStunEnabled,
+            routePolicy: settings.routePolicy,
+            trustDays: settings.trustDays,
+            supported,
+            hostFingerprint,
+            hostIdentityError,
+            capabilities: probe.toCapabilities(),
+            platformNote,
+            pending,
+            activeSession,
+            trustedDevices,
+            audit,
+        }
+    }
+
+    /// 保存宿主机设置（`POST /api/remoteDesktop/settings`）。
+    ///
+    /// 保存后若 `enabled == false`，无条件立即断开所有待确认与活跃会话。
+    pub async fn updateSettings(
+        &self,
+        patch: RemoteDesktopSettingsPatch,
+    ) -> Result<HostSettingsView, ManagerError> {
+        let updated = self.settings.update(patch).map_err(|err| {
+            if err.contains("有效期") {
+                ManagerError::bad(err)
+            } else {
+                ManagerError::unavailable(err)
+            }
+        })?;
+
+        if !updated.enabled {
+            let _ = self.disconnectAll("host_disabled").await;
+        }
+
+        self.broadcastHostEvent(&self.buildHostSnapshotJson());
+        Ok(self.getSettingsView(false).await)
+    }
+
+    /// 撤销已信任设备（`POST /api/remoteDesktop/settings/trusted/revoke`）。
+    pub async fn revokeTrusted(&self, id: &str) -> Result<RevokeTrustedResponse, ManagerError> {
+        let targetId = id.trim().to_owned();
+        if targetId.is_empty() {
+            return Err(ManagerError::bad("缺少要撤销的设备标识"));
+        }
+        let security = Arc::clone(&self.security);
+        let revoked = tokio::task::spawn_blocking(move || security.revokeTrusted(&targetId))
+            .await
+            .map_err(|_| ManagerError::unavailable("撤销已信任设备失败"))?
+            .map_err(ManagerError::unavailable)?;
+        Ok(RevokeTrustedResponse { ok: true, revoked })
+    }
+
+    /// 清空审计日志（`POST /api/remoteDesktop/settings/audit/clear`）。
+    pub async fn clearAudit(&self) -> Result<(), ManagerError> {
+        let security = Arc::clone(&self.security);
+        tokio::task::spawn_blocking(move || security.clearAudit())
+            .await
+            .map_err(|_| ManagerError::unavailable("清空远程控制审计日志失败"))?
+            .map_err(ManagerError::unavailable)
+    }
+
+    /// 轮换宿主机持久 DTLS 证书（`POST /api/remoteDesktop/settings/identity/rotate`）。
+    ///
+    /// 轮换前先强制断开全部待确认与活跃会话，并返回最新宿主机管理视图。
+    pub async fn rotateIdentity(&self) -> Result<HostSettingsView, ManagerError> {
+        let _ = self.disconnectAll("identity_rotated").await;
+        let security = Arc::clone(&self.security);
+        let newFingerprint = tokio::task::spawn_blocking(move || security.rotateHostDtls())
+            .await
+            .map_err(|_| ManagerError::unavailable("轮换宿主机远程控制证书失败"))?
+            .map_err(ManagerError::unavailable)?;
+        self.broadcastHostEvent(&self.buildHostSnapshotJson());
+        let mut view = self.getSettingsView(false).await;
+        view.hostFingerprint = Some(newFingerprint);
+        view.hostIdentityError = None;
+        Ok(view)
+    }
+
+    /// 宿主机停服时的优雅关闭入口：断开全部会话、回收工作进程并结束全部事件流。
+    pub async fn shutdown(&self) {
+        self.shuttingDown.store(true, Ordering::Release);
+        let _ = self.disconnectAll("host_shutdown").await;
+        self.hostStreams.lock().clear();
+    }
+
+    // -----------------------------------------------------------------------
+    // 内部状态机与工作进程监管实现
+    // -----------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    async fn launchWorker(
+        self: Arc<Self>,
+        sessionId: String,
+        hostMaterial: HostDtlsMaterial,
+        expectedViewerFingerprint: String,
+        offerSdp: String,
+        displayId: Option<String>,
+        viewportWidth: u32,
+        viewportHeight: u32,
+    ) {
+        let HostDtlsMaterial {
+            certDerBase64,
+            keyDerBase64,
+            ..
+        } = hostMaterial;
+
+        let initCmd = HostToWorker::Init {
+            sessionId: sessionId.clone(),
+            hostCertDerBase64: certDerBase64,
+            hostKeyDerBase64: keyDerBase64,
+            expectedViewerFingerprint,
+            offerSdp,
+            displayId,
+            viewportWidth,
+            viewportHeight,
+            maxFps: defaultMaxFps,
+            bitrateBps: defaultBitrateBps,
+        };
+
+        let (eventTx, eventRx) = mpsc::unbounded_channel::<WorkerEvent>();
+        let spawnOutcome =
+            tokio::task::spawn_blocking(move || WorkerSession::spawn(initCmd, eventTx)).await;
+
+        let worker = match spawnOutcome {
+            Ok(Ok(w)) => Arc::new(w),
+            Ok(Err(err)) => {
+                self.abortActiveSessionOnWorkerError(&sessionId, "worker_spawn_failed", &err)
+                    .await;
+                return;
+            }
+            Err(_) => {
+                self.abortActiveSessionOnWorkerError(
+                    &sessionId,
+                    "worker_spawn_failed",
+                    "启动远程控制媒体工作进程任务异常",
+                )
+                .await;
+                return;
+            }
+        };
+
+        // 绑定到会话记录并立即取出期间暂存的全部查看端 ICE 候选。
+        let attachResult = {
+            let mut state = self.state.lock();
+            let generation = state.nextGeneration();
+            let isStillActive = state.activeSessionId.as_deref() == Some(sessionId.as_str());
+            if let Some(session) = state.sessions.get_mut(&sessionId)
+                && isStillActive
+                && !session.isClosed()
+            {
+                session.worker = Some(Arc::clone(&worker));
+                session.workerGeneration = generation;
+                let pendingCandidates = std::mem::take(&mut session.bufferedViewerCandidates);
+                Some((generation, pendingCandidates))
+            } else {
+                None
+            }
+        };
+
+        let Some((generation, pendingCandidates)) = attachResult else {
+            // 会话在 worker 启动期间已被关闭或替换，立刻回收该 worker。
+            stopWorkerAsync(worker, "session_closed_during_spawn").await;
+            return;
+        };
+
+        if !pendingCandidates.is_empty() {
+            let _ = worker.send(HostToWorker::AddCandidates {
+                candidates: pendingCandidates,
+            });
+        }
+
+        self.superviseWorkerEvents(sessionId, generation, eventRx)
+            .await;
+    }
+
+    async fn superviseWorkerEvents(
+        self: Arc<Self>,
+        sessionId: String,
+        generation: u64,
+        mut eventRx: mpsc::UnboundedReceiver<WorkerEvent>,
+    ) {
+        while let Some(event) = eventRx.recv().await {
+            match event {
+                WorkerEvent::Message(msg) => {
+                    let shouldBreak = self
+                        .handleWorkerMessage(&sessionId, generation, msg)
+                        .await;
+                    if shouldBreak {
+                        break;
+                    }
+                }
+                WorkerEvent::Exited {
+                    unexpected,
+                    exitCode: _,
+                } => {
+                    self.handleWorkerExited(&sessionId, generation, unexpected)
+                        .await;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 处理单条 worker NDJSON 消息；返回 `true` 表示会话已终止可退出监听循环。
+    async fn handleWorkerMessage(
+        &self,
+        sessionId: &str,
+        generation: u64,
+        msg: WorkerToHost,
+    ) -> bool {
+        match msg {
+            WorkerToHost::Answer {
+                sdp,
+                hostFingerprint,
+            } => {
+                let sdpFpResult = extractSdpFingerprint(&sdp);
+                let action = {
+                    let mut state = self.state.lock();
+                    let Some(session) = state.sessions.get_mut(sessionId) else {
+                        return true;
+                    };
+                    if session.isClosed() || session.workerGeneration != generation {
+                        return true;
+                    }
+                    let valid = sdpFpResult
+                        .as_ref()
+                        .is_ok_and(|sdpFp| fingerprintsMatch(sdpFp, &session.hostFingerprint))
+                        && fingerprintsMatch(&hostFingerprint, &session.hostFingerprint);
+
+                    if valid {
+                        session.pushEvent(
+                            &json!({
+                                "type": "answer",
+                                "sessionId": sessionId,
+                                "sdp": sdp,
+                                "hostFingerprint": session.hostFingerprint,
+                            }),
+                            false,
+                        );
+                        None
+                    } else {
+                        let now = nowMillis();
+                        let startedAt = session.createdAt;
+                        session.phase = SessionPhase::Closed;
+                        session.closedAt = Some(now);
+                        let worker = session.worker.take();
+                        session.pushEvent(
+                            &json!({
+                                "type": "error",
+                                "sessionId": sessionId,
+                                "code": "host_fingerprint_mismatch",
+                                "message": "宿主机应答证书指纹校验失败，已中止会话",
+                            }),
+                            false,
+                        );
+                        session.pushEvent(
+                            &json!({
+                                "type": "closed",
+                                "sessionId": sessionId,
+                                "reason": "host_fingerprint_mismatch",
+                            }),
+                            true,
+                        );
+                        if state.activeSessionId.as_deref() == Some(sessionId) {
+                            state.activeSessionId = None;
+                        }
+                        Some((worker, startedAt, now))
+                    }
+                };
+
+                if let Some((worker, startedAt, now)) = action {
+                    self.finishAuditAsync(
+                        sessionId,
+                        startedAt,
+                        now,
+                        "host_fingerprint_mismatch",
+                        None,
+                    );
+                    self.broadcastHostEvent(&json!({
+                        "type": "sessionClosed",
+                        "sessionId": sessionId,
+                        "reason": "host_fingerprint_mismatch",
+                    }));
+                    if let Some(worker) = worker {
+                        stopWorkerAsync(worker, "host_fingerprint_mismatch").await;
+                    }
+                    return true;
+                }
+                false
+            }
+            WorkerToHost::Candidate {
+                candidate,
+                sdpMid,
+                sdpMLineIndex,
+            } => {
+                let mut state = self.state.lock();
+                let Some(session) = state.sessions.get_mut(sessionId) else {
+                    return true;
+                };
+                if session.isClosed() || session.workerGeneration != generation {
+                    return true;
+                }
+                session.pushEvent(
+                    &json!({
+                        "type": "candidate",
+                        "sessionId": sessionId,
+                        "candidate": candidate,
+                        "sdpMid": sdpMid,
+                        "sdpMLineIndex": sdpMLineIndex,
+                    }),
+                    false,
+                );
+                false
+            }
+            WorkerToHost::Connected {
+                remoteFingerprint,
+                mediaPath,
+                encoder,
+                hardwareEncode,
+                captureBackend,
+            } => {
+                enum ConnectedAction {
+                    Matched(ActiveSessionSummary),
+                    Mismatch {
+                        worker: Option<Arc<WorkerSession>>,
+                        startedAt: i64,
+                        now: i64,
+                    },
+                    Stale,
+                }
+
+                let action = {
+                    let mut state = self.state.lock();
+                    let Some(session) = state.sessions.get_mut(sessionId) else {
+                        return true;
+                    };
+                    if session.isClosed() || session.workerGeneration != generation {
+                        ConnectedAction::Stale
+                    } else if !fingerprintsMatch(&remoteFingerprint, &session.viewerFingerprint) {
+                        let now = nowMillis();
+                        let startedAt = session.createdAt;
+                        session.phase = SessionPhase::Closed;
+                        session.closedAt = Some(now);
+                        let worker = session.worker.take();
+                        session.pushEvent(
+                            &json!({
+                                "type": "error",
+                                "sessionId": sessionId,
+                                "code": "fingerprint_mismatch",
+                                "message": "DTLS 握手查看端证书指纹不匹配，已强制断开",
+                            }),
+                            false,
+                        );
+                        session.pushEvent(
+                            &json!({
+                                "type": "closed",
+                                "sessionId": sessionId,
+                                "reason": "fingerprint_mismatch",
+                            }),
+                            true,
+                        );
+                        if state.activeSessionId.as_deref() == Some(sessionId) {
+                            state.activeSessionId = None;
+                        }
+                        ConnectedAction::Mismatch {
+                            worker,
+                            startedAt,
+                            now,
+                        }
+                    } else {
+                        session.phase = SessionPhase::Connected;
+                        session.mediaPath = Some(mediaPath);
+                        session.encoder = Some(encoder.clone());
+                        session.hardwareEncode = Some(hardwareEncode);
+                        session.captureBackend = Some(captureBackend.clone());
+                        // 首轮建连完成后清理已消费的 Answer / Candidate 缓冲，防止后续 ICE restart 重开事件流时重放旧 Answer。
+                        session.eventBuffer.clear();
+                        session.pushEvent(
+                            &json!({
+                                "type": "state",
+                                "sessionId": sessionId,
+                                "state": "connected",
+                                "mediaPath": mediaPath,
+                                "encoder": encoder,
+                                "hardwareEncode": hardwareEncode,
+                                "captureBackend": captureBackend,
+                            }),
+                            false,
+                        );
+                        ConnectedAction::Matched(session.activeSummary())
+                    }
+                };
+
+                match action {
+                    ConnectedAction::Stale => true,
+                    ConnectedAction::Mismatch {
+                        worker,
+                        startedAt,
+                        now,
+                    } => {
+                        self.finishAuditAsync(
+                            sessionId,
+                            startedAt,
+                            now,
+                            "fingerprint_mismatch",
+                            None,
+                        );
+                        self.broadcastHostEvent(&json!({
+                            "type": "sessionClosed",
+                            "sessionId": sessionId,
+                            "reason": "fingerprint_mismatch",
+                        }));
+                        if let Some(worker) = worker {
+                            stopWorkerAsync(worker, "fingerprint_mismatch").await;
+                        }
+                        true
+                    }
+                    ConnectedAction::Matched(summary) => {
+                        let sec = Arc::clone(&self.security);
+                        let sid = sessionId.to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let _ = sec.updateAudit(&sid, |entry| {
+                                entry.mediaPath = Some(mediaPath);
+                                entry.outcome = "connected".to_owned();
+                            });
+                        });
+                        self.broadcastHostEvent(&json!({
+                            "type": "sessionUpdated",
+                            "activeSession": summary,
+                        }));
+                        false
+                    }
+                }
+            }
+            WorkerToHost::ControlOpen => {
+                let summary = {
+                    let mut state = self.state.lock();
+                    let Some(session) = state.sessions.get_mut(sessionId) else {
+                        return true;
+                    };
+                    if session.isClosed() || session.workerGeneration != generation {
+                        return true;
+                    }
+                    session.controlOpen = true;
+                    session.activeSummary()
+                };
+                self.broadcastHostEvent(&json!({
+                    "type": "sessionUpdated",
+                    "activeSession": summary,
+                }));
+                false
+            }
+            WorkerToHost::Stats {
+                fps,
+                bitrateBps,
+                encodeMs,
+                width,
+                height,
+                framesSent,
+                absCaptureTimeEnabled,
+            } => {
+                let mut state = self.state.lock();
+                if let Some(session) = state.sessions.get_mut(sessionId)
+                    && !session.isClosed()
+                    && session.workerGeneration == generation
+                {
+                    session.lastStats = Some(SessionStatsSnapshot {
+                        fps,
+                        bitrateBps,
+                        encodeMs,
+                        width,
+                        height,
+                        framesSent,
+                        absCaptureTimeEnabled,
+                    });
+                }
+                false
+            }
+            WorkerToHost::Error { code, message } => {
+                let cleanCode = if code.trim().is_empty() {
+                    "worker_error".to_owned()
+                } else {
+                    code.trim().to_owned()
+                };
+                let cleanMsg = if message.trim().is_empty() {
+                    "宿主机媒体工作进程发生错误，会话已断开".to_owned()
+                } else {
+                    message.trim().to_owned()
+                };
+                self.closeSessionFromWorker(
+                    sessionId,
+                    generation,
+                    &cleanCode,
+                    Some((&cleanCode, &cleanMsg)),
+                )
+                .await;
+                true
+            }
+            WorkerToHost::Closed { reason } => {
+                let cleanReason = if reason.trim().is_empty() {
+                    "worker_closed".to_owned()
+                } else {
+                    reason.trim().to_owned()
+                };
+                self.closeSessionFromWorker(sessionId, generation, &cleanReason, None)
+                    .await;
+                true
+            }
+        }
+    }
+
+    async fn handleWorkerExited(&self, sessionId: &str, generation: u64, unexpected: bool) {
+        if unexpected {
+            self.closeSessionFromWorker(
+                sessionId,
+                generation,
+                "worker_crashed",
+                Some((
+                    "worker_crashed",
+                    "宿主机媒体工作进程异常退出，会话已断开，请重新发起连接",
+                )),
+            )
+            .await;
+        } else {
+            self.closeSessionFromWorker(sessionId, generation, "worker_exited", None)
+                .await;
+        }
+    }
+
+    async fn closeSessionFromWorker(
+        &self,
+        sessionId: &str,
+        generation: u64,
+        reason: &str,
+        errorPayload: Option<(&str, &str)>,
+    ) {
+        let closedInfo = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return;
+            };
+            if session.isClosed() || session.workerGeneration != generation {
+                return;
+            }
+            let now = nowMillis();
+            let startedAt = session.createdAt;
+            let mediaPath = session.mediaPath;
+            session.phase = SessionPhase::Closed;
+            session.closedAt = Some(now);
+            session.offerSdp = None;
+            let worker = session.worker.take();
+            if let Some((errCode, errMsg)) = errorPayload {
+                session.pushEvent(
+                    &json!({
+                        "type": "error",
+                        "sessionId": sessionId,
+                        "code": errCode,
+                        "message": errMsg,
+                    }),
+                    false,
+                );
+            }
+            session.pushEvent(
+                &json!({
+                    "type": "closed",
+                    "sessionId": sessionId,
+                    "reason": reason,
+                }),
+                true,
+            );
+            if state.activeSessionId.as_deref() == Some(sessionId) {
+                state.activeSessionId = None;
+            }
+            Some((worker, startedAt, now, mediaPath))
+        };
+
+        if let Some((worker, startedAt, now, mediaPath)) = closedInfo {
+            self.finishAuditAsync(sessionId, startedAt, now, reason, mediaPath);
+            self.broadcastHostEvent(&json!({
+                "type": "sessionClosed",
+                "sessionId": sessionId,
+                "reason": reason,
+            }));
+            if let Some(worker) = worker {
+                stopWorkerAsync(worker, reason).await;
+            }
+        }
+    }
+
+    async fn abortActiveSessionOnWorkerError(&self, sessionId: &str, code: &str, message: &str) {
+        let info = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return;
+            };
+            if session.isClosed() {
+                return;
+            }
+            let now = nowMillis();
+            let startedAt = session.createdAt;
+            session.phase = SessionPhase::Closed;
+            session.closedAt = Some(now);
+            session.offerSdp = None;
+            let worker = session.worker.take();
+            session.pushEvent(
+                &json!({
+                    "type": "error",
+                    "sessionId": sessionId,
+                    "code": code,
+                    "message": message,
+                }),
+                false,
+            );
+            session.pushEvent(
+                &json!({
+                    "type": "closed",
+                    "sessionId": sessionId,
+                    "reason": code,
+                }),
+                true,
+            );
+            if state.activeSessionId.as_deref() == Some(sessionId) {
+                state.activeSessionId = None;
+            }
+            Some((worker, startedAt, now))
+        };
+
+        if let Some((worker, startedAt, now)) = info {
+            self.finishAuditAsync(sessionId, startedAt, now, code, None);
+            self.broadcastHostEvent(&json!({
+                "type": "sessionClosed",
+                "sessionId": sessionId,
+                "reason": code,
+            }));
+            if let Some(worker) = worker {
+                stopWorkerAsync(worker, code).await;
+            }
+        }
+    }
+
+    fn failApprovingPending(&self, sessionId: &str, code: &str, message: &str) {
+        let info = {
+            let mut state = self.state.lock();
+            if state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.sessionId == sessionId)
+            {
+                state.pending = None;
+            }
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return;
+            };
+            if session.isClosed() {
+                return;
+            }
+            let now = nowMillis();
+            let startedAt = session.createdAt;
+            session.phase = SessionPhase::Closed;
+            session.closedAt = Some(now);
+            session.offerSdp = None;
+            session.pushEvent(
+                &json!({
+                    "type": "error",
+                    "sessionId": sessionId,
+                    "code": code,
+                    "message": message,
+                }),
+                false,
+            );
+            session.pushEvent(
+                &json!({
+                    "type": "closed",
+                    "sessionId": sessionId,
+                    "reason": code,
+                }),
+                true,
+            );
+            Some((startedAt, now))
+        };
+
+        if let Some((startedAt, now)) = info {
+            self.finishAuditAsync(sessionId, startedAt, now, code, None);
+            self.broadcastHostEvent(&json!({
+                "type": "pendingCleared",
+                "sessionId": sessionId,
+                "reason": code,
+            }));
+        }
+    }
+
+    fn timeoutPendingSession(&self, sessionId: &str) {
+        let expired = {
+            let mut state = self.state.lock();
+            let now = nowMillis();
+            let Some(pending) = state.pending.as_ref() else {
+                return;
+            };
+            if pending.sessionId != sessionId || pending.approving || pending.expiresAt > now {
+                return;
+            }
+            state.pending = None;
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return;
+            };
+            if session.phase != SessionPhase::Pending {
+                return;
+            }
+            let startedAt = session.createdAt;
+            session.phase = SessionPhase::Closed;
+            session.closedAt = Some(now);
+            session.offerSdp = None;
+            session.pushEvent(
+                &json!({
+                    "type": "rejected",
+                    "sessionId": sessionId,
+                    "reason": "timeout",
+                }),
+                false,
+            );
+            session.pushEvent(
+                &json!({
+                    "type": "closed",
+                    "sessionId": sessionId,
+                    "reason": "timeout",
+                }),
+                true,
+            );
+            Some((startedAt, now))
+        };
+
+        if let Some((startedAt, now)) = expired {
+            self.finishAuditAsync(sessionId, startedAt, now, "timeout", None);
+            self.broadcastHostEvent(&json!({
+                "type": "pendingCleared",
+                "sessionId": sessionId,
+                "reason": "timeout",
+            }));
+        }
+    }
+
+    fn expirePendingIfNeeded(&self) {
+        let expiredId = {
+            let state = self.state.lock();
+            let now = nowMillis();
+            state
+                .pending
+                .as_ref()
+                .filter(|p| !p.approving && p.expiresAt <= now)
+                .map(|p| p.sessionId.clone())
+        };
+        if let Some(id) = expiredId {
+            self.timeoutPendingSession(&id);
+        }
+    }
+
+    async fn disconnectSpecific(&self, sessionId: &str, reason: &str) -> bool {
+        enum DisconnectedTarget {
+            None,
+            Pending {
+                startedAt: i64,
+                now: i64,
+            },
+            Active {
+                worker: Option<Arc<WorkerSession>>,
+                startedAt: i64,
+                now: i64,
+                mediaPath: Option<MediaPath>,
+            },
+        }
+
+        let target = {
+            let mut state = self.state.lock();
+            let Some(session) = state.sessions.get_mut(sessionId) else {
+                return false;
+            };
+            if session.isClosed() {
+                DisconnectedTarget::None
+            } else {
+                let now = nowMillis();
+                let startedAt = session.createdAt;
+                let mediaPath = session.mediaPath;
+                let wasPending = session.phase == SessionPhase::Pending;
+                session.phase = SessionPhase::Closed;
+                session.closedAt = Some(now);
+                session.offerSdp = None;
+                let worker = session.worker.take();
+                if wasPending {
+                    session.pushEvent(
+                        &json!({
+                            "type": "rejected",
+                            "sessionId": sessionId,
+                            "reason": reason,
+                        }),
+                        false,
+                    );
+                }
+                session.pushEvent(
+                    &json!({
+                        "type": "closed",
+                        "sessionId": sessionId,
+                        "reason": reason,
+                    }),
+                    true,
+                );
+                if state
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.sessionId == sessionId)
+                {
+                    state.pending = None;
+                }
+                if state.activeSessionId.as_deref() == Some(sessionId) {
+                    state.activeSessionId = None;
+                }
+                if wasPending {
+                    DisconnectedTarget::Pending { startedAt, now }
+                } else {
+                    DisconnectedTarget::Active {
+                        worker,
+                        startedAt,
+                        now,
+                        mediaPath,
+                    }
+                }
+            }
+        };
+
+        match target {
+            DisconnectedTarget::None => false,
+            DisconnectedTarget::Pending { startedAt, now } => {
+                self.finishAuditAsync(sessionId, startedAt, now, reason, None);
+                self.broadcastHostEvent(&json!({
+                    "type": "pendingCleared",
+                    "sessionId": sessionId,
+                    "reason": reason,
+                }));
+                true
+            }
+            DisconnectedTarget::Active {
+                worker,
+                startedAt,
+                now,
+                mediaPath,
+            } => {
+                self.finishAuditAsync(sessionId, startedAt, now, reason, mediaPath);
+                self.broadcastHostEvent(&json!({
+                    "type": "sessionClosed",
+                    "sessionId": sessionId,
+                    "reason": reason,
+                }));
+                if let Some(worker) = worker {
+                    stopWorkerAsync(worker, reason).await;
+                }
+                true
+            }
+        }
+    }
+
+    async fn disconnectAll(&self, reason: &str) -> bool {
+        struct ClosedActive {
+            sessionId: String,
+            worker: Option<Arc<WorkerSession>>,
+            startedAt: i64,
+            endedAt: i64,
+            mediaPath: Option<MediaPath>,
+        }
+        let mut pendingClosed: Option<(String, i64, i64)> = None;
+        let mut activeClosed: Option<ClosedActive> = None;
+
+        {
+            let mut state = self.state.lock();
+            let now = nowMillis();
+            if let Some(pending) = state.pending.take()
+                && let Some(session) = state.sessions.get_mut(&pending.sessionId)
+                && !session.isClosed()
+            {
+                let startedAt = session.createdAt;
+                session.phase = SessionPhase::Closed;
+                session.closedAt = Some(now);
+                session.offerSdp = None;
+                session.pushEvent(
+                    &json!({
+                        "type": "rejected",
+                        "sessionId": pending.sessionId,
+                        "reason": reason,
+                    }),
+                    false,
+                );
+                session.pushEvent(
+                    &json!({
+                        "type": "closed",
+                        "sessionId": pending.sessionId,
+                        "reason": reason,
+                    }),
+                    true,
+                );
+                pendingClosed = Some((pending.sessionId, startedAt, now));
+            }
+
+            if let Some(activeId) = state.activeSessionId.take()
+                && let Some(session) = state.sessions.get_mut(&activeId)
+                && !session.isClosed()
+            {
+                let startedAt = session.createdAt;
+                let mediaPath = session.mediaPath;
+                session.phase = SessionPhase::Closed;
+                session.closedAt = Some(now);
+                session.offerSdp = None;
+                let worker = session.worker.take();
+                session.pushEvent(
+                    &json!({
+                        "type": "closed",
+                        "sessionId": activeId,
+                        "reason": reason,
+                    }),
+                    true,
+                );
+                activeClosed = Some(ClosedActive {
+                    sessionId: activeId,
+                    worker,
+                    startedAt,
+                    endedAt: now,
+                    mediaPath,
+                });
+            }
+        }
+
+        let mut any = false;
+        if let Some((sid, startedAt, now)) = pendingClosed {
+            any = true;
+            self.finishAuditAsync(&sid, startedAt, now, reason, None);
+            self.broadcastHostEvent(&json!({
+                "type": "pendingCleared",
+                "sessionId": sid,
+                "reason": reason,
+            }));
+        }
+        if let Some(closed) = activeClosed {
+            any = true;
+            self.finishAuditAsync(
+                &closed.sessionId,
+                closed.startedAt,
+                closed.endedAt,
+                reason,
+                closed.mediaPath,
+            );
+            self.broadcastHostEvent(&json!({
+                "type": "sessionClosed",
+                "sessionId": closed.sessionId,
+                "reason": reason,
+            }));
+            if let Some(worker) = closed.worker {
+                stopWorkerAsync(worker, reason).await;
+            }
+        }
+        any
+    }
+
+    fn snapshotSummaries(&self) -> (Option<PendingSessionSummary>, Option<ActiveSessionSummary>) {
+        let state = self.state.lock();
+        let pending = state
+            .pending
+            .as_ref()
+            .and_then(|p| state.sessions.get(&p.sessionId))
+            .filter(|s| s.phase == SessionPhase::Pending)
+            .map(SessionRecord::pendingSummary);
+        let active = state
+            .activeSessionId
+            .as_deref()
+            .and_then(|id| state.sessions.get(id))
+            .filter(|s| !s.isClosed())
+            .map(SessionRecord::activeSummary);
+        (pending, active)
+    }
+
+    fn buildHostSnapshotJson(&self) -> Value {
+        let enabled = self.settings.get().enabled;
+        let (pending, activeSession) = self.snapshotSummaries();
+        json!({
+            "type": "snapshot",
+            "enabled": enabled,
+            "pending": pending,
+            "activeSession": activeSession,
+        })
+    }
+
+    fn broadcastHostEvent(&self, event: &Value) {
+        let mut line = event.to_string();
+        line.push('\n');
+        let mut streams = self.hostStreams.lock();
+        streams.retain(|_, tx| tx.send(line.clone()).is_ok());
+    }
+
+    fn recordAuditAsync(&self, entry: AuditEntry) {
+        let security = Arc::clone(&self.security);
+        tokio::task::spawn_blocking(move || {
+            let _ = security.recordAudit(entry);
+        });
+    }
+
+    fn finishAuditAsync(
+        &self,
+        sessionId: &str,
+        startedAt: i64,
+        endedAt: i64,
+        outcome: &str,
+        mediaPath: Option<MediaPath>,
+    ) {
+        let security = Arc::clone(&self.security);
+        let id = sessionId.to_owned();
+        let outcomeOwned = outcome.to_owned();
+        let durationMs = u64::try_from(endedAt.saturating_sub(startedAt).max(0)).unwrap_or(0);
+        tokio::task::spawn_blocking(move || {
+            let _ = security.updateAudit(&id, |entry| {
+                entry.endedAt = Some(endedAt);
+                entry.durationMs = Some(durationMs);
+                if let Some(path) = mediaPath {
+                    entry.mediaPath = Some(path);
+                }
+                entry.outcome = outcomeOwned;
+            });
+        });
+    }
+}
+
+async fn stopWorkerAsync(worker: Arc<WorkerSession>, reason: &str) {
+    let reasonOwned = reason.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        worker.stopBlocking(&reasonOwned);
+    })
+    .await;
+}
+
+fn buildNdjsonResponse<S>(bodyStream: S) -> Response
+where
+    S: futures_util::Stream<Item = Result<Bytes, Infallible>> + Send + 'static,
+{
+    let mut response = Response::new(Body::from_stream(bodyStream));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-transform"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
+}
+
+fn checkRateLimit(
+    buckets: &mut HashMap<String, VecDeque<Instant>>,
+    accountKey: &str,
+) -> Result<(), ManagerError> {
+    let now = Instant::now();
+    buckets.retain(|_, queue| {
+        while queue
+            .front()
+            .is_some_and(|ts| now.saturating_duration_since(*ts) >= rateLimitWindow)
+        {
+            queue.pop_front();
+        }
+        !queue.is_empty()
+    });
+    let entry = buckets.entry(accountKey.to_owned()).or_default();
+    if entry.len() >= rateLimitMaxRequests {
+        return Err(ManagerError::tooMany("请求过于频繁，请稍后再试"));
+    }
+    entry.push_back(now);
+    Ok(())
+}
+
+fn normalizeViewport(spec: Option<ViewportSpec>) -> Result<(u32, u32), ManagerError> {
+    let Some(v) = spec else {
+        return Ok((defaultViewportWidth, defaultViewportHeight));
+    };
+    if v.width == 0 || v.height == 0 || v.width > 16_384 || v.height > 16_384 {
+        return Err(ManagerError::bad("视口尺寸参数无效"));
+    }
+    if !v.dpr.is_finite() || v.dpr <= 0.0 || v.dpr > 8.0 {
+        return Err(ManagerError::bad("视口像素比参数无效"));
+    }
+    let scale = v.dpr.clamp(0.5, 4.0);
+    let rawW = ((v.width as f64) * scale).round() as u32;
+    let rawH = ((v.height as f64) * scale).round() as u32;
+    // 编码器要求偶数分辨率，同时夹紧到安全范围。
+    let width = (rawW.clamp(320, 3840) & !1).max(320);
+    let height = (rawH.clamp(240, 2160) & !1).max(240);
+    Ok((width, height))
+}
+
+fn normalizeDisplayId(raw: Option<String>) -> Result<Option<String>, ManagerError> {
+    let Some(id) = raw else {
+        return Ok(None);
+    };
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > maxDisplayIdChars || trimmed.chars().any(char::is_control) {
+        return Err(ManagerError::bad("显示器标识参数无效"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn isBidiControl(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn sanitizeDeviceName(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prevSpace = false;
+    let mut count = 0usize;
+    for c in raw.chars() {
+        if count >= maxDeviceNameChars {
+            break;
+        }
+        if isBidiControl(c) {
+            continue;
+        }
+        if c.is_control() {
+            if matches!(c, '\t' | '\n' | '\r') && !out.is_empty() && !prevSpace {
+                out.push(' ');
+                prevSpace = true;
+                count += 1;
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            if !out.is_empty() && !prevSpace {
+                out.push(' ');
+                prevSpace = true;
+                count += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        prevSpace = false;
+        count += 1;
+    }
+    let cleaned = out.trim();
+    if cleaned.is_empty() {
+        defaultDeviceName.to_owned()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+fn nowMillis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}

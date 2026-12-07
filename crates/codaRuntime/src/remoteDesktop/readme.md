@@ -1,13 +1,25 @@
-# `codaRuntime::remoteDesktop`（RD0.1 规划中，立项分支占位）
+# `codaRuntime::remoteDesktop`
 
-宿主机桌面远程控制的**控制面**模块空位，唯一立项与分期规划见 [`docs/remoteDesktopDesign.md`](../../../../docs/remoteDesktopDesign.md)。
+宿主机桌面远程控制的**控制面**模块（仅在 `feature = "remoteDesktop"` 且非移动目标 `not(any(target_os = "android", target_os = "ios"))` 编译），唯一立项与分期规划见 [`docs/remoteDesktopDesign.md`](../../../../docs/remoteDesktopDesign.md)。
 
-## 当前状态
+## 模块划分
 
-- **仅含契约骨架**：`mod.rs` 只定义 `RoutePolicy`、`MediaPath`、`SessionMode`、`VideoCodec`、`DisplayInfo`、`HostCapabilities` 与 `SelfHostedServer` 等无副作用类型。
-- **零运行时侵入**：未注册路由、工具或后台任务；按 `AGENTS.md`「立项分支」只留在立项分支，不先于实现进入 `dev`。
+| 文件 | 职责与公开入口 |
+| --- | --- |
+| `mod.rs` | 共享契约类型（`RoutePolicy`、`MediaPath`、`SessionMode`、`VideoCodec`、`DisplayInfo`、`HostCapabilities`、`SelfHostedServer`、`IceServerConfig`、`IceCandidateWire`、`ViewportSpec`）及 `RemoteDesktopManager` 重导出 |
+| `manager.rs` | `RemoteDesktopManager` 控制面状态机与生命周期监管：权威 `hostDeviceId`（复用 `routes::mobileLink::identity::getUniqueDeviceId` 并懒缓存）、账号限频、单待确认窗口（60 秒超时 + `ApprovingGuard` RAII 守卫防确认槽死锁）、单活跃会话与旧会话替换、先原子提交批准再落盘信任设备、关闭总开关无条件断开会话、查看端与宿主机两条 20 秒心跳 NDJSON 事件流、媒体工作进程异步监管与优雅停服 |
+| `security.rs` | `SecurityStore` 安全存储与双向指纹固定：宿主机持久 ECDSA P-256 DTLS 证书（私钥仅存系统钥匙串 `coda_core::credentials::Vault::remoteDesktopDtls`，`<dataDir>/remoteDesktop/hostIdentity.json` 只留证书 DER、指纹、句柄、创建时间与 `notAfterMs`，超过 365 天有效期显式报错而不静默轮换）、SDP 指纹单值 `sha-256` 严格校验（`extractSdpFingerprint` / `fingerprintsMatch`）、两端指纹共同派生的 6 位核对短码（`deriveShortCode`）、绑定「账号 + 查看端指纹」的设备信任表（`trustedDevices.json`）及不含画面/键入/剪贴板内容的会话审计日志（`audit.json`） |
+| `settings.rs` | `SettingsHandle` 持久化宿主机非机密设置（`<dataDir>/remoteDesktop/settings.json`：默认关闭的总开关、公共 STUN 开关、选路策略、信任天数）与下发给查看端的 ICE 服务器列表构建（`buildIceServers`） |
+| `workerClient.rs` | 媒体面工作进程监管客户端（`WorkerSession`、`runProbe`、`HostToWorker`、`WorkerToHost`）：经 `current_exe()` + `env_clear()` + 匿名管道 + `coda_core::supervisor::processGroup` 隔离拉起 `--coda-remote-desktop-worker` 与 `--coda-remote-desktop-probe`；宿主机 DTLS 私钥仅随 stdin `Init` 帧一次性传入并立即清零 |
 
-## 后续落点
+## 路由与安全边界（`src/routes/remoteDesktop.rs`）
 
-- **本模块（控制面）**：会话管理、授权与宿主机确认、信令转交、设置与会话审计；路由放在 `routes/remoteDesktop.rs`（`/api/remoteDesktop/*`，守卫登记见设计文档 §7）。
-- **媒体面不放这里**：采集、编码、WebRTC、输入注入、剪贴板与文件，计划放在独立 crate `crates/codaRemoteDesktop`，由 `coda-desktop` 以隐藏参数工作进程启动，重依赖不进 `codaRuntime`。
+共注册 14 条 `/api/remoteDesktop/*` 原生路由，绝不进入对外 `/mcp`：
+
+- **会话路由（6 条）**：`GET /status`、`POST /sessions`、`GET /sessions/:id/events`、`POST /sessions/:id/candidates`、`POST /sessions/:id/offer`、`DELETE /sessions/:id`。只允许同账号接力（`RequestSource::Relay`）或本机桌面主人页面（`RequestSource::Local` 且 `appPage && desktop && localClient && localOwner`），显式拒绝本地配对设备（`pairedLocalOnly` 登记 `/api/remotedesktop`）。
+- **本机管理路由（8 条）**：`GET` / `POST /settings`、`GET /settings/events`、`POST /settings/confirm`、`POST /settings/disconnect`、`POST /settings/trusted/revoke`、`POST /settings/audit/clear`、`POST /settings/identity/rotate`。全部登记于 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，并一律再过 `guard::strictLocalWith` 严格本机守卫。
+- **两条 NDJSON 事件流**：`GET /sessions/:id/events`（单会话单流，新订阅立即替换旧流）与 `GET /settings/events`（宿主机多订阅广播，初始推送全量快照）均携带 `Cache-Control: no-store, no-transform` 与 `X-Accel-Buffering: no`，空闲每 20 秒输出 `{"type":"heartbeat"}\n` 心跳帧。
+
+## 与媒体面的边界
+
+采集、视频编码、WebRTC 与输入等媒体面能力位于独立 crate `crates/codaRemoteDesktop`，由桌面外壳 `coda-desktop` 仅在非移动目标 `product-bot` 下链接并以隐藏参数工作进程运行，重依赖不进入 `coda-runtime`。

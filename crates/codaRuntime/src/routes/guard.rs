@@ -15,6 +15,7 @@ const relayLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
+    "/api/remotedesktop/settings",
     "/api/harness/acp",
     "/api/harness/remote",
     "/api/workspaces/selectdirectory",
@@ -42,6 +43,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
+    "/api/remotedesktop",
     "/api/harness/acp",
     "/api/harness/remote",
     "/api/settings/personalization",
@@ -221,9 +223,9 @@ pub fn desktopPost(caller: &Caller) -> Result<(), TurnError> {
     Ok(())
 }
 
-/// 远程 VPS 接口（含 GET 与事件流）只给本机桌面客户端页面里的本机主人；不复用对非本机来源放行的 `localClient`。
-#[cfg(feature = "harness")]
-pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
+/// 仅允许本机桌面客户端页面里的本机主人访问；不复用对非本机来源放行的 `localClient`。
+#[allow(dead_code)]
+pub fn strictLocalWith(caller: &Caller, message: &str) -> Result<(), TurnError> {
     let local = matches!(caller.source, RequestSource::Local)
         && caller.appPage
         && caller.desktop
@@ -232,8 +234,14 @@ pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
     if local {
         Ok(())
     } else {
-        Err(TurnError::forbidden("仅允许本机桌面客户端访问远程主机。"))
+        Err(TurnError::forbidden(message))
     }
+}
+
+/// 远程 VPS 接口（含 GET 与事件流）只给本机桌面客户端页面里的本机主人；不复用对非本机来源放行的 `localClient`。
+#[allow(dead_code)]
+pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
+    strictLocalWith(caller, "仅允许本机桌面客户端访问远程主机。")
 }
 
 /// 全局素材接口只核对页面来源（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。

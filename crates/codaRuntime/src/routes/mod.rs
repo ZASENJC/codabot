@@ -40,6 +40,8 @@ mod harnessAcp;
 mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
+#[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+mod remoteDesktop;
 mod settings;
 mod workspace;
 mod skills;
@@ -261,6 +263,9 @@ pub struct Control {
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
+    /// 宿主机桌面远程控制中枢：首次使用时创建，应用退出时由 `shutdownRemoteDesktop` 关闭。
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    remoteDesktop: std::sync::OnceLock<Arc<remoteDesktop::Hub>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -342,6 +347,8 @@ impl Control {
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            remoteDesktop: std::sync::OnceLock::new(),
         })
     }
 
@@ -365,6 +372,28 @@ impl Control {
         if let Some(toolkit) = self.harnessToolkit.get() {
             toolkit.shutdown();
         }
+    }
+
+    /// 优雅关闭远程桌面活跃会话与媒体工作进程；未启用远控或中枢尚未创建时无事可做。
+    pub async fn shutdownRemoteDesktop(&self) {
+        #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+        if let Some(hub) = self.remoteDesktop.get() {
+            hub.shutdown().await;
+        }
+    }
+
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    #[allow(dead_code)]
+    pub(crate) fn remoteDesktopHub(&self) -> Arc<remoteDesktop::Hub> {
+        self.remoteDesktop
+            .get_or_init(|| {
+                remoteDesktop::Hub::new(
+                    self.data.clone(),
+                    self.vaultProfile().to_owned(),
+                    self.shell.clone(),
+                )
+            })
+            .clone()
     }
 
     #[cfg(feature = "harness")]
@@ -482,6 +511,16 @@ impl Control {
 
     pub(crate) fn settings(&self) -> &Arc<SettingsStore> {
         &self.settings
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn dataDir(&self) -> &std::path::Path {
+        &self.data
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn shellHandle(&self) -> &Arc<dyn Shell> {
+        &self.shell
     }
 
     #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
@@ -682,6 +721,9 @@ enum Route {
     /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
     #[cfg(feature = "work")]
     A2aServer,
+    /// 宿主机桌面远程控制路由（`/api/remoteDesktop/*`，仅桌面 `remoteDesktop` feature）。
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    RemoteDesktop(remoteDesktop::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -812,6 +854,10 @@ impl Route {
                     if teams::a2aServer::matchesPath(method, other) {
                         return Some(Self::A2aServer);
                     }
+                    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+                    if let Some(op) = remoteDesktop::Op::lookup(method, other) {
+                        return Some(Self::RemoteDesktop(op));
+                    }
                     return None;
                 }
             }
@@ -845,6 +891,10 @@ impl Route {
         // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
         #[cfg(feature = "harness")]
         if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_)) {
+            return false;
+        }
+        #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+        if matches!(self, Self::RemoteDesktop(_)) {
             return false;
         }
         !matches!(
@@ -904,6 +954,8 @@ impl Route {
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
             Self::A2aServer => true,
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Self::RemoteDesktop(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_)
@@ -1112,6 +1164,11 @@ impl ControlRoutes {
             #[cfg(feature = "work")]
             Route::A2aServer => self
                 .a2aServerRoute(&parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(op) => self
+                .remoteDesktopRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -1480,6 +1537,23 @@ impl ControlRoutes {
         teams::a2aServer::handle(&self.control, parts, body, caller).await
     }
 
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    async fn remoteDesktopRoute(
+        &self,
+        op: remoteDesktop::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        remoteDesktop::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -1549,6 +1623,8 @@ impl ControlRoutes {
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
             Route::HarnessRemote(_) | Route::HarnessAcp(_) => Err(unavailable()),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(_) => Err(unavailable()),
         }
     }
 }

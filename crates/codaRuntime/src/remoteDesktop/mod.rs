@@ -1,9 +1,15 @@
-//! Coda Bot 宿主机桌面远程控制的控制面契约骨架（RD0.1 规划中，仅立项分支占位）。
+//! Coda Bot 宿主机桌面远程控制的控制面模块。
 //!
-//! 只声明跨阶段共享的纯数据契约，不注册路由、工具或后台任务，不引入新依赖。
-//! 媒体面（采集、编码、WebRTC、输入注入）计划落在独立 crate `crates/codaRemoteDesktop`，
-//! 完整规划见 `docs/remoteDesktopDesign.md`。
+//! 负责会话状态机、授权确认、双向指纹校验、信令事件流、配置持久化、审计记录与媒体工作进程监管；
+//! 媒体面（采集、编码、WebRTC）运行在独立工作进程 `crates/codaRemoteDesktop` 中。
 #![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod manager;
+pub mod security;
+pub mod settings;
+pub mod workerClient;
+
+pub use manager::RemoteDesktopManager;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,4 +84,40 @@ pub struct HostCapabilities {
 pub struct SelfHostedServer {
     /// `turn:` / `turns:` 地址列表（同时作为 STUN 使用）。
     pub urls: Vec<String>,
+}
+
+/// 下发给查看端的 ICE 服务器配置（公共 STUN 或后续自建 TURN 短期凭据）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+/// 信令与工作进程共用的 ICE 候选线缆结构。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IceCandidateWire {
+    pub candidate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdpMid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdpMLineIndex: Option<u16>,
+}
+
+fn defaultViewportDpr() -> f64 {
+    1.0
+}
+
+/// 查看端视口尺寸与设备像素比。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSpec {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "defaultViewportDpr")]
+    pub dpr: f64,
 }
