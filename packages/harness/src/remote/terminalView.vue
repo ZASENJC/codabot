@@ -14,7 +14,7 @@
     </div>
     <div v-else-if="terminal.openedBy === 'harness' && !markerDismissed" class="openedBar" role="note">
       <span class="controlText">由 Harness 打开</span>
-      <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
+      <button type="button" class="controlButton" @click="dismissOpenedBar">知道了</button>
     </div>
     <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
@@ -73,7 +73,7 @@ import fileViewer from "./files/fileViewer.vue";
 import { requestFileReveal } from "./files/fileReveal";
 import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
-import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -94,7 +94,7 @@ const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
 const forwarding = ref(0);
-const markerDismissed = ref(false);
+const markerDismissed = ref(dismissedOpenedBars.has(props.terminal.terminalId));
 const control = computed(() => props.terminal.control);
 const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
 const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
@@ -160,6 +160,11 @@ function onContextMenu(event: MouseEvent) {
 
 function closeSelectionMenu() {
   selectionMenuState.value = null;
+}
+
+function dismissOpenedBar() {
+  dismissedOpenedBars.add(props.terminal.terminalId);
+  markerDismissed.value = true;
 }
 
 function reclaimClick() {

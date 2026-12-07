@@ -396,7 +396,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | **Harness 接管中** | 本地 Harness（真人可随时收回） | 连续发送消息与按键，不再逐次弹卡；远端 `trust` / `signIn` / `permission` 对话框上的确认类按键仍须主人授权卡（§5.6） |
 
 - **交给 Harness**：在对话中讨论后，Harness 调用 `vpsTerminalTakeover` 申请接管，弹授权卡（展示主机、终端与本次接管目标）；主人允许后进入「Harness 接管中」，侧边栏该 Tab 加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」。
-- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」，并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
+- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
 - **立即收回**：接管期间真人在该终端按下任意键（纯修饰键与复制快捷键除外）或点「收回」，控制权立即回到「我控制」：
   - 触发收回的那一下按键**只用于收回，不发往远端**，之后的按键照常送达；远端正在运行的任务（如 Claude Code 正在执行的回合）继续运行，不发送 `Esc`、`Ctrl+C` 等任何中断；
   - Harness 尚未执行的动作全部取消；正在进行的粘贴立即停止，已进入输入框的文字保留且不再按回车，由真人决定；
