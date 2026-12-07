@@ -99,6 +99,7 @@ impl Backend {
                 }
                 native.control.control().shutdownA2a();
                 runtime.block_on(native.control.control().shutdownHarness());
+                runtime.block_on(native.control.control().shutdownRemoteDesktop());
                 if let Err(err) = runtime.block_on(native.routes.shutdown()) {
                     shutdownErr = Some(io::Error::other(err.message));
                 }

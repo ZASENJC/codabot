@@ -68,6 +68,24 @@ pub(crate) fn currentAppName() -> &'static str {
     }
 }
 
+/// 为当前桌面应用实例 + 数据目录派生稳定的首选回环端口（`[44200, 48199]`），
+/// 使 WebView 的 `IndexedDB` 与 `localStorage` 跨重启复用同一 origin；
+/// 隔离冒烟检查模式返回 `0` 以避免与日常实例冲突。
+fn preferredLoopbackPort(dataDir: &Path) -> u16 {
+    if crate::desktop::isSmoke() {
+        return 0;
+    }
+    const portBase: u16 = 44_200;
+    const portSpan: u64 = 4_000;
+    let seed = format!("{}|{}", currentAppIdentifier(), dataDir.display());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in seed.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    portBase + (hash % portSpan) as u16
+}
+
 fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
     if let Ok(runtimeVal) = std::env::var(envName) {
         let trimmed = runtimeVal.trim();
@@ -956,11 +974,15 @@ impl Native {
             link.attachControlRoutes(&control);
         }
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
-        let gatewayPort =
-            gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
+        let preferredPort = preferredLoopbackPort(&roots.data);
+        let gatewayPort = gateway.ensureStartedWithPreferredPort(
+            tauri::async_runtime::handle().inner(),
+            preferredPort,
+            move |g| {
                 g.withNativeRoutes(publicRoutes, move || *selected.read())
                     .withStaticPage(assets.join("web"))
-            })?;
+            },
+        )?;
         remoteClient.setLocalGatewayPort(gatewayPort);
         remoteClient.startHeartbeat(tauri::async_runtime::handle().inner());
         #[cfg(debug_assertions)]
