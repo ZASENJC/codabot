@@ -1045,7 +1045,7 @@ export type ToolReview = { allow: true } | { allow: false; reason: string; block
 // 权限模式，参照 Hermes（smart / manual / off）与 Grok Bot（Auto Review / 每次询问 / 总是允许），主人在 Coda 输入框里切换，所有 Coda 共用：
 // - auto 自动（默认）：日常操作直接做，只在消耗算力、删除覆盖、提权、对外发送、接触凭据、写到工作区外这类有后果的操作前询问。
 // - ask 每次询问：只有只读、只动 Coda 工作区的操作直接做，其余都先问。
-// - full 完全访问：已确定的操作直接执行；硬性禁止的命令拒绝，不确定目标的删除仍须逐次确认。
+// - full 完全访问：已确定的操作直接执行，读过远端输出的回合也不再逐次确认；硬性禁止的命令拒绝，不确定目标的删除与远程联调来信回合的本机操作仍须逐次确认。
 export const permissionModes = ["auto", "ask", "full"] as const;
 export type PermissionMode = (typeof permissionModes)[number];
 export const defaultPermissionMode: PermissionMode = "auto";
@@ -1112,6 +1112,8 @@ export type ReviewToolOptions = {
   home?: string;
   // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
   tainted?: boolean;
+  // 本回合由远端发起（远程联调来信），从第一步起带污点；完全访问模式也照常逐次确认，见 reviewTaintedTurn。
+  remoteOrigin?: boolean;
 };
 
 function normalizeLookupPath(raw: string, workspace?: string, home?: string): string {
@@ -1669,6 +1671,7 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
 }
 
 // 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
+// 完全访问模式下主人已选择不再逐次确认，主人自己发起的回合读过远端内容后照常放行；远端发起的回合（联调来信）不在此列，见 reviewTaintedTurn。
 // 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
 // - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
@@ -1715,8 +1718,11 @@ function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, opt
   return false;
 }
 
-function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview | undefined {
+function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, mode: PermissionMode, options?: ReviewToolOptions): ToolReview | undefined {
   if (!options?.tainted || isTaintSafe(name, args, options)) return undefined;
+  // 完全访问：主人回合读过远端内容后不再逐次弹污点卡（硬性禁止、删除确认、外传闸门与同步信任门照旧）；
+  // 远端来信发起的回合每一步都由远端内容驱动，仍逐次确认。
+  if (mode === "full" && !options.remoteOrigin) return undefined;
   const reason = name === "subAgent" && hasForkSubAgentTask(args)
     ? `${taintedReason}；本次调用包含 context: "fork"，会把当前对话上下文整段交给子代理`
     : taintedReason;
@@ -1749,8 +1755,8 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
       requireConfirmation: true,
     };
   }
-  // 回合污点须在 full 与 autoTools 的提前放行之前判断，write、web_fetch 等也不例外。
-  const taintReview = reviewTaintedTurn(name, args, options);
+  // 回合污点须在 autoTools 的提前放行之前判断，write、web_fetch 等也不例外；完全访问只对主人发起的回合免检（见 reviewTaintedTurn）。
+  const taintReview = reviewTaintedTurn(name, args, mode, options);
   if (taintReview) return taintReview;
   const vpsReview = reviewVpsTool(name, args, mode);
   if (vpsReview) return vpsReview;

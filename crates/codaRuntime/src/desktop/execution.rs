@@ -620,7 +620,7 @@ impl Execution {
                 source: ctx.source.clone(),
                 lease: ctx.lease.clone(),
                 initialGuard: if linkRecord.is_some() {
-                    crate::approval::InitialTurnGuard::fromTainted(true)
+                    crate::approval::InitialTurnGuard::remoteOrigin()
                 } else {
                     child
                         .as_ref()

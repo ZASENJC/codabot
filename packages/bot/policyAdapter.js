@@ -34,6 +34,7 @@ function review(input) {
     protectedPluginPaths: input.protectedPluginPaths,
     isBuiltinTeamContext: input.isBuiltinTeamContext,
     tainted: input.tainted === true,
+    remoteOrigin: input.remoteOrigin === true,
     isReadOnlyAppOperation: name => operations.has(name),
     // 原审查已检查静态内置名；此处补上本次调用时宿主登记的同类名字。
     isBuiltinPlugin: (kind, name) => byKind.get(kind)?.has(name.trim().toLowerCase()) === true,

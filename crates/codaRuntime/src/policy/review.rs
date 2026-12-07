@@ -34,6 +34,9 @@ pub struct TrustedReviewContext {
     /// 本回合已读过远端终端或命令输出；由审批层按回合状态填入，宿主装配时恒为 false。
     #[serde(default)]
     pub tainted: bool,
+    /// 本回合由远端发起（远程联调来信）：完全访问模式也不免污点确认。由审批层按回合状态填入，宿主装配时恒为 false。
+    #[serde(default)]
+    pub remoteOrigin: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -108,5 +111,76 @@ impl From<ReviewDecision> for Value {
                 json!({"allow": false, "reason": reason, "blocked": true})
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{BotPolicy, PolicyInput, PolicyOutput};
+    use coda_plugin_host::Cancellation;
+
+    fn context(mode: PermissionMode, tainted: bool, remoteOrigin: bool) -> TrustedReviewContext {
+        TrustedReviewContext {
+            mode,
+            workspace: Some("/srv/codaTaintTest/project".into()),
+            home: "/srv/codaTaintTest".into(),
+            protectedPluginPaths: Vec::new(),
+            isBuiltinTeamContext: false,
+            readonlyOperations: BTreeSet::new(),
+            builtinNames: BTreeMap::new(),
+            tainted,
+            remoteOrigin,
+        }
+    }
+
+    fn review(
+        policy: &BotPolicy,
+        name: &str,
+        params: Value,
+        context: TrustedReviewContext,
+    ) -> ReviewDecision {
+        let Value::Object(params) = params else {
+            panic!("工具参数必须是对象");
+        };
+        let input = ReviewInput {
+            name: name.into(),
+            params,
+            context: Some(context),
+        };
+        match policy
+            .callBot(PolicyInput::Review(input), Cancellation::new())
+            .expect("审查调用失败")
+        {
+            PolicyOutput::Review(decision) => decision,
+            _ => panic!("审查返回了别的结果"),
+        }
+    }
+
+    /// 完全访问只对主人发起的回合免去污点确认；联调来信回合、其他模式与硬性禁止照旧。
+    #[test]
+    fn fullAccessSkipsTaintCardOnlyForOwnerTurns() {
+        use PermissionMode::{Ask, Auto, Full};
+        let policy = BotPolicy::start().expect("内置策略启动失败");
+        let decide = |name: &str, params: Value, mode, remoteOrigin| {
+            review(&policy, name, params, context(mode, true, remoteOrigin))
+        };
+        let build = || json!({"command": "cargo test"});
+        let write = || json!({"path": "/etc/hosts", "content": "x"});
+        let confirm = |decision| matches!(decision, ReviewDecision::RequireConfirmation { .. });
+
+        assert_eq!(decide("bash", build(), Full, false), ReviewDecision::Allow);
+        assert_eq!(decide("write", write(), Full, false), ReviewDecision::Allow);
+        assert!(confirm(decide("bash", build(), Auto, false)));
+        assert!(confirm(decide("bash", build(), Ask, false)));
+        assert!(confirm(decide("bash", build(), Full, true)));
+        assert!(confirm(decide("write", write(), Full, true)));
+        let wipe = json!({"command": "rm -rf /"});
+        assert!(matches!(
+            decide("bash", wipe, Full, false),
+            ReviewDecision::Blocked { .. }
+        ));
+        let unknown = json!({"command": "rm -rf \"$TARGET\""});
+        assert!(confirm(decide("bash", unknown, Full, false)));
     }
 }

@@ -131,6 +131,7 @@ impl Roots {
             readonlyOperations,
             builtinNames: protected.builtinNames,
             tainted: false,
+            remoteOrigin: false,
         })
     }
 }

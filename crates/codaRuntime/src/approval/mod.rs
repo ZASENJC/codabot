@@ -162,6 +162,8 @@ struct State {
     closed: bool,
     /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
     tainted: bool,
+    /// 本回合由远端发起（远程联调来信）；完全访问模式也不免污点确认。只由初始护栏给定。
+    remoteOrigin: bool,
     /// 本回合读到的本机内容指纹，供外传闸门比对。
     local: guard::Fingerprints,
     /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
@@ -178,11 +180,13 @@ struct State {
     notes: HashMap<String, String>,
 }
 
-/// 新建回合时的安全护栏初始状态（污点标记与本机内容指纹），
+/// 新建回合时的安全护栏初始状态（污点标记、远端发起标记与本机内容指纹），
 /// 供分叉子回合继承父回合状态、持久化会话目标（sessionGoal）等场景统一复用。
 #[derive(Clone, Default)]
 pub struct InitialTurnGuard {
     pub tainted: bool,
+    /// 回合由远端发起（远程联调来信）：完全访问模式下污点确认照常逐次弹卡。
+    pub remoteOrigin: bool,
     pub localFingerprints: Option<LocalFingerprints>,
 }
 
@@ -190,6 +194,16 @@ impl InitialTurnGuard {
     pub fn fromTainted(tainted: bool) -> Self {
         Self {
             tainted,
+            remoteOrigin: false,
+            localFingerprints: None,
+        }
+    }
+
+    /// 远端发起的回合（远程联调来信）：从第一步起带污点，且不因完全访问免检。
+    pub fn remoteOrigin() -> Self {
+        Self {
+            tainted: true,
+            remoteOrigin: true,
             localFingerprints: None,
         }
     }
@@ -338,6 +352,7 @@ impl TurnApproval {
             state: Arc::new(Mutex::new(State {
                 words,
                 tainted: options.initialGuard.tainted,
+                remoteOrigin: options.initialGuard.remoteOrigin,
                 local: options.initialGuard.localFingerprints.unwrap_or_default(),
                 ..State::default()
             })),
@@ -540,7 +555,11 @@ impl TurnApproval {
             .reviewContext()
             .await
             .map_err(|err| denied(err.to_string()))?;
-        context.tainted = self.state.lock().tainted;
+        {
+            let state = self.state.lock();
+            context.tainted = state.tainted;
+            context.remoteOrigin = state.remoteOrigin;
+        }
         let mode = context.mode;
         let workspace = context.workspace.clone();
         self.state.lock().workspace = workspace.clone();
@@ -833,6 +852,7 @@ impl ApprovedCall {
         let state = self.state.lock();
         InitialTurnGuard {
             tainted: state.tainted,
+            remoteOrigin: state.remoteOrigin,
             localFingerprints: (!state.local.isEmpty()).then(|| state.local.clone()),
         }
     }
