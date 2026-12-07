@@ -230,6 +230,11 @@ pub fn compareVersions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(version(left)?.cmp(&version(right)?))
 }
 
+/// 是否为发布脚本认可的版本号（`X.Y.Z` 或 `X.Y.Z-<渠道>.N`）。
+pub fn validVersion(value: &str) -> bool {
+    version(value).is_some()
+}
+
 fn version(value: &str) -> Option<(u64, u64, u64, u8, u64)> {
     fn number(s: &str) -> Option<u64> {
         if s.is_empty()

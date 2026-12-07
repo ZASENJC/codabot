@@ -1,6 +1,7 @@
 //! 通用前端模块包（`workbench` 与 `harness`）状态查询、签名包下载安装、删除与静态文件分发。
 //!
 //! 单一事实源：磁盘 `<data>/<kind>/{current.json, removed, <ver>-<uuid>/}` 是唯一状态来源。
+//! `<data>/<kind>/` 里还有别的数据（如 `harness/` 下的远程同步绑定），只能按 `bundleDirVersion` 认安装目录。
 //! 桌面端仅由本模块写盘（经 `WriteQueue` 与原子写），`DesktopHost::workbench()` 均以磁盘 `current.json` 为准，避免双端缓存漂移。
 //! 验签严格复用 `coda_core::update::ModuleSpec`（`verifyModule`）与构建期官方公钥，不另建信任根。
 use super::{
@@ -482,26 +483,35 @@ async fn fetchBundleFile(
     Ok(out)
 }
 
+/// 模块安装目录名 `<版本>-<uuid>`（由 `installFrom` 生成）的版本部分；其他名字返回 `None`。
+/// `<数据目录>/<kind>/` 里还放着别的数据（如 `harness/` 下的同步绑定、同步记录与主机列表），清理只认这种目录名。
+fn bundleDirVersion(name: &str) -> Option<&str> {
+    let (version, uuid) = name.split_at_checked(name.len().checked_sub(37)?)?;
+    let uuid = uuid.strip_prefix('-')?;
+    (Uuid::try_parse(uuid).is_ok() && coda_core::update::validVersion(version)).then_some(version)
+}
+
+/// `<数据目录>/<kind>/` 下的模块安装目录名。
+fn bundleDirs(data: &Path, kind: BundleKind) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(rootDir(data, kind)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| bundleDirVersion(name).is_some())
+        .collect()
+}
+
+/// 删除 `keep` 以外的模块安装目录；只删 [`bundleDirVersion`] 认得的目录，同级的其他数据一律不碰。
 fn removeOtherVersions(data: &Path, kind: BundleKind, keep: Option<&str>) {
     let root = rootDir(data, kind);
-    let Ok(entries) = fs::read_dir(&root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(fileType) = entry.file_type() else {
-            continue;
-        };
-        if !fileType.is_dir() {
+    for name in bundleDirs(data, kind) {
+        if keep == Some(name.as_str()) {
             continue;
         }
-        let name = entry.file_name();
-        let Some(nameStr) = name.to_str() else {
-            continue;
-        };
-        if keep.is_some_and(|k| k == nameStr) || !validDirName(nameStr) {
-            continue;
-        }
-        let path = entry.path();
+        let path = root.join(&name);
         if let Ok(_guard) = fsPath::writeLock(&[&path]) {
             let _ = fs::remove_dir_all(&path);
         }
@@ -862,5 +872,69 @@ pub(super) async fn handle(
             Ok(Out::Data(handleRemove(control, kind).await?))
         }
         Op::Files(_) => handleFiles(control, kind, parts).await,
+    }
+}
+
+#[cfg(all(test, feature = "harness"))]
+mod tests {
+    use super::*;
+
+    const harness: BundleKind = BundleKind::Harness;
+
+    /// `<data>/harness/` 下与模块包同级的远程侧栏数据（同步绑定、同步记录、拖出暂存、主机列表）。
+    fn harnessData() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("harness");
+        fs::create_dir_all(root.join("syncBindings/b1")).unwrap();
+        fs::write(root.join("syncBindings/index.json"), b"{}").unwrap();
+        fs::create_dir_all(root.join("syncRecords")).unwrap();
+        fs::create_dir_all(root.join("dragCache")).unwrap();
+        fs::write(root.join("sshHosts.json"), b"[]").unwrap();
+        dir
+    }
+
+    fn assertUserData(data: &Path) {
+        let root = data.join("harness");
+        for path in ["syncBindings/index.json", "syncBindings/b1", "syncRecords", "dragCache", "sshHosts.json"] {
+            assert!(root.join(path).exists(), "{path} 被误删");
+        }
+    }
+
+    #[test]
+    fn bundleDirVersionOnlyMatchesInstallDirectories() {
+        let uuid = Uuid::new_v4();
+        assert_eq!(bundleDirVersion(&format!("0.1.7-{uuid}")), Some("0.1.7"));
+        assert_eq!(bundleDirVersion(&format!("0.1.2-dev.3-{uuid}")), Some("0.1.2-dev.3"));
+        for name in [
+            "syncBindings".to_owned(),
+            "syncRecords".to_owned(),
+            "dragCache".to_owned(),
+            "0.1.7".to_owned(),
+            uuid.to_string(),
+            format!("-{uuid}"),
+            format!("latest-{uuid}"),
+            format!("0.1.7_{uuid}"),
+        ] {
+            assert_eq!(bundleDirVersion(&name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn cleanupNeverTouchesHarnessUserData() {
+        let dir = harnessData();
+        let root = dir.path().join("harness");
+        let [old, current] = ["0.1.6", "0.1.7"].map(|v| format!("{v}-{}", Uuid::new_v4()));
+        for name in [&old, &current] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        removeOtherVersions(dir.path(), harness, Some(&current));
+        assert!(!root.join(&old).exists());
+        assert!(root.join(&current).exists());
+        assertUserData(dir.path());
+
+        // 删除模块：安装目录全删，用户数据照旧。
+        removeOtherVersions(dir.path(), harness, None);
+        assert!(bundleDirs(dir.path(), harness).is_empty());
+        assertUserData(dir.path());
     }
 }
