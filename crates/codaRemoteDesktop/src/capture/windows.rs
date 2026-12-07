@@ -1,0 +1,1274 @@
+#![allow(non_snake_case, non_upper_case_globals)]
+
+use super::{CapturePoll, CapturedFrame, DisplayDescriptor, ScreenCapturer};
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HMODULE, LPARAM, LUID, POINT, RECT};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_MORE_DATA,
+    DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+    GetDIBits, GetDeviceCaps, GetMonitorInfoW, GetObjectW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
+    LOGPIXELSX, MONITORINFO, MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
+    GetSystemMetrics, HICON, ICONINFO, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
+};
+use windows::core::{BOOL, Interface};
+
+struct DisplayTarget {
+    descriptor: DisplayDescriptor,
+    rect: RECT,
+    monitor: HMONITOR,
+    adapterIndex: Option<u32>,
+    outputIndex: Option<u32>,
+}
+
+fn luidToU64(luid: LUID) -> u64 {
+    ((luid.HighPart as u32 as u64) << 32) | (luid.LowPart as u64)
+}
+
+fn utf16ToString(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn formatDisplayName(rawDeviceName: &str, index: usize) -> String {
+    let trimmed = rawDeviceName.trim_start_matches("\\\\.\\").trim();
+    if trimmed.is_empty() {
+        format!("Display {}", index + 1)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn rectSize(rc: RECT) -> (u32, u32) {
+    let width = (rc.right - rc.left).max(0) as u32;
+    let height = (rc.bottom - rc.top).max(0) as u32;
+    (width, height)
+}
+
+fn querySystemScale() -> f64 {
+    unsafe {
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            return 1.0;
+        }
+        let dpi = GetDeviceCaps(Some(hdc), LOGPIXELSX);
+        let _ = ReleaseDC(None, hdc);
+        if dpi > 0 {
+            (dpi as f64 / 96.0).clamp(0.5, 4.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+fn queryMonitorInfo(monitor: HMONITOR) -> Option<(RECT, bool, String)> {
+    if monitor.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let ok = GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>());
+        if !ok.as_bool() {
+            return None;
+        }
+        let primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        let deviceName = utf16ToString(&info.szDevice);
+        Some((info.monitorInfo.rcMonitor, primary, deviceName))
+    }
+}
+
+unsafe extern "system" fn enumMonitorProc(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    let targets = unsafe { &mut *(data.0 as *mut Vec<DisplayTarget>) };
+    if let Some((rc, primary, deviceName)) = queryMonitorInfo(monitor) {
+        let (width, height) = rectSize(rc);
+        if width > 0 && height > 0 {
+            let idx = targets.len();
+            targets.push(DisplayTarget {
+                descriptor: DisplayDescriptor {
+                    id: format!("gdi-{idx}"),
+                    name: formatDisplayName(&deviceName, idx),
+                    width,
+                    height,
+                    scale: querySystemScale(),
+                    primary,
+                    adapterLuid: 0,
+                    outputIndex: idx as u32,
+                },
+                rect: rc,
+                monitor,
+                adapterIndex: None,
+                outputIndex: None,
+            });
+        }
+    }
+    BOOL(1)
+}
+
+fn enumerateDisplayTargets() -> Vec<DisplayTarget> {
+    let scale = querySystemScale();
+    let mut targets = Vec::new();
+
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut adapterIdx: u32 = 0;
+            loop {
+                let adapter = match factory.EnumAdapters1(adapterIdx) {
+                    Ok(a) => a,
+                    Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                    Err(_) => break,
+                };
+                if let Ok(adapterDesc) = adapter.GetDesc1() {
+                    let isSoftware =
+                        (adapterDesc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
+                    if !isSoftware {
+                        let adapterLuid = luidToU64(adapterDesc.AdapterLuid);
+                        let mut outputIdx: u32 = 0;
+                        loop {
+                            let output = match adapter.EnumOutputs(outputIdx) {
+                                Ok(o) => o,
+                                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                                Err(_) => break,
+                            };
+                            if let Ok(outputDesc) = output.GetDesc()
+                                && outputDesc.AttachedToDesktop.as_bool()
+                            {
+                                let monInfo = queryMonitorInfo(outputDesc.Monitor);
+                                // DXGI DesktopCoordinates 始终为物理像素坐标
+                                let dxgiRect = outputDesc.DesktopCoordinates;
+                                let (dxgiW, dxgiH) = rectSize(dxgiRect);
+                                let (rect, width, height) = if dxgiW > 0 && dxgiH > 0 {
+                                    (dxgiRect, dxgiW, dxgiH)
+                                } else if let Some((monRc, _, _)) = monInfo {
+                                    let (mw, mh) = rectSize(monRc);
+                                    (monRc, mw, mh)
+                                } else {
+                                    (dxgiRect, 0, 0)
+                                };
+                                if width > 0 && height > 0 {
+                                    let displayScale = monInfo
+                                        .as_ref()
+                                        .map(|(monRc, _, _)| {
+                                            let (mw, _) = rectSize(*monRc);
+                                            if mw > 0 && mw < width {
+                                                ((width as f64 / mw as f64) * 100.0).round() / 100.0
+                                            } else {
+                                                scale
+                                            }
+                                        })
+                                        .unwrap_or(scale);
+                                    let primary = monInfo
+                                        .as_ref()
+                                        .map(|(_, isPrimary, _)| *isPrimary)
+                                        .unwrap_or(rect.left == 0 && rect.top == 0);
+                                    let rawName = monInfo
+                                        .as_ref()
+                                        .map(|(_, _, n)| n.as_str())
+                                        .filter(|n| !n.is_empty())
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| utf16ToString(&outputDesc.DeviceName));
+                                    let idx = targets.len();
+                                    targets.push(DisplayTarget {
+                                        descriptor: DisplayDescriptor {
+                                            id: format!("dxgi-{adapterIdx}-{outputIdx}"),
+                                            name: formatDisplayName(&rawName, idx),
+                                            width,
+                                            height,
+                                            scale: displayScale.clamp(0.5, 4.0),
+                                            primary,
+                                            adapterLuid,
+                                            outputIndex: outputIdx,
+                                        },
+                                        rect,
+                                        monitor: outputDesc.Monitor,
+                                        adapterIndex: Some(adapterIdx),
+                                        outputIndex: Some(outputIdx),
+                                    });
+                                }
+                            }
+                            outputIdx += 1;
+                        }
+                    }
+                }
+                adapterIdx += 1;
+            }
+        }
+
+        if targets.is_empty() {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(enumMonitorProc),
+                LPARAM((&mut targets as *mut Vec<DisplayTarget>) as isize),
+            );
+        }
+    }
+
+    targets
+}
+
+pub fn listDisplays() -> Vec<DisplayDescriptor> {
+    enumerateDisplayTargets()
+        .into_iter()
+        .map(|target| target.descriptor)
+        .collect()
+}
+
+pub fn openCapturer(displayId: Option<&str>) -> Result<Box<dyn ScreenCapturer>, String> {
+    let targets = enumerateDisplayTargets();
+    let selected = match displayId {
+        Some(reqId) => targets
+            .into_iter()
+            .find(|t| t.descriptor.id == reqId)
+            .ok_or_else(|| format!("未找到指定的显示器：{reqId}"))?,
+        None => {
+            if let Some(primary) = targets.iter().position(|t| t.descriptor.primary) {
+                targets.into_iter().nth(primary).unwrap()
+            } else if let Some(first) = targets.into_iter().next() {
+                first
+            } else {
+                // 无法枚举输出时兜底使用主屏系统度量打开 GDI 采集器
+                let (w, h) = unsafe {
+                    (
+                        GetSystemMetrics(SM_CXSCREEN).max(0),
+                        GetSystemMetrics(SM_CYSCREEN).max(0),
+                    )
+                };
+                if w == 0 || h == 0 {
+                    return Err("未检测到可用的显示器".to_owned());
+                }
+                let rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                };
+                return Ok(Box::new(GdiCapturer::open(rect, HMONITOR::default())?));
+            }
+        }
+    };
+
+    if let (Some(adapterIdx), Some(outputIdx)) = (selected.adapterIndex, selected.outputIndex)
+        && let Ok(dxgi) = DxgiCapturer::open(adapterIdx, outputIdx, selected.rect)
+    {
+        return Ok(Box::new(dxgi));
+    }
+
+    Ok(Box::new(GdiCapturer::open(selected.rect, selected.monitor)?))
+}
+
+// ============================================================================
+// DXGI Desktop Duplication 主路径
+// ============================================================================
+
+struct CachedPointerShape {
+    shapeType: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    data: Vec<u8>,
+}
+
+struct FrameReleaseGuard {
+    duplication: IDXGIOutputDuplication,
+}
+
+impl Drop for FrameReleaseGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.duplication.ReleaseFrame();
+        }
+    }
+}
+
+struct IconInfoGuard {
+    info: ICONINFO,
+}
+
+impl Drop for IconInfoGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.info.hbmMask.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(self.info.hbmMask.0));
+            }
+            if !self.info.hbmColor.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(self.info.hbmColor.0));
+            }
+        }
+    }
+}
+
+struct TempDcGuard {
+    hdc: HDC,
+}
+
+impl Drop for TempDcGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hdc.is_invalid() {
+                let _ = DeleteDC(self.hdc);
+            }
+        }
+    }
+}
+
+struct DxgiCapturer {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    duplication: IDXGIOutputDuplication,
+    staging: Option<ID3D11Texture2D>,
+    stagingWidth: u32,
+    stagingHeight: u32,
+    width: u32,
+    height: u32,
+    desktopLeft: i32,
+    desktopTop: i32,
+    forceFirstFrame: bool,
+    seq: u64,
+    cachedPointer: Option<CachedPointerShape>,
+    pointerVisible: bool,
+    pointerPos: POINT,
+    lastDesktopBgra: Vec<u8>,
+    pointerScratch: Vec<u8>,
+}
+
+impl DxgiCapturer {
+    fn open(adapterIdx: u32, outputIdx: u32, desktopRect: RECT) -> Result<Self, String> {
+        unsafe {
+            let factory = CreateDXGIFactory1::<IDXGIFactory1>()
+                .map_err(|e| format!("创建 DXGI Factory 失败：{e}"))?;
+            let adapter = factory
+                .EnumAdapters1(adapterIdx)
+                .map_err(|e| format!("枚举 DXGI 适配器 {adapterIdx} 失败：{e}"))?;
+            let output = adapter
+                .EnumOutputs(outputIdx)
+                .map_err(|e| format!("枚举 DXGI 输出 {outputIdx} 失败：{e}"))?;
+            let output1: IDXGIOutput1 = output
+                .cast()
+                .map_err(|e| format!("获取 IDXGIOutput1 接口失败：{e}"))?;
+
+            let featureLevels = [
+                D3D_FEATURE_LEVEL_11_1,
+                D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+                D3D_FEATURE_LEVEL_10_0,
+            ];
+            let mut deviceOpt: Option<ID3D11Device> = None;
+            let mut contextOpt: Option<ID3D11DeviceContext> = None;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&featureLevels),
+                D3D11_SDK_VERSION,
+                Some(&mut deviceOpt),
+                None,
+                Some(&mut contextOpt),
+            )
+            .map_err(|e| format!("创建 D3D11 设备失败：{e}"))?;
+
+            let device = deviceOpt.ok_or_else(|| "D3D11 设备句柄为空".to_owned())?;
+            let context = contextOpt.ok_or_else(|| "D3D11 上下文句柄为空".to_owned())?;
+
+            let duplication = output1
+                .DuplicateOutput(&device)
+                .map_err(|e| format!("DXGI DuplicateOutput 失败：{e}"))?;
+
+            let duplDesc = duplication.GetDesc();
+            let (rectW, rectH) = rectSize(desktopRect);
+            let width = if duplDesc.ModeDesc.Width > 0 {
+                duplDesc.ModeDesc.Width
+            } else {
+                rectW
+            };
+            let height = if duplDesc.ModeDesc.Height > 0 {
+                duplDesc.ModeDesc.Height
+            } else {
+                rectH
+            };
+            if width == 0 || height == 0 {
+                return Err("DXGI 输出分辨率无效".to_owned());
+            }
+
+            Ok(Self {
+                device,
+                context,
+                duplication,
+                staging: None,
+                stagingWidth: 0,
+                stagingHeight: 0,
+                width,
+                height,
+                desktopLeft: desktopRect.left,
+                desktopTop: desktopRect.top,
+                forceFirstFrame: true,
+                seq: 0,
+                cachedPointer: None,
+                pointerVisible: false,
+                pointerPos: POINT::default(),
+                lastDesktopBgra: Vec::new(),
+                pointerScratch: Vec::new(),
+            })
+        }
+    }
+
+    fn ensureStaging(&mut self, width: u32, height: u32) -> Result<&ID3D11Texture2D, String> {
+        if self.staging.is_none() || self.stagingWidth != width || self.stagingHeight != height {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut texOpt: Option<ID3D11Texture2D> = None;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut texOpt))
+                    .map_err(|e| format!("创建 D3D11 staging 纹理失败：{e}"))?;
+            }
+            self.staging = texOpt;
+            self.stagingWidth = width;
+            self.stagingHeight = height;
+        }
+        self.staging
+            .as_ref()
+            .ok_or_else(|| "D3D11 staging 纹理为空".to_owned())
+    }
+
+    fn updatePointerState(&mut self, frameInfo: &DXGI_OUTDUPL_FRAME_INFO) {
+        if frameInfo.LastMouseUpdateTime != 0 {
+            self.pointerVisible = frameInfo.PointerPosition.Visible.as_bool();
+            self.pointerPos = frameInfo.PointerPosition.Position;
+        }
+
+        if frameInfo.PointerShapeBufferSize > 0 {
+            let mut bufSize = frameInfo.PointerShapeBufferSize;
+            self.pointerScratch.resize(bufSize as usize, 0);
+            let mut required: u32 = 0;
+            let mut shapeInfo = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+
+            unsafe {
+                let mut res = self.duplication.GetFramePointerShape(
+                    bufSize,
+                    self.pointerScratch.as_mut_ptr().cast::<c_void>(),
+                    &mut required,
+                    &mut shapeInfo,
+                );
+                if let Err(ref e) = res
+                    && e.code() == DXGI_ERROR_MORE_DATA
+                    && required > bufSize
+                {
+                    bufSize = required;
+                    self.pointerScratch.resize(bufSize as usize, 0);
+                    res = self.duplication.GetFramePointerShape(
+                        bufSize,
+                        self.pointerScratch.as_mut_ptr().cast::<c_void>(),
+                        &mut required,
+                        &mut shapeInfo,
+                    );
+                }
+                if res.is_ok() && required > 0 && shapeInfo.Width > 0 && shapeInfo.Height > 0 {
+                    let validLen = (required as usize).min(self.pointerScratch.len());
+                    self.cachedPointer = Some(CachedPointerShape {
+                        shapeType: shapeInfo.Type,
+                        width: shapeInfo.Width,
+                        height: shapeInfo.Height,
+                        pitch: shapeInfo.Pitch,
+                        data: self.pointerScratch[..validLen].to_vec(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn readTextureIntoDesktopBuffer(&mut self, resource: IDXGIResource) -> Result<(u32, u32), String> {
+        let texture: ID3D11Texture2D = resource
+            .cast()
+            .map_err(|e| format!("转换桌面资源为 ID3D11Texture2D 失败：{e}"))?;
+        // 已 cast 出 ID3D11Texture2D，先释放外层 IDXGIResource 引用
+        drop(resource);
+
+        let mut srcDesc = D3D11_TEXTURE2D_DESC::default();
+        unsafe {
+            texture.GetDesc(&mut srcDesc);
+        }
+        let width = srcDesc.Width;
+        let height = srcDesc.Height;
+        if width == 0 || height == 0 {
+            drop(texture);
+            return Err("采集到的桌面纹理尺寸为 0".to_owned());
+        }
+        if width != self.width || height != self.height {
+            drop(texture);
+            return Ok((width, height));
+        }
+
+        let staging = self.ensureStaging(width, height)?.clone();
+        unsafe {
+            self.context.CopyResource(&staging, &texture);
+        }
+        // CopyResource 完成后立即释放 DXGI 帧纹理，严格确保早于 ReleaseFrame()
+        drop(texture);
+
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| format!("映射 D3D11 staging 纹理失败：{e}"))?;
+
+            let rowBytes = (width as usize) * 4;
+            let totalBytes = rowBytes * (height as usize);
+            let rowPitch = mapped.RowPitch as usize;
+
+            if mapped.pData.is_null() || rowPitch < rowBytes {
+                self.context.Unmap(&staging, 0);
+                return Err("D3D11 staging 纹理映射指针或步长异常".to_owned());
+            }
+
+            self.lastDesktopBgra.resize(totalBytes, 0);
+            let srcBase = mapped.pData.cast::<u8>();
+            if rowPitch == rowBytes {
+                std::ptr::copy_nonoverlapping(srcBase, self.lastDesktopBgra.as_mut_ptr(), totalBytes);
+            } else {
+                for y in 0..height as usize {
+                    let srcRow = srcBase.add(y * rowPitch);
+                    let dstRow = self.lastDesktopBgra.as_mut_ptr().add(y * rowBytes);
+                    std::ptr::copy_nonoverlapping(srcRow, dstRow, rowBytes);
+                }
+            }
+            self.context.Unmap(&staging, 0);
+        }
+        Ok((width, height))
+    }
+
+    fn compositeCursor(&self, frameBgra: &mut [u8]) {
+        let stride = (self.width as usize) * 4;
+        if frameBgra.len() < stride * (self.height as usize) {
+            return;
+        }
+
+        if let Some(shape) = &self.cachedPointer {
+            if self.pointerVisible {
+                blendDxgiPointerShape(
+                    frameBgra,
+                    self.width,
+                    self.height,
+                    stride,
+                    self.pointerPos.x,
+                    self.pointerPos.y,
+                    shape,
+                );
+            }
+            return;
+        }
+
+        // DXGI 尚未提供光标形状时（如首帧静止），回退使用 Win32 GetCursorInfo 合成
+        compositeWin32CursorIntoBgra(
+            frameBgra,
+            self.width,
+            self.height,
+            stride,
+            self.desktopLeft,
+            self.desktopTop,
+        );
+    }
+}
+
+impl ScreenCapturer for DxgiCapturer {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn backendName(&self) -> &'static str {
+        "dxgi"
+    }
+
+    fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
+        let timeoutMs = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let mut frameInfo = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut desktopResource: Option<IDXGIResource> = None;
+
+        unsafe {
+            if let Err(e) =
+                self.duplication
+                    .AcquireNextFrame(timeoutMs, &mut frameInfo, &mut desktopResource)
+            {
+                let code = e.code();
+                if code == DXGI_ERROR_WAIT_TIMEOUT {
+                    return Ok(CapturePoll::Unchanged);
+                }
+                if code == DXGI_ERROR_ACCESS_LOST {
+                    return Ok(CapturePoll::ModeChanged {
+                        width: self.width,
+                        height: self.height,
+                    });
+                }
+                return Err(format!("DXGI AcquireNextFrame 失败：{e}"));
+            }
+        }
+
+        // 确保本次 AcquireNextFrame 必然配对 ReleaseFrame；先声明守卫再接管 desktopResource，
+        // 保证无论正常路径还是提前返回/报错，都会先释放 IDXGIResource 再调用 ReleaseFrame()。
+        let releaseGuard = FrameReleaseGuard {
+            duplication: self.duplication.clone(),
+        };
+        let mut acquiredResource = desktopResource;
+
+        self.updatePointerState(&frameInfo);
+
+        let desktopUpdated = frameInfo.LastPresentTime != 0;
+        let pointerUpdated = frameInfo.LastMouseUpdateTime != 0;
+
+        if !desktopUpdated && !pointerUpdated && !self.forceFirstFrame {
+            return Ok(CapturePoll::Unchanged);
+        }
+
+        if desktopUpdated || self.lastDesktopBgra.is_empty() || self.forceFirstFrame {
+            if let Some(resource) = acquiredResource.take() {
+                let prevW = self.width;
+                let prevH = self.height;
+                let (actualW, actualH) = self.readTextureIntoDesktopBuffer(resource)?;
+                if actualW != prevW || actualH != prevH {
+                    return Ok(CapturePoll::ModeChanged {
+                        width: actualW,
+                        height: actualH,
+                    });
+                }
+            } else if self.lastDesktopBgra.is_empty() {
+                return Ok(CapturePoll::Unchanged);
+            }
+        }
+
+        // 显式先释放剩余 DXGI 帧资源引用，再释放守卫调用 ReleaseFrame()
+        drop(acquiredResource);
+        drop(releaseGuard);
+
+        self.forceFirstFrame = false;
+        let mut outputBgra = self.lastDesktopBgra.clone();
+        self.compositeCursor(&mut outputBgra);
+
+        self.seq += 1;
+        Ok(CapturePoll::Frame(CapturedFrame {
+            width: self.width,
+            height: self.height,
+            stride: self.width * 4,
+            bgra: outputBgra,
+            capturedAt: Instant::now(),
+            seq: self.seq,
+            isDxgi: true,
+        }))
+    }
+}
+
+fn blendDxgiPointerShape(
+    dst: &mut [u8],
+    frameWidth: u32,
+    frameHeight: u32,
+    dstStride: usize,
+    posX: i32,
+    posY: i32,
+    shape: &CachedPointerShape,
+) {
+    let fw = frameWidth as i32;
+    let fh = frameHeight as i32;
+    let pitch = shape.pitch as usize;
+
+    if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32 {
+        let sw = shape.width as i32;
+        let sh = shape.height as i32;
+        for sy in 0..sh {
+            let dy = posY + sy;
+            if dy < 0 || dy >= fh {
+                continue;
+            }
+            let srcRowOff = (sy as usize).saturating_mul(pitch);
+            let dstRowOff = (dy as usize).saturating_mul(dstStride);
+            for sx in 0..sw {
+                let dx = posX + sx;
+                if dx < 0 || dx >= fw {
+                    continue;
+                }
+                let sp = srcRowOff + (sx as usize) * 4;
+                let dp = dstRowOff + (dx as usize) * 4;
+                if sp + 4 > shape.data.len() || dp + 4 > dst.len() {
+                    continue;
+                }
+                let sb = shape.data[sp] as u32;
+                let sg = shape.data[sp + 1] as u32;
+                let sr = shape.data[sp + 2] as u32;
+                let sa = shape.data[sp + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                if sa == 255 {
+                    dst[dp] = sb as u8;
+                    dst[dp + 1] = sg as u8;
+                    dst[dp + 2] = sr as u8;
+                    dst[dp + 3] = 255;
+                } else {
+                    let inv = 255 - sa;
+                    dst[dp] = ((sb * sa + dst[dp] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 1] = ((sg * sa + dst[dp + 1] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 2] = ((sr * sa + dst[dp + 2] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 3] = 255;
+                }
+            }
+        }
+    } else if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32 {
+        let sw = shape.width as i32;
+        let sh = shape.height as i32;
+        for sy in 0..sh {
+            let dy = posY + sy;
+            if dy < 0 || dy >= fh {
+                continue;
+            }
+            let srcRowOff = (sy as usize).saturating_mul(pitch);
+            let dstRowOff = (dy as usize).saturating_mul(dstStride);
+            for sx in 0..sw {
+                let dx = posX + sx;
+                if dx < 0 || dx >= fw {
+                    continue;
+                }
+                let sp = srcRowOff + (sx as usize) * 4;
+                let dp = dstRowOff + (dx as usize) * 4;
+                if sp + 4 > shape.data.len() || dp + 4 > dst.len() {
+                    continue;
+                }
+                let sb = shape.data[sp];
+                let sg = shape.data[sp + 1];
+                let sr = shape.data[sp + 2];
+                let mask = shape.data[sp + 3];
+                if mask == 0xFF {
+                    dst[dp] ^= sb;
+                    dst[dp + 1] ^= sg;
+                    dst[dp + 2] ^= sr;
+                    dst[dp + 3] = 255;
+                } else if mask == 0x00 {
+                    dst[dp] = sb;
+                    dst[dp + 1] = sg;
+                    dst[dp + 2] = sr;
+                    dst[dp + 3] = 255;
+                } else {
+                    let sa = mask as u32;
+                    let inv = 255 - sa;
+                    dst[dp] = ((sb as u32 * sa + dst[dp] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 1] = ((sg as u32 * sa + dst[dp + 1] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 2] = ((sr as u32 * sa + dst[dp + 2] as u32 * inv + 127) / 255) as u8;
+                    dst[dp + 3] = 255;
+                }
+            }
+        }
+    } else if shape.shapeType == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
+        let sw = shape.width as i32;
+        let actualHeight = (shape.height / 2) as i32;
+        for sy in 0..actualHeight {
+            let dy = posY + sy;
+            if dy < 0 || dy >= fh {
+                continue;
+            }
+            let andRowOff = (sy as usize).saturating_mul(pitch);
+            let xorRowOff = ((sy + actualHeight) as usize).saturating_mul(pitch);
+            let dstRowOff = (dy as usize).saturating_mul(dstStride);
+            for sx in 0..sw {
+                let dx = posX + sx;
+                if dx < 0 || dx >= fw {
+                    continue;
+                }
+                let byteIdx = (sx as usize) >> 3;
+                let bitShift = 7 - ((sx as usize) & 7);
+                let andIdx = andRowOff + byteIdx;
+                let xorIdx = xorRowOff + byteIdx;
+                let dp = dstRowOff + (dx as usize) * 4;
+                if andIdx >= shape.data.len() || xorIdx >= shape.data.len() || dp + 4 > dst.len() {
+                    continue;
+                }
+                let andBit = (shape.data[andIdx] >> bitShift) & 1;
+                let xorBit = (shape.data[xorIdx] >> bitShift) & 1;
+                let andMask = if andBit != 0 { 0xFFu8 } else { 0x00u8 };
+                let xorMask = if xorBit != 0 { 0xFFu8 } else { 0x00u8 };
+                dst[dp] = (dst[dp] & andMask) ^ xorMask;
+                dst[dp + 1] = (dst[dp + 1] & andMask) ^ xorMask;
+                dst[dp + 2] = (dst[dp + 2] & andMask) ^ xorMask;
+                dst[dp + 3] = 255;
+            }
+        }
+    }
+}
+
+fn readBitmapBgra32(hdc: HDC, hbm: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB.0;
+
+    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+    let lines = unsafe {
+        GetDIBits(
+            hdc,
+            hbm,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr().cast::<c_void>()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    if lines == 0 {
+        None
+    } else {
+        Some(pixels)
+    }
+}
+
+fn compositeWin32CursorIntoBgra(
+    dst: &mut [u8],
+    frameWidth: u32,
+    frameHeight: u32,
+    dstStride: usize,
+    desktopLeft: i32,
+    desktopTop: i32,
+) {
+    unsafe {
+        let mut cursorInfo = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut cursorInfo).is_err()
+            || cursorInfo.flags != CURSOR_SHOWING
+            || cursorInfo.hCursor.is_invalid()
+        {
+            return;
+        }
+
+        let mut iconInfo = ICONINFO::default();
+        if GetIconInfo(HICON(cursorInfo.hCursor.0), &mut iconInfo).is_err() {
+            return;
+        }
+        let _iconGuard = IconInfoGuard { info: iconInfo };
+
+        let drawX = cursorInfo.ptScreenPos.x - desktopLeft - iconInfo.xHotspot as i32;
+        let drawY = cursorInfo.ptScreenPos.y - desktopTop - iconInfo.yHotspot as i32;
+
+        let memDc = CreateCompatibleDC(None);
+        if memDc.is_invalid() {
+            return;
+        }
+        let _dcGuard = TempDcGuard { hdc: memDc };
+
+        let fw = frameWidth as i32;
+        let fh = frameHeight as i32;
+
+        if !iconInfo.hbmColor.is_invalid() {
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(iconInfo.hbmColor.0),
+                size_of::<BITMAP>() as i32,
+                Some((&mut bm as *mut BITMAP).cast::<c_void>()),
+            );
+            if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+                return;
+            }
+            let cw = bm.bmWidth;
+            let ch = bm.bmHeight;
+            let Some(colorPixels) = readBitmapBgra32(memDc, iconInfo.hbmColor, cw, ch) else {
+                return;
+            };
+            let hasAlpha = colorPixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+            let maskPixels = if !hasAlpha && !iconInfo.hbmMask.is_invalid() {
+                readBitmapBgra32(memDc, iconInfo.hbmMask, cw, ch)
+            } else {
+                None
+            };
+
+            for sy in 0..ch {
+                let dy = drawY + sy;
+                if dy < 0 || dy >= fh {
+                    continue;
+                }
+                let dstRowOff = (dy as usize) * dstStride;
+                for sx in 0..cw {
+                    let dx = drawX + sx;
+                    if dx < 0 || dx >= fw {
+                        continue;
+                    }
+                    let sp = ((sy as usize) * (cw as usize) + (sx as usize)) * 4;
+                    let dp = dstRowOff + (dx as usize) * 4;
+                    if sp + 4 > colorPixels.len() || dp + 4 > dst.len() {
+                        continue;
+                    }
+                    let sb = colorPixels[sp];
+                    let sg = colorPixels[sp + 1];
+                    let sr = colorPixels[sp + 2];
+                    let sa = colorPixels[sp + 3] as u32;
+
+                    if hasAlpha {
+                        if sa == 0 {
+                            continue;
+                        }
+                        if sa == 255 {
+                            dst[dp] = sb;
+                            dst[dp + 1] = sg;
+                            dst[dp + 2] = sr;
+                            dst[dp + 3] = 255;
+                        } else {
+                            let inv = 255 - sa;
+                            dst[dp] = ((sb as u32 * sa + dst[dp] as u32 * inv + 127) / 255) as u8;
+                            dst[dp + 1] =
+                                ((sg as u32 * sa + dst[dp + 1] as u32 * inv + 127) / 255) as u8;
+                            dst[dp + 2] =
+                                ((sr as u32 * sa + dst[dp + 2] as u32 * inv + 127) / 255) as u8;
+                            dst[dp + 3] = 255;
+                        }
+                    } else if let Some(ref mask) = maskPixels {
+                        if sp + 4 > mask.len() {
+                            continue;
+                        }
+                        let maskIsWhite = mask[sp] != 0 || mask[sp + 1] != 0 || mask[sp + 2] != 0;
+                        if maskIsWhite {
+                            dst[dp] ^= sb;
+                            dst[dp + 1] ^= sg;
+                            dst[dp + 2] ^= sr;
+                            dst[dp + 3] = 255;
+                        } else {
+                            dst[dp] = sb;
+                            dst[dp + 1] = sg;
+                            dst[dp + 2] = sr;
+                            dst[dp + 3] = 255;
+                        }
+                    }
+                }
+            }
+        } else if !iconInfo.hbmMask.is_invalid() {
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(iconInfo.hbmMask.0),
+                size_of::<BITMAP>() as i32,
+                Some((&mut bm as *mut BITMAP).cast::<c_void>()),
+            );
+            if got == 0 || bm.bmWidth <= 0 || bm.bmHeight < 2 {
+                return;
+            }
+            let cw = bm.bmWidth;
+            let fullH = bm.bmHeight;
+            let actualH = fullH / 2;
+            let Some(maskPixels) = readBitmapBgra32(memDc, iconInfo.hbmMask, cw, fullH) else {
+                return;
+            };
+            for sy in 0..actualH {
+                let dy = drawY + sy;
+                if dy < 0 || dy >= fh {
+                    continue;
+                }
+                let dstRowOff = (dy as usize) * dstStride;
+                for sx in 0..cw {
+                    let dx = drawX + sx;
+                    if dx < 0 || dx >= fw {
+                        continue;
+                    }
+                    let andOff = ((sy as usize) * (cw as usize) + (sx as usize)) * 4;
+                    let xorOff = (((sy + actualH) as usize) * (cw as usize) + (sx as usize)) * 4;
+                    let dp = dstRowOff + (dx as usize) * 4;
+                    if andOff + 4 > maskPixels.len()
+                        || xorOff + 4 > maskPixels.len()
+                        || dp + 4 > dst.len()
+                    {
+                        continue;
+                    }
+                    let andMask = if maskPixels[andOff] != 0 { 0xFFu8 } else { 0x00u8 };
+                    let xorMask = if maskPixels[xorOff] != 0 { 0xFFu8 } else { 0x00u8 };
+                    dst[dp] = (dst[dp] & andMask) ^ xorMask;
+                    dst[dp + 1] = (dst[dp + 1] & andMask) ^ xorMask;
+                    dst[dp + 2] = (dst[dp + 2] & andMask) ^ xorMask;
+                    dst[dp + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// GDI BitBlt + 帧差异判定回退路径（严格保持静止 0 fps）
+// ============================================================================
+
+struct GdiCapturer {
+    screenDc: HDC,
+    memDc: HDC,
+    bitmap: HBITMAP,
+    oldObj: HGDIOBJ,
+    bitsPtr: *mut u8,
+    byteLen: usize,
+    originX: i32,
+    originY: i32,
+    width: u32,
+    height: u32,
+    monitor: HMONITOR,
+    lastBgra: Vec<u8>,
+    hasSentFirstFrame: bool,
+    seq: u64,
+}
+
+// GdiCapturer 独占内部 GDI 句柄与 DIB 缓冲，仅由持有者在采集线程顺序访问
+unsafe impl Send for GdiCapturer {}
+
+impl Drop for GdiCapturer {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.memDc.is_invalid() && !self.oldObj.is_invalid() {
+                let _ = SelectObject(self.memDc, self.oldObj);
+            }
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+            }
+            if !self.memDc.is_invalid() {
+                let _ = DeleteDC(self.memDc);
+            }
+            if !self.screenDc.is_invalid() {
+                let _ = ReleaseDC(None, self.screenDc);
+            }
+        }
+    }
+}
+
+impl GdiCapturer {
+    fn open(fallbackRect: RECT, monitor: HMONITOR) -> Result<Self, String> {
+        // 以当前进程 DPI 上下文下的 GDI 显示器坐标为准，确保与 GetDC(None)/BitBlt 坐标系一致
+        let rect = queryMonitorInfo(monitor)
+            .map(|(rc, _, _)| rc)
+            .filter(|rc| {
+                let (w, h) = rectSize(*rc);
+                w > 0 && h > 0
+            })
+            .unwrap_or(fallbackRect);
+        let (width, height) = rectSize(rect);
+        if width == 0 || height == 0 {
+            return Err("GDI 采集目标显示器尺寸无效".to_owned());
+        }
+
+        unsafe {
+            let screenDc = GetDC(None);
+            if screenDc.is_invalid() {
+                return Err("无法采集宿主机桌面（可能处于锁屏或 UAC 安全桌面）".to_owned());
+            }
+
+            let memDc = CreateCompatibleDC(Some(screenDc));
+            if memDc.is_invalid() {
+                let _ = ReleaseDC(None, screenDc);
+                return Err("创建 GDI 兼容内存 DC 失败".to_owned());
+            }
+
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = width as i32;
+            bmi.bmiHeader.biHeight = -(height as i32);
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB.0;
+
+            let mut bitsVoid: *mut c_void = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(
+                Some(memDc),
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bitsVoid,
+                None,
+                0,
+            ) {
+                Ok(hb) if !hb.is_invalid() && !bitsVoid.is_null() => hb,
+                Ok(hb) => {
+                    if !hb.is_invalid() {
+                        let _ = DeleteObject(HGDIOBJ(hb.0));
+                    }
+                    let _ = DeleteDC(memDc);
+                    let _ = ReleaseDC(None, screenDc);
+                    return Err("创建 GDI DIBSection 失败".to_owned());
+                }
+                Err(e) => {
+                    let _ = DeleteDC(memDc);
+                    let _ = ReleaseDC(None, screenDc);
+                    return Err(format!("创建 GDI DIBSection 失败：{e}"));
+                }
+            };
+
+            let oldObj = SelectObject(memDc, HGDIOBJ(bitmap.0));
+            if oldObj.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                let _ = DeleteDC(memDc);
+                let _ = ReleaseDC(None, screenDc);
+                return Err("选入 GDI 位图对象失败".to_owned());
+            }
+
+            let byteLen = (width as usize) * (height as usize) * 4;
+            Ok(Self {
+                screenDc,
+                memDc,
+                bitmap,
+                oldObj,
+                bitsPtr: bitsVoid.cast::<u8>(),
+                byteLen,
+                originX: rect.left,
+                originY: rect.top,
+                width,
+                height,
+                monitor,
+                lastBgra: Vec::new(),
+                hasSentFirstFrame: false,
+                seq: 0,
+            })
+        }
+    }
+
+    fn grabIntoDib(&self) -> Result<(), String> {
+        unsafe {
+            BitBlt(
+                self.memDc,
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                Some(self.screenDc),
+                self.originX,
+                self.originY,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .map_err(|_| "无法采集宿主机桌面（可能处于锁屏或 UAC 安全桌面）".to_owned())?;
+
+            let mut cursorInfo = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetCursorInfo(&mut cursorInfo).is_ok()
+                && cursorInfo.flags == CURSOR_SHOWING
+                && !cursorInfo.hCursor.is_invalid()
+            {
+                let mut iconInfo = ICONINFO::default();
+                if GetIconInfo(HICON(cursorInfo.hCursor.0), &mut iconInfo).is_ok() {
+                    let _iconGuard = IconInfoGuard { info: iconInfo };
+                    let drawX = cursorInfo.ptScreenPos.x - self.originX - iconInfo.xHotspot as i32;
+                    let drawY = cursorInfo.ptScreenPos.y - self.originY - iconInfo.yHotspot as i32;
+                    let _ = DrawIconEx(
+                        self.memDc,
+                        drawX,
+                        drawY,
+                        HICON(cursorInfo.hCursor.0),
+                        0,
+                        0,
+                        0,
+                        None,
+                        DI_NORMAL,
+                    );
+                }
+            }
+
+            Ok(())
+        }
+    }
+}
+
+impl ScreenCapturer for GdiCapturer {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn backendName(&self) -> &'static str {
+        "gdi-fallback"
+    }
+
+    fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String> {
+        if let Some((rc, _, _)) = queryMonitorInfo(self.monitor) {
+            let (newW, newH) = rectSize(rc);
+            if newW > 0 && newH > 0 && (newW != self.width || newH != self.height) {
+                return Ok(CapturePoll::ModeChanged {
+                    width: newW,
+                    height: newH,
+                });
+            }
+        }
+
+        let deadline = Instant::now() + timeout;
+        let pollSlice = Duration::from_millis(16);
+        let bitsPtr = self.bitsPtr;
+        let byteLen = self.byteLen;
+
+        loop {
+            self.grabIntoDib()?;
+            let grabbed = unsafe { std::slice::from_raw_parts(bitsPtr, byteLen) };
+            let changed = !self.hasSentFirstFrame || self.lastBgra.as_slice() != grabbed;
+
+            if changed {
+                if self.lastBgra.len() != grabbed.len() {
+                    self.lastBgra = grabbed.to_vec();
+                } else {
+                    self.lastBgra.copy_from_slice(grabbed);
+                }
+                self.hasSentFirstFrame = true;
+                self.seq += 1;
+
+                return Ok(CapturePoll::Frame(CapturedFrame {
+                    width: self.width,
+                    height: self.height,
+                    stride: self.width * 4,
+                    bgra: self.lastBgra.clone(),
+                    capturedAt: Instant::now(),
+                    seq: self.seq,
+                    isDxgi: false,
+                }));
+            }
+
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(CapturePoll::Unchanged);
+            }
+            std::thread::sleep((deadline - now).min(pollSlice));
+        }
+    }
+}
