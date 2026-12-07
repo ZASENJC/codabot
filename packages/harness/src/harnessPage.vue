@@ -1715,7 +1715,7 @@ watch(hasWorkspace, (opened, prev) => {
 });
 
 defineExpose({
-  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.runningIds.value.size > 0,
+  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.busyIds.value.length > 0,
 });
 
 async function loadProjectSessions(directory: string) {

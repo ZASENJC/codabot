@@ -85,6 +85,8 @@ export type AcpSessionSummary = {
   title: string;
   updatedAt: string;
   running: boolean;
+  /** 没有进行中的回合，但 agy 还有后台命令在跑或自己在接着输出。 */
+  background: boolean;
 };
 
 export type AcpListSessionsResponse = {
@@ -175,6 +177,8 @@ export type AcpSessionDetail = {
   directory: string;
   title: string;
   running: boolean;
+  /** 同 `AcpSessionSummary.background`。 */
+  background: boolean;
   configOptions: AcpConfigOption[];
   commands: AcpSlashCommand[];
   tier?: AcpTierInfo;
@@ -208,6 +212,7 @@ export type AcpStreamEvent =
       commands?: AcpSlashCommand[];
       running?: boolean;
       usage?: AcpUsage;
+      background?: boolean;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }

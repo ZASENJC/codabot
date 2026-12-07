@@ -23,10 +23,10 @@ use crate::validateCodingDirectory;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -37,6 +37,9 @@ const maxFileAttachmentBytes: u64 = 512 * 1024;
 const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
 // 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
 const streamChannelCapacity: usize = 4096;
+// ACT: 较早的 agy（1.5.14 及以前）在后台命令还在跑时就结束回合，命令跑完后自己醒来接着输出，这段输出没有开始与结束信号，
+// 安静这么久才算它说完。上限：中途停顿超过这个时长时后台运行态会先收起、再有输出时重新亮起；ACP 有了空闲信号后改用信号。
+const autonomousQuiet: Duration = Duration::from_secs(15);
 
 /// 打开事件流后的句柄；页面断开时调用 `AcpHub::closeStream(&streamId)` 释放。
 pub struct AcpEventStream {
@@ -75,6 +78,14 @@ struct SessionState {
     usage: Option<AcpUsage>,
     /// 本会话注入的远程工具包授权（`A-D11`）；会话关闭、重新载入或 agy 断开时吊销。
     toolkitGrant: Option<String>,
+    /// 实时收到、还没跑完的非守护命令（`execute` 类工具调用）；回合结束时它们还在跑就是后台任务。
+    openCommands: HashSet<String>,
+    /// 没有进行中的回合时 agy 仍在输出或发卡片（后台命令跑完后自己醒来接着汇报）；`lastActivity` 后安静满
+    /// `autonomousQuiet` 即算说完。
+    autonomous: bool,
+    lastActivity: Instant,
+    /// 最近一次推给页面的后台运行态：没有进行中的回合，但还有后台命令在跑或 agy 自己在接着输出。
+    background: bool,
 }
 
 impl SessionState {
@@ -94,6 +105,44 @@ impl SessionState {
             messages: Vec::new(),
             usage: None,
             toolkitGrant: None,
+            openCommands: HashSet::new(),
+            autonomous: false,
+            lastActivity: Instant::now(),
+            background: false,
+        }
+    }
+
+    fn backgroundNow(&self) -> bool {
+        !self.running && self.activePrompts == 0 && (!self.openCommands.is_empty() || self.autonomous)
+    }
+
+    /// 取消、出错、断开或重新载入后 agy 那边已没有这些后台命令，清掉跟踪。
+    fn clearBackground(&mut self) {
+        self.openCommands.clear();
+        self.autonomous = false;
+    }
+
+    /// 记下一次输出；没有进行中的回合时算 agy 自己接着输出，返回是否刚开始、需要起收尾计时。
+    fn noteActivity(&mut self) -> bool {
+        self.lastActivity = Instant::now();
+        if self.running || self.activePrompts > 0 || self.autonomous {
+            return false;
+        }
+        self.autonomous = true;
+        true
+    }
+
+    /// 守护命令（如开发服务器）本就常驻、回合照常结束，不算后台任务；带唤醒计时（`NotificationTimeoutSeconds`）的
+    /// 守护命令说明 agy 打算回来汇报，照样算。
+    fn trackCommand(&mut self, tool: &AcpToolCall) {
+        let open = matches!(tool.status.as_str(), "pending" | "in_progress");
+        let command = tool.kind == "execute" || tool.name == "run_command";
+        let daemon = tool.args.get("IsDaemon").and_then(Value::as_bool) == Some(true);
+        let wakeup = tool.args.get("NotificationTimeoutSeconds").and_then(Value::as_f64).is_some_and(|secs| secs > 0.0);
+        if open && command && (!daemon || wakeup) {
+            self.openCommands.insert(tool.toolCallId.clone());
+        } else {
+            self.openCommands.remove(&tool.toolCallId);
         }
     }
 
@@ -166,36 +215,42 @@ impl SessionState {
     }
 
     fn upsertToolCall(&mut self, incoming: AcpToolCall) -> AcpToolCall {
-        let msg = self.ensureAssistantMessage();
-        for part in msg.parts.iter_mut().rev() {
-            if let AcpMessagePart::Tool { tool } = part
-                && tool.toolCallId == incoming.toolCallId
-            {
-                if !incoming.name.is_empty() {
-                    tool.name = incoming.name;
-                }
-                if !incoming.title.is_empty() {
-                    tool.title = incoming.title;
-                }
-                if !incoming.kind.is_empty() && incoming.kind != "other" {
-                    tool.kind = incoming.kind;
-                }
-                tool.status = incoming.status;
-                if incoming.args.as_object().is_some_and(|m| !m.is_empty()) {
-                    tool.args = incoming.args;
-                }
-                if incoming.output.is_some() {
-                    tool.output = incoming.output;
-                }
-                if !incoming.diffs.is_empty() {
-                    tool.diffs = incoming.diffs;
-                }
-                if !incoming.locations.is_empty() {
-                    tool.locations = incoming.locations;
-                }
-                return tool.clone();
+        // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
+        let existing = self
+            .messages
+            .iter_mut()
+            .rev()
+            .flat_map(|msg| msg.parts.iter_mut().rev())
+            .find_map(|part| match part {
+                AcpMessagePart::Tool { tool } if tool.toolCallId == incoming.toolCallId => Some(tool),
+                _ => None,
+            });
+        if let Some(tool) = existing {
+            if !incoming.name.is_empty() {
+                tool.name = incoming.name;
             }
+            if !incoming.title.is_empty() {
+                tool.title = incoming.title;
+            }
+            if !incoming.kind.is_empty() && incoming.kind != "other" {
+                tool.kind = incoming.kind;
+            }
+            tool.status = incoming.status;
+            if incoming.args.as_object().is_some_and(|m| !m.is_empty()) {
+                tool.args = incoming.args;
+            }
+            if incoming.output.is_some() {
+                tool.output = incoming.output;
+            }
+            if !incoming.diffs.is_empty() {
+                tool.diffs = incoming.diffs;
+            }
+            if !incoming.locations.is_empty() {
+                tool.locations = incoming.locations;
+            }
+            return tool.clone();
         }
+        let msg = self.ensureAssistantMessage();
         msg.parts.push(AcpMessagePart::Tool {
             tool: incoming.clone(),
         });
@@ -496,16 +551,25 @@ impl AcpHub {
             conn.shutdown();
         }
         self.cancelAllPending();
-        {
+        let backgroundIds: Vec<String> = {
             let mut sessions = self.sessions.lock();
-            for state in sessions.values_mut() {
+            let mut ids = Vec::new();
+            for (id, state) in sessions.iter_mut() {
                 state.running = false;
                 state.activePrompts = 0;
                 state.replaying = false;
                 state.loaded = false;
+                state.clearBackground();
+                if std::mem::take(&mut state.background) {
+                    ids.push(id.clone());
+                }
             }
-        }
+            ids
+        };
         self.revokeAllGrants();
+        for sid in backgroundIds {
+            self.broadcast(backgroundEvent(sid, false));
+        }
     }
 
     /// agy 已断开（主动断开或进程意外退出）：它拉起的 stdio 桥随之结束，各会话注入的授权一并吊销，
@@ -711,11 +775,11 @@ impl AcpHub {
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
         let all = parseSessionList(&res);
-        let runningMap: HashMap<String, bool> = self
+        let runningMap: HashMap<String, (bool, bool)> = self
             .sessions
             .lock()
             .iter()
-            .map(|(k, v)| (k.clone(), v.running))
+            .map(|(k, v)| (k.clone(), (v.running, v.background)))
             .collect();
 
         let mut matched = Vec::new();
@@ -726,7 +790,7 @@ impl AcpHub {
                 .get(&item.sessionId)
                 .is_some_and(|saved| pathsEqual(saved, &dirStr));
             if belongs {
-                item.running = runningMap.get(&item.sessionId).copied().unwrap_or(false);
+                (item.running, item.background) = runningMap.get(&item.sessionId).copied().unwrap_or_default();
                 matched.push(item);
             }
         }
@@ -838,6 +902,9 @@ impl AcpHub {
                 .entry(sessionId.clone())
                 .or_insert_with(|| SessionState::new(sessionId.clone(), dirStr.clone()));
             entry.directory = dirStr.clone();
+            // 走到这里说明会话不在当前 agy 进程里，之前的后台命令随旧进程结束了。
+            entry.clearBackground();
+            entry.background = false;
             if !useResume {
                 entry.messages.clear();
                 entry.replaying = true;
@@ -1009,6 +1076,7 @@ impl AcpHub {
             commands: None,
             running: None,
             usage: None,
+            background: None,
         });
         Ok(options)
     }
@@ -1091,6 +1159,9 @@ impl AcpHub {
             let wasRunning = state.activePrompts > 0 || state.running;
             state.activePrompts += 1;
             state.running = true;
+            // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
+            state.autonomous = false;
+            state.background = false;
             state.messages.push(userMessage.clone());
             wasRunning
         };
@@ -1109,6 +1180,7 @@ impl AcpHub {
                 commands: None,
                 running: Some(true),
                 usage: None,
+                background: Some(false),
             });
         }
 
@@ -1134,6 +1206,7 @@ impl AcpHub {
                         .unwrap_or("end_turn")
                         .to_owned();
                     let usage = val.get("usage").and_then(parseUsage);
+                    let mut background = false;
                     let finished = {
                         let mut guard = hub.sessions.lock();
                         if let Some(state) = guard.get_mut(&sid) {
@@ -1143,6 +1216,12 @@ impl AcpHub {
                             }
                             if state.activePrompts == 0 {
                                 state.running = false;
+                                // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
+                                if stopReason == "cancelled" {
+                                    state.clearBackground();
+                                }
+                                state.background = state.backgroundNow();
+                                background = state.background;
                                 true
                             } else {
                                 false
@@ -1165,6 +1244,7 @@ impl AcpHub {
                             commands: None,
                             running: Some(false),
                             usage,
+                            background: Some(background),
                         });
                     }
                 }
@@ -1179,6 +1259,8 @@ impl AcpHub {
                             state.activePrompts = state.activePrompts.saturating_sub(1);
                             if state.activePrompts == 0 {
                                 state.running = false;
+                                state.clearBackground();
+                                state.background = false;
                                 true
                             } else {
                                 false
@@ -1201,6 +1283,7 @@ impl AcpHub {
                             commands: None,
                             running: Some(false),
                             usage: None,
+                            background: Some(false),
                         });
                     }
                 }
@@ -1222,6 +1305,14 @@ impl AcpHub {
             conn.notify("session/cancel", json!({ "sessionId": sessionId }))
                 .map_err(|err| mapRpcError("ACP_CANCEL_FAILED", err))?;
         }
+        // 没有进行中的回合时停的是后台命令与 agy 自己接着的输出（agy 收到 session/cancel 会结束它的命令）：
+        // 不会再有回合结束来收尾，这里直接收起后台运行态。
+        if let Some(state) = self.sessions.lock().get_mut(sessionId)
+            && state.activePrompts == 0
+        {
+            state.clearBackground();
+        }
+        self.syncBackground(sessionId);
         Ok(())
     }
 
@@ -1270,6 +1361,7 @@ impl AcpHub {
             .respondResult(pending.rpcId, outcome)
             .map_err(|err| mapRpcError("ACP_REPLY_FAILED", err))?;
 
+        self.touchActivity(sessionId);
         self.broadcast(AcpStreamEvent::PermissionResolved {
             sessionId: sessionId.to_owned(),
             requestId: request.requestId,
@@ -1320,12 +1412,73 @@ impl AcpHub {
             .respondResult(pending.rpcId, result)
             .map_err(|err| mapRpcError("ACP_REPLY_FAILED", err))?;
 
+        self.touchActivity(sessionId);
         self.broadcast(AcpStreamEvent::ElicitResolved {
             sessionId: sessionId.to_owned(),
             requestId: request.requestId,
             action,
         });
         Ok(())
+    }
+
+    /// 主人刚答了卡片，agy 随后才接着输出：收尾计时从这里重新算，免得刚答完就收起后台运行态。
+    fn touchActivity(&self, sessionId: &str) {
+        if let Some(state) = self.sessions.lock().get_mut(sessionId) {
+            state.lastActivity = Instant::now();
+        }
+    }
+
+    fn hasPendingCards(&self, sessionId: &str) -> bool {
+        self.pendingPermissions.lock().values().any(|p| p.request.sessionId == sessionId)
+            || self.pendingElicitations.lock().values().any(|e| e.request.sessionId == sessionId)
+    }
+
+    /// 后台运行态变了就推给页面。
+    fn syncBackground(&self, sessionId: &str) {
+        let changed = {
+            let mut guard = self.sessions.lock();
+            let Some(state) = guard.get_mut(sessionId) else {
+                return;
+            };
+            let now = state.backgroundNow();
+            (now != state.background).then(|| {
+                state.background = now;
+                now
+            })
+        };
+        if let Some(active) = changed {
+            self.broadcast(backgroundEvent(sessionId.to_owned(), active));
+        }
+    }
+
+    /// agy 自己接着输出时的收尾计时：安静满 `autonomousQuiet`、且没有待处理的授权或提问卡片时算它说完。
+    fn spawnSettle(self: &Arc<Self>, sessionId: String) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let waitingCard = hub.hasPendingCards(&sessionId);
+                let wait = {
+                    let mut guard = hub.sessions.lock();
+                    let Some(state) = guard.get_mut(&sessionId) else {
+                        return;
+                    };
+                    if !state.autonomous {
+                        return;
+                    }
+                    let quiet = state.lastActivity.elapsed();
+                    if quiet < autonomousQuiet {
+                        autonomousQuiet - quiet
+                    } else if waitingCard {
+                        autonomousQuiet
+                    } else {
+                        state.autonomous = false;
+                        break;
+                    }
+                };
+                tokio::time::sleep(wait).await;
+            }
+            hub.syncBackground(&sessionId);
+        });
     }
 
     pub async fn shutdown(&self) {
@@ -1395,6 +1548,7 @@ impl AcpHub {
             directory: state.directory.clone(),
             title: state.title.clone(),
             running: state.running,
+            background: state.background,
             configOptions: state.configOptions.clone(),
             commands: state.commands.clone(),
             tier: state.tier.clone(),
@@ -1445,6 +1599,9 @@ impl AcpHub {
                     InboundMessage::Request { id, method, params } => {
                         hub.handleInboundRequest(&conn, id, &method, &params);
                     }
+                    InboundMessage::Reply { waiter, result } => {
+                        let _ = waiter.send(result);
+                    }
                     InboundMessage::Closed { stderr } => {
                         if !stderr.is_empty() {
                             hub.meta.lock().lastError =
@@ -1466,14 +1623,23 @@ impl AcpHub {
                         };
                         // 只在这条连接仍是当前连接（或已无连接）时吊销并清零已载入态：改设置重启后旧连接迟到的关闭不能动新会话。
                         let current = hub.conn.lock().await.as_ref().is_none_or(|c| Arc::ptr_eq(c, &conn));
+                        let mut backgroundIds = Vec::new();
                         if current {
                             {
                                 let mut sessions = hub.sessions.lock();
-                                for state in sessions.values_mut() {
+                                for (id, state) in sessions.iter_mut() {
                                     state.loaded = false;
+                                    // 后台命令随 agy 进程一起结束了。
+                                    state.clearBackground();
+                                    if std::mem::take(&mut state.background) {
+                                        backgroundIds.push(id.clone());
+                                    }
                                 }
                             }
                             hub.revokeAllGrants();
+                        }
+                        for sid in backgroundIds {
+                            hub.broadcast(backgroundEvent(sid, false));
                         }
                         for sid in runningIds {
                             hub.broadcast(AcpStreamEvent::TurnError {
@@ -1488,6 +1654,7 @@ impl AcpHub {
                                 commands: None,
                                 running: Some(false),
                                 usage: None,
+                                background: None,
                             });
                         }
                         let status = hub.buildStatus(false);
@@ -1500,7 +1667,7 @@ impl AcpHub {
     }
 
     fn handleInboundRequest(
-        &self,
+        self: &Arc<Self>,
         conn: &Arc<AcpConnection>,
         id: Value,
         method: &str,
@@ -1526,7 +1693,9 @@ impl AcpHub {
                         conn: conn.clone(),
                     },
                 );
+                let sessionId = perm.sessionId.clone();
                 self.broadcast(AcpStreamEvent::PermissionRequested { permission: perm });
+                self.noteActivity(&sessionId);
             }
             "elicitation/create" | "session/elicit" => {
                 // 只声明了表单模式：其他模式（如 url）按规范回 -32602；不写 mode 的旧构建按表单处理。
@@ -1547,7 +1716,9 @@ impl AcpHub {
                         conn: conn.clone(),
                     },
                 );
+                let sessionId = elicit.sessionId.clone();
                 self.broadcast(AcpStreamEvent::ElicitRequested { elicit });
+                self.noteActivity(&sessionId);
             }
             _ => {
                 let _ = conn.respondError(id, -32601, &format!("未实现的客户端方法：{method}"));
@@ -1555,7 +1726,16 @@ impl AcpHub {
         }
     }
 
-    fn handleSessionUpdate(&self, params: &Value) {
+    /// 回合外 agy 发来卡片：同样算它自己接着在做事。
+    fn noteActivity(self: &Arc<Self>, sessionId: &str) {
+        let settle = self.sessions.lock().get_mut(sessionId).is_some_and(SessionState::noteActivity);
+        self.syncBackground(sessionId);
+        if settle {
+            self.spawnSettle(sessionId.to_owned());
+        }
+    }
+
+    fn handleSessionUpdate(self: &Arc<Self>, params: &Value) {
         let Some(obj) = params.as_object() else {
             return;
         };
@@ -1570,12 +1750,17 @@ impl AcpHub {
         };
 
         let mut broadcastEvents = Vec::new();
+        let mut settle = false;
         {
             let mut guard = self.sessions.lock();
             let state = guard
                 .entry(sessionId.to_owned())
                 .or_insert_with(|| SessionState::new(sessionId.to_owned(), String::new()));
             let replaying = state.replaying;
+            // 回合外实时收到的正文与思考：agy 在后台命令跑完后自己接着输出（工具调用在下面单独判断）。
+            if !replaying && matches!(kind, "agent_message_chunk" | "agent_thought_chunk") {
+                settle = state.noteActivity();
+            }
 
             match kind {
                 "user_message_chunk" => {
@@ -1613,8 +1798,15 @@ impl AcpHub {
                 }
                 "tool_call" | "tool_call_update" => {
                     if let Some(tool) = parseToolCall(update) {
+                        let wasOpen = state.openCommands.contains(&tool.toolCallId);
                         let merged = state.upsertToolCall(tool);
                         if !replaying {
+                            // 进行中的工具调用，或正在跟踪的后台命令跑完（agy 随后会醒来汇报）才算回合外的活动；
+                            // 停止后 agy 收尾已取消的命令发来的结束更新不算，免得刚停下又亮起后台运行态。
+                            if wasOpen || matches!(merged.status.as_str(), "pending" | "in_progress") {
+                                settle = state.noteActivity();
+                            }
+                            state.trackCommand(&merged);
                             broadcastEvents.push(AcpStreamEvent::TurnTool {
                                 sessionId: sessionId.to_owned(),
                                 tool: merged,
@@ -1633,6 +1825,7 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                background: None,
                             });
                         }
                     }
@@ -1648,6 +1841,7 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                background: None,
                             });
                         }
                     }
@@ -1666,6 +1860,7 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                background: None,
                             });
                         }
                     }
@@ -1682,6 +1877,7 @@ impl AcpHub {
                                 commands: Some(cmds),
                                 running: None,
                                 usage: None,
+                                background: None,
                             });
                         }
                     }
@@ -1695,6 +1891,23 @@ impl AcpHub {
         for event in broadcastEvents {
             self.broadcast(event);
         }
+        self.syncBackground(sessionId);
+        if settle {
+            self.spawnSettle(sessionId.to_owned());
+        }
+    }
+}
+
+/// 只带后台运行态的会话更新。
+fn backgroundEvent(sessionId: String, active: bool) -> AcpStreamEvent {
+    AcpStreamEvent::SessionUpdated {
+        sessionId,
+        title: None,
+        configOptions: None,
+        commands: None,
+        running: None,
+        usage: None,
+        background: Some(active),
     }
 }
 

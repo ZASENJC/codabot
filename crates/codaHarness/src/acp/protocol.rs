@@ -17,7 +17,9 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
-/// 来自 `agy acp` 的入站消息：单向通知或反向 RPC 请求（如 `session/request_permission`）。
+type PendingWaiter = oneshot::Sender<Result<Value, JsonRpcError>>;
+
+/// 来自 `agy acp` 的入站消息：单向通知、反向 RPC 请求（如 `session/request_permission`）或对本端请求的回复。
 #[derive(Debug)]
 pub enum InboundMessage {
     Notification {
@@ -29,12 +31,16 @@ pub enum InboundMessage {
         method: String,
         params: Value,
     },
+    /// 回复与通知同走一条通道、按到达顺序由入站循环交给等待方：等待方拿到回复时，它之前的通知
+    /// （回放的历史、回合的最后几段增量）都已处理完。
+    Reply {
+        waiter: PendingWaiter,
+        result: Result<Value, JsonRpcError>,
+    },
     Closed {
         stderr: String,
     },
 }
-
-type PendingWaiter = oneshot::Sender<Result<Value, JsonRpcError>>;
 type PendingMap = Arc<Mutex<HashMap<u64, PendingWaiter>>>;
 
 pub struct AcpConnection {
@@ -94,9 +100,9 @@ impl AcpConnection {
                             .as_u64()
                             .or_else(|| id.as_str().and_then(|s| s.parse::<u64>().ok()));
                         if let Some(reqId) = reqId
-                            && let Some(tx) = pending.lock().remove(&reqId)
+                            && let Some(waiter) = pending.lock().remove(&reqId)
                         {
-                            if let Some(err) = obj.get("error").and_then(Value::as_object) {
+                            let result = if let Some(err) = obj.get("error").and_then(Value::as_object) {
                                 let code = err
                                     .get("code")
                                     .and_then(Value::as_i64)
@@ -107,15 +113,15 @@ impl AcpConnection {
                                     .unwrap_or("ACP 请求失败")
                                     .to_owned();
                                 let data = err.get("data").cloned();
-                                let _ = tx.send(Err(JsonRpcError {
+                                Err(JsonRpcError {
                                     code,
                                     message,
                                     data,
-                                }));
+                                })
                             } else {
-                                let result = obj.get("result").cloned().unwrap_or(Value::Null);
-                                let _ = tx.send(Ok(result));
-                            }
+                                Ok(obj.get("result").cloned().unwrap_or(Value::Null))
+                            };
+                            let _ = inboundTx.send(InboundMessage::Reply { waiter, result });
                         }
                     }
                     (None, None) => {}
