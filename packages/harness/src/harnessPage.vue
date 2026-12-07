@@ -2003,38 +2003,46 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
   saveStringArray(projectOrderStorageKey, filtered);
 }
 
-function onRemoveSession(file: string) {
+// 删除失败或被拒绝时由删除方提示原因，置顶记录只在删掉后清理。
+async function onRemoveSession(file: string) {
+  const directory = currentDirectory.value;
   const acpId = parseAcpFileKey(file);
+  let removed: boolean | void;
   if (acpId) {
-    void acpStore.closeSession(acpId);
-    if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
-    return;
+    removed = await acpStore.closeSession(acpId);
+  } else {
+    const view = agentView.value;
+    if (!view?.removeConversation) {
+      toast.warning("对话视图还没准备好，请稍后再删除");
+      return;
+    }
+    removed = await view.removeConversation(file);
+    // 左栏列表另行刷新，可能有对话视图历史里没有的会话：删掉后本页列表也去掉它。
+    const list = directory ? sessionsByDirectory[directory] : undefined;
+    if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
   }
-  void agentView.value?.removeConversation?.(file);
-  if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
+  if (removed !== false && directory) prunePinnedSession(directory, file);
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   const acpId = parseAcpFileKey(file);
   if (acpId) {
-    await acpStore.closeSession(acpId);
-    prunePinnedSession(directory, file);
+    if (await acpStore.closeSession(acpId)) prunePinnedSession(directory, file);
     return;
   }
   if (directory === currentDirectory.value) {
-    onRemoveSession(file);
+    await onRemoveSession(file);
     return;
   }
-  const list = sessionsByDirectory[directory] ?? [];
-  if (list.length <= 1 || !list.some(item => item.file === file)) return;
   if (!/^[\w-]+\.jsonl$/.test(file)) {
     toast.error("对话文件名无效");
     return;
   }
   try {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
-    sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+    const list = sessionsByDirectory[directory];
+    if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
     prunePinnedSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)

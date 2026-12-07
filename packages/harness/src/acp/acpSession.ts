@@ -548,22 +548,27 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     loadingSession.value = false;
   }
 
+  /** 关闭并移出左栏；后端没关成时提示原因并保留条目，返回是否已关闭。 */
   async function closeSession(sessionId: string) {
     try {
       await api.closeAcpSession(sessionId);
-    } catch { /* 忽略远端关闭异常 */ }
-    const detail = openSessions[sessionId];
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : "关闭会话失败");
+      return false;
+    }
     delete openSessions[sessionId];
     syncedEpoch.delete(sessionId);
     resyncAfterTurn.delete(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
-    if (detail?.directory && sessionsByDirectory[detail.directory]) {
-      sessionsByDirectory[detail.directory] = sessionsByDirectory[detail.directory]!.filter(
-        item => item.sessionId !== sessionId,
-      );
+    // 左栏条目来自会话列表，没在本页打开过的会话也要移掉。
+    for (const [directory, list] of Object.entries(sessionsByDirectory)) {
+      if (list.some(item => item.sessionId === sessionId)) {
+        sessionsByDirectory[directory] = list.filter(item => item.sessionId !== sessionId);
+      }
     }
     if (activeSessionId.value === sessionId) selectSession("");
+    return true;
   }
 
   async function setConfig(sessionId: string, configId: string, value: string) {

@@ -110,7 +110,8 @@ export type AgentHandle = {
   newConversation?: () => Promise<void> | void;
   selectConversation?: (file: string) => Promise<void> | void;
   renameConversation?: (file: string, value: string) => Promise<void> | void;
-  removeConversation?: (file: string) => Promise<void> | void;
+  /** 返回 `false` 表示没有删除（已提示原因）；旧宿主不返回值。 */
+  removeConversation?: (file: string) => Promise<boolean | void> | boolean | void;
   archiveConversation?: (file: string, archived: boolean) => Promise<void> | void;
   loadHistory?: (openLatest?: boolean) => Promise<void> | void;
   backToParent?: () => void;
