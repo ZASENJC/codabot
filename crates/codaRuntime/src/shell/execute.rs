@@ -322,7 +322,8 @@ pub fn runStream(
             };
             if bytes > 0 {
                 onData(&buffer[..bytes]);
-                lastData = now;
+                // `onData` 可能因接收方积压而阻塞：空闲计时从交出这批输出之后算起
+                lastData = Instant::now();
             }
             if stopping.is_none()
                 && let Some(exit) = exitedAt

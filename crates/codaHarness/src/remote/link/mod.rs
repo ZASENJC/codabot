@@ -46,8 +46,9 @@ const maxCards: usize = 5;
 const auditMax: usize = 200;
 /// 单帧载荷（助手侧上限 8 MiB）。
 const chunkBytes: usize = 1 << 20;
-/// 一帧送回远端的时限：超时说明通道已坏（助手会话随之作废）。
-const frameTimeout: Duration = Duration::from_secs(20);
+/// 一帧送回远端的时限：超时说明通道已坏（助手会话随之作废）。助手按顺序处理请求，同步的 `list` / `hash` / `delta`
+/// 单次最长 300 秒，其间联调的回传要排队等，所以时限须超过它，否则大仓库扫描时会误判通道已坏、停掉整台主机的联调。
+const frameTimeout: Duration = Duration::from_secs(360);
 
 pub(crate) fn nowMs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
