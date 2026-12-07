@@ -32,6 +32,7 @@ const statsReportInterval: Duration = Duration::from_secs(1);
 const capturePollTimeout: Duration = Duration::from_millis(50);
 const captureReinitMaxAttempts: usize = 5;
 const captureReinitRetryDelay: Duration = Duration::from_millis(150);
+const maxConsecutiveCaptureErrors: usize = 3;
 const maxConsecutiveEncodeErrors: usize = 5;
 const initialConnectTimeout: Duration = Duration::from_secs(30);
 const disconnectedGraceTimeout: Duration = Duration::from_secs(30);
@@ -87,6 +88,7 @@ impl SleepInhibitGuard {
 
 /// 运行 `--coda-remote-desktop-probe`，输出单行 `ProbeResult` JSON 到 stdout 并退出。
 pub fn runProbeWorker() -> i32 {
+    capture::initProcessDpiAwareness();
     let displays: Vec<DisplayWire> = capture::listDisplays()
         .into_iter()
         .map(DisplayWire::from)
@@ -349,12 +351,14 @@ fn runCaptureEncodeLoop(
     let mut lastTimestampUs: u64 = 0;
     let mut lastEncodeAt: Option<Instant> = None;
     let mut sentFirstFrame = false;
+    let mut consecutiveCaptureErrors: usize = 0;
     let mut consecutiveEncodeErrors: usize = 0;
     let mut lastFrame: Option<CachedFrame> = None;
 
     while !stopFlag.load(Ordering::Acquire) {
         match capturer.nextFrame(capturePollTimeout) {
             Ok(CapturePoll::Unchanged) => {
+                consecutiveCaptureErrors = 0;
                 // 静止桌面严格保证 0 fps：仅当收到显式关键帧请求且已有缓存帧时补发一帧 IDR。
                 if !forceKeyframe.swap(false, Ordering::AcqRel) {
                     continue;
@@ -439,6 +443,7 @@ fn runCaptureEncodeLoop(
                 }
             }
             Ok(CapturePoll::Frame(frame)) => {
+                consecutiveCaptureErrors = 0;
                 if frame.width < encoder.width() || frame.height < encoder.height() {
                     lastFrame = None;
                     drop(encoder);
@@ -553,7 +558,21 @@ fn runCaptureEncodeLoop(
                 }
             }
             Err(err) => {
-                // 采集句柄异常时尝试重建一次，仍失败则向宿主报错退出。
+                consecutiveCaptureErrors += 1;
+                if consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
+                    if !stopFlag.load(Ordering::Acquire) {
+                        let _ = eventTx.send(CaptureEvent::FatalError {
+                            code: "capture_failed".to_owned(),
+                            message: err,
+                        });
+                    }
+                    break;
+                }
+                // 采集句柄瞬时异常时等待片刻并尝试重建；连续失败超过上限后立即报错退出，避免锁屏/UAC 桌面下空转。
+                thread::sleep(captureReinitRetryDelay);
+                if stopFlag.load(Ordering::Acquire) {
+                    break;
+                }
                 lastFrame = None;
                 drop(encoder);
                 drop(capturer);
@@ -1143,6 +1162,7 @@ impl WorkerState {
 
 /// 运行 `--coda-remote-desktop-worker` 独立媒体工作进程。
 pub fn runSessionWorker() -> i32 {
+    capture::initProcessDpiAwareness();
     let cmdRx = spawnStdinReader();
 
     let firstCmd = match cmdRx.recv() {

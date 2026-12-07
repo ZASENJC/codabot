@@ -42,6 +42,13 @@ pub trait ScreenCapturer: Send {
     fn nextFrame(&mut self, timeout: Duration) -> Result<CapturePoll, String>;
 }
 
+pub fn initProcessDpiAwareness() {
+    #[cfg(windows)]
+    {
+        windows::initProcessDpiAwareness();
+    }
+}
+
 pub fn listDisplays() -> Vec<DisplayDescriptor> {
     #[cfg(windows)]
     {

@@ -28,6 +28,10 @@ use windows::Win32::Graphics::Gdi::{
     GetDIBits, GetDeviceCaps, GetMonitorInfoW, GetObjectW, HBITMAP, HDC, HGDIOBJ, HMONITOR,
     LOGPIXELSX, MONITORINFO, MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
     GetSystemMetrics, HICON, ICONINFO, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
@@ -66,6 +70,13 @@ fn rectSize(rc: RECT) -> (u32, u32) {
     (width, height)
 }
 
+/// 启用 Per-Monitor DPI 感知（V2），确保高 DPI 缩放屏返回真实物理分辨率并允许 DXGI Desktop Duplication 正常开启。
+pub fn initProcessDpiAwareness() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn querySystemScale() -> f64 {
     unsafe {
         let hdc = GetDC(None);
@@ -75,11 +86,25 @@ fn querySystemScale() -> f64 {
         let dpi = GetDeviceCaps(Some(hdc), LOGPIXELSX);
         let _ = ReleaseDC(None, hdc);
         if dpi > 0 {
-            (dpi as f64 / 96.0).clamp(0.5, 4.0)
+            ((dpi as f64 / 96.0) * 100.0).round() / 100.0
         } else {
             1.0
         }
+        .clamp(0.5, 4.0)
     }
+}
+
+fn queryMonitorScale(monitor: HMONITOR, fallback: f64) -> f64 {
+    if !monitor.is_invalid() {
+        let mut dpiX: u32 = 0;
+        let mut dpiY: u32 = 0;
+        if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpiX, &mut dpiY) }.is_ok()
+            && dpiX > 0
+        {
+            return (((dpiX as f64 / 96.0) * 100.0).round() / 100.0).clamp(0.5, 4.0);
+        }
+    }
+    fallback.clamp(0.5, 4.0)
 }
 
 fn queryMonitorInfo(monitor: HMONITOR) -> Option<(RECT, bool, String)> {
@@ -116,7 +141,7 @@ unsafe extern "system" fn enumMonitorProc(
                     name: formatDisplayName(&deviceName, idx),
                     width,
                     height,
-                    scale: querySystemScale(),
+                    scale: queryMonitorScale(monitor, querySystemScale()),
                     primary,
                     adapterLuid: 0,
                     outputIndex: idx as u32,
@@ -172,17 +197,7 @@ fn enumerateDisplayTargets() -> Vec<DisplayTarget> {
                                     (dxgiRect, 0, 0)
                                 };
                                 if width > 0 && height > 0 {
-                                    let displayScale = monInfo
-                                        .as_ref()
-                                        .map(|(monRc, _, _)| {
-                                            let (mw, _) = rectSize(*monRc);
-                                            if mw > 0 && mw < width {
-                                                ((width as f64 / mw as f64) * 100.0).round() / 100.0
-                                            } else {
-                                                scale
-                                            }
-                                        })
-                                        .unwrap_or(scale);
+                                    let displayScale = queryMonitorScale(outputDesc.Monitor, scale);
                                     let primary = monInfo
                                         .as_ref()
                                         .map(|(_, isPrimary, _)| *isPrimary)
