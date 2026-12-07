@@ -1,16 +1,17 @@
-//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程。
+//! `harnessRemote` 工具的主人授权卡（设计 §5.5、§5.6、§9 第 9、10 项）：借用、对话框代批、外传闸门、文件上传、推回与工作树工程；
+//! 外部来源另有开新终端、申请接管与远端命令卡（Coda 回合的这三类由 `reviewToolCall` 先审，外部来源不经那一层）。
 //! 全部经调用方的授权通道弹出（Coda 回合为本回合页面提问通道，外部来源为 Coda 桌面的外部授权收件箱），
 //! 不受权限模式、接管或「本轮 / 本会话都允许」豁免；没有通道时一律拒绝。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::{cancelledFailure, forbidden, harnessRemoteCaller::RemoteCaller, hostFailure};
+use super::{cancelledFailure, harnessRemoteCaller::RemoteCaller};
 use coda_harness::remote::{
-    agentApi::{DialogInfo, SendAction, TerminalSummary},
-    api::AgentState,
+    agentApi::{DialogInfo, HarnessOpen, SendAction, TerminalSummary},
+    api::{Adapter, AgentState, Persistence},
 };
 use coda_contracts::HostFailure;
 use coda_harness::remote::syncTools::PushPreview;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const allowChoice: &str = "允许";
 const denyChoice: &str = "拒绝";
@@ -98,30 +99,13 @@ async fn ask(
     if caller.cancel.is_cancelled() {
         return Err(cancelledFailure());
     }
-    caller.ensureOwnerReachable()?;
     let allowAllChoice = caller.allowAllLabel();
     let options: Vec<&str> = if allowAll {
         vec![allowChoice, allowAllChoice, denyChoice]
     } else {
         vec![allowChoice, denyChoice]
     };
-    let request = json!({
-        "title": cardTitle,
-        "question": question,
-        "options": options,
-        "toolArgs": toolArgs,
-        "permission": true,
-    });
-    let Some(asker) = caller.asker() else {
-        return Err(forbidden("当前调用没有可用的主人授权通道，无法取得主人授权"));
-    };
-    let answer = asker.ask(&caller.toolCallId, request, &caller.cancel).await.map_err(|msg| {
-        if caller.cancel.is_cancelled() {
-            cancelledFailure()
-        } else {
-            hostFailure(502, "UPSTREAM_ERROR", msg)
-        }
-    })?;
+    let answer = caller.askOwner(cardTitle, question, &options, toolArgs).await?;
     if caller.cancel.is_cancelled() {
         return Err(cancelledFailure());
     }
@@ -238,6 +222,58 @@ pub(super) async fn pushCard(
     toolArgs: Value,
 ) -> Result<bool, HostFailure> {
     confirm(caller, preview.cardText(), toolArgs).await
+}
+
+/// 外部来源开新终端卡（`vpsTerminalOpen`）：每次弹出，只能允许本次。
+pub(super) async fn openCard(caller: &RemoteCaller, alias: &str, request: &HarnessOpen, toolArgs: Value) -> Result<bool, HostFailure> {
+    let adapter = match request.adapter {
+        Adapter::ClaudeCode => "Claude Code",
+        Adapter::Codex => "Codex",
+        Adapter::Generic => "普通 shell",
+    };
+    let persistence = match request.persistence {
+        Some(Persistence::Tmux) => "tmux 持久会话",
+        Some(Persistence::Plain) => "普通终端（断线即结束）",
+        None => "持久化按主机偏好",
+    };
+    let cwd = request.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("默认目录");
+    let question = format!(
+        "外部 Agent 想在远端 {alias} 新开一个 {adapter} 终端（目录 {}，{persistence}），并在本会话内接管它。允许吗？",
+        truncateText(cwd, showChars)
+    );
+    confirm(caller, question, toolArgs).await
+}
+
+/// 外部来源申请接管卡（`vpsTerminalTakeover`）：每次弹出，只能允许本次；接管随外部会话结束交还，真人按键即收回。
+pub(super) async fn takeoverCard(
+    caller: &RemoteCaller,
+    terminal: &TerminalSummary,
+    goal: &str,
+    toolArgs: Value,
+) -> Result<bool, HostFailure> {
+    let question = format!(
+        "外部 Agent 想接管终端，本会话内可连续发送消息与按键（你随时按任意键即可收回）。\n目标：{}\n用途：{}\n允许吗？",
+        targetLine(terminal),
+        truncateText(goal, showChars)
+    );
+    confirm(caller, question, toolArgs).await
+}
+
+/// 外部来源远端命令卡（`vpsExec`）：外部来源没有 Coda 的权限模式，每次询问；可选「本会话都允许」（按主机记）。
+pub(super) async fn execCard(
+    caller: &RemoteCaller,
+    alias: &str,
+    command: &str,
+    cwd: Option<&str>,
+    toolArgs: Value,
+) -> Result<Verdict, HostFailure> {
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty()).unwrap_or("默认目录");
+    let question = format!(
+        "外部 Agent 想在远端 {alias} 执行非交互命令（目录 {}）：\n{}\n允许吗？",
+        truncateText(cwd, showChars),
+        truncateText(command, 1200)
+    );
+    ask(caller, question, true, toolArgs).await
 }
 
 /// 工作树工程授权卡（`vpsWorktreeOpen`）：总是弹出，说明将在远端与本机建立什么、对话仍留在原工程。

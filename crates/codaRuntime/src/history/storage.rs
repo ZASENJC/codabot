@@ -175,12 +175,12 @@ impl HistoryDirectory {
         History::document(&self.workspace, tree, bytes, selection, Some(disk))
     }
 
-    /// 独占发布包含全部初始配置的快照；重试遇同名文件返回 EEXIST。
-    pub fn create(
+    fn createWith(
         &self,
         file: &str,
         parentFile: Option<&str>,
         initialHostRows: &[Value],
+        populate: impl FnOnce(&mut History) -> Result<()>,
     ) -> Result<History> {
         let mut disk = self.locked(file, true)?;
         if pending::load(&disk.files, file)?.is_some()
@@ -190,13 +190,25 @@ impl HistoryDirectory {
         }
         let mut history = History::newMemory(&self.workspace, parentFile)?;
         for body in initialHostRows {
-            history.appendHost(body.clone())?;
+            history.appendHostDeferred(body.clone())?;
         }
+        populate(&mut history)?;
+        history.audit()?;
         disk.files
             .write(file, &history.bytes, WriteMode::Exclusive, None)?;
         disk.saved(&history.bytes);
         history.disk = Some(disk);
         Ok(history)
+    }
+
+    /// 独占发布包含全部初始配置的快照；重试遇同名文件返回 EEXIST。
+    pub fn create(
+        &self,
+        file: &str,
+        parentFile: Option<&str>,
+        initialHostRows: &[Value],
+    ) -> Result<History> {
+        self.createWith(file, parentFile, initialHostRows, |_| Ok(()))
     }
 
     /// Work 的空对话也保存模型和思考设置。子会话的档名及运行状态由宿主写入。
@@ -205,6 +217,17 @@ impl HistoryDirectory {
         child: Option<&Value>,
         model: Option<&str>,
         thinking: Option<&str>,
+    ) -> Result<History> {
+        self.createWorkWith(child, model, thinking, |_| Ok(()))
+    }
+
+    /// 原子创建 Work 会话，并在首次落盘前允许调用方追加初始快照行；任一步失败均不在磁盘残留文件。
+    pub fn createWorkWith(
+        &self,
+        child: Option<&Value>,
+        model: Option<&str>,
+        thinking: Option<&str>,
+        populate: impl FnOnce(&mut History) -> Result<()>,
     ) -> Result<History> {
         let file = format!("{}_{}.jsonl", now().replace([':', '.'], "-"), uid());
         let mut rows = Vec::new();
@@ -216,6 +239,31 @@ impl HistoryDirectory {
         if let Some(child) = child {
             if !childText("parentFile").is_some_and(validFile) {
                 return Err(KernelError("INVALID_PARENT_SESSION"));
+            }
+            if let Some(context) = child.get("context") {
+                match context.as_str() {
+                    Some("fresh") => {}
+                    Some("fork") => {
+                        let Some(forkedFrom) = child.get("forkedFrom").and_then(Value::as_object)
+                        else {
+                            return Err(KernelError("INVALID_CHILD"));
+                        };
+                        if !forkedFrom
+                            .get("file")
+                            .and_then(Value::as_str)
+                            .is_some_and(validFile)
+                        {
+                            return Err(KernelError("INVALID_CHILD"));
+                        }
+                        if forkedFrom
+                            .get("leafId")
+                            .is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+                        {
+                            return Err(KernelError("INVALID_CHILD"));
+                        }
+                    }
+                    _ => return Err(KernelError("INVALID_CHILD")),
+                }
             }
             rows.push(json!({"type":"session_info","name":childText("name").ok_or(KernelError("INVALID_SESSION_NAME"))?}));
             let mut info = child.clone();
@@ -232,7 +280,7 @@ impl HistoryDirectory {
         if let Some(level) = level {
             rows.push(json!({"type":"thinking_level_change","thinkingLevel":level}));
         }
-        self.create(&file, childText("parentFile"), &rows)
+        self.createWith(&file, childText("parentFile"), &rows, populate)
     }
 
     /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。

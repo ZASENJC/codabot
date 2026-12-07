@@ -144,6 +144,58 @@ pub fn parseConfigOptions(value: &Value) -> Vec<AcpConfigOption> {
         .collect()
 }
 
+/// 会话模式选项的 id（旧版 ACP `modes` 合成出的选项也用它）。
+pub const modeConfigId: &str = "mode";
+
+/// 是否「会话模式」配置项：`category = mode`，或没有分类时 id 为 `mode`。
+pub fn isModeOption(option: &AcpConfigOption) -> bool {
+    option.category.as_deref() == Some("mode") || (option.category.is_none() && option.id == modeConfigId)
+}
+
+/// 旧版 ACP 会话模式（`modes: { currentModeId, availableModes[] }`）转成一个模式配置项。
+pub fn parseLegacyModes(value: &Value) -> Option<AcpConfigOption> {
+    let currentValue = value.get("currentModeId").and_then(Value::as_str)?.to_owned();
+    let options: Vec<AcpConfigChoice> = value
+        .get("availableModes")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|mode| {
+            let id = mode.get("id").and_then(Value::as_str)?.to_owned();
+            Some(AcpConfigChoice {
+                name: mode.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned(),
+                description: mode.get("description").and_then(Value::as_str).map(str::to_owned),
+                value: id,
+            })
+        })
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
+    Some(AcpConfigOption {
+        id: modeConfigId.to_owned(),
+        name: "Mode".to_owned(),
+        category: Some("mode".to_owned()),
+        currentValue,
+        options,
+    })
+}
+
+/// `session/new`、`session/load` 应答里的配置项。规范建议两者并存时以 `configOptions` 为准；只给了旧版 `modes`
+/// 时把它合成为模式配置项，第二个返回值标记这种情形（切换要走 `session/set_mode`）。
+pub fn parseSessionOptions(result: &Value) -> (Vec<AcpConfigOption>, bool) {
+    let mut options = result.get("configOptions").map(parseConfigOptions).unwrap_or_default();
+    if options.iter().any(isModeOption) {
+        return (options, false);
+    }
+    match result.get("modes").and_then(parseLegacyModes) {
+        Some(mode) => {
+            options.push(mode);
+            (options, true)
+        }
+        None => (options, false),
+    }
+}
+
 pub fn parseTierInfo(result: &Value) -> Option<AcpTierInfo> {
     let tier = result
         .get("_meta")

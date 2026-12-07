@@ -11,6 +11,7 @@ mod media;
 mod redact;
 mod syncGate;
 
+pub use guard::Fingerprints as LocalFingerprints;
 pub use intent::boundIntentText;
 pub use syncGate::{GateTicket, SyncGate};
 pub use media::{action as modelChoiceAction, requested as requestedModelId, withModelId};
@@ -177,6 +178,23 @@ struct State {
     notes: HashMap<String, String>,
 }
 
+/// 新建回合时的安全护栏初始状态（污点标记与本机内容指纹），
+/// 供分叉子回合继承父回合状态、持久化会话目标（sessionGoal）等场景统一复用。
+#[derive(Clone, Default)]
+pub struct InitialTurnGuard {
+    pub tainted: bool,
+    pub localFingerprints: Option<LocalFingerprints>,
+}
+
+impl InitialTurnGuard {
+    pub fn fromTainted(tainted: bool) -> Self {
+        Self {
+            tainted,
+            localFingerprints: None,
+        }
+    }
+}
+
 pub struct ApprovalOptions {
     pub target: RunTarget,
     pub host: Arc<dyn ApprovalHost>,
@@ -185,6 +203,8 @@ pub struct ApprovalOptions {
     /// 已认证主人的本轮原话。仅主人 Coda 的 profile 启用意图复核。
     pub ownerWords: Vec<String>,
     pub profile: Profile,
+    /// 回合初始安全护栏状态（污点标记与本机内容指纹；默认无污点、空指纹）。
+    pub initialGuard: InitialTurnGuard,
 }
 
 /// 每次回复（一个 run）创建一份：同意集合、模型选择与许可都只在本轮有效。
@@ -313,6 +333,8 @@ impl TurnApproval {
             end: CancellationToken::new(),
             state: Arc::new(Mutex::new(State {
                 words,
+                tainted: options.initialGuard.tainted,
+                local: options.initialGuard.localFingerprints.unwrap_or_default(),
                 ..State::default()
             })),
         }
@@ -801,6 +823,18 @@ impl ApprovedCall {
     }
     pub fn turnGuard(&self) -> TurnGuard {
         TurnGuard { state: self.state.clone() }
+    }
+    /// 导出当前回合的安全护栏快照（污点状态与本机内容指纹的独立副本），供派生回合注入初值。
+    pub fn guardSnapshot(&self) -> InitialTurnGuard {
+        let state = self.state.lock();
+        InitialTurnGuard {
+            tainted: state.tainted,
+            localFingerprints: (!state.local.isEmpty()).then(|| state.local.clone()),
+        }
+    }
+    /// 当前回合是否具备非受限的主人上下文权限（排除受限配对设备、非主人发送者与纯聊天模式）。
+    pub fn hasOwnerAccess(&self) -> bool {
+        self.ownerAccess
     }
     pub fn toolCallId(&self) -> &str {
         &self.toolCallId

@@ -229,9 +229,10 @@ pub(crate) async fn restoreTrash(hub: &RemoteHub, rt: &Arc<Runtime>, batchId: &s
         return Ok(n);
     }
     let b = rt.binding();
-    let n = restoreRemoteBatch(hub, &b.hostId, &b.remotePath, &rt.id, batchId).await?;
+    // 部分恢复失败时已有文件落回原位，同样要对账。
+    let restored = restoreRemoteBatch(hub, &b.hostId, &b.remotePath, &rt.id, batchId).await;
     rt.requestFull();
-    Ok(n)
+    restored
 }
 
 fn restoreLocal(rt: &Arc<Runtime>, dir: &Path, meta: &super::trash::TrashMeta) -> Result<u32, RemoteError> {

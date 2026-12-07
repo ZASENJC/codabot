@@ -20,7 +20,7 @@ Coda for Science 的原生 Rust 科研核心 crate，负责论文独立工作区
 
 - **宿主注入 Trait**：`ScienceEmbedder`（向量嵌入）、`ScienceVisionClient`（多模态分页 OCR）、`ScienceChatClient`（流式文本/思考模型生成）、`ScienceWorkspaceOpener`（`openInScience` 界面导航回调）与 `DirectoryAuthorizer`（工作区路径授权回调）；明文凭据与模型鉴权一律留在宿主 `codaCore` / `codaRuntime`，本 crate 不持有任何密钥。
 - **锁与写边界**：工作区写入与受管目录清理（含 `removeWorkspaceDir`）统一经 `coda_core::lease::Leases::assertWrite` 与 `coda_core::storage::WriteQueue`（`ScopedFiles` / `WriteMode::Atomic`）执行，严格阻断 `..`、绝对路径越界与符号链接。
-- **子进程隔离**：PDF 栅格化与 Python/R 绘图统一在 `coda_core::supervisor::processGroup` 中运行，清空宿主敏感环境变量、排除工作区内解释器与 `PATH` 项、通过独立 `TempDir` 隔离缓存与临时目录并实施硬超时回收。
+- **子进程隔离**：PDF 栅格化与 Python/R 绘图统一经 `process` 模块在 `coda_core::supervisor::processGroup` 中运行，清空宿主敏感环境变量、排除工作区内解释器与 `PATH` 项、通过独立 `TempDir` 隔离缓存与临时目录并实施硬超时回收。
 
 ## 常用检查命令
 

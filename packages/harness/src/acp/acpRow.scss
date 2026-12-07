@@ -1,0 +1,177 @@
+// Antigravity 会话里思考、工具调用与执行时间线共用的一种行，与内置内核在 Harness 里的样子一致（messageList / toolMessage，
+// 设计规范 §11.11）：无底板，悬停才铺 fillSubtle；左侧 14px 图标位，名称与目标靠左，尾部是 tabular-nums 的增删行数、
+// 耗时与展开箭头；展开的内容挂在图标中线的 1.5px 竖轨上。
+@mixin row {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border: none;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+  text-align: left;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+    color: var(--uiTextPrimary);
+  }
+
+  .rowIcon {
+    flex-shrink: 0;
+    color: var(--uiTextTertiary);
+
+    &.error { color: var(--uiDangerIcon); }
+  }
+
+  // 工具名：不让目标把它挤没，也不让它独占一行。
+  .rowName {
+    flex-shrink: 0;
+    max-width: 40%;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // 时间线标题这类整句：可以收缩，但优先于目标显示。
+  .rowTitle {
+    flex-shrink: 0;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .rowTarget {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rowMeta {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace8);
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .rowState {
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    color: var(--uiTextTertiary);
+
+    &.error { color: var(--uiDangerText); }
+  }
+
+  .rowDuration {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rowDiff {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+
+    .added { color: var(--uiDiffAddText); }
+    .removed { color: var(--uiDiffDelText); }
+  }
+
+  .rowChevron {
+    flex-shrink: 0;
+    color: var(--uiTextTertiary);
+    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.open { transform: rotate(90deg); }
+  }
+
+  // 运行中：14px 图标位里的 §9.4 品牌色光点。
+  .rowPulse {
+    display: inline-grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+
+    &::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+      animation: acpRowPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+    }
+  }
+
+  .shimmer {
+    background: linear-gradient(
+      90deg,
+      var(--uiTextSecondary) 0%,
+      var(--uiTextSecondary) 36%,
+      var(--uiTextPrimary) 50%,
+      var(--uiTextSecondary) 64%,
+      var(--uiTextSecondary) 100%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: acpRowShimmer var(--uiDurationShimmer) linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rowPulse::before { animation: none; }
+
+    .shimmer {
+      animation: none;
+      background: none;
+      -webkit-text-fill-color: currentColor;
+    }
+  }
+}
+
+// 竖轨落在 14px 图标位的中线上：行内边距 8 + 图标半宽 7 - 线宽一半。
+@mixin rail {
+  margin-left: calc(var(--uiSpace8) + 7px - 0.75px);
+  border-left: 1.5px solid var(--uiBorderDefault);
+}
+
+@keyframes acpRowPulse {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
+}
+
+@keyframes acpRowShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}

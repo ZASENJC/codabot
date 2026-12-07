@@ -394,7 +394,13 @@ impl Execution {
             runId: Uuid::new_v4().to_string(),
         };
         let policy = Arc::new(BotPolicy::start()?);
-        let isChild = history.work()?.parentSession().is_some();
+        let workView = history.work()?;
+        let isChild = workView.parentSession().is_some();
+        let isForkChild = child.as_ref().is_some_and(|c| c.forked)
+            || (isChild
+                && workView
+                    .subAgentInfo()
+                    .is_some_and(|r| r["data"]["context"].as_str() == Some("fork")));
         self.childFile.store(isChild, Ordering::Release);
         let (resource, botFile) = if let Some(inherited) = self.inherited.get() {
             inherited.clone()
@@ -442,6 +448,14 @@ impl Execution {
             modelId.into(),
             thinking.map(str::to_owned),
         ));
+        let isWorkTopLevel = matches!(
+            resource.profile.entry(),
+            crate::profile::Entry::Work { child: false, .. }
+        ) && child.is_none()
+            && !isChild
+            && resource.profile.ownerContext();
+        let forkPreview = isWorkTopLevel && req.is_some_and(|r| r.input.subagentForkPreview);
+        let parentHistory = isWorkTopLevel.then(crate::history::HistoryReader::new);
         let mut base = Delegation::work(
             self.workspace.to_string_lossy().into_owned(),
             directory,
@@ -453,6 +467,12 @@ impl Execution {
         if self.host.pageControl.is_some() {
             base = base.withTeams(crate::registry::teams::listEnabledTeams(&self.host.data));
         }
+        if let Some(reader) = &parentHistory {
+            base = base.withHistory(reader.clone());
+        }
+        base = base
+            .withWorkTopLevel(isWorkTopLevel)
+            .withForkPreview(forkPreview);
         let delegated = if let Some(c) = &child {
             c.routing.clone().withHost(children)
         } else if isChild {
@@ -583,6 +603,10 @@ impl Execution {
                 host: Some(self.host.clone()),
                 source: ctx.source.clone(),
                 lease: ctx.lease.clone(),
+                initialGuard: child
+                    .as_ref()
+                    .map(|c| c.initialGuard.clone())
+                    .unwrap_or_default(),
             },
             &signals.cancelled,
         )
@@ -633,9 +657,13 @@ impl Execution {
             tx.clone(),
         );
         host.route = Some(delegated);
-        host.extraction = resource
-            .memory
-            .map(|m| (self.host.memory.clone(), m, model.clone()));
+        host.extraction = if isForkChild {
+            None
+        } else {
+            resource
+                .memory
+                .map(|m| (self.host.memory.clone(), m, model.clone()))
+        };
         let public = if !attachments.attachments.is_empty() || !attachments.mentions.is_empty() {
             Some(
                 json!({"content":text,"attachments":attachments.attachments,"mentions":attachments.mentions}),
@@ -680,7 +708,20 @@ impl Execution {
             emitter.clone(),
             signals.cancelled.clone(),
         )?;
+        struct UnbindHistory(Option<crate::history::HistoryReader>);
+        impl Drop for UnbindHistory {
+            fn drop(&mut self) {
+                if let Some(reader) = &self.0 {
+                    reader.unbind();
+                }
+            }
+        }
         let handles = driver.handles();
+        if let Some(reader) = &parentHistory {
+            let viewHistory = handles.history.clone();
+            reader.bind(Arc::new(move || viewHistory.view()));
+        }
+        let _unbindHistory = UnbindHistory(parentHistory);
         let _ = emitter.history.set(handles.history.clone());
         catalog.attach(handles.clone())?;
         *self.handles.lock() = Some(handles);

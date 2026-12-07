@@ -243,9 +243,12 @@ pub(crate) async fn hashPaths(hub: &RemoteHub, hostId: &str, root: &str, paths: 
         let raw = runSh(hub, hostId, &script, Some(nulList(chunk)), Duration::from_secs(300)).await?;
         for record in fields(&raw) {
             let Some(line) = text(record) else { continue };
-            if line.len() > 66 {
-                let rel = line[64..].trim_start_matches([' ', '*']).trim_start_matches("./").to_owned();
-                out.insert(rel, line[..64].to_owned());
+            // `sha256sum -z` 每条为「64 位十六进制 + 空格 + 空格或 * + 原样文件名」；只切掉这两个分隔字节，
+            // 文件名自身开头的空格或 * 要保留。
+            let bytes = line.as_bytes();
+            if bytes.len() > 66 && bytes[..64].iter().all(u8::is_ascii_hexdigit) && bytes[64] == b' ' && matches!(bytes[65], b' ' | b'*') {
+                let name = &line[66..];
+                out.insert(name.strip_prefix("./").unwrap_or(name).to_owned(), line[..64].to_owned());
             }
         }
     }

@@ -416,6 +416,7 @@ impl DesktopHost {
             question: None,
             ownerWords: vec![],
             profile: Profile::new(Platform::Desktop, ProfileEntry::Mcp, workbench, false),
+            initialGuard: Default::default(),
         });
         let call = ToolCall {
             toolCallId: Uuid::new_v4().to_string(),

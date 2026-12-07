@@ -1,6 +1,6 @@
 # Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计
 
-> 状态（2026-12-07）：**G0 立项设计（规划中 · 已按两轮评审修订，待拍板项已由维护者拍板）**。本分支按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则只含立项设计文档与索引条目，还没有源码实现、构建验证或实机验收；文中的源码位置第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f` 核实，实现时以当时源码为准。§10 记录两轮评审意见的处理方式与已拍板事项。
+> 状态（2026-12-07）：**G0 立项设计（规划中 · 已按两轮评审修订，待拍板项已由维护者拍板）**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`），实现未在 `dev` 实施，尚无构建验证或实机验收；文中的源码位置第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f` 核实，实现时以当时源码为准。§10 记录两轮评审意见的处理方式与已拍板事项。
 > 权威边界：全仓红线与命名规范服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 契约、写队列与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；Coda Bot 对话回合、权限审查与例行任务服从 [`docs/botMode.md`](./botMode.md)；上下文压缩与记忆服从 [`docs/memoryAndContext.md`](./memoryAndContext.md) 与 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)；前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。本文是**持久化会话目标（`sessionGoal`）状态、自动续跑循环、触发与来源门控、C3 存储与控制面**的唯一立项设计文档。
 
 ---

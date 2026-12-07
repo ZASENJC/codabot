@@ -116,7 +116,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 `setup` 下载固定版本 Gradle 9.6.0 并校验 SHA256 后缓存到 `build/mobile/gradle`，执行 `cargo fetch --locked` 并通过 AGP `:app:prepareDependencies` 准备 Android 构建与 Kotlin/rustls 依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK、NDK 或缓存时先重新执行 `setup` 并安装对应 NDK。
 
-`build` 先构建音频 WASM 与统一前端页面（`build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 先构建统一前端页面（`build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
@@ -157,13 +157,9 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 版本默认沿用 根 `appVersion.ts` 解析的版本，可通过 `appVersion` 指定 `X.Y.Z`（或 `X.Y.Z-(dev|alpha|beta|rc).N`）。
 
-## GitHub Actions
+## 发布
 
-在 Actions 中选择 **Debug build → Run workflow**，将 `target` 设为 `androidArm64` 可单独构建 ARM64 APK，选择 `all` 会同时构建桌面与 Android。版本留空时使用所选标签或项目配置。Android 默认生成 debug 包（使用默认调试签名，无需配置签名 Secrets），可在本次运行的 Artifacts 或 Summary 中下载。开启 `androidRelease` 会启用 R8 和资源裁剪、关闭 `debuggable`、去掉文件名中的 `-debug` 后缀，并使用仓库 Secrets 中的私有发布签名（`CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`）；发布和分发必须使用此模式。
-
-现有 **Release Coda Bot** 工作流在推送 `vX.Y.Z` 标签或手动发布时，会并行构建桌面与 Android（自动开启 `androidRelease: true` 并向 Android 构建步骤注入上述 4 个签名 Secrets），全部成功后将 `coda-X.Y.Z-android-arm64.apk` 附加到同一个 GitHub Release。`publishRelease.ts` 在含 Android 时把发布说明（去掉 HTML 注释标记）另存为 `coda-X.Y.Z-android-arm64.md`，先于 APK 上传到 R2（只进 R2，不进 Release 附件），供应用内更新弹窗读取；APK 没有更新清单，官网按 R2 中的 APK 文件名判断最新版本。
-
-CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；依赖安装后，mobile `setup` 负责准备所需 SDK 与构建依赖，再执行离线 `build`。`androidRelease` 开启时要求所选 `ref` 与触发工作流的提交一致，缺少任一 Android 签名 Secret 会直接报错中止。
+Android 发布包由维护者自部署发布链路构建：`selfBuild.ts` 选中 `androidArm64` 时以 `androidRelease=1` 与私有发布签名构建，产物 `coda-X.Y.Z-android-arm64.apk` 附加到 GitHub Release。`publishRelease.ts` 在含 Android 时把发布说明（去掉 HTML 注释标记）另存为 `coda-X.Y.Z-android-arm64.md`，先于 APK 上传到 R2（只进 R2，不进 Release 附件），供应用内更新弹窗读取；APK 没有更新清单，官网按 R2 中的 APK 文件名判断最新版本。仓库不提供 GitHub Actions 构建，发布流程见 [`docs/development.md`](../../../docs/development.md)「发布、更新与插件同步」。
 
 本地需要复现发布构建时，配置上述 `CODA_ANDROID_*` 环境变量并设置 `androidRelease=1`，然后执行同一个 mobile `build` 命令。
 
@@ -200,4 +196,4 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 - 文件、终端、构建、插件和 FFmpeg 等执行全部交给已连接电脑；不在手机上提供这些工具。
 - 有后台工作时由前台服务保活；部分厂商系统仍会清理后台，需要用户关闭电池优化或允许自启动。
 - MuMu 等模拟器的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView 预检提示、离线启动、相机、文件导入导出、内存、媒体编解码及前台服务后台行为仍需单独确认。
-- 支持 Windows、macOS 本地构建和 GitHub Actions APK 构建与签名，不包含应用商店上架流程。
+- 支持 Windows、macOS 本地构建与签名，正式包经维护者自部署发布链路产出，不包含应用商店上架流程。
