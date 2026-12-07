@@ -621,7 +621,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ openDoc: [docId: string] }>();
 
-const { ai, confirmDialog, effectiveCloudSite, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
+const { ai, confirmDialog, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
 
 const surveys = ref<WorkspaceSurvey[]>([]);
 const selectedSurveyId = ref("");
@@ -1107,6 +1107,7 @@ async function generateAiReport() {
       "```",
     ].join("\n");
 
+    // 协作空间没有本地工程：不带工程目标，按不在工程内的纯文本生成调用（只给主人页面）。
     const result = await ai.run(
       {
         model: {
@@ -1116,7 +1117,6 @@ async function generateAiReport() {
           protocol: "openai-completions",
           streaming: model.streaming,
         },
-        target: { directory: "", projectId: props.workspaceId, siteId: effectiveCloudSite() },
         systemPrompt: "你是资深用户研究与数据分析师，只依据提供的匿名统计样本生成客观、可落地的中文调研洞察报告。",
         prompt,
         onEvent(event) {

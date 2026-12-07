@@ -2,6 +2,8 @@
 //!
 //! 对照 `apps/desktop/server/src/routes/ai/generate.ts` 与 `utils/desktop/ai.ts`：
 //! - 校验 `projectId`、`requestId`、`modelId`、`context`（≤8 MiB）、`directory`、`references`（≤32）；
+//!   `projectId` 与 `directory` 成对省略时为不在工程内的纯文本生成（仅主人页面、不带参考文件），
+//!   按未绑定账号的新建桌面工程授权；
 //! - 配对设备禁止借 `references` 读取 Coda 内部文件或头像目录；
 //! - 工作区路径替换为 `{workspace}`，剥离存量 assistant 文本中的泄露思考链；
 //! - 输出 SSE `text` / `reasoning` / `done` / `error`，客户端断开即取消上游流；
@@ -472,8 +474,10 @@ impl StreamThoughtFilter {
 }
 
 struct GenerateInputs {
-    directory: PathBuf,
-    projectId: String,
+    /// 工程目录与请求声明的 `projectId`；`None` 为不在工程内的纯文本生成（如协作空间调研洞察报告）。
+    project: Option<(PathBuf, String)>,
+    /// 无工程时的占位工程标识：取本次 `requestId`，只用于满足绑定非空，不参与授权。
+    detachedId: String,
     modelId: String,
     localOwner: bool,
 }
@@ -492,24 +496,36 @@ impl ModelInputs for GenerateInputs {
                     Ok(id.to_owned())
                 })
                 .transpose()?;
-            let proj = readProjectManifestAllowOffline(&self.directory).map_err(|e| {
-                TurnError::new(
-                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
-                    e.message,
-                )
-            })?;
-            if proj.projectId != self.projectId {
-                return Err(ModelError::Conflict.into());
-            }
+            // 不在工程内时按新建桌面工程处理：不绑定租户与账号，跟随当前登录账号。
+            let project = match &self.project {
+                None => ProjectBinding {
+                    projectId: self.detachedId.clone(),
+                    cloud: false,
+                    siteId: None,
+                    userId: None,
+                },
+                Some((directory, projectId)) => {
+                    let proj = readProjectManifestAllowOffline(directory).map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                            e.message,
+                        )
+                    })?;
+                    if proj.projectId != *projectId {
+                        return Err(ModelError::Conflict.into());
+                    }
+                    ProjectBinding {
+                        projectId: proj.projectId,
+                        cloud: proj.origin == "cloud",
+                        siteId: proj.boundSiteId,
+                        userId: proj.userId,
+                    }
+                }
+            };
             Ok(ModelSelection {
                 modelId,
                 customProviderId: provider,
-                project: ProjectBinding {
-                    projectId: proj.projectId,
-                    cloud: proj.origin == "cloud",
-                    siteId: proj.boundSiteId,
-                    userId: proj.userId,
-                },
+                project,
                 device: if self.localOwner {
                     DeviceAccess::LocalOwner
                 } else {
@@ -845,12 +861,19 @@ pub(super) async fn handle(
             "references",
         ],
     )?;
-    let projectId = input
-        .get("projectId")
-        .and_then(Value::as_str)
-        .filter(|s| isValidUuid(s))
-        .ok_or_else(|| invalidField("projectId"))?
-        .to_owned();
+    // `projectId` 与 `directory` 成对出现；两者都省略时为不在工程内的纯文本生成
+    // （协作空间等没有本地工程的页面），只给主人页面，且不能带参考文件。
+    let project = if input.contains_key("projectId") || input.contains_key("directory") {
+        let projectId = input
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|s| isValidUuid(s))
+            .ok_or_else(|| invalidField("projectId"))?
+            .to_owned();
+        Some((text(input, "directory", 1, 4096)?, projectId))
+    } else {
+        None
+    };
     let requestId = input
         .get("requestId")
         .and_then(Value::as_str)
@@ -858,7 +881,6 @@ pub(super) async fn handle(
         .ok_or_else(|| invalidField("requestId"))?
         .to_owned();
     let modelId = text(input, "modelId", 1, 256)?.to_owned();
-    let directoryRaw = text(input, "directory", 1, 4096)?;
     let contextVal = input
         .get("context")
         .ok_or_else(|| invalidField("context"))?;
@@ -880,8 +902,26 @@ pub(super) async fn handle(
         .map_err(|_| super::super::unavailable())??;
     }
 
-    let directory = resolveWorkspace(&control.data, &control.bots, caller, directoryRaw)?;
-    let resolvedRefs = readReferences(&directory, &refsRaw).await?;
+    let (project, resolvedRefs) = match project {
+        Some((directoryRaw, projectId)) => {
+            let directory = resolveWorkspace(&control.data, &control.bots, caller, directoryRaw)?;
+            let resolvedRefs = readReferences(&directory, &refsRaw).await?;
+            (Some((directory, projectId)), resolvedRefs)
+        }
+        None => {
+            if !caller.localOwner {
+                return Err(TurnError::forbidden("请在工程内使用模型生成").into());
+            }
+            if !refsRaw.is_empty() {
+                return Err(TurnError::bad("参考文件须在工程内使用").into());
+            }
+            (None, Vec::new())
+        }
+    };
+    let workspace = project
+        .as_ref()
+        .map(|(directory, _)| directory.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let (systemPrompt, messages, tools, hasToolHistory) =
         parseContextAndTools(contextVal, resolvedRefs)?;
 
@@ -895,14 +935,14 @@ pub(super) async fn handle(
     }
 
     let inputs = Arc::new(GenerateInputs {
-        directory: directory.clone(),
-        projectId,
+        project,
+        detachedId: requestId.clone(),
         modelId: modelId.clone(),
         localOwner: isLocalOwner,
     });
     let cancel = CancellationToken::new();
     let bound = authority
-        .open(inputs, &directory.to_string_lossy(), &cancel)
+        .open(inputs, &workspace, &cancel)
         .await
         .map_err(mapOpenError)?;
     let desc = bound.description().clone();
@@ -1102,4 +1142,34 @@ pub(super) async fn handle(
     );
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
     Ok(Out::Raw(resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn detachedGenerationBindsLikeNewDesktopProject() {
+        let requestId = "6f1c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f".to_owned();
+        let inputs = GenerateInputs {
+            project: None,
+            detachedId: requestId.clone(),
+            modelId: "custom:openai:gpt-test".to_owned(),
+            localOwner: true,
+        };
+        let pick = inputs.current().await.expect("无工程时也能给出模型选择");
+        assert!(
+            pick.project
+                == ProjectBinding {
+                    projectId: requestId,
+                    cloud: false,
+                    siteId: None,
+                    userId: None,
+                }
+        );
+        assert_eq!(pick.customProviderId.as_deref(), Some("openai"));
+        assert!(pick.device == DeviceAccess::LocalOwner);
+        // 两次读取必须一致，否则 ModelAuthority 会按授权变化拒绝。
+        assert!(inputs.current().await.unwrap() == pick);
+    }
 }

@@ -22,8 +22,8 @@ async function requestModel(input: NodeAiRunInput, context: AiHttpContext, signa
   signal.throwIfAborted();
   const response = await fetch("/api/ai/generate", {
     method: "POST", headers: { "Content-Type": "application/json", "x-coda-desktop": "1", "x-coda-workspace": "1" },
-    body: JSON.stringify({ modelId: input.model.modelId, projectId: input.target.projectId, requestId: crypto.randomUUID(),
-      context, directory: input.target.directory, references: input.references }), signal,
+    body: JSON.stringify({ modelId: input.model.modelId, requestId: crypto.randomUUID(), context, references: input.references,
+      ...(input.target ? { projectId: input.target.projectId, directory: input.target.directory } : {}) }), signal,
   });
   if (!response.ok) {
     const result = await response.json().catch(() => null);
