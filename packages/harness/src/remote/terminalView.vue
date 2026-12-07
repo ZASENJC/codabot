@@ -75,6 +75,7 @@ import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
 import { installReplyGuards } from "./terminalGuards";
+import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
 import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
 import { dirsOf } from "./terminalTree";
@@ -119,6 +120,7 @@ let tipTimer: ReturnType<typeof setTimeout> | undefined;
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
 let terminalLinks: { dispose(): void } | undefined;
+let imeText: ReturnType<typeof installImeText> | undefined;
 let detach: (() => void) | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -464,7 +466,12 @@ function createTerminal(element: HTMLElement) {
 }
 
 function bindInput(created: Terminal) {
-  created.attachCustomKeyEventHandler(event => !handleCopyKey(event));
+  imeText = installImeText(created);
+  created.attachCustomKeyEventHandler(event => {
+    // 输入法补丁要看到每一个按键事件（含复制键），先调用再判断复制。
+    const pass = imeText?.onKey(event) ?? true;
+    return handleCopyKey(event) ? false : pass;
+  });
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
@@ -532,6 +539,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   themeObserver?.disconnect();
   terminalLinks?.dispose();
+  imeText?.dispose();
   term?.dispose();
 });
 
