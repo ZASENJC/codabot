@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-07（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间、Coda for Science、分层记忆 M1–M3、Harness 远程 VPS 侧边栏与远程工具包、外部 ACP 内核 `agy`、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.1.8`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.9`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android `aarch64-linux-android` 链接、Gradle APK 组装与 ARM64 真机运行尚待具备 NDK 的环境验证。产品线进度见第 11 节 |
 
 ## 1. 全景
