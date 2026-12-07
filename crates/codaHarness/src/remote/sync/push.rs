@@ -239,21 +239,25 @@ async fn uploadPack(env: &PushEnv<'_>, stage: &str, files: Vec<PushItem>) -> Res
     Ok(())
 }
 
+/// 提交脚本跑完全部步骤时最后打印的标记；`runSh` 不看退出码，缺这个标记即视为有文件没能就位。
+const commitOk: &str = "codaSyncCommitOk";
+
 /// 提交脚本：旧版本先入远端回收目录，再把暂存文件改名就位；删除同样先入回收目录。
+/// 每步都写成独立命令：`set -e` 不会因 `a && b` 里前一条失败而退出，写成 `&&` 会把失败的落地报成成功。
 async fn commit(env: &PushEnv<'_>, batch: &str, stage: &str, files: &[PushItem], links: &[PushItem], deletes: &[String]) -> Result<(), RemoteError> {
     let trash = trashExpr(env.bindingId, batch);
     let mut lines: Vec<String> = Vec::new();
     for f in files.iter().filter(|f| f.entry.kind == EntryKind::File) {
         let rel = shellQuote(&f.rel);
         lines.push(format!(
-            "keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; mv -f \"$S\"/{rel} \"$R\"/{rel} && chmod {} \"$R\"/{rel}",
+            "keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; mv -f \"$S\"/{rel} \"$R\"/{rel}; chmod {} \"$R\"/{rel}",
             if f.exec { "755" } else { "644" }
         ));
     }
     for f in links {
         let rel = shellQuote(&f.rel);
         let target = shellQuote(f.entry.linkTarget.as_deref().unwrap_or(""));
-        lines.push(format!("keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; ln -s {target} \"$R\"/{rel}.codaSync-tmp && mv -fT \"$R\"/{rel}.codaSync-tmp \"$R\"/{rel}"));
+        lines.push(format!("keep {rel}; mkdir -p \"$(dirname \"$R\"/{rel})\"; rm -f \"$R\"/{rel}.codaSync-tmp; ln -s {target} \"$R\"/{rel}.codaSync-tmp; mv -fT \"$R\"/{rel}.codaSync-tmp \"$R\"/{rel}"));
     }
     for rel in deletes {
         let q = shellQuote(rel);
@@ -265,8 +269,11 @@ async fn commit(env: &PushEnv<'_>, batch: &str, stage: &str, files: &[PushItem],
         reason = shellQuote(reasonText(env.reason))
     );
     for chunk in lines.chunks(commitChunk) {
-        let script = format!("{header}set -e\n{}\nexit 0\n", chunk.join("\n"));
-        runSh(env.hub, env.hostId, &script, None, Duration::from_secs(180)).await?;
+        let script = format!("{header}set -e\n{}\nprintf '%s' {commitOk}\nexit 0\n", chunk.join("\n"));
+        let out = runSh(env.hub, env.hostId, &script, None, Duration::from_secs(180)).await?;
+        if !out.ends_with(commitOk.as_bytes()) {
+            return Err(RemoteError::new(502, Some("UPLOAD_FAILED"), "推回落地失败：远端有文件未能就位"));
+        }
     }
     Ok(())
 }
@@ -276,7 +283,7 @@ pub(crate) type RemoteTrashBatch = (String, i64, String, u32, u64, Vec<String>);
 
 pub(crate) async fn listRemoteTrash(hub: &RemoteHub, hostId: &str, bindingId: &str) -> Result<Vec<RemoteTrashBatch>, RemoteError> {
     let script = format!(
-        "T=\"{cacheRootExpr}/trash/{bindingId}\"\n[ -d \"$T\" ] || exit 0\ncd \"$T\" || exit 0\nfind . -mindepth 3 -type f -not -name .reason -printf '%P\\0%s\\0%T@\\0' 2>/dev/null\nfor r in */*/.reason; do [ -f \"$r\" ] && printf 'R\\0%s\\0%s\\0' \"$r\" \"$(cat \"$r\")\"; done\nexit 0\n"
+        "T=\"{cacheRootExpr}/trash/{bindingId}\"\n[ -d \"$T\" ] || exit 0\ncd \"$T\" || exit 0\nfind . -mindepth 3 \\( -type f -o -type l \\) -not -name .reason -printf '%P\\0%s\\0%T@\\0' 2>/dev/null\nfor r in */*/.reason; do [ -f \"$r\" ] && printf 'R\\0%s\\0%s\\0' \"$r\" \"$(cat \"$r\")\"; done\nexit 0\n"
     );
     let out = runSh(hub, hostId, &script, None, Duration::from_secs(60)).await?;
     Ok(parseRemoteTrash(&out))
@@ -314,10 +321,19 @@ pub(crate) async fn restoreRemoteBatch(hub: &RemoteHub, hostId: &str, root: &str
     if !batchId.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(RemoteError::bad("批次号无效"));
     }
+    // 回收目录里既有文件也有符号链接（`keep` 两种都收），两种都恢复。目标或源是符号链接时先删目标，
+    // 避免 `cp` 顺着目标处的链接写到同步根之外。任何一项没恢复成功就保留整个批次并报错（回收批次可能是唯一的副本），
+    // 已恢复的项重试时会被同样覆盖，不受影响。
     let script = format!(
-        "R={root}\nn=0\nfor d in \"{cacheRootExpr}/trash/{bindingId}\"/*/{batchId}; do\n  [ -d \"$d\" ] || continue\n  cd \"$d\" || continue\n  find . -type f -not -name .reason -print0 | xargs -0 -r sh -c 'for f; do mkdir -p \"$(dirname \"$0/$f\")\"; cp -a \"$f\" \"$0/$f\"; done' \"$R\"\n  n=$((n + $(find . -type f -not -name .reason | wc -l)))\n  cd /; rm -rf \"$d\"\ndone\necho $n\nexit 0\n",
+        "R={root}\nn=0\nfailed=0\nfor d in \"{cacheRootExpr}/trash/{bindingId}\"/*/{batchId}; do\n  [ -d \"$d\" ] || continue\n  cd \"$d\" || {{ failed=1; continue; }}\n  if find . \\( -type f -o -type l \\) -not -name .reason -print0 | xargs -0 -r sh -c 'for f; do mkdir -p \"$(dirname \"$0/$f\")\" || exit 1; if [ -L \"$f\" ] || [ -L \"$0/$f\" ]; then rm -f -- \"$0/$f\" || exit 1; fi; cp -a \"$f\" \"$0/$f\" || exit 1; done' \"$R\"; then\n    n=$((n + $(find . \\( -type f -o -type l \\) -not -name .reason | wc -l)))\n    cd /; rm -rf \"$d\"\n  else\n    failed=1; cd /\n  fi\ndone\necho \"$n $failed\"\nexit 0\n",
         root = shellQuote(root)
     );
     let out = runSh(hub, hostId, &script, None, Duration::from_secs(300)).await?;
-    Ok(String::from_utf8_lossy(&out).trim().parse().unwrap_or(0))
+    let text = String::from_utf8_lossy(&out);
+    let mut fields = text.split_whitespace();
+    let restored = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    if fields.next() != Some("0") {
+        return Err(RemoteError::new(502, None, "部分文件没能恢复到原位，回收批次已保留，可排除原因后重试"));
+    }
+    Ok(restored)
 }
