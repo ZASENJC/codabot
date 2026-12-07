@@ -313,13 +313,13 @@ pub(super) fn jsonSpec(
 }
 
 pub(super) fn hostIdSchema() -> Value {
-    json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Host ID from vpsListSessions." })
+    json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Host ID." })
 }
 
 pub(super) fn bindingSelectorSchema() -> (Value, Value) {
     (
-        json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Binding ID from vpsListSessions." }),
-        json!({ "type": "string", "minLength": 1, "maxLength": 4096, "description": "A local folder inside a binding (absolute path)." }),
+        json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Binding ID." }),
+        json!({ "type": "string", "minLength": 1, "maxLength": 4096, "description": "Local path in binding." }),
     )
 }
 
