@@ -1,6 +1,6 @@
 # coda-core
 
-桌面与移动端共用的底层 Rust 核心权威库，按 Cargo feature 组织 15 个公开模块：`path`（跨平台路径规范化、Windows UNC / WSL 9P 前缀剥离与软链接安全回退解析）、`storage`（数据目录 `DataRoots::resolve`、`ScopedFiles`、`WriteQueue`）、`lease`（跨进程工程占用 `Leases`）、`credentials`（OS 钥匙串分片 `Vault`）、`origin`（来源与回环边界校验）、`desktopAccount`（桌面账号 OIDC 凭据与 `RelayAgent` 出站接力，含 `notifyResumeOrNetworkChange` 睡眠唤醒／网络变化即时触发 `loopWake`、3 秒快速探活与零退避重连，Windows 挂接原生电源与网卡变更通知，macOS／Linux 辅以挂钟跳变与网卡快照对比，不绕过 401/403 认证阻断）、`offlineProviders` / `modelProxy`（离线自定义供应商钥匙串与回环模型代理）、`lanTls`（局域网自签 HTTPS 与钉扎 TLS）、`model`（模型路由与上下文）、`oidc`（移动端 OIDC PKCE）、`gateway`（常驻回环入口 `Gateway`）、`supervisor`（`GatewayHost` 与跨平台进程组 `processGroup`）、`systemOcr`（系统 OCR 原语）与 `update`（含 `download`、`updateLayout` 子模块，Ed25519 更新验签与布局校验）。另有 `harnessSsh` feature（由 `coda-runtime` 的 `harness` feature 打开），在 `credentials` 上提供 Harness 远程主机 SSH 凭据的分片钥匙串存储（`Vault::harnessSsh`）。
+桌面与移动端共用的底层 Rust 核心权威库，按 Cargo feature 组织 15 个公开模块：`path`（跨平台路径规范化、Windows UNC / WSL 9P 前缀剥离与软链接安全回退解析）、`storage`（数据目录 `DataRoots::resolve`、`ScopedFiles`、`WriteQueue`）、`lease`（跨进程工程占用 `Leases`）、`credentials`（OS 钥匙串分片 `Vault`）、`origin`（来源与回环边界校验）、`desktopAccount`（桌面账号 OIDC 凭据与 `RelayAgent` 出站接力，含 `notifyResumeOrNetworkChange` 睡眠唤醒／网络变化即时触发 `loopWake`、3 秒快速探活与零退避重连，Windows 挂接原生电源与网卡变更通知，macOS／Linux 辅以挂钟跳变与网卡快照对比，不绕过 401/403 认证阻断）、`offlineProviders` / `modelProxy`（离线自定义供应商钥匙串与回环模型代理）、`lanTls`（局域网自签 HTTPS 与钉扎 TLS）、`model`（模型路由与上下文）、`oidc`（移动端 OIDC PKCE）、`gateway`（常驻回环入口 `Gateway`）、`supervisor`（`GatewayHost` 与跨平台进程组 `processGroup`）、`systemOcr`（系统 OCR 原语）与 `update`（含 `download`、`updateLayout` 子模块，Ed25519 更新验签与布局校验）。另有 `harnessSsh` feature（由 `coda-runtime` 的 `harness` feature 打开），在 `credentials` 上提供 Harness 远程主机 SSH 凭据的分片钥匙串存储（`Vault::harnessSsh`）；以及 `remoteDesktop` feature（由 `coda-runtime` 的 `remoteDesktop` feature 打开，仅在非移动目标 `not(any(target_os = "android", target_os = "ios"))` 编译），在 `credentials` 上提供宿主机持久 DTLS 证书私钥的分片钥匙串作用域（`Vault::remoteDesktopDtls` 与 `bindRemoteDesktopDtlsKey` / `loadRemoteDesktopDtlsKey` / `removeRemoteDesktopDtlsKey`）和 365 天自签 ECDSA P-256 证书生成原语（`generateRemoteDesktopDtlsCert` / `GeneratedDtlsCert`，含 `certDer`、`Zeroizing` 私钥 `keyDer`、`fingerprint` 与 `notAfterMs`）。
 
 `update` 沿用桌面与模块共用的单一 Ed25519 信任根验签协议，通过 `AppTarget` 按产品（`bot`、`work`、`harness`、`science`）绑定 `identifier`、顶层程序目录（`topDir`、`inspectArchiveForApp`、`inspectArchiveAnyApp`）与更新前缀（`bot` 沿用 `local.coda.desktop` 与 `{channel}-{platform}-{arch}-tauri-`，独立 App 使用 `local.coda.<product>` 与 `{channel}-{product}-{platform}-{arch}-tauri-`；提供 `verifyReleaseForApp` 与 `Feed::checkForApp`），并以 `ModuleSpec` / `verifyModule` 提供通用前端模块签名包验签（`kind` 仅限 `"workbench" | "harness" | "science"`，具体模块的 `expectedHostVersion` 由各业务 crate 的 `ModuleSpec` 单一声明）。`systemOcr` 提供跨产品共用的系统级 OCR 语言规范化、辅助程序路径解析与受监管探测原语（`SystemOcrStatus`、`normalizeOcrLanguage`、`resolveSystemOcrBinary`、`probeSystemOcr`）。可选 feature `gateway` 提供本机 HTTP 入口；不启用时更新器不需要 axum 或 Tokio。
 
@@ -10,13 +10,13 @@
 
 桌面只运行单个 Rust 宿主，不启动 Bun sidecar。
 
-1. 外壳 `apps/desktop/shell/src/native.rs` 经 `supervisor::runtime::GatewayHost::ensureStartedWith(handle, |g| g.withNativeRoutes(..).withStaticPage(..))` 以 `Gateway::bindDetached()` 常驻一个入口，作为 WebView 唯一公开入口，页面始终指向这个 `http://127.0.0.1:<公开端口>`。原生路由（`coda_runtime` 的 `ControlRoutes`）与静态页（包内 `web/`）只在开始服务前注入一次；入口已在服务时再调用会报错，不沿用旧路由。
+1. 外壳 `apps/desktop/shell/src/native.rs` 经 `supervisor::runtime::GatewayHost::ensureStartedWithPreferredPort(handle, preferredPort, |g| g.withNativeRoutes(..).withStaticPage(..))`（`ensureStartedWith` 委托 `preferredPort = 0`）调用 `Gateway::bindDetachedPreferred(preferredPort)`（`preferredPort != 0` 时先尝试绑定首选回环端口，冲突或不可绑定时无缝回退随机端口 `0`；`bindDetached()` 委托 `preferredPort = 0`）常驻一个入口，作为 WebView 唯一公开入口，页面始终指向这个 `http://127.0.0.1:<公开端口>`。原生路由（`coda_runtime` 的 `ControlRoutes`）与静态页（包内 `web/`）只在开始服务前注入一次；入口已在服务时再调用会报错，不沿用旧路由。
 2. 每个请求按宿主注入的 `ExecutionDevice`（`withNativeRoutes` 的设备选择函数，由连接管理器提供）决定在本机执行还是转给所连电脑；公开请求头不能改变执行设备或声明接力身份。
 3. 安装版没有上游：原生路由与静态页之外的请求回 503。开发构建（`debug_assertions`）设置 `CODA_DEV_VITE_PORT` 时以 `GatewayHost::attachUpstream(vitePort)` 把原生路由以外的请求转给 Vite。宿主退出或更新交接由外壳 `apps/desktop/shell/src/child.rs` 依次排空并 `Leases::releaseAll()`。
 
 入口只有一个固定的数字回环目标，不使用系统代理、不跟随重定向、不合成身份凭据。它核对 socket、Host 及非空 Origin；外来 Referer 保留为不可能同源的 `about:invalid`，不会因头被删除而放行。此入口不接受 CONNECT 或 Upgrade，桌面的对外接力 WebSocket 由 Rust `RelayAgent` 持有，收到的请求交本机原生路由处理。
 
-Bun sidecar 时期的代理与控制通道接口（`Gateway::bind` / `bindWithAuth`、`x-coda-internal-auth` 等）已全部删除，不得恢复：`Gateway` 只能经 `bindDetached()` 创建，`supervisor` 只保留 `GatewayHost` 与 `processGroup`。
+Bun sidecar 时期的代理与控制通道接口（`Gateway::bind` / `bindWithAuth`、`x-coda-internal-auth` 等）已全部删除，不得恢复：`Gateway` 只能经 `bindDetached()` / `bindDetachedPreferred(...)` 创建，`supervisor` 只保留 `GatewayHost` 与 `processGroup`。
 
 桌面开发统一走仓库根的 `bun run dev`。
 

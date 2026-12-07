@@ -14,6 +14,7 @@ lanTls = ["credentials", "dep:axum", "dep:bytes", "dep:http-body-util", "dep:hyp
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]
 offlineProviders = ["credentials", "model", "dep:axum", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "dep:uuid"]
 oidc = ["credentials", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util"]
+remoteDesktop = ["credentials", "dep:rcgen", "dep:time"]
 storage = ["dep:cap-std", "dep:cap-fs-ext", "dep:parking_lot", "dep:rustix", "dep:uuid", "dep:winx"]
 supervisor = ["gateway", "dep:tokio"]
 

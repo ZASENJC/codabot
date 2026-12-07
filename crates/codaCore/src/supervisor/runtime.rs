@@ -30,11 +30,23 @@ impl GatewayHost {
         handle: &Handle,
         configure: impl FnOnce(Gateway) -> Gateway,
     ) -> io::Result<u16> {
+        self.ensureStartedWithPreferredPort(handle, 0, configure)
+    }
+
+    /// Binds the gateway preferring `preferredPort` (falling back to an ephemeral port when `0`
+    /// or unavailable), lets the composition root inject native routes and the static page once,
+    /// then serves until host shutdown, returning the bound `publicPort`.
+    pub fn ensureStartedWithPreferredPort(
+        &mut self,
+        handle: &Handle,
+        preferredPort: u16,
+        configure: impl FnOnce(Gateway) -> Gateway,
+    ) -> io::Result<u16> {
         // 已在服务的网关无法再注入路由；静默沿用会让新装配的原生路由失效。
         if self.running.is_some() {
             return Err(io::Error::other("桌面入口閘道已啟動，不能重新裝配"));
         }
-        let gateway = configure(handle.block_on(Gateway::bindDetached())?);
+        let gateway = configure(handle.block_on(Gateway::bindDetachedPreferred(preferredPort))?);
         let port = gateway.port();
         let upstream = gateway.upstream();
         let (shutdownTx, shutdownRx) = oneshot::channel::<()>();
