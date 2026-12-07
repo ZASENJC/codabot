@@ -419,7 +419,7 @@
                       <dropdownItem command="agyPath" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">设置 agy 路径</span>
                       </dropdownItem>
-                      <dropdownItem v-if="remoteTerminalEnabled" command="remoteToolkit" :icon="IconServer">
+                      <dropdownItem command="remoteToolkit" :icon="IconServer">
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.remoteToolkit ? "开" : "关" }}</span>
                       </dropdownItem>
@@ -739,7 +739,6 @@ import {
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
-import { remoteTerminalEnabled } from "../remote/remoteSession";
 import type { AcpSessionStore } from "./acpSession";
 import { renderAcpMarkdown } from "./acpMarkdown";
 import acpToolStep from "./acpToolStep.vue";

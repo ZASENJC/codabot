@@ -163,7 +163,6 @@ import {
 } from "@tabler/icons-vue";
 import { formatShortPath, formatShortTime, mediaKindForPath, projectBaseName, splitFilePath } from "./format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "./host";
-import { remoteTerminalEnabled } from "./remote/remoteSession";
 
 export type SearchCategory = "commands" | "files" | "conversations" | "projects";
 
@@ -307,8 +306,8 @@ const commandItems = computed<PaletteResultItem[]>(() => {
     { id: "tabGit", title: "查看 Git 变更与 Diff", subtitle: "切换右侧检视栏至「变更」页", keywords: "git diff status review", icon: IconGitCompare },
     { id: "tabFiles", title: "浏览与编辑工程文件", subtitle: "切换右侧检视栏至「文件」页", keywords: "files code editor", icon: IconFileCode },
     { id: "tabMemory", title: "查看工程记忆", subtitle: "切换右侧检视栏至「记忆」页", keywords: "memory markdown", icon: IconBrain },
-    { id: "tabRemote", title: "打开远程终端（VPS）", subtitle: "切换右侧检视栏至「远程」终端页", keywords: "remote vps ssh terminal", icon: IconServer, hidden: !remoteTerminalEnabled || props.isGuidePreview },
-    { id: "tabRemoteFiles", title: "浏览远端文件（VPS）", subtitle: "切换右侧检视栏至「远端文件」页", keywords: "remote files sftp sync vps", icon: IconCloud, hidden: !remoteTerminalEnabled || props.isGuidePreview },
+    { id: "tabRemote", title: "打开远程终端（VPS）", subtitle: "切换右侧检视栏至「远程」终端页", keywords: "remote vps ssh terminal", icon: IconServer, hidden: props.isGuidePreview },
+    { id: "tabRemoteFiles", title: "浏览远端文件（VPS）", subtitle: "切换右侧检视栏至「远端文件」页", keywords: "remote files sftp sync vps", icon: IconCloud, hidden: props.isGuidePreview },
     {
       id: "toggleLeft",
       title: props.leftCollapsed ? "展开左侧工程栏" : "收起左侧工程栏",

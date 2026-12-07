@@ -1,6 +1,6 @@
 # Coda Harness 远程工具包开放设计（T0–T4）
 
-> 状态（2026-12-07）：**T1–T4 已合入 `dev`（2026-12-06）；已完成 macOS arm64 与 Windows x64 首轮 §11 实机验收（未通过：7 项完全通过、6 项发现 7 个缺陷）；7 个缺陷已在 `dev` 修复（`43c8bd7a`～`ac52e9ef`），待实机复验（详见 §11）**；界面入口（外部授权卡、「外部 Agent 授权」、agy 注入开关）仍在远程预览开关 `codaHarnessRemotePreview` 之后。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。立项分支已删除。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
+> 状态（2026-12-07）：**T1–T4 已合入 `dev`（2026-12-06）；已完成 macOS arm64 与 Windows x64 首轮 §11 实机验收（未通过：7 项完全通过、6 项发现 7 个缺陷）；7 个缺陷已在 `dev` 修复（`43c8bd7a`～`ac52e9ef`），待实机复验（详见 §11）**；界面入口（外部授权卡、「外部 Agent 授权」、agy 注入开关）已随远程侧边栏移除预览开关并在正式构建默认开放。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。立项分支已删除。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
 
 ## 1. 目标与已定决策
 
@@ -150,7 +150,7 @@
 
 - `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭时通知吊销。
 - 条目：`{ "name": "coda-remote", "command": "<Coda 可执行文件>", "args": ["--coda-mcp-stdio", "--url", "http://127.0.0.1:<网关端口>/mcp", "--token-env", "CODA_HARNESS_REMOTE_TOKEN"], "env": [{ "name": "CODA_HARNESS_REMOTE_TOKEN", "value": "<会话令牌>" }] }`。
-- 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；远程预览开关只在前端，后端不感知（未开预览时没有可连的主机，工具无可操作对象，需卡的调用因页面不接卡而被拒）。本机路径范围为会话 `cwd`。
+- 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；本机路径范围为会话 `cwd`。
 - **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。§11 首轮实机验收已确认 `agy 1.5.0` 加载注入的服务器，会话里能列出并调用全部 24 个 `vps*`（第 1 项）。
 - **污点联动**（`T-D10`）：ACP 会话的授权在调用污点源工具后置位 `tainted`；之后该会话的 `session/request_permission` 授权卡标出提示，并隐藏 `allow_always` 类选项。
 
@@ -211,9 +211,9 @@
 | **T3** | 对外 MCP 授权的签发、存储、吊销与界面，接入片段 | stdio 桥与 HTTP 两种方式接入（Claude Code、codacli 终端形态）；吊销后在途调用中止；全局令牌看不到 `vps*`；主机范围与子集过滤 |
 | **T4** | 文档定稿（`AGENTS.md`、`harnessRemoteDesign.md`、`harnessAcpDesign.md`、各 `readme.md`）、实机验收清单 | macOS arm64 与 Windows x64 实机；结果如实写回 |
 
-## 10. 开放前需同步修改的文档
+## 10. 现行文档同步状态
 
-T1–T4 的文档同步已随各阶段完成。复验通过后：把 §11 表中各项改写为复验结论并更新本文状态；远程预览开关移除时，一并改写 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 与 `packages/harness/readme.md` 里的预览开关说明。
+T1–T4 与移除远程预览开关的文档同步（`AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`、`packages/harness/readme.md` 与本文）均已完成；§11 复验完成后再把表中各项改写为复验结论并更新本文状态。
 
 ---
 

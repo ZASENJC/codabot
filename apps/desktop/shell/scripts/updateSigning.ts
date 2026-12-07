@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import type { desktopReleaseSignature } from "@coda/contracts/desktop";
 
 // 更新签名私钥只从 CODA_UPDATE_SIGNING_KEY（PEM 格式 Ed25519）读取；桌面更新与工作台包共用这把密钥。
@@ -20,4 +20,17 @@ export function loadSigningKey() {
 export function signPayload(payload: object, privateKey: KeyObject): desktopReleaseSignature {
   const text = JSON.stringify(payload);
   return { schemaVersion: 1, payload: text, signature: sign(null, Buffer.from(text), privateKey).toString("base64") };
+}
+
+// 用本次签名私钥核对已有签名声明（如提前构建好的模块包）；签名不符或格式无效时返回 undefined。
+export function verifySignedPayload(envelopeText: string, privateKey: KeyObject): Record<string, unknown> | undefined {
+  try {
+    const envelope = JSON.parse(envelopeText) as Partial<desktopReleaseSignature> | null;
+    if (envelope?.schemaVersion !== 1 || typeof envelope.payload !== "string" || typeof envelope.signature !== "string") return undefined;
+    if (!verify(null, Buffer.from(envelope.payload), createPublicKey(privateKey), Buffer.from(envelope.signature, "base64"))) return undefined;
+    const payload = JSON.parse(envelope.payload) as unknown;
+    return payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
 }

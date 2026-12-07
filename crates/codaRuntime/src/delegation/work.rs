@@ -11,13 +11,8 @@ pub struct WorkChild {
 }
 
 impl WorkChild {
-    pub fn create(
-        directory: &HistoryDirectory,
-        parentFile: &str,
-        spec: &Value,
-        parentCancel: &CancellationToken,
-    ) -> Result<(Self, History)> {
-        let mut info = spec
+    fn validateSpec(spec: &Value) -> Result<serde_json::Map<String, Value>> {
+        let info = spec
             .as_object()
             .cloned()
             .ok_or(KernelError("INVALID_CHILD"))?;
@@ -28,8 +23,45 @@ impl WorkChild {
         }) {
             return Err(KernelError("INVALID_CHILD"));
         }
+        Ok(info)
+    }
+
+    pub fn create(
+        directory: &HistoryDirectory,
+        parentFile: &str,
+        spec: &Value,
+        parentCancel: &CancellationToken,
+    ) -> Result<(Self, History)> {
+        let mut info = Self::validateSpec(spec)?;
         info.insert("parentFile".into(), json!(parentFile));
         let history = directory.createWork(Some(&Value::Object(info)), None, None)?;
+        Ok((Self::resume(&history, parentCancel)?, history))
+    }
+
+    pub fn createFork(
+        directory: &HistoryDirectory,
+        parentFile: &str,
+        spec: &Value,
+        parentCancel: &CancellationToken,
+        branch: &[&Value],
+        toolCallId: &str,
+    ) -> Result<(Self, History)> {
+        let mut info = Self::validateSpec(spec)?;
+        let range = crate::history::locateForkRange(branch, toolCallId)?;
+        let mut forkedFrom = serde_json::Map::new();
+        forkedFrom.insert("file".into(), json!(parentFile));
+        if let Some(leafId) = &range.leafId {
+            forkedFrom.insert("leafId".into(), json!(leafId));
+        }
+        info.insert("parentFile".into(), json!(parentFile));
+        info.insert("context".into(), json!("fork"));
+        info.insert("forkedFrom".into(), Value::Object(forkedFrom));
+        let history = directory.createWorkWith(Some(&Value::Object(info)), None, None, |history| {
+            crate::history::buildForkSnapshotFromRange(&range, |row| {
+                history.appendHostDeferred(row)
+            })?;
+            Ok(())
+        })?;
         Ok((Self::resume(&history, parentCancel)?, history))
     }
 
@@ -50,6 +82,10 @@ impl WorkChild {
             info: info.clone(),
             cancel: parentCancel.child_token(),
         })
+    }
+
+    pub fn isFork(&self) -> bool {
+        self.info["context"].as_str() == Some("fork")
     }
 
     pub fn file(&self) -> &str {
