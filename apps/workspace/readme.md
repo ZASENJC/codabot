@@ -13,6 +13,7 @@
 | `src/schemaSql.ts` | 与 `0001_init.sql` 一致的建表 SQL 数组，供 `/api/bootstrap` 幂等建表 |
 | `src/bootstrap.ts` | `/api/health` 与 `/api/bootstrap` 幂等初始化逻辑 |
 | `src/auth.ts` | `ADMIN_SECRET`、成员 Token（`coda_ws_mem_*`）与 Agent Token（`coda_ws_agent_*`）校验 |
+| `src/crypto.ts` | Web Crypto 哈希、随机令牌、常量时间比对、HMAC 签名与 IP 加盐哈希 |
 | `src/apiRoutes.ts` | `/api/v1/*` 业务接口（成员、邀请、Token、空间、文档与版本锁、KB 审稿、TODO、调研、导入导出，支持部分字段更新保留原值与三态置空） |
 | `src/domainOps.ts` | 共享领域操作（FTS5 检索、知识库提案与扫描、TODO 乐观锁部分更新、调研剥离 IP 汇总） |
 | `src/fts.ts` | 确定性 NFKC + 中日韩 UTF-16 二元组分词辅助 `tokenizeForFts` |
@@ -22,7 +23,7 @@
 | `src/rateLimit.ts` | 基于 D1 `rateLimits` 表的限频与 `CF-Connecting-IP` 提取 |
 | `src/markdown.ts` | 防 XSS Markdown 转 HTML 渲染器 |
 | `src/publicPages.ts` | 对外公开只读文档页 `/p/:slug` 与匿名调研填表 `/f/:slug`、`/f/:slug/submit` |
-| `src/mcp.ts` | 远端受限 MCP Streamable HTTP 端点 `POST /mcp`（8 个受限工具与 `opsKbSkill` 资源） |
+| `src/mcp.ts` | 远端受限 MCP Streamable HTTP 端点 `POST /mcp`（15 个受限工具与 `opsKbSkill` 资源；工具集合是 `crates/codaWork/src/toolCatalog.rs` 中出口为 `everywhere` 的子集，同名同参，由 `packages/contracts` 的 `validate:inventory` 核对，见 `docs/workWorkspaceToolkitDesign.md` §5.3；调研样本在查询层不读 IP、IP 哈希与 UA） |
 
 ## 环境变量与绑定
 
@@ -40,7 +41,7 @@
 - `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口并附带 `workspaceId` / `name` / `r2Enabled`；普通文档接口出站自动剥离 `publicConfigJson` 中的 `passwordHash` 与 `passwordSalt`，仅 `owner/admin` 专用的全量备份导出 `GET /api/v1/export` 保留原始备份结构）
 - `GET/POST /p/:slug`：公开只读文档页（支持可选访问密码、过期时间与 `noindex`）
 - `GET /f/:slug`、`POST /f/:slug/submit`：公开匿名调研页与提交接口（仅采信 `CF-Connecting-IP`）
-- `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌）
+- `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌；scope 共 7 个，`survey:read` 解锁去 IP 单条样本；删除、公开分享、开放调研等需主人授权卡的操作与审稿、成员、令牌管理一样不在远端提供）
 
 ## 常用命令
 
@@ -50,6 +51,8 @@ bun run dev         # 应用本地 D1 迁移并在 http://127.0.0.1:8787 启动�
 bun run migrate     # 将 migrations/ 应用到远端 D1
 bun run deploy      # 应用远端迁移并部署 Worker
 ```
+
+`migrate` / `deploy` 只适用于按本目录 `wrangler.jsonc` 独立建的空间。桌面端一键部署的空间由 `POST /api/bootstrap` 幂等建表、没有 `d1_migrations` 记录，用 wrangler 更新它时不要跑这两个脚本：沿用一键部署的 Worker 名、D1 / R2 绑定、`compatibility_date` 与 `workers.dev` / 预览地址开关，`no_bundle` 上传 `coda_work` 内嵌的同一份 bundle，只执行 `wrangler deploy`（见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md) §11 验证记录）。
 
 ## 相关文档
 

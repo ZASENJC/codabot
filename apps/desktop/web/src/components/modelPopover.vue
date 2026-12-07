@@ -362,8 +362,12 @@ const hoveredDetail = computed(() => {
   };
 });
 
+// 上下文与最大输出滑动条拖动中只改本地值，松手才通知父组件；Coda 每次通知都会保存一次，跟手通知会一格一个请求。
+// 拖动途中详情被收起或组件卸载时补发最后一次，不丢已经拖出的值。
+let pendingPick: ModelPick | undefined;
+
 // 先从事件参数构造快照，再通知父组件；不能同步读回刚赋值的 defineModel。
-function pickModel(modelId: string, changes: Partial<Omit<ModelPick, "modelId">> = {}) {
+function pickModel(modelId: string, changes: Partial<Omit<ModelPick, "modelId">> = {}, commit = true) {
   if (props.disabled) return;
   const current = readNodeModelId(selectedModel.value) === modelId;
   const pick: ModelPick = {
@@ -378,7 +382,18 @@ function pickModel(modelId: string, changes: Partial<Omit<ModelPick, "modelId">>
   reasoningEffort.value = pick.thinkingLevel;
   contextLimit.value = pick.contextWindow;
   outputLimit.value = pick.maxOutputTokens;
+  if (!commit) {
+    pendingPick = pick;
+    return;
+  }
+  pendingPick = undefined;
   emit("picked", pick);
+}
+
+function flushPendingPick() {
+  const pick = pendingPick;
+  pendingPick = undefined;
+  if (pick) emit("picked", pick);
 }
 
 function pickReasoning(value: string) {
@@ -387,12 +402,12 @@ function pickReasoning(value: string) {
 }
 
 // 拖到上限即恢复为未设置，以后模型上限变化时跟着变。
-function pickLimit(key: "context" | "output", value: number | number[]) {
+function pickLimit(key: "context" | "output", value: number | number[], commit: boolean) {
   const model = hoveredModel.value;
   if (typeof value !== "number" || !model) return;
   const max = key === "context" ? model.contextWindow : model.maxOutputTokens;
   const next = max && value < max ? value : undefined;
-  pickModel(model.modelId, key === "context" ? { contextWindow: next } : { maxOutputTokens: next });
+  pickModel(model.modelId, key === "context" ? { contextWindow: next } : { maxOutputTokens: next }, commit);
 }
 
 // 拖动滑动条时指针可能移出详情卡，松开或被系统中断前不收起。
@@ -510,6 +525,7 @@ function openMobileSheet() {
 }
 
 function closeMobileSheet() {
+  flushPendingPick();
   mobileSheetOpen.value = false;
   mobileSearchQuery.value = "";
 }
@@ -646,7 +662,12 @@ onMounted(() => {
   }
 });
 
+watch(detailVisible, visible => {
+  if (!visible) flushPendingPick();
+});
+
 onBeforeUnmount(() => {
+  flushPendingPick();
   cancelHideDetail();
   cancelAnimationFrame(initialDetailFrame);
   clearDetailPin();

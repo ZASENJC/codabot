@@ -86,6 +86,10 @@ pub(crate) struct CatalogInput {
     pub host: Option<crate::desktop::DesktopHost>,
     pub source: crate::dispatch::RequestSource,
     pub lease: Option<String>,
+    /// 回合初始安全护栏状态（污点标记与本机内容指纹，供分叉子回合、持久化目标等统一注入）。
+    pub initialGuard: crate::approval::InitialTurnGuard,
+    /// Harness 对话的后台服务归属（规范化工作区与会话文件），仅本机终端开放时传入。
+    pub services: Option<crate::shell::services::Owner>,
 }
 
 /// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
@@ -768,6 +772,26 @@ async fn assemble(
                 cwd: cwd.clone(),
                 shellPath: None,
                 mode: ShellMode::Coda,
+                services: None,
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+    } else if let Some(owner) = input.services.clone()
+        && input.profile.hasHarnessShell()
+        && let Some(bash) = shell::descriptor(ShellMode::Work)
+    {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            std::iter::once(bash)
+                .chain(shell::serviceDescriptors())
+                .collect(),
+            Arc::new(ShellExecutor {
+                cwd: cwd.clone(),
+                shellPath: None,
+                mode: ShellMode::Work,
+                services: Some(owner),
             }),
             &mut executors,
             &mut metadata,
@@ -953,6 +977,7 @@ async fn assemble(
         question: asker,
         ownerWords: input.ownerWords,
         profile: input.profile,
+        initialGuard: input.initialGuard,
     }));
     live.approval.set(Arc::downgrade(&approval)).ok();
     #[cfg(feature = "harness")]

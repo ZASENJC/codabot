@@ -179,6 +179,14 @@ pub struct ScreenNow {
     pub frameSeq: u64,
 }
 
+/// 以 `[数字/数字]` 结尾。
+fn isPositionMark(row: &str) -> bool {
+    let Some(body) = row.strip_suffix(']') else { return false };
+    let Some((_, mark)) = body.rsplit_once('[') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    mark.split_once('/').is_some_and(|(at, total)| digits(at) && digits(total))
+}
+
 /// 一个终端的屏幕：网格、应答、文字扫描与 `frameSeq`。
 pub(crate) struct Screen {
     parser: vt100::Parser<Responder>,
@@ -251,6 +259,15 @@ impl Screen {
         }
         out.push_str(&screen.state_formatted());
         out.into_bytes()
+    }
+
+    /// 受管 tmux 停在回滚模式（copy mode）：tmux 在首行贴最右端画出 `[当前行/历史行数]`。只对 tmux 终端有意义；
+    /// 偶有程序自己在首行最右端写出同样形状的文字时会误判，后果只是少看一帧、多发一个无害的退出键。
+    pub(crate) fn tmuxScrollback(&self) -> bool {
+        let screen = self.parser.screen();
+        let cols = screen.size().1.get();
+        let flush = screen.cell(0, cols - 1).is_some_and(|cell| cell.contents() == "]");
+        flush && screen.rows(0, cols).next().is_some_and(|row| isPositionMark(row.trim_end()))
     }
 
     /// 远端程序是否开启了 bracketed paste（`?2004`）。

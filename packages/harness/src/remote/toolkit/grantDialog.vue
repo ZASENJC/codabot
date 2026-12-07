@@ -275,7 +275,14 @@ function usedText(item: HarnessToolkitGrant) {
 }
 
 // ---- 接入片段：stdio 方式经运行信息文件找当前端口（Coda 重启后不用改配置），HTTP 方式端口随重启变化 ----
-const quoteShell = (value: string) => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`);
+// Windows 上片段在 PowerShell 里执行：单引号串里的单引号（含 PowerShell 也认作单引号的弯引号）要写两遍，
+// `@`、`,` 等在 PowerShell 有特殊含义，所以不加引号的字符集比 POSIX 窄；其他平台按 POSIX shell 转义。
+const quoteShell = (value: string, powershell: boolean) => {
+  if (powershell) return /^[\w:.\\/-]+$/.test(value) ? value : `'${value.replace(/['\u2018-\u201B]/g, "$&$&")}'`;
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+};
+// 可执行文件是盘符或 UNC 路径即 Windows（片段只在本机生成，跟本机平台走）。
+const isWindowsPath = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
 const quoteToml = (value: string) => JSON.stringify(value);
 
 const snippets = computed(() => {
@@ -284,11 +291,12 @@ const snippets = computed(() => {
   const { command, args, tokenEnv, url } = grant.connection;
   const list: { key: string; label: string; hint: string; text: string }[] = [];
   if (command) {
+    const powershell = isWindowsPath(command);
     list.push({
       key: "claude",
       label: "Claude Code",
-      hint: "在终端执行（Windows 请在 PowerShell 中执行）：",
-      text: `claude mcp add coda-remote --env ${tokenEnv}=${grant.token} -- ${[command, ...args].map(quoteShell).join(" ")}`,
+      hint: powershell ? "在 PowerShell 中执行：" : "在终端执行：",
+      text: `claude mcp add coda-remote --env ${tokenEnv}=${grant.token} -- ${[command, ...args].map(item => quoteShell(item, powershell)).join(" ")}`,
     });
     list.push({
       key: "codex",

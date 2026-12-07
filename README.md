@@ -43,7 +43,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 | --- | --- | --- |
 | **Coda Bot** | 全平台个人 Agent（主应用）。支持查资料、处理文件、操控浏览器、定时巡检与多角色群聊协作。 | 桌面、Android 与线上 Web（Web 提供 Coda Cloud 轻量会话与跨端接力） |
 | **Coda for Work** | 节点画布工作台与团队协作空间，串联文本/图片/视频/配音/音乐创作、TODO、在线文档、运维知识库（含审稿箱与 MCP）及调研表。 | 桌面模块（`/work`、`/workbench`、`/workspace`），支持离线 SQLite 与自建 Cloudflare Worker（`apps/workspace`）；公网 CF 一键部署待进一步验收 |
-| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏、Work 内嵌与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪 |
+| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏、Work 内嵌与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪；远程 VPS 侧边栏与外部 ACP 内核（`agy`）已默认开放（部分平台专项待实机复验） |
 | **Coda for Science** | 科研论文独立工作区：聚合公开学术信源与本地 Zotero 只读桥接、OCR 审校、多模型圆桌讨论及可溯源科研绘图。 | 桌面模块（`/science`）与 macOS arm64 独立 App 已落地；付费多模态生成与 Win / Linux 独立安装包验收中 |
 
 > **模块说明**：关闭模块仅隐藏入口（已下载的 Work / Science 后台能力仍可供 Coda 调用）；删除模块只移除前端包，本地工程、会话与配置完整保留。详见 [产品系列与模块架构](./docs/productFamily.md)。
@@ -236,7 +236,7 @@ bun run --cwd packages/ext/myViewer build
 | **客户端统一前端** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Vue 3 前端、自有 UI 原语、内置工具懒加载组件） |
 | **三大产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science） |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) · [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内 Rust 宿主） |
-| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（11 个 workspace crate，含内核嵌入、插件沙箱、门禁、核心业务与 311 条路由） |
+| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（11 个 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务与 417 条前端登记路由） |
 | **策略、契约与 Token** | [`packages/bot`](./packages/bot/readme.md) · [`packages/contracts`](./packages/contracts/readme.md) · [`packages/tokens`](./packages/tokens/readme.md) |
 | **插件脚手架与内置集合** | [`toolScaffold`](./packages/toolScaffold/readme.md) · [`host`](./packages/host/readme.md) · [`nodes`](./packages/nodes/readme.md) · [`ext`](./packages/ext/readme.md) · [`teams`](./packages/teams/readme.md) · [`skills`](./packages/skills/readme.md) |
 | **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md) · [`apps/relay`](./apps/relay/readme.md) · [`apps/workspace`](./apps/workspace/readme.md) · [`apps/site`](./apps/site/readme.md) · [`apps/feedback`](./apps/feedback/readme.md) · [`apps/telemetry`](./apps/telemetry/readme.md) |
@@ -260,7 +260,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | 命令 | 说明 |
 | --- | --- |
 | `bun run dev` | 启动 Tauri 2 单 Rust 宿主并连接 Vite 热更新 |
-| `cargo check --workspace --locked` | 检查全部 12 个 Cargo workspace 成员 |
+| `cargo check --workspace --locked` | 检查全部 13 个 Cargo workspace 成员 |
 | `cargo clippy --workspace --locked` | 运行 Rust 静态 lint 检查 |
 | `bun run typecheck` | 运行全仓 TypeScript / Vue 类型检查 |
 | `bun run build` | 组装当前平台 Tauri 应用（可设 `CODA_APP_PRODUCT` 构建独立 App） |
@@ -271,7 +271,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 欢迎通过 Issue 与 Pull Request 参与共建（请先阅读 [行为准则](./CODE_OF_CONDUCT.md) 与 [贡献指南](./CONTRIBUTING.md)）：
 
 1. **文档先行、实时同步**：改动前先按 [文档地图](./docs/docMap.md) 阅读规范与目录文档，并在同一 PR 中同步更新受影响文档。
-2. **命名与视觉统一**：自有变量、函数、**新建文件与文件夹**、Vue 模板标签与属性一律使用小驼峰；界面严禁 Emoji，统一使用 `@coda/tokens` 与 Tabler 图标（见 [设计规范 v2.0](./docs/designSystem.md)）。
+2. **命名与视觉统一**：自有变量、函数、**新建文件与文件夹**、Vue 模板标签与属性一律使用小驼峰；界面严禁 Emoji，统一使用 `@coda/tokens` 与 Tabler 图标（见 [设计规范 v3.0](./docs/designSystem.md)）。
 3. **客户端 Rust 优先**：新增客户端后端与内置工具统一写在 `crates/*` 并同步登记策略审查，严禁在客户端新增 `Bun.*` / `bun:*` 依赖。
 4. **验证与测试边界**：本仓库不新增自动化测试文件，请在 PR 中如实记录所执行的检查、构建与手动验证结果及未覆盖边界。
 5. **严格脱敏提交**：严禁提交密钥、令牌、本机路径、私有服务配置或真实用户数据。
@@ -283,7 +283,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | **全仓唯一总纲** | [AGENTS.md](./AGENTS.md) | 文档同步、小驼峰命名、模块边界、权限审查与公开仓库内容边界 |
 | **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓目录总索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 边界、C1–C4 跨语言契约与全类型插件规范 |
-| **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v2.0](./docs/designSystem.md) | 产品归属与独立 App 规则；前端视觉与零 Emoji 规范 |
+| **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v3.0](./docs/designSystem.md) | 产品归属与独立 App 规则；前端视觉与零 Emoji 规范 |
 | **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、发布链路、全仓快照与 PR 规范 |
 
 ---

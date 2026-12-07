@@ -1,6 +1,6 @@
 # Coda Harness 远程工具包开放设计（T0–T4）
 
-> 状态：**T1–T4 已合入 `dev`（2026-12-06）；2026-12-07 已完成 macOS arm64 与 Windows x64 首轮 §11 实机验收（未通过：7 项完全通过、6 项发现 7 个缺陷待修复并复验，详见 §11）**；界面入口（外部授权卡、「外部 Agent 授权」、agy 注入开关）仍在远程预览开关 `codaHarnessRemotePreview` 之后。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。立项分支已删除。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
+> 状态（2026-12-07）：**T1–T4 已合入 `dev`（2026-12-06）；已完成 macOS arm64 与 Windows x64 首轮 §11 实机验收（未通过：7 项完全通过、6 项发现 7 个缺陷）；7 个缺陷已在 `dev` 修复（`43c8bd7a`～`ac52e9ef`），待实机复验（详见 §11）**；界面入口（外部授权卡、「外部 Agent 授权」、agy 注入开关）已随远程侧边栏移除预览开关并在正式构建默认开放。T1 补齐工具（`RemoteCaller` 重构与 13 个新工具）；T2 外部授权收件箱、作用域授权与 `/mcp` 授权会话、agy 注入与污点标注；T3 对外 MCP 授权的签发界面与接入片段；T4 文档定稿与 §11 实机验收清单。立项分支已删除。本文是「把 Harness 侧边栏 VPS 远程的全部功能做成工具包，并开放给内嵌 codacli、外部 ACP 内核与对外 MCP」的唯一立项文档；远程侧边栏本身的边界仍以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，ACP 接入以 [`harnessAcpDesign.md`](./harnessAcpDesign.md) 为准，本文只写开放所需的增量与对它们的修订。
 
 ## 1. 目标与已定决策
 
@@ -18,7 +18,7 @@
 | 编号 | 议题 | 决定 | 落实章节 |
 | --- | --- | --- | --- |
 | `T-D1` | 范围 | 全部都做：补齐工具，并开放到内嵌 codacli、外部 ACP 内核与对外 MCP | §2、§5、§6 |
-| `T-D2` | 一份实现 | 工具仍只在 `crates/codaRuntime/src/builtinTools/harnessRemote.rs` 实现；执行器改为接收调用方 `RemoteCaller`（§3），三个出口共用同一执行器，不另写 MCP / ACP 专用实现 | §3 |
+| `T-D2` | 一份实现 | 工具仍只在 `crates/codaRuntime/src/builtinTools/harnessRemote*.rs`（插件外壳与按功能拆出的子模块，§8）实现；执行器改为接收调用方 `RemoteCaller`（§3），三个出口共用同一执行器，不另写 MCP / ACP 专用实现 | §3 |
 | `T-D3` | 外部来源的主人授权 | **只在 Coda 桌面弹**：外部来源（ACP、对外 MCP）需要主人授权的调用进入「外部授权收件箱」，由 Harness 页面渲染、主人点选；外部客户端自己的确认（MCP elicitation、ACP 客户端自动批准）一律不算主人授权；没有打开中的 Harness 页面时直接拒绝 | §4 |
 | `T-D4` | 外部来源的接管时长 | **跟随会话**：外部来源的接管、借用「本会话都允许」与开新会话的接管，在 MCP 会话断开、ACP 会话关闭、授权吊销或 Coda 停服时自动交还，不设固定时长 | §3.2 |
 | `T-D5` | 落地方式 | 立项分支 `plan/harnessRemoteToolkit`（独立工作树），按 T1–T4 分段提交，合入 `dev` 前由维护者确认 | §9 |
@@ -28,7 +28,7 @@
 | `T-D9` | ACP 注入 | `AcpHub` 在 `session/new` / `session/load` 的 `mcpServers` 里注入一条 stdio 条目（Coda 自身可执行文件的 `--coda-mcp-stdio` 桥），凭会话授权令牌连回本机 `/mcp`；`mcpServers` 是 ACP 公开协议字段，不触碰合规红线 `C-1`～`C-6`；修订 `A-D9` 为 `A-D11` | §6 |
 | `T-D10` | 外部来源的污点 | 外部 Agent 的本机操作不归 Coda 审查：agy 会话读过远端内容后，其 `session/request_permission` 授权卡标出「本会话读过远端不可信内容」并去掉「总是允许」；对外 MCP 授权在签发页写明该剩余风险，由主人勾选确认后才能签发 | §7 |
 
-### 1.3 对现行规则的修订（随实施阶段落到对应文档）
+### 1.3 对现行规则的修订（已随 T2–T4 落到对应文档）
 
 - `AGENTS.md`「工具化与 MCP」：`harnessRemote` 不再是「不经对外 MCP 暴露」的例外，改为「只经作用域授权令牌对外暴露，全局 MCP 令牌不可见」（T3）。
 - [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) `H-D12` 与 §8.1、§9 第 5 项：「不进对外 `/mcp`」改为本文 `T-D7`；工具清单改指向本文 §2（T1 起）。
@@ -38,7 +38,7 @@
 
 ## 2. 工具清单
 
-### 2.1 现有 11 个（不改语义）
+### 2.1 原有 11 个（不改语义）
 
 `vpsListSessions`、`vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsTerminalSnapshot`、`vpsTerminalSend`、`vpsTerminalWait`、`vpsAgentTranscript`、`vpsExec`、`vpsSyncStatus`、`vpsSyncHandoff`、`vpsWorktreeOpen`（契约见 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2）。
 
@@ -107,9 +107,9 @@
 
 ## 4. 外部授权收件箱（`T-D3`）
 
-- **后端**：登记表 `ToolkitApprovals` 在 `crates/codaHarness/src/remote/toolkit.rs`（随 `RemoteHub`，与事件流同处）；`crates/codaRuntime/src/harnessToolkit/` 的 `ToolkitAsker` 实现 `approval::Asker` 并在调用取消时撤卡。外部来源需要主人授权时登记一条待批（来源标签、标题、问题、选项、`toolArgs`，超过 16 KiB 时只给截断文字），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；作答、调用方超时或取消、会话结束与授权吊销时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。同时待批超过 20 张时直接拒绝（`TOO_MANY_APPROVALS`），避免外部来源刷卡。
+- **后端**：登记表 `ToolkitApprovals` 在 `crates/codaHarness/src/remote/toolkit.rs`（随 `RemoteHub`，与事件流同处）；外部来源的卡片由 `RemoteCaller::askOwner` 直接送进登记表，调用取消即撤卡，登记表的拒绝（`OWNER_UNAVAILABLE`、`TOO_MANY_APPROVALS`）原样带回错误码。外部来源需要主人授权时登记一条待批（来源标签、标题、问题、选项、`toolArgs`，超过 16 KiB 时只给截断文字），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；作答、调用方超时或取消、会话结束与授权吊销时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。同时待批超过 20 张时直接拒绝（`TOO_MANY_APPROVALS`），避免外部来源刷卡。
 - **路由**：`GET /api/harness/remote/toolkit/approvals`、`POST /api/harness/remote/toolkit/approvals/:approvalId`（`{ choice }`），挂在 `/api/harness/remote` 下，沿用严格本机守卫。
-- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`），按到达顺序显示，最多同时展开 3 张；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
+- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`），按到达顺序显示，最多同时展开 3 张；卡片栈挂到 `body`，Work 收起 Harness 覆盖层或整个 Work 退到后台时，只要嵌入页仍挂载（事件流仍在、后端照常交卡），卡片照样显示在窗口右下角；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
 - **没有页面时**：登记时没有任何打开中的 Harness 事件流，直接返回 `OWNER_UNAVAILABLE`（「请在 Coda 打开 Harness 后重试」），不挂起等待；页面打开后待批随调用自身的超时与取消结束。
 - **不接受外部确认**：外部来源的工具调用不读取、也不转发 MCP elicitation；ACP 客户端的自动批准设置对这些卡片无效。
 
@@ -120,7 +120,7 @@
 ### 5.1 令牌与存储
 
 - 令牌 `coda_hrt_<32 字节随机，base64url>`，只在签发时出现一次（ACP 授权直接经子进程环境变量交给 `agy` 拉起的 stdio 桥，不展示）。
-- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（临时文件 + 改名原子写，`0600`），上限 32 条：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
+- 对外 MCP 授权存 `<data>/harness/toolkitGrants.json`（临时文件 + 改名原子写；unix `0600`，Windows 为只允许当前用户与 SYSTEM 的受保护 DACL，不继承安装目录的 `Users` 读取权限），上限 32 条：`grantId`、名称、子集、主机范围、工程目录、创建时间、最近使用时间、令牌 SHA-256 摘要；**不存令牌明文**。ACP 授权只在内存。
 - 吊销即删除记录并取消该授权的在途调用与 MCP 会话。
 
 ### 5.2 工具子集
@@ -138,7 +138,7 @@
 
 ### 5.3 接入 `/mcp`
 
-- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio` 桥，不新增协议入口。网关端口每次启动都会变，所以工具包在端口确定时写 `<data>/harness/toolkitRuntime.json`（`0600`，只含进程号与当前 `/mcp` 地址、**不含令牌**，停服时删除）；对外接入片段用 `--coda-mcp-stdio --runtime <该文件> --token-env CODA_HARNESS_REMOTE_TOKEN`，桥从文件取地址、从环境变量取令牌，Coda 重启后无需改配置。ACP 注入直接用 `--url` 形式（会话内端口不变）。
+- 沿用现有 `/mcp`（网关公开入口与独立监听）与 `--coda-mcp-stdio` 桥，不新增协议入口。网关端口每次启动都会变，所以工具包在端口确定时写 `<data>/harness/toolkitRuntime.json`（权限同 `toolkitGrants.json`，只含进程号与当前 `/mcp` 地址、**不含令牌**，停服时删除）；对外接入片段用 `--coda-mcp-stdio --runtime <该文件> --token-env CODA_HARNESS_REMOTE_TOKEN`，桥从文件取地址、从环境变量取令牌，Coda 重启后无需改配置。ACP 注入直接用 `--url` 形式（会话内端口不变）。
 - `mcpServer::access` 另认授权令牌：**不依赖全局 MCP 开关**（Harness 模块启用即可），仍要求 `Host` 为回环；`/mcp` 已在 `relayLocalOnly` 与 `pairedLocalOnly` 中，接力与配对设备不可达。
 - MCP 会话与建立它的凭据身份绑定（全局令牌 / 某个授权），之后每个请求必须是同一身份，不能混用升级。
 - 授权会话的 `tools/list` 只列子集内的 `vps*` 工具，`initialize` 的 `instructions` 给工具包说明（即插件提示词）；全局令牌会话的列举不变（不含 `vps*`）。
@@ -148,10 +148,11 @@
 
 ## 6. ACP 注入（`T-D9`）
 
-- `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭时通知吊销。
+- `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭或 `agy` 断开/重启时通知吊销；**同一 `agy` 进程内已经创建或载入过的同目录会话直接复用内存态与既有注入，不再重复发带新令牌的 `session/load`**（避免 `agy` 按新 `env` 哈希追加第二份 `coda-remote_*` 并保留已吊销旧服务）。
 - 条目：`{ "name": "coda-remote", "command": "<Coda 可执行文件>", "args": ["--coda-mcp-stdio", "--url", "http://127.0.0.1:<网关端口>/mcp", "--token-env", "CODA_HARNESS_REMOTE_TOKEN"], "env": [{ "name": "CODA_HARNESS_REMOTE_TOKEN", "value": "<会话令牌>" }] }`。
-- 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；远程预览开关只在前端，后端不感知（未开预览时没有可连的主机，工具无可操作对象，需卡的调用因页面不接卡而被拒）。本机路径范围为会话 `cwd`。
-- **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。`agy 1.5.0` 实际是否加载注入的服务器尚未实测（开发服务器上没有 `agy`，也无法运行桌面外壳），列入 §11 实机验收第一项；若 `agy` 不加载，注入对其无害（多出的条目被忽略），以后接入的 ACP 内核照常可用。
+- **工具 Schema 体积控制**：`agy` 对注入的 Eager MCP 工具 Schema 总量有约 ~45 KiB 的预算上限，超限时按单工具体积从大到小静默裁剪（且不进 Lazy 列表）；24 个 `vps*` 工具的描述与参数说明已保持紧凑，共性规则统一放进 MCP `instructions`，为跨重启重载或后续同注其他工具包留出充足余量。
+- 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；本机路径范围为会话 `cwd`。
+- **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。§11 首轮实机验收已确认 `agy 1.5.0` 加载注入的服务器，会话里能列出并调用全部 24 个 `vps*`（第 1 项）。
 - **污点联动**（`T-D10`）：ACP 会话的授权在调用污点源工具后置位 `tainted`；之后该会话的 `session/request_permission` 授权卡标出提示，并隐藏 `allow_always` 类选项。
 
 ---
@@ -164,6 +165,7 @@
 | 主人授权卡 | 页面提问通道 | 外部授权收件箱 | 外部授权收件箱 |
 | 远端对话框代批（`trust` / `signIn` / `permission`） | 一律主人卡 | 一律主人卡 | 一律主人卡 |
 | 接管与借用 | 随回合 | 随 ACP 会话 | 随 MCP 会话 |
+| 开新终端、申请接管、远端命令（`vpsExec`） | `reviewToolCall` 审查：开新终端与申请接管每次弹卡，远端命令按权限模式 | 不经 `reviewToolCall`，执行器补弹：开新终端与申请接管每次弹卡；远端命令每次弹卡，可选「本会话都允许」（按主机，随会话交还） | 同左 |
 | 外传闸门 | 回合读取账本 | 本机路径限 `cwd` + 密钥特征扫描 | 本机路径限工程目录 + 密钥特征扫描 |
 | 推回、上传、删除、归档、冲突处理 | 每次主人卡 | 每次主人卡 | 每次主人卡 |
 | 回合污点护栏（读远端后本机高危操作） | Coda 审查 | `agy` 授权卡标注并去掉「总是允许」 | **剩余风险**：外部 Agent 自己的本机工具不归 Coda 管，签发时告知并须主人确认 |
@@ -186,7 +188,7 @@
 | `crates/codaRuntime/src/approval/guard.rs` | 只读新工具登记为污点源，传输、同步控制与处理登记为条件污点源 | T1 |
 | `crates/codaRuntime/src/plugins/installer.rs`、`src/tools/entries.rs` | 新工具名进保留名单（插件与 MCP 来源不得占用）与团队成员排除名单 | T1 |
 | `crates/codaHarness/src/remote/{api,hubSync}.rs`、`sync/worktreeProject.rs` | `sync.worktreeArchived` 事件，归档注明来源 | T1 |
-| `crates/codaRuntime/src/harnessToolkit/`（新） | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、`grants.rs` 授权登记与令牌校验、`secrets.rs` 密钥特征扫描、`ToolkitAsker`、授权会话专用 `ToolkitMcpSource`、运行信息文件 | T2 / T3 |
+| `crates/codaRuntime/src/harnessToolkit/`（新） | `Toolkit`（`GrantAuthority`、`McpInjector` 实现）、`grants.rs` 授权登记与令牌校验、`secrets.rs` 密钥特征扫描、授权会话专用 `ToolkitMcpSource`、运行信息文件（外部来源的卡片经 `RemoteCaller::askOwner` 直达收件箱） | T2 / T3 |
 | `crates/codaRuntime/src/mcpServer/{access,http,handler,session,source,stdio}.rs` | 授权令牌鉴权（`authorizeMcp`）、会话身份绑定与吊销即关会话、`CallContext.ended`、来源自带 `instructions`；stdio 桥 `--runtime` 可配 `--token-env` | T2 |
 | `crates/codaRuntime/src/registry/mcpSource.rs` | 全局令牌会话仍拒绝 `harnessRemote`；`toMcpCallToolResult` 供授权会话复用 | T2 |
 | `crates/codaRuntime/src/routes/connection/runtime.rs`、`routes/mod.rs` | 网关端口确定时回调工具包写运行信息文件；停服吊销全部 ACP 授权 | T2 |
@@ -200,7 +202,7 @@
 
 ---
 
-## 9. 分期与验证
+## 9. 分期与验证（T0–T4 均已完成）
 
 | 阶段 | 交付 | 验证 |
 | --- | --- | --- |
@@ -210,20 +212,17 @@
 | **T3** | 对外 MCP 授权的签发、存储、吊销与界面，接入片段 | stdio 桥与 HTTP 两种方式接入（Claude Code、codacli 终端形态）；吊销后在途调用中止；全局令牌看不到 `vps*`；主机范围与子集过滤 |
 | **T4** | 文档定稿（`AGENTS.md`、`harnessRemoteDesign.md`、`harnessAcpDesign.md`、各 `readme.md`）、实机验收清单 | macOS arm64 与 Windows x64 实机；结果如实写回 |
 
-## 10. 实施时需同步修改的文档
+## 10. 现行文档同步状态
 
-- T1：`crates/codaRuntime/readme.md`（工具数）、`crates/codaHarness/readme.md`、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2（指向本文 §2）、`docs/productFamily.md` 4.4 与 7.11 的工具数。
-- T2：[`harnessAcpDesign.md`](./harnessAcpDesign.md)（`A-D11` 取代 `A-D9`、§5.2）、`packages/contracts/readme.md`、`packages/harness/readme.md`、`docs/projectMap.md` 路由计数。
-- T3：`AGENTS.md`「工具化与 MCP」例外改写、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) `H-D12` 与 §8.1、§9、`crates/codaRuntime/readme.md` MCP 一节。
-- T4：本文状态与 §11 验收清单，`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 进度（已随合入改为已合入）。
+T1–T4 与移除远程预览开关的文档同步（`AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`、`packages/harness/readme.md` 与本文）均已完成；§11 复验完成后再把表中各项改写为复验结论并更新本文状态。
 
 ---
 
 ## 11. 实机验收清单（T4）
 
-**开发服务器上已验证**：`cargo check` 与 `cargo clippy`（`coda-runtime` 默认特性含 `harness`、`coda-harness`），改动文件零告警；`packages/contracts`、`packages/bot`、`packages/harness`、`apps/desktop/web` 逐包 `bun run typecheck`；`validate:inventory`（416 条路由）；`coda-runtime` 与 `coda-harness` 测试目标可编译、现有单元测试通过（两 crate 合计只有 3 个，不覆盖本次改动）。
+**开发服务器上已验证**：`cargo check` 与 `cargo clippy`（`coda-runtime` 默认特性含 `harness`、`coda-harness`），改动文件零告警；`packages/contracts`、`packages/bot`、`packages/harness`、`apps/desktop/web` 逐包 `bun run typecheck`；`validate:inventory`（当时 416 条路由）；`coda-runtime` 与 `coda-harness` 测试目标可编译、现有单元测试通过（两 crate 合计只有 3 个，不覆盖本次改动）。
 
-**2026-12-07 首轮实机验收结果（基线提交 `39e73451`，隔离数据目录，未通过）**：在 macOS arm64（隔离桌面实例、本地测试 `sshd`、临时 Linux 容器、真实 `agy 1.5.0`、Claude Code `2.1.330`、Codex `0.166.0` 与浏览器界面驱动）与 Windows x64（Windows PowerShell 5.1 隔离构建与运行 `coda-desktop.exe`）逐项实测，13 项中 **7 项通过、6 项存在缺陷**（共 7 个缺陷待修复后复验）：
+**2026-12-07 首轮实机验收结果（基线提交 `39e73451`，隔离数据目录，未通过）**：在 macOS arm64（隔离桌面实例、本地测试 `sshd`、临时 Linux 容器、真实 `agy 1.5.0`、Claude Code `2.1.330`、Codex `0.166.0` 与浏览器界面驱动）与 Windows x64（Windows PowerShell 5.1 隔离构建与运行 `coda-desktop.exe`）逐项实测，13 项中 **7 项通过、6 项存在缺陷**（共 7 个缺陷，已修复，待复验）：
 
 | # | 场景 | 预期 | 实测结论 | 实测记录 |
 | --- | --- | --- | --- | --- |
@@ -243,12 +242,14 @@
 
 - **`codacli` 终端形态 MCP 配置格式（已核对源码）**：已核对当前固定提交 `c4110f1` 的上游 `NoHumanCode`（`src/mcp.rs`），其 `.mcp.json` / `.coda/mcp.json` 顶层字段为 `mcpServers`，每条读取 `command`、`args`、`env` 并将 `env` 透传给子进程，与界面「通用 stdio」片段格式一致。
 
-### 首轮验收发现的待修复缺陷（按严重度排序）
+### 首轮验收缺陷的修复（已修复，待实机复验）
 
-- **缺陷 #4（高危安全 — 项 #3）**：外部 MCP/ACP 调用 `vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsExec` 绕过主人授权卡。`packages/bot/src/index.ts` 的 `reviewVpsTool` 仅作用于 Coda 回合，`crates/codaRuntime/src/builtinTools/harnessRemoteTerminal.rs` 的 `terminalOpen`、`terminalTakeover`、`remoteExec` 在外部路径下未调用 `cards::confirm`。
-- **缺陷 #5（中高危 — 项 #12）**：Windows 非用户目录安装下 `toolkitRuntime.json` 与 `toolkitGrants.json` 可被其他本机用户读取（`BUILTIN\Users:(I)(RX)`）。`crates/codaRuntime/src/plugins/installer.rs` 的 `writeAtomicFile` 仅在 `#[cfg(unix)]` 下设置 `0o600`，Windows 未设置仅当前用户可读的显式 DACL。
-- **缺陷 #1（中 — 项 #1）**：关闭 `remoteToolkit` 开关会断开已打开的 `agy` 会话。`crates/codaHarness/src/acp/hub.rs` 的 `updateSettings` 将 `remoteToolkit` 变更计入 `changed` 并调用 `disconnectCurrent()`。
-- **缺陷 #2（中 — 项 #2）**：`agy` 进程意外退出时未吊销 ACP 授权、未交还终端接管。`crates/codaHarness/src/acp/hub.rs` 的 `InboundMessage::Closed` 分支未清理并吊销 `state.toolkitGrant`。
-- **缺陷 #3（低中 — 项 #3）**：并发审批超过 20 张时错误码丢失。`crates/codaHarness/src/remote/toolkit.rs` 返回 `TOO_MANY_APPROVALS`，但 `crates/codaRuntime/src/harnessToolkit/mod.rs` 的 `ToolkitAsker::ask` 将错误转成纯字符串，`crates/codaRuntime/src/builtinTools/harnessRemoteCards.rs` 统一包装为 `UPSTREAM_ERROR`（502）。
-- **缺陷 #6（低中 — 项 #4）**：Work 中打开过 Harness 覆盖层再切回「工作台」标签后，`packages/workbench/src/workspace/index.vue` 的 `<embeddedHarness v-show="harnessOpen">` 保持挂载与事件流订阅，导致 `.approvalStack` 渲染在 `display: none` 容器中不可见。
-- **缺陷 #7（低 — 项 #12）**：`packages/harness/src/remote/toolkit/grantDialog.vue` 的 `quoteShell` 使用 POSIX 单引号转义 `'\''`，Windows 路径包含单引号 `'` 时在 PowerShell 中报语法错误（PowerShell 需用 `''`）。
+7 个缺陷均已在 `dev` 修复；开发服务器上只做了编译与静态检查：`coda-runtime`、`coda-harness` 的 `cargo clippy`（Linux）与 `packages/harness` 的 `bun run typecheck`，缺陷 #5 的 Windows 专用代码另在独立小工程里对 `x86_64-pc-windows-msvc` 做了 `cargo check` 与 `cargo clippy`（未在 Windows 上运行）。以下行为尚未实机复验，复验后把上表对应各项改写为复验结论。
+
+- **缺陷 #4（高危安全 — 项 #3）**：外部 MCP/ACP 调用 `vpsTerminalOpen`、`vpsTerminalTakeover`、`vpsExec` 绕过主人授权卡。根因是这三类卡片在 Coda 回合由 `packages/bot/src/index.ts` 的 `reviewVpsTool` 弹出，外部来源不经那一层。修复：`harnessRemoteTerminal.rs` 对外部来源（`RemoteCaller::isExternal`）在执行器内补弹——开新终端与申请接管每次弹卡（只有允许 / 拒绝）；`vpsExec` 每次弹卡，可选「本会话都允许」（按主机记在 `RemoteHub`，随会话结束经 `releaseRun` 清除）；命中密钥特征时只弹不可豁免的外传卡（卡上已列整条命令）。Coda 回合不变，不会重复弹卡。
+- **缺陷 #5（中高危 — 项 #12）**：Windows 非用户目录安装下 `toolkitRuntime.json` 与 `toolkitGrants.json` 其他本机用户可读。修复：`crates/codaRuntime/src/plugins/installer.rs` 的 `writeAtomicFile` 在 Windows 上写入内容前给临时文件设受保护 DACL（只允许当前用户与 SYSTEM，不继承上级目录），改名后随文件保留；卷不支持 ACL（FAT / exFAT）时照常写入，其他设置失败一律报错不写。该函数的全部调用方随之一致（与 unix `0600` 对应）。
+- **缺陷 #1（中 — 项 #1）**：关闭 `remoteToolkit` 开关会断开已打开的 `agy` 会话。修复：`crates/codaHarness/src/acp/hub.rs` 的 `updateSettings` 只在进程参数（`agyPath` / `sandbox`，以及之后 `A-D12` 加入的 `fullAccess`）变化时重启托管进程；`remoteToolkit` 只保存设置，影响之后新建或载入的会话，已打开的会话与其注入授权不变。
+- **缺陷 #2（中 — 项 #2）**：`agy` 进程意外退出时未吊销 ACP 授权、未交还终端接管。修复：`hub.rs` 的 `InboundMessage::Closed` 分支与主动断开共用 `revokeAllGrants`，吊销各会话注入的授权（取消在途调用、撤卡、交还接管）；只在关闭的仍是当前连接时吊销，避免改设置重启后旧连接迟到的关闭误伤新会话。
+- **缺陷 #3（低中 — 项 #3）**：并发审批超过 20 张时错误码丢失（返回 `UPSTREAM_ERROR` 502）。修复：删去经 `approval::Asker` 字符串错误转手的 `ToolkitAsker`，外部来源由 `RemoteCaller::askOwner` 直接调用收件箱并按 `remoteFailure` 映射，`TOO_MANY_APPROVALS`（429）与 `OWNER_UNAVAILABLE`（503）原样返回。
+- **缺陷 #6（低中 — 项 #4）**：Work 里收起 Harness 覆盖层后，嵌入页仍挂载并订阅事件流，卡片落在 `display: none` 容器里看不到。修复：`approvalStack.vue` 经 `Teleport` 挂到 `body`（层级在 Coda 页与模式层之上），嵌入页只要仍挂载，卡片就显示在窗口右下角；仍只显示后挂载的一份。
+- **缺陷 #7（低 — 项 #12）**：`grantDialog.vue` 的 Claude Code 片段只按 POSIX 转义，Windows 路径含单引号时 PowerShell 报错。修复：可执行文件是盘符或 UNC 路径时按 PowerShell 规则转义（单引号与弯引号写两遍，不加引号的字符集收窄），提示改为「在 PowerShell 中执行」；其他平台仍按 POSIX shell。

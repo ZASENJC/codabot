@@ -9,7 +9,7 @@
     </div>
 
     <!-- 主内容区域：引导卡 / 消息流 -->
-    <div ref="scrollRef" class="acpScroll">
+    <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
@@ -128,7 +128,7 @@
       </div>
 
       <!-- 消息流 -->
-      <div v-else class="acpMessageList">
+      <div v-else ref="messageListRef" class="acpMessageList">
         <article
           v-for="msg in session.messages"
           :key="msg.id"
@@ -147,46 +147,61 @@
           </template>
           <template v-else>
             <div class="acpAssistantBody">
-              <template v-for="(part, idx) in normalizedParts(msg)" :key="idx">
-                <details v-if="part.type === 'thinking'" class="acpThinking">
-                  <summary>思考过程</summary>
-                  <pre class="acpThinkingText">{{ part.text }}</pre>
-                </details>
+              <template v-for="block in assistantBlocks(msg)" :key="block.key">
+                <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
+                <div v-if="block.kind === 'thinking'" class="acpThinking">
+                  <button type="button" class="acpRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
+                    <span v-if="block.live" class="rowPulse" aria-hidden="true" />
+                    <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
+                    <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
+                    <span class="rowMeta">
+                      <span v-if="block.duration" class="rowDuration">{{ block.duration }}</span>
+                      <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
+                    </span>
+                  </button>
+                  <div v-if="isBlockOpen(block.key, false)" class="acpThinkingText">{{ block.text }}</div>
+                </div>
 
                 <div
-                  v-else-if="part.type === 'text'"
+                  v-else-if="block.kind === 'text'"
                   class="acpProse"
-                  v-html="renderAcpMarkdown(part.text)" />
+                  v-html="renderAcpMarkdown(block.text)" />
 
-                <div v-else-if="part.type === 'tool'" class="acpToolCard" :data-status="part.tool.status">
-                  <div class="acpToolHead" @click="toggleToolExpand(part.tool.toolCallId)">
-                    <span class="acpToolDot" :data-status="part.tool.status" aria-hidden="true" />
-                    <icon-terminal-2 v-if="isTerminalKind(part.tool)" :size="14" aria-hidden="true" />
-                    <icon-file-diff v-else-if="part.tool.diffs?.length || part.tool.kind === 'edit'" :size="14" aria-hidden="true" />
-                    <span class="acpToolTitle">{{ part.tool.title || part.tool.name }}</span>
-                    <span class="acpToolName">{{ part.tool.name }}</span>
-                    <span class="acpToolStatus">{{ toolStatusLabel(part.tool.status) }}</span>
-                  </div>
+                <!-- 单个工具调用 -->
+                <acpToolStep
+                  v-else-if="block.kind === 'tool'"
+                  :tool="block.tool"
+                  :directory="directory"
+                  :open="isBlockOpen(block.key, defaultToolOpen(block.tool))"
+                  @toggle="toggleBlock(block.key, defaultToolOpen(block.tool))" />
 
-                  <!-- 原生 Diff 预览 -->
-                  <div v-if="part.tool.diffs?.length" class="acpDiffWrap">
-                    <div v-for="(diff, dIdx) in part.tool.diffs" :key="dIdx" class="acpDiffItem">
-                      <div class="acpDiffPath">{{ shortFilePath(diff.path) }}</div>
-                      <pre class="acpDiffBody"><template v-for="(line, lIdx) in buildSimpleDiffLines(diff.oldText, diff.newText)" :key="lIdx"><span :class="['acpDiffLine', line.kind]">{{ line.prefix }}{{ line.text }}
-</span></template></pre>
-                    </div>
-                  </div>
-
-                  <!-- 展开详情（参数与输出） -->
-                  <div v-if="expandedTools[part.tool.toolCallId]" class="acpToolDetail">
-                    <div v-if="hasArgs(part.tool.args)" class="acpToolBlock">
-                      <div class="acpToolBlockLabel">参数</div>
-                      <pre class="acpToolPre">{{ formatJson(part.tool.args) }}</pre>
-                    </div>
-                    <div v-if="part.tool.output" class="acpToolBlock">
-                      <div class="acpToolBlockLabel">输出</div>
-                      <pre class="acpToolPre">{{ part.tool.output }}</pre>
-                    </div>
+                <!-- 连续的工具调用收成执行时间线（§11.11） -->
+                <div v-else class="acpTimeline">
+                  <button type="button" class="acpRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
+                    <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
+                    <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
+                    <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
+                    <span class="rowTitle" :class="{ shimmer: block.state === 'running' }">
+                      {{ block.state === 'running' ? `正在执行 ${block.tools.length} 个步骤…` : `执行了 ${block.tools.length} 个步骤` }}
+                    </span>
+                    <span v-if="!isBlockOpen(block.key, false) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
+                    <span class="rowMeta">
+                      <span v-if="block.diff" class="rowDiff">
+                        <span v-if="block.diff.added" class="added">+{{ block.diff.added }}</span>
+                        <span v-if="block.diff.removed" class="removed">-{{ block.diff.removed }}</span>
+                      </span>
+                      <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
+                    </span>
+                  </button>
+                  <div v-if="isBlockOpen(block.key, false)" class="acpTimelineSteps">
+                    <acpToolStep
+                      v-for="tool in block.tools"
+                      :key="tool.toolCallId"
+                      :tool="tool"
+                      :directory="directory"
+                      inTimeline
+                      :open="isBlockOpen(tool.toolCallId, false)"
+                      @toggle="toggleBlock(tool.toolCallId, false)" />
                   </div>
                 </div>
               </template>
@@ -208,27 +223,35 @@
           role="region"
           aria-label="Antigravity 权限确认">
           <div class="acpPermHead">
-            <icon-shield-check :size="16" aria-hidden="true" />
-            <strong>需要你确认操作</strong>
-            <span class="acpPermTool">{{ perm.title || perm.toolName }}</span>
+            <icon-shield-check class="acpPermIcon" :size="16" aria-hidden="true" />
+            <span>需要你确认：<strong>{{ permissionLabel(perm) }}</strong></span>
           </div>
+          <div v-if="perm.title && perm.title !== perm.toolName" class="acpPermTitle">{{ perm.title }}</div>
           <p v-if="perm.tainted" class="acpCardDesc acpTaintNote">
             <icon-alert-triangle :size="14" aria-hidden="true" />
             <span>本会话读过远端 VPS 的内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
           </p>
-          <pre v-if="hasArgs(perm.args)" class="acpToolPre">{{ formatJson(perm.args) }}</pre>
-          <div v-if="perm.diffs?.length" class="acpDiffWrap">
-            <div v-for="(diff, dIdx) in perm.diffs" :key="dIdx" class="acpDiffItem">
-              <div class="acpDiffPath">{{ shortFilePath(diff.path) }}</div>
-              <pre class="acpDiffBody"><template v-for="(line, lIdx) in buildSimpleDiffLines(diff.oldText, diff.newText)" :key="lIdx"><span :class="['acpDiffLine', line.kind]">{{ line.prefix }}{{ line.text }}
-</span></template></pre>
+          <pre v-if="hasArgs(perm.args) && !perm.diffs?.length" class="acpToolPre">{{ formatJson(perm.args) }}</pre>
+          <div v-for="(diff, dIdx) in permissionDiffs(perm)" :key="dIdx" class="acpDiffItem">
+            <div class="acpDiffPath">
+              <span class="acpDiffPathText" :title="diff.path">{{ shortPath(diff.path, directory) }}</span>
+              <span class="acpDiffCounts">
+                <span v-if="diff.added || !diff.removed" class="added">+{{ diff.added }}</span>
+                <span v-if="diff.removed" class="removed">-{{ diff.removed }}</span>
+              </span>
+            </div>
+            <div class="acpDiffBody">
+              <template v-for="(row, rowIndex) in diff.rows" :key="rowIndex">
+                <div v-if="row.kind === 'gap'" class="acpDiffGap">··· {{ row.hidden }} 行未改动</div>
+                <div v-else :class="['acpDiffLine', row.kind]">{{ row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ' }} {{ row.text }}</div>
+              </template>
             </div>
           </div>
           <div class="acpPermActions">
             <actionButton
               v-for="opt in perm.options"
               :key="opt.optionId"
-              :variant="opt.kind.startsWith('allow') ? 'ink' : 'default'"
+              :variant="opt === primaryPermissionOption(perm) ? 'ink' : 'secondary'"
               size="small"
               @click="store.replyPermission(session.sessionId, perm.requestId, opt.optionId, false)">
               {{ opt.name }}
@@ -396,9 +419,13 @@
                       <dropdownItem command="agyPath" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">设置 agy 路径</span>
                       </dropdownItem>
-                      <dropdownItem v-if="remoteTerminalEnabled" command="remoteToolkit" :icon="IconServer">
+                      <dropdownItem command="remoteToolkit" :icon="IconServer">
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.remoteToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
+                      <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
+                        <span class="harnessPlusItemLabel">协作空间工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
                       </dropdownItem>
                     </template>
                   </dropdownMenu>
@@ -537,44 +564,78 @@
                   {{ formatTokens(session.usage.totalTokens) }}
                 </span>
 
-                <!-- 权限 / 执行模式（视觉对齐 Coda permissionMode 图标按钮） -->
+                <!-- 权限：agy 会话模式 + 进程级的终端沙盒与完全访问（视觉对齐 Coda permissionMode 图标按钮，A-D12） -->
                 <popoverPanel
-                  v-if="modeOption"
                   v-model:visible="modePopOpen"
                   trigger="click"
                   placement="top-end"
                   :offset="10"
-                  :width="248"
+                  :width="288"
                   :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                  panelLabel="Antigravity 执行模式">
+                  panelLabel="Antigravity 权限">
                   <template #reference>
                     <actionButton
                       class="acpActionIconBtn"
-                      :class="{ isWarn: isBroadMode(modeOption.currentValue) }"
+                      :class="{ isWarn: permissionWarn }"
                       iconOnly
                       compactTouch
-                      :disabled="store.loadingSession.value"
-                      :title="`执行模式：${currentOptionLabel(modeOption)}`"
-                      :aria-label="`执行模式：${currentOptionLabel(modeOption)}`">
-                      <component :is="modeIcon(modeOption.currentValue)" :size="18" aria-hidden="true" />
+                      :disabled="store.loadingSession.value || store.loadingStatus.value"
+                      :aria-busy="store.loadingStatus.value || undefined"
+                      :title="`权限：${permissionSummary}`"
+                      :aria-label="`权限：${permissionSummary}`">
+                      <component :is="fullAccess ? IconShieldOff : modeIcon(modeOption?.currentValue ?? '')" :size="18" aria-hidden="true" />
                     </actionButton>
                   </template>
-                  <div class="acpOptionMenu" role="radiogroup" aria-label="Antigravity 执行模式">
-                    <button
-                      v-for="choice in modeOption.options"
-                      :key="choice.value"
-                      type="button"
-                      role="radio"
-                      class="acpOptionRow"
-                      :aria-checked="choice.value === modeOption.currentValue"
-                      @click="pickConfigOption(modeOption.id, choice.value, 'mode')">
-                      <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
-                      <span class="acpOptionText">
-                        <strong>{{ choice.name }}</strong>
-                        <span v-if="choice.description">{{ choice.description }}</span>
-                      </span>
-                      <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
-                    </button>
+                  <div class="acpOptionMenu acpPermissionMenu">
+                    <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" aria-label="Antigravity 会话模式">
+                      <button
+                        v-for="choice in modeOption.options"
+                        :key="choice.value"
+                        type="button"
+                        role="radio"
+                        class="acpOptionRow"
+                        :aria-checked="choice.value === modeOption.currentValue"
+                        @click="pickConfigOption(modeOption.id, choice.value, 'mode')">
+                        <component :is="modeIcon(choice.value)" class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                        <span class="acpOptionText">
+                          <strong>{{ modeCopy(choice).label }}</strong>
+                          <span v-if="modeCopy(choice).description">{{ modeCopy(choice).description }}</span>
+                        </span>
+                        <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <p v-else class="acpOptionFoot">agy 没有提供会话模式，权限按它本机的规则走。</p>
+                    <div class="acpOptionGroup" aria-label="进程选项">
+                      <span class="acpOptionCaption">进程选项 · 切换会重启 agy</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        class="acpOptionRow"
+                        :aria-checked="sandbox"
+                        :disabled="store.loadingStatus.value"
+                        @click="toggleSandbox()">
+                        <icon-box class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                        <span class="acpOptionText">
+                          <strong>终端沙盒</strong>
+                          <span>命令在受限沙盒里运行，「自动」模式需要它 <code class="acpOptionFlag">--sandbox</code></span>
+                        </span>
+                        <icon-check v-if="sandbox" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        class="acpOptionRow acpOptionWarn"
+                        :aria-checked="fullAccess"
+                        :disabled="store.loadingStatus.value"
+                        @click="toggleFullAccess()">
+                        <icon-shield-off class="acpOptionLeadIcon" :size="16" aria-hidden="true" />
+                        <span class="acpOptionText">
+                          <strong>完全访问</strong>
+                          <span>不再询问，所有工具调用直接放行 <code class="acpOptionFlag">--dangerously-skip-permissions</code></span>
+                        </span>
+                        <icon-check v-if="fullAccess" class="acpOptionCheck" :size="15" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </popoverPanel>
               </div>
@@ -644,32 +705,50 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
-import type { AcpConfigOption, AcpMessage, AcpMessagePart, AcpPromptAttachment, AcpToolCall } from "@coda/contracts/harnessAcp";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import type {
+  AcpConfigChoice,
+  AcpConfigOption,
+  AcpMessage,
+  AcpPermissionOption,
+  AcpPermissionRequest,
+  AcpPromptAttachment,
+  AcpSettingsUpdateRequest,
+  AcpToolCall,
+} from "@coda/contracts/harnessAcp";
 import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
+  IconAlertCircle,
   IconAlertTriangle,
   IconArrowUp,
   IconAt,
+  IconAtom,
   IconBook,
+  IconBox,
   IconCheck,
   IconChevronDown,
-  IconFileDiff,
+  IconChevronRight,
+  IconCircleCheck,
+  IconListCheck,
   IconPaperclip,
   IconPhoto,
   IconPlayerStopFilled,
   IconPlus,
+  IconShieldBolt,
   IconShieldCheck,
   IconShieldOff,
   IconShieldQuestion,
   IconServer,
+  IconUsersGroup,
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
-import { remoteTerminalEnabled } from "../remote/remoteSession";
 import type { AcpSessionStore } from "./acpSession";
+import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import { renderAcpMarkdown } from "./acpMarkdown";
+import acpToolStep from "./acpToolStep.vue";
+import { buildAcpBlocks, diffView, formatJson, hasArgs, isTerminalTool, shortPath, toolLabel } from "./acpToolMeta";
 
 const props = defineProps<{
   directory: string;
@@ -685,10 +764,12 @@ const emit = defineEmits<{
 const {
   useWorkspaceFiles,
   toast,
+  confirmDialog,
   components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
+const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
@@ -705,7 +786,8 @@ const modePopOpen = ref(false);
 const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
-const expandedTools = reactive<Record<string, boolean>>({});
+// 思考、工具与执行时间线的展开状态（按块的 key）；没点过的用各自的默认值。
+const openBlocks = reactive<Record<string, boolean>>({});
 const elicitDrafts = reactive<Record<string, string>>({});
 
 const composerEngaged = ref(false);
@@ -919,6 +1001,36 @@ watch(inputText, () => {
   void nextTick(adjustTextareaHeight);
 });
 
+// 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
+// 按选中的会话 id 记：选中的会话还在载入（本页尚无内容）时也算它的，不把输入框当成新对话。
+const draftTarget = computed<AcpDraftTarget>(() => {
+  const sessionId = props.store.activeSessionId.value;
+  const current = session.value;
+  return {
+    directory: current?.directory || props.directory,
+    sessionId,
+    fresh: !sessionId || (props.store.isDraft(sessionId) && !current?.messages.length),
+  };
+});
+
+function keepInputDraft(target: AcpDraftTarget) {
+  keepAcpDraft(target, { text: inputText.value, attachments: [...draftAttachments.value] });
+}
+
+function restoreInputDraft(target: AcpDraftTarget) {
+  const draft = takeAcpDraft(target);
+  inputText.value = draft?.text ?? "";
+  draftAttachments.value = draft?.attachments ?? [];
+}
+
+watch(draftTarget, (next, previous) => {
+  if (sameDraftSession(next, previous)) return;
+  keepInputDraft(previous);
+  restoreInputDraft(next);
+});
+
+onMounted(() => restoreInputDraft(draftTarget.value));
+
 function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
@@ -932,11 +1044,77 @@ function isBroadMode(value: string): boolean {
   return v.includes("full") || v.includes("bypass") || v.includes("yolo");
 }
 
+// agy 会话模式的中文名与说明（取自 Antigravity CLI 官方文档）；不认识的模式照用 agy 给的名称与说明。
+const modeCopies: Record<string, { label: string; description: string }> = {
+  default: { label: "默认", description: "改文件前先审 Diff，运行命令前先询问" },
+  "accept-edits": { label: "自动接受编辑", description: "工作区里的文件改动直接通过，运行命令仍会询问" },
+  auto: { label: "自动", description: "编辑直接通过，命令在沙盒里运行，要出沙盒时由审查器判断；需终端沙盒与个人账号" },
+  plan: { label: "规划", description: "先分析并列出步骤，再动手写代码" },
+};
+
+function modeCopy(choice: AcpConfigChoice): { label: string; description: string } {
+  const known = modeCopies[choice.value];
+  return { label: known?.label ?? choice.name, description: known?.description ?? choice.description ?? "" };
+}
+
 function modeIcon(value: string) {
   const v = value.toLowerCase();
   if (isBroadMode(v)) return IconShieldOff;
+  if (v === "plan") return IconListCheck;
+  if (v === "auto") return IconShieldBolt;
   if (v.includes("auto") || v.includes("accept")) return IconShieldCheck;
   return IconShieldQuestion;
+}
+
+const sandbox = computed(() => Boolean(status.value?.sandbox));
+const fullAccess = computed(() => Boolean(status.value?.fullAccess));
+const permissionWarn = computed(() => fullAccess.value || isBroadMode(modeOption.value?.currentValue ?? ""));
+const permissionSummary = computed(() => {
+  const option = modeOption.value;
+  const current = option?.options.find(choice => choice.value === option.currentValue);
+  const mode = current ? modeCopy(current).label : "按 agy 本机规则";
+  return fullAccess.value ? `完全访问（会话模式：${mode}）` : mode;
+});
+
+// 终端沙盒与完全访问是 agy 进程的启动参数：切换要重启 agy，之后把当前会话接回新进程。
+async function restartAgy(patch: AcpSettingsUpdateRequest, title: string, message: string, confirmText: string, type: "warning" | "info") {
+  modePopOpen.value = false;
+  const running = props.store.runningIds.value.size > 0;
+  const confirmed = await confirmDialog
+    .confirm(running ? `${message}\n\n正在进行的回合会被中断。` : message, title, {
+      type,
+      confirmButtonText: confirmText,
+      cancelButtonText: "取消",
+    })
+    .catch(() => null);
+  if (!confirmed) return;
+  if (await props.store.saveSettings(patch)) await props.store.rebindAfterRestart(props.directory);
+}
+
+function toggleSandbox() {
+  const next = !sandbox.value;
+  void restartAgy(
+    { sandbox: next },
+    next ? "开启终端沙盒" : "关闭终端沙盒",
+    next
+      ? "开启后 agy 的终端命令在受限沙盒里运行（--sandbox）。切换会重启 agy，当前会话随后自动重新载入。"
+      : "关闭后 agy 的终端命令不再受沙盒限制，「自动」模式也会不可用。切换会重启 agy，当前会话随后自动重新载入。",
+    next ? "开启" : "关闭",
+    "info",
+  );
+}
+
+function toggleFullAccess() {
+  const next = !fullAccess.value;
+  void restartAgy(
+    { fullAccess: next },
+    next ? "开启完全访问？" : "关闭完全访问",
+    next
+      ? "开启后 agy 以 --dangerously-skip-permissions 运行：改文件、运行命令、联网等所有工具调用都直接放行，Coda 不再弹出授权卡，会话读过远端 VPS 内容后的提醒也不会出现；只有系统黑名单里的命令仍会被拦下。官方建议只在沙盒或可随时丢弃的环境里这样用。远程工具包需要主人授权的操作仍由 Coda 授权卡把关。切换会重启 agy，当前会话随后自动重新载入。"
+      : "关闭后恢复逐项授权，agy 每次要改文件或运行命令都会先问你。切换会重启 agy，当前会话随后自动重新载入。",
+    next ? "开启完全访问" : "关闭",
+    next ? "warning" : "info",
+  );
 }
 
 async function pickConfigOption(configId: string, value: string, kind: string) {
@@ -970,6 +1148,13 @@ function onPlusCommand(command: string | number) {
     return;
   }
   if (command === "remoteToolkit") void toggleRemoteToolkit();
+  if (command === "workspaceToolkit") void toggleWorkspaceToolkit();
+}
+
+// Coda for Work 协作空间工具包注入（workWorkspaceToolkitDesign §6）：同样只影响之后新建或载入的会话；
+// 删除、公开分享、开启调研等高风险操作在 Coda 桌面弹卡确认，Work 未下载时不注入。
+function toggleWorkspaceToolkit() {
+  return props.store.saveSettings({ workspaceToolkit: !status.value?.workspaceToolkit });
 }
 
 // 远程 VPS 工具包注入（A-D11）：只影响之后新建或载入的会话，已打开的会话保持原样；需授权的操作在 Coda 弹卡确认。
@@ -1035,6 +1220,8 @@ function onSendClusterClick() {
 }
 
 onBeforeUnmount(() => {
+  keepInputDraft(draftTarget.value);
+  followObserver.disconnect();
   if (typeof window !== "undefined") {
     window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
   }
@@ -1051,15 +1238,41 @@ watch(
   { immediate: true },
 );
 
-watch(
-  () => [session.value?.messages.length, session.value?.messages.at(-1)?.text.length, session.value?.pendingPermissions.length],
-  () => {
-    void nextTick(() => {
-      const el = scrollRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-  },
-);
+// 贴底跟随（与 Coda 内核的对话一致）：停在底部附近时，回复、思考、工具步骤与权限卡带来的增高都自动滚到底；
+// 主人往上滚离开底部后不再跟随，滚回底部附近、发出消息或切换会话时恢复。
+const followGap = 48;
+let following = true;
+let lastTop = 0;
+
+function scrollToEnd() {
+  const el = scrollRef.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  lastTop = el.scrollTop;
+}
+
+// 往上滚（哪怕一点）即解除跟随，触控板慢慢上滑时不会被新内容拽回；内容变矮时回弹停在最底部，不算往上滚。
+// 往下滚回离底部 48px 以内恢复跟随。
+function onScroll() {
+  const el = scrollRef.value;
+  if (!el) return;
+  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+  if (el.scrollTop < lastTop - 0.5 && gap > 1) following = false;
+  else if (gap <= followGap) following = true;
+  lastTop = el.scrollTop;
+}
+
+// 消息流变高与视口变矮（输入浮岛展开）都要跟上。
+const followObserver = new ResizeObserver(() => { if (following) scrollToEnd(); });
+watch([scrollRef, messageListRef], elements => {
+  followObserver.disconnect();
+  for (const el of elements) if (el) followObserver.observe(el);
+});
+
+watch(() => session.value?.sessionId, () => {
+  following = true;
+  void nextTick(scrollToEnd);
+});
 
 function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
@@ -1095,60 +1308,37 @@ async function applyPathSettings() {
   }
 }
 
-function normalizedParts(msg: AcpMessage): AcpMessagePart[] {
-  if (msg.parts?.length) return msg.parts;
-  return msg.text ? [{ type: "text", text: msg.text }] : [];
+// 这条消息仍在生成（会话运行中的最后一条），它末尾的思考显示为「正在思考」。
+function assistantBlocks(msg: AcpMessage) {
+  const current = session.value;
+  const live = Boolean(current?.running) && current?.messages.at(-1)?.id === msg.id;
+  return buildAcpBlocks(msg, live, props.directory);
 }
 
-function isTerminalKind(tool: AcpToolCall): boolean {
-  const n = tool.name.toLowerCase();
-  return tool.kind === "execute" || n.includes("command") || n === "bash" || n === "shell";
+function isBlockOpen(key: string, fallback: boolean): boolean {
+  return openBlocks[key] ?? fallback;
 }
 
-function toolStatusLabel(state: string): string {
-  if (state === "completed") return "已完成";
-  if (state === "failed") return "失败";
-  if (state === "pending") return "待确认";
-  return "执行中";
+function toggleBlock(key: string, fallback: boolean) {
+  openBlocks[key] = !isBlockOpen(key, fallback);
 }
 
-function toggleToolExpand(id: string) {
-  expandedTools[id] = !expandedTools[id];
+// 单独出现的改文件与运行命令默认展开（与内置内核的 Diff、终端块一致），其余默认收起。
+function defaultToolOpen(tool: AcpToolCall): boolean {
+  return Boolean(tool.diffs?.length) || isTerminalTool(tool);
 }
 
-function hasArgs(args: unknown): boolean {
-  if (!args || typeof args !== "object") return false;
-  return Object.keys(args as Record<string, unknown>).length > 0;
+function permissionLabel(perm: AcpPermissionRequest): string {
+  return toolLabel({ name: perm.toolName, title: perm.title, kind: perm.kind } as AcpToolCall);
 }
 
-function formatJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
+function permissionDiffs(perm: AcpPermissionRequest) {
+  return (perm.diffs ?? []).map(diffView);
 }
 
-function shortFilePath(filePath: string): string {
-  if (!filePath) return "";
-  if (props.directory && filePath.startsWith(props.directory)) {
-    const rest = filePath.slice(props.directory.length).replace(/^[/\\]+/, "");
-    if (rest) return rest;
-  }
-  return filePath;
-}
-
-function buildSimpleDiffLines(oldText: string | undefined, newText: string): { kind: "add" | "del" | "ctx"; prefix: string; text: string }[] {
-  const out: { kind: "add" | "del" | "ctx"; prefix: string; text: string }[] = [];
-  if (oldText) {
-    for (const line of oldText.split(/\r?\n/).slice(0, 60)) {
-      out.push({ kind: "del", prefix: "- ", text: line });
-    }
-  }
-  for (const line of newText.split(/\r?\n/).slice(0, 80)) {
-    out.push({ kind: "add", prefix: "+ ", text: line });
-  }
-  return out;
+// 每张卡最多一个主按钮：第一个「允许」类选项。
+function primaryPermissionOption(perm: AcpPermissionRequest): AcpPermissionOption | undefined {
+  return perm.options.find(opt => opt.kind.startsWith("allow"));
 }
 
 function formatTokens(n: number): string {
@@ -1261,6 +1451,7 @@ async function onSubmit() {
 
   inputText.value = "";
   draftAttachments.value = [];
+  following = true;
   await props.store.sendPrompt(targetSessionId, text, attachments);
 }
 
@@ -1279,6 +1470,8 @@ defineExpose({ focusInput });
 </script>
 
 <style lang="scss" scoped>
+@use "./acpRow" as *;
+
 .acpConversation {
   display: flex;
   flex-direction: column;
@@ -1622,11 +1815,12 @@ defineExpose({ focusInput });
     }
   }
 
+  // 阅读列宽与内置内核的 Harness 视图一致（§11.11 min(100%, 880px)）。
   .acpMessageList {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace14);
-    max-width: 820px;
+    max-width: 880px;
     width: 100%;
     margin: 0 auto;
   }
@@ -1636,12 +1830,12 @@ defineExpose({ focusInput });
     justify-content: flex-end;
   }
 
+  // 主人消息与内置内核同形：右对齐、fillDefault 底板、无描边。
   .acpUserBubble {
-    max-width: 82%;
-    padding: var(--uiSpace10) var(--uiSpace12);
+    max-width: 85%;
+    padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-    border: 1px solid var(--uiBorderDefault);
+    background: var(--uiChatBubbleUser, var(--uiFillDefault));
     color: var(--uiTextPrimary);
   }
 
@@ -1649,8 +1843,8 @@ defineExpose({ focusInput });
     margin: 0;
     white-space: pre-wrap;
     word-break: break-word;
-    font-size: 13.5px;
-    line-height: 1.6;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 
   .acpAttachTags {
@@ -1675,31 +1869,38 @@ defineExpose({ focusInput });
   .acpAssistantBody {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace10);
+    gap: var(--uiSpace6);
     min-width: 0;
   }
 
-  .acpThinking {
-    border: 1px solid var(--uiBorderDefault);
-    border-radius: var(--uiRadiusMd);
-    padding: 6px 10px;
-    background: var(--uiFillSubtle);
-    font-size: 12px;
+  .acpRow {
+    @include row;
+  }
+
+  .acpThinking,
+  .acpTimeline {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    min-width: 0;
+  }
+
+  .acpThinkingText {
+    @include rail;
+    padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace12);
     color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 
-    summary {
-      cursor: pointer;
-      font-weight: 500;
-    }
-
-    .acpThinkingText {
-      margin: 8px 0 0;
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-family: var(--uiFontMono);
-      font-size: 11.5px;
-      line-height: 1.5;
-    }
+  .acpTimelineSteps {
+    @include rail;
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    padding-left: var(--uiSpace6);
   }
 
   .acpProse {
@@ -1753,154 +1954,141 @@ defineExpose({ focusInput });
     }
   }
 
-  .acpToolCard {
-    border: 1px solid var(--uiBorderDefault);
-    border-radius: var(--uiRadiusMd);
+  .acpToolPre {
+    margin: 0;
+    max-height: 220px;
+    padding: var(--uiSpace10) var(--uiSpace12);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--uiRadiusSm);
     background: var(--uiBgSurface);
+    color: var(--uiTextPrimary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  // 权限卡里的改动预览：与工具步骤的 Diff 块同一套色（§11.11）。
+  .acpDiffItem {
+    min-width: 0;
     overflow: hidden;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgNode);
+  }
 
-    .acpToolHead {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 10px;
-      cursor: pointer;
-      font-size: 12px;
-      user-select: none;
+  .acpDiffPath {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace6) var(--uiSpace12);
+    background: var(--uiFillSubtle);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontLabel);
+    color: var(--uiTextPrimary);
 
-      &:hover {
-        background: var(--uiFillSubtle);
-      }
-    }
-
-    .acpToolDot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: var(--uiBrand);
-
-      &[data-status="completed"] { background: var(--uiSuccessIcon); }
-      &[data-status="failed"] { background: var(--uiDangerIcon); }
-      &[data-status="pending"] { background: var(--uiWarningIcon); }
-    }
-
-    .acpToolTitle {
-      font-weight: 500;
-      color: var(--uiTextPrimary);
+    .acpDiffPathText {
+      flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .acpToolName {
-      font-family: var(--uiFontMono);
-      font-size: 11px;
-      color: var(--uiTextTertiary);
+    .acpDiffCounts {
+      display: inline-flex;
+      flex-shrink: 0;
+      gap: var(--uiSpace4);
+      font-size: var(--uiFontCaption);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+
+      .added { color: var(--uiDiffAddText); }
+      .removed { color: var(--uiDiffDelText); }
     }
-
-    .acpToolStatus {
-      margin-left: auto;
-      font-size: 11px;
-      color: var(--uiTextSecondary);
-    }
-
-    .acpToolDetail {
-      border-top: 1px solid var(--uiBorderDefault);
-      padding: 8px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .acpToolBlockLabel {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--uiTextTertiary);
-      margin-bottom: 4px;
-    }
-  }
-
-  .acpToolPre {
-    margin: 0;
-    padding: 8px 10px;
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiFillSubtle);
-    font-family: var(--uiFontMono);
-    font-size: 11.5px;
-    line-height: 1.45;
-    max-height: 220px;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-
-  .acpDiffWrap {
-    border-top: 1px solid var(--uiBorderDefault);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .acpDiffPath {
-    padding: 4px 10px;
-    font-family: var(--uiFontMono);
-    font-size: 11px;
-    color: var(--uiTextSecondary);
-    background: var(--uiFillSubtle);
   }
 
   .acpDiffBody {
-    margin: 0;
-    padding: 6px 10px;
-    max-height: 220px;
+    max-height: 240px;
+    padding: var(--uiSpace6) 0;
     overflow: auto;
+    overscroll-behavior: contain;
     font-family: var(--uiFontMono);
-    font-size: 11.5px;
-    line-height: 1.45;
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    font-variant-numeric: tabular-nums slashed-zero;
   }
 
   .acpDiffLine {
-    display: block;
+    min-width: max-content;
+    padding: 1px var(--uiSpace12);
+    color: var(--uiTextSecondary);
+    white-space: pre;
+
     &.add { background: var(--uiDiffAddTint); color: var(--uiDiffAddText); }
     &.del { background: var(--uiDiffDelTint); color: var(--uiDiffDelText); }
   }
 
+  .acpDiffGap {
+    padding: var(--uiSpace2) var(--uiSpace12);
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontSans);
+    font-size: var(--uiFontCaption);
+  }
+
+  // 与工具行同一条图标列，转圈落在 14px 图标位上。
   .acpRunningBar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--uiTextSecondary);
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace4) var(--uiSpace8);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    color: var(--uiTextTertiary);
   }
 
+  // 内嵌授权卡与内置内核的 permissionCard 同形：fillSubtle 底板、md 圆角、无描边，一张卡最多一个主按钮。
   .acpPermissionCard {
-    border: 1px solid var(--uiBrand);
-    border-radius: var(--uiRadiusMd);
-    padding: var(--uiSpace12);
-    background: var(--uiBrandTint);
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace10);
+    gap: var(--uiSpace8);
+    min-width: 0;
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
 
     .acpPermHead {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
+      align-items: flex-start;
+      gap: var(--uiSpace8);
       color: var(--uiTextPrimary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      overflow-wrap: anywhere;
 
-      .acpPermTool {
-        margin-left: auto;
-        font-family: var(--uiFontMono);
-        font-size: 11.5px;
+      .acpPermIcon {
+        flex-shrink: 0;
+        margin-top: 2px;
         color: var(--uiTextSecondary);
       }
+
+      strong { font-weight: 600; }
+    }
+
+    .acpPermTitle {
+      color: var(--uiTextSecondary);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
 
     .acpPermActions {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: var(--uiSpace8);
     }
 
     .acpTaintNote {
@@ -2455,6 +2643,47 @@ defineExpose({ focusInput });
   flex-shrink: 0;
   margin-top: 2px;
   color: var(--uiBrand);
+}
+
+:global(.acpOptionMenu.acpPermissionMenu) {
+  max-height: min(72vh, 520px);
+}
+
+:global(.acpOptionMenu .acpOptionFlag) {
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  color: var(--uiTextTertiary);
+  white-space: nowrap;
+}
+
+:global(.acpOptionMenu .acpOptionGroup) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+:global(.acpOptionMenu .acpOptionGroup + .acpOptionGroup),
+:global(.acpOptionMenu .acpOptionFoot + .acpOptionGroup) {
+  margin-top: var(--uiSpace6);
+}
+
+:global(.acpOptionMenu .acpOptionCaption) {
+  padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace2);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  color: var(--uiTextTertiary);
+  user-select: none;
+}
+
+// 完全访问：与 Coda 内置权限菜单的「完全访问」同色（warningIcon），开着时整行文字也带上。
+:global(.acpOptionMenu .acpOptionWarn .acpOptionLeadIcon),
+:global(.acpOptionMenu .acpOptionWarn[aria-checked="true"] .acpOptionText strong) {
+  color: var(--uiWarningIcon);
+}
+
+:global(.acpOptionMenu .acpOptionRow:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 :global(.acpOptionMenu .acpOptionFoot) {

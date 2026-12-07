@@ -37,6 +37,8 @@ const excluded: &[&str] = &[
     "requestInput",
     "loadTools",
     "bash",
+    "bashOutput",
+    "bashStop",
     "otherAgentMemory",
     "listProjects",
     "openInHarness",
@@ -178,6 +180,9 @@ impl Delegation {
         let routing = Self {
             member: Some(route.clone()),
             child: None,
+            history: None,
+            forkPreview: false,
+            workTopLevel: false,
             ..self.clone()
         };
         let prompt = format!(
@@ -195,6 +200,8 @@ impl Delegation {
                 tools,
                 cancel,
                 routing,
+                forked: false,
+                initialGuard: Default::default(),
             },
         )
         .await

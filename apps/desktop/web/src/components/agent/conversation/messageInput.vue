@@ -163,7 +163,7 @@
                 :disabled="thinkingDisabled"
                 @commit="commitThinkingEffort" />
               <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
-              <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="disabled || voiceActive" />
+              <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
               <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
               <actionButton v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" iconOnly compactTouch :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" aria-hidden="true" /></actionButton>
               <template v-if="!harnessSurface">
@@ -236,6 +236,7 @@ import { mentionName, mentionParts, mentionThumbnailProps } from "../mentionText
 import attachmentList from "../attachmentList.vue";
 import { createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
+import type { DraftSnapshot } from "./draftMemory";
 import { useAgentScope, type GroupMentionMember } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
@@ -281,6 +282,8 @@ const draftMentions = ref<AgentMention[]>([]);
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
 const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
 let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; attachments: AgentAttachment[] } | undefined;
+// 编辑器还没建好时要填回的草稿（对话视图刚挂载就恢复），建好后填入。
+let pendingDraft: DraftSnapshot | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
@@ -331,7 +334,10 @@ const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
 const running = computed(() => props.busy || props.remoteRunning);
-const modelDisabled = computed(() => props.disabled || props.modelSaving || voiceActive.value || (compact && running.value));
+// 保存模型配置期间只锁输入与发送；模型与思考强度控件保持可用，否则刚点选一档就因保存变成禁用而把弹层关掉。
+// 保存本身按快照串行排队，连续点选不会被先发后到的旧请求覆盖。
+const inputDisabled = computed(() => props.disabled || Boolean(props.modelSaving));
+const modelDisabled = computed(() => props.disabled || voiceActive.value || (compact && running.value));
 const thinkingDisabled = computed(() => (compact ? modelDisabled.value : props.disabled || voiceActive.value));
 function commitThinkingEffort(value: string) {
   const modelId = selectedModelChoice.value?.modelId ?? readNodeModelId(selectedModel.value);
@@ -344,7 +350,7 @@ function commitThinkingEffort(value: string) {
   });
 }
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
-const locked = computed(() => props.disabled || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
+const locked = computed(() => inputDisabled.value || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
 const attachmentLocked = computed(() => locked.value || running.value);
 const hasDraft = ref(false);
 // 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
@@ -354,7 +360,7 @@ const sendLabel = computed(() => running.value ? appendReady.value ? translate("
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
   active: () => props.active,
-  disabled: () => props.disabled,
+  disabled: () => inputDisabled.value,
   locked: () => locked.value,
   onStart() {
     mentionQuery.value = undefined;
@@ -892,7 +898,7 @@ async function restoreTextAttachment(index: number) {
   restoringAttachment.value = true;
   try {
     const text = await readTextAttachment(attachment, props.directory);
-    if (sender !== instance || !props.active || props.disabled || !draftAttachments.value.includes(attachment)) return;
+    if (sender !== instance || !props.active || inputDisabled.value || !draftAttachments.value.includes(attachment)) return;
     instance.focus("last");
     await instance.setText(`${instance.isEmpty(false) ? "" : "\n"}${text}`);
     if (sender === instance) draftAttachments.value = draftAttachments.value.filter(item => item !== attachment);
@@ -1103,6 +1109,13 @@ watch(senderElement, (element, _previous, onCleanup) => {
   };
   editor.addEventListener("keyup", updateCursor);
   editor.addEventListener("compositionend", updateCursor);
+  if (pendingDraft) {
+    const draft = pendingDraft;
+    pendingDraft = undefined;
+    void resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+      hasDraft.value = Boolean(getDraftContent().trim());
+    });
+  }
   onCleanup(() => {
     stopCompositionGuard();
     cancelVoiceInput();
@@ -1128,12 +1141,6 @@ watch(senderElement, (element, _previous, onCleanup) => {
 });
 
 
-type DraftSnapshot = {
-  model: AnyTagProps[][] | undefined;
-  mentions: AgentMention[];
-  attachments: AgentAttachment[];
-};
-
 function getDraft() {
   return { prompt: getDraftContent(), attachments: draftAttachments.value, mentions: draftMentions.value, mentionedIds: sender?.getTagData().mention.map(mention => mention.id) ?? [] };
 }
@@ -1151,17 +1158,34 @@ function hasUserDraft(): boolean {
   return Boolean(getDraftContent().trim() || liveText || draftAttachments.value.length || draftMentions.value.length);
 }
 
-async function restoreDraft(draft: DraftSnapshot) {
+async function restoreDraft(draft: DraftSnapshot, options: { focus?: boolean } = {}) {
   historyIndex = -1;
   draftMentions.value = draft.mentions.map(item => ({ ...item }));
   draftAttachments.value = draft.attachments.map(item => ({ ...item }));
-  if (sender) {
-    const instance = sender;
-    await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
-      hasDraft.value = Boolean(getDraftContent().trim());
-      if (sender === instance) instance.focus("last");
-    });
+  if (!sender) {
+    pendingDraft = draft;
+    return;
   }
+  const instance = sender;
+  await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+    hasDraft.value = Boolean(getDraftContent().trim());
+    if (options.focus !== false && sender === instance) instance.focus("last");
+  });
+}
+
+function modelHasContent(model: AnyTagProps[][] | undefined) {
+  return Boolean(model?.some(line => line.some(tag => tag.type === "Write" || tag.type === "Input" ? tag.text?.trim() : true)));
+}
+
+// 对话视图卸载前要留下的草稿：编辑器还没建好时是待填入的那份，正在编辑历史消息时是进入编辑前的草稿，否则是输入框当前内容；没有内容时为空。
+function draftToKeep(): DraftSnapshot | undefined {
+  if (!sender) return pendingDraft;
+  if (editingId.value !== undefined) {
+    const draft = editDraft;
+    if (!draft || !(draft.attachments.length || draft.mentions.length || modelHasContent(draft.model))) return undefined;
+    return { model: draft.model, mentions: draft.mentions.map(item => ({ ...item })), attachments: draft.attachments.map(item => ({ ...item })) };
+  }
+  return hasUserDraft() ? snapshotDraft() : undefined;
 }
 
 async function clearDraft() {
@@ -1178,6 +1202,7 @@ defineExpose({
   snapshotDraft,
   hasUserDraft,
   restoreDraft,
+  draftToKeep,
   clearDraft,
   fillPrompt,
   editMessage,

@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）、文件面板与素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件、Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）、文件面板与素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件、Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。原暂留本包的编程 Agent 与 DSH 兼容代码已拆出/移除，Coda Harness 已独立为 [`@coda/harness`](../harness/readme.md)。
 
@@ -25,7 +25,7 @@
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`。
 - 进出工作台与协作空间联动：`staysInBackground(to)`（切到 `/coda` 或 `/harness` 时是否留在后台）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）、`pendingWorkspaceId`（`openInWorkspace` 卡片或外部命令传入的待进入协作空间 ID）、`startCfDeployGuide`（唤起 Cloudflare 部署引导，Coda Bot 下切回 `/coda` 激活引导，独立 Work App 下由浮窗 Agent 承接）、`registerCollabLeaveGuard`（登记协作空间未保存离开守卫）。
 - 提示与动效：`toast`、`confirmDialog`、`createEasedFollow`。
-- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`）。
+- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、`spinnerIcon`）。
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
@@ -35,11 +35,11 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/home/` | Work 首页：`index.vue`（双轨切换「画布工程」与「Workspace 协作空间」、最近工程、新建与打开工程、素材库入口）、`homeHero`、`homeRail`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover` 与弹窗动效 `dockMotion.ts` |
+| `src/home/` | Work 首页：`index.vue`（双轨切换「画布工程」与「Workspace 协作空间」、最近工程、新建与打开工程、素材库入口）、`homeHero`、`homeRail`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover`、协作空间新建/连接弹窗 `collabSetupDialog`（本地空间、Cloudflare 一键建云空间、连接在线空间）与弹窗动效 `dockMotion.ts` |
 | `src/workspace/` | 画布工作台页面：`index.vue`（顶栏、工作台/文件/Harness 覆盖层切换、页面控制登记、离开守卫）、`panels/canvas/`（画布、节点加载、素材库、任务日志）、`panels/document/`（文件树、编辑器与文件扩展）、`components/`（工作台菜单、浮动 Agent 外框） |
-| `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`workspaceSettingsModal.vue`、`api.ts` |
+| `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`workspaceSettingsModal.vue`（成员与邀请码、远端 Agent Token，以及本机协作空间工具包「外部 Agent 授权」`coda_wst_` 的签发、接入片段、吊销与只给真人的接口清单，见 `docs/workWorkspaceToolkitDesign.md` §5）、`api.ts` |
 | `src/assetLibraryDialog.vue` | Work 首页的素材库弹窗 |
-| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 v2.0 `collabModal` 与宿主下拉原语） |
+| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 `collab/collabModal.vue` 与宿主下拉原语） |
 | `src/audioTranscription.ts` | 节点与工作台工具共用的本机音频转写入口 |
 | `src/tiptapHost.ts` | 节点与文件扩展需要时加载的 Tiptap 宿主全局 |
 
@@ -64,5 +64,5 @@
 
 ## 开关与现状
 
-- 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（Rust `DesktopHost::workbench()` 对应三态 `Workbench::Missing | Background | Enabled`，前端对应 `workbenchAvailable`）：关闭后宿主路由不再放行 `/work`、`/workbench` 与 `/workspace`（若桌面 Harness 可用，仍放行 `/harness`），不显示本包 Work 页面，在 Work 中打开工程与协作空间（Coda 的 `openInHarness` / `openInWorkspace`、对外 MCP 的 `openProject` / `openWorkspace`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档、画布与 9 个协作空间数据工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
+- 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（Rust `DesktopHost::workbench()` 对应三态 `Workbench::Missing | Background | Enabled`，前端对应 `workbenchAvailable`）：关闭后宿主路由不再放行 `/work`、`/workbench` 与 `/workspace`（若桌面 Harness 可用，仍放行 `/harness`），不显示本包 Work 页面，在 Work 中打开工程与协作空间（Coda 的 `openInHarness` / `openInWorkspace`、对外 MCP 的 `openProject` / `openWorkspace`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档、画布与 32 个协作空间工具（以 `crates/codaWork/src/toolCatalog.rs` 的出口为准）。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
 - 宿主「设置 → 模块 → Coda for Work 设置」（独立 Coda for Work 应用位于「设置 → 通用 → Coda for Work」）提供「显示画布」（`settings.general.workCanvasVisible`，缺省开启）与「显示协作空间」（`settings.general.workCollabVisible`，缺省开启）开关，两者至少保留一项开启；关闭其中一项前会先按离开守卫安全离开对应页面（`/workbench` 或 `/workspace`），`/work` 首页随之隐藏顶部双轨切换胶囊并直接展示剩余视图（关闭画布时同时隐藏首页素材库入口与画布专属设置项），路由与快捷打开入口同步拦截被隐藏页面。画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。

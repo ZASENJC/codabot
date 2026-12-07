@@ -17,18 +17,6 @@ import { useToolkitStore } from "./toolkit/toolkitStore";
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
 
-// H1a-1 实机验收（macOS / Windows）完成前默认隐藏远程入口，现有功能不受影响；
-// 本机预览：开发者工具执行 localStorage.setItem("codaHarnessRemotePreview", "1") 后重新打开 Harness 页面。验收通过后删除本开关。
-function readRemotePreviewFlag() {
-  try {
-    return globalThis.localStorage?.getItem("codaHarnessRemotePreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
-export const remoteTerminalEnabled = readRemotePreviewFlag();
-
 // 远程面板的两个视图：终端与远端文件（检视栏的远程面与首页侧边栏共用）。
 export type RemotePanelView = "terminal" | "files";
 
@@ -48,6 +36,10 @@ function sleep(ms: number, signal: AbortSignal) {
     signal.addEventListener("abort", done);
   });
 }
+
+// 主人点过「知道了」的「由 Harness 打开」提示条，按终端记。终端 id 由后端在打开时随机生成、只在本次运行内有效，
+// 而切换标签会重挂终端视图、每次进入 Harness 页面也会重建远程会话，所以记在模块里：本次运行内同一终端只提示一次。
+export const dismissedOpenedBars = new Set<string>();
 
 // 每个 Harness 页面一个远程会话：持有主机 / 终端状态与唯一事件流；终端视图卸载（侧边栏隐藏、工作区切换）不影响后端终端，重新挂载后订阅即得快照。
 export function createRemoteSession() {
@@ -219,6 +211,7 @@ export function createRemoteSession() {
   }
 
   function forgetTerminal(terminalId: string) {
+    dismissedOpenedBars.delete(terminalId);
     histories.delete(terminalId);
     pendingCommands.delete(terminalId);
     const restUploads = { ...uploads.value };

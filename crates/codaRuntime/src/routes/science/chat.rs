@@ -529,6 +529,7 @@ pub(super) async fn stream(
                         question: true,
                         canvas: false,
                         workbench: false,
+                        harness: false,
                     },
                 },
                 seat: BotSeat::Solo,
@@ -567,6 +568,7 @@ pub(super) async fn stream(
                 memoryEnabled,
             )
             .withScience(scienceState),
+            initialGuard: Default::default(),
         });
 
         let accum = Arc::new(Mutex::new((String::new(), String::new())));

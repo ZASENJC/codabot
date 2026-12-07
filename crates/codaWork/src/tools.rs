@@ -1,16 +1,27 @@
+//! Coda for Work 协作空间工具包的唯一执行器（设计 workWorkspaceToolkitDesign §3）。
+//! Coda Bot 回合、本机 MCP（全局令牌 / `coda_wst_` 授权会话）与 ACP 注入共用这一个执行器：
+//! 执行器只认 [`WorkspaceCallerBridge`]（调用方标签、空间范围、主人授权卡通道、本机文件读取），
+//! 强制授权卡（删除、历史覆盖恢复、公开分享、开启调研、CSV 导入、本机文件上传）在这里统一弹，调用方没有授权通道即拒绝。
+//! 只给真人的操作（审稿发布驳回、成员与邀请、Agent Token、原始 IP、空间增删与归档、CF 凭据）没有任何工具入口。
+#![allow(non_snake_case, non_upper_case_globals)]
+
 use crate::{
     adapter::WorkspaceAdapter,
     cfDeployer::{CfDeployParams, CfDeployResult, CfDeployer, CfPreflightResult},
     error::{WorkError, WorkResult},
-    localStore::{CreateDocInput, KbProposeInput, UpsertTodoInput},
-    types::SurveySummary,
+    localStore::{
+        CreateDocInput, KbProposeInput, UpdateDocInput, UpsertSpaceInput, UpsertSurveyInput,
+        UpsertTodoInput, maxAttachmentBytes,
+    },
+    toolCatalog::{WorkspaceToolCatalogMode, WorkspaceToolRisk, workspaceToolDescriptorsForMode, workspaceToolSpec},
+    types::{SurveyIpExportMode, SurveySummary},
 };
 use async_trait::async_trait;
+use base64::Engine as _;
 use chrono::DateTime;
-use coda_contracts::ToolDescriptor;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -20,18 +31,14 @@ use tokio_util::sync::CancellationToken;
 const workspaceToolTimeout: Duration = Duration::from_secs(120);
 const workspaceCfPreflightTimeout: Duration = Duration::from_secs(930);
 const workspaceCfDeployTimeout: Duration = Duration::from_secs(240);
-
-pub fn opsKbSkillMarkdown() -> &'static str {
-    include_str!("opsKbSkill.md")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkspaceToolCatalogMode {
-    BotGroup,
-    WorkUi,
-    LocalMcp,
-    RemoteMcp,
-}
+/// 等主人授权卡的工具：卡片最长等 15 分钟，再留执行余量。
+const ownerCardTimeout: Duration = Duration::from_secs(960);
+/// CSV 导入上限（与 `/api/workspace/surveys/importCsv` 一致）。
+const maxCsvBytes: usize = 20 * 1024 * 1024;
+/// 导出 CSV 进模型上下文的上限，超出截断并标 `truncated`。
+const maxCsvToolChars: usize = 1_000_000;
+const maxAttachmentTextBytes: usize = 512 * 1024;
+const maxAttachmentImageBytes: usize = 4 * 1024 * 1024;
 
 #[async_trait]
 pub trait WorkspacePageOpener: Send + Sync {
@@ -63,6 +70,46 @@ pub trait CfDeployCardBridge: Send + Sync {
     ) -> WorkResult<CfDeployResult>;
 }
 
+/// 一张主人授权卡：Coda 回合进本回合提问通道，外部来源进 Coda 桌面的协作空间外部授权收件箱。
+#[derive(Debug, Clone)]
+pub struct WorkspaceOwnerCard {
+    pub toolName: String,
+    pub title: String,
+    pub question: String,
+    pub toolArgs: Value,
+}
+
+/// 授权卡的两个选项（收件箱与回合提问通道共用）。
+pub const ownerCardAllow: &str = "允许";
+pub const ownerCardDeny: &str = "拒绝";
+
+/// 调用方读到的一个本机文件。
+pub struct WorkspaceLocalFile {
+    pub fileName: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 协作空间工具的调用方（设计 §3）。实现在 `crates/codaRuntime/src/workspaceToolkit/caller.rs`。
+#[async_trait]
+pub trait WorkspaceCallerBridge: Send + Sync {
+    /// 来源标签（授权卡、锁持有者与修订说明里显示），如「Coda Bot」「本机 MCP · 授权名」「agy 会话」。
+    fn label(&self) -> String;
+    /// 稳定的调用方标识（软锁持有者 ID）。
+    fn actorId(&self) -> String;
+    /// 外部来源（本机 MCP、授权会话、ACP 注入）；Coda 回合为 `false`。
+    fn isExternal(&self) -> bool;
+    /// 该空间是否在调用方的授权范围内。
+    fn workspaceAllowed(&self, _workspaceId: &str) -> bool {
+        true
+    }
+    /// 弹主人授权卡并等待作答：允许 `Ok(true)`、拒绝 `Ok(false)`；没有授权通道或主人不在时返回错误。
+    async fn confirmOwner(&self, card: WorkspaceOwnerCard, cancel: &CancellationToken) -> WorkResult<bool>;
+    /// 读调用方允许范围内的本机文件（绝对路径、解析符号链接后仍在范围内）。
+    async fn readLocalFile(&self, path: &str, maxBytes: usize, cancel: &CancellationToken) -> WorkResult<WorkspaceLocalFile>;
+    /// 刚读取了外部可写入的不可信内容（外部授权据此标污点）。
+    fn noteUntrusted(&self, _toolName: &str) {}
+}
+
 #[derive(Clone)]
 pub struct WorkspaceToolContext {
     pub adapter: Arc<WorkspaceAdapter>,
@@ -73,301 +120,56 @@ pub struct WorkspaceToolContext {
     pub workModuleEnabled: bool,
     pub openWorkspaceHandler: Option<Arc<dyn WorkspacePageOpener>>,
     pub cfCardBridge: Option<Arc<dyn CfDeployCardBridge>>,
+    /// 调用方；为 `None` 时一切强制授权卡工具与本机文件读取都拒绝。
+    pub caller: Option<Arc<dyn WorkspaceCallerBridge>>,
 }
 
-fn buildDescriptor(name: &str, description: &str, parameters: Value) -> ToolDescriptor {
-    serde_json::from_value(json!({
-        "name": name,
-        "description": description,
-        "parameters": parameters,
-    }))
-    .expect("static workspace tool descriptor must be valid")
-}
-
-fn workspaceListDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceList",
-        "List configured local and remote Coda for Work collaboration workspaces (metadata only, never exposes credentials).",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceSearchDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceSearch",
-        "Full-text FTS5 search across documents, ops runbooks, and reports in a workspace.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "query": { "type": "string", "minLength": 1, "maxLength": 500 },
-                "spaceId": { "type": "string", "maxLength": 128 },
-                "docType": { "type": "string", "enum": ["doc", "runbook", "report"] },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 15 }
-            },
-            "required": ["query"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceDocReadDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceDocRead",
-        "Read the full Markdown content, revision, and metadata of a workspace document or ops runbook by docId.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "docId": { "type": "string", "minLength": 1, "maxLength": 128 }
-            },
-            "required": ["docId"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceKbSearchDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceKbSearch",
-        "Search published ops knowledge base runbooks by service, environment, tags, and keywords.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "query": { "type": "string", "maxLength": 500 },
-                "serviceName": { "type": "string", "maxLength": 128 },
-                "service": { "type": "string", "maxLength": 128 },
-                "environment": { "type": "string", "maxLength": 64 },
-                "tag": { "type": "string", "maxLength": 64 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 15 }
-            },
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceKbProposeDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceKbPropose",
-        "Submit a new ops runbook or revision proposal to the mandatory review inbox (runs Secret Scanner; never publishes directly).",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "spaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "targetDocId": { "type": "string", "maxLength": 128 },
-                "baseRevision": { "type": "integer", "minimum": 1 },
-                "proposedTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
-                "proposedMd": { "type": "string", "minLength": 1, "maxLength": 200000 },
-                "meta": { "type": "object" },
-                "sourceKind": { "type": "string", "enum": ["codaBot", "localMcp", "remoteMcp", "manual"], "default": "codaBot" },
-                "sourceDetail": { "type": "string", "maxLength": 500 }
-            },
-            "required": ["spaceId", "proposedTitle", "proposedMd"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceTodoListDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceTodoList",
-        "List workspace TODO sticky notes filtered by space, status, assignee, or tag.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "spaceId": { "type": "string", "maxLength": 128 },
-                "status": { "type": "string", "enum": ["todo", "doing", "done", "archived"] },
-                "assigneeId": { "type": "string", "maxLength": 128 },
-                "tag": { "type": "string", "maxLength": 64 }
-            },
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceTodoUpsertDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceTodoUpsert",
-        "Create a new TODO sticky note or update an existing one with expectedRevision optimistic CAS (returns 409 on conflict).",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "todoId": { "type": "string", "maxLength": 128 },
-                "expectedRevision": { "type": "integer", "minimum": 1 },
-                "spaceId": { "type": "string", "maxLength": 128 },
-                "title": { "type": "string", "minLength": 1, "maxLength": 240 },
-                "bodyMd": { "type": "string", "maxLength": 40000 },
-                "status": { "type": "string", "enum": ["todo", "doing", "done", "archived"] },
-                "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
-                "assigneeId": { "type": ["string", "null"], "maxLength": 128 },
-                "tags": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 20 },
-                "dueAt": { "type": ["integer", "string", "null"], "maxLength": 64 },
-                "linkedDocId": { "type": ["string", "null"], "maxLength": 128 },
-                "sortOrder": { "type": "integer" }
-            },
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceSurveySummaryDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceSurveySummary",
-        "Retrieve survey schema, aggregate response statistics, and anonymized sample answers (raw submitter IP is strictly stripped).",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "surveyId": { "type": "string", "minLength": 1, "maxLength": 128 }
-            },
-            "required": ["surveyId"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceDocDraftDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceDocDraft",
-        "Create a new document or survey analysis report draft inside a workspace space.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "spaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "parentId": { "type": "string", "maxLength": 128 },
-                "docType": { "type": "string", "enum": ["doc", "report"], "default": "doc" },
-                "title": { "type": "string", "minLength": 1, "maxLength": 240 },
-                "contentMd": { "type": "string", "maxLength": 400000 },
-                "meta": { "type": "object" }
-            },
-            "required": ["spaceId", "title", "contentMd"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceCfPreflightDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceCfPreflight",
-        "Open the native secure card (cfDeployCard) in chat and WAIT until the user submits a Cloudflare API Token in local Rust memory. When this tool returns ok: true with sessionId, the user has ALREADY completed preflight — proceed directly to workspaceCfDeploy without asking them to fill the card again.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "accountId": { "type": "string", "maxLength": 128 }
-            },
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn workspaceCfDeployDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "workspaceCfDeploy",
-        "Deploy the bundled Cloudflare Worker (apps/workspace), provision D1 and optional private R2, run /api/bootstrap, seal the Owner token in the OS keychain, and wipe the CF API Token from memory.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "workspaceName": { "type": "string", "minLength": 1, "maxLength": 120 },
-                "workerName": { "type": "string", "minLength": 3, "maxLength": 54, "pattern": "^[a-z0-9][a-z0-9-]{1,52}[a-z0-9]$" },
-                "enableR2": { "type": "boolean", "default": false },
-                "ownerDisplayName": { "type": "string", "maxLength": 80 },
-                "d1DatabaseName": { "type": "string", "maxLength": 80 },
-                "r2BucketName": { "type": "string", "maxLength": 80 }
-            },
-            "required": ["sessionId", "workspaceName", "workerName"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-fn openInWorkspaceDescriptor() -> ToolDescriptor {
-    buildDescriptor(
-        "openInWorkspace",
-        "Render the workspace jump card and navigate the desktop Work view to /workspace/:id.",
-        json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "docId": { "type": "string", "maxLength": 128 },
-                "section": { "type": "string", "enum": ["todos", "docs", "opsKb", "surveys", "settings"] }
-            },
-            "required": ["workspaceId"],
-            "additionalProperties": false
-        }),
-    )
-}
-
-pub fn workspaceToolDescriptors() -> Vec<ToolDescriptor> {
-    workspaceToolDescriptorsForMode(WorkspaceToolCatalogMode::BotGroup)
-}
-
-pub fn workspaceToolDescriptorsForMode(mode: WorkspaceToolCatalogMode) -> Vec<ToolDescriptor> {
-    let mut list = vec![
-        workspaceSearchDescriptor(),
-        workspaceDocReadDescriptor(),
-        workspaceKbSearchDescriptor(),
-        workspaceKbProposeDescriptor(),
-        workspaceTodoListDescriptor(),
-        workspaceTodoUpsertDescriptor(),
-        workspaceSurveySummaryDescriptor(),
-        workspaceDocDraftDescriptor(),
-    ];
-    if mode != WorkspaceToolCatalogMode::RemoteMcp {
-        list.insert(0, workspaceListDescriptor());
-        list.push(workspaceCfPreflightDescriptor());
-        list.push(workspaceCfDeployDescriptor());
-        list.push(openInWorkspaceDescriptor());
+impl WorkspaceToolContext {
+    fn callerLabel(&self) -> String {
+        self.caller.as_ref().map_or_else(|| "Coda Bot".to_owned(), |c| c.label())
     }
-    list
-}
 
-pub fn workspaceBotToolGroupEntry() -> Value {
-    json!({
-        "name": "workspace",
-        "label": "协作空间（Workspace）",
-        "description": "检索协作空间文档与运维知识库、提交脱敏待审 Runbook 提案、管理 TODO 便签、分析调研汇总并安全引导部署自定义 Cloudflare Worker。",
-        "tools": [
-            "workspaceList",
-            "workspaceSearch",
-            "workspaceDocRead",
-            "workspaceKbSearch",
-            "workspaceKbPropose",
-            "workspaceTodoList",
-            "workspaceTodoUpsert",
-            "workspaceSurveySummary",
-            "workspaceDocDraft",
-            "workspaceCfPreflight",
-            "workspaceCfDeploy",
-            "openInWorkspace"
-        ],
-        "guidelines": [
-            "提交运维知识库提案（workspaceKbPropose）前，必须先调用 workspaceKbSearch 检索已有词条避免重复新建。",
-            "严禁要求用户在聊天窗口中直接粘贴 Cloudflare API Token、ADMIN_SECRET 或成员令牌；部署预检必须通过 workspaceCfPreflight 唤起安全交互卡提交。",
-            "所有 workspaceKbPropose 内容一律进入审稿箱（pending），不可直接发布到正式知识库。"
-        ]
-    })
+    fn callerActor(&self) -> String {
+        self.caller.as_ref().map_or_else(|| "codaBot".to_owned(), |c| c.actorId())
+    }
+
+    fn isExternal(&self) -> bool {
+        self.caller.as_ref().is_some_and(|c| c.isExternal())
+    }
+
+    /// 执行器统一的强制授权卡：没有授权通道即拒绝；主人拒绝返回 403，调用方不得换方式重试。
+    async fn requireOwner(
+        &self,
+        toolName: &str,
+        title: &str,
+        question: String,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> WorkResult<()> {
+        let caller = self
+            .caller
+            .as_ref()
+            .ok_or_else(|| WorkError::forbidden("当前入口没有主人授权通道，该操作必须由主人在 Coda 桌面确认"))?;
+        let card = WorkspaceOwnerCard {
+            toolName: toolName.to_owned(),
+            title: title.to_owned(),
+            question: format!("来源：{}\n{question}", caller.label()),
+            toolArgs: args.clone(),
+        };
+        if caller.confirmOwner(card, cancel).await? {
+            Ok(())
+        } else {
+            Err(WorkError::new(403, "OWNER_DENIED", "主人拒绝了该操作，请不要换方式重试"))
+        }
+    }
+
+    async fn readLocal(&self, path: &str, maxBytes: usize, cancel: &CancellationToken) -> WorkResult<WorkspaceLocalFile> {
+        let caller = self
+            .caller
+            .as_ref()
+            .ok_or_else(|| WorkError::forbidden("当前入口不允许读取本机文件"))?;
+        caller.readLocalFile(path, maxBytes, cancel).await
+    }
 }
 
 fn validatorsFor(mode: WorkspaceToolCatalogMode) -> &'static HashMap<String, jsonschema::Validator> {
@@ -401,13 +203,124 @@ fn compileValidators(mode: WorkspaceToolCatalogMode) -> HashMap<String, jsonsche
 }
 
 fn resolveWorkspaceId(ctx: &WorkspaceToolContext, args: &Value) -> WorkResult<String> {
-    args.get("workspaceId")
+    let id = args
+        .get("workspaceId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| ctx.defaultWorkspaceId.clone())
-        .ok_or_else(|| WorkError::bad("缺少 workspaceId 参数，请先调用 workspaceList 选择协作空间"))
+        .ok_or_else(|| WorkError::bad("缺少 workspaceId 参数，请先调用 workspaceList 选择协作空间"))?;
+    if let Some(caller) = &ctx.caller
+        && !caller.workspaceAllowed(&id)
+    {
+        return Err(WorkError::forbidden("该协作空间不在本次授权的空间范围内"));
+    }
+    Ok(id)
+}
+
+fn argStr<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn reqArg<'a>(args: &'a Value, key: &str) -> WorkResult<&'a str> {
+    argStr(args, key).ok_or_else(|| WorkError::bad(format!("缺少 {key} 参数")))
+}
+
+fn reqI64(args: &Value, key: &str) -> WorkResult<i64> {
+    args.get(key).and_then(Value::as_i64).ok_or_else(|| WorkError::bad(format!("缺少 {key} 参数")))
+}
+
+/// `Some(None)` 表示显式传 `null`（清空），`None` 表示未传（保持）。
+fn nullableStr(args: &Value, key: &str) -> Option<Option<String>> {
+    args.get(key).map(|v| v.as_str().map(str::to_owned))
+}
+
+fn nullableI64(args: &Value, key: &str) -> Option<Option<i64>> {
+    args.get(key).map(Value::as_i64)
+}
+
+fn stripKeys(mut value: Value, keys: &[&str]) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        for key in keys {
+            obj.remove(*key);
+        }
+    }
+    value
+}
+
+/// 空间名称与模式（授权卡上显示，让主人知道写到哪里、是否会出本机）。
+async fn workspaceLabel(ctx: &WorkspaceToolContext, workspaceId: &str, cancel: &CancellationToken) -> String {
+    match ctx.adapter.listWorkspaces(cancel).await {
+        Ok(list) => list
+            .into_iter()
+            .find(|w| w.workspaceId == workspaceId)
+            .map(|w| {
+                let mode = if w.mode == crate::types::WorkspaceMode::Local { "本地离线空间" } else { "在线空间（自托管 Worker）" };
+                format!("「{}」· {mode}", w.name)
+            })
+            .unwrap_or_else(|| workspaceId.to_owned()),
+        Err(_) => workspaceId.to_owned(),
+    }
+}
+
+/// 调研字段的结构约束（schema 之外的语义校验）：字段 ID 唯一，选择题有选项，评分范围 1–10。
+fn validateSurveyFields(fields: &Value) -> WorkResult<()> {
+    let Some(items) = fields.as_array() else {
+        return Err(WorkError::bad("fields 必须是数组"));
+    };
+    let mut ids = HashSet::new();
+    for field in items {
+        let id = field["id"].as_str().unwrap_or_default();
+        if !ids.insert(id.to_owned()) {
+            return Err(WorkError::bad(format!("字段 ID 重复：{id}")));
+        }
+        let kind = field["type"].as_str().unwrap_or_default();
+        if matches!(kind, "singleSelect" | "multiSelect")
+            && field["options"].as_array().is_none_or(Vec::is_empty)
+        {
+            return Err(WorkError::bad(format!("选择题字段 {id} 至少需要一个选项")));
+        }
+        if kind == "rating" {
+            let min = field["min"].as_f64().unwrap_or(1.0);
+            let max = field["max"].as_f64().unwrap_or(5.0);
+            if !(1.0..=10.0).contains(&min) || !(1.0..=10.0).contains(&max) || min >= max {
+                return Err(WorkError::bad(format!("评分字段 {id} 的范围须在 1–10 之间且 min < max")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sniffImageMime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn guessMime(fileName: &str) -> &'static str {
+    let ext = fileName.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
 }
 
 pub async fn executeWorkspaceTool(
@@ -426,21 +339,30 @@ pub async fn executeWorkspaceTool(
     if let Err(err) = validator.validate(args) {
         return Err(WorkError::bad(format!("工具参数校验失败：{err}")));
     }
+    let spec = workspaceToolSpec(name).ok_or_else(|| WorkError::notFound(format!("未知协作空间工具：{name}")))?;
 
-    let limit = match name {
-        "workspaceCfPreflight" => workspaceCfPreflightTimeout,
-        "workspaceCfDeploy" => workspaceCfDeployTimeout,
+    let limit = match (name, spec.risk) {
+        ("workspaceCfPreflight", _) => workspaceCfPreflightTimeout,
+        ("workspaceCfDeploy", _) => workspaceCfDeployTimeout,
+        (_, WorkspaceToolRisk::OwnerCard | WorkspaceToolRisk::Guarded) => ownerCardTimeout,
         _ => workspaceToolTimeout,
     };
     let fut = executeInner(ctx, mode, name, args, cancel);
-    match timeout(limit, fut).await {
+    let result = match timeout(limit, fut).await {
         Ok(res) => res,
         Err(_) => Err(WorkError::timeout(if name == "workspaceCfPreflight" {
             "Cloudflare 安全预检卡等待已超过 15 分钟，如需继续请重新打开预检卡".to_owned()
         } else {
             format!("协作空间工具执行超时：{name}")
         })),
+    };
+    if spec.untrusted
+        && result.is_ok()
+        && let Some(caller) = &ctx.caller
+    {
+        caller.noteUntrusted(name);
     }
+    result
 }
 
 async fn executeInner(
@@ -452,90 +374,107 @@ async fn executeInner(
 ) -> WorkResult<Value> {
     match name {
         "workspaceList" => {
-            let items = ctx.adapter.listWorkspaces(cancel).await?;
+            let items: Vec<_> = ctx
+                .adapter
+                .listWorkspaces(cancel)
+                .await?
+                .into_iter()
+                .filter(|w| ctx.caller.as_ref().is_none_or(|c| c.workspaceAllowed(&w.workspaceId)))
+                .collect();
             Ok(json!({ "workspaces": items }))
+        }
+        "workspaceOverview" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            Ok(serde_json::to_value(ctx.adapter.getOverview(&wsId, cancel).await?)?)
         }
         "workspaceSearch" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let query = args["query"]
-                .as_str()
-                .ok_or_else(|| WorkError::bad("缺少 query 参数"))?;
-            let spaceId = args.get("spaceId").and_then(Value::as_str);
-            let docType = args.get("docType").and_then(Value::as_str);
+            let query = reqArg(args, "query")?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(15) as usize;
             let hits = ctx
                 .adapter
-                .search(&wsId, query, spaceId, docType, limit, cancel)
+                .search(&wsId, query, argStr(args, "spaceId"), argStr(args, "docType"), limit, cancel)
                 .await?;
             Ok(json!({ "hits": hits }))
         }
+        "workspaceDocList" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docs = ctx.adapter.listDocs(&wsId, argStr(args, "spaceId"), argStr(args, "docType"), cancel).await?;
+            let docs: Vec<Value> = docs
+                .into_iter()
+                .filter_map(|d| serde_json::to_value(d).ok())
+                .map(|d| stripKeys(d, &["contentMd", "contentJson"]))
+                .collect();
+            Ok(json!({ "docs": docs }))
+        }
         "workspaceDocRead" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let docId = args["docId"]
-                .as_str()
-                .ok_or_else(|| WorkError::bad("缺少 docId 参数"))?;
-            let doc = ctx.adapter.getDoc(&wsId, docId, cancel).await?;
+            let doc = ctx.adapter.getDoc(&wsId, reqArg(args, "docId")?, cancel).await?;
             Ok(serde_json::to_value(doc)?)
+        }
+        "workspaceDocRevisions" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let includeContent = args.get("includeContent").and_then(Value::as_bool).unwrap_or(false);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
+            let mut revisions = ctx.adapter.listDocRevisions(&wsId, reqArg(args, "docId")?, cancel).await?;
+            revisions.sort_by_key(|r| std::cmp::Reverse(r.revision));
+            let revisions: Vec<Value> = revisions
+                .into_iter()
+                .take(limit)
+                .filter_map(|r| serde_json::to_value(r).ok())
+                .map(|r| if includeContent { r } else { stripKeys(r, &["contentMd"]) })
+                .collect();
+            Ok(json!({ "revisions": revisions }))
         }
         "workspaceKbSearch" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let query = args.get("query").and_then(Value::as_str);
-            let serviceName = args
-                .get("serviceName")
-                .or_else(|| args.get("service"))
-                .and_then(Value::as_str);
-            let environment = args.get("environment").and_then(Value::as_str);
-            let tag = args.get("tag").and_then(Value::as_str);
+            let serviceName = argStr(args, "serviceName").or_else(|| argStr(args, "service"));
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(15) as usize;
             let items = ctx
                 .adapter
-                .kbSearch(&wsId, query, serviceName, environment, tag, limit, cancel)
+                .kbSearch(&wsId, argStr(args, "query"), serviceName, argStr(args, "environment"), argStr(args, "tag"), limit, cancel)
                 .await?;
             Ok(json!({ "items": items }))
         }
+        "workspaceKbProposals" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let status = argStr(args, "status").unwrap_or("pending");
+            let proposals = ctx.adapter.kbListProposals(&wsId, argStr(args, "spaceId"), Some(status), cancel).await?;
+            Ok(json!({ "proposals": proposals, "reviewNote": "审稿发布与驳回只给真人，请提醒有权限的成员在 Work 审稿箱处理" }))
+        }
         "workspaceKbPropose" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let sourceKind = args
-                .get("sourceKind")
-                .and_then(Value::as_str)
-                .unwrap_or(match mode {
-                    WorkspaceToolCatalogMode::LocalMcp => "localMcp",
-                    WorkspaceToolCatalogMode::RemoteMcp => "remoteMcp",
-                    _ => "codaBot",
-                })
-                .to_owned();
+            // 外部来源的来源标记由执行器写定，不能自称 manual / codaBot。
+            let (sourceKind, sourceDetail) = if ctx.isExternal() {
+                ("localMcp".to_owned(), Some(ctx.callerLabel()))
+            } else {
+                (
+                    argStr(args, "sourceKind").unwrap_or(match mode {
+                        WorkspaceToolCatalogMode::LocalMcp => "localMcp",
+                        WorkspaceToolCatalogMode::RemoteMcp => "remoteMcp",
+                        _ => "codaBot",
+                    }).to_owned(),
+                    argStr(args, "sourceDetail").map(str::to_owned),
+                )
+            };
             let input = KbProposeInput {
-                spaceId: args["spaceId"].as_str().unwrap_or("").to_owned(),
-                targetDocId: args
-                    .get("targetDocId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                spaceId: argStr(args, "spaceId").unwrap_or_default().to_owned(),
+                targetDocId: argStr(args, "targetDocId").map(str::to_owned),
                 baseRevision: args.get("baseRevision").and_then(Value::as_i64),
-                proposedTitle: args["proposedTitle"].as_str().unwrap_or("").to_owned(),
-                proposedMd: args["proposedMd"].as_str().unwrap_or("").to_owned(),
+                proposedTitle: argStr(args, "proposedTitle").unwrap_or_default().to_owned(),
+                proposedMd: args["proposedMd"].as_str().unwrap_or_default().to_owned(),
                 meta: args.get("meta").cloned(),
                 sourceKind,
-                sourceDetail: args
-                    .get("sourceDetail")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                sourceDetail,
                 submittedBy: None,
             };
-            let prop = ctx.adapter.kbPropose(&wsId, input, cancel).await?;
-            Ok(serde_json::to_value(prop)?)
+            Ok(serde_json::to_value(ctx.adapter.kbPropose(&wsId, input, cancel).await?)?)
         }
         "workspaceTodoList" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
             let items = ctx
                 .adapter
-                .listTodos(
-                    &wsId,
-                    args.get("spaceId").and_then(Value::as_str),
-                    args.get("status").and_then(Value::as_str),
-                    args.get("assigneeId").and_then(Value::as_str),
-                    args.get("tag").and_then(Value::as_str),
-                    cancel,
-                )
+                .listTodos(&wsId, argStr(args, "spaceId"), argStr(args, "status"), argStr(args, "assigneeId"), argStr(args, "tag"), cancel)
                 .await?;
             Ok(json!({ "todos": items }))
         }
@@ -543,164 +482,440 @@ async fn executeInner(
             let wsId = resolveWorkspaceId(ctx, args)?;
             let dueAt = parseOptionalEpochMs(args.get("dueAt"))?;
             let tags = args.get("tags").and_then(Value::as_array).map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
+                arr.iter().filter_map(Value::as_str).map(str::to_owned).collect()
             });
-            let todoId = args
-                .get("todoId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
             let input = UpsertTodoInput {
-                id: todoId,
+                id: argStr(args, "todoId").map(str::to_owned),
                 expectedRevision: args.get("expectedRevision").and_then(Value::as_i64),
-                spaceId: args
-                    .get("spaceId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                title: args.get("title").and_then(Value::as_str).map(str::to_owned),
-                bodyMd: args
-                    .get("bodyMd")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                status: args
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                priority: args
-                    .get("priority")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                assigneeId: args
-                    .get("assigneeId")
-                    .map(|v| v.as_str().map(str::to_owned)),
+                spaceId: argStr(args, "spaceId").map(str::to_owned),
+                title: argStr(args, "title").map(str::to_owned),
+                bodyMd: args.get("bodyMd").and_then(Value::as_str).map(str::to_owned),
+                status: argStr(args, "status").map(str::to_owned),
+                priority: argStr(args, "priority").map(str::to_owned),
+                assigneeId: nullableStr(args, "assigneeId"),
                 assigneeName: None,
                 tags,
                 dueAt,
-                linkedDocId: args
-                    .get("linkedDocId")
-                    .map(|v| v.as_str().map(str::to_owned)),
+                linkedDocId: nullableStr(args, "linkedDocId"),
                 sortOrder: args.get("sortOrder").and_then(Value::as_i64),
             };
-            let todo = ctx.adapter.upsertTodo(&wsId, input, cancel).await?;
-            Ok(serde_json::to_value(todo)?)
+            Ok(serde_json::to_value(ctx.adapter.upsertTodo(&wsId, input, cancel).await?)?)
+        }
+        "workspaceSurveyList" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let surveys = ctx.adapter.listSurveys(&wsId, argStr(args, "spaceId"), cancel).await?;
+            let surveys: Vec<Value> = surveys
+                .into_iter()
+                .filter_map(|s| serde_json::to_value(s).ok())
+                .map(|s| stripKeys(s, &["introJson", "fields", "turnstileSiteKey"]))
+                .collect();
+            Ok(json!({ "surveys": surveys }))
+        }
+        "workspaceSurveyRead" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let survey = ctx.adapter.getSurvey(&wsId, reqArg(args, "surveyId")?, cancel).await?;
+            Ok(stripKeys(serde_json::to_value(survey)?, &["introJson", "turnstileSiteKey"]))
         }
         "workspaceSurveySummary" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let surveyId = args["surveyId"]
-                .as_str()
-                .ok_or_else(|| WorkError::bad("缺少 surveyId 参数"))?;
-            let summary: SurveySummary = ctx
-                .adapter
-                .getSurveySummary(&wsId, surveyId, cancel)
-                .await?;
+            let summary: SurveySummary = ctx.adapter.getSurveySummary(&wsId, reqArg(args, "surveyId")?, cancel).await?;
             // SurveySummary 结构本身不含 submitterIp / submitterIpHash，保证原始 IP 永不进入模型上下文。
             Ok(serde_json::to_value(summary)?)
+        }
+        "workspaceSurveyResponses" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100).min(500) as usize;
+            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let includeInvalid = args.get("includeInvalid").and_then(Value::as_bool).unwrap_or(true);
+            let rows = ctx.adapter.listSurveyResponses(&wsId, reqArg(args, "surveyId")?, limit, offset, cancel).await?;
+            // 分页按全部样本计；排除无效样本是在本页内过滤，返回条数可能少于 limit，翻页以 nextOffset / hasMore 为准。
+            let scanned = rows.len();
+            // 物理剥离原始 IP、IP 哈希与 UA：这些字段不进模型上下文。
+            let responses: Vec<Value> = rows
+                .into_iter()
+                .filter(|r| includeInvalid || !r.flaggedInvalid)
+                .filter_map(|r| serde_json::to_value(r).ok())
+                .map(|r| stripKeys(r, &["submitterIp", "submitterIpHash", "userAgent"]))
+                .collect();
+            Ok(json!({
+                "responses": responses,
+                "limit": limit,
+                "offset": offset,
+                "nextOffset": offset + scanned,
+                "hasMore": scanned >= limit,
+                "untrusted": true,
+            }))
+        }
+        "workspaceSurveyExportCsv" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let ipMode = match argStr(args, "ipMode").unwrap_or("none") {
+                "hash" => SurveyIpExportMode::Hash,
+                _ => SurveyIpExportMode::None,
+            };
+            let csv = ctx.adapter.exportSurveyCsv(&wsId, reqArg(args, "surveyId")?, ipMode, cancel).await?;
+            let totalChars = csv.chars().count();
+            let truncated = totalChars > maxCsvToolChars;
+            let text: String = if truncated { csv.chars().take(maxCsvToolChars).collect() } else { csv };
+            Ok(json!({ "csv": text, "truncated": truncated, "totalChars": totalChars, "untrusted": true }))
+        }
+        "workspaceAttachmentRead" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let attachmentId = reqArg(args, "attachmentId")?;
+            let bytes = ctx.adapter.readAttachment(&wsId, attachmentId, cancel).await?;
+            let sizeBytes = bytes.len();
+            if let Some(mime) = sniffImageMime(&bytes) {
+                if sizeBytes > maxAttachmentImageBytes {
+                    return Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "图片超过 4 MiB，未内联" }));
+                }
+                let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                return Ok(json!({ "attachmentId": attachmentId, "kind": "image", "mime": mime, "sizeBytes": sizeBytes, "imageBase64": data, "untrusted": true }));
+            }
+            if sizeBytes <= maxAttachmentTextBytes
+                && !bytes.contains(&0)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                return Ok(json!({ "attachmentId": attachmentId, "kind": "text", "sizeBytes": sizeBytes, "text": text, "untrusted": true }));
+            }
+            let mime = if bytes.starts_with(b"%PDF-") { "application/pdf" } else { "application/octet-stream" };
+            Ok(json!({ "attachmentId": attachmentId, "kind": "binary", "mime": mime, "sizeBytes": sizeBytes, "note": "二进制附件只返回元数据" }))
+        }
+        "workspaceMemberList" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            Ok(json!({ "members": ctx.adapter.listMembers(&wsId, cancel).await? }))
+        }
+        "workspaceCacheSync" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            Ok(serde_json::to_value(ctx.adapter.syncOfflineCache(&wsId, cancel).await?)?)
         }
         "workspaceDocDraft" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
             let input = CreateDocInput {
-                spaceId: args["spaceId"].as_str().unwrap_or("").to_owned(),
-                parentId: args
-                    .get("parentId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                docType: args
-                    .get("docType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("doc")
-                    .to_owned(),
-                title: args["title"].as_str().unwrap_or("").to_owned(),
-                contentMd: args["contentMd"].as_str().unwrap_or("").to_owned(),
+                spaceId: argStr(args, "spaceId").unwrap_or_default().to_owned(),
+                parentId: argStr(args, "parentId").map(str::to_owned),
+                docType: argStr(args, "docType").unwrap_or("doc").to_owned(),
+                title: argStr(args, "title").unwrap_or_default().to_owned(),
+                contentMd: args["contentMd"].as_str().unwrap_or_default().to_owned(),
                 contentJson: None,
                 meta: args.get("meta").cloned(),
                 authorId: None,
             };
-            let doc = ctx.adapter.createDoc(&wsId, input, cancel).await?;
+            Ok(serde_json::to_value(ctx.adapter.createDoc(&wsId, input, cancel).await?)?)
+        }
+        "workspaceDocSave" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docId = reqArg(args, "docId")?;
+            let current = ctx.adapter.getDoc(&wsId, docId, cancel).await?;
+            if current.docType == "runbook" {
+                return Err(WorkError::forbidden("已发布的运维 Runbook 只能经 workspaceKbPropose 提交修订提案、由真人审稿发布（W-D5）"));
+            }
+            let summary = argStr(args, "changeSummary").unwrap_or("更新文档");
+            let input = UpdateDocInput {
+                expectedRevision: reqI64(args, "expectedRevision")?,
+                title: argStr(args, "title").map(str::to_owned),
+                contentMd: args.get("contentMd").and_then(Value::as_str).map(str::to_owned),
+                contentJson: None,
+                meta: args.get("meta").cloned(),
+                changeSummary: Some(format!("{}：{summary}", ctx.callerLabel())),
+                authorId: None,
+            };
+            Ok(serde_json::to_value(ctx.adapter.updateDoc(&wsId, docId, input, cancel).await?)?)
+        }
+        "workspaceDocLock" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docId = reqArg(args, "docId")?;
+            let holderId = ctx.callerActor();
+            if argStr(args, "action") == Some("release") {
+                ctx.adapter.releaseDocLock(&wsId, docId, &holderId, cancel).await?;
+                return Ok(json!({ "released": true, "docId": docId }));
+            }
+            let ttl = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(120);
+            let lock = ctx.adapter.acquireDocLock(&wsId, docId, &holderId, &ctx.callerLabel(), ttl, cancel).await?;
+            Ok(serde_json::to_value(lock)?)
+        }
+        "workspaceDocVerify" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let doc = ctx
+                .adapter
+                .verifyDoc(&wsId, reqArg(args, "docId")?, args.get("expectedRevision").and_then(Value::as_i64), cancel)
+                .await?;
             Ok(serde_json::to_value(doc)?)
+        }
+        "workspaceSpaceUpsert" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let input = UpsertSpaceInput {
+                id: argStr(args, "spaceId").map(str::to_owned),
+                name: reqArg(args, "name")?.to_owned(),
+                kind: reqArg(args, "kind")?.to_owned(),
+                description: args.get("description").and_then(Value::as_str).map(str::to_owned),
+                sortOrder: args.get("sortOrder").and_then(Value::as_i64),
+            };
+            Ok(serde_json::to_value(ctx.adapter.upsertSpace(&wsId, input, cancel).await?)?)
+        }
+        "workspaceSurveyUpsert" => executeSurveyUpsert(ctx, name, args, cancel).await,
+        "workspaceSurveyValidity" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let isInvalid = args.get("isInvalid").and_then(Value::as_bool).ok_or_else(|| WorkError::bad("缺少 isInvalid 参数"))?;
+            let row = ctx
+                .adapter
+                .setSurveyResponseValidity(&wsId, reqArg(args, "surveyId")?, reqArg(args, "responseId")?, isInvalid, cancel)
+                .await?;
+            Ok(stripKeys(serde_json::to_value(row)?, &["submitterIp", "submitterIpHash", "userAgent"]))
+        }
+        "workspaceDocDelete" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docId = reqArg(args, "docId")?;
+            let expectedRevision = reqI64(args, "expectedRevision")?;
+            let doc = ctx.adapter.getDoc(&wsId, docId, cancel).await?;
+            let place = workspaceLabel(ctx, &wsId, cancel).await;
+            ctx.requireOwner(
+                name,
+                "删除协作空间文档",
+                format!("空间：{place}\n文档：「{}」（{}，版本 {}）\n删除后团队成员将看不到这篇文档。", doc.title, doc.docType, doc.revision),
+                args,
+                cancel,
+            )
+            .await?;
+            ctx.adapter.deleteDoc(&wsId, docId, expectedRevision, cancel).await?;
+            Ok(json!({ "deleted": true, "docId": docId }))
+        }
+        "workspaceDocRestore" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docId = reqArg(args, "docId")?;
+            let targetRevision = reqI64(args, "targetRevision")?;
+            let expectedRevision = reqI64(args, "expectedRevision")?;
+            let doc = ctx.adapter.getDoc(&wsId, docId, cancel).await?;
+            let place = workspaceLabel(ctx, &wsId, cancel).await;
+            ctx.requireOwner(
+                name,
+                "用历史版本覆盖文档",
+                format!("空间：{place}\n文档：「{}」当前版本 {}\n将用第 {targetRevision} 版内容覆盖当前正文（生成新版本，旧版本仍保留在历史里）。", doc.title, doc.revision),
+                args,
+                cancel,
+            )
+            .await?;
+            Ok(serde_json::to_value(ctx.adapter.restoreDocRevision(&wsId, docId, targetRevision, expectedRevision, cancel).await?)?)
+        }
+        "workspaceDocShare" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let docId = reqArg(args, "docId")?;
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let mut body = Map::new();
+            body.insert("enabled".into(), json!(enabled));
+            if enabled {
+                let isLocal = ctx
+                    .adapter
+                    .listWorkspaces(cancel)
+                    .await?
+                    .iter()
+                    .any(|w| w.workspaceId == wsId && w.mode == crate::types::WorkspaceMode::Local);
+                if isLocal {
+                    return Err(WorkError::bad("离线本地空间不支持公开网页分享，请先部署或连接在线 Worker"));
+                }
+                let doc = ctx.adapter.getDoc(&wsId, docId, cancel).await?;
+                let place = workspaceLabel(ctx, &wsId, cancel).await;
+                let expiry = args.get("expiresAt").and_then(Value::as_i64).map_or_else(|| "不过期".to_owned(), |t| format!("到期时间戳 {t}"));
+                ctx.requireOwner(
+                    name,
+                    "开启文档公开分享",
+                    format!(
+                        "空间：{place}\n文档：「{}」（{}）\n开启后任何拿到链接的人都能在公网查看全文（{expiry}）。分享密码只能由真人在 Work 界面设置。",
+                        doc.title, doc.docType
+                    ),
+                    args,
+                    cancel,
+                )
+                .await?;
+                if let Some(slug) = argStr(args, "slug") {
+                    body.insert("slug".into(), json!(slug));
+                }
+                if let Some(expiresAt) = args.get("expiresAt") {
+                    body.insert("expiresAt".into(), expiresAt.clone());
+                }
+                body.insert("noindex".into(), json!(args.get("noindex").and_then(Value::as_bool).unwrap_or(true)));
+            }
+            Ok(serde_json::to_value(ctx.adapter.shareDoc(&wsId, docId, &Value::Object(body), cancel).await?)?)
+        }
+        "workspaceTodoDelete" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let todoId = reqArg(args, "todoId")?;
+            let todos = ctx.adapter.listTodos(&wsId, None, None, None, None, cancel).await?;
+            let todo = todos.iter().find(|t| t.id == todoId).ok_or_else(|| WorkError::notFound("TODO 不存在或已删除"))?;
+            let place = workspaceLabel(ctx, &wsId, cancel).await;
+            ctx.requireOwner(
+                name,
+                "删除 TODO 便签",
+                format!("空间：{place}\nTODO：「{}」（{}，版本 {}）", todo.title, todo.status, todo.revision),
+                args,
+                cancel,
+            )
+            .await?;
+            ctx.adapter.deleteTodo(&wsId, todoId, args.get("expectedRevision").and_then(Value::as_i64), cancel).await?;
+            Ok(json!({ "deleted": true, "todoId": todoId }))
+        }
+        "workspaceSurveyImportCsv" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let surveyId = reqArg(args, "surveyId")?;
+            let (csvText, source) = match (args.get("csvText").and_then(Value::as_str), argStr(args, "localPath")) {
+                (Some(text), None) => (text.to_owned(), "对话内联 CSV 文本".to_owned()),
+                (None, Some(path)) => {
+                    let file = ctx.readLocal(path, maxCsvBytes, cancel).await?;
+                    let text = String::from_utf8(file.bytes).map_err(|_| WorkError::bad("CSV 文件不是 UTF-8 文本"))?;
+                    (text, format!("本机文件 {path}"))
+                }
+                _ => return Err(WorkError::bad("csvText 与 localPath 须且只能提供一个")),
+            };
+            if csvText.len() > maxCsvBytes {
+                return Err(WorkError::tooLarge("CSV 内容超过 20 MiB"));
+            }
+            let survey = ctx.adapter.getSurvey(&wsId, surveyId, cancel).await?;
+            let rows = csvText.lines().filter(|l| !l.trim().is_empty()).count().saturating_sub(1);
+            let place = workspaceLabel(ctx, &wsId, cancel).await;
+            ctx.requireOwner(
+                name,
+                "导入调研样本 CSV",
+                format!("空间：{place}\n调研：「{}」\n来源：{source}\n约 {rows} 行样本将写入该调研。", survey.title),
+                &stripKeys(args.clone(), &["csvText"]),
+                cancel,
+            )
+            .await?;
+            let imported = ctx.adapter.importSurveyCsv(&wsId, surveyId, &csvText).await?;
+            Ok(json!({ "imported": imported, "surveyId": surveyId }))
+        }
+        "workspaceAttachmentUpload" => {
+            let wsId = resolveWorkspaceId(ctx, args)?;
+            let path = reqArg(args, "localPath")?;
+            let ownerType = reqArg(args, "ownerType")?;
+            let ownerId = reqArg(args, "ownerId")?;
+            let file = ctx.readLocal(path, maxAttachmentBytes, cancel).await?;
+            let fileName = argStr(args, "fileName").map_or_else(|| file.fileName.clone(), str::to_owned);
+            let mime = argStr(args, "mime").map_or_else(|| guessMime(&fileName).to_owned(), str::to_owned);
+            let place = workspaceLabel(ctx, &wsId, cancel).await;
+            ctx.requireOwner(
+                name,
+                "上传本机文件为协作空间附件",
+                format!(
+                    "空间：{place}\n本机文件：{path}（{} 字节）\n挂到：{ownerType} {ownerId}\n在线空间的附件会上传到你的 Worker 存储，团队成员可见。",
+                    file.bytes.len()
+                ),
+                args,
+                cancel,
+            )
+            .await?;
+            let record = ctx
+                .adapter
+                .saveAttachment(&wsId, argStr(args, "spaceId"), ownerType, ownerId, &fileName, &mime, &file.bytes, cancel)
+                .await?;
+            Ok(serde_json::to_value(record)?)
         }
         "workspaceCfPreflight" => {
             if !ctx.allowLocalOwnerActions || mode == WorkspaceToolCatalogMode::RemoteMcp {
-                return Err(WorkError::forbidden(
-                    "Cloudflare 部署预检仅允许本机主人会话执行",
-                ));
+                return Err(WorkError::forbidden("Cloudflare 部署预检仅允许本机主人会话执行"));
             }
-            let bridge = ctx.cfCardBridge.as_ref().ok_or_else(|| {
-                WorkError::unavailable("当前环境未挂载 Cloudflare 安全交互卡桥接器")
-            })?;
-            let accountId = args.get("accountId").and_then(Value::as_str);
-            let res = bridge
-                .runPreflightCard(&ctx.deployer, accountId, cancel)
-                .await?;
+            let bridge = ctx
+                .cfCardBridge
+                .as_ref()
+                .ok_or_else(|| WorkError::unavailable("当前环境未挂载 Cloudflare 安全交互卡桥接器"))?;
+            let res = bridge.runPreflightCard(&ctx.deployer, argStr(args, "accountId"), cancel).await?;
             Ok(serde_json::to_value(res)?)
         }
         "workspaceCfDeploy" => {
             if !ctx.allowLocalOwnerActions || mode == WorkspaceToolCatalogMode::RemoteMcp {
-                return Err(WorkError::forbidden(
-                    "Cloudflare Worker 部署仅允许本机主人会话执行",
-                ));
+                return Err(WorkError::forbidden("Cloudflare Worker 部署仅允许本机主人会话执行"));
             }
-            let sessionId = args["sessionId"]
-                .as_str()
-                .ok_or_else(|| WorkError::bad("缺少 sessionId"))?;
+            let sessionId = reqArg(args, "sessionId")?;
             let params = CfDeployParams {
-                workspaceName: args["workspaceName"].as_str().unwrap_or("").to_owned(),
-                workerName: args["workerName"].as_str().unwrap_or("").to_owned(),
-                enableR2: args
-                    .get("enableR2")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                ownerDisplayName: args
-                    .get("ownerDisplayName")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                d1DatabaseName: args
-                    .get("d1DatabaseName")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                r2BucketName: args
-                    .get("r2BucketName")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                workspaceName: argStr(args, "workspaceName").unwrap_or_default().to_owned(),
+                workerName: argStr(args, "workerName").unwrap_or_default().to_owned(),
+                enableR2: args.get("enableR2").and_then(Value::as_bool).unwrap_or(false),
+                ownerDisplayName: argStr(args, "ownerDisplayName").map(str::to_owned),
+                d1DatabaseName: argStr(args, "d1DatabaseName").map(str::to_owned),
+                r2BucketName: argStr(args, "r2BucketName").map(str::to_owned),
             };
             let res = if let Some(bridge) = &ctx.cfCardBridge {
-                bridge
-                    .confirmAndDeploy(&ctx.deployer, &ctx.adapter, sessionId, params, cancel)
-                    .await?
+                bridge.confirmAndDeploy(&ctx.deployer, &ctx.adapter, sessionId, params, cancel).await?
             } else {
-                ctx.deployer
-                    .deploy(&ctx.adapter, sessionId, params, cancel)
-                    .await?
+                ctx.deployer.deploy(&ctx.adapter, sessionId, params, cancel).await?
             };
             Ok(serde_json::to_value(res)?)
         }
         "openInWorkspace" => {
-            if !ctx.allowOwnerNavigation
-                || !ctx.workModuleEnabled
-                || mode == WorkspaceToolCatalogMode::RemoteMcp
-            {
-                return Err(WorkError::forbidden(
-                    "openInWorkspace 仅在 Work 模块启用且本机/同账号主人会话下可用",
-                ));
+            if !ctx.allowOwnerNavigation || !ctx.workModuleEnabled || mode == WorkspaceToolCatalogMode::RemoteMcp {
+                return Err(WorkError::forbidden("openInWorkspace 仅在 Work 模块启用且本机/同账号主人会话下可用"));
             }
             let wsId = resolveWorkspaceId(ctx, args)?;
-            let docId = args.get("docId").and_then(Value::as_str);
-            let section = args.get("section").and_then(Value::as_str);
-            let opener = ctx.openWorkspaceHandler.as_ref().ok_or_else(|| {
-                WorkError::unavailable("当前界面未注册协作空间页面跳转处理器")
-            })?;
+            let docId = argStr(args, "docId");
+            let section = argStr(args, "section");
+            let opener = ctx
+                .openWorkspaceHandler
+                .as_ref()
+                .ok_or_else(|| WorkError::unavailable("当前界面未注册协作空间页面跳转处理器"))?;
             opener.openWorkspace(&wsId, docId, section, cancel).await?;
-            Ok(json!({
-                "opened": true,
-                "workspaceId": wsId,
-                "docId": docId,
-                "section": section,
-            }))
+            Ok(json!({ "opened": true, "workspaceId": wsId, "docId": docId, "section": section }))
         }
         _ => Err(WorkError::notFound(format!("未知协作空间工具：{name}"))),
     }
+}
+
+/// 调研表单新建 / 编辑：新建默认未开放草稿；开启收集或改动已开放调研时强制主人授权卡，单纯关闭收集不弹卡。
+async fn executeSurveyUpsert(
+    ctx: &WorkspaceToolContext,
+    name: &str,
+    args: &Value,
+    cancel: &CancellationToken,
+) -> WorkResult<Value> {
+    let wsId = resolveWorkspaceId(ctx, args)?;
+    let surveyId = argStr(args, "surveyId");
+    if let Some(fields) = args.get("fields") {
+        validateSurveyFields(fields)?;
+    }
+    let wantsOpen = args.get("isOpen").and_then(Value::as_bool);
+    let existing = match surveyId {
+        Some(id) => Some(ctx.adapter.getSurvey(&wsId, id, cancel).await?),
+        None => None,
+    };
+    if existing.is_some() && args.get("expectedRevision").is_none() {
+        return Err(WorkError::bad("编辑已有调研须传 expectedRevision"));
+    }
+    let onlyClosing = wantsOpen == Some(false)
+        && args
+            .as_object()
+            .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "workspaceId" | "surveyId" | "expectedRevision" | "isOpen")));
+    let liveEdit = existing.as_ref().is_some_and(|s| s.isOpen) && !onlyClosing;
+    if wantsOpen == Some(true) || liveEdit {
+        let place = workspaceLabel(ctx, &wsId, cancel).await;
+        let title = argStr(args, "title")
+            .map(str::to_owned)
+            .or_else(|| existing.as_ref().map(|s| s.title.clone()))
+            .unwrap_or_default();
+        let reason = if wantsOpen == Some(true) && !existing.as_ref().is_some_and(|s| s.isOpen) {
+            "开启后公网任何人都能通过公开链接提交样本。"
+        } else {
+            "该调研正在公开收集，改动会立即影响公网受访者看到的表单。"
+        };
+        ctx.requireOwner(name, "公开调研表单", format!("空间：{place}\n调研：「{title}」\n{reason}"), args, cancel).await?;
+    }
+    let input = UpsertSurveyInput {
+        id: surveyId.map(str::to_owned),
+        expectedRevision: args.get("expectedRevision").and_then(Value::as_i64),
+        spaceId: argStr(args, "spaceId").map(str::to_owned),
+        title: argStr(args, "title").map(str::to_owned),
+        introMd: args.get("introMd").and_then(Value::as_str).map(str::to_owned),
+        introJson: None,
+        fields: args.get("fields").cloned(),
+        publicSlug: nullableStr(args, "publicSlug"),
+        // 新建默认未开放草稿。
+        isOpen: wantsOpen.or(if existing.is_none() { Some(false) } else { None }),
+        startsAt: nullableI64(args, "startsAt"),
+        endsAt: nullableI64(args, "endsAt"),
+        limitPerIp: args.get("limitPerIp").and_then(Value::as_i64),
+        privacyNotice: args.get("privacyNotice").and_then(Value::as_str).map(str::to_owned),
+        allowAttachment: args.get("allowAttachment").and_then(Value::as_bool),
+        maxFileBytes: args.get("maxFileBytes").and_then(Value::as_i64),
+        turnstileSiteKey: None,
+        linkedReportDocId: nullableStr(args, "linkedReportDocId"),
+    };
+    let survey = ctx.adapter.upsertSurvey(&wsId, input, cancel).await?;
+    Ok(stripKeys(serde_json::to_value(survey)?, &["introJson", "turnstileSiteKey"]))
 }
 
 fn parseOptionalEpochMs(val: Option<&Value>) -> WorkResult<Option<Option<i64>>> {

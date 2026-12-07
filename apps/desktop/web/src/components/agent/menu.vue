@@ -37,7 +37,11 @@
                 @click="selectSubAgent(item.file)">
                 <span class="statusDot" :data-status="item.status" role="img" :aria-label="subAgentStatusLabels[item.status] ?? '状态待确认'" :title="subAgentStatusLabels[item.status] ?? '状态待确认'" />
                 <span class="subAgentInfo">
-                  <span class="subAgentName" :title="item.name">{{ item.name }}</span>
+                  <span class="subAgentNameRow">
+                    <span class="subAgentName" :title="item.name">{{ item.name }}</span>
+                    <span v-if="item.context === 'fork'" class="subAgentForkTag" :title="forkSourceTitle(item)">分叉</span>
+                  </span>
+                  <span v-if="item.context === 'fork' && item.forkedFrom" class="subAgentForkSource" :title="forkSourceTitle(item)">分叉自 {{ formatForkSource(item.forkedFrom) }}</span>
                   <span v-if="item.result || item.task" class="subAgentSummary">{{ item.result || item.task }}</span>
                 </span>
                 <icon-check v-if="item.file === sessionFile" class="selectedIcon" :size="15" aria-hidden="true" />
@@ -246,6 +250,17 @@ function selectSubAgent(file: string) {
   emit("openSubAgent", file);
 }
 
+function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
+  return from.leafId ? `节点 ${from.leafId.slice(0, 8)}` : from.file;
+}
+
+function forkSourceTitle(item: AgentSubAgent): string {
+  if (!item.forkedFrom) return "分叉自当前对话上下文";
+  return item.forkedFrom.leafId
+    ? `来源文件 ${item.forkedFrom.file} · 节点 ${item.forkedFrom.leafId}`
+    : `来源文件 ${item.forkedFrom.file}`;
+}
+
 async function editName() {
   if (!props.sessionFile || props.parentFile) return;
   nameDraft.value = props.name;
@@ -406,12 +421,42 @@ async function renameHistory(item: AgentHistory) {
           flex-direction: column;
           gap: 4px;
 
-          .subAgentName {
+          .subAgentNameRow {
+            display: flex;
+            align-items: center;
+            gap: var(--uiSpace6);
+            min-width: 0;
+
+            .subAgentName {
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+              font-size: 13px;
+              line-height: 20px;
+            }
+
+            .subAgentForkTag {
+              flex-shrink: 0;
+              padding: 0 var(--uiSpace6);
+              border: 1px solid var(--uiBorderSubtle);
+              border-radius: var(--uiRadiusSm);
+              background: var(--uiFillSubtle);
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontCaption);
+              line-height: var(--uiLineCaption);
+              font-weight: 500;
+              white-space: nowrap;
+            }
+          }
+
+          .subAgentForkSource {
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            font-size: 13px;
-            line-height: 20px;
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
           }
 
           .subAgentSummary {

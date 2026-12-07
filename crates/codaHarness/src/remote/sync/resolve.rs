@@ -38,10 +38,15 @@ pub(crate) async fn resolvePause(hub: &RemoteHub, rt: &Arc<Runtime>, request: Sy
             rt.requestFull();
         }
         SyncPauseAction::Undo => {
+            if kind != Some(SyncPauseKind::Burst) {
+                return Err(RemoteError::bad("当前不是熔断暂停，没有可撤销的批次"));
+            }
             if super::live::isLocalBurst(rt) {
                 return Err(RemoteError::bad("本机侧熔断无法撤销：请在本机处理这批改动后继续，或把它们加入排除"));
             }
-            undoHeld(rt)?
+            // 熔断卡换成普通暂停：卡片消失、状态条仍是「已暂停」，由主人点继续
+            let message = undoHeld(rt)?;
+            rt.setPause(SyncPause { kind: SyncPauseKind::User, message, burst: None, head: None });
         }
         SyncPauseAction::PreferRemote | SyncPauseAction::PreferLocal => {
             rt.st.lock().prefer = Some(if request.action == SyncPauseAction::PreferRemote { SyncSide::Remote } else { SyncSide::Local });
@@ -73,9 +78,18 @@ fn addExcludes(hub: &RemoteHub, rt: &Arc<Runtime>, rules: &[String]) -> Result<(
 }
 
 /// 「撤销本批」：被搁置的批次整批丢弃。远端新增的版本记为已拒绝（远端再变化前不再拉取），
-/// 远端删除的文件在本机保留并进入「待推回」（可经交接推回远端恢复）。
-fn undoHeld(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
+/// 远端删除的文件在本机保留并进入「待推回」（可经交接推回远端恢复）。返回给暂停状态的说明。
+fn undoHeld(rt: &Arc<Runtime>) -> Result<String, RemoteError> {
     let held: Vec<Held> = std::mem::take(&mut rt.st.lock().heldBatch);
+    if held.is_empty() {
+        return Err(RemoteError::bad("这批改动已不在待处理队列中（可能已撤销过），请点「继续同步」重新检查"));
+    }
+    let deletes = held.iter().filter(|h| h.kind == SyncBurstKind::Delete).count();
+    let message = if deletes > 0 {
+        format!("已撤销本批：远端删除的 {deletes} 个文件在本机保留并记入待推回，点击继续同步")
+    } else {
+        format!("已撤销本批：远端新增或变更的 {} 个文件不再拉取（远端再改动时照常同步），点击继续同步", held.len())
+    };
     let mut rows = Vec::new();
     for h in held {
         let mut row = rt.db.get(&h.rel)?.unwrap_or_else(|| FileRow::new(&h.rel, "file"));
@@ -92,8 +106,7 @@ fn undoHeld(rt: &Arc<Runtime>) -> Result<(), RemoteError> {
         rows.push(row);
     }
     rt.db.putMany(&rows)?;
-    rt.emit();
-    Ok(())
+    Ok(message)
 }
 
 // ---- 冲突 ----
@@ -229,9 +242,10 @@ pub(crate) async fn restoreTrash(hub: &RemoteHub, rt: &Arc<Runtime>, batchId: &s
         return Ok(n);
     }
     let b = rt.binding();
-    let n = restoreRemoteBatch(hub, &b.hostId, &b.remotePath, &rt.id, batchId).await?;
+    // 部分恢复失败时已有文件落回原位，同样要对账。
+    let restored = restoreRemoteBatch(hub, &b.hostId, &b.remotePath, &rt.id, batchId).await;
     rt.requestFull();
-    Ok(n)
+    restored
 }
 
 fn restoreLocal(rt: &Arc<Runtime>, dir: &Path, meta: &super::trash::TrashMeta) -> Result<u32, RemoteError> {

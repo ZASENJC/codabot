@@ -1,18 +1,17 @@
 //! Harness 远程工具包对外开放（设计 harnessRemoteToolkitDesign §3–§7，仅 `harness` feature）：
 //! 同一份 `vps*` 执行器（`builtinTools::harnessRemote`）经三个出口使用——Coda 回合、ACP 会话（agy）与对外 MCP 授权。
 //! - [`Toolkit`]：授权登记（[`grants`]）、`/mcp` 授权令牌认证（[`GrantAuthority`]）与 ACP 注入（[`McpInjector`]）；
-//! - [`ToolkitAsker`]：外部来源的主人授权卡走 Coda 桌面的外部授权收件箱（`coda_harness::remote::toolkit`）；
+//! - 外部来源的主人授权卡走 Coda 桌面的外部授权收件箱（`coda_harness::remote::toolkit`，由 `RemoteCaller::askOwner` 直接调用）；
 //! - [`ToolkitMcpSource`]：授权会话的 MCP 工具来源，只列授权子集内的工具。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod grants;
 mod secrets;
 
-pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset};
+pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset, tokenPrefix};
 pub(crate) use secrets::secretHits;
 
 use crate::{
-    approval::Asker,
     builtinTools::{RemoteCaller, runExternal, toolkitInstructions, toolkitSpecs},
     desktop::DesktopHost,
     mcpServer::{
@@ -20,10 +19,9 @@ use crate::{
         access::{GrantAdmission, GrantAuthority},
     },
 };
-use async_trait::async_trait;
 use coda_harness::{
-    acp::{InjectedServer, McpInjector},
-    remote::{RemoteHub, toolkit::ApprovalAsk},
+    acp::{InjectOptions, InjectedServer, McpInjector},
+    remote::RemoteHub,
 };
 use rmcp::{
     ErrorData,
@@ -139,7 +137,10 @@ fn stdioCommand() -> Option<(PathBuf, Vec<String>)> {
 }
 
 impl McpInjector for Toolkit {
-    fn issue(&self, cwd: &str) -> Option<InjectedServer> {
+    fn issue(&self, cwd: &str, options: InjectOptions) -> Option<InjectedServer> {
+        if !options.remoteToolkit {
+            return None;
+        }
         self.hub()?;
         let port = self.gatewayPort()?;
         let (command, mut args) = stdioCommand()?;
@@ -151,7 +152,7 @@ impl McpInjector for Toolkit {
             "args": args,
             "env": [{ "name": tokenEnv, "value": token.as_str() }],
         });
-        Some(InjectedServer { grantId: grant.grantId.clone(), entry })
+        Some(InjectedServer { grantId: grant.grantId.clone(), entries: vec![entry] })
     }
 
     fn revoke(&self, grantId: &str) {
@@ -160,42 +161,6 @@ impl McpInjector for Toolkit {
 
     fn tainted(&self, grantId: &str) -> bool {
         self.grants.get(grantId).is_some_and(|g| g.isTainted())
-    }
-}
-
-/// 外部来源的主人授权通道：卡片推到 Coda 桌面的 Harness 页面，外部客户端自己的确认不算数。
-pub(crate) struct ToolkitAsker {
-    hub: Arc<RemoteHub>,
-    source: String,
-}
-
-impl ToolkitAsker {
-    pub(crate) fn new(hub: Arc<RemoteHub>, source: String) -> Self {
-        Self { hub, source }
-    }
-}
-
-#[async_trait]
-impl Asker for ToolkitAsker {
-    async fn ask(&self, _toolCallId: &str, request: Value, cancel: &CancellationToken) -> Result<Value, String> {
-        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let options = request
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default();
-        let ask = ApprovalAsk {
-            source: self.source.clone(),
-            title: text("title"),
-            question: text("question"),
-            options,
-            toolArgs: request.get("toolArgs").cloned().unwrap_or(Value::Null),
-        };
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err("调用已取消".to_owned()),
-            result = self.hub.toolkitApprovals().ask(ask) => result.map(|choice| json!({ "answer": choice })).map_err(|e| e.message),
-        }
     }
 }
 

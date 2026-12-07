@@ -1,6 +1,6 @@
 //! `harnessRemote` 工具的调用方抽象（设计 harnessRemoteToolkitDesign §3）：执行器只认 [`RemoteCaller`]，
 //! 不直接读回合上下文。租约键、结束令牌、授权通道与外传闸门都从调用方取，Coda 回合与外部来源共用同一套执行器。
-//! 外部来源（ACP 会话、对外 MCP 授权）经 [`RemoteCaller::external`] 构造：授权卡走外部授权收件箱，
+//! 外部来源（ACP 会话、对外 MCP 授权）经 [`RemoteCaller::external`] 构造：授权卡走外部授权收件箱（[`RemoteCaller::askOwner`]），
 //! 外传闸门改为密钥特征扫描，本机路径限定在授权的工程目录内，主机与工具受授权范围约束（§3.1、§7）。
 //! 另含各工具模块共用的参数解析、结果拼装与错误映射。
 #![allow(non_snake_case, non_upper_case_globals)]
@@ -11,10 +11,10 @@ use super::{
 };
 use crate::{
     approval::{Asker, TurnGuard},
-    harnessToolkit::{Grant, ToolkitAsker, secretHits},
+    harnessToolkit::{Grant, secretHits},
 };
 use coda_contracts::{HostFailure, HostId};
-use coda_harness::remote::{RemoteError, RemoteHub};
+use coda_harness::remote::{RemoteError, RemoteHub, toolkit::ApprovalAsk};
 use coda_kernel::embedded::CancellationToken;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -40,6 +40,7 @@ pub(crate) struct RemoteCaller {
     ended: CancellationToken,
     pub cancel: CancellationToken,
     pub toolCallId: String,
+    /// Coda 回合的页面提问通道；外部来源不用它，授权卡直接进外部授权收件箱。
     asker: Option<Arc<dyn Asker>>,
     turnGuard: Option<TurnGuard>,
     /// 调用方所在的本机工程目录（没有则为 `None`）；归档等工具据此拒绝动到自己脚下的工程。
@@ -97,14 +98,13 @@ impl RemoteCaller {
         cancel: CancellationToken,
         toolCallId: String,
     ) -> Self {
-        let asker: Arc<dyn Asker> = Arc::new(ToolkitAsker::new(hub.clone(), grant.sourceLabel()));
         Self {
             hub,
             leaseKey,
             ended,
             cancel,
             toolCallId,
-            asker: Some(asker),
+            asker: None,
             turnGuard: None,
             workspace: Some(grant.localRoot.clone()),
             external: Some(grant),
@@ -115,16 +115,47 @@ impl RemoteCaller {
         self.external.as_ref()
     }
 
-    /// 外部来源需要弹卡时，先确认 Coda 里有打开中的 Harness 页面能接住卡片。
-    pub fn ensureOwnerReachable(&self) -> Result<(), HostFailure> {
-        if self.external.is_some() && !self.hub.toolkitApprovals().ownerPresent() {
-            return Err(hostFailure(
-                503,
-                "OWNER_UNAVAILABLE",
-                "需要主人授权，但 Coda 里没有打开中的 Harness 页面：请主人在 Coda 打开 Harness 后重试",
-            ));
+    /// 是否外部来源（ACP 会话、对外 MCP 授权）：Coda 回合的开新终端、申请接管与远端命令由 `reviewToolCall` 先审，
+    /// 外部来源不经那一层，这几类卡片由执行器补弹。
+    pub fn isExternal(&self) -> bool {
+        self.external.is_some()
+    }
+
+    /// 经调用方的授权通道询问主人，返回旧 QuestionAnswer（`{answer, skipped?}`）。
+    /// 外部来源走 Coda 桌面的外部授权收件箱，收件箱的拒绝（`OWNER_UNAVAILABLE`、`TOO_MANY_APPROVALS`）原样带回错误码；
+    /// Coda 回合走本回合页面提问通道，没有通道时返回 403。
+    pub async fn askOwner(&self, title: &str, question: String, options: &[&str], toolArgs: Value) -> Result<Value, HostFailure> {
+        if let Some(grant) = &self.external {
+            let ask = ApprovalAsk {
+                source: grant.sourceLabel(),
+                title: title.to_owned(),
+                question,
+                options: options.iter().map(|o| (*o).to_owned()).collect(),
+                toolArgs,
+            };
+            return tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => Err(cancelledFailure()),
+                result = self.hub.toolkitApprovals().ask(ask) => result.map(|choice| json!({ "answer": choice })).map_err(remoteFailure),
+            };
         }
-        Ok(())
+        let Some(asker) = &self.asker else {
+            return Err(forbidden("当前调用没有可用的主人授权通道，无法取得主人授权"));
+        };
+        let request = json!({
+            "title": title,
+            "question": question,
+            "options": options,
+            "toolArgs": toolArgs,
+            "permission": true,
+        });
+        asker.ask(&self.toolCallId, request, &self.cancel).await.map_err(|msg| {
+            if self.cancel.is_cancelled() {
+                cancelledFailure()
+            } else {
+                hostFailure(502, "UPSTREAM_ERROR", msg)
+            }
+        })
     }
 
     /// 主机是否在调用方的范围内（Coda 回合为全部主机）。
@@ -178,10 +209,6 @@ impl RemoteCaller {
     /// 等待时用的租约键（可为空：没有回合时不随收回中止）。
     pub fn leaseOrEmpty(&self) -> &str {
         &self.leaseKey
-    }
-
-    pub fn asker(&self) -> Option<&Arc<dyn Asker>> {
-        self.asker.as_ref()
     }
 
     /// 授权卡上「本轮都允许」的说法（外部来源随会话）。
@@ -286,13 +313,13 @@ pub(super) fn jsonSpec(
 }
 
 pub(super) fn hostIdSchema() -> Value {
-    json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Host ID from vpsListSessions." })
+    json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Host ID." })
 }
 
 pub(super) fn bindingSelectorSchema() -> (Value, Value) {
     (
-        json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Binding ID from vpsListSessions." }),
-        json!({ "type": "string", "minLength": 1, "maxLength": 4096, "description": "A local folder inside a binding (absolute path)." }),
+        json!({ "type": "string", "minLength": 1, "maxLength": 64, "description": "Binding ID." }),
+        json!({ "type": "string", "minLength": 1, "maxLength": 4096, "description": "Local path in binding." }),
     )
 }
 

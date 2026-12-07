@@ -40,7 +40,7 @@
         v-model:voiceActive="voiceActive"
         v-model:restoringAttachment="restoringAttachment"
         :active="active"
-        :disabled="disabled || modelSaving"
+        :disabled="disabled"
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
@@ -65,7 +65,7 @@
 <script setup lang="ts">
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { locale, translate } from "@coda/i18n/vue";
-import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId } from "@/lib/projectLease";
 import axios from "axios";
@@ -86,6 +86,7 @@ import type { CanvasContext } from "@coda/contracts/canvas";
 import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
+import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
 import botProgress from "@/components/bot/botProgress.vue";
 import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
@@ -97,6 +98,15 @@ const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+// 分叉子代理 F1 实机验收完成前由本机开关控制，仅在 Work 回合（/api/agent）随请求带入宿主。
+function isSubagentForkPreviewEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem("codaSubagentForkPreview") === "1";
+  } catch {
+    return false;
+  }
+}
+
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
@@ -578,7 +588,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
-        ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory }),
+        ...(scope.kind === "bot"
+          ? { directTo: directTo?.file, clientRequestId }
+          : {
+            directory,
+            ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
+            // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
+            ...(scope.surface === "harness" ? { harness: true } : {}),
+          }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
@@ -911,7 +928,18 @@ watch([() => props.sessionFile, liveBotTargets] as const, ([file, current]) => {
   }
 }, { immediate: true });
 
+// Harness 输入框的草稿跟着对话走：同一工程内切换对话时视图一直保留，草稿本就还在；切换工程、离开页面会卸载视图，
+// 这时记下草稿，同一对话（新对话按工程）下次挂载时填回，不抢焦点。工程在挂载时取定，卸载时作用域可能已换到新工程。
+const draftDirectory = scope.kind === "project" && scope.surface === "harness" ? scope.directory() : undefined;
+onMounted(() => {
+  if (!draftDirectory || !input.value) return;
+  const draft = takeDraft(draftKey(draftDirectory, props.sessionFile));
+  if (draft) void input.value.restoreDraft(draft, { focus: false });
+});
+
 onBeforeUnmount(() => {
+  const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
+  if (draftDirectory && draft) keepDraft(draftKey(draftDirectory, props.sessionFile), draft);
   if (scope.kind === "bot" && previousLiveSessionFile) {
     setLiveBotActivity(previousLiveSessionFile, null);
   }

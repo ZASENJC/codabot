@@ -176,6 +176,7 @@
                 class="projectRow"
                 :class="{
                   current: project.directory === currentDirectory,
+                  draftOpen: project.directory === currentDirectory && isDraftOpen,
                   pinned: isProjectPinned(project.directory),
                   menuOpen: openMenuKey === projectMenuKey(project.directory),
                 }"
@@ -184,6 +185,7 @@
                   type="button"
                   class="projectMainBtn"
                   :disabled="switchingDirectory"
+                  :aria-current="project.directory === currentDirectory && isDraftOpen ? 'true' : undefined"
                   :aria-expanded="isProjectExpanded(project.directory)"
                   :title="projectTitle(project)"
                   @pointerdown="onProjectPointerDown(project.directory, $event)"
@@ -317,10 +319,11 @@
                               type="button"
                               class="subAgentBtn"
                               :class="{ active: sub.file === activeSessionFile }"
-                              :title="sub.task || sub.name"
+                              :title="subAgentTitle(sub)"
                               @click="emit('selectSession', sub.file)">
                               <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
                               <span class="subAgentName">{{ sub.name }}</span>
+                              <span v-if="sub.context === 'fork'" class="subForkTag">分叉</span>
                             </button>
                           </li>
                         </ul>
@@ -645,6 +648,16 @@ const showDraftRow = computed(() =>
   && isDraftRunning.value,
 );
 
+// 当前工程开着还没发过消息的新对话：左栏不为它加占位条目，由工程行本身显示为选中；发出第一条后才出现会话条目（见上）。
+const isDraftOpen = computed(() =>
+  Boolean(props.currentDirectory)
+  && !props.activeSessionFile
+  && !props.parentFile
+  && !isDraftRunning.value
+  && !props.loadingSessions
+  && !props.switchingDirectory,
+);
+
 function showProjectDraft(directory: string): boolean {
   return directory === props.currentDirectory && showDraftRow.value;
 }
@@ -798,6 +811,17 @@ function openSessionContextMenu(directory: string, session: HarnessAgentHistory,
 function projectTitle(project: HarnessProject) {
   const tree = props.worktreeProjects?.[project.directory];
   return [project.name, project.directory, tree && `工作树 ${tree.label} · 主工程 ${tree.parentName}`].filter(Boolean).join("\n");
+}
+
+function subAgentTitle(sub: AgentSubAgent): string {
+  const summary = sub.task || sub.name;
+  if (sub.context !== "fork") return summary;
+  const source = sub.forkedFrom
+    ? (sub.forkedFrom.leafId
+      ? `分叉自 节点 ${sub.forkedFrom.leafId.slice(0, 8)} · 来源文件 ${sub.forkedFrom.file}`
+      : `分叉自 来源文件 ${sub.forkedFrom.file}`)
+    : "分叉自当前对话上下文";
+  return `${summary}\n${source}`;
 }
 
 function onItemMenuVisible(visible: boolean) {
@@ -1333,6 +1357,10 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           color: var(--uiTextPrimary);
         }
 
+        &.draftOpen {
+          background: var(--uiFillDefault);
+        }
+
         &.current {
           .projectName {
             color: var(--uiTextPrimary);
@@ -1663,6 +1691,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
         align-items: center;
         gap: var(--uiSpace6);
         width: 100%;
+        min-width: 0;
         padding: var(--uiSpace4) var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusSm);
@@ -1698,6 +1727,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           min-width: 0;
           overflow: hidden;
           text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .subForkTag {
+          flex-shrink: 0;
+          padding: 0 var(--uiSpace4);
+          border: 1px solid var(--uiBorderSubtle);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 500;
           white-space: nowrap;
         }
       }

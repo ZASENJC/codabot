@@ -1,7 +1,7 @@
 //! 应用级 `AcpHub`：管理官方 `agy acp` 托管连接、会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
-use super::inject::McpInjector;
+use super::inject::{InjectOptions, McpInjector};
 use super::agy::{AgyProbe, buildPublicArgs, clientName, probeAgy, resolveAgyBinary};
 use super::api::{
     AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
@@ -14,9 +14,9 @@ use super::api::{
     AcpToolCall, AcpUsage,
 };
 use super::mapper::{
-    extractContentText, isAuthRequiredError, parseCommands, parseConfigOptions, parseElicitRequest,
-    parseInitializeResult, parsePermissionRequest, parseSessionList, parseTierInfo, parseToolCall,
-    parseUsage,
+    extractContentText, isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions,
+    parseElicitRequest, parseInitializeResult, parsePermissionRequest, parseSessionList,
+    parseSessionOptions, parseTierInfo, parseToolCall, parseUsage,
 };
 use super::protocol::{AcpConnection, InboundMessage, JsonRpcError};
 use crate::validateCodingDirectory;
@@ -35,7 +35,8 @@ const rpcTimeout: Duration = Duration::from_secs(30);
 const authTimeout: Duration = Duration::from_secs(300);
 const maxFileAttachmentBytes: u64 = 512 * 1024;
 const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
-const streamChannelCapacity: usize = 256;
+// 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
+const streamChannelCapacity: usize = 4096;
 
 /// 打开事件流后的句柄；页面断开时调用 `AcpHub::closeStream(&streamId)` 释放。
 pub struct AcpEventStream {
@@ -63,7 +64,11 @@ struct SessionState {
     running: bool,
     activePrompts: usize,
     replaying: bool,
+    /// 该会话是否已在当前 `agy` 进程中创建或载入并保持活跃；断开或重启 `agy` 时清零。
+    loaded: bool,
     configOptions: Vec<AcpConfigOption>,
+    /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
+    legacyModes: bool,
     commands: Vec<AcpSlashCommand>,
     tier: Option<AcpTierInfo>,
     messages: Vec<AcpMessage>,
@@ -81,13 +86,26 @@ impl SessionState {
             running: false,
             activePrompts: 0,
             replaying: false,
+            loaded: false,
             configOptions: Vec::new(),
+            legacyModes: false,
             commands: Vec::new(),
             tier: None,
             messages: Vec::new(),
             usage: None,
             toolkitGrant: None,
         }
+    }
+
+    /// 换上 agy 给的新配置项。模式来自旧版 `modes` 时 agy 的配置项里没有它，保留合成的那一项。
+    fn replaceConfigOptions(&mut self, mut options: Vec<AcpConfigOption>) {
+        if self.legacyModes
+            && !options.iter().any(isModeOption)
+            && let Some(mode) = self.configOptions.iter().find(|o| isModeOption(o)).cloned()
+        {
+            options.push(mode);
+        }
+        self.configOptions = options;
     }
 
     fn ensureAssistantMessage(&mut self) -> &mut AcpMessage {
@@ -260,12 +278,16 @@ impl AcpHub {
 
     /// 为即将建立或载入的会话签发注入条目；设置关闭或宿主不可用时为空。
     fn injectFor(&self, cwd: &str) -> (Vec<Value>, Option<String>) {
-        if !self.settings.lock().remoteToolkit {
+        let options = {
+            let settings = self.settings.lock();
+            InjectOptions { remoteToolkit: settings.remoteToolkit, workspaceToolkit: settings.workspaceToolkit }
+        };
+        if !options.remoteToolkit && !options.workspaceToolkit {
             return (Vec::new(), None);
         }
         let injector = self.injector.lock().clone();
-        match injector.and_then(|i| i.issue(cwd)) {
-            Some(server) => (vec![server.entry], Some(server.grantId)),
+        match injector.and_then(|i| i.issue(cwd, options)) {
+            Some(server) => (server.entries, Some(server.grantId)),
             None => (Vec::new(), None),
         }
     }
@@ -311,11 +333,10 @@ impl AcpHub {
         {
             let guard = self.streams.lock();
             for (id, tx) in guard.iter() {
+                // 通道已关闭或排满都摘掉这条流。排满时不能悄悄丢掉这一行：丢了「回合结束」会话会一直停在运行中，
+                // 丢了增量回复会缺字。摘掉后页面先读完已排队的行、流随即结束，页面重连并按 `hello` 重新同步会话。
                 if tx.try_send(line.clone()).is_err() {
-                    // 仅在通道已关闭时摘除；临时满队列不拆断流。
-                    if tx.is_closed() {
-                        dead.push(id.clone());
-                    }
+                    dead.push(id.clone());
                 }
             }
         }
@@ -352,6 +373,8 @@ impl AcpHub {
             errorCode,
             sandbox: settings.sandbox,
             remoteToolkit: settings.remoteToolkit,
+            workspaceToolkit: settings.workspaceToolkit,
+            fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
         }
@@ -412,12 +435,13 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置（`agyPath` / `sandbox`），配置变更时重启托管进程。
+    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` / `workspaceToolkit`
+    /// 只影响之后新建或载入的会话（不断开 agy）：已载入的会话标记为待重新载入，下次打开时按新开关注入并吊销旧授权。
     pub async fn updateSettings(
         self: &Arc<Self>,
         patch: AcpSettingsUpdateRequest,
     ) -> Result<AcpStatusResponse, AcpError> {
-        let changed = {
+        let (restart, toolkitChanged) = {
             let mut cur = self.settings.lock();
             let before = cur.clone();
             if let Some(path) = patch.agyPath {
@@ -429,16 +453,31 @@ impl AcpHub {
             if let Some(remoteToolkit) = patch.remoteToolkit {
                 cur.remoteToolkit = remoteToolkit;
             }
+            if let Some(workspaceToolkit) = patch.workspaceToolkit {
+                cur.workspaceToolkit = workspaceToolkit;
+            }
+            if let Some(fullAccess) = patch.fullAccess {
+                cur.fullAccess = fullAccess;
+            }
             if *cur != before {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
-                true
-            } else {
-                false
             }
+            let restart = cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess;
+            let toolkitChanged =
+                cur.remoteToolkit != before.remoteToolkit || cur.workspaceToolkit != before.workspaceToolkit;
+            (restart, toolkitChanged)
         };
 
-        if changed {
+        // 工具包开关变了：已载入的会话下次打开时重新 `session/load`，按新开关注入并吊销旧授权，
+        // 关掉的工具包在重开会话后即失效（openSession 对已载入会话直接复用内存态）。
+        if toolkitChanged && !restart {
+            for state in self.sessions.lock().values_mut() {
+                state.loaded = false;
+            }
+        }
+
+        if restart {
             self.disconnectCurrent().await;
             self.meta.lock().probe = None;
             self.meta.lock().lastError = None;
@@ -457,16 +496,22 @@ impl AcpHub {
             conn.shutdown();
         }
         self.cancelAllPending();
-        let grants: Vec<String> = {
+        {
             let mut sessions = self.sessions.lock();
             for state in sessions.values_mut() {
                 state.running = false;
                 state.activePrompts = 0;
                 state.replaying = false;
+                state.loaded = false;
             }
-            sessions.values_mut().filter_map(|s| s.toolkitGrant.take()).collect()
-        };
-        // agy 已断开：它拉起的 stdio 桥随之结束，注入的授权一并吊销。
+        }
+        self.revokeAllGrants();
+    }
+
+    /// agy 已断开（主动断开或进程意外退出）：它拉起的 stdio 桥随之结束，各会话注入的授权一并吊销，
+    /// 取消在途调用、撤下待批卡片并交还接管。
+    fn revokeAllGrants(&self) {
+        let grants: Vec<String> = self.sessions.lock().values_mut().filter_map(|s| s.toolkitGrant.take()).collect();
         for grant in grants {
             self.revokeGrant(Some(grant));
         }
@@ -562,6 +607,14 @@ impl AcpHub {
             meta.launchArgs = launchArgs;
             meta.lastError = None;
         }
+
+        {
+            let mut sessions = self.sessions.lock();
+            for state in sessions.values_mut() {
+                state.loaded = false;
+            }
+        }
+        self.revokeAllGrants();
 
         *guard = Some(conn.clone());
         Ok(conn)
@@ -714,17 +767,16 @@ impl AcpHub {
             self.revokeGrant(grant);
             return Err(AcpError::badGateway("ACP_BAD_RESPONSE", "agy 未返回 sessionId"));
         };
-        let configOptions = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
+        let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
         if tier.is_some() {
             self.meta.lock().tier = tier.clone();
         }
 
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
+        state.loaded = true;
         state.configOptions = configOptions;
+        state.legacyModes = legacyModes;
         state.tier = tier;
         state.toolkitGrant = grant;
         let replaced = {
@@ -738,7 +790,9 @@ impl AcpHub {
         };
         self.revokeGrant(replaced);
 
-        Ok(self.buildSessionDetail(&state))
+        self.applyRememberedMode(&conn, &sessionId).await;
+        let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(state);
+        Ok(self.buildSessionDetail(&snapshot))
     }
 
     pub async fn openSession(
@@ -752,14 +806,19 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
 
-        // 若该会话已在当前内存活跃且正在运行，直接返回内存态避免二次 load 覆盖实时流。
+        let conn = self.ensureConnected().await?;
+
+        // 同一 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
+        // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
         if let Some(existing) = self.sessions.lock().get(&sessionId).cloned()
-            && existing.running
+            && (existing.running
+                || (existing.loaded
+                    && !existing.replaying
+                    && pathsEqual(&existing.directory, &dirStr)))
         {
             return Ok(self.buildSessionDetail(&existing));
         }
 
-        let conn = self.ensureConnected().await?;
         let useResume = request
             .mode
             .as_deref()
@@ -802,6 +861,7 @@ impl AcpHub {
                 self.revokeGrant(grant);
                 if let Some(entry) = self.sessions.lock().get_mut(&sessionId) {
                     entry.replaying = false;
+                    entry.loaded = false;
                 }
                 if isAuthRequiredError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
@@ -812,10 +872,7 @@ impl AcpHub {
         };
 
         self.meta.lock().authState = AcpAuthState::Authenticated;
-        let configOptions = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
+        let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
         if tier.is_some() {
             self.meta.lock().tier = tier.clone();
@@ -827,10 +884,12 @@ impl AcpHub {
                 .entry(sessionId.clone())
                 .or_insert_with(|| SessionState::new(sessionId.clone(), dirStr.clone()));
             entry.replaying = false;
+            entry.loaded = true;
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
                 entry.configOptions = configOptions;
+                entry.legacyModes = legacyModes;
             }
             if tier.is_some() {
                 entry.tier = tier;
@@ -838,6 +897,8 @@ impl AcpHub {
             (entry.clone(), replaced)
         };
         self.revokeGrant(replaced);
+        self.applyRememberedMode(&conn, &sessionId).await;
+        let snapshot = self.sessions.lock().get(&sessionId).cloned().unwrap_or(snapshot);
         Ok(self.buildSessionDetail(&snapshot))
     }
 
@@ -874,26 +935,71 @@ impl AcpHub {
         request: AcpSetConfigRequest,
     ) -> Result<AcpSetConfigResponse, AcpError> {
         let conn = self.ensureConnected().await?;
-        let res = conn
-            .request(
-                "session/set_config_option",
-                json!({
-                    "sessionId": sessionId,
-                    "configId": request.configId,
-                    "value": request.value,
-                }),
+        let isMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
+            state.configOptions.iter().any(|o| o.id == request.configId && isModeOption(o))
+        });
+        let configOptions = self
+            .applyConfig(&conn, sessionId, &request.configId, &request.value)
+            .await?;
+        if isMode {
+            self.rememberMode(&request.value);
+        }
+        Ok(AcpSetConfigResponse { configOptions })
+    }
+
+    /// 让 agy 切换一个配置项，更新会话状态并广播。模式来自旧版 `modes` 时走 `session/set_mode`；
+    /// `session/set_config_option` 的应答按规范带回全部配置项，没带时只改这一项的当前值。
+    async fn applyConfig(
+        self: &Arc<Self>,
+        conn: &Arc<AcpConnection>,
+        sessionId: &str,
+        configId: &str,
+        value: &str,
+    ) -> Result<Vec<AcpConfigOption>, AcpError> {
+        let legacyMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
+            state.legacyModes && state.configOptions.iter().any(|o| o.id == configId && isModeOption(o))
+        });
+        let returned = if legacyMode {
+            conn.request(
+                "session/set_mode",
+                json!({ "sessionId": sessionId, "modeId": value }),
                 Some(rpcTimeout),
             )
             .await
             .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+            Vec::new()
+        } else {
+            let res = conn
+                .request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": sessionId,
+                        "configId": configId,
+                        "value": value,
+                    }),
+                    Some(rpcTimeout),
+                )
+                .await
+                .map_err(|err| mapRpcError("ACP_CONFIG_FAILED", err))?;
+            res.get("configOptions").map(parseConfigOptions).unwrap_or_default()
+        };
 
-        let options = res
-            .get("configOptions")
-            .map(parseConfigOptions)
-            .unwrap_or_default();
-        if let Some(entry) = self.sessions.lock().get_mut(sessionId) {
-            entry.configOptions = options.clone();
-        }
+        let options = {
+            let mut guard = self.sessions.lock();
+            match guard.get_mut(sessionId) {
+                Some(entry) => {
+                    if returned.is_empty() {
+                        if let Some(option) = entry.configOptions.iter_mut().find(|o| o.id == configId) {
+                            option.currentValue = value.to_owned();
+                        }
+                    } else {
+                        entry.replaceConfigOptions(returned);
+                    }
+                    entry.configOptions.clone()
+                }
+                None => returned,
+            }
+        };
         self.broadcast(AcpStreamEvent::SessionUpdated {
             sessionId: sessionId.to_owned(),
             title: None,
@@ -902,9 +1008,45 @@ impl AcpHub {
             running: None,
             usage: None,
         });
-        Ok(AcpSetConfigResponse {
-            configOptions: options,
-        })
+        Ok(options)
+    }
+
+    /// 记下主人选定的模式，之后新建与载入的会话都切到它（`A-D12`）。名字像「跳过审批」一类的模式不记，
+    /// 免得新会话默认放行；写盘失败只影响以后的会话，这次切换照样生效。
+    fn rememberMode(&self, value: &str) {
+        let lowered = value.to_ascii_lowercase();
+        if ["bypass", "yolo", "skip", "full"].iter().any(|word| lowered.contains(word)) {
+            return;
+        }
+        let mut current = self.settings.lock();
+        if current.mode == value {
+            return;
+        }
+        current.mode = value.to_owned();
+        let _ = saveSettings(&self.harnessDir, &current);
+    }
+
+    /// 把记下的模式补到刚新建或载入的会话上：agy 的新会话从它自己的默认开始，较早的版本载入时也会退回默认，
+    /// 不补的话切页回来就像被重置了。会话没提供这个模式（如账号不支持 `auto`）就保持原样，切换失败也不影响会话本身。
+    async fn applyRememberedMode(self: &Arc<Self>, conn: &Arc<AcpConnection>, sessionId: &str) {
+        let wanted = self.settings.lock().mode.clone();
+        if wanted.is_empty() {
+            return;
+        }
+        let configId = {
+            let guard = self.sessions.lock();
+            let Some(option) = guard
+                .get(sessionId)
+                .and_then(|state| state.configOptions.iter().find(|o| isModeOption(o)))
+            else {
+                return;
+            };
+            if option.currentValue == wanted || !option.options.iter().any(|c| c.value == wanted) {
+                return;
+            }
+            option.id.clone()
+        };
+        let _ = self.applyConfig(conn, sessionId, &configId, &wanted).await;
     }
 
     pub async fn promptSession(
@@ -1086,6 +1228,7 @@ impl AcpHub {
         sessionId: &str,
         request: AcpPermissionReplyRequest,
     ) -> Result<(), AcpError> {
+        let cancelled = request.cancelled.unwrap_or(false) || request.optionId.is_none();
         let pending = {
             let mut guard = self.pendingPermissions.lock();
             let Some(item) = guard.get(&request.requestId) else {
@@ -1100,22 +1243,23 @@ impl AcpHub {
                     "授权请求不属于当前会话",
                 ));
             }
+            // 先校验选项再移除：无效答复不能吞掉请求，否则 agy 一直等不到回复，主人也无法重答。
+            if !cancelled
+                && !item
+                    .request
+                    .options
+                    .iter()
+                    .any(|opt| Some(opt.optionId.as_str()) == request.optionId.as_deref())
+            {
+                return Err(AcpError::bad("ACP_OPTION_INVALID", "无效的授权选项"));
+            }
             guard.remove(&request.requestId).expect("verified entry")
         };
 
-        let cancelled = request.cancelled.unwrap_or(false) || request.optionId.is_none();
         let outcome = if cancelled {
             json!({ "outcome": { "outcome": "cancelled" } })
         } else {
             let optionId = request.optionId.as_deref().unwrap_or("");
-            if !pending
-                .request
-                .options
-                .iter()
-                .any(|opt| opt.optionId == optionId)
-            {
-                return Err(AcpError::bad("ACP_OPTION_INVALID", "无效的授权选项"));
-            }
             json!({ "outcome": { "outcome": "selected", "optionId": optionId } })
         };
 
@@ -1138,6 +1282,11 @@ impl AcpHub {
         sessionId: &str,
         request: AcpElicitReplyRequest,
     ) -> Result<(), AcpError> {
+        // 先校验动作再移除挂起项，理由同 replyPermission。
+        let action = match request.action.as_str() {
+            "accept" | "decline" | "cancel" => request.action.clone(),
+            _ => return Err(AcpError::bad("ACP_ELICIT_ACTION_INVALID", "无效的答复动作")),
+        };
         let pending = {
             let mut guard = self.pendingElicitations.lock();
             let Some(item) = guard.get(&request.requestId) else {
@@ -1155,10 +1304,6 @@ impl AcpHub {
             guard.remove(&request.requestId).expect("verified entry")
         };
 
-        let action = match request.action.as_str() {
-            "accept" | "decline" | "cancel" => request.action.as_str(),
-            _ => return Err(AcpError::bad("ACP_ELICIT_ACTION_INVALID", "无效的答复动作")),
-        };
         let result = if action == "accept" {
             json!({
                 "action": "accept",
@@ -1176,7 +1321,7 @@ impl AcpHub {
         self.broadcast(AcpStreamEvent::ElicitResolved {
             sessionId: sessionId.to_owned(),
             requestId: request.requestId,
-            action: action.to_owned(),
+            action,
         });
         Ok(())
     }
@@ -1317,6 +1462,17 @@ impl AcpHub {
                             }
                             ids
                         };
+                        // 只在这条连接仍是当前连接（或已无连接）时吊销并清零已载入态：改设置重启后旧连接迟到的关闭不能动新会话。
+                        let current = hub.conn.lock().await.as_ref().is_none_or(|c| Arc::ptr_eq(c, &conn));
+                        if current {
+                            {
+                                let mut sessions = hub.sessions.lock();
+                                for state in sessions.values_mut() {
+                                    state.loaded = false;
+                                }
+                            }
+                            hub.revokeAllGrants();
+                        }
                         for sid in runningIds {
                             hub.broadcast(AcpStreamEvent::TurnError {
                                 sessionId: sid.clone(),
@@ -1476,13 +1632,30 @@ impl AcpHub {
                 }
                 "config_option_update" => {
                     if let Some(raw) = update.get("configOptions") {
-                        let options = parseConfigOptions(raw);
-                        state.configOptions = options.clone();
+                        state.replaceConfigOptions(parseConfigOptions(raw));
                         if !replaying {
                             broadcastEvents.push(AcpStreamEvent::SessionUpdated {
                                 sessionId: sessionId.to_owned(),
                                 title: None,
-                                configOptions: Some(options),
+                                configOptions: Some(state.configOptions.clone()),
+                                commands: None,
+                                running: None,
+                                usage: None,
+                            });
+                        }
+                    }
+                }
+                // 旧版会话模式的切换通知：agy 自己切了模式（如规划结束后）时同步到模式项。
+                "current_mode_update" => {
+                    if let Some(modeId) = update.get("currentModeId").and_then(Value::as_str)
+                        && let Some(option) = state.configOptions.iter_mut().find(|o| isModeOption(o))
+                    {
+                        option.currentValue = modeId.to_owned();
+                        if !replaying {
+                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                                sessionId: sessionId.to_owned(),
+                                title: None,
+                                configOptions: Some(state.configOptions.clone()),
                                 commands: None,
                                 running: None,
                                 usage: None,

@@ -77,5 +77,32 @@ export function useTerminalTrees() {
     return found.find(entry => samePath(entry.binding.remotePath, worktree.path)) ?? found[0];
   }
 
-  return { dirOf, treeOf, inSynced, projectOf };
+  /**
+   * 点终端标签时左侧工程与底部工作树跟去哪里（终端就在 `synced` 同步的地方、或对不上任何绑定时缺省）：
+   * 1. 工作树已开成工程（`projectOf`）：切到那个工程，它同步的就是这个工作树；
+   * 2. 工作树还没开成工程：取列得出它的绑定（当前工程的优先，其次主工程的），切到该工程并让它改为同步这个工作树；
+   * 3. 不在任何列出的工作树里：取同步目录包含终端目录的绑定（最深的），切到该工程。
+   */
+  function followOf(tree: TerminalTree, hostId: string, synced?: HarnessSyncStatus): TerminalFollow | undefined {
+    if (synced && inSynced(tree, synced)) return undefined;
+    const { worktree } = tree;
+    if (worktree) {
+      const own = projectOf(hostId, worktree, synced);
+      if (own) return { status: own };
+      const listing = store.forHost(hostId).filter(entry => entry.worktrees.some(item => samePath(item.path, worktree.path)));
+      const status = listing.find(entry => entry.binding.bindingId === synced?.binding.bindingId)
+        ?? listing.find(entry => !entry.binding.worktreeOf)
+        ?? listing[0];
+      return status && { status, worktree };
+    }
+    const status = store.forHost(hostId)
+      .filter(entry => pathWithin(tree.dir, entry.binding.remotePath))
+      .sort((a, b) => normalizePath(b.binding.remotePath).length - normalizePath(a.binding.remotePath).length)[0];
+    return status && { status };
+  }
+
+  return { dirOf, treeOf, inSynced, projectOf, followOf };
 }
+
+/** 点终端标签的跟随目标：切到 `status` 所属的工程；带 `worktree` 时还要让该绑定改为同步这个工作树。 */
+export type TerminalFollow = { status: HarnessSyncStatus; worktree?: HarnessSyncWorktree };

@@ -32,7 +32,7 @@
 | `reviewer` | 核查剧情覆盖、镜头可执行性和角色场景连续性。 | `members/reviewer.md` | 无 | `["read", "ls"]` | 无 | `["continuity.md"]` |
 
 - 团队未声明私有 `tools` 插件（不捆绑 `.tool.js`）。
-- A2A AgentCard（`createTeamAgentCard`）将 `repository` 映射至 `provider.url` 与 `documentationUrl`。
+- 桌面宿主原生 A2A 服务生成的 AgentCard 将 `repository` 映射至 `provider.url` 与 `documentationUrl`。
 
 ## 配置规则
 

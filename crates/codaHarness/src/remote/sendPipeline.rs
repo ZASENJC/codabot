@@ -142,7 +142,11 @@ impl RemoteHub {
         }
         let (lease, borrowed) = acquire(&term, runId, &grant)?;
         let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0 };
-        let result = flow.runAll(&acts).await;
+        // 用户停在 tmux 回滚模式时先退出，后面的对话框防护与读屏才是程序当前的画面
+        let result = match term.leaveScrollbackAsHarness(&lease).await {
+            Ok(()) => flow.runAll(&acts).await,
+            Err(error) => Err(error),
+        };
         if borrowed {
             term.endBorrow(&lease);
         }

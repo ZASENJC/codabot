@@ -3,6 +3,7 @@
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
 //   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO。
+//   Android 发布构建默认关闭（即使平台列表里写了 androidArm64），设置 CODA_SELF_BUILD_ANDROID=1 才构建。
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
 //   本机与 Windows 构建机的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
 // 发布所需环境变量见 publishRelease.ts。
@@ -14,7 +15,8 @@ import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import desktopConfig, { productEnv } from "./desktopConfig";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, targetsForProduct, versionPattern, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
+  versionPattern, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -26,7 +28,13 @@ const product = profile.product;
 const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
-const selected = parseTargets(positionals[1], product);
+const requested = parseTargets(positionals[1], product);
+// Android 发布构建尚未在具备 NDK 的环境里跑通（v0.1.2、v0.1.4–v0.1.6 均失败），又排在 macOS 之后在本机串行构建，每次都拖住整次发布：
+// 默认跳过，构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再纳入。
+const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
+const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
+if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");
+if (selected.length < requested.length) console.warn("Android 发布构建默认关闭，本次跳过 androidArm64；需要时设置 CODA_SELF_BUILD_ANDROID=1。");
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
@@ -133,7 +141,7 @@ const startedAt = Date.now();
 const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
 const commit = git("rev-parse", "HEAD");
 // 要发布时先查完发布配置、gh 登录与提交是否已推送，不让构建几十分钟后才发现。
-if (!values.skipPublish) publishConfig(commit);
+const publishSettings = values.skipPublish ? undefined : publishConfig(commit);
 
 // 同一提交：工作树干净、标签指向 HEAD，远端都检出这个提交。
 if (git("status", "--porcelain")) throw new Error("工作树有未提交改动；自构建发布只构建已提交的代码。");
@@ -447,13 +455,51 @@ const runTarget = async (name: TargetName) => {
     rmSync(productReleaseDir(name, version, product), { recursive: true, force: true });
   }
 };
+// 模块包（工作台、Harness、Science）与远端助手不依赖任何平台产物：发布时要用的话就与平台构建并行提前打好，
+// publishRelease.ts 核对签名与哈希后直接复用，省掉构建完各平台后再串行构建的时间；这里失败只记警告，由它照旧现场构建。
+// 远端助手的 cargo 用独立的 agent 配置与 musl 目标目录，不与桌面构建争同一把目录锁。
+async function prebuildPublishModules() {
+  if (!publishSettings || isStandalone) return;
+  const since = Date.now();
+  const staging = publishStagingDir(version, product);
+  const env = {
+    ...buildEnvironment(), appVersion: version,
+    CODA_UPDATE_SIGNING_KEY: publishSettings.signingKey, CODA_DESKTOP_UPDATE_PUBLIC_KEYS: origins.CODA_DESKTOP_UPDATE_PUBLIC_KEYS,
+  };
+  const modules = [
+    { kind: "workbench", script: "packWorkbench.ts" },
+    { kind: "harness", script: "packHarness.ts" },
+    { kind: "science", script: "packScience.ts" },
+    { kind: "harnessAgent", script: "packHarnessAgent.ts" },
+  ];
+  const built: string[] = [];
+  for (const { kind, script } of modules) {
+    try {
+      if (await remoteFileExists(`${kind}-${version}.sig.json`)) continue;
+      // 先清掉上次（可能是同版本的别的提交）留下的包：这次失败时发布会现场重建，不会误用旧包。
+      const dir = join(staging, kind);
+      rmSync(dir, { recursive: true, force: true });
+      // 输出先收起来，免得与各平台构建日志交错；失败时只打印末尾几行。
+      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${dir}`.cwd(projectDir).env(env).nothrow().quiet();
+      if (result.exitCode !== 0) {
+        const tail = `${result.stdout.toString()}\n${result.stderr.toString()}`.trim().split("\n").slice(-20).join("\n");
+        throw new Error(`退出码 ${result.exitCode}\n${tail}`);
+      }
+      writeAtomicSync(join(dir, prebuiltCommitFile), commit);
+      built.push(kind);
+    } catch (error) {
+      console.warn(`提前构建 ${kind} 失败，发布时将现场重建：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (built.length) console.log(`已提前构建 ${built.join(", ")}，用时 ${minutes(since)}`);
+}
 // 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建，单个失败不阻断另一个。
 const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
 const jobs = [
   ...selected.filter(name => !local.includes(name)).map(name => () => runTarget(name)),
   ...(local.length ? [async () => { for (const name of local) await runTarget(name); }] : []),
 ];
-await Promise.all(jobs.map(job => job()));
+await Promise.all([...jobs.map(job => job()), prebuildPublishModules()]);
 const passedList = selected.filter(name => passed.has(name));
 const failedList = selected.filter(name => !passed.has(name));
 const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);
@@ -496,7 +542,7 @@ if (values.skipPublish) {
 } else {
   const publishStart = Date.now();
   try {
-    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")} --source selfBuild`
+    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")}`
       .cwd(projectDir)
       .env({ ...process.env, ...productEnv(profile) });
   } catch (error) {

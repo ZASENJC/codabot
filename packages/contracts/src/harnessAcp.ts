@@ -58,6 +58,10 @@ export type AcpStatusResponse = {
   sandbox: boolean;
   /** 新建与载入的会话是否注入 Harness 远程工具包（`A-D11`，默认开启）。 */
   remoteToolkit: boolean;
+  /** 新建与载入的会话是否注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启）。 */
+  workspaceToolkit: boolean;
+  /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
+  fullAccess: boolean;
   configuredPath: string;
   promptCapabilities: AcpPromptCapabilities;
 };
@@ -66,6 +70,8 @@ export type AcpSettingsUpdateRequest = {
   agyPath?: string;
   sandbox?: boolean;
   remoteToolkit?: boolean;
+  workspaceToolkit?: boolean;
+  fullAccess?: boolean;
 };
 
 export type AcpAuthResponse = {
@@ -148,7 +154,8 @@ export type AcpMessageAttachment = {
 
 export type AcpMessagePart =
   | { type: "text"; text: string }
-  | { type: "thinking"; text: string }
+  /** `startedAt` / `endedAt` 只在前端实时收流时记下（毫秒），用来显示思考用时；回放的历史没有。 */
+  | { type: "thinking"; text: string; startedAt?: number; endedAt?: number }
   | { type: "tool"; tool: AcpToolCall };
 
 export type AcpMessage = {

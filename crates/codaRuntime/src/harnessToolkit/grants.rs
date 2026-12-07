@@ -301,13 +301,18 @@ impl GrantBook {
     }
 
     /// 吊销：取消在途调用与会话，删除记录。返回是否存在。
+    /// 落盘失败时把已取消的授权放回列表：本次运行里它已不可用（`resolve` 拒绝已取消的授权），
+    /// 但文件里仍有它，必须让主人能看到并重试吊销，否则重启后令牌会复活。
     pub fn revoke(&self, grantId: &str) -> Result<bool, String> {
         let Some(grant) = self.grants.lock().remove(grantId) else {
             return Ok(false);
         };
         grant.revoked.cancel();
-        if grant.kind == GrantKind::Client {
-            self.persist().map_err(|e| format!("保存授权失败：{e}"))?;
+        if grant.kind == GrantKind::Client
+            && let Err(error) = self.persist()
+        {
+            self.grants.lock().insert(grant.grantId.clone(), grant);
+            return Err(format!("保存授权失败，授权已在本次运行中停用，但重启后会恢复，请重试吊销：{error}"));
         }
         Ok(true)
     }

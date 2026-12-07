@@ -33,6 +33,8 @@ export type AgentSubAgent = {
   providerId?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  context?: "fresh" | "fork";
+  forkedFrom?: { file: string; leafId?: string };
 };
 
 export type AgentEvent =

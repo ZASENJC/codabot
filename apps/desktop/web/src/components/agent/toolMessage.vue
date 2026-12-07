@@ -47,8 +47,9 @@
           <span class="terminalCommand" :title="harnessTerminal.command">{{ harnessTerminal.command || tool.name }}</span>
         </button>
         <div class="terminalMeta">
+          <span v-if="harnessTerminal.background && tool.status === 'success'" class="terminalExitCode success">后台运行</span>
           <span
-            v-if="harnessTerminal.exitCode !== undefined"
+            v-else-if="harnessTerminal.exitCode !== undefined"
             class="terminalExitCode"
             :class="harnessTerminal.exitCode === 0 ? 'success' : 'error'">
             exit {{ harnessTerminal.exitCode }}
@@ -84,17 +85,20 @@
         </template>
       </div>
     </div>
-    <div v-else class="messageReasoning toolCall">
+    <div v-else class="messageReasoning toolCall" :data-status="tool.status">
       <button
         type="button"
         class="reasoningToggle"
         :aria-expanded="!collapsed"
         @click="collapsed = !collapsed">
-        <component :is="collapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+        <icon-chevron-right class="expandIcon" :class="{ open: !collapsed }" :size="14" aria-hidden="true" />
         <span class="toolHeader" :data-status="tool.status">
-          <icon-tool :size="14" aria-hidden="true" />
+          <!-- Harness 里与执行时间线的步骤同一种行：运行中换成光点，成功不再写「已完成」，只有失败与中断才标出来。 -->
+          <span v-if="isHarnessSurface && tool.status === 'running'" class="stepPulse" role="img" :aria-label="toolStatusLabels.running" />
+          <icon-tool v-else class="toolIcon" :size="14" aria-hidden="true" />
           <span class="toolName">{{ renderer ? "操作工具" : tool.name || "工具调用" }}</span>
-          <span class="toolState">{{ tool.name === 'subAgent' && tool.status === 'success' ? '调用已返回' : toolStatusLabels[tool.status] }}</span>
+          <span v-if="isHarnessSurface && stepTarget" class="toolTarget" :title="stepTarget">{{ stepTarget }}</span>
+          <span v-if="!isHarnessSurface || tool.status === 'error' || tool.status === 'interrupted'" class="toolState">{{ tool.name === 'subAgent' && tool.status === 'success' ? '调用已返回' : toolStatusLabels[tool.status] }}</span>
           <span v-if="formattedDuration" class="toolDuration">{{ formattedDuration }}</span>
         </span>
       </button>
@@ -136,7 +140,7 @@ import botChoiceCard from "@/components/bot/botChoiceCard.vue";
 import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { isKnownBuiltinToolName, loadBuiltinToolComponent } from "@/components/builtinTools/registry";
 import { useAgentScope } from "./scope";
-import { extractDiffData, extractTerminalData, formatDurationMs } from "./harnessToolMeta";
+import { extractDiffData, extractTerminalData, formatDurationMs, formatToolStepTarget } from "./harnessToolMeta";
 
 // bot 之间的协作与原生宿主/科研/协作空间工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
@@ -234,6 +238,7 @@ const isHarnessSurface = computed(() => scope.surface === "harness");
 const harnessDiff = computed(() => (isHarnessSurface.value && !renderer.value ? extractDiffData(tool) : undefined));
 const harnessTerminal = computed(() => (isHarnessSurface.value && !renderer.value && !harnessDiff.value ? extractTerminalData(tool) : undefined));
 const formattedDuration = computed(() => formatDurationMs(durationMs));
+const stepTarget = computed(() => (isHarnessSurface.value && !renderer.value ? formatToolStepTarget(tool) : ""));
 const args = computed(() => formatToolData(tool.args));
 const result = computed(() => formatToolData(tool.result));
 const mediaMarkdown = computed(() => tool.media ? toolMediaMarkdown(tool.media) : "");
@@ -602,6 +607,17 @@ function formatToolData(value: unknown) {
     .toolState {
       flex-shrink: 0;
       font-size: var(--uiFontLabel);
+    }
+
+    .toolTarget {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--uiTextTertiary);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontLabel);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .toolDuration {
