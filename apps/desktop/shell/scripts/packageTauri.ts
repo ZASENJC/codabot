@@ -71,10 +71,9 @@ if (mac) {
       delete env[key];
     }
     const explicit = (env.APPLE_SIGNING_IDENTITY || "").trim();
-    const isCi = env.CI === "true" || env.CI === "1";
-    if (env.macCodesign !== "0" && !isCi && explicit !== "-") {
-      // 本機建置預設改用固定證書簽名（Developer ID 優先，其次 Apple Development），維持穩定的 Team ID 與 designated requirement，
-      // 避免 ad-hoc 每次重編譯變更 CDHash 導致 macOS 登入鑰匙串授權反覆失效；明確設 macCodesign=0 或 APPLE_SIGNING_IDENTITY=- 仍退回 ad-hoc。
+    if (env.macCodesign !== "0" && explicit !== "-") {
+      // 本机构建默认用固定证书签名（Developer ID 优先，其次 Apple Development），保持稳定的 Team ID 与 designated requirement，
+      // 避免 ad-hoc 每次重编译改变 CDHash 导致 macOS 登录钥匙串授权反复失效；明确设 macCodesign=0 或 APPLE_SIGNING_IDENTITY=- 仍退回 ad-hoc。
       if (explicit) {
         identity = explicit;
         console.log(`本機 macOS 固定簽名：${identity}`);

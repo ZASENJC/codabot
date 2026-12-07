@@ -496,7 +496,7 @@ if (values.skipPublish) {
 } else {
   const publishStart = Date.now();
   try {
-    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")} --source selfBuild`
+    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${passedList.join(",")}`
       .cwd(projectDir)
       .env({ ...process.env, ...productEnv(profile) });
   } catch (error) {

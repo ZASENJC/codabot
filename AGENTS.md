@@ -71,7 +71,7 @@
 
 ### 文件、数据与凭据
 
-- **TS 文件操作**：自有 TS 代码读写磁盘统一用 `@coda/file`（云端 Bun 服务的 Bun 文件对象用 `@coda/file/bun`）。只有 `packages/file` 内部可以直接调用 `fs`、`Bun.file`、`Bun.write`；例外是尚未安装依赖的 CI 准备步骤，以及不含源码和依赖的发布步骤。`file` 子包只提供文件原语、原子写入和按路径排队；路径授权、工作区边界和业务锁由各业务模块负责，HTTP 传输适配、SDK 持久化、安装回滚也留在所属模块。覆盖保存完整快照用 `writeAtomic` / `writeAtomicSync`；只允许新建时用 `exclusive` 或 `flag: "wx"`，不能用“先检查是否存在再覆盖”代替。
+- **TS 文件操作**：自有 TS 代码读写磁盘统一用 `@coda/file`（云端 Bun 服务的 Bun 文件对象用 `@coda/file/bun`）。只有 `packages/file` 内部可以直接调用 `fs`、`Bun.file`、`Bun.write`；例外是尚未安装依赖的构建准备步骤，以及不含源码和依赖的发布步骤。`file` 子包只提供文件原语、原子写入和按路径排队；路径授权、工作区边界和业务锁由各业务模块负责，HTTP 传输适配、SDK 持久化、安装回滚也留在所属模块。覆盖保存完整快照用 `writeAtomic` / `writeAtomicSync`；只允许新建时用 `exclusive` 或 `flag: "wx"`，不能用“先检查是否存在再覆盖”代替。
 - **客户端数据与凭据**（Tauri 桌面单 Rust 宿主，详见 `docs/developerWhitepaper.md`）：
   - **数据目录与配置**：数据目录统一由 `coda_core::storage::DataRoots::resolve` 解析：桌面开发默认用工作树 `.tauriDev/`（可用 `CODA_DEV_ROOT` 整体切换）；生产用安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，独立 App 在 macOS 同目录共存时按产品用 `data-work` / `data-harness` / `data-science`，Linux 系统只读安装回退 XDG 数据目录）。不写入会被更新替换的位置，也不依赖当前工作目录。客户端配置保存在数据目录的 `settings.json`（`0o600`），保存为完整覆盖，未经需求不改成合并。
   - **占用与写入**：`coda_core::lease::Leases` 是工作区占用的唯一权威（含 `.coda.json` 的工程目录经 `.coda/lease.{lock,json}` 跨进程、跨独立桌面 App 互斥）；文件写入队列以 `coda_core::storage::WriteQueue` 为唯一权威（统一 `ScopedFiles` 与 v2 插件 `fs.*` 写入）。原格式 pi JSONL 由宿主校验并保留原件后转换；Coda v2 会话的宿主与原生写入由会话锁串行，`SessionStore` 附带原文件 SHA-256 做 CAS。行动端维持原有本机队列。

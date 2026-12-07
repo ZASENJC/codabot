@@ -331,7 +331,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 完整立项决策、15 个内置工具迁移账本、9 个 `.vue` 视图按需懒加载设计、`build.rs` 去 Bun 与 `crates/codaTask`（`cargo xtask`）全链路方案唯一以 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) 为准。R1–R3 已完成；R4–R5 尚未开工（`crates/codaTask` 尚未创建，客户端脚本仍由 Bun 运行）。摘要如下：
 
 1. **内置工具全量原生化与视图按需懒加载（`R-D1`～`R-D3`）**：`packages/tools/*` 全部 15 个内置工具后端迁入 `crates/codaRuntime/src/builtinTools/` 原生实现，8 个工具共 9 个 `.vue` 卡片/配置面板收口至 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，画布共享类型收口至 `@coda/contracts/canvas`；保留 QuickJS `PluginHost` + C1 门禁 + `oxc` 子进程编译器专供用户自定义 `.tool.js` 插件使用，老用户配置、启停/卸载标记与钥匙串凭据 100% 原位继承。
-2. **客户端编译、打包与 CI 全链路去 Bun 化（`R-D4`～`R-D5`）**：新建基于 `oxc` 的纯 Rust `crates/codaBundler` 加静态 `.json` 真相源清零 `build.rs` 全部 `Command::new("bun")` 调用（解锁纯 Rust 离线 `cargo build`）；新建 `crates/codaTask`（`cargo xtask`）全量接管客户端开发、多产品打包、模块包与 CLI 打包、更新签名（直接复用 `coda_core::updateLayout`）与发布脚本，移除客户端构建容器对 `oven/bun` 的依赖（GitHub Actions 托管构建工作流已移除）。
+2. **客户端编译、打包与发布全链路去 Bun 化（`R-D4`～`R-D5`）**：新建基于 `oxc` 的纯 Rust `crates/codaBundler` 加静态 `.json` 真相源清零 `build.rs` 全部 `Command::new("bun")` 调用（解锁纯 Rust 离线 `cargo build`）；新建 `crates/codaTask`（`cargo xtask`）全量接管客户端开发、多产品打包、模块包与 CLI 打包、更新签名（直接复用 `coda_core::updateLayout`）与发布脚本，移除客户端构建容器对 `oven/bun` 的依赖（GitHub Actions 托管构建工作流已移除）。
 
 ### 7.11 H0：Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项摘要
 

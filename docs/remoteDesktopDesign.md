@@ -379,7 +379,7 @@ flowchart LR
 
 - **macOS 授权与签名**：首次启用时引导授予「屏幕录制」与「辅助功能」权限，并检测授权状态。这两项授权绑定代码签名身份：
   - 正式发布（`macCodesign=1`）用 Developer ID 签名并公证，升级后授权保持；
-  - 本机构建（`apps/desktop/shell/scripts/packageTauri.ts`）在钥匙串里有 Developer ID 或 Apple Development 证书时自动用它固定签名，否则（以及显式 `macCodesign=0`、`APPLE_SIGNING_IDENTITY=-` 或 CI）为 ad-hoc 签名；
+  - 本机构建（`apps/desktop/shell/scripts/packageTauri.ts`）在钥匙串里有 Developer ID 或 Apple Development 证书时自动用它固定签名，否则（以及显式 `macCodesign=0` 或 `APPLE_SIGNING_IDENTITY=-`）为 ad-hoc 签名；
   - ad-hoc 构建与开发构建（`bun run dev` 从源码 `cargo run`）每次重新编译都会使这两项授权失效，须重新授予，开发与验收时需预留这一步；
   - 据公开资料，macOS 15 起系统会周期性要求复核屏幕录制授权，复核弹窗出现时无人值守会话会中断，须主人在宿主机本机确认。具体周期与对 ScreenCaptureKit 的影响需在 RD1d 实测。
 - **Windows UIPI**：以普通权限运行的被控端不能向以管理员身份运行的窗口注入输入（仍能看到画面）。绕过 UIPI 的 `uiAccess` 要求程序签名且安装在受保护目录（如 `Program Files`），而 Coda 的 Windows 安装目录需可写（数据目录 `data/` 与 `app/` 同级），拿不到 `uiAccess`；RD5 可选服务模式之前此限制无解，界面上须提示。
