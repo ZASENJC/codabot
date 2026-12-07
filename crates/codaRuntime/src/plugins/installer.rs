@@ -475,6 +475,8 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "qqOfficial",
         // 宿主与 Bot 保留工具
         "bash",
+        "bashOutput",
+        "bashStop",
         "runtimeInfo",
         "workspaceFiles",
         "getDocument",

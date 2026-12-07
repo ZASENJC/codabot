@@ -47,8 +47,9 @@
           <span class="terminalCommand" :title="harnessTerminal.command">{{ harnessTerminal.command || tool.name }}</span>
         </button>
         <div class="terminalMeta">
+          <span v-if="harnessTerminal.background && tool.status === 'success'" class="terminalExitCode success">后台运行</span>
           <span
-            v-if="harnessTerminal.exitCode !== undefined"
+            v-else-if="harnessTerminal.exitCode !== undefined"
             class="terminalExitCode"
             :class="harnessTerminal.exitCode === 0 ? 'success' : 'error'">
             exit {{ harnessTerminal.exitCode }}

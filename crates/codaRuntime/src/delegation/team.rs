@@ -37,6 +37,8 @@ const excluded: &[&str] = &[
     "requestInput",
     "loadTools",
     "bash",
+    "bashOutput",
+    "bashStop",
     "otherAgentMemory",
     "listProjects",
     "openInHarness",

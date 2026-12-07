@@ -15,7 +15,7 @@ const codaMaxTimeout: f64 = 600.0;
 const maxOutputLength: usize = 16_000;
 
 fn timeout(request: &ShellRequest<'_>) -> io::Result<Option<f64>> {
-    let seconds = if request.mode == ShellMode::Coda {
+    let seconds = if request.mode.limited() {
         Some(
             request
                 .timeout
@@ -42,7 +42,7 @@ fn timeout(request: &ShellRequest<'_>) -> io::Result<Option<f64>> {
     Ok(seconds)
 }
 
-fn clip(text: String) -> String {
+pub(super) fn clip(text: String) -> String {
     let mut units = 0;
     for (i, c) in text.char_indices().rev() {
         units += c.len_utf16();
@@ -93,7 +93,7 @@ pub fn runShell(
     }
     let (mut child, mut reader) = start(&request)?;
     let deadline = seconds.map(|s| (Instant::now() + Duration::from_secs_f64(s), s));
-    let idleLimit = request.mode == ShellMode::Coda && request.timeout.is_none();
+    let idleLimit = request.mode.limited() && request.timeout.is_none();
     let mut output = ShellOutput::new();
     let mut buffer = [0; 16 * 1024];
     let mut lastData = startTime;
@@ -192,12 +192,12 @@ pub fn runShell(
     if code != 0 {
         text.push_str(&format!("\n\nCommand exited with code {code}"));
     }
-    if request.mode == ShellMode::Coda {
+    if request.mode.limited() {
         text = clip(text);
     }
     let mut content = vec![json!({"type":"text","text":text})];
     let elapsed = startTime.elapsed();
-    if request.mode == ShellMode::Coda && elapsed.as_secs() >= 10 {
+    if request.mode.limited() && elapsed.as_secs() >= 10 {
         content
             .push(json!({"type":"text","text":format!("终端执行用时 {} 秒。", elapsed.as_secs())}));
     }
@@ -232,7 +232,7 @@ fn stoppedError(stop: Stop, output: &ShellOutput, mode: ShellMode) -> io::Error 
     } else {
         format!("{text}\n\n{reason}")
     };
-    if mode == ShellMode::Coda {
+    if mode.limited() {
         message = clip(message);
         if kind == io::ErrorKind::TimedOut {
             message.push_str("\n先核对已完成的输出和可能产生的副作用，再决定如何继续剩余工作。");

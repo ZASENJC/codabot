@@ -590,7 +590,12 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot"
           ? { directTo: directTo?.file, clientRequestId }
-          : { directory, ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}) }),
+          : {
+            directory,
+            ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
+            // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
+            ...(scope.surface === "harness" ? { harness: true } : {}),
+          }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,

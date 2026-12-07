@@ -529,6 +529,7 @@ pub(super) async fn stream(
                         question: true,
                         canvas: false,
                         workbench: false,
+                        harness: false,
                     },
                 },
                 seat: BotSeat::Solo,

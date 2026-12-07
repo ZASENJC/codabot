@@ -179,20 +179,21 @@
                 <icon-folder :size="13" aria-hidden="true" />
                 <span>{{ displayProjectName }}</span>
               </span>
+              <!-- 镜像标签只留云图标与状态点，主机、远端路径、写入方与同步状态在悬停提示里 -->
               <span
                 v-if="currentMirror"
-                class="mirrorTag"
-                :title="`镜像自 ${currentMirror.hostAlias}：${currentMirror.binding.remotePath}`">
-                <icon-cloud :size="12" aria-hidden="true" />
-                <span class="mirrorHost">{{ currentMirror.hostAlias }}</span>
-                <span
-                  v-if="writerOf(currentDirectory)"
-                  class="writerTag"
-                  :title="`实时双向同步，当前${writerOf(currentDirectory)}`">
-                  {{ writerOf(currentDirectory) }}
-                </span>
-                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" :title="toneText(currentDirectory)" aria-hidden="true" />
+                class="mirrorTag compact"
+                role="img"
+                :aria-label="currentMirrorTitle"
+                :title="currentMirrorTitle">
+                <icon-cloud :size="13" aria-hidden="true" />
+                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
+              <sessionServices
+                v-if="activeKernel === 'codacli' && !isGuidePreview && currentDirectory"
+                :directory="currentDirectory"
+                :sessionFile="agentState.parentFile || agentState.sessionFile"
+                :busy="Boolean(agentState.sessionFile && agentState.runningFiles.includes(agentState.sessionFile))" />
               <textInput
                 v-if="editingTitle && !agentState.parentFile"
                 ref="titleInputRef"
@@ -697,6 +698,7 @@ import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
+import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
@@ -1557,6 +1559,16 @@ const writerOf = (directory: string) => {
   const mirror = mirrorOf(directory);
   return mirror ? writerText(mirror) : "";
 };
+const currentMirrorTitle = computed(() => {
+  const mirror = currentMirror.value;
+  if (!mirror) return "";
+  const writer = writerOf(currentDirectory.value);
+  return [
+    `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}`,
+    writer ? `实时双向同步，当前${writer}` : "",
+    toneText(currentDirectory.value),
+  ].filter(Boolean).join("\n");
+});
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
   for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
@@ -2608,19 +2620,6 @@ onBeforeUnmount(() => {
         user-select: none;
         container-type: inline-size;
 
-        // 顶栏很窄时镜像标签只留云图标与状态点（主机名在悬停提示里），给工程名与对话名让出位置
-        @container (max-width: 480px) {
-          .mirrorTag {
-            flex-shrink: 0;
-            min-width: 0;
-
-            .mirrorHost,
-            .writerTag {
-              display: none;
-            }
-          }
-        }
-
         .barLeft,
         .barRight {
           display: flex;
@@ -3327,6 +3326,15 @@ onBeforeUnmount(() => {
       overflow: hidden;
       min-width: 0;
       text-overflow: ellipsis;
+    }
+
+    // 顶栏里的镜像标签：只有云图标与状态点
+    &.compact {
+      flex-shrink: 0;
+      min-width: 0;
+      max-width: none;
+      padding: 0 var(--uiSpace6);
+      cursor: default;
     }
   }
 

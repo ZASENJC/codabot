@@ -125,6 +125,8 @@ fn excludedFromTeam(name: &str) -> bool {
             | "requestInput"
             | "loadTools"
             | "bash"
+            | "bashOutput"
+            | "bashStop"
             | "otherAgentMemory"
             | "listProjects"
             | "openInHarness"

@@ -5,6 +5,9 @@ import type {
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
+  HarnessServicesBridge,
+  HarnessSessionService,
+  HarnessSessionServiceOutput,
 } from "@coda/harness";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
@@ -170,10 +173,36 @@ const acp: HarnessAcpBridge = {
   },
 };
 
+// 会话后台服务走工作台历史管理面（`/api/agent/services*`）：带工作区与租约头，由运行时按目录、会话与本机主人核验。
+async function servicesRequest<T>(method: "GET" | "POST", path: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = { "x-coda-workspace": "1", "x-coda-lease": clientId(), "Accept-Language": locale.value };
+  const query = method === "GET" ? `?${new URLSearchParams(params)}` : "";
+  if (method === "POST") headers["Content-Type"] = "application/json";
+  const response = await fetch(`/api/agent/services${path}${query}`, {
+    method, headers, body: method === "POST" ? JSON.stringify(params) : undefined, signal,
+  });
+  const result = await response.json().catch(() => null) as { data?: T; message?: unknown } | null;
+  if (!response.ok) throw new Error(typeof result?.message === "string" && result.message ? result.message : `后台服务请求失败（${response.status}）`);
+  return result?.data as T;
+}
+
+const services: HarnessServicesBridge = {
+  async list(directory, sessionFile, signal) {
+    const data = await servicesRequest<{ services: HarnessSessionService[] }>("GET", "", { directory, sessionFile }, signal);
+    return data?.services ?? [];
+  },
+  output: (directory, sessionFile, id, signal) =>
+    servicesRequest<HarnessSessionServiceOutput>("GET", "/output", { directory, sessionFile, id }, signal),
+  async stop(directory, sessionFile, id) {
+    await servicesRequest("POST", "/stop", { directory, sessionFile, id });
+  },
+};
+
 function createHarnessHost(): HarnessHost {
   return {
     remote,
     acp,
+    services,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
     useWorkspaceFiles,

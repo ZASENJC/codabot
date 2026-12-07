@@ -1073,6 +1073,8 @@ const autoTools = new Set<string>([
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
   // 展开后的每个工具照常逐次审查。归为「只动会话自身」，任何模式直接放行。
   "loadTools", "memory",
+  // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
+  "bashOutput", "bashStop",
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
@@ -1678,7 +1680,7 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
 // bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
   "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
-  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
+  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations, "bashOutput", "bashStop",
 ]);
 // 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
 // 本机副作用（下载、取入提交、切换工作树、冲突与暂停处理、归档）都由执行器逐次弹主人卡，故整组放行。

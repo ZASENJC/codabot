@@ -146,6 +146,30 @@ export type HarnessRemoteBridge = {
   startFileDrag?(paths: string[]): Promise<void>;
 };
 
+/** Harness 会话的后台服务（codacli 的 bash 以 background 启动，挂在会话上跨回合运行）。 */
+export type HarnessSessionService = {
+  id: string;
+  command: string;
+  cwd: string;
+  pid: number;
+  /** 毫秒时间戳。 */
+  startedAt: number;
+  status: "running" | "exited" | "stopped";
+  exitCode: number | null;
+  endedAt: number | null;
+  /** 输出里识别到的本机地址（只认回环地址）。 */
+  urls: string[];
+};
+export type HarnessSessionServiceOutput = HarnessSessionService & { output: string; truncated: boolean };
+
+/** 宿主提供的会话后台服务桥（`/api/agent/services*`，仅本机主人页面）。 */
+export type HarnessServicesBridge = {
+  list(directory: string, sessionFile: string, signal?: AbortSignal): Promise<HarnessSessionService[]>;
+  output(directory: string, sessionFile: string, id: string, signal?: AbortSignal): Promise<HarnessSessionServiceOutput>;
+  /** 停止并移出列表；已退出的服务同样移除。 */
+  stop(directory: string, sessionFile: string, id: string): Promise<void>;
+};
+
 /** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */
 export type HarnessAcpRequestError = Error & { status: number; code: string };
 
@@ -158,6 +182,8 @@ export type HarnessAcpBridge = {
 export type HarnessHost = {
   remote: HarnessRemoteBridge;
   acp: HarnessAcpBridge;
+  /** 会话后台服务；不提供时顶栏不显示服务。 */
+  services?: HarnessServicesBridge;
   workspace: HarnessWorkspace;
   pendingDirectory?: Ref<string | undefined>;
   useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>): HarnessWorkspaceFiles;

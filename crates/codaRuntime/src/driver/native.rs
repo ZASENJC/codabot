@@ -3,7 +3,7 @@ use crate::{
     approval::ApprovedCall,
     files::{FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
-    shell::{ShellMode, ShellRequest, runShell},
+    shell::{ShellMode, ShellRequest, runShell, services},
 };
 use coda_contracts::KernelToolResult;
 use std::path::PathBuf;
@@ -62,6 +62,8 @@ pub struct ShellExecutor {
     pub cwd: PathBuf,
     pub shellPath: Option<PathBuf>,
     pub mode: ShellMode,
+    /// Harness 对话的后台服务归属；有值时 bash 接受 background，并执行 bashOutput、bashStop。
+    pub services: Option<services::Owner>,
 }
 #[async_trait]
 impl ApprovedExecutor for ShellExecutor {
@@ -72,13 +74,42 @@ impl ApprovedExecutor for ShellExecutor {
         update: UpdateSink,
     ) -> Result<KernelToolResult> {
         let (cwd, path, mode) = (self.cwd.clone(), self.shellPath.clone(), self.mode);
+        let owner = self.services.clone();
         tokio::task::spawn_blocking(move || {
             approved.checkActive()?;
-            ensure!(approved.name() == "bash", "TOOL_NOT_ACTIVE");
             let args = approved.params();
+            let id = || {
+                args.get("id")
+                    .map(|v| v.as_str().ok_or_else(|| anyhow!("INVALID_ID")))
+                    .transpose()
+            };
+            match (approved.name(), &owner) {
+                ("bash", _) => {}
+                ("bashOutput", Some(owner)) => {
+                    let result = services::read(owner, id()?);
+                    return finished(&approved, Ok(result));
+                }
+                ("bashStop", Some(owner)) => {
+                    let id = id()?.ok_or_else(|| anyhow!("INVALID_ID"))?;
+                    let result = services::stopTool(owner, id);
+                    return finished(&approved, Ok(result));
+                }
+                _ => anyhow::bail!("TOOL_NOT_ACTIVE"),
+            }
             let command = args["command"]
                 .as_str()
                 .ok_or_else(|| anyhow!("INVALID_COMMAND"))?;
+            let background = match args.get("background") {
+                None | Some(Value::Null) => false,
+                Some(v) => v.as_bool().ok_or_else(|| anyhow!("INVALID_BACKGROUND"))?,
+            };
+            if background {
+                let owner = owner.as_ref().ok_or_else(|| anyhow!("TOOL_NOT_ACTIVE"))?;
+                let result = services::start(owner, command, &cwd, path.as_deref(), || {
+                    cancel.is_cancelled() || approved.checkActive().is_err()
+                });
+                return finished(&approved, result.map_err(Into::into));
+            }
             let timeout = args
                 .get("timeout")
                 .map(|v| v.as_f64().ok_or_else(|| anyhow!("INVALID_TIMEOUT")))
