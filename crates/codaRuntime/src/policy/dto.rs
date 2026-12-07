@@ -213,6 +213,8 @@ pub enum PolicyInput {
         existing: Vec<MemoryCandidate>,
         #[serde(default)]
         restricted: bool,
+        #[serde(default)]
+        slice: bool,
     },
     BuildQqGroupMemoryExtraction {
         summary: String,

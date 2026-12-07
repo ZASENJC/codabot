@@ -83,7 +83,9 @@ export function callBot(op, input) {
         input.summary,
         Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])),
         input.existing,
-        input.restricted ? { restricted: true } : undefined,
+        input.restricted || input.slice
+          ? { restricted: input.restricted === true, slice: input.slice === true }
+          : undefined,
       );
     case "buildQqGroupMemoryExtraction":
       return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing);

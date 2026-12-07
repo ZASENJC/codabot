@@ -94,6 +94,7 @@ async fn extract(
             .map(serde_json::from_value)
             .collect::<Result<_, _>>()?,
         restricted: snapshot.mode() != ExtractionMode::Current,
+        slice: false,
     };
     let PolicyOutput::BuildMemoryExtraction(prompt) = policy.callBot(input, Cancellation::new())?
     else {
