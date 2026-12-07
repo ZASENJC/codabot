@@ -9,7 +9,7 @@
     </div>
 
     <!-- 主内容区域：引导卡 / 消息流 -->
-    <div ref="scrollRef" class="acpScroll">
+    <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
@@ -128,7 +128,7 @@
       </div>
 
       <!-- 消息流 -->
-      <div v-else class="acpMessageList">
+      <div v-else ref="messageListRef" class="acpMessageList">
         <article
           v-for="msg in session.messages"
           :key="msg.id"
@@ -763,6 +763,7 @@ const {
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
+const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
@@ -1176,6 +1177,7 @@ function onSendClusterClick() {
 }
 
 onBeforeUnmount(() => {
+  followObserver.disconnect();
   if (typeof window !== "undefined") {
     window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
   }
@@ -1192,15 +1194,41 @@ watch(
   { immediate: true },
 );
 
-watch(
-  () => [session.value?.messages.length, session.value?.messages.at(-1)?.text.length, session.value?.pendingPermissions.length],
-  () => {
-    void nextTick(() => {
-      const el = scrollRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-  },
-);
+// 贴底跟随（与 Coda 内核的对话一致）：停在底部附近时，回复、思考、工具步骤与权限卡带来的增高都自动滚到底；
+// 主人往上滚离开底部后不再跟随，滚回底部附近、发出消息或切换会话时恢复。
+const followGap = 48;
+let following = true;
+let lastTop = 0;
+
+function scrollToEnd() {
+  const el = scrollRef.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  lastTop = el.scrollTop;
+}
+
+// 往上滚（哪怕一点）即解除跟随，触控板慢慢上滑时不会被新内容拽回；内容变矮时回弹停在最底部，不算往上滚。
+// 往下滚回离底部 48px 以内恢复跟随。
+function onScroll() {
+  const el = scrollRef.value;
+  if (!el) return;
+  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+  if (el.scrollTop < lastTop - 0.5 && gap > 1) following = false;
+  else if (gap <= followGap) following = true;
+  lastTop = el.scrollTop;
+}
+
+// 消息流变高与视口变矮（输入浮岛展开）都要跟上。
+const followObserver = new ResizeObserver(() => { if (following) scrollToEnd(); });
+watch([scrollRef, messageListRef], elements => {
+  followObserver.disconnect();
+  for (const el of elements) if (el) followObserver.observe(el);
+});
+
+watch(() => session.value?.sessionId, () => {
+  following = true;
+  void nextTick(scrollToEnd);
+});
 
 function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
@@ -1379,6 +1407,7 @@ async function onSubmit() {
 
   inputText.value = "";
   draftAttachments.value = [];
+  following = true;
   await props.store.sendPrompt(targetSessionId, text, attachments);
 }
 
