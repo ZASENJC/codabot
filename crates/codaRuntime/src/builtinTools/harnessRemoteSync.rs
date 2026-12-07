@@ -494,7 +494,7 @@ fn pauseLabel(action: SyncPauseAction) -> &'static str {
     match action {
         SyncPauseAction::Continue => "照常同步触发熔断的这一批改动",
         SyncPauseAction::Exclude => "把下列规则加入排除后继续同步",
-        SyncPauseAction::Undo => "撤销这一批改动（从回收目录恢复）并保持暂停",
+        SyncPauseAction::Undo => "撤销这一批改动（远端新增不拉取，远端删除在本机保留）并保持暂停",
         SyncPauseAction::PreferRemote => "分支切换后以远端为准继续镜像",
         SyncPauseAction::PreferLocal => "分支切换后以本机为准（本机差异进入待推回）",
         SyncPauseAction::StayPaused => "保持暂停",

@@ -19,7 +19,7 @@
       <template v-else>
         <button type="button" class="chip primary" :disabled="Boolean(busy)" @click="resolve('continue')">{{ status.pause.burst.side === "local" ? "继续推送" : "继续同步" }}</button>
         <button type="button" class="chip" :disabled="Boolean(busy)" title="把这批改动所在目录加入排除规则" @click="startExclude">排除…</button>
-        <button v-if="status.pause.burst.side !== 'local'" type="button" class="chip danger" :disabled="Boolean(busy)" title="从回收目录恢复本批改动" @click="resolve('undo')">撤销本批</button>
+        <button v-if="status.pause.burst.side !== 'local'" type="button" class="chip danger" :disabled="Boolean(busy)" :title="undoTip" @click="resolve('undo')">撤销本批</button>
       </template>
     </alertBlock>
 
@@ -264,9 +264,17 @@ function startExclude() {
   excluding.value = true;
 }
 
+// 这批改动在落地前就被搁置，撤销不动任何文件，只是整批不同步
+const undoTip = computed(() => (props.status.pause?.burst?.kind === "delete"
+  ? "不同步这批删除：本机保留这些文件并记入待推回，同步保持暂停"
+  : "不拉取这批改动（远端再改动时照常同步），同步保持暂停"));
+
 async function resolve(action: HarnessSyncPauseAction, rules?: string[]) {
   const result = await run(action, () => resolvePause(id.value, { action, rules }), "处理暂停失败");
-  if (result) { store.apply(result); excluding.value = false; }
+  if (!result) return;
+  store.apply(result);
+  excluding.value = false;
+  if (action === "undo") toast.success(result.pause?.message ?? "已撤销本批");
 }
 
 function exclude() {
