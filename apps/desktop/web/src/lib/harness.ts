@@ -31,6 +31,7 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
+import { writeClipboardText } from "@/lib/clipboard";
 import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
@@ -118,6 +119,7 @@ const remote: HarnessRemoteBridge = {
   stream: remoteStream,
   revealInFileManager: path => useWorkspaceFiles().reveal(path),
   openExternal,
+  writeClipboard: writeClipboardText,
   onFileDrop,
   // 经本机运行时让桌面外壳发起系统拖拽；请求在拖拽会话结束（放下或取消）后才返回，失败会 reject。
   startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },

@@ -138,6 +138,8 @@ export type HarnessRemoteBridge = {
   revealInFileManager(path: string): Promise<void>;
   /** 仅 http / https。 */
   openExternal(url: string): Promise<void>;
+  /** 写入本机剪贴板文本。桌面外壳走原生剪贴板，不受 WebView 只认按键、点击当下写入的限制；不提供时用 `navigator.clipboard`。 */
+  writeClipboard?(text: string): Promise<void>;
   /** 订阅桌面外壳转发的系统文件拖放（仅桌面外壳提供）；返回取消订阅函数。 */
   onFileDrop?(handler: (event: HarnessFileDropEvent) => void): () => void;
   /** H2a：从远端拖出文件到本机。 */

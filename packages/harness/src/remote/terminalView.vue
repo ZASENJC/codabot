@@ -33,7 +33,12 @@
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
-    <div v-if="hints.length || uploadList.length || openRequests.length" class="terminalStrips">
+    <div v-if="hints.length || uploadList.length || openRequests.length || copyRequest" class="terminalStrips">
+      <div v-if="copyRequest" class="stripItem" data-copy-request>
+        <span class="stripText" :title="copyRequest.preview">远端程序请求复制 {{ copyRequest.chars }} 个字符：{{ copyRequest.preview }}</span>
+        <button type="button" class="stripButton primary" @click="acceptCopyRequest">复制</button>
+        <button type="button" class="stripButton" @click="copyRequest = null">忽略</button>
+      </div>
       <div v-for="request in openRequests" :key="request.url" class="stripItem" data-open-request>
         <span class="stripText" :title="request.url">远端程序请求打开 <span dir="ltr">{{ shortUrl(request.url) }}</span></span>
         <button type="button" class="stripButton primary" @click="acceptOpenRequest(request.url)">打开</button>
@@ -74,6 +79,7 @@ import { requestFileReveal } from "./files/fileReveal";
 import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
 import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { decodeOsc52, isOnScreen } from "./terminalClipboard";
 import { installReplyGuards } from "./terminalGuards";
 import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
@@ -196,8 +202,66 @@ function handleCopyKey(event: KeyboardEvent) {
   const text = term?.getSelection() ?? "";
   if (!text) return true;
   if (!isMac && !event.shiftKey && event.key.toLowerCase() === "c") term?.clearSelection();
-  void navigator.clipboard.writeText(text).catch(() => toast.error("复制失败"));
+  void copyText(text);
   return true;
+}
+
+// 宿主的原生剪贴板优先：远端写入到达时已不在按键、点击的当下，WebView 自己的剪贴板接口可能拒绝。
+async function copyText(text: string) {
+  try {
+    await (remote.writeClipboard ? remote.writeClipboard(text) : navigator.clipboard.writeText(text));
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+// 远端程序自己的选中（Claude Code 全屏界面等接管鼠标时不带修饰键拖动、双击选词）：程序在松开鼠标时经 OSC 52 写剪贴板。
+// 只有用户刚在这个终端里拖动或双击过（松开后 2 秒内，一次手势只放行一次）才处理：内容是当前屏幕上的文字就直接写入本机剪贴板，
+// 屏幕上找不到就列在提示条里等用户点「复制」；其余写入一律丢弃（设计 §4.5）。
+const copyGestureMs = 2000;
+const dragPx = 3;
+const copyPreviewChars = 40;
+let press: { x: number; y: number; multi: boolean } | null = null;
+let copyGestureAt = 0;
+const copyRequest = ref<{ text: string; chars: number; preview: string } | null>(null);
+
+// 按住 Shift（macOS 为 Option）时由 xterm 自己选中，远端程序收不到这次拖动。
+function notePress(created: Terminal, event: MouseEvent) {
+  const forced = isMac ? event.altKey : event.shiftKey;
+  press = created.modes.mouseTrackingMode === "none" || forced ? null : { x: event.clientX, y: event.clientY, multi: event.detail >= 2 };
+}
+
+function onPointerRelease(event: MouseEvent) {
+  if (event.button !== 0 || !press) return;
+  const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= dragPx;
+  if (moved || press.multi) copyGestureAt = Date.now();
+  press = null;
+}
+
+function screenRows(created: Terminal) {
+  const buffer = created.buffer.active;
+  return Array.from({ length: created.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "");
+}
+
+function onClipboardWrite(created: Terminal, data: string) {
+  if (Date.now() - copyGestureAt >= copyGestureMs) return;
+  const text = decodeOsc52(data);
+  if (!text) return;
+  copyGestureAt = 0;
+  if (isOnScreen(text, screenRows(created))) {
+    void copyText(text);
+    return;
+  }
+  const flat = text.trim().replace(/\s+/gu, " ");
+  const preview = flat.length > copyPreviewChars ? `${flat.slice(0, copyPreviewChars)}…` : flat;
+  copyRequest.value = { text, chars: [...text].length, preview };
+}
+
+function acceptCopyRequest() {
+  const request = copyRequest.value;
+  copyRequest.value = null;
+  if (request) void copyText(request.text);
+  term?.focus();
 }
 
 function decode(base64: string) {
@@ -442,7 +506,7 @@ function createTerminal(element: HTMLElement) {
   created.loadAddon(fit);
   created.loadAddon(new Unicode11Addon());
   created.unicode.activeVersion = "11";
-  installReplyGuards(created);
+  installReplyGuards(created, data => onClipboardWrite(created, data));
   created.parser.registerOscHandler(7766, data => {
     onOpenRequest(data);
     return true;
@@ -455,9 +519,11 @@ function createTerminal(element: HTMLElement) {
     hover: showLinkTip,
     leave: hideLinkTip,
   });
-  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求的点击
+  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求与剪贴板写入的手势
   element.addEventListener("mousedown", event => {
-    if (event.button === 0 && !event.defaultPrevented) lastGesture = Date.now();
+    if (event.button !== 0 || event.defaultPrevented) return;
+    lastGesture = Date.now();
+    notePress(created, event);
   }, true);
   created.open(element);
   try {
@@ -525,6 +591,8 @@ onMounted(async () => {
   await syncSize();
   if (disposed) return;
   document.addEventListener("pointerdown", closeSelectionMenu);
+  // 拖到终端外才松开同样算数，所以挂在窗口上。
+  window.addEventListener("mouseup", onPointerRelease, true);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
   if (props.terminal.openedBy !== "harness") term.focus();
 });
@@ -536,6 +604,7 @@ watch(() => props.terminal.status, status => {
 onBeforeUnmount(() => {
   disposed = true;
   document.removeEventListener("pointerdown", closeSelectionMenu);
+  window.removeEventListener("mouseup", onPointerRelease, true);
   if (resizeTimer) clearTimeout(resizeTimer);
   clearTimeout(tipTimer);
   detach?.();

@@ -314,8 +314,8 @@ flowchart TB
 ### 4.5 剪贴板、链接与鼠标（`H-D10`）
 
 - **OSC 52 读**：永久禁用。
-- **OSC 52 写**：默认禁用；主人可在主机设置开启「远端写入剪贴板时提示」，每次写入弹出提示并显示内容开头，由用户点击确认才写入。
-- **复制**：受管 tmux 为 `mouse off`，复制走 `xterm.js` 原生选择，由前端直接写剪贴板：macOS 为 ⌘C，其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（没有选中时照常作为中断发给远端）；复制键不进终端输入，接管期间也不触发收回。远端程序接管鼠标时，按住 Shift（macOS 为 Option）拖动仍由终端自己选中文字；Claude Code 全屏界面里不带修饰键拖动是它自己的选择，它经 OSC 52 或 tmux 缓冲区复制，按本节第二条不会写入本机剪贴板。
+- **OSC 52 写**：默认禁用（丢弃）。例外是用户在远程终端里的选中手势：远端程序开了鼠标上报，用户在该终端不带修饰键拖动或双击（Claude Code 全屏界面就在松开鼠标时自行经 OSC 52 复制），松开后 2 秒内的第一次写入才处理，一次手势只放行一次。内容按空白切段后能依次在当前屏幕上找到时直接写入本机剪贴板；找不到时列在终端下方提示条（显示字数与开头），由用户点「复制」才写入。主人可在主机设置开启「远端写入剪贴板时提示」，每次写入弹出提示并显示内容开头，由用户点击确认才写入。
+- **复制**：受管 tmux 为 `mouse off`，复制走 `xterm.js` 原生选择，由前端直接写剪贴板：macOS 为 ⌘C，其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（没有选中时照常作为中断发给远端）；复制键不进终端输入，接管期间也不触发收回。远端程序接管鼠标时，按住 Shift（macOS 为 Option）拖动仍由终端自己选中文字；Claude Code 全屏界面里不带修饰键拖动或双击是它自己的选择，松开鼠标时它经 OSC 52 复制，按上一条直接进入本机剪贴板，不必再按复制键（它在 tmux 里提示的「paste with prefix + ]」对受管 tmux 不适用）。前端写剪贴板优先用宿主的 `remote.writeClipboard`（桌面走原生剪贴板），远端写入到达时已不在按键、点击的当下，WebView 自己的剪贴板接口可能拒绝。
 - **滚轮**：远端程序开了鼠标上报（Claude Code 全屏界面、Codex 等），或停在备用屏且没开鼠标时，滚轮按滚过的距离折算行数、每行发一次滚轮上报或方向键：鼠标一格 3 行，触控板按行高跟手，单个事件最多一屏（`xterm.js` 6 原本每个事件只发一次，触控板还先乘 0.3，远端 CLI 里滑动明显发慢）。主屏本地回滚仍由 `xterm.js` 原生滚动。
 - **tmux 终端的滚轮**：附着后外层一直在 tmux 自己的备用屏里，程序没开鼠标时若照常转成方向键，shell 与经典界面的 Claude Code 会翻命令历史。所以前端改发受管 tmux 的私有键（上滚 `ESC[7766~`、下滚 `ESC[7767~`，每个一行，同样按距离折算），交给 tmux 按窗格判断：窗格里的程序在备用屏（less、vim、`man` 等）就给它发方向键；否则上滚进入回滚模式（`copy-mode -e`）翻看 tmux 自己的历史，下滚到底自动退出，在提示符处下滚什么也不做。回滚模式里右上角是 tmux 的 `[当前行/历史行数]`，选中与复制仍走 `xterm.js` 原生选择。回滚模式会吞掉按键：上滚过之后，或屏幕首行贴右端正是这个位置标记时，后端在下一次真人按键、粘贴或 Harness 写入前先补退出键 `ESC[7768~`（不在回滚模式时 tmux 什么也不做），Harness 发送前还会先退出并等重绘回实时画面；停在回滚模式期间跟踪任务不据屏幕判定适配器状态。
 - **网址与超链接**：输出里的 `http://` / `https://` 网址与程序输出的超链接（OSC 8）都按住 Ctrl（macOS 为 ⌘）点击才打开，悬停时提示；单击仍是聚焦与选择。网址经宿主 `openExternal` 在浏览器打开，指向远端本机的（`localhost`、`*.localhost`、`127.x`、`0.0.0.0`、`[::1]`）先按 §4.1 建立端口转发（已有同目标转发时复用），再打开本机转发地址并保留路径、查询与锚点。`file://` 与编辑器链接（如 Codex 按 `file_opener` 输出的 `vscode://file/<路径>:<行>:<列>`）一律当作远端路径，经 `files/stat` 核实后按下一条在应用内打开，不存在时提示，从不交给本机；其他协议忽略。受管 tmux 会剥掉 OSC 8（只留链接文字），`PtyHub` 的屏幕快照也不保留超链接，因此远程终端启动时统一带 `FORCE_HYPERLINK=0`：Claude Code 等用 `supports-hyperlinks` 判断的程序就把网址原样写出来，不再藏进链接文字里。
@@ -599,7 +599,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - v5 融合三栏编程工作台（新增 `useWorkspaceFiles`、`isMediaFile`、`pendingDirectory`、`leaseClientId`、`narrowScreen`、`confirmDialog`、`dropdownMenu`、`dropdownItem`、`popoverPanel`、`textInput` 与 `AgentHandle` 会话控制方法），同步 `harnessSpec.expectedHostVersion = 5`。
 - v6 随外部 ACP 内核接入新增 `acp` 桥（[`harnessAcpDesign.md`](./harnessAcpDesign.md) §6.3），同步 `harnessSpec.expectedHostVersion = 6`。
 
-  H1b 至 H3 与远程工具包只新增路由与可选宿主成员（如 `AgentHandle.send`、`markdownView`），不改契约版本。
+  H1b 至 H3 与远程工具包只新增路由与可选宿主成员（如 `AgentHandle.send`、`markdownView`、`remote.writeClipboard`），不改契约版本。
 - 前端依赖：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`、`@xterm/addon-webgl`（不可用时回退默认渲染）；不引入 `addon-clipboard`（OSC 52 按 §4.5 自管）。仅桌面构建与按需模块包引入；线上 Web（`--mode web`）继续映射到 `harnessUnavailable.ts`。
 
 ---
@@ -687,7 +687,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | --- | --- | --- |
 | **1. SSH 反向通道与密钥窃取** | 远端盗用本机 SSH Agent，或借 `-R` 访问本机回环网关、对外 MCP、本机模型服务 | 不实现 `-A` / `-R` / X11，并对服务端发起的 `forwarded-tcpip`、`x11`、`auth-agent@openssh.com` 及未知通道显式拒绝；ssh-agent 只用于本机认证；仅 `127.0.0.1` 正向 `-L`；凭据只在钥匙串，明文不出 Rust |
 | **2. 中间人劫持** | 假冒 VPS 窃取口令或篡改源码 | 强制校验 `knownHosts.json`；首次连接人工核对（可参考本机 `known_hosts`）；指纹变更硬阻断，只能由主人显式移除旧指纹后重新确认 |
-| **3. 终端转义与粘贴注入** | 伪造 OSC 52 读写剪贴板；借 OSC 8 或回读类查询触发本机协议或伪造输入；粘贴内容嵌入 `\x1b[201~` 提前结束粘贴 | OSC 52 读永久禁用、写默认禁用（开启后逐次确认）；链接都要 Ctrl / ⌘ 点击，只有 `http(s)` 交给浏览器，`file://` 与编辑器链接只在应用内只读查看远端文件，其他协议忽略；远端程序经 `BROWSER` 发来的打开请求（OSC 7766，tmux 里经 `allow-passthrough` 直通）只认 `http(s)`，只有用户 3 秒内点过该终端才直接打开、一次只放行一个，否则列在提示条等用户确认；只有 `PtyHub` 回答光标位置与设备属性查询，不回答标题回报等回读查询；发送前按 §5.4 清洗控制字符 |
+| **3. 终端转义与粘贴注入** | 伪造 OSC 52 读写剪贴板；借 OSC 8 或回读类查询触发本机协议或伪造输入；粘贴内容嵌入 `\x1b[201~` 提前结束粘贴 | OSC 52 读永久禁用、写默认禁用（开启后逐次确认）：只有用户刚在该终端拖动或双击、远端程序开着鼠标上报时，松开后 2 秒内的第一次写入才处理，内容能在当前屏幕上找到才直接写入，否则列在提示条等用户点「复制」；链接都要 Ctrl / ⌘ 点击，只有 `http(s)` 交给浏览器，`file://` 与编辑器链接只在应用内只读查看远端文件，其他协议忽略；远端程序经 `BROWSER` 发来的打开请求（OSC 7766，tmux 里经 `allow-passthrough` 直通）只认 `http(s)`，只有用户 3 秒内点过该终端才直接打开、一次只放行一个，否则列在提示条等用户确认；只有 `PtyHub` 回答光标位置与设备属性查询，不回答标题回报等回读查询；发送前按 §5.4 清洗控制字符 |
 | **4. 同步目录逃逸与 Git 投毒** | 远端写入指向本机 `~/.ssh` 的符号链接，或篡改 `.git/hooks`、`.git/config` 使本机 git 执行命令 | `.git/` 永不同步；拒绝越界符号链接、硬链接与设备文件；首次镜像逐条目校验；本机写入一律经 `WriteQueue` 原子落盘与跨平台文件名校验 |
 | **5. 跨设备 / 接力越权** | 配对设备、局域网访客或接力会话调用本机已连的 VPS | `/api/harness/remote` 列入 `relayLocalOnly` 与 `pairedLocalOnly`，路由（含 GET 与事件流）过严格本机守卫；工具组不在非本机回合展开；对外 `/mcp` 只认本机签发的作用域授权（`/mcp` 同样列入 `relayLocalOnly` / `pairedLocalOnly` 且要求回环 `Host`），全局令牌看不到 `vps*` |
 | **6. 经远端输出的提示词注入** | 远端终端输出、会话记录或命令输出隐藏指令，诱导拥有本机工具的本地 Harness 执行危险命令或外传文件 | **回合污点护栏默认开启**：回合内一旦读取 `vpsTerminalSnapshot`、`vpsTerminalWait` 画面、`vpsAgentTranscript`、`vpsExec` 输出或镜像工作区中「待审」的文件，本回合后续的本机高危操作（本机 shell、工作区外读写、对外发送或上传）即使在自动模式也必须弹授权卡；工具卡片区分「本机」与「远端」执行域 |
