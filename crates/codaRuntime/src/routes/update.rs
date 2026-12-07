@@ -940,7 +940,11 @@ async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> 
 
         match step {
             Ok(verified) => {
-                prefetchModules(control, &currentRelease.version).await;
+                // 模块包只发布到主源与自定义源；安装包经 GitHub 备源下载成功时多半主源不通，
+                // 预取只会逐个请求超时，白白拖住「可重启」，跳过（重启后照常按需下载）。
+                if url.as_str() != configuredUrl(&local.githubUrl) {
+                    prefetchModules(control, &currentRelease.version).await;
+                }
                 {
                     let mut st = control.update.state.lock();
                     st.target = Some(verified);
