@@ -2,13 +2,19 @@ use super::store::HighTierMeta;
 use super::*;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-/// 记忆提取写入模式（M4a 先实现 Current 与 Restricted；M4b 追加 Sidecar）。
+const sidecarNoveltyThreshold: f64 = 0.92;
+
+/// 记忆提取写入模式（Current 为现行全权限，Restricted 为压缩提取降级，Sidecar 为旁路提取全校验）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtractionMode {
     Current,
     Restricted,
+    Sidecar,
 }
 
 /// applyExtraction 未执行写入的明确原因（供压缩日志与 M4b 游标决策区分）。
@@ -54,6 +60,7 @@ pub struct MemoryExtraction {
     context: MemoryContext,
     shown: HashSet<String>,
     readonlyIds: HashSet<String>,
+    candidateUpdatedAt: HashMap<String, String>,
     candidates: Vec<Value>,
 }
 impl MemoryExtraction {
@@ -118,6 +125,43 @@ fn hasProtectedContent(db: &Connection, scope: &str, content: &str) -> MemoryRes
     Ok(exists)
 }
 
+fn currentUpdatedAt(
+    tx: &Connection,
+    ephTx: &Connection,
+    id: &str,
+) -> MemoryResult<Option<String>> {
+    if let Some(updatedAt) = tx
+        .query_row(
+            "select updatedAt from memories where id = ? and invalidAt is null",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(updatedAt));
+    }
+    ephTx
+        .query_row(
+            "select updatedAt from ephemeralMemories where id = ?",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+fn matchesCandidateUpdatedAt(
+    tx: &Connection,
+    ephTx: &Connection,
+    candidateUpdatedAt: &HashMap<String, String>,
+    id: &str,
+) -> MemoryResult<bool> {
+    let Some(expected) = candidateUpdatedAt.get(id) else {
+        return Ok(false);
+    };
+    Ok(currentUpdatedAt(tx, ephTx, id)?.as_deref() == Some(expected.as_str()))
+}
+
 impl MemoryStore {
     fn prepareLocked(
         &self,
@@ -130,6 +174,7 @@ impl MemoryStore {
     ) -> MemoryResult<MemoryExtraction> {
         let mut shown = HashSet::new();
         let mut readonlyIds = HashSet::new();
+        let mut candidateUpdatedAt = HashMap::new();
         let mut candidates = Vec::new();
         for query in [summary, ""] {
             for row in search::limitResults(search::keywordRows(db, scopes, query, 8)?) {
@@ -137,6 +182,7 @@ impl MemoryStore {
                     && let Some((scope, _)) =
                         context.write.iter().find(|(_, key)| key == &row.scope)
                 {
+                    candidateUpdatedAt.insert(row.id.clone(), row.updatedAt.clone());
                     let tierLabel = if row.tier == "S" {
                         "explicit"
                     } else {
@@ -164,7 +210,7 @@ impl MemoryStore {
                 }
             }
         }
-        // 同时将可写作用域内未过期的临时记忆加入候选，方便压缩整理时直接更新或淘汰。
+        // 同时将可写作用域内未过期的临时记忆加入候选，方便提取时直接更新或淘汰。
         for row in ephemeral::keywordCandidates(
             state.ephDb()?,
             scopes,
@@ -175,6 +221,7 @@ impl MemoryStore {
             if shown.insert(row.id.clone())
                 && let Some((scope, _)) = context.write.iter().find(|(_, key)| key == &row.scope)
             {
+                candidateUpdatedAt.insert(row.id.clone(), row.updatedAt.clone());
                 candidates.push(json!({
                     "id": row.id,
                     "scope": scope.name(),
@@ -190,6 +237,7 @@ impl MemoryStore {
             context: context.clone(),
             shown,
             readonlyIds,
+            candidateUpdatedAt,
             candidates,
         })
     }
@@ -239,13 +287,31 @@ impl MemoryStore {
         operations: &Value,
         embedder: Option<Arc<dyn MemoryEmbedder>>,
     ) -> MemoryResult<ExtractionOutcome> {
+        self.applyExtractionWithVectors(snapshot, operations, embedder, None)
+    }
+
+    pub fn applyExtractionWithVectors(
+        self: &Arc<Self>,
+        snapshot: MemoryExtraction,
+        operations: &Value,
+        embedder: Option<Arc<dyn MemoryEmbedder>>,
+        addVectors: Option<(&str, &[Option<Vec<f32>>])>,
+    ) -> MemoryResult<ExtractionOutcome> {
         if snapshot.store != self.identity {
             return Ok(ExtractionOutcome::Skipped(SkipReason::StoreMismatch));
         }
         let restricted = snapshot.mode != ExtractionMode::Current;
+        let sidecar = snapshot.mode == ExtractionMode::Sidecar;
         let context = snapshot.context;
+        let shown = snapshot.shown;
+        let readonlyIds = snapshot.readonlyIds;
+        let candidateUpdatedAt = snapshot.candidateUpdatedAt;
         let scopes = context.writable();
-        let writer = format!("{}（压缩时整理）", context.writer);
+        let writer = if sidecar {
+            format!("{}（旁路提取）", context.writer)
+        } else {
+            format!("{}（压缩时整理）", context.writer)
+        };
 
         let changed = {
             if let Some(ref target) = context.archiveTarget
@@ -268,6 +334,7 @@ impl MemoryStore {
                 return Ok(ExtractionOutcome::Skipped(SkipReason::LeaseLost));
             }
             let retentionDays = state.settings.ephemeralRetentionDays;
+            let activeEmbedModel = state.settings.model.clone();
             let Some(mut db) = state.db.take() else {
                 return Ok(ExtractionOutcome::Skipped(SkipReason::StoreClosed));
             };
@@ -284,9 +351,9 @@ impl MemoryStore {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let ephTx = ephDb.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let mut changed = 0usize;
-                for op in operations.iter().take(5) {
+                for (idx, op) in operations.iter().take(5).enumerate() {
                     let content = text(op, "content", 500);
-                    let id = text(op, "id", 64).filter(|id| snapshot.shown.contains(*id));
+                    let id = text(op, "id", 64).filter(|id| shown.contains(*id));
                     let rawTier = text(op, "tier", 20);
                     let effectiveRawTier = if restricted && rawTier == Some("explicit") {
                         Some("durable")
@@ -295,6 +362,16 @@ impl MemoryStore {
                     };
                     let rawKind = text(op, "kind", 20);
                     let why = text(op, "why", 200);
+                    if sidecar
+                        && (op["content"]
+                            .as_str()
+                            .is_some_and(super::secret::isSecretLike)
+                            || op["why"]
+                                .as_str()
+                                .is_some_and(super::secret::isSecretLike))
+                    {
+                        continue;
+                    }
                     match (op["op"].as_str(), content, id) {
                         (Some("add"), Some(content), _) => {
                             let scope = text(op, "scope", 20);
@@ -303,6 +380,22 @@ impl MemoryStore {
                             else {
                                 continue;
                             };
+                            let probeVec = if sidecar
+                                && let Some((vecModel, vecs)) = addVectors
+                                && activeEmbedModel.as_deref() == Some(vecModel)
+                                && let Some(qVec) = vecs.get(idx).and_then(Option::as_deref)
+                            {
+                                Some((vecModel, qVec))
+                            } else {
+                                None
+                            };
+                            if let Some((vecModel, qVec)) = probeVec
+                                && let Some((_, sim)) =
+                                    search::maxSimilarityInScope(&tx, key, vecModel, qVec)?
+                                && sim >= sidecarNoveltyThreshold
+                            {
+                                continue;
+                            }
                             let write = MemoryWrite {
                                 writer: &writer,
                                 ..context.bind(content)
@@ -332,7 +425,7 @@ impl MemoryStore {
                                     }
                                     _ => "fact",
                                 };
-                                store::addWithMeta(
+                                let row = store::addWithMeta(
                                     &tx,
                                     key,
                                     false,
@@ -344,12 +437,28 @@ impl MemoryStore {
                                     write,
                                     None,
                                 )?;
+                                if let Some((vecModel, qVec)) = probeVec
+                                    && !qVec.is_empty()
+                                    && qVec.iter().all(|v| v.is_finite())
+                                {
+                                    let bytes: Vec<u8> =
+                                        qVec.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                                    let _ = tx.execute(
+                                        "update memories set embedding = ?, embeddingModel = ? where id = ?",
+                                        rusqlite::params![bytes, vecModel, row.id],
+                                    );
+                                }
                             }
                         }
                         (Some("update"), Some(content), Some(id)) => {
                             if restricted
-                                && (snapshot.readonlyIds.contains(id)
+                                && (readonlyIds.contains(id)
                                     || isProtectedHighTier(&tx, id)?)
+                            {
+                                continue;
+                            }
+                            if sidecar
+                                && !matchesCandidateUpdatedAt(&tx, &ephTx, &candidateUpdatedAt, id)?
                             {
                                 continue;
                             }
@@ -400,8 +509,13 @@ impl MemoryStore {
                         }
                         (Some("invalidate"), _, Some(id)) => {
                             if restricted
-                                && (snapshot.readonlyIds.contains(id)
+                                && (readonlyIds.contains(id)
                                     || isProtectedHighTier(&tx, id)?)
+                            {
+                                continue;
+                            }
+                            if sidecar
+                                && !matchesCandidateUpdatedAt(&tx, &ephTx, &candidateUpdatedAt, id)?
                             {
                                 continue;
                             }

@@ -64,7 +64,14 @@ create table if not exists skillIndex (
   embedding blob,
   embeddingModel text
 );
-create index if not exists skillIndexBot on skillIndex (botFile);";
+create index if not exists skillIndexBot on skillIndex (botFile);
+create table if not exists extractionCursors (
+  sessionKey text primary key,
+  scopeKey text not null,
+  leafId text not null,
+  updatedAt text not null
+);
+create index if not exists extractionCursorsScope on extractionCursors (scopeKey);";
 
 pub(super) fn rejectLink(path: &Path) -> MemoryResult<()> {
     match fs::symlink_metadata(path) {
@@ -505,7 +512,107 @@ pub(super) fn recordHits(db: &Connection, ids: &[String]) -> MemoryResult<()> {
     Ok(())
 }
 
+/// 规范化会话文件绝对路径作为 `extractionCursors.sessionKey`（统一使用 `coda_core::path::canonicalizePath` / `simplifyPath`）。
+/// `relFile` 是相对 `.agent/sessions/` 的路径（如 `"bot-xxx.jsonl"` 或子目录路径）。
+pub fn normalizeSessionKey(workspace: &Path, relFile: &str) -> String {
+    let mut path = coda_core::path::canonicalizePath(workspace)
+        .unwrap_or_else(|_| coda_core::path::simplifyPath(workspace));
+    path.push(".agent");
+    path.push("sessions");
+    for segment in relFile.split(['/', '\\']) {
+        if !segment.is_empty() && segment != "." && segment != ".." {
+            path.push(segment);
+        }
+    }
+    coda_core::path::simplifyPath(&path)
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl MemoryStore {
+    pub fn getExtractionCursor(&self, sessionKey: &str) -> MemoryResult<Option<String>> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        let leaf: Option<String> = db
+            .query_row(
+                "select leafId from extractionCursors where sessionKey = ?",
+                [sessionKey],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(leaf)
+    }
+
+    pub fn setExtractionCursor(
+        &self,
+        sessionKey: &str,
+        scopeKey: &str,
+        leafId: &str,
+    ) -> MemoryResult<()> {
+        let _ = self.setExtractionCursorGuarded(sessionKey, scopeKey, leafId, || true)?;
+        Ok(())
+    }
+
+    /// 在持有 `MemoryStore` 状态锁时校验条件再写入游标，保证与删会话/清库的 `invalidate*` 严格线性化、无竞态复活。
+    pub(crate) fn setExtractionCursorGuarded(
+        &self,
+        sessionKey: &str,
+        scopeKey: &str,
+        leafId: &str,
+        allow: impl FnOnce() -> bool,
+    ) -> MemoryResult<bool> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        if !allow() {
+            return Ok(false);
+        }
+        db.execute(
+            "insert into extractionCursors (sessionKey, scopeKey, leafId, updatedAt) values (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(sessionKey) do update set scopeKey = excluded.scopeKey, leafId = excluded.leafId, updatedAt = excluded.updatedAt",
+            params![sessionKey, scopeKey, leafId],
+        )?;
+        Ok(true)
+    }
+
+    /// 清理会话文件已在磁盘上不存在（`ErrorKind::NotFound`）的孤儿游标行；磁盘 `symlink_metadata` 在锁外执行，不因临时 I/O 错误误删。
+    pub fn pruneOrphanExtractionCursors(&self) -> MemoryResult<usize> {
+        let rows: Vec<(String, String)> = {
+            let state = self.lock()?;
+            let db = state.db()?;
+            let mut stmt = db.prepare("select sessionKey, updatedAt from extractionCursors")?;
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let orphans: Vec<(String, String)> = rows
+            .into_iter()
+            .filter(|(key, _)| {
+                matches!(
+                    fs::symlink_metadata(Path::new(key)),
+                    Err(e) if e.kind() == ErrorKind::NotFound
+                )
+            })
+            .collect();
+        if orphans.is_empty() {
+            return Ok(0);
+        }
+        let mut state = self.lock()?;
+        let db = state.db.as_mut().ok_or_else(closed)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "delete from extractionCursors where sessionKey = ? and updatedAt = ?",
+            )?;
+            for (key, updatedAt) in &orphans {
+                removed += stmt.execute(params![key, updatedAt])?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn pinnedMemories(&self, scope: &str) -> MemoryResult<Vec<String>> {
         let state = self.lock()?;
         state.settings.requireEnabled()?;
@@ -655,7 +762,7 @@ impl MemoryStore {
         }
     }
 
-    /// 彻底清理指定 Bot 会话的私有与临时记忆、摘要与技能索引。
+    /// 彻底清理指定 Bot 会话的私有与临时记忆、摘要、技能索引与旁路提取游标。
     pub fn removeBotScopesOnly(&self, botFile: &str) -> MemoryResult<usize> {
         let mut state = self.lock()?;
         let agentScope = format!("agent:{botFile}");
@@ -670,14 +777,20 @@ impl MemoryStore {
             )?;
             tx.execute("delete from sessionDigests where botFile = ?", [botFile])?;
             tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
+            tx.execute(
+                "delete from extractionCursors where scopeKey in (select value from json_each(?))",
+                [&scopesJson],
+            )?;
             tx.commit()?;
             removed
         };
+        let scopeList = [agentScope, roomScope];
         let removedEph = {
             let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
-            super::ephemeral::removeScopes(ephDb, &[agentScope, roomScope])?
+            super::ephemeral::removeScopes(ephDb, &scopeList)?
         };
         state.settings.generation += 1;
+        self.sidecar.invalidateScopes(&scopeList);
         Ok(removedMain + removedEph)
     }
 
@@ -730,9 +843,14 @@ impl MemoryStore {
                             tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
                         }
                     }
+                    let scopesJson = serde_json::json!(scopes).to_string();
+                    tx.execute(
+                        "delete from extractionCursors where scopeKey in (select value from json_each(?))",
+                        [&scopesJson],
+                    )?;
                     let count = tx.execute(
                         "delete from memories where scope in (select value from json_each(?))",
-                        [serde_json::json!(scopes).to_string()],
+                        [&scopesJson],
                     )?;
                     (count, readClearEpoch(&tx)?)
                 }
@@ -780,6 +898,7 @@ impl MemoryStore {
 
                     tx.execute("delete from sessionDigests", [])?;
                     tx.execute("delete from skillIndex", [])?;
+                    tx.execute("delete from extractionCursors", [])?;
                     let count = tx.execute("delete from memories", [])?;
                     let nextEpoch = bumpClearEpoch(&tx)?;
                     let epochI64 = i64::try_from(nextEpoch).unwrap_or(i64::MAX);
@@ -805,6 +924,10 @@ impl MemoryStore {
         state.settings.generation += 1;
         if isFullClear {
             state.settings.disableOrClearGeneration += 1;
+            self.sidecar.invalidateAll();
+            self.sidecar.clearIssue();
+        } else if let Some(scopes) = scopes {
+            self.sidecar.invalidateScopes(scopes);
         }
         Ok((removedMain + removedEph, clearEpoch))
     }

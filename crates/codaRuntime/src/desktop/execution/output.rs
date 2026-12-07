@@ -42,6 +42,18 @@ impl OutputHost {
             extraction: None,
         }
     }
+
+    pub(super) fn extractionTuple(
+        &self,
+    ) -> Option<(
+        Arc<crate::memory::MemoryStore>,
+        crate::memory::MemoryContext,
+        Arc<crate::model::BoundModel>,
+    )> {
+        self.extraction
+            .as_ref()
+            .map(|(store, ctx, model)| (store.clone(), ctx.clone(), model.clone()))
+    }
 }
 #[async_trait]
 impl DriverHost for OutputHost {

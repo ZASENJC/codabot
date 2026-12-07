@@ -8,6 +8,9 @@ mod document;
 mod ephemeral;
 mod extraction;
 mod search;
+pub mod secret;
+pub mod sidecar;
+pub mod slice;
 mod store;
 mod tool;
 mod vector;
@@ -25,7 +28,10 @@ pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
 pub use extraction::{ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason};
 pub use search::{SearchOptions, searchTerms};
-pub use store::{HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest};
+pub use sidecar::{SidecarExtractor, SidecarStatus, SidecarTurnEnd};
+pub use store::{
+    HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest, normalizeSessionKey,
+};
 pub use vector::{EmbeddingStats, MemoryEmbedder, MemoryEmbeddingFuture};
 
 use coda_core::storage::{ScopedFiles, StorageError};
@@ -33,7 +39,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 use tokio::task::JoinHandle;
@@ -215,6 +221,7 @@ pub struct MemoryStore {
     workspaceLeaseDir: Option<PathBuf>,
     documents: ScopedFiles,
     state: Mutex<State>,
+    sidecar: Arc<SidecarExtractor>,
 }
 
 impl MemoryStore {
@@ -265,7 +272,16 @@ impl MemoryStore {
                 pendingIndex: None,
                 failedAt: None,
             }),
+            sidecar: Arc::new(SidecarExtractor::new()),
         })
+    }
+
+    pub fn sidecar(&self) -> &Arc<SidecarExtractor> {
+        &self.sidecar
+    }
+
+    pub fn sidecarStatus(&self) -> SidecarStatus {
+        self.sidecar.status()
     }
 
     pub fn assertWorkspaceLease(&self, leaseClient: Option<&str>) -> MemoryResult<()> {
@@ -316,6 +332,8 @@ impl MemoryStore {
         if state.settings.enabled && !enabled {
             state.settings.generation += 1;
             state.settings.disableOrClearGeneration += 1;
+            self.sidecar.clearIssue();
+            self.sidecar.invalidateAll();
         }
         state.settings.enabled = enabled;
         state.settings.model = model
@@ -352,6 +370,12 @@ impl MemoryStore {
         if disabling || embeddingChanged || extractorChanged {
             state.settings.generation += 1;
         }
+        if disabling || extractorChanged {
+            self.sidecar.clearIssue();
+        }
+        if disabling || nextExtractorModel.is_none() {
+            self.sidecar.invalidateAll();
+        }
         state.settings.enabled = config.enabled;
         state.settings.model = nextModel;
         state.settings.extractorModel = nextExtractorModel;
@@ -383,6 +407,7 @@ impl MemoryStore {
     pub async fn closeForHandoff(&self) -> MemoryResult<()> {
         let (db, ephDb, task) = {
             let mut state = self.lock()?;
+            self.sidecar.invalidateAll();
             (
                 state.db.take().ok_or_else(closed)?,
                 state.ephDb.take().ok_or_else(closed)?,
