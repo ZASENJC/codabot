@@ -368,6 +368,8 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "EBUSY"
             | "LEASE_HELD"
             | "LEASE_LOST"
+            | "leaseHeld"
+            | "leaseLost"
             | "HISTORY_READONLY"
             | "MODEL_GRANT_CHANGED",
         ) => 409,
@@ -719,6 +721,14 @@ impl DesktopHost {
     }
 }
 
+pub(super) fn isGroupBotFile(registry: &Value, file: &str) -> bool {
+    registry["bots"].as_object().is_some_and(|bots| {
+        bots.iter().any(|(name, meta)| {
+            (name == file || name.eq_ignore_ascii_case(file)) && meta["members"].is_array()
+        })
+    })
+}
+
 #[async_trait]
 impl TurnHost for DesktopHost {
     async fn pairedRoots(&self, _: &str) -> Result<PairedRoots, TurnError> {
@@ -726,6 +736,13 @@ impl TurnHost for DesktopHost {
             botHome: canonicalDirectory(&self.bots)?,
             shared: self.shared()?,
         })
+    }
+    fn resolveWorkDirectory(
+        &self,
+        context: &RequestContext,
+        directory: &str,
+    ) -> Result<PathBuf, TurnError> {
+        self.resolveWorkspace(context, directory)
     }
     async fn preflight(
         &self,
@@ -751,8 +768,7 @@ impl TurnHost for DesktopHost {
         Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
             .map_err(turnError)?;
         if let Some(goalInput) = &request.input.goal {
-            if request.entry != Entry::Bot
-                || request.background.is_some()
+            if request.background.is_some()
                 || matches!(request.context.source, RequestSource::Paired(_))
                 || !request.context.localOwner
                 || self.isMobile()
@@ -760,12 +776,14 @@ impl TurnHost for DesktopHost {
                 || file.contains('/')
             {
                 return Err(TurnError::forbidden(
-                    "会话目标仅支持桌面本机或同账号接力的 Coda 单聊",
+                    "会话目标仅支持桌面本机或同账号接力的顶层会话",
                 ));
             }
-            let registry = readJson(&workspace, "bots.json").map_err(turnError)?;
-            if registry["bots"][&file]["members"].is_array() {
-                return Err(TurnError::forbidden("群聊不支持会话目标"));
+            if request.entry == Entry::Bot || self.isBotHome(&workspace) {
+                let registry = readJson(&workspace, "bots.json").map_err(turnError)?;
+                if isGroupBotFile(&registry, &file) {
+                    return Err(TurnError::forbidden("群聊不支持会话目标"));
+                }
             }
             if self.active(&workspace, &file).is_some() {
                 return Err(TurnError {
@@ -792,6 +810,9 @@ impl TurnHost for DesktopHost {
             .map_err(turnError)?;
             let currentGoal = match dir.read(&file) {
                 Ok(stored) => {
+                    if stored.work.parentSession().is_some() {
+                        return Err(TurnError::forbidden("子会话不支持会话目标"));
+                    }
                     let branch = stored
                         .work
                         .branch(stored.work.lastLeaf())

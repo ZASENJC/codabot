@@ -45,10 +45,10 @@ impl TurnInput {
     pub(crate) fn parse(entry: Entry, mut value: Value) -> Result<Self, TurnError> {
         let invalid = || TurnError::bad("参数错误");
         let fields = value.as_object_mut().ok_or_else(invalid)?;
-        // 与原端点的字段选择一致，Work 不能借用 Coda 的停止、追加或群传话语义。
+        // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
         let allowed = match entry {
             Entry::Bot => &["clientRequestId", "append", "stop", "directTo", "goal"][..],
-            Entry::Work => &["directory", "canvas", "subagentForkPreview", "harness"][..],
+            Entry::Work => &["directory", "canvas", "subagentForkPreview", "harness", "goal", "stop"][..],
         };
         fields.retain(|name, _| {
             matches!(
@@ -80,7 +80,14 @@ impl TurnInput {
             || input.directTo.as_deref().is_some_and(|s| !validFile(s))
             || (entry == Entry::Bot && input.sessionFile.is_none())
             || (entry == Entry::Work
-                && (input.directory.as_deref().is_none_or(str::is_empty) || input.prompt.is_none()))
+                && (input.directory.as_deref().is_none_or(str::is_empty)
+                    || (input.stop && input.sessionFile.is_none())
+                    || (!input.stop
+                        && input.prompt.is_none()
+                        && !matches!(
+                            input.goal,
+                            Some(crate::goal::GoalTurnInput::Resume { .. })
+                        ))))
             || input.modelId.as_deref() == Some("")
             || input
                 .contextWindow

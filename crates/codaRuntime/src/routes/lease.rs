@@ -75,13 +75,22 @@ pub(super) async fn handle(
         client.to_owned(),
     );
     let name = label(&shared.context.source);
-    tokio::task::spawn_blocking(move || -> Reply {
-        let dir = workspace::resolveWorkspace(&data, &bots, &context, &directory)?;
-        match op {
-            Op::Claim => {
+    let dir = tokio::task::spawn_blocking(move || {
+        workspace::resolveWorkspace(&data, &bots, &context, &directory)
+    })
+    .await
+    .map_err(|_| storage(StorageError::Invalid))??;
+
+    match op {
+        Op::Claim => {
+            let turns = control.turns().cloned();
+            tokio::task::spawn_blocking(move || -> Reply {
                 let lease = Leases::openWithLabel(&dir, &client, name).map_err(storage)?;
                 match lease.claimDetailed(force) {
                     LeaseOutcome::Granted { expiresAt } => {
+                        if let Some(turns) = turns.as_ref() {
+                            turns.revokeWorkspace(&dir, &client);
+                        }
                         Ok((json!({"expiresAt": expiresAt}), "成功"))
                     }
                     LeaseOutcome::Held { holderLabel } => Err(conflict(
@@ -92,8 +101,12 @@ pub(super) async fn handle(
                     )),
                     LeaseOutcome::Lost { .. } => Err(storage(StorageError::Lost)),
                 }
-            }
-            Op::Heartbeat => match Leases::open(&dir, &client)
+            })
+            .await
+            .map_err(|_| storage(StorageError::Invalid))?
+        }
+        Op::Heartbeat => tokio::task::spawn_blocking(move || -> Reply {
+            match Leases::open(&dir, &client)
                 .map_err(storage)?
                 .renewDetailed()
             {
@@ -108,13 +121,20 @@ pub(super) async fn handle(
                     ),
                 )),
                 LeaseOutcome::Held { .. } => Err(storage(StorageError::Held)),
-            },
-            Op::Release => {
+            }
+        })
+        .await
+        .map_err(|_| storage(StorageError::Invalid))?,
+        Op::Release => {
+            if let Some(turns) = control.turns() {
+                turns.detachWorkspace(&dir, &client).await;
+            }
+            tokio::task::spawn_blocking(move || -> Reply {
                 Leases::open(&dir, &client).map_err(storage)?.release();
                 Ok((json!({"released": true}), "成功"))
-            }
+            })
+            .await
+            .map_err(|_| storage(StorageError::Invalid))?
         }
-    })
-    .await
-    .map_err(|_| storage(StorageError::Invalid))?
+    }
 }

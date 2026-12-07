@@ -65,6 +65,8 @@ struct DriveOptions<'a> {
     skipExtraction: bool,
     contextWindow: Option<u32>,
     maxOutputTokens: Option<u32>,
+    canvas: Option<Value>,
+    subagentForkPreview: bool,
 }
 
 struct DriveOutcome {
@@ -175,6 +177,38 @@ fn errorFrameFromTurnError(err: &TurnError) -> Value {
     frame
 }
 
+fn leaseLostErrorFrame() -> Value {
+    json!({
+        "type": "error",
+        "code": "leaseLost",
+        "message": "工作区占用已被其他客户端接管",
+    })
+}
+
+fn isLeaseLostError(err: &anyhow::Error) -> bool {
+    if matches!(err.downcast_ref::<StorageError>(), Some(StorageError::Lost)) {
+        return true;
+    }
+    if matches!(
+        err.downcast_ref::<KernelError>(),
+        Some(KernelError("leaseLost" | "LEASE_LOST"))
+    ) {
+        return true;
+    }
+    if err
+        .downcast_ref::<TurnError>()
+        .and_then(|e| e.code.as_deref())
+        .is_some_and(|code| matches!(code, "leaseLost" | "LEASE_LOST"))
+    {
+        return true;
+    }
+    let text = err.to_string();
+    text.contains("leaseLost")
+        || text.contains("LEASE_LOST")
+        || text.contains("WORKSPACE_LEASE_LOST")
+        || text.contains("其他客户端")
+}
+
 async fn forwardGoalEvent(
     event: Value,
     output: &mut TurnOutput,
@@ -256,7 +290,17 @@ impl Execution {
         let mut history = slot.lock();
         f(&mut history)
     }
-    fn appendGoalRow(&self, dir: &HistoryDirectory, file: &str, row: Value) -> Result<()> {
+    fn appendGoalRow(
+        &self,
+        ctx: &RequestContext,
+        dir: &HistoryDirectory,
+        file: &str,
+        row: Value,
+    ) -> Result<()> {
+        Leases::assertWrite(
+            &self.workspace,
+            Some(self.host.workspaceClient(&self.workspace, ctx)),
+        )?;
         if let Some(slot) = self.directHistory.lock().as_ref() {
             slot.lock().appendHost(row)?;
             return Ok(());
@@ -638,6 +682,8 @@ impl Execution {
                     skipExtraction: false,
                     contextWindow: req.and_then(|r| r.input.contextWindow),
                     maxOutputTokens: req.and_then(|r| r.input.maxOutputTokens),
+                    canvas: req.and_then(|r| r.input.canvas.clone()),
+                    subagentForkPreview: req.is_some_and(|r| r.input.subagentForkPreview),
                 },
             )
             .await?;
@@ -755,7 +801,7 @@ impl Execution {
         ) && child.is_none()
             && !isChild
             && resource.profile.ownerContext();
-        let forkPreview = isWorkTopLevel && opts.request.is_some_and(|r| r.input.subagentForkPreview);
+        let forkPreview = isWorkTopLevel && opts.subagentForkPreview;
         let parentHistory = isWorkTopLevel.then(crate::history::HistoryReader::new);
         let mut base = Delegation::work(
             self.workspace.to_string_lossy().into_owned(),
@@ -889,10 +935,7 @@ impl Execution {
                 model: model.clone(),
                 policy: policy.clone(),
                 pages,
-                canvas: opts
-                    .request
-                    .and_then(|r| r.input.canvas.clone())
-                    .or(mcpCanvasInfo),
+                canvas: opts.canvas.or(mcpCanvasInfo),
                 connectionId: mcpPinned.as_ref().map(|(id, _)| id.clone()),
                 ownerWords: words,
                 loadedGroups: groups,
@@ -1147,7 +1190,7 @@ impl Execution {
                 None,
                 tx,
                 DriveOptions {
-                    entry: Entry::Bot,
+                    entry: request.entry,
                     request: isRoundZero.then_some(request),
                     maxRequests,
                     goalRound,
@@ -1157,6 +1200,8 @@ impl Execution {
                     skipExtraction: !isRoundZero,
                     contextWindow: request.input.contextWindow,
                     maxOutputTokens: request.input.maxOutputTokens,
+                    canvas: request.input.canvas.clone(),
+                    subagentForkPreview: request.input.subagentForkPreview,
                 },
             );
             tokio::pin!(future);
@@ -1251,14 +1296,31 @@ impl Execution {
             })
             .unwrap_or((0, false));
 
-        let cancelled = signals.cancelled.is_cancelled();
-        let isRequestLimit = roundRequestLimitError.is_some()
-            || roundRes
-                .as_ref()
-                .err()
-                .is_some_and(|e| e.to_string().starts_with("REQUEST_LIMIT"));
+        let frameLeaseLost = roundFatalError.as_ref().is_some_and(|frame| {
+            matches!(
+                frame["code"].as_str(),
+                Some("leaseLost" | "LEASE_LOST" | "WORKSPACE_LEASE_LOST")
+            )
+        });
+        let leaseLost = signals.leaseLost.is_cancelled()
+            || frameLeaseLost
+            || roundRes.as_ref().err().is_some_and(isLeaseLostError);
+        let cancelled = !leaseLost && signals.cancelled.is_cancelled();
+        let pageDetached =
+            cancelled && request.entry == Entry::Work && signals.detached.is_cancelled();
+        let isRequestLimit = !leaseLost
+            && (roundRequestLimitError.is_some()
+                || roundRes
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.to_string().starts_with("REQUEST_LIMIT")));
 
-        let (turnErrorMsg, fatalErrorFrame) = if cancelled || isRequestLimit {
+        let (turnErrorMsg, fatalErrorFrame) = if leaseLost {
+            (
+                Some("工作区占用已被其他客户端接管".into()),
+                Some(leaseLostErrorFrame()),
+            )
+        } else if cancelled || isRequestLimit {
             (None, None)
         } else if let Err(err) = roundRes {
             let te = turnError(err);
@@ -1283,7 +1345,7 @@ impl Execution {
                 turnError: turnErrorMsg,
                 ownerDenied,
                 cancelled,
-                pageDetached: false,
+                pageDetached,
                 isRoundZero,
             },
             done: roundDone,
@@ -1297,8 +1359,7 @@ impl Execution {
         signals: &TurnSignals,
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
-        if request.entry != Entry::Bot
-            || request.background.is_some()
+        if request.background.is_some()
             || matches!(request.context.source, RequestSource::Paired(_))
             || !request.context.localOwner
             || self.host.isMobile()
@@ -1306,11 +1367,33 @@ impl Execution {
             || self.file.contains('/')
         {
             return Err(TurnError::forbidden(
-                "会话目标仅支持桌面本机或同账号接力的 Coda 单聊",
+                "会话目标仅支持桌面本机或同账号接力的顶层会话",
             ));
         }
+        if request.entry == Entry::Bot || self.host.isBotHome(&self.workspace) {
+            let registry = readJson(&self.workspace, "bots.json").map_err(turnError)?;
+            if isGroupBotFile(&registry, &self.file) {
+                return Err(TurnError::forbidden("群聊不支持会话目标"));
+            }
+        }
+        let modelId = request
+            .input
+            .modelId
+            .as_deref()
+            .ok_or_else(|| TurnError::bad("请选择模型"))?;
         let (dir, file) = self.directory(&request.context).map_err(turnError)?;
-        let mut history = dir.take(file, Selection::Last).map_err(turnError)?;
+        let mut history = if request.input.sessionFile.is_none() {
+            if !matches!(goalInput, crate::goal::GoalTurnInput::Start { .. }) {
+                return Err(TurnError {
+                    status: StatusCode::CONFLICT,
+                    message: "目标状态已变更，请刷新后重试".into(),
+                    code: Some("GOAL_CONFLICT".into()),
+                });
+            }
+            dir.create(file, None, &[]).map_err(turnError)?
+        } else {
+            dir.take(file, Selection::Last).map_err(turnError)?
+        };
         let workView = history.work().map_err(turnError)?;
         if workView.parentSession().is_some() {
             return Err(TurnError::forbidden("子会话不支持会话目标"));
@@ -1332,22 +1415,18 @@ impl Execution {
             crate::profile::Entry::Bot {
                 channel: crate::profile::BotChannel::Page { .. },
                 seat: crate::profile::BotSeat::Default | crate::profile::BotSeat::Solo,
-            }
+            } | crate::profile::Entry::Work { child: false, .. }
         ) && !resource.profile.restricted()
             && !resource.profile.chatOnly()
             && resource.profile.ownerContext()
             && resource.profile.sender().owner;
         if !validProfile {
-            return Err(TurnError::forbidden("会话目标仅支持主人身份的 Coda 单聊"));
+            return Err(TurnError::forbidden("会话目标仅支持主人身份的顶层会话"));
         }
-        let _ = self
-            .inherited
-            .set((resource, request.input.sessionFile.clone()));
-        let modelId = request
-            .input
-            .modelId
-            .as_deref()
-            .ok_or_else(|| TurnError::bad("请选择模型"))?;
+        let botFile = (request.entry == Entry::Bot)
+            .then(|| request.input.sessionFile.clone())
+            .flatten();
+        let _ = self.inherited.set((resource, botFile));
         let readOnlyTools = policy
             .botToolPolicy(Cancellation::new())
             .map_err(turnError)?
@@ -1406,6 +1485,10 @@ impl Execution {
             key,
         };
 
+        // 全新 Work/Harness 会话建档后先发幂等 session 帧再发 goalEvent，避免 Round 0 初始化失败或提前停止时前端缺少 sessionFile。
+        output
+            .emit(json!({"type": "session", "file": self.file.rsplit('/').next()}))
+            .await?;
         output
             .emit(crate::goal::goalEventFrame(
                 initialEvent,
@@ -1420,9 +1503,20 @@ impl Execution {
 
         let hasRoundZero =
             !request.input.text().is_empty() || request.input.hasReferences();
-        let mut decision = if signals.cancelled.is_cancelled() {
+        let mut decision = if signals.leaseLost.is_cancelled() {
+            fatalErrorFrame = Some(leaseLostErrorFrame());
             crate::goal::RoundDecision::Pause {
-                reason: crate::goal::PauseReason::UserStopped,
+                reason: crate::goal::PauseReason::TurnError,
+                summary: Some("工作区占用已被其他客户端接管".into()),
+            }
+        } else if signals.cancelled.is_cancelled() {
+            let reason = if request.entry == Entry::Work && signals.detached.is_cancelled() {
+                crate::goal::PauseReason::PageDetached
+            } else {
+                crate::goal::PauseReason::UserStopped
+            };
+            crate::goal::RoundDecision::Pause {
+                reason,
                 summary: None,
             }
         } else if hasRoundZero {
@@ -1472,7 +1566,13 @@ impl Execution {
         loop {
             match decision {
                 crate::goal::RoundDecision::Terminal => {
-                    let terminal = if signals.cancelled.is_cancelled() {
+                    let terminal = if !runner.goal().status.isTerminal()
+                        && signals.leaseLost.is_cancelled()
+                    {
+                        fatalErrorFrame
+                            .take()
+                            .unwrap_or_else(leaseLostErrorFrame)
+                    } else if signals.cancelled.is_cancelled() {
                         json!({"type": "done", "cancelled": true})
                     } else if let Some(errFrame) = fatalErrorFrame.take() {
                         errFrame
@@ -1491,18 +1591,32 @@ impl Execution {
                         crate::goal::GoalActor::Host,
                         &paused,
                     );
-                    if let Err(err) = self.appendGoalRow(&dir, file, row) {
-                        if reason != crate::goal::PauseReason::TurnError {
-                            return Err(turnError(err));
+                    let persisted = match self.appendGoalRow(&request.context, &dir, file, row) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            if !matches!(
+                                reason,
+                                crate::goal::PauseReason::TurnError
+                                    | crate::goal::PauseReason::PageDetached
+                            ) {
+                                return Err(turnError(err));
+                            }
+                            eprintln!("写入目标暂停状态失败：{err}");
+                            false
                         }
-                        eprintln!("写入目标暂停状态失败：{err}");
-                    }
-                    runner.setGoal(paused.clone());
-                    *goalState.lock() = paused.clone();
+                    };
+                    let emittedGoal = if persisted {
+                        runner.setGoal(paused.clone());
+                        *goalState.lock() = paused.clone();
+                        crate::goal::projectGoal(&paused, false)
+                    } else {
+                        // 失租等写盘失败时不虚增 revision，按磁盘实际记录投影为非运行暂停态。
+                        crate::goal::projectGoal(runner.goal(), false)
+                    };
                     output
                         .emit(crate::goal::goalEventFrame(
                             crate::goal::GoalEventKind::Paused,
-                            &crate::goal::projectGoal(&paused, false),
+                            &emittedGoal,
                         ))
                         .await?;
                     let terminal = if reason == crate::goal::PauseReason::TurnError {
@@ -1521,9 +1635,23 @@ impl Execution {
                     roundIndex,
                     maxRequests,
                 } => {
-                    if signals.cancelled.is_cancelled() {
+                    if signals.leaseLost.is_cancelled() {
+                        fatalErrorFrame = Some(leaseLostErrorFrame());
                         decision = crate::goal::RoundDecision::Pause {
-                            reason: crate::goal::PauseReason::UserStopped,
+                            reason: crate::goal::PauseReason::TurnError,
+                            summary: Some("工作区占用已被其他客户端接管".into()),
+                        };
+                        continue;
+                    }
+                    if signals.cancelled.is_cancelled() {
+                        let reason =
+                            if request.entry == Entry::Work && signals.detached.is_cancelled() {
+                                crate::goal::PauseReason::PageDetached
+                            } else {
+                                crate::goal::PauseReason::UserStopped
+                            };
+                        decision = crate::goal::RoundDecision::Pause {
+                            reason,
                             summary: None,
                         };
                         continue;
@@ -1534,7 +1662,17 @@ impl Execution {
                         crate::goal::GoalActor::Host,
                         &nextGoal,
                     );
-                    self.appendGoalRow(&dir, file, row).map_err(turnError)?;
+                    if let Err(err) = self.appendGoalRow(&request.context, &dir, file, row) {
+                        if isLeaseLostError(&err) {
+                            fatalErrorFrame = Some(leaseLostErrorFrame());
+                            decision = crate::goal::RoundDecision::Pause {
+                                reason: crate::goal::PauseReason::TurnError,
+                                summary: Some("工作区占用已被其他客户端接管".into()),
+                            };
+                            continue;
+                        }
+                        return Err(turnError(err));
+                    }
                     runner.setGoal(nextGoal.clone());
                     *goalState.lock() = nextGoal.clone();
                     output

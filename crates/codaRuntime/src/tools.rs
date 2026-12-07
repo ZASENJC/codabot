@@ -315,9 +315,11 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
                 Entry::Bot {
                     channel: BotChannel::Page { .. },
                     seat: BotSeat::Default | BotSeat::Solo,
-                }
+                } | Entry::Work { child: false, .. }
             ) && !profile.restricted()
+                && !profile.chatOnly()
                 && profile.ownerContext()
+                && profile.sender().owner
         }
         n if document(n) => work || profile.hasWorkbenchBridge(),
         _ => false,

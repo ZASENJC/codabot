@@ -873,6 +873,7 @@ impl Native {
         );
         let a2aControl = controlCore.clone();
         remoteClient.setA2aShutdown(Arc::new(move || a2aControl.shutdownA2a()));
+        controlCore.setTurns(routes.turns().clone());
         controlCore.setRemoteClient(remoteClient.clone());
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()

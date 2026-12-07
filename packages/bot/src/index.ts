@@ -1083,7 +1083,7 @@ const autoTools = new Set<string>([
 // 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
 export const readOnlyTools: readonly string[] = [
   "read", "ls", "glob", "grep",
-  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe",
+  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
   hostTools.listAppOperations,
   "askUser", "loadTools", botTools.plan,
@@ -1091,7 +1091,10 @@ export const readOnlyTools: readonly string[] = [
   "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
   botTools.list, botTools.read,
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.zoteroLibrary, scienceTools.listScienceProjects,
-  workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch, workspaceTools.todoList, workspaceTools.surveySummary,
+  workspaceTools.list, workspaceTools.overview, workspaceTools.search, workspaceTools.docList, workspaceTools.docRead,
+  workspaceTools.docRevisions, workspaceTools.kbSearch, workspaceTools.kbProposals, workspaceTools.todoList,
+  workspaceTools.surveyList, workspaceTools.surveyRead, workspaceTools.surveySummary, workspaceTools.surveyResponses,
+  workspaceTools.surveyExportCsv, workspaceTools.attachmentRead, workspaceTools.memberList,
   vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
   vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
 ];

@@ -42,9 +42,9 @@ impl ManagementHost for DesktopHost {
             return Err(TurnError::forbidden("共享连接不能访问 Coda 内部目录"));
         }
         if matches!(action, WorkAction::GoalGet | WorkAction::GoalCancel) {
-            if paired || !context.localOwner || self.isMobile() || !isHome {
+            if paired || !context.localOwner || self.isMobile() {
                 return Err(TurnError::forbidden(
-                    "会话目标仅支持桌面本机或同账号接力的 Coda 单聊",
+                    "会话目标仅支持桌面本机或同账号接力的顶层会话",
                 ));
             }
             let sessionFile = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
@@ -52,14 +52,16 @@ impl ManagementHost for DesktopHost {
                 || sessionFile.contains('/')
                 || sessionFile.starts_with("devices/")
             {
-                return Err(TurnError::forbidden("会话目标仅支持 Coda 单聊"));
+                return Err(TurnError::forbidden("会话目标仅支持顶层会话"));
             }
-            let registry = readJson(&workspace, "bots.json").map_err(turnError)?;
-            if registry["bots"][sessionFile]["members"].is_array() {
-                return Err(TurnError::forbidden("群聊不支持会话目标"));
-            }
-            if !matches!(context.source, RequestSource::Local) {
-                self.botName(sessionFile, context).map_err(turnError)?;
+            if isHome {
+                let registry = readJson(&workspace, "bots.json").map_err(turnError)?;
+                if isGroupBotFile(&registry, sessionFile) {
+                    return Err(TurnError::forbidden("群聊不支持会话目标"));
+                }
+                if !matches!(context.source, RequestSource::Local) {
+                    self.botName(sessionFile, context).map_err(turnError)?;
+                }
             }
         }
         if isHome && !matches!(context.source, RequestSource::Local) {
