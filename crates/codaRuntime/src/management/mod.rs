@@ -29,12 +29,31 @@ pub enum WorkAction {
     Answer,
     CanvasResult,
     WorkbenchResult,
+    /// Harness 会话的后台服务：列表、查看输出、停止（仅本机主人页面）。
+    Services,
+    ServiceOutput,
+    ServiceStop,
 }
 impl WorkAction {
     pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
         #[cfg(feature = "bot")]
         if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchResult") {
             return Some(Self::WorkbenchResult);
+        }
+        if let Some(action) = [
+            (Method::GET, "/api/agent/services", Self::Services),
+            (
+                Method::GET,
+                "/api/agent/services/output",
+                Self::ServiceOutput,
+            ),
+            (Method::POST, "/api/agent/services/stop", Self::ServiceStop),
+        ]
+        .into_iter()
+        .find(|(m, p, _)| m == method && p.eq_ignore_ascii_case(path))
+        .map(|(_, _, a)| a)
+        {
+            return Some(action);
         }
         let (parent, action) = path.rsplit_once('/')?;
         if !parent.eq_ignore_ascii_case("/api/agent") {
@@ -136,6 +155,15 @@ pub(crate) async fn handle(
         WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult
     ) {
         return callbacks::handle(host.as_ref(), action, context, &body).await;
+    }
+    if matches!(
+        action,
+        WorkAction::Services | WorkAction::ServiceOutput | WorkAction::ServiceStop
+    ) && !(matches!(context.source, crate::dispatch::RequestSource::Local) && context.localOwner)
+    {
+        return Err(TurnError::forbidden(
+            "后台服务只能在本机 Harness 页面查看或停止",
+        ));
     }
     let request = input::Input::parse(action, &body)?;
     let target = host
@@ -327,6 +355,11 @@ fn execute(
             }
             let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
             history.setArchived(archived).map_err(historyError)?;
+            // 归档的会话不再出现在列表里，挂在它上面的后台服务一并停掉，不留看不见的进程。
+            if archived {
+                let owner = serviceOwner(target, file);
+                std::thread::spawn(move || crate::shell::services::stopAll(&owner));
+            }
             Ok(json!({
                 "file": file,
                 "archived": history.work().map_err(historyError)?.archived(),
@@ -348,7 +381,33 @@ fn execute(
                 &children,
             )
         }
+        WorkAction::Services => Ok(json!({
+            "services": crate::shell::services::list(&serviceOwner(target, file)),
+        })),
+        WorkAction::ServiceOutput => {
+            let id = request
+                .id
+                .as_deref()
+                .ok_or_else(|| TurnError::bad("参数错误"))?;
+            crate::shell::services::view(&serviceOwner(target, file), id)
+                .ok_or_else(|| TurnError::new(StatusCode::NOT_FOUND, "后台服务不存在或已停止"))
+        }
+        WorkAction::ServiceStop => {
+            let id = request
+                .id
+                .as_deref()
+                .ok_or_else(|| TurnError::bad("参数错误"))?;
+            crate::shell::services::stop(&serviceOwner(target, file), id)
+                .ok_or_else(|| TurnError::new(StatusCode::NOT_FOUND, "后台服务不存在或已停止"))
+        }
         _ => unreachable!(),
+    }
+}
+
+fn serviceOwner(target: &HistoryTarget, file: &str) -> crate::shell::services::Owner {
+    crate::shell::services::Owner {
+        workspace: target.workspace.clone(),
+        file: file.to_owned(),
     }
 }
 

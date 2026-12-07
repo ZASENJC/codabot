@@ -912,6 +912,12 @@ impl Execution {
                 lease: ctx.lease.clone(),
                 initialGuard: opts.initialGuard,
                 goal: opts.goalHandle.clone(),
+                services: resource.profile.hasHarnessShell().then(|| {
+                    crate::shell::services::Owner {
+                        workspace: self.workspace.clone(),
+                        file: self.file.clone(),
+                    }
+                }),
             },
             &signals.cancelled,
         )

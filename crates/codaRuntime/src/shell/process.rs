@@ -268,6 +268,11 @@ pub(super) fn readOutput(reader: &mut io::PipeReader, buffer: &mut [u8]) -> io::
 }
 
 pub(super) fn pause(reader: &io::PipeReader, eof: bool) -> io::Result<()> {
+    wait(reader, eof, 10)
+}
+
+/// 等到管道可读、到达时限或被信号打断；Windows 管道不能轮询，固定睡眠。
+pub(super) fn wait(reader: &io::PipeReader, eof: bool, millis: u16) -> io::Result<()> {
     #[cfg(unix)]
     if !eof {
         use std::os::fd::AsRawFd;
@@ -277,7 +282,7 @@ pub(super) fn pause(reader: &io::PipeReader, eof: bool) -> io::Result<()> {
             revents: 0,
         };
         // SAFETY: poll 只读写当前栈上的一个 pollfd，reader 生命周期覆盖整个调用。
-        if unsafe { libc::poll(&mut fd, 1, 10) } < 0 {
+        if unsafe { libc::poll(&mut fd, 1, i32::from(millis)) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error);
@@ -287,6 +292,6 @@ pub(super) fn pause(reader: &io::PipeReader, eof: bool) -> io::Result<()> {
     }
     #[cfg(windows)]
     let _ = (reader, eof);
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(Duration::from_millis(u64::from(millis).min(100)));
     Ok(())
 }

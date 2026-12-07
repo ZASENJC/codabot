@@ -895,7 +895,8 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
         return;
       }
       if (!props.active || !messageList.value?.clientHeight) return;
-      if (!atLatestMessage.value && instance.isAtEnd()) atLatestMessage.value = true;
+      // 真正到底才在这里恢复贴底：底部 48px 以内往上滚已由 messageMotion 解除跟随，不能在这里立刻改回去；滚回底部附近由它恢复。
+      if (!atLatestMessage.value && instance.isAtEnd(1)) atLatestMessage.value = true;
       messageScrollOffset = instance.scrollOffset ?? 0;
       locatorOffset.value = messageScrollOffset;
     },

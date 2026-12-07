@@ -23,6 +23,8 @@ export type HarnessTerminalData = {
   command: string;
   output: string;
   exitCode?: number;
+  /** bash 以 background 启动的会话后台服务：成功只代表已经起来，没有退出码。 */
+  background?: boolean;
 };
 
 const maxDiffPreviewLines = 240;
@@ -311,13 +313,14 @@ export function extractTerminalData(tool: AgentToolCall): HarnessTerminalData | 
     }
   }
 
+  const background = args?.background === true;
   if (exitCode === undefined) {
-    if (tool.status === "success") exitCode = 0;
+    if (tool.status === "success" && !background) exitCode = 0;
     else if (tool.status === "error") exitCode = 1;
   }
 
   if (!command && !output && exitCode === undefined) return undefined;
-  return { command, output, exitCode };
+  return { command, output, exitCode, ...(background ? { background } : {}) };
 }
 
 export function formatDurationMs(durationMs?: number): string {
@@ -337,6 +340,7 @@ export function formatToolStepTarget(tool: AgentToolCall): string {
     const firstLine = command.split(/\r?\n/)[0]?.trim() ?? "";
     return firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
   }
+  if (tool.name === "bashOutput" || tool.name === "bashStop") return readString(args, ["id"]) || "全部后台服务";
   const path = extractToolPath(tool);
   if (path) return path;
   const pattern = readString(args, ["pattern", "query", "url"]);

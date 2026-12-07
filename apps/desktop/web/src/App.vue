@@ -23,6 +23,8 @@
       <setupGuide v-if="setupGuidePending" />
     </transition>
     <ffmpegRequired v-if="hostCapabilities.ffmpeg" />
+    <!-- 协作空间外部授权收件箱：本机桌面且已下载 Work 时订阅，外部 Agent 的高风险协作空间操作在这里由主人作答。 -->
+    <workspaceApprovalStack v-if="hostCapabilities.workspaceApprovals && workbenchInstalled" />
     <webLogin v-if="isWeb" />
     <updateBox
       v-if="updateBoxBuild && !installFailure && !setupGuidePending"
@@ -76,6 +78,7 @@ import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } fro
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, workRoute } from "@/lib/appMode";
+import { workbenchInstalled } from "@/lib/workbenchState";
 import { canAutoUpdateLeave, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
@@ -109,6 +112,7 @@ const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
 const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
+const workspaceApprovalStack = defineAsyncComponent(() => import("@/components/builtinTools/workspace/workspaceApprovalStack.vue"));
 if (hostCapabilities.mcp) useMcpControl();
 
 const route = useRoute();

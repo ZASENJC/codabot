@@ -27,6 +27,9 @@ pub struct TurnInput {
     pub subagentForkPreview: bool,
     #[serde(skip)]
     pub goal: Option<crate::goal::GoalTurnInput>,
+    /// Work 回合来自 Harness 页面；是否开放本机终端仍由 `Profile::hasHarnessShell` 按来源判定。
+    #[serde(default)]
+    pub harness: bool,
 }
 
 fn validFile(name: &str) -> bool {
@@ -45,7 +48,7 @@ impl TurnInput {
         // 与原端点的字段选择一致，Work 不能借用 Coda 的停止、追加或群传话语义。
         let allowed = match entry {
             Entry::Bot => &["clientRequestId", "append", "stop", "directTo", "goal"][..],
-            Entry::Work => &["directory", "canvas", "subagentForkPreview"][..],
+            Entry::Work => &["directory", "canvas", "subagentForkPreview", "harness"][..],
         };
         fields.retain(|name, _| {
             matches!(

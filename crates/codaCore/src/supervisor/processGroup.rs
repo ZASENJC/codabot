@@ -25,9 +25,10 @@ impl ShellChild {
         {
             use std::{os::unix::process::CommandExt, process::Stdio};
             // 私有管道的唯一写端在宿主，正常收尾或宿主被 SIGKILL 都会触发 EOF。
-            // 固定脚本只向自己的进程组发信号，既不解析用户命令，也不依赖 PID 文件。
+            // 固定脚本只向自己的进程组发信号，既不解析用户命令，也不依赖 PID 文件；
+            // 忽略 SIGTERM，整组优雅退出（interrupt）期间宿主若异常退出，仍由它收尾。
             let mut guard = Command::new("/bin/sh")
-                .args(["-c", "IFS= read -r line; kill -KILL 0"])
+                .args(["-c", "trap '' TERM; IFS= read -r line; kill -KILL 0"])
                 .env_clear()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -65,6 +66,22 @@ impl ShellChild {
 
     pub fn exited(&mut self) -> io::Result<bool> {
         Ok(self.child.try_wait()?.is_some())
+    }
+
+    /// 请整组自行退出但不等待：Unix 向进程组发 SIGTERM（守护群长忽略它）。
+    /// Windows 没有对应信号，直接返回，由随后的 `finish` 终止 Job。
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        if !self.reaped {
+            // Darwin 对仅剩僵尸的组回 EPERM，等同已无需通知。
+            match signalGroup(self.guard.id() as i32, libc::SIGTERM) {
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => {}
+                other => {
+                    other?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stop(&mut self) -> io::Result<std::process::ExitStatus> {

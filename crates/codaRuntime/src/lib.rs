@@ -32,6 +32,8 @@ pub mod tools;
 pub mod turn;
 #[cfg(feature = "work")]
 pub mod workspaceCollab;
+#[cfg(feature = "work")]
+pub(crate) mod workspaceToolkit;
 pub mod media;
 pub mod mcpClient;
 pub(crate) mod loopback;

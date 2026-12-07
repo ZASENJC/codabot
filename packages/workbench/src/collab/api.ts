@@ -33,6 +33,9 @@ import type {
   WorkspaceTodo as ContractWorkspaceTodo,
   WorkspaceTodoPriority,
   WorkspaceTodoStatus,
+  WorkspaceToolkitGrantCreate,
+  WorkspaceToolkitGrantIssued,
+  WorkspaceToolkitGrantsResponse,
 } from "@coda/contracts/workspace";
 
 export type {
@@ -706,4 +709,26 @@ export function base64ToBlob(base64: string, mime = "application/zip"): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mime });
+}
+
+// ---- 协作空间工具包：外部 Agent 授权（设计 workWorkspaceToolkitDesign §5，只在本机桌面可用）----
+
+export async function listToolkitGrants(): Promise<WorkspaceToolkitGrantsResponse> {
+  return unwrap<WorkspaceToolkitGrantsResponse>(axios.post("/api/workspace/toolkit/grants/list", {}, { headers: requestHeaders }));
+}
+
+export async function createToolkitGrant(input: WorkspaceToolkitGrantCreate): Promise<WorkspaceToolkitGrantIssued> {
+  return unwrap<WorkspaceToolkitGrantIssued>(axios.post("/api/workspace/toolkit/grants/create", input, { headers: requestHeaders }));
+}
+
+export async function revokeToolkitGrant(grantId: string): Promise<void> {
+  await unwrap<unknown>(axios.post("/api/workspace/toolkit/grants/revoke", { grantId }, { headers: requestHeaders }));
+}
+
+/** 本机文件夹选择器（授权的本机目录）；非本机客户端返回 `null`。 */
+export async function selectToolkitDirectory(): Promise<string | null> {
+  const raw = await unwrap<{ native: boolean; directory: string | null }>(
+    axios.post("/api/workspaces/selectDirectory", null, { headers: requestHeaders }),
+  );
+  return raw.native ? raw.directory : null;
 }

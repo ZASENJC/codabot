@@ -89,6 +89,8 @@ impl ManagementHost for DesktopHost {
                 | WorkAction::List
                 | WorkAction::Answer
                 | WorkAction::CanvasResult
+                | WorkAction::Services
+                | WorkAction::ServiceOutput
         ) {
             HistoryDirectory::open(
                 workspace

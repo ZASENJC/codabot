@@ -44,6 +44,8 @@ export function productReleaseDir(target: TargetName, version: string, product: 
 export function publishStagingDir(version: string, product: DesktopAppProduct = resolveDesktopProduct()) {
   return join(projectDir, "build/desktop/publish", product === "bot" ? version : `${product}-${version}`);
 }
+// selfBuild.ts 提前构建成功后在各模块子目录记下所用提交，publishRelease.ts 只复用同一提交打出的包。
+export const prebuiltCommitFile = "prebuiltCommit.txt";
 
 // 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
 export const bunLayout = 1 as const;

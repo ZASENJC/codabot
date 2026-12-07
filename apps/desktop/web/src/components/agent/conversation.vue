@@ -111,7 +111,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import { locale, translate } from "@coda/i18n/vue";
-import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { IconTarget } from "@tabler/icons-vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId } from "@/lib/projectLease";
@@ -136,6 +136,7 @@ import type { CanvasContext } from "@coda/contracts/canvas";
 import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
+import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
 import botProgress from "@/components/bot/botProgress.vue";
 import goalStatusBar from "@/components/bot/goalStatusBar.vue";
 import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
@@ -870,7 +871,12 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
             clientRequestId,
             ...(goalRequest ? { goal: goalRequest } : {}),
           }
-          : { directory, ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}) }),
+          : {
+            directory,
+            ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
+            // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
+            ...(scope.surface === "harness" ? { harness: true } : {}),
+          }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
@@ -1220,7 +1226,18 @@ watch([() => props.sessionFile, liveBotTargets] as const, ([file, current]) => {
   }
 }, { immediate: true });
 
+// Harness 输入框的草稿跟着对话走：同一工程内切换对话时视图一直保留，草稿本就还在；切换工程、离开页面会卸载视图，
+// 这时记下草稿，同一对话（新对话按工程）下次挂载时填回，不抢焦点。工程在挂载时取定，卸载时作用域可能已换到新工程。
+const draftDirectory = scope.kind === "project" && scope.surface === "harness" ? scope.directory() : undefined;
+onMounted(() => {
+  if (!draftDirectory || !input.value) return;
+  const draft = takeDraft(draftKey(draftDirectory, props.sessionFile));
+  if (draft) void input.value.restoreDraft(draft, { focus: false });
+});
+
 onBeforeUnmount(() => {
+  const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
+  if (draftDirectory && draft) keepDraft(draftKey(draftDirectory, props.sessionFile), draft);
   if (scope.kind === "bot" && previousLiveSessionFile) {
     setLiveBotActivity(previousLiveSessionFile, null);
   }

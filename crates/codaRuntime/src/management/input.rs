@@ -11,6 +11,7 @@ pub(super) struct Input {
     pub goalId: Option<String>,
     pub revision: Option<u64>,
     pub goalAction: Option<String>,
+    pub id: Option<String>,
 }
 fn invalid() -> TurnError {
     TurnError::bad("参数错误")
@@ -31,6 +32,9 @@ impl Input {
                 | WorkAction::Rename
                 | WorkAction::Archive
                 | WorkAction::Message
+                | WorkAction::Services
+                | WorkAction::ServiceOutput
+                | WorkAction::ServiceStop
         ) {
             let s = v["sessionFile"]
                 .as_str()
@@ -58,6 +62,7 @@ impl Input {
             goalId: None,
             revision: None,
             goalAction: None,
+            id: None,
         };
         match action {
             WorkAction::Get | WorkAction::GoalGet => {
@@ -136,6 +141,13 @@ impl Input {
                 if request.ids.is_some() == request.reply.is_some() {
                     return Err(TurnError::bad("请选择要删除的消息"));
                 }
+            }
+            WorkAction::ServiceOutput | WorkAction::ServiceStop => {
+                let id = text(&v["id"], 32)?;
+                if !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(invalid());
+                }
+                request.id = Some(id.into());
             }
             _ => {}
         }

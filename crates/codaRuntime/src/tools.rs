@@ -160,6 +160,8 @@ fn hostReserved(name: &str) -> bool {
                 | "subAgent"
                 | "loadTools"
                 | "bash"
+                | "bashOutput"
+                | "bashStop"
                 | "otherAgentMemory"
                 | "listProjects"
                 | "openInHarness"
@@ -291,7 +293,9 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         | "scienceOcrWorkflow" => bot && profile.science() != ScienceState::Missing,
         "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
         "openInScience" => bot && profile.hasSciencePageBridge(),
-        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" | "bash" => bot,
+        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" => bot,
+        "bash" => bot || profile.hasHarnessShell(),
+        "bashOutput" | "bashStop" => profile.hasHarnessShell(),
         "otherAgentMemory" => (bot || work) && !profile.restricted(),
         "postToGroup" | "waitGroup" => groupRun,
         "botGroupMembers" => bot && !groupRun,

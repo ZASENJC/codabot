@@ -37,6 +37,10 @@ function sleep(ms: number, signal: AbortSignal) {
   });
 }
 
+// 主人点过「知道了」的「由 Harness 打开」提示条，按终端记。终端 id 由后端在打开时随机生成、只在本次运行内有效，
+// 而切换标签会重挂终端视图、每次进入 Harness 页面也会重建远程会话，所以记在模块里：本次运行内同一终端只提示一次。
+export const dismissedOpenedBars = new Set<string>();
+
 // 每个 Harness 页面一个远程会话：持有主机 / 终端状态与唯一事件流；终端视图卸载（侧边栏隐藏、工作区切换）不影响后端终端，重新挂载后订阅即得快照。
 export function createRemoteSession() {
   const { remote, toast } = useHost();
@@ -207,6 +211,7 @@ export function createRemoteSession() {
   }
 
   function forgetTerminal(terminalId: string) {
+    dismissedOpenedBars.delete(terminalId);
     histories.delete(terminalId);
     pendingCommands.delete(terminalId);
     const restUploads = { ...uploads.value };

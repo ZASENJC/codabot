@@ -19,12 +19,19 @@ const taintSources: &[&str] = &[
     "vpsPortsList",
     "vpsGitReview",
     "vpsSyncDetail",
+    // 协作空间里公网或他人可写入的内容：调研样本（公网受访者）、附件、待审提案（workWorkspaceToolkitDesign §7）。
+    "workspaceSurveyResponses",
+    "workspaceSurveySummary",
+    "workspaceSurveyExportCsv",
+    "workspaceAttachmentRead",
+    "workspaceKbProposals",
 ];
 
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
 /// 远端（vps*）与网页（web_fetch、web_search、browser）的结果不在此列。
 const localSources: &[&str] = &[
     "bash",
+    "bashOutput",
     "read",
     "ls",
     "glob",
@@ -272,6 +279,8 @@ pub(super) fn sourceLabel(name: &str, params: &Value) -> String {
     let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
     let detail = if name == "bash" {
         text("command")
+    } else if name == "bashOutput" {
+        text("id")
     } else {
         text("path").or_else(|| text("file")).or_else(|| text("filePath"))
     };

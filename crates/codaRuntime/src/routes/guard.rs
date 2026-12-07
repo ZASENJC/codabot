@@ -12,6 +12,7 @@ const relayDenied: &str = "请在电脑本机上完成此操作";
 const relayLocalOnly: &[&str] = &[
     "/mcp",
     "/a2a",
+    "/api/agent/services",
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
@@ -38,6 +39,7 @@ const relayLocalOnly: &[&str] = &[
 const pairedLocalOnly: &[&str] = &[
     "/mcp",
     "/a2a",
+    "/api/agent/services",
     "/api/mcp",
     "/api/agent/goal",
     "/api/desktop",
