@@ -65,6 +65,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.workspace]: ["绑定", "工作区"],
   [botTools.groupMembers]: ["管理", "群聊成员"],
   [botTools.plan]: ["更新", "任务规划"],
+  updateGoal: ["更新", "会话目标"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
   [hostTools.listAppOperations]: ["查看", "应用操作"],

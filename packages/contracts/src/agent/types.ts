@@ -37,6 +37,43 @@ export type AgentSubAgent = {
   forkedFrom?: { file: string; leafId?: string };
 };
 
+export type AgentGoalRound = {
+  goalId: string;
+  roundIndex: number;
+  maxGoalRounds: number;
+};
+
+export type GoalStatus = "active" | "paused" | "completed" | "blocked" | "cancelled";
+
+export type GoalEventKind = "created" | "resumed" | "roundStarted" | "paused" | "completed" | "blocked" | "cancelled";
+
+export type GoalPauseReason =
+  | "maxRoundsReached"
+  | "requestBudgetReached"
+  | "noProgress"
+  | "turnError"
+  | "ownerDenied"
+  | "userStopped"
+  | "pageDetached"
+  | "interrupted";
+
+export type SessionGoalSnapshot = {
+  goalId: string;
+  revision: number;
+  status: GoalStatus;
+  objective: string;
+  maxGoalRounds: number;
+  maxGoalRequests: number;
+  segmentRounds: number;
+  segmentRequests: number;
+  totalRounds: number;
+  createdAt: string;
+  updatedAt: string;
+  pauseReason: GoalPauseReason | null;
+  summary: string | null;
+  running: boolean;
+};
+
 export type AgentEvent =
   | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean }
   | { type: "modelRetry"; attempt: number; code: string }
@@ -48,8 +85,9 @@ export type AgentEvent =
   | ({ type: "question"; toolCallId: string } & AgentQuestion)
   | { type: "error"; message: string; code?: string }
   | { type: "session"; file: string }
-  | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[] }
+  | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[]; goalRound?: AgentGoalRound }
   | { type: "statusReply"; id: string; content: string; stepBlockPrefix?: string; speaker?: string; speakerFile?: string; at: string }
+  | { type: "goalEvent"; event: GoalEventKind; goal: SessionGoalSnapshot }
   | { type: "subAgent"; agent: AgentSubAgent }
   | { type: "subAgentEvent"; file: string; event: AgentEvent }
   | { type: "report"; parentFile: string; file: string; name: string; content: string; id: string }

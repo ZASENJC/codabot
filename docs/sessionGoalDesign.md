@@ -1,6 +1,6 @@
 # Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计
 
-> 状态（2026-12-07）：**G0 立项设计（规划中 · 已按两轮评审修订，待拍板项已由维护者拍板）**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`），实现未在 `dev` 实施，尚无构建验证或实机验收；文中的源码位置第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f` 核实，实现时以当时源码为准。§10 记录两轮评审意见的处理方式与已拍板事项。
+> 状态（2026-12-07）：**G1（Coda Bot 单聊）源码已在立项分支 `plan/sessionGoal` 实现（入口藏于本机预览开关 `localStorage.codaSessionGoalPreview`，尚未合入 `dev`，待维护者验证与双平台实机验收），G2（Work/Harness/Science）与 G3（跨平台验收与去开关）待做**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`）；文中的早期源码核查依据第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f`，§10 记录两轮评审意见的处理方式与已拍板事项。
 > 权威边界：全仓红线与命名规范服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 契约、写队列与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；Coda Bot 对话回合、权限审查与例行任务服从 [`docs/botMode.md`](./botMode.md)；上下文压缩与记忆服从 [`docs/memoryAndContext.md`](./memoryAndContext.md) 与 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)；前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。本文是**持久化会话目标（`sessionGoal`）状态、自动续跑循环、触发与来源门控、C3 存储与控制面**的唯一立项设计文档。
 
 ---
@@ -15,7 +15,7 @@
 | --- | --- | --- | --- |
 | **回合内规划（`todoPlan`）** | `crates/codaRuntime/src/registry/collab/manage.rs` + `apps/desktop/web/src/components/bot/botTodoCard.vue` | 单个回合内展示步骤与进度 | 模型输出阶段性文字或单轮触及 `DriverConfig.maxRequests = 64`（`desktop/execution.rs:660`）即结束回合，剩余步骤需要主人再发消息 |
 | **例行任务（`routine`）** | `crates/codaRuntime/src/routes/bot/scheduler.rs`（`BotScheduler`）+ `bots.json` | 按时钟触发的提醒与监控 | 面向定时调度，不是单个长任务的连续推进；只限 Bot |
-| **持久化会话目标（`sessionGoal`，本立项）** | `crates/codaRuntime/src/goal/`（规划中）+ C3 v2 自定义行 | 主人在界面上为当前会话设一个目标并确认后，宿主在同一回合内连续跑有限个续跑轮次，直到模型报告完成或阻断、预算用尽、主人停止 | 填补「单轮易早停」与「定时调度不连续」之间的空档 |
+| **持久化会话目标（`sessionGoal`，本立项）** | `crates/codaRuntime/src/goal/`（G1 预览开关内）+ C3 v2 自定义行 | 主人在界面上为当前会话设一个目标并确认后，宿主在同一回合内连续跑有限个续跑轮次，直到模型报告完成或阻断、预算用尽、主人停止 | 填补「单轮易早停」与「定时调度不连续」之间的空档 |
 
 核心价值：
 
@@ -292,7 +292,7 @@ sequenceDiagram
 3. **首轮重发**：`goal` 请求不得带 `resendFrom`（§3.1），因此不存在「重发后续跑」的路径；`finishResend` 维持现状。
 4. **轮间登记**：现在 `host.runs` 在每次 `drive()` 末尾移除、`view()` 在没有 `handles` 时返回空。续跑模式下登记改由 `run()` 在循环外持有，`view()` 在轮间回落到上一轮 `drive()` 返回的 `History`；G1 复用 `Execution` 已有的 `directHistory` 槽位或等价的单个字段实现，不新增状态机。这样轮间 `GET /api/agent/get` 仍显示运行中，`POST /api/agent/goal` 仍得到 409。
 5. **轮界清空实时跟踪**：`Execution::tracker` 现在整个 `Execution` 内只增不减，刷新页面时 `liveMessages()` 把它作为 `running` 消息与已落盘历史一起返回。续跑模式下每轮 `drive()` 返回（本轮已落盘、`view()` 已回落到该轮 `History`）后立即清空 `tracker`，中途刷新只显示已落盘内容加当前轮的实时 parts，不会把上一轮内容重复显示为运行中。
-6. **单轮撞请求上限**：某轮因 `maxRequests` 结束时，若剩余预算还够，视为正常轮界进入下一轮。内核在请求上限时返回的结果形态（正常结束或具体错误码）须在 G1 实现时对照 `codaKernel` 核实后精确匹配，不在核实前猜测码名。
+6. **单轮撞请求上限**：已对照 `codaKernel` 内核核实单轮撞 `maxRequests` 形态——末次请求无工具调用时正常以 `Done(Completed)` 结束；仍有待执行工具调用或待处理插话时，内核写入 `TOOL_NOT_EXECUTED` 占位并发 `Event::Error { code: "REQUEST_LIMIT" }`。宿主在续跑循环中拦截 `REQUEST_LIMIT` 不按 `turnError` 处理，按剩余请求预算视为正常轮界续跑下一轮，或在剩余预算归零时以 `requestBudgetReached` 暂停。
 7. **轮间不设冷却**：上一轮结束后直接开下一轮，取消信号在下一轮 `Driver` 内即时生效。
 
 ### 4.2 预算与退出条件
@@ -548,4 +548,4 @@ Work / Science 离开守卫与模块关闭会先中止页面流，按 §4.5 写 
 | 4 | §10.2 拍板 | — | 五项改写为已拍板并落进正文 | §10.2、§4.2、§4.4、§6.4、§8 |
 | 5 | 分期：G1 在 `subagentFork` F1 之后，与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 串行 | **成立**。F1 设计已约定在 `CatalogInput` → `ApprovalOptions` 提供初始污点入口；该加固立项的 `PR-CB-14` / `PR-CB-16` / `PR-CB-17` 改 `approval/mod.rs` | 新增 §8.0 跨立项落地顺序与 G1 前置条件；§5.2 第 3 条改为复用 F1 入口 | `G-D9`、§5.2、§8.0、§8 G1 |
 
-已知限制：Bot 轮间插话返回 409；`memory` 与 `appOperation` 的只读动作在 G1 按非只读计；单轮撞请求上限时内核的结果形态仍待 G1 实现时核实（§4.1 第 6 条）。
+已知限制：Bot 轮间插话返回 409；`memory` 与 `appOperation` 的只读动作在 G1 按非只读计；单轮撞 `maxRequests` 形态已对照 `codaKernel` 内核核实（末次无工具调用正常 `Done(Completed)`；有工具调用或待处理插话则写入 `TOOL_NOT_EXECUTED` 占位并发 `Event::Error { code: "REQUEST_LIMIT" }`），宿主按剩余预算续下一轮或以 `requestBudgetReached` 暂停（详见 §4.1 第 6 条）。

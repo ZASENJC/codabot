@@ -115,6 +115,12 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - 调度在 `crates/codaRuntime/src/routes/bot/scheduler.rs`（`BotScheduler`），由外壳组合根 `apps/desktop/shell/src/native.rs` 在数据目录就绪后启动；桌面窗口关闭时停止。每 30 秒检查一次，串行执行。执行每个任务前在登记的串行队列里重新核对它仍存在、启用且到期，按此时的最新配置领取：先记下 `lastRunAt` 并排好 `nextRunAt`，进程中途退出不会重复触发同一次；会话正在回复，或领取后运行时因会话被占用（`EBUSY`）尚未开始时，恢复原执行记录并在 60 秒后重试；其他失败原因写入 `lastError`，不自动重发；领取后被主人修改过的任务不回写；会话已删除时清除登记。
 - 只在应用运行时执行。应用关闭期间错过的任务，下次启动时补执行一次，之后按正常节奏排期。
 
+## 持久化会话目标与自动续跑（G1，预览开关内）
+
+- 当前 G1 仅开放给桌面本机与同账号接力的 Coda Bot 单聊（`BotSeat::Default` / `BotSeat::Solo` 页面通道），入口藏于本机预览开关 `localStorage.codaSessionGoalPreview === "1"`（宿主不读取预览标志，未带 `goal` 的普通回合行为不变）。群聊、子代理、例行任务、外部连接器、本地配对设备、Android 本机与线上 Web 均不启用。
+- 建目标只经主人界面「设为目标」开关加确认弹窗，续跑只由 `goal.start` / `goal.resume` 显式触发（普通消息、重发或应用重启后磁盘残留状态均不自动续跑）；每段续跑默认上限 8 轮（可选 1–30 轮）与 128 次模型请求预算，并设连续 3 轮无非只读工具成功执行的空转熔断。
+- 续跑循环与预算由 Rust 宿主（`crates/codaRuntime/src/goal/`）驱动，模型只有 `updateGoal`（`complete` / `blocked`）用于报告终态，不进入对外 `/mcp`；目标运行中对目标控制面的写入一律返回 `409 GOAL_RUNNING`。完整状态机、C3 持久化、污点继承与分期规则见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)。
+
 ## bot 的工具
 
 | 工具 | 说明 |
@@ -135,6 +141,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 | `botWorkspace` | 查看（`get`）、设定绑定（`set`）或解除绑定（`reset`）自己的默认文件夹工作区；绑定后当前 Coda 会话后续默认都在该文件夹工作区内读写文件和运行命令，本轮立即热生效 |
 | `botGroupMembers` | 查看（`list`）已创建群聊的当前成员与可加入的单个 Coda，或向已创建的群聊新增成员（`add`，总数最多 12 位；在群聊内新增后当轮热更新成员列表即可立即交接） |
 | `todoPlan` | 在主人直接对话的顶层 Coda 会话或群聊主持会话中，针对超长或复杂任务建立并实时更新 TODO 规划步骤列表（`pending` / `inProgress` / `completed` / `cancelled`，最多 20 项）；同轮多次调用原位合并刷新同一张 `botTodoCard.vue` 卡片，不重复刷屏 |
+| `updateGoal` | 仅在会话目标自动续跑回合内由宿主注入，供模型报告目标终态（`complete` / `blocked`，不进对外 `/mcp`，详见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)） |
 | `pluginBuilder` | 当主人表达创建专属插件或将多步操作流程化的意图时，按 Coda 插件规范在工作区 `plugins/<name>/` 生成源码、校验清单与 7 章节文档、编译打包 `.tool.js` 工具插件或 `.skill.zip` 技能包，并支持经授权安装启用到本机 Coda（配对受限连接不开放，非本机请求拒绝安装全局插件） |
 | `memory` | 全局记忆（开启时） |
 | `bash` | 在当前 Coda 的默认工作区（已绑定的文件夹工作区，或 `~/.coda/cd-<uuid>` 专属文件夹）运行 bash 命令（宿主 `crates/codaRuntime/src/shell/`，Windows 需 Git Bash），不暴露 `PI_*` 会话环境变量。省略 `timeout` 时，连续 120 秒无输出会停止。显式指定时按整条命令的耗时执行。两种方式的总时限均为 600 秒。 |
@@ -198,7 +205,8 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话 |
+| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话；G1 预览开关内单聊可带 `goal`（`start` / `resume`）进入有限自动续跑并随流下发 `goalEvent` 帧 |
+| `GET` / `POST /api/agent/goal` | 读取当前分支持久化会话目标快照（`GET`，叠加运行中与中断投影）或终止非运行中的目标（`POST`，`action: "cancel"`，运行中写入返回 `409 GOAL_RUNNING`，列入 `pairedLocalOnly`）；完整契约见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md) |
 | `GET /api/bot/state` | Coda 工作区 |
 | `POST /api/bot/workbenchResult` | 页面回传本轮 `workbenchCall` 的结果（`callId`，`result` 或 `error`） |
 | `GET /api/bot/list` | 返回 `{ bots, folders, dockOrder }`：bot 与群聊（名称、最近消息、是否正在回复、启动推荐、群聊成员、例行任务、`isDefault`、`avatar`、`workspace`）、分组（只含仍存在的成员）与卡牌栏排列顺序；默认 Coda 不存在时先创建 |
