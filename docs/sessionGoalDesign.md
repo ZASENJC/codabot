@@ -110,11 +110,11 @@ flowchart TB
 | 层级 | 模块路径 | 职责与边界 | 阶段 |
 | --- | --- | --- | --- |
 | **Rust 领域核心** | `crates/codaRuntime/src/goal/{mod.rs, state.rs, runner.rs}` | 快照与状态迁移、C3 行编解码与分支归约、续跑决策（预算、空转、停止原因）、续跑提示、`updateGoal` 描述与执行 | G1 |
-| **回合接线** | `crates/codaRuntime/src/desktop/{execution.rs, execution/output.rs, catalog.rs}`、`turn/input.rs` | `goal` 字段解析、`Execution::run` 续跑循环、非末轮 `done` 拦截与轮界清空 `tracker`、轮间登记、运行时上下文目标段、段内污点传递、`codaGoalRound` 写入 | G1 / G2 |
+| **回合接线** | `crates/codaRuntime/src/desktop/{goal.rs, execution.rs, execution/goal.rs, execution/output.rs, catalog.rs}`、`turn/{input.rs, mod.rs}`、`routes/lease.rs` | `goal` 与 Work `stop` 字段解析、统一资格门禁与预检（`desktop/goal.rs`）、续跑循环与租约零孤儿写入协同（`desktop/execution/goal.rs`）、非末轮 `done` 拦截与轮界清空 `tracker`、轮间登记、运行时上下文目标段、段内污点传递、`codaGoalRound` 写入 | G1 / G2 |
 | **历史投影与删除** | `crates/codaRuntime/src/history/work/{mod.rs, messages.rs, delete.rs}` | 当前分支目标归约（含全文件终态规则）、`detailWithActivity` 返回 `goal`、`codaGoalRound` 投影与删除关联 | G1 |
 | **工具登记与审查** | `crates/codaRuntime/src/tools.rs`、`plugins/installer.rs`、`packages/bot/{src/index.ts, policyAdapter.js}`、`apps/desktop/web/src/components/bot/botToolLabels.ts` | `updateGoal` 保留名、可见性、`reviewToolCall()` 风险登记、工具标签；空转判定用的只读白名单 `readOnlyTools`（`packages/bot` 导出，经 `botToolPolicy` 带回 `BotToolPolicy`） | G1 |
 | **HTTP 入口** | `crates/codaRuntime/src/management/{mod.rs, input.rs}`、`routes/guard.rs`、`packages/contracts/frontendApi.json` | 两条 `/api/agent/goal` 路由、`pairedLocalOnly` 登记、C4 路由清单 | G1 |
-| **前端** | `apps/desktop/web/src/components/agent/{conversation.vue, conversation/messageList.vue, replyStream.ts, types.ts}`、`components/bot/goalStatusBar.vue`；G2 起 `packages/harness/` | 「设为目标」开关与确认弹窗、目标条、续跑分隔条、预览开关 | G1 / G2 |
+| **前端** | `apps/desktop/web/src/components/agent/{conversation.vue, conversation/useSessionGoal.ts, conversation/messageInput.vue, conversation/messageList.vue, replyStream.ts, types.ts}`、`components/bot/{goalDisplay.ts, goalStatusBar.vue, goalStartDialog.vue, goalDetailDialog.vue}`；G2 起 `packages/harness/`、`packages/workbench/`、`lib/modeRoute.ts` | 「设为目标」开关与独立确认/详情弹窗、目标状态管理 composable、目标条、续跑分隔条、离开守卫停流与预览开关 | G1 / G2 |
 
 ---
 
@@ -481,7 +481,7 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 
 ### 阶段 G2：Work / Harness / Science 顶层会话
 
-- **范围**：`goal` 与显式 `stop: true` 字段以及 `updateGoal` 开放给 `Entry::Work { child: false }`（严格排除 `WorkChild`、群聊与 `Device::Paired`）；新增独立 `detached` / `leaseLost` 取消令牌与 `Turns::detachWorkspace` / `Turns::revokeWorkspace` 租约协同，`readOnlyTools` 补齐 `bashOutput` 与只读 `workspaceTools.*`（不含 `bash` / `bashStop`）；新建 Work/Harness 会话首轮续跑先发幂等 `session` 帧再发 `goalEvent`；前端 `components/agent/conversation.vue`、`components/agent/index.vue`、`messageInput.vue`、`goalStatusBar.vue`、`packages/harness`、`packages/workbench` 与 `modeRoute.ts` 接入目标条、显式停止/离页区分及切工程/离开守卫停流顺序。
+- **范围**：`goal` 与显式 `stop: true` 字段以及 `updateGoal` 开放给 `Entry::Work { child: false }`（严格排除 `WorkChild`、群聊与 `Device::Paired`）；统一门禁与预检抽离至 `desktop/goal.rs`，多轮续跑编排抽离至 `desktop/execution/goal.rs`；新增独立 `detached` / `leaseLost` 取消令牌与 `Turns::detachWorkspace` / `Turns::revokeWorkspace` 租约协同，`readOnlyTools` 补齐 `bashOutput` 与只读 `workspaceTools.*`（不含 `bash` / `bashStop`）；新建 Work/Harness 会话首轮续跑先发幂等 `session` 帧再发 `goalEvent`；前端将目标状态与弹窗解耦至 `components/agent/conversation/useSessionGoal.ts` 与 `components/bot/{goalDisplay.ts, goalStatusBar.vue, goalStartDialog.vue, goalDetailDialog.vue}`，并在 `conversation.vue`、`index.vue`、`messageInput.vue`、`packages/harness`、`packages/workbench` 与 `modeRoute.ts` 接入显式停止/离页区分及切工程/离开守卫停流顺序。
 - **验收要点**：切工程、他端抢占租约、切出页面均暂停且零孤儿写入；手动停止写 `userStopped`、离页写 `pageDetached`；`WorkChild` 拿不到 `updateGoal` 且控制面返回 403；配对设备 403；同账号接力只用账号模型。
 
 ### 阶段 G3：跨平台验收与收口
