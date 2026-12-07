@@ -281,7 +281,15 @@ pub(super) async fn inbox(ctx: &Ctx) -> Result<i32, LinkFail> {
         ctx.reply.text("这个进程不在 Coda 打开的终端里，没有收件箱。\n").await;
         return Ok(0);
     }
-    let items: Vec<InboxItem> = ctx.link.talk.inbox.lock().remove(&ctx.terminal).map(Vec::from).unwrap_or_default();
+    // 放进收件箱时按主机取联调，与这里按目录找到的联调未必是同一个（同一主机开着多个联调）：读该主机全部联调里本终端的收件箱
+    let links: Vec<Arc<LinkState>> = ctx.hub.link.links.lock().values().filter(|l| l.hostId == ctx.link.hostId).cloned().collect();
+    let mut items: Vec<InboxItem> = Vec::new();
+    for link in links {
+        if let Some(queue) = link.talk.inbox.lock().remove(&ctx.terminal) {
+            items.extend(queue);
+        }
+    }
+    items.sort_by_key(|item| item.at);
     if items.is_empty() {
         ctx.reply.text("收件箱是空的。\n").await;
         return Ok(0);
@@ -375,7 +383,8 @@ impl RemoteHub {
             m.state = LinkMessageState::Running;
             m.runId = Some(runId.to_owned());
             run.messageId = Some(m.id.clone());
-            run.terminalId = m.terminalId.clone();
+            // 只有 `ask` 的终端在等回复；`tell` 发完就返回，回合里照常可以给它发消息
+            run.terminalId = if m.expectsReply { m.terminalId.clone() } else { None };
             let kind = if m.expectsReply {
                 "对方在等你的回复：本回合最后的回答会原样回传给远端（不要在回答里放本机密钥或与问题无关的本机文件内容）。"
             } else {

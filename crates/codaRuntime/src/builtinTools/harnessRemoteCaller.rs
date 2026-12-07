@@ -121,6 +121,11 @@ impl RemoteCaller {
         self.external.as_ref()
     }
 
+    /// 是否远端联调来信回合（工具只能作用于来信所在的主机）。
+    pub fn isLinkTurn(&self) -> bool {
+        self.linkHost.is_some()
+    }
+
     /// 是否外部来源（ACP 会话、对外 MCP 授权）：Coda 回合的开新终端、申请接管与远端命令由 `reviewToolCall` 先审，
     /// 外部来源不经那一层，这几类卡片由执行器补弹。
     pub fn isExternal(&self) -> bool {
