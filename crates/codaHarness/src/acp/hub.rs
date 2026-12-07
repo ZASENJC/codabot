@@ -1189,6 +1189,7 @@ impl AcpHub {
         sessionId: &str,
         request: AcpPermissionReplyRequest,
     ) -> Result<(), AcpError> {
+        let cancelled = request.cancelled.unwrap_or(false) || request.optionId.is_none();
         let pending = {
             let mut guard = self.pendingPermissions.lock();
             let Some(item) = guard.get(&request.requestId) else {
@@ -1203,22 +1204,23 @@ impl AcpHub {
                     "授权请求不属于当前会话",
                 ));
             }
+            // 先校验选项再移除：无效答复不能吞掉请求，否则 agy 一直等不到回复，主人也无法重答。
+            if !cancelled
+                && !item
+                    .request
+                    .options
+                    .iter()
+                    .any(|opt| Some(opt.optionId.as_str()) == request.optionId.as_deref())
+            {
+                return Err(AcpError::bad("ACP_OPTION_INVALID", "无效的授权选项"));
+            }
             guard.remove(&request.requestId).expect("verified entry")
         };
 
-        let cancelled = request.cancelled.unwrap_or(false) || request.optionId.is_none();
         let outcome = if cancelled {
             json!({ "outcome": { "outcome": "cancelled" } })
         } else {
             let optionId = request.optionId.as_deref().unwrap_or("");
-            if !pending
-                .request
-                .options
-                .iter()
-                .any(|opt| opt.optionId == optionId)
-            {
-                return Err(AcpError::bad("ACP_OPTION_INVALID", "无效的授权选项"));
-            }
             json!({ "outcome": { "outcome": "selected", "optionId": optionId } })
         };
 
@@ -1241,6 +1243,11 @@ impl AcpHub {
         sessionId: &str,
         request: AcpElicitReplyRequest,
     ) -> Result<(), AcpError> {
+        // 先校验动作再移除挂起项，理由同 replyPermission。
+        let action = match request.action.as_str() {
+            "accept" | "decline" | "cancel" => request.action.clone(),
+            _ => return Err(AcpError::bad("ACP_ELICIT_ACTION_INVALID", "无效的答复动作")),
+        };
         let pending = {
             let mut guard = self.pendingElicitations.lock();
             let Some(item) = guard.get(&request.requestId) else {
@@ -1258,10 +1265,6 @@ impl AcpHub {
             guard.remove(&request.requestId).expect("verified entry")
         };
 
-        let action = match request.action.as_str() {
-            "accept" | "decline" | "cancel" => request.action.as_str(),
-            _ => return Err(AcpError::bad("ACP_ELICIT_ACTION_INVALID", "无效的答复动作")),
-        };
         let result = if action == "accept" {
             json!({
                 "action": "accept",
@@ -1279,7 +1282,7 @@ impl AcpHub {
         self.broadcast(AcpStreamEvent::ElicitResolved {
             sessionId: sessionId.to_owned(),
             requestId: request.requestId,
-            action: action.to_owned(),
+            action,
         });
         Ok(())
     }
