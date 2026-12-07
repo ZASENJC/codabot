@@ -282,6 +282,8 @@ impl Control {
         desktopHost: Arc<DesktopHost>,
         nativeBot: bool,
     ) -> Arc<Self> {
+        #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+        workbench::activateStagedBundles(&data, shell.as_ref());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let ffmpeg = ffmpeg::FfmpegManager::new(data.clone(), settings.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]

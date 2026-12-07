@@ -156,7 +156,8 @@ export type updateSnapshot = {
   canUpdate: boolean;
   manualUpdate?: boolean;
   downloadUrl?: string;
-  updateProgress?: { phase: "downloading" | "preparing"; received: number; total?: number };
+  // `modules`：安装包已就绪，正在预取新版本的模块包（工作台、Harness、Science），重启后不必再下载。
+  updateProgress?: { phase: "downloading" | "preparing" | "modules"; received: number; total?: number };
   // 可更新目标的说明（Markdown，已按界面语言取英文或中文段）；发布未附说明或读取失败时省略。
   releaseNotes?: string;
   installFailure?: {

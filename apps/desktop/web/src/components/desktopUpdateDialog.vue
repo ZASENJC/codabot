@@ -18,7 +18,7 @@
         v-if="!updateError && !snapshot?.installFailure && (action === 'download' || updateProgress || (snapshot?.updateReady && !updateInProgress))"
         class="updateProgress">
         <div v-if="updateInProgress" class="progressHeader">
-          <span>{{ updateProgress?.phase === "preparing" ? "正在解压并校验更新包" : "下载进度" }}</span>
+          <span>{{ progressLabel }}</span>
           <span v-if="updateProgress && (updateProgress.received > 0 || updateProgress.total)">
             {{ formatBytes(updateProgress.received) }}<template v-if="updateProgress.total"> / {{ formatBytes(updateProgress.total) }}</template>
           </span>
@@ -118,6 +118,10 @@ const checking = computed(() => desktopUpdateChecking.value);
 const working = computed(() => !!action.value);
 const updateInProgress = computed(() => working.value || !!snapshot.value?.updating);
 const updateProgress = computed(() => snapshot.value?.updateProgress);
+const progressLabel = computed(() => {
+  const phase = updateProgress.value?.phase;
+  return phase === "preparing" ? "正在解压并校验更新包" : phase === "modules" ? "正在下载模块更新" : "下载进度";
+});
 // 前台点击下载或后台静默下载进行中（后者只有快照里的下载进度）。
 const downloading = computed(() => action.value === "download" || (!!snapshot.value?.updating && !!updateProgress.value));
 const readyToRestart = computed(() => !working.value && !updateError.value && !snapshot.value?.installFailure

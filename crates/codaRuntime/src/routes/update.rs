@@ -79,6 +79,10 @@ struct ProgressSnapshot {
     total: Option<u64>,
 }
 
+/// 下载更新时预取模块包的总时限：超时就放弃预取，不拖住更新本身。
+#[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+const modulePrefetchTimeout: Duration = Duration::from_secs(180);
+
 const cancelledHandoffMessage: &str = "更新交接取消，未退出外壳";
 const legacyCancelledHandoffMessage: &str = "更新交接取消，未退出外殼";
 
@@ -936,6 +940,7 @@ async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> 
 
         match step {
             Ok(verified) => {
+                prefetchModules(control, &currentRelease.version).await;
                 {
                     let mut st = control.update.state.lock();
                     st.target = Some(verified);
@@ -977,6 +982,29 @@ async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> 
         st.updateProgress = None;
     }
     Err(aggregateFailures(&failures))
+}
+
+/// 安装包就绪后顺带预取新版本的模块包，重启后不必再下载；尽力而为，失败或超时时新版本启动后照旧下载。
+async fn prefetchModules(control: &Control, version: &str) {
+    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+    {
+        let manager = control.update.clone();
+        let onModules = move |received: u64, total: Option<u64>| {
+            manager.state.lock().updateProgress = Some(ProgressSnapshot {
+                phase: "modules",
+                received,
+                total,
+            });
+        };
+        onModules(0, None);
+        let _ = tokio::time::timeout(
+            modulePrefetchTimeout,
+            super::workbench::prefetchForUpdate(control, version, &onModules),
+        )
+        .await;
+    }
+    #[cfg(not(any(feature = "work", feature = "harness", feature = "science")))]
+    let _ = (control, version);
 }
 
 async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {

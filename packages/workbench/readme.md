@@ -58,10 +58,11 @@
 ## 签名包、下载与删除
 
 - **发布**：`apps/desktop/shell/scripts/publishRelease.ts` 调用 `packWorkbench.ts`（底层复用 `packModule.ts`）构建本包，用桌面更新的同一把 Ed25519 私钥签名，生成 `workbench-<版本>.js`、`.css` 与 `.sig.json`。签名 payload 是 `workbenchReleasePayload`（`kind: "workbench"`、版本、宿主接口版本、两个文件的 SHA-256 与大小），带 `kind` 字段，不能与平台更新或其他模块包签名互相冒用。三个文件先于平台清单上传到主源 `dl.codabot.app/desktop`；同一版本线上已有签名时不再重传。GitHub 备源不含模块包。
-- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签复用 `crates/codaWork/src/lib.rs` 的 `workbenchSpec` 与 `crates/codaCore/src/update.rs` 的 `ModuleSpec::verify` / `verifyModule`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
-- **自动下载**：已安装但版本不一致时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 模块」手动下载。
-- **清理旧版本**：安装新版本或删除模块时只删名字为 `<版本>-<uuid>` 的安装目录，同级的其他数据一律不碰（三个模块共用这套实现，`harness/` 下还有远程侧栏的同步绑定 `syncBindings/`、同步记录 `syncRecords/`、拖出暂存与主机列表等）。
-- **删除**：先按离开守卫离开 Work，再删除安装目录并留下 `removed` 标记，之后不再自动下载；工程、会话与设置保留。工作台未下载或已删除时界面只剩 Coda（若已装 Harness 则仍保留 Harness），Coda 与对外 MCP 的工作台、文档工具也停用（服务端 `isWorkbenchInstalled()`、前端 `workbenchInstalled`）。
+- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签复用 `crates/codaWork/src/lib.rs` 的 `workbenchSpec` 与 `crates/codaCore/src/update.rs` 的 `ModuleSpec::verify` / `verifyModule`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。签名里的哈希与本机已装（或已预取）的文件相同时直接复制本机那份、不再下载，版本升级而模块内容没变时只取几 KB 的签名。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。三个模块（工作台、Harness、Science）共用这套实现，目录分别是 `<数据目录>/workbench/`、`harness/` 与 `science/`。
+- **随应用更新预取**：签名绑定 Coda 版本号，所以每次应用升级，已安装的模块都要换成新版本的包。应用内更新下载并校验完安装包后，会顺带预取新版本的模块包（进度阶段 `modules`，界面显示「正在下载模块更新」），只处理已安装、未删除、当前没在下载或删除的模块：按上一条沿用本机相同的文件，其余下载，写入 `<版本>-<uuid>/` 新目录但不切换 `current.json`。预取时旧版本不认识新版本的宿主接口版本，所以只核对签名、类型、目标版本与文件（`ModuleSpec::verifyStaged`）。新版本进程启动时（`Control::new`，以及首次读取状态时）找到本版本的预取目录，按完整规则（含宿主接口版本）复核通过才切换 `current.json` 并清理旧版本，重启后不再联网下载。预取尽力而为，总时长上限 3 分钟，失败、超时或复核不过都退回下一条的自动下载。
+- **自动下载**：已安装但版本不一致、也没有可用的预取包时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 模块」手动下载。
+- **清理旧版本**：只删名字为 `<版本>-<uuid>` 的安装目录，同级的其他数据一律不碰（`harness/` 下还有远程侧栏的同步绑定 `syncBindings/`、同步记录 `syncRecords/`、拖出暂存与主机列表等）。安装新版本后保留比它新的预取目录；下一次预取时清掉其他预取目录（保留当前安装）。
+- **删除**：先按离开守卫离开 Work，再删除全部安装目录（含预取目录，同样只认 `<版本>-<uuid>`）并留下 `removed` 标记，之后不再自动下载或预取；工程、会话与设置保留。工作台未下载或已删除时界面只剩 Coda（若已装 Harness 则仍保留 Harness），Coda 与对外 MCP 的工作台、文档工具也停用（服务端 `isWorkbenchInstalled()`、前端 `workbenchInstalled`）。
 
 ## 开关与现状
 

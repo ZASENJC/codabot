@@ -1,7 +1,7 @@
-//! 通用前端模块包（`workbench` 与 `harness`）状态查询、签名包下载安装、删除与静态文件分发。
+//! 通用前端模块包（`workbench`、`harness` 与 `science`）状态查询、签名包下载安装、随应用更新预取、删除与静态文件分发。
 //!
-//! 单一事实源：磁盘 `<data>/<kind>/{current.json, removed, <ver>-<uuid>/}` 是唯一状态来源。
-//! `<data>/<kind>/` 里还有别的数据（如 `harness/` 下的远程同步绑定），只能按 `bundleDirVersion` 认安装目录。
+//! 单一事实源：磁盘 `<data>/<kind>/{current.json, removed, <ver>-<uuid>/}` 是唯一状态来源（预取的下一版本同为 `<ver>-<uuid>/`，
+//! 未被 `current.json` 指向）。`<data>/<kind>/` 里还有别的数据（如 `harness/` 下的远程同步绑定），只能按 `bundleDirVersion` 认目录。
 //! 桌面端仅由本模块写盘（经 `WriteQueue` 与原子写），`DesktopHost::workbench()` 均以磁盘 `current.json` 为准，避免双端缓存漂移。
 //! 验签严格复用 `coda_core::update::ModuleSpec`（`verifyModule`）与构建期官方公钥，不另建信任根。
 use super::{
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::turn::TurnError;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
-use coda_core::update::ModuleSpec;
+use coda_core::update::{ModuleSpec, VerifiedModule};
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -41,6 +41,15 @@ pub(super) enum BundleKind {
     #[cfg(feature = "science")]
     Science,
 }
+
+const allKinds: &[BundleKind] = &[
+    #[cfg(feature = "work")]
+    BundleKind::Workbench,
+    #[cfg(feature = "harness")]
+    BundleKind::Harness,
+    #[cfg(feature = "science")]
+    BundleKind::Science,
+];
 
 impl BundleKind {
     fn spec(self) -> ModuleSpec<'static> {
@@ -231,7 +240,7 @@ impl Default for ModuleBundleManager {
     }
 }
 
-fn managerFor(control: &Arc<Control>, kind: BundleKind) -> &Arc<ModuleBundleManager> {
+fn managerFor(control: &Control, kind: BundleKind) -> &Arc<ModuleBundleManager> {
     match kind {
         #[cfg(feature = "work")]
         BundleKind::Workbench => &control.workbench,
@@ -345,6 +354,16 @@ fn verifyDirectory(
     dirName: &str,
     appVersion: &str,
 ) -> Option<VerifiedInstalled> {
+    checkDirectory(data, kind, dirName, |sig| kind.spec().verify(sig, appVersion).ok())
+}
+
+/// 读出版本目录的签名交给 `verify`，再核对两个文件的哈希。
+fn checkDirectory(
+    data: &Path,
+    kind: BundleKind,
+    dirName: &str,
+    verify: impl FnOnce(&[u8]) -> Option<VerifiedModule>,
+) -> Option<VerifiedInstalled> {
     let spec = kind.spec();
     let directory = rootDir(data, kind).join(dirName);
     let sigPath = directory.join(kind.sigName());
@@ -354,7 +373,7 @@ fn verifyDirectory(
         let _g = fsPath::readLock(&sigPath).ok()?;
         fs::read(&sigPath).ok()?
     };
-    let verified = spec.verify(&sigBytes, appVersion).ok()?;
+    let verified = verify(&sigBytes)?;
     let jsBytes = {
         let _g = fsPath::readLock(&jsPath).ok()?;
         fs::read(&jsPath).ok()?
@@ -457,6 +476,7 @@ async fn fetchBundleFile(
     url: Url,
     expectedSize: u64,
     label: &str,
+    onBytes: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<Vec<u8>, String> {
     let client = httpClient(false).map_err(|_| "初始化下载客户端失败".to_owned())?;
     let response = client
@@ -476,6 +496,7 @@ async fn fetchBundleFile(
             return Err(format!("{label}文件大小与签名不一致"));
         }
         out.extend_from_slice(&bytes);
+        onBytes(bytes.len() as u64);
     }
     if out.len() as u64 != expectedSize {
         return Err(format!("{label}文件大小与签名不一致"));
@@ -483,7 +504,7 @@ async fn fetchBundleFile(
     Ok(out)
 }
 
-/// 模块安装目录名 `<版本>-<uuid>`（由 `installFrom` 生成）的版本部分；其他名字返回 `None`。
+/// 模块安装目录名 `<版本>-<uuid>`（由 [`writeBundleDir`] 生成）的版本部分；其他名字返回 `None`。
 /// `<数据目录>/<kind>/` 里还放着别的数据（如 `harness/` 下的同步绑定、同步记录与主机列表），清理只认这种目录名。
 fn bundleDirVersion(name: &str) -> Option<&str> {
     let (version, uuid) = name.split_at_checked(name.len().checked_sub(37)?)?;
@@ -504,11 +525,16 @@ fn bundleDirs(data: &Path, kind: BundleKind) -> Vec<String> {
         .collect()
 }
 
-/// 删除 `keep` 以外的模块安装目录；只删 [`bundleDirVersion`] 认得的目录，同级的其他数据一律不碰。
-fn removeOtherVersions(data: &Path, kind: BundleKind, keep: Option<&str>) {
+/// 删除 `keep` 以外的模块安装目录；`keepNewerThan` 给出时，版本比它新的目录（应用更新前预取的下一版本）也保留。
+/// 只删 [`bundleDirVersion`] 认得的目录，同级的其他数据一律不碰。
+fn removeOtherVersions(data: &Path, kind: BundleKind, keep: &[&str], keepNewerThan: Option<&str>) {
     let root = rootDir(data, kind);
     for name in bundleDirs(data, kind) {
-        if keep == Some(name.as_str()) {
+        let newer = keepNewerThan.is_some_and(|current| {
+            bundleDirVersion(&name).and_then(|v| coda_core::update::compareVersions(v, current))
+                == Some(std::cmp::Ordering::Greater)
+        });
+        if keep.contains(&name.as_str()) || newer {
             continue;
         }
         let path = root.join(&name);
@@ -518,6 +544,168 @@ fn removeOtherVersions(data: &Path, kind: BundleKind, keep: Option<&str>) {
     }
 }
 
+/// 已验签的 `<kind>-<version>.sig.json` 与下载两个文件所需的地址前缀。
+struct FetchedSignature {
+    base: Url,
+    stem: String,
+    bytes: Vec<u8>,
+    verified: Arc<VerifiedModule>,
+}
+
+/// 拉取并验签签名声明；`staged` 时按预取规则验签（不核对宿主接口版本，见 `ModuleSpec::verifyStaged`）。
+async fn fetchVerifiedSignature(
+    kind: BundleKind,
+    version: &str,
+    baseUrl: &str,
+    staged: bool,
+) -> Result<FetchedSignature, String> {
+    let label = kind.label();
+    let spec = kind.spec();
+    let base = Url::parse(&format!("{}/", baseUrl.trim_end_matches('/')))
+        .map_err(|_| "更新源地址无效".to_owned())?;
+    let stem = format!("{}-{version}", spec.kind);
+    let sigUrl = base
+        .join(&format!("{stem}.sig.json"))
+        .map_err(|_| format!("{label}签名地址无效"))?;
+    let bytes = fetchSignature(sigUrl).await?;
+    let verified = if staged { spec.verifyStaged(&bytes, version) } else { spec.verify(&bytes, version) }
+        .map_err(|e| format!("{label}签名校验失败：{e}"))?;
+    Ok(FetchedSignature { base, stem, bytes, verified: Arc::new(verified) })
+}
+
+/// 本机已有的模块文件里与签名内容相同的那份（当前安装优先）。
+fn localCopy(
+    data: &Path,
+    kind: BundleKind,
+    fileName: &str,
+    size: u64,
+    matches: impl Fn(&[u8]) -> bool,
+) -> Option<Vec<u8>> {
+    let root = rootDir(data, kind);
+    let current = readPointerDir(data, kind);
+    let mut dirs = bundleDirs(data, kind);
+    dirs.sort_by_key(|name| Some(name) != current.as_ref());
+    dirs.into_iter().find_map(|dir| {
+        let path = root.join(dir).join(fileName);
+        if fs::metadata(&path).ok()?.len() != size {
+            return None;
+        }
+        let _g = fsPath::readLock(&path).ok()?;
+        let bytes = fs::read(&path).ok()?;
+        matches(&bytes).then_some(bytes)
+    })
+}
+
+/// 两个文件里本机能沿用的部分；为 `None` 的要下载。
+struct LocalFiles {
+    js: Option<Vec<u8>>,
+    css: Option<Vec<u8>>,
+}
+
+impl LocalFiles {
+    fn missingBytes(&self, verified: &VerifiedModule) -> u64 {
+        self.js.as_ref().map_or(verified.jsSize(), |_| 0)
+            + self.css.as_ref().map_or(verified.cssSize(), |_| 0)
+    }
+}
+
+/// 版本升级时模块内容常常没变：签名里的哈希与本机已有文件相同的直接沿用，不重新下载。
+async fn localFiles(data: &Path, kind: BundleKind, verified: &Arc<VerifiedModule>) -> LocalFiles {
+    let data = data.to_path_buf();
+    let verified = verified.clone();
+    tokio::task::spawn_blocking(move || {
+        let spec = kind.spec();
+        LocalFiles {
+            js: localCopy(&data, kind, spec.jsName, verified.jsSize(), |b| verified.verifyJs(b).is_ok()),
+            css: localCopy(&data, kind, spec.cssName, verified.cssSize(), |b| verified.verifyCss(b).is_ok()),
+        }
+    })
+    .await
+    .unwrap_or(LocalFiles { js: None, css: None })
+}
+
+/// 下载本机没有的文件（不跟随重定向，按签名限定大小），再整体核对两个文件的哈希。
+async fn completeFiles(
+    kind: BundleKind,
+    signature: &FetchedSignature,
+    local: LocalFiles,
+    onBytes: &(dyn Fn(u64) + Send + Sync),
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let label = kind.label();
+    let verified = &signature.verified;
+    let js = match local.js {
+        Some(bytes) => bytes,
+        None => {
+            let url = signature
+                .base
+                .join(&format!("{}.js", signature.stem))
+                .map_err(|_| format!("{label}脚本地址无效"))?;
+            fetchBundleFile(url, verified.jsSize(), label, onBytes).await?
+        }
+    };
+    let css = match local.css {
+        Some(bytes) => bytes,
+        None => {
+            let url = signature
+                .base
+                .join(&format!("{}.css", signature.stem))
+                .map_err(|_| format!("{label}样式地址无效"))?;
+            fetchBundleFile(url, verified.cssSize(), label, onBytes).await?
+        }
+    };
+    verified
+        .verifyFiles(&js[..], &css[..])
+        .map_err(|_| format!("{label}文件校验失败"))?;
+    Ok((js, css))
+}
+
+/// 新建版本目录 `<version>-<uuid>` 并写入三个文件，失败时删掉半成品；返回目录名。
+fn writeBundleDir(
+    data: &Path,
+    kind: BundleKind,
+    version: &str,
+    js: &[u8],
+    css: &[u8],
+    sig: &[u8],
+) -> Result<String, String> {
+    let label = kind.label();
+    let spec = kind.spec();
+    let root = rootDir(data, kind);
+    fs::create_dir_all(&root).map_err(|e| format!("创建{label}目录失败：{e}"))?;
+    let dirName = format!("{version}-{}", Uuid::new_v4());
+    let dir = root.join(&dirName);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建{label}版本目录失败：{e}"))?;
+    let written = [(spec.jsName, js), (spec.cssName, css), (kind.sigName(), sig)]
+        .into_iter()
+        .try_for_each(|(name, bytes)| {
+            let path = dir.join(name);
+            let _g = fsPath::writeLock(&[&path]).map_err(|e| e.error.message)?;
+            fsPath::writeAtomicMode(&path, bytes, true, 0o644).map_err(|e| e.error.message)
+        });
+    match written {
+        Ok(()) => Ok(dirName),
+        Err(err) => {
+            let _ = fs::remove_dir_all(&dir);
+            Err(err)
+        }
+    }
+}
+
+/// 把 `current.json` 指向 `dirName`，并清除删除标记。
+fn publishPointer(data: &Path, kind: BundleKind, dirName: &str) -> Result<(), String> {
+    let pointer = pointerPath(data, kind);
+    let bytes = serde_json::to_vec(&json!({ "directory": dirName })).map_err(|e| e.to_string())?;
+    {
+        let _g = fsPath::writeLock(&[&pointer]).map_err(|e| e.error.message)?;
+        fsPath::writeAtomicMode(&pointer, &bytes, false, 0o644).map_err(|e| e.error.message)?;
+    }
+    let removed = removedPath(data, kind);
+    if let Ok(_g) = fsPath::writeLock(&[&removed]) {
+        let _ = fs::remove_file(&removed);
+    }
+    Ok(())
+}
+
 async fn installFrom(
     data: PathBuf,
     kind: BundleKind,
@@ -525,79 +713,144 @@ async fn installFrom(
     baseUrl: &str,
 ) -> Result<(), String> {
     let label = kind.label();
-    let spec = kind.spec();
-    let base = Url::parse(&format!("{}/", baseUrl.trim_end_matches('/')))
-        .map_err(|_| "更新源地址无效".to_owned())?;
-    let stem = format!("{}-{appVersion}", spec.kind);
-    let sigUrl = base
-        .join(&format!("{stem}.sig.json"))
-        .map_err(|_| format!("{label}签名地址无效"))?;
-    let sigBytes = fetchSignature(sigUrl).await?;
-    let verified = spec
-        .verify(&sigBytes, appVersion)
-        .map_err(|e| format!("{label}签名校验失败：{e}"))?;
-
-    let jsUrl = base
-        .join(&format!("{stem}.js"))
-        .map_err(|_| format!("{label}脚本地址无效"))?;
-    let cssUrl = base
-        .join(&format!("{stem}.css"))
-        .map_err(|_| format!("{label}样式地址无效"))?;
-    let jsBytes = fetchBundleFile(jsUrl, verified.jsSize(), label).await?;
-    let cssBytes = fetchBundleFile(cssUrl, verified.cssSize(), label).await?;
-    verified
-        .verifyFiles(&jsBytes[..], &cssBytes[..])
-        .map_err(|_| format!("{label}文件校验失败"))?;
-
+    let signature = fetchVerifiedSignature(kind, appVersion, baseUrl, false).await?;
+    let local = localFiles(&data, kind, &signature.verified).await;
+    let (js, css) = completeFiles(kind, &signature, local, &|_| {}).await?;
     let version = appVersion.to_owned();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let root = rootDir(&data, kind);
-        fs::create_dir_all(&root).map_err(|e| format!("创建{label}目录失败：{e}"))?;
-        let dirName = format!("{version}-{}", Uuid::new_v4());
-        let dir = root.join(&dirName);
-        fs::create_dir_all(&dir).map_err(|e| format!("创建{label}版本目录失败：{e}"))?;
-        let publish = (|| -> Result<(), String> {
-            let jsPath = dir.join(spec.jsName);
-            let cssPath = dir.join(spec.cssName);
-            let sigPath = dir.join(kind.sigName());
-            let pointer = pointerPath(&data, kind);
-            {
-                let _g = fsPath::writeLock(&[&jsPath]).map_err(|e| e.error.message)?;
-                fsPath::writeAtomicMode(&jsPath, &jsBytes, true, 0o644)
-                    .map_err(|e| e.error.message)?;
-            }
-            {
-                let _g = fsPath::writeLock(&[&cssPath]).map_err(|e| e.error.message)?;
-                fsPath::writeAtomicMode(&cssPath, &cssBytes, true, 0o644)
-                    .map_err(|e| e.error.message)?;
-            }
-            {
-                let _g = fsPath::writeLock(&[&sigPath]).map_err(|e| e.error.message)?;
-                fsPath::writeAtomicMode(&sigPath, &sigBytes, true, 0o644)
-                    .map_err(|e| e.error.message)?;
-            }
-            let pointerBytes = serde_json::to_vec(&json!({ "directory": dirName }))
-                .map_err(|e| e.to_string())?;
-            {
-                let _g = fsPath::writeLock(&[&pointer]).map_err(|e| e.error.message)?;
-                fsPath::writeAtomicMode(&pointer, &pointerBytes, false, 0o644)
-                    .map_err(|e| e.error.message)?;
-            }
-            Ok(())
-        })();
-        if let Err(err) = publish {
-            let _ = fs::remove_dir_all(&dir);
+        let dirName = writeBundleDir(&data, kind, &version, &js, &css, &signature.bytes)?;
+        if let Err(err) = publishPointer(&data, kind, &dirName) {
+            let _ = fs::remove_dir_all(rootDir(&data, kind).join(&dirName));
             return Err(err);
         }
-        let removed = removedPath(&data, kind);
-        if let Ok(_g) = fsPath::writeLock(&[&removed]) {
-            let _ = fs::remove_file(&removed);
-        }
-        removeOtherVersions(&data, kind, Some(&dirName));
+        removeOtherVersions(&data, kind, &[&dirName], Some(&version));
         Ok(())
     })
     .await
     .map_err(|_| format!("写入{label}失败"))?
+}
+
+/// 已预取好的 `version` 版本目录（按预取规则验签并核对文件）。
+fn stagedDir(data: &Path, kind: BundleKind, version: &str) -> Option<String> {
+    bundleDirs(data, kind)
+        .into_iter()
+        .filter(|name| bundleDirVersion(name) == Some(version))
+        .find(|name| checkDirectory(data, kind, name, |sig| kind.spec().verifyStaged(sig, version).ok()).is_some())
+}
+
+/// 应用内更新下载完安装包后，顺带预取新版本 `targetVersion` 的模块包（只处理已安装且未删除、当前没在下载或删除的模块）：
+/// 本机已有相同内容的文件直接沿用，其余下载；只写新的版本目录、不切换 `current.json`，由新版本启动时 [`activateStaged`] 完整复核后启用。
+/// 尽力而为：任何一步失败都只跳过该模块，新版本启动后照旧下载。`onProgress(已下载, 需下载总量)`。
+pub(super) async fn prefetchForUpdate(
+    control: &Control,
+    targetVersion: &str,
+    onProgress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) {
+    let urls = workbenchSourceUrls(&control.data, &control.shell.updateInfo());
+    let kinds: Vec<BundleKind> = allKinds
+        .iter()
+        .copied()
+        .filter(|&kind| kind.source(&*control.shell) == WorkbenchSource::Installed)
+        .filter(|&kind| {
+            let st = managerFor(control, kind).state.lock();
+            !st.downloading && !st.removing
+        })
+        .collect();
+    prefetchBundles(&control.data, &kinds, targetVersion, &urls, onProgress).await;
+}
+
+/// [`prefetchForUpdate`] 的实际步骤：先为每个待预取的模块取签名、找本机可沿用的文件，算出总共要下载多少，再逐个补齐并写入版本目录。
+async fn prefetchBundles(
+    data: &Path,
+    kinds: &[BundleKind],
+    targetVersion: &str,
+    urls: &[String],
+    onProgress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) {
+    let mut plans = Vec::new();
+    for &kind in kinds {
+        let (owned, target) = (data.to_path_buf(), targetVersion.to_owned());
+        let pending = tokio::task::spawn_blocking(move || {
+            readPointerDir(&owned, kind).is_some()
+                && !removedPath(&owned, kind).exists()
+                && stagedDir(&owned, kind, &target).is_none()
+        })
+        .await
+        .unwrap_or(false);
+        if !pending {
+            continue;
+        }
+        let mut fetched = None;
+        for url in urls {
+            if let Ok(signature) = fetchVerifiedSignature(kind, targetVersion, url, true).await {
+                fetched = Some(signature);
+                break;
+            }
+        }
+        let Some(signature) = fetched else {
+            continue;
+        };
+        let local = localFiles(&data, kind, &signature.verified).await;
+        plans.push((kind, signature, local));
+    }
+
+    let total: u64 = plans.iter().map(|(_, signature, local)| local.missingBytes(&signature.verified)).sum();
+    let received = std::sync::atomic::AtomicU64::new(0);
+    let onBytes = |count: u64| {
+        let now = received.fetch_add(count, std::sync::atomic::Ordering::Relaxed) + count;
+        onProgress(now, Some(total));
+    };
+    onProgress(0, (total > 0).then_some(total));
+    for (kind, signature, local) in plans {
+        let Ok((js, css)) = completeFiles(kind, &signature, local, &onBytes).await else {
+            continue;
+        };
+        let data = data.to_path_buf();
+        let target = targetVersion.to_owned();
+        let _ = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let dirName = writeBundleDir(&data, kind, &target, &js, &css, &signature.bytes)?;
+            let current = readPointerDir(&data, kind);
+            let keep: Vec<&str> = [Some(dirName.as_str()), current.as_deref()].into_iter().flatten().collect();
+            removeOtherVersions(&data, kind, &keep, None);
+            Ok(())
+        })
+        .await;
+    }
+}
+
+/// 启用应用更新前预取好的模块包：当前安装已是本版本的目录、模块已删除或没有可用的预取目录时不动；
+/// 否则取按本版本完整验签（含宿主接口版本）并核对文件通过的预取目录，切换 `current.json` 并清理旧版本。返回是否启用了预取包。
+fn activateStaged(data: &Path, kind: BundleKind, appVersion: &str) -> bool {
+    if removedPath(data, kind).exists()
+        || readPointerDir(data, kind).as_deref().and_then(bundleDirVersion) == Some(appVersion)
+    {
+        return false;
+    }
+    let Some(dirName) = bundleDirs(data, kind)
+        .into_iter()
+        .filter(|name| bundleDirVersion(name) == Some(appVersion))
+        .find(|name| verifyDirectory(data, kind, name, appVersion).is_some())
+    else {
+        return false;
+    };
+    if publishPointer(data, kind, &dirName).is_err() {
+        return false;
+    }
+    removeOtherVersions(data, kind, &[&dirName], Some(appVersion));
+    true
+}
+
+/// 进程启动时为各个按需下载的模块启用预取包（见 [`activateStaged`]），让应用更新后第一次打开就不必再下载模块。
+pub(super) fn activateStagedBundles(data: &Path, shell: &dyn Shell) {
+    let version = shell.updateInfo().version;
+    if version.is_empty() {
+        return;
+    }
+    for &kind in allKinds {
+        if kind.source(shell) == WorkbenchSource::Installed {
+            activateStaged(data, kind, &version);
+        }
+    }
 }
 
 fn startDownload(control: &Arc<Control>, kind: BundleKind) -> Result<(), Fail> {
@@ -688,7 +941,9 @@ async fn maintain(control: &Arc<Control>, kind: BundleKind) {
             let version = local.version.clone();
             let manager = manager.clone();
             let shouldStart = tokio::task::spawn_blocking(move || {
-                if readInstalled(&manager, &data, kind, &version).is_some() {
+                if readInstalled(&manager, &data, kind, &version).is_some()
+                    || activateStaged(&data, kind, &version)
+                {
                     return false;
                 }
                 let hasAnyPointer = readPointerDir(&data, kind).is_some();
@@ -799,7 +1054,7 @@ async fn handleRemove(control: &Arc<Control>, kind: BundleKind) -> Result<Value,
                 Err(err) => return Err(fsPath::ioFail(err)),
             }
         }
-        removeOtherVersions(&data, kind, None);
+        removeOtherVersions(&data, kind, &[], None);
         Ok(())
     })
     .await
@@ -878,6 +1133,9 @@ pub(super) async fn handle(
 #[cfg(all(test, feature = "harness"))]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const harness: BundleKind = BundleKind::Harness;
 
@@ -923,18 +1181,160 @@ mod tests {
     fn cleanupNeverTouchesHarnessUserData() {
         let dir = harnessData();
         let root = dir.path().join("harness");
-        let [old, current] = ["0.1.6", "0.1.7"].map(|v| format!("{v}-{}", Uuid::new_v4()));
-        for name in [&old, &current] {
+        let [old, current, next] = ["0.1.6", "0.1.7", "0.1.8"].map(|v| format!("{v}-{}", Uuid::new_v4()));
+        for name in [&old, &current, &next] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        removeOtherVersions(dir.path(), harness, Some(&current));
+        removeOtherVersions(dir.path(), harness, &[&current], Some("0.1.7"));
         assert!(!root.join(&old).exists());
         assert!(root.join(&current).exists());
+        assert!(root.join(&next).exists(), "预取的下一版本应保留");
         assertUserData(dir.path());
 
         // 删除模块：安装目录全删，用户数据照旧。
-        removeOtherVersions(dir.path(), harness, None);
+        removeOtherVersions(dir.path(), harness, &[], None);
         assert!(bundleDirs(dir.path(), harness).is_empty());
         assertUserData(dir.path());
+    }
+
+    fn testKey() -> ring::signature::Ed25519KeyPair {
+        ring::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+    }
+
+    fn sign(version: &str, hostVersion: u32, js: &[u8], css: &[u8]) -> Vec<u8> {
+        let spec = harness.spec();
+        let sha = |bytes: &[u8]| {
+            ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let mut files = serde_json::Map::new();
+        files.insert(spec.jsName.into(), json!({ "size": js.len(), "sha256": sha(js) }));
+        files.insert(spec.cssName.into(), json!({ "size": css.len(), "sha256": sha(css) }));
+        let payload = json!({ "kind": spec.kind, "version": version, "hostVersion": hostVersion, "files": files }).to_string();
+        let signature = base64::engine::general_purpose::STANDARD.encode(testKey().sign(payload.as_bytes()));
+        json!({ "schemaVersion": 1, "payload": payload, "signature": signature }).to_string().into_bytes()
+    }
+
+    /// 只认 GET 的最小静态文件服务，记下每个路径被请求的次数。
+    struct Source {
+        base: String,
+        files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        hits: Arc<Mutex<HashMap<String, u32>>>,
+    }
+
+    impl Source {
+        async fn start() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+            let hits: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
+            let (servedFiles, servedHits) = (files.clone(), hits.clone());
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut request = Vec::new();
+                    let mut buffer = [0; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => request.extend_from_slice(&buffer[..n]),
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&request).lines().next().unwrap_or_default().to_owned();
+                    let path = line.split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+                    *servedHits.lock().entry(path.clone()).or_default() += 1;
+                    let body = servedFiles.lock().get(&path).cloned();
+                    let head = match &body {
+                        Some(bytes) => format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len()),
+                        None => "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+                    };
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    if let Some(bytes) = body {
+                        let _ = socket.write_all(&bytes).await;
+                    }
+                    let _ = socket.shutdown().await;
+                }
+            });
+            Self { base, files, hits }
+        }
+
+        fn publish(&self, version: &str, hostVersion: u32, js: &[u8], css: &[u8]) {
+            let mut files = self.files.lock();
+            files.insert(format!("harness-{version}.sig.json"), sign(version, hostVersion, js, css));
+            files.insert(format!("harness-{version}.js"), js.to_vec());
+            files.insert(format!("harness-{version}.css"), css.to_vec());
+        }
+
+        fn hits(&self, file: &str) -> u32 {
+            self.hits.lock().get(file).copied().unwrap_or(0)
+        }
+    }
+
+    fn currentVersion(data: &Path) -> Option<String> {
+        readPointerDir(data, harness).as_deref().and_then(bundleDirVersion).map(str::to_owned)
+    }
+
+    /// 签名校验只认编译期公钥，所以要用测试公钥重新编译：
+    /// `CODA_DESKTOP_UPDATE_PUBLIC_KEYS=6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw cargo test -p coda-runtime --lib routes::workbench::tests -- --ignored`
+    /// （公钥由 `testKey()` 的种子算出，不一致时断言会给出正确值）。
+    #[tokio::test]
+    #[ignore = "需用测试公钥编译，见注释"]
+    async fn prefetchReusesUnchangedFilesAndActivatesOnNextVersion() {
+        let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ring::signature::KeyPair::public_key(&testKey()).as_ref());
+        assert_eq!(option_env!("CODA_DESKTOP_UPDATE_PUBLIC_KEYS"), Some(expected.as_str()), "请用 CODA_DESKTOP_UPDATE_PUBLIC_KEYS={expected} 编译后运行");
+        let host = harness.spec().expectedHostVersion;
+        let dir = harnessData();
+        let data = dir.path();
+        let source = Source::start().await;
+        let urls = [source.base.clone()];
+        let (js, css, newCss) = (b"export default 1;".as_slice(), b".a{}".as_slice(), b".a{color:red}".as_slice());
+
+        // 首次安装：两个文件都要下载。
+        source.publish("0.1.7", host, js, css);
+        installFrom(data.to_path_buf(), harness, "0.1.7", &source.base).await.unwrap();
+        assert_eq!(currentVersion(data).as_deref(), Some("0.1.7"));
+        assert_eq!((source.hits("harness-0.1.7.js"), source.hits("harness-0.1.7.css")), (1, 1));
+
+        // 更新前预取 0.1.8：脚本没变直接沿用本机，只下载样式；当前安装不变。
+        source.publish("0.1.8", host, js, newCss);
+        let progress: Mutex<Vec<(u64, Option<u64>)>> = Mutex::default();
+        prefetchBundles(data, &[harness], "0.1.8", &urls, &|received, total| progress.lock().push((received, total))).await;
+        assert_eq!((source.hits("harness-0.1.8.js"), source.hits("harness-0.1.8.css")), (0, 1));
+        assert_eq!(progress.lock().last().copied(), Some((newCss.len() as u64, Some(newCss.len() as u64))));
+        assert_eq!(currentVersion(data).as_deref(), Some("0.1.7"));
+        assert!(stagedDir(data, harness, "0.1.8").is_some());
+        assert!(verifyDirectory(data, harness, &readPointerDir(data, harness).unwrap(), "0.1.7").is_some());
+
+        // 再次下载更新：已预取好的不再请求。
+        prefetchBundles(data, &[harness], "0.1.8", &urls, &|_, _| {}).await;
+        assert_eq!(source.hits("harness-0.1.8.sig.json"), 1);
+
+        // 新版本启动：直接启用预取包，旧版本目录清掉，远程侧栏数据还在。
+        assert!(activateStaged(data, harness, "0.1.8"));
+        assert_eq!(currentVersion(data).as_deref(), Some("0.1.8"));
+        assert_eq!(bundleDirs(data, harness).len(), 1);
+        assert!(!activateStaged(data, harness, "0.1.8"));
+        assertUserData(data);
+
+        // 下一版本升级了宿主接口：预取照常（旧版本不认识新接口号），但启用时按新版本的接口号复核，对不上就不启用。
+        source.publish("0.1.9", host + 1, js, newCss);
+        prefetchBundles(data, &[harness], "0.1.9", &urls, &|_, _| {}).await;
+        assert!(stagedDir(data, harness, "0.1.9").is_some());
+        assert!(!activateStaged(data, harness, "0.1.9"));
+        assert_eq!(currentVersion(data).as_deref(), Some("0.1.8"));
+
+        // 没有预取、重启后才下载时，内容没变的文件同样不再下载；旧目录与过期的预取目录都清掉。
+        source.publish("0.1.10", host, js, newCss);
+        installFrom(data.to_path_buf(), harness, "0.1.10", &source.base).await.unwrap();
+        assert_eq!((source.hits("harness-0.1.10.js"), source.hits("harness-0.1.10.css")), (0, 0));
+        assert_eq!(currentVersion(data).as_deref(), Some("0.1.10"));
+        assert_eq!(bundleDirs(data, harness).len(), 1);
+        assertUserData(data);
+
+        // 删除模块后不再预取，也不会启用。
+        removeOtherVersions(data, harness, &[], None);
+        fs::write(removedPath(data, harness), b"").unwrap();
+        source.publish("0.1.11", host, js, newCss);
+        prefetchBundles(data, &[harness], "0.1.11", &urls, &|_, _| {}).await;
+        assert_eq!(source.hits("harness-0.1.11.sig.json"), 0);
+        assertUserData(data);
     }
 }
