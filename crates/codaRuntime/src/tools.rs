@@ -19,6 +19,7 @@ pub struct BotToolPolicy {
     pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
     pub coreBotToolPlugins: Vec<String>,
     pub exclusiveBotToolPlugins: Vec<String>,
+    pub readOnlyTools: Vec<String>,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -176,6 +177,7 @@ fn hostReserved(name: &str) -> bool {
                 | "botWorkspace"
                 | "botGroupMembers"
                 | "todoPlan"
+                | "updateGoal"
                 | "delegate"
                 | "teamResources"
                 | "requestInput"
@@ -303,6 +305,16 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
             )
         }
         "todoPlan" => matches!(profile.channel(), Some(BotChannel::Page { .. })),
+        "updateGoal" => {
+            matches!(
+                profile.entry(),
+                Entry::Bot {
+                    channel: BotChannel::Page { .. },
+                    seat: BotSeat::Default | BotSeat::Solo,
+                }
+            ) && !profile.restricted()
+                && profile.ownerContext()
+        }
         n if document(n) => work || profile.hasWorkbenchBridge(),
         _ => false,
     }

@@ -124,6 +124,7 @@ fn excludedFromTeam(name: &str) -> bool {
             | "teamResources"
             | "requestInput"
             | "loadTools"
+            | "updateGoal"
             | "bash"
             | "otherAgentMemory"
             | "listProjects"

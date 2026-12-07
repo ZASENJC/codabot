@@ -1048,11 +1048,28 @@ const autoTools = new Set<string>([
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
-  // 展开后的每个工具照常逐次审查。归为「只动会话自身」，任何模式直接放行。
-  "loadTools", "memory",
+  // 展开后的每个工具照常逐次审查。updateGoal 只能把当前活动目标推向终态（complete / blocked），不读写工作区。两者均归为「只动会话自身」，任何模式直接放行。
+  "loadTools", "updateGoal", "memory",
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
+// 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
+// 仅收录只读取、不改工作区与全局状态、不产生外部副作用的工具，以及只与主人对话或只动会话自身的 askUser / loadTools / todoPlan；
+// 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
+export const readOnlyTools: readonly string[] = [
+  "read", "ls", "glob", "grep",
+  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe",
+  "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
+  hostTools.listAppOperations,
+  "askUser", "loadTools", botTools.plan,
+  harnessTools.list,
+  "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
+  botTools.list, botTools.read,
+  scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.zoteroLibrary, scienceTools.listScienceProjects,
+  workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch, workspaceTools.todoList, workspaceTools.surveySummary,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
+  vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
+];
 // 消耗算力类工具；subAgent 同属「消耗算力」类，由 reviewSubAgent() 单独区分 context: "fork" 文案。
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
@@ -1630,14 +1647,14 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
 // 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
 // - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
-// - askUser、loadTools：只与主人对话或只展开本会话的工具组。
+// - askUser、loadTools、updateGoal：只与主人对话、只展开本会话的工具组，或只把当前活动目标推向终态（不读写工作区）。
 // - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
 // - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
 //   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
 // - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
 // bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
-  "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
+  "askUser", "loadTools", "updateGoal", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
   "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
 ]);
 // 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。

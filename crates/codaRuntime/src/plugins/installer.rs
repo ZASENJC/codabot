@@ -555,6 +555,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "botWorkspace",
         "botGroupMembers",
         "todoPlan",
+        "updateGoal",
         "listAppOperations",
         "appOperation",
         "getAppState",

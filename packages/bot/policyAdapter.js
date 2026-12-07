@@ -4,7 +4,7 @@ import {
   buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
   exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview,
-  parseMemoryExtraction, pickBotAvatar, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
+  parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
@@ -74,7 +74,7 @@ export function callBot(op, input) {
     case "senderTools":
       return toolsForSender(input.tools, input.sender).map(tool => tool.name);
     case "botToolPolicy":
-      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins };
+      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins, readOnlyTools };
     case "memoryAccess":
       return memoryAccess(input);
     case "buildMemoryExtraction":
