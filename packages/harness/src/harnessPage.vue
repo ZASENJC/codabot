@@ -1682,6 +1682,10 @@ watch(currentDirectory, directory => {
     void prepareAcpDraft(directory);
   }
 }, { immediate: true });
+// 远程面板点终端标签时据此找到绑定所属的工程（绑定可落在工程子目录里）。
+watch(() => displayProjects.value.map(item => item.directory), directories => {
+  syncStore.projectDirectories.value = directories;
+}, { immediate: true });
 
 // 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
 watch(hasWorkspace, (opened, prev) => {

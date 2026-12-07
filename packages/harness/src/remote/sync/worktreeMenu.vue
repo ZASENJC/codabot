@@ -180,7 +180,7 @@ import { useRemoteSession } from "../remoteSession";
 import { useTerminalTrees } from "../terminalTree";
 import { useSyncStore } from "./syncStore";
 import { useWorktreeProject } from "./worktreeProject";
-import { useWorktreeSwitch } from "./worktreeSwitch";
+import { switchBlocked, useWorktreeSwitch } from "./worktreeSwitch";
 
 const props = defineProps<{ status: HarnessSyncStatus }>();
 const { components: { popoverPanel } } = useHost();
@@ -223,16 +223,8 @@ const openSiblingText = computed(() => {
 const basePlaceholder = computed(() => `缺省：${current.value?.branch ?? props.status.remoteHead?.branch ?? "当前提交"}`);
 const draftProblem = computed(() => branchProblem(draftBranch.value) || (draftBase.value && !/^[A-Za-z0-9._/~^-]+$/.test(draftBase.value) ? "起点只能是分支名或提交号" : ""));
 
-// 后端同样会拦：这里提前说明原因并禁用按钮。当前工作树已被删除时没有地方可推，后端不拦，这里也不拦
-const blockedText = computed(() => {
-  if (!current.value) return "";
-  const { counts, binding } = props.status;
-  const parts: string[] = [];
-  if (counts.pendingPush && binding.delivery !== "live") parts.push(`${counts.pendingPush} 个本机改动未推回远端`);
-  if (counts.conflicts) parts.push(`${counts.conflicts} 个冲突未解决`);
-  if (counts.pendingReview) parts.push(`${counts.pendingReview} 个待审改动`);
-  return parts.length ? `还有${parts.join("、")}，请先处理再切换。` : "";
-});
+// 后端同样会拦：这里提前说明原因并禁用按钮
+const blockedText = computed(() => switchBlocked(props.status));
 
 function rowTitle(item: HarnessSyncWorktree) {
   if (item.prunable) return "该工作树的目录已不存在";

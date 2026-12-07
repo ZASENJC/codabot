@@ -12,6 +12,8 @@ const notReady = ref(false);
 const loadError = ref("");
 // 当前左侧工作区目录，由 Harness 页面同步进来。
 const workspaceDirectory = ref("");
+// 左栏的工程目录列表，由 Harness 页面同步进来：把落在工程子目录里的绑定对回它所属的工程。
+const projectDirectories = ref<readonly string[]>([]);
 // 状态条或项目切换器请求打开的详情 / 设置。
 const detail = ref<{ bindingId: string; tab: DetailTab } | null>(null);
 const settingsId = ref("");
@@ -105,6 +107,14 @@ function forProject(directory: string) {
   return [...inside.filter(item => samePath(item.binding.localDirectory, directory)), ...inside.filter(item => !samePath(item.binding.localDirectory, directory))];
 }
 
+/** 本机目录所属的工程：本身就是工程的取它，否则取包含它的最深的工程，都没有时就是它自己（切过去时作为新工程打开）。 */
+function projectFor(directory: string) {
+  const exact = projectDirectories.value.find(item => samePath(item, directory));
+  if (exact) return exact;
+  const outer = projectDirectories.value.filter(item => pathWithin(directory, item)).sort((a, b) => normalizePath(b).length - normalizePath(a).length)[0];
+  return outer ?? directory;
+}
+
 // 终端状态条的绑定选择：同步按工程配置，打开了工程时只认当前工程（含其子目录）在该主机上的绑定（没有则由状态条引导为当前工程开启同步）；
 // 尚未打开工程时才回退到与默认目录一致的、再到该主机的任一绑定。
 function pickForHost(hostId: string, remotePath?: string) {
@@ -119,9 +129,9 @@ function openDetail(bindingId: string, tab: DetailTab) {
 
 export function useSyncStore() {
   return {
-    bindings, list, loaded, notReady, loadError, workspaceDirectory, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
+    bindings, list, loaded, notReady, loadError, workspaceDirectory, projectDirectories, detail, settingsId, pendingConnectHostId, hooks, lastHandoff, buildProgress, worktreePick,
     terminalRequest, toolProject, toolArchived, archiveRequest, worktreeProjects,
-    setRecord, apply, remove, load, handleEvent, forHost, forProject, pickForHost, openDetail, boundAt,
+    setRecord, apply, remove, load, handleEvent, forHost, forProject, projectFor, pickForHost, openDetail, boundAt,
     openSettings: (bindingId: string) => { settingsId.value = bindingId; },
     pickWorktree: (bindingId: string, path = "", action: WorktreePickAction = "switch") => { worktreePick.value = { bindingId, path, action }; },
   };
