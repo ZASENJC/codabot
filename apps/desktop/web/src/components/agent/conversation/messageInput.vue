@@ -236,6 +236,7 @@ import { mentionName, mentionParts, mentionThumbnailProps } from "../mentionText
 import attachmentList from "../attachmentList.vue";
 import { createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
+import type { DraftSnapshot } from "./draftMemory";
 import { useAgentScope, type GroupMentionMember } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
@@ -281,6 +282,8 @@ const draftMentions = ref<AgentMention[]>([]);
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
 const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
 let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; attachments: AgentAttachment[] } | undefined;
+// 编辑器还没建好时要填回的草稿（对话视图刚挂载就恢复），建好后填入。
+let pendingDraft: DraftSnapshot | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
@@ -1106,6 +1109,13 @@ watch(senderElement, (element, _previous, onCleanup) => {
   };
   editor.addEventListener("keyup", updateCursor);
   editor.addEventListener("compositionend", updateCursor);
+  if (pendingDraft) {
+    const draft = pendingDraft;
+    pendingDraft = undefined;
+    void resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+      hasDraft.value = Boolean(getDraftContent().trim());
+    });
+  }
   onCleanup(() => {
     stopCompositionGuard();
     cancelVoiceInput();
@@ -1131,12 +1141,6 @@ watch(senderElement, (element, _previous, onCleanup) => {
 });
 
 
-type DraftSnapshot = {
-  model: AnyTagProps[][] | undefined;
-  mentions: AgentMention[];
-  attachments: AgentAttachment[];
-};
-
 function getDraft() {
   return { prompt: getDraftContent(), attachments: draftAttachments.value, mentions: draftMentions.value, mentionedIds: sender?.getTagData().mention.map(mention => mention.id) ?? [] };
 }
@@ -1154,17 +1158,34 @@ function hasUserDraft(): boolean {
   return Boolean(getDraftContent().trim() || liveText || draftAttachments.value.length || draftMentions.value.length);
 }
 
-async function restoreDraft(draft: DraftSnapshot) {
+async function restoreDraft(draft: DraftSnapshot, options: { focus?: boolean } = {}) {
   historyIndex = -1;
   draftMentions.value = draft.mentions.map(item => ({ ...item }));
   draftAttachments.value = draft.attachments.map(item => ({ ...item }));
-  if (sender) {
-    const instance = sender;
-    await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
-      hasDraft.value = Boolean(getDraftContent().trim());
-      if (sender === instance) instance.focus("last");
-    });
+  if (!sender) {
+    pendingDraft = draft;
+    return;
   }
+  const instance = sender;
+  await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+    hasDraft.value = Boolean(getDraftContent().trim());
+    if (options.focus !== false && sender === instance) instance.focus("last");
+  });
+}
+
+function modelHasContent(model: AnyTagProps[][] | undefined) {
+  return Boolean(model?.some(line => line.some(tag => tag.type === "Write" || tag.type === "Input" ? tag.text?.trim() : true)));
+}
+
+// 对话视图卸载前要留下的草稿：编辑器还没建好时是待填入的那份，正在编辑历史消息时是进入编辑前的草稿，否则是输入框当前内容；没有内容时为空。
+function draftToKeep(): DraftSnapshot | undefined {
+  if (!sender) return pendingDraft;
+  if (editingId.value !== undefined) {
+    const draft = editDraft;
+    if (!draft || !(draft.attachments.length || draft.mentions.length || modelHasContent(draft.model))) return undefined;
+    return { model: draft.model, mentions: draft.mentions.map(item => ({ ...item })), attachments: draft.attachments.map(item => ({ ...item })) };
+  }
+  return hasUserDraft() ? snapshotDraft() : undefined;
 }
 
 async function clearDraft() {
@@ -1181,6 +1202,7 @@ defineExpose({
   snapshotDraft,
   hasUserDraft,
   restoreDraft,
+  draftToKeep,
   clearDraft,
   fillPrompt,
   editMessage,

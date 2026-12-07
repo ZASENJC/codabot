@@ -688,6 +688,12 @@ impl Execution {
                     .as_ref()
                     .map(|c| c.initialGuard.clone())
                     .unwrap_or_default(),
+                services: resource.profile.hasHarnessShell().then(|| {
+                    crate::shell::services::Owner {
+                        workspace: self.workspace.clone(),
+                        file: self.file.clone(),
+                    }
+                }),
             },
             &signals.cancelled,
         )

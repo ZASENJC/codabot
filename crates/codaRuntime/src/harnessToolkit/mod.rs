@@ -8,7 +8,7 @@
 mod grants;
 mod secrets;
 
-pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset};
+pub(crate) use grants::{ClientGrantSpec, Grant, GrantBook, GrantView, Subset, tokenPrefix};
 pub(crate) use secrets::secretHits;
 
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
     },
 };
 use coda_harness::{
-    acp::{InjectedServer, McpInjector},
+    acp::{InjectOptions, InjectedServer, McpInjector},
     remote::RemoteHub,
 };
 use rmcp::{
@@ -137,7 +137,10 @@ fn stdioCommand() -> Option<(PathBuf, Vec<String>)> {
 }
 
 impl McpInjector for Toolkit {
-    fn issue(&self, cwd: &str) -> Option<InjectedServer> {
+    fn issue(&self, cwd: &str, options: InjectOptions) -> Option<InjectedServer> {
+        if !options.remoteToolkit {
+            return None;
+        }
         self.hub()?;
         let port = self.gatewayPort()?;
         let (command, mut args) = stdioCommand()?;
@@ -149,7 +152,7 @@ impl McpInjector for Toolkit {
             "args": args,
             "env": [{ "name": tokenEnv, "value": token.as_str() }],
         });
-        Some(InjectedServer { grantId: grant.grantId.clone(), entry })
+        Some(InjectedServer { grantId: grant.grantId.clone(), entries: vec![entry] })
     }
 
     fn revoke(&self, grantId: &str) {

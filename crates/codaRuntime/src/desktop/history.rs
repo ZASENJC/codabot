@@ -63,7 +63,12 @@ impl ManagementHost for DesktopHost {
         }
         let dir = if matches!(
             action,
-            WorkAction::Get | WorkAction::List | WorkAction::Answer | WorkAction::CanvasResult
+            WorkAction::Get
+                | WorkAction::List
+                | WorkAction::Answer
+                | WorkAction::CanvasResult
+                | WorkAction::Services
+                | WorkAction::ServiceOutput
         ) {
             HistoryDirectory::open(
                 workspace

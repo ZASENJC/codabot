@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果开放顶栏双内核切换；macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）仍待实机复验。  
+> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果开放顶栏双内核切换；macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）仍待实机复验。`A-D13`（协作空间工具包注入，[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §6）2026-12-07 在 `dev` 工作树完成编码与本机静态验证，待实机验收。  
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -32,6 +32,7 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | `A-D8` | 前端渲染复用与宿主契约 | 复用既有对话消息流、工具卡片与 `harnessToolMeta.ts` 的 Diff / 终端展示（现状：ACP 视图在 `packages/harness/src/acp/` 自行渲染，行样式与内置内核 Harness 视图同规格，§6.1 第 5 项）；`HarnessHost` 版本由 `5` 升至 `6`（同步 `crates/codaHarness` 的 `expectedHostVersion = 6`），经新增 `acp` 桥接通信，严守 `@coda/harness` 不导入 `apps/*` | §3.2、§6.3 |
 | `A-D9` | 首期工具边界与隔离（远程工具包部分由 `A-D11` 取代） | 首期**完全使用 `agy` 原生工具与本机 Antigravity 权限规则**，不向 `agy` 桥接 Coda 内部 MCP 工具；工作区位于远端 VPS 镜像绑定且存在待审远端改动时，顶栏下方弹出醒目提醒（`agy` 独立执行，不受 Coda `SyncGate` 拦截）；`agy` 回合结束后自动刷新右栏 Git Diff | §5.2、§6.2 |
 | `A-D11` | 注入 Harness 远程工具包（2026-12-06 追加，取代 `A-D9` 的「不桥接」） | 设置项 `remoteToolkit`（默认开启）打开时，`session/new` 与 `session/load` 的 ACP 公开字段 `mcpServers` 注入一条 stdio 条目 `coda-remote`：Coda 自身可执行文件的 `--coda-mcp-stdio` 桥，带一枚随会话签发的 `coda_hrt_` 授权令牌（经子进程环境变量交付，不落盘）连回本机 `/mcp`，只开放远程 VPS 工具包（终端、文件、端口、Git、同步）。会话关闭、载入失败、重新载入与断开（含 `agy` 进程意外退出）时吊销令牌；开关只影响之后新建或载入的会话，切换开关不重启 `agy`、不动已打开的会话；需主人授权的操作只在 Coda Harness 页面弹卡，`agy` 自己的确认不算数；本会话一旦读过远端不可信内容，`agy` 的权限卡标出提示并去掉「总是允许」类选项。其余本机工具仍按 `A-D9` 使用 `agy` 原生能力。设计见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D9`、`T-D10` | §5.2 |
+| `A-D13` | 注入 Coda for Work 协作空间工具包（2026-12-07 追加） | 设置项 `workspaceToolkit`（默认开启）打开且本机已下载 Work 时，`mcpServers` 另注入一条 stdio 条目 `coda-workspace`（同一 `--coda-mcp-stdio` 桥，随会话签发的 `coda_wst_` 授权令牌经子进程环境变量交付），开放协作空间工具包（全部可授权子集、全部空间、本机目录为会话工作目录）；`McpInjector::issue` 改为按 `InjectOptions { remoteToolkit, workspaceToolkit }` 组合签发、返回多条条目，运行时的 `CombinedInjector` 以组合 ID 统一吊销与查询污点。删除、覆盖恢复、公开分享、开放调研、CSV 导入与本机文件上传由执行器弹卡，进入 Coda 桌面的协作空间外部授权收件箱；读过调研样本、附件或待审提案后同样标出污点并去掉「总是允许」。开关语义同 `A-D11`（「+」菜单「协作空间工具包」）。设计见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §6 | §5.2 |
 | `A-D12` | 权限菜单与模式记忆（2026-12-07 追加） | 输入浮岛的盾牌按钮是 `agy` 的完整权限菜单：上半部是会话模式，按 `agy` 实际提供的选项列出（官方 CLI 文档列出 `default`、`accept-edits`、`auto`（需终端沙盒与个人账号）、`plan`；`agy` 只给旧版 ACP `modes` 时由后端合成为模式配置项，切换走 `session/set_mode`），下半部是两项进程参数：终端沙盒（`--sandbox`）与**完全访问**（`--dangerously-skip-permissions`，所有工具调用直接放行、系统黑名单命令仍会拦下）。主人选定的模式存入 `acpSettings.json` 的 `mode`，之后新建与载入的会话若当前模式不同且提供该模式就切过去（修复切页回来被 `agy` 默认值覆盖）；名字像跳过审批的模式不记。两项进程参数存为 `sandbox` / `fullAccess`（都默认关闭），切换需确认并重启 `agy`，之后正在看的会话重新载入（空草稿换新会话）。完全访问的确认框如实说明：不再弹授权卡、读过远端内容后的提醒失效、官方建议只在沙盒或可丢弃环境使用；远程工具包需主人授权的操作仍走 Coda 授权卡（`T-D3`）。开启后盾牌换为 `warningIcon` 色的盾牌关闭图标 | §2 `C-1`、`C-6`，§5.2，§6.1 |
 | `A-D10` | 预览开关与分支节奏 | 遵循立项分支 `plan/harnessAcp` 流程：设计先进 `dev`，实现按 A1 → A2 → A3 分阶段 merge 合入；原开发阶段使用的本机预览开关已按维护者要求移除，正式构建默认按本机 `agy` 探测结果开放 | §8 |
 
@@ -174,6 +175,7 @@ sequenceDiagram
   - `acp.turn.start` / `acp.turn.text` / `acp.turn.thinking` / `acp.turn.tool` / `acp.turn.done` / `acp.turn.error`：与 Coda 对话流对齐的回合增量
   - `acp.permission.requested` / `acp.permission.resolved`：待审批工具请求与结算状态
   - `acp.elicit.requested` / `acp.elicit.resolved`：提问答复表单与结算状态
+- 每条流在 `AcpHub` 里最多排队 4096 行。页面读得慢（切换工程、渲染长对话的一两秒里流式增量很密）把队列排满时，后端摘掉这条流而不是悄悄丢帧（丢了 `acp.turn.done` 会话会一直停在运行中，丢了增量会缺字）：页面读完已排队的行后流结束、自动重连，`hello` 计数加一，断开期间仍在运行的会话立即经 `sessions/open` 与后端对齐，其余本页缓存标为过期、打开时以后端快照为准。
 
 ---
 
@@ -186,7 +188,7 @@ sequenceDiagram
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/harness/acp/status` | 探测 `agy` 安装路径与版本、返回当前连接态、认证态、可用认证方式与生效参数摘要 |
-| `PATCH /api/harness/acp/settings` | 更新非机密设置（`agyPath`、`sandbox`、`remoteToolkit`、`fullAccess`）；进程参数变化时重启 `agy` |
+| `PATCH /api/harness/acp/settings` | 更新非机密设置（`agyPath`、`sandbox`、`remoteToolkit`、`workspaceToolkit`、`fullAccess`）；进程参数变化时重启 `agy` |
 | `POST /api/harness/acp/auth` | 触发官方 ACP 认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） |
 | `POST /api/harness/acp/sessions/list` | 列出指定已校验 `directory` 下的 `agy` 历史会话 |
 | `POST /api/harness/acp/sessions/create` | 在指定 `directory` 创建新 ACP 会话，返回 `sessionId`、模型与思考档位选项、Slash Commands |
@@ -204,14 +206,14 @@ sequenceDiagram
 1. **与 `harnessRemote` 镜像信任门（`SyncGate`）协同**：
    - 若当前打开的本地工作区对应一个远端 VPS 镜像绑定且存在未审的远端可执行配置 / Agent 指令文件改动，切换到 `Antigravity` 内核时在会话舞台顶部展示醒目提醒横幅：说明 `agy` 在独立子进程中执行本地命令，不受 Coda `SyncGate` 拦截，建议先审阅待审变更或开启 `--sandbox`。
 2. **远程 VPS 工具包注入（`A-D11`）**：
-   - 会话创建与载入时由 `McpInjector`（运行时的远程工具包实现）签发会话级授权并返回一条 `mcpServers` stdio 条目；签发失败或设置关闭时照常建会话，只是不带远程工具。
+   - 会话创建与载入时由 `McpInjector`（运行时的 `CombinedInjector`，组合远程工具包与协作空间工具包）按 `InjectOptions` 签发会话级授权并返回 `mcpServers` stdio 条目（最多两条：`coda-remote`、`coda-workspace`）；签发失败或设置关闭时照常建会话，只是不带对应工具。
    - 授权随会话结束：`session/close`、`session/new` 失败或未返回 `sessionId`、重新载入（旧令牌先吊销）、断开当前 `agy` 进程与 Harness 停服都会吊销；吊销后桥接进程的 `/mcp` 会话立即关闭。
    - 需主人授权的远程操作经远程事件流推到 Harness 页面的外部授权卡（没有打开中的 Harness 页面时直接拒绝，不挂起）；`agy` 自己的权限确认不能替代。
    - 本会话经工具包读过远端不可信内容（终端输出、远端文件、提交记录等）后，`agy` 发来的权限请求带 `tainted: true`，页面卡片标出提示，Coda 去掉 `allow_always` 类选项，只能逐次批准。
 3. **文件修改与右栏同步**：
    - 首期 `agy` 独立使用原生文件与终端工具（`A-D9`），不走 Coda 的 `WriteQueue`；每个 `agy` 回合结束（`done` / `cancelled`）触发 Harness 的 `turnSettled` 回调，自动刷新右栏 Git 状态与变更 Diff（已打开文本文件保存时已有 CAS `revision` 校验防止静默覆写）。
 4. **非机密设置落盘**：
-   - 全部 ACP 设置由 `AcpHub` 存在 Harness 数据目录的 `acpSettings.json`，不写 `settings.json`，只含非机密项：`agyPath`（默认空串，自动探测）、`sandbox`（默认 `false`）、远程工具包注入开关 `remoteToolkit`（默认 `true`，`A-D11`）、完全访问 `fullAccess`（默认 `false`）与记住的会话模式 `mode`（默认空串，沿用 `agy` 自己的默认，`A-D12`）。新草稿固定从 `Coda`（`codacli`）开始，没有可配置的默认内核。
+   - 全部 ACP 设置由 `AcpHub` 存在 Harness 数据目录的 `acpSettings.json`，不写 `settings.json`，只含非机密项：`agyPath`（默认空串，自动探测）、`sandbox`（默认 `false`）、远程工具包注入开关 `remoteToolkit`（默认 `true`，`A-D11`）、协作空间工具包注入开关 `workspaceToolkit`（默认 `true`，`A-D13`）、完全访问 `fullAccess`（默认 `false`）与记住的会话模式 `mode`（默认空串，沿用 `agy` 自己的默认，`A-D12`）。新草稿固定从 `Coda`（`codacli`）开始，没有可配置的默认内核。
 
 ---
 
@@ -222,8 +224,9 @@ sequenceDiagram
 1. **中栏顶栏 `stageTopBar` 右侧（`packages/harness/src/harnessPage.vue`）**：
    - 仅当本机轻量探测确认已安装官方 `agy`（`status.available === true`）时，在 Git 分支选择器旁常驻同等尺度（`26px` 高、无边框 `--uiFillSubtle` 胶囊）的滑动切换控件 **`[ Coda | Antigravity ]`**，始终保持滑块交互形态，不使用弹层；本机未安装 `agy` 时不显示切换按钮、不拉起常驻子进程。
    - **已安装但未登录提示**：检测到 `authState === "authRequired"` 时，滑块右侧 `Antigravity` 旁亮起琥珀提示点，中栏展示居中的官方账号登录引导卡（含本机版本与未登录状态徽章、一键触发官方 OAuth / 企业登录、终端 `agy --login` 后刷新状态与切回 Coda 入口）。
-   - **新对话草稿态（尚未发送首条消息）**：点击滑块即时无损切换当前草稿使用的内核与底部模型选择器。
+   - **新对话草稿态（尚未发送首条消息）**：点击滑块即时无损切换当前草稿使用的内核与底部模型选择器。左栏不为草稿加占位条目（由所在工程行显示为选中），再点新建对话回到同一份草稿；两种内核的输入框草稿都按「工程 + 会话」记在本次运行内，切换会话、工程、内核或离开 Harness 页面再回来都会填回。
    - **已有历史的会话**：滑块高亮当前会话所属内核；点击另一侧直接以目标内核开启新对话（原历史会话完整留在左栏），绝不将两套独立历史混写进同一会话。
+   - **打开会话（`acpSession.ts`）**：点击即切过去，本页缓存的会话（事件流一直在线、它的事件一条不落）直接显示，同时在后台经 `sessions/open` 让后端确认它已在 `agy` 里载入（同一 `agy` 进程内已载入的会话后端直接返回内存态，不再回放历史、不重复注入工具包，见 harnessRemoteToolkitDesign §6），期间不能发送；没有缓存时显示载入中。同一会话的载入请求合并为一个（不让后端并发重放同一会话），只有最后一次选择决定显示哪个会话，失败时退回原先同工程的会话。点别的工程里的 `agy` 会话时与切换工程同时预取，不等 Coda 内核读完该工程的历史与最新对话。快照与事件流的竞态按载入途中收到的该会话事件纠正：途中回合结束了，快照可能停在运行中、缺结尾，改为已结束并立即再对齐；途中开始新回合、流式途中拍的快照或请求时事件流尚未连上，回合结束后再对齐一次。
    - **历史 Antigravity 会话加载说明**：仅在用户通过 Coda Harness 真实发出首条请求后才将 ACP 会话登记至 `<data>/harness/acpSessions.json` 并显示在左栏（单纯切换内核或空草稿不在左栏占坑）；`listSessions` 仅聚合在 Coda Harness 登记过、可经 `session/load` 完整回放历史消息的 ACP 会话，默认隐藏官方 `agy 1.5.0` 暂不回放旧消息记录的外部 Antigravity App 会话。
    - **底部输入浮岛（`acpConversation.vue`）**：视觉与收起/展开交互与 Coda Harness `messageInput.vue`（`harnessSurface`）保持一致（440px 胶囊 ↔ 660px 卡片平滑展开、底部柔和呼吸辉光、左侧 `+` 功能下拉与复用的 Gemini 品牌图标模型弹层、右侧复用 Coda 同款 `thinkingSlider` 思考滑块、权限盾牌按钮（会话模式 + 终端沙盒 + 完全访问，`A-D12`）与 30px 锚定发送/中止按钮簇）；自定义 `agy` 可执行路径作为独立设置项收在左侧 `+` 菜单中，输入栏本身不堆额外工程配置按钮。
 2. **左栏工程与会话列表（`packages/harness/src/leftRail/harnessLeftRail.vue`）**：

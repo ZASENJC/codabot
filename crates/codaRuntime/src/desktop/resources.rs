@@ -199,6 +199,7 @@ impl DesktopHost {
             canvas: request.is_some_and(|r| r.input.canvas.is_some()),
             question: bg.is_none(),
             workbench: bg.is_none() && bot.is_some(),
+            harness: bot.is_none() && request.is_some_and(|r| r.input.harness),
         };
         let entry = if bot.is_some() {
             let seat = if meta["members"].is_array() {

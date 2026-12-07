@@ -10,7 +10,7 @@ import { $ } from "bun";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeAtomicSync } from "@coda/file";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
 import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from "./cliRelease";
@@ -18,7 +18,7 @@ import { desktopProductProfiles, productEnv, resolveDesktopProduct } from "./des
 import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
 import { verifySignedPayload } from "./updateSigning";
 import {
-  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
+  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
   remoteFileExists, sha256File, shouldBeLatest, fullReleaseTargets, targetsForProduct, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
@@ -121,10 +121,13 @@ for (const p of platforms.filter(p => p.manifest)) {
 
 // 仅 Coda Bot 发布独立按需下载的 Workbench / Harness / Science 模块包；独立桌面 App 已内嵌对应前端且不含他模块。
 const staging = preview ? join(preview, "release") : publishStagingDir(version, product);
-// selfBuild.ts 会在各平台构建的同时提前打好模块包与远端助手：签名对得上本次私钥、版本与每个文件的大小和哈希都一致才复用，否则照旧现场构建。
+// selfBuild.ts 会在各平台构建的同时提前打好模块包与远端助手：是本次提交打的、签名对得上本次私钥、版本与每个文件的大小和哈希都一致才复用，
+// 否则照旧现场构建（签名载荷不含提交，同版本在别的提交上重跑时只靠提交标记区分）。
 const signingPrivateKey = createPrivateKey(signingEnv.CODA_UPDATE_SIGNING_KEY);
 async function prebuiltReady(kind: string, sigPath: string, files: Record<string, string>) {
   if (preview || !existsSync(sigPath) || Object.values(files).some(path => !existsSync(path))) return false;
+  const marker = join(dirname(sigPath), prebuiltCommitFile);
+  if (!existsSync(marker) || readFileSync(marker, "utf8").trim() !== commit) return false;
   const payload = verifySignedPayload(readFileSync(sigPath, "utf8"), signingPrivateKey);
   const signed = payload?.files as Record<string, { sha256?: unknown; size?: unknown } | undefined> | undefined;
   if (payload?.kind !== kind || payload.version !== version || !signed || typeof signed !== "object") return false;

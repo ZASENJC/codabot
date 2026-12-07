@@ -235,6 +235,9 @@ pub struct Control {
     /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "harness")]
     harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
+    /// 协作空间工具包对外开放（`coda_wst_` 授权登记、`/mcp` 授权会话与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
+    #[cfg(feature = "work")]
+    workspaceToolkit: std::sync::OnceLock<Arc<crate::workspaceToolkit::WorkspaceToolkit>>,
     #[cfg(feature = "science")]
     science: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "science")]
@@ -334,6 +337,8 @@ impl Control {
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
             harnessToolkit: std::sync::OnceLock::new(),
+            #[cfg(feature = "work")]
+            workspaceToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
@@ -363,6 +368,10 @@ impl Control {
         if let Some(toolkit) = self.harnessToolkit.get() {
             toolkit.shutdown();
         }
+        #[cfg(feature = "work")]
+        if let Some(toolkit) = self.workspaceToolkit.get() {
+            toolkit.shutdown();
+        }
     }
 
     #[cfg(feature = "harness")]
@@ -373,7 +382,10 @@ impl Control {
                     self.data.join("harness"),
                     env!("CARGO_PKG_VERSION"),
                 );
-                // 远程工具包经 `mcpServers` 注入 agy 会话（`A-D11`）。
+                // 远程工具包与协作空间工具包经 `mcpServers` 注入 agy 会话（`A-D11`、workWorkspaceToolkitDesign §6）。
+                #[cfg(feature = "work")]
+                hub.setMcpInjector(crate::workspaceToolkit::CombinedInjector::new(self.harnessToolkit(), self.workspaceToolkit()));
+                #[cfg(not(feature = "work"))]
                 hub.setMcpInjector(self.harnessToolkit());
                 hub
             })
@@ -384,6 +396,13 @@ impl Control {
     pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
         self.harnessToolkit
             .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .clone()
+    }
+
+    #[cfg(feature = "work")]
+    pub(crate) fn workspaceToolkit(&self) -> Arc<crate::workspaceToolkit::WorkspaceToolkit> {
+        self.workspaceToolkit
+            .get_or_init(|| crate::workspaceToolkit::WorkspaceToolkit::new(self.data.clone(), self.desktopHost.clone()))
             .clone()
     }
 
@@ -416,6 +435,11 @@ impl Control {
         #[cfg(feature = "harness")]
         {
             let toolkit = self.harnessToolkit();
+            client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
+        }
+        #[cfg(feature = "work")]
+        {
+            let toolkit = self.workspaceToolkit();
             client.onLocalGatewayPort(Box::new(move |port| toolkit.publishEndpoint(port)));
         }
         let _ = self.remoteClient.set(client);
@@ -531,9 +555,11 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
-        // `/mcp` 认远程工具包授权令牌（设计 harnessRemoteToolkitDesign §5.3）。
+        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）与协作空间工具包（workWorkspaceToolkitDesign §5）。
         #[cfg(feature = "harness")]
-        access.setGrantAuthority(self.harnessToolkit());
+        access.addGrantAuthority(crate::harnessToolkit::tokenPrefix, self.harnessToolkit());
+        #[cfg(feature = "work")]
+        access.addGrantAuthority(crate::workspaceToolkit::grants::tokenPrefix, self.workspaceToolkit());
         let _ = self.pageControl.set(pageControl);
         let _ = self.mcpAccess.set(access);
     }

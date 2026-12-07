@@ -1,7 +1,7 @@
 //! 应用级 `AcpHub`：管理官方 `agy acp` 托管连接、会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
-use super::inject::McpInjector;
+use super::inject::{InjectOptions, McpInjector};
 use super::agy::{AgyProbe, buildPublicArgs, clientName, probeAgy, resolveAgyBinary};
 use super::api::{
     AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
@@ -35,7 +35,8 @@ const rpcTimeout: Duration = Duration::from_secs(30);
 const authTimeout: Duration = Duration::from_secs(300);
 const maxFileAttachmentBytes: u64 = 512 * 1024;
 const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
-const streamChannelCapacity: usize = 256;
+// 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
+const streamChannelCapacity: usize = 4096;
 
 /// 打开事件流后的句柄；页面断开时调用 `AcpHub::closeStream(&streamId)` 释放。
 pub struct AcpEventStream {
@@ -63,6 +64,8 @@ struct SessionState {
     running: bool,
     activePrompts: usize,
     replaying: bool,
+    /// 该会话是否已在当前 `agy` 进程中创建或载入并保持活跃；断开或重启 `agy` 时清零。
+    loaded: bool,
     configOptions: Vec<AcpConfigOption>,
     /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
     legacyModes: bool,
@@ -83,6 +86,7 @@ impl SessionState {
             running: false,
             activePrompts: 0,
             replaying: false,
+            loaded: false,
             configOptions: Vec::new(),
             legacyModes: false,
             commands: Vec::new(),
@@ -274,12 +278,16 @@ impl AcpHub {
 
     /// 为即将建立或载入的会话签发注入条目；设置关闭或宿主不可用时为空。
     fn injectFor(&self, cwd: &str) -> (Vec<Value>, Option<String>) {
-        if !self.settings.lock().remoteToolkit {
+        let options = {
+            let settings = self.settings.lock();
+            InjectOptions { remoteToolkit: settings.remoteToolkit, workspaceToolkit: settings.workspaceToolkit }
+        };
+        if !options.remoteToolkit && !options.workspaceToolkit {
             return (Vec::new(), None);
         }
         let injector = self.injector.lock().clone();
-        match injector.and_then(|i| i.issue(cwd)) {
-            Some(server) => (vec![server.entry], Some(server.grantId)),
+        match injector.and_then(|i| i.issue(cwd, options)) {
+            Some(server) => (server.entries, Some(server.grantId)),
             None => (Vec::new(), None),
         }
     }
@@ -325,11 +333,10 @@ impl AcpHub {
         {
             let guard = self.streams.lock();
             for (id, tx) in guard.iter() {
+                // 通道已关闭或排满都摘掉这条流。排满时不能悄悄丢掉这一行：丢了「回合结束」会话会一直停在运行中，
+                // 丢了增量回复会缺字。摘掉后页面先读完已排队的行、流随即结束，页面重连并按 `hello` 重新同步会话。
                 if tx.try_send(line.clone()).is_err() {
-                    // 仅在通道已关闭时摘除；临时满队列不拆断流。
-                    if tx.is_closed() {
-                        dead.push(id.clone());
-                    }
+                    dead.push(id.clone());
                 }
             }
         }
@@ -366,6 +373,7 @@ impl AcpHub {
             errorCode,
             sandbox: settings.sandbox,
             remoteToolkit: settings.remoteToolkit,
+            workspaceToolkit: settings.workspaceToolkit,
             fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
@@ -427,13 +435,13 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` 只影响之后新建或载入的会话，
-    /// 已打开的会话与它们的注入授权保持不变（不断开 agy）。
+    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` / `workspaceToolkit`
+    /// 只影响之后新建或载入的会话（不断开 agy）：已载入的会话标记为待重新载入，下次打开时按新开关注入并吊销旧授权。
     pub async fn updateSettings(
         self: &Arc<Self>,
         patch: AcpSettingsUpdateRequest,
     ) -> Result<AcpStatusResponse, AcpError> {
-        let restart = {
+        let (restart, toolkitChanged) = {
             let mut cur = self.settings.lock();
             let before = cur.clone();
             if let Some(path) = patch.agyPath {
@@ -445,6 +453,9 @@ impl AcpHub {
             if let Some(remoteToolkit) = patch.remoteToolkit {
                 cur.remoteToolkit = remoteToolkit;
             }
+            if let Some(workspaceToolkit) = patch.workspaceToolkit {
+                cur.workspaceToolkit = workspaceToolkit;
+            }
             if let Some(fullAccess) = patch.fullAccess {
                 cur.fullAccess = fullAccess;
             }
@@ -452,8 +463,19 @@ impl AcpHub {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
             }
-            cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess
+            let restart = cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess;
+            let toolkitChanged =
+                cur.remoteToolkit != before.remoteToolkit || cur.workspaceToolkit != before.workspaceToolkit;
+            (restart, toolkitChanged)
         };
+
+        // 工具包开关变了：已载入的会话下次打开时重新 `session/load`，按新开关注入并吊销旧授权，
+        // 关掉的工具包在重开会话后即失效（openSession 对已载入会话直接复用内存态）。
+        if toolkitChanged && !restart {
+            for state in self.sessions.lock().values_mut() {
+                state.loaded = false;
+            }
+        }
 
         if restart {
             self.disconnectCurrent().await;
@@ -480,6 +502,7 @@ impl AcpHub {
                 state.running = false;
                 state.activePrompts = 0;
                 state.replaying = false;
+                state.loaded = false;
             }
         }
         self.revokeAllGrants();
@@ -584,6 +607,14 @@ impl AcpHub {
             meta.launchArgs = launchArgs;
             meta.lastError = None;
         }
+
+        {
+            let mut sessions = self.sessions.lock();
+            for state in sessions.values_mut() {
+                state.loaded = false;
+            }
+        }
+        self.revokeAllGrants();
 
         *guard = Some(conn.clone());
         Ok(conn)
@@ -743,6 +774,7 @@ impl AcpHub {
         }
 
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
+        state.loaded = true;
         state.configOptions = configOptions;
         state.legacyModes = legacyModes;
         state.tier = tier;
@@ -774,14 +806,19 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
 
-        // 若该会话已在当前内存活跃且正在运行，直接返回内存态避免二次 load 覆盖实时流。
+        let conn = self.ensureConnected().await?;
+
+        // 同一 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
+        // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
         if let Some(existing) = self.sessions.lock().get(&sessionId).cloned()
-            && existing.running
+            && (existing.running
+                || (existing.loaded
+                    && !existing.replaying
+                    && pathsEqual(&existing.directory, &dirStr)))
         {
             return Ok(self.buildSessionDetail(&existing));
         }
 
-        let conn = self.ensureConnected().await?;
         let useResume = request
             .mode
             .as_deref()
@@ -824,6 +861,7 @@ impl AcpHub {
                 self.revokeGrant(grant);
                 if let Some(entry) = self.sessions.lock().get_mut(&sessionId) {
                     entry.replaying = false;
+                    entry.loaded = false;
                 }
                 if isAuthRequiredError(&err) {
                     self.meta.lock().authState = AcpAuthState::AuthRequired;
@@ -846,6 +884,7 @@ impl AcpHub {
                 .entry(sessionId.clone())
                 .or_insert_with(|| SessionState::new(sessionId.clone(), dirStr.clone()));
             entry.replaying = false;
+            entry.loaded = true;
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
@@ -1423,9 +1462,15 @@ impl AcpHub {
                             }
                             ids
                         };
-                        // 只在这条连接仍是当前连接（或已无连接）时吊销：改设置重启后旧连接迟到的关闭不能动新会话的授权。
+                        // 只在这条连接仍是当前连接（或已无连接）时吊销并清零已载入态：改设置重启后旧连接迟到的关闭不能动新会话。
                         let current = hub.conn.lock().await.as_ref().is_none_or(|c| Arc::ptr_eq(c, &conn));
                         if current {
+                            {
+                                let mut sessions = hub.sessions.lock();
+                                for state in sessions.values_mut() {
+                                    state.loaded = false;
+                                }
+                            }
                             hub.revokeAllGrants();
                         }
                         for sid in runningIds {

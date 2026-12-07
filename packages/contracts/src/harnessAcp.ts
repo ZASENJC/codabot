@@ -58,6 +58,8 @@ export type AcpStatusResponse = {
   sandbox: boolean;
   /** 新建与载入的会话是否注入 Harness 远程工具包（`A-D11`，默认开启）。 */
   remoteToolkit: boolean;
+  /** 新建与载入的会话是否注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启）。 */
+  workspaceToolkit: boolean;
   /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
   fullAccess: boolean;
   configuredPath: string;
@@ -68,6 +70,7 @@ export type AcpSettingsUpdateRequest = {
   agyPath?: string;
   sandbox?: boolean;
   remoteToolkit?: boolean;
+  workspaceToolkit?: boolean;
   fullAccess?: boolean;
 };
 

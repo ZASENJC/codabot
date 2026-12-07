@@ -1,7 +1,7 @@
 //! Coda for Work 协作空间原生运行时枢纽：
-//! 统一持有进程唯一的 `WorkspaceAdapter`、`CfDeployer`（内存态 CF Token 会话表）
-//! 与 `CfCardRegistry`（对话流 `cfDeployCard.vue` 安全预检交互等待通道），
-//! 供原生内置工具（`builtinTools::workspace`）、`/api/workspace/*` 路由与本机 MCP 共用。
+//! 统一持有进程唯一的 `WorkspaceAdapter`、`CfDeployer`（内存态 CF Token 会话表）、
+//! `CfCardRegistry`（对话流 `cfDeployCard.vue` 安全预检交互等待通道）与外部授权收件箱，
+//! 供原生内置工具（`builtinTools::workspace`）、`/api/workspace/*` 路由、本机 MCP 与协作空间工具包授权会话共用。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::{
@@ -74,6 +74,8 @@ pub struct WorkspaceHub {
     adapter: Arc<WorkspaceAdapter>,
     deployer: Arc<CfDeployer>,
     cfCards: Arc<CfCardRegistry>,
+    /// 外部来源的主人授权卡收件箱（workWorkspaceToolkitDesign §4），只在 Coda 桌面订阅时可用。
+    approvals: Arc<crate::workspaceToolkit::inbox::WorkspaceApprovals>,
 }
 
 impl WorkspaceHub {
@@ -84,6 +86,7 @@ impl WorkspaceHub {
             adapter,
             deployer,
             cfCards: Arc::new(CfCardRegistry::default()),
+            approvals: Arc::new(crate::workspaceToolkit::inbox::WorkspaceApprovals::new()),
         })
     }
 
@@ -97,6 +100,10 @@ impl WorkspaceHub {
 
     pub fn cfCards(&self) -> &Arc<CfCardRegistry> {
         &self.cfCards
+    }
+
+    pub(crate) fn approvals(&self) -> &Arc<crate::workspaceToolkit::inbox::WorkspaceApprovals> {
+        &self.approvals
     }
 }
 

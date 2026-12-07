@@ -15,7 +15,7 @@ import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import desktopConfig, { productEnv } from "./desktopConfig";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
   versionPattern, type TargetName,
 } from "./releaseShared";
 
@@ -476,12 +476,16 @@ async function prebuildPublishModules() {
   for (const { kind, script } of modules) {
     try {
       if (await remoteFileExists(`${kind}-${version}.sig.json`)) continue;
+      // 先清掉上次（可能是同版本的别的提交）留下的包：这次失败时发布会现场重建，不会误用旧包。
+      const dir = join(staging, kind);
+      rmSync(dir, { recursive: true, force: true });
       // 输出先收起来，免得与各平台构建日志交错；失败时只打印末尾几行。
-      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${join(staging, kind)}`.cwd(projectDir).env(env).nothrow().quiet();
+      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${dir}`.cwd(projectDir).env(env).nothrow().quiet();
       if (result.exitCode !== 0) {
         const tail = `${result.stdout.toString()}\n${result.stderr.toString()}`.trim().split("\n").slice(-20).join("\n");
         throw new Error(`退出码 ${result.exitCode}\n${tail}`);
       }
+      writeAtomicSync(join(dir, prebuiltCommitFile), commit);
       built.push(kind);
     } catch (error) {
       console.warn(`提前构建 ${kind} 失败，发布时将现场重建：${error instanceof Error ? error.message : String(error)}`);

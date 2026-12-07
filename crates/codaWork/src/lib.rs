@@ -13,6 +13,7 @@ pub mod projects;
 pub mod remoteClient;
 pub mod schema;
 pub mod secretScanner;
+pub mod toolCatalog;
 pub mod tools;
 pub mod types;
 pub mod vaultStore;
@@ -39,10 +40,16 @@ pub use remoteClient::{
 };
 pub use schema::{applySchema, workspaceSchemaSql, workspaceSchemaVersion};
 pub use secretScanner::{hasHighSeveritySecretFlags, scanSecrets};
+pub use toolCatalog::{
+    WorkspaceToolCatalogMode, WorkspaceToolExit, WorkspaceToolRisk, WorkspaceToolSpec,
+    WorkspaceToolSubset, opsKbSkillMarkdown, surveyFieldTypes, workspaceBotToolGroupEntry,
+    workspaceToolDescriptors, workspaceToolDescriptorsForMode, workspaceToolSpec,
+    workspaceToolSpecs,
+};
 pub use tools::{
-    CfDeployCardBridge, WorkspacePageOpener, WorkspaceToolCatalogMode, WorkspaceToolContext,
-    executeWorkspaceTool, opsKbSkillMarkdown, workspaceBotToolGroupEntry,
-    workspaceToolDescriptors, workspaceToolDescriptorsForMode,
+    CfDeployCardBridge, WorkspaceCallerBridge, WorkspaceLocalFile, WorkspaceOwnerCard,
+    WorkspacePageOpener, WorkspaceToolContext, executeWorkspaceTool, ownerCardAllow,
+    ownerCardDeny,
 };
 pub use types::{
     AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,

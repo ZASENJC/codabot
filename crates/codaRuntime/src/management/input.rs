@@ -8,6 +8,7 @@ pub(super) struct Input {
     pub archived: Option<bool>,
     pub ids: Option<Vec<String>>,
     pub reply: Option<String>,
+    pub id: Option<String>,
 }
 fn invalid() -> TurnError {
     TurnError::bad("参数错误")
@@ -22,7 +23,13 @@ impl Input {
         let directory = text(&v["directory"], 4096)?.into();
         let file = if matches!(
             action,
-            WorkAction::Get | WorkAction::Rename | WorkAction::Archive | WorkAction::Message
+            WorkAction::Get
+                | WorkAction::Rename
+                | WorkAction::Archive
+                | WorkAction::Message
+                | WorkAction::Services
+                | WorkAction::ServiceOutput
+                | WorkAction::ServiceStop
         ) {
             let s = v["sessionFile"]
                 .as_str()
@@ -47,6 +54,7 @@ impl Input {
             archived: None,
             ids: None,
             reply: None,
+            id: None,
         };
         match action {
             WorkAction::Get => {
@@ -90,6 +98,13 @@ impl Input {
                 if request.ids.is_some() == request.reply.is_some() {
                     return Err(TurnError::bad("请选择要删除的消息"));
                 }
+            }
+            WorkAction::ServiceOutput | WorkAction::ServiceStop => {
+                let id = text(&v["id"], 32)?;
+                if !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(invalid());
+                }
+                request.id = Some(id.into());
             }
             _ => {}
         }
