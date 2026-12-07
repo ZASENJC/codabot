@@ -120,7 +120,7 @@
 
 | 构造 | 场景 | 授权卡通道 | 本机文件范围 | 来源标签 |
 | --- | --- | --- | --- | --- |
-| `turn(asker, toolCallId, workspace)` | Coda Bot / Work 浮窗 / Harness 回合 | 本回合页面提问通道（`permission: true` 的单选卡） | 本回合工程目录 | `Coda Bot` |
+| `turn(asker, toolCallId, workspace)` | 电脑本机主人的 Coda Bot / Work 浮窗 / Harness 回合（配对设备、接力、群成员与受限回合不给提问通道与本机目录，强制授权卡一律 403） | 本回合页面提问通道（`permission: true` 的单选卡） | 本回合工程目录 | `Coda Bot` |
 | `globalMcp(approvals)` | 本机 `/mcp` 全局令牌会话 | 外部授权收件箱 | 无（拒绝读本机文件） | `本机 MCP · 全局令牌` |
 | `granted(approvals, grant)` | `coda_wst_` 授权会话与 ACP 注入 | 外部授权收件箱，与授权吊销、调用取消竞速 | 授权的本机目录 | `外部 Agent · 名称` / `agy 会话 · 名称` |
 

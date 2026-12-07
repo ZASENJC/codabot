@@ -1,7 +1,8 @@
 //! 原生 Rust Workspace 协作空间内置工具插件（`id = "workspace"`，受 `#[cfg(feature = "work")]` 门控）：
 //! - 对接 `crates/codaWork` 工具目录（`toolCatalog.rs`，设计 workWorkspaceToolkitDesign §2）与 `WorkspaceHub`；
-//! - Coda 回合的调用方为 `WorkspaceCaller::turn`（授权卡走本回合提问通道），本机 MCP 全局令牌会话为
-//!   `WorkspaceCaller::globalMcp`（授权卡走 Coda 桌面外部授权收件箱）；强制授权卡由执行器统一弹；
+//! - 电脑本机主人的 Coda 回合调用方为 `WorkspaceCaller::turn`（授权卡走本回合提问通道），配对、接力、群成员与受限回合
+//!   没有授权通道与本机目录（强制授权卡一律拒绝）；本机 MCP 全局令牌会话为 `WorkspaceCaller::globalMcp`
+//!   （授权卡走 Coda 桌面外部授权收件箱）；强制授权卡由执行器统一弹；
 //! - 对 `workspaceCfPreflight` / `workspaceCfDeploy` 强制执行本机主人会话校验（`isLocalDevice && isOwner && !restricted`），
 //!   受限、配对、接力及远端 MCP 一律返回 `403 FORBIDDEN`；
 //! - `openInWorkspace` 仅在 Work 模块 `Enabled` 态且主人会话下可用。
@@ -217,10 +218,15 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
             } else {
                 WorkspaceToolCatalogMode::BotGroup
             };
-            // 调用方：本机 MCP 全局令牌会话的授权卡进 Coda 桌面收件箱；Coda 回合走本回合提问通道。
+            let localOwner = !isMcpCall
+                && ctx.trusted.isLocalDevice
+                && ctx.trusted.isOwner
+                && !ctx.trusted.restricted;
+            // 调用方：本机 MCP 全局令牌会话的授权卡进 Coda 桌面收件箱；电脑本机主人的 Coda 回合走本回合提问通道。
+            // 配对设备、接力、群成员与受限回合的页面不代表本机主人：没有授权通道（强制授权卡一律拒绝），也不能读本机文件。
             let caller = if isMcpCall {
                 WorkspaceCaller::globalMcp(hub.approvals().clone())
-            } else {
+            } else if localOwner {
                 let asker: Option<Arc<dyn Asker>> = ctx.pages.and_then(|pages| {
                     pages
                         .singleQuestion
@@ -228,15 +234,14 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                         .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
                 });
                 WorkspaceCaller::turn(asker, ctx.toolCallId, ctx.trusted.workspace.clone())
+            } else {
+                WorkspaceCaller::turn(None, ctx.toolCallId, None)
             };
             let workCtx = WorkspaceToolContext {
                 adapter: hub.adapter().clone(),
                 deployer: hub.deployer().clone(),
                 defaultWorkspaceId: None,
-                allowLocalOwnerActions: !isMcpCall
-                    && ctx.trusted.isLocalDevice
-                    && ctx.trusted.isOwner
-                    && !ctx.trusted.restricted,
+                allowLocalOwnerActions: localOwner,
                 allowOwnerNavigation: !isMcpCall
                     && ctx.trusted.isOwner
                     && !ctx.trusted.restricted,
