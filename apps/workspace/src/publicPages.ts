@@ -550,11 +550,23 @@ function wantsJsonResponse(request: Request): boolean {
   return contentType.includes("application/json") || accept.includes("application/json");
 }
 
-function isValidContactValue(value: string): boolean {
+function isValidContactValue(value: string, kind?: "email" | "phone" | "any"): boolean {
   const trimmed = value.trim();
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  const phonePattern = /^[+\d][\d\s-]{5,20}$/;
-  return emailPattern.test(trimmed) || phonePattern.test(trimmed);
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+  const phone = /^[+\d][\d\s-]{5,20}$/.test(trimmed);
+  return kind === "email" ? email : kind === "phone" ? phone : email || phone;
+}
+
+// 与 <input accept> 同样的写法：`.pdf` 按扩展名、`image/*` 按大类、其余按完整 MIME 比对。
+function fileAccepted(file: File, accepted: string[]): boolean {
+  const name = file.name.toLowerCase();
+  const mime = file.type.toLowerCase();
+  return accepted.some(entry => {
+    const rule = entry.trim().toLowerCase();
+    if (rule.startsWith(".")) return name.endsWith(rule);
+    if (rule.endsWith("/*")) return mime.startsWith(rule.slice(0, -1));
+    return rule !== "" && mime === rule;
+  });
 }
 
 async function verifyTurnstile(secretKey: string, token: string, ip: string): Promise<boolean> {
@@ -762,6 +774,13 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         if (!allowAttachment) {
           return respondFailure(400, "当前调研未开启附件上传");
         }
+        // 字段级大小与类型限制（表单上的 accept 只是提示，直接提交可以绕过）；全局上限由 uploadAttachment 再核一次。
+        if (typeof field.maxFileBytes === "number" && file.size > field.maxFileBytes) {
+          return respondFailure(400, `附件超过大小限制: ${field.label}`);
+        }
+        if (field.acceptedMimes?.length && !fileAccepted(file, field.acceptedMimes)) {
+          return respondFailure(400, `附件类型不符合要求: ${field.label}`);
+        }
         pendingAttachments.push({ fieldId: field.id, file });
         continue;
       }
@@ -837,7 +856,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         }
         case "contact": {
           const contactText = String(rawVal).trim();
-          if (!isValidContactValue(contactText)) {
+          if (!isValidContactValue(contactText, field.contactKind)) {
             return respondFailure(400, `联系方式格式无效: ${field.label}`);
           }
           validatedAnswers[field.id] = contactText;
