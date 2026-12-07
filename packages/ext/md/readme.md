@@ -33,7 +33,7 @@
 ## 运行环境与边界
 
 - `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
-- Tiptap（`@tiptap/core`、`@tiptap/vue-3`、`@tiptap/starter-kit`、`@tiptap/markdown` 等）、`marked` `18.0.13` 与 `dompurify` `3.4.16` 通过脚手架 external 复用宿主 `window.codaTiptapHost`；自动保存、编码保留与外部修改冲突保护由文档宿主统一负责。
+- Tiptap（`@tiptap/core`、`@tiptap/vue-3`、`@tiptap/starter-kit`、`@tiptap/markdown` 等）、`marked` `18.0.13` 与 `dompurify` `3.4.17` 通过脚手架 external 复用宿主 `window.codaTiptapHost`；自动保存、编码保留与外部修改冲突保护由文档宿主统一负责。
 
 ## 构建与开发
 

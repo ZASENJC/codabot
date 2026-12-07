@@ -1060,6 +1060,7 @@ const autoTools = new Set<string>([
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
+// 消耗算力类工具；subAgent 同属「消耗算力」类，由 reviewSubAgent() 单独区分 context: "fork" 文案。
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
 const autoModeTools = new Set<string>([
@@ -1481,6 +1482,22 @@ function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefi
   return undefined;
 }
 
+function hasForkSubAgentTask(args: Record<string, unknown>): boolean {
+  return Array.isArray(args.tasks) && args.tasks.some(
+    item => Boolean(item) && typeof item === "object" && !Array.isArray(item) && (item as Record<string, unknown>).context === "fork",
+  );
+}
+
+function reviewSubAgent(args: Record<string, unknown>): ToolReview {
+  if (hasForkSubAgentTask(args)) {
+    return {
+      allow: false,
+      reason: "会分叉当前对话上下文并运行子代理（context: \"fork\"，会把当前对话上下文整段交给子代理并消耗算力）",
+    };
+  }
+  return { allow: false, reason: "会运行子代理并消耗算力" };
+}
+
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
@@ -1494,6 +1511,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
     return action === "get" ? { allow: true } : { allow: false, reason: "会更改当前 Coda 绑定的工作区目录" };
   }
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
+  if (name === "subAgent") return reviewSubAgent(args);
   if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
   if (name === "transcribeAudio") return { allow: false, reason: "会调用音频转写引擎识别工作区音频" };
   if (name === "openDocument" || name === "switchPanel") return { allow: false, reason: "会切换或打开 Work 页面中的文档面板" };
@@ -1561,6 +1579,7 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   }
   if (name === "workspaceFiles") return action === "remove" ? { allow: false, reason: "会删除工作区中的文件或文件夹" } : { allow: true };
   if (costTools.has(name)) return { allow: false, reason: "会消耗算力" };
+  if (name === "subAgent") return reviewSubAgent(args);
   if (name === "runTeam") return { allow: false, reason: "会运行多成员团队，消耗算力或连接外部团队" };
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
@@ -1661,7 +1680,10 @@ function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, opt
 
 function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview | undefined {
   if (!options?.tainted || isTaintSafe(name, args, options)) return undefined;
-  return { allow: false, reason: taintedReason, requireConfirmation: true };
+  const reason = name === "subAgent" && hasForkSubAgentTask(args)
+    ? `${taintedReason}；本次调用包含 context: "fork"，会把当前对话上下文整段交给子代理`
+    : taintedReason;
+  return { allow: false, reason, requireConfirmation: true };
 }
 
 // 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。

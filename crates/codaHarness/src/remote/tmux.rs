@@ -16,6 +16,12 @@ const featuresVersion: (u32, u32) = (3, 2);
 const passthroughVersion: (u32, u32) = (3, 3);
 /// 历史取回的最大行数。
 pub(crate) const historyLines: u32 = 50_000;
+/// 滚轮私有键（与前端 `terminalWheel.ts` 一致，设计 §4.5）：tmux 终端的备用屏属于 tmux，窗格里的程序没开鼠标时前端改发这两个序列，
+/// 由受管 tmux 按窗格判断：程序在备用屏（less、vim 等）就给它发方向键，否则进入回滚模式翻看 tmux 自己的历史。每个序列滚一行。
+pub(crate) const wheelUpKey: &[u8] = b"\x1b[7766~";
+pub(crate) const wheelDownKey: &[u8] = b"\x1b[7767~";
+/// 退出回滚模式的私有键：回滚模式会吞掉按键，滚轮之后第一次真人按键、粘贴或 Harness 写入前先发它（不在回滚模式时 tmux 什么也不做）。
+pub(crate) const leaveScrollKey: &[u8] = b"\x1b[7768~";
 
 /// 受管 tmux 的运行环境（来自探针）：决定 `default-terminal` 与按版本取舍的选项。
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +106,30 @@ fn hookCommand() -> String {
     format!("run-shell '{script}'")
 }
 
+/// 把私有键登记为 tmux 的 `User<index>` 键。`user-keys` 要的是原始字节，命令行参数里的 `\e` 不会被转义，
+/// 所以借 `if -F 1` 把赋值交给 tmux 的命令解析器，由它把双引号里的 `\e` 转成 ESC，整条命令仍是可见字符。
+fn userKey(index: usize, key: &[u8]) -> Vec<String> {
+    let rest = std::str::from_utf8(&key[1..]).unwrap_or_default();
+    debug_assert!(key[0] == 0x1b && rest.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\'));
+    vec!["if".to_owned(), "-F".to_owned(), "1".to_owned(), format!("set -s user-keys[{index}] \"\\e{rest}\"")]
+}
+
+/// 滚轮与退出回滚的键位（根键表；前缀为空时仍会先查根键表，窗格在回滚模式时同样生效）。
+fn wheelBindings() -> Vec<Vec<String>> {
+    vec![
+        userKey(0, wheelUpKey),
+        userKey(1, wheelDownKey),
+        userKey(2, leaveScrollKey),
+        // 一次滚动会连发多个私有键：默认 1 毫秒内到达的按键被当作粘贴、跳过键位直接交给窗格，这里关掉这条判断（根键表只有这几个私有键）
+        cmd(&["set", "-g", "assume-paste-time", "0"]),
+        // 上滚：已在回滚模式或窗格不在备用屏时进入（`-e`：滚回底部自动退出）并上滚一行；备用屏里的程序收到方向键
+        cmd(&["bind", "-n", "User0", "if", "-F", "#{?pane_in_mode,1,#{?alternate_on,0,1}}", "copy-mode -e ; send -X scroll-up", "send-keys Up"]),
+        // 下滚：回滚模式里下滚一行（到底即退出）；备用屏里的程序收到方向键；其余（shell 提示符）什么也不做，不去翻命令历史
+        cmd(&["bind", "-n", "User1", "if", "-F", "#{pane_in_mode}", "send -X scroll-down", "if -F '#{alternate_on}' 'send-keys Down'"]),
+        cmd(&["bind", "-n", "User2", "if", "-F", "#{pane_in_mode}", "send -X cancel"]),
+    ]
+}
+
 /// 受管选项：随每次新建 / 接入的命令整体应用（幂等，数组类选项用固定下标赋值，不会重复追加）。
 fn serverSetup(target: TmuxTarget) -> Vec<Vec<String>> {
     let mut commands = vec![
@@ -132,6 +162,7 @@ fn serverSetup(target: TmuxTarget) -> Vec<Vec<String>> {
         cmd(&["set", "-g", "window-size", "latest"]),
         vec!["set-hook".to_owned(), "-g".to_owned(), "session-closed".to_owned(), hookCommand()],
     ]);
+    commands.extend(wheelBindings());
     commands
 }
 

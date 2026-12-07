@@ -40,7 +40,7 @@
         v-model:voiceActive="voiceActive"
         v-model:restoringAttachment="restoringAttachment"
         :active="active"
-        :disabled="disabled || modelSaving"
+        :disabled="disabled"
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"
@@ -97,6 +97,15 @@ const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+// 分叉子代理 F1 实机验收完成前由本机开关控制，仅在 Work 回合（/api/agent）随请求带入宿主。
+function isSubagentForkPreviewEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem("codaSubagentForkPreview") === "1";
+  } catch {
+    return false;
+  }
+}
+
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
@@ -578,7 +587,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
-        ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory }),
+        ...(scope.kind === "bot"
+          ? { directTo: directTo?.file, clientRequestId }
+          : { directory, ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}) }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,

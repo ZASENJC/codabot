@@ -245,7 +245,11 @@
                         @click="selectSubAgentFromPopover(sub.file)">
                         <span class="subPopDot" :data-status="sub.status" aria-hidden="true" />
                         <span class="subPopInfo">
-                          <span class="subPopName">{{ sub.name }}</span>
+                          <span class="subPopNameRow">
+                            <span class="subPopName" :title="sub.name">{{ sub.name }}</span>
+                            <span v-if="sub.context === 'fork'" class="subPopForkTag" :title="forkSourceTitle(sub)">分叉</span>
+                          </span>
+                          <span v-if="sub.context === 'fork' && sub.forkedFrom" class="subPopForkSource" :title="forkSourceTitle(sub)">分叉自 {{ formatForkSource(sub.forkedFrom) }}</span>
                           <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
                         </span>
                         <icon-check v-if="sub.file === agentState.sessionFile" :size="14" class="subPopCheck" aria-hidden="true" />
@@ -323,7 +327,7 @@
               <!-- 右栏的两个面各有一个开关：远程（终端 / 远端文件）与检视（文件 / 变更 / 记忆，贴最右，对着右栏）；点亮着的那个收起右栏 -->
               <div class="panelToggles" role="group" aria-label="右栏">
                 <button
-                  v-if="remoteTerminalEnabled && !isGuidePreview"
+                  v-if="!isGuidePreview"
                   type="button"
                   class="barIconBtn remoteToggle"
                   :class="{ active: remoteFaceOpen }"
@@ -359,7 +363,7 @@
                 @stateChange="onAgentStateChange"
                 @turnSettled="onAgentTurnSettled" />
               <acpConversation
-                v-if="acpKernelEnabled && activeKernel === 'acp:agy'"
+                v-if="activeKernel === 'acp:agy'"
                 ref="acpViewRef"
                 :directory="currentDirectory"
                 :store="acpStore"
@@ -511,7 +515,6 @@
           </div>
           <div class="emptyHeaderRight">
             <button
-              v-if="remoteTerminalEnabled"
               class="iconActionButton remoteToggle"
               :class="{ active: emptyRemoteOpen }"
               type="button"
@@ -568,7 +571,6 @@
               <span>打开项目文件夹</span>
             </actionButton>
             <actionButton
-              v-if="remoteTerminalEnabled"
               variant="secondary"
               size="medium"
               compactTouch
@@ -614,7 +616,7 @@
         </div>
       </div>
       <rightSidebar
-        v-if="remoteTerminalEnabled && emptyRemoteOpen && !effectiveNarrow"
+        v-if="emptyRemoteOpen && !effectiveNarrow"
         v-model:view="emptyRemoteTab"
         :windowDrag="!embedded"
         @close="emptyRemoteOpen = false" />
@@ -622,7 +624,7 @@
 
     <component
       :is="modalDialog"
-      v-if="!hasWorkspace && remoteTerminalEnabled && emptyRemoteOpen && effectiveNarrow"
+      v-if="!hasWorkspace && emptyRemoteOpen && effectiveNarrow"
       :modelValue="true"
       class="workDialog harnessRemoteDialog"
       width="540px"
@@ -638,8 +640,8 @@
     </component>
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
-    <archiveDialog v-if="remoteTerminalEnabled && !embedded" @archived="onWorktreeArchived" />
-    <approvalStack v-if="remoteTerminalEnabled && !isGuidePreview" />
+    <archiveDialog v-if="!embedded" @archived="onWorktreeArchived" />
+    <approvalStack v-if="!isGuidePreview" />
     <harnessSearchModal
       v-if="!embedded"
       v-model="searchModalVisible"
@@ -689,13 +691,14 @@ import {
   type HarnessProject,
   type WorkspacePickerHandle,
 } from "./host";
+import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 import acpConversation from "./acp/acpConversation.vue";
-import { acpFileKey, acpKernelEnabled, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
+import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
-import { createRemoteSession, remoteSessionKey, remoteTerminalEnabled, type RemotePanelView } from "./remote/remoteSession";
+import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
 import approvalStack from "./remote/toolkit/approvalStack.vue";
 import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
@@ -940,9 +943,7 @@ const acpStore = createAcpSessionStore({
   },
 });
 
-const acpKernelAvailable = computed(() =>
-  acpKernelEnabled && Boolean(acpStore.status.value?.available),
-);
+const acpKernelAvailable = computed(() => Boolean(acpStore.status.value?.available));
 const acpAuthRequired = computed(() =>
   acpKernelAvailable.value && acpStore.status.value?.authState === "authRequired",
 );
@@ -962,7 +963,6 @@ watch(
 );
 
 function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
-  if (!acpKernelEnabled) return [...codacliList];
   const acpList = acpStore.historyItemsForDirectory(directory);
   if (!acpList.length) return [...codacliList];
   return [...codacliList, ...acpList].sort((a, b) => {
@@ -979,7 +979,7 @@ const displaySessionsByDirectory = computed<Readonly<Record<string, readonly Har
   const merged: Record<string, HarnessAgentHistory[]> = {};
   const dirs = new Set<string>([
     ...Object.keys(sessionsByDirectory),
-    ...(acpKernelEnabled ? Object.keys(acpStore.sessionsByDirectory) : []),
+    ...Object.keys(acpStore.sessionsByDirectory),
   ]);
   for (const dir of dirs) {
     merged[dir] = mergeDirectoryHistory(dir, sessionsByDirectory[dir] ?? []);
@@ -1055,9 +1055,10 @@ const displaySessionName = computed(() => {
   }
   return agentState.name;
 });
-const displayRunningFiles = computed<readonly string[]>(() =>
-  acpKernelEnabled ? [...agentState.runningFiles, ...acpStore.runningFileKeys.value] : agentState.runningFiles,
-);
+const displayRunningFiles = computed<readonly string[]>(() => [
+  ...agentState.runningFiles,
+  ...acpStore.runningFileKeys.value,
+]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
   if (activeKernel.value === "acp:agy") {
@@ -1131,8 +1132,7 @@ function loadSavedTab(): HarnessInspectorTab {
   if (typeof localStorage === "undefined") return "git";
   try {
     const raw = localStorage.getItem(tabStorageKey);
-    if (raw === "files" || raw === "git" || raw === "memory") return raw;
-    if (remoteTerminalEnabled && (raw === "remote" || raw === "remoteFiles")) return raw;
+    if (raw === "files" || raw === "git" || raw === "memory" || raw === "remote" || raw === "remoteFiles") return raw;
   } catch { /* 忽略存储异常 */ }
   return "git";
 }
@@ -1189,7 +1189,7 @@ watch(inspectorTab, next => {
   if (!isGuidePreview.value) saveTab(next);
   if (isRemoteTab(next)) lastRemoteTab.value = next;
   else lastLocalTab.value = next;
-  if (isRemoteTab(next) && remoteTerminalEnabled && !isGuidePreview.value) {
+  if (isRemoteTab(next) && !isGuidePreview.value) {
     remoteSession.start();
   }
 });
@@ -1206,7 +1206,7 @@ const showStageExpandLeft = computed(() =>
 );
 // 中栏顶栏的两个面板开关：右栏展开着、且正停在对应的面上时亮起。
 const rightFaceShown = computed(() => !effectiveRightCollapsed.value);
-const remoteFaceOpen = computed(() => rightFaceShown.value && remoteTerminalEnabled && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
+const remoteFaceOpen = computed(() => rightFaceShown.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
 const inspectorFaceOpen = computed(() => rightFaceShown.value && !remoteFaceOpen.value);
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
@@ -1464,14 +1464,14 @@ function onSearchCommand(command: HarnessCommandId) {
       expandRight();
       break;
     case "tabRemote":
-      if (remoteTerminalEnabled && !isGuidePreview.value) {
+      if (!isGuidePreview.value) {
         inspectorTab.value = "remote";
         expandRight();
         remoteSession.start();
       }
       break;
     case "tabRemoteFiles":
-      if (remoteTerminalEnabled && !isGuidePreview.value) {
+      if (!isGuidePreview.value) {
         inspectorTab.value = "remoteFiles";
         expandRight();
         remoteSession.start();
@@ -1523,7 +1523,7 @@ function onBranchSwitched(branch: string) {
 provide(remoteSessionKey, remoteSession);
 // agy 会话注入了远程工具包时，需主人授权的操作经远程事件流弹卡（A-D11），所以 agy 在线期间常驻事件流。
 watch(
-  () => remoteTerminalEnabled && acpKernelEnabled && !isGuidePreview.value && Boolean(acpStore.status.value?.connected && acpStore.status.value.remoteToolkit),
+  () => !isGuidePreview.value && Boolean(acpStore.status.value?.connected && acpStore.status.value.remoteToolkit),
   on => {
     if (on) remoteSession.start();
   },
@@ -1557,7 +1557,7 @@ const overallTone = computed<SyncTone | "">(() => {
   return tones.length ? (tones.includes("synced") ? "synced" : "offline") : "";
 });
 const reconnectTarget = computed(() => {
-  if (!remoteTerminalEnabled || isGuidePreview.value) return undefined;
+  if (isGuidePreview.value) return undefined;
   const mirror = currentMirror.value;
   if (!mirror) return undefined;
   return remoteSession.hostStates.value[mirror.binding.hostId]?.status === "connected" ? undefined : mirror;
@@ -1603,7 +1603,7 @@ function toggleInspectorFace() {
 }
 
 function toggleRemoteInspector() {
-  if (!remoteTerminalEnabled || isGuidePreview.value) return;
+  if (isGuidePreview.value) return;
   if (remoteFaceOpen.value) {
     collapseRight();
     return;
@@ -1614,14 +1614,12 @@ function toggleRemoteInspector() {
 }
 
 function toggleEmptyRemote() {
-  if (!remoteTerminalEnabled) return;
   emptyRemoteOpen.value = !emptyRemoteOpen.value;
   if (emptyRemoteOpen.value) remoteSession.start();
 }
 
 // 首页「连接远程 VPS」：打开远程标签；已有主机时弹出添加主机对话框，还没有主机时先展示本机 ~/.ssh/config 导入列表。
 function openRemoteAdd() {
-  if (!remoteTerminalEnabled) return;
   emptyRemoteTab.value = "terminal";
   emptyRemoteOpen.value = true;
   remoteSession.pendingAddHost.value = true;
@@ -1680,14 +1678,14 @@ syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
-  if (acpKernelEnabled && directory && activeKernel.value === "acp:agy" && !pendingProjectAction.value) {
+  if (directory && activeKernel.value === "acp:agy" && !pendingProjectAction.value) {
     void prepareAcpDraft(directory);
   }
 }, { immediate: true });
 
 // 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
 watch(hasWorkspace, (opened, prev) => {
-  if (opened && !prev && emptyRemoteOpen.value && remoteTerminalEnabled) {
+  if (opened && !prev && emptyRemoteOpen.value) {
     inspectorTab.value = emptyRemoteTab.value === "files" ? "remoteFiles" : "remote";
     expandRight();
     emptyRemoteOpen.value = false;
@@ -1712,9 +1710,7 @@ async function loadProjectSessions(directory: string) {
     if (data.code === 200 && Array.isArray(data.data)) {
       sessionsByDirectory[directory] = data.data;
     }
-    if (acpKernelEnabled) {
-      void acpStore.loadDirectorySessions(directory);
-    }
+    void acpStore.loadDirectorySessions(directory);
   } catch {
     if (sessionLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
       sessionsByDirectory[directory] = [];
@@ -1776,8 +1772,19 @@ function selectSubAgentFromPopover(file: string) {
   void agentView.value?.selectConversation?.(file);
 }
 
+function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
+  return from.leafId ? `节点 ${from.leafId.slice(0, 8)}` : from.file;
+}
+
+function forkSourceTitle(item: AgentSubAgent): string {
+  if (!item.forkedFrom) return "分叉自当前对话上下文";
+  return item.forkedFrom.leafId
+    ? `来源文件 ${item.forkedFrom.file} · 节点 ${item.forkedFrom.leafId}`
+    : `来源文件 ${item.forkedFrom.file}`;
+}
+
 async function prepareAcpDraft(directory: string) {
-  if (!acpKernelEnabled || !directory) return;
+  if (!directory) return;
   const reusable = Object.values(acpStore.openSessions).find(
     item => item.directory === directory
       && acpStore.isDraft(item.sessionId)
@@ -1820,7 +1827,7 @@ function selectKernel(target: HarnessKernelId) {
 }
 
 function onNewChat() {
-  if (activeKernel.value === "acp:agy" && acpKernelEnabled) {
+  if (activeKernel.value === "acp:agy") {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
@@ -1850,7 +1857,7 @@ function onNewChatInProjectFromDrawer(directory: string) {
 
 function onRefreshSessions() {
   void agentView.value?.loadHistory?.(false);
-  if (acpKernelEnabled && currentDirectory.value) {
+  if (currentDirectory.value) {
     void acpStore.loadDirectorySessions(currentDirectory.value);
   }
   refreshAllProjectSessions();
@@ -1858,7 +1865,7 @@ function onRefreshSessions() {
 
 function onSelectSession(file: string) {
   const acpId = parseAcpFileKey(file);
-  if (acpId && acpKernelEnabled && currentDirectory.value) {
+  if (acpId && currentDirectory.value) {
     activeKernel.value = "acp:agy";
     void acpStore.openSession(currentDirectory.value, acpId);
     return;
@@ -1973,7 +1980,7 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
 
 function onRemoveSession(file: string) {
   const acpId = parseAcpFileKey(file);
-  if (acpId && acpKernelEnabled) {
+  if (acpId) {
     void acpStore.closeSession(acpId);
     if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
     return;
@@ -1985,7 +1992,7 @@ function onRemoveSession(file: string) {
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   const acpId = parseAcpFileKey(file);
-  if (acpId && acpKernelEnabled) {
+  if (acpId) {
     await acpStore.closeSession(acpId);
     prunePinnedSession(directory, file);
     return;
@@ -2232,7 +2239,7 @@ watch(
     pendingProjectAction.value = null;
     if (action.kind === "select") {
       const acpId = parseAcpFileKey(action.file);
-      if (acpId && acpKernelEnabled) {
+      if (acpId) {
         activeKernel.value = "acp:agy";
         void acpStore.openSession(dir, acpId);
       } else {
@@ -2241,7 +2248,7 @@ watch(
           void agentView.value?.selectConversation?.(action.file);
         }
       }
-    } else if (activeKernel.value === "acp:agy" && acpKernelEnabled) {
+    } else if (activeKernel.value === "acp:agy") {
       void prepareAcpDraft(dir);
     } else if (agentState.sessionFile || agentState.history.length > 0) {
       void agentView.value?.newConversation?.();
@@ -2303,7 +2310,7 @@ onMounted(() => {
     narrowQuery.addEventListener("change", syncNarrowMedia);
   }
   window.addEventListener("keydown", onWindowKeydown);
-  if (remoteTerminalEnabled && !isGuidePreview.value) {
+  if (!isGuidePreview.value) {
     void Promise.all([remoteSession.refresh(), syncStore.load()]).then(() => {
       // 已有连接、终端或同步绑定时常驻事件流，使顶栏连接数与同步状态实时更新；否则等用户打开远程标签再连。
       if (remoteSession.connectedCount.value || remoteSession.terminals.value.length || syncStore.list.value.length) {
@@ -2314,8 +2321,6 @@ onMounted(() => {
     void listToolkitGrants().then(list => {
       if (list.length) remoteSession.start();
     }, () => undefined);
-  }
-  if (acpKernelEnabled && !isGuidePreview.value) {
     void acpStore.refreshStatus(true).then(res => {
       if (res?.available && res.authState === "authenticated") {
         for (const project of displayProjects.value) {
@@ -2326,7 +2331,7 @@ onMounted(() => {
   }
   if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
   // 启动轻量本机探测：仅当本机已安装官方 agy 时在顶栏显示双内核切换滑块，不提前拉起常驻子进程。
-  if (acpKernelEnabled && !isGuidePreview.value) {
+  if (!isGuidePreview.value) {
     void acpStore.refreshStatus(false);
   }
 });
@@ -3439,9 +3444,40 @@ onBeforeUnmount(() => {
         gap: 2px;
         min-width: 0;
 
-        .subPopName {
+        .subPopNameRow {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+          min-width: 0;
+
+          .subPopName {
+            min-width: 0;
+            overflow: hidden;
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .subPopForkTag {
+            flex-shrink: 0;
+            padding: 0 var(--uiSpace6);
+            border: 1px solid var(--uiBorderSubtle);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiFillSubtle);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
+            font-weight: 500;
+            white-space: nowrap;
+          }
+        }
+
+        .subPopForkSource {
           overflow: hidden;
-          font-size: var(--uiFontBodySm);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           text-overflow: ellipsis;
           white-space: nowrap;
         }
@@ -3451,6 +3487,7 @@ onBeforeUnmount(() => {
           -webkit-box-orient: vertical;
           -webkit-line-clamp: 2;
           overflow: hidden;
+          overflow-wrap: anywhere;
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           line-height: var(--uiLineCaption);

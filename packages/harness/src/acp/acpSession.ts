@@ -28,20 +28,6 @@ export function isAcpFileKey(file: string | undefined): boolean {
   return parseAcpFileKey(file) !== null;
 }
 
-// A2/A3 实机验收（macOS / Windows）完成前，正式构建默认藏在本机预览开关后；
-// 开发/测试模式（import.meta.env.DEV）默认开启（除非显式设 localStorage.codaHarnessAcpPreview = "0"），避免每次重启换端口反复手开。
-function readAcpPreviewFlag(): boolean {
-  try {
-    const raw = globalThis.localStorage?.getItem("codaHarnessAcpPreview");
-    if (import.meta.env.DEV) return raw !== "0";
-    return raw === "1";
-  } catch {
-    return Boolean(import.meta.env.DEV);
-  }
-}
-
-export const acpKernelEnabled = readAcpPreviewFlag();
-
 const reconnectMaxMs = 10_000;
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -54,6 +40,12 @@ function sleep(ms: number, signal: AbortSignal) {
     }
     signal.addEventListener("abort", done);
   });
+}
+
+// 一段思考后面接上了别的内容（或回合结束）：记下结束时间，界面据此显示思考用时。
+function endThinking(msg: AcpMessage | undefined) {
+  const last = msg?.parts?.at(-1);
+  if (last?.type === "thinking" && last.startedAt && !last.endedAt) last.endedAt = Date.now();
 }
 
 function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
@@ -70,6 +62,7 @@ function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
       return;
     }
   }
+  endThinking(msg);
   msg.parts.push({ type: "tool", tool: incoming });
 }
 
@@ -84,8 +77,11 @@ function appendAssistantPart(session: AcpSessionDetail, kind: "text" | "thinking
   const last = msg.parts[msg.parts.length - 1];
   if (last && last.type === kind) {
     last.text += delta;
+  } else if (kind === "thinking") {
+    msg.parts.push({ type: "thinking", text: delta, startedAt: Date.now() });
   } else {
-    msg.parts.push({ type: kind, text: delta });
+    endThinking(msg);
+    msg.parts.push({ type: "text", text: delta });
   }
 }
 
@@ -217,6 +213,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       case "acp.turn.done": {
         const detail = openSessions[event.sessionId];
         if (detail && event.usage) detail.usage = event.usage;
+        if (detail) endThinking(detail.messages.at(-1));
         markRunning(event.sessionId, false);
         options.onTurnSettled?.(event.sessionId);
         return;
@@ -225,6 +222,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         markRunning(event.sessionId, false);
         const detail = openSessions[event.sessionId];
         if (detail) {
+          endThinking(detail.messages.at(-1));
           detail.messages.push({
             id: crypto.randomUUID(),
             role: "assistant",
@@ -285,7 +283,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function start() {
-    if (started || !acpKernelEnabled) return;
+    if (started) return;
     started = true;
     controller = new AbortController();
     void runStreamLoop(controller.signal);
@@ -299,7 +297,6 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
-    if (!acpKernelEnabled) return null;
     loadingStatus.value = true;
     lastError.value = "";
     try {
@@ -347,7 +344,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   async function loadDirectorySessions(directory: string) {
-    if (!acpKernelEnabled || !directory) return;
+    if (!directory) return;
     if (status.value && (!status.value.available || status.value.authState === "authRequired")) return;
     try {
       const res = await api.listAcpSessions(directory);
@@ -495,6 +492,21 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     activeSessionId.value = "";
   }
 
+  // 终端沙盒、完全访问等启动参数改动后 agy 会重启，旧进程里的会话随之失效：正在看的会话重新载入到新进程；
+  // 还没发过消息的草稿直接换一个新会话。其余已打开的会话在左栏点开时本来就会重新载入。
+  async function rebindAfterRestart(directory: string) {
+    const current = activeSession.value;
+    if (!current) return;
+    if (isDraft(current.sessionId) && !current.messages.length) {
+      delete openSessions[current.sessionId];
+      markDraft(current.sessionId, false);
+      activeSessionId.value = "";
+      await createSession(current.directory || directory);
+      return;
+    }
+    await openSession(current.directory || directory, current.sessionId);
+  }
+
   return {
     status,
     loadingStatus,
@@ -525,6 +537,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     historyItemsForDirectory,
     isDraft,
     clearActiveDraft,
+    rebindAfterRestart,
   };
 }
 

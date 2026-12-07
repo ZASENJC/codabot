@@ -317,10 +317,11 @@
                               type="button"
                               class="subAgentBtn"
                               :class="{ active: sub.file === activeSessionFile }"
-                              :title="sub.task || sub.name"
+                              :title="subAgentTitle(sub)"
                               @click="emit('selectSession', sub.file)">
                               <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
                               <span class="subAgentName">{{ sub.name }}</span>
+                              <span v-if="sub.context === 'fork'" class="subForkTag">分叉</span>
                             </button>
                           </li>
                         </ul>
@@ -798,6 +799,17 @@ function openSessionContextMenu(directory: string, session: HarnessAgentHistory,
 function projectTitle(project: HarnessProject) {
   const tree = props.worktreeProjects?.[project.directory];
   return [project.name, project.directory, tree && `工作树 ${tree.label} · 主工程 ${tree.parentName}`].filter(Boolean).join("\n");
+}
+
+function subAgentTitle(sub: AgentSubAgent): string {
+  const summary = sub.task || sub.name;
+  if (sub.context !== "fork") return summary;
+  const source = sub.forkedFrom
+    ? (sub.forkedFrom.leafId
+      ? `分叉自 节点 ${sub.forkedFrom.leafId.slice(0, 8)} · 来源文件 ${sub.forkedFrom.file}`
+      : `分叉自 来源文件 ${sub.forkedFrom.file}`)
+    : "分叉自当前对话上下文";
+  return `${summary}\n${source}`;
 }
 
 function onItemMenuVisible(visible: boolean) {
@@ -1663,6 +1675,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
         align-items: center;
         gap: var(--uiSpace6);
         width: 100%;
+        min-width: 0;
         padding: var(--uiSpace4) var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusSm);
@@ -1698,6 +1711,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           min-width: 0;
           overflow: hidden;
           text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .subForkTag {
+          flex-shrink: 0;
+          padding: 0 var(--uiSpace4);
+          border: 1px solid var(--uiBorderSubtle);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 500;
           white-space: nowrap;
         }
       }

@@ -1,6 +1,6 @@
 # 品牌与平台图标资源（`brand`）
 
-本目录集中存放 Coda Bot 各平台应用图标、字标与设计源文件（`brand/logo/`），供桌面外壳（`apps/desktop/shell`）、Android（`apps/desktop/mobile`）、前端（`apps/desktop/web`）及官网（`apps/site`）生成或同步平台图标资源。
+本目录集中存放 Coda Bot 各平台应用图标、字标与设计源文件（`brand/logo/`），供桌面外壳（`apps/desktop/shell`）、移动端构建脚本（`apps/desktop/mobile`）及官网（`apps/site`）生成或同步平台图标资源。
 
 | 子目录 | 内容 |
 | --- | --- |

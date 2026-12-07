@@ -18,11 +18,15 @@ pub struct AgyProbe {
     pub version: String,
 }
 
-/// 构造公开白名单参数（`C-1`、`C-6`）：只允许官方 ACP 文档公开参数，默认不附 `--dangerously-skip-permissions`。
+/// 构造公开白名单参数（`C-1`、`C-6`）：只允许官方 ACP 文档公开参数。默认不附 `--dangerously-skip-permissions`，
+/// 只有主人在权限菜单里明确开启「完全放行」并确认后（`A-D12`，设置项 `fullAccess`）才附上。
 pub fn buildPublicArgs(settings: &AcpSettings) -> Vec<String> {
     let mut args = vec!["acp".to_owned()];
     if settings.sandbox {
         args.push("--sandbox".to_owned());
+    }
+    if settings.fullAccess {
+        args.push("--dangerously-skip-permissions".to_owned());
     }
     args
 }

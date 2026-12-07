@@ -1,4 +1,4 @@
-# 原生 Linux x64 发布构建环境；CI 与自构建挂载同一提交，在一次性容器内构建。
+# 原生 Linux x64 发布构建环境；自构建（selfBuild.ts）挂载同一提交，在一次性容器内构建。
 ARG BUN_VERSION
 FROM oven/bun:${BUN_VERSION}
 RUN apt-get update && apt-get install -y --no-install-recommends \

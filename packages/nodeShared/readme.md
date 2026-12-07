@@ -1,11 +1,12 @@
 # 节点跨插件共享组件与组合式工具（`@coda/node-shared`）
 
-`@coda/node-shared` 存放跨工作台节点插件（及轻量工作台音乐页）复用的 Vue 组件、模型分组工具与节点交互组合式函数，统一按公开子路径导入。
+`@coda/node-shared` 存放跨工作台节点插件复用的 Vue 组件、模型分组工具与节点交互组合式函数，统一按公开子路径导入。
 
 ## 公开入口
 
 | 入口 | 源文件 | 职责 |
 | --- | --- | --- |
+| `@coda/node-shared/qrCode` | `src/components/qrCode.vue` | 二维码渲染组件，宿主 `apps/desktop/web` 的二维码与扫码登录面板复用 |
 | `@coda/node-shared/promptInput` | `src/components/promptInput.vue` | 基于 `x-sender` 的提示词输入框，支持 `{{ref N}}` 引用标签、放大弹窗编辑、参考图预览及自定义标签净化 |
 | `@coda/node-shared/xSenderComposition` | `src/xSenderComposition.ts` | `guardXSenderComposition(instance)`：桌面端输入法组字开始前，按库的删除逻辑清掉选区并把光标移出空节点占位符，避免选中后组字报错丢字与组字光标错位；`x-sender` 编辑器统一接入（含宿主 Coda 对话输入框） |
 | `@coda/node-shared/referenceItem` | `src/components/referenceItem.vue` | 节点输入参考列表（内部组合 `src/components/referenceCard.vue`），支持拖拽与 `Alt+方向键` 排序、预览、视频时长回传与移除连线 |

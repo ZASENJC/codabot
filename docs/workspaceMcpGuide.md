@@ -14,7 +14,7 @@ Coda for Work 协作空间采用“**同一套工具协议、两套按场景分�
 | --- | --- | --- |
 | **适用场景** | 运行了 Coda Bot 桌面端，希望本机 Claude Code / Cursor / Codex / Coda Harness 直接读写离线空间或已挂载在线空间 | 无桌面客户端的 Linux 服务器、跳板机、GitHub Actions、CI/CD 或异地团队成员直连在线协作空间 |
 | **接入地址** | 本机回环服务 `http://127.0.0.1:<端口>/mcp` 或独立 MCP 端口（stdio 模式通过 `--coda-mcp-stdio` 启动） | 自建 Cloudflare Worker 公网地址 `https://<workerName>.<subdomain>.workers.dev/mcp`（或绑定的自定义域名） |
-| **鉴权凭据** | 桌面「设置 → MCP」生成的 64 位十六进制本机 Bearer Token | 协作空间「设置 → 团队与 MCP」签发的 **`coda_ws_agent_...`** 最小权限 Agent Token |
+| **鉴权凭据** | 桌面「设置 → 插件与 MCP → 对外提供 MCP」开启时生成的 64 位十六进制本机 Bearer Token | 协作空间「空间设置 → MCP 与 Agent Token」签发的 **`coda_ws_agent_...`** 最小权限 Agent Token |
 | **开放工具数** | **9 个**协作读写与检索工具（本机列举 + 8 个空间业务工具） | **8 个**受限空间业务工具（按 Token `scopes` 动态过滤） |
 | **是否支持离线空间** | 支持（可读取与写入本地 SQLite 离线空间，也可操作本机已绑定的在线空间） | 仅在线（直连该 Cloudflare Worker 关联的 D1 数据库） |
 | **是否需要 `workspaceId`** | 需传入 `workspaceId`（可先调用 `workspaceList` 查询；工具调用若经宿主包装时可省略） | 不需要（Agent Token 已物理绑定单一协作空间） |
@@ -36,8 +36,8 @@ Coda for Work 协作空间采用“**同一套工具协议、两套按场景分�
 
 仅 `owner` 或 `admin` 角色的协作空间管理员可以管理远端 Agent Token：
 
-1. 在桌面端打开 Coda for Work → 进入目标在线协作空间 → 点击左侧底部 **「设置 → 团队与 MCP」**。
-2. 点击 **「新建 Agent Token」**：
+1. 在桌面端打开 Coda for Work → 进入目标在线协作空间 → 点击左侧底部 **「空间设置」→「MCP 与 Agent Token」**。
+2. 在 **「签发远端受限 Agent Token」** 中填写后点击「创建 Agent Token」：
    - **名称**：建议按接入方命名（如 `prod-jumphost-claude`、`github-actions-ops-kb`），该名称将自动写入每条 `kbProposals` 提案的 `sourceDetail` 溯源字段。
    - **最小权限范围（`scopes`）**：必须严格按需勾选，遵循最小权限原则：
 
@@ -57,7 +57,7 @@ Coda for Work 协作空间采用“**同一套工具协议、两套按场景分�
 
 ## 3. 客户端配置示例（复制即用）
 
-> 提示：远端 `/mcp` 实现标准 **MCP Streamable HTTP（`POST /mcp`）**；本机 MCP 可使用桌面端「设置 → MCP」复制出的 HTTP 地址与 Bearer Token，或使用 `stdio` 模式。注意切勿将真实 `coda_ws_agent_...` 明文提交到 Git 仓库，建议统一放在本机环境变量或私有配置文件中。
+> 提示：远端 `/mcp` 实现标准 **MCP Streamable HTTP（`POST /mcp`）**；本机 MCP 可使用桌面端「设置 → 插件与 MCP → 对外提供 MCP」复制出的 HTTP 地址与 Bearer Token，或使用 `stdio` 模式。注意切勿将真实 `coda_ws_agent_...` 明文提交到 Git 仓库，建议统一放在本机环境变量或私有配置文件中。
 
 ### 3.1 Claude Code（`.mcp.json` 或 `~/.claude.json`）
 
@@ -115,7 +115,7 @@ export CODA_WS_AGENT_TOKEN="coda_ws_agent_REPLACE_ME"
 ### 3.4 Coda Harness / Coda Bot 本机接入
 
 - **直接内置调用**：若已在 Coda Bot / Coda Harness 所在主机登录或绑定该协作空间，无需另配远端 MCP，直接由内置 `"workspace"` 折叠工具组提供（Bot 通过 `loadTools({ groups: ["workspace"] })` 展开）。
-- **接入另一个协作空间或本机外部 MCP 客户端**：在「设置 → 连接 → MCP」的「外部 MCP 服务」新增 HTTP 类型服务，URL 填 `https://<your-worker>.<your-subdomain>.workers.dev/mcp`，请求头填入 `Authorization: Bearer coda_ws_agent_...`，保存时凭据将密封写入本机 OS 钥匙串。
+- **接入另一个协作空间或本机外部 MCP 客户端**：在「设置 → 插件与 MCP → MCP 服务」的「外部 MCP 服务」新增 HTTP 类型服务，URL 填 `https://<your-worker>.<your-subdomain>.workers.dev/mcp`，请求头填入 `Authorization: Bearer coda_ws_agent_...`；请求头随外部 MCP 配置保存在本机 `settings.json`（仅当前用户可读），连接报错时自动脱敏。
 
 ### 3.5 `curl` 直接验证 JSON-RPC 2.0 请求
 
@@ -228,7 +228,7 @@ curl -sS -X POST "https://<your-worker>.<your-subdomain>.workers.dev/mcp" \
 
 | 现象 / 错误 | 常见原因 | 排查与解决步骤 |
 | --- | --- | --- |
-| HTTP `401` / JSON-RPC `-32001` | 未携带 `Authorization: Bearer coda_ws_agent_...`、令牌前缀错误、或令牌已被管理员吊销 | 在桌面端「设置 → 团队与 MCP」确认令牌状态未吊销；检查客户端配置中环境变量是否生效。 |
+| HTTP `401` / JSON-RPC `-32001` | 未携带 `Authorization: Bearer coda_ws_agent_...`、令牌前缀错误、或令牌已被管理员吊销 | 在桌面端「空间设置 → MCP 与 Agent Token」确认令牌状态未吊销；检查客户端配置中环境变量是否生效。 |
 | JSON-RPC `-32003`（缺少权限） | 所选 Agent Token 的 `scopes` 未勾选对应工具所需权限 | 按第 2 节对照表签发含所需 scope（如 `kb:propose`、`todo:write`、`survey:summary`）的新令牌并吊销旧令牌。 |
 | `CF_SUBDOMAIN_NOT_REGISTERED` | 首次使用 Cloudflare Workers 的账号尚未开通免费 `*.workers.dev` 子域 | 登录 Cloudflare 控制台 → Workers & Pages 注册子域后，在 `cfDeployCard.vue` 直接点击「重试预检」。 |
 | 离线缓存只读提示 | 目标在线空间断网或 Worker 不可达，宿主回退至 `<dataRoot>/workspaceCache/<workspaceId>/cache.db` 只读副本 | 恢复网络连接并在桌面端进入空间或调用同步接口后，即可恢复写操作与修订提交。 |

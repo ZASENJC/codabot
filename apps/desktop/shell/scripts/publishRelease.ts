@@ -1,7 +1,7 @@
 // 发布：校验产物 → 版本闸门 → 签名清单与工作台包 → 草稿 Release（安装包 + SHA256SUMS）→ 上传 R2 → 公开 Release
-// → 核对 latest → GitHub 备源 → 说明缺中英文时写提醒 issue。CI 与自构建两条链路都只经这里发布。
-// 用法：bun apps/desktop/shell/scripts/publishRelease.ts <版本号> [平台,...] [--source ci|selfBuild] [--artifacts <目录>] [--commit <提交>]
-//   产物默认读 build/desktop/releases/<平台>/<版本号>/；CI 用 --artifacts 指向下载目录（<目录>/coda-<版本号>-<平台>/）。
+// → 核对 latest → GitHub 备源 → 说明缺中英文时写提醒 issue。自构建链路（selfBuild.ts）构建完成后只经这里发布。
+// 用法：bun apps/desktop/shell/scripts/publishRelease.ts <版本号> [平台,...] [--product <bot|work|harness|science>] [--commit <提交>] [--requireCli]
+//   [--dryRun <新目录> [--previewKey <测试私钥>]]；产物读 build/desktop/releases/<平台>/<版本号>/。
 // 环境：CODA_UPDATE_SIGNING_KEY 或 CODA_UPDATE_SIGNING_KEY_FILE、CODA_DESKTOP_UPDATE_PUBLIC_KEYS、
 //   CODA_UPDATE_S3_ACCESS_KEY_ID、CODA_UPDATE_S3_SECRET_ACCESS_KEY、可选 CODA_UPDATE_S3_ENDPOINT / CODA_UPDATE_S3_TARGET；
 //   可选 CODA_UPDATE_GITHUB_REPOSITORY + CODA_UPDATE_GITHUB_TOKEN（GitHub 备源）；可选 DEEPSEEK_API_KEY（发布说明）；
@@ -9,51 +9,46 @@
 import { $ } from "bun";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeAtomicSync } from "@coda/file";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeAtomicSync } from "@coda/file";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
 import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from "./cliRelease";
 import { desktopProductProfiles, productEnv, resolveDesktopProduct } from "./desktopConfig";
 import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
+import { verifySignedPayload } from "./updateSigning";
 import {
-  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, releaseArchive,
-  remoteFileExists, sha256File, shouldBeLatest, targetNamesForProduct, targetsForProduct, type LayoutVersion, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
+  remoteFileExists, sha256File, shouldBeLatest, fullReleaseTargets, targetsForProduct, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     product: { type: "string" },
-    source: { type: "string", default: "selfBuild" },
-    artifacts: { type: "string" },
     commit: { type: "string" },
     dryRun: { type: "string" },
     previewKey: { type: "string" },
     requireCli: { type: "boolean" },
   },
 });
-if (positionals.length < 1 || positionals.length > 2) throw new Error("用法：publishRelease.ts <版本> [平台,...] [--product <bot|work|harness|science>] [--dryRun <新目錄> [--previewKey <測試私鑰>]]");
+if (positionals.length < 1 || positionals.length > 2) throw new Error("用法：publishRelease.ts <版本> [平台,...] [--product <bot|work|harness|science>] [--commit <提交>] [--requireCli] [--dryRun <新目录> [--previewKey <测试私钥>]]");
 const product = resolveDesktopProduct(values.product ?? process.env.CODA_APP_PRODUCT);
 const profile = desktopProductProfiles[product];
 const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
-const allowedTargets = targetNamesForProduct(product);
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1], product);
-const source = values.source!;
-if (source !== "ci" && source !== "selfBuild") throw new Error("--source 只能是 ci 或 selfBuild");
 const tag = isStandalone ? `${product}-v${version}` : `v${version}`;
 const releaseTitle = `${profile.name} v${version}`;
 const commit = values.commit ?? git("rev-parse", "HEAD");
-const complete = allowedTargets.every(name => selected.includes(name));
+// 桌面三端齐全即为全平台发布；Android 不计入（见 releaseShared.fullReleaseTargets）。
+const complete = fullReleaseTargets.every(name => selected.includes(name));
 
 // 預演一律停在新的本機目錄；不讀正式發布設定、不呼叫 gh/rclone，也不把測試簽名寫回原快照。
 const preview = values.dryRun === undefined ? undefined : resolve(values.dryRun);
 if (values.previewKey !== undefined && !preview) throw new Error("--previewKey 只能用於 --dryRun");
-const dirOf = (target: TargetName) => values.artifacts
-  ? resolve(values.artifacts, isStandalone ? `coda-${product}-${version}-${target}` : `coda-${version}-${target}`)
-  : productReleaseDir(target, version, product);
+const dirOf = (target: TargetName) => productReleaseDir(target, version, product);
 const config = preview ? undefined : publishConfig(commit);
 const repo = config?.repo;
 const signingEnv = (() => {
@@ -89,7 +84,7 @@ const platforms = selected.map(target => {
   const cliArchive = expectedCliArchive && allFiles.includes(expectedCliArchive) ? expectedCliArchive : undefined;
   if (expectedCliArchive && !cliArchive) {
     if (values.requireCli) throw new Error(`${productTargets[target].label} 缺少 CLI 归档 ${expectedCliArchive}：${dir}`);
-    console.warn(`::warning::${productTargets[target].label} 产物目录未包含 CLI 归档 ${expectedCliArchive}，跳过该平台 CLI 分发。`);
+    console.warn(`${productTargets[target].label} 产物目录未包含 CLI 归档 ${expectedCliArchive}，跳过该平台 CLI 分发。`);
   }
   const manifest = productTargets[target].manifest;
   if (manifest && !allFiles.includes(manifest)) throw new Error(`${productTargets[target].label} 缺少更新清单 ${manifest}：${dir}`);
@@ -116,7 +111,7 @@ const platforms = selected.map(target => {
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
 const remoteLayouts = preview ? new Map<string, LayoutVersion | undefined>() : await assertRemoteNotNewer(version, manifests);
-console.log(`发布 ${tag}（${profile.name} / ${source}）：${selected.join(", ")}${complete ? "" : "（部分平台）"}`);
+console.log(`发布 ${tag}（${profile.name}）：${selected.join(", ")}${complete ? "" : "（部分平台）"}`);
 
 for (const p of platforms.filter(p => p.manifest)) {
   await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/signUpdate.ts")} ${p.dir}`
@@ -125,12 +120,28 @@ for (const p of platforms.filter(p => p.manifest)) {
 }
 
 // 仅 Coda Bot 发布独立按需下载的 Workbench / Harness / Science 模块包；独立桌面 App 已内嵌对应前端且不含他模块。
-const staging = preview ? join(preview, "release") : join(projectDir, "build/desktop/publish", isStandalone ? `${product}-${version}` : version);
+const staging = preview ? join(preview, "release") : publishStagingDir(version, product);
+// selfBuild.ts 会在各平台构建的同时提前打好模块包与远端助手：签名对得上本次私钥、版本与每个文件的大小和哈希都一致才复用，否则照旧现场构建。
+const signingPrivateKey = createPrivateKey(signingEnv.CODA_UPDATE_SIGNING_KEY);
+async function prebuiltReady(kind: string, sigPath: string, files: Record<string, string>) {
+  if (preview || !existsSync(sigPath) || Object.values(files).some(path => !existsSync(path))) return false;
+  const payload = verifySignedPayload(readFileSync(sigPath, "utf8"), signingPrivateKey);
+  const signed = payload?.files as Record<string, { sha256?: unknown; size?: unknown } | undefined> | undefined;
+  if (payload?.kind !== kind || payload.version !== version || !signed || typeof signed !== "object") return false;
+  if (Object.keys(signed).length !== Object.keys(files).length) return false;
+  for (const [key, path] of Object.entries(files)) {
+    const entry = signed[key];
+    if (!entry || entry.size !== statSync(path).size || entry.sha256 !== await sha256File(path)) return false;
+  }
+  return true;
+}
 async function prepareModuleBundle(kind: "workbench" | "harness" | "science", label: string, scriptName: string) {
   const name = `${kind}-${version}`;
   const dir = join(preview ?? staging, kind);
   const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(dir, `${name}${suffix}`));
-  if (files.length) {
+  if (files.length && await prebuiltReady(kind, join(dir, `${name}.sig.json`), { [`${kind}.js`]: files[0]!, [`${kind}.css`]: files[1]! })) {
+    console.log(`复用提前构建的${label} ${name}。`);
+  } else if (files.length) {
     await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", scriptName)} ${dir}`
       .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
   } else {
@@ -146,7 +157,9 @@ async function prepareHarnessAgent() {
   const name = `harnessAgent-${version}`;
   const dir = join(preview ?? staging, "harnessAgent");
   const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [`${name}-linuxX64`, `${name}-linuxArm64`, `${name}.sig.json`].map(file => join(dir, file));
-  if (files.length) {
+  if (files.length && await prebuiltReady("harnessAgent", files[2]!, { linuxX64: files[0]!, linuxArm64: files[1]! })) {
+    console.log(`复用提前构建的远端助手 ${name}。`);
+  } else if (files.length) {
     await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packHarnessAgent.ts")} ${dir}`
       .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
   } else {
@@ -224,7 +237,7 @@ const existing = (() => {
 const existingHasManualReinstall = existing?.body?.includes(manualReinstallMarker) ?? false;
 const manualReinstallNotice = existingHasManualReinstall
   || platforms.some(p => p.layoutVersion === nativeLayout && remoteLayouts.get(p.manifest ?? "") !== nativeLayout);
-const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->`, manualReinstallNotice, product, tag });
+const notes = await writeNotes({ repo, version, commit, selected, buildMarker: "<!-- build:selfBuild -->", manualReinstallNotice, product, tag });
 const notesPath = join(staging, "releaseNotes.md");
 writeAtomicSync(notesPath, notes.body);
 // 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件，且不带桌面手动重装提示。
@@ -272,9 +285,9 @@ console.log(`GitHub Release ${tag} 已公开${makeLatest ? "并设为 latest" : 
 
 // GitHub 备源经 releases/latest/download 读取，只同步全平台版本，latest 只给最高版本（独立 App 不设 latest）。
 if (!mirrorRepo) {
-  console.warn("::warning::未配置 CODA_UPDATE_GITHUB_REPOSITORY，本次不发布 GitHub 备源。");
+  console.warn("未配置 CODA_UPDATE_GITHUB_REPOSITORY，本次不发布 GitHub 备源。");
 } else if (!complete) {
-  console.warn("::warning::本次只发布部分平台，GitHub 备源不更新。");
+  console.warn("本次只发布部分平台，GitHub 备源不更新。");
 } else {
   const mirrorEnv = { ...process.env, GH_TOKEN: process.env.CODA_UPDATE_GITHUB_TOKEN! };
   const mirrorGh = (args: string[]) => execFileSync("gh", [...args, "--repo", mirrorRepo], { env: mirrorEnv, stdio: "inherit" });
