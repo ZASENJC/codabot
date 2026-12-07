@@ -3,9 +3,11 @@
 //! 仅在 `harness` feature 下编译；路由只做守卫、正文解析与错误映射，业务全在 `coda_harness::remote::RemoteHub`。
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
 mod helperFetch;
+mod link;
 mod secrets;
 mod toolkit;
 
+pub(super) use link::RuntimeLinkHost;
 pub(super) use secrets::VaultSecrets;
 
 use super::{Caller, Control, Fail, Out, guard};
@@ -116,6 +118,16 @@ pub(super) enum Op {
     ToolkitGrants,
     ToolkitGrantCreate,
     ToolkitGrantRevoke,
+    SelfCheck,
+    Links,
+    LinkStatus,
+    LinkAudit,
+    LinkEnable,
+    LinkUpdate,
+    LinkDisable,
+    LinkResume,
+    LinkStopRun,
+    LinkDeleteMessage,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -159,6 +171,7 @@ impl Op {
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
+            ("GET", ["hosts", id, "selfcheck"]) if validId(id) => Self::SelfCheck,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
             ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
             ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
@@ -176,6 +189,9 @@ impl Op {
             ("GET", ["sync", "bindings", id]) if validId(id) => Self::BindingStatus,
             ("PATCH", ["sync", "bindings", id]) if validId(id) => Self::BindingUpdate,
             ("DELETE", ["sync", "bindings", id]) if validId(id) => Self::BindingDelete,
+            ("GET", ["link"]) => Self::Links,
+            ("PATCH", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkUpdate,
+            ("DELETE", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkDisable,
             ("GET", ["sync", "bindings", id, view]) if validId(id) => Self::bindingView(view)?,
             ("POST", ["sync", "bindings", id, action]) if validId(id) => {
                 Self::bindingAction(action)?
@@ -220,6 +236,8 @@ impl Op {
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
             "worktrees" => Self::BindingWorktrees,
+            "link" => Self::LinkStatus,
+            "linkaudit" => Self::LinkAudit,
             _ => return None,
         })
     }
@@ -241,6 +259,10 @@ impl Op {
             "dismissworktrees" => Self::BindingDismissWorktrees,
             "worktreeproject" => Self::BindingWorktreeProject,
             "archive" => Self::BindingArchive,
+            "link" => Self::LinkEnable,
+            "linkresume" => Self::LinkResume,
+            "linkstoprun" => Self::LinkStopRun,
+            "linkdeletemessage" => Self::LinkDeleteMessage,
             _ => return None,
         })
     }
@@ -453,6 +475,7 @@ pub(super) async fn handle(
             data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::SelfCheck => data(&hub.selfHostCheck(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::SessionKill => {
             hub.killSession(&idAt(parts, 1)?, &idAt(parts, 3)?).await.map_err(remoteFail)?;
             ok()
@@ -474,6 +497,7 @@ pub(super) async fn handle(
             }
             data(&status)
         }
+        Op::Links => link::list(&hub),
         Op::ToolkitApprovals => data(&hub.toolkitApprovals().list()),
         Op::ToolkitApprove => {
             let reply: toolkit::ApprovalReply = required(op, parts, body).await?;
@@ -680,6 +704,14 @@ async fn handleBinding(
             let request: SyncArchiveRequest = required(op, parts, body).await?;
             data(&hub.archiveWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
         }
+        Op::LinkStatus
+        | Op::LinkAudit
+        | Op::LinkEnable
+        | Op::LinkUpdate
+        | Op::LinkDisable
+        | Op::LinkResume
+        | Op::LinkStopRun
+        | Op::LinkDeleteMessage => link::handle(op, hub, id, parts, body).await,
         _ => Err(invalidBody()),
     }
 }

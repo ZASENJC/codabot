@@ -647,6 +647,10 @@ impl Turns {
             if request.background.is_some() || prepared.execution.relayedMessage() {
                 break;
             }
+            // 远程联调来信只开新回合：不并入进行中的回合，也不打断等提问的回合
+            if request.input.linkMessageId.is_some() {
+                break;
+            }
             let ending = active.ending.is_cancelled() || active.signals.cancelled.is_cancelled();
             if ending && request.input.append {
                 slot = Slot::Ended;
@@ -710,6 +714,9 @@ impl Turns {
                 Slot::Existing(_) if request.background.is_some() || execution.relayedMessage() => {
                     Err(crate::steering::relayBusy())
                 }
+                Slot::Existing(_) if request.input.linkMessageId.is_some() => {
+                    Err(Self::linkBusy())
+                }
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
                 Slot::New(lease) => {
                     lease
@@ -771,6 +778,11 @@ impl Turns {
         }
         writer.send(&terminal).await;
     }
+    /// 联调会话正在运行回合：来信留在队列里，页面在回合结束后重试投递。
+    fn linkBusy() -> TurnError {
+        TurnError::busy("联调会话正在运行回合，远端来信将在回合结束后投递")
+    }
+
     async fn append(
         active: &Running,
         req: &TurnRequest,

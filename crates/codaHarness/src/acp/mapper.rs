@@ -283,6 +283,7 @@ pub fn parseSessionList(result: &Value) -> Vec<AcpSessionSummary> {
                 title,
                 updatedAt,
                 running: false,
+                background: false,
             })
         })
         .collect()

@@ -38,6 +38,7 @@ impl RemoteHub {
 
     /// 删除绑定只停止同步并释放绑定锁，从不删除任一端的文件。
     pub async fn deleteBinding(&self, bindingId: &str) -> Result<(), RemoteError> {
+        self.linkBindingRemoved(bindingId).await;
         self.deleteBindingImpl(bindingId).await
     }
 

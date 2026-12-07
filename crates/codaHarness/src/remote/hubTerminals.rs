@@ -9,6 +9,7 @@ use super::remoteExec::ExecOptions;
 use super::remoteShell::uploadsDirExpr;
 use super::tracker;
 use super::terminal::{Terminal, TerminalSpec, validateSize};
+use super::ptyChannel::LinkEnv;
 use super::tmux::{TmuxBinding, TmuxTarget, attachCommand, historyCommand, killSessionCommand, newSessionCommand, newSessionName, shWrap, validSessionName};
 use super::{RemoteError, RemoteHub, persist, probe};
 use base64::Engine;
@@ -21,8 +22,8 @@ use tokio::sync::mpsc;
 /// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
 const historyMaxBytes: usize = 32 * 1024 * 1024;
 
-fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>) -> PtySpec {
-    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId }
+fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>, link: Option<LinkEnv>) -> PtySpec {
+    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, link }
 }
 
 /// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录。
@@ -90,7 +91,8 @@ impl RemoteHub {
     async fn openPlain(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let terminalId = self.terminals.newTerminalId();
         let sessionId = newClaudeSession(&request);
-        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone());
+        let link = LinkEnv { socket: self.linkSocketName().await?, terminal: terminalId.clone(), mcp: self.linkActiveOnHost(&request.hostId) };
+        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone(), Some(link));
         let io = self.connections.openPty(&request.hostId, spec).await?;
         let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
         tracker::start(self, &term);
@@ -104,12 +106,14 @@ impl RemoteHub {
             Some(name) => (name.to_owned(), self.attachExisting(&request.hostId, name, target).await?),
             None => {
                 let name = newSessionName(&self.hosts.localId().await?);
-                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), sessionId.as_deref())?;
+                // tmux 会话跨 Coda 重启保留、终端编号会变：按会话名标出来源
+                let link = LinkEnv { socket: self.linkSocketName().await?, terminal: format!("tmux:{name}"), mcp: self.linkActiveOnHost(&request.hostId) };
+                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), sessionId.as_deref(), Some(&link))?;
                 (name, command)
             }
         };
         let terminalId = self.terminals.newTerminalId();
-        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None)).await?;
+        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, None)).await?;
         let binding = TmuxBinding { sessionName, target };
         let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
         tracker::start(self, &term);

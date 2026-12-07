@@ -14,7 +14,7 @@ impl ManagementHost for DesktopHost {
         self.runs
             .lock()
             .values()
-            .filter_map(Weak::upgrade)
+            .filter_map(DesktopHost::upgradeRun)
             .filter_map(|e| e.page(context, kind))
             .collect()
     }
@@ -69,6 +69,7 @@ impl ManagementHost for DesktopHost {
                 | WorkAction::CanvasResult
                 | WorkAction::Services
                 | WorkAction::ServiceOutput
+                | WorkAction::ServiceSessions
         ) {
             HistoryDirectory::open(
                 workspace

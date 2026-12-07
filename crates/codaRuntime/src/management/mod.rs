@@ -31,6 +31,8 @@ pub enum WorkAction {
     Services,
     ServiceOutput,
     ServiceStop,
+    /// 工程内挂着运行中后台服务的会话（Harness 左栏标记用，仅本机主人页面）。
+    ServiceSessions,
 }
 impl WorkAction {
     pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -46,6 +48,11 @@ impl WorkAction {
                 Self::ServiceOutput,
             ),
             (Method::POST, "/api/agent/services/stop", Self::ServiceStop),
+            (
+                Method::GET,
+                "/api/agent/services/sessions",
+                Self::ServiceSessions,
+            ),
         ]
         .into_iter()
         .find(|(m, p, _)| m == method && p.eq_ignore_ascii_case(path))
@@ -154,7 +161,10 @@ pub(crate) async fn handle(
     }
     if matches!(
         action,
-        WorkAction::Services | WorkAction::ServiceOutput | WorkAction::ServiceStop
+        WorkAction::Services
+            | WorkAction::ServiceOutput
+            | WorkAction::ServiceStop
+            | WorkAction::ServiceSessions
     ) && !(matches!(context.source, crate::dispatch::RequestSource::Local) && context.localOwner)
     {
         return Err(TurnError::forbidden(
@@ -181,6 +191,11 @@ fn execute(
     target: &HistoryTarget,
     request: input::Input,
 ) -> Result<Value, TurnError> {
+    if action == WorkAction::ServiceSessions {
+        return Ok(json!({
+            "sessions": crate::shell::services::runningSessions(&target.workspace),
+        }));
+    }
     let dir = &target.directory;
     if action == WorkAction::List {
         let mut failure = None;

@@ -107,6 +107,8 @@ export type AgentHandle = {
   isBusy(): boolean;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
+  /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
+  sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;
   selectConversation?: (file: string) => Promise<void> | void;
   renameConversation?: (file: string, value: string) => Promise<void> | void;
@@ -169,6 +171,8 @@ export type HarnessServicesBridge = {
   output(directory: string, sessionFile: string, id: string, signal?: AbortSignal): Promise<HarnessSessionServiceOutput>;
   /** 停止并移出列表；已退出的服务同样移除。 */
   stop(directory: string, sessionFile: string, id: string): Promise<void>;
+  /** 工程内挂着运行中服务的会话文件名（左栏标记用）；旧宿主不提供。 */
+  sessions?(directory: string, signal?: AbortSignal): Promise<string[]>;
 };
 
 /** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */

@@ -1,3 +1,5 @@
+#[cfg(feature = "harness")]
+mod link;
 mod output;
 use super::*;
 use crate::{
@@ -368,7 +370,7 @@ impl Execution {
         let files =
             Leases::open(&self.workspace, self.host.workspaceClient(&self.workspace, ctx))?
                 .scope("")?;
-        let attachments = if let Some(r) = req {
+        let mut attachments = if let Some(r) = req {
             let saved = if let Some(id) = r.input.resendFrom.as_deref() {
                 history.startResend(id)?
             } else {
@@ -393,6 +395,20 @@ impl Execution {
             sessionId: history.id().to_owned(),
             runId: Uuid::new_v4().to_string(),
         };
+        // 远程联调：来信回合按编号认领原文并从第一步起带污点；联调会话的真人回合也登记（接管随会话延续）
+        #[cfg(feature = "harness")]
+        let linkTurn = if child.is_none() {
+            link::begin(&self.host, req, &self.workspace, &self.file, &target.runId)?
+        } else {
+            None
+        };
+        #[cfg(feature = "harness")]
+        let linkRecord = linkTurn.as_ref().and_then(|l| l.start.as_ref()).map(|start| {
+            attachments.model = start.prompt.clone();
+            start.record.clone()
+        });
+        #[cfg(not(feature = "harness"))]
+        let linkRecord: Option<Value> = None;
         let policy = Arc::new(BotPolicy::start()?);
         let workView = history.work()?;
         let isChild = workView.parentSession().is_some();
@@ -603,10 +619,14 @@ impl Execution {
                 host: Some(self.host.clone()),
                 source: ctx.source.clone(),
                 lease: ctx.lease.clone(),
-                initialGuard: child
-                    .as_ref()
-                    .map(|c| c.initialGuard.clone())
-                    .unwrap_or_default(),
+                initialGuard: if linkRecord.is_some() {
+                    crate::approval::InitialTurnGuard::fromTainted(true)
+                } else {
+                    child
+                        .as_ref()
+                        .map(|c| c.initialGuard.clone())
+                        .unwrap_or_default()
+                },
                 services: resource.profile.hasHarnessShell().then(|| {
                     crate::shell::services::Owner {
                         workspace: self.workspace.clone(),
@@ -682,6 +702,7 @@ impl Execution {
             recorded: self.recorded.clone(),
             public,
             background: req.and_then(|r| r.background.clone()),
+            link: linkRecord,
         }));
         let emitter = Arc::new(host);
         let config = DriverConfig {
@@ -732,7 +753,9 @@ impl Execution {
         catalog.attach(handles.clone())?;
         *self.handles.lock() = Some(handles);
         let key = (self.workspace.clone(), self.file.clone());
-        self.host.runs.lock().insert(key.clone(), self.own.clone());
+        if let Some(arc) = self.own.upgrade() {
+            self.host.registerRun(key.clone(), arc);
+        }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
                 .await?;
@@ -742,6 +765,15 @@ impl Execution {
         }
         .await;
         let finished = driver.finish().await;
+        #[cfg(feature = "harness")]
+        if let Some(turn) = linkTurn {
+            turn.finish(
+                finished.as_ref().ok(),
+                &catalog.approval.turnGuard(),
+                signals.cancelled.is_cancelled(),
+                result.as_ref().err().map(|e| e.to_string()),
+            );
+        }
         if finished.is_ok() {
             self.handles.lock().take();
         }

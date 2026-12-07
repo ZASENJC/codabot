@@ -720,6 +720,15 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         choice: Option<String>,
     },
+    /// 远程联调状态变化（开启、停止、命令与卡片计数，设计 harnessRemoteLinkDesign §3）。
+    #[serde(rename = "link.state")]
+    LinkState { status: Box<super::linkApi::LinkStatus> },
+    /// 联调审计新增一条。
+    #[serde(rename = "link.audit", rename_all = "camelCase")]
+    LinkAudit { bindingId: String, entry: super::linkApi::LinkAuditEntry },
+    /// 远端来信新增或状态变化（联调会话所在的页面据此代办投递，设计 §9.2）。
+    #[serde(rename = "link.message")]
+    LinkMessage { message: Box<super::linkApi::LinkMessageView> },
     /// 工作树工程已归档（本机工作树已删除）；来自对话工具时界面据此把它移出左侧工程列表。
     #[serde(rename = "sync.worktreeArchived", rename_all = "camelCase")]
     SyncWorktreeArchived {
@@ -752,6 +761,15 @@ impl HelperConsent {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HelperConsentRequest {
     pub consent: HelperConsent,
+}
+
+/// `GET /hosts/:hostId/selfCheck`：这台主机看起来是否就是本机（设计 harnessRemoteLinkDesign §10，`L-D11`）。只警告、不阻断。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHostCheck {
+    pub selfHost: bool,
+    /// 命中的条件（回环地址、本机网卡地址、与本机 sshd 相同的主机指纹）。
+    pub reasons: Vec<String>,
 }
 
 /// 助手的运行状态：`off` 未允许；`idle` 已允许但尚未启动（未连接或尚未用到）；`active` 运行中；`fallback` 已回退无代理方案。

@@ -214,10 +214,11 @@
           </template>
         </article>
 
-        <!-- 运行中指示 -->
-        <div v-if="session.running && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar">
+        <!-- 运行中指示；回合结束后后台命令还在跑（或 agy 跑完后自己接着汇报）时照样显示，会话不当作已结束 -->
+        <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar">
           <component :is="spinnerIcon" class="acpSpin" :size="14" />
-          <span>Antigravity 正在执行…（可继续输入进行插话引导）</span>
+          <span v-if="session.running">Antigravity 正在执行…（可继续输入进行插话引导）</span>
+          <span v-else>Antigravity 仍在后台执行，完成后会接着汇报…（可直接发送新消息）</span>
         </div>
 
         <!-- 待审批权限卡（C-6） -->
@@ -297,7 +298,7 @@
       @dragleave.capture="onDragLeave"
       @drop.capture="onDropFiles">
       <!-- 浮岛下方常亮的光云（§9.4 G2），回复中满档外扩 -->
-      <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="Boolean(session?.running)" />
+      <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="busy" />
 
       <!-- Slash Command 自动补全浮层 -->
       <div v-if="matchingCommands.length" class="acpFloatingPopup acpSlashPopup" role="listbox" aria-label="Antigravity 斜线命令">
@@ -635,26 +636,26 @@
           <!-- 右下角锚定发送/中止圆形按钮簇（与 Coda Harness harnessSendCluster 一致） -->
           <div class="harnessSendCluster">
             <actionButton
-              v-if="session?.running && hasDraftContent"
+              v-if="busy && hasDraftContent"
               class="sendButton stopButton"
               variant="brand"
               iconOnly
               compactTouch
-              aria-label="停止生成"
-              title="停止生成"
-              @click="store.cancelTurn(session.sessionId)">
+              :aria-label="stopLabel"
+              :title="stopLabel"
+              @click="store.cancelTurn(session!.sessionId)">
               <icon-player-stop-filled :size="14" aria-hidden="true" />
             </actionButton>
             <actionButton
               class="sendButton"
-              :variant="session?.running && !hasDraftContent ? 'brand' : 'ink'"
+              :variant="busy && !hasDraftContent ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="!session?.running && store.loadingSession.value"
+              :disabled="!busy && store.loadingSession.value"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
-              <icon-player-stop-filled v-if="session?.running && !hasDraftContent" :size="14" aria-hidden="true" />
+              <icon-player-stop-filled v-if="busy && !hasDraftContent" :size="14" aria-hidden="true" />
               <icon-arrow-up v-else :size="16" aria-hidden="true" />
             </actionButton>
           </div>
@@ -793,6 +794,8 @@ const draftAttachments = ref<DraftAttachment[]>([]);
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
+// 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
+const busy = computed(() => Boolean(session.value?.running || session.value?.background));
 const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
 const activeTierName = computed(() => session.value?.tier?.name || status.value?.tier?.name || "");
 
@@ -890,8 +893,10 @@ const composerExpanded = computed(() =>
   || matchingCommands.value.length > 0
   || draggingAttachments.value,
 );
+// 回合结束后仍在后台执行：停止会让 agy 结束它的后台命令。
+const stopLabel = computed(() => (session.value?.running ? "停止生成" : "停止后台任务"));
 const sendButtonLabel = computed(() => {
-  if (session.value?.running && !hasDraftContent.value) return "停止生成";
+  if (busy.value && !hasDraftContent.value) return stopLabel.value;
   if (session.value?.running) return "发送插话引导";
   return "发送消息";
 });
@@ -1068,9 +1073,9 @@ const permissionSummary = computed(() => {
 // 终端沙盒与完全访问是 agy 进程的启动参数：切换要重启 agy，之后把当前会话接回新进程。
 async function restartAgy(patch: AcpSettingsUpdateRequest, title: string, message: string, confirmText: string, type: "warning" | "info") {
   modePopOpen.value = false;
-  const running = props.store.runningIds.value.size > 0;
+  const running = props.store.busyIds.value.length > 0;
   const confirmed = await confirmDialog
-    .confirm(running ? `${message}\n\n正在进行的回合会被中断。` : message, title, {
+    .confirm(running ? `${message}\n\n正在进行的回合与后台任务会被中断。` : message, title, {
       type,
       confirmButtonText: confirmText,
       cancelButtonText: "取消",
@@ -1197,7 +1202,7 @@ function onDropFiles(event: DragEvent) {
 }
 
 function onSendClusterClick() {
-  if (session.value?.running && !hasDraftContent.value) {
+  if (busy.value && session.value && !hasDraftContent.value) {
     void props.store.cancelTurn(session.value.sessionId);
     return;
   }
@@ -1297,10 +1302,10 @@ async function applyPathSettings() {
   }
 }
 
-// 这条消息仍在生成（会话运行中的最后一条），它末尾的思考显示为「正在思考」。
+// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
 function assistantBlocks(msg: AcpMessage) {
   const current = session.value;
-  const live = Boolean(current?.running) && current?.messages.at(-1)?.id === msg.id;
+  const live = busy.value && current?.messages.at(-1)?.id === msg.id;
   return buildAcpBlocks(msg, live, props.directory);
 }
 

@@ -195,7 +195,7 @@ async fn syncHandoff(
     args: Map<String, Value>,
 ) -> Result<BuiltinToolOutput, HostFailure> {
     let request: HandoffArgs = parseArgs(args)?;
-    let bindingId = c.raced(c.hub.resolveSyncBinding(request.bindingId.as_deref(), request.directory.as_deref())).await?;
+    let bindingId = selectBinding(c, request.bindingId.as_deref(), request.directory.as_deref()).await?.binding.bindingId;
     let to = request.to.unwrap_or(SyncSide::Remote);
     // 推回总是弹卡：本机内容将离开本机，不看回合是否带污点或内容是否命中本机密钥。
     if to == SyncSide::Remote
@@ -238,8 +238,8 @@ async fn worktreeOpen(
     if branch.is_some() == path.is_some() {
         return Err(badRequest("branch（新建工作树）与 path（打开已有工作树）须二选一"));
     }
-    let bindingId = c.raced(c.hub.resolveSyncBinding(request.bindingId.as_deref(), request.directory.as_deref())).await?;
-    let source = c.raced(c.hub.bindingStatus(&bindingId)).await?;
+    let source = selectBinding(c, request.bindingId.as_deref(), request.directory.as_deref()).await?;
+    let bindingId = source.binding.bindingId.clone();
     let what = match (&branch, &path) {
         (Some(branch), _) => format!(
             "新建工作树，检出分支 {}（远端已有该分支就检出它，否则基于 {} 新建）",
@@ -319,7 +319,10 @@ fn handoffOutput(
 /// 选中一个绑定并取它的当前状态（主机别名、两端目录）。
 async fn selectBinding(c: &RemoteCaller, bindingId: Option<&str>, directory: Option<&str>) -> Result<SyncStatus, HostFailure> {
     let id = c.raced(c.hub.resolveSyncBinding(bindingId, directory)).await?;
-    c.raced(c.hub.bindingStatus(&id)).await
+    let status = c.raced(c.hub.bindingStatus(&id)).await?;
+    // 两者都缺省时按调用方工程落到的绑定也要在主机范围内（外部授权、联调来信回合）
+    c.checkHost(&status.binding.hostId)?;
+    Ok(status)
 }
 
 fn bindingLine(status: &SyncStatus) -> String {

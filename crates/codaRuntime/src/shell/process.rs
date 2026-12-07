@@ -105,6 +105,13 @@ fn clearInternalEnv(command: &mut Command) {
         "CODA_SHELL_JOB",
         "CODA_JOB_BASH",
         "CODA_JOB_STDIN",
+        // Coda 自己的令牌与远程联调变量不交给本机命令（harnessRemoteLinkDesign §7.2）
+        "CODA_HARNESS_REMOTE_TOKEN",
+        "CODA_LINK_SOCKET",
+        "CODA_LINK_TERMINAL",
+        "CODA_LINK_BIN",
+        "CODA_LINK_MCP",
+        "CODA_LOCAL",
     ] {
         command.env_remove(key);
     }

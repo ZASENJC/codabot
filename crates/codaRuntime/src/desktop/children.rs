@@ -120,7 +120,7 @@ impl DelegationHost for Children {
             .host
             .operationRouter()
             .context("桌面团队运行时尚未就绪")?;
-        let control = router.control.control();
+        let control = router.control().control();
         crate::routes::teams::runRemoteTeam(
             control.settings(),
             control.vaultProfile(),

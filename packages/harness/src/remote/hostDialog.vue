@@ -123,6 +123,7 @@ import { computed, reactive, ref, watch } from "vue";
 import type { HarnessRemoteAuthKind, HarnessRemoteFootprint, HarnessRemoteHost, HarnessRemoteHostInput, HarnessRemotePersistencePreference } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { clearFootprint, createHost, deleteHost, errorMessage, getFootprint, patchHost } from "./remoteApi";
+import { warnIfSelfHost } from "./selfHostWarning";
 import dirTreePicker from "./files/dirTreePicker.vue";
 import { remoteDirSource } from "./files/dirSources";
 import { jumpCandidatesOf, jumpChainOf } from "./jumpPath";
@@ -262,6 +263,7 @@ async function save() {
       : await createHost(input);
     secret.value = "";
     emit("saved", saved);
+    void warnIfSelfHost(saved.hostId);
     emit("update:modelValue", false);
   } catch (error) {
     message.value = errorMessage(error, "保存主机失败");

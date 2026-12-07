@@ -92,12 +92,13 @@
           <ul v-if="showDraftRow || sortedEmbeddedHistory.length" class="sessionList embeddedList">
             <li v-if="showDraftRow" class="sessionItem active">
               <div class="sessionMain">
-                <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
                 <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
               </div>
               <div class="sessionTrailing">
                 <span class="sessionMeta">
-                  <span class="sessionTime tabularNums">now</span>
+                  <span class="sessionLive" role="img" aria-label="进行中">
+                    <component :is="spinnerIcon" :size="12" />
+                  </span>
                 </span>
               </div>
             </li>
@@ -117,8 +118,14 @@
                 :aria-current="sess.file === activeSessionFile && !parentFile ? 'true' : undefined"
                 :title="sess.name || '未命名对话'"
                 @click="emit('selectSession', sess.file)">
-                <span v-if="isSessionRunning(sess.file)" class="livePulseDot" aria-label="运行中" />
-                <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
+                <img
+                  v-if="sess.kernel === 'acp:agy'"
+                  class="kernelLogo"
+                  :src="antigravityLogo"
+                  width="14"
+                  height="14"
+                  alt="Antigravity"
+                  title="Antigravity (ACP)">
                 <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
               </button>
               <div class="sessionTrailing" @click.stop>
@@ -128,7 +135,13 @@
                     :size="11"
                     class="sessionPinMark"
                     aria-label="已置顶" />
-                  <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                  <span v-if="hasSessionServices(currentDirectory, sess.file)" class="sessionLive" role="img" aria-label="有后台进程在运行">
+                    <terminalLiveIcon />
+                  </span>
+                  <span v-else-if="isSessionRunning(sess.file)" class="sessionLive" role="img" aria-label="进行中">
+                    <component :is="spinnerIcon" :size="12" />
+                  </span>
+                  <span v-else-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
                     {{ formatShortTime(sess.modified) }}
                   </span>
                 </span>
@@ -244,12 +257,13 @@
                   <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
                     <div class="sessionItem active">
                       <div class="sessionMain">
-                        <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
                         <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
                       </div>
                       <div class="sessionTrailing">
                         <span class="sessionMeta">
-                          <span class="sessionTime tabularNums">now</span>
+                          <span class="sessionLive" role="img" aria-label="进行中">
+                            <component :is="spinnerIcon" :size="12" />
+                          </span>
                         </span>
                       </div>
                     </div>
@@ -276,11 +290,14 @@
                             :aria-current="isProjectSessionActive(project.directory, sess.file) ? 'true' : undefined"
                             :title="sess.name || '未命名对话'"
                             @click="emit('selectProjectSession', project.directory, sess.file)">
-                            <span
-                              v-if="isProjectSessionRunning(project.directory, sess.file)"
-                              class="livePulseDot"
-                              aria-label="运行中" />
-                            <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
+                            <img
+                              v-if="sess.kernel === 'acp:agy'"
+                              class="kernelLogo"
+                              :src="antigravityLogo"
+                              width="14"
+                              height="14"
+                              alt="Antigravity"
+                              title="Antigravity (ACP)">
                             <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
                           </button>
                           <div class="sessionTrailing" @click.stop>
@@ -290,7 +307,21 @@
                                 :size="11"
                                 class="sessionPinMark"
                                 aria-label="已置顶" />
-                              <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                              <span
+                                v-if="hasSessionServices(project.directory, sess.file)"
+                                class="sessionLive"
+                                role="img"
+                                aria-label="有后台进程在运行">
+                                <terminalLiveIcon />
+                              </span>
+                              <span
+                                v-else-if="isProjectSessionRunning(project.directory, sess.file)"
+                                class="sessionLive"
+                                role="img"
+                                aria-label="进行中">
+                                <component :is="spinnerIcon" :size="12" />
+                              </span>
+                              <span v-else-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
                                 {{ formatShortTime(sess.modified) }}
                               </span>
                             </span>
@@ -457,11 +488,14 @@ import {
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import { formatShortTime, projectBaseName } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
+import antigravityLogo from "../acp/antigravityLogo.svg";
+import terminalLiveIcon from "./terminalLiveIcon.vue";
 
 const {
   isStandaloneApp = false,
   confirmDialog,
-  components: { dropdownMenu, dropdownItem, harnessMark },
+  services,
+  components: { dropdownMenu, dropdownItem, harnessMark, spinnerIcon },
 } = useHost();
 
 const props = defineProps<{
@@ -575,6 +609,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(serviceTimer);
+  serviceController?.abort();
   brandObserver?.disconnect();
   cleanupProjectDrag();
 });
@@ -674,6 +710,49 @@ function isSessionRunning(file: string): boolean {
 function isProjectSessionRunning(directory: string, file: string): boolean {
   return directory === props.currentDirectory && isSessionRunning(file);
 }
+
+// 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
+const serviceSessions = ref<Readonly<Record<string, readonly string[]>>>({});
+const serviceDirectories = computed(() => {
+  if (props.isGuidePreview) return [];
+  if (props.embedded) return props.currentDirectory ? [props.currentDirectory] : [];
+  return props.projects.map(project => project.directory);
+});
+let serviceTimer: ReturnType<typeof setTimeout> | undefined;
+let serviceController: AbortController | undefined;
+
+async function refreshServiceSessions() {
+  clearTimeout(serviceTimer);
+  serviceController?.abort();
+  const fetchSessions = services?.sessions?.bind(services);
+  const directories = serviceDirectories.value;
+  if (!fetchSessions || !directories.length) {
+    serviceSessions.value = {};
+    return;
+  }
+  const controller = new AbortController();
+  serviceController = controller;
+  const previous = serviceSessions.value;
+  const results = await Promise.all(directories.map(directory =>
+    fetchSessions(directory, controller.signal).then(
+      files => [directory, files] as const,
+      // 本机服务暂时不可用时保留该工程上次的结果，下一轮再取。
+      () => [directory, previous[directory] ?? []] as const,
+    )));
+  if (controller.signal.aborted) return;
+  serviceSessions.value = Object.fromEntries(results.filter(([, files]) => files.length));
+  serviceTimer = setTimeout(() => void refreshServiceSessions(), props.runningFiles.length ? 3000 : 10000);
+}
+
+function hasSessionServices(directory: string, file: string): boolean {
+  return Boolean(serviceSessions.value[directory]?.includes(file));
+}
+
+watch(
+  [() => serviceDirectories.value.join("\n"), () => props.runningFiles.join("\n")],
+  () => void refreshServiceSessions(),
+  { immediate: true },
+);
 
 function isProjectSessionActive(directory: string, file: string): boolean {
   return directory === props.currentDirectory && file === props.activeSessionFile && !props.parentFile;
@@ -1537,19 +1616,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       &.active {
         background: var(--uiFillDefault);
 
-        .kernelMiniTag {
-          flex-shrink: 0;
-          padding: 0 4px;
-          height: 15px;
-          line-height: 15px;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-size: 9.5px;
-          font-weight: 600;
-          letter-spacing: 0.02em;
-        }
-
         .sessionTitle {
           color: var(--uiTextPrimary);
           font-weight: 600;
@@ -1577,32 +1643,11 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           background: var(--uiFillStrong);
         }
 
-        .livePulseDot {
-          position: absolute;
-          top: 0;
-          bottom: 0;
-          left: -10.5px;
-          margin: auto 0;
+        .kernelLogo {
           flex-shrink: 0;
-          width: 6px;
-          height: 6px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiBrand);
-          box-shadow: 0 0 0 3px var(--uiBrandTint);
-          animation: harnessPulse var(--uiDurationPulse, 1.6s) var(--uiEaseStandard) infinite;
-        }
-
-        .kernelMiniTag {
-          flex-shrink: 0;
-          padding: 0 4px;
-          height: 15px;
-          line-height: 15px;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-size: 9.5px;
-          font-weight: 600;
-          letter-spacing: 0.02em;
+          width: 14px;
+          height: 14px;
+          margin-right: var(--uiSpace6);
         }
 
         .sessionTitle {
@@ -1650,6 +1695,13 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
             line-height: 1;
             white-space: nowrap;
           }
+
+          // 进行中的转圈与挂着后台进程的终端标志，占时间的位置。
+          .sessionLive {
+            display: inline-flex;
+            align-items: center;
+            color: var(--uiTextSecondary);
+          }
         }
 
         .sessionMenuWrap {
@@ -1665,13 +1717,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       gap: var(--uiSpace2);
 
       .sessionItem .sessionMain {
-        gap: var(--uiSpace6);
         padding: 0 var(--uiSpace2) 0 var(--uiSpace8);
-
-        .livePulseDot {
-          position: static;
-          margin: 0;
-        }
       }
     }
 
@@ -1869,11 +1915,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
   }
 }
 
-@keyframes harnessPulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.18); opacity: 0.72; }
-}
-
 @keyframes harnessSpin {
   to { transform: rotate(360deg); }
 }
@@ -1890,7 +1931,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       transition: none;
     }
 
-    .sessionList .sessionItem .sessionMain .livePulseDot,
     .spin {
       animation: none;
     }

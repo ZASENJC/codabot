@@ -115,7 +115,7 @@
                 :activeSessionName="displaySessionName"
                 :parentFile="agentState.parentFile"
                 :subAgents="agentState.subAgents"
-                :runningFiles="agentState.runningFiles"
+                :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 @exitPage="exitPage"
@@ -707,6 +707,7 @@ import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
+import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
@@ -1685,13 +1686,33 @@ watch(() => syncStore.toolProject.value, async event => {
   });
 });
 
-// 同步界面经这里切换左侧工作区、向左侧对话发消息。
+// 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
 syncStore.hooks.openWorkspace = async directory => {
   if (props.embedded || switchingDirectory.value) return false;
   await activateDirectory(directory);
   return currentDirectory.value === directory;
 };
+syncStore.hooks.openSession = async (directory, file) => {
+  if (props.embedded || switchingDirectory.value) return false;
+  await selectProjectSession(directory, file);
+  return currentDirectory.value === directory;
+};
 syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
+
+// 远程联调（设计 harnessRemoteLinkDesign §9.2）：远端来信由本页代办投递到联调会话；开启弹窗读当前会话作默认联调会话。
+const linkStore = useLinkStore();
+const unregisterLinkHooks = linkStore.registerHooks({
+  sendLink: link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false),
+  currentSession: () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
+    ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
+    : null),
+  // 与左栏点选同一条路：跨工程时等新工程的历史载完再选中，停在 agy 会话时切回 codacli
+  openSession: async (directory, file) => {
+    if (props.embedded || switchingDirectory.value) return false;
+    await selectProjectSession(directory, file);
+    return currentDirectory.value === directory;
+  },
+});
 
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
@@ -1715,7 +1736,7 @@ watch(hasWorkspace, (opened, prev) => {
 });
 
 defineExpose({
-  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.runningIds.value.size > 0,
+  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.busyIds.value.length > 0,
 });
 
 async function loadProjectSessions(directory: string) {
@@ -1768,6 +1789,7 @@ function onAgentStateChange(state: HarnessAgentState) {
 }
 
 function onAgentTurnSettled() {
+  linkStore.pump();
   rightInspectorRef.value?.refreshAfterTurn();
   if (currentDirectory.value) void loadProjectSessions(currentDirectory.value);
 }
@@ -1902,6 +1924,10 @@ function onSelectSessionFromDrawer(file: string) {
 }
 
 function onSelectProjectSession(directory: string, file: string) {
+  void selectProjectSession(directory, file);
+}
+
+async function selectProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   if (directory === currentDirectory.value) {
     pendingProjectAction.value = null;
@@ -1912,7 +1938,7 @@ function onSelectProjectSession(directory: string, file: string) {
   // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
   const acpId = parseAcpFileKey(file);
   if (acpId) acpStore.prefetchSession(directory, acpId);
-  void activateDirectory(directory);
+  await activateDirectory(directory);
 }
 
 function onSelectProjectSessionFromDrawer(directory: string, file: string) {
@@ -2374,7 +2400,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   syncStore.hooks.openWorkspace = undefined;
+  syncStore.hooks.openSession = undefined;
   syncStore.hooks.send = undefined;
+  unregisterLinkHooks();
   remoteSession.stop();
   acpStore.stop();
   if (resizeRafId !== null) {
