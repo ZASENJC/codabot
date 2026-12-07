@@ -36,7 +36,9 @@ const sshOptions = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "Ser
 const pollMs = 15_000;
 const logChunkBytes = 512 * 1024;
 // 连不上构建机时最多等这么久（期间远端照常构建）；超过才判失败，之后重跑同一命令仍可接上。
-const offlineLimitMs = Number(process.env.CODA_SELF_BUILD_OFFLINE_MINUTES || 30) * 60_000;
+const offlineMinutes = Number(process.env.CODA_SELF_BUILD_OFFLINE_MINUTES?.trim() || 30);
+if (!(offlineMinutes > 0)) throw new Error("CODA_SELF_BUILD_OFFLINE_MINUTES 须为正数（单位分钟，例如 30）。");
+const offlineLimitMs = offlineMinutes * 60_000;
 // 单个作业从开始等待到结束的上限，防止远端卡死时永远等下去。
 const jobLimitMs = 180 * 60_000;
 const taskName = "CodaSelfBuild";
@@ -72,11 +74,14 @@ class RemoteFailure extends Error {
 }
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded|^#< CLIXML|^<Objs /;
 const connectionTrouble = /Connection (?:closed|reset|refused|timed out)|Broken pipe|timed out|Could not resolve|unreachable|No route to host|lost connection|kex_exchange_identification|Couldn't read packet/i;
+// 认证、主机密钥与配置错误同样返回 255，但等多久都不会好，直接失败。
+const configTrouble = /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Bad configuration option|Too many authentication failures/i;
 function check(label: string, result: ExecResult) {
   if (result.code === 0) return;
   const detail = result.stderr.split(/\r?\n/).filter(line => line.trim() && !sshNoise.test(line)).slice(-12).join("\n");
   // ssh / sftp 连接失败返回 255；传输中断线时 sftp 常被 SIGPIPE 结束。
-  const transient = result.timedOut || result.signal !== null || result.code === 255 || (result.code ?? 0) > 128 || connectionTrouble.test(detail);
+  const transient = !configTrouble.test(detail)
+    && (result.timedOut || result.signal !== null || result.code === 255 || (result.code ?? 0) > 128 || connectionTrouble.test(detail));
   const how = result.timedOut ? "超时" : result.signal ? `被 ${result.signal} 结束` : `退出码 ${result.code}`;
   throw new RemoteFailure(`${label}（${how}）${detail ? `：\n${detail}` : ""}`, transient);
 }
@@ -136,19 +141,26 @@ async function patiently<T>(job: RemoteJob, what: string, action: () => Promise<
   }
 }
 
-interface JobState { status: string; active: string; alive: boolean; total: number; log: Uint8Array; manifest: string; exitCode: string }
+// alive：进程在、不在，或查不准（计划任务服务一时出错），查不准时按还在跑处理。script：远端构建脚本的 SHA-256。
+interface JobState {
+  status: string; active: string; alive: "yes" | "no" | "unknown"; total: number; log: Uint8Array; manifest: string; exitCode: string; script: string;
+}
+const scriptName = (job: RemoteJob) => job.os === "windows" ? "build.ps1" : "run.sh";
 
 // 先查进程是否还在、再读 status：启动器总是先写最终 status 再退出，进程已不在时读到的 status 一定是最终结果。
 function queryScript(job: RemoteJob, offset: number) {
   if (job.os === "windows") {
     return `$job = ${quotePs(jobDir(job))}
 $root = ${quotePs(job.root)}
-function readText([string]$path) { if (Test-Path -LiteralPath $path) { ([IO.File]::ReadAllText($path)).Trim() } else { '' } }
+# 读的同时允许启动器删除替换（共享 ReadWrite、Delete），不会因为正在读而让启动器写结果失败。
+function readText([string]$path) { try { $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs)).ReadToEnd().Trim() } finally { $fs.Dispose() } } catch { '' } }
 function b64([string]$path) { if (Test-Path -LiteralPath $path) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) } else { '' } }
 $active = readText "$root\\active"
-$alive = 0
-$task = Get-ScheduledTask -TaskPath '\\' -TaskName ${quotePs(taskName)} -ErrorAction SilentlyContinue
-if ($task -and $task.State.ToString() -eq 'Running' -and $active -eq ${quotePs(job.name)}) { $alive = 1 }
+$alive = 'no'
+try {
+  $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${quotePs(taskName)} -ErrorAction Stop
+  if ($task.State.ToString() -eq 'Running' -and $active -eq ${quotePs(job.name)}) { $alive = 'yes' }
+} catch { if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $alive = 'unknown' } }
 $status = readText "$job\\status"
 "@@status $(if ($status) { $status } else { 'none' })"
 "@@active $active"
@@ -167,13 +179,14 @@ if (Test-Path -LiteralPath "$job\\log.txt") {
   } finally { $fs.Dispose() }
 }
 if ($status -eq 'succeeded') { "@@manifest $(b64 "$job\\manifest.txt")" }
-"@@exitCode $(readText "$job\\exitCode")"`;
+"@@exitCode $(readText "$job\\exitCode")"
+if (Test-Path -LiteralPath "$job\\${scriptName(job)}") { "@@script $((Get-FileHash -Algorithm SHA256 -LiteralPath "$job\\${scriptName(job)}").Hash.ToLower())" }`;
   }
   return `job=${quoteSh(jobDir(job))}
 root=${quoteSh(job.root)}
 active=$(cat "$root/active" 2>/dev/null || true)
-alive=0
-if [ -f "$job/pid" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null; then alive=1; fi
+alive=no
+if [ -f "$job/pid" ] && kill -0 "$(cat "$job/pid")" 2>/dev/null; then alive=yes; fi
 status=$(cat "$job/status" 2>/dev/null || true)
 echo "@@status \${status:-none}"
 echo "@@active $active"
@@ -183,7 +196,8 @@ if [ -f "$job/log.txt" ]; then
   echo "@@log $(tail -c +${offset + 1} "$job/log.txt" | head -c ${logChunkBytes} | base64 -w0)"
 fi
 if [ "$status" = succeeded ]; then echo "@@manifest $(base64 -w0 < "$job/manifest.txt")"; fi
-echo "@@exitCode $(cat "$job/exitCode" 2>/dev/null || true)"`;
+echo "@@exitCode $(cat "$job/exitCode" 2>/dev/null || true)"
+if [ -f "$job/${scriptName(job)}" ]; then echo "@@script $(sha256sum "$job/${scriptName(job)}" | cut -d' ' -f1)"; fi`;
 }
 
 async function query(job: RemoteJob, offset: number): Promise<JobState> {
@@ -191,11 +205,12 @@ async function query(job: RemoteJob, offset: number): Promise<JobState> {
   return {
     status: values.get("status") || "none",
     active: values.get("active") ?? "",
-    alive: values.get("alive") === "1",
+    alive: values.get("alive") === "yes" ? "yes" : values.get("alive") === "unknown" ? "unknown" : "no",
     total: Number(values.get("total") ?? 0),
     log: Buffer.from(values.get("log") ?? "", "base64"),
     manifest: Buffer.from(values.get("manifest") ?? "", "base64").toString("utf8"),
     exitCode: values.get("exitCode") ?? "",
+    script: values.get("script") ?? "",
   };
 }
 
@@ -249,7 +264,9 @@ function startScript(job: RemoteJob) {
     return `$job = ${quotePs(dir)}
 $root = ${quotePs(job.root)}
 $name = ${quotePs(job.name)}
-$task = Get-ScheduledTask -TaskPath '\\' -TaskName ${quotePs(taskName)} -ErrorAction SilentlyContinue
+# 只有「任务不存在」才当作没有作业在跑；计划任务服务出错时停下，不覆盖可能还在跑的作业。
+try { $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${quotePs(taskName)} -ErrorAction Stop }
+catch { if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { $task = $null } else { throw } }
 if ($task -and $task.State.ToString() -eq 'Running') {
   $active = if (Test-Path -LiteralPath "$root\\active") { ([IO.File]::ReadAllText("$root\\active")).Trim() } else { '' }
   if ($active -eq $name) { '@@started'; return }
@@ -293,7 +310,13 @@ echo '@@started'`;
 // 启动器：标记运行中，跑构建脚本并把全部输出写进 log.txt，最后按退出码与 manifest.txt 写结果。
 // Windows 经 cmd 重定向：构建脚本里原生程序的输出原样进日志，不经 PowerShell 管道转码。
 const windowsLauncher = `$job = Split-Path -Parent $MyInvocation.MyCommand.Path
-function put([string]$name, [string]$text) { [IO.File]::WriteAllText("$job\\$name.tmp", $text); Move-Item -LiteralPath "$job\\$name.tmp" -Destination "$job\\$name" -Force }
+function put([string]$name, [string]$text) {
+  [IO.File]::WriteAllText("$job\\$name.tmp", $text)
+  # Move-Item -Force 在目标已存在时是先删后移，删除可能撞上正在读的查询，失败就稍后重试。
+  for ($i = 0; $i -lt 50; $i++) {
+    try { Move-Item -LiteralPath "$job\\$name.tmp" -Destination "$job\\$name" -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 200 }
+  }
+}
 put 'status' 'running'
 & cmd.exe /d /c "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \`"$job\\build.ps1\`" > \`"$job\\log.txt\`" 2>&1"
 $code = $LASTEXITCODE
@@ -336,6 +359,7 @@ async function waitForJob(job: RemoteJob, startOffset: number) {
   const printer = logPrinter(job.label, startOffset > 0);
   const started = Date.now();
   let offset = startOffset;
+  let deadPolls = 0;
   for (;;) {
     const state = await patiently(job, "查询远端构建进度", () => query(job, offset));
     if (state.log.length) {
@@ -347,7 +371,10 @@ async function waitForJob(job: RemoteJob, startOffset: number) {
       printer.flush();
       return state.manifest;
     }
-    if (state.status !== "running" || !state.alive) {
+    // 进程已不在却没写出成功结果：连续两次看到才判失败（避开启动器正在替换 status 的瞬间与一次查不准）。
+    const ended = state.status === "failed" || state.alive === "no";
+    deadPolls = ended ? deadPolls + 1 : 0;
+    if (state.status === "failed" || deadPolls >= 2) {
       printer.flush();
       const reason = state.status === "failed" ? `退出码 ${state.exitCode || "未知"}` : "构建进程已不在，没有写出结果";
       throw new Error(`${job.label} 远端构建失败（${reason}），完整日志在 ${job.host} 的 ${joinRemote(job, jobDir(job), "log.txt")}`);
@@ -387,8 +414,9 @@ async function fetchArtifacts(job: RemoteJob, manifest: string) {
     const tracker = offlineTracker(job, `取回 ${entry.path}`);
     let bad = 0;
     let fetched = false;
+    const sizeOf = () => existsSync(target) ? statSync(target).size : -1;
     for (;;) {
-      const have = existsSync(target) ? statSync(target).size : -1;
+      const have = sizeOf();
       if (have === entry.size && await sha256File(target) === entry.sha) break;
       // 已取满却对不上（或比清单还大）：删掉重取；短于清单的是上次断在半路，接着取。
       if (have >= entry.size) {
@@ -397,8 +425,13 @@ async function fetchArtifacts(job: RemoteJob, manifest: string) {
       }
       try {
         fetched = true;
+        const before = sizeOf();
         await sftp(job, [`get -a ${remote} ${quoteSftp(target)}`], 30 * 60_000);
         tracker.ok();
+        // 取完一次大小却没变（远端文件比清单短，例如已被后来的作业改写）：计为一次失败，不空转。
+        if (sizeOf() <= before && sizeOf() < entry.size && ++bad >= 3) {
+          throw new Error(`${job.label} 的 ${entry.path} 在远端比清单短，可能已被后来的作业改写；重跑会重新构建。`);
+        }
       } catch (error) {
         await tracker.failed(error);
       }
@@ -417,11 +450,17 @@ export async function runRemoteJob(job: RemoteJob) {
   writeAtomicSync(launcher, job.os === "windows" ? `\uFEFF${windowsLauncher.replaceAll("\n", "\r\n")}\r\n` : `${linuxLauncher}\n`);
 
   const state = await patiently(job, "查询远端作业", () => query(job, 0));
+  // 构建脚本里写着环境（更新源、公钥、签名指纹）与构建方式：只有和这次生成的一模一样，才接上或复用远端作业。
+  const script = job.uploads.find(item => item.name === scriptName(job));
+  if (!script) throw new Error(`${job.label} 缺少构建脚本 ${scriptName(job)}`);
+  const sameScript = state.script === await sha256File(script.local);
   let manifest: string;
-  if (state.status === "succeeded" && state.active === job.name) {
-    console.log(`[${job.label}] ${job.host} 上同一提交的作业已构建成功，直接取回产物`);
+  if (state.status === "succeeded" && state.active === job.name && sameScript) {
+    console.log(`[${job.label}] ${job.host} 上同一提交、同一构建参数的作业已构建成功，直接取回产物`);
     manifest = state.manifest;
-  } else if (state.status === "running" && state.alive) {
+  } else if (state.status === "running" && state.alive !== "no" && !sameScript) {
+    throw new Error(`${job.label}：${job.host} 上同一提交的作业正在用不同的构建参数（环境变量或构建方式）运行；等它结束或在构建机上停掉后再重跑。`);
+  } else if (state.status === "running" && state.alive !== "no") {
     console.log(`[${job.label}] 接上 ${job.host} 上正在运行的作业 ${job.name}（从最近的日志开始显示）`);
     manifest = await waitForJob(job, Math.max(0, state.total - 16 * 1024));
   } else {
