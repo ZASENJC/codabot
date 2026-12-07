@@ -32,7 +32,8 @@ pub enum ShellMode {
 }
 
 impl ShellMode {
-    /// 宿主自己的命令不设上限；Agent 发起的命令统一限时、限输出。
+    /// 宿主自己的命令不设上限；Agent 发起的命令统一限时、限输出。手机本机不执行命令，用不到。
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
     pub(crate) fn limited(self) -> bool {
         self != Self::Host
     }
