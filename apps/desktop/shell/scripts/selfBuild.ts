@@ -181,10 +181,13 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  await Promise.all([
+  // 一项失败也要等另一项结束再抛出：失败后会清理产物目录，仍在运行的 packCli 结束时会把它重建出来，挡住重试。
+  const results = await Promise.allSettled([
     ...(isStandalone ? [] : [$`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env)]),
     $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env),
   ]);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function buildAndroid() {
