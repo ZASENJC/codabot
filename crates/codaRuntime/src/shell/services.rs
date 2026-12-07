@@ -211,9 +211,12 @@ impl Service {
             return;
         };
         let _ = child.interrupt();
-        let until = Instant::now() + stopGrace;
-        while Instant::now() < until && !child.exited().unwrap_or(true) {
-            thread::sleep(Duration::from_millis(50));
+        // Windows 没有可请求整组退出的信号（interrupt 什么也不发），不空等宽限期，直接由 finish 结束 Job。
+        if cfg!(unix) {
+            let until = Instant::now() + stopGrace;
+            while Instant::now() < until && !child.exited().unwrap_or(true) {
+                thread::sleep(Duration::from_millis(50));
+            }
         }
         self.settle(Status::Stopped, child.finish());
     }
