@@ -17,19 +17,15 @@
       <button
         type="button"
         class="thinkingTrigger"
-        :class="[
-          variant,
-          {
-            isOpen: open,
-            isExplicit: hasExplicitValue && currentOption.value !== 'off',
-            isOff: currentOption.value === 'off',
-            isMax: isMaxLevel,
-          },
-        ]"
+        :class="{
+          isOpen: open,
+          isExplicit: hasExplicitValue && currentOption.value !== 'off',
+          isOff: currentOption.value === 'off',
+          isMax: isMaxLevel,
+        }"
         :disabled="disabled"
         :aria-label="triggerAriaLabel"
-        :title="triggerTitle"
-        @pointerdown="handleTriggerPointerDown">
+        :title="triggerTitle">
         <span class="triggerLabel">思考 · {{ currentOption.label }}</span>
       </button>
     </template>
@@ -115,14 +111,12 @@ const props = withDefaults(defineProps<{
   allowDefault?: boolean;
   active?: boolean;
   disabled?: boolean;
-  variant?: "inline" | "mobile";
   placement?: FloatingPlacement;
 }>(), {
   levels: undefined,
   allowDefault: false,
   active: true,
   disabled: false,
-  variant: "inline",
   placement: "top",
 });
 
@@ -198,10 +192,6 @@ const fillWidthStyle = computed(() => {
   if (maxIndex.value <= 0) return "calc(100% - var(--fillInset) * 2)";
   return `calc(var(--thumbW) - (var(--fillInset) - var(--trackPad)) * 2 + (100% - var(--trackPad) * 2 - var(--thumbW)) * ${clampedFillRatio.value})`;
 });
-
-function handleTriggerPointerDown(event: PointerEvent) {
-  if (props.variant === "mobile") event.preventDefault();
-}
 
 // ---------- 机械档位卡扣阻尼：卡在当前档位微拉蓄力 → 越界“咔哒”脱扣吸附下一档 ----------
 let activePointerId: number | null = null;
@@ -1006,25 +996,6 @@ onBeforeUnmount(() => {
     .triggerLabel {
       position: relative;
       z-index: 1;
-    }
-  }
-
-  &.mobile {
-    height: auto;
-    padding: var(--uiSpace4) var(--uiSpace12);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowFloat);
-    line-height: var(--uiLineCaption);
-
-    &.isExplicit {
-      background: var(--uiBrandTint);
-      color: var(--uiBrandText);
-    }
-
-    &.isMax {
-      background: var(--maxTriggerBg);
-      color: var(--maxTriggerColor);
-      box-shadow: var(--maxTriggerShadow), var(--uiShadowFloat);
     }
   }
 }

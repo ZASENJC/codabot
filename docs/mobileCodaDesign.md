@@ -83,7 +83,7 @@
 
 - **入口**：`mobilePlugin.kt` 在既有 `window.codaNative`（`haptic`）上增加 `speechAvailable()`、`speechStart(lang)`、`speechStop()`、`speechCancel()`；调用前核对 WebView 当前地址是本机宿主 origin，否则拒绝。
 - **识别器**：主线程创建；API 31+ 且 `isOnDeviceRecognitionAvailable` 时用端侧识别器，否则用系统默认识别服务；`EXTRA_PARTIAL_RESULTS`、`LANGUAGE_MODEL_FREE_FORM`、语言默认 `zh-CN`。同一时刻只有一个会话，新的 `speechStart` 先取消旧会话。
-- **回传**：`window.dispatchEvent(new CustomEvent("codaSpeech", { detail }))`，`detail.type` 为 `state`（`listening` / `stopping` / `idle`）、`level`（0–1，`onRmsChanged` 归一并限频 30Hz）、`result`（`text`、`final`）、`error`（`code`、`message`）。
+- **回传**：`window.dispatchEvent(new CustomEvent("codaSpeech", { detail }))`，每条都带 `session`（`speechStart` 返回的会话号，前端只认当前会话），`detail.type` 为 `state`（`starting` / `listening` / `stopping` / `idle`）、`level`（0–1，`onRmsChanged` 归一并限频 30Hz）、`result`（累计 `text`、已确认 `finalText`、`final`）、`error`（`code`、`message`）。按住期间识别器因停顿自行结束时累计已确认文字并重新收音，松开后才交出最终文字；松开后 5 秒内没有最终结果按已有文字结束。
 - **权限**：未授予 `RECORD_AUDIO` 时申请一次并回传 `error: permission`；主人授予后再次长按即可。
 - **生命周期**：Activity 暂停或销毁时取消识别；页面不可见时前端也取消。
 
@@ -92,6 +92,7 @@
 - 前端：`bun run --cwd apps/desktop/web typecheck` 与 `build`（输出供 `apps/desktop/mobile` 打包）。
 - Rust：`cargo check --locked --release -p coda-desktop --lib --target aarch64-linux-android`（容器内 NDK 交叉编译）。
 - APK：`bun run --cwd apps/desktop/mobile setup` 后 `build`（debug，默认调试签名）；发布构建仍在维护者 Mac 上按 `androidRelease=1` 与私有发布密钥执行。
+- 视觉核对：无头 Chromium 手机视口（393×852）加模拟后端与模拟语音桥，截图核对舞台、换牌、语音胶囊（松开发送 / 转文字 / 取消三态）与浅深双模式；不能代替真机。
 - 真机验收（MA2）：卡牌带吸附与切换、软键盘贴底、长按语音三种结束方式、原生识别权限流程、主力机自动接力 / 断开回本机、回复中切换会话不取消、浅深双模式光云强度。
 
 ## 7. 分期

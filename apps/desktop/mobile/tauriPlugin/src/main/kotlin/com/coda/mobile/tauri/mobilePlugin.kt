@@ -129,6 +129,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   private var pendingSave: pendingExport? = null
   private var darkSystemBars = false
   private var lastHapticAt = 0L
+  private val speech = mobileSpeech(activity, mainHandler, { webView }, { isLocalPage() })
 
   private val hostListener = object : mobileService.listener {
     override fun onHostReady(origin: Uri) {
@@ -166,11 +167,24 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       applyEdgeToEdge()
       applySystemBars(darkSystemBars)
       // 保留页面既有 window.codaNative.haptic(kind) 白名单入口，仅触发系统触感并限频，不返回任何信息。
+      // 长按语音（docs/mobileCodaDesign.md M-D6）：speech* 只在本机宿主页面生效，结果经 codaSpeech 页面事件回传。
       webView.addJavascriptInterface(object {
         @JavascriptInterface
         fun haptic(kind: String) {
           mainHandler.post { performHapticInternal(kind) }
         }
+
+        @JavascriptInterface
+        fun speechAvailable(): Boolean = speech.available()
+
+        @JavascriptInterface
+        fun speechStart(lang: String?): String = speech.start(lang)
+
+        @JavascriptInterface
+        fun speechStop() = speech.stop()
+
+        @JavascriptInterface
+        fun speechCancel() = speech.cancel()
       }, "codaNative")
     }
     mobileService.attachActivity(activity, hostListener)
@@ -183,10 +197,12 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onPause(activity: AppCompatActivity) {
+    speech.cancel()
     mobileService.pauseActivity()
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    speech.release()
     if (activePlugin === this) activePlugin = null
     val activeSave = pendingSave
     pendingSave = null
