@@ -62,7 +62,8 @@
 ## 自动整理记忆
 
 - 在第 2 层压缩时顺带提取（不额外每轮调用模型）：只处理主人在场的对话，跳过例行任务与转达；剥掉图片 base64 和大段工具输出；提取结果按上面的规则写入，写前先检索同作用域的候选，按 id 更新或失效。
-- **日常记忆提取模型（M4a，`settings.memory.extractorModelId`）**：在「设置 → 记忆」可单独指定日常提取模型（独立于周期整理模型，默认留空；同账号接力保存不能新选 `custom:` 本机自定义模型，返回 `403`）。留空时压缩提取与既有行为完全一致；选定后压缩提取改用该模型并以**降级模式**（`ExtractionMode::Restricted`）运行——提示词与 Rust `applyExtraction` 双重约束不产生 `S` 级（`add` 与 `update` 含临时转高熵的 `explicit` 均降为 `A`），已有 `S` 级候选标为只读且指向 `S` 的 `update` / `invalidate` 直接丢弃。若同账号接力回合遇到 `custom:` 提取模型，或主会话为离线 `custom:` 模型而提取模型为在线模型，压缩提取自动回退到主会话模型并保持现行语义；`applyExtraction` 返回 `ExtractionOutcome::{Applied(usize), Skipped(SkipReason)}` 区分正常写入与租约失效、`generation` 变化、存储实例不符、记忆关闭、库未打开等跳过原因。
+- **日常记忆提取模型（M4a，`settings.memory.extractorModelId`）**：在「设置 → 记忆」可单独指定日常提取模型（独立于周期整理模型，默认留空；同账号接力保存不能新选 `custom:` 本机自定义模型，返回 `403`）。留空时压缩提取与既有行为完全一致，且旁路提取不启动；选定后压缩提取改用该模型并以**降级模式**（`ExtractionMode::Restricted`）运行——提示词与 Rust `applyExtraction` 双重约束不产生 `S` 级（`add` 与 `update` 含临时转高熵的 `explicit` 均降为 `A`），已有 `S` 级候选标为只读且指向 `S` 的 `update` / `invalidate` 直接丢弃。若同账号接力回合遇到 `custom:` 提取模型，或主会话为离线 `custom:` 模型而提取模型为在线模型，压缩提取自动回退到主会话模型并保持现行语义；`applyExtraction` 返回 `ExtractionOutcome::{Applied(usize), Skipped(SkipReason)}` 区分正常写入与租约失效、`generation` 变化、存储实例不符、记忆关闭、库未打开等跳过原因。
+- **旁路提取调度器（M4b，`SidecarExtractor`）**：配置 `extractorModelId` 后，仅对桌面 Coda Bot 单聊与 Coda Harness 的主人交互回合启用（群聊、Science、例行任务与转达、受限配对设备、Android 与分叉子回合不启用）。回合开始时取消空闲延时，回合结束后非阻塞登记：未提取回合达 6 次立即触发，否则空闲满 3 分钟触发，同会话单飞、25 s 超时、`min(模型上限, 512)` Token 输出上限，不阻塞主回合也不影响主会话前缀缓存。游标按规范化会话文件路径存于 `memory.db` 的 `extractionCursors` 表（首次启用不回扫历史；切分支/重发重置到当前叶子；污点回合直接推过游标；Bot 删会话经 `removeBotScopesOnly` 同事务清理、清库整表清空、孤儿行由 `MemoryConsolidator` 每次运行清理）。切片构建器（`memory/slice.rs`）剥离思维链、工具结果、占位行、长代码块与 `codaGoalRound` 续跑轮（续跑提示与助手正文均不进切片且不占 2500 字预算；前文锚点 ≤ 300 字），附注主模型同步写入记忆标记并预过滤纯确认短词。`ExtractionMode::Sidecar` 落盘前依次执行 8 道校验：全路径禁产/禁改 S 级、`updatedAt` 并发冲突比对、锁外探测向量新颖度 `≥ 0.92` 拦截、`memory/secret.rs` 专用真实密钥拦截（仅丢弃命中单条，不复用外传闸门 `secretLike`），写入来源标为 `（旁路提取）`；仅 `Applied` 推进游标，`Skipped`、非法 JSON、超时、模型失败与接力遇 `custom:` / 离线主会话遇在线提取模型跳过均不推进游标，并在 `GET /api/settings/memory/status` 与「设置 → 记忆」展示最近一次失败或跳过原因。
 
 ## 高低熵四档分层与周期整理（M1–M3 已落地，详见 [`tieredMemoryDesign.md`](./tieredMemoryDesign.md)）
 
@@ -97,7 +98,8 @@
 | 5 | 压缩时自动整理记忆 | 已实现（支持 S/A/B 四档分流） |
 | 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
 | 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
-| 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已在立项分支实现（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫；M4b 旁路调度器待实施） |
+| 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已在立项分支实现（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
+| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已在立项分支实现（`extractionCursors`、`memory/{secret,slice,sidecar}.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 过滤已按设计约定实现，待 G1 合入后联调实测） |
 
 ### 实现位置
 
@@ -105,4 +107,4 @@
 - 群聊线程：`crates/codaRuntime/src/desktop/direct.rs`、`turn/background.rs` 与 `registry/groupBus.rs`，群聊主持交来的回合使用独立线程会话。
 - 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
 - 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
-- 自动整理：`packages/bot/src/memory.ts`（提示词与解析）与 `crates/codaRuntime/src/memory/`（压缩成功后后台提炼，记忆关闭/清空或目标 Coda 已删除时放弃写入）。
+- 自动整理与旁路提取：`packages/bot/src/memory.ts`（提示词与解析）、`crates/codaRuntime/src/memory/{extraction,secret,slice,sidecar}.rs` 与 `crates/codaRuntime/src/desktop/{memory,execution}.rs`（压缩成功后后台提炼 + 旁路空闲/回合阈值提取，记忆关闭/清空或目标 Coda 已删除时放弃写入并失效待执行旁路槽位）。

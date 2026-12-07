@@ -226,6 +226,7 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
         };
         let consolidator = crate::memory::readConsolidatorStatus(memory.memoryDirectory());
         let running = crate::memory::isConsolidating();
+        let sidecar = memory.sidecarStatus();
 
         let mut out = json!({
             "config": {
@@ -251,6 +252,11 @@ pub(super) async fn status(control: &Control, caller: &Caller) -> Reply {
                 "lastPromotedCount": consolidator.lastPromotedCount,
                 "lastPrunedCount": consolidator.lastPrunedCount,
                 "lastError": consolidator.lastError,
+            },
+            "sidecar": {
+                "lastIssue": sidecar.lastIssue,
+                "lastIssueAt": sidecar.lastIssueAt,
+                "lastSuccessAt": sidecar.lastSuccessAt,
             },
         });
         if let Some(stats) = embStats {

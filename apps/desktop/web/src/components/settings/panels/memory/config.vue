@@ -19,7 +19,7 @@
     <div class="settingRow">
       <div class="settingRowText">
         <div class="settingRowTitle">日常记忆提取模型</div>
-        <div class="settingRowDesc">选定后压缩提取也改用此模型，且不再产生 S 级记忆；离线模型会话不做旁路提取。</div>
+        <div class="settingRowDesc">{{ extractorHint }}</div>
       </div>
       <div class="settingRowControl">
         <selectBox
@@ -224,6 +224,11 @@ type MemoryStatusPayload = {
     lastPrunedCount: number;
     lastError: string | null;
   };
+  sidecar?: {
+    lastIssue: string | null;
+    lastIssueAt: string | null;
+    lastSuccessAt: string | null;
+  };
   embeddingStats?: {
     indexed: number;
     total: number;
@@ -270,6 +275,11 @@ const statusData = reactive<MemoryStatusPayload>({
     lastPromotedCount: 0,
     lastPrunedCount: 0,
     lastError: null,
+  },
+  sidecar: {
+    lastIssue: null,
+    lastIssueAt: null,
+    lastSuccessAt: null,
   },
 });
 
@@ -340,6 +350,16 @@ const embeddingOptions = computed(() => {
     : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
 });
 
+const extractorHint = computed(() => {
+  const base = "选定后压缩提取也改用此模型，且不再产生 S 级记忆；离线模型会话不做旁路提取。";
+  const issue = statusData.sidecar?.lastIssue?.trim();
+  if (!extractorSelection.value || !issue) return base;
+  const issueAt = statusData.sidecar?.lastIssueAt?.trim();
+  return issueAt
+    ? `${base} · 最近旁路提示（${formatTimestamp(issueAt)}）：${issue}`
+    : `${base} · 最近旁路提示：${issue}`;
+});
+
 const embeddingHint = computed(() => {
   if (!embeddingSelection.value) {
     return "未选择向量模型时默认使用内置双字分词关键词检索；启用后支持跨说法与语义检索。";
@@ -404,6 +424,13 @@ async function loadStatus() {
     Object.assign(statusData, data.data);
     if (!data.data.embeddingStats) delete statusData.embeddingStats;
     if (!data.data.gatewayError) delete statusData.gatewayError;
+    statusData.sidecar = data.data.sidecar
+      ? {
+          lastIssue: data.data.sidecar.lastIssue ?? null,
+          lastIssueAt: data.data.sidecar.lastIssueAt ?? null,
+          lastSuccessAt: data.data.sidecar.lastSuccessAt ?? null,
+        }
+      : { lastIssue: null, lastIssueAt: null, lastSuccessAt: null };
   } catch {
     // 离线或加载失败保留已有选项，不阻塞表单操作。
   } finally {
