@@ -23,7 +23,7 @@
         <button v-if="status.counts.conflicts" type="button" class="count attention" title="两端都改过、需要你选择保留哪一版" @click="store.openDetail(id, 'conflict')">冲突 {{ status.counts.conflicts }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" :title="reviewTitle" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
         <button v-if="status.counts.pendingPush" type="button" class="count" title="本机改动还没推回远端" @click="store.openDetail(id, 'push')">待推回 {{ status.counts.pendingPush }}</button>
-        <button v-if="linkOn && link?.active" type="button" class="count linkChip" :class="{ attention: linkAttention }" :title="linkTitle" @click="linkStore.panelId.value = id">
+        <button v-if="link?.active" type="button" class="count linkChip" :class="{ attention: linkAttention }" :title="linkTitle" @click="linkStore.panelId.value = id">
           <icon-plug-connected :size="12" aria-hidden="true" />{{ linkText }}
         </button>
         <span v-if="transfer" class="barMeta" :title="transfer">{{ transferShort }}</span>
@@ -63,8 +63,8 @@
               <dropdownItem command="gitReview" :icon="IconGitCompare">查看远端 Git 改动</dropdownItem>
               <dropdownItem command="reveal" :icon="IconFolderOpen">{{ revealLabel }}</dropdownItem>
               <dropdownItem command="trash" :icon="IconTrash">回收站</dropdownItem>
-              <dropdownItem v-if="linkOn" command="link" :icon="IconPlugConnected" divided>{{ link?.active ? "远程联调…" : "开启远程联调…" }}</dropdownItem>
-              <dropdownItem command="settings" :icon="IconSettings" :divided="!linkOn">同步设置</dropdownItem>
+              <dropdownItem command="link" :icon="IconPlugConnected" divided>{{ link?.active ? "远程联调…" : "开启远程联调…" }}</dropdownItem>
+              <dropdownItem command="settings" :icon="IconSettings">同步设置</dropdownItem>
             </template>
           </dropdownMenu>
         </div>
@@ -89,7 +89,7 @@ import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
-import { linkPreviewEnabled, useLinkStore } from "../link/linkStore";
+import { useLinkStore } from "../link/linkStore";
 import { requestSyncDialog } from "../syncEntry";
 import { handoff, pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
@@ -104,9 +104,8 @@ const { remote, toast, components: { dropdownMenu, dropdownItem } } = useHost();
 const session = useRemoteSession();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
+// 远程联调入口：「⋯」里开启，联调中显示一枚状态签，点开联调面板
 const linkStore = useLinkStore();
-// 远程联调入口（预览开关之后，`L-D12`）：联调中显示一枚状态签，点开联调面板
-const linkOn = linkPreviewEnabled();
 
 const host = computed(() => session.hosts.value.find(item => item.hostId === props.hostId));
 // 点了不在当前工程同步处的终端标签后改看该终端所在的绑定（`syncStore.pin`），否则是当前工程的绑定。

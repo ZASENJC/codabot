@@ -7,15 +7,6 @@ import * as api from "./linkApi";
 // 远程联调的页面状态（设计 harnessRemoteLinkDesign §3、§9）：由 `GET /link` 与事件流里的 `link.*` 驱动，整页只有一份。
 // 远端来信由联调会话所在的页面代办投递（§9.2）：会话空闲时带上 `linkMessageId` 发起回合，原文以宿主为准，一个编号只能消费一次。
 
-/** 预览开关（`L-D12`）：验收前入口藏在 `localStorage.codaHarnessLinkPreview = "1"` 之后。 */
-export function linkPreviewEnabled() {
-  try {
-    return localStorage.getItem("codaHarnessLinkPreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
 export type LinkDelivery = { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string };
 export type LinkSessionRef = { directory: string; file?: string; title: string };
 
@@ -79,7 +70,6 @@ function pump() {
   schedule();
   const now = Date.now();
   tick.value = now;
-  if (!linkPreviewEnabled()) return;
   for (const link of Object.values(links.value)) {
     if (!link.active || link.paused) continue;
     if (Object.values(messages.value).some(item => item.bindingId === link.bindingId && item.state === "running")) continue;
