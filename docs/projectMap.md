@@ -249,7 +249,7 @@ sequenceDiagram
 
 | 构建 | 产物 | 用途 |
 | --- | --- | --- |
-| `build` | `build/web` | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed`、`CODA_WEB_SCIENCE=installed` 时不打包工作台、Harness 与 Science |
+| `build` | `build/web`（Android 构建经 `CODA_WEB_OUT_DIR` 输出到 `build/mobile/web`，与同时进行的桌面构建互不覆盖） | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed`、`CODA_WEB_SCIENCE=installed` 时不打包工作台、Harness 与 Science |
 | `build:web`（`--mode web`） | `build/webWorkbench` | 线上 Web，由 `apps/lite/server` 托管，注入 `VITE_CODA_HOST="web"` 且不打包工作台、Harness 与 Science |
 
 路由（`src/router/index.ts`，hash history）：

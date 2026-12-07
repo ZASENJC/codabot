@@ -1,3 +1,4 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -173,13 +174,17 @@ dependencies {
   implementation("com.google.android.material:material:1.12.0")
 }
 
+// 联网预取依赖，之后的构建用 --offline 完成。四个类路径只取外部模块：直接取 files 时，AGP 9 下的项目依赖
+// （:tauri-android、:tauri-plugin-opener、:coda-mobile-plugin）同时提供多种产物变体，Gradle 会因无法选择而报变体歧义；
+// 项目依赖本身就在仓库里，不需要下载，它们引入的外部依赖仍在解析结果里。
 tasks.register("prepareDependencies") {
   doLast {
     androidComponents.sdkComponents.bootClasspath.get()
-    configurations.getByName("debugCompileClasspath").files
-    configurations.getByName("debugRuntimeClasspath").files
-    configurations.getByName("releaseCompileClasspath").files
-    configurations.getByName("releaseRuntimeClasspath").files
+    for (name in listOf("debugCompileClasspath", "debugRuntimeClasspath", "releaseCompileClasspath", "releaseRuntimeClasspath")) {
+      configurations.getByName(name).incoming.artifactView {
+        componentFilter { it is ModuleComponentIdentifier }
+      }.files.files
+    }
     configurations.matching { it.isCanBeResolved && it.name.contains("kotlin", ignoreCase = true) }.forEach { it.files }
   }
 }

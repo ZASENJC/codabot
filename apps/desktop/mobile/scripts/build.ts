@@ -5,7 +5,7 @@ import {
   androidProjectRoot, buildRoot, gradleLauncherPath, gradleProjectCache, gradleUserHome,
   mobileRoot, projectRoot, requireFile, resolveAndroidNdk, resolveTauriAndroidDirs,
 } from "./androidToolchain";
-import { buildMobileWeb, copyMobilePayload } from "./payload";
+import { buildMobileWeb, copyMobilePayload, mobileWebDir } from "./payload";
 
 const staging = join(buildRoot, "staging");
 const gradleOutDir = join(buildRoot, "gradleApp");
@@ -117,7 +117,9 @@ async function runCapture(command: string[], cwd: string, env: Record<string, st
   return { stdout, stderr, code };
 }
 
-if (process.env.CODA_SKIP_SERVER_BUILD !== "1") await buildMobileWeb();
+// 跳过前端构建时沿用已有的 build/web（与以前一样）；否则用本次输出到 build/mobile/web 的前端。
+const skipWebBuild = process.env.CODA_SKIP_SERVER_BUILD === "1";
+if (!skipWebBuild) await buildMobileWeb();
 
 await mkdir(buildRoot, { recursive: true });
 if (existsSync(staging)) {
@@ -137,6 +139,10 @@ await mkdir(resDir, { recursive: true });
 // 1. 交叉编译单 Rust 宿主 libcoda_desktop_lib.so（aarch64-linux-android）并生成 Wry／Tauri Kotlin 桥接。
 const { tauriAndroidDir, tauriCodegenDir, wryCodegenDir, tauriOpenerAndroidDir } = await resolveTauriAndroidDirs();
 const cargoTargetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(buildRoot, "cargoTarget");
+// rquickjs-sys 在 Android 上用 bindgen 现场生成绑定（见 crates/codaRuntime/Cargo.toml）：用 NDK 自带的 libclang 与 clang，
+// 头文件取 NDK 的 sysroot，生成的类型布局与交叉编译用的同一套工具链一致，构建机不必另装 LLVM（NDK 里找不到 libclang 时交给 bindgen 找系统的）。
+const ndkPrebuilt = dirname(dirname(ndkLinker));
+const ndkLibclang = ["lib/libclang.so", "lib/libclang.dylib", "bin/libclang.dll"].map(name => join(ndkPrebuilt, name)).find(path => existsSync(path));
 const cargoEnv: Record<string, string | undefined> = {
   ...process.env,
   CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "4",
@@ -144,15 +150,19 @@ const cargoEnv: Record<string, string | undefined> = {
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ndkLinker,
   CC_aarch64_linux_android: ndkLinker,
   AR_aarch64_linux_android: join(dirname(ndkLinker), `llvm-ar${exe}`),
+  ...(ndkLibclang ? { LIBCLANG_PATH: dirname(ndkLibclang) } : {}),
+  CLANG_PATH: join(dirname(ndkLinker), `clang${exe}`),
+  BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android: `--sysroot=${join(ndkPrebuilt, "sysroot")}`,
   WRY_ANDROID_PACKAGE: "com.coda.mobile",
   WRY_ANDROID_LIBRARY: "coda_desktop_lib",
   WRY_ANDROID_KOTLIN_FILES_OUT_DIR: kotlinGenDir,
   TAURI_ANDROID_PROJECT_PATH: androidProjectRoot,
   TAURI_ANDROID_PACKAGE_UNESCAPED: "com.coda.mobile",
 };
-const cargoArgs = [cargo, "build", "--locked"];
+// coda-desktop 的 Cargo.toml 只声明 rlib（桌面编译可流水线），Android 在这里改产出 cdylib。
+const cargoArgs = [cargo, "rustc", "--locked"];
 if (release) cargoArgs.push("--release");
-cargoArgs.push("-p", "coda-desktop", "--lib", "--target", rustTarget);
+cargoArgs.push("-p", "coda-desktop", "--lib", "--crate-type", "cdylib", "--target", rustTarget);
 await run(cargoArgs, projectRoot, cargoEnv);
 
 // Cargo 命中 build.rs 缓存时不会重写被清理后的 staging/kotlinGen，按模板补齐缺失的 Kotlin 桥接文件。
@@ -180,7 +190,7 @@ const rustSoPath = requireFile(
 await copyFile(rustSoPath, join(jniAbiDir, "libcoda_desktop_lib.so"));
 
 // 2. 打包纯前端静态资源 payload 与 revision.txt（不再构建/携带 server.js 与 libbun.so）。
-await copyMobilePayload(payloadDir);
+await copyMobilePayload(payloadDir, skipWebBuild ? join(projectRoot, "build/web") : mobileWebDir);
 
 const revision = new Bun.CryptoHasher("sha256");
 async function hashPayload(directory: string) {

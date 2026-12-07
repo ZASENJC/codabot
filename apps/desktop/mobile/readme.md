@@ -61,7 +61,7 @@ Activity 回到前台时启动普通 Service；锁屏亮起或刚从其他应用
 
 ## 构建
 
-脚本支持 Windows 与 macOS，需要 Rust（`aarch64-linux-android` target）、Bun、JDK 17 或更新版本，以及已接受许可的 Android SDK（含 Platform 37.1、Build Tools 36.0.0 与 Android NDK，未设置 `ANDROID_NDK_HOME` 时自动扫描 `$ANDROID_HOME/ndk/`）。Windows 在仓库根目录执行：
+脚本支持 Windows 与 macOS，需要 Rust（`aarch64-linux-android` target）、Bun、JDK 17 或更新版本，以及已接受许可的 Android SDK（含 Platform 37.1、Build Tools 36.0.0 与 Android NDK，未设置 `ANDROID_NDK_HOME` 时自动扫描 `$ANDROID_HOME/ndk/`）。QuickJS（`rquickjs-sys`）没有 Android 预生成绑定，构建时用 bindgen 现场生成，脚本让它使用 NDK 自带的 libclang 与 sysroot，不必另装 LLVM。Windows 在仓库根目录执行：
 
 ```powershell
 # 按实际安装路径填写 SDK / JDK。
@@ -116,7 +116,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 `setup` 下载固定版本 Gradle 9.6.0 并校验 SHA256 后缓存到 `build/mobile/gradle`，执行 `cargo fetch --locked` 并通过 AGP `:app:prepareDependencies` 准备 Android 构建与 Kotlin/rustls 依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK、NDK 或缓存时先重新执行 `setup` 并安装对应 NDK。
 
-`build` 先构建统一前端页面（`build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 先构建统一前端页面（输出到 `build/mobile/web`，不覆盖桌面构建的 `build/web`；设 `CODA_SKIP_SERVER_BUILD=1` 时跳过并沿用已有的 `build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`，Cargo 目标目录默认 `build/mobile/cargoTarget`，编译并发默认 4，可用 `CARGO_TARGET_DIR`、`CARGO_BUILD_JOBS` 覆盖）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
