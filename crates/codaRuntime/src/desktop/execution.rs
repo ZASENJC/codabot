@@ -1,4 +1,5 @@
 mod output;
+mod sidecar;
 use super::*;
 use crate::{
     context::{
@@ -684,6 +685,15 @@ impl Execution {
             background: req.and_then(|r| r.background.clone()),
         }));
         let emitter = Arc::new(host);
+        let sidecarPlan = sidecar::SidecarTurnPlan::prepare(sidecar::SidecarPrepare {
+            exec: self,
+            ctx,
+            profile: &resource.profile,
+            req,
+            isChildTurn: child.is_some() || isChild,
+            emitter: &emitter,
+            prevLeaf: history.leaf(),
+        });
         let config = DriverConfig {
             approval: catalog.approval.clone(),
             target: if req.is_some_and(|r| r.entry == Entry::Bot) {
@@ -733,6 +743,9 @@ impl Execution {
         *self.handles.lock() = Some(handles);
         let key = (self.workspace.clone(), self.file.clone());
         self.host.runs.lock().insert(key.clone(), self.own.clone());
+        if let Some(ref plan) = sidecarPlan {
+            plan.onTurnStarted();
+        }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
                 .await?;
@@ -747,6 +760,9 @@ impl Execution {
         }
         self.host.runs.lock().remove(&key);
         self.pages.lock().take();
+        if let Some(plan) = sidecarPlan {
+            plan.finish(&self.workspace, &finished, result.is_ok());
+        }
         Ok((finished?, result))
     }
 }

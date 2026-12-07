@@ -79,7 +79,14 @@ export function callBot(op, input) {
       return memoryAccess(input);
     case "buildMemoryExtraction":
       // 首个作用域出现在提示词示例中，保留宿主给出的可写作用域顺序。
-      return buildMemoryExtraction(input.summary, Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])), input.existing);
+      return buildMemoryExtraction(
+        input.summary,
+        Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])),
+        input.existing,
+        input.restricted || input.slice
+          ? { restricted: input.restricted === true, slice: input.slice === true }
+          : undefined,
+      );
     case "buildQqGroupMemoryExtraction":
       return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing);
     case "parseMemoryExtraction":
