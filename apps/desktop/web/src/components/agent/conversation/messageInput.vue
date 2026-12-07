@@ -367,10 +367,6 @@ function commitThinkingEffort(value: string) {
 }
 // appendable：回复进行中仍可输入并追加文字（Coda），附件要等回复结束。
 const locked = computed(() => inputDisabled.value || (running.value && !props.appendable) || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
-const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined || props.directName));
-watch(goalToggleLocked, disabled => {
-  if (disabled && goalMode.value) goalMode.value = false;
-});
 const attachmentLocked = computed(() => locked.value || running.value);
 const hasDraft = ref(false);
 // 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
@@ -387,6 +383,10 @@ const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, vo
     skillQuery.value = undefined;
     contextMenuVisible.value = false;
   },
+});
+const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined || props.directName));
+watch(goalToggleLocked, disabled => {
+  if (disabled && goalMode.value) goalMode.value = false;
 });
 
 const harnessHasContent = computed(() =>
