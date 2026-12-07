@@ -17,6 +17,10 @@ pub(crate) mod windows;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use execute::{StreamEnd, runShell, runStream};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+mod unsupported;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub use unsupported::{runShell, services};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ShellMode {

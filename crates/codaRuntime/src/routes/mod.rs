@@ -74,6 +74,7 @@ use coda_core::{
 };
 pub use bot::{BotRegistryStore, BotScheduler};
 pub use connection::{RemoteClient, RemoteClientConfig};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use ffmpeg::resolveFfmpegPrograms;
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
