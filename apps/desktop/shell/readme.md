@@ -6,7 +6,7 @@
 
 ### Rust 宿主
 
-`coda-desktop` crate 拆为共用程序库（`coda_desktop_lib`，`crate-type = ["staticlib", "cdylib", "rlib"]`）与薄桌面可执行文件：
+`coda-desktop` crate 拆为共用程序库（`coda_desktop_lib`，`Cargo.toml` 只声明 `crate-type = ["rlib"]`，桌面编译可与依赖流水线并行；Android 由 `apps/desktop/mobile/scripts/build.ts` 以 `cargo rustc --crate-type cdylib` 产出 `.so`，iOS 由 `buildTauriIos.ts` 以 `--crate-type staticlib` 产出静态库）与薄桌面可执行文件：
 
 - `src/lib.rs` 公开全平台共用导航策略与页面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），通过 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔离桌面与移动端模块，并以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派启动入口；`Cargo.toml` 按目标拆分依赖，桌面直接依赖 `coda-core`、`coda-runtime`、`coda-contracts`，移动端改连 `coda-mobile` 且不链接桌面原生依赖。
 - `src/main.rs` 保留 Windows 子系统属性，先依次处理三种隐藏工作模式（`coda_runtime::plugins::tryRunCompilerWorker` 插件编译、`docExtract::tryRunDocExtractWorker` 文件抽取、`mcpServer::tryRunStdioWorker` 对外 MCP stdio），否则调用 `coda_desktop_lib::run()`；`src/desktop.rs` 承接桌面 Tauri 2 宿主启动、`CODA_UPDATE_TRANSACTION` 与 `CODA_SMOKE_ISOLATED` 早期移除及退出守卫（仅当同时设置 `CODA_SMOKE_ISOLATED=1` 且 `CODA_DATA_DIR` 非空时进入启动检查隔离模式：将应用标识符派生为 `.smoke.<hash>`、跳过单实例锁插件与启动期 `staged` 自动换装，并于 `window.rs` 启用无痕与隔离的 Windows `WebView2` 数据目录，避免阻断本机已打开的日常实例）；`src/mobile.rs` 是 Android 进程内单 Rust 宿主组装（`coda_runtime::mobile::MobileHost` + `coda_mobile::androidService` JNI 生命周期桥）。

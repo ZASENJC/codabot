@@ -15,7 +15,10 @@ esac
 deb="$releasePrefix/$slug-$version-linux-x64.deb"
 test -f "$deb"
 export DEBIAN_FRONTEND=noninteractive
+# 容器每次都是干净的，只装 deb 声明的依赖；selfBuild.ts 把 /var/cache/apt/archives 与 /var/lib/apt/lists 挂成缓存卷，
+# 去掉镜像里装完就删 deb 的 docker-clean，下次启动检查直接用卷里下载过的包。没挂卷时这些文件随容器一起丢弃。
+rm -f /etc/apt/apt.conf.d/docker-clean
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends dbus-daemon xvfb xauth "$deb" > /dev/null
+apt-get install -y -qq --no-install-recommends -o APT::Keep-Downloaded-Packages=true dbus-daemon xvfb xauth "$deb" > /dev/null
 cd /app
 runuser -u bun -- dbus-run-session -- xvfb-run -a env CODA_APP_PRODUCT="$product" bun apps/desktop/shell/scripts/smokeLaunch.ts --installed "/opt/$optDir" --version "$version"

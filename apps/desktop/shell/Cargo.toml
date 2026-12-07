@@ -6,9 +6,11 @@ publish.workspace = true
 license.workspace = true
 default-run = "coda-desktop"
 
+# 只产出 rlib：桌面可执行文件按流水线在 coda-runtime 出元数据后就开编这个库，不必等它整个编完再链接一份没人用的 cdylib / staticlib。
+# 移动端按需改产出类型：Android 用 `cargo rustc --crate-type cdylib`（mobile/scripts/build.ts），iOS 用 `--crate-type staticlib`（buildTauriIos.ts）。
 [lib]
 name = "coda_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "coda-forward"
