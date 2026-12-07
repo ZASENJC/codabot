@@ -32,6 +32,8 @@ export const hostCapabilities = {
   agent: local,
   assetLibrary: toolHost,
   deviceConnection: local && !isCloudRelay,
+  // 协作空间外部授权收件箱：外部 Agent 的主人授权卡只在本机桌面弹出（workWorkspaceToolkitDesign §4）。
+  workspaceApprovals: ownDevice,
   // ACT: Tauri 外壳尚未接入系统混音抓取（native.rs subscribeMusicPulse 返回 None），先隐藏开关并跳过订阅；接入后改回 ownDevice。
   musicPulse: false,
 } as const;

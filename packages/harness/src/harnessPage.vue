@@ -179,20 +179,21 @@
                 <icon-folder :size="13" aria-hidden="true" />
                 <span>{{ displayProjectName }}</span>
               </span>
+              <!-- 镜像标签只留云图标与状态点，主机、远端路径、写入方与同步状态在悬停提示里 -->
               <span
                 v-if="currentMirror"
-                class="mirrorTag"
-                :title="`镜像自 ${currentMirror.hostAlias}：${currentMirror.binding.remotePath}`">
-                <icon-cloud :size="12" aria-hidden="true" />
-                <span class="mirrorHost">{{ currentMirror.hostAlias }}</span>
-                <span
-                  v-if="writerOf(currentDirectory)"
-                  class="writerTag"
-                  :title="`实时双向同步，当前${writerOf(currentDirectory)}`">
-                  {{ writerOf(currentDirectory) }}
-                </span>
-                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" :title="toneText(currentDirectory)" aria-hidden="true" />
+                class="mirrorTag compact"
+                role="img"
+                :aria-label="currentMirrorTitle"
+                :title="currentMirrorTitle">
+                <icon-cloud :size="13" aria-hidden="true" />
+                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
+              <sessionServices
+                v-if="activeKernel === 'codacli' && !isGuidePreview && currentDirectory"
+                :directory="currentDirectory"
+                :sessionFile="agentState.parentFile || agentState.sessionFile"
+                :busy="Boolean(agentState.sessionFile && agentState.runningFiles.includes(agentState.sessionFile))" />
               <textInput
                 v-if="editingTitle && !agentState.parentFile"
                 ref="titleInputRef"
@@ -697,6 +698,7 @@ import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
+import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
@@ -1041,17 +1043,22 @@ const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
 const displaySessionFile = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
   if (activeKernel.value === "acp:agy") {
+    // 选中的会话还在载入时也按它显示（左栏高亮、标题），不退回新对话。
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return active && (!acpStore.isDraft(active.sessionId) || active.messages.length > 0)
-      ? acpFileKey(active.sessionId)
-      : undefined;
+    if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
+    return acpFileKey(sessionId);
   }
   return agentState.sessionFile;
 });
 const displaySessionName = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
   if (activeKernel.value === "acp:agy") {
-    return acpStore.activeSession.value?.title || "新对话";
+    const sessionId = acpStore.activeSessionId.value;
+    const loadingTitle = sessionId && !acpStore.activeSession.value
+      ? acpStore.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
+      : "";
+    return acpStore.activeSession.value?.title || loadingTitle || "新对话";
   }
   return agentState.name;
 });
@@ -1062,8 +1069,9 @@ const displayRunningFiles = computed<readonly string[]>(() => [
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
   if (activeKernel.value === "acp:agy") {
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return !active || (acpStore.isDraft(active.sessionId) && active.messages.length === 0);
+    return !sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length);
   }
   return !agentState.sessionFile;
 });
@@ -1551,6 +1559,16 @@ const writerOf = (directory: string) => {
   const mirror = mirrorOf(directory);
   return mirror ? writerText(mirror) : "";
 };
+const currentMirrorTitle = computed(() => {
+  const mirror = currentMirror.value;
+  if (!mirror) return "";
+  const writer = writerOf(currentDirectory.value);
+  return [
+    `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}`,
+    writer ? `实时双向同步，当前${writer}` : "",
+    toneText(currentDirectory.value),
+  ].filter(Boolean).join("\n");
+});
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
   for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
@@ -1682,6 +1700,10 @@ watch(currentDirectory, directory => {
     void prepareAcpDraft(directory);
   }
 }, { immediate: true });
+// 远程面板点终端标签时据此找到绑定所属的工程（绑定可落在工程子目录里）。
+watch(() => displayProjects.value.map(item => item.directory), directories => {
+  syncStore.projectDirectories.value = directories;
+}, { immediate: true });
 
 // 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
 watch(hasWorkspace, (opened, prev) => {
@@ -1792,7 +1814,7 @@ async function prepareAcpDraft(directory: string) {
       && !item.running,
   );
   if (reusable) {
-    acpStore.activeSessionId.value = reusable.sessionId;
+    acpStore.selectSession(reusable.sessionId);
     return;
   }
   acpStore.clearActiveDraft();
@@ -1887,6 +1909,9 @@ function onSelectProjectSession(directory: string, file: string) {
     return;
   }
   pendingProjectAction.value = { kind: "select", directory, file };
+  // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
+  const acpId = parseAcpFileKey(file);
+  if (acpId) acpStore.prefetchSession(directory, acpId);
   void activateDirectory(directory);
 }
 
@@ -2235,7 +2260,10 @@ watch(
   () => [currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
   ([dir, initialized, loading, historyLoading]) => {
     const action = pendingProjectAction.value;
-    if (!action || dir !== action.directory || !initialized || loading || historyLoading) return;
+    if (!action || dir !== action.directory) return;
+    // agy 会话与 agy 新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
+    const acpAction = action.kind === "select" ? Boolean(parseAcpFileKey(action.file)) : activeKernel.value === "acp:agy";
+    if (!acpAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
       const acpId = parseAcpFileKey(action.file);
@@ -2591,19 +2619,6 @@ onBeforeUnmount(() => {
         -webkit-user-select: none;
         user-select: none;
         container-type: inline-size;
-
-        // 顶栏很窄时镜像标签只留云图标与状态点（主机名在悬停提示里），给工程名与对话名让出位置
-        @container (max-width: 480px) {
-          .mirrorTag {
-            flex-shrink: 0;
-            min-width: 0;
-
-            .mirrorHost,
-            .writerTag {
-              display: none;
-            }
-          }
-        }
 
         .barLeft,
         .barRight {
@@ -3311,6 +3326,15 @@ onBeforeUnmount(() => {
       overflow: hidden;
       min-width: 0;
       text-overflow: ellipsis;
+    }
+
+    // 顶栏里的镜像标签：只有云图标与状态点
+    &.compact {
+      flex-shrink: 0;
+      min-width: 0;
+      max-width: none;
+      padding: 0 var(--uiSpace6);
+      cursor: default;
     }
   }
 

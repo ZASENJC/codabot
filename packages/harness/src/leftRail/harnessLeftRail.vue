@@ -176,6 +176,7 @@
                 class="projectRow"
                 :class="{
                   current: project.directory === currentDirectory,
+                  draftOpen: project.directory === currentDirectory && isDraftOpen,
                   pinned: isProjectPinned(project.directory),
                   menuOpen: openMenuKey === projectMenuKey(project.directory),
                 }"
@@ -184,6 +185,7 @@
                   type="button"
                   class="projectMainBtn"
                   :disabled="switchingDirectory"
+                  :aria-current="project.directory === currentDirectory && isDraftOpen ? 'true' : undefined"
                   :aria-expanded="isProjectExpanded(project.directory)"
                   :title="projectTitle(project)"
                   @pointerdown="onProjectPointerDown(project.directory, $event)"
@@ -644,6 +646,16 @@ const showDraftRow = computed(() =>
   && !props.activeSessionFile
   && !props.parentFile
   && isDraftRunning.value,
+);
+
+// 当前工程开着还没发过消息的新对话：左栏不为它加占位条目，由工程行本身显示为选中；发出第一条后才出现会话条目（见上）。
+const isDraftOpen = computed(() =>
+  Boolean(props.currentDirectory)
+  && !props.activeSessionFile
+  && !props.parentFile
+  && !isDraftRunning.value
+  && !props.loadingSessions
+  && !props.switchingDirectory,
 );
 
 function showProjectDraft(directory: string): boolean {
@@ -1343,6 +1355,10 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
         &.menuOpen .projectMenuBtn {
           background: var(--uiFillStrong);
           color: var(--uiTextPrimary);
+        }
+
+        &.draftOpen {
+          background: var(--uiFillDefault);
         }
 
         &.current {

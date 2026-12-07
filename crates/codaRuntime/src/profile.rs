@@ -41,6 +41,8 @@ pub struct PageBridges {
     pub question: bool,
     pub canvas: bool,
     pub workbench: bool,
+    /// 回合来自 Harness 页面（Work 入口）：本机主人的顶层回合开放本机终端与后台服务。
+    pub harness: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -306,6 +308,14 @@ impl Profile {
             Entry::Mcp => self.workbench != Workbench::Missing,
             _ => false,
         }
+    }
+
+    /// Harness 页面里本机主人的顶层回合：开放本机终端（bash，含后台服务）。
+    /// 配对设备、账号接力、子任务与只聊天的回合都不开放。
+    pub fn hasHarnessShell(&self) -> bool {
+        matches!(&self.entry, Entry::Work { child: false, bridges, .. } if bridges.harness)
+            && self.isLocalHost()
+            && !self.chatOnly()
     }
 
     pub fn hasWorkbenchBridge(&self) -> bool {

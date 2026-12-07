@@ -107,8 +107,14 @@ const conversationRefs = new Map<number, InstanceType<typeof conversation>>();
 const conversationRefSeq = ref(0);
 const pendingEvents = new Map<number, AgentEvent[]>();
 
+// 还没有会话文件、没发过消息也不在回复中的对话，即空白的新对话；要开新对话时优先回到它，不再另开一个。
+function idleDraft() {
+  return conversations.value.find(item =>
+    !item.file && !item.parentFile && !busyKeys.value.has(item.key) && !conversationRefs.get(item.key)?.hasMessages());
+}
+
 function showConversation(session: AgentConversation | null, activate = true) {
-  const existing = session && conversations.value.find(item => item.file === session.file);
+  const existing = session ? conversations.value.find(item => item.file === session.file) : idleDraft();
   if (existing) {
     if (activate) conversationKey.value = existing.key;
     return existing;
@@ -205,6 +211,12 @@ async function newConversation() {
   if (loading.value || historyLoading.value) return;
   const directory = scope.directory();
   if (!directory) return toast.warning("请先打开项目");
+  // Harness：新对话先只在本页开一个空白草稿，发出第一条消息时才由后端建档并出现在左栏；还没发过的草稿再点新建时直接回到它。
+  if (scope.surface === "harness") {
+    showConversation(null);
+    initialized.value = true;
+    return;
+  }
   const currentRequest = ++requestId;
   loading.value = true;
   try {

@@ -136,6 +136,113 @@
 
           <!-- 2. 远端与本机 MCP 接入配置 -->
           <div v-else-if="activePane === 'mcp'" class="paneStack">
+            <!-- 2a. 本机协作空间工具包授权（coda_wst_，设计 workWorkspaceToolkitDesign §5）：只在本机桌面可用。 -->
+            <section v-if="toolkit" class="blockCard">
+              <h3>外部 Agent 授权（本机 MCP · 协作空间工具包）</h3>
+              <p class="subMeta">
+                给 Claude Code、Codex 等外部 Agent 签发作用域令牌，经本机 <code>/mcp</code> 或 stdio 桥使用协作空间工具。
+                删除、历史覆盖恢复、公开分享、开启调研、CSV 导入与本机文件上传会在 Coda 桌面弹授权卡，外部客户端无法自批。
+              </p>
+              <form class="tokenForm" @submit.prevent="issueToolkitGrant">
+                <input v-model="grantForm.name" type="text" class="textInput" maxlength="60" placeholder="授权名称（如：claude-code-运维助手）" required />
+                <div class="scopeGrid" role="group" aria-label="工具子集">
+                  <button
+                    v-for="item in subsetOptions"
+                    :key="item.id"
+                    type="button"
+                    role="checkbox"
+                    class="scopeCheck"
+                    :aria-checked="grantForm.subsets.includes(item.id)"
+                    :title="item.hint"
+                    @click="toggleGrantSubset(item.id)">
+                    <icon-check v-if="grantForm.subsets.includes(item.id)" :size="13" aria-hidden="true" />
+                    <span>{{ item.label }}</span>
+                  </button>
+                </div>
+                <div class="scopeGrid" role="group" aria-label="空间范围">
+                  <button type="button" role="checkbox" class="scopeCheck" :aria-checked="grantForm.onlyThis" @click="grantForm.onlyThis = !grantForm.onlyThis">
+                    <icon-check v-if="grantForm.onlyThis" :size="13" aria-hidden="true" />
+                    <span>只限当前空间「{{ workspace.name }}」</span>
+                  </button>
+                </div>
+                <div class="directoryRow">
+                  <input v-model="grantForm.directory" type="text" class="textInput" placeholder="本机目录（勾选「本机文件上传」时必填，绝对路径）" />
+                  <actionButton variant="secondary" size="small" @click="pickGrantDirectory">
+                    <icon-folder :size="14" aria-hidden="true" />
+                    <span>选择</span>
+                  </actionButton>
+                </div>
+                <button type="button" role="checkbox" class="scopeCheck riskCheck" :aria-checked="grantForm.acceptRisk" @click="grantForm.acceptRisk = !grantForm.acceptRisk">
+                  <icon-check v-if="grantForm.acceptRisk" :size="13" aria-hidden="true" />
+                  <span>我了解：外部 Agent 自身的本机工具不受 Coda 管控，令牌泄露等同于授权范围内的协作空间访问</span>
+                </button>
+                <div class="formEnd">
+                  <actionButton
+                    nativeType="submit"
+                    variant="ink"
+                    size="medium"
+                    :loading="grantBusy"
+                    :disabled="!grantForm.name.trim() || !grantForm.subsets.length || !grantForm.acceptRisk">
+                    <icon-plus :size="14" aria-hidden="true" />
+                    <span>签发授权</span>
+                  </actionButton>
+                </div>
+              </form>
+
+              <div v-if="issuedGrant" class="secretHighlight">
+                <div class="secretRow">
+                  <strong>新授权令牌（仅此时展示，请立即配置到外部 Agent）：</strong>
+                  <code>{{ issuedGrant.token }}</code>
+                </div>
+                <div class="copyRow">
+                  <actionButton variant="secondary" size="small" @click="copyText(issuedGrant.token, '已复制令牌')">
+                    <icon-copy :size="14" aria-hidden="true" />
+                    <span>复制令牌</span>
+                  </actionButton>
+                  <actionButton variant="ink" size="small" @click="copyText(toolkitStdioSnippet, '已复制 stdio 接入 JSON')">
+                    <icon-copy :size="14" aria-hidden="true" />
+                    <span>复制 stdio 接入 JSON</span>
+                  </actionButton>
+                  <actionButton v-if="toolkitHttpSnippet" variant="secondary" size="small" @click="copyText(toolkitHttpSnippet, '已复制 HTTP 接入 JSON')">
+                    <icon-copy :size="14" aria-hidden="true" />
+                    <span>复制 HTTP 接入 JSON</span>
+                  </actionButton>
+                </div>
+                <pre class="snippetPre"><code>{{ toolkitStdioSnippet }}</code></pre>
+              </div>
+
+              <p v-if="!toolkit.grants.length" class="subMeta">暂无外部 Agent 授权</p>
+              <ul v-else class="inviteList">
+                <li v-for="grant in toolkit.grants" :key="grant.grantId" class="inviteRow">
+                  <div class="tokenMeta">
+                    <strong>{{ grant.name }}</strong>
+                    <div class="scopeLine">
+                      <span v-for="sub in grant.subsets" :key="sub" class="scopePill">{{ subsetLabel(sub) }}</span>
+                      <span class="scopePill">{{ grant.workspaces ? `${grant.workspaces.length} 个空间` : "全部空间" }}</span>
+                    </div>
+                    <span class="subMeta">
+                      {{ grant.lastUsedAt ? `最近调用：${formatTime(grant.lastUsedAt)}` : "尚未使用" }}
+                      <template v-if="grant.localRoot"> · 本机目录 <code>{{ grant.localRoot }}</code></template>
+                    </span>
+                  </div>
+                  <actionButton variant="danger" size="small" @click="handleRevokeGrant(grant)">
+                    <icon-trash :size="14" aria-hidden="true" />
+                    <span>吊销</span>
+                  </actionButton>
+                </li>
+              </ul>
+
+              <details class="humanOnlyList">
+                <summary>只给真人的操作（{{ toolkit.catalog.humanOnly.length }} 条接口，任何 Agent 都没有对应工具）</summary>
+                <ul>
+                  <li v-for="item in toolkit.catalog.humanOnly" :key="item.path">
+                    <code>{{ item.path }}</code>
+                    <span class="subMeta">{{ item.reason }}</span>
+                  </li>
+                </ul>
+              </details>
+            </section>
+
             <div class="infoBox">
               <icon-key :size="16" aria-hidden="true" />
               <span>所有外部 MCP 写入均强制进入运维知识库审稿箱（待审核）或写入 TODO，物理上无法越权直发正式知识库或导出调研原始 IP。</span>
@@ -337,7 +444,14 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch, type Component } from "vue";
-import { workspaceAgentScopes, type WorkspaceAgentScope } from "@coda/contracts/workspace";
+import {
+  workspaceAgentScopes,
+  type WorkspaceAgentScope,
+  type WorkspaceToolSubset,
+  type WorkspaceToolkitGrant,
+  type WorkspaceToolkitGrantIssued,
+  type WorkspaceToolkitGrantsResponse,
+} from "@coda/contracts/workspace";
 import {
   IconArchive,
   IconCheck,
@@ -346,6 +460,7 @@ import {
   IconDeviceDesktop,
   IconDownload,
   IconFileUpload,
+  IconFolder,
   IconKey,
   IconPlus,
   IconRefresh,
@@ -361,6 +476,7 @@ import {
   base64ToBlob,
   createAgentToken,
   createInvite,
+  createToolkitGrant,
   exportArchive,
   fileToBase64,
   formatWorkspaceError,
@@ -368,8 +484,11 @@ import {
   listAgentTokens,
   listInvites,
   listMembers,
+  listToolkitGrants,
   removeWorkspace,
   revokeAgentToken,
+  revokeToolkitGrant,
+  selectToolkitDirectory,
   revokeInvite,
   switchWorkspaceOrigin,
   syncOfflineCache,
@@ -424,7 +543,7 @@ function onInviteRoleCommand(cmd: unknown) {
 const activePane = ref<SettingsPane>("members");
 const navItems: { id: SettingsPane; label: string; icon: Component }[] = [
   { id: "members", label: "成员与邀请码", icon: IconUsers },
-  { id: "mcp", label: "MCP 与 Agent Token", icon: IconKey },
+  { id: "mcp", label: "MCP、Agent 授权与 Token", icon: IconKey },
   { id: "domain", label: "域名与存储状态", icon: IconWorld },
   { id: "archive", label: "归档与离线缓存", icon: IconArchive },
 ];
@@ -443,6 +562,120 @@ const inviteForm = reactive<{ role: WorkspaceRole; maxUses: number; expiresHours
 });
 
 const allAgentScopes = workspaceAgentScopes;
+
+// ---- 本机协作空间工具包授权（coda_wst_）----
+const subsetOptions: { id: WorkspaceToolSubset; label: string; hint: string }[] = [
+  { id: "read", label: "只读", hint: "概览、检索、文档/知识库/TODO/调研读取（去 IP）、附件读取、成员列表、离线缓存刷新" },
+  { id: "docs", label: "文档", hint: "草稿、保存、软锁、核验、分区；删除、历史恢复与公开分享会弹授权卡" },
+  { id: "kb", label: "知识库提案", hint: "提交运维提案，强制进入待审稿箱" },
+  { id: "todo", label: "TODO", hint: "新建与更新便签；删除会弹授权卡" },
+  { id: "survey", label: "调研", hint: "编辑调研草稿、标记样本有效性；开启收集与 CSV 导入会弹授权卡" },
+  { id: "files", label: "本机文件上传", hint: "把授权目录内的文件上传为附件，每次弹授权卡" },
+];
+const toolkit = ref<WorkspaceToolkitGrantsResponse | null>(null);
+const grantBusy = ref(false);
+const issuedGrant = ref<WorkspaceToolkitGrantIssued | null>(null);
+const grantForm = reactive<{ name: string; subsets: WorkspaceToolSubset[]; onlyThis: boolean; directory: string; acceptRisk: boolean }>({
+  name: "",
+  subsets: ["read", "kb", "todo"],
+  onlyThis: true,
+  directory: "",
+  acceptRisk: false,
+});
+
+function subsetLabel(id: string) {
+  return subsetOptions.find(item => item.id === id)?.label ?? id;
+}
+
+function toggleGrantSubset(id: WorkspaceToolSubset) {
+  const index = grantForm.subsets.indexOf(id);
+  if (index >= 0) grantForm.subsets.splice(index, 1);
+  else grantForm.subsets.push(id);
+}
+
+async function loadToolkitGrants() {
+  try {
+    toolkit.value = await listToolkitGrants();
+  } catch {
+    // 非本机桌面或 Work 未就绪：不显示授权面板。
+    toolkit.value = null;
+  }
+}
+
+async function pickGrantDirectory() {
+  try {
+    const directory = await selectToolkitDirectory();
+    if (directory) grantForm.directory = directory;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "无法打开文件夹选择器"));
+  }
+}
+
+async function issueToolkitGrant() {
+  if (grantBusy.value) return;
+  grantBusy.value = true;
+  try {
+    issuedGrant.value = await createToolkitGrant({
+      name: grantForm.name.trim(),
+      subsets: [...grantForm.subsets],
+      workspaces: grantForm.onlyThis ? [props.workspace.workspaceId] : null,
+      directory: grantForm.directory.trim() || null,
+      acceptRisk: grantForm.acceptRisk,
+    });
+    grantForm.name = "";
+    grantForm.acceptRisk = false;
+    await loadToolkitGrants();
+    toast.success("已签发外部 Agent 授权");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "签发授权失败"));
+  } finally {
+    grantBusy.value = false;
+  }
+}
+
+async function handleRevokeGrant(grant: WorkspaceToolkitGrant) {
+  const confirmed = await confirmDialog.confirm(
+    `吊销「${grant.name}」后，使用该令牌的会话立即结束，在途调用中止。`,
+    "吊销外部 Agent 授权",
+    { confirmButtonText: "吊销", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (!confirmed) return;
+  try {
+    await revokeToolkitGrant(grant.grantId);
+    await loadToolkitGrants();
+    toast.success("已吊销授权");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "吊销授权失败"));
+  }
+}
+
+const toolkitStdioSnippet = computed(() => {
+  const connection = issuedGrant.value?.connection ?? toolkit.value?.connection;
+  const tokenEnv = connection?.tokenEnv ?? "CODA_WORKSPACE_TOKEN";
+  return JSON.stringify(
+    {
+      mcpServers: {
+        codaWorkspace: {
+          command: connection?.command ?? "<Coda 可执行文件>",
+          args: connection?.args ?? [],
+          env: { [tokenEnv]: issuedGrant.value?.token ?? "coda_wst_..." },
+        },
+      },
+    },
+    null,
+    2,
+  );
+});
+
+const toolkitHttpSnippet = computed(() => {
+  const url = issuedGrant.value?.connection.url;
+  if (!url) return "";
+  return JSON.stringify(
+    { mcpServers: { codaWorkspace: { url, headers: { Authorization: `Bearer ${issuedGrant.value?.token ?? ""}` } } } },
+    null,
+    2,
+  );
+});
 const agentTokens = ref<WorkspaceAgentToken[]>([]);
 const newPlainToken = ref("");
 const tokenBusy = ref(false);
@@ -512,7 +745,9 @@ watch(() => props.modelValue, open => {
   if (open) {
     newInviteCode.value = "";
     newPlainToken.value = "";
+    issuedGrant.value = null;
     void loadSettingsData();
+    void loadToolkitGrants();
   }
 });
 
@@ -1070,6 +1305,51 @@ function formatTime(ts: number): string {
 .formEnd {
   display: flex;
   justify-content: flex-end;
+}
+
+.directoryRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+
+  .textInput {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.riskCheck {
+  align-self: flex-start;
+  border-radius: var(--uiRadiusMd);
+  text-align: left;
+}
+
+.humanOnlyList {
+  font-size: var(--uiFontCaption);
+  color: var(--uiTextSecondary);
+
+  summary {
+    cursor: pointer;
+
+    &:hover {
+      color: var(--uiTextPrimary);
+    }
+  }
+
+  ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    margin: var(--uiSpace8) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+  }
 }
 
 .secretHighlight {

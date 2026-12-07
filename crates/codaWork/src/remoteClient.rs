@@ -1101,15 +1101,14 @@ impl RemoteWorkspaceClient {
         offset: usize,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<SurveyResponseRecord>> {
-        let path = format!(
-            "/api/v1/surveys/{}/responses?limit={limit}&offset={offset}",
-            encodePathSegment(surveyId)
-        );
+        // Worker 的 REST 路由不认 limit / offset，固定按提交时间倒序返回最新 1000 条；这里在本地按同样语义截取，
+        // 与本地空间的分页一致（超过 1000 条的更早样本远端暂取不到）。
+        let path = format!("/api/v1/surveys/{}/responses", encodePathSegment(surveyId));
         let data = self
             .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
             .await?;
         let arr = extractArrayField(&data, "responses")?;
-        arr.iter().map(normalizeSurveyResponseValue).collect()
+        arr.iter().skip(offset).take(limit).map(normalizeSurveyResponseValue).collect()
     }
 
     pub async fn setSurveyResponseValidity(

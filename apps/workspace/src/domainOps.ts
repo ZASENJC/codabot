@@ -642,16 +642,23 @@ export interface NormalizedSurveyOption {
   value: string;
 }
 
+// 与 packages/contracts/src/workspace.ts 的 SurveyFieldSchema、crates/codaWork/src/toolCatalog.rs 的 surveyFieldSchema 对齐。
 export interface SurveyFieldDefinition {
   id: string;
   label: string;
   type: CanonicalSurveyFieldType | "shortText" | "longText" | "file";
+  description?: string;
   required?: boolean;
   placeholder?: string;
   options?: SurveyFieldOptionInput[];
   min?: number;
   max?: number;
+  contactKind?: "email" | "phone" | "any";
+  maxFileBytes?: number;
+  acceptedMimes?: string[];
 }
+
+const surveyContactKinds = ["email", "phone", "any"] as const;
 
 export function normalizeSurveyFieldType(type: string): CanonicalSurveyFieldType | null {
   switch (type) {
@@ -732,15 +739,29 @@ export function validateSurveySchema(rawSchema: unknown): SurveyFieldDefinition[
         }
       }
     }
+    if (typeof obj.description === "string" && obj.description.length > 2000) {
+      throw new ApiError(400, `调研字段 ${id} 的说明不能超过 2000 字`);
+    }
+    const contactKind = surveyContactKinds.find(kind => kind === obj.contactKind);
+    const acceptedMimes = Array.isArray(obj.acceptedMimes)
+      ? obj.acceptedMimes.filter((mime): mime is string => typeof mime === "string" && mime.length <= 120).slice(0, 32)
+      : undefined;
     fields.push({
       id,
       label,
       type: canonicalType,
+      description: typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : undefined,
       required: typeof obj.required === "boolean" ? obj.required : undefined,
       placeholder: typeof obj.placeholder === "string" ? obj.placeholder : undefined,
       options: Array.isArray(obj.options) ? (obj.options as SurveyFieldOptionInput[]) : undefined,
       min: typeof obj.min === "number" ? obj.min : undefined,
       max: typeof obj.max === "number" ? obj.max : undefined,
+      contactKind: canonicalType === "contact" ? contactKind : undefined,
+      maxFileBytes:
+        canonicalType === "attachment" && typeof obj.maxFileBytes === "number" && Number.isInteger(obj.maxFileBytes) && obj.maxFileBytes > 0
+          ? obj.maxFileBytes
+          : undefined,
+      acceptedMimes: canonicalType === "attachment" && acceptedMimes?.length ? acceptedMimes : undefined,
     });
   }
   return fields;

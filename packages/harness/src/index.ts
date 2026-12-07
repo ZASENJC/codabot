@@ -17,6 +17,9 @@ export type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
   HarnessFileDropEvent,
+  HarnessServicesBridge,
+  HarnessSessionService,
+  HarnessSessionServiceOutput,
   AgentHandle,
   WorkspacePickerHandle,
 } from "./host";

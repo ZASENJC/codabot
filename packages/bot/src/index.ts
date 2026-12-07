@@ -285,14 +285,37 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   runScienceFigure: "正在运行科研绘图脚本",
   scienceOcrWorkflow: "正在执行 OCR 与三审三校工作流",
   workspaceList: "正在查看协作空间列表",
+  workspaceOverview: "正在查看协作空间概览",
   workspaceSearch: "正在检索协作空间内容",
+  workspaceDocList: "正在列出协作空间文档",
   workspaceDocRead: "正在读取协作空间文档",
+  workspaceDocRevisions: "正在查看文档历史版本",
   workspaceKbSearch: "正在检索运维知识库",
-  workspaceKbPropose: "正在提交运维知识库提案",
+  workspaceKbProposals: "正在查看知识库待审提案",
   workspaceTodoList: "正在查看协作空间待办",
-  workspaceTodoUpsert: "正在保存协作空间待办",
+  workspaceSurveyList: "正在列出调研",
+  workspaceSurveyRead: "正在读取调研表单",
   workspaceSurveySummary: "正在汇总调研统计",
+  workspaceSurveyResponses: "正在查看调研样本",
+  workspaceSurveyExportCsv: "正在导出去标识调研样本",
+  workspaceAttachmentRead: "正在读取协作空间附件",
+  workspaceMemberList: "正在查看协作空间成员",
+  workspaceCacheSync: "正在刷新离线只读缓存",
   workspaceDocDraft: "正在创建协作空间草稿",
+  workspaceDocSave: "正在保存协作空间文档",
+  workspaceDocLock: "正在设置文档编辑软锁",
+  workspaceDocVerify: "正在标记文档已核验",
+  workspaceSpaceUpsert: "正在保存协作空间分区",
+  workspaceKbPropose: "正在提交运维知识库提案",
+  workspaceTodoUpsert: "正在保存协作空间待办",
+  workspaceSurveyUpsert: "正在保存调研表单",
+  workspaceSurveyValidity: "正在标记调研样本有效性",
+  workspaceDocDelete: "正在等待主人确认删除文档",
+  workspaceDocRestore: "正在等待主人确认恢复历史版本",
+  workspaceDocShare: "正在设置文档公开分享",
+  workspaceTodoDelete: "正在等待主人确认删除待办",
+  workspaceSurveyImportCsv: "正在等待主人确认导入调研样本",
+  workspaceAttachmentUpload: "正在等待主人确认上传附件",
   workspaceCfPreflight: "正在等待 Cloudflare 安全预检",
   workspaceCfDeploy: "正在部署协作空间 Worker",
   openInWorkspace: "正在打开协作空间",
@@ -477,17 +500,41 @@ export const scienceTools = {
   scienceOcrWorkflow: "scienceOcrWorkflow",
   openInScience: "openInScience",
 } as const;
-// Coda for Work 协作空间原生工具：检索文档与运维知识库、提交待审 Runbook 提案、管理 TODO 便签、统计调研、安全部署 Cloudflare Worker 与跳转页面。
+// Coda for Work 协作空间原生工具包（设计 workWorkspaceToolkitDesign §2，唯一工具目录在 crates/codaWork/src/toolCatalog.rs）：
+// 只读检索、团队内写入（CAS / 待审提案）、执行器强制主人授权卡的高风险写入，以及仅本机主人对话的 CF 部署与页面跳转。
 export const workspaceTools = {
   list: "workspaceList",
+  overview: "workspaceOverview",
   search: "workspaceSearch",
+  docList: "workspaceDocList",
   docRead: "workspaceDocRead",
+  docRevisions: "workspaceDocRevisions",
   kbSearch: "workspaceKbSearch",
-  kbPropose: "workspaceKbPropose",
+  kbProposals: "workspaceKbProposals",
   todoList: "workspaceTodoList",
-  todoUpsert: "workspaceTodoUpsert",
+  surveyList: "workspaceSurveyList",
+  surveyRead: "workspaceSurveyRead",
   surveySummary: "workspaceSurveySummary",
+  surveyResponses: "workspaceSurveyResponses",
+  surveyExportCsv: "workspaceSurveyExportCsv",
+  attachmentRead: "workspaceAttachmentRead",
+  memberList: "workspaceMemberList",
+  cacheSync: "workspaceCacheSync",
   docDraft: "workspaceDocDraft",
+  docSave: "workspaceDocSave",
+  docLock: "workspaceDocLock",
+  docVerify: "workspaceDocVerify",
+  spaceUpsert: "workspaceSpaceUpsert",
+  kbPropose: "workspaceKbPropose",
+  todoUpsert: "workspaceTodoUpsert",
+  surveyUpsert: "workspaceSurveyUpsert",
+  surveyValidity: "workspaceSurveyValidity",
+  docDelete: "workspaceDocDelete",
+  docRestore: "workspaceDocRestore",
+  docShare: "workspaceDocShare",
+  todoDelete: "workspaceTodoDelete",
+  surveyImportCsv: "workspaceSurveyImportCsv",
+  attachmentUpload: "workspaceAttachmentUpload",
   cfPreflight: "workspaceCfPreflight",
   cfDeploy: "workspaceCfDeploy",
   openInWorkspace: "openInWorkspace",
@@ -602,20 +649,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   biliEyes: ["biliEyes"],
   mailbox: ["mailbox"],
   qqOfficial: ["qqOfficial"],
-  workspace: [
-    "workspaceList",
-    "workspaceSearch",
-    "workspaceDocRead",
-    "workspaceKbSearch",
-    "workspaceKbPropose",
-    "workspaceTodoList",
-    "workspaceTodoUpsert",
-    "workspaceSurveySummary",
-    "workspaceDocDraft",
-    "workspaceCfPreflight",
-    "workspaceCfDeploy",
-    "openInWorkspace",
-  ],
+  workspace: Object.values(workspaceTools),
   harnessRemote: Object.values(vpsTools),
 };
 
@@ -679,21 +713,8 @@ export const botToolGroups = [
   {
     name: "workspace",
     label: "协作空间",
-    description: "List and search Coda for Work collaboration workspaces, read docs and ops runbooks, submit reviewed ops KB proposals (pending review queue), manage workspace TODOs and survey summaries, safely run Cloudflare preflight/deploy via local interactive card, and open workspace in Work",
-    tools: [
-      "workspaceList",
-      "workspaceSearch",
-      "workspaceDocRead",
-      "workspaceKbSearch",
-      "workspaceKbPropose",
-      "workspaceTodoList",
-      "workspaceTodoUpsert",
-      "workspaceSurveySummary",
-      "workspaceDocDraft",
-      "workspaceCfPreflight",
-      "workspaceCfDeploy",
-      "openInWorkspace",
-    ],
+    description: "Coda for Work collaboration workspaces: overview/spaces, search, docs (list/read/draft/save with CAS/soft lock/revisions/verify), ops KB search/proposals (pending review only), TODOs, full survey flow (forms with 9 field types, de-identified responses/stats/CSV export, validity), attachments and offline cache; deleting, restoring revisions, public sharing, opening surveys, CSV import and local file upload always ask the owner on the Coda desktop; plus Cloudflare preflight/deploy via local secure card and opening Work",
+    tools: Object.values(workspaceTools),
   },
   {
     name: "harnessRemote",
@@ -936,7 +957,7 @@ export type ScienceMode = "science" | "background" | "off";
 function workbenchGuidance(mode: WorkbenchMode) {
   if (mode === "off") return "- Coda for Work (the workbench & collaboration workspaces) is not downloaded on this device (or was deleted); if the owner asks for Work or collaboration workspaces, tell them to download 「Coda for Work」 in 「设置 → 模块」, and to turn it on there if they also want the Work interface.";
   const operate = `- When the owner wants you to create in a Work project, find it with ${harnessTools.list}, then operate its workbench in the background with ${harnessTools.workbench}: start with getCanvas to see the current state, add nodes, connect them and call node functions as needed, and finish by saying which nodes changed. Look for the owner's project name among recent projects first and ask only if nothing or several things match. If ${harnessTools.workbench} is not available this turn, explain that the owner must chat with you on the Coda page to operate the workbench.
-- Collaboration Workspaces (collapsible group "workspace"): when the owner asks to list/search collaboration workspaces, read workspace docs/runbooks, submit ops KB proposals (${workspaceTools.kbPropose}), manage workspace TODOs (${workspaceTools.todoList}/${workspaceTools.todoUpsert}), check survey summaries, draft docs, or deploy an online Cloudflare Worker, call loadTools({ groups: ["workspace"] }) first if "workspace" is listed in loadTools (if "workspace" is not listed in loadTools, this Coda does not have the "workspace" tool plugin bound — never pass an unlisted group to loadTools; explain this to the owner or offer to enable "workspace" with ${botTools.plugins}). Always search existing runbooks with ${workspaceTools.kbSearch} before calling ${workspaceTools.kbPropose}, never include raw secrets/tokens in proposals, and never ask the owner to paste Cloudflare API tokens in chat — call ${workspaceTools.cfPreflight} directly to open the secure local preflight card.`;
+- Collaboration Workspaces (collapsible group "workspace"): when the owner asks about collaboration workspaces — searching or reading/editing docs and runbooks, ops KB proposals (${workspaceTools.kbPropose}), TODOs (${workspaceTools.todoList}/${workspaceTools.todoUpsert}), surveys (forms, de-identified responses, stats, CSV), attachments, or deploying an online Cloudflare Worker — call loadTools({ groups: ["workspace"] }) first if "workspace" is listed in loadTools (if "workspace" is not listed in loadTools, this Coda does not have the "workspace" tool plugin bound — never pass an unlisted group to loadTools; explain this to the owner or offer to enable "workspace" with ${botTools.plugins}). Always search existing runbooks with ${workspaceTools.kbSearch} before calling ${workspaceTools.kbPropose}; published runbooks change only via proposals. New surveys are unopened drafts; deleting docs/TODOs, restoring revisions, enabling public sharing, opening a survey or editing an open one, CSV import and local file upload show an owner approval card — if the owner declines, stop and do not retry another way. Reviewing KB proposals, member roles, invites, Agent Tokens, raw survey IPs, adding/removing whole workspaces and archives are human-only (no tools). Never include raw secrets/tokens in proposals, and never ask the owner to paste Cloudflare API tokens in chat — call ${workspaceTools.cfPreflight} directly to open the secure local preflight card.`;
   return mode === "work"
     ? `${operate}\n- Use ${harnessTools.open} to take the owner to Work only when they explicitly ask to "open it in Work", and use ${workspaceTools.openInWorkspace} when they ask to open a collaboration workspace in Work (or right after deploying one); otherwise do not mention Work.`
     : `${operate}\n- The Work interface is turned off on this device (background workspace data tools remain active), so you cannot take the owner to Work or call ${harnessTools.open} / ${workspaceTools.openInWorkspace}; if they ask to open something in Work, tell them to turn on 「Coda for Work」 in 「设置 → 模块」. Otherwise do not mention Work.`;
@@ -1041,8 +1062,10 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 const autoTools = new Set<string>([
   harnessTools.list, harnessTools.open,
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
-  workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
-  workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
+  workspaceTools.list, workspaceTools.overview, workspaceTools.search, workspaceTools.docList, workspaceTools.docRead,
+  workspaceTools.docRevisions, workspaceTools.kbSearch, workspaceTools.kbProposals, workspaceTools.todoList,
+  workspaceTools.surveyList, workspaceTools.surveyRead, workspaceTools.surveySummary, workspaceTools.surveyResponses,
+  workspaceTools.surveyExportCsv, workspaceTools.attachmentRead, workspaceTools.memberList, workspaceTools.openInWorkspace,
   vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
   vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
@@ -1050,6 +1073,8 @@ const autoTools = new Set<string>([
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
   // 展开后的每个工具照常逐次审查。归为「只动会话自身」，任何模式直接放行。
   "loadTools", "memory",
+  // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
+  "bashOutput", "bashStop",
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
@@ -1445,7 +1470,37 @@ function reviewScienceTool(
   return { allow: false, reason: "会操作论文工作区文献与知识库" };
 }
 
-function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefined {
+// 执行器每次强制弹主人授权卡的协作空间工具（workWorkspaceToolkitDesign §2.1）：这里不重复弹卡。
+const workspaceCardTools = new Set<string>([
+  workspaceTools.docDelete, workspaceTools.docRestore, workspaceTools.todoDelete,
+  workspaceTools.surveyImportCsv, workspaceTools.attachmentUpload,
+]);
+// 团队内可回滚写入（CAS 乐观锁 / 软锁 / 核验 / 分区 / 样本有效性 / 离线缓存）：严格模式询问，自动模式放行。
+const workspaceWriteReasons: Record<string, string> = {
+  [workspaceTools.kbPropose]: "会向协作空间运维知识库审稿箱提交待审提案（pending）",
+  [workspaceTools.todoUpsert]: "会在协作空间新建或更新 TODO 便签",
+  [workspaceTools.docDraft]: "会在协作空间新建文档草稿",
+  [workspaceTools.docSave]: "会保存协作空间文档的新版本",
+  [workspaceTools.docLock]: "会设置或释放协作空间文档的编辑软锁",
+  [workspaceTools.docVerify]: "会把协作空间文档标记为已核验",
+  [workspaceTools.spaceUpsert]: "会新建或修改协作空间分区",
+  [workspaceTools.surveyValidity]: "会修改调研样本的有效性标记",
+  [workspaceTools.cacheSync]: "会刷新本机的协作空间离线只读缓存",
+  [workspaceTools.surveyUpsert]: "会新建或修改调研表单草稿",
+  [workspaceTools.docShare]: "会关闭协作空间文档的公开分享",
+};
+
+// 这次调用一定会由执行器弹主人授权卡：强制卡工具，或触及公网暴露的条件卡（开放调研收集、开启公开分享）。
+function workspaceExecutorCarded(name: string, args?: Record<string, unknown>): boolean {
+  if (workspaceCardTools.has(name)) return true;
+  if (name === workspaceTools.surveyUpsert) return args?.isOpen === true;
+  if (name === workspaceTools.docShare) return args?.enabled === true;
+  return false;
+}
+
+function reviewWorkspaceTool(name: string, strict: boolean, args?: Record<string, unknown>): ToolReview | undefined {
+  // 执行器弹卡的调用这里不重复弹；条件卡工具的其余调用按普通写入分级。
+  if (workspaceExecutorCarded(name, args)) return { allow: true };
   if (name === workspaceTools.cfPreflight) {
     // 预检工具参数不含明文凭据，仅在本机主人对话唤起内存态安全密码卡。
     return { allow: true };
@@ -1457,21 +1512,8 @@ function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefi
       requireConfirmation: true,
     };
   }
-  if (name === workspaceTools.kbPropose) {
-    return strict
-      ? { allow: false, reason: "会向协作空间运维知识库审稿箱提交待审提案（pending）" }
-      : { allow: true };
-  }
-  if (name === workspaceTools.todoUpsert) {
-    return strict
-      ? { allow: false, reason: "会在协作空间新建或更新 TODO 便签" }
-      : { allow: true };
-  }
-  if (name === workspaceTools.docDraft) {
-    return strict
-      ? { allow: false, reason: "会在协作空间新建文档草稿" }
-      : { allow: true };
-  }
+  const reason = workspaceWriteReasons[name];
+  if (reason) return strict ? { allow: false, reason } : { allow: true };
   return undefined;
 }
 
@@ -1496,7 +1538,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
   if (scienceReview) return scienceReview;
-  const workspaceReview = reviewWorkspaceTool(name, true);
+  const workspaceReview = reviewWorkspaceTool(name, true, args);
   if (workspaceReview) return workspaceReview;
   if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
@@ -1561,7 +1603,7 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;
-  const workspaceReview = reviewWorkspaceTool(name, false);
+  const workspaceReview = reviewWorkspaceTool(name, false, args);
   if (workspaceReview) return workspaceReview;
   if (name === "qqOfficial") {
     if (changesQqConnection(name, args)) return { allow: false, reason: qqConnectionReason };
@@ -1638,7 +1680,7 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
 // bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
   "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
-  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
+  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations, "bashOutput", "bashStop",
 ]);
 // 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
 // 本机副作用（下载、取入提交、切换工作树、冲突与暂停处理、归档）都由执行器逐次弹主人卡，故整组放行。
@@ -1662,6 +1704,8 @@ function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
 
 function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
   if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  // 协作空间执行器授权卡：执行器弹主人卡并写明影响范围，污点下不重复拦截。
+  if (workspaceExecutorCarded(name, args)) return true;
   if (name === vpsTools.syncHandoff) return args.to !== "local";
   if (name === "memory") return taintSafeMemoryActions.has(String(args.action));
   if (taintSafeFileReads.has(name)) return isInsideWorkspace(args.path, options);

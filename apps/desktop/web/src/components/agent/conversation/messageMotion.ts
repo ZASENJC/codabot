@@ -94,7 +94,9 @@ export function useMessageMotion(options: {
     syncBottom();
   }
 
-  // 贴底只在往上滚离底部时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开；软键盘压缩视口时保持贴底。
+  // 贴底只在往上滚时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开；软键盘压缩视口时保持贴底。
+  // 往上滚哪怕一点也解除（在底部 48px 以内也算），否则触控板慢慢上滑时会被流式增长一次次拽回底部；
+  // 内容变矮时贴底逻辑先同步高度再定位，回弹停在最底部，不算往上滚。往下滚回底部附近恢复贴底。
   watch(options.list, (element, _previous, onCleanup) => {
     if (!element) return;
     lastTop = element.scrollTop;
@@ -106,12 +108,12 @@ export function useMessageMotion(options: {
         return;
       }
       lastHeight = element.clientHeight;
-      const atEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - followGap;
-      if (atEnd) {
-        atLatestMessage.value = true;
-        lastTop = element.scrollTop;
-      } else if (element.scrollTop < lastTop - 0.5) {
+      const gap = element.scrollHeight - element.clientHeight - element.scrollTop;
+      if (element.scrollTop < lastTop - 0.5 && gap > 1) {
         atLatestMessage.value = false;
+        lastTop = element.scrollTop;
+      } else if (gap <= followGap) {
+        atLatestMessage.value = true;
         lastTop = element.scrollTop;
       } else if (element.scrollTop > lastTop + 0.5) {
         lastTop = element.scrollTop;

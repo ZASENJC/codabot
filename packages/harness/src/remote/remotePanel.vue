@@ -144,14 +144,14 @@
         <helperCard v-if="hostId" :key="hostId" :hostId="hostId" />
         <!-- 会话横条：本侧边栏已打开的终端在前（可左右拖动排序），远端后台的受管会话在后（点一下即接入），最右侧新建 -->
         <div class="sessionStrip">
-          <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu">
+          <div ref="tabListRef" class="tabList" role="tablist" aria-label="终端会话" @scroll="dismissCloseMenu" @wheel="onTabWheel">
             <div
               v-for="item in orderedTerminals"
               :key="item.terminalId"
               class="tabItem"
               :data-order-key="orderKey(item)"
               :data-terminal-id="item.terminalId"
-              :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]) }"
+              :class="{ active: item.terminalId === session.activeTerminalId.value, harnessControl: item.control.kind === 'harness', dragging: draggingKey === orderKey(item), withTree: Boolean(treeTags[item.terminalId]), away: item.terminalId in awayTerminals }"
               :style="draggingKey === orderKey(item) ? { transform: `translateX(${tabDrag?.dx ?? 0}px)` } : undefined"
               @pointerdown="onTabPointerDown(item, $event)">
               <button
@@ -322,9 +322,10 @@ import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
 import { resumeBinding } from "./sync/syncApi";
+import { switchBlocked, useWorktreeSwitch } from "./sync/worktreeSwitch";
 import { normalizePath, samePath } from "./sync/syncFormat";
 import { orderKey, saveOrder, sortTerminals } from "./terminalOrder";
-import { setManagedSessions, useTerminalTrees } from "./terminalTree";
+import { setManagedSessions, useTerminalTrees, type TerminalFollow } from "./terminalTree";
 import terminalView from "./terminalView.vue";
 import grantDialog from "./toolkit/grantDialog.vue";
 
@@ -495,7 +496,7 @@ const orderedTerminals = computed(() => sortTerminals(hostId.value, session.host
 // 被拖的标签跟着指针平移，指针越过其他标签的中线就换位并立即记住顺序。
 // 拖动结束的时刻：松手时浏览器还会在标签上补发一次点击，据此忽略。
 let dragEndedAt = Number.NEGATIVE_INFINITY;
-type TabDrag = { key: string; pointerId: number; startX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
+type TabDrag = { key: string; pointerId: number; startX: number; lastX: number; originLeft: number; el: HTMLElement; moved: boolean; dx: number };
 const tabListRef = ref<HTMLElement>();
 const tabDrag = ref<TabDrag | null>(null);
 const draggingKey = computed(() => (tabDrag.value?.moved ? tabDrag.value.key : ""));
@@ -510,7 +511,7 @@ function visualLeft(el: HTMLElement) {
 function onTabPointerDown(item: HarnessRemoteTerminal, event: PointerEvent) {
   if (event.button !== 0 || event.pointerType === "touch" || (event.target as HTMLElement).closest(".tabClose")) return;
   const el = event.currentTarget as HTMLElement;
-  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
+  tabDrag.value = { key: orderKey(item), pointerId: event.pointerId, startX: event.clientX, lastX: event.clientX, originLeft: visualLeft(el), el, moved: false, dx: 0 };
   window.addEventListener("pointermove", onTabDragMove);
   window.addEventListener("pointerup", endTabDrag);
   window.addEventListener("pointercancel", endTabDrag);
@@ -525,9 +526,31 @@ function onTabDragMove(event: PointerEvent) {
     closeMenu.value = null;
   }
   event.preventDefault();
+  state.lastX = event.clientX;
   scrollNearEdge(event.clientX);
-  moveDraggedTo(state, event.clientX);
-  state.dx = event.clientX - state.startX - (visualLeft(state.el) - state.originLeft);
+  followPointer(state);
+}
+
+// 按指针所在位置换位，并让被拖的标签贴着指针（横条贴边自动滚、滚轮滚动后同样适用）。
+// 换位后标签要到下一次渲染才挪进新槽位，届时按新槽位再贴一次，否则指针停下（或只滚滚轮）时标签会偏开一个槽位。
+function followPointer(state: TabDrag) {
+  moveDraggedTo(state, state.lastX);
+  const stick = () => {
+    if (tabDrag.value === state) state.dx = state.lastX - state.startX - (visualLeft(state.el) - state.originLeft);
+  };
+  stick();
+  void nextTick(stick);
+}
+
+// 一行放不下时，鼠标竖向滚轮在横条上左右滚动（拖动标签途中也可以，用来把远处的位置滚出来）。
+// 横向为主的滚动（触控板横滑、多数浏览器的 Shift+滚轮）浏览器本来就横向滚，不拦；Ctrl / ⌘ + 滚轮留给缩放。
+function onTabWheel(event: WheelEvent) {
+  const list = tabListRef.value;
+  if (!list || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || list.scrollWidth <= list.clientWidth) return;
+  event.preventDefault();
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+  list.scrollLeft += event.deltaY * unit;
+  if (tabDrag.value?.moved) followPointer(tabDrag.value);
 }
 
 function scrollNearEdge(x: number) {
@@ -597,29 +620,75 @@ const treeTags = computed(() => {
   return out;
 });
 
+// 不在当前工程同步的地方的终端：标签用虚线圈出，值为点它时左侧工程与底部工作树跟去哪里（对不上任何绑定时为 null，只切终端）。
+// 当前工程在这台主机上没有同步时没有参照，只圈对得上别的工程、点了会切过去的终端。
+const awayTerminals = computed(() => {
+  const synced = syncedStatus.value;
+  const out: Record<string, TerminalFollow | null> = {};
+  for (const item of session.hostTerminals.value) {
+    const tree = terminalTrees.value[item.terminalId];
+    if (!tree || (synced && trees.inSynced(tree, synced))) continue;
+    const follow = trees.followOf(tree, hostId.value, synced) ?? null;
+    if (synced || follow) out[item.terminalId] = follow;
+  }
+  return out;
+});
+
+const projectNameOf = (directory: string) => baseName(syncStore.projectFor(directory));
+
 function tabTitle(item: HarnessRemoteTerminal) {
   const tree = terminalTrees.value[item.terminalId];
   if (!tree) return item.title;
   const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
-  const synced = syncedStatus.value;
-  if (synced && tree.worktree && !trees.inSynced(tree, synced)) {
-    const own = trees.projectOf(hostId.value, tree.worktree, synced);
-    lines.push(own ? `点击切到它的工程 ${baseName(own.binding.localDirectory)}` : `不是当前工程 ${baseName(synced.binding.localDirectory)} 同步的工作树`);
-  }
+  if (item.terminalId in awayTerminals.value) lines.push(followText(awayTerminals.value[item.terminalId]!));
   return lines.join("\n");
 }
 
-// 点标签：切到该终端；它所在的工作树已开成工程、而当前不是那个工程时，工程跟过去（只切换工程，不改任何文件）。
-// 还没开成工程的不自动做什么，由同步状态条提示「开成工程」或「改为同步它」。拖动排序结束时的那次点击不算。
+// 悬停提示里说清点了会怎样；文案写出工程名，不用「本工程」「左侧」。
+function followText(follow: TerminalFollow | null) {
+  const synced = syncedStatus.value;
+  if (!follow) return synced ? `不在当前工程 ${projectNameOf(synced.binding.localDirectory)} 同步的目录里` : "";
+  const name = projectNameOf(follow.status.binding.localDirectory);
+  const other = !samePath(syncStore.projectFor(follow.status.binding.localDirectory), syncStore.workspaceDirectory.value);
+  if (!follow.worktree) return `点击切到工程 ${name}`;
+  const blocked = switchBlocked(follow.status);
+  if (blocked) return `${other ? `点击切到工程 ${name}；` : ""}${name} 暂不能改为同步该工作树：${blocked}`;
+  return `${other ? `点击切到工程 ${name}，并让它` : `点击让当前工程 ${name} `}改为同步该工作树（本机文件随之替换，被覆盖的移入回收目录）`;
+}
+
+// 点标签：切到该终端；它不在当前工程同步的地方时，左侧工程与底部工作树跟过去（目标见 `followOf`）：
+// 工作树已开成工程的只切工程、不改文件；还没开成工程的让对应工程改为同步它（本机文件随之替换，被覆盖与删除的移入回收目录；
+// 有未推回、冲突或待审改动时不切，提示原因，状态条下的提醒卡仍可处理）。拖动排序结束时的那次点击不算。
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
   session.activeTerminalId.value = item.terminalId;
-  const tree = terminalTrees.value[item.terminalId];
-  const synced = syncedStatus.value;
-  if (!tree?.worktree || (synced && trees.inSynced(tree, synced))) return;
-  const own = trees.projectOf(hostId.value, tree.worktree, synced);
-  if (own && !samePath(own.binding.localDirectory, syncStore.workspaceDirectory.value)) await syncStore.hooks.openWorkspace?.(own.binding.localDirectory);
+  const follow = awayTerminals.value[item.terminalId];
+  if (follow) await followTerminal(item.terminalId, follow);
+}
+
+// 正在跟过去的终端：跟随中换了工程时，「换工程对齐」不把它换走。同一时间只跟一个，跟随中再点别的标签只切终端。
+let followingId = "";
+const worktreeSwitch = useWorktreeSwitch();
+
+async function followTerminal(terminalId: string, follow: TerminalFollow) {
+  if (followingId) return;
+  followingId = terminalId;
+  try {
+    const project = syncStore.projectFor(follow.status.binding.localDirectory);
+    if (!samePath(project, syncStore.workspaceDirectory.value) && !(await syncStore.hooks.openWorkspace?.(project))) return;
+    const target = follow.worktree;
+    // 切工程途中（如确认未保存的改动时）用户又点了别的标签，就不再替它换工作树
+    const status = syncStore.bindings.value[follow.status.binding.bindingId];
+    if (!target || !status || session.activeTerminalId.value !== terminalId) return;
+    if (status.worktrees.some(entry => entry.current && samePath(entry.path, target.path))) return;
+    const blocked = switchBlocked(status);
+    if (blocked) toast.warning(`工作树没有跟过去：${projectNameOf(status.binding.localDirectory)} ${blocked}`);
+    else await worktreeSwitch.switchTo(status.binding.bindingId, target);
+  } finally {
+    await nextTick();
+    followingId = "";
+  }
 }
 
 // 正在看的标签被横条遮住时（如随工程自动换过去）只横向滚动横条本身，露出即可；已完整可见时不滚，免得收起刚打开的浮层。
@@ -641,7 +710,7 @@ watch(
 // 反方向：正在看的终端不在当前工程同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
 function alignToProject() {
   const synced = syncedStatus.value;
-  if (!synced) return;
+  if (!synced || (followingId && session.activeTerminalId.value === followingId)) return;
   const inside = (item: HarnessRemoteTerminal) => {
     const tree = terminalTrees.value[item.terminalId];
     return Boolean(tree && trees.inSynced(tree, synced));
@@ -1181,6 +1250,20 @@ onBeforeUnmount(() => {
     &.active {
       background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
+    }
+
+    // 不在当前工程同步的地方：虚线圈出，点了左侧工程与底部工作树会跟过去；接管中的醒目边框优先。
+    &.away:not(.harnessControl) {
+      position: relative;
+
+      &::after {
+        position: absolute;
+        inset: 0;
+        border: 1px dashed var(--uiBorderControl);
+        border-radius: inherit;
+        content: "";
+        pointer-events: none;
+      }
     }
 
     // Harness 接管中的标签带醒目边框。

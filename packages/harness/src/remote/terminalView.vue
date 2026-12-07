@@ -14,7 +14,7 @@
     </div>
     <div v-else-if="terminal.openedBy === 'harness' && !markerDismissed" class="openedBar" role="note">
       <span class="controlText">由 Harness 打开</span>
-      <button type="button" class="controlButton" @click="markerDismissed = true">知道了</button>
+      <button type="button" class="controlButton" @click="dismissOpenedBar">知道了</button>
     </div>
     <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
@@ -33,7 +33,12 @@
     <div v-if="terminal.status === 'reconnecting'" class="terminalOverlay" role="status">
       <span class="overlayDot" aria-hidden="true" />连接中断，正在重连…重连前输入已暂停
     </div>
-    <div v-if="hints.length || uploadList.length || openRequests.length" class="terminalStrips">
+    <div v-if="hints.length || uploadList.length || openRequests.length || copyRequest" class="terminalStrips">
+      <div v-if="copyRequest" class="stripItem" data-copy-request>
+        <span class="stripText" :title="copyRequest.preview">远端程序请求复制 {{ copyRequest.chars }} 个字符：{{ copyRequest.preview }}</span>
+        <button type="button" class="stripButton primary" @click="acceptCopyRequest">复制</button>
+        <button type="button" class="stripButton" @click="copyRequest = null">忽略</button>
+      </div>
       <div v-for="request in openRequests" :key="request.url" class="stripItem" data-open-request>
         <span class="stripText" :title="request.url">远端程序请求打开 <span dir="ltr">{{ shortUrl(request.url) }}</span></span>
         <button type="button" class="stripButton primary" @click="acceptOpenRequest(request.url)">打开</button>
@@ -73,8 +78,10 @@ import fileViewer from "./files/fileViewer.vue";
 import { requestFileReveal } from "./files/fileReveal";
 import { statRemoteFiles } from "./files/filesApi";
 import { errorMessage, resizeTerminal, terminalHistory } from "./remoteApi";
-import { useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { dismissedOpenedBars, useRemoteSession, type PortHint, type TerminalFeedEvent } from "./remoteSession";
+import { decodeOsc52, isOnScreen } from "./terminalClipboard";
 import { installReplyGuards } from "./terminalGuards";
+import { installImeText } from "./terminalIme";
 import { classifyOrigin, createInputQueue } from "./terminalInput";
 import { installTerminalLinks, type LinkTarget, type PathTarget } from "./terminalLinks";
 import { dirsOf } from "./terminalTree";
@@ -82,17 +89,18 @@ import { loopbackTarget, parseFileUri } from "./terminalUrls";
 import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
+import { terminalAppearance } from "./terminalTheme";
 import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
 const session = useRemoteSession();
-const { remote } = useHost();
+const { remote, toast } = useHost();
 
 const rootRef = ref<HTMLElement>();
 const screenRef = ref<HTMLElement>();
 const notice = ref("");
 const forwarding = ref(0);
-const markerDismissed = ref(false);
+const markerDismissed = ref(dismissedOpenedBars.has(props.terminal.terminalId));
 const control = computed(() => props.terminal.control);
 const hints = computed(() => session.portHints.value[props.terminal.terminalId] ?? []);
 const uploadList = computed(() => session.uploads.value[props.terminal.terminalId] ?? []);
@@ -108,7 +116,8 @@ const menuHeight = 72;
 // 输出里的链接（网址与文件路径）：悬停提示与点开后的查看框。
 const viewing = ref<PathTarget | null>(null);
 const linkTip = ref<{ x: number; y: number; text: string } | null>(null);
-const openKey = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl";
+const isMac = /Mac/i.test(navigator.platform);
+const openKey = isMac ? "⌘" : "Ctrl";
 const tipWidth = 220;
 // 停留一会儿才出提示，鼠标扫过整屏输出时不闪。
 const tipDelayMs = 300;
@@ -117,6 +126,7 @@ let tipTimer: ReturnType<typeof setTimeout> | undefined;
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
 let terminalLinks: { dispose(): void } | undefined;
+let imeText: ReturnType<typeof installImeText> | undefined;
 let detach: (() => void) | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -158,6 +168,11 @@ function closeSelectionMenu() {
   selectionMenuState.value = null;
 }
 
+function dismissOpenedBar() {
+  dismissedOpenedBars.add(props.terminal.terminalId);
+  markerDismissed.value = true;
+}
+
 function reclaimClick() {
   void gate.reclaimNow();
   term?.focus();
@@ -169,12 +184,84 @@ function routeInput(data: string, encoding: "utf8" | "binary") {
   gate.feed(wheeled ? "mouse" : classifyOrigin(data, pasting), encoding, data);
 }
 
-// 复制快捷键（Ctrl+Shift+C、Ctrl+Insert、macOS 的 Cmd+C）交给浏览器复制，不进入终端输入，也就不会触发收回。
-function isCopyShortcut(event: KeyboardEvent) {
+// 复制键：macOS 为 ⌘C；其他系统为 Ctrl+Shift+C、Ctrl+Insert，有选中内容时 Ctrl+C 也复制并清掉选区（再按一次即中断），与 Windows Terminal 一致。
+// 由这里直接写剪贴板：WebView2 里 Ctrl+Shift+C 不会触发浏览器复制，WKWebView 在终端的隐藏输入框里也没有可复制的选区。
+// 复制键一律不进终端输入，也就不会触发收回；没有选中内容时，只有 Ctrl+C 照常作为中断发给远端。
+function copyKey(event: KeyboardEvent) {
   const key = event.key.toLowerCase();
-  if (event.ctrlKey && event.shiftKey && key === "c") return true;
-  if (event.ctrlKey && !event.shiftKey && key === "insert") return true;
-  return event.metaKey && key === "c";
+  if (isMac) return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
+  if (!event.ctrlKey || event.altKey || event.metaKey) return false;
+  if (key === "insert") return !event.shiftKey;
+  return key === "c" && (event.shiftKey || Boolean(term?.hasSelection()));
+}
+
+function handleCopyKey(event: KeyboardEvent) {
+  if (!copyKey(event)) return false;
+  if (event.type !== "keydown") return true;
+  event.preventDefault();
+  const text = term?.getSelection() ?? "";
+  if (!text) return true;
+  if (!isMac && !event.shiftKey && event.key.toLowerCase() === "c") term?.clearSelection();
+  void copyText(text);
+  return true;
+}
+
+// 宿主的原生剪贴板优先：远端写入到达时已不在按键、点击的当下，WebView 自己的剪贴板接口可能拒绝。
+async function copyText(text: string) {
+  try {
+    await (remote.writeClipboard ? remote.writeClipboard(text) : navigator.clipboard.writeText(text));
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+// 远端程序自己的选中（Claude Code 全屏界面等接管鼠标时不带修饰键拖动、双击选词）：程序在松开鼠标时经 OSC 52 写剪贴板。
+// 只有用户刚在这个终端里拖动或双击过（松开后 2 秒内，一次手势只放行一次）才处理：内容是当前屏幕上的文字就直接写入本机剪贴板，
+// 屏幕上找不到就列在提示条里等用户点「复制」；其余写入一律丢弃（设计 §4.5）。
+const copyGestureMs = 2000;
+const dragPx = 3;
+const copyPreviewChars = 40;
+let press: { x: number; y: number; multi: boolean } | null = null;
+let copyGestureAt = 0;
+const copyRequest = ref<{ text: string; chars: number; preview: string } | null>(null);
+
+// 按住 Shift（macOS 为 Option）时由 xterm 自己选中，远端程序收不到这次拖动。
+function notePress(created: Terminal, event: MouseEvent) {
+  const forced = isMac ? event.altKey : event.shiftKey;
+  press = created.modes.mouseTrackingMode === "none" || forced ? null : { x: event.clientX, y: event.clientY, multi: event.detail >= 2 };
+}
+
+function onPointerRelease(event: MouseEvent) {
+  if (event.button !== 0 || !press) return;
+  const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= dragPx;
+  if (moved || press.multi) copyGestureAt = Date.now();
+  press = null;
+}
+
+function screenRows(created: Terminal) {
+  const buffer = created.buffer.active;
+  return Array.from({ length: created.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "");
+}
+
+function onClipboardWrite(created: Terminal, data: string) {
+  if (Date.now() - copyGestureAt >= copyGestureMs) return;
+  const text = decodeOsc52(data);
+  if (!text) return;
+  copyGestureAt = 0;
+  if (isOnScreen(text, screenRows(created))) {
+    void copyText(text);
+    return;
+  }
+  const flat = text.trim().replace(/\s+/gu, " ");
+  const preview = flat.length > copyPreviewChars ? `${flat.slice(0, copyPreviewChars)}…` : flat;
+  copyRequest.value = { text, chars: [...text].length, preview };
+}
+
+function acceptCopyRequest() {
+  const request = copyRequest.value;
+  copyRequest.value = null;
+  if (request) void copyText(request.text);
+  term?.focus();
 }
 
 function decode(base64: string) {
@@ -184,19 +271,11 @@ function decode(base64: string) {
   return bytes;
 }
 
-function readTheme() {
-  const style = getComputedStyle(screenRef.value as HTMLElement);
-  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-  return {
-    background: read("--uiTerminalBg", "#0d0e11"),
-    foreground: read("--uiTextPrimary", "#e7e9ee"),
-    cursor: read("--uiTextPrimary", "#e7e9ee"),
-    selectionBackground: read("--uiBrandContainer", "#1c3b63"),
-  };
-}
-
 function applyTheme() {
-  if (term && screenRef.value) term.options.theme = readTheme();
+  if (!term || !screenRef.value) return;
+  const { theme, minimumContrastRatio } = terminalAppearance(screenRef.value);
+  term.options.theme = theme;
+  term.options.minimumContrastRatio = minimumContrastRatio;
 }
 
 // 输出缺口（丢包或背压）时放弃增量，等服务端重发快照。
@@ -399,6 +478,7 @@ async function statPaths(paths: string[]) {
 
 function createTerminal(element: HTMLElement) {
   const style = getComputedStyle(element);
+  const { theme, minimumContrastRatio } = terminalAppearance(element);
   const created = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
@@ -408,7 +488,8 @@ function createTerminal(element: HTMLElement) {
     macOptionClickForcesSelection: true,
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
-    theme: readTheme(),
+    theme,
+    minimumContrastRatio,
     linkHandler: {
       allowNonHttpProtocols: true,
       activate: (event, uri) => void openOscLink(event, uri),
@@ -425,7 +506,7 @@ function createTerminal(element: HTMLElement) {
   created.loadAddon(fit);
   created.loadAddon(new Unicode11Addon());
   created.unicode.activeVersion = "11";
-  installReplyGuards(created);
+  installReplyGuards(created, data => onClipboardWrite(created, data));
   created.parser.registerOscHandler(7766, data => {
     onOpenRequest(data);
     return true;
@@ -438,9 +519,11 @@ function createTerminal(element: HTMLElement) {
     hover: showLinkTip,
     leave: hideLinkTip,
   });
-  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求的点击
+  // 注册在链接拦截之后：被拦下的 Ctrl / ⌘ 点击已 preventDefault，不算作放行远端打开请求与剪贴板写入的手势
   element.addEventListener("mousedown", event => {
-    if (event.button === 0 && !event.defaultPrevented) lastGesture = Date.now();
+    if (event.button !== 0 || event.defaultPrevented) return;
+    lastGesture = Date.now();
+    notePress(created, event);
   }, true);
   created.open(element);
   try {
@@ -454,7 +537,12 @@ function createTerminal(element: HTMLElement) {
 }
 
 function bindInput(created: Terminal) {
-  created.attachCustomKeyEventHandler(event => !isCopyShortcut(event));
+  imeText = installImeText(created);
+  created.attachCustomKeyEventHandler(event => {
+    // 输入法补丁要看到每一个按键事件（含复制键），先调用再判断复制。
+    const pass = imeText?.onKey(event) ?? true;
+    return handleCopyKey(event) ? false : pass;
+  });
   created.onData(data => routeInput(data, "utf8"));
   created.onBinary(data => routeInput(data, "binary"));
   created.element?.addEventListener("wheel", () => { lastWheelAt = Date.now(); }, { capture: true, passive: true });
@@ -503,6 +591,8 @@ onMounted(async () => {
   await syncSize();
   if (disposed) return;
   document.addEventListener("pointerdown", closeSelectionMenu);
+  // 拖到终端外才松开同样算数，所以挂在窗口上。
+  window.addEventListener("mouseup", onPointerRelease, true);
   detach = session.attachTerminal(props.terminal.terminalId, onFeed);
   if (props.terminal.openedBy !== "harness") term.focus();
 });
@@ -514,6 +604,7 @@ watch(() => props.terminal.status, status => {
 onBeforeUnmount(() => {
   disposed = true;
   document.removeEventListener("pointerdown", closeSelectionMenu);
+  window.removeEventListener("mouseup", onPointerRelease, true);
   if (resizeTimer) clearTimeout(resizeTimer);
   clearTimeout(tipTimer);
   detach?.();
@@ -522,6 +613,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   themeObserver?.disconnect();
   terminalLinks?.dispose();
+  imeText?.dispose();
   term?.dispose();
 });
 

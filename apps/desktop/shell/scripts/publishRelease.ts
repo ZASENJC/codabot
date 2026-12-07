@@ -9,16 +9,17 @@
 import { $ } from "bun";
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeAtomicSync } from "@coda/file";
-import { basename, join, resolve } from "node:path";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeAtomicSync } from "@coda/file";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
 import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from "./cliRelease";
 import { desktopProductProfiles, productEnv, resolveDesktopProduct } from "./desktopConfig";
 import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
+import { verifySignedPayload } from "./updateSigning";
 import {
-  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, releaseArchive,
-  remoteFileExists, sha256File, shouldBeLatest, targetNamesForProduct, targetsForProduct, type LayoutVersion, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
+  remoteFileExists, sha256File, shouldBeLatest, fullReleaseTargets, targetsForProduct, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -36,13 +37,13 @@ const product = resolveDesktopProduct(values.product ?? process.env.CODA_APP_PRO
 const profile = desktopProductProfiles[product];
 const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
-const allowedTargets = targetNamesForProduct(product);
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1], product);
 const tag = isStandalone ? `${product}-v${version}` : `v${version}`;
 const releaseTitle = `${profile.name} v${version}`;
 const commit = values.commit ?? git("rev-parse", "HEAD");
-const complete = allowedTargets.every(name => selected.includes(name));
+// 桌面三端齐全即为全平台发布；Android 不计入（见 releaseShared.fullReleaseTargets）。
+const complete = fullReleaseTargets.every(name => selected.includes(name));
 
 // 預演一律停在新的本機目錄；不讀正式發布設定、不呼叫 gh/rclone，也不把測試簽名寫回原快照。
 const preview = values.dryRun === undefined ? undefined : resolve(values.dryRun);
@@ -119,12 +120,31 @@ for (const p of platforms.filter(p => p.manifest)) {
 }
 
 // 仅 Coda Bot 发布独立按需下载的 Workbench / Harness / Science 模块包；独立桌面 App 已内嵌对应前端且不含他模块。
-const staging = preview ? join(preview, "release") : join(projectDir, "build/desktop/publish", isStandalone ? `${product}-${version}` : version);
+const staging = preview ? join(preview, "release") : publishStagingDir(version, product);
+// selfBuild.ts 会在各平台构建的同时提前打好模块包与远端助手：是本次提交打的、签名对得上本次私钥、版本与每个文件的大小和哈希都一致才复用，
+// 否则照旧现场构建（签名载荷不含提交，同版本在别的提交上重跑时只靠提交标记区分）。
+const signingPrivateKey = createPrivateKey(signingEnv.CODA_UPDATE_SIGNING_KEY);
+async function prebuiltReady(kind: string, sigPath: string, files: Record<string, string>) {
+  if (preview || !existsSync(sigPath) || Object.values(files).some(path => !existsSync(path))) return false;
+  const marker = join(dirname(sigPath), prebuiltCommitFile);
+  if (!existsSync(marker) || readFileSync(marker, "utf8").trim() !== commit) return false;
+  const payload = verifySignedPayload(readFileSync(sigPath, "utf8"), signingPrivateKey);
+  const signed = payload?.files as Record<string, { sha256?: unknown; size?: unknown } | undefined> | undefined;
+  if (payload?.kind !== kind || payload.version !== version || !signed || typeof signed !== "object") return false;
+  if (Object.keys(signed).length !== Object.keys(files).length) return false;
+  for (const [key, path] of Object.entries(files)) {
+    const entry = signed[key];
+    if (!entry || entry.size !== statSync(path).size || entry.sha256 !== await sha256File(path)) return false;
+  }
+  return true;
+}
 async function prepareModuleBundle(kind: "workbench" | "harness" | "science", label: string, scriptName: string) {
   const name = `${kind}-${version}`;
   const dir = join(preview ?? staging, kind);
   const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(dir, `${name}${suffix}`));
-  if (files.length) {
+  if (files.length && await prebuiltReady(kind, join(dir, `${name}.sig.json`), { [`${kind}.js`]: files[0]!, [`${kind}.css`]: files[1]! })) {
+    console.log(`复用提前构建的${label} ${name}。`);
+  } else if (files.length) {
     await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", scriptName)} ${dir}`
       .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
   } else {
@@ -140,7 +160,9 @@ async function prepareHarnessAgent() {
   const name = `harnessAgent-${version}`;
   const dir = join(preview ?? staging, "harnessAgent");
   const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [`${name}-linuxX64`, `${name}-linuxArm64`, `${name}.sig.json`].map(file => join(dir, file));
-  if (files.length) {
+  if (files.length && await prebuiltReady("harnessAgent", files[2]!, { linuxX64: files[0]!, linuxArm64: files[1]! })) {
+    console.log(`复用提前构建的远端助手 ${name}。`);
+  } else if (files.length) {
     await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packHarnessAgent.ts")} ${dir}`
       .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
   } else {

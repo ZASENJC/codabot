@@ -40,6 +40,12 @@ export function productReleaseDir(target: TargetName, version: string, product: 
     ? join(projectDir, "build/desktop/releases", target, version)
     : join(projectDir, "build/desktop/releases", product, target, version);
 }
+// 发布暂存目录：模块包、远端助手、CLI 签名与 SHA256SUMS 都放这里；selfBuild.ts 提前构建与 publishRelease.ts 共用。
+export function publishStagingDir(version: string, product: DesktopAppProduct = resolveDesktopProduct()) {
+  return join(projectDir, "build/desktop/publish", product === "bot" ? version : `${product}-${version}`);
+}
+// selfBuild.ts 提前构建成功后在各模块子目录记下所用提交，publishRelease.ts 只复用同一提交打出的包。
+export const prebuiltCommitFile = "prebuiltCommit.txt";
 
 // 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
 export const bunLayout = 1 as const;
@@ -65,8 +71,11 @@ export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"
 export type TargetName = typeof targetNames[number];
 export type TargetMeta = { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string };
 
+// 「全平台」指桌面三端：Windows、macOS、Linux 都发布即算完整发布，决定 latest、GitHub 备源与已公开发布的整版重发保护；
+// Android 另行构建与补发，不计入。
+export const fullReleaseTargets: readonly TargetName[] = ["windowsX64", "macArm64", "linuxX64"];
 export const targetNamesForProduct = (product: DesktopAppProduct): TargetName[] =>
-  product === "bot" ? [...targetNames] : ["windowsX64", "macArm64", "linuxX64"];
+  product === "bot" ? [...targetNames] : [...fullReleaseTargets];
 
 export const linuxPackageFormats = ["deb", "rpm", "flatpak"] as const;
 export const linuxInstallers = (version: string, architecture = "x64", product: DesktopAppProduct = "bot") =>
@@ -239,7 +248,7 @@ export function listReleases(repo: string): ReleaseInfo[] {
 
 export const currentRepo = () => gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
 
-const isComplete = (release: ReleaseInfo) => targetNames.every(name => release.assets.some(targets[name].isInstaller));
+const isComplete = (release: ReleaseInfo) => fullReleaseTargets.every(name => release.assets.some(targets[name].isInstaller));
 
 // 主仓库只有正式版能设为 latest；GitHub 备源靠 releases/latest/download 分发更新，预发布版也要设。
 // 两者都要求全平台齐全，且仓库里没有更高的已发布版本（重跑的旧版本晚发布时不能抢走 latest）。

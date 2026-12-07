@@ -9,7 +9,7 @@
     </div>
 
     <!-- 主内容区域：引导卡 / 消息流 -->
-    <div ref="scrollRef" class="acpScroll">
+    <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
@@ -128,7 +128,7 @@
       </div>
 
       <!-- 消息流 -->
-      <div v-else class="acpMessageList">
+      <div v-else ref="messageListRef" class="acpMessageList">
         <article
           v-for="msg in session.messages"
           :key="msg.id"
@@ -423,6 +423,10 @@
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.remoteToolkit ? "开" : "关" }}</span>
                       </dropdownItem>
+                      <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
+                        <span class="harnessPlusItemLabel">协作空间工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
                     </template>
                   </dropdownMenu>
 
@@ -701,7 +705,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type {
   AcpConfigChoice,
   AcpConfigOption,
@@ -735,11 +739,13 @@ import {
   IconShieldOff,
   IconShieldQuestion,
   IconServer,
+  IconUsersGroup,
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
+import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import { renderAcpMarkdown } from "./acpMarkdown";
 import acpToolStep from "./acpToolStep.vue";
 import { buildAcpBlocks, diffView, formatJson, hasArgs, isTerminalTool, shortPath, toolLabel } from "./acpToolMeta";
@@ -763,6 +769,7 @@ const {
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
+const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
@@ -994,6 +1001,36 @@ watch(inputText, () => {
   void nextTick(adjustTextareaHeight);
 });
 
+// 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
+// 按选中的会话 id 记：选中的会话还在载入（本页尚无内容）时也算它的，不把输入框当成新对话。
+const draftTarget = computed<AcpDraftTarget>(() => {
+  const sessionId = props.store.activeSessionId.value;
+  const current = session.value;
+  return {
+    directory: current?.directory || props.directory,
+    sessionId,
+    fresh: !sessionId || (props.store.isDraft(sessionId) && !current?.messages.length),
+  };
+});
+
+function keepInputDraft(target: AcpDraftTarget) {
+  keepAcpDraft(target, { text: inputText.value, attachments: [...draftAttachments.value] });
+}
+
+function restoreInputDraft(target: AcpDraftTarget) {
+  const draft = takeAcpDraft(target);
+  inputText.value = draft?.text ?? "";
+  draftAttachments.value = draft?.attachments ?? [];
+}
+
+watch(draftTarget, (next, previous) => {
+  if (sameDraftSession(next, previous)) return;
+  keepInputDraft(previous);
+  restoreInputDraft(next);
+});
+
+onMounted(() => restoreInputDraft(draftTarget.value));
+
 function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
@@ -1111,6 +1148,13 @@ function onPlusCommand(command: string | number) {
     return;
   }
   if (command === "remoteToolkit") void toggleRemoteToolkit();
+  if (command === "workspaceToolkit") void toggleWorkspaceToolkit();
+}
+
+// Coda for Work 协作空间工具包注入（workWorkspaceToolkitDesign §6）：同样只影响之后新建或载入的会话；
+// 删除、公开分享、开启调研等高风险操作在 Coda 桌面弹卡确认，Work 未下载时不注入。
+function toggleWorkspaceToolkit() {
+  return props.store.saveSettings({ workspaceToolkit: !status.value?.workspaceToolkit });
 }
 
 // 远程 VPS 工具包注入（A-D11）：只影响之后新建或载入的会话，已打开的会话保持原样；需授权的操作在 Coda 弹卡确认。
@@ -1176,6 +1220,8 @@ function onSendClusterClick() {
 }
 
 onBeforeUnmount(() => {
+  keepInputDraft(draftTarget.value);
+  followObserver.disconnect();
   if (typeof window !== "undefined") {
     window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
   }
@@ -1192,15 +1238,41 @@ watch(
   { immediate: true },
 );
 
-watch(
-  () => [session.value?.messages.length, session.value?.messages.at(-1)?.text.length, session.value?.pendingPermissions.length],
-  () => {
-    void nextTick(() => {
-      const el = scrollRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-  },
-);
+// 贴底跟随（与 Coda 内核的对话一致）：停在底部附近时，回复、思考、工具步骤与权限卡带来的增高都自动滚到底；
+// 主人往上滚离开底部后不再跟随，滚回底部附近、发出消息或切换会话时恢复。
+const followGap = 48;
+let following = true;
+let lastTop = 0;
+
+function scrollToEnd() {
+  const el = scrollRef.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  lastTop = el.scrollTop;
+}
+
+// 往上滚（哪怕一点）即解除跟随，触控板慢慢上滑时不会被新内容拽回；内容变矮时回弹停在最底部，不算往上滚。
+// 往下滚回离底部 48px 以内恢复跟随。
+function onScroll() {
+  const el = scrollRef.value;
+  if (!el) return;
+  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+  if (el.scrollTop < lastTop - 0.5 && gap > 1) following = false;
+  else if (gap <= followGap) following = true;
+  lastTop = el.scrollTop;
+}
+
+// 消息流变高与视口变矮（输入浮岛展开）都要跟上。
+const followObserver = new ResizeObserver(() => { if (following) scrollToEnd(); });
+watch([scrollRef, messageListRef], elements => {
+  followObserver.disconnect();
+  for (const el of elements) if (el) followObserver.observe(el);
+});
+
+watch(() => session.value?.sessionId, () => {
+  following = true;
+  void nextTick(scrollToEnd);
+});
 
 function authMethodLabel(id: string, fallback: string): string {
   if (id === "oauth-personal") return "使用 Google 账号登录（浏览器）";
@@ -1379,6 +1451,7 @@ async function onSubmit() {
 
   inputText.value = "";
   draftAttachments.value = [];
+  following = true;
   await props.store.sendPrompt(targetSessionId, text, attachments);
 }
 
