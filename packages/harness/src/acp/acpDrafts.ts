@@ -8,7 +8,7 @@ export type AcpDraftTarget = { directory: string; sessionId: string; fresh: bool
 const drafts = new Map<string, AcpDraft>();
 
 function keyOf(target: AcpDraftTarget) {
-  return `${target.directory}\n${target.fresh ? "" : target.sessionId}`;
+  return target.fresh ? `new\n${target.directory}` : `session\n${target.sessionId}`;
 }
 
 export function keepAcpDraft(target: AcpDraftTarget, draft: AcpDraft) {
@@ -23,7 +23,8 @@ export function takeAcpDraft(target: AcpDraftTarget): AcpDraft | undefined {
   return draft;
 }
 
-// 同一会话从新对话转为正式（第一条消息的回显到达）不算换会话：输入框照旧，期间新打的字不被搬走。
+// 会话 id 相同就是同一会话：从新对话转为正式（第一条消息的回显到达）、载入完成后目录换成后端给的写法都不算换会话，
+// 输入框照旧，期间新打的字不被搬走。都还没有会话时按工程区分。
 export function sameDraftSession(a: AcpDraftTarget, b: AcpDraftTarget) {
-  return a.directory === b.directory && a.sessionId === b.sessionId;
+  return a.sessionId || b.sessionId ? a.sessionId === b.sessionId : a.directory === b.directory;
 }

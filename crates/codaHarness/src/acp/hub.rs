@@ -35,7 +35,8 @@ const rpcTimeout: Duration = Duration::from_secs(30);
 const authTimeout: Duration = Duration::from_secs(300);
 const maxFileAttachmentBytes: u64 = 512 * 1024;
 const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
-const streamChannelCapacity: usize = 256;
+// 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
+const streamChannelCapacity: usize = 4096;
 
 /// 打开事件流后的句柄；页面断开时调用 `AcpHub::closeStream(&streamId)` 释放。
 pub struct AcpEventStream {
@@ -329,11 +330,10 @@ impl AcpHub {
         {
             let guard = self.streams.lock();
             for (id, tx) in guard.iter() {
+                // 通道已关闭或排满都摘掉这条流。排满时不能悄悄丢掉这一行：丢了「回合结束」会话会一直停在运行中，
+                // 丢了增量回复会缺字。摘掉后页面先读完已排队的行、流随即结束，页面重连并按 `hello` 重新同步会话。
                 if tx.try_send(line.clone()).is_err() {
-                    // 仅在通道已关闭时摘除；临时满队列不拆断流。
-                    if tx.is_closed() {
-                        dead.push(id.clone());
-                    }
+                    dead.push(id.clone());
                 }
             }
         }

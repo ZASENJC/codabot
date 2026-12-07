@@ -1002,12 +1002,14 @@ watch(inputText, () => {
 });
 
 // 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
+// 按选中的会话 id 记：选中的会话还在载入（本页尚无内容）时也算它的，不把输入框当成新对话。
 const draftTarget = computed<AcpDraftTarget>(() => {
+  const sessionId = props.store.activeSessionId.value;
   const current = session.value;
   return {
     directory: current?.directory || props.directory,
-    sessionId: current?.sessionId ?? "",
-    fresh: !current || (props.store.isDraft(current.sessionId) && !current.messages.length),
+    sessionId,
+    fresh: !sessionId || (props.store.isDraft(sessionId) && !current?.messages.length),
   };
 });
 

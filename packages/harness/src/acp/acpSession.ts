@@ -104,6 +104,20 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   let backoff = 500;
   let started = false;
 
+  // 事件流每次（重）连上加一。本页缓存的会话记下最后一次与后端对齐时的值：相同说明此后它的事件一条不落，内容以本页为准。
+  let streamEpoch = 0;
+  const syncedEpoch = new Map<string, number>();
+  // 同一会话的载入请求合并为一个：重复点击不让后端并发重放同一会话。
+  const loads = new Map<string, Promise<AcpSessionDetail | null>>();
+  // 载入请求途中收到的该会话事件：后端在某一刻拍下快照，途中的回合开始、结束与增量可能在快照之前也可能在之后。
+  const loadWatches = new Map<string, { started: boolean; settled: boolean; content: boolean }>();
+  // 已有载入在途时又要求强制对齐的会话：等这次完成后再对齐一次。
+  const queuedResync = new Set<string>();
+  // 流式途中拍的快照可能缺几段增量：这一回合结束后再对齐一次。
+  const resyncAfterTurn = new Set<string>();
+  // 每次切换选中的会话加一：只有最后一次选择决定显示哪个会话、是否显示载入中。
+  let selection = 0;
+
   const activeSession = computed<AcpSessionDetail | null>(() =>
     activeSessionId.value ? (openSessions[activeSessionId.value] ?? null) : null,
   );
@@ -137,13 +151,42 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  function watchLoad(event: AcpStreamEvent) {
+    const sessionId = "sessionId" in event ? event.sessionId : undefined;
+    const watch = sessionId ? loadWatches.get(sessionId) : undefined;
+    if (!watch) return;
+    if (event.type === "acp.turn.start") watch.started = true;
+    else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.settled = true;
+    else if (event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool") watch.content = true;
+  }
+
+  function afterTurn(sessionId: string) {
+    if (!resyncAfterTurn.delete(sessionId)) return;
+    const detail = openSessions[sessionId];
+    if (detail?.directory) void loadSession(detail.directory, sessionId, { force: true, quiet: true });
+  }
+
+  // 事件流断开又连上：断开期间的事件都没收到，正在运行的会话可能早已结束（停在运行中）或缺了几段回复，立即与后端对齐；
+  // 其余缓存的同步标记已过期，打开时再对齐。
+  function resyncAfterReconnect() {
+    for (const sessionId of runningIds.value) {
+      const detail = openSessions[sessionId];
+      if (!detail?.directory) continue;
+      if (sessionId === activeSessionId.value) void openSession(detail.directory, sessionId, { force: true, quiet: true });
+      else void loadSession(detail.directory, sessionId, { force: true, quiet: true });
+    }
+  }
+
   function applyEvent(raw: unknown) {
     if (!raw || typeof raw !== "object") return;
     const event = raw as AcpStreamEvent;
+    watchLoad(event);
     switch (event.type) {
       case "hello":
         streamOnline.value = true;
         backoff = 500;
+        streamEpoch += 1;
+        if (streamEpoch > 1) resyncAfterReconnect();
         return;
       case "acp.status":
         status.value = event.status;
@@ -216,6 +259,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         if (detail) endThinking(detail.messages.at(-1));
         markRunning(event.sessionId, false);
         options.onTurnSettled?.(event.sessionId);
+        afterTurn(event.sessionId);
         return;
       }
       case "acp.turn.error": {
@@ -235,6 +279,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           status.value = { ...status.value, authState: "authRequired" };
         }
         toast.error(event.message);
+        afterTurn(event.sessionId);
         return;
       }
       case "acp.permission.requested": {
@@ -357,12 +402,14 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
 
   async function createSession(directory: string): Promise<AcpSessionDetail | null> {
     start();
+    const mine = ++selection;
     loadingSession.value = true;
     try {
       const detail = await api.createAcpSession(directory);
       openSessions[detail.sessionId] = detail;
+      if (streamOnline.value) syncedEpoch.set(detail.sessionId, streamEpoch);
       markDraft(detail.sessionId, true);
-      activeSessionId.value = detail.sessionId;
+      if (mine === selection) activeSessionId.value = detail.sessionId;
       return detail;
     } catch (error) {
       const err = error as { code?: string; message?: string };
@@ -373,36 +420,132 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       }
       return null;
     } finally {
-      loadingSession.value = false;
+      if (mine === selection) loadingSession.value = false;
     }
   }
 
-  async function openSession(directory: string, sessionId: string): Promise<AcpSessionDetail | null> {
+  // 后端快照落到本页。本页一直在收这个会话的事件（缓存同步标记与当前事件流一致、请求途中没重连）时，消息、运行态与
+  // 待处理卡片以本页为准，只换上快照带来的配置项、命令与额度；否则换成快照，并按途中收到的事件纠正：途中回合结束了，
+  // 快照可能还停在运行中、缺结尾，改为已结束并马上再对齐；途中开始了新回合、流式途中拍的快照或请求时事件流还没连上，
+  // 回合结束后再对齐一次。
+  function applySnapshot(
+    detail: AcpSessionDetail,
+    epoch: number,
+    force: boolean,
+    watch: { started: boolean; settled: boolean; content: boolean },
+  ): { detail: AcpSessionDetail; resync: boolean } {
+    const sessionId = detail.sessionId;
+    if (!detail.title) {
+      const summary = sessionsByDirectory[detail.directory]?.find(item => item.sessionId === sessionId);
+      if (summary?.title) detail.title = summary.title;
+    }
+    const intact = streamOnline.value && epoch === streamEpoch;
+    const cached = openSessions[sessionId];
+    if (cached && !force && intact && syncedEpoch.get(sessionId) === streamEpoch) {
+      if (detail.configOptions.length) cached.configOptions = detail.configOptions;
+      if (detail.commands.length) cached.commands = detail.commands;
+      if (detail.tier) cached.tier = detail.tier;
+      if (detail.usage && !cached.usage) cached.usage = detail.usage;
+      if (!cached.title && detail.title) cached.title = detail.title;
+      return { detail: cached, resync: false };
+    }
+    openSessions[sessionId] = detail;
+    if (intact) syncedEpoch.set(sessionId, streamEpoch);
+    else syncedEpoch.delete(sessionId);
+    let running = detail.running;
+    let resync = false;
+    if (watch.settled) {
+      running = false;
+      resync = true;
+    } else if (watch.started) {
+      running = true;
+      resyncAfterTurn.add(sessionId);
+    } else if ((watch.content || !intact) && running) {
+      resyncAfterTurn.add(sessionId);
+    }
+    markRunning(sessionId, running);
+    return { detail, resync };
+  }
+
+  // 向后端载入会话（后端确认 agy 里已载入，没载入时回放历史）并把快照落到本页；不改变选中的会话。
+  function loadSession(
+    directory: string,
+    sessionId: string,
+    opts: { force?: boolean; quiet?: boolean } = {},
+  ): Promise<AcpSessionDetail | null> {
+    const pending = loads.get(sessionId);
+    if (pending) {
+      if (opts.force) queuedResync.add(sessionId);
+      return pending;
+    }
+    const epoch = streamEpoch;
+    const watch = { started: false, settled: false, content: false };
+    loadWatches.set(sessionId, watch);
+    let resync = false;
+    const task = (async () => {
+      try {
+        const detail = await api.openAcpSession(directory, sessionId, "load");
+        const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
+        resync = applied.resync;
+        if (!status.value) void refreshStatus(false);
+        return applied.detail;
+      } catch (error) {
+        const err = error as { code?: string; message?: string };
+        if (err?.code === "ACP_AUTH_REQUIRED") {
+          await refreshStatus(true);
+        } else if (!opts.quiet) {
+          toast.error(err?.message || "打开 Antigravity 会话失败");
+        }
+        return null;
+      } finally {
+        loads.delete(sessionId);
+        loadWatches.delete(sessionId);
+      }
+    })();
+    loads.set(sessionId, task);
+    void task.then(() => {
+      if (queuedResync.delete(sessionId) || resync) void loadSession(directory, sessionId, { force: true, quiet: true });
+    });
+    return task;
+  }
+
+  /** 先在后台向后端载入，不切换显示（如点了别的工程里的会话，工程还在切换）；之后 openSession 合并到同一请求。 */
+  function prefetchSession(directory: string, sessionId: string) {
     start();
+    void loadSession(directory, sessionId);
+  }
+
+  // 打开会话：立即切过去（本页有缓存直接显示，没有则显示载入中），载入期间不能发送；只有最后一次选择生效。
+  // 载入失败时退回原先的会话（不在同一工程则退回新对话）。
+  async function openSession(
+    directory: string,
+    sessionId: string,
+    opts: { force?: boolean; quiet?: boolean } = {},
+  ): Promise<AcpSessionDetail | null> {
+    start();
+    const previous = activeSessionId.value;
+    const mine = ++selection;
+    activeSessionId.value = sessionId;
     loadingSession.value = true;
     try {
-      const detail = await api.openAcpSession(directory, sessionId, "load");
-      if (!detail.title) {
-        const summary = sessionsByDirectory[directory]?.find(item => item.sessionId === detail.sessionId);
-        if (summary?.title) detail.title = summary.title;
+      const detail = await loadSession(directory, sessionId, opts);
+      if (mine !== selection) return detail;
+      if (!detail) {
+        activeSessionId.value = openSessions[previous]?.directory === directory ? previous : "";
+        return null;
       }
-      openSessions[detail.sessionId] = detail;
-      markDraft(detail.sessionId, false);
-      activeSessionId.value = detail.sessionId;
-      markRunning(detail.sessionId, detail.running);
-      if (!status.value) void refreshStatus(false);
+      markDraft(sessionId, false);
       return detail;
-    } catch (error) {
-      const err = error as { code?: string; message?: string };
-      if (err?.code === "ACP_AUTH_REQUIRED") {
-        await refreshStatus(true);
-      } else {
-        toast.error(err?.message || "打开 Antigravity 会话失败");
-      }
-      return null;
     } finally {
-      loadingSession.value = false;
+      if (mine === selection) loadingSession.value = false;
     }
+  }
+
+  /** 切到本页已有的会话（如复用还没发过消息的草稿），不向后端载入。 */
+  function selectSession(sessionId: string) {
+    selection += 1;
+    activeSessionId.value = sessionId;
+    loadingSession.value = false;
   }
 
   async function closeSession(sessionId: string) {
@@ -411,6 +554,8 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     } catch { /* 忽略远端关闭异常 */ }
     const detail = openSessions[sessionId];
     delete openSessions[sessionId];
+    syncedEpoch.delete(sessionId);
+    resyncAfterTurn.delete(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
     if (detail?.directory && sessionsByDirectory[detail.directory]) {
@@ -418,7 +563,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         item => item.sessionId !== sessionId,
       );
     }
-    if (activeSessionId.value === sessionId) activeSessionId.value = "";
+    if (activeSessionId.value === sessionId) selectSession("");
   }
 
   async function setConfig(sessionId: string, configId: string, value: string) {
@@ -492,7 +637,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function clearActiveDraft() {
-    activeSessionId.value = "";
+    selectSession("");
   }
 
   // 终端沙盒、完全访问等启动参数改动后 agy 会重启，旧进程里的会话随之失效：正在看的会话重新载入到新进程；
@@ -502,8 +647,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (!current) return;
     if (isDraft(current.sessionId) && !current.messages.length) {
       delete openSessions[current.sessionId];
+      syncedEpoch.delete(current.sessionId);
       markDraft(current.sessionId, false);
-      activeSessionId.value = "";
+      selectSession("");
       await createSession(current.directory || directory);
       return;
     }
@@ -531,6 +677,8 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     loadDirectorySessions,
     createSession,
     openSession,
+    prefetchSession,
+    selectSession,
     closeSession,
     setConfig,
     sendPrompt,

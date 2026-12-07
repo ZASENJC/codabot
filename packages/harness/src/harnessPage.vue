@@ -1041,17 +1041,22 @@ const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
 const displaySessionFile = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
   if (activeKernel.value === "acp:agy") {
+    // 选中的会话还在载入时也按它显示（左栏高亮、标题），不退回新对话。
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return active && (!acpStore.isDraft(active.sessionId) || active.messages.length > 0)
-      ? acpFileKey(active.sessionId)
-      : undefined;
+    if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
+    return acpFileKey(sessionId);
   }
   return agentState.sessionFile;
 });
 const displaySessionName = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
   if (activeKernel.value === "acp:agy") {
-    return acpStore.activeSession.value?.title || "新对话";
+    const sessionId = acpStore.activeSessionId.value;
+    const loadingTitle = sessionId && !acpStore.activeSession.value
+      ? acpStore.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
+      : "";
+    return acpStore.activeSession.value?.title || loadingTitle || "新对话";
   }
   return agentState.name;
 });
@@ -1062,8 +1067,9 @@ const displayRunningFiles = computed<readonly string[]>(() => [
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
   if (activeKernel.value === "acp:agy") {
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return !active || (acpStore.isDraft(active.sessionId) && active.messages.length === 0);
+    return !sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length);
   }
   return !agentState.sessionFile;
 });
@@ -1796,7 +1802,7 @@ async function prepareAcpDraft(directory: string) {
       && !item.running,
   );
   if (reusable) {
-    acpStore.activeSessionId.value = reusable.sessionId;
+    acpStore.selectSession(reusable.sessionId);
     return;
   }
   acpStore.clearActiveDraft();
@@ -1891,6 +1897,9 @@ function onSelectProjectSession(directory: string, file: string) {
     return;
   }
   pendingProjectAction.value = { kind: "select", directory, file };
+  // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
+  const acpId = parseAcpFileKey(file);
+  if (acpId) acpStore.prefetchSession(directory, acpId);
   void activateDirectory(directory);
 }
 
@@ -2239,7 +2248,10 @@ watch(
   () => [currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
   ([dir, initialized, loading, historyLoading]) => {
     const action = pendingProjectAction.value;
-    if (!action || dir !== action.directory || !initialized || loading || historyLoading) return;
+    if (!action || dir !== action.directory) return;
+    // agy 会话与 agy 新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
+    const acpAction = action.kind === "select" ? Boolean(parseAcpFileKey(action.file)) : activeKernel.value === "acp:agy";
+    if (!acpAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
       const acpId = parseAcpFileKey(action.file);
