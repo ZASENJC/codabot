@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-07（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间、Coda for Science、分层记忆 M1–M3、Harness 远程 VPS 侧边栏与远程工具包、外部 ACP 内核 `agy`、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.1.5`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.6`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android `aarch64-linux-android` 链接、Gradle APK 组装与 ARM64 真机运行尚待具备 NDK 的环境验证。产品线进度见第 11 节 |
 
 ## 1. 全景
@@ -275,7 +275,7 @@ sequenceDiagram
 ### 4.2 `packages/workbench`（`@coda/workbench`）与 `packages/harness`（`@coda/harness`）
 
 - `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadAssetLibraryDialog`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 6`，含 `isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard` 及宿主转接 `embeddedHarness`）。
-- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，正式构建入口由本机预览开关 `codaHarnessAcpPreview` 控制）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内接入三栏右栏 Tab，入口由本机预览开关 `codaHarnessRemotePreview` 控制）。
+- `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，默认按本机 `agy` 探测结果开放）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
 - 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 6`、`harnessHostVersion = 6`、`scienceHostVersion = 4`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
 
 ### 4.3 页面与后端的连接方式
@@ -419,7 +419,7 @@ flowchart LR
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
 | `dev:liteServer`、`dev:webWorkbench` 等 | 线上轻量服务端与 Web 模式开发入口 |
 
-`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
+`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机；Android 默认跳过，`CODA_SELF_BUILD_ANDROID=1` 才构建；模块包与远端助手与平台构建并行提前打好）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包；内核提交未变时复用线上已签名归档）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
 
 CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR 来自本仓库 `dev`，仓库零机密）；多平台构建、签名公证、启动检查与发布统一由维护者自部署链路执行。
 
@@ -449,7 +449,7 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 | --- | --- |
 | 客户端去 Bun（N0–N5） | 已合入：桌面只用 Tauri 与 codacli，全部回合与业务路由原生化，安装包不含 Bun；Android 切为进程内单 Rust 宿主（`Platform::Phone` 纯聊天、`AndroidKeyStore` 密封），NDK 链接、APK 组装与真机运行待验证；Windows / Linux 打包与真机验证待安排 |
 | 产品系列路线 | M1–M7 各阶段状态见 [`productFamily.md`](./productFamily.md) 第 7 节；独立 App 发布与首次 npm 发布须经用户同意后开始 |
-| Harness | 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4（首轮实机验收 7 项缺陷已修复待复验）与外部 ACP 内核 A1–A3 已合入，入口在本机预览开关后待 macOS / Windows 实机验收 |
+| Harness | 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4（首轮实机验收 7 项缺陷已修复待复验）与外部 ACP 内核 A1–A3 已合入并移除前端预览开关、在正式构建默认开放；部分双平台专项待实机复验 |
 | 设计规范 v3.0「辉光」 | W1–W4 代码层已完成，待实机浅深双模式验收（[`designSystem.md`](./designSystem.md) §17–§18） |
 | 已立项、未在 `dev` 实施 | 分层记忆 M4 旁路提取、分叉子代理、会话目标、受控浏览器加固、宿主机桌面远控（设计已合入 `dev`，见 [`docMap.md`](./docMap.md)）；`crates/codaTask`（R4–R5）未创建 |
 | 发版前待办 | 最新安装版手测结论与正式发版流程（维护者私有运维文档） |
