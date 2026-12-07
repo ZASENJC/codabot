@@ -253,5 +253,8 @@
 | `cargo test -p coda-runtime --locked --lib approval` | 通过（既有 2 项） |
 | `bun run typecheck`：`packages/contracts`、`packages/bot`、`packages/workbench`、`packages/harness`、`apps/workspace`、`apps/desktop/web` | 全部通过 |
 | `bun run --cwd packages/contracts validate:inventory` | 通过：423 条路由；协作空间工具包 35 个工具、58 条路由（22 条只给真人）一致。反向核对：临时删去一条工具行标签与一条污点来源后报出 2 处不一致并以非零退出，已恢复 |
+| `wrangler dev --local`（wrangler 4.171.1，`no_bundle` 直接加载 `coda_work` 内嵌的 `coda_bundler` 产物，本地临时 D1 / R2） | 通过：`/api/bootstrap` 初始化；调研保存后 `description` / `contactKind` / `acceptedMimes` / `maxFileBytes` 留在 `schemaJson`；公开页 `/f/<slug>` 渲染 3 处 `fieldHint` 与 `aria-describedby`，联系方式为 `type="email"`，开启附件时文件输入带 `accept`；签发含 `survey:read` 的 Agent Token，全部 7 个 scope 时远端 `/mcp` `tools/list` 为 15 个；新增只读工具逐个调用成功（不存在的 `docId` 正确报错）；`workspaceSurveyRead` 不含 `introJson` / `turnstileSiteKey`；公开提交一条样本后 `workspaceSurveyResponses` 只返回 `id`、`answers`、`isInvalid`、`submitterCountry`、`submittedAt`，不含 IP、IP 哈希与 UA；成员令牌直接调 `/mcp` 返回 401 |
 
-未执行：远端 Worker 的 `wrangler dev` 运行验证与重新部署、桌面 GUI 与真机全流程（§11 表中各项）、`coda-desktop` 编译（开发机缺 GTK）。编译与类型检查通过不等于功能验证通过。
+自建 Worker 的更新部署须沿用一键部署的产物与配置（同一 Worker 名与 D1 / R2 绑定、`compatibility_date`、可观测性、`workers.dev` 与预览地址开关，`keep_vars`，secret 不动），并且**不能**跑 `apps/workspace` 的 `deploy` / `migrate` 脚本：一键部署的 D1 由 `POST /api/bootstrap` 幂等建表，没有 `d1_migrations` 记录，`wrangler d1 migrations apply` 会把 `0001_init.sql` 当成未执行再跑一遍。
+
+未执行：桌面 GUI 与真机全流程（§11 表中各项）、`coda-desktop` 编译（开发机缺 GTK）。编译、类型检查与本地 Worker 冒烟通过不等于真机功能验证通过。
