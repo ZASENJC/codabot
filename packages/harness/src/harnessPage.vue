@@ -1701,16 +1701,18 @@ syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
 
 // 远程联调（设计 harnessRemoteLinkDesign §9.2）：远端来信由本页代办投递到联调会话；开启弹窗读当前会话作默认联调会话。
 const linkStore = useLinkStore();
-linkStore.hooks.sendLink = link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false);
-linkStore.hooks.currentSession = () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
-  ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
-  : null);
-linkStore.hooks.openSession = async (directory, file) => {
-  if (!(await syncStore.hooks.openWorkspace?.(directory))) return false;
-  if (activeKernel.value !== "codacli") return false;
-  await agentView.value?.selectConversation?.(file);
-  return true;
-};
+const unregisterLinkHooks = linkStore.registerHooks({
+  sendLink: link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false),
+  currentSession: () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
+    ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
+    : null),
+  // 与左栏点选同一条路：跨工程时等新工程的历史载完再选中，停在 agy 会话时切回 codacli
+  openSession: async (directory, file) => {
+    if (props.embedded || switchingDirectory.value) return false;
+    await selectProjectSession(directory, file);
+    return currentDirectory.value === directory;
+  },
+});
 
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
@@ -2400,9 +2402,7 @@ onBeforeUnmount(() => {
   syncStore.hooks.openWorkspace = undefined;
   syncStore.hooks.openSession = undefined;
   syncStore.hooks.send = undefined;
-  linkStore.hooks.sendLink = undefined;
-  linkStore.hooks.currentSession = undefined;
-  linkStore.hooks.openSession = undefined;
+  unregisterLinkHooks();
   remoteSession.stop();
   acpStore.stop();
   if (resizeRafId !== null) {

@@ -13,7 +13,7 @@ export type LinkSessionRef = { directory: string; file?: string; title: string }
 const auditMax = 200;
 // 投递后等宿主把来信标成「运行中」的时间；过了仍在排队（会话正忙、被别处抢先或宿主拒绝）就再投一次
 const retryMs = 4000;
-// 来信排队超过这个时间仍投不出去（联调会话没打开、在别的工程）就在状态条上提示主人
+// 来信排队超过这个时间仍投不出去（联调会话没打开、在别的工程；会话就在前台只是正忙不算）就在状态条上提示主人
 const stuckMs = 3000;
 const pumpMs = 1500;
 
@@ -30,12 +30,34 @@ const attempts = new Map<string, number>();
 const tick = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 
-// Harness 页面挂载时接入：代办投递、读取当前会话、切到联调会话。
-const hooks = reactive<{
+export type LinkHooks = {
   sendLink?: (link: LinkDelivery) => boolean;
   currentSession?: () => LinkSessionRef | null;
   openSession?: (directory: string, file: string) => Promise<boolean>;
-}>({});
+};
+
+// Harness 页面挂载时接入：代办投递、读取当前会话、切到联调会话。Work 里的嵌入 Harness 与 /harness 主页面可能同时挂着，
+// 按挂载顺序登记、用最后挂上的那一页；一页卸载只撤下自己那份，另一页随即接回。
+const hooks = reactive<LinkHooks>({});
+const hookStack: LinkHooks[] = [];
+
+function applyHooks() {
+  const top = hookStack.at(-1);
+  hooks.sendLink = top?.sendLink;
+  hooks.currentSession = top?.currentSession;
+  hooks.openSession = top?.openSession;
+}
+
+/** 登记页面的钩子，返回撤下函数（在页面卸载时调用）。 */
+function registerHooks(set: LinkHooks) {
+  hookStack.push(set);
+  applyHooks();
+  return () => {
+    const index = hookStack.indexOf(set);
+    if (index >= 0) hookStack.splice(index, 1);
+    applyHooks();
+  };
+}
 
 // 各绑定的联调会话交给同步层（`syncStore.linkSessions`）：点终端标签时只有终端所在绑定有联调会话，左侧才跳到该会话。
 watch(links, current => {
@@ -80,7 +102,8 @@ function pump() {
     if (now - (attempts.get(head.messageId) ?? 0) < retryMs) continue;
     attempts.set(head.messageId, now);
     const current = hooks.currentSession?.();
-    const delivered = Boolean(current && samePath(current.directory, sessionDirectory) && hooks.sendLink?.({
+    const here = Boolean(current && samePath(current.directory, sessionDirectory));
+    const delivered = here && Boolean(hooks.sendLink?.({
       sessionFile,
       messageId: head.messageId,
       text: head.text,
@@ -88,7 +111,9 @@ function pump() {
       kind: head.expectsReply ? "ask" : "tell",
       hostId: head.hostId,
     }));
-    if (delivered) setRecord(stuck, head.messageId, undefined);
+    // 联调会话就在前台却投不进（主人自己的回合在跑、正在编辑等）：只是排队等它空下来，不算投不出去
+    const waiting = !delivered && here && current?.file === sessionFile;
+    if (delivered || waiting) setRecord(stuck, head.messageId, undefined);
     else if (!stuck.value[head.messageId]) setRecord(stuck, head.messageId, now);
   }
 }
@@ -149,5 +174,5 @@ const stuckBindings = computed(() => {
 });
 
 export function useLinkStore() {
-  return { links, messages, audits, dialogId, panelId, stuck, stuckBindings, hooks, queuedOf, handleEvent, load, loadAudit, pump };
+  return { links, messages, audits, dialogId, panelId, stuck, stuckBindings, hooks, registerHooks, queuedOf, handleEvent, load, loadAudit, pump };
 }

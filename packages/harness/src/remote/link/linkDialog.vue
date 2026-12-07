@@ -129,15 +129,17 @@ async function save() {
   error.value = excludeProblem.value;
   if (error.value) return;
   saving.value = true;
+  // 写回状态后 `active` 就变了：提示按保存前是否已开启来定
+  const wasActive = active.value;
   try {
-    const status = active.value ? await updateLink(id, settings()) : await enableLink(id, { settings: settings(), riskAccepted: riskAccepted.value });
+    const status = wasActive ? await updateLink(id, settings()) : await enableLink(id, { settings: settings(), riskAccepted: riskAccepted.value });
     store.links.value = { ...store.links.value, [id]: status };
-    toast.success(active.value ? "联调设置已保存" : "远程联调已开启");
+    toast.success(wasActive ? "联调设置已保存" : "远程联调已开启");
     close();
   } catch (failure) {
     error.value = errorCode(failure) === "LINK_HELPER_UNAVAILABLE"
       ? `${errorMessage(failure, "远端助手不可用")}。联调经远端助手的通道传输：请先在这台主机的「远端助手」卡片里同意并连接。`
-      : errorMessage(failure, active.value ? "保存失败" : "开启联调失败");
+      : errorMessage(failure, wasActive ? "保存失败" : "开启联调失败");
   } finally {
     saving.value = false;
   }
