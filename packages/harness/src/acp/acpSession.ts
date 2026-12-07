@@ -478,7 +478,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function historyItemsForDirectory(directory: string): HarnessAgentHistory[] {
-    const list = sessionsByDirectory[directory] ?? [];
+    // 本页新建、还没发过消息的草稿会话不进左栏：agy 的会话列表若带上它，也不显示成一条空占位。
+    const list = (sessionsByDirectory[directory] ?? []).filter(
+      item => !(isDraft(item.sessionId) && !openSessions[item.sessionId]?.messages.length),
+    );
     return list.map(item => ({
       file: acpFileKey(item.sessionId),
       name: item.title || "Antigravity 对话",

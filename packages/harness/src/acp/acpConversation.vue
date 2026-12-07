@@ -701,7 +701,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type {
   AcpConfigChoice,
   AcpConfigOption,
@@ -740,6 +740,7 @@ import {
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
+import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import { renderAcpMarkdown } from "./acpMarkdown";
 import acpToolStep from "./acpToolStep.vue";
 import { buildAcpBlocks, diffView, formatJson, hasArgs, isTerminalTool, shortPath, toolLabel } from "./acpToolMeta";
@@ -995,6 +996,34 @@ watch(inputText, () => {
   void nextTick(adjustTextareaHeight);
 });
 
+// 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
+const draftTarget = computed<AcpDraftTarget>(() => {
+  const current = session.value;
+  return {
+    directory: current?.directory || props.directory,
+    sessionId: current?.sessionId ?? "",
+    fresh: !current || (props.store.isDraft(current.sessionId) && !current.messages.length),
+  };
+});
+
+function keepInputDraft(target: AcpDraftTarget) {
+  keepAcpDraft(target, { text: inputText.value, attachments: [...draftAttachments.value] });
+}
+
+function restoreInputDraft(target: AcpDraftTarget) {
+  const draft = takeAcpDraft(target);
+  inputText.value = draft?.text ?? "";
+  draftAttachments.value = draft?.attachments ?? [];
+}
+
+watch(draftTarget, (next, previous) => {
+  if (sameDraftSession(next, previous)) return;
+  keepInputDraft(previous);
+  restoreInputDraft(next);
+});
+
+onMounted(() => restoreInputDraft(draftTarget.value));
+
 function currentOptionLabel(opt: AcpConfigOption): string {
   return opt.options.find(item => item.value === opt.currentValue)?.name ?? opt.currentValue;
 }
@@ -1177,6 +1206,7 @@ function onSendClusterClick() {
 }
 
 onBeforeUnmount(() => {
+  keepInputDraft(draftTarget.value);
   followObserver.disconnect();
   if (typeof window !== "undefined") {
     window.removeEventListener("pointerdown", handleOutsidePointerDown, true);

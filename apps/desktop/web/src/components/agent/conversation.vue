@@ -65,7 +65,7 @@
 <script setup lang="ts">
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { locale, translate } from "@coda/i18n/vue";
-import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId } from "@/lib/projectLease";
 import axios from "axios";
@@ -86,6 +86,7 @@ import type { CanvasContext } from "@coda/contracts/canvas";
 import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
+import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
 import botProgress from "@/components/bot/botProgress.vue";
 import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
@@ -922,7 +923,18 @@ watch([() => props.sessionFile, liveBotTargets] as const, ([file, current]) => {
   }
 }, { immediate: true });
 
+// Harness 输入框的草稿跟着对话走：同一工程内切换对话时视图一直保留，草稿本就还在；切换工程、离开页面会卸载视图，
+// 这时记下草稿，同一对话（新对话按工程）下次挂载时填回，不抢焦点。工程在挂载时取定，卸载时作用域可能已换到新工程。
+const draftDirectory = scope.kind === "project" && scope.surface === "harness" ? scope.directory() : undefined;
+onMounted(() => {
+  if (!draftDirectory || !input.value) return;
+  const draft = takeDraft(draftKey(draftDirectory, props.sessionFile));
+  if (draft) void input.value.restoreDraft(draft, { focus: false });
+});
+
 onBeforeUnmount(() => {
+  const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
+  if (draftDirectory && draft) keepDraft(draftKey(draftDirectory, props.sessionFile), draft);
   if (scope.kind === "bot" && previousLiveSessionFile) {
     setLiveBotActivity(previousLiveSessionFile, null);
   }
