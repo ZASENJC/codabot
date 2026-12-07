@@ -454,6 +454,8 @@ flowchart LR
 - 第二批：`subagentFork` F1 → `sessionGoal` G1（共用 `TurnApproval` 初始污点入口，须与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 串行），本立项不参与；
 - 第三批：`memorySidecarExtractor` 的 M4b 与本立项的 **RD1b**；RD1b 验收后按 §1.4 决定是否续投 RD1c 及之后。
 
+**双端联调**（规划中，见 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4.4）：RD1a–RD1c 的宿主机 + 查看端联调走 `cargo xtask lab`。信令、确认与桌面查看端走 L2 封闭本地栈（本地假身份服务 + 本地运行的真实 `apps/relay`，不碰线上账号），RD1b 合入时同步启用 `remoteDesktop.signal` 场景；Web 查看端、云端中继 120 s 确认与真实跨网走 L1（生产链路 + 专用测试账号）。lab 不注入 `RequestSource::Relay`，宿主机侧的来源校验与令牌核验按产品原样执行。
+
 | 阶段 | 范围 | 关键验收 |
 | --- | --- | --- |
 | **RD1a：常驻** | • 无窗（仅托盘）启动、三平台开机自启；<br>• 睡眠唤醒与网络变化时即刻触发 `RelayAgent` 重连。<br>不含任何远控代码，对现有接力本身有价值，可独立合入（跨立项第一批） | • 宿主机休眠唤醒后 10 s 内恢复接力在线；<br>• 无窗启动后接力照常可用 |

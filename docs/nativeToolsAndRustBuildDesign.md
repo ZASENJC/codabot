@@ -1,6 +1,6 @@
 # 内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计
 
-> 状态（2026-12-07）：R1–R3 已完成落地（2026-12-02，15 个内置工具全量原生 Rust 化、9 个 `.vue` 组件按需懒加载及 `packages/tools/*` / `build/toolsV2` 退役删除已完成；之后新增协作空间 `workspace` 与仅 `harness` feature 的 `harnessRemote`，现共 17 个原生内置工具组、11 个 `.vue` 卡片与面板）。R4–R5 尚未开工：`crates/codaTask` 未创建，`apps/desktop/{shell,mobile}/scripts/` 仍由 Bun 运行。
+> 状态（2026-12-07）：R1–R3 已完成落地（2026-12-02，15 个内置工具全量原生 Rust 化、9 个 `.vue` 组件按需懒加载及 `packages/tools/*` / `build/toolsV2` 退役删除已完成；之后新增协作空间 `workspace` 与仅 `harness` feature 的 `harnessRemote`，现共 17 个原生内置工具组、11 个 `.vue` 卡片与面板）。R4–R5 尚未开工：`crates/codaTask` 未创建，`apps/desktop/{shell,mobile}/scripts/` 仍由 Bun 运行。2026-12-08 起在立项分支 `plan/devLab` 补充**多实例与多端联调编排 `cargo xtask lab`**（`R-D6`、§4.4，规划中）与前置安全加固 P0（`R-D7`），并把 R4 拆为 R4a（`dev` 与 `lab` 骨架）/ R4b（打包发布）/ R4c（封闭本地联调栈），见 §5。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，现行客户端单 Rust 宿主、C1–C4 契约与插件体系服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。本文档是**内置工具全量迁入原生 Rust、内置工具 `.vue` 视图按需懒加载及客户端编译/构建/打包/发布全链路去 Bun 化**的唯一立项与实施设计文档；每合入一批，须实时同步更新 [`AGENTS.md`](../AGENTS.md)、[`docs/developerWhitepaper.md`](./developerWhitepaper.md) 及相关目录 `readme.md`。
 
 ---
@@ -28,6 +28,8 @@ N0–N5 已将桌面端（Tauri 2）与 Android 移动端的**安装包运行时
 | R-D3 | 第三方自定义插件沙箱边界 | **保留自定义 v2 插件沙箱，升级用户数据无缝兼容**。`codaPluginHost`（QuickJS）、`codaHost`（C1 门禁）、`compiler.rs`（`oxc` 子进程编译器）及 `/api/tools/{renderers,client}` 完整保留，专供用户导入或经原生 `pluginBuilder` 生成的**自定义第三方工具插件**；原生内置工具完整保留启停（`.disabled`）、卸载（`.removed`）、配置持久化与系统钥匙串凭据，老用户升级零配置丢失 | §2.2、§2.3、§3.2 |
 | R-D4 | Rust 编译期（`build.rs`）去 Bun | **`cargo build` 零外部 JS 运行时依赖**。提取基于 `oxc` 的纯 Rust 构建期打包库 `crates/codaBundler`，在进程内直接转译打包 `botPolicy.js`、`manifest.js`、`nodeMenu.js`、`browserProbe.js`；纯静态资料改为 Rust/TS 共读的静态 `.json` 真相源；彻底清除所有 `build.rs` 中的 `Command::new("bun")` | §4.1 |
 | R-D5 | 客户端构建、打包与发布链去 Bun | **全面切换至纯 Rust `crates/codaTask`（`cargo xtask`）+ 标准前端 Vite 链路**。用 `cargo xtask` 替代全部 `apps/desktop/{shell,mobile}/scripts/*.ts`、WASM/团队打包脚本及契约校验脚本，直接复用 `coda-core` 更新布局与签名实现；前端构建与 Linux 构建容器移除 `bun`、`oven/bun`、`@coda/file/bun` 与 `@types/bun`（云端 `apps/lite` 与本地更新服务 `apps/desktop/updateServer` 的 Bun 运行时保持独立不动） | §4.2、§4.3 |
+| R-D6 | 多实例与多端联调（规划中，2026-12-08 提出） | **`crates/codaTask` 新增 `cargo xtask lab` 子命令组**，一键拉起多个 debug 桌面实例与本地服务、自动隔离、进程组整树回收，并执行预设联调场景。分三层：L0 单宿主多客户端（不登录）、L1 真实云链路（生产 SSO / relay / Web + 维护者提供的专用测试账号）、L2 封闭本地栈（本地假身份服务 `devIdp` + `wrangler dev` 本地运行真实 `apps/relay`）。**不采用**直接注入 `RequestSource::Relay` 的「本地信令回环桩」：它绕过被测鉴权链路，且有误入发布版的风险。`lab` 只存在于开发工具 crate，`coda-desktop` 不依赖、安装包不含 | §4.4 |
+| R-D7 | 非生产判定与运行时服务地址覆盖加固（P0，待维护者确认） | `oidcAuthority::isNonProduction()` 现只看运行时 `NODE_ENV`，发布版进程不设该变量，导致发布版也放行回环 `http` 的 SSO 地址；改为与 `routes/connection/store.rs` 一致的 `cfg!(debug_assertions) && NODE_ENV != "production"`，发布版的运行时 `CODA_DESKTOP_*_ORIGIN` 覆盖只接受公网 `https` 根地址。L2 因此只能在 debug 构建运行 | §4.4.2 |
 
 ---
 
@@ -167,7 +169,8 @@ xtask = "run --package coda-task --"
 
 | `cargo xtask` 子命令 | 替代的原 Bun TS 脚本 | 核心职责与复用原语 |
 | --- | --- | --- |
-| `cargo xtask dev` | `apps/desktop/shell/scripts/dev.ts`、`webviewSdk.ts` | 启动前端 Vite 开发服务并拉起 `cargo run -p coda-desktop`（支持 `CODA_DEV_ROOT` 与 `CODA_APP_PRODUCT`），进程组统一回收 |
+| `cargo xtask dev` | `apps/desktop/shell/scripts/dev.ts`、`webviewSdk.ts` | 以 Node 启动前端 Vite 开发服务并拉起 `cargo run -p coda-desktop`（支持 `CODA_DEV_ROOT` 与 `CODA_APP_PRODUCT`，产品构建档环境变量由 `desktopConfig.ts` 移植为 Rust），进程组统一回收；默认服务地址与 `dev.ts` 相同（生产 `auth` / `gateway` / `web`），只隔离本地状态、不隔离账号 |
+| `cargo xtask lab` | 无（新增） | 多实例与多端联调编排：`up` / `status` / `logs` / `down` / `gc` / `run`，见 §4.4 |
 | `cargo xtask build-assets` | `packages/teamScaffold`、根 `build:nodes` / `build:ext` / `build:teams` | 编排内置画布节点与扩展 Vite 构建，并用原生 `zip` + JSON 校验直接打包内置团队（`build/agents/*.agent.zip`） |
 | `cargo xtask build` / `package` | `shell/scripts/{build,desktopConfig,stage,packageTauri,packageWindows,packageLinux,windowsSigning}.ts` | 解析 `appVersion` 与产品构建档（`bot` / `work` / `harness` / `science`），组装布局 2 目录树，驱动 Tauri 产出 macOS `.app`/`.dmg`、Windows NSIS、Linux `.deb`/`.rpm`/`.tar.zst` 及平台签名 |
 | `cargo xtask pack-module` | `shell/scripts/{packModule,packWorkbench,packHarness,packScience}.ts` | 构建并签名打包按需下载模块（`kind: "workbench" \| "harness" \| "science"`），直接调用 `coda_core::update` 同一套 tar SHA-256 与 Ed25519 签名格式 |
@@ -181,7 +184,7 @@ xtask = "run --package coda-task --"
 ### 4.3 前端构建、工作区配置与发布链路去 Bun 收口
 
 1. **前端与共享包清理 Bun 专有 API**：
-   - 将 `apps/desktop/web/desktopDev.ts` 中仅有的两处 `import.meta.dir` 改为标准 ESM `import.meta.dirname`。
+   - 将 `apps/desktop/web/desktopDev.ts` 中仅有的两处 `import.meta.dir` 改为标准 ESM `import.meta.dirname`（提前到 R4a 完成，否则 `cargo xtask dev` 无法用 Node 启动 Vite）。
    - 清理 `packages/file/src/index.ts` 中仅针对旧版 Android/OHOS Bun 运行时的 `require("./renameExclusive.ts")`（`bun:ffi`）分支（无人引用的 `@coda/file/sqlite` / `packages/file/src/sqlite.ts` 已删除）；`@coda/file/bun` 仅保留给云端 Bun 服务（`apps/lite/server`）按子路径导入，客户端包与构建链零引用。
    - 从客户端相关子包（`apps/desktop/*`、`packages/{contracts,i18n,host,extScaffold,nodeScaffold,ext/*}` 等）及根 `package.json` 的客户端脚本中移除 `bun -e`、`bun run` 与 `@types/bun`；前端工作区统一使用标准 Node LTS + Corepack `pnpm`（或经 `cargo xtask` 统一调起 Vite / `vue-tsc`）。
    - 归档或移除已失效且指向已删 `apps/desktop/server` 的 `compat/ohos` 旧 Bun 构建脚本。
@@ -191,16 +194,161 @@ xtask = "run --package coda-task --"
 3. **与云端服务的清晰边界**：
    - 云端与本地辅助服务端（`apps/lite/server`、`apps/desktop/updateServer`）按 [`AGENTS.md`](../AGENTS.md) 既有边界继续由 Bun 独立运行（`apps/lite` 镜像基于 `oven/bun`），不与客户端构建链耦合；开发者在没有安装 `bun` 的机器上可完整执行客户端代码编译、前端构建、桌面/移动打包、签名与发布。
 
+### 4.4 多实例与多端联调编排 `cargo xtask lab`（`R-D6`，规划中）
+
+跨端接力、Work 租约抢占与远程桌面（[`docs/remoteDesktopDesign.md`](./remoteDesktopDesign.md)）都要多个客户端同时在线才能测。现在只能手工拉起多个进程、手工对短码、手工清理，失败一次就容易残留进程与钥匙串条目。`lab` 把这些收成一条受控的开发命令。
+
+#### 4.4.1 现状核实（2026-12-08，按源码）
+
+lab 尽量复用已有的隔离能力，只补缺的部分：
+
+| 能力 | 现状 | 出处 |
+| --- | --- | --- |
+| 钥匙串隔离 | **已自动隔离**：外壳凭据库在 debug 构建下命名空间为 `coda.dev:<dataDir>`；账号与离线供应商在隔离 `CODA_DATA_DIR` 下由 `deriveVaultProfile` 按数据目录规范化路径派生，不用正式命名空间 `"desktop"` | `apps/desktop/shell/src/native.rs`、`crates/codaCore/src/desktopAccount/migration.rs`、`crates/codaCore/src/offlineProviders.rs` |
+| 同机多实例 | debug 构建的 Tauri identifier 追加 `.dev.<数据目录哈希>`，单实例锁与 WebView2 用户数据目录随之按数据目录隔离；各实例的 localStorage / IndexedDB（含查看端 WebRTC 证书）互不共享 | `apps/desktop/shell/src/desktop.rs` |
+| 本机网关端口 | 动态端口，启动日志输出 `桌面服务：http://127.0.0.1:<port>`（`smokeLaunch.ts` 据此取端口） | `apps/desktop/shell/scripts/smokeLaunch.ts` |
+| 接力设备身份 | `CODA_DEVICE_UNIQUE_ID` 覆盖设备身份种子 | `crates/codaRuntime/src/routes/mobileLink/identity.rs` |
+| 内网直连端口 | 按数据目录存于设置 `cloudRelay.lanPort`，默认 `43124`；同机多实例须各自预置 | `crates/codaRuntime/src/routes/mobileLink/store.rs` |
+| Work 租约客户端 | `clientId` 存 `sessionStorage`，每个标签页一个；新开标签页即为新客户端，「复制标签页」会连同 `sessionStorage` 一起复制，不算新客户端 | `apps/desktop/web/src/lib/projectLease.ts` |
+| 回环身份服务 | 非生产环境放行 `http://localhost\|127.0.0.1\|[::1]` 的 SSO 地址与中继 WebSocket | `crates/codaCore/src/desktopAccount/oidcAuthority.rs`、`relayAgent.rs` |
+| 接力鉴权 | 内网直连与云端接力都以真实 SSO 令牌核验（本地 ES256 验签 + 写请求实时核验）后才以 `RequestSource::Relay("<tenant>:<userId>")` 分发 | `crates/codaRuntime/src/routes/mobileLink/runtime.rs`、`crates/codaCore/src/desktopAccount.rs` |
+| 默认服务地址 | `dev.ts` 默认连生产 `auth` / `gateway` / `web`：隔离数据目录不等于隔离账号 | `apps/desktop/shell/scripts/dev.ts` |
+
+#### 4.4.2 前置安全加固 P0（`R-D7`，待维护者确认）
+
+`oidcAuthority::isNonProduction()` 只判断运行时 `NODE_ENV != "production"`，全仓 Rust 代码不为发布版设置该变量，`resolveServiceOrigin` 又在发布版读取运行时环境变量。因此发布版进程只要带上 `CODA_DESKTOP_ACCOUNT_ORIGIN=http://127.0.0.1:<port>` 就会接受回环明文 SSO；`crates/codaCore/src/lanTls/client.rs` 的开发中继放行同样依赖这个判断。修复先于 lab 单独提交：
+
+1. `isNonProduction()` 改为 `cfg!(debug_assertions) && NODE_ENV != "production"`（与 `routes/connection/store.rs` 一致），`lanTls/client.rs` 复用同一函数。
+2. 发布版的运行时 `CODA_DESKTOP_*_ORIGIN` 覆盖只接受公网 `https` 根地址；开工前核对 `smokeLaunch.ts` 与 `windowsServiceOrigins.ps1` 是否依赖运行时覆盖，依赖时改为仅在 `CODA_SMOKE_ISOLATED=1` 且数据目录隔离时生效。
+3. 补单测：发布配置下回环 `http` 的 SSO 地址被拒，debug 配置照常放行。
+
+#### 4.4.3 三层拓扑
+
+| 层 | 拓扑 | 依赖线上 | 覆盖 |
+| --- | --- | --- | --- |
+| **L0 单宿主多客户端** | 1 个 debug 实例 + 多个浏览器标签页或独立浏览器 Profile；不登录（`CODA_DESKTOP_*_ORIGIN` 置空，账号不初始化） | 否 | Work 租约抢占、目标续跑、分叉子代理、浏览器操控等单机功能 |
+| **L1 真实云链路** | N 个 debug 实例 + 生产 SSO / relay / Web，**只用维护者提供的专用测试账号** | 是 | 浏览器接力入口、远控 Web 查看端、真实跨网时延与中继行为 |
+| **L2 封闭本地栈** | N 个 debug 实例 + 本地假身份服务 `devIdp` + `wrangler dev --local` 运行真实 `apps/relay` 代码 | 否 | 桌面注册、设备列表、App 数据通道、内网直连、异账号拒绝、令牌吊销、中继断线重连、远控信令（桌面查看端） |
+
+```mermaid
+flowchart LR
+  subgraph lab["cargo xtask lab（coda-task，仅开发机）"]
+    S["进程组托管<br/>Job Object / 进程组"]
+    I["devIdp 假身份服务<br/>127.0.0.1 随机端口"]
+    SC["场景执行器<br/>lab run"]
+  end
+  R["wrangler dev --local<br/>真实 apps/relay 代码"]
+  V["Vite（Node，共享一份）"]
+  H["host：coda-desktop（debug）<br/>隔离 data / bots / 设备 ID / lanPort"]
+  W["viewer：coda-desktop（debug）<br/>另一套隔离"]
+  B["浏览器 Profile（可选）<br/>独立 user-data-dir"]
+  S --> I & R & V & H & W & B
+  H -- "relayAgent WS" --> R
+  W -- "App 数据通道" --> R
+  R -- "JWKS / 实时核验" --> I
+  H & W -- "OIDC 登录 / 令牌" --> I
+  W -. "内网直连 lanTls" .-> H
+  SC -- "本机 API" --> H & W
+```
+
+#### 4.4.4 命令与拓扑文件
+
+| 命令 | 作用 |
+| --- | --- |
+| `cargo xtask lab up <topology> [--keep] [--persist <name>]` | 按拓扑文件拉起整组进程并打印各实例本机地址；前台运行，Ctrl+C 即整树回收并清理。`--persist` 使用 `.codaLab/persist/<name>/` 固定目录（供 L1 保持测试账号登录态） |
+| `cargo xtask lab status` / `logs <instance>` | 列出运行中实例、端口与状态；日志落在 `<runDir>/<instance>/logs/` |
+| `cargo xtask lab down [<runId>] [--purge]` | 回收进程，清理本轮钥匙串条目与临时目录；`--keep` / `--persist` 运行默认保留数据，`--purge` 强制清理 |
+| `cargo xtask lab gc` | 清理崩溃残留：按状态文件核对 PID、可执行文件路径与启动时间三者一致才结束进程，并清理无主运行目录与对应钥匙串条目 |
+| `cargo xtask lab run <scenario\|all> [--topology <t>]` | 无界面执行预设场景（§4.4.8），输出 `<runDir>/report.json` |
+
+拓扑文件放在 `crates/codaTask/lab/topologies/*.toml`：
+
+```toml
+# relayPair.toml：L2 同账号宿主机 + 桌面查看端
+tier = "local"            # single（L0）| cloud（L1）| local（L2）
+idpUsers = ["alice", "bob"]
+
+[[instance]]
+name = "host"
+product = "bot"
+login = "alice"
+relay = true
+lanPort = 43201
+
+[[instance]]
+name = "viewer"
+product = "bot"
+login = "alice"
+```
+
+#### 4.4.5 实例隔离与守卫
+
+运行根目录 `<repo>/.codaLab/<runId>/`（加入 `.gitignore`），每个实例：
+
+| 项 | 取值 |
+| --- | --- |
+| `CODA_DATA_DIR` / `CODA_BOT_HOME` | `<runDir>/<name>/{data,bots}`；钥匙串命名空间、单实例锁与 WebView2 数据目录随之隔离 |
+| `CODA_DEVICE_UNIQUE_ID` | `lab-<runId>-<name>` |
+| 内网直连端口 | 启动前写入隔离目录设置 `cloudRelay.lanPort` |
+| `CODA_DESKTOP_{ACCOUNT,GATEWAY,WORKBENCH}_ORIGIN` | L0 置空；L1 生产地址；L2 `devIdp` 地址 |
+| `NODE_ENV` | `dev`（P0 之后回环放行只在 debug 构建生效） |
+| `CODA_DEV_VITE_PORT` | 共享的同一个 Vite 端口 |
+
+硬性守卫，不满足即拒绝启动：
+
+- 数据目录必须位于 `.codaLab/` 之下，不得是默认数据目录或 `.tauriDev`。
+- 只拉起 debug 构建产物。
+- `tier = "cloud"` 须显式加 `--cloud`，并从开发机环境变量 `CODA_LAB_CLOUD_ACCOUNT` 读取预先声明的测试账号标识（只存标识，不存任何凭据）；实例登录后核对当前账号与之一致，不一致立即退出登录并终止本轮，防止误用日常账号。
+
+#### 4.4.6 进程托管与清理
+
+1. **整树回收**：复用 `crates/codaCore/src/supervisor/processGroup.rs`（Windows Job Object / Unix 进程组）。`coda-desktop` 派生的媒体工作进程、文档提取进程与受控浏览器均继承进入同组；lab 正常退出、Ctrl+C 或自身崩溃导致句柄关闭时整组结束。
+2. **状态文件**：`<runDir>/lab.json` 记录各进程 PID、可执行文件路径、启动时间与端口，供 `status` / `gc` 使用。
+3. **钥匙串清理**：`coda-core` 新增 `credentials::purgeProfile(profile)`，只接受 `coda.dev:` 前缀或由隔离数据目录派生的命名空间；传入正式命名空间（`coda`、`desktop`、独立 App identifier）一律报错。`lab down` / `gc` 对每个实例调用一次。
+4. **退出登录**：L1 在 `down` 时先经各实例本机 API 退出登录（吊销线上会话），再清钥匙串。
+
+#### 4.4.7 L2 封闭本地栈
+
+1. **`devIdp`**（`crates/codaTask/src/lab/idp.rs`）：只监听 `127.0.0.1` 随机端口，随 lab 进程存活。
+   - 令牌按现行校验规则签发：ES256、`typ=at+jwt`、已知 `kid`、`iss=<devIdp>/oidc`、`aud=codaWorkbench`、`scope` 含 `coda.workbench`、`tenant=coda`、`sid`、`azp` 为 `codaDesktop` 或 `codaWorkbench`（对照 `apps/relay/src/token.ts` 与 `crates/codaCore/src/oidc.rs`）。
+   - 端点：`/oidc/auth`（自动同意并 302 回桌面 `127.0.0.1` 回调）、`/oidc/token`（授权码 + PKCE、刷新）、吊销、`/oidc/jwks`、`/api/sso/auth/me`、`/api/sso/account/relay`（返回本地中继地址作为 `workerOrigin`）。桌面实际调用的完整端点清单以 `oidcAuthority.rs` / `desktopAccount.rs` 为准，R4c 第一步用真实实例对着 `devIdp` 跑通登录并逐个补齐；下载策略要求 `https` 地址，`devIdp` 返回空策略。
+   - 故障注入（只供场景执行器）：`/__lab/revoke?user=`、`/__lab/rotateKeys`、`/__lab/expire?user=&inSeconds=`、`/__lab/down`（模拟 SSO 不可达）。
+   - 固定测试用户 `alice`、`bob`（UUID 写死），用于异账号拒绝。
+2. **本地中继**：lab 以 Node 执行 `npx wrangler@4 dev --local --port <p>` 运行 `apps/relay` 原始代码（workerd 本地模拟 Durable Object），配置在运行目录生成，`SSO_ORIGIN=http://127.0.0.1:<idpPort>`。`token.ts` 的 `ssoOrigin()` 现只接受 `https://`，需一处仅开发期生效的改动：仅当 `env.RELAY_LAB === "1"` 时额外放行 `http://127.0.0.1:<port>`；生产 `wrangler.jsonc` 永不设置该变量，`cargo xtask contracts` 校验 `wrangler.jsonc` 中不得出现 `RELAY_LAB`。这不改中继帧协议与接口，与远程桌面设计「`apps/relay` 协议零改动」不冲突（待维护者确认；备选为在 `coda-task` 内用 Rust 另写假中继，但协议需维护两份且测不到真实中继代码，不推荐）。浏览器接力入口依赖 `apps/lite` 签发票据，不在 L2 范围，归 L1。
+3. **大模型调用**：生产网关不认 `devIdp` 令牌，L2 实例对话一律走离线供应商；lab 可经 `OfflineProviderStore` 预置 Key（从开发机环境变量 `CODA_LAB_PROVIDER_KEY` 读取，只写入隔离命名空间，不落盘）。接力与远控场景本身不需要大模型。
+
+#### 4.4.8 预设场景（`lab run`）
+
+场景执行器只调用各实例的本机 API（来源为 `Local`），由查看端实例按真实客户端路径经中继或内网直连访问宿主机，不伪造任何来源。
+
+| 场景 | 层 | 断言 |
+| --- | --- | --- |
+| `lease.preempt` | L0 | 两个租约 `clientId` 争同一工作区：后来者得到 409 冲突码，抢占后前者收到失租 |
+| `relay.register` | L2 | 宿主机上线后出现在查看端设备列表，设备 ID 为 `lab-<runId>-host` |
+| `relay.appChannel` | L2 | 查看端经中继访问宿主机 `GET /api/cloud/relay/ping`，返回宿主机设备 ID |
+| `relay.lanDirect` | L2 | 查看端经内网直连访问成功且证书指纹与登记值一致；篡改登记证书后被拒 |
+| `relay.crossAccount` | L2 | `bob` 的令牌访问 `alice` 的宿主机返回 403 |
+| `relay.revoke` | L2 | 吊销 `alice` 会话后写请求被实时核验拒绝，读请求在缓存过期后被拒 |
+| `relay.reconnect` | L2 | 结束并重启 `wrangler dev`，宿主机在 `relayAgent` 退避上限（15 s）加余量内重新上线 |
+| `relay.ssoDown` | L2 | `devIdp` 不可达时中继沿用不超过 1 小时的旧公钥验签，写请求返回 503 |
+| `remoteDesktop.signal` | L2 | 随 RD1b 启用：`POST /api/remoteDesktop/sessions` 立即返回 `pending`；宿主机本机确认后事件流下发 `confirmed` 与 answer；事件流 20 s 心跳 |
+| `remoteDesktop.webViewer` | L1 | 独立浏览器 Profile 经线上 Web 接力入口进入，远控页取得 `status` |
+
+Windows 本机可无人值守执行；Linux CI 须配 `xvfb`（Tauri 需要窗口环境）。
+
 ---
 
 ## 5. 分批实施路线（R1–R5）与验收标准
 
-为控制单批变更体积、保证每批可独立审查与回退，按依赖顺序分为 5 个批次推进：
+为控制单批变更体积、保证每批可独立审查与回退，按依赖顺序分批推进（原 R4 于 2026-12-08 拆为 R4a / R4b / R4c，并在其前插入安全加固 P0）：
 
 | 批次 | 名称 | 范围与交付物 | 放行验收标准 |
 | --- | --- | --- | --- |
 | **R1**（已完成） | `build.rs` 去 Bun 与 `codaBundler` | 新建 `crates/codaBundler`（`oxc` 转译打包）；抽离静态 `.json` 真相源；改写 `packages/bot/buildPolicy.rs` 与 `crates/codaRuntime/build.rs`，清零 `Command::new("bun")`（`canvas`/`media` 暂读已提交静态 Schema，R3 完成后直接内聚） | 在 `PATH` 屏蔽 `bun` 与 `node` 的纯 Rust 环境下，`cargo check --workspace --locked`、`cargo clippy --workspace --locked`、`cargo build -p coda-desktop` 直接通过，内嵌策略与契约字节行为一致 |
 | **R2**（已完成） | 内置工具 `.vue` 懒加载收口与画布契约抽离 | 将 `@coda/tool-canvas/runtime` 抽入 `@coda/contracts/canvas`；把 9 个 `.vue` 组件迁入 `apps/desktop/web/src/components/builtinTools/` 并接入 `registry.ts` 按需懒加载；保留第三方自定义插件 `/api/tools/renderers` 回退；移除 8 个内置 `buildV2.ts` 的 `components`/`configComponent` UMD 打包 | 前端 `typecheck` 与 `vite build` 通过；对话内提问卡、浏览器实时画面、画布节点聚焦卡、大肥鱼卡、QQ 卡及 4 个插件设置面板均按需异步加载正常，网络面板不再请求内置工具的 `/api/tools/client` |
 | **R3**（已完成） | 15 个内置工具全量原生 Rust 化与退役 `packages/tools/*` | **R3a（7 个纯后端工具）**：原生实现 **`files`**（由原 `workspace` 改名至 `builtinTools/files.rs`，同步替换宿主插件 ID 引用并落地老用户 `toolData`/`disabled`/`removed`/`bots.json` 一次性迁移，保留 C1 `FileRoot::Workspace` 等目录语义不变）、`ffmpeg`、`mediaGeneration`、`pluginBuilder`、`assetOperator`、`webFetch`、`skillOperator`。<br>**R3b（8 个带面板/后台服务工具 + 清理）**：原生实现 `askUser`、`browser`、`canvas`、`fishPet`、`biliEyes`、`mailbox`、`webSearch`、`qqOfficial`；接入统一管理路由与老用户配置/钥匙串兼容；彻底删除 `packages/tools/*` 15 个包与 `build/toolsV2`（并与 W1b 协作空间 `builtinTools/workspace.rs` 共同组成 16 个原生内置工具组；H1b 起另有仅 `harness` feature 的 `harnessRemote`，现共 17 组） | Coda 对话、Work/Harness/Science 回合及对外 `/mcp` 逐工具实测通过；`reviewToolCall()` 审查与 SSRF/路径写守卫行为不变；已有 `<data>/toolData/*` 配置、`.disabled`/`.removed` 与钥匙串凭据原位继承（含旧 `workspace` → `files` 一次性迁移与 `bots.json` 绑定更新）；自定义 `.tool.js` 插件通过原生 `pluginBuilder` 构建安装照常运行 |
-| **R4**（未开工） | `crates/codaTask`（`cargo xtask`）接管客户端脚本 | 新建 `crates/codaTask` 与 `.cargo/config.toml` `xtask` 别名；全量迁移桌面与移动端开发、构建、多产品打包、模块包与 CLI 打包、更新签名、冒烟启动、自构建与发布脚本，删除 `apps/desktop/{shell,mobile}/scripts/*.ts` | `cargo xtask dev`、`cargo xtask package`（含独立 App）、`cargo xtask pack-module`、`cargo xtask pack-cli`、`cargo xtask sign-update` 与 `cargo xtask smoke-launch` 实测通过；产出的更新归档与签名经 `codaUpdate` 验签解包一致；Windows 在 Windows 构建机验证通过 |
-| **R5**（未开工） | 前端脚本、构建容器与发布全链路去 Bun 收口 | 清理 `desktopDev.ts`、`packages/file` 旧分支、`compat/ohos` 失效脚本及客户端 `@types/bun` / `bun` 脚本；切换前端工作区命令与 `linuxContainer.dockerfile`；同步刷新 `AGENTS.md`、`developerWhitepaper.md`、`development.md`、`CONTRIBUTING.md` 与各目录 `readme.md` | 在未安装 `bun` 的洁净环境中走通「依赖安装 → 前端构建 → Rust 编译 → Tauri 安装包打包签名 → `smoke-launch` 启动检查 → 真实回合调用内置原生工具」全流程；全仓客户端目录与工作流零 `bun` 调用残留 |
+| **P0**（未开工，先于 R4 单独提交，待维护者确认） | 非生产判定与运行时服务地址覆盖加固（`R-D7`、§4.4.2） | `oidcAuthority::isNonProduction()` 加 `cfg!(debug_assertions)`，`lanTls/client.rs` 复用；发布版运行时 `CODA_DESKTOP_*_ORIGIN` 覆盖只接受公网 `https` 根地址；补单测 | 发布配置下回环 `http` 的 SSO 地址被拒、debug 配置照常放行；`smoke-launch` 与 Windows 服务地址脚本行为不变 |
+| **R4a**（未开工） | `crates/codaTask` 骨架、`cargo xtask dev` 与 `lab` 基础（§4.4） | 新建 `crates/codaTask` 与 `.cargo/config.toml` `xtask` 别名；`cargo xtask dev` 替代 `dev.ts`；`lab` 的进程组托管、实例隔离与守卫、状态文件、`status` / `logs` / `down` / `gc`、`credentials::purgeProfile`、L0 与 L1 拓扑及 `lease.preempt` 场景；`desktopDev.ts` 的 `import.meta.dir` → `import.meta.dirname` 从 R5 提前到本批 | 在 `PATH` 屏蔽 `bun` 的 Windows 机器上 `cargo xtask dev` 可用；`lab up` 同时起 3 个实例互不干扰；中途 Ctrl+C 与强杀 lab 后 `lab gc` 清理干净（无残留进程、无残留钥匙串条目、正式命名空间未被触碰）；`lease.preempt` 通过；L1 以专用测试账号登录且账号核对守卫生效 |
+| **R4b**（未开工） | `cargo xtask` 接管其余客户端脚本 | 全量迁移桌面与移动端构建、多产品打包、模块包与 CLI 打包、更新签名、冒烟启动、自构建与发布脚本，删除 `apps/desktop/{shell,mobile}/scripts/*.ts` | `cargo xtask package`（含独立 App）、`cargo xtask pack-module`、`cargo xtask pack-cli`、`cargo xtask sign-update` 与 `cargo xtask smoke-launch` 实测通过；产出的更新归档与签名经 `codaUpdate` 验签解包一致；Windows 在 Windows 构建机验证通过 |
+| **R4c**（未开工） | `lab` 封闭本地联调栈（§4.4.7–§4.4.8） | `devIdp`；`wrangler dev` 本地中继及 `apps/relay` 的 `RELAY_LAB` 开发期开关与 `contracts` 校验；L2 场景集（`remoteDesktop.signal` 随 RD1b 启用） | 不访问任何 `*.codabot.app` 的前提下 `cargo xtask lab run all --topology relayPair` 全部通过；生产 `wrangler.jsonc` 无 `RELAY_LAB` |
+| **R5**（未开工） | 前端脚本、构建容器与发布全链路去 Bun 收口 | 清理 `packages/file` 旧分支、`compat/ohos` 失效脚本及客户端 `@types/bun` / `bun` 脚本（`desktopDev.ts` 已在 R4a 处理）；切换前端工作区命令与 `linuxContainer.dockerfile`；同步刷新 `AGENTS.md`、`developerWhitepaper.md`、`development.md`（含 `lab` 使用说明）、`CONTRIBUTING.md` 与各目录 `readme.md` | 在未安装 `bun` 的洁净环境中走通「依赖安装 → 前端构建 → Rust 编译 → Tauri 安装包打包签名 → `smoke-launch` 启动检查 → 真实回合调用内置原生工具」全流程；全仓客户端目录与工作流零 `bun` 调用残留 |

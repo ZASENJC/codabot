@@ -27,7 +27,7 @@
 - [双端模块边界](./moduleBoundaries.md)：共享业务核心与轻量在线版、客户端的组装边界及独立 Harness 模块现状。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的对象存储、任务幂等与会话边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与 `@coda/providers/compat` 多厂商兼容转换。
-- [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）规划。
+- [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）与多实例、多端联调编排 `cargo xtask lab`（规划中）。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [Coda for Work 协作空间工具包设计（WT0–WT4）](./workWorkspaceToolkitDesign.md)：2026-12-07 在 `dev` 工作树完成编码与本机静态验证、实机验收待做；52 条协作空间路由逐条归入 35 个原生 Rust 工具或「只给真人」，一份执行器经调用方抽象 `WorkspaceCaller` 服务内嵌 codacli、外部 ACP 内核（`mcpServers` 组合注入）与对外 MCP（作用域授权 `coda_wst_`、远端 Worker 对齐子集），删除 / 覆盖恢复 / 公开分享 / 开放调研 / CSV 导入 / 本机文件上传由执行器强制主人授权卡（外部来源只在 Coda 桌面弹），并以 `validate:inventory` 做防漂移核对。
