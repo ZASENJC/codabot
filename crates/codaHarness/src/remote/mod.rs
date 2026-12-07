@@ -28,6 +28,8 @@ mod hubTerminals;
 mod housekeeping;
 mod keys;
 mod knownHosts;
+mod link;
+pub mod linkApi;
 mod persist;
 mod portHints;
 mod portScan;
@@ -38,6 +40,7 @@ mod ptyChannel;
 mod remoteExec;
 mod remoteShell;
 mod screen;
+mod selfHost;
 mod sendPipeline;
 mod sftp;
 mod sshConfig;
@@ -58,6 +61,7 @@ mod transport;
 mod uploads;
 
 pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
+pub use link::{LinkHost, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,6 +126,8 @@ pub struct RemoteHub {
     pub(crate) helper: helper::HelperHub,
     /// 外部授权收件箱（远程工具包对外开放，设计 harnessRemoteToolkitDesign §4）。
     pub(crate) toolkit: toolkit::ToolkitApprovals,
+    /// 远程联调（设计 harnessRemoteLinkDesign）。
+    pub(crate) link: link::LinkHub,
 }
 
 impl RemoteHub {
@@ -146,6 +152,7 @@ impl RemoteHub {
             sync: syncHub,
             helper: helper::HelperHub::default(),
             toolkit: approvals,
+            link: link::LinkHub::default(),
         });
         hub.startSync();
         housekeeping::start(&hub);
@@ -159,6 +166,7 @@ impl RemoteHub {
 
     /// 应用退出时优雅关闭全部终端与 SSH 连接。
     pub async fn shutdown(&self) {
+        self.linkShutdown().await;
         self.shutdownSync();
         self.terminals.shutdown().await;
         self.connections.shutdown().await;

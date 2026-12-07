@@ -140,7 +140,7 @@ const list = ref<InstanceType<typeof messageList>>();
 const input = ref<InstanceType<typeof messageInput>>();
 // 输入框上下方向键翻看的历史：本会话主人亲自发送的文字消息，相邻重复只留一条。
 const inputHistory = computed(() => messages.value.reduce<string[]>((list, item) => {
-  const text = item.role === "user" && !item.relay && !item.report ? item.content.trim() : "";
+  const text = item.role === "user" && !item.relay && !item.link && !item.report ? item.content.trim() : "";
   if (text && list[list.length - 1] !== text) list.push(text);
   return list;
 }, []));
@@ -335,6 +335,7 @@ defineExpose({
   refresh,
   talkTo,
   sendPrompt,
+  sendLink,
   // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
   hasDraft: () => {
     const draft = input.value?.getDraft();
@@ -357,6 +358,22 @@ defineExpose({
 });
 
 // 启动推荐：点选后直接发送。
+// 宿主扩展点（Harness 远程联调，harnessRemoteLinkDesign §9.2）：把一条远端来信作为新回合发出，不经输入框、不碰主人的草稿。
+// 现在不能发（忙、在编辑、在追加）返回 false；服务端没接下（联调会话正忙、来信已被别处投递）时撤下这条消息，由 Harness 页面按事件流里的来信状态再投。
+function sendLink(link: { messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
+  if (scope.kind !== "project" || scope.surface !== "harness" || locked.value || busy.value || remoteRunning.value) return false;
+  if (editingId.value !== undefined || appendingCount.value > 0 || modelSaving.value || !input.value) return false;
+  const message = reactive<AgentMessage>({
+    id: crypto.randomUUID(), role: "user", content: link.text,
+    link: { kind: link.kind, source: link.source, hostId: link.hostId, messageId: link.messageId }, at: new Date().toISOString(),
+  });
+  const resend: AppendResend = { message, accepted: false, started: () => {} };
+  void sendMessage(undefined, resend).finally(() => {
+    if (!resend.accepted) messages.value = messages.value.filter(item => item !== message);
+  });
+  return true;
+}
+
 async function sendPrompt(prompt: string) {
   if (locked.value || !input.value) return;
   await input.value.fillPrompt(prompt);
@@ -595,6 +612,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
             ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
             // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
             ...(scope.surface === "harness" ? { harness: true } : {}),
+            // 远程联调来信：宿主按编号取出原文开回合，不信任这里的 prompt（harnessRemoteLinkDesign §9.2）。
+            ...(scope.surface === "harness" && userMessage.link?.messageId ? { linkMessageId: userMessage.link.messageId } : {}),
           }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,

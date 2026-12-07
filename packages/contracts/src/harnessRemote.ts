@@ -1150,7 +1150,92 @@ export type HarnessRemoteEvent =
   /** 外部来源（ACP 会话、对外 MCP 授权）需要主人授权的卡片；新开的事件流在 `hello` 后补发全部待批。 */
   | { type: "toolkit.approval"; approval: HarnessToolkitApproval }
   /** 卡片已作答或已撤下（调用取消、会话结束）；`choice` 缺省表示未作答即撤下。 */
-  | { type: "toolkit.approvalResolved"; approvalId: string; choice?: string };
+  | { type: "toolkit.approvalResolved"; approvalId: string; choice?: string }
+  /** 远程联调状态变化（开启、停止、命令与卡片计数，设计 harnessRemoteLinkDesign §3）。 */
+  | { type: "link.state"; status: HarnessLinkStatus }
+  /** 联调审计新增一条。 */
+  | { type: "link.audit"; bindingId: string; entry: HarnessLinkAuditEntry }
+  /** 远端来信新增或状态变化：联调会话所在的页面在会话空闲时带上 `linkMessageId` 代办投递（§9.2）。 */
+  | { type: "link.message"; message: HarnessLinkMessage };
+
+/** 远程联调设置（设计 harnessRemoteLinkDesign §3）：联调会话、持续接管与追加排除。 */
+export type HarnessLinkSettings = {
+  /** 联调会话所在的本机工程目录与会话文件名；未指定时远端 ask / tell 返回「联调会话不可用」。 */
+  sessionDirectory?: string;
+  sessionFile?: string;
+  sessionTitle?: string;
+  /** 联调期间主会话可持续接管本绑定所在主机上 Coda 打开的终端（`L-D10`）。 */
+  takeover: boolean;
+  /** 内置排除清单之外追加的读取排除（`.gitignore` 语法，不能以 `!` 放开内置项）。 */
+  excludes: string[];
+};
+
+/** `POST /api/harness/remote/sync/bindings/:bindingId/link`。 */
+export type HarnessLinkEnable = { settings: HarnessLinkSettings; riskAccepted: boolean };
+
+export type HarnessLinkRunState = "approval" | "queued" | "running";
+
+/** 远端触发、等批准 / 排队 / 运行中的本机命令。 */
+export type HarnessLinkRun = {
+  reqId: string;
+  command: string;
+  /** 相对本机工作区的执行目录（根为空）。 */
+  cwd: string;
+  terminal: string;
+  state: HarnessLinkRunState;
+  startedAt: number;
+};
+
+/** 一个同步绑定的联调状态；`active` 为 false 时 `reason` 说明停止原因（断线、主人停止、绑定删除）。 */
+export type HarnessLinkStatus = {
+  bindingId: string;
+  hostId: string;
+  active: boolean;
+  startedAt: number;
+  settings: HarnessLinkSettings;
+  runs: HarnessLinkRun[];
+  pendingCards: number;
+  queuedMessages: number;
+  /** 无人参与的连续来回到上限（10）而暂停，主人点「继续联调」恢复。 */
+  paused: boolean;
+  allowedCommands: number;
+  reason?: string;
+};
+
+/** 联调审计（只在内存，最近 200 条；停止后保留到下次开启）。 */
+export type HarnessLinkAuditEntry = {
+  at: number;
+  source: string;
+  op: string;
+  target: string;
+  outcome: string;
+  bytes: number;
+};
+
+export type HarnessLinkMessageState = "queued" | "running" | "done" | "failed";
+
+/** 远端来信（`coda-local ask` / `tell`）。 */
+export type HarnessLinkMessage = {
+  messageId: string;
+  bindingId: string;
+  hostId: string;
+  sessionDirectory?: string;
+  sessionFile?: string;
+  source: string;
+  terminalId?: string;
+  text: string;
+  expectsReply: boolean;
+  state: HarnessLinkMessageState;
+  createdAt: number;
+  /** 排队序号（从 1 起，只在排队中时有）。 */
+  position?: number;
+};
+
+/** `GET /api/harness/remote/hosts/:hostId/selfCheck`：这台主机看起来是否就是本机（`L-D11`），只警告、不阻断。 */
+export type HarnessSelfHostCheck = { selfHost: boolean; reasons: string[] };
+
+/** `GET /api/harness/remote/link`：开启中的联调与来信。 */
+export type HarnessLinkOverview = { links: HarnessLinkStatus[]; messages: HarnessLinkMessage[] };
 
 /** 外部授权收件箱的一张待批卡片（设计 harnessRemoteToolkitDesign §4）。只能在 Coda 桌面作答，外部客户端自己的确认不算数。 */
 export type HarnessToolkitApproval = {

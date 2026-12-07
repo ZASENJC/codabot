@@ -2,6 +2,7 @@ import { ref } from "vue";
 import type { HarnessRemoteConnectRequest, HarnessRemotePrompt } from "@coda/contracts/harnessRemote";
 import { connectHost, errorCode, errorMessage, patchHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
+import { warnIfSelfHost } from "./selfHostWarning";
 
 export type ConnectFlowState =
   | { kind: "trust"; hostId: string; keyType: string; fingerprint: string; knownHosts: "match" | "absent" }
@@ -21,6 +22,7 @@ export function useConnectFlow(session: RemoteSession) {
       if (result.state === "connected") {
         session.setHostState(result.host);
         flow.value = null;
+        void warnIfSelfHost(hostId);
       } else if (result.state === "hostKeyUntrusted") {
         flow.value = { kind: "trust", hostId, keyType: result.keyType, fingerprint: result.fingerprint, knownHosts: result.knownHosts };
       } else {

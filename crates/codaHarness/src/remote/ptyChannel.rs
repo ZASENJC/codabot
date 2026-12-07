@@ -57,13 +57,58 @@ const browserScript: [&str; 6] = [
     r#"if [ -n "$CODA_HARNESS_PASSTHROUGH" ]; then printf "\033Ptmux;\033\033]7766;open;%s\007\033\134" "$h"; else printf "\033]7766;open;%s\007" "$h"; fi > "${CODA_HARNESS_TTY:-/dev/tty}""#,
 ];
 
+/// 远程联调的终端环境（设计 harnessRemoteLinkDesign §4.3）：本 Coda 实例的套接字名与终端标识。
+/// 终端标识只用来在卡片与审计里标出来源，不是安全边界。
+#[derive(Clone, Debug)]
+pub struct LinkEnv {
+    pub socket: String,
+    pub terminal: String,
+    /// 启动 `claudeCode` / `codex` 时挂上 `coda-local mcp`（开终端时该主机已开启联调）。
+    pub mcp: bool,
+}
+
+/// Agent CLI 的启动包装：在登录 shell 的 rc 文件之后再把 `coda-local` 所在目录放到 `PATH` 前面（Debian 等发行版的
+/// `/etc/profile` 会重设 `PATH`），联调开启时给 Claude Code（`--mcp-config`，可变参数须在最后）与 Codex（`-c mcp_servers…`）
+/// 挂上 `coda-local mcp`。路径里有引号或反斜杠时不挂（拼不出安全的 JSON / TOML）。
+const launchScriptLines: [&str; 9] = [
+    "#!/bin/sh",
+    "# Coda Harness 远程联调：Agent CLI 启动包装（harnessRemoteLinkDesign §4.3、§5），可随时删除，下次打开终端会重新生成。",
+    r#"PATH="$CODA_LINK_BIN:$PATH"; export PATH; tool=$1; shift"#,
+    r#"mcp=$CODA_LINK_MCP; unset CODA_LINK_MCP"#,
+    r#"case "$CODA_LOCAL$CODA_LINK_SOCKET$CODA_LINK_TERMINAL" in *[\"\\]*) mcp= ;; esac"#,
+    r#"args="[\"mcp\",\"--socket\",\"$CODA_LINK_SOCKET\",\"--terminal\",\"$CODA_LINK_TERMINAL\"]""#,
+    r#"if [ -n "$mcp" ] && [ "$tool" = claude ]; then set -- "$@" --mcp-config "{\"mcpServers\":{\"codaLocal\":{\"type\":\"stdio\",\"command\":\"$CODA_LOCAL\",\"args\":$args}}}"; fi"#,
+    r#"if [ -n "$mcp" ] && [ "$tool" = codex ]; then set -- -c "mcp_servers.codaLocal.command=\"$CODA_LOCAL\"" -c "mcp_servers.codaLocal.args=$args" "$@"; fi"#,
+    r#"exec "$tool" "$@""#,
+];
+
+/// 联调环境：导出套接字、终端标识与 `coda-local` 路径（登录 shell 的 profile 可能重设 PATH，`CODA_LOCAL` 是绝对路径），
+/// 写出 Agent CLI 启动包装；写成功时 `codaLaunch` 为启动命令前缀（字面量，由用户 shell 展开其中的 `$CODA_LINK_BIN`）。
+fn linkPart(link: Option<&LinkEnv>) -> String {
+    let Some(link) = link else { return String::new() };
+    let safe = |s: &str| !s.is_empty() && s.len() <= 120 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
+    if !safe(&link.socket) || !safe(&link.terminal) {
+        return String::new();
+    }
+    let lines = launchScriptLines.iter().map(|line| shellQuote(line)).collect::<Vec<_>>().join(" ");
+    format!(
+        "export CODA_LINK_BIN=\"$b\" PATH=\"$b:$PATH\" CODA_LOCAL=\"$b/coda-local\" CODA_LINK_SOCKET=\"{cacheRootExpr}/run/\"{socket} CODA_LINK_TERMINAL={terminal}; {mcp}\
+         if (umask 077; mkdir -p \"$b\" && printf '%s\\n' {lines} > \"$b/.launch.$$\" && chmod 700 \"$b/.launch.$$\" && mv -f \"$b/.launch.$$\" \"$b/coda-launch\") 2>/dev/null; \
+         then codaLaunch='\"$CODA_LINK_BIN/coda-launch\" '; fi; ",
+        socket = shellQuote(&link.socket),
+        terminal = shellQuote(&link.terminal),
+        mcp = if link.mcp { "export CODA_LINK_MCP=1; " } else { "" },
+    )
+}
+
 /// 终端启动前的环境：`FORCE_HYPERLINK=0` 让远端 CLI 把网址原样写到屏幕上（受管 tmux 会剥掉 OSC 8 超链接，`PtyHub` 的屏幕快照
 /// 也不保留，而 Claude Code 等用 `supports-hyperlinks` 的程序在 tmux 3.4+ 下会把网址藏进链接文字）；`BROWSER` 指向缓存目录里的
-/// 转交脚本（每次启动原子地重写，写不出来就不设）；记下终端 TTY 与是否在受管 tmux 里，供脚本写回。
-fn envPrelude() -> String {
+/// 转交脚本（每次启动原子地重写，写不出来就不设）；记下终端 TTY 与是否在受管 tmux 里，供脚本写回；新开终端另带远程联调环境。
+fn envPrelude(link: Option<&LinkEnv>) -> String {
     let lines = browserScript.iter().map(|line| shellQuote(line)).collect::<Vec<_>>().join(" ");
+    let link = linkPart(link);
     format!(
-        "export FORCE_HYPERLINK=0; b=\"{cacheRootExpr}/bin\"; \
+        "export FORCE_HYPERLINK=0; b=\"{cacheRootExpr}/bin\"; codaLaunch=; {link}\
          if (umask 077; mkdir -p \"$b\" && printf '%s\\n' {lines} > \"$b/.browser.$$\" && chmod 700 \"$b/.browser.$$\" && mv -f \"$b/.browser.$$\" \"$b/browser\") 2>/dev/null; \
          then export BROWSER=\"$b/browser\"; fi; \
          CODA_HARNESS_TTY=$(tty 2>/dev/null) && export CODA_HARNESS_TTY; if [ -n \"$TMUX\" ]; then export CODA_HARNESS_PASSTHROUGH=1; fi; "
@@ -72,22 +117,23 @@ fn envPrelude() -> String {
 
 /// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
-pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>) -> Result<String, RemoteError> {
+/// 前导设置的 `codaLaunch`（联调启动包装的调用前缀，可能为空）由外层 sh 展开，用户 shell 再展开其中的 `$CODA_LINK_BIN`。
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
     }
-    let pre = format!("{}{}", cwd.map(cdPart).unwrap_or_default(), envPrelude());
+    let pre = format!("{}{}", cwd.map(cdPart).unwrap_or_default(), envPrelude(link));
     let exec = if replace { "exec " } else { "" };
     let sh = "\"${SHELL:-/bin/sh}\" -l";
     Ok(match launch {
         Launch::Shell => format!("{pre}{exec}{sh}"),
         Launch::ClaudeCode => match sessionId {
-            Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c 'claude --session-id {id}'"),
+            Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --session-id {id}\""),
             Some(_) => return Err(RemoteError::bad("会话标识无效")),
-            None => format!("{pre}{exec}{sh} -i -c claude"),
+            None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude\""),
         },
-        Launch::Codex => format!("{pre}{exec}{sh} -i -c codex"),
+        Launch::Codex => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}codex\""),
     })
 }
 
@@ -97,7 +143,7 @@ fn plainCommand(spec: &PtySpec, terminalId: &str) -> Result<String, RemoteError>
     if !validUploadKey(terminalId) {
         return Err(RemoteError::bad("终端标识无效"));
     }
-    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref())?;
+    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref(), spec.link.as_ref())?;
     let uploads = uploadsDirExpr(terminalId);
     let pidFile = pidFileExpr(terminalId);
     // 包装自身的 pid 记在缓存目录里（`<缓存根>/pids/<id>`），本机据此识别终端里手动启动的 CLI；退出时与上传目录一并删除。

@@ -603,7 +603,8 @@ impl SnapshotState {
                     | "codaRequestReceipt"
                     | "codaArchive"
                     | "codaTiming" => None,
-                    "codaUserMessage" | "codaAttachments" | "codaRelay" | "codaDirectTalk" => {
+                    "codaUserMessage" | "codaAttachments" | "codaRelay" | "codaDirectTalk"
+                    | "codaLinkMessage" => {
                         let data = obj.get_mut("data").and_then(Value::as_object_mut)?;
                         let oldMsgId = data.get("messageId").and_then(Value::as_str)?;
                         let newMsgId = self.idMap.get(oldMsgId)?.clone();

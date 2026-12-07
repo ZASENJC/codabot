@@ -39,3 +39,11 @@ pub fn respond(id: u64, outcome: Result<Reply, Fail>) {
 pub fn event(value: Value) {
     emit(&value, &[]);
 }
+
+/// 带载荷的事件（联调请求）：头行带 `payload` 字节数，载荷紧随其后。
+pub fn eventWithPayload(mut value: Value, payload: &[u8]) {
+    if !payload.is_empty() {
+        value["payload"] = json!(payload.len());
+    }
+    emit(&value, payload);
+}

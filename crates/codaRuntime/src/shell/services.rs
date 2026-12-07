@@ -19,7 +19,7 @@ use std::{
     process::ExitStatus,
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -164,6 +164,28 @@ pub struct Service {
 static registry: LazyLock<Mutex<HashMap<Owner, Vec<Arc<Service>>>>> =
     LazyLock::new(Default::default);
 static nextId: AtomicU64 = AtomicU64::new(1);
+/// 远程联调触发的本机命令（设计 harnessRemoteLinkDesign §8）：同样计入全机后台进程上限。
+static externalRuns: AtomicUsize = AtomicUsize::new(0);
+
+/// 远程联调命令的占位：结束（含出错、取消）时释放。
+pub struct ExternalRun(());
+
+impl Drop for ExternalRun {
+    fn drop(&mut self) {
+        externalRuns.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 为一条远程联调命令占一个全机后台进程名额；已满时返回说明。
+pub fn reserveExternal() -> Result<ExternalRun, String> {
+    let map = registry.lock();
+    let services: usize = map.values().map(|list| list.iter().filter(|s| s.running()).count()).sum();
+    if services + externalRuns.load(Ordering::SeqCst) >= maxTotalServices {
+        return Err(format!("这台电脑上已有 {maxTotalServices} 个后台进程在运行（含联调命令），请主人先停掉不再需要的"));
+    }
+    externalRuns.fetch_add(1, Ordering::SeqCst);
+    Ok(ExternalRun(()))
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -473,7 +495,7 @@ pub fn start(
                 "本会话已有 {maxSessionServices} 个后台服务在运行；先用 bashOutput 查看，再用 bashStop 停掉不再需要的。"
             )));
         }
-        if map.values().map(running).sum::<usize>() >= maxTotalServices {
+        if map.values().map(running).sum::<usize>() + externalRuns.load(Ordering::SeqCst) >= maxTotalServices {
             return Err(io::Error::other(format!(
                 "这台电脑上已有 {maxTotalServices} 个后台服务在运行，请先停掉不再需要的。"
             )));

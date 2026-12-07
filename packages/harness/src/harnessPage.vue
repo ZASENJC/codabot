@@ -707,6 +707,7 @@ import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
+import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
@@ -1693,6 +1694,19 @@ syncStore.hooks.openWorkspace = async directory => {
 };
 syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
 
+// 远程联调（设计 harnessRemoteLinkDesign §9.2）：远端来信由本页代办投递到联调会话；开启弹窗读当前会话作默认联调会话。
+const linkStore = useLinkStore();
+linkStore.hooks.sendLink = link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false);
+linkStore.hooks.currentSession = () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
+  ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
+  : null);
+linkStore.hooks.openSession = async (directory, file) => {
+  if (!(await syncStore.hooks.openWorkspace?.(directory))) return false;
+  if (activeKernel.value !== "codacli") return false;
+  await agentView.value?.selectConversation?.(file);
+  return true;
+};
+
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
   focusMirrorTerminal(directory);
@@ -1768,6 +1782,7 @@ function onAgentStateChange(state: HarnessAgentState) {
 }
 
 function onAgentTurnSettled() {
+  linkStore.pump();
   rightInspectorRef.value?.refreshAfterTurn();
   if (currentDirectory.value) void loadProjectSessions(currentDirectory.value);
 }
@@ -2375,6 +2390,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   syncStore.hooks.openWorkspace = undefined;
   syncStore.hooks.send = undefined;
+  linkStore.hooks.sendLink = undefined;
+  linkStore.hooks.currentSession = undefined;
+  linkStore.hooks.openSession = undefined;
   remoteSession.stop();
   acpStore.stop();
   if (resizeRafId !== null) {

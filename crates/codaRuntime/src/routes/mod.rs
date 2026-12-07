@@ -427,6 +427,7 @@ impl Control {
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
                 );
                 hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
+                hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost));
                 hub
             })
             .clone()

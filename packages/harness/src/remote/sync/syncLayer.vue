@@ -3,12 +3,16 @@
   <syncDetail />
   <syncSettings />
   <gitReview />
+  <linkDialog />
+  <linkPanel />
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { onSyncDialogRequest, type SyncDialogRequest } from "../syncEntry";
 import gitReview from "../git/gitReview.vue";
+import linkDialog from "../link/linkDialog.vue";
+import linkPanel from "../link/linkPanel.vue";
 import syncDetail from "./syncDetail.vue";
 import syncDialog from "./syncDialog.vue";
 import syncSettings from "./syncSettings.vue";
