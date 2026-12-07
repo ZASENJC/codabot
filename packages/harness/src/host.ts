@@ -169,6 +169,8 @@ export type HarnessServicesBridge = {
   output(directory: string, sessionFile: string, id: string, signal?: AbortSignal): Promise<HarnessSessionServiceOutput>;
   /** 停止并移出列表；已退出的服务同样移除。 */
   stop(directory: string, sessionFile: string, id: string): Promise<void>;
+  /** 工程内挂着运行中服务的会话文件名（左栏标记用）；旧宿主不提供。 */
+  sessions?(directory: string, signal?: AbortSignal): Promise<string[]>;
 };
 
 /** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */

@@ -705,12 +705,13 @@ Harness 对话（codacli 内核）在本机工程目录里运行命令，并能�
   - 每个服务保留最后 512 KiB，去掉终端控制序列，回车按覆盖当前行处理。
   - 地址只认回环地址（`localhost`、`127.0.0.0/8`、`[::1]`），`0.0.0.0` 与 `[::]` 换成 `localhost`，带账号密码的不认，每个服务最多 5 个。
 - **路由**：
-  - `GET /api/agent/services`、`GET /api/agent/services/output`、`POST /api/agent/services/stop` 走工作台历史管理面，按目录、会话文件与租约核验。
+  - `GET /api/agent/services`、`GET /api/agent/services/output`、`POST /api/agent/services/stop` 走工作台历史管理面，按目录、会话文件与租约核验；`GET /api/agent/services/sessions` 只带目录，返回该工程内挂着运行中服务的会话文件名。
   - 另要求 `RequestSource::Local` 且为本机主人页面。
   - `/api/agent/services` 列入 `relayLocalOnly` 与 `pairedLocalOnly`。
 - **界面**：
   - 会话顶栏的服务胶囊（`packages/harness/src/sessionServices.vue`）有运行中的服务时常驻显示，点开列出命令、目录、运行时长或退出码与本机地址，可打开地址（经 `remote.openExternal`）、查看输出、停止或移除。
   - 回合进行中或有服务运行时每 3 秒刷新，否则 15 秒；对话中后台启动的 `bash` 卡片标「后台运行」。
+  - 左栏会话行挂着运行中服务时，时间位置换成光标闪烁的终端标志（优先于回合进行中的转圈）；左栏按工程经 `services/sessions` 轮询，回合进行中 3 秒一次，否则 10 秒，回合开始或结束时立即重取。
   - 宿主经可选的 `services` 桥接入，不提供时不显示。
 
 ---

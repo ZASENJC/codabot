@@ -197,6 +197,10 @@ const services: HarnessServicesBridge = {
   async stop(directory, sessionFile, id) {
     await servicesRequest("POST", "/stop", { directory, sessionFile, id });
   },
+  async sessions(directory, signal) {
+    const data = await servicesRequest<{ sessions: string[] }>("GET", "/sessions", { directory }, signal);
+    return data?.sessions ?? [];
+  },
 };
 
 function createHarnessHost(): HarnessHost {

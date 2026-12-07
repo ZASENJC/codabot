@@ -14,6 +14,7 @@
     {"method":"PATCH","path":"/api/agent/rename","source":"crates/codaRuntime/src/management/mod.rs","scope":"app","status":[200,400,403,404,409,503],"errorCodes":["EBUSY","ELOOP","ESTALE","HISTORY_READONLY"],"dynamicStatus":[]},
     {"method":"GET","path":"/api/agent/services","source":"crates/codaRuntime/src/management/mod.rs","scope":"app","status":[200,400,403,404,409],"errorCodes":["EBUSY","ELOOP","ESTALE"],"dynamicStatus":[]},
     {"method":"GET","path":"/api/agent/services/output","source":"crates/codaRuntime/src/management/mod.rs","scope":"app","status":[200,400,403,404,409],"errorCodes":["EBUSY","ELOOP","ESTALE"],"dynamicStatus":[]},
+    {"method":"GET","path":"/api/agent/services/sessions","source":"crates/codaRuntime/src/management/mod.rs","scope":"app","status":[200,400,403,404,409],"errorCodes":["EBUSY","ELOOP","ESTALE"],"dynamicStatus":[]},
     {"method":"POST","path":"/api/agent/services/stop","source":"crates/codaRuntime/src/management/mod.rs","scope":"app","status":[200,400,403,404,409,503],"errorCodes":["EBUSY","ELOOP","ESTALE"],"dynamicStatus":[]},
     {"method":"GET","path":"/api/agent/skills","source":"crates/codaRuntime/src/routes/agent/skills.rs","scope":"app","status":[200,400,403,404],"errorCodes":["EBUSY"],"dynamicStatus":[]},
     {"method":"GET","path":"/api/agents/a2a/get","source":"crates/codaRuntime/src/routes/teams/a2a.rs","scope":"app","status":[200,403],"errorCodes":[],"dynamicStatus":[]},

@@ -684,6 +684,16 @@ pub fn list(owner: &Owner) -> Value {
     Value::Array(list.iter().map(|s| s.summary()).collect())
 }
 
+/// Harness 左栏用：本工作区内挂着运行中服务的会话文件名。
+pub fn runningSessions(workspace: &Path) -> Vec<String> {
+    registry
+        .lock()
+        .iter()
+        .filter(|(owner, list)| owner.workspace == workspace && list.iter().any(|s| s.running()))
+        .map(|(owner, _)| owner.file.clone())
+        .collect()
+}
+
 /// 页面查看输出：最后至多 64 KiB 的纯文本，不移动 bashOutput 的读取位置。
 pub fn view(owner: &Owner, id: &str) -> Option<Value> {
     let service = find(owner, id)?;

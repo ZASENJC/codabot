@@ -115,7 +115,7 @@
                 :activeSessionName="displaySessionName"
                 :parentFile="agentState.parentFile"
                 :subAgents="agentState.subAgents"
-                :runningFiles="agentState.runningFiles"
+                :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 @exitPage="exitPage"
