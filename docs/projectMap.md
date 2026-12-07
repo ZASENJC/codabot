@@ -419,7 +419,7 @@ flowchart LR
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
 | `dev:liteServer`、`dev:webWorkbench` 等 | 线上轻量服务端与 Web 模式开发入口 |
 
-`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包；内核提交未变时复用线上已签名归档）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
+`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机；模块包与远端助手与平台构建并行提前打好）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包；内核提交未变时复用线上已签名归档）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
 
 CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR 来自本仓库 `dev`，仓库零机密）；多平台构建、签名公证、启动检查与发布统一由维护者自部署链路执行。
 

@@ -14,7 +14,8 @@ import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import desktopConfig, { productEnv } from "./desktopConfig";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, targetsForProduct, versionPattern, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
+  versionPattern, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -133,7 +134,7 @@ const startedAt = Date.now();
 const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
 const commit = git("rev-parse", "HEAD");
 // 要发布时先查完发布配置、gh 登录与提交是否已推送，不让构建几十分钟后才发现。
-if (!values.skipPublish) publishConfig(commit);
+const publishSettings = values.skipPublish ? undefined : publishConfig(commit);
 
 // 同一提交：工作树干净、标签指向 HEAD，远端都检出这个提交。
 if (git("status", "--porcelain")) throw new Error("工作树有未提交改动；自构建发布只构建已提交的代码。");
@@ -447,13 +448,47 @@ const runTarget = async (name: TargetName) => {
     rmSync(productReleaseDir(name, version, product), { recursive: true, force: true });
   }
 };
+// 模块包（工作台、Harness、Science）与远端助手不依赖任何平台产物：发布时要用的话就与平台构建并行提前打好，
+// publishRelease.ts 核对签名与哈希后直接复用，省掉构建完各平台后再串行构建的时间；这里失败只记警告，由它照旧现场构建。
+// 远端助手的 cargo 用独立的 agent 配置与 musl 目标目录，不与桌面构建争同一把目录锁。
+async function prebuildPublishModules() {
+  if (!publishSettings || isStandalone) return;
+  const since = Date.now();
+  const staging = publishStagingDir(version, product);
+  const env = {
+    ...buildEnvironment(), appVersion: version,
+    CODA_UPDATE_SIGNING_KEY: publishSettings.signingKey, CODA_DESKTOP_UPDATE_PUBLIC_KEYS: origins.CODA_DESKTOP_UPDATE_PUBLIC_KEYS,
+  };
+  const modules = [
+    { kind: "workbench", script: "packWorkbench.ts" },
+    { kind: "harness", script: "packHarness.ts" },
+    { kind: "science", script: "packScience.ts" },
+    { kind: "harnessAgent", script: "packHarnessAgent.ts" },
+  ];
+  const built: string[] = [];
+  for (const { kind, script } of modules) {
+    try {
+      if (await remoteFileExists(`${kind}-${version}.sig.json`)) continue;
+      // 输出先收起来，免得与各平台构建日志交错；失败时只打印末尾几行。
+      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${join(staging, kind)}`.cwd(projectDir).env(env).nothrow().quiet();
+      if (result.exitCode !== 0) {
+        const tail = `${result.stdout.toString()}\n${result.stderr.toString()}`.trim().split("\n").slice(-20).join("\n");
+        throw new Error(`退出码 ${result.exitCode}\n${tail}`);
+      }
+      built.push(kind);
+    } catch (error) {
+      console.warn(`提前构建 ${kind} 失败，发布时将现场重建：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (built.length) console.log(`已提前构建 ${built.join(", ")}，用时 ${minutes(since)}`);
+}
 // 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建，单个失败不阻断另一个。
 const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
 const jobs = [
   ...selected.filter(name => !local.includes(name)).map(name => () => runTarget(name)),
   ...(local.length ? [async () => { for (const name of local) await runTarget(name); }] : []),
 ];
-await Promise.all(jobs.map(job => job()));
+await Promise.all([...jobs.map(job => job()), prebuildPublishModules()]);
 const passedList = selected.filter(name => passed.has(name));
 const failedList = selected.filter(name => !passed.has(name));
 const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);

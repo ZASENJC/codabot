@@ -40,6 +40,10 @@ export function productReleaseDir(target: TargetName, version: string, product: 
     ? join(projectDir, "build/desktop/releases", target, version)
     : join(projectDir, "build/desktop/releases", product, target, version);
 }
+// 发布暂存目录：模块包、远端助手、CLI 签名与 SHA256SUMS 都放这里；selfBuild.ts 提前构建与 publishRelease.ts 共用。
+export function publishStagingDir(version: string, product: DesktopAppProduct = resolveDesktopProduct()) {
+  return join(projectDir, "build/desktop/publish", product === "bot" ? version : `${product}-${version}`);
+}
 
 // 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
 export const bunLayout = 1 as const;
