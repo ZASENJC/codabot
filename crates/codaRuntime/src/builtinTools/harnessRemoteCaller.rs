@@ -77,7 +77,7 @@ impl RemoteCaller {
                 .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
         });
         Ok(Self {
-            hub: router.control.control().harnessHub(),
+            hub: router.control().control().harnessHub(),
             leaseKey: ctx.runId.to_owned(),
             ended: ctx.runEnd.clone(),
             cancel: ctx.cancel.clone(),

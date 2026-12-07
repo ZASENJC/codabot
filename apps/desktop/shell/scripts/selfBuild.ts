@@ -181,10 +181,10 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  if (!isStandalone) {
-    await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env);
-  }
-  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env);
+  await Promise.all([
+    ...(isStandalone ? [] : [$`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env)]),
+    $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env),
+  ]);
 }
 
 async function buildAndroid() {

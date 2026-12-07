@@ -253,7 +253,7 @@ async fn dispatchNative(
     let req = builder
         .body(Body::from(body))
         .context("构造原生应用操作请求失败")?;
-    let resp = router.control.handleVerified(req, source, true).await;
+    let resp = router.control().handleVerified(req, source, true).await;
     let status = resp.status();
     let contentType = resp
         .headers()

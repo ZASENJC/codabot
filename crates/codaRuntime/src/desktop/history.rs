@@ -14,7 +14,7 @@ impl ManagementHost for DesktopHost {
         self.runs
             .lock()
             .values()
-            .filter_map(Weak::upgrade)
+            .filter_map(DesktopHost::upgradeRun)
             .filter_map(|e| e.page(context, kind))
             .collect()
     }
