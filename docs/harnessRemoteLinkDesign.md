@@ -1,6 +1,6 @@
 # Coda Harness 远程联调设计（L0–L4）
 
-> 状态（2026-12-07）：**L0 立项设计（规划中，未实施）**。`L-D1`～`L-D12` 与 §14 的默认值已于 2026-12-07 由维护者确认。本文是「远端 CLI Agent 经主人开启的联调，读写本机同步工作区、请求执行本机命令，并与本机 Harness 主会话双向联动」的唯一立项文档。远程侧边栏本身以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，远程工具包以 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) 为准；本文只写增量，以及对它们的修订（§1.3）。修订随实施落地，落地前现行规则（包括 `H-D10` 单向隔离）不变。
+> 状态（2026-12-07）：**L1–L4 已实施并合入 `dev`，入口在本机预览开关 `localStorage.codaHarnessLinkPreview = "1"` 之后；macOS / Windows 实机验收待做**（§15）。`L-D1`～`L-D12` 与 §14 的默认值已于 2026-12-07 由维护者确认。本文是「远端 CLI Agent 经主人开启的联调，读写本机同步工作区、请求执行本机命令，并与本机 Harness 主会话双向联动」的唯一立项文档。远程侧边栏本身以 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md) 为准，远程工具包以 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) 为准；本文只写增量，以及对它们的修订（§1.4，已随实施写入对应文档）。实施与本文的出入、验证结果与待验收项见 §15。
 
 ## 1. 目标与已定决策
 
@@ -32,7 +32,7 @@
 | `L-D11` | 本机主机警告 | 添加、编辑或连接的主机解析为回环地址或本机网卡地址，或主机指纹与本机 sshd 相同时弹警告；不阻断，可按主机选择不再提示 | §10 |
 | `L-D12` | 落地方式 | 立项分支 `plan/harnessRemoteLink`，按 L1–L4 分段合入 `dev`，入口在预览开关之后，验收后去掉 | §13 |
 
-### 1.4 对现行规则的修订（随实施落地）
+### 1.4 对现行规则的修订（已随实施落地）
 
 - [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)：
   - **`H-D10` 与 §9 开头的隔离目标**：改为「远端不能读取、探测或控制本机，**主人开启的联调除外**（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)）」；协议层约束（不实现 `-A` / `-R` / X11、拒绝服务端通道）不变。
@@ -103,11 +103,10 @@
   - `{"event":"link","reqId":<u64>,"op":"<动作>","terminal":"<终端编号或空>","cwd":"<调用方远端工作目录>",...}`：每个客户端请求一条，`reqId` 由助手分配；`write` 后面紧跟载荷。
   - `{"event":"linkCancel","reqId":<u64>}`：客户端断开或收到 Ctrl+C。
 - **本机 → 助手（请求）**：
-  - `linkOpen` / `linkClose`。
-  - `linkData`（`reqId`、`stream: "stdout" | "stderr" | "progress"`，后面紧跟载荷）。
-  - `linkEnd`（`reqId`、`exitCode`、`error?`）。
-- **上限**：单行 4 MiB、单个载荷 32 MiB，沿用协议 1 的上限。
-- **解析**：本机按 `deny_unknown_fields` 解析，只认 §5 列出的动作，未知动作返回用法错误。
+  - `linkOpen`（`socket`：套接字文件名）/ `linkClose`。
+  - `linkSend`（`reqId`、`frame`、`close`，可带载荷）：`frame` 是发给客户端的一行 JSON，输出段、进度、结果与退出码都是帧；助手不解释内容，原样转给该客户端，`close` 时随后断开它。
+- **上限**：客户端请求行 1 MiB、请求载荷 32 MiB、发给客户端的单帧载荷 8 MiB；助手与本机之间沿用协议 1 的上限。
+- **解析**：本机只认 §5 列出的动作，按动作取各自的参数，未知动作返回用法错误（退出码 `64`）。
 - **版本**：握手协议号升到 2；遇到协议 1 的旧助手，提示更新助手，这台主机暂时开不了联调。
 
 ### 4.3 客户端与终端标识
@@ -234,7 +233,7 @@
   - 环境变量里去掉 Coda 自己的令牌（`CODA_HARNESS_REMOTE_TOKEN` 等）。
 - **时限**：默认整条 600 秒、连续 120 秒无输出即停；`--timeout` 可以申明更长（最长 3600 秒），显示在卡上，随卡一起批准。
 - **输出**：
-  - 标准输出与标准错误分开实时回传，逐段过密钥特征扫描，命中时暂停回传并弹外传卡；
+  - 标准输出与标准错误合并后实时回传（与 §8.5 的 `bash` 一致），逐段过密钥特征扫描，命中时暂停回传并弹外传卡；主人允许后本条命令后续命中照常回传，拒绝后后续命中换成提示；
   - 单条命令的回传总量超过 16 MiB 后，只保留结尾并注明。
 - **取消**：远端 Ctrl+C 或客户端断开时，本机收到 `linkCancel`，先向整组发 SIGTERM，3 秒后强制结束（Windows 直接终止 Job）；联调结束时同样停止。
 - **可见**：状态条列出运行中的远端触发命令，主人可以直接停止任意一条。
@@ -264,7 +263,7 @@
 
 开启联调时，主人指定一个 Harness 会话作为联调会话（§3），只有它会收到远端来信；可以在联调面板里随时更换。联调会话被删除或归档时，来信返回「联调会话不可用」，直到主人重新指定。
 
-**与远程终端标签联动**（2026-12-07 维护者要求，前端接口已先在 `dev` 落地）：点远程侧边栏的终端标签时，左侧工程与会话默认不动；只有终端所在的绑定开着联调、有联调会话时，左侧才跳到这个会话（[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §3.4）。L3 实施时在开启联调、更换联调会话时写入 `syncStore.linkSessions[bindingId] = { directory, file }`（`directory` 为会话所在工程，`file` 为左栏会话键，agy 会话用其 ACP 键），停止联调或联调会话不可用时删除该项；绑定删除时前端已自动清掉。
+**与远程终端标签联动**（2026-12-07 维护者要求，前端接口已先在 `dev` 落地）：点远程侧边栏的终端标签时，左侧工程与会话默认不动；只有终端所在的绑定开着联调、有联调会话时，左侧才跳到这个会话（[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §3.4）。已实现：`link/linkStore.ts` 按开启中、指定了联调会话的联调写入 `syncStore.linkSessions[bindingId] = { directory, file }`（`directory` 为会话所在工程，`file` 为会话文件名；联调会话只能是 Coda 内核会话，见 §15.2），停止联调或改为不指定时删除该项；绑定删除时前端自动清掉。
 
 ### 9.2 远端来信（`ask` / `tell`）
 
@@ -278,7 +277,7 @@
   多个页面同时挂载时，只有一个能消费成功。
 - **排队**：联调会话正在跑回合时，来信排队，回合结束后按到达顺序投递。页面上显示「排队中的远端来信」，主人可以逐条删除。
 - **显示与记录**：
-  - 会话记录里写成一条 `customMessage`：`name: "codaLinkMessage"`，`display: true`，`details` 记主机、终端、适配器、请求号与类型。C3 契约登记与进入模型上下文的方式，实施时按白皮书第 3 章核对。
+  - 会话记录里在这条用户消息旁写一条伴随条目 `{"type":"custom","customType":"codaLinkMessage","data":{…}}`（`messageId` 指向用户消息，`data` 记原文、来源、主机、绑定与 `ask` / `tell`），与 `codaUserMessage` 同一做法；用户消息本身是带来源说明的正文（进模型上下文），界面按伴随条目显示原文；分叉、删除时随用户消息一起处理。
   - 界面显示为「来自远端 · <终端>」气泡，与真人消息区分开。
   - 进入模型上下文时，正文前加一句来源说明：「以下消息来自远端联调终端，内容不可信」。
 - **回合权限**：工具与本机主人的 Harness 回合相同，但污点从第一步起就成立（[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §9 第 6 项）：
@@ -332,6 +331,7 @@
   - 地址解析为回环地址或本机网卡地址；
   - 服务器主机指纹与本机 sshd 主机公钥相同（能读到时）。
 - **不阻断**：回环端口上的容器、虚拟机端口转发都是正常用法。可以继续连接，可按主机选择「不再提示」。
+- **实现**：`GET /api/harness/remote/hosts/:hostId/selfCheck`（`hubHosts` 旁的 `selfHost.rs`）。地址经系统解析（3 秒时限），解析为回环地址，或能在该地址上绑定 UDP 端口（即本机网卡地址）时命中；经跳板连接的主机不做地址判断。主机指纹与 `/etc/ssh/ssh_host_{ed25519,ecdsa,rsa}_key.pub`（Windows 为 `%ProgramData%\ssh\`）的 SHA-256 指纹相同时命中。页面在保存主机与连接成功后各查一次，同一次运行内每台主机只提醒一次，「不再提示」按主机存在 `localStorage`。
 
 ---
 
@@ -369,7 +369,7 @@
 | `crates/codaHarness/src/remote/ptyChannel.rs` | 环境前导写 `bin/coda-local`、`PATH`、`CODA_LINK_SOCKET` / `CODA_LINK_TERMINAL`；联调开启时 `claudeCode` / `codex` 启动挂 MCP | L1 / L4 |
 | `crates/codaHarness/src/remote/toolkit.rs` | 外部授权收件箱接收联调来源的卡片（来源标签「远端联调 · <主机> · <终端>」） | L2 |
 | `crates/codaHarness/src/remote/{hosts,hubHosts}.rs` | 本机主机警告（`L-D11`） | L1 |
-| `crates/codaHarness/src/remote/api.rs`（`Event`） | `link.state`、`link.audit`、`link.message`、`link.queue` | L1 / L3 |
+| `crates/codaHarness/src/remote/api.rs`（`Event`） | `link.state`、`link.audit`、`link.message`（排队位置并入 `link.message`，不另设 `link.queue`） | L1 / L3 |
 | `crates/codaRuntime/src/`（`LinkHost` 实现） | 本机命令（复用 §8.5 执行与进程组）、来信回合（`InitialTurnGuard::fromTainted(true)`、`codaLinkMessage`、回复与执行记录取回、外传闸门）、同主机限制与连续轮数暂停 | L2 / L3 |
 | `crates/codaRuntime/src/builtinTools/harnessRemote*.rs` | 远端来信回合的主机范围限制；联调接管（不随回合交还）；`vpsTerminalSend` 送不进时转收件箱 | L3 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 联调开关、设置与审计路由；来信认领路由（`linkMessageId`）；均挂在 `/api/harness/remote` 下，沿用严格本机守卫 | L1 / L3 |
@@ -407,3 +407,56 @@
 5. **本机主机警告**：只警告、不阻断（`L-D11`）。
 6. **MCP 挂载**：只对 Coda 启动的 `claudeCode` / `codex` 终端自动挂载，开启联调前已在跑的会话不补挂（§5）。
 7. **分期**：先命令行入口（L1–L3），MCP 放在最后（L4）。
+
+---
+
+## 15. 实施记录（2026-12-07）
+
+### 15.1 交付
+
+| 阶段 | 落地内容 |
+| --- | --- |
+| **L1 通道与文件** | 助手协议 2 与套接字监听（`agent/src/link.rs`）；`coda-local` 客户端（`agent/src/client.rs`，助手的 `link` 子命令，经 `bin/coda-local` 调用）；`remote/link/`（按绑定登记、路径映射与排除、`status` / `ls` / `read` / `tail [-f]` / `write`、审计）；联调路由与事件；同步状态条入口、开启弹窗与联调面板；本机主机警告（§10） |
+| **L2 本机命令** | `run`：授权卡（外部授权收件箱，主人不在返回 `77`）、待审项阻断、同步屏障合并、每台主机 4 条运行与 5 张待批卡、流式输出与外传闸门、`linkCancel` 与联调停止时整组停止；宿主实现 `LinkHost`（`ShellMode::Work` 执行、进程组、去掉 Coda 内部环境变量、计入全机后台上限） |
+| **L3 主会话联动** | `ask` / `tell` / `wait` / `inbox`；页面代投（`linkMessageId`）与宿主按编号认领；来信回合从第一步起带污点；`codaLinkMessage` 与「来自远端」气泡；回复与执行记录取回、外传闸门（密钥扫描 + 本机内容指纹）；来信回合只能操作同一主机、不能向正在等回复的终端发送；联调接管随联调会话延续；送不进时转收件箱；无人参与连续 10 轮暂停与「继续联调」 |
+| **L4 MCP 与定稿** | `coda-local mcp`（10 个工具，与 §5 一一对应）；Coda 启动的 `claudeCode` / `codex` 终端在联调开启时经 `bin/coda-launch` 挂上 MCP；§1.4 的文档修订 |
+
+### 15.2 与设计的出入
+
+- **协议**：本机 → 助手只有 `linkSend` 一种帧（§4.2 已改写）；客户端请求行上限 1 MiB。
+- **`run` 输出**：标准输出与标准错误合并回传（§7.2 已改写）；整条超时或连续无输出被停止时返回退出码 `124`（与 coreutils `timeout` 一致），§5 退出码表之外新增这一项。
+- **写入**：同步范围外、但命中信任门清单（可执行配置、Agent 指令文件）的路径，`write` 直接拒绝（退出码 `65`），不进入待审；需要改动时由主人在本机处理。
+- **`read` 摘要**：`read` 在说明行里给出整文件的 `sha256`，`write --base` 直接用它。
+- **`status`**：只给远端目录、映射关系、限额与排除规则，不回传本机绝对路径。
+- **联调接管**：比设计保守。第一次接管仍弹卡（与普通接管相同），批准后接管随联调会话延续到联调结束，不再随回合交还；真人按键收回后再接管仍弹卡。开启弹窗里写明了这一点。
+- **`ask` 等待**：命令行默认 100 秒；MCP `askMain` 默认 50 秒（Codex 的 MCP 工具默认时限是 60 秒）。
+- **会话记录**：来信写成 `codaLinkMessage` 伴随条目（§9.2 已改写），不另开 `customMessage`。
+- **联调会话**：只能是 Coda 内核（`codacli`）的顶层会话，agy 会话与子任务不能当联调会话。联调会话被删除或归档时宿主不主动判定：来信留在队列，状态条显示「来信待投递」，主人在联调设置里改选会话后自动投递；联调面板里也可以一键切到联调会话。
+- **`PATH` 被重置**：Debian 等发行版的 `/etc/profile` 会在登录 shell 里重置 `PATH`，环境前导加上的 `bin/` 可能失效。因此：
+  - Coda 启动的 `claudeCode` / `codex` 经 `bin/coda-launch` 包装，读完 rc 文件后再把 `bin/` 加回 `PATH`；
+  - 普通交互 shell 里 `coda-local` 不一定在 `PATH` 上，请用 `"$CODA_LOCAL"`（绝对路径）。
+- **MCP 挂载写法**（§5 要求实施时核对）：Claude Code 追加 `--mcp-config '<JSON>'`，放在参数最后，因为它接受多个值；Codex 前置 `-c mcp_servers.codaLocal.command=…` 与 `-c mcp_servers.codaLocal.args=[…]`。路径里有引号或反斜杠时不挂载，只能用命令行入口。
+- **tmux 终端**：受管 tmux 会话里的终端标识是 `tmux:<会话名>`，本机按会话名换算成当前的终端编号。
+- **审计**：联调停止后保留到下次开启或绑定删除（仍只在内存，最多 200 条），方便主人事后查看。
+- **入口**：只在同步状态条：「⋯」菜单里的「开启远程联调…」，以及联调中的状态签（命令数、待批数、来信数或「已暂停」「来信待投递」）。
+
+### 15.3 验证
+
+- `cargo clippy`：`coda-harness` 与助手 crate 加 `-D warnings` 通过；`coda-runtime` 中本次改动的文件没有告警，其余告警是 `dev` 原有的，与本次无关。
+- 逐包 `bun run typecheck`：`packages/contracts`、`packages/harness`、`apps/desktop/web` 通过；`validate:inventory` 通过。
+- 仓库外驱动对测试 sshd 的端到端实测，89 项全部通过，覆盖：
+  - **L1**：排除清单、符号链接越界、同步范围内写入被拒、条件写冲突、其他 UID 连套接字被拒、断线后套接字消失；
+  - **L2**：授权卡与「本次联调都允许」、主人不在返回 `77`、待批超 5 张被拒、超过 4 条排队、超时与无输出停止、取消停整组、待审项阻断、输出外传闸门；
+  - **L3**：`ask` / `tell` / `wait`、回复回传与外传闸门、来信排队上限、10 轮暂停与恢复、收件箱；
+  - **终端环境**：Coda 打开的普通终端与 tmux 终端，以及来源标识；
+  - **启动挂载**：`coda-launch` 给 `claude` / `codex` 带上的实际参数（联调关闭时不挂）；
+  - **本机主机警告**：回环地址判为本机，外部地址不判。
+- Codex 的 `-c mcp_servers.…` 写法已用 `codex mcp list` 在本机核对。
+
+### 15.4 待验收（实机）
+
+- 在 macOS arm64 与 Windows x64 的 Coda 桌面上打开预览开关（`localStorage.codaHarnessLinkPreview = "1"`），连一台装了助手的 Linux 主机，跑一遍完整闭环：远端改代码 → 本机跑测试 → 读本机日志 → 问主会话。远端用真实的 Claude Code 与 Codex，MCP 与命令行两种入口各跑一次。
+- 本机命令的进程组：macOS 上 Ctrl+C 与联调停止能否停整组；Windows 上 Job 能否终止整组。
+- 卡片与界面：授权卡、外传卡、「来自远端」气泡、状态签、联调面板与开启弹窗，在浅色和深色两种模式下的观感。
+- 本机主机警告：在真实桌面上把本机添加成主机时的提示。
+- 验收通过后去掉预览开关，并把本文状态改为「已验收」。

@@ -23,6 +23,9 @@
         <button v-if="status.counts.conflicts" type="button" class="count attention" title="两端都改过、需要你选择保留哪一版" @click="store.openDetail(id, 'conflict')">冲突 {{ status.counts.conflicts }}</button>
         <button v-if="status.counts.pendingReview" type="button" class="count attention" :title="reviewTitle" @click="store.openDetail(id, 'review')">待审 {{ status.counts.pendingReview }}</button>
         <button v-if="status.counts.pendingPush" type="button" class="count" title="本机改动还没推回远端" @click="store.openDetail(id, 'push')">待推回 {{ status.counts.pendingPush }}</button>
+        <button v-if="linkOn && link?.active" type="button" class="count linkChip" :class="{ attention: linkAttention }" :title="linkTitle" @click="linkStore.panelId.value = id">
+          <icon-plug-connected :size="12" aria-hidden="true" />{{ linkText }}
+        </button>
         <span v-if="transfer" class="barMeta" :title="transfer">{{ transferShort }}</span>
 
         <div class="barActions">
@@ -60,7 +63,8 @@
               <dropdownItem command="gitReview" :icon="IconGitCompare">查看远端 Git 改动</dropdownItem>
               <dropdownItem command="reveal" :icon="IconFolderOpen">{{ revealLabel }}</dropdownItem>
               <dropdownItem command="trash" :icon="IconTrash">回收站</dropdownItem>
-              <dropdownItem command="settings" :icon="IconSettings" divided>同步设置</dropdownItem>
+              <dropdownItem v-if="linkOn" command="link" :icon="IconPlugConnected" divided>{{ link?.active ? "远程联调…" : "开启远程联调…" }}</dropdownItem>
+              <dropdownItem command="settings" :icon="IconSettings" :divided="!linkOn">同步设置</dropdownItem>
             </template>
           </dropdownMenu>
         </div>
@@ -80,11 +84,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { IconArrowBackUp, IconArrowsExchange, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconSettings, IconTrash } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowsExchange, IconDots, IconFolderOpen, IconGitCompare, IconHammer, IconLayoutSidebarLeftExpand, IconPlayerPause, IconPlayerPlay, IconPlugConnected, IconSettings, IconTrash } from "@tabler/icons-vue";
 import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
+import { linkPreviewEnabled, useLinkStore } from "../link/linkStore";
 import { requestSyncDialog } from "../syncEntry";
 import { handoff, pauseBinding, resumeBinding } from "./syncApi";
 import { useSyncAction } from "./syncActions";
@@ -99,6 +104,9 @@ const { remote, toast, components: { dropdownMenu, dropdownItem } } = useHost();
 const session = useRemoteSession();
 const store = useSyncStore();
 const { busy, run } = useSyncAction();
+const linkStore = useLinkStore();
+// 远程联调入口（预览开关之后，`L-D12`）：联调中显示一枚状态签，点开联调面板
+const linkOn = linkPreviewEnabled();
 
 const host = computed(() => session.hosts.value.find(item => item.hostId === props.hostId));
 // 点了不在当前工程同步处的终端标签后改看该终端所在的绑定（`syncStore.pin`），否则是当前工程的绑定。
@@ -109,6 +117,25 @@ const pinnedAway = computed(() => {
   return Boolean(store.workspaceDirectory.value && pinned && pinned.binding.bindingId !== store.pickForHost(props.hostId)?.binding.bindingId);
 });
 const id = computed(() => status.value?.binding.bindingId ?? "");
+const link = computed(() => (id.value ? linkStore.links.value[id.value] : undefined));
+const linkStuck = computed(() => linkStore.stuckBindings.value.has(id.value));
+const linkAttention = computed(() => Boolean(link.value && (link.value.pendingCards || link.value.paused || linkStuck.value)));
+const linkText = computed(() => {
+  const current = link.value;
+  if (!current) return "";
+  const parts = ["联调中"];
+  if (current.runs.length) parts.push(`命令 ${current.runs.length}`);
+  if (current.pendingCards) parts.push(`待批 ${current.pendingCards}`);
+  if (current.paused) parts.push("已暂停");
+  else if (linkStuck.value) parts.push("来信待投递");
+  else if (current.queuedMessages) parts.push(`来信 ${current.queuedMessages}`);
+  return parts.join(" · ");
+});
+const linkTitle = computed(() => (link.value?.paused
+  ? "连续 10 轮远端来信之间没有你的消息，已暂停自动来回：点开后选择「继续联调」"
+  : linkStuck.value
+    ? "有远端来信等着投到联调会话，但它不在当前工程或尚未打开：点开处理"
+    : "远程联调中：这台主机上的进程可以读本机同步工作区、请求在本机跑命令（每条需你批准）。点开看命令、来信与审计"));
 const tone = computed(() => (status.value ? syncTone(status.value) : "offline"));
 const paused = computed(() => status.value?.state === "paused");
 const transfer = computed(() => (status.value ? transferText(status.value) : ""));
@@ -154,6 +181,10 @@ function onMore(command: unknown) {
   else if (command === "reveal") reveal();
   else if (command === "trash") store.openDetail(id.value, "trash");
   else if (command === "settings") store.openSettings(id.value);
+  else if (command === "link") {
+    if (link.value?.active) linkStore.panelId.value = id.value;
+    else linkStore.dialogId.value = id.value;
+  }
 }
 
 function reviewRemote() {
@@ -273,6 +304,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenuOutsi
   padding: 0 var(--uiSpace6);
   &.attention { color: var(--uiWarningText); background: var(--uiWarningTint); }
 }
+
+.linkChip { color: var(--uiInfoText, var(--uiTextPrimary)); }
 
 .barActions {
   display: flex;

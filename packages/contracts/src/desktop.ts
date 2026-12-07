@@ -116,7 +116,7 @@ export function parseScienceReleasePayload(text: string): scienceReleasePayload 
 
 // 可选远端助手（crates/codaHarness/agent）：Linux 静态 musl 二进制，随版本单独签名发布（kind: "harnessAgent"，与 cli、模块包隔离）。
 // 签名载荷覆盖版本、协议号与每个架构的大小和 SHA-256；协议号与助手包 main.rs 的 `protocol` 一致。
-export const harnessAgentProtocol = 1;
+export const harnessAgentProtocol = 2;
 export const harnessAgentArches = ["linuxX64", "linuxArm64"] as const;
 export type harnessAgentArch = typeof harnessAgentArches[number];
 export const harnessAgentSizeLimit = 16 * 1024 * 1024;

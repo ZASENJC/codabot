@@ -1,0 +1,340 @@
+//! `run`：远端请求执行本机命令（设计 §7，`L-D6`）。
+//!
+//! 每条命令弹主人卡（只在 Coda 桌面）；工作区有待审项时先让主人处理。批准后做同步屏障（同一绑定合并），
+//! 按每台主机 4 条的上限排队，经宿主 [`LinkHost::run`](super::LinkHost::run) 执行，输出逐段过外传闸门后流式回传。
+
+use super::paths::{self, display};
+use super::{Ctx, LinkFail, LinkRunOutcome, LinkRunRequest, exitData, exitTemp, nowMs};
+use crate::remote::linkApi::{LinkRunState, LinkRunView};
+use crate::remote::syncApi::{SyncHandoffRequest, SyncSide};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+/// 申明时限的上限（秒）。
+const timeoutMax: u64 = 3600;
+/// 单条命令回传总量上限；超出后只保留结尾。
+const outputMax: usize = 16 << 20;
+const tailKeep: usize = 256 << 10;
+/// 合并后单段回传的上限。
+const batchMax: usize = 64 << 10;
+/// 命令原文上限。
+const commandMax: usize = 64 << 10;
+/// 同步屏障时限。
+const barrierTimeout: Duration = Duration::from_secs(120);
+/// 等主人处理待审项的上限。
+const reviewWait: Duration = Duration::from_secs(1800);
+
+const optionAllow: &str = "允许";
+const optionAllowSession: &str = "本次联调都允许这条命令";
+const optionDeny: &str = "拒绝";
+const optionReview: &str = "去处理";
+
+/// 同一绑定的同步屏障合并：屏障开始时间晚于请求到达时间的结果可以直接复用。
+#[derive(Default)]
+pub(crate) struct BarrierSlot {
+    last: tokio::sync::Mutex<Option<(Instant, Result<(), LinkFail>)>>,
+}
+
+impl Clone for LinkFail {
+    fn clone(&self) -> Self {
+        Self { code: self.code, message: self.message.clone() }
+    }
+}
+
+/// 卡片上展示的命令：控制字符转义，双向控制与零宽字符醒目标出。
+fn describe(command: &str) -> (String, Vec<&'static str>) {
+    let mut shown = String::with_capacity(command.len());
+    let mut warnings = Vec::new();
+    let warn = |w: &'static str, list: &mut Vec<&'static str>| {
+        if !list.contains(&w) {
+            list.push(w);
+        }
+    };
+    for c in command.chars() {
+        match c {
+            '\n' => {
+                warn("多行命令（每一行都会执行）", &mut warnings);
+                shown.push_str("⏎\n");
+            }
+            '\t' => shown.push('\t'),
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}' => {
+                warn("含 Unicode 双向控制字符，显示顺序可能与实际执行不同", &mut warnings);
+                shown.push_str(&format!("⟦U+{:04X}⟧", c as u32));
+            }
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => {
+                warn("含零宽或不可见字符", &mut warnings);
+                shown.push_str(&format!("⟦U+{:04X}⟧", c as u32));
+            }
+            c if c.is_control() => {
+                warn("含控制字符", &mut warnings);
+                shown.push_str(&format!("⟦U+{:04X}⟧", c as u32));
+            }
+            c => shown.push(c),
+        }
+    }
+    (shown, warnings)
+}
+
+fn updateRun(ctx: &Ctx, state: Option<LinkRunState>) {
+    {
+        let mut runs = ctx.link.runs.lock();
+        match state {
+            Some(state) => {
+                if let Some(view) = runs.get_mut(&ctx.reqId) {
+                    view.state = state;
+                }
+            }
+            None => {
+                runs.remove(&ctx.reqId);
+            }
+        }
+    }
+    ctx.hub.link.emit(&ctx.hub, &ctx.link);
+}
+
+/// 运行登记：结束（含出错、取消）时从状态里移除。
+struct RunEntry<'a>(&'a Ctx);
+
+impl Drop for RunEntry<'_> {
+    fn drop(&mut self) {
+        updateRun(self.0, None);
+    }
+}
+
+/// 主人卡：返回是否放行。待审项存在时先让主人处理，处理完再出正常的卡。
+async fn approve(ctx: &Ctx, command: &str, cwdRel: &str, local: &std::path::Path, timeout: Option<u64>) -> Result<(), LinkFail> {
+    let key = (command.to_owned(), cwdRel.to_owned());
+    if ctx.link.allowed.lock().contains(&key) {
+        ctx.reply.note("这条命令已获「本次联调都允许」，直接执行").await;
+        return Ok(());
+    }
+    let rt = ctx.hub.sync.runtime(&ctx.binding.bindingId).ok_or_else(|| LinkFail::unavailable("同步绑定不可用"))?;
+    let (shown, warnings) = describe(command);
+    let limit = match timeout {
+        Some(s) => format!("{s} 秒（远端申明）"),
+        None => "默认 600 秒，连续 120 秒无输出即停".to_owned(),
+    };
+    let started = Instant::now();
+    loop {
+        let reviews: Vec<String> = rt.reviews.lock().iter().map(|r| r.relPath.clone()).collect();
+        if !reviews.is_empty() {
+            let mut list = reviews.iter().take(10).cloned().collect::<Vec<_>>().join("、");
+            if reviews.len() > 10 {
+                list.push_str(&format!(" 等 {} 项", reviews.len()));
+            }
+            let question = format!(
+                "{source} 请求在本机执行：\n\n{shown}\n\n工作区里还有远端改动的可执行配置或 Agent 指令文件待审：{list}。\n这些文件可能改变命令的实际行为，请先在同步面板处理待审项，处理完后会重新出卡。",
+                source = ctx.source
+            );
+            ctx.reply.note("等待主人先处理同步待审项").await;
+            let choice = ctx.askOwner("远端联调：先处理待审项", &question, &[optionReview, optionDeny], json!({"command": command, "pendingReviews": reviews})).await?;
+            if choice != optionReview {
+                return Err(LinkFail::denied("主人拒绝执行（工作区有待审项）"));
+            }
+            loop {
+                if rt.reviews.lock().is_empty() {
+                    break;
+                }
+                if started.elapsed() > reviewWait {
+                    return Err(LinkFail::temp("等待主人处理待审项超时"));
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+                }
+            }
+            continue;
+        }
+        let mut question = format!("{source} 请求在本机执行命令：\n\n{shown}\n\n执行目录：{dir}\n时限：{limit}", source = ctx.source, dir = local.display());
+        if !warnings.is_empty() {
+            question.push_str(&format!("\n\n⚠ 注意：{}", warnings.join("；")));
+        }
+        question.push_str("\n\n命令以你的身份在本机运行，可访问整台电脑；远端写的代码（测试、脚本）会在本机执行。");
+        ctx.reply.note(&format!("等待主人批准：{}", clipLine(command))).await;
+        let args = json!({"command": command, "cwd": local.display().to_string(), "timeoutSecs": timeout, "warnings": warnings});
+        let choice = ctx.askOwner("远端联调：执行本机命令", &question, &[optionAllow, optionAllowSession, optionDeny], args).await?;
+        if rt.reviews.lock().iter().next().is_some() {
+            // 出卡后又落地了待审项：重新出卡
+            continue;
+        }
+        return match choice.as_str() {
+            optionAllow => Ok(()),
+            optionAllowSession => {
+                ctx.link.allowed.lock().insert(key);
+                Ok(())
+            }
+            _ => Err(LinkFail::denied("主人拒绝执行这条命令")),
+        };
+    }
+}
+
+fn clipLine(command: &str) -> String {
+    let line: String = command.chars().filter(|c| !c.is_control()).take(80).collect();
+    if command.chars().count() > 80 { format!("{line}…") } else { line }
+}
+
+/// 同步屏障（与 `vpsSyncHandoff` `to: "local"` 同一实现）：保证本机跑的是远端刚写的代码。
+async fn barrier(ctx: &Ctx, arrived: Instant) -> Result<(), LinkFail> {
+    let mut last = ctx.link.barrier.last.lock().await;
+    if let Some((started, result)) = last.as_ref()
+        && *started >= arrived
+    {
+        return result.clone();
+    }
+    let started = Instant::now();
+    let request = SyncHandoffRequest { to: Some(SyncSide::Local), timeoutMs: Some(barrierTimeout.as_millis() as u64) };
+    let result = match ctx.hub.handoff(&ctx.binding.bindingId, request).await {
+        Ok(r) if !r.conflicts.is_empty() => {
+            let names: Vec<String> = r.conflicts.iter().take(5).map(|c| c.relPath.clone()).collect();
+            Err(LinkFail::new(exitData, format!("同步有未决冲突（{}），未执行；请主人先在同步面板处理", names.join("、"))))
+        }
+        Ok(r) if !r.verified => Err(LinkFail::new(exitData, "同步后两端核对不一致，未执行；请稍后重试")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(LinkFail::new(exitTemp, format!("同步屏障未完成：{}（未执行）", e.message))),
+    };
+    *last = Some((started, result.clone()));
+    result
+}
+
+/// 外传闸门的本条命令策略：主人允许过一次就放行后续命中，拒绝过就把后续命中换成提示。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecretPolicy {
+    Ask,
+    Allow,
+    Deny,
+}
+
+async fn gate(ctx: &Ctx, data: Vec<u8>, policy: &mut SecretPolicy) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&data);
+    let hits = match ctx.linkHost() {
+        Ok(host) => host.secretHits(&text),
+        Err(_) => Vec::new(),
+    };
+    if hits.is_empty() || *policy == SecretPolicy::Allow {
+        return data;
+    }
+    if *policy == SecretPolicy::Ask {
+        *policy = match ctx.guardOutgoing(&text, "命令输出").await {
+            Ok(()) => SecretPolicy::Allow,
+            Err(_) => SecretPolicy::Deny,
+        };
+        if *policy == SecretPolicy::Allow {
+            return data;
+        }
+    }
+    format!("[这一段输出含疑似密钥（{}），主人未允许发往远端]\n", hits.join("、")).into_bytes()
+}
+
+pub(super) async fn run(ctx: &Ctx, args: &Value) -> Result<i32, LinkFail> {
+    let arrived = Instant::now();
+    let command = args.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
+    if command.trim().is_empty() {
+        return Err(LinkFail::usage("缺少要执行的命令"));
+    }
+    if command.len() > commandMax {
+        return Err(LinkFail::usage("命令过长（上限 64 KiB）"));
+    }
+    let timeout = match args.get("timeout") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().filter(|s| (1..=timeoutMax).contains(s)).ok_or_else(|| LinkFail::usage("--timeout 需要 1–3600 的秒数"))?),
+    };
+    let cwdRel = paths::mapPath(&ctx.binding.remotePath, &ctx.cwd, "")?;
+    if let Some(reason) = ctx.exclusions().reason(&cwdRel) {
+        return Err(LinkFail::outside(format!("执行目录 {}：{reason}", display(&cwdRel))));
+    }
+    let local = paths::existing(&ctx.root, &cwdRel).map_err(|_| LinkFail::outside(format!("本机没有对应的执行目录 {}（远端新建的目录可能还没同步过来）", display(&cwdRel))))?;
+    if !local.is_dir() {
+        return Err(LinkFail::outside(format!("{} 不是目录", display(&cwdRel))));
+    }
+    let host = ctx.linkHost()?;
+    ctx.link.runs.lock().insert(
+        ctx.reqId,
+        LinkRunView { reqId: ctx.reqId.to_string(), command: command.clone(), cwd: cwdRel.clone(), terminal: ctx.source.clone(), state: LinkRunState::Approval, startedAt: nowMs() },
+    );
+    let _entry = RunEntry(ctx);
+    updateRun(ctx, Some(LinkRunState::Approval));
+    approve(ctx, &command, &cwdRel, &local, timeout).await?;
+    updateRun(ctx, Some(LinkRunState::Queued));
+    ctx.reply.note("已批准，正在同步屏障（拉齐远端刚写的代码）").await;
+    tokio::select! {
+        r = barrier(ctx, arrived) => r?,
+        () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+    }
+    let _permit = match ctx.hostLink.runs.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            ctx.reply.note("这台主机已有 4 条联调命令在运行，排队中").await;
+            tokio::select! {
+                p = ctx.hostLink.runs.clone().acquire_owned() => p.map_err(|_| LinkFail::unavailable("联调已停止"))?,
+                () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+            }
+        }
+    };
+    updateRun(ctx, Some(LinkRunState::Running));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (cancel, flag) = (ctx.cancel.clone(), cancelled.clone());
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            flag.store(true, Ordering::SeqCst);
+        })
+    };
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    let request = LinkRunRequest { command, cwd: local, timeoutSecs: timeout };
+    let flag = cancelled.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let mut output = |data: &[u8]| {
+            let _ = tx.blocking_send(data.to_vec());
+        };
+        host.run(request, &mut output, &|| flag.load(Ordering::SeqCst))
+    });
+    let mut sent = 0usize;
+    let mut tail: VecDeque<u8> = VecDeque::new();
+    let mut dropped = 0usize;
+    let mut policy = SecretPolicy::Ask;
+    let mut remoteGone = false;
+    while let Some(mut data) = rx.recv().await {
+        while data.len() < batchMax {
+            match rx.try_recv() {
+                Ok(more) => data.extend_from_slice(&more),
+                Err(_) => break,
+            }
+        }
+        if remoteGone {
+            continue;
+        }
+        if sent >= outputMax {
+            dropped += data.len();
+            tail.extend(data);
+            while tail.len() > tailKeep {
+                tail.pop_front();
+            }
+            continue;
+        }
+        let data = gate(ctx, data, &mut policy).await;
+        sent += data.len();
+        if !ctx.reply.out(&data).await {
+            remoteGone = true;
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+    let outcome = job.await.unwrap_or(LinkRunOutcome::Failed("执行任务异常".to_owned()));
+    watcher.abort();
+    if dropped > 0 && !remoteGone {
+        let kept: Vec<u8> = tail.into_iter().collect();
+        ctx.reply.note(&format!("输出超过 16 MiB，中间省略 {} 字节，下面是结尾", dropped.saturating_sub(kept.len()))).await;
+        let kept = gate(ctx, kept, &mut policy).await;
+        ctx.reply.out(&kept).await;
+    }
+    match outcome {
+        LinkRunOutcome::Exited(code) => Ok(code),
+        LinkRunOutcome::TimedOut(secs) => Err(LinkFail::new(124, format!("超过时限 {secs} 秒，已停止整组进程"))),
+        LinkRunOutcome::Idle => Err(LinkFail::new(124, "连续 120 秒没有输出，已停止整组进程（需要更久请用 --timeout 申明）")),
+        LinkRunOutcome::Cancelled => Err(LinkFail::denied(if ctx.link.cancel.isCancelled() { "联调已停止，命令已停止" } else { "命令已停止" })),
+        LinkRunOutcome::Failed(message) => Err(LinkFail::unavailable(format!("无法在本机执行：{message}"))),
+    }
+}

@@ -308,6 +308,10 @@ fn redactedArgs(params: &Value) -> Map<String, Value> {
 }
 
 impl TurnApproval {
+    /// 本回合安全护栏的只读句柄（远程联调回复的外传闸门按它比对本机内容指纹，harnessRemoteLinkDesign §9.3）。
+    pub fn turnGuard(&self) -> TurnGuard {
+        TurnGuard { state: self.state.clone() }
+    }
     pub fn new(options: ApprovalOptions) -> Self {
         let profile = options.profile;
         let intent = profile.channel().is_some() && profile.ownerContext() && !profile.chatOnly();

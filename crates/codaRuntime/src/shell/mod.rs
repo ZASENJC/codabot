@@ -16,7 +16,7 @@ pub mod services;
 pub(crate) mod windows;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub use execute::runShell;
+pub use execute::{StreamEnd, runShell, runStream};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ShellMode {

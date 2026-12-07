@@ -114,6 +114,7 @@ impl RemoteHub {
 
     /// 回合结束（完成、出错或主人点停止）：交还该回合的全部控制权并清除借用许可，远端任务照常运行。
     pub fn releaseRun(&self, runId: &str) {
+        self.linkRunReleasing(runId);
         self.terminals.releaseRun(runId);
         self.borrows.allowed.lock().retain(|(run, _)| run != runId);
         self.borrows.exec.lock().retain(|(run, _)| run != runId);

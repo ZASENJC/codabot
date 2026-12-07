@@ -505,9 +505,19 @@ function send(text: string) {
   void view.sendPrompt(text);
   return true;
 }
+// 宿主扩展点（Harness 远程联调）：把远端来信投到已打开的那个会话（可以不在前台，回复照常在后台接收）；
+// 会话没打开、加载中或正忙时返回 false，由 Harness 页面稍后再投。
+function sendLink(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
+  const item = conversations.value.find(conversation => conversation.file === link.sessionFile);
+  const view = item && conversationRefs.get(item.key);
+  if (!view || loading.value || !initialized.value) return false;
+  const { sessionFile: _file, ...message } = link;
+  return view.sendLink(message);
+}
 defineExpose({
   isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()),
   send,
+  sendLink,
   newConversation,
   selectConversation,
   renameConversation,
