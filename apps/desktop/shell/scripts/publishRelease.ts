@@ -19,7 +19,7 @@ import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./release
 import { verifySignedPayload } from "./updateSigning";
 import {
   assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, releaseArchive,
-  remoteFileExists, sha256File, shouldBeLatest, targetNamesForProduct, targetsForProduct, type LayoutVersion, type TargetName,
+  remoteFileExists, sha256File, shouldBeLatest, fullReleaseTargets, targetsForProduct, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -37,13 +37,13 @@ const product = resolveDesktopProduct(values.product ?? process.env.CODA_APP_PRO
 const profile = desktopProductProfiles[product];
 const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
-const allowedTargets = targetNamesForProduct(product);
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1], product);
 const tag = isStandalone ? `${product}-v${version}` : `v${version}`;
 const releaseTitle = `${profile.name} v${version}`;
 const commit = values.commit ?? git("rev-parse", "HEAD");
-const complete = allowedTargets.every(name => selected.includes(name));
+// 桌面三端齐全即为全平台发布；Android 不计入（见 releaseShared.fullReleaseTargets）。
+const complete = fullReleaseTargets.every(name => selected.includes(name));
 
 // 預演一律停在新的本機目錄；不讀正式發布設定、不呼叫 gh/rclone，也不把測試簽名寫回原快照。
 const preview = values.dryRun === undefined ? undefined : resolve(values.dryRun);

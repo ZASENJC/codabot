@@ -69,8 +69,11 @@ export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"
 export type TargetName = typeof targetNames[number];
 export type TargetMeta = { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string };
 
+// 「全平台」指桌面三端：Windows、macOS、Linux 都发布即算完整发布，决定 latest、GitHub 备源与已公开发布的整版重发保护；
+// Android 另行构建与补发，不计入。
+export const fullReleaseTargets: readonly TargetName[] = ["windowsX64", "macArm64", "linuxX64"];
 export const targetNamesForProduct = (product: DesktopAppProduct): TargetName[] =>
-  product === "bot" ? [...targetNames] : ["windowsX64", "macArm64", "linuxX64"];
+  product === "bot" ? [...targetNames] : [...fullReleaseTargets];
 
 export const linuxPackageFormats = ["deb", "rpm", "flatpak"] as const;
 export const linuxInstallers = (version: string, architecture = "x64", product: DesktopAppProduct = "bot") =>
@@ -243,7 +246,7 @@ export function listReleases(repo: string): ReleaseInfo[] {
 
 export const currentRepo = () => gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
 
-const isComplete = (release: ReleaseInfo) => targetNames.every(name => release.assets.some(targets[name].isInstaller));
+const isComplete = (release: ReleaseInfo) => fullReleaseTargets.every(name => release.assets.some(targets[name].isInstaller));
 
 // 主仓库只有正式版能设为 latest；GitHub 备源靠 releases/latest/download 分发更新，预发布版也要设。
 // 两者都要求全平台齐全，且仓库里没有更高的已发布版本（重跑的旧版本晚发布时不能抢走 latest）。
