@@ -1,6 +1,6 @@
 // 构建、打包、签名 Coda Harness CLI（codacli 终端二进制）并生成待发布的 npm 包目录树。
 // 用法：
-//   bun apps/desktop/shell/scripts/packCli.ts build [--outDir <目录>] [--target <macArm64|windowsX64|linuxX64>] [--appVersion <版本>] [--targetDir <目录>] [--offline]
+//   bun apps/desktop/shell/scripts/packCli.ts build [--outDir <目录>] [--target <macArm64|windowsX64|linuxX64>] [--appVersion <版本>] [--targetDir <目录>] [--offline] [--noReuse]
 //   bun apps/desktop/shell/scripts/packCli.ts pack [--outDir <目录>] [--npmDir <目录>] [--appVersion <版本>] [--mergeSig <路径或URL>] [--publishNpm] <归档或目录...>
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
@@ -15,6 +15,7 @@ import {
   cliArchiveName, cliSignatureName, cliTargetNames, cliTargets, isCliTarget, parseCliReleasePayload, readKernelInfo, resolveCliNpmConfig, verifyCliSignature,
   type CliPlatformEntry, type CliTargetName, type cliReleasePayload, type KernelInfo,
 } from "./cliRelease";
+import officialKeys from "../updateKeys.json";
 import desktopConfig from "./desktopConfig";
 import { buildEnvironment, desktopTarget, parseVersion, projectDir, sha256File } from "./releaseShared";
 import { loadSigningKey, signPayload } from "./updateSigning";
@@ -214,6 +215,61 @@ function extractBinaryFromArchive(archivePath: string, target: CliTargetName): B
   }
 }
 
+const sha256Hex = (content: Buffer) => createHash("sha256").update(content).digest("hex");
+
+// 内核提交没变时 CLI 二进制与已发布的相同：先从主更新源取线上签名声明（cli-<版本>.sig.json），核对它由受信更新密钥签名、
+// 记录的内核提交与本次一致，再下载该平台归档，核对归档与内部二进制的大小和 SHA-256、平台代码签名，并实际运行 --version；
+// 全部通过才复用，省掉一次完整的内核 release 编译与平台签名。取不到或任何一项不符都返回 false，由调用方照旧原生构建。
+async function reusePublishedArchive(target: CliTargetName, kernel: KernelInfo, outDir: string): Promise<boolean> {
+  const baseUrl = (process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop").trim().replace(/\/+$/, "");
+  if (!baseUrl) return false;
+  const spec = cliTargets[target];
+  const archiveName = cliArchiveName(target, kernel.version);
+  const workDir = mkdtempSync(join(tmpdir(), "codaCliReuse-"));
+  const skip = (reason: string) => {
+    console.log(`不复用线上 CLI 归档（${reason}），改为原生构建。`);
+    return false;
+  };
+  try {
+    const trustedKeys = `${officialKeys},${process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? ""}`.split(",").map(key => key.trim()).filter(Boolean);
+    const signed = await loadRemoteOrLocalSig(`${baseUrl}/${cliSignatureName(kernel.version)}`, trustedKeys);
+    const entry = signed?.platforms[target];
+    if (!signed || !entry) return skip(`线上没有 ${kernel.version} 的 ${spec.label} 签名条目`);
+    if (signed.version !== kernel.version || signed.commit !== kernel.commit) {
+      return skip(`线上签名的内核提交 ${signed.commit.slice(0, 8)} 与本次 ${kernel.shortCommit} 不同`);
+    }
+    const response = await fetch(`${baseUrl}/${archiveName}?t=${Date.now()}`, { signal: AbortSignal.timeout(300_000), redirect: "error" });
+    if (!response.ok) return skip(`下载 ${archiveName} 返回 HTTP ${response.status}`);
+    const declaredLength = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declaredLength) && declaredLength > entry.archive.size) return skip("线上归档大小与签名不符");
+    const archive = Buffer.from(await response.arrayBuffer());
+    if (archive.byteLength !== entry.archive.size || sha256Hex(archive) !== entry.archive.sha256) return skip("线上归档与签名的 SHA-256 不符");
+    const downloaded = join(workDir, archiveName);
+    writeAtomicSync(downloaded, archive);
+    const binary = extractBinaryFromArchive(downloaded, target);
+    if (binary.byteLength !== entry.binary.size || sha256Hex(binary) !== entry.binary.sha256) return skip("归档内二进制与签名的 SHA-256 不符");
+    const stagedBinary = join(workDir, spec.binaryName);
+    writeAtomicSync(stagedBinary, binary, { mode: 0o755 });
+    if (process.platform !== "win32") chmodSync(stagedBinary, 0o755);
+    // 与原生构建同样的平台签名要求：发布环境要求签名时，复用的二进制也必须带有效代码签名。
+    if (target === "windowsX64" && windowsSigningConfigured()) {
+      assertWindowsSigned(stagedBinary);
+    } else if (target === "macArm64" && process.env.macCodesign === "1" && process.env.APPLE_SIGNING_IDENTITY && process.env.APPLE_SIGNING_IDENTITY !== "-") {
+      execFileSync("codesign", ["--verify", "--strict", stagedBinary], { stdio: "inherit" });
+    }
+    const versionOutput = execFileSync(stagedBinary, ["--version"], { encoding: "utf8", env: buildEnvironment() }).trim();
+    if (!versionOutput.includes(kernel.version)) return skip(`coda --version 输出异常：${versionOutput || "（空）"}`);
+    mkdirSync(outDir, { recursive: true });
+    writeAtomicSync(join(outDir, archiveName), archive, { mode: 0o644 });
+    console.log(`内核提交未变（${kernel.shortCommit}），复用线上 CLI 归档：${join(outDir, archiveName)}（${archive.byteLength} 字节，sha256=${entry.archive.sha256}；${versionOutput}）`);
+    return true;
+  } catch (error) {
+    return skip(error instanceof Error ? error.message : String(error));
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 async function runBuild(args: string[]) {
   const { values } = parseArgs({
     args,
@@ -223,6 +279,7 @@ async function runBuild(args: string[]) {
       appVersion: { type: "string" },
       targetDir: { type: "string" },
       offline: { type: "boolean" },
+      noReuse: { type: "boolean" },
     },
   });
   const hostTarget = desktopTarget();
@@ -237,6 +294,7 @@ async function runBuild(args: string[]) {
   const cargoTargetDir = values.targetDir
     ? resolve(values.targetDir)
     : process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(projectDir, "build/desktop/cliTarget");
+  if (!values.offline && !values.noReuse && await reusePublishedArchive(target, kernel, outDir)) return;
 
   let tempSourceDir: string | undefined;
   const stageDir = mkdtempSync(join(tmpdir(), "codaCliBuild-"));
