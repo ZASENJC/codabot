@@ -11,6 +11,7 @@ export const allowedAgentScopes = [
   "doc:read",
   "survey:summary",
   "doc:draft",
+  "survey:read",
 ] as const;
 
 export type AgentScope = (typeof allowedAgentScopes)[number];

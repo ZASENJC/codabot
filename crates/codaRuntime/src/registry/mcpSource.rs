@@ -57,6 +57,18 @@ use std::{
 };
 use uuid::Uuid;
 
+/// 协作空间工具是否在本机 `/mcp` 开放：以唯一工具目录（`coda_work::toolCatalog`）的出口为准，
+/// 只在 Coda 对话里用的工具（CF 预检 / 部署、页面跳转）不开放（设计 workWorkspaceToolkitDesign §5.3）。
+#[cfg(feature = "work")]
+fn workspaceToolOnMcp(name: &str) -> bool {
+    coda_work::workspaceToolSpec(name).is_some_and(|spec| spec.openIn(coda_work::WorkspaceToolCatalogMode::LocalMcp))
+}
+
+#[cfg(not(feature = "work"))]
+fn workspaceToolOnMcp(_name: &str) -> bool {
+    false
+}
+
 pub struct NativeMcpSource {
     data: PathBuf,
     bots: PathBuf,
@@ -255,14 +267,7 @@ impl NativeMcpSource {
                             config: configArc.clone(),
                         };
                         for spec in plugin.describeTools(&configArc) {
-                            if id == "workspace"
-                                && matches!(
-                                    spec.descriptor.name.as_str(),
-                                    "workspaceCfPreflight"
-                                        | "workspaceCfDeploy"
-                                        | "openInWorkspace"
-                                )
-                            {
+                            if id == "workspace" && !workspaceToolOnMcp(spec.descriptor.name.as_str()) {
                                 continue;
                             }
                             builtinPlugins.insert(spec.descriptor.name.to_string(), ready.clone());
@@ -770,12 +775,7 @@ impl NativeMcpSource {
                         return Err("对外 MCP 不开放远程 VPS 工具".to_owned());
                     }
                     let isCollabWorkspace = builtin.plugin.id() == "workspace";
-                    if isCollabWorkspace
-                        && matches!(
-                            name,
-                            "workspaceCfPreflight" | "workspaceCfDeploy" | "openInWorkspace"
-                        )
-                    {
+                    if isCollabWorkspace && !workspaceToolOnMcp(name) {
                         return Err("对外 MCP 不开放该协作空间工具".to_owned());
                     }
                     let resolved = self.resolveTarget(&target, !isCollabWorkspace)?;

@@ -423,6 +423,10 @@
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.remoteToolkit ? "开" : "关" }}</span>
                       </dropdownItem>
+                      <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
+                        <span class="harnessPlusItemLabel">协作空间工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
                     </template>
                   </dropdownMenu>
 
@@ -735,6 +739,7 @@ import {
   IconShieldOff,
   IconShieldQuestion,
   IconServer,
+  IconUsersGroup,
   IconSparkles,
   IconTerminal2,
 } from "@tabler/icons-vue";
@@ -1141,6 +1146,13 @@ function onPlusCommand(command: string | number) {
     return;
   }
   if (command === "remoteToolkit") void toggleRemoteToolkit();
+  if (command === "workspaceToolkit") void toggleWorkspaceToolkit();
+}
+
+// Coda for Work 协作空间工具包注入（workWorkspaceToolkitDesign §6）：同样只影响之后新建或载入的会话；
+// 删除、公开分享、开启调研等高风险操作在 Coda 桌面弹卡确认，Work 未下载时不注入。
+function toggleWorkspaceToolkit() {
+  return props.store.saveSettings({ workspaceToolkit: !status.value?.workspaceToolkit });
 }
 
 // 远程 VPS 工具包注入（A-D11）：只影响之后新建或载入的会话，已打开的会话保持原样；需授权的操作在 Coda 弹卡确认。

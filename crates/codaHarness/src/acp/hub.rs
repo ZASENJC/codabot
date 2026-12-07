@@ -1,7 +1,7 @@
 //! 应用级 `AcpHub`：管理官方 `agy acp` 托管连接、会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
-use super::inject::McpInjector;
+use super::inject::{InjectOptions, McpInjector};
 use super::agy::{AgyProbe, buildPublicArgs, clientName, probeAgy, resolveAgyBinary};
 use super::api::{
     AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
@@ -274,12 +274,16 @@ impl AcpHub {
 
     /// 为即将建立或载入的会话签发注入条目；设置关闭或宿主不可用时为空。
     fn injectFor(&self, cwd: &str) -> (Vec<Value>, Option<String>) {
-        if !self.settings.lock().remoteToolkit {
+        let options = {
+            let settings = self.settings.lock();
+            InjectOptions { remoteToolkit: settings.remoteToolkit, workspaceToolkit: settings.workspaceToolkit }
+        };
+        if !options.remoteToolkit && !options.workspaceToolkit {
             return (Vec::new(), None);
         }
         let injector = self.injector.lock().clone();
-        match injector.and_then(|i| i.issue(cwd)) {
-            Some(server) => (vec![server.entry], Some(server.grantId)),
+        match injector.and_then(|i| i.issue(cwd, options)) {
+            Some(server) => (server.entries, Some(server.grantId)),
             None => (Vec::new(), None),
         }
     }
@@ -366,6 +370,7 @@ impl AcpHub {
             errorCode,
             sandbox: settings.sandbox,
             remoteToolkit: settings.remoteToolkit,
+            workspaceToolkit: settings.workspaceToolkit,
             fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
@@ -444,6 +449,9 @@ impl AcpHub {
             }
             if let Some(remoteToolkit) = patch.remoteToolkit {
                 cur.remoteToolkit = remoteToolkit;
+            }
+            if let Some(workspaceToolkit) = patch.workspaceToolkit {
+                cur.workspaceToolkit = workspaceToolkit;
             }
             if let Some(fullAccess) = patch.fullAccess {
                 cur.fullAccess = fullAccess;

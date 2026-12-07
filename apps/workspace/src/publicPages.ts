@@ -144,6 +144,7 @@ const pageStyles = `
   }
   .field { margin-bottom: 18px; }
   .fieldLabel { display: block; font-weight: 600; margin-bottom: 6px; font-size: 15px; }
+  .fieldHint { margin: -2px 0 8px; font-size: 13px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
   .required { color: var(--danger); margin-left: 4px; }
   input[type="text"],
   input[type="number"],
@@ -417,18 +418,24 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
   const idAttr = `field_${escapeHtml(field.id)}`;
   const nameAttr = `ans_${escapeHtml(field.id)}`;
   const placeholderAttr = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : "";
+  // 字段说明：渲染在标签下方，并以 aria-describedby 关联到输入控件（选项组关联到分组容器）。
+  const description = typeof field.description === "string" ? field.description.trim() : "";
+  const descriptionId = `${idAttr}_desc`;
+  const describedByAttr = description ? ` aria-describedby="${descriptionId}"` : "";
+  const acceptAttr = field.acceptedMimes?.length ? ` accept="${escapeHtml(field.acceptedMimes.join(","))}"` : "";
+  const descriptionHtml = description ? `<p class="fieldHint" id="${descriptionId}">${escapeHtml(description)}</p>` : "";
 
   let control = "";
   switch (fieldType) {
     case "singleText":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${placeholderAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${describedByAttr}${placeholderAttr} />`;
       break;
     case "multiText":
-      control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${placeholderAttr}></textarea>`;
+      control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${describedByAttr}${placeholderAttr}></textarea>`;
       break;
     case "singleSelect": {
       const options = normalizeSurveyOptions(field.options);
-      control = `<div class="optionList">${options
+      control = `<div class="optionList" role="radiogroup"${describedByAttr}>${options
         .map(
           opt =>
             `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${escapeHtml(opt.value)}"${requiredAttr} /><span>${escapeHtml(opt.label)}</span></label>`,
@@ -438,7 +445,7 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
     }
     case "multiSelect": {
       const options = normalizeSurveyOptions(field.options);
-      control = `<div class="optionList">${options
+      control = `<div class="optionList" role="group"${describedByAttr}>${options
         .map(
           opt =>
             `<label class="optionItem"><input type="checkbox" name="${nameAttr}" value="${escapeHtml(opt.value)}" /><span>${escapeHtml(opt.label)}</span></label>`,
@@ -455,28 +462,32 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
           `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${v}"${requiredAttr} /><span>${v}</span></label>`,
         );
       }
-      control = `<div class="ratingRow">${buttons.join("")}</div>`;
+      control = `<div class="ratingRow" role="radiogroup"${describedByAttr}>${buttons.join("")}</div>`;
       break;
     }
     case "number": {
       const minAttr = typeof field.min === "number" ? ` min="${field.min}"` : "";
       const maxAttr = typeof field.max === "number" ? ` max="${field.max}"` : "";
-      control = `<input id="${idAttr}" name="${nameAttr}" type="number" step="any"${minAttr}${maxAttr}${requiredAttr}${placeholderAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="number" step="any"${minAttr}${maxAttr}${requiredAttr}${describedByAttr}${placeholderAttr} />`;
       break;
     }
     case "date":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="date"${requiredAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="date"${requiredAttr}${describedByAttr} />`;
       break;
-    case "contact":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr} placeholder="${escapeHtml(field.placeholder || "邮箱或手机号")}" />`;
+    case "contact": {
+      const contactType = field.contactKind === "email" ? "email" : field.contactKind === "phone" ? "tel" : "text";
+      const contactHint = field.contactKind === "email" ? "邮箱" : field.contactKind === "phone" ? "手机号" : "邮箱或手机号";
+      control = `<input id="${idAttr}" name="${nameAttr}" type="${contactType}"${requiredAttr}${describedByAttr} placeholder="${escapeHtml(field.placeholder || contactHint)}" />`;
       break;
+    }
     case "attachment":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr}${describedByAttr}${acceptAttr} />`;
       break;
   }
 
   return `<div class="field">
     <label class="fieldLabel" for="${idAttr}">${escapeHtml(field.label)}${requiredMark}</label>
+    ${descriptionHtml}
     ${control}
   </div>`;
 }

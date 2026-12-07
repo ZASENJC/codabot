@@ -1,22 +1,16 @@
 //! 开关、Bearer 与 Host/Origin 校验。设置仍由宿主写 `settings.json`，这里每次读取最新值。
-//! `/mcp` 另认远程工具包授权令牌（`coda_hrt_` 前缀，设计 harnessRemoteToolkitDesign §5.3）：不依赖全局 MCP 开关，
-//! 同样要求回环 `Host`；授权会话只看得到授权子集内的远程工具包工具，全局令牌会话看不到它们。
+//! `/mcp` 另认作用域授权令牌：远程工具包 `coda_hrt_`（设计 harnessRemoteToolkitDesign §5.3）与协作空间工具包 `coda_wst_`
+//! （workWorkspaceToolkitDesign §5）。授权令牌不依赖全局 MCP 开关，同样要求回环 `Host`；授权会话只看得到授权子集内的工具。
 use super::source::ToolSource;
 use crate::registry::control::PageControl;
 use axum::http::{HeaderMap, header};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
+use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 const defaultPort: u16 = 10588;
-/// 远程工具包授权令牌前缀。
-pub(crate) const grantTokenPrefix: &str = "coda_hrt_";
-
-/// 远程工具包授权的认证方（由 Harness 宿主装配）。
+/// 作用域授权的认证方（远程工具包、协作空间工具包各一个，由宿主按令牌前缀装配）。
 pub(crate) trait GrantAuthority: Send + Sync {
     /// 认出令牌时返回该授权的会话入口；不认识或已吊销返回 `None`。
     fn admit(&self, token: &str) -> Option<GrantAdmission>;
@@ -71,7 +65,8 @@ pub(crate) struct Access {
     /// 凭据代次：开关或凭证变化时取消旧代次，在途工具调用随之中止。
     epoch: Mutex<(bool, String, CancellationToken)>,
     pageControl: Option<Arc<PageControl>>,
-    grants: OnceLock<Arc<dyn GrantAuthority>>,
+    /// `(令牌前缀, 认证方)`；按前缀分派，前缀互不重叠。
+    grants: RwLock<Vec<(&'static str, Arc<dyn GrantAuthority>)>>,
 }
 
 impl Access {
@@ -80,7 +75,7 @@ impl Access {
             data,
             epoch: Mutex::default(),
             pageControl,
-            grants: OnceLock::new(),
+            grants: RwLock::new(Vec::new()),
         };
         access.current();
         access
@@ -123,20 +118,26 @@ impl Access {
         Some((settings, token))
     }
 
-    /// 装配远程工具包授权的认证方（只装配一次）。
-    pub(crate) fn setGrantAuthority(&self, authority: Arc<dyn GrantAuthority>) {
-        let _ = self.grants.set(authority);
+    /// 装配一种作用域授权的认证方（同一前缀只装配一次）。
+    pub(crate) fn addGrantAuthority(&self, prefix: &'static str, authority: Arc<dyn GrantAuthority>) {
+        let mut grants = self.grants.write();
+        if !grants.iter().any(|(p, _)| *p == prefix) {
+            grants.push((prefix, authority));
+        }
     }
 
-    /// `/mcp` 入口：先认远程工具包授权令牌，否则按全局令牌校验。
+    /// `/mcp` 入口：先认作用域授权令牌（按前缀），否则按全局令牌校验。
     pub(super) fn authorizeMcp(&self, headers: &HeaderMap, originVerified: bool) -> Option<Admit> {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "));
-        if let Some(token) = bearer.filter(|t| t.starts_with(grantTokenPrefix)) {
+        let authority = bearer.and_then(|token| {
+            self.grants.read().iter().find(|(prefix, _)| token.starts_with(prefix)).map(|(_, a)| a.clone())
+        });
+        if let (Some(token), Some(authority)) = (bearer, authority) {
             Self::sameOrigin(headers, originVerified)?;
-            let admission = self.grants.get()?.admit(token)?;
+            let admission = authority.admit(token)?;
             return Some(Admit {
                 epoch: admission.revoked.clone(),
                 identity: Identity::Grant(admission),

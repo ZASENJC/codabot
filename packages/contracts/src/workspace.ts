@@ -17,6 +17,7 @@ export const workspaceAgentScopes = [
   "doc:draft",
   "todo:write",
   "survey:summary",
+  "survey:read",
 ] as const;
 export type WorkspaceAgentScope = (typeof workspaceAgentScopes)[number];
 
@@ -310,4 +311,74 @@ export interface CfDeployResult {
   r2BucketName?: string | null;
   errorCode?: string;
   message?: string;
+}
+
+// ---- 协作空间工具包对外开放（设计 workWorkspaceToolkitDesign §4–§5）----
+
+/** 对外授权可勾选的工具子集（与 `crates/codaWork/src/toolCatalog.rs` 的 `WorkspaceToolSubset::grantable` 一致）。 */
+export const workspaceToolSubsets = ["read", "docs", "kb", "todo", "survey", "files"] as const;
+export type WorkspaceToolSubset = (typeof workspaceToolSubsets)[number];
+export type WorkspaceToolRisk = "read" | "write" | "guarded" | "ownerCard" | "localOwner";
+
+/** 外部来源发起、只在 Coda 桌面弹出的主人授权卡。 */
+export interface WorkspaceToolkitApproval {
+  approvalId: string;
+  source: string;
+  toolName: string;
+  title: string;
+  question: string;
+  options: string[];
+  toolArgs: unknown;
+  createdAt: number;
+}
+
+export type WorkspaceToolkitEvent =
+  | { type: "snapshot"; approvals: WorkspaceToolkitApproval[] }
+  | { type: "approval"; approval: WorkspaceToolkitApproval }
+  | { type: "approvalResolved"; approvalId: string };
+
+export interface WorkspaceToolkitGrant {
+  grantId: string;
+  kind: "acp" | "client";
+  name: string;
+  subsets: (WorkspaceToolSubset | "localOwner")[];
+  workspaces?: string[];
+  localRoot?: string;
+  createdAt: number;
+  lastUsedAt?: number;
+}
+
+export interface WorkspaceToolkitConnection {
+  url: string | null;
+  command: string | null;
+  args: string[];
+  tokenEnv: string;
+}
+
+export interface WorkspaceToolkitCatalog {
+  tools: { name: string; risk: WorkspaceToolRisk; subset: WorkspaceToolSubset | "localOwner"; routes: string[] }[];
+  humanOnly: { method: string; path: string; reason: string }[];
+}
+
+export interface WorkspaceToolkitGrantsResponse {
+  grants: WorkspaceToolkitGrant[];
+  catalog: WorkspaceToolkitCatalog;
+  connection: WorkspaceToolkitConnection;
+}
+
+export interface WorkspaceToolkitGrantCreate {
+  name: string;
+  subsets: WorkspaceToolSubset[];
+  /** 空间范围；省略或 `null` 为全部空间。 */
+  workspaces?: string[] | null;
+  /** 本机目录（附件上传与 CSV 导入读文件的范围）；勾选 `files` 时必填。 */
+  directory?: string | null;
+  acceptRisk: boolean;
+}
+
+export interface WorkspaceToolkitGrantIssued {
+  grant: WorkspaceToolkitGrant;
+  /** 令牌明文只出现这一次。 */
+  token: string;
+  connection: WorkspaceToolkitConnection;
 }

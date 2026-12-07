@@ -19,6 +19,12 @@ const taintSources: &[&str] = &[
     "vpsPortsList",
     "vpsGitReview",
     "vpsSyncDetail",
+    // 协作空间里公网或他人可写入的内容：调研样本（公网受访者）、附件、待审提案（workWorkspaceToolkitDesign §7）。
+    "workspaceSurveyResponses",
+    "workspaceSurveySummary",
+    "workspaceSurveyExportCsv",
+    "workspaceAttachmentRead",
+    "workspaceKbProposals",
 ];
 
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
