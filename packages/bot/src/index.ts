@@ -1137,7 +1137,7 @@ export type ReviewToolOptions = {
   protectedPluginPaths?: readonly string[];
   workspace?: string;
   home?: string;
-  // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
+  // 本回合已读过远端终端、网页或其他外部不可信内容（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
   tainted?: boolean;
 };
 
@@ -1695,16 +1695,17 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
   return undefined;
 }
 
-// 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
-// 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
+// 回合污点：本回合读过远端终端、网页或其他外部不可信内容后，其中可能夹带提示注入，诱导模型对本机做高风险操作（设计 harnessRemoteDesign §8.2、§9 第 6 项，browserUseDesign §3.1 B-D1）。
+// 白名单思路：只有「不产生本机副作用、也不向外发送」或「出网内容已由执行器外传闸门兜底」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
 // - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
+// - browser（upload 除外）：在 isTaintSafe 动态放行，网页输入与跳转地址由执行器外传闸门（B-D3）兜底；upload 保留排除，须逐次确认。
 // - askUser、loadTools、updateGoal：只与主人对话、只展开本会话的工具组，或只把当前活动目标推向终态（不读写工作区）。
-// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
+// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端或不可信内容固化进长期记忆，须确认。
 // - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
 //   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
 // - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
-// bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
+// bash、写文件、browser 的 upload、网络与外发（web_fetch、web_search、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
   "askUser", "loadTools", "updateGoal", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
   "listMusicWorks", "getMusicUpload", hostTools.listAppOperations, "bashOutput", "bashStop",
@@ -1719,7 +1720,7 @@ const taintSafeVpsTools = new Set<string>([
 ]);
 const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
-const taintedReason = "本回合读取过远端终端或命令输出，其中可能夹带恶意指令，这个本机操作需要主人确认";
+const taintedReason = "本回合读取过远端终端、网页或其他外部不可信内容，其中可能夹带恶意指令，这个本机操作需要主人确认";
 
 function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
   if (raw === undefined || raw === null || raw === "") return Boolean(options?.workspace);
@@ -1731,6 +1732,7 @@ function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
 
 function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
   if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === "browser") return args.action !== "upload";
   // 协作空间执行器授权卡：执行器弹主人卡并写明影响范围，污点下不重复拦截。
   if (workspaceExecutorCarded(name, args)) return true;
   if (name === vpsTools.syncHandoff) return args.to !== "local";

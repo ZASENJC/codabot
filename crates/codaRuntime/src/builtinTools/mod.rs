@@ -10,6 +10,7 @@ pub mod assetOperator;
 mod biliEyes;
 mod browser;
 mod canvas;
+mod exfilCard;
 pub mod ffmpeg;
 pub mod files;
 #[cfg(feature = "harness")]

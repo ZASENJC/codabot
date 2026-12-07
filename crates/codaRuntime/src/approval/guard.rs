@@ -1,12 +1,14 @@
-//! 回合级安全护栏的数据面（设计 harnessRemoteDesign §8.2、§9 第 6、10 项）：
-//! 回合污点来源名单、本机内容来源名单，以及用于外传闸门的本机内容指纹。
+//! 回合级安全护栏的数据面（设计 harnessRemoteDesign §8.2、§9 第 6、10 项，browserUseDesign §3.1 B-D1、B-D3）：
+//! 回合污点来源名单、本机内容来源名单，以及用于外传闸门的本机内容指纹（含网址外传专用高精度凭据子集）。
 //! 指纹只存哈希与来源标签，不存原文；比对命中也只返回来源标签，不返回命中的内容。
 use coda_contracts::{KernelContent, KernelToolResult};
+use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, hash_map::Entry};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::LazyLock;
 
-/// 读到即让本回合带污点的工具：它们返回远端终端或远端命令的输出，内容可能夹带提示注入。
+/// 读到即让本回合带污点的工具：它们返回远端终端、远端命令、公网协作空间或受控浏览器的不可信内容，可能夹带提示注入。
 /// 工作区镜像目录里「待审阅」文件的读取，在 H2a 实现后也并入这里。
 const taintSources: &[&str] = &[
     "vpsTerminalSnapshot",
@@ -25,6 +27,8 @@ const taintSources: &[&str] = &[
     "workspaceSurveyExportCsv",
     "workspaceAttachmentRead",
     "workspaceKbProposals",
+    // 受控浏览器每个动作的结果都带网页可控的标题与地址，读取后整回合带污点（browserUseDesign §3.1 B-D1）。
+    "browser",
 ];
 
 /// 结果来自本机文件或用户数据的工具：其输出记入本机内容指纹。
@@ -74,6 +78,8 @@ pub(super) fn isLocalSource(name: &str) -> bool {
 
 /// 每回合最多保留的指纹数，超出后保留最早的。
 const maxPrints: usize = 50_000;
+/// 每回合最多保留的高精度凭据指纹数，超出后保留最早的。
+const maxHighPrecisionPrints: usize = 10_000;
 /// 来源标签最多这么多个，超出后不再登记新来源。
 const maxLabels: usize = 256;
 /// 单次记录或比对最多处理的字节数，防止超大输出拖慢审批层。
@@ -83,19 +89,114 @@ const longLineChars: usize = 64;
 const chunkMinChars: usize = 32;
 const chunkMaxChars: usize = 128;
 const minTokenChars: usize = 20;
+const minKvValueChars: usize = 12;
+const minPemBase64Chars: usize = 16;
 const labelChars: usize = 60;
 const maxHitLabels: usize = 5;
 
-/// 本机内容指纹表：哈希到来源标签序号。
+const sensitiveLabelFragments: &[&str] = &[
+    ".env",
+    "credentials",
+    "secrets",
+    "secret.",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "auth.json",
+    "keychain",
+    ".ssh/",
+    ".ssh\\",
+    ".aws/",
+    ".aws\\",
+];
+
+const sensitiveLabelExtensions: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
+
+const placeholderSubstrings: &[&str] = &[
+    "placeholder",
+    "changeme",
+    "change_me",
+    "change-me",
+    "replace_me",
+    "replace-me",
+    "replace_with",
+    "replace-with",
+    "your_api_key",
+    "your-api-key",
+    "your_secret",
+    "your-secret",
+    "your_token",
+    "your-token",
+    "your_password",
+    "your-password",
+    "your_key",
+    "your-key",
+    "example_token",
+    "example-token",
+    "example_secret",
+    "example-secret",
+    "example_key",
+    "example-key",
+    "example_password",
+    "example-password",
+    "redacted",
+];
+
+static pemBeginRegex: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("static regex")
+});
+
+static pemEndRegex: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("static regex")
+});
+
+static knownSecretRegexes: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
+        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+        r"\bglpat-[A-Za-z0-9_\-]{20,}",
+        r"\bxox[abposr]-[A-Za-z0-9\-]{10,}",
+        r"\bAIza[0-9A-Za-z_\-]{20,}",
+        r"\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b",
+        r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}",
+        r"\bhf_[A-Za-z0-9]{20,}\b",
+        r"\bnpm_[A-Za-z0-9]{20,}\b",
+        r"\bpypi-[A-Za-z0-9_\-]{20,}",
+        r"\bcoda_(?:hrt|wst|ws_agent)_[A-Za-z0-9_\-]{16,}",
+        r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
+    ]
+    .into_iter()
+    .map(|src| Regex::new(src).expect("static regex"))
+    .collect()
+});
+
+static bearerBasicRegex: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:Bearer|Basic)\s+([A-Za-z0-9_\-+/=.]{20,})").expect("static regex")
+});
+
+static kvSecretRegex: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?im)(?:^|[^A-Za-z0-9_])([A-Za-z0-9_]*?(?:password|passwd|pwd|secret|api[_\-]?key|access[_\-]?token|auth[_\-]?token|client[_\-]?secret|private[_\-]?key|token))["']?\s*[:=]\s*(?:"([^"\r\n\s]{12,})"|'([^'\r\n\s]{12,})'|([^\s"'<>`,;)}\]&]{12,}))"#,
+    )
+    .expect("static regex")
+});
+
+/// 本机内容指纹表：哈希到来源标签序号（全量内容指纹与网址外传专用高精度凭据子集共用来源标签表）。
 #[derive(Clone, Default)]
 pub struct Fingerprints {
     prints: HashMap<u64, u16>,
+    highPrecision: HashMap<u64, u16>,
     labels: Vec<String>,
 }
 
 impl Fingerprints {
     pub fn isEmpty(&self) -> bool {
-        self.prints.is_empty()
+        self.prints.is_empty() && self.highPrecision.is_empty()
     }
 
     /// 登记一次本机内容来源的输出。`prints` 由 `printsOf` 在锁外算好。
@@ -111,6 +212,24 @@ impl Fingerprints {
                 break;
             }
             if let Entry::Vacant(slot) = self.prints.entry(print) {
+                slot.insert(index);
+            }
+        }
+    }
+
+    /// 登记一次本机内容来源中的高精度凭据指纹。`prints` 由 `highPrecisionPrintsOf` 在锁外算好。
+    pub(super) fn recordHighPrecision(&mut self, label: &str, prints: Vec<u64>) {
+        if prints.is_empty() {
+            return;
+        }
+        let Some(index) = self.labelIndex(label) else {
+            return;
+        };
+        for print in prints {
+            if self.highPrecision.len() >= maxHighPrecisionPrints {
+                break;
+            }
+            if let Entry::Vacant(slot) = self.highPrecision.entry(print) {
                 slot.insert(index);
             }
         }
@@ -141,6 +260,150 @@ impl Fingerprints {
                 found.push(*index);
                 if found.len() >= maxHitLabels {
                     break;
+                }
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|index| self.labels.get(usize::from(index)).cloned())
+            .collect()
+    }
+
+    fn checkHighPrecisionCandidate(&self, candidate: &str, found: &mut Vec<u16>) -> bool {
+        let mut tryHash = |text: &str| -> bool {
+            if text.is_empty() {
+                return false;
+            }
+            if let Some(&index) = self.highPrecision.get(&hashOf(text))
+                && !found.contains(&index)
+            {
+                found.push(index);
+                if found.len() >= maxHitLabels {
+                    return true;
+                }
+            }
+            false
+        };
+        if tryHash(candidate) {
+            return true;
+        }
+        let trimmed = candidate.trim_matches(['.', '/', '-', '\'', '"']);
+        trimmed != candidate && tryHash(trimmed)
+    }
+
+    fn scanHighPrecisionText(&self, text: &str, found: &mut Vec<u16>) -> bool {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && self.checkHighPrecisionCandidate(trimmed, found) {
+                return true;
+            }
+        }
+        for piece in text.split(isUrlSeparator) {
+            if self.checkHighPrecisionCandidate(piece, found) {
+                return true;
+            }
+        }
+        for piece in text.split(|c: char| !tokenChar(c)) {
+            if self.checkHighPrecisionCandidate(piece, found) {
+                return true;
+            }
+        }
+        for regex in knownSecretRegexes.iter() {
+            for matched in regex.find_iter(text) {
+                if self.checkHighPrecisionCandidate(matched.as_str(), found) {
+                    return true;
+                }
+            }
+        }
+        for cap in bearerBasicRegex.captures_iter(text) {
+            if let Some(token) = cap.get(1)
+                && self.checkHighPrecisionCandidate(token.as_str(), found)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn scanHighPrecisionUrlPath(&self, raw: &str, found: &mut Vec<u16>) -> bool {
+        let Ok(parsed) = url::Url::parse(raw) else {
+            return false;
+        };
+        let path = parsed.path().trim_start_matches('/');
+        if path.is_empty() {
+            return false;
+        }
+        let check = |value: &str, found: &mut Vec<u16>| -> bool {
+            if self.checkHighPrecisionCandidate(value, found) {
+                return true;
+            }
+            if value.contains('%') {
+                let rfcDecoded = percentDecodeUrl(value, false);
+                if self.checkHighPrecisionCandidate(&rfcDecoded, found) {
+                    return true;
+                }
+            }
+            if value.contains('%') || value.contains('+') {
+                let formDecoded = percentDecodeUrl(value, true);
+                if self.checkHighPrecisionCandidate(&formDecoded, found) {
+                    return true;
+                }
+            }
+            false
+        };
+        if check(path, found) {
+            return true;
+        }
+        for (idx, _) in path.match_indices('/').take(16) {
+            let suffix = &path[idx + 1..];
+            if !suffix.is_empty() && check(suffix, found) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 网址外传闸门：只查高精度凭据子集（避免 UUID / Git SHA 等常见网址片段误报），
+    /// 同时扫描原文、RFC 3986 解码（保留字面 `+`）、表单解码（`+`→空格）、路径后缀与逐段解码结果；
+    /// 去重按首次命中顺序最多返回 5 个来源标签，绝不返回命中原文。
+    pub(super) fn highPrecisionUrlHits(&self, url: &str) -> Vec<String> {
+        if self.highPrecision.is_empty() {
+            return Vec::new();
+        }
+        let raw = clipped(url);
+        let formDecoded = percentDecodeUrl(raw, true);
+        let rfcDecoded = percentDecodeUrl(raw, false);
+        let mut found: Vec<u16> = Vec::new();
+        let done = self.scanHighPrecisionText(raw, &mut found)
+            || self.scanHighPrecisionText(&formDecoded, &mut found)
+            || (rfcDecoded != formDecoded && self.scanHighPrecisionText(&rfcDecoded, &mut found))
+            || self.scanHighPrecisionUrlPath(raw, &mut found);
+        if !done {
+            for segment in raw.split(isRawUrlDelimiter) {
+                if !segment.contains('%') && !segment.contains('+') {
+                    continue;
+                }
+                for plusAsSpace in [true, false] {
+                    if !plusAsSpace && !segment.contains('%') {
+                        continue;
+                    }
+                    let decodedSegment = percentDecodeUrl(segment, plusAsSpace);
+                    if self.checkHighPrecisionCandidate(&decodedSegment, &mut found) {
+                        return found
+                            .into_iter()
+                            .filter_map(|index| self.labels.get(usize::from(index)).cloned())
+                            .collect();
+                    }
+                    if decodedSegment.contains('\n') || decodedSegment.contains('\r') {
+                        for line in decodedSegment.lines() {
+                            if self.checkHighPrecisionCandidate(line.trim(), &mut found) {
+                                return found
+                                    .into_iter()
+                                    .filter_map(|index| self.labels.get(usize::from(index)).cloned())
+                                    .collect();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -259,6 +522,288 @@ fn linePrints(text: &str) -> Vec<u64> {
 /// 一次文本的指纹：记录与比对用同一套归一化与切片。
 pub(super) fn printsOf(text: &str) -> Vec<u64> {
     linePrints(text)
+}
+
+fn hasExtensionMarker(lower: &str, ext: &str) -> bool {
+    let mut rest = lower;
+    while let Some(pos) = rest.find(ext) {
+        let after = pos + ext.len();
+        let next = rest.as_bytes().get(after).copied();
+        if next.is_none_or(|b| !b.is_ascii_alphabetic()) {
+            return true;
+        }
+        rest = &rest[after..];
+    }
+    false
+}
+
+/// 来源标签是否指向已知的凭据或密钥敏感位置（如 `.env`、SSH 私钥、钥匙串或凭据文件）。
+pub(super) fn isSensitiveSourceLabel(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    sensitiveLabelFragments
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || sensitiveLabelExtensions
+            .iter()
+            .any(|ext| hasExtensionMarker(&lower, ext))
+}
+
+/// 标准 UUID（8-4-4-4-12 十六进制），绝不收入高精度凭据子集。
+fn isUuid(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, &b)| {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
+/// 纯十六进制串（如 32/40/64 位 MD5、Git SHA-1/SHA-256 或纯数字串），绝不收入高精度凭据子集。
+fn isPureHex(token: &str) -> bool {
+    let stripped = token
+        .strip_prefix("0x")
+        .or_else(|| token.strip_prefix("0X"))
+        .unwrap_or(token);
+    !stripped.is_empty() && stripped.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn isExcludedIdentifier(token: &str) -> bool {
+    isUuid(token) || isPureHex(token)
+}
+
+fn isPlaceholderValue(value: &str) -> bool {
+    if value.starts_with('$')
+        || (value.starts_with('<') && value.ends_with('>'))
+        || (value.starts_with("{{") && value.ends_with("}}"))
+        || (value.starts_with('[') && value.ends_with(']'))
+    {
+        return true;
+    }
+    let mut distinct: Vec<char> = Vec::new();
+    for c in value.chars() {
+        if !distinct.contains(&c) {
+            distinct.push(c);
+            if distinct.len() >= 4 {
+                break;
+            }
+        }
+    }
+    if distinct.len() < 4 {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    placeholderSubstrings.iter().any(|word| lower.contains(word))
+}
+
+fn isPwdDirectoryValue(key: &str, value: &str) -> bool {
+    let lowerKey = key.to_ascii_lowercase();
+    if lowerKey != "pwd" && lowerKey != "oldpwd" {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    value.starts_with('/')
+        || value.starts_with("~/")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
+fn pushHighPrecision(token: &str, out: &mut Vec<u64>) {
+    if token.is_empty() || isExcludedIdentifier(token) {
+        return;
+    }
+    out.push(hashOf(token));
+}
+
+/// 高精度凭据子集指纹（对齐 PR-CB-15 与 browserUseDesign §8 第 3 项）：
+/// 显式排除标准 UUID 与纯十六进制串，仅收录明确凭据前缀/格式、Bearer/Basic 高熵令牌、
+/// 键值对凭据赋值，以及敏感来源文件中的高熵词。
+pub(super) fn highPrecisionPrintsOf(text: &str, sensitiveSource: bool) -> Vec<u64> {
+    let clippedText = clipped(text);
+    let mut out = Vec::new();
+
+    // 1. PEM 私钥头及块内非空 base64 行。
+    let mut inPrivateKey = false;
+    for raw in clippedText.lines() {
+        let trimmed = raw.trim();
+        if let Some(matched) = pemBeginRegex.find(trimmed) {
+            pushHighPrecision(matched.as_str(), &mut out);
+            inPrivateKey = !pemEndRegex.is_match(trimmed);
+            continue;
+        }
+        if inPrivateKey {
+            if pemEndRegex.is_match(trimmed) {
+                inPrivateKey = false;
+                continue;
+            }
+            if trimmed.len() >= minPemBase64Chars
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                pushHighPrecision(trimmed, &mut out);
+                let unpadded = trimmed.trim_end_matches('=');
+                if unpadded != trimmed && unpadded.len() >= minPemBase64Chars {
+                    pushHighPrecision(unpadded, &mut out);
+                }
+            }
+        }
+    }
+
+    // 1. 其余明确凭据前缀/格式（含 AWS、GitHub、GitLab、Slack、Google、Stripe、模型 Key、HF、npm、PyPI、Coda、JWT）。
+    for regex in knownSecretRegexes.iter() {
+        for matched in regex.find_iter(clippedText) {
+            let value = matched.as_str();
+            pushHighPrecision(value, &mut out);
+            if !value.starts_with("-----BEGIN ") {
+                let trimmed = value.trim_matches(['.', '/', '-']);
+                if trimmed != value {
+                    pushHighPrecision(trimmed, &mut out);
+                }
+            }
+        }
+    }
+
+    // 2. Bearer / Basic 认证令牌值本身。
+    for cap in bearerBasicRegex.captures_iter(clippedText) {
+        let Some(rawToken) = cap.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        let token = rawToken.trim_matches(['.', '/', '-']);
+        if token.chars().count() >= minTokenChars
+            && !isExcludedIdentifier(token)
+            && secretLike(token)
+        {
+            pushHighPrecision(token, &mut out);
+            let unpadded = token.trim_end_matches('=');
+            if unpadded != token
+                && unpadded.chars().count() >= minTokenChars
+                && !isExcludedIdentifier(unpadded)
+                && secretLike(unpadded)
+            {
+                pushHighPrecision(unpadded, &mut out);
+            }
+        }
+    }
+
+    // 3. 键值对凭据赋值的值本身（去掉包裹引号，排除 UUID、纯十六进制与占位词）。
+    for cap in kvSecretRegex.captures_iter(clippedText) {
+        let key = cap.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let Some(value) = cap
+            .get(2)
+            .or_else(|| cap.get(3))
+            .or_else(|| cap.get(4))
+            .map(|m| m.as_str())
+        else {
+            continue;
+        };
+        if value.chars().count() < minKvValueChars
+            || isExcludedIdentifier(value)
+            || isPlaceholderValue(value)
+            || isPwdDirectoryValue(key, value)
+        {
+            continue;
+        }
+        pushHighPrecision(value, &mut out);
+        let unpadded = value.trim_end_matches('=');
+        if unpadded != value
+            && unpadded.chars().count() >= minKvValueChars
+            && !isExcludedIdentifier(unpadded)
+            && !isPlaceholderValue(unpadded)
+        {
+            pushHighPrecision(unpadded, &mut out);
+        }
+    }
+
+    // 4. 敏感来源文件额外收录非 UUID 且非纯十六进制的 secretLike token。
+    if sensitiveSource {
+        for raw in clippedText.lines() {
+            let line = normalizedLine(raw);
+            for token in line.split(|c: char| !tokenChar(c)) {
+                let token = token.trim_matches(['.', '/', '-']);
+                if secretLike(token) && !isExcludedIdentifier(token) {
+                    pushHighPrecision(token, &mut out);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn hexDigitValue(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 未截断参数的敏感来源判定：避免 `sourceLabel` 截断到 60 字符后漏判长路径敏感文件（如 `.../.env`、`.../id_ed25519`）。
+pub(super) fn isSensitiveSource(name: &str, params: &Value) -> bool {
+    if isSensitiveSourceLabel(name) {
+        return true;
+    }
+    let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let detail = if name == "bash" {
+        text("command")
+    } else if name == "bashOutput" {
+        text("id")
+    } else {
+        text("path").or_else(|| text("file")).or_else(|| text("filePath"))
+    };
+    detail.is_some_and(isSensitiveSourceLabel)
+}
+
+/// 网址百分号解码：`plusAsSpace` 为真时先把 `+` 视为空格（查询表单语义），为假时按 RFC 3986 保留字面 `+`；
+/// 再解码合法 `%XX` 字节序列（UTF-8 lossy），受 `maxScanBytes` 限制。
+fn percentDecodeUrl(raw: &str, plusAsSpace: bool) -> String {
+    let bytes = clipped(raw).as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' if plusAsSpace => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) =
+                    (hexDigitValue(bytes[i + 1]), hexDigitValue(bytes[i + 2]))
+                {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn isUrlSeparator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '?' | '&' | '=' | '#' | '/' | ',' | ';' | '\'' | '"' | '<' | '>' | '(' | ')'
+        )
+}
+
+fn isRawUrlDelimiter(c: char) -> bool {
+    matches!(c, '?' | '&' | '=' | '#' | '/')
 }
 
 /// 结果里的全部文字。
