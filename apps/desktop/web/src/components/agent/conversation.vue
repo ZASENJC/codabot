@@ -72,52 +72,21 @@
         @clearDirect="directTarget = undefined"
         @openKeyboard="!editingId && list?.scrollToBottom()" />
     </div>
-    <modalDialog v-model="goalConfirmVisible" class="workDialog goalStartDialog" width="440px" alignCenter destroyOnClose>
-      <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" data-tone="brand"><icon-target aria-hidden="true" /></span>
-        <span :id="titleId" :class="titleClass">设为会话目标</span>
-      </template>
-      <div class="goalStartBody">
-        <p class="goalStartDesc">
-          确认后 Coda 会在本会话自动连续推进，最多 {{ clampedGoalConfirmRounds }} 轮、最多 {{ defaultMaxGoalRequests }} 次模型请求，可随时停止{{ scope.kind === "project" ? "；离开页面或切换工程时会自动暂停" : "" }}。
-        </p>
-        <div class="goalStartObjective">{{ goalConfirmObjective }}</div>
-        <div class="goalStartLimitRow">
-          <div class="goalStartLimitText">
-            <span class="goalStartLimitTitle">最多续跑轮数</span>
-            <span class="goalStartLimitHint">范围 1–30 轮，缺省 8 轮</span>
-          </div>
-          <numberInput
-            v-model="goalConfirmMaxRounds"
-            :min="1"
-            :max="30"
-            :step="1"
-            :precision="0"
-            size="medium"
-            aria-label="最多续跑轮数" />
-        </div>
-      </div>
-      <template #footer>
-        <actionButton variant="secondary" size="medium" compactTouch @click="goalConfirmVisible = false">取消</actionButton>
-        <actionButton variant="ink" size="medium" compactTouch :disabled="locked || remoteRunning" @click="confirmGoalStart">确认并开始</actionButton>
-      </template>
-    </modalDialog>
+    <goalStartDialog
+      v-model="goalConfirmVisible"
+      :objective="goalConfirmObjective"
+      :isProject="scope.kind === 'project'"
+      :disabled="locked || remoteRunning"
+      @confirm="confirmGoalStart" />
   </div>
 </template>
 
 <script setup lang="ts">
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
-import actionButton from "@/components/ui/actionButton.vue";
-import modalDialog from "@/components/ui/modalDialog.vue";
-import numberInput from "@/components/ui/numberInput.vue";
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { IconTarget } from "@tabler/icons-vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import { clientId, confirmLeaseLost } from "@/lib/projectLease";
-import { isWeb } from "@/lib/host";
-import { isMobile, isRemoteConnection } from "@/lib/platform";
-import { mobileConnection } from "@/lib/mobile";
 import axios from "axios";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
@@ -126,8 +95,9 @@ import { prepareCloudProject } from "@/lib/cloudClient";
 import { writeClipboardText } from "@/lib/clipboard";
 import anonymousData from "@/lib/anonymousData";
 import useConversationModel from "./conversation/useConversationModel";
+import useSessionGoal, { type GoalTurnRequest } from "./conversation/useSessionGoal";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart, SessionGoalSnapshot } from "./types";
+import type { AgentAttachment, AgentConversation, AgentIntro, AgentMessage, AgentMessagePart } from "./types";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { pendingBotMessages } from "./pendingBotMessages";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
@@ -138,15 +108,12 @@ import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
 import botProgress from "@/components/bot/botProgress.vue";
+import goalStartDialog from "@/components/bot/goalStartDialog.vue";
 import goalStatusBar from "@/components/bot/goalStatusBar.vue";
+import { isGoalTerminal, maxGoalObjectiveChars, minGoalObjectiveChars } from "@/components/bot/goalDisplay";
 import { findBot, findBotByRef, loadBots, setLiveBotActivity } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useAgentScope } from "./scope";
-
-const defaultMaxGoalRounds = 8;
-const defaultMaxGoalRequests = 128;
-const minGoalObjectiveChars = 4;
-const maxGoalObjectiveChars = 2000;
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; placeholder?: string; intro?: AgentIntro }>();
 const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; settled: []; reconnect: []; event: [event: AgentEvent]; retryIntro: []; busy: [active: boolean] }>();
@@ -163,25 +130,6 @@ function isSubagentForkPreviewEnabled(): boolean {
   }
 }
 
-// 持久化会话目标实机验收前仅在前端开关开启时展示入口，绝不向后端发送预览标志。
-function isSessionGoalPreviewEnabled(): boolean {
-  try {
-    return globalThis.localStorage?.getItem("codaSessionGoalPreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
-function isGoalTerminal(goal: SessionGoalSnapshot | null | undefined): boolean {
-  return Boolean(goal && (goal.status === "completed" || goal.status === "blocked" || goal.status === "cancelled"));
-}
-
-function clampGoalRounds(value: number | undefined): number {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return defaultMaxGoalRounds;
-  return Math.min(30, Math.max(1, Math.round(numeric)));
-}
-
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
@@ -195,121 +143,11 @@ const stream = createConversationStream(messages);
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
-const sessionGoal = ref<SessionGoalSnapshot | null>(props.initialSession?.goal ?? null);
-// 仅展示当前分支未终结目标或本次打开期间刚进入终态的目标；历史会话已终结目标不主动打扰。
-const recentTerminalGoalId = ref<string>();
-const dismissedTerminalGoalId = ref<string>();
-const cancellingGoal = ref(false);
-const goalMode = ref(false);
-const goalConfirmVisible = ref(false);
-const goalConfirmObjective = ref("");
-const goalConfirmMaxRounds = ref(defaultMaxGoalRounds);
-const clampedGoalConfirmRounds = computed(() => clampGoalRounds(goalConfirmMaxRounds.value));
-const sessionGoalEligible = computed(() =>
-  isSessionGoalPreviewEnabled()
-  && !isWeb
-  && (!isMobile || mobileConnection.value.kind === "relay")
-  && (!isRemoteConnection || mobileConnection.value.kind === "relay")
-  && (
-    (scope.kind === "bot" && !scope.group?.())
-    || (scope.kind === "project" && !props.initialSession?.parentFile)
-  ),
-);
-const hasActiveGoal = computed(() => Boolean(sessionGoal.value && !isGoalTerminal(sessionGoal.value)));
-const showGoalToggle = computed(() => sessionGoalEligible.value && !hasActiveGoal.value);
-const visibleSessionGoal = computed<SessionGoalSnapshot | null>(() => {
-  if (!sessionGoalEligible.value) return null;
-  const goal = sessionGoal.value;
-  if (!goal) return null;
-  if (!isGoalTerminal(goal)) return goal;
-  if (recentTerminalGoalId.value === goal.goalId && dismissedTerminalGoalId.value !== goal.goalId) return goal;
-  return null;
-});
-
-function updateSessionGoal(next: SessionGoalSnapshot | null, markRecentTerminal = false) {
-  if (!next) {
-    sessionGoal.value = null;
-    return;
-  }
-  if (!isGoalTerminal(next)) {
-    if (dismissedTerminalGoalId.value === next.goalId) dismissedTerminalGoalId.value = undefined;
-  } else if (markRecentTerminal) {
-    recentTerminalGoalId.value = next.goalId;
-    if (dismissedTerminalGoalId.value === next.goalId) dismissedTerminalGoalId.value = undefined;
-  }
-  sessionGoal.value = next;
-}
-
-function dismissSessionGoal() {
-  if (sessionGoal.value) dismissedTerminalGoalId.value = sessionGoal.value.goalId;
-}
-
-const goalSyncRetryDelaysMs = [120, 200, 350, 500] as const;
 let latestSessionFile = props.sessionFile;
 let unmounted = false;
-let goalSyncController: AbortController | undefined;
-let goalSyncWaitingNotRunning = false;
 
 function activeSessionFile(): string | undefined {
   return props.sessionFile ?? latestSessionFile ?? props.initialSession?.file;
-}
-
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise<boolean>(resolve => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-// Work / Harness 顶层会话不会在 settled 时重拉完整会话，停止、冲突或异常断流后单独同步目标快照。
-async function syncSessionGoal(waitForNotRunning = false) {
-  const sessionFile = activeSessionFile();
-  if (unmounted || scope.kind !== "project" || !sessionGoalEligible.value || !directory || !sessionFile) return;
-  if (goalSyncController && !goalSyncController.signal.aborted && (!waitForNotRunning || goalSyncWaitingNotRunning)) {
-    return;
-  }
-  goalSyncController?.abort();
-  const syncController = new AbortController();
-  goalSyncController = syncController;
-  goalSyncWaitingNotRunning = waitForNotRunning;
-  const maxAttempts = waitForNotRunning ? goalSyncRetryDelaysMs.length + 1 : 1;
-  try {
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (attempt > 0) {
-        const waited = await sleepWithAbort(goalSyncRetryDelaysMs[attempt - 1]!, syncController.signal);
-        if (!waited || unmounted || goalSyncController !== syncController) return;
-      }
-      const { data } = await axios.get<{ code: number; data?: { goal?: SessionGoalSnapshot | null }; message?: string }>(
-        "/api/agent/goal",
-        {
-          params: { directory, sessionFile },
-          headers: { "x-coda-workspace": "1" },
-          signal: syncController.signal,
-        },
-      );
-      if (syncController.signal.aborted || unmounted || goalSyncController !== syncController) return;
-      if (data.code !== 200) return;
-      const goal = data.data?.goal ?? null;
-      if (waitForNotRunning && goal?.running && attempt + 1 < maxAttempts) continue;
-      updateSessionGoal(goal, isGoalTerminal(goal));
-      if (!waitForNotRunning || !goal?.running) return;
-    }
-  } catch {
-    // 同步中止或会话尚未落盘时静默结束，不打断当前界面。
-  } finally {
-    if (goalSyncController === syncController) {
-      goalSyncController = undefined;
-      goalSyncWaitingNotRunning = false;
-    }
-  }
 }
 
 const busy = ref(false);
@@ -517,15 +355,7 @@ function refresh(session: AgentConversation) {
   retryAttempt.value = session.modelRetry;
   stats.value = session.stats;
   contextUsage.value = session.contextUsage;
-  const nextGoal = session.goal ?? null;
-  const justTerminated = Boolean(
-    sessionGoal.value
-    && !isGoalTerminal(sessionGoal.value)
-    && nextGoal
-    && isGoalTerminal(nextGoal)
-    && nextGoal.goalId === sessionGoal.value.goalId,
-  );
-  updateSessionGoal(nextGoal, justTerminated);
+  applyRefreshGoal(session.goal ?? null);
   return true;
 }
 
@@ -538,14 +368,42 @@ function talkTo(member: NonNullable<AgentMessage["directTo"]>) {
   input.value?.focus();
 }
 
-watch(
-  () => hasActiveGoal.value || !sessionGoalEligible.value || editingId.value !== undefined || Boolean(directTarget.value),
-  unavailable => {
-    if (!unavailable) return;
-    goalMode.value = false;
-    goalConfirmVisible.value = false;
+const {
+  sessionGoal,
+  cancellingGoal,
+  goalMode,
+  goalConfirmVisible,
+  goalConfirmObjective,
+  sessionGoalEligible,
+  hasActiveGoal,
+  showGoalToggle,
+  visibleSessionGoal,
+  updateSessionGoal,
+  applyRefreshGoal,
+  dismissSessionGoal,
+  syncSessionGoal,
+  abortGoalSync,
+  openGoalStartConfirm,
+  confirmGoalStart,
+  resumeGoal,
+  cancelGoal,
+  dispose: disposeSessionGoal,
+} = useSessionGoal({
+  initialSession: () => props.initialSession,
+  directory,
+  activeSessionFile,
+  busy,
+  remoteRunning,
+  locked,
+  editingId,
+  hasDirectTarget: computed(() => Boolean(directTarget.value)),
+  hasSelectedModel: computed(() => Boolean(selectedModelChoice.value)),
+  readDraftPrompt: () => input.value?.getDraft().prompt,
+  onStartOrResume: goalRequest => {
+    void sendMessage(undefined, undefined, goalRequest);
   },
-);
+  onSettled: () => emit("settled"),
+});
 
 defineExpose({
   receiveEvent,
@@ -580,126 +438,6 @@ async function sendPrompt(prompt: string) {
   if (locked.value || !input.value) return;
   await input.value.fillPrompt(prompt);
   await submitMessage();
-}
-
-function openGoalStartConfirm() {
-  if (locked.value || remoteRunning.value || !input.value) return;
-  if (hasActiveGoal.value) {
-    goalMode.value = false;
-    toast.warning("当前会话已有未终结的目标，请先继续或终止");
-    return;
-  }
-  if (editingId.value !== undefined || directTarget.value) {
-    goalMode.value = false;
-    return;
-  }
-  const draft = input.value.getDraft();
-  const prompt = draft.prompt.trim();
-  if (!prompt) return;
-  if (prompt.length < minGoalObjectiveChars) {
-    toast.warning(`会话目标描述至少需要 ${minGoalObjectiveChars} 个字`);
-    return;
-  }
-  if (prompt.length > maxGoalObjectiveChars) {
-    toast.warning(`会话目标描述不能超过 ${maxGoalObjectiveChars} 字`);
-    return;
-  }
-  if (!directory) {
-    toast.warning("请先打开项目");
-    return;
-  }
-  if (!selectedModelChoice.value) {
-    toast.warning("请先选择模型");
-    return;
-  }
-  goalConfirmObjective.value = prompt;
-  goalConfirmMaxRounds.value = defaultMaxGoalRounds;
-  goalConfirmVisible.value = true;
-}
-
-function confirmGoalStart() {
-  const maxGoalRounds = clampedGoalConfirmRounds.value;
-  goalConfirmVisible.value = false;
-  goalMode.value = false;
-  void sendMessage(undefined, undefined, { action: "start", maxGoalRounds });
-}
-
-function resumeGoal(maxGoalRounds?: number) {
-  const goal = sessionGoal.value;
-  if (!goal || isGoalTerminal(goal) || goal.running) return;
-  if (locked.value || remoteRunning.value || cancellingGoal.value) return;
-  if (editingId.value !== undefined) {
-    toast.warning("请先结束当前消息编辑后再继续目标");
-    return;
-  }
-  const rounds = clampGoalRounds(maxGoalRounds ?? goal.maxGoalRounds);
-  void sendMessage(undefined, undefined, {
-    action: "resume",
-    goalId: goal.goalId,
-    revision: goal.revision,
-    maxGoalRounds: rounds,
-  });
-}
-
-async function cancelGoal() {
-  const goal = sessionGoal.value;
-  if (!goal || isGoalTerminal(goal) || cancellingGoal.value) return;
-  if (goal.running || busy.value || remoteRunning.value) {
-    toast.warning("目标正在运行中，请先停止后再终止");
-    return;
-  }
-  const sessionFile = activeSessionFile();
-  if (!directory || !sessionFile) {
-    toast.error("请重新打开对话后再操作");
-    return;
-  }
-  cancellingGoal.value = true;
-  let shouldSettle = false;
-  let shouldSyncProjectGoal = false;
-  try {
-    const { data } = await axios.post<{ code: number; data: { goal: SessionGoalSnapshot }; message?: string }>(
-      "/api/agent/goal",
-      {
-        directory,
-        sessionFile,
-        goalId: goal.goalId,
-        revision: goal.revision,
-        action: "cancel",
-      },
-      {
-        headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() },
-      },
-    );
-    if (data.code !== 200 || !data.data?.goal) {
-      throw new Error(data.message || "终止会话目标失败");
-    }
-    updateSessionGoal(data.data.goal, true);
-    toast.success("已终止会话目标");
-    shouldSettle = true;
-  } catch (error) {
-    const responseData = axios.isAxiosError<{ code?: number | string; data?: { code?: string }; message?: string }>(error)
-      ? error.response?.data
-      : undefined;
-    const errorCode = responseData?.data?.code ?? (typeof responseData?.code === "string" ? responseData.code : undefined);
-    const message = responseData?.message || (error instanceof Error ? error.message : "终止会话目标失败");
-    if (errorCode === "GOAL_RUNNING") {
-      toast.warning(message || "目标正在运行中，请先停止后再终止");
-      shouldSettle = true;
-      shouldSyncProjectGoal = true;
-    } else if (errorCode === "GOAL_CONFLICT") {
-      toast.warning(message || "目标状态已更新，正在刷新");
-      shouldSettle = true;
-      shouldSyncProjectGoal = true;
-    } else {
-      toast.error(message);
-    }
-  } finally {
-    cancellingGoal.value = false;
-  }
-  if (shouldSyncProjectGoal && scope.kind === "project") {
-    void syncSessionGoal(false);
-  }
-  if (shouldSettle) emit("settled");
 }
 
 function submitMessage() {
@@ -901,9 +639,6 @@ async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbench
 // （收到 session、accepted 或 userMessage），同时调用 started，之后排着的追加就能排进这一轮。
 // 登记前失败或被停止时 sendMessage 不提示，把错误写进 failure 交回追加调用方，由它退回文字与发送对象。
 type AppendResend = { message: AgentMessage; accepted: boolean; uncertain?: boolean; failure?: string; started: () => void };
-type GoalTurnRequest =
-  | { action: "start"; maxGoalRounds: number }
-  | { action: "resume"; goalId: string; revision: number; maxGoalRounds?: number };
 
 async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalRequest?: GoalTurnRequest) {
   const instance = input.value;
@@ -947,9 +682,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   const canvasDirectory = canvasContext && scope.kind === "project" ? directory : undefined;
   controller = requestController;
   stopRequested = false;
-  goalSyncController?.abort();
-  goalSyncController = undefined;
-  goalSyncWaitingNotRunning = false;
+  abortGoalSync();
   let detached = false;
   let receivedFinalGoalEvent = false;
   busy.value = true;
@@ -1376,9 +1109,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true;
   clearWorkStopFallbackTimer();
-  goalSyncController?.abort();
-  goalSyncController = undefined;
-  goalSyncWaitingNotRunning = false;
+  disposeSessionGoal();
   const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
   if (draftDirectory && draft) keepDraft(draftKey(draftDirectory, props.sessionFile), draft);
   if (scope.kind === "bot" && previousLiveSessionFile) {
@@ -1454,65 +1185,6 @@ onBeforeUnmount(() => {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-.goalStartBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-
-  .goalStartDesc {
-    margin: 0;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .goalStartObjective {
-    max-height: 120px;
-    overflow-y: auto;
-    padding: var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-    color: var(--uiTextPrimary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .goalStartLimitRow {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--uiSpace12);
-    padding: var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-
-    .goalStartLimitText {
-      display: flex;
-      flex: 1;
-      flex-direction: column;
-      gap: var(--uiSpace2);
-      min-width: 0;
-
-      .goalStartLimitTitle {
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontBodySm);
-        font-weight: 500;
-        line-height: var(--uiLineBodySm);
-      }
-
-      .goalStartLimitHint {
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-        font-variant-numeric: tabular-nums;
-      }
-    }
   }
 }
 </style>

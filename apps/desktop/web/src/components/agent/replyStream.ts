@@ -11,7 +11,18 @@ export function isStreamDetached(error: unknown) {
 export async function* readAgentEvents<T extends { type: string; message?: string } = AgentEvent>(response: Response, signal: AbortSignal) {
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw Object.assign(new Error(error?.message || `请求失败（${response.status}）`), { detached: [502, 503, 504].includes(response.status) });
+    const code = typeof error?.data?.code === "string"
+      ? error.data.code
+      : typeof error?.code === "string"
+        ? error.code
+        : undefined;
+    throw Object.assign(
+      new Error(error?.message || `请求失败（${response.status}）`),
+      {
+        detached: [502, 503, 504].includes(response.status),
+        ...(code ? { code } : {}),
+      },
+    );
   }
   if (!response.body) throw new Error("未收到响应流");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
