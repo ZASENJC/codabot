@@ -27,7 +27,7 @@ const version = desktopConfig.app.version;
 const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(projectDir, "target");
 mkdirSync(outputDirectory, { recursive: true });
 // 发布机（macOS）缺少 musl 目标时整次发布会在已构建完各平台后中止，所以构建前先补装；rustup 对已装目标是空操作。
-execFileSync("rustup", ["target", "add", ...harnessAgentArches.map(arch => targets[arch].triple)], { cwd: projectDir, stdio: "inherit" });
+execFileSync("rustup", ["target", "add", ...harnessAgentArches.map(arch => targets[arch].triple)], { cwd: projectDir, stdio: "inherit", env: buildEnvironment() });
 
 const files: harnessAgentReleasePayload["files"] = {};
 for (const arch of harnessAgentArches) {
