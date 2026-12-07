@@ -132,7 +132,10 @@ export type AcpPermissionRequest = {
 export type AcpElicitRequest = {
   requestId: string;
   sessionId: string;
+  /** 提问所属的工具调用（`agy` 的 ask_question）。 */
+  toolCallId?: string;
   message: string;
+  /** ACP 表单提问的 `requestedSchema`：扁平对象，属性为字符串、数字、布尔、单选（`enum` / `oneOf`）与多选数组。 */
   schema?: unknown;
 };
 

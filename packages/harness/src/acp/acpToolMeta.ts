@@ -6,6 +6,7 @@ import {
   IconAtom,
   IconFileDiff,
   IconFileText,
+  IconMessageQuestion,
   IconSearch,
   IconTerminal2,
   IconTool,
@@ -53,6 +54,7 @@ export function isTerminalTool(tool: AcpToolCall): boolean {
 }
 
 export function toolIcon(tool: AcpToolCall): Component {
+  if (questionItems(tool).length) return IconMessageQuestion;
   if (isTerminalTool(tool)) return IconTerminal2;
   if (tool.diffs?.length) return IconFileDiff;
   return kindIcons[tool.kind] ?? IconTool;
@@ -60,6 +62,7 @@ export function toolIcon(tool: AcpToolCall): Component {
 
 /** 行首名称：有独立工具名就用它（如 `run_command`），否则用工具类型的中文名。 */
 export function toolLabel(tool: AcpToolCall): string {
+  if (questionItems(tool).length) return "提问";
   if (tool.name && tool.name !== tool.title) return tool.name;
   return kindLabels[tool.kind] ?? "工具调用";
 }
@@ -78,6 +81,24 @@ function readString(value: unknown, keys: readonly string[]): string {
   return "";
 }
 
+export type AcpQuestionItem = { question: string; options: string[]; multi: boolean };
+
+/** 提问类调用（`agy` 的 ask_question）参数里的问题：`questions: [{ question, options, is_multi_select }]`；不是提问时为空。 */
+export function questionItems(tool: AcpToolCall): AcpQuestionItem[] {
+  const list = tool.args && typeof tool.args === "object" ? (tool.args as Record<string, unknown>).questions : undefined;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap(item => {
+    const question = readString(item, ["question"]);
+    if (!question) return [];
+    const options = (item as Record<string, unknown>).options;
+    return [{
+      question,
+      options: Array.isArray(options) ? options.filter((option): option is string => typeof option === "string" && Boolean(option.trim())) : [],
+      multi: (item as Record<string, unknown>).is_multi_select === true,
+    }];
+  });
+}
+
 export function terminalCommand(tool: AcpToolCall): string {
   return readString(tool.args, ["command", "CommandLine", "commandLine", "cmd", "script"]);
 }
@@ -93,6 +114,8 @@ export function shortPath(path: string, directory?: string): string {
 
 /** 行内的目标摘要：标题（与名称不同时）、命令、文件路径，取第一个有的；完整内容放悬停提示。 */
 export function toolTarget(tool: AcpToolCall, directory?: string): string {
+  const questions = questionItems(tool);
+  if (questions.length) return oneLine(questions[0]!.question) + (questions.length > 1 ? ` 等 ${questions.length} 个问题` : "");
   if (tool.title && tool.title !== tool.name) return oneLine(tool.title);
   if (isTerminalTool(tool)) {
     const command = terminalCommand(tool);
@@ -161,7 +184,7 @@ export function formatSeconds(ms: number): string {
 
 export type AcpBlock =
   | { kind: "thinking"; key: string; text: string; live: boolean; duration: string }
-  | { kind: "text"; key: string; text: string }
+  | { kind: "text"; key: string; text: string; live: boolean }
   | { kind: "tool"; key: string; tool: AcpToolCall }
   | {
     kind: "timeline";
@@ -173,7 +196,8 @@ export type AcpBlock =
   };
 
 /**
- * 把一条助手消息拆成显示块。`live`：这条消息仍在生成（会话运行中的最后一条），它的最后一段思考算作「正在思考」。
+ * 把一条助手消息拆成显示块。`live`：这条消息仍在生成（会话运行中的最后一条），它的最后一段思考算作「正在思考」，
+ * 最后一段正文按流式渲染（未闭合的 Markdown 语法先不展开）。
  */
 export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: string): AcpBlock[] {
   const parts = message.parts?.length ? message.parts : message.text ? [{ type: "text" as const, text: message.text }] : [];
@@ -211,7 +235,7 @@ export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: s
       const duration = part.startedAt && part.endedAt ? formatSeconds(part.endedAt - part.startedAt) : "";
       blocks.push({ kind: "thinking", key: `${message.id}:${index}`, text: part.text, live: isLive, duration });
     } else if (part.text) {
-      blocks.push({ kind: "text", key: `${message.id}:${index}`, text: part.text });
+      blocks.push({ kind: "text", key: `${message.id}:${index}`, text: part.text, live: live && index === parts.length - 1 });
     }
   });
   flush();

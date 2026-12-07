@@ -44,14 +44,22 @@
         </div>
       </div>
 
+      <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
+      <ol v-if="questions.length" class="questionList">
+        <li v-for="(item, index) in questions" :key="index" class="questionItem">
+          <span class="questionText">{{ item.question }}<span v-if="item.multi" class="questionHint">可多选</span></span>
+          <span v-for="(option, optionIndex) in item.options" :key="optionIndex" class="questionOption">{{ option }}</span>
+        </li>
+      </ol>
+
       <!-- 其余工具：参数与输出 -->
       <template v-if="!terminal">
-        <div v-if="!diffs.length && hasArgs(tool.args)" class="dataBlock">
+        <div v-if="!diffs.length && !questions.length && hasArgs(tool.args)" class="dataBlock">
           <span class="dataLabel">参数</span>
           <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
         </div>
         <div v-if="tool.output" class="dataBlock">
-          <span class="dataLabel">输出</span>
+          <span class="dataLabel">{{ questions.length ? "回答" : "输出" }}</span>
           <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
         </div>
       </template>
@@ -72,6 +80,7 @@ import {
   formatJson,
   hasArgs,
   isTerminalTool,
+  questionItems,
   shortPath,
   terminalCommand,
   toolIcon,
@@ -98,6 +107,7 @@ const terminal = computed(() => isTerminalTool(props.tool) && !props.tool.diffs?
 const command = computed(() => terminalCommand(props.tool) || (props.tool.title !== props.tool.name ? props.tool.title : ""));
 const diffs = computed(() => (props.tool.diffs ?? []).map(diffView));
 const totals = computed(() => diffTotals([props.tool]));
+const questions = computed(() => questionItems(props.tool));
 </script>
 
 <style lang="scss" scoped>
@@ -303,6 +313,49 @@ const totals = computed(() => diffTotals([props.tool]));
     &:focus-visible {
       outline: none;
       background: var(--uiFillDefault);
+    }
+  }
+}
+
+.questionList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  margin: 0;
+  padding-left: var(--uiSpace16);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+
+  .questionItem {
+    padding-left: var(--uiSpace2);
+    overflow-wrap: anywhere;
+
+    &::marker {
+      color: var(--uiTextTertiary);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  .questionText {
+    display: block;
+    font-weight: 500;
+  }
+
+  .questionHint {
+    margin-left: var(--uiSpace8);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    font-weight: 400;
+  }
+
+  .questionOption {
+    display: block;
+    color: var(--uiTextSecondary);
+
+    &::before {
+      content: "· ";
+      color: var(--uiTextTertiary);
     }
   }
 }

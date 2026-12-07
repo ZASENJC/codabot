@@ -225,6 +225,9 @@ export type HarnessHost = {
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址
     // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
     markdownView?: Component;
+    // 对话正文与思考的 Markdown 渲染，与内置内核同一实现（表格、有序列表、代码高亮、工作区文件链接）：props `content`、
+    // `streaming`（流式时未闭合的语法先不展开）与 `directory`（解析工作区文件链接）。宿主不提供时 ACP 会话只显示原文。
+    messageMarkdown?: Component;
   };
 };
 

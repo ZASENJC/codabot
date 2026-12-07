@@ -586,7 +586,9 @@ impl AcpHub {
                         "name": clientName,
                         "version": self.clientVersion,
                     },
-                    "clientCapabilities": {},
+                    // 只声明表单提问（ACP v1 elicitation 的 form 模式）：`agy` 据此把 ask_question 发成
+                    // `elicitation/create` 表单，不声明时它把问题写成编号文本并结束回合。
+                    "clientCapabilities": { "elicitation": { "form": {} } },
                 }),
                 Some(initTimeout),
             )
@@ -1527,6 +1529,11 @@ impl AcpHub {
                 self.broadcast(AcpStreamEvent::PermissionRequested { permission: perm });
             }
             "elicitation/create" | "session/elicit" => {
+                // 只声明了表单模式：其他模式（如 url）按规范回 -32602；不写 mode 的旧构建按表单处理。
+                if params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode != "form") {
+                    let _ = conn.respondError(id, -32602, "Coda Harness 只支持表单提问");
+                    return;
+                }
                 let requestId = Uuid::new_v4().to_string();
                 let Some(elicit) = parseElicitRequest(requestId.clone(), params) else {
                     let _ = conn.respondResult(id, json!({ "action": "cancel" }));

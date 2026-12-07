@@ -20,6 +20,7 @@ import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
 import workspacePicker from "@/components/workspacePicker.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
+import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -238,6 +239,7 @@ function createHarnessHost(): HarnessHost {
       glowField,
       spinnerIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
+      messageMarkdown,
     },
   };
 }
