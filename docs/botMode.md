@@ -115,11 +115,11 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - 调度在 `crates/codaRuntime/src/routes/bot/scheduler.rs`（`BotScheduler`），由外壳组合根 `apps/desktop/shell/src/native.rs` 在数据目录就绪后启动；桌面窗口关闭时停止。每 30 秒检查一次，串行执行。执行每个任务前在登记的串行队列里重新核对它仍存在、启用且到期，按此时的最新配置领取：先记下 `lastRunAt` 并排好 `nextRunAt`，进程中途退出不会重复触发同一次；会话正在回复，或领取后运行时因会话被占用（`EBUSY`）尚未开始时，恢复原执行记录并在 60 秒后重试；其他失败原因写入 `lastError`，不自动重发；领取后被主人修改过的任务不回写；会话已删除时清除登记。
 - 只在应用运行时执行。应用关闭期间错过的任务，下次启动时补执行一次，之后按正常节奏排期。
 
-## 持久化会话目标与自动续跑（G1，预览开关内）
+## 持久化会话目标与自动续跑（G1–G2，预览开关内）
 
-- 当前 G1 仅开放给桌面本机与同账号接力的 Coda Bot 单聊（`BotSeat::Default` / `BotSeat::Solo` 页面通道），入口藏于本机预览开关 `localStorage.codaSessionGoalPreview === "1"`（宿主不读取预览标志，未带 `goal` 的普通回合行为不变）。群聊、子代理、例行任务、外部连接器、本地配对设备、Android 本机与线上 Web 均不启用。
-- 建目标只经主人界面「设为目标」开关加确认弹窗，续跑只由 `goal.start` / `goal.resume` 显式触发（普通消息、重发或应用重启后磁盘残留状态均不自动续跑）；每段续跑默认上限 8 轮（可选 1–30 轮）与 128 次模型请求预算，并设连续 3 轮无非只读工具成功执行的空转熔断。
-- 续跑循环与预算由 Rust 宿主（`crates/codaRuntime/src/goal/`）驱动，模型只有 `updateGoal`（`complete` / `blocked`）用于报告终态，不进入对外 `/mcp`；目标运行中对目标控制面的写入一律返回 `409 GOAL_RUNNING`。完整状态机、C3 持久化、污点继承与分期规则见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)。
+- 当前 G1–G2 开放给桌面本机与同账号接力的 Coda Bot 单聊（`BotSeat::Default` / `BotSeat::Solo` 页面通道）及 Work / Harness / Science 顶层会话（`Entry::Work { child: false }`），入口仍藏于本机预览开关 `localStorage.codaSessionGoalPreview === "1"`（宿主不读取预览标志，未带 `goal` 的普通回合行为不变）。群聊、子代理（`WorkChild`）、例行任务、外部连接器、本地配对设备（`Device::Paired`）、Android 本机与线上 Web 均不启用。
+- 建目标只经主人界面「设为目标」开关加确认弹窗，续跑只由 `goal.start` / `goal.resume` 显式触发（普通消息、重发或应用重启后磁盘残留状态均不自动续跑）；每段续跑默认上限 8 轮（可选 1–30 轮）与 128 次模型请求预算，并设连续 3 轮无非只读工具成功执行的空转熔断（`readOnlyTools` 显式白名单，不含 `bash` / `bashStop`）。
+- 续跑循环与预算由 Rust 宿主（`crates/codaRuntime/src/goal/`）驱动，模型只有 `updateGoal`（`complete` / `blocked`）用于报告终态，不进入对外 `/mcp`；目标运行中对目标控制面的写入一律返回 `409 GOAL_RUNNING`。Bot 单聊断页后台继续，Work / Harness / Science 显式点击停止发 `stop: true` 写 `userStopped`、切页/切工程/离开守卫中止流写 `pageDetached`，且租约释放前同步收尾、他端抢占租约立即中止（零孤儿写入）。完整状态机、C3 持久化、污点继承与分期规则见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)。
 
 ## bot 的工具
 
@@ -205,7 +205,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话；G1 预览开关内单聊可带 `goal`（`start` / `resume`）进入有限自动续跑并随流下发 `goalEvent` 帧 |
+| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话；G1–G2 预览开关内单聊（及 Work / Harness / Science 顶层会话经 `POST /api/agent`）可带 `goal`（`start` / `resume`）进入有限自动续跑并随流下发 `goalEvent` 帧 |
 | `GET` / `POST /api/agent/goal` | 读取当前分支持久化会话目标快照（`GET`，叠加运行中与中断投影）或终止非运行中的目标（`POST`，`action: "cancel"`，运行中写入返回 `409 GOAL_RUNNING`，列入 `pairedLocalOnly`）；完整契约见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md) |
 | `GET /api/bot/state` | Coda 工作区 |
 | `POST /api/bot/workbenchResult` | 页面回传本轮 `workbenchCall` 的结果（`callId`，`result` 或 `error`） |

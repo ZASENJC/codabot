@@ -1,6 +1,6 @@
 # Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计
 
-> 状态（2026-12-07）：**G1（Coda Bot 单聊）源码已在立项分支 `plan/sessionGoal` 实现（入口藏于本机预览开关 `localStorage.codaSessionGoalPreview`，尚未合入 `dev`，待维护者验证与双平台实机验收），G2（Work/Harness/Science）与 G3（跨平台验收与去开关）待做**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`）；文中的早期源码核查依据第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f`，§10 记录两轮评审意见的处理方式与已拍板事项。
+> 状态（2026-12-08）：**G1（Coda Bot 单聊）与 G2（Work / Harness / Science 顶层会话）源码均已在立项分支 `plan/sessionGoal` 实现并完成 Windows 本机静态检查、独立只读审查与后端/桌面界面实机验收（入口仍藏于本机预览开关 `localStorage.codaSessionGoalPreview`，尚未合入 `dev`，待维护者验证与多平台复验）；G3（跨平台验收与去开关）待做**。设计已于 2026-12-07 按 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」规则合入 `dev`（`0704c9e3`）；文中的早期源码核查依据第一轮对照 `dev` `69df553b`、第二轮对照 `dev` `d95ac40f`，§10 记录两轮评审意见的处理方式与已拍板事项。
 > 权威边界：全仓红线与命名规范服从 [`AGENTS.md`](../AGENTS.md)；客户端单 Rust 宿主、C1–C4 契约、写队列与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)；Coda Bot 对话回合、权限审查与例行任务服从 [`docs/botMode.md`](./botMode.md)；上下文压缩与记忆服从 [`docs/memoryAndContext.md`](./memoryAndContext.md) 与 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)；前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。本文是**持久化会话目标（`sessionGoal`）状态、自动续跑循环、触发与来源门控、C3 存储与控制面**的唯一立项设计文档。
 
 ---
@@ -15,7 +15,7 @@
 | --- | --- | --- | --- |
 | **回合内规划（`todoPlan`）** | `crates/codaRuntime/src/registry/collab/manage.rs` + `apps/desktop/web/src/components/bot/botTodoCard.vue` | 单个回合内展示步骤与进度 | 模型输出阶段性文字或单轮触及 `DriverConfig.maxRequests = 64`（`desktop/execution.rs:660`）即结束回合，剩余步骤需要主人再发消息 |
 | **例行任务（`routine`）** | `crates/codaRuntime/src/routes/bot/scheduler.rs`（`BotScheduler`）+ `bots.json` | 按时钟触发的提醒与监控 | 面向定时调度，不是单个长任务的连续推进；只限 Bot |
-| **持久化会话目标（`sessionGoal`，本立项）** | `crates/codaRuntime/src/goal/`（G1 预览开关内）+ C3 v2 自定义行 | 主人在界面上为当前会话设一个目标并确认后，宿主在同一回合内连续跑有限个续跑轮次，直到模型报告完成或阻断、预算用尽、主人停止 | 填补「单轮易早停」与「定时调度不连续」之间的空档 |
+| **持久化会话目标（`sessionGoal`，本立项）** | `crates/codaRuntime/src/goal/`（G1–G2 预览开关内）+ C3 v2 自定义行 | 主人在界面上为当前会话设一个目标并确认后，宿主在同一回合内连续跑有限个续跑轮次，直到模型报告完成或阻断、预算用尽、主人停止 | 填补「单轮易早停」与「定时调度不连续」之间的空档 |
 
 核心价值：
 
@@ -34,7 +34,7 @@
 | `G-D5` | 状态与分支一致性 | 目标变更以只追加的 C3 v2 自定义行 `codaSessionGoal` 写入会话文件，按当前分支归约；同一 `goalId` 只要全文件任一分支出现终态行即视为终态，重发切分支不能让已完成或已终止的目标复活 | §3.3、§3.4 |
 | `G-D6` | 运行时上下文只放稳定内容 | `codaRuntimeContext` 里只放 `goalId` 与 `objective`（只在建立或终结时变化）；轮次、剩余预算等每轮都变的进度写进当轮续跑提示，不进运行时上下文，避免每轮追加新的上下文行 | §3.4、§4.3 |
 | `G-D7` | 每段续跑的成本上限 | 每次显式触发授权一段续跑：轮数上限 `maxGoalRounds`（缺省 `8`，可选 `1–30`）与模型请求总数上限 `maxGoalRequests`（缺省 `128`）；每轮的 `maxRequests` 取 `min(64, 剩余请求预算)`。另有空转熔断：连续 `3` 轮没有任何非只读工具成功执行即停，只读判定用 G1 在 `packages/bot` 新增的显式白名单 `readOnlyTools`（`bash` 一律算非只读）。G1 不加按 token 计的上限 | §4.2 |
-| `G-D8` | 运行中不接受控制写入 | 续跑进行中（含轮间窗口）对目标的 HTTP 写入一律返回 `409 GOAL_RUNNING`；暂停就是停止当前回复（Bot 的 `stop`，Work 中止流），循环退出时由执行器自己写 `paused`。Bot 轮间窗口的插话沿用现有 409，作为 G1 已知限制，前端不自动重试 | §4.4、§7.1 |
+| `G-D8` | 运行中不接受控制写入 | 续跑进行中（含轮间窗口）对目标的 HTTP 写入一律返回 `409 GOAL_RUNNING`；暂停就是停止当前回复（Bot 与 Work 手动点「停止」均发 `stop: true` 记 `userStopped`，Work 断页/离开则中止流记 `pageDetached`），循环退出时由执行器自己写 `paused`。Bot 轮间窗口的插话沿用现有 409，作为已知限制，前端不自动重试 | §4.4、§7.1 |
 | `G-D9` | 权限审查与污点 | 每轮新建 `TurnApproval`，不继承上一轮「本轮都允许」；续跑提示不写入 `ownerWords`，只有主人在当轮的实时插话按现有 `pushOwnerWords` 记入；一段续跑内某轮带污点后，后续各轮的 `TurnApproval` 以带污点状态开始，直到这段续跑结束；初始污点复用 `subagentFork` F1 在 `CatalogInput` → `ApprovalOptions` 提供的统一入口，不另写一份 | §5.2 |
 | `G-D10` | 断页、停止与重启 | Bot 单聊断页沿用现行规则在后台继续；Work / Harness / Science 断页即中止（`TurnSignals::detach`）并暂停。主人停止一律暂停。应用退出或崩溃后不自动续跑：磁盘上残留的 `active` 在读取时投影为「已中断」，只能由主人点「继续」或「终止」 | §4.5 |
 | `G-D11` | 适用范围与分期 | **G1** 只做桌面本机与同账号接力的 **Coda Bot 单聊**（`BotSeat::Default` / `BotSeat::Solo` 的页面通道）；**G2** 扩展到 Work / Harness / Science 顶层会话（`Entry::Work { child: false }`）。群聊、子代理、例行任务、外部连接器、本地配对设备、Android 本机、线上 Web 一律不启用 | §6 |
@@ -332,7 +332,7 @@ Continue the session goal {goalId}. Check the actual workspace and tool state an
 
 | 操作 | 运行中（含轮间） | 未运行 |
 | --- | --- | --- |
-| 停止 / 暂停 | Bot 发 `stop: true`，Work 中止流；当前轮收尾后写 `paused`，不开下一轮 | 无需操作（磁盘 `active` 已投影为暂停） |
+| 停止 / 暂停 | Bot 与 Work 显式点击「停止」均发 `stop: true` 写 `paused`（`userStopped`）；Work 切页、切工程或离开页面中止流写 `paused`（`pageDetached`）；当前轮收尾后不再开下一轮 | 无需操作（磁盘 `active` 已投影为暂停） |
 | 终止（`POST /api/agent/goal` `cancel`） | `409 GOAL_RUNNING`，界面提示先停止 | 写 `cancelled` |
 | 继续（`goal.resume`） | 不适用（会话忙，按现有规则排队或插话） | 拉起新一段续跑 |
 | 主人插话（仅 Bot） | 当轮 `Steering` 就绪时按现有 `Turns::append` 注入当前轮，原话经 `pushOwnerWords` 记入本轮审查；轮间窗口 `Steering` 未就绪，沿用现有 409「内核正在准备本轮会话，请稍后再发」（已拍板为 G1 已知限制，前端不自动重试，只照常提示） | 普通消息，只跑 1 轮 |
@@ -343,8 +343,8 @@ Work / Harness / Science 主线程本来就不能插话（`turn/mod.rs:785-787`�
 
 | 场景 | Coda Bot 单聊（`Entry::Bot`） | Work / Harness / Science（`Entry::Work`，G2） |
 | --- | --- | --- |
-| **切页或关闭标签** | 沿用现行规则在后台继续；授权卡与提问卡照常等待主人回到页面作答（答卡通道断页后仍存活） | `TurnSignals::detach` 立即中止，写 `paused`（`pageDetached`） |
-| **主人停止** | 写 `paused`（`userStopped`） | 同左（中止流即停止） |
+| **切页、关闭标签或切工程** | 沿用现行规则在后台继续；授权卡与提问卡照常等待主人回到页面作答（答卡通道断页后仍存活） | `TurnSignals::detach`（独立 `detached` 令牌）立即中止，写 `paused`（`pageDetached`）；租约释放（`Op::Release`）前先经 `Turns::detachWorkspace` 等活动回合落盘收尾；他端抢占或过期重领租约（`Op::Claim` 任一 `Granted`）经 `Turns::revokeWorkspace` 触发独立 `leaseLost` 令牌立即中止并报错 `leaseLost`、不写孤儿行 |
+| **主人停止** | 经 `POST /api/bot { stop: true }` 写 `paused`（`userStopped`） | 经 `POST /api/agent { directory, sessionFile, stop: true }`（校验 `source` / `localOwner` / `lease`）写 `paused`（`userStopped`），与断页 `pageDetached` 区分 |
 | **应用退出或崩溃** | 不写额外状态；重启后读取到的 `active` 投影为「已中断」，只能由主人点「继续」或「终止」 | 同左 |
 
 ---
@@ -392,9 +392,9 @@ Work / Harness / Science 主线程本来就不能插话（`turn/mod.rs:785-787`�
 | **本地配对设备（`Device::Paired`）** | 不支持 | `/api/agent/goal` 列入 `pairedLocalOnly`，`goal` 字段返回 403 |
 | **Android 本机（`Platform::Phone`）与线上 Web** | 不支持 | 连接电脑接力时复用桌面宿主 |
 
-### 6.2 模块离开守卫（G2）
+### 6.2 模块离开守卫与租约协同（G2）
 
-Work / Science 离开守卫与模块关闭会先中止页面流，按 §4.5 写 `paused`（`pageDetached`）后再释放工程租约，不需要额外接线；G2 验收时核实守卫先于租约释放触发。
+Work / Science / Harness 离开守卫、切工程确认、租约失效回调与后台工作台关闭（`packages/workbench`、`packages/harness`、`components/agent/index.vue`、`lib/modeRoute.ts`、`lib/workbench.ts`）均在释放工程租约前先中止当前工程的页面流；同时宿主 `routes/lease.rs` 的 `Op::Release` 在调用 `Leases::release()` 前同步等待 `Turns::detachWorkspace` 让活动回合写完 `paused`（`pageDetached`）收尾，而 `Op::Claim` 在任一 `LeaseOutcome::Granted`（含强制抢占与过期重领）时调用 `Turns::revokeWorkspace` 立即触发旧持有端回合的 `leaseLost` 令牌，且目标行落盘前经 `Leases::assertWrite` 二次校验租约，确保切工程、离页与他端抢占全程零孤儿写入。
 
 ### 6.3 与既有能力的协同
 
@@ -427,7 +427,7 @@ Work / Science 离开守卫与模块关闭会先中止页面流，按 §4.5 写 
 既有接口的增量（向后兼容）：
 
 - `GET /api/agent/get`（`detailWithActivity`）：增加 `goal: SessionGoalSnapshot | null`；
-- `POST /api/bot`（G2 起含 `POST /api/agent`）：`TurnInput` 增加可选对象 `goal`：`{action: "start", maxGoalRounds?}` 或 `{action: "resume", goalId, revision, maxGoalRounds?}`。G1 只把 `goal` 加入 `Entry::Bot` 的白名单（`turn/input.rs:43-45`），G2 再加入 `Entry::Work`；字段结构在 `parse` 中严格校验，未知键报 `400`。
+- `POST /api/bot` 与 `POST /api/agent`（G2 开放）：`TurnInput` 增加可选对象 `goal`（`{action: "start", maxGoalRounds?}` 或 `{action: "resume", goalId, revision, maxGoalRounds?}`）；G2 同时在 `Entry::Work` 开放显式 `stop: true`（须带 `directory` 与 `sessionFile`，校验 `source`、`localOwner` 与租约后触发 `userStopped`），并在入口门禁中对带 `goal` 的配对设备（`Device::Paired`）先于租约校验返回 `403`；`packages/contracts/frontendApi.json` 的 `POST /api/agent` 同步登记 `GOAL_ALREADY_EXISTS`、`GOAL_CONFLICT`、`GOAL_RUNNING`。字段结构在 `parse` 中严格校验，未知键或冲突组合（如 `goal` 与 `stop`/`append`/`resendFrom`/`directTo` 同传）报 `400`。
 - 会话列表不增加目标字段（G1 不做侧栏角标）。
 
 ### 7.2 NDJSON `goalEvent`
@@ -481,8 +481,8 @@ Work / Science 离开守卫与模块关闭会先中止页面流，按 §4.5 写 
 
 ### 阶段 G2：Work / Harness / Science 顶层会话
 
-- **范围**：`goal` 字段与 `updateGoal` 开放给 `Entry::Work { child: false }`；断页与离开守卫暂停；`packages/harness` 与 `components/agent/conversation.vue` 接入目标条。
-- **验收要点**：切工程、他端抢占租约、切出页面均暂停且无孤儿写入；`WorkChild` 拿不到 `updateGoal`；配对设备 403；同账号接力只用账号模型。
+- **范围**：`goal` 与显式 `stop: true` 字段以及 `updateGoal` 开放给 `Entry::Work { child: false }`（严格排除 `WorkChild`、群聊与 `Device::Paired`）；新增独立 `detached` / `leaseLost` 取消令牌与 `Turns::detachWorkspace` / `Turns::revokeWorkspace` 租约协同，`readOnlyTools` 补齐 `bashOutput` 与只读 `workspaceTools.*`（不含 `bash` / `bashStop`）；新建 Work/Harness 会话首轮续跑先发幂等 `session` 帧再发 `goalEvent`；前端 `components/agent/conversation.vue`、`components/agent/index.vue`、`messageInput.vue`、`goalStatusBar.vue`、`packages/harness`、`packages/workbench` 与 `modeRoute.ts` 接入目标条、显式停止/离页区分及切工程/离开守卫停流顺序。
+- **验收要点**：切工程、他端抢占租约、切出页面均暂停且零孤儿写入；手动停止写 `userStopped`、离页写 `pageDetached`；`WorkChild` 拿不到 `updateGoal` 且控制面返回 403；配对设备 403；同账号接力只用账号模型。
 
 ### 阶段 G3：跨平台验收与收口
 
