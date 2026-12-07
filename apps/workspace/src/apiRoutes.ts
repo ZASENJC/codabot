@@ -789,9 +789,12 @@ async function handleSurveyDelete(request: Request, env: Env, member: Authentica
     )
     .bind(survey.id)
     .all<{ id: string; storageKey: string }>();
-  const [responsesRes, surveyRes] = await env.DB.batch([
-    env.DB.prepare("DELETE FROM surveyResponses WHERE surveyId = ?").bind(survey.id),
+  // 先按版本删调研，回复只在调研确实删掉后才删：版本对不上时两者都不动，不会只删一半。
+  const [surveyRes, responsesRes] = await env.DB.batch([
     env.DB.prepare("DELETE FROM surveys WHERE id = ? AND revision = ?").bind(survey.id, survey.revision),
+    env.DB
+      .prepare("DELETE FROM surveyResponses WHERE surveyId = ? AND NOT EXISTS (SELECT 1 FROM surveys WHERE id = ?)")
+      .bind(survey.id, survey.id),
   ]);
   if ((surveyRes?.meta.changes ?? 0) === 0) {
     throw new ApiError(409, "调研表已在其他端更新，请刷新后再删除");

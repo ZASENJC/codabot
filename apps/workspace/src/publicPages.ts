@@ -659,6 +659,10 @@ function fileAccepted(file: File, accepted: string[]): boolean {
   });
 }
 
+async function surveyStillExists(env: Env, surveyId: string): Promise<boolean> {
+  return Boolean(await env.DB.prepare("SELECT 1 AS ok FROM surveys WHERE id = ? LIMIT 1").bind(surveyId).first());
+}
+
 async function verifyTurnstile(secretKey: string, token: string, ip: string): Promise<boolean> {
   const form = new URLSearchParams();
   form.set("secret", secretKey);
@@ -979,7 +983,8 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
             submitterCountry, userAgent, submittedAt
           )
           SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?
-          WHERE (
+          WHERE EXISTS (SELECT 1 FROM surveys WHERE id = ?)
+          AND (
             SELECT COUNT(*) FROM surveyResponses
             WHERE surveyId = ? AND submitterIpHash = ? AND isInvalid = 0
           ) < ?`,
@@ -994,21 +999,26 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
           userAgent,
           now,
           survey.id,
+          survey.id,
           submitterIpHash,
           survey.limitPerIp,
         )
         .run();
       if ((insertRes.meta?.changes ?? 0) === 0) {
         await deleteAttachments(env.DB, env, uploadedAttachments);
+        if (!(await surveyStillExists(env, survey.id))) return respondFailure(404, "调研表单不存在");
         return respondFailure(429, "当前 IP 已达到此问卷的最大提交次数限制");
       }
     } else {
-      await env.DB
+      // 只在调研仍在时写入：提交途中调研被删除时，不留下带原始 IP 的孤儿回复。
+      const insertRes = await env.DB
         .prepare(
           `INSERT INTO surveyResponses (
             id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
             submitterCountry, userAgent, submittedAt
-          ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+          )
+          SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM surveys WHERE id = ?)`,
         )
         .bind(
           responseId,
@@ -1019,8 +1029,13 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
           country,
           userAgent,
           now,
+          survey.id,
         )
         .run();
+      if ((insertRes.meta?.changes ?? 0) === 0) {
+        await deleteAttachments(env.DB, env, uploadedAttachments);
+        return respondFailure(404, "调研表单不存在");
+      }
     }
 
     if (asJson) {

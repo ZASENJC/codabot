@@ -1110,8 +1110,9 @@ impl RemoteWorkspaceClient {
             .await
             .map_err(|err| {
                 // 还没更新到带删除接口的 Worker 会回「未知接口路径」，换成能照着做的提示。
+                // 用 426 而不是 409：前端把 409 当版本冲突，会吞掉这条提示改说「已在其他端更新」。
                 if err.status == 404 && err.message.contains("未知接口路径") {
-                    WorkError::conflict("WORKER_OUTDATED", "在线空间的 Worker 版本过旧，不支持删除调研：请先在协作空间设置里更新 Worker")
+                    WorkError::new(426, "WORKER_OUTDATED", "在线空间的 Worker 版本过旧，不支持删除调研：请先在协作空间设置里更新 Worker")
                 } else {
                     err
                 }
