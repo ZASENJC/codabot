@@ -183,7 +183,8 @@ const awayTip = computed(() => {
   const item = away.value;
   if (!item) return "";
   const own = item.own ? `（工程 ${baseName(item.own.binding.localDirectory)}）` : "";
-  return `这个终端在 ${item.label}${own}，当前工程 ${projectName.value} 同步的是 ${syncedName.value}`;
+  const current = store.workspaceDirectory.value && pathWithin(props.status.binding.localDirectory, store.workspaceDirectory.value);
+  return `这个终端在 ${item.label}${own}，${current ? "当前工程" : "工程"} ${projectName.value} 同步的是 ${syncedName.value}`;
 });
 
 const newWorktreesTip = computed(() => `远端新建了工作树 ${newWorktrees.value.map(worktreeName).join("、")}：可以开成新工程（本机建同一分支的文件夹，各自同步与会话），或让 ${projectName.value} 改为同步它`);

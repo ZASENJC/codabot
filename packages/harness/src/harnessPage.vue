@@ -1685,10 +1685,15 @@ watch(() => syncStore.toolProject.value, async event => {
   });
 });
 
-// 同步界面经这里切换左侧工作区、向左侧对话发消息。
+// 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
 syncStore.hooks.openWorkspace = async directory => {
   if (props.embedded || switchingDirectory.value) return false;
   await activateDirectory(directory);
+  return currentDirectory.value === directory;
+};
+syncStore.hooks.openSession = async (directory, file) => {
+  if (props.embedded || switchingDirectory.value) return false;
+  await selectProjectSession(directory, file);
   return currentDirectory.value === directory;
 };
 syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
@@ -1902,6 +1907,10 @@ function onSelectSessionFromDrawer(file: string) {
 }
 
 function onSelectProjectSession(directory: string, file: string) {
+  void selectProjectSession(directory, file);
+}
+
+async function selectProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   if (directory === currentDirectory.value) {
     pendingProjectAction.value = null;
@@ -1912,7 +1921,7 @@ function onSelectProjectSession(directory: string, file: string) {
   // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
   const acpId = parseAcpFileKey(file);
   if (acpId) acpStore.prefetchSession(directory, acpId);
-  void activateDirectory(directory);
+  await activateDirectory(directory);
 }
 
 function onSelectProjectSessionFromDrawer(directory: string, file: string) {
@@ -2374,6 +2383,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   syncStore.hooks.openWorkspace = undefined;
+  syncStore.hooks.openSession = undefined;
   syncStore.hooks.send = undefined;
   remoteSession.stop();
   acpStore.stop();

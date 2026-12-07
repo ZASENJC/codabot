@@ -298,7 +298,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX } from "@tabler/icons-vue";
-import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession } from "@coda/contracts/harnessRemote";
+import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
 import { useConnectFlow } from "./connectFlow";
@@ -325,7 +325,7 @@ import { resumeBinding } from "./sync/syncApi";
 import { switchBlocked, useWorktreeSwitch } from "./sync/worktreeSwitch";
 import { normalizePath, samePath } from "./sync/syncFormat";
 import { orderKey, saveOrder, sortTerminals } from "./terminalOrder";
-import { setManagedSessions, useTerminalTrees, type TerminalFollow } from "./terminalTree";
+import { setManagedSessions, useTerminalTrees, type TerminalFollow, type TerminalTree } from "./terminalTree";
 import terminalView from "./terminalView.vue";
 import grantDialog from "./toolkit/grantDialog.vue";
 
@@ -598,8 +598,11 @@ const emptyTerminalText = computed(() => {
 // 终端实际所在的远端工作树（设计 §3.4）：各终端可能各在一个工作树里，标签上标出分支，点标签时当前工程跟过去。
 const trees = useTerminalTrees();
 watch(managedSessions, sessions => setManagedSessions(hostId.value, sessions), { immediate: true });
-// 当前工程在这台主机上同步的绑定（同步状态条显示的那一个）
-const syncedStatus = computed(() => syncStore.pickForHost(hostId.value, session.hosts.value.find(item => item.hostId === hostId.value)?.defaultRemoteDir));
+const defaultRemoteDir = computed(() => session.hosts.value.find(item => item.hostId === hostId.value)?.defaultRemoteDir);
+// 当前工程在这台主机上同步的绑定
+const baseStatus = computed(() => syncStore.pickForHost(hostId.value, defaultRemoteDir.value));
+// 侧边栏正在看的绑定（同步状态条显示的那一个）：点了别处的终端后改看它所在的绑定，否则同 `baseStatus`
+const syncedStatus = computed(() => syncStore.shownForHost(hostId.value, defaultRemoteDir.value));
 const terminalTrees = computed(() => Object.fromEntries(session.hostTerminals.value.map(item => [item.terminalId, trees.treeOf(item)])));
 
 // 标签上的分支：终端分在不同工作树里、或终端不在当前工程同步的工作树里时才标（都在同一处时不占地方）；
@@ -620,21 +623,30 @@ const treeTags = computed(() => {
   return out;
 });
 
-// 不在当前工程同步的地方的终端：标签用虚线圈出，值为点它时左侧工程与底部工作树跟去哪里（对不上任何绑定时为 null，只切终端）。
-// 当前工程在这台主机上没有同步时没有参照，只圈对得上别的工程、点了会切过去的终端。
+// 终端所在的绑定：在当前工程同步的地方时是当前工程的绑定，否则按 `followOf` 找（带 `worktree` 时该绑定还要改为同步它）；对不上任何绑定时缺省。
+function targetOf(tree: TerminalTree): TerminalFollow | undefined {
+  const base = baseStatus.value;
+  if (base && trees.inSynced(tree, base)) return { status: base };
+  return trees.followOf(tree, hostId.value, base);
+}
+
+// 不在侧边栏正在看的同步处的终端：标签用虚线圈出，值为点它时侧边栏改看哪个绑定（对不上任何绑定时为 null，点了回到当前工程的绑定）。
+// 侧边栏没有在看的同步时没有参照，只圈对得上某个绑定、点了会改看过去的终端。
 const awayTerminals = computed(() => {
   const synced = syncedStatus.value;
   const out: Record<string, TerminalFollow | null> = {};
   for (const item of session.hostTerminals.value) {
     const tree = terminalTrees.value[item.terminalId];
     if (!tree || (synced && trees.inSynced(tree, synced))) continue;
-    const follow = trees.followOf(tree, hostId.value, synced) ?? null;
-    if (synced || follow) out[item.terminalId] = follow;
+    const target = targetOf(tree) ?? null;
+    if (synced || target) out[item.terminalId] = target;
   }
   return out;
 });
 
 const projectNameOf = (directory: string) => baseName(syncStore.projectFor(directory));
+const isCurrentProject = (status: HarnessSyncStatus) => samePath(syncStore.projectFor(status.binding.localDirectory), syncStore.workspaceDirectory.value);
+const linkOf = (status: HarnessSyncStatus | undefined) => (status ? syncStore.linkSessions.value[status.binding.bindingId] : undefined);
 
 function tabTitle(item: HarnessRemoteTerminal) {
   const tree = terminalTrees.value[item.terminalId];
@@ -645,46 +657,71 @@ function tabTitle(item: HarnessRemoteTerminal) {
 }
 
 // 悬停提示里说清点了会怎样；文案写出工程名，不用「本工程」「左侧」。
-function followText(follow: TerminalFollow | null) {
+function followText(target: TerminalFollow | null) {
   const synced = syncedStatus.value;
-  if (!follow) return synced ? `不在当前工程 ${projectNameOf(synced.binding.localDirectory)} 同步的目录里` : "";
-  const name = projectNameOf(follow.status.binding.localDirectory);
-  const other = !samePath(syncStore.projectFor(follow.status.binding.localDirectory), syncStore.workspaceDirectory.value);
-  if (!follow.worktree) return `点击切到工程 ${name}`;
-  const blocked = switchBlocked(follow.status);
-  if (blocked) return `${other ? `点击切到工程 ${name}；` : ""}${name} 暂不能改为同步该工作树：${blocked}`;
-  return `${other ? `点击切到工程 ${name}，并让它` : `点击让当前工程 ${name} `}改为同步该工作树（本机文件随之替换，被覆盖的移入回收目录）`;
+  const base = baseStatus.value;
+  if (!target) {
+    if (!synced) return "";
+    const outside = `不在工程 ${projectNameOf(synced.binding.localDirectory)} 同步的目录里`;
+    return synced.binding.bindingId === base?.binding.bindingId || !syncStore.workspaceDirectory.value ? outside : `${outside}，点击后状态条回到当前工程 ${baseName(syncStore.workspaceDirectory.value)}`;
+  }
+  const status = target.status;
+  const name = projectNameOf(status.binding.localDirectory);
+  const current = isCurrentProject(status);
+  // 状态条已经在看这个绑定时（只差工作树）不用再说改看
+  const showing = synced?.binding.bindingId === status.binding.bindingId;
+  const lead = linkOf(status)
+    ? `点击切到工程 ${name} 的联调会话`
+    : showing ? "" : current ? `点击后状态条回到当前工程 ${name}` : `点击后状态条改看工程 ${name}（当前工程不变）`;
+  if (!target.worktree) return lead;
+  const who = current ? `当前工程 ${name}` : `工程 ${name}`;
+  const blocked = switchBlocked(status);
+  if (blocked) return `${lead ? `${lead}；` : ""}${who} 暂不能改为同步该工作树：${blocked}`;
+  return `${lead ? `${lead}，并让它` : `点击让${who} `}改为同步该工作树（本机文件随之替换，被覆盖的移入回收目录）`;
 }
 
-// 点标签：切到该终端；它不在当前工程同步的地方时，左侧工程与底部工作树跟过去（目标见 `followOf`）：
-// 工作树已开成工程的只切工程、不改文件；还没开成工程的让对应工程改为同步它（本机文件随之替换，被覆盖与删除的移入回收目录；
-// 有未推回、冲突或待审改动时不切，提示原因，状态条下的提醒卡仍可处理）。拖动排序结束时的那次点击不算。
+// 点标签：切到该终端。左侧工程与会话默认不动，只有终端所在的绑定开着联调、有联调会话时才跳到那个会话。
+// 终端不在侧边栏正在看的同步处时（虚线圈出），状态条改看它所在的绑定（目标见 `targetOf`）：工作树已开成工程的只改看、不改文件；
+// 还没开成工程的让对应绑定改为同步它（本机文件随之替换，被覆盖与删除的移入回收目录；有未推回、冲突或待审改动时不切，提示原因，
+// 状态条下的提醒卡仍可处理）；对不上任何绑定的回到当前工程的绑定。拖动排序结束时的那次点击不算。
 async function onTabClick(item: HarnessRemoteTerminal) {
   if (performance.now() - dragEndedAt < 300) return;
   pickedByUser = true;
   session.activeTerminalId.value = item.terminalId;
-  const follow = awayTerminals.value[item.terminalId];
-  if (follow) await followTerminal(item.terminalId, follow);
+  const tree = terminalTrees.value[item.terminalId];
+  const target = tree ? targetOf(tree) : undefined;
+  const away = item.terminalId in awayTerminals.value;
+  if (away || linkOf(target?.status)) await followTerminal(item.terminalId, target, away);
 }
 
 // 正在跟过去的终端：跟随中换了工程时，「换工程对齐」不把它换走。同一时间只跟一个，跟随中再点别的标签只切终端。
 let followingId = "";
 const worktreeSwitch = useWorktreeSwitch();
 
-async function followTerminal(terminalId: string, follow: TerminalFollow) {
+async function followTerminal(terminalId: string, target: TerminalFollow | undefined, away: boolean) {
   if (followingId) return;
   followingId = terminalId;
+  const host = hostId.value;
   try {
-    const project = syncStore.projectFor(follow.status.binding.localDirectory);
-    if (!samePath(project, syncStore.workspaceDirectory.value) && !(await syncStore.hooks.openWorkspace?.(project))) return;
-    const target = follow.worktree;
-    // 切工程途中（如确认未保存的改动时）用户又点了别的标签，就不再替它换工作树
-    const status = syncStore.bindings.value[follow.status.binding.bindingId];
-    if (!target || !status || session.activeTerminalId.value !== terminalId) return;
-    if (status.worktrees.some(entry => entry.current && samePath(entry.path, target.path))) return;
+    const link = linkOf(target?.status);
+    // 跳到联调会话（含跨工程）；被取消（如有未保存的改动时选了取消）时不再改看、不改工作树
+    if (link && syncStore.hooks.openSession) {
+      if (!(await syncStore.hooks.openSession(syncStore.projectFor(link.directory), link.file))) return;
+      // 换了工程时等改看记录随之作废后再按新的当前工程计算
+      await nextTick();
+    }
+    if (!away) return;
+    // 改看该绑定；它就是当前工程的绑定（或对不上任何绑定）时回到当前工程
+    const shown = target && target.status.binding.bindingId !== baseStatus.value?.binding.bindingId ? target.status.binding.bindingId : "";
+    if (session.activeTerminalId.value === terminalId) syncStore.pin(host, shown);
+    const worktree = target?.worktree;
+    // 途中（如跳会话时确认未保存的改动）用户又点了别的标签，就不再替它换工作树
+    const status = target && syncStore.bindings.value[target.status.binding.bindingId];
+    if (!worktree || !status || session.activeTerminalId.value !== terminalId) return;
+    if (status.worktrees.some(entry => entry.current && samePath(entry.path, worktree.path))) return;
     const blocked = switchBlocked(status);
     if (blocked) toast.warning(`工作树没有跟过去：${projectNameOf(status.binding.localDirectory)} ${blocked}`);
-    else await worktreeSwitch.switchTo(status.binding.bindingId, target);
+    else await worktreeSwitch.switchTo(status.binding.bindingId, worktree);
   } finally {
     await nextTick();
     followingId = "";
@@ -709,7 +746,7 @@ watch(
 
 // 反方向：正在看的终端不在当前工程同步的工作树里时，换到横条上第一个在的终端（没有就不动）。
 function alignToProject() {
-  const synced = syncedStatus.value;
+  const synced = baseStatus.value;
   if (!synced || (followingId && session.activeTerminalId.value === followingId)) return;
   const inside = (item: HarnessRemoteTerminal) => {
     const tree = terminalTrees.value[item.terminalId];
