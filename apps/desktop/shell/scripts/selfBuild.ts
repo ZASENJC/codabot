@@ -3,6 +3,7 @@
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
 //   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO。
+//   Android 发布构建默认关闭（即使平台列表里写了 androidArm64），设置 CODA_SELF_BUILD_ANDROID=1 才构建。
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
 //   本机与 Windows 构建机的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
 // 发布所需环境变量见 publishRelease.ts。
@@ -27,7 +28,13 @@ const product = profile.product;
 const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
-const selected = parseTargets(positionals[1], product);
+const requested = parseTargets(positionals[1], product);
+// Android 发布构建尚未在具备 NDK 的环境里跑通（v0.1.2、v0.1.4–v0.1.6 均失败），又排在 macOS 之后在本机串行构建，每次都拖住整次发布：
+// 默认跳过，构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再纳入。
+const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
+const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
+if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");
+if (selected.length < requested.length) console.warn("Android 发布构建默认关闭，本次跳过 androidArm64；需要时设置 CODA_SELF_BUILD_ANDROID=1。");
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
