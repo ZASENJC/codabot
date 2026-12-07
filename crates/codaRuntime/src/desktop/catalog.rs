@@ -88,6 +88,8 @@ pub(crate) struct CatalogInput {
     pub lease: Option<String>,
     /// 回合初始安全护栏状态（污点标记与本机内容指纹，供分叉子回合、持久化目标等统一注入）。
     pub initialGuard: crate::approval::InitialTurnGuard,
+    /// 持久化会话目标续跑模式句柄；仅续跑模式传入，普通回合为 None。
+    pub goal: Option<Arc<crate::goal::ActiveGoalRound>>,
     /// Harness 对话的后台服务归属（规范化工作区与会话文件），仅本机终端开放时传入。
     pub services: Option<crate::shell::services::Owner>,
 }
@@ -126,9 +128,13 @@ pub(crate) struct OpenedCatalog {
     pub approval: Arc<TurnApproval>,
     pub descriptors: Vec<Value>,
     live: Arc<Live>,
+    goal: Option<Arc<crate::goal::ActiveGoalRound>>,
 }
 impl OpenedCatalog {
     pub fn attach(&self, handles: DriverHandles) -> Result<()> {
+        if let Some(round) = &self.goal {
+            round.attachHistory(handles.history.clone());
+        }
         self.live
             .handles
             .set(handles.downgrade())
@@ -827,6 +833,20 @@ async fn assemble(
             &mut metadata,
         )?;
     }
+    let goal = input.goal;
+    if let Some(goalRound) = goal.clone()
+        && single.is_none()
+        && !input.profile.chatOnly()
+    {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![crate::goal::updateGoalDescriptor()],
+            Arc::new(crate::goal::UpdateGoalExecutor::new(goalRound)),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
     if let Some(mcp) = input.mcp.as_ref()
         && single.is_none()
         && !input.profile.restricted()
@@ -989,6 +1009,7 @@ async fn assemble(
         tools,
         approval,
         live,
+        goal,
     })
 }
 pub(crate) use discovery::{SingleProbe, singleDescriptors};

@@ -1,10 +1,10 @@
-//! 最小 CDP 客户端：一条到本机浏览器的 WebSocket，扁平化会话。
-use super::super::{failure, internal};
+//! 最小 CDP 客户端：经 `--remote-debugging-pipe` 匿名管道以 NUL 分隔收发 JSON，扁平化会话。
+use super::super::failure;
 use coda_contracts::HostFailure;
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io::{self, BufRead, BufReader, PipeReader, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -12,10 +12,11 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const protocolTimeout: Duration = Duration::from_secs(20);
 const maxMessageBytes: usize = 64 * 1024 * 1024;
+const readerBufferBytes: usize = 64 * 1024;
+const frameShrinkThreshold: usize = 256 * 1024;
 
 pub(super) struct Event {
     pub method: String,
@@ -27,7 +28,7 @@ type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, Strin
 
 #[derive(Clone)]
 pub(super) struct Cdp {
-    outgoing: mpsc::UnboundedSender<Message>,
+    outgoing: mpsc::UnboundedSender<String>,
     pending: Pending,
     next: Arc<AtomicU64>,
 }
@@ -36,46 +37,66 @@ fn closed() -> HostFailure {
     failure(503, "SERVICE_UNAVAILABLE", "浏览器连接已断开")
 }
 
+/// 从管道读取一帧以 `\0` 结尾的消息（不含尾部 `\0`）；EOF 返回 `Ok(false)`，超限返回错误。
+fn readFrame(reader: &mut BufReader<PipeReader>, frame: &mut Vec<u8>) -> io::Result<bool> {
+    frame.clear();
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok([]) => return Ok(false),
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let (found, copyLen) = match chunk.iter().position(|&byte| byte == 0) {
+            Some(pos) => (true, pos),
+            None => (false, chunk.len()),
+        };
+        if frame.len().saturating_add(copyLen) > maxMessageBytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "CDP 消息超过长度上限",
+            ));
+        }
+        frame.extend_from_slice(&chunk[..copyLen]);
+        reader.consume(copyLen + usize::from(found));
+        if found {
+            return Ok(true);
+        }
+    }
+}
+
 impl Cdp {
-    /// `endpoint` 只接受本机回环的 DevTools 地址。
-    pub async fn connect(
-        endpoint: &str,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Event>), HostFailure> {
-        let port = endpoint
-            .strip_prefix("ws://127.0.0.1:")
-            .and_then(|rest| rest.split('/').next())
-            .and_then(|port| port.parse::<u16>().ok())
-            .ok_or_else(|| internal("浏览器返回了无效的调试地址"))?;
-        let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .map_err(|_| closed())?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(maxMessageBytes))
-            .max_frame_size(Some(maxMessageBytes));
-        let (socket, _) =
-            tokio_tungstenite::client_async_with_config(endpoint, stream, Some(config))
-                .await
-                .map_err(|_| closed())?;
-        let (mut sink, mut source) = socket.split();
-        let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
+    /// 在 `--remote-debugging-pipe` 匿名管道上建立 CDP 会话。
+    pub fn connectPipe(pipe: super::launch::CdpPipe) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let (outgoing, mut queue) = mpsc::unbounded_channel::<String>();
         let (events, receiver) = mpsc::unbounded_channel();
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
-        tokio::spawn(async move {
-            while let Some(message) = queue.recv().await {
-                if sink.send(message).await.is_err() {
+        let mut writer = pipe.writer;
+        std::thread::spawn(move || {
+            while let Some(message) = queue.blocking_recv() {
+                if writer.write_all(message.as_bytes()).is_err()
+                    || writer.write_all(&[0]).is_err()
+                    || writer.flush().is_err()
+                {
                     break;
                 }
             }
-            let _ = sink.close().await;
+            drop(writer);
         });
         let waiting = pending.clone();
-        tokio::spawn(async move {
-            while let Some(Ok(message)) = source.next().await {
-                let Message::Text(text) = message else {
+        std::thread::spawn(move || {
+            let mut reader = BufReader::with_capacity(readerBufferBytes, pipe.reader);
+            let mut frame = Vec::new();
+            while matches!(readFrame(&mut reader, &mut frame), Ok(true)) {
+                if frame.is_empty() {
                     continue;
-                };
-                // 不认识的消息直接忽略，浏览器版本新于本客户端时不中断连接。
-                let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
+                }
+                // 不认识或格式异常的消息直接忽略，浏览器版本新于本客户端时不中断连接。
+                let parsed = serde_json::from_slice::<Value>(&frame);
+                if frame.capacity() > frameShrinkThreshold {
+                    frame = Vec::new();
+                }
+                let Ok(mut data) = parsed else {
                     continue;
                 };
                 if let Some(id) = data["id"].as_u64() {
@@ -107,14 +128,14 @@ impl Cdp {
             // 连接结束：丢弃全部等待者，之后的调用立即失败。
             waiting.lock().unwrap_or_else(|e| e.into_inner()).take();
         });
-        Ok((
+        (
             Self {
                 outgoing,
                 pending,
                 next: Arc::new(AtomicU64::new(1)),
             },
             receiver,
-        ))
+        )
     }
 
     /// 首次轮询时即发出命令，按序组合多个调用即按序发送。
@@ -136,9 +157,17 @@ impl Cdp {
         if let Some(session) = session {
             message["sessionId"] = json!(session);
         }
-        self.outgoing
-            .send(Message::text(message.to_string()))
-            .map_err(|_| closed())?;
+        if self.outgoing.send(message.to_string()).is_err() {
+            if let Some(map) = self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+            {
+                map.remove(&id);
+            }
+            return Err(closed());
+        }
         match tokio::time::timeout(protocolTimeout, receiver).await {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(message))) => Err(failure(502, "BROWSER_ERROR", message)),

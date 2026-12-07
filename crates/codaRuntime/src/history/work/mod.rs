@@ -56,6 +56,7 @@ fn blocksText(content: &Value, separator: &str) -> String {
 }
 
 /// 行索引只用于只读宿主视图。持久化改写始终使用传入的 C3 原始行。
+#[derive(Clone)]
 pub struct WorkHistory {
     rows: Vec<Value>,
     positions: HashMap<String, usize>,
@@ -212,7 +213,9 @@ impl WorkHistory {
             .filter(|r| isCustom(r, "codaRequestReceipt"))
             .filter_map(|r| r["data"]["requestId"].as_str())
             .collect();
-        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived()});
+        let goal = crate::goal::reduceGoal(&branch, &self.rows)
+            .map(|record| crate::goal::projectGoal(&record, running));
+        let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
         if let Some(parent) = self
             .parentSession()
             .filter(|_| self.subAgentInfo().is_some())
@@ -222,6 +225,11 @@ impl WorkHistory {
         }
         setSelection(&branch, &mut result);
         Ok(result)
+    }
+
+    pub fn sessionGoal(&self, leaf: Option<&str>) -> Result<Option<crate::goal::GoalRecord>> {
+        let branch = self.branch(leaf)?;
+        Ok(crate::goal::reduceGoal(&branch, &self.rows))
     }
 
     pub fn loadedToolGroups(&self, leaf: Option<&str>) -> Result<Vec<String>> {

@@ -2,14 +2,14 @@
 use super::super::{failure, internal};
 use super::cdp::{Cdp, Event};
 use super::policy::{Policy, isWebUrl, privateNetworkMessage};
-use super::{BrowserSessionState, Frame, launch};
+use super::{BrowserSessionState, Frame, launch, proxy};
 use coda_contracts::HostFailure;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -20,6 +20,8 @@ use tokio::{
 
 const errorPage: &str = "chrome-error://chromewebdata/";
 const maxTabs: usize = 32;
+const controlAgent: u8 = 0;
+const controlHuman: u8 = 1;
 
 fn viewport() -> Value {
     json!({"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false})
@@ -48,6 +50,7 @@ pub(super) struct Entry {
 #[derive(Default)]
 pub(super) struct State {
     pub tabs: Vec<Tab>,
+    pub iframes: Vec<String>,
     pub current: String,
     pub snapshot: Vec<Entry>,
     pub refs: HashMap<String, i64>,
@@ -76,20 +79,41 @@ impl State {
     }
 }
 
+struct ProxyGuard(Option<proxy::FilterProxy>);
+
+impl Drop for ProxyGuard {
+    fn drop(&mut self) {
+        if let Some(proxy) = self.0.take() {
+            proxy.shutdown();
+        }
+    }
+}
+
 pub(super) struct Session {
     pub id: String,
     pub cdp: Cdp,
     pub state: Mutex<State>,
     /// 工具动作与人工输入共用的串行队列。
     pub actions: tokio::sync::Mutex<()>,
-    pub allowPrivate: AtomicBool,
+    pub allowPrivate: Arc<AtomicBool>,
+    control: AtomicU8,
+    controlEpoch: AtomicU64,
     pub published: watch::Sender<BrowserSessionState>,
     pub frames: watch::Sender<Option<Frame>>,
     pub subscribers: AtomicUsize,
     changed: watch::Sender<u64>,
     process: Mutex<Option<launch::Process>>,
+    proxy: Mutex<Option<proxy::FilterProxy>>,
     policy: Arc<Policy>,
     userAgent: Value,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(proxy) = self.proxy.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            proxy.shutdown();
+        }
+    }
 }
 
 fn closed() -> HostFailure {
@@ -141,8 +165,13 @@ impl Session {
         allowPrivate: bool,
         policy: Arc<Policy>,
     ) -> Result<Arc<Self>, HostFailure> {
-        let (process, endpoint) = launch::start(executable).await?;
-        let (cdp, mut events) = Cdp::connect(&endpoint).await?;
+        let allowPrivate = Arc::new(AtomicBool::new(allowPrivate));
+        let mut filterProxy = ProxyGuard(
+            proxy::FilterProxy::startIfDirect(policy.clone(), allowPrivate.clone()).await?,
+        );
+        let proxyUrl = filterProxy.0.as_ref().map(|p| p.url());
+        let (process, pipe) = launch::start(executable, proxyUrl.as_deref()).await?;
+        let (cdp, mut events) = Cdp::connectPipe(pipe);
         let userAgent = userAgent(&cdp).await?;
         cdp.call(
             None,
@@ -158,17 +187,21 @@ impl Session {
                 browserSessionId: id.clone(),
                 url: "about:blank".into(),
                 status: "running",
+                control: "agent",
                 ..BrowserSessionState::default()
             }),
             id,
             cdp,
             state: Mutex::default(),
             actions: tokio::sync::Mutex::default(),
-            allowPrivate: AtomicBool::new(allowPrivate),
+            allowPrivate,
+            control: AtomicU8::new(controlAgent),
+            controlEpoch: AtomicU64::new(0),
             frames: watch::Sender::new(None),
             subscribers: AtomicUsize::new(0),
             changed: watch::Sender::new(0),
             process: Mutex::new(Some(process)),
+            proxy: Mutex::new(filterProxy.0.take()),
             policy,
             userAgent,
         });
@@ -197,6 +230,42 @@ impl Session {
         self.published.borrow().status == "closed"
     }
 
+    pub fn isHumanControlled(&self) -> bool {
+        self.control.load(Ordering::Acquire) == controlHuman
+    }
+
+    pub fn controlEpoch(&self) -> u64 {
+        self.controlEpoch.load(Ordering::Acquire)
+    }
+
+    /// 原子将控制权从 `agent` 切到 `human`；发生切换时递增代数、清空 `ref` 并推送状态。
+    pub fn claimHuman(&self) -> bool {
+        if self
+            .control
+            .compare_exchange(
+                controlAgent,
+                controlHuman,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.controlEpoch.fetch_add(1, Ordering::AcqRel);
+        self.lock().clearRefs();
+        self.published.send_modify(|state| state.control = "human");
+        true
+    }
+
+    /// 交还控制权给 `agent` 并清空全部 `ref`，要求 Agent 重新读取快照后再操作。
+    pub fn handbackToAgent(&self) -> BrowserSessionState {
+        self.control.store(controlAgent, Ordering::Release);
+        self.lock().clearRefs();
+        self.published.send_modify(|state| state.control = "agent");
+        self.published.borrow().clone()
+    }
+
     fn notify(&self) {
         self.changed.send_modify(|version| *version += 1);
     }
@@ -222,7 +291,7 @@ impl Session {
         .map_err(|_| failure(504, "TIMEOUT", "等待页面超时"))?
     }
 
-    /// 结束进程树并删除 profile（在阻塞线程上进行）；可重复调用。
+    /// 结束进程树、关闭过滤代理并删除 profile（在阻塞线程上进行）；可重复调用。
     pub fn close(&self) -> Option<JoinHandle<()>> {
         if self.isClosed() {
             return None;
@@ -231,6 +300,14 @@ impl Session {
         self.lock().clearRefs();
         self.frames.send_replace(None);
         self.notify();
+        if let Some(proxy) = self
+            .proxy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            proxy.shutdown();
+        }
         let process = self
             .process
             .lock()
@@ -393,6 +470,12 @@ impl Session {
         let intercept = json!({"patterns": [{"urlPattern": "*"}]});
         let children = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true});
         if kind != "page" {
+            if kind == "iframe" {
+                let mut state = self.lock();
+                if !state.iframes.contains(&session) {
+                    state.iframes.push(session.clone());
+                }
+            }
             let _ = tokio::join!(
                 call("Fetch.enable", intercept),
                 call("Target.setAutoAttach", children),
@@ -525,6 +608,7 @@ impl Session {
                 let gone = params["sessionId"].as_str().unwrap_or_default();
                 let next = {
                     let mut state = self.lock();
+                    state.iframes.retain(|id| id != gone);
                     let Some(index) = state.tabs.iter().position(|tab| tab.cdp == gone) else {
                         return;
                     };

@@ -51,6 +51,8 @@ pub struct MemoryCandidate {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readonly: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -209,6 +211,10 @@ pub enum PolicyInput {
         summary: String,
         scopes: Vec<ScopeMeaning>,
         existing: Vec<MemoryCandidate>,
+        #[serde(default)]
+        restricted: bool,
+        #[serde(default)]
+        slice: bool,
     },
     BuildQqGroupMemoryExtraction {
         summary: String,

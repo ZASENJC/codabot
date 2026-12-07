@@ -31,6 +31,7 @@
       </div>
       <div v-if="editingId" class="editingBanner"><span>编辑消息</span><actionButton compactTouch :disabled="busy || voiceActive" @click="cancelEdit">取消</actionButton></div>
       <div v-if="directName" class="editingBanner"><span>只对 @{{ directName }} 说，其他成员不回应</span><actionButton compactTouch :disabled="busy || voiceActive" @click="emit('clearDirect')">取消</actionButton></div>
+      <div v-if="showGoalToggle && goalMode && !editingId && !directName" class="editingBanner"><span>下条消息将设为会话目标，发送前确认自动续跑上限</span><actionButton compactTouch :disabled="busy || voiceActive" @click="goalMode = false">取消</actionButton></div>
       <div
         v-if="!compact && !harnessSurface"
         class="senderResizeHandle"
@@ -164,6 +165,22 @@
                 @commit="commitThinkingEffort" />
               <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
               <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
+              <tooltipHint
+                v-if="showGoalToggle && !mobileChat"
+                :content="goalMode ? '已设为会话目标（再次点击取消）' : '设为会话目标（自动多轮推进）'"
+                placement="top">
+                <actionButton
+                  class="goalToggleButton"
+                  :class="{ active: goalMode }"
+                  iconOnly
+                  compactTouch
+                  :disabled="goalToggleLocked"
+                  :aria-pressed="goalMode"
+                  :aria-label="goalMode ? '取消设为会话目标' : '设为会话目标'"
+                  @click="goalMode = !goalMode">
+                  <icon-target :size="18" aria-hidden="true" />
+                </actionButton>
+              </tooltipHint>
               <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
               <actionButton v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" iconOnly compactTouch :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" aria-hidden="true" /></actionButton>
               <template v-if="!harnessSurface">
@@ -213,7 +230,7 @@ moduleWatch(appMode, (mode, prev) => {
 <script setup lang="ts">
 import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { IconArrowUp, IconAt, IconBook, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus } from "@tabler/icons-vue";
+import { IconArrowUp, IconAt, IconBook, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
@@ -228,6 +245,7 @@ import glowField from "@/components/ui/glowField.vue";
 import { prefersReducedMotion } from "@/components/ui/glowBreath";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 import skillMenu from "../skillMenu.vue";
 import mentionMenu from "../mentionMenu.vue";
 import mentionContent from "../mentionContent.vue";
@@ -249,7 +267,7 @@ import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
-const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[] }>();
+const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
 const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -258,6 +276,7 @@ const outputLimit = defineModel<number | undefined>("outputLimit");
 const editingId = defineModel<string>("editingId");
 const recording = defineModel<boolean>("voiceActive", { default: false });
 const restoringAttachment = defineModel<boolean>("restoringAttachment", { default: false });
+const goalMode = defineModel<boolean>("goalMode", { default: false });
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 // bot 的会话不在工程里，不提供工程内的节点提及与技能选择。
 const scope = useAgentScope();
@@ -356,7 +375,7 @@ const hasDraft = ref(false);
 // 回复中输入了文字时发送键改为追加，清空输入后恢复为停止。
 const appendReady = computed(() => running.value && !!props.appendable && hasDraft.value);
 const sendLabel = computed(() => running.value ? appendReady.value ? translate("追加消息") : translate("停止生成")
-  : editingId.value ? translate("重发消息") : translate("发送消息"));
+  : editingId.value ? translate("重发消息") : goalMode.value && props.showGoalToggle ? "设为目标并发送" : translate("发送消息"));
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
   active: () => props.active,
@@ -368,12 +387,17 @@ const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, vo
     contextMenuVisible.value = false;
   },
 });
+const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined || props.directName));
+watch(goalToggleLocked, disabled => {
+  if (disabled && goalMode.value) goalMode.value = false;
+});
 
 const harnessHasContent = computed(() =>
   hasDraft.value
   || draftAttachments.value.length > 0
   || draftMentions.value.length > 0
   || Boolean(editingId.value)
+  || goalMode.value
   || voiceActive.value
   || draggingAttachments.value
   || mentionQuery.value !== undefined
@@ -386,10 +410,10 @@ const harnessExpandedWidth = computed(() =>
     ? Math.min(660, Math.max(0, harnessContainerWidth.value - 48))
     : 660,
 );
-// 窄宽自动把模型框收成 28px 图标，保证底栏始终单行不换行（显示思考滑块时提高收起阈值）。
+// 窄宽自动把模型框收成 28px 图标，保证底栏始终单行不换行（显示思考滑块或目标开关时提高收起阈值）。
 const harnessCompactModel = computed(() => {
   if (!harnessSurface || compact || mobileChat) return false;
-  const threshold = showThinkingSlider.value ? 464 : 360;
+  const threshold = (showThinkingSlider.value ? 464 : 360) + (props.showGoalToggle ? 32 : 0);
   return harnessExpandedWidth.value < threshold;
 });
 const harnessCompactModelPillWidth = computed(() =>
@@ -1653,6 +1677,7 @@ defineExpose({
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: var(--uiSpace8);
       padding: 4px 12px;
       color: var(--uiTextSecondary);
       font-size: 12px;
@@ -1729,6 +1754,30 @@ defineExpose({
         }
       }
 
+      .tooltipTrigger {
+        flex-shrink: 0;
+      }
+
+      .goalToggleButton {
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        margin: 0;
+        padding: 0;
+        border-radius: var(--uiRadiusFull);
+        color: var(--uiTextSecondary);
+
+        &.active {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+        }
+      }
+
       .sendButton {
         width: 32px;
         height: 32px;
@@ -1786,7 +1835,7 @@ defineExpose({
       .senderActions {
         flex-wrap: wrap;
         gap: 4px;
-        > .actionButton:not(.sendButton), .contextButton, .voiceButton, .sendButton {
+        > .actionButton:not(.sendButton), .contextButton, .voiceButton, .goalToggleButton, .sendButton {
           width: 40px;
           height: 40px;
           flex-shrink: 0;
@@ -1804,6 +1853,7 @@ defineExpose({
           }
 
           .permissionButton,
+          .goalToggleButton,
           .voiceButton {
             width: 28px;
             height: 28px;

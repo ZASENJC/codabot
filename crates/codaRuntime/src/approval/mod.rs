@@ -160,10 +160,12 @@ struct State {
     reviewed: HashSet<String>,
     permits: HashMap<String, Granted>,
     closed: bool,
-    /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
+    /// 本回合已读过远端终端、网页或其他外部不可信内容；只增不减，随回合结束消失。
     tainted: bool,
     /// 本回合由远端发起（远程联调来信）；完全访问模式也不免污点确认。只由初始护栏给定。
     remoteOrigin: bool,
+    /// 本回合内主人是否在授权卡上拒绝或跳过过授权。
+    ownerDenied: bool,
     /// 本回合读到的本机内容指纹，供外传闸门比对。
     local: guard::Fingerprints,
     /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
@@ -372,6 +374,14 @@ impl TurnApproval {
         let mut state = self.state.lock();
         state.closed = true;
         state.permits.clear();
+    }
+
+    pub fn isTainted(&self) -> bool {
+        self.state.lock().tainted
+    }
+
+    pub fn ownerDenied(&self) -> bool {
+        self.state.lock().ownerDenied
     }
 
     async fn named(&self, call: &IntentCall, cancel: &CancellationToken) -> Result<bool, Denied> {
@@ -586,8 +596,16 @@ impl TurnApproval {
             };
             return Err(toolDenied(format!("「{label}」{reason}。{guidance}")));
         }
-        if let Some(workspace) = &workspace {
-            self.syncTrustGate(call, label, workspace, cancel).await?;
+        if let Some(workspace) = &workspace
+            && let Err(err) = self.syncTrustGate(call, label, workspace, cancel).await
+        {
+            if self.question.is_some()
+                && err.isToolError()
+                && err.message.contains("主人没有确认")
+            {
+                self.state.lock().ownerDenied = true;
+            }
+            return Err(err);
         }
         if !matches!(decision, ReviewDecision::RequireConfirmation { .. })
             && let Some((actual, finish)) = self.chooseModel(call, cancel).await?
@@ -666,6 +684,7 @@ impl TurnApproval {
         if !confirm && !skipped && choice == Some(allowTurnChoice) {
             self.liveState(call, cancel)?.allowed.insert(key.to_owned());
         } else if skipped || choice != Some(allowChoice) {
+            self.state.lock().ownerDenied = true;
             return Err(toolDenied(
                 "主人没有允许这次操作，已取消。不要换别的工具绕过，先问主人想怎么做。",
             ));
@@ -730,6 +749,7 @@ pub struct CapabilityConfirmer {
     preConfirmed: Option<coda_contracts::HostCapabilities>,
     question: Option<Arc<dyn Asker>>,
     end: CancellationToken,
+    state: Arc<Mutex<State>>,
 }
 
 impl CapabilityConfirmer {
@@ -780,6 +800,7 @@ impl CapabilityConfirmer {
         let skipped = answer.get("skipped").is_some_and(redact::truthy);
         let choice = answer.get("answer").and_then(Value::as_str);
         if skipped || choice != Some(allowChoice) {
+            self.state.lock().ownerDenied = true;
             return Err("主人拒绝了该插件的能力授权，已取消安装".into());
         }
         Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
@@ -796,9 +817,14 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
-    /// 待发往远端的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
+    /// 待发往远端或网页的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
     pub fn localContentHits(&self, text: &str) -> Vec<String> {
         self.state.lock().local.hits(text)
+    }
+
+    /// 待访问的网页地址中疑似包含本回合读取的高精度本机凭据：返回疑似来源标签，无命中为空。
+    pub fn localUrlCredentialHits(&self, url: &str) -> Vec<String> {
+        self.state.lock().local.highPrecisionUrlHits(url)
     }
 }
 
@@ -832,6 +858,7 @@ impl ApprovedCall {
             preConfirmed,
             question: self.question.clone(),
             end: self.end.clone(),
+            state: self.state.clone(),
         }
     }
     pub fn sessionId(&self) -> &str {
@@ -913,7 +940,7 @@ impl ApprovedCall {
         Ok(())
     }
 
-    /// 回合安全护栏记账：远端来源置污点，本机来源记指纹。在脱敏前记，未脱敏的原文才能比对出外传。
+    /// 回合安全护栏记账：远端或网页来源置污点，本机来源记全量与高精度凭据指纹。在脱敏前记，未脱敏的原文才能比对出外传。
     fn noteGuard(&self, result: &KernelToolResult) {
         if guard::isTaintSource(&self.name) || guard::taintedByResult(&self.name, result) {
             self.state.lock().tainted = true;
@@ -921,12 +948,21 @@ impl ApprovedCall {
         if !guard::isLocalSource(&self.name) {
             return;
         }
-        let prints = guard::printsOf(&guard::resultText(result));
-        if prints.is_empty() {
+        let text = guard::resultText(result);
+        if text.is_empty() {
             return;
         }
-        let label = guard::sourceLabel(&self.name, &redactSecrets(&self.params));
-        self.state.lock().local.record(&label, prints);
+        let redacted = redactSecrets(&self.params);
+        let label = guard::sourceLabel(&self.name, &redacted);
+        let sensitive = guard::isSensitiveSource(&self.name, &redacted);
+        let prints = guard::printsOf(&text);
+        let highPrints = guard::highPrecisionPrintsOf(&text, sensitive);
+        if prints.is_empty() && highPrints.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        state.local.record(&label, prints);
+        state.local.recordHighPrecision(&label, highPrints);
     }
 
     /// 结果文字与结构化详情统一脱敏；模型改参说明随对应许可返回。

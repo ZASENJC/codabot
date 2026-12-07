@@ -4,7 +4,7 @@ import {
   buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
   exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview,
-  parseMemoryExtraction, pickBotAvatar, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
+  parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
@@ -75,12 +75,19 @@ export function callBot(op, input) {
     case "senderTools":
       return toolsForSender(input.tools, input.sender).map(tool => tool.name);
     case "botToolPolicy":
-      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins };
+      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins, readOnlyTools };
     case "memoryAccess":
       return memoryAccess(input);
     case "buildMemoryExtraction":
       // 首个作用域出现在提示词示例中，保留宿主给出的可写作用域顺序。
-      return buildMemoryExtraction(input.summary, Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])), input.existing);
+      return buildMemoryExtraction(
+        input.summary,
+        Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])),
+        input.existing,
+        input.restricted || input.slice
+          ? { restricted: input.restricted === true, slice: input.slice === true }
+          : undefined,
+      );
     case "buildQqGroupMemoryExtraction":
       return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing);
     case "parseMemoryExtraction":

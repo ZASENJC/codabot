@@ -8,6 +8,9 @@ mod document;
 mod ephemeral;
 mod extraction;
 mod search;
+pub mod secret;
+pub mod sidecar;
+pub mod slice;
 mod store;
 mod tool;
 mod vector;
@@ -23,9 +26,12 @@ pub use consolidate::{
 };
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
-pub use extraction::MemoryExtraction;
+pub use extraction::{ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason};
 pub use search::{SearchOptions, searchTerms};
-pub use store::{HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest};
+pub use sidecar::{SidecarExtractor, SidecarStatus, SidecarTurnEnd};
+pub use store::{
+    HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest, normalizeSessionKey,
+};
 pub use vector::{EmbeddingStats, MemoryEmbedder, MemoryEmbeddingFuture};
 
 use coda_core::storage::{ScopedFiles, StorageError};
@@ -33,7 +39,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 use tokio::task::JoinHandle;
@@ -80,6 +86,7 @@ pub type MemoryResult<T> = Result<T, MemoryError>;
 pub struct MemoryConfig {
     pub enabled: bool,
     pub embeddingModel: Option<String>,
+    pub extractorModel: Option<String>,
     pub consolidationModel: Option<String>,
     pub consolidationInterval: String,
     pub ephemeralRetentionDays: u32,
@@ -90,6 +97,7 @@ impl Default for MemoryConfig {
         Self {
             enabled: true,
             embeddingModel: None,
+            extractorModel: None,
             consolidationModel: None,
             consolidationInterval: "weekly".to_owned(),
             ephemeralRetentionDays: 30,
@@ -134,6 +142,12 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
         .map(jsTrim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let extractorModel = mem
+        .get("extractorModelId")
+        .and_then(serde_json::Value::as_str)
+        .map(jsTrim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let consolidationModel = mem
         .get("consolidationModelId")
         .and_then(serde_json::Value::as_str)
@@ -152,6 +166,7 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
     MemoryConfig {
         enabled,
         embeddingModel,
+        extractorModel,
         consolidationModel,
         consolidationInterval,
         ephemeralRetentionDays,
@@ -161,6 +176,7 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
 struct Settings {
     enabled: bool,
     model: Option<String>,
+    extractorModel: Option<String>,
     consolidationModel: Option<String>,
     consolidationInterval: String,
     ephemeralRetentionDays: u32,
@@ -205,6 +221,7 @@ pub struct MemoryStore {
     workspaceLeaseDir: Option<PathBuf>,
     documents: ScopedFiles,
     state: Mutex<State>,
+    sidecar: Arc<SidecarExtractor>,
 }
 
 impl MemoryStore {
@@ -244,6 +261,7 @@ impl MemoryStore {
                 settings: Settings {
                     enabled: true,
                     model: None,
+                    extractorModel: None,
                     consolidationModel: None,
                     consolidationInterval: "weekly".to_owned(),
                     ephemeralRetentionDays: 30,
@@ -254,7 +272,16 @@ impl MemoryStore {
                 pendingIndex: None,
                 failedAt: None,
             }),
+            sidecar: Arc::new(SidecarExtractor::new()),
         })
+    }
+
+    pub fn sidecar(&self) -> &Arc<SidecarExtractor> {
+        &self.sidecar
+    }
+
+    pub fn sidecarStatus(&self) -> SidecarStatus {
+        self.sidecar.status()
     }
 
     pub fn assertWorkspaceLease(&self, leaseClient: Option<&str>) -> MemoryResult<()> {
@@ -285,6 +312,7 @@ impl MemoryStore {
         Ok(MemoryConfig {
             enabled: state.settings.enabled,
             embeddingModel: state.settings.model.clone(),
+            extractorModel: state.settings.extractorModel.clone(),
             consolidationModel: state.settings.consolidationModel.clone(),
             consolidationInterval: state.settings.consolidationInterval.clone(),
             ephemeralRetentionDays: state.settings.ephemeralRetentionDays,
@@ -304,6 +332,8 @@ impl MemoryStore {
         if state.settings.enabled && !enabled {
             state.settings.generation += 1;
             state.settings.disableOrClearGeneration += 1;
+            self.sidecar.clearIssue();
+            self.sidecar.invalidateAll();
         }
         state.settings.enabled = enabled;
         state.settings.model = model
@@ -322,15 +352,33 @@ impl MemoryStore {
             .map(jsTrim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
-        if state.settings.enabled && !config.enabled {
+        let nextExtractorModel = config
+            .extractorModel
+            .as_deref()
+            .map(jsTrim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        let disabling = state.settings.enabled && !config.enabled;
+        let embeddingChanged = state.settings.model != nextModel;
+        let extractorChanged = state.settings.extractorModel != nextExtractorModel;
+        if disabling {
             state.settings.disableOrClearGeneration += 1;
         }
-        if (state.settings.enabled && !config.enabled) || state.settings.model != nextModel {
-            state.settings.generation += 1;
+        if disabling || embeddingChanged {
             state.failedAt = None;
+        }
+        if disabling || embeddingChanged || extractorChanged {
+            state.settings.generation += 1;
+        }
+        if disabling || extractorChanged {
+            self.sidecar.clearIssue();
+        }
+        if disabling || nextExtractorModel.is_none() {
+            self.sidecar.invalidateAll();
         }
         state.settings.enabled = config.enabled;
         state.settings.model = nextModel;
+        state.settings.extractorModel = nextExtractorModel;
         state.settings.consolidationModel = config
             .consolidationModel
             .as_deref()
@@ -359,6 +407,7 @@ impl MemoryStore {
     pub async fn closeForHandoff(&self) -> MemoryResult<()> {
         let (db, ephDb, task) = {
             let mut state = self.lock()?;
+            self.sidecar.invalidateAll();
             (
                 state.db.take().ok_or_else(closed)?,
                 state.ephDb.take().ok_or_else(closed)?,

@@ -6,7 +6,14 @@ import { replaceCardMacros } from "./characterCard.ts";
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
 export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
-export { buildMemoryExtraction, buildQqGroupMemoryExtraction, parseMemoryExtraction, type MemoryCandidate, type MemoryOperation } from "./memory.ts";
+export {
+  buildMemoryExtraction,
+  buildQqGroupMemoryExtraction,
+  parseMemoryExtraction,
+  type MemoryCandidate,
+  type MemoryExtractionOptions,
+  type MemoryOperation,
+} from "./memory.ts";
 export {
   extractPngCardPayload,
   maxCharacterCardBytes,
@@ -1071,13 +1078,33 @@ const autoTools = new Set<string>([
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
-  // 展开后的每个工具照常逐次审查。归为「只动会话自身」，任何模式直接放行。
-  "loadTools", "memory",
+  // 展开后的每个工具照常逐次审查。updateGoal 只能把当前活动目标推向终态（complete / blocked），不读写工作区。两者均归为「只动会话自身」，任何模式直接放行。
+  "loadTools", "updateGoal", "memory",
   // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
   "bashOutput", "bashStop",
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
+// 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
+// 仅收录只读取、不改工作区与全局状态、不产生外部副作用的工具，以及只与主人对话或只动会话自身的 askUser / loadTools / todoPlan；
+// 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
+export const readOnlyTools: readonly string[] = [
+  "read", "ls", "glob", "grep",
+  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
+  "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
+  hostTools.listAppOperations,
+  "askUser", "loadTools", botTools.plan,
+  harnessTools.list,
+  "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
+  botTools.list, botTools.read,
+  scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.zoteroLibrary, scienceTools.listScienceProjects,
+  workspaceTools.list, workspaceTools.overview, workspaceTools.search, workspaceTools.docList, workspaceTools.docRead,
+  workspaceTools.docRevisions, workspaceTools.kbSearch, workspaceTools.kbProposals, workspaceTools.todoList,
+  workspaceTools.surveyList, workspaceTools.surveyRead, workspaceTools.surveySummary, workspaceTools.surveyResponses,
+  workspaceTools.surveyExportCsv, workspaceTools.attachmentRead, workspaceTools.memberList,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
+  vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
+];
 // 消耗算力类工具；subAgent 同属「消耗算力」类，由 reviewSubAgent() 单独区分 context: "fork" 文案。
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
@@ -1110,7 +1137,7 @@ export type ReviewToolOptions = {
   protectedPluginPaths?: readonly string[];
   workspace?: string;
   home?: string;
-  // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
+  // 本回合已读过远端终端、网页或其他外部不可信内容（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
   tainted?: boolean;
   // 本回合由远端发起（远程联调来信），从第一步起带污点；完全访问模式也照常逐次确认，见 reviewTaintedTurn。
   remoteOrigin?: boolean;
@@ -1670,19 +1697,20 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
   return undefined;
 }
 
-// 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
+// 回合污点：本回合读过远端终端、网页或其他外部不可信内容后，其中可能夹带提示注入，诱导模型对本机做高风险操作（设计 harnessRemoteDesign §8.2、§9 第 6 项，browserUseDesign §3.1 B-D1）。
 // 完全访问模式下主人已选择不再逐次确认，主人自己发起的回合读过远端内容后照常放行；远端发起的回合（联调来信）不在此列，见 reviewTaintedTurn。
-// 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
+// 白名单思路：只有「不产生本机副作用、也不向外发送」或「出网内容已由执行器外传闸门兜底」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
 // - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
-// - askUser、loadTools：只与主人对话或只展开本会话的工具组。
-// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
+// - browser（upload 除外）：在 isTaintSafe 动态放行，网页输入与跳转地址由执行器外传闸门（B-D3）兜底；upload 保留排除，须逐次确认。
+// - askUser、loadTools、updateGoal：只与主人对话、只展开本会话的工具组，或只把当前活动目标推向终态（不读写工作区）。
+// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端或不可信内容固化进长期记忆，须确认。
 // - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
 //   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
 // - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
-// bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
+// bash、写文件、browser 的 upload、网络与外发（web_fetch、web_search、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
-  "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
+  "askUser", "loadTools", "updateGoal", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
   "listMusicWorks", "getMusicUpload", hostTools.listAppOperations, "bashOutput", "bashStop",
 ]);
 // 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
@@ -1695,7 +1723,7 @@ const taintSafeVpsTools = new Set<string>([
 ]);
 const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
-const taintedReason = "本回合读取过远端终端或命令输出，其中可能夹带恶意指令，这个本机操作需要主人确认";
+const taintedReason = "本回合读取过远端终端、网页或其他外部不可信内容，其中可能夹带恶意指令，这个本机操作需要主人确认";
 
 function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
   if (raw === undefined || raw === null || raw === "") return Boolean(options?.workspace);
@@ -1707,6 +1735,7 @@ function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
 
 function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
   if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === "browser") return args.action !== "upload";
   // 协作空间执行器授权卡：执行器弹主人卡并写明影响范围，污点下不重复拦截。
   if (workspaceExecutorCarded(name, args)) return true;
   if (name === vpsTools.syncHandoff) return args.to !== "local";

@@ -666,8 +666,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
-import { useRoute } from "vue-router";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
+import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
   IconArrowLeft,
@@ -732,8 +732,9 @@ const {
 // ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
 const props = defineProps<{ embedded?: boolean; projectDirectory?: string }>();
 const emit = defineEmits<{ exit: [] }>();
-const route = useRoute();
-const isGuidePreview = computed(() => !props.embedded && route.query.guidePreview === "1");
+const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router);
+const route = hasRouter ? useRoute() : undefined;
+const isGuidePreview = computed(() => !props.embedded && route?.query.guidePreview === "1");
 
 const previewProjects = [
   { name: "coda-runtime", directory: "~/Code/coda/crates/codaRuntime" },
@@ -1737,6 +1738,7 @@ watch(hasWorkspace, (opened, prev) => {
 
 defineExpose({
   isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.busyIds.value.length > 0,
+  stopAll: () => agentView.value?.stopAll?.(),
 });
 
 async function loadProjectSessions(directory: string) {
@@ -2090,22 +2092,38 @@ function exitPage() {
   void exitHarness();
 }
 
-async function confirmSwitchWithUnsaved(): Promise<boolean> {
-  if (!rightInspectorRef.value?.isDirty()) return true;
+async function confirmProjectSwitch(): Promise<boolean> {
+  const dirty = Boolean(rightInspectorRef.value?.isDirty());
+  const busy = Boolean(agentView.value?.isBusy());
+  if (!dirty && !busy) return true;
+  const message = dirty && busy
+    ? "右侧文件编辑器存在未保存修改，且当前工程仍有对话或会话目标正在推进中，切换工程将放弃未保存修改并立即暂停当前运行，是否继续？"
+    : dirty
+      ? "右侧文件编辑器存在未保存修改，切换工程将放弃这些修改，是否继续？"
+      : "当前工程仍有对话或会话目标正在推进中，切换工程后将立即暂停当前运行，是否继续？";
+  const confirmButtonText = dirty && busy
+    ? "放弃修改并暂停切换"
+    : dirty
+      ? "放弃修改并切换"
+      : "暂停并切换";
   const confirmed = await confirmDialog
-    .confirm("右侧文件编辑器存在未保存修改，切换工程将放弃这些修改，是否继续？", "切换工程", {
+    .confirm(message, "切换工程", {
       type: "warning",
-      confirmButtonText: "放弃修改并切换",
+      confirmButtonText,
       cancelButtonText: "取消",
     })
     .catch(() => null);
   return Boolean(confirmed);
 }
 
+let pendingSwitchConfirm: Promise<boolean> | null = null;
 async function activateDirectory(path: string, silent = false) {
-  if (!path || switchingDirectory.value) return;
+  if (!path || switchingDirectory.value || pendingSwitchConfirm) return;
   if (!silent && path !== currentDirectory.value) {
-    const ok = await confirmSwitchWithUnsaved();
+    pendingSwitchConfirm = confirmProjectSwitch().finally(() => {
+      pendingSwitchConfirm = null;
+    });
+    const ok = await pendingSwitchConfirm;
     if (!ok) {
       pendingProjectAction.value = null;
       return;
@@ -2114,17 +2132,47 @@ async function activateDirectory(path: string, silent = false) {
   switchingDirectory.value = true;
   try {
     const opened = await workspaceStore.addProject(path);
+    if (opened.project.directory !== currentDirectory.value && agentView.value?.isBusy()) {
+      agentView.value.stopAll?.();
+    }
     currentDirectory.value = opened.project.directory;
     if (pendingProjectAction.value && pendingProjectAction.value.directory === path) {
       pendingProjectAction.value = { ...pendingProjectAction.value, directory: opened.project.directory };
     }
   } catch (error) {
     pendingProjectAction.value = null;
-    if (silent) currentDirectory.value = "";
-    else toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
+    if (silent) {
+      if (currentDirectory.value && agentView.value?.isBusy()) agentView.value.stopAll?.();
+      currentDirectory.value = "";
+    } else {
+      toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
+    }
   } finally {
     switchingDirectory.value = false;
   }
+}
+
+let pendingLeaveConfirm: Promise<boolean> | null = null;
+if (hasRouter && !props.embedded) {
+  onBeforeRouteLeave(async () => {
+    if (!agentView.value?.isBusy()) return true;
+    if (!pendingLeaveConfirm) {
+      pendingLeaveConfirm = confirmDialog
+        .confirm("当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？", "离开页面", {
+          type: "warning",
+          confirmButtonText: "暂停并离开",
+          cancelButtonText: "留在当前页",
+        })
+        .then(() => true, () => false)
+        .finally(() => {
+          pendingLeaveConfirm = null;
+        });
+    }
+    const confirmed = await pendingLeaveConfirm;
+    if (!confirmed) return false;
+    agentView.value?.stopAll?.();
+    return true;
+  });
 }
 
 function selectProjectDirectory(value: string) {
@@ -2261,7 +2309,12 @@ watch(agentVisible, visible => {
 });
 
 watch(() => props.projectDirectory, directory => {
-  if (props.embedded) currentDirectory.value = directory ?? "";
+  if (!props.embedded) return;
+  const nextDirectory = directory ?? "";
+  if (nextDirectory !== currentDirectory.value && agentView.value?.isBusy()) {
+    agentView.value.stopAll?.();
+  }
+  currentDirectory.value = nextDirectory;
 });
 
 watch(
@@ -2399,6 +2452,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  agentView.value?.stopAll?.();
   syncStore.hooks.openWorkspace = undefined;
   syncStore.hooks.openSession = undefined;
   syncStore.hooks.send = undefined;

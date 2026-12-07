@@ -263,6 +263,7 @@ pub struct Control {
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
+    turns: std::sync::OnceLock<crate::turn::Turns>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -347,7 +348,16 @@ impl Control {
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
+            turns: std::sync::OnceLock::new(),
         })
+    }
+
+    pub fn setTurns(&self, turns: crate::turn::Turns) {
+        let _ = self.turns.set(turns);
+    }
+
+    pub(crate) fn turns(&self) -> Option<&crate::turn::Turns> {
+        self.turns.get()
     }
 
     /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。

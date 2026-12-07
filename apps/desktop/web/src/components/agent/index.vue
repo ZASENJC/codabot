@@ -455,7 +455,15 @@ async function removeConversation(file: string) {
   }
 }
 
+function stopAll() {
+  for (const view of conversationRefs.values()) {
+    if (view.isBusy()) view.stop();
+  }
+}
+
 watch(() => scope.directory(), directory => {
+  // 切换工程前先中止旧工程仍在进行中的对话流，避免释放租约或卸载前产生孤儿写入。
+  stopAll();
   requestId++;
   history.value = [];
   conversations.value = [];
@@ -516,6 +524,7 @@ function sendLink(link: { sessionFile: string; messageId: string; text: string; 
 }
 defineExpose({
   isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()),
+  stopAll,
   send,
   sendLink,
   newConversation,
