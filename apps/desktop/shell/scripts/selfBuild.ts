@@ -309,6 +309,8 @@ async function buildLinux() {
     'test "$(uname -m)" = x86_64',
     "docker info > /dev/null",
     'mkdir -p "$repo"',
+    // 启动检查容器里以 bun 用户（UID 1000）只读挂载 $repo；预先按 0750 建目录时补齐可读遍历位。
+    'chmod a+rX "$repo"',
     'free=$(df --output=avail -BG "$repo" | tail -1 | tr -dc 0-9)',
     `[ "$free" -ge ${minFreeGb} ] || { echo "剩余空间 $free GB，少于 ${minFreeGb} GB；先清理再发布。" >&2; exit 1; }`,
     // 构建容器可能比上次中断的作业活得久，仍在时不强删，停下交给人确认。
