@@ -14,6 +14,8 @@ export type BrowserInput =
   | { type: "forward" }
   | { type: "reload" };
 
+export type BrowserControl = "agent" | "human";
+
 export type BrowserSessionState = {
   browserSessionId: string;
   tabId: string;
@@ -22,6 +24,7 @@ export type BrowserSessionState = {
   canGoBack: boolean;
   canGoForward: boolean;
   status: "running" | "closed";
+  control?: BrowserControl;
 };
 
 export type BrowserStreamEvent =

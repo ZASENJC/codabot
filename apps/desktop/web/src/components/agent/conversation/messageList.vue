@@ -231,7 +231,7 @@
                 <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
-            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
+            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
           </div>
         </div>
       </div>
@@ -296,10 +296,25 @@ const browserPanel = defineAsyncComponent(async () => {
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
+function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
+  try {
+    const firstLine = (tool.result ?? "").trimStart().split("\n", 1)[0];
+    if (firstLine?.startsWith("{")) {
+      const parsed: unknown = JSON.parse(firstLine);
+      if (parsed && typeof parsed === "object" && "browserSessionId" in parsed && typeof parsed.browserSessionId === "string" && parsed.browserSessionId.trim()) {
+        const status = "status" in parsed ? parsed.status : undefined;
+        return { id: parsed.browserSessionId.trim(), closed: status === "closed" };
+      }
+    }
+  } catch { /* 工具失败可能返回纯文本。 */ }
+  const argId = tool.args?.browserSessionId;
+  return typeof argId === "string" && argId.trim() ? { id: argId.trim() } : {};
+}
 const browserMessages = computed(() => {
-  const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
+  const groups = new Map<string, { id: string; tools: AgentToolCall[]; fallbackSessionId?: string }>();
   let turnId: string | undefined;
   let liveMessageId: string | undefined;
+  let lastSessionId: string | undefined;
   for (const message of props.messages) {
     if (message.role === "user") {
       turnId = message.entryId ?? message.id;
@@ -314,11 +329,20 @@ const browserMessages = computed(() => {
     if (!tools?.length) continue;
     const replyId = turnId ?? message.id;
     let group = groups.get(replyId);
-    if (!group) { group = { id: message.id, tools: [] }; groups.set(replyId, group); }
+    if (!group) { group = { id: message.id, tools: [], fallbackSessionId: lastSessionId }; groups.set(replyId, group); }
+    for (const tool of tools) {
+      const hint = readBrowserSessionHint(tool);
+      if (hint.closed) lastSessionId = undefined;
+      else if (hint.id) lastSessionId = hint.id;
+    }
     group.tools.push(...tools);
     liveMessageId = group.id;
   }
-  return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), liveMessageId };
+  const fallbackSessionIds = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.fallbackSessionId) fallbackSessionIds.set(group.id, group.fallbackSessionId);
+  }
+  return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), fallbackSessionIds, liveMessageId };
 });
 function isNoticeMessage(message: AgentMessage) {
   return Boolean(message.parts?.length && message.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));

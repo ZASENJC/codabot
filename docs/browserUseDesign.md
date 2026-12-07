@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-07）：**B0 立项设计（规划中 · 设计已确认）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），尚未进入源码实现、构建验证或实机验收；已按源码对照评审修订（见文末「评审意见处理记录」），§8 各项维护者已于 2026-12-07 确认，均采用推荐项：B1、B2 按本文实施，B3 推迟。
+> 状态（2026-12-08）：**B1 + B2 已在立项分支 `plan/browserUse` 实现并通过两轮独立代码审查签收（B3 按 §8 第 8 项推迟）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）；**macOS 与 Linux 编译及实机验证、桌面 UI 交互实测尚未完成**，按 §8 第 4 项三平台实机核实后再合入 `dev`。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---
@@ -116,6 +116,7 @@
 2. 普通相邻回合之间污点与指纹不继承（见 §6）。
 3. 对外 MCP 与 v2 插件桥不受 `B-D1`、`B-D3` 保护（见 §3.5）。
 4. 主人经接力在画面里输入的密码会经过中继连接；界面在敏感输入提示中注明，建议在电脑本机输入。
+5. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
 
 ## 8. 维护者决定（2026-12-07 确认，均采用推荐项）
 

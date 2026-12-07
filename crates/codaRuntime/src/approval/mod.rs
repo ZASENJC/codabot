@@ -160,7 +160,7 @@ struct State {
     reviewed: HashSet<String>,
     permits: HashMap<String, Granted>,
     closed: bool,
-    /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
+    /// 本回合已读过远端终端、网页或其他外部不可信内容；只增不减，随回合结束消失。
     tainted: bool,
     /// 本回合读到的本机内容指纹，供外传闸门比对。
     local: guard::Fingerprints,
@@ -773,9 +773,14 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
-    /// 待发往远端的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
+    /// 待发往远端或网页的内容中疑似来自本回合读取的本机内容（镜像目录以外）：返回疑似来源（如文件路径或工具名），无命中为空。
     pub fn localContentHits(&self, text: &str) -> Vec<String> {
         self.state.lock().local.hits(text)
+    }
+
+    /// 待访问的网页地址中疑似包含本回合读取的高精度本机凭据：返回疑似来源标签，无命中为空。
+    pub fn localUrlCredentialHits(&self, url: &str) -> Vec<String> {
+        self.state.lock().local.highPrecisionUrlHits(url)
     }
 }
 
@@ -889,7 +894,7 @@ impl ApprovedCall {
         Ok(())
     }
 
-    /// 回合安全护栏记账：远端来源置污点，本机来源记指纹。在脱敏前记，未脱敏的原文才能比对出外传。
+    /// 回合安全护栏记账：远端或网页来源置污点，本机来源记全量与高精度凭据指纹。在脱敏前记，未脱敏的原文才能比对出外传。
     fn noteGuard(&self, result: &KernelToolResult) {
         if guard::isTaintSource(&self.name) || guard::taintedByResult(&self.name, result) {
             self.state.lock().tainted = true;
@@ -897,12 +902,21 @@ impl ApprovedCall {
         if !guard::isLocalSource(&self.name) {
             return;
         }
-        let prints = guard::printsOf(&guard::resultText(result));
-        if prints.is_empty() {
+        let text = guard::resultText(result);
+        if text.is_empty() {
             return;
         }
-        let label = guard::sourceLabel(&self.name, &redactSecrets(&self.params));
-        self.state.lock().local.record(&label, prints);
+        let redacted = redactSecrets(&self.params);
+        let label = guard::sourceLabel(&self.name, &redacted);
+        let sensitive = guard::isSensitiveSource(&self.name, &redacted);
+        let prints = guard::printsOf(&text);
+        let highPrints = guard::highPrecisionPrintsOf(&text, sensitive);
+        if prints.is_empty() && highPrints.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        state.local.record(&label, prints);
+        state.local.recordHighPrecision(&label, highPrints);
     }
 
     /// 结果文字与结构化详情统一脱敏；模型改参说明随对应许可返回。
