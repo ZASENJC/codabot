@@ -6,8 +6,8 @@ pub mod team;
 mod tools;
 mod work;
 use crate::{
-    approval::ApprovedCall,
-    history::{History, HistoryDirectory},
+    approval::{ApprovedCall, InitialTurnGuard},
+    history::{History, HistoryDirectory, HistoryReader},
 };
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
@@ -28,6 +28,9 @@ pub struct Delegation {
     host: Arc<dyn DelegationHost>,
     child: Option<WorkChild>,
     member: Option<MemberRoute>,
+    history: Option<HistoryReader>,
+    forkPreview: bool,
+    workTopLevel: bool,
 }
 pub struct ChildTurn {
     pub prompt: String,
@@ -35,6 +38,8 @@ pub struct ChildTurn {
     pub tools: Vec<String>,
     pub cancel: CancellationToken,
     pub routing: Delegation,
+    pub forked: bool,
+    pub initialGuard: InitialTurnGuard,
 }
 pub struct ChildReply {
     pub status: String,
@@ -83,6 +88,27 @@ impl Delegation {
             ..self.clone()
         }
     }
+    pub fn withHistory(&self, history: HistoryReader) -> Self {
+        Self {
+            history: Some(history),
+            ..self.clone()
+        }
+    }
+    pub fn withForkPreview(&self, enabled: bool) -> Self {
+        Self {
+            forkPreview: enabled,
+            ..self.clone()
+        }
+    }
+    pub fn withWorkTopLevel(&self, topLevel: bool) -> Self {
+        Self {
+            workTopLevel: topLevel,
+            ..self.clone()
+        }
+    }
+    pub fn isForkChild(&self) -> bool {
+        self.child.as_ref().is_some_and(WorkChild::isFork)
+    }
     pub fn work(
         workspace: String,
         directory: HistoryDirectory,
@@ -101,12 +127,18 @@ impl Delegation {
             host,
             child: None,
             member: None,
+            history: None,
+            forkPreview: false,
+            workTopLevel: false,
         }
     }
     pub fn withChild(self, child: WorkChild) -> Result<Self> {
         ensure!(self.file == child.file(), "子会话文件不匹配");
         Ok(Self {
             child: Some(child),
+            history: None,
+            forkPreview: false,
+            workTopLevel: false,
             ..self
         })
     }
@@ -182,6 +214,9 @@ impl Delegation {
         let routing = Self {
             child: Some(child.clone()),
             file: child.file().into(),
+            history: None,
+            forkPreview: false,
+            workTopLevel: false,
             ..self.clone()
         };
         let completed = self
@@ -193,6 +228,78 @@ impl Delegation {
                     tools: self.tools.clone(),
                     cancel: child.cancel.clone(),
                     routing,
+                    forked: false,
+                    initialGuard: Default::default(),
+                },
+            )
+            .await;
+        let result = match completed {
+            Ok((_, r)) => r,
+            Err(err) => failure(name, &err, &cancel),
+        };
+        self.publishState(
+            &child,
+            result["result"]["status"].as_str().context("缺少子状态")?,
+            result["result"]["result"].as_str(),
+        )
+        .await?;
+        Ok(result)
+    }
+    async fn forkTask(
+        &self,
+        call: &ApprovedCall,
+        name: &str,
+        task: &str,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        let historyReader = self.history.clone().context("缺少父会话运行中历史")?;
+        let directory = self.directory.clone();
+        let file = self.file.clone();
+        let spec = json!({
+            "name": name,
+            "task": task,
+            "modelId": self.model["modelId"],
+            "providerId": self.model["providerId"],
+            "thinkingLevel": self.model["thinkingLevel"]
+        });
+        let cancelForFork = cancel.clone();
+        let toolCallId = call.toolCallId().to_owned();
+        let (child, history) =
+            tokio::task::spawn_blocking(move || -> Result<(WorkChild, History)> {
+                let (parentView, parentLeaf) = historyReader.view()?;
+                let branch = parentView.branch(parentLeaf.as_deref())?;
+                Ok(WorkChild::createFork(
+                    &directory,
+                    &file,
+                    &spec,
+                    &cancelForFork,
+                    &branch,
+                    &toolCallId,
+                )?)
+            })
+            .await??;
+        self.publishState(&child, "running", None).await?;
+        let routing = Self {
+            child: Some(child.clone()),
+            file: child.file().into(),
+            history: None,
+            workTopLevel: false,
+            ..self.clone()
+        };
+        let prompt = format!(
+            "你是从父会话分叉出的独立子代理（任务：{name}），已继承父会话当前分支的上下文。请独立完成以下任务，完成后直接给出最终结论与关键依据，不要再委派子代理。\n\n{task}"
+        );
+        let completed = self
+            .run(
+                history,
+                ChildTurn {
+                    prompt,
+                    name: name.into(),
+                    tools: self.tools.clone(),
+                    cancel: child.cancel.clone(),
+                    routing,
+                    forked: true,
+                    initialGuard: call.guardSnapshot(),
                 },
             )
             .await;

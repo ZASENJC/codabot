@@ -1,6 +1,7 @@
 //! Work、Coda 与临时会话共用的历史树。阻塞磁盘操作由宿主在 blocking worker 中调用。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod fork;
 mod legacy;
 mod native;
 mod pending;
@@ -10,7 +11,10 @@ pub mod work;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use coda_kernel::{KernelError, SessionFile};
-pub use native::NativeTurn;
+pub use fork::{
+    ForkRange, ForkSnapshot, buildForkSnapshot, buildForkSnapshotFromRange, locateForkRange,
+};
+pub use native::{HistoryReader, NativeTurn};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -199,7 +203,7 @@ impl History {
         Ok(())
     }
 
-    fn appendLine(&mut self, line: &str, reserve: usize) -> Result<String> {
+    fn appendLineInner(&mut self, line: &str, reserve: usize, runAudit: bool) -> Result<String> {
         self.writable()?;
         if self
             .bytes
@@ -215,7 +219,9 @@ impl History {
         self.bytes.extend_from_slice(line.as_bytes());
         self.bytes.push(b'\n');
         let result = self.tree.appendThen(line, |tree| {
-            legacy::audit(tree, &self.workspace)?;
+            if runAudit {
+                legacy::audit(tree, &self.workspace)?;
+            }
             let leaf = tree
                 .selectedLeaf(None)
                 .map_err(|_| invalid)?
@@ -237,11 +243,23 @@ impl History {
         }
     }
 
+    fn appendLine(&mut self, line: &str, reserve: usize) -> Result<String> {
+        self.appendLineInner(line, reserve, true)
+    }
+
     fn hostEntry(&self, mut body: Value, parent: Option<&str>) -> Result<Value> {
         if !body.is_object() {
             return Err(KernelError("INVALID_ENTRY"));
         }
-        body["id"] = json!(uid());
+        let id = uid();
+        if body["type"] == "compaction"
+            && body
+                .get("firstKeptEntryId")
+                .is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+        {
+            body["firstKeptEntryId"] = json!(id);
+        }
+        body["id"] = json!(id);
         body["timestamp"] = json!(now());
         body["parentId"] = json!(parent);
         legacy::convertPiEntry(&body)
@@ -251,6 +269,24 @@ impl History {
     pub fn appendHost(&mut self, body: Value) -> Result<String> {
         let row = self.hostEntry(body, self.leaf())?;
         self.appendLine(&row.to_string(), self.reserved())
+    }
+
+    /// 供内存批量建档（如分叉快照）使用的 O(N) 追加：保留单行转换、128 MiB 上限与
+    /// `SessionFile::push` 实时引用/祖先校验，仅延迟全树 `legacy::audit` 至建档完成统一执行。
+    /// 已绑定磁盘时退回 `appendHost`。
+    pub(crate) fn appendHostDeferred(&mut self, body: Value) -> Result<String> {
+        if self.disk.is_some() {
+            return self.appendHost(body);
+        }
+        self.writable()?;
+        let row = self.hostEntry(body, self.leaf())?;
+        self.appendLineInner(&row.to_string(), self.reserved(), false)
+    }
+
+    /// 对当前历史树执行完整回放与引用审计（配合 `appendHostDeferred` 一次性校验）。
+    pub(crate) fn audit(&self) -> Result<()> {
+        self.writable()?;
+        legacy::audit(&self.tree, &self.workspace)
     }
     pub fn rename(&mut self, name: &str) -> Result<()> {
         let row = work::renameRow(&uid(), self.leaf(), &now(), name)?;

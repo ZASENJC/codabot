@@ -17,18 +17,6 @@ import { useToolkitStore } from "./toolkit/toolkitStore";
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
 
-// H1a-1 实机验收（macOS / Windows）完成前默认隐藏远程入口，现有功能不受影响；
-// 本机预览：开发者工具执行 localStorage.setItem("codaHarnessRemotePreview", "1") 后重新打开 Harness 页面。验收通过后删除本开关。
-function readRemotePreviewFlag() {
-  try {
-    return globalThis.localStorage?.getItem("codaHarnessRemotePreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
-export const remoteTerminalEnabled = readRemotePreviewFlag();
-
 // 远程面板的两个视图：终端与远端文件（检视栏的远程面与首页侧边栏共用）。
 export type RemotePanelView = "terminal" | "files";
 

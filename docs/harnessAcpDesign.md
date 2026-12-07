@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机验收。开发模式默认开启，正式构建前端入口按 `A-D10` 仍藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）验收通过后移除开关正式开放。  
+> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果开放顶栏双内核切换；macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）仍待实机复验。  
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -33,7 +33,7 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | `A-D9` | 首期工具边界与隔离（远程工具包部分由 `A-D11` 取代） | 首期**完全使用 `agy` 原生工具与本机 Antigravity 权限规则**，不向 `agy` 桥接 Coda 内部 MCP 工具；工作区位于远端 VPS 镜像绑定且存在待审远端改动时，顶栏下方弹出醒目提醒（`agy` 独立执行，不受 Coda `SyncGate` 拦截）；`agy` 回合结束后自动刷新右栏 Git Diff | §5.2、§6.2 |
 | `A-D11` | 注入 Harness 远程工具包（2026-12-06 追加，取代 `A-D9` 的「不桥接」） | 设置项 `remoteToolkit`（默认开启）打开时，`session/new` 与 `session/load` 的 ACP 公开字段 `mcpServers` 注入一条 stdio 条目 `coda-remote`：Coda 自身可执行文件的 `--coda-mcp-stdio` 桥，带一枚随会话签发的 `coda_hrt_` 授权令牌（经子进程环境变量交付，不落盘）连回本机 `/mcp`，只开放远程 VPS 工具包（终端、文件、端口、Git、同步）。会话关闭、载入失败、重新载入与断开（含 `agy` 进程意外退出）时吊销令牌；开关只影响之后新建或载入的会话，切换开关不重启 `agy`、不动已打开的会话；需主人授权的操作只在 Coda Harness 页面弹卡，`agy` 自己的确认不算数；本会话一旦读过远端不可信内容，`agy` 的权限卡标出提示并去掉「总是允许」类选项。其余本机工具仍按 `A-D9` 使用 `agy` 原生能力。设计见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D9`、`T-D10` | §5.2 |
 | `A-D12` | 权限菜单与模式记忆（2026-12-07 追加） | 输入浮岛的盾牌按钮是 `agy` 的完整权限菜单：上半部是会话模式，按 `agy` 实际提供的选项列出（官方 CLI 文档列出 `default`、`accept-edits`、`auto`（需终端沙盒与个人账号）、`plan`；`agy` 只给旧版 ACP `modes` 时由后端合成为模式配置项，切换走 `session/set_mode`），下半部是两项进程参数：终端沙盒（`--sandbox`）与**完全访问**（`--dangerously-skip-permissions`，所有工具调用直接放行、系统黑名单命令仍会拦下）。主人选定的模式存入 `acpSettings.json` 的 `mode`，之后新建与载入的会话若当前模式不同且提供该模式就切过去（修复切页回来被 `agy` 默认值覆盖）；名字像跳过审批的模式不记。两项进程参数存为 `sandbox` / `fullAccess`（都默认关闭），切换需确认并重启 `agy`，之后正在看的会话重新载入（空草稿换新会话）。完全访问的确认框如实说明：不再弹授权卡、读过远端内容后的提醒失效、官方建议只在沙盒或可丢弃环境使用；远程工具包需主人授权的操作仍走 Coda 授权卡（`T-D3`）。开启后盾牌换为 `warningIcon` 色的盾牌关闭图标 | §2 `C-1`、`C-6`，§5.2，§6.1 |
-| `A-D10` | 预览开关与分支节奏 | 遵循立项分支 `plan/harnessAcp` 流程：设计先进 `dev`，实现按 A1 → A2 → A3 分阶段 merge 合入；验收完成前开发模式默认开启，正式构建前端入口隐藏于本机预览开关 `localStorage.codaHarnessAcpPreview`，待 macOS arm64 与 Windows x64 实机验收通过后移除开关正式开放 | §8 |
+| `A-D10` | 预览开关与分支节奏 | 遵循立项分支 `plan/harnessAcp` 流程：设计先进 `dev`，实现按 A1 → A2 → A3 分阶段 merge 合入；原开发阶段使用的本机预览开关已按维护者要求移除，正式构建默认按本机 `agy` 探测结果开放 | §8 |
 
 ---
 
@@ -228,7 +228,7 @@ sequenceDiagram
    - **底部输入浮岛（`acpConversation.vue`）**：视觉与收起/展开交互与 Coda Harness `messageInput.vue`（`harnessSurface`）保持一致（440px 胶囊 ↔ 660px 卡片平滑展开、底部柔和呼吸辉光、左侧 `+` 功能下拉与复用的 Gemini 品牌图标模型弹层、右侧复用 Coda 同款 `thinkingSlider` 思考滑块、权限盾牌按钮（会话模式 + 终端沙盒 + 完全访问，`A-D12`）与 30px 锚定发送/中止按钮簇）；自定义 `agy` 可执行路径作为独立设置项收在左侧 `+` 菜单中，输入栏本身不堆额外工程配置按钮。
 2. **左栏工程与会话列表（`packages/harness/src/leftRail/harnessLeftRail.vue`）**：
    - 同一工程折叠组下合并展示 `codacli` 与 `agy` 会话，每条会话标题旁或尾部呈现轻量内核标识；支持 `Cmd/Ctrl+K` 全局搜索。
-   - `agy` 未安装、未登录或关闭预览开关时，左栏无缝退化为现有纯 `codacli` 会话列表，零错误弹窗干扰。
+   - `agy` 未安装或未登录时，左栏无缝退化为现有纯 `codacli` 会话列表，零错误弹窗干扰。
 3. **输入浮岛与选项联动**：
    - 处于 `Antigravity` 会话时，底部模型与思考档位下拉绑定 ACP 返回的 Model（账号可用 Gemini 模型，底部附官方 ACP 范围提示）与 Thinking Level（`Low` / `Medium` / `High` / `Extra` / `Max`）。
    - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。
@@ -273,12 +273,12 @@ sequenceDiagram
 | --- | --- | --- |
 | **A0：立项定稿** | 本设计文档 `docs/harnessAcpDesign.md` 及 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 同步更新，经 Draft PR 优先合入 `dev` | **已完成**（`plan/harnessAcp` 设计提交在前） |
 | **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记、`frontendApi.json`（13 条路由）与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | **已合入 `dev` 并完成 macOS 实测**：`coda-harness` clippy `-D warnings` 零警告、`coda-runtime` 无 `harness` 特性编译通过、桌面 workspace 编译与 API 清单校验通过；隔离启动 `coda-desktop` 实测真实 `agy 1.5.0` 通过 `strictLocal` 403、`/status`、`/events`、会话创建/配置、实时写文件授权放行与 Diff 回传、`session/load` 历史回放、`session/list` 与停服零残留 |
-| **A2：会话面板双内核切换 UI（预览开关内）** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏右侧分支选择旁 `[ Coda \| Antigravity ]` 常驻滑块胶囊、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流（含历史会话接入提示）、Diff/终端卡片映射、右栏 Git Diff 自动刷新；正式构建入口默认藏于 `localStorage.codaHarnessAcpPreview` | **已合入 `dev` 并通过检查**：`contracts` / `harness` / `web` 类型检查与构建通过；待人工界面实机点测 |
-| **A3：交互补齐与双平台开放** | 已随 A2 同步补齐回合中 Steering（`activePrompts` 计数）、图片与工作区 `@` 文件上下文、Slash Commands、镜像目录待审提醒横幅、`--sandbox` 与透明运行参数面板；待 macOS arm64 界面点测与 Windows x64（路径探测与 Job Object 清理）实机验收后移除预览开关 | **已合入 `dev`，待 Windows x64 与界面实机验收后移除预览开关** |
+| **A2：会话面板双内核切换 UI** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏右侧分支选择旁 `[ Coda \| Antigravity ]` 常驻滑块胶囊、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流（含历史会话接入提示）、Diff/终端卡片映射、右栏 Git Diff 自动刷新 | **已合入 `dev` 并默认开放**：`contracts` / `harness` / `web` 类型检查与构建通过；界面实机点测待补充 |
+| **A3：交互补齐与双平台开放** | 已随 A2 同步补齐回合中 Steering（`activePrompts` 计数）、图片与工作区 `@` 文件上下文、Slash Commands、镜像目录待审提醒横幅、`--sandbox` 与透明运行参数面板；前端预览开关已移除，正式构建默认开放 | **已合入 `dev` 并默认开放**；macOS 界面点测与 Windows x64 专项（路径探测与 Job Object 清理）待实机复验 |
 | **`A-D11` / `A-D12` 追加** | 远程工具包注入与污点标注（随远程工具包 T2）；权限菜单、模式记忆与会话显示统一（`259b24db`） | **已合入 `dev`**：远程工具包首轮实机验收中注入实测可用、污点卡通过（`harnessRemoteToolkitDesign.md` §11 第 1、5 项；第 1 项的开关缺陷已修复待复验）；`A-D12` 待实机验收 |
 
 ---
 
-## 9. 开放前需同步更新的文档
+## 9. 现行文档同步状态
 
-A0–A2 的文档同步已随各阶段完成。A3 收尾移除预览开关时：删除预览开关说明，更新 `AGENTS.md`、`docs/productFamily.md`、`docs/docMap.md`、`docs/readme.md` 及受影响 `readme.md` 为现行已开放状态。
+A0–A3 及移除预览开关后的文档同步（`AGENTS.md`、`README.md`、`docs/productFamily.md`、`docs/projectMap.md`、`docs/docMap.md`、`docs/readme.md`、`crates/codaHarness/readme.md`、`packages/harness/readme.md` 与本文）均已完成。

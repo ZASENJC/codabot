@@ -1,6 +1,6 @@
 {
   "name": "coda",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Coda Bot 是面向个人的 AI 创作助手：与 Coda 对话，或在 Work 工作台用画布和 Agent 完成文本、图片、视频、音频与音乐创作。",
   "author": "ZASENJC <hello@codabot.app>",

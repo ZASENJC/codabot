@@ -6,8 +6,37 @@ use coda_kernel::{
     Kernel, KernelError, SessionFile,
     embedded::{ModelTransport, ToolHost},
 };
+use parking_lot::RwLock;
 use serde_json::Value;
 use std::sync::Arc;
+
+type ViewSource = Arc<dyn Fn() -> anyhow::Result<(WorkHistory, Option<String>)> + Send + Sync>;
+
+/// 供委派层（Delegation）读取运行中父会话带 pending 快照的只读句柄；克隆体共享同一绑定槽。
+#[derive(Clone, Default)]
+pub struct HistoryReader {
+    inner: Arc<RwLock<Option<ViewSource>>>,
+}
+
+impl HistoryReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn bind(&self, source: ViewSource) {
+        *self.inner.write() = Some(source);
+    }
+    pub fn unbind(&self) {
+        *self.inner.write() = None;
+    }
+    pub fn view(&self) -> anyhow::Result<(WorkHistory, Option<String>)> {
+        let source = self
+            .inner
+            .read()
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("运行中历史尚未就绪"))?;
+        source()
+    }
+}
 
 /// 内核运行期间只有原生 Store 写主文件。实时宿主行先写同目录的 pending，最终挂到原生末叶。
 /// 调用方先等待内核终态再调用 finish；失去最终快照的内存会话必须丢弃。

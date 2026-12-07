@@ -1566,6 +1566,7 @@ async fn makeMcpApprovedCall(
         ownerWords: vec![],
         profile: Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false)
             .withScience(science),
+        initialGuard: Default::default(),
     });
     let call = ToolCall {
         toolCallId: Uuid::new_v4().to_string(),

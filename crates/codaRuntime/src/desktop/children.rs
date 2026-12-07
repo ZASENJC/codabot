@@ -30,6 +30,16 @@ impl Children {
 #[async_trait]
 impl DelegationHost for Children {
     async fn run(&self, history: History, child: ChildTurn) -> Result<(History, ChildReply)> {
+        if child.forked {
+            ensure!(
+                !child.tools.iter().any(|t| t == "report"),
+                "分叉子回合不得携带 report 工具"
+            );
+            ensure!(
+                child.routing.isForkChild(),
+                "分叉子回合缺少分叉路由标记"
+            );
+        }
         let modelId = child.routing.model["modelId"]
             .as_str()
             .unwrap_or(&self.modelId)

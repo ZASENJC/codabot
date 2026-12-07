@@ -80,13 +80,17 @@ const labelChars: usize = 60;
 const maxHitLabels: usize = 5;
 
 /// 本机内容指纹表：哈希到来源标签序号。
-#[derive(Default)]
-pub(super) struct Fingerprints {
+#[derive(Clone, Default)]
+pub struct Fingerprints {
     prints: HashMap<u64, u16>,
     labels: Vec<String>,
 }
 
 impl Fingerprints {
+    pub fn isEmpty(&self) -> bool {
+        self.prints.is_empty()
+    }
+
     /// 登记一次本机内容来源的输出。`prints` 由 `printsOf` 在锁外算好。
     pub(super) fn record(&mut self, label: &str, prints: Vec<u64>) {
         if prints.is_empty() {
