@@ -82,6 +82,7 @@ import { loopbackTarget, parseFileUri } from "./terminalUrls";
 import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
+import { terminalAppearance } from "./terminalTheme";
 import { installWheelBoost } from "./terminalWheel";
 
 const props = defineProps<{ terminal: HarnessRemoteTerminal }>();
@@ -184,19 +185,11 @@ function decode(base64: string) {
   return bytes;
 }
 
-function readTheme() {
-  const style = getComputedStyle(screenRef.value as HTMLElement);
-  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-  return {
-    background: read("--uiTerminalBg", "#0d0e11"),
-    foreground: read("--uiTextPrimary", "#e7e9ee"),
-    cursor: read("--uiTextPrimary", "#e7e9ee"),
-    selectionBackground: read("--uiBrandContainer", "#1c3b63"),
-  };
-}
-
 function applyTheme() {
-  if (term && screenRef.value) term.options.theme = readTheme();
+  if (!term || !screenRef.value) return;
+  const { theme, minimumContrastRatio } = terminalAppearance(screenRef.value);
+  term.options.theme = theme;
+  term.options.minimumContrastRatio = minimumContrastRatio;
 }
 
 // 输出缺口（丢包或背压）时放弃增量，等服务端重发快照。
@@ -399,6 +392,7 @@ async function statPaths(paths: string[]) {
 
 function createTerminal(element: HTMLElement) {
   const style = getComputedStyle(element);
+  const { theme, minimumContrastRatio } = terminalAppearance(element);
   const created = new Terminal({
     allowProposedApi: true,
     cursorBlink: true,
@@ -408,7 +402,8 @@ function createTerminal(element: HTMLElement) {
     macOptionClickForcesSelection: true,
     fontSize: 13,
     fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
-    theme: readTheme(),
+    theme,
+    minimumContrastRatio,
     linkHandler: {
       allowNonHttpProtocols: true,
       activate: (event, uri) => void openOscLink(event, uri),
