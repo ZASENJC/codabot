@@ -99,7 +99,7 @@
 | 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
 | 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
 | 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已在立项分支实现（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
-| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已在立项分支实现（`extractionCursors`、`memory/{secret,slice,sidecar}.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 过滤已按设计约定实现，待 G1 合入后联调实测） |
+| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已在立项分支实现（`extractionCursors`、`memory/{secret.rs,slice.rs,sidecar/}`、`desktop/execution/sidecar.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 过滤已按设计约定实现，待 G1 合入后联调实测） |
 
 ### 实现位置
 
@@ -107,4 +107,4 @@
 - 群聊线程：`crates/codaRuntime/src/desktop/direct.rs`、`turn/background.rs` 与 `registry/groupBus.rs`，群聊主持交来的回合使用独立线程会话。
 - 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
 - 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
-- 自动整理与旁路提取：`packages/bot/src/memory.ts`（提示词与解析）、`crates/codaRuntime/src/memory/{extraction,secret,slice,sidecar}.rs` 与 `crates/codaRuntime/src/desktop/{memory,execution}.rs`（压缩成功后后台提炼 + 旁路空闲/回合阈值提取，记忆关闭/清空或目标 Coda 已删除时放弃写入并失效待执行旁路槽位）。
+- 自动整理与旁路提取：`packages/bot/src/memory.ts`（提示词与解析）、`crates/codaRuntime/src/memory/{extraction.rs,secret.rs,slice.rs,sidecar/}` 与 `crates/codaRuntime/src/desktop/{memory.rs,execution/sidecar.rs}`（压缩成功后后台提炼 + 旁路空闲/回合阈值提取，记忆关闭/清空或目标 Coda 已删除时放弃写入并失效待执行旁路槽位）。

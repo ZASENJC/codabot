@@ -1,4 +1,5 @@
 mod output;
+mod sidecar;
 use super::*;
 use crate::{
     context::{
@@ -50,87 +51,6 @@ pub(super) struct McpCanvasBinding {
     pub info: Value,
     pub caller: Arc<dyn CanvasCaller>,
     pub pinned: (String, Uuid),
-}
-
-struct SidecarTurnPlan {
-    store: Arc<crate::memory::MemoryStore>,
-    context: crate::memory::MemoryContext,
-    model: Arc<crate::model::BoundModel>,
-    prevLeaf: Option<String>,
-    sessionKey: String,
-    scopeKey: String,
-    sessionRelDir: String,
-    sessionFileName: String,
-    leaseClient: String,
-}
-
-fn turnBranchTainted(history: &History, prevLeaf: Option<&str>) -> bool {
-    let Ok(work) = history.work() else {
-        return false;
-    };
-    let Ok(branch) = work.branch(history.leaf()) else {
-        return false;
-    };
-    let startIdx = match prevLeaf {
-        Some(prev) => match branch
-            .iter()
-            .rposition(|row| row["id"].as_str() == Some(prev))
-        {
-            Some(idx) => idx + 1,
-            None => return false,
-        },
-        None => 0,
-    };
-    let mut callNames: HashMap<&str, &str> = HashMap::new();
-    for &row in &branch[startIdx..] {
-        if row["type"].as_str() == Some("message")
-            && row["message"]["role"].as_str() == Some("assistant")
-            && let Some(blocks) = row["message"]["content"].as_array()
-        {
-            for block in blocks {
-                if block["type"].as_str() == Some("toolCall")
-                    && let Some(callId) = block["id"]
-                        .as_str()
-                        .or_else(|| block["callId"].as_str())
-                        .filter(|s| !s.is_empty())
-                    && let Some(name) = block["name"].as_str().filter(|s| !s.is_empty())
-                {
-                    callNames.insert(callId, name);
-                }
-            }
-        }
-    }
-    for &row in &branch[startIdx..] {
-        if row["type"].as_str() != Some("message")
-            || row["message"]["role"].as_str() != Some("toolResult")
-        {
-            continue;
-        }
-        let message = &row["message"];
-        let callId = message["toolCallId"]
-            .as_str()
-            .or_else(|| message["callId"].as_str())
-            .filter(|s| !s.is_empty());
-        let Some(toolName) = message["toolName"]
-            .as_str()
-            .or_else(|| message["name"].as_str())
-            .filter(|s| !s.is_empty())
-            .or_else(|| callId.and_then(|id| callNames.get(id).copied()))
-        else {
-            continue;
-        };
-        let details = message.get("details").cloned().unwrap_or(Value::Null);
-        let isError = message["isError"].as_bool();
-        let toolResult = coda_contracts::KernelToolResult {
-            content: vec![],
-            details: coda_contracts::KernelJson(details),
-            is_error: isError,
-        };
-        if crate::approval::remoteTainted(toolName, &toolResult) {
-            return true;
-        }
-    }
-    false
 }
 
 pub(super) struct Execution {
@@ -765,41 +685,14 @@ impl Execution {
             background: req.and_then(|r| r.background.clone()),
         }));
         let emitter = Arc::new(host);
-        let sidecarPlan = (!self.host.isMobile()
-            && child.is_none()
-            && !isChild
-            && !crate::memory::isScienceWorkspaceDir(&self.workspace)
-            && resource.profile.ownerContext()
-            && resource.profile.sender().owner
-            && req.is_some_and(|r| r.background.is_none())
-            && matches!(ctx.source, RequestSource::Local | RequestSource::Relay(_))
-            && !self.file.starts_with("devices/")
-            && !self.file.starts_with("groups/"))
-        .then(|| emitter.extractionTuple())
-        .flatten()
-        .filter(|(_, memCtx, _)| crate::memory::sidecar::isEligibleContext(memCtx))
-        .map(|(store, memCtx, boundModel)| {
-            let prevLeaf = history.leaf().map(str::to_owned);
-            let sessionKey = crate::memory::normalizeSessionKey(&self.workspace, &self.file);
-            let scopeKey = crate::memory::sidecar::primaryScopeKey(&memCtx);
-            let (subDir, fileName) = self.file.rsplit_once('/').unwrap_or(("", &self.file));
-            let sessionRelDir = if subDir.is_empty() {
-                ".agent/sessions".to_owned()
-            } else {
-                format!(".agent/sessions/{subDir}")
-            };
-            let leaseClient = self.host.workspaceClient(&self.workspace, ctx).to_owned();
-            SidecarTurnPlan {
-                store,
-                context: memCtx,
-                model: boundModel,
-                prevLeaf,
-                sessionKey,
-                scopeKey,
-                sessionRelDir,
-                sessionFileName: fileName.to_owned(),
-                leaseClient,
-            }
+        let sidecarPlan = sidecar::SidecarTurnPlan::prepare(sidecar::SidecarPrepare {
+            exec: self,
+            ctx,
+            profile: &resource.profile,
+            req,
+            isChildTurn: child.is_some() || isChild,
+            emitter: &emitter,
+            prevLeaf: history.leaf(),
         });
         let config = DriverConfig {
             approval: catalog.approval.clone(),
@@ -851,7 +744,7 @@ impl Execution {
         let key = (self.workspace.clone(), self.file.clone());
         self.host.runs.lock().insert(key.clone(), self.own.clone());
         if let Some(ref plan) = sidecarPlan {
-            plan.store.sidecar().notifyTurnStarted(&plan.sessionKey);
+            plan.onTurnStarted();
         }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
@@ -868,36 +761,7 @@ impl Execution {
         self.host.runs.lock().remove(&key);
         self.pages.lock().take();
         if let Some(plan) = sidecarPlan {
-            if let Ok(ref finHistory) = finished {
-                let endLeaf = finHistory.leaf().map(str::to_owned);
-                let tainted = turnBranchTainted(finHistory, plan.prevLeaf.as_deref());
-                if tainted || result.is_ok() {
-                    plan.store
-                        .sidecar()
-                        .registerTurn(crate::memory::SidecarTurnEnd {
-                            store: plan.store.clone(),
-                            sessionKey: plan.sessionKey,
-                            scopeKey: plan.scopeKey,
-                            workspace: self.workspace.clone(),
-                            sessionRelDir: plan.sessionRelDir,
-                            sessionFileName: plan.sessionFileName,
-                            leaseClient: plan.leaseClient,
-                            context: plan.context,
-                            model: plan.model,
-                            prevLeaf: plan.prevLeaf,
-                            endLeaf,
-                            tainted,
-                        });
-                } else {
-                    plan.store
-                        .sidecar()
-                        .resumeIdleTimerIfPending(&plan.sessionKey);
-                }
-            } else {
-                plan.store
-                    .sidecar()
-                    .resumeIdleTimerIfPending(&plan.sessionKey);
-            }
+            plan.finish(&self.workspace, &finished, result.is_ok());
         }
         Ok((finished?, result))
     }
