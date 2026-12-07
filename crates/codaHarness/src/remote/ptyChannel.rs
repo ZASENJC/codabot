@@ -63,7 +63,7 @@ const browserScript: [&str; 6] = [
 pub struct LinkEnv {
     pub socket: String,
     pub terminal: String,
-    /// 启动 `claudeCode` / `codex` 时挂上 `coda-local mcp`（开终端时该主机已开启联调）。
+    /// 启动 `claudeCode` / `codex` 时经 `coda-launch` 挂上 `coda-local mcp`（开终端时该主机已开启联调）。
     pub mcp: bool,
 }
 
@@ -82,22 +82,29 @@ const launchScriptLines: [&str; 9] = [
     r#"exec "$tool" "$@""#,
 ];
 
-/// 联调环境：导出套接字、终端标识与 `coda-local` 路径（登录 shell 的 profile 可能重设 PATH，`CODA_LOCAL` 是绝对路径），
-/// 写出 Agent CLI 启动包装；写成功时 `codaLaunch` 为启动命令前缀（字面量，由用户 shell 展开其中的 `$CODA_LINK_BIN`）。
+/// 联调环境：导出套接字、终端标识与 `coda-local` 路径（登录 shell 的 profile 可能重设 PATH，`CODA_LOCAL` 是绝对路径）。
+/// 开终端时该主机已开启联调（`mcp`）才写出 Agent CLI 启动包装，写成功时 `codaLaunch` 为启动命令前缀（字面量，由用户 shell
+/// 展开其中的 `$CODA_LINK_BIN`）。包装由 `/bin/sh` 按 `PATH` 找程序，用户 rc 里同名的别名或函数（如 `alias claude=…` 及其中的
+/// 参数）不会生效，所以联调关闭时不经包装、照旧由用户 shell 直接运行。
 fn linkPart(link: Option<&LinkEnv>) -> String {
     let Some(link) = link else { return String::new() };
     let safe = |s: &str| !s.is_empty() && s.len() <= 120 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
     if !safe(&link.socket) || !safe(&link.terminal) {
         return String::new();
     }
-    let lines = launchScriptLines.iter().map(|line| shellQuote(line)).collect::<Vec<_>>().join(" ");
-    format!(
-        "export CODA_LINK_BIN=\"$b\" PATH=\"$b:$PATH\" CODA_LOCAL=\"$b/coda-local\" CODA_LINK_SOCKET=\"{cacheRootExpr}/run/\"{socket} CODA_LINK_TERMINAL={terminal}; {mcp}\
-         if (umask 077; mkdir -p \"$b\" && printf '%s\\n' {lines} > \"$b/.launch.$$\" && chmod 700 \"$b/.launch.$$\" && mv -f \"$b/.launch.$$\" \"$b/coda-launch\") 2>/dev/null; \
-         then codaLaunch='\"$CODA_LINK_BIN/coda-launch\" '; fi; ",
+    let env = format!(
+        "export CODA_LINK_BIN=\"$b\" PATH=\"$b:$PATH\" CODA_LOCAL=\"$b/coda-local\" CODA_LINK_SOCKET=\"{cacheRootExpr}/run/\"{socket} CODA_LINK_TERMINAL={terminal}; ",
         socket = shellQuote(&link.socket),
         terminal = shellQuote(&link.terminal),
-        mcp = if link.mcp { "export CODA_LINK_MCP=1; " } else { "" },
+    );
+    if !link.mcp {
+        return env;
+    }
+    let lines = launchScriptLines.iter().map(|line| shellQuote(line)).collect::<Vec<_>>().join(" ");
+    format!(
+        "{env}export CODA_LINK_MCP=1; \
+         if (umask 077; mkdir -p \"$b\" && printf '%s\\n' {lines} > \"$b/.launch.$$\" && chmod 700 \"$b/.launch.$$\" && mv -f \"$b/.launch.$$\" \"$b/coda-launch\") 2>/dev/null; \
+         then codaLaunch='\"$CODA_LINK_BIN/coda-launch\" '; fi; "
     )
 }
 
