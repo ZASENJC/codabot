@@ -11,12 +11,12 @@
 - [开发规范总纲](../AGENTS.md)：文档先行与唯一性、小驼峰命名、模块边界、权限审查、桌面落地与代码审查轮次。
 - [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（原生内置工具 + 自定义 v2 `toolsV2` QuickJS + 节点/扩展/团队/技能）与宿主登记唯一规范。
 - [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
-- [Coda 设计规范 v2.0](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android 与官网共用的唯一前端视觉与交互规范。
+- [Coda 设计规范 v3.0「辉光」](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android 与官网共用的唯一前端视觉与交互规范。
 
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、326 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、417 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
@@ -31,10 +31,12 @@
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0.3 修订定稿（H1a-1、H1a-2、H1b、H2a、H2b 与 H3 已合入 `dev`、入口暂藏于本机预览开关待实机验收，M6 独立 App 发布验收待用户同意），涵盖 `russh` + `ring` SSH 与单条多路复用事件流、`PtyHub` 唯一终端应答者、独立 `tmux` 确认式持久化、参照 Magpie 的原生 TUI 操控（不做无头委派）、人机同控（接管与立即收回）、文件拖进拖出与三级自动清理、零驱动工作树镜像（不做 OS 级挂盘；先单向镜像加显式推回、再实时双向单写者）与本地构建闭环、传输调优与前台优先、信任门、外传闸门与单向隔离红线及 H1a–H3 路线。
-- [Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](./harnessAcpDesign.md)：A1–A3 已合入 `dev`（macOS 后端真机 E2E 与前后端构建通过，开发模式默认开启、正式构建入口暂藏于本机预览开关待双平台界面实机验收），涵盖 6 条官方合规防封禁红线（`C-1`～`C-6`）、会话面板顶栏双内核切换（`codacli` / `agy`）与左栏会话合流、纯 Rust ACP v1 客户端托管与单条多路复用事件流、`/api/harness/acp/*` 13 条严格本机路由、首期纯原生工具边界及 A1–A3 路线。
-- [Coda Harness 远程工具包开放设计（T0–T4）](./harnessRemoteToolkitDesign.md)：T1–T4 已合入 `dev`（2026-12-06），2026-12-07 首轮 macOS / Windows 实机验收未通过（7 项缺陷待修复并复验，详见 §11），把侧边栏 VPS 远程的全部功能补齐为 24 个 `vps*` 工具（一份实现、调用方抽象 `RemoteCaller`），并开放到内嵌 codacli、外部 ACP 内核（`mcpServers` 注入 stdio 桥）与对外 MCP（作用域授权令牌 `coda_hrt_`），涵盖只给真人的操作清单、外部授权收件箱（授权卡只在 Coda 桌面弹）、接管跟随会话、外部来源外传闸门与剩余风险及 T1–T4 路线。
+- [Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](./harnessAcpDesign.md)：A1–A3 已合入 `dev`（macOS 后端真机 E2E 与前后端构建通过，开发模式默认开启、正式构建入口暂藏于本机预览开关待双平台界面实机验收；2026-12-07 补齐 `agy` 权限菜单：模式记忆、终端沙盒与主人亲手开启的「完全访问」`A-D12`），涵盖 6 条官方合规防封禁红线（`C-1`～`C-6`）、会话面板顶栏双内核切换（`codacli` / `agy`）与左栏会话合流、纯 Rust ACP v1 客户端托管与单条多路复用事件流、`/api/harness/acp/*` 13 条严格本机路由、`agy` 原生工具与远程工具包注入（`A-D11`）边界及 A1–A3 路线。
+- [Coda Harness 远程工具包开放设计（T0–T4）](./harnessRemoteToolkitDesign.md)：T1–T4 已合入 `dev`（2026-12-06），2026-12-07 首轮 macOS / Windows 实机验收未通过，发现的 7 项缺陷已在 `dev` 修复、待实机复验（详见 §11），把侧边栏 VPS 远程的全部功能补齐为 24 个 `vps*` 工具（一份实现、调用方抽象 `RemoteCaller`），并开放到内嵌 codacli、外部 ACP 内核（`mcpServers` 注入 stdio 桥）与对外 MCP（作用域授权令牌 `coda_hrt_`），涵盖只给真人的操作清单、外部授权收件箱（授权卡只在 Coda 桌面弹）、接管跟随会话、外部来源外传闸门与剩余风险及 T1–T4 路线。
 - [Coda Bot 宿主机桌面远程控制立项设计（规划中）](./remoteDesktopDesign.md)：RD0.2 规划中（已立项，A 组已拍板，未实施），基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；双向 DTLS 证书指纹固定与无人值守 PIN 等授权安全、平台矩阵，以及先做仅查看的 RD1a–RD1d 与 RD2–RD5 路线。
 - [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：立项设计（规划中 · 已按两轮评审修订，待拍板项已收口），为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
+- [Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计](./sessionGoalDesign.md)：G0 立项设计（规划中 · 已按两轮评审修订，待拍板项已拍板），定义零 `codacli` 内核改动的宿主有限续跑架构（`G-D1`～`G-D13`）：建目标只经主人界面确认、续跑只由显式触发拉起、模型只能经 `updateGoal` 报告完成或阻断、C3 `codaSessionGoal`/`codaGoalRound` 分支持久化、每段轮数与请求预算、`GET`/`POST /api/agent/goal` 控制面及 G1–G3 分期路线。
+- [受控浏览器（Browser Use）安全与能力加固立项设计](./browserUseDesign.md)：B0 立项设计（规划中 · 设计已确认），把网页内容纳入回合污点、外传闸门覆盖浏览器输入与网址、敏感输入交还主人、人工输入即刻抢占的人机控制权、CDP 改走管道与出网经本机过滤代理，受控上传下载推迟，B1–B2 分期。
 
 ## 主目录、应用、Crate 与包说明
 
@@ -64,10 +66,10 @@
 | [codaKernel](../crates/codaKernel/readme.md) | `codacli` 进程内嵌入适配、C3 v2 会话树与 `codaKernel/1.1` 媒体引用块 |
 | [codaPluginHost](../crates/codaPluginHost/readme.md) | QuickJS（`rquickjs`）自定义 v2 插件沙箱与 `@coda/bot` 策略 `PolicyWorker` |
 | [codaWork](../crates/codaWork/readme.md) | Coda for Work 专属后端（工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 工具） |
-| [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢 `remote/`） |
+| [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢 `remote/`、外部 ACP 内核 `acp/`；远端助手 `agent/` 为独立 crate `coda-harness-agent`） |
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 326 条前端登记路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、17 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 417 条前端登记路由 |
 
 ### 共享包（`packages/`）
 
@@ -76,6 +78,6 @@
 | 契约与服务端基础 | [contracts](../packages/contracts/readme.md)、[file](../packages/file/readme.md)、[serverKit](../packages/serverKit/readme.md)、[identity](../packages/identity/readme.md) |
 | Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
 | 媒体与音乐 | [media](../packages/media/readme.md)、[providers](../packages/providers/readme.md)、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[asr](../packages/asr/readme.md) |
-| 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[tokens](../packages/tokens/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
+| 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[tokens](../packages/tokens/readme.md)、[i18n](../packages/i18n/readme.md)、[modelIcons](../packages/modelIcons/readme.md) |
 
 移动或删除文档时必须同步更新全仓 Markdown 相对链接。

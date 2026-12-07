@@ -6,10 +6,10 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 
 - `src/lib.rs`：
   - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 6 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
-  - `validateCodingDirectory(path)` / `WorkspaceDirError`：先經 `coda_core::path::normalizeDirectoryInput` 去空白/外層引號與 URI，攔截 Windows 下誤填的 Linux POSIX 路徑（`WindowsPosixPath`），並透過 `coda_core::path::canonicalizePath` 支援 Windows 本機及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目錄校驗（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
-  - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 路由匹配调用。
+  - `validateCodingDirectory(path)` / `WorkspaceDirError`：先经 `coda_core::path::normalizeDirectoryInput` 去空白/外层引号与 URI，拦截 Windows 下误填的 Linux POSIX 路径（`WindowsPosixPath`），并通过 `coda_core::path::canonicalizePath` 支持 Windows 本机及 WSL UNC（`\\wsl.localhost\...` / `\\wsl$\...`）目录校验（`NotAbsolute`/`WindowsPosixPath`/`NotFound`/`NotDirectory`）。
+  - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`），由 `crates/codaRuntime` 的 `harnessRemote` 与 `harnessAcp` 路由匹配调用。
 
-- `src/remote/`（远程 VPS 中枢，H1a-1、H1a-2、H1b、H2a、H2b 与 H3 均已合入 `dev`）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 54 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`regex`、`zeroize`；同步引擎新增 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并）。
+- `src/remote/`（远程 VPS 中枢，H1a-1、H1a-2、H1b、H2a、H2b、H3 与远程工具包 T1–T4 均已合入 `dev`）：`RemoteHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/remote/*` 路由（共 68 条，均经严格本机守卫）与 `harnessRemote` 原生工具调用。依赖 `russh`（仅 `ring`，不含 `aws-lc`）、`russh-sftp`、`vt100`、`sha2`、`regex`、`zeroize`；同步引擎新增 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并）。
   - `mod.rs`：`RemoteHub`、`SecretStore`（凭据存取接口，由宿主以系统钥匙串 `harnessSsh` 作用域实现，明文不出 Rust）与 `RemoteError`。
   - `api.rs`：路由与事件流序列化类型，与 `packages/contracts/src/harnessRemote.ts` 逐字段对应。
   - `hosts.rs`：主机档案 `sshHosts.json` 与指纹 `knownHosts.json` 的原子读写，凭据只存不透明句柄。
@@ -19,15 +19,15 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `auth.rs`：认证（ssh-agent、密钥文件、导入私钥、密码、keyboard-interactive），错误信息不含凭据。
   - `connection.rs`：每主机一条连接的连接池，`nodelay`、keepalive、断线指数退避重连与会话通道配额；提供 PTY 通道、短命令 `exec()`（每主机最多 2 条并发）、辅助通道 `openAux()`（如 SFTP，最多 2 条）、`openDirectTcpip()`、`events()` 与 `epoch()`。
   - `pty.rs`：连接层与终端层之间唯一的 PTY 接口（`PtySpec`、`PtyEvent`、`PtyControl`、`PtyIo`）。
-  - `ptyChannel.rs`：在已认证连接上打开 PTY 会话通道并包装为 `PtyIo`，读循环始终及时读空通道；终端启动脚本统一带 `FORCE_HYPERLINK=0`，让远端 CLI 把网址原样写到屏幕上（受管 tmux 与屏幕快照都不保留 OSC 8 超链接）。
-  - `screen.rs`：`vt100` 屏幕模型、查询应答器与「自清屏以来绘制文字」扫描器。
+  - `ptyChannel.rs`：在已认证连接上打开 PTY 会话通道并包装为 `PtyIo`，读循环始终及时读空通道；终端启动脚本统一带 `FORCE_HYPERLINK=0`，让远端 CLI 把网址原样写到屏幕上（受管 tmux 与屏幕快照都不保留 OSC 8 超链接）；并把 `BROWSER` 指向每次原子重写的 `coda-harness/bin/browser`，远端程序要打开的 `http(s)` 网址经私有 OSC 7766 写回本终端（tmux 内包成 DCS 直通，受管 tmux 3.3 起开 `allow-passthrough`），由前端决定直接打开或请用户确认；`sweep.rs` 在会结束受管会话的「清理远端痕迹」里一并删除 `bin/`。
+  - `screen.rs`：`vt100` 屏幕模型、查询应答器与「自清屏以来绘制文字」扫描器；识别受管 tmux 的回滚模式（首行贴右端的 `[当前行/历史行数]`）。
   - `terminal.rs`：`PtyHub`（唯一终端应答者、now / plain / seen 视图、2000 行回滚、按 `inputSeq` 去重排序写入）；控制权持有方（我控制 / Harness 接管中，绑定对话回合）、`ControlLease` 与接管期间真人按键收回；tmux 终端断线后的 `reconnecting` 与接回。
   - `stream.rs`：单条多路复用 NDJSON 事件流，约 16 ms 合批，单终端积压超 1 MiB 时改发快照。
   - `toolkit.rs`：远程工具包的外部授权收件箱 `ToolkitApprovals`（[`docs/harnessRemoteToolkitDesign.md`](../../docs/harnessRemoteToolkitDesign.md) §4）：agy 会话与对外 MCP 授权需要主人授权时登记待批，经事件流推 `toolkit.approval` / `toolkit.approvalResolved`，新事件流补发全部待批；没有打开中的事件流时直接拒绝（`OWNER_UNAVAILABLE`），同时待批超 20 张拒绝；询问的 future 被丢弃即撤卡。
   - `hubHosts.rs` / `hubTerminals.rs`：`RemoteHub` 的主机与连接方法、终端与事件流方法。
   - `remoteExec.rs`：结构化短命令通道（`ExecOptions` / `ExecOutput`），供探针、tmux 管理与痕迹统计使用，不干扰 TUI 画面。
   - `remoteShell.rs`：远端 shell 约定（`shellQuote`、受管 `tmux -L coda-harness -f /dev/null`、唯一可写缓存目录 `${XDG_CACHE_HOME:-~/.cache}/coda-harness/` 与上传目录表达式）。
-  - `tmux.rs` / `persist.rs` / `probe.rs`：受管 tmux 会话（独立 socket、空配置、受管选项与 `session-closed` 清理钩子）、断线接回监督与只读探针（只列合规受管会话，带前台程序与当前目录）；会话名前缀的本机短标识由宿主经 `RemoteHub::useMachineId` 以设备标识派生，未注入时退回数据目录里的 `localId.json`。
+  - `tmux.rs` / `persist.rs` / `probe.rs`：受管 tmux 会话（独立 socket、空配置、受管选项、`session-closed` 清理钩子与滚轮私有键：程序在备用屏就发方向键，否则进入回滚模式；真人按键、粘贴与 Harness 写入前由 `terminal.rs` 补退出键）、断线接回监督与只读探针（只列合规受管会话，带前台程序与当前目录）；会话名前缀的本机短标识由宿主经 `RemoteHub::useMachineId` 以设备标识派生，未注入时退回数据目录里的 `localId.json`。
   - `uploads.rs` / `sftp.rs`：文件与截图上传（每主机一条 SFTP 会话、流水线写入与前台优先降档、按键 1 GiB 配额）；`hubFiles.rs` / `sweep.rs` / `housekeeping.rs`：远端痕迹统计与清理、连接后与每小时清扫。
   - `forwards.rs` / `hubForwards.rs` / `portHints.rs` / `portScan.rs`：本机 `127.0.0.1` 正向端口转发、终端输出中的端口提示与远端监听端口发现（`ss -ltnp`，没有时读 `/proc/net/tcp*` 与 `/proc/*/fd`，补进程名与工作目录）。
   - `agentApi.rs` / `hubAgent.rs`：本地 Harness 原生工具（`vps*`）所用的中枢接口与类型：会话总览、Harness 开新会话、接管 / 交还 / 收回、借用许可。
@@ -50,16 +50,16 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - 多跳 `ProxyJump`（H3）落在 `hosts.rs` / `connection.rs` / `sshConfig.rs`：`jumpHostId` 指向直接前驱，沿链上溯最多 4 跳，成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝，逐跳校验主机公钥与逐跳重连检查。
 - `src/acp/`（外部 ACP 内核中枢，首期官方 `agy acp`，详见 [`docs/harnessAcpDesign.md`](../../docs/harnessAcpDesign.md)）：`AcpHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/acp/*` 13 条严格本机路由调用。严守合规红线 `C-1`～`C-6`：
   - `mod.rs` / `api.rs`：`AcpHub`、`AcpError` 与前后端共享序列化类型（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。
-  - `agy.rs`：探测本机已安装的官方 `agy` 可执行文件、校验 `agy --version` / `agy acp --help`；公开参数白名单构造（`acp` 与可选 `--sandbox`，默认绝不附 `--dangerously-skip-permissions`，禁传内部旗标）；固定如实申报 `clientInfo.name = "Coda Harness"`。
+  - `agy.rs`：探测本机已安装的官方 `agy` 可执行文件、校验 `agy --version` / `agy acp --help`；公开参数白名单构造（`acp` 与可选 `--sandbox`；默认绝不附 `--dangerously-skip-permissions`，只在主人开启「完全访问」并确认后附加，`A-D12`；禁传内部旗标）；固定如实申报 `clientInfo.name = "Coda Harness"`。
   - `process.rs`：复用 `coda_core::supervisor::processGroup`（Unix 守护进程组 / Windows Job Object）托管子进程与有界 `stderr` 环形缓冲，停服无残留。
   - `protocol.rs`：ACP v1 双向异步 JSON-RPC 2.0 传输（支持并发 `session/prompt` Steering、通知流与反向 RPC `session/request_permission` / 提问答复）。
-  - `mapper.rs`：解析实测 `agy 1.5.0` 的 `initialize`、`session/{list,new,load,set_config_option}`、`session/update`（含 `config_option_update`、`available_commands_update`、`tool_call` Diff 与用量）及百分号编码路径。
-  - `hub.rs`：托管单连接多会话、`status(false)` 轻量探测本机 `agy` 安装态（不提前拉起常驻子进程）、`session/load` 历史回放捕获、工作区文件附件边界校验、待决权限/提问挂起回执、单条多路复用 NDJSON 事件流及非机密设置落盘（`<data>/harness/acpSettings.json`、`<data>/harness/acpSessions.json`，凭据零接触；设置含远程工具包注入开关 `remoteToolkit`）；会话建立与载入时经 `McpInjector`（`inject.rs`，由 `coda-runtime` 实现，本 crate 不反向依赖）在 `mcpServers` 注入远程工具包 stdio 条目并在会话结束时吊销授权，污点会话的权限请求带 `tainted` 并去掉 `allow_always` 类选项（`A-D11`）；仅在用户真实发送首条消息后写入会话索引，且 `listSessions` 仅返回本机 Coda Harness 登记过的可完整回放历史会话，屏蔽无法通过 ACP 回放旧消息的外部 Antigravity App 会话。
+  - `mapper.rs`：解析实测 `agy 1.5.0` 的 `initialize`、`session/{list,new,load,set_config_option}`、`session/update`（含 `config_option_update`、`current_mode_update`、`available_commands_update`、`tool_call` Diff 与用量）及百分号编码路径；`agy` 只给旧版 `modes` 时合成为模式配置项（切换走 `session/set_mode`）。
+  - `hub.rs`：托管单连接多会话、`status(false)` 轻量探测本机 `agy` 安装态（不提前拉起常驻子进程）、`session/load` 历史回放捕获、工作区文件附件边界校验、待决权限/提问挂起回执、单条多路复用 NDJSON 事件流及非机密设置落盘（`<data>/harness/acpSettings.json`、`<data>/harness/acpSessions.json`，凭据零接触；设置含远程工具包注入开关 `remoteToolkit`、完全访问 `fullAccess` 与记住的会话模式 `mode`）；主人切换的会话模式写入 `mode`，之后新建与载入的会话按它补切（`A-D12`）；会话建立与载入时经 `McpInjector`（`inject.rs`，由 `coda-runtime` 实现，本 crate 不反向依赖）在 `mcpServers` 注入远程工具包 stdio 条目并在会话结束时吊销授权，污点会话的权限请求带 `tainted` 并去掉 `allow_always` 类选项（`A-D11`）；仅在用户真实发送首条消息后写入会话索引，且 `listSessions` 仅返回本机 Coda Harness 登记过的可完整回放历史会话，屏蔽无法通过 ACP 回放旧消息的外部 Antigravity App 会话。
 - `agent/`（独立 workspace 成员 `coda-harness-agent`，二进制 `codaHarnessAgent`，H2b）：远端助手程序，只经 SSH `exec` 通道 stdio 说 JSON 行协议，输入结束即退出；`watch.rs`（inotify 监听）、`list.rs`、`digest.rs`、`write.rs`（按块原地写入，旧版本入远端回收目录）、`rules.rs`、`paths.rs`（拒绝 `..`、绝对路径、符号链接父目录与 NUL）、`wire.rs`。刻意不依赖 `coda-harness`，以 `[profile.agent]`（体积优先）构建 Linux x86_64 / aarch64 musl 静态二进制，由 `apps/desktop/shell/scripts/packHarnessAgent.ts` 签名发布。
 
 ## 后续演进
 
-- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。已实现（H1b）：原生 TUI 适配器操控、发送流水线与人机同控（接管、借用、真人收回），供 `coda-runtime` 的 `harnessRemote` 内置插件 8 个 `vps*` 工具调用。已实现（H2a）：SFTP 远端文件栏（拖进、拖出、下载到…）、远端 → 本机单向镜像与显式推回（熔断、待审、回收目录、冲突、`git bundle` 历史回流、跨 App 绑定锁）、`vpsSyncStatus` / `vpsSyncHandoff` 与信任门。已实现（H2b）：实时双向与单写者令牌、基准内容三方自动合并、运行时写者申请与读后延迟落盘接线、可选会话级远端助手。已实现（H3）：多跳 `ProxyJump`（最多 4 跳）与远端 Git 只读审阅视图；M6 独立 `Coda Harness` App 发布验收尚待用户同意与真实设备。已知限制（find 模式下远端删除仅 60 秒全量对账可见、读后延迟只认 `read`、写者申请只认 `write` / `edit`、信任门只拦 `bash` 等）见设计文档 §10.3。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
+- 已实现（H1a-1）：`russh` + `ring` 多路复用连接、`PtyHub` 唯一终端应答者与 `vt100` 屏幕、单条多路复用事件流、路由与钥匙串凭据。已实现（H1a-2）：独立 `tmux -L coda-harness -f /dev/null` 确认式持久化与断线接回、单跳 `ProxyJump`、`-L` 转发与端口提示、文件与截图上传及三级自动清理、远端痕迹管理。已实现（H1b）：原生 TUI 适配器操控、发送流水线与人机同控（接管、借用、真人收回），供 `coda-runtime` 的 `harnessRemote` 内置插件 8 个 `vps*` 工具调用。已实现（H2a）：SFTP 远端文件栏（拖进、拖出、下载到…）、远端 → 本机单向镜像与显式推回（熔断、待审、回收目录、冲突、`git bundle` 历史回流、跨 App 绑定锁）、`vpsSyncStatus` / `vpsSyncHandoff` 与信任门。已实现（H2b）：实时双向与单写者令牌、基准内容三方自动合并、运行时写者申请与读后延迟落盘接线、可选会话级远端助手。已实现（H3）：多跳 `ProxyJump`（最多 4 跳）与远端 Git 只读审阅视图。已实现（远程工具包 T1–T4）：`vps*` 工具补齐到 24 个，外部授权收件箱（`toolkit.rs`）供 agy 会话与对外 MCP 授权使用，设计见 [`docs/harnessRemoteToolkitDesign.md`](../../docs/harnessRemoteToolkitDesign.md)；2026-12-07 首轮实机验收的 7 个缺陷已修复，待复验。M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真实设备。已知限制（find 模式下远端删除仅 60 秒全量对账可见、读后延迟只认 `read`、写者申请只认 `write` / `edit`、信任门只拦 `bash` 等）见设计文档 §10.3。完整立项与架构设计详见 [`docs/harnessRemoteDesign.md`](../../docs/harnessRemoteDesign.md)。
 - 远程入口目前由前端本机预览开关隐藏，待 macOS arm64 与 Windows x64 实机验收后开放。
 
 ## 常用命令

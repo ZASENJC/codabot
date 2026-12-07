@@ -35,7 +35,7 @@
 ## 运行环境与边界
 
 - `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
-- 富文本与 Markdown 预览通过脚手架 external 复用宿主 `window.codaTiptapHost` 中的 Tiptap `3.31.3`、`marked` `18.0.13` 与 `dompurify` `3.4.16`；磁盘内容发生外部冲突时提示用户比对并选择保留或重新载入。
+- 富文本与 Markdown 预览通过脚手架 external 复用宿主 `window.codaTiptapHost` 中的 Tiptap `3.31.3`、`marked` `18.0.13` 与 `dompurify` `3.4.17`；磁盘内容发生外部冲突时提示用户比对并选择保留或重新载入。
 
 ## 构建与开发
 

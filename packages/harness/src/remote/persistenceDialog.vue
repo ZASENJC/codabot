@@ -86,6 +86,7 @@ const managedOptions = computed(() => {
     "mouse off、set-clipboard off：保留终端原生选择与复制",
     "window-size latest：多台电脑接入同一会话时以最近活动方尺寸为准",
     "session-closed 钩子：会话结束时清扫该会话在远端的上传目录",
+    "滚轮键位（user-keys、assume-paste-time 0）：程序没开鼠标时，全屏程序收到方向键，其余进入 tmux 回滚模式翻看历史，按任意键返回",
   ];
 });
 

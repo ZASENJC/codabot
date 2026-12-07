@@ -39,9 +39,8 @@ await createTeamConfig(import.meta.url, {
   "license": "MIT",
   "private": true,
   "type": "module",
-  "scripts": {
-    "build": "bun build.ts"
-  }
+  "scripts": { "build": "bun build.ts", "typecheck": "tsc" },
+  "devDependencies": { "@coda/teams-scaffold": "workspace:*" }
 }
 ```
 
@@ -103,9 +102,9 @@ await createTeamConfig(import.meta.url, {
 
 单文件、解包后的文件总量及压缩包均最多 20 MiB，目录与文件最多 2000 条目。拒绝符号链接、跨目录路径、Windows 保留文件名及大小写冲突。
 
-## A2A
+## 安装与调用
 
-在 Coda Bot 的「设置 → 插件管理 → Agent」中安装 `.agent.zip`，可以启用、禁用、导出、卸载或编辑成员说明、技能、知识与 `team.json`。团队安装在 `data/agents/<name>`，安装器记录 `.codaInstall.json` 文件指纹并通过 `validateFiles` 与 `requireNewerVersion` 校验已安装版本与待安装版本：非强制安装时，若本地文件被修改、缺少安装记录、已安装清单损坏或待安装版本不高于现有严格 SemVer 版本，均返回 HTTP `409` 拒绝覆盖；`schemaVersion` 或 `apiVersion` 高于宿主支持版本或清单损坏时返回 HTTP `400`。团队资料工具允许成员在清单授予的范围内读写文本，不能借此修改工具代码或扩大成员授权。`createTeamAgentCard` 使用 `team.repository` 填充 AgentCard 的 `provider.url` 与 `documentationUrl`。
+在 Coda Bot 的「设置 → 插件管理 → Agent」中安装 `.agent.zip`，可以启用、禁用、导出、卸载或编辑成员说明、技能、知识与 `team.json`。团队安装在 `data/agents/<name>`，桌面 Rust 宿主（`crates/codaRuntime/src/registry/teams.rs`）记录 `.codaInstall.json` 文件指纹并通过 `validateFiles` 与 `requireNewerVersion` 校验已安装版本与待安装版本：非强制安装时，若本地文件被修改、缺少安装记录、已安装清单损坏或待安装版本不高于现有严格 SemVer 版本，均返回 HTTP `409` 拒绝覆盖；`schemaVersion` 或 `apiVersion` 高于宿主支持版本或清单损坏时返回 HTTP `400`。团队资料工具允许成员在清单授予的范围内读写文本，不能借此修改工具代码或扩大成员授权。
 
 Coda、内置 Agent 与对外 MCP 统一使用 `runTeam` 工具调用已安装团队（Work 内置 Agent 的 `subAgent` 工具也兼容传入 `team`），例如：
 
@@ -115,11 +114,15 @@ Coda、内置 Agent 与对外 MCP 统一使用 `runTeam` 工具调用已安装�
 
 内置 Agent 的 `subAgent` 不传 `team` 时仍是临时子 Agent，无须安装团队，自动继承父 Agent 的全部工具，包括提问与继续委派，无需指定 `tools`。团队使用当前对话选定的模型和本轮工具，成员可用范围仍由团队清单决定，成员上下文独立。同批任务直接并行执行，不设并发名额或等待队列。任务数量、执行轮次、累计成员调用和总时长不设固定上限，团队委派关系仍须通过清单的无环校验。成员与工具在任务开始时加载，编辑用于后续任务；知识和 Skill 正文使用时读取。当前运行不因禁用插件而自动终止，应通过调用方取消任务。
 
-对外服务在同一页面的「A2A 服务」中开启：选择明确授权的工作区和文本模型，保存后复制访问令牌，以及团队卡片上的 Agent Card 地址。默认关闭；远端调用不能指定其他本机目录或模型。Linux 部署只允许服务器工作区，配置入口须从本机访问。已有页面控制连接时可复用工作台工具，未连接页面时只具备当前可用的文件及服务端工具。
+## A2A
 
-「连接远程 Agent」保存外部服务的完整 Agent Card 地址和可选 Bearer 令牌，连接名也用于 `runTeam`（及 `subAgent`）的 `team` 字段。只有任务文本发送到远端，不传模型密钥、宿主工具或自动上传工作区文件。返回 `inputRequired` 时，将补充内容与原 `taskId`、`contextId` 一起提交同一团队。远端用量不计入本机可核实的模型用量。
+桌面宿主的入站 A2A 服务与远端团队客户端均为 Rust 原生实现（`crates/codaRuntime/src/routes/teams/` 的 `a2aServer.rs`、`remoteClient.rs`、`a2a.rs`）：入站端点为 `/a2a/<团队名>`，Card 位于其下 `/.well-known/agent-card.json`（A2A 1.0、JSON-RPC 2.0，`provider.url` 与 `documentationUrl` 取自 `team.repository`），最多 4 个并发任务，任务表只在内存、重启不恢复，不提供推送通知；访问令牌与远端连接令牌只存 OS 钥匙串。
 
-`@coda/teams-scaffold/a2a` 使用官方 `@a2a-js/sdk` 1.2.0，协议为 A2A 1.0。导出的 `AgentCard`、`Message`、`Task`、`Artifact` 均为 SDK 原始类型；使用 SDK 的 `fromJSON` / `toJSON` 转换线上 JSON，不手工拼接内部 oneof 结构。
+对外服务在同一页面的「A2A 服务」中开启：选择明确授权的工作区和文本模型，保存后复制访问令牌，以及团队卡片上的 Agent Card 地址。默认关闭；远端调用不能指定其他本机目录或模型，配置入口须从本机访问。已有页面控制连接时可复用工作台工具，未连接页面时只具备当前可用的文件及宿主工具。
+
+「连接远程 Agent」保存外部服务的完整 Agent Card 地址（仅公网 HTTPS，禁止重定向）和可选 Bearer 令牌，连接名也用于 `runTeam`（及 `subAgent`）的 `team` 字段。只有任务文本发送到远端，不传模型密钥、宿主工具或自动上传工作区文件。返回 `inputRequired` 时，将补充内容与原 `taskId`、`contextId` 一起提交同一团队。远端用量不计入本机可核实的模型用量。
+
+`@coda/teams-scaffold/a2a` 是基于 Express 与官方 `@a2a-js/sdk` 1.2.0 的独立适配器（A2A 1.0），桌面宿主已不再引用，仅供外部 Node/Bun 服务自建端点或接入远端团队。导出的 `AgentCard`、`Message`、`Task`、`Artifact` 均为 SDK 原始类型；使用 SDK 的 `fromJSON` / `toJSON` 转换线上 JSON，不手工拼接内部 oneof 结构。
 
 ```ts
 import { createTeamAgentCard, createTeamA2aRouter } from "@coda/teams-scaffold/a2a";

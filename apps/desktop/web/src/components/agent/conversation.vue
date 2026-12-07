@@ -40,7 +40,7 @@
         v-model:voiceActive="voiceActive"
         v-model:restoringAttachment="restoringAttachment"
         :active="active"
-        :disabled="disabled || modelSaving"
+        :disabled="disabled"
         :modelSaving="modelSaving"
         :busy="busy"
         :remoteRunning="remoteRunning"

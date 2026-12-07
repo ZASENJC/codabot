@@ -14,10 +14,12 @@ use std::sync::Arc;
 const openCols: u16 = 120;
 const openRows: u16 = 36;
 
-/// 回合级的借用许可：主人在借用授权卡上选「本轮都允许」后，本回合对同一终端不再询问；回合结束时清除。
+/// 回合级的许可：主人在借用授权卡上选「本轮都允许」后，本回合对同一终端不再询问；
+/// 外部来源在远端命令卡上选「本会话都允许」后，本会话对同一主机不再询问。回合（或外部会话）结束时清除。
 #[derive(Default)]
 pub(crate) struct BorrowBook {
     allowed: Mutex<HashSet<(String, String)>>,
+    exec: Mutex<HashSet<(String, String)>>,
 }
 
 impl RemoteHub {
@@ -114,6 +116,7 @@ impl RemoteHub {
     pub fn releaseRun(&self, runId: &str) {
         self.terminals.releaseRun(runId);
         self.borrows.allowed.lock().retain(|(run, _)| run != runId);
+        self.borrows.exec.lock().retain(|(run, _)| run != runId);
     }
 
     /// 真人收回控制权（侧边栏「收回」）。
@@ -130,5 +133,14 @@ impl RemoteHub {
 
     pub fn borrowAllowedForRun(&self, runId: &str, terminalId: &str) -> bool {
         self.borrows.allowed.lock().contains(&(runId.to_owned(), terminalId.to_owned()))
+    }
+
+    /// 记录主人在外部来源的远端命令卡上选了「本会话都允许」（按主机）。
+    pub fn allowExecForRun(&self, runId: &str, hostId: &str) {
+        self.borrows.exec.lock().insert((runId.to_owned(), hostId.to_owned()));
+    }
+
+    pub fn execAllowedForRun(&self, runId: &str, hostId: &str) -> bool {
+        self.borrows.exec.lock().contains(&(runId.to_owned(), hostId.to_owned()))
     }
 }

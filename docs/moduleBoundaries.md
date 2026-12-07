@@ -1,6 +1,6 @@
 # 双端模块边界
 
-目标是共享核心业务，分别组装轻量在线版和完整客户端。线上首批包含文本对话、图片/视频/音频生成、作品与任务管理；复杂工作台、Agent、插件安装和本机工具先保留在客户端。
+目标是共享核心业务，分别组装轻量在线版和完整客户端。线上 Web 只保留 Coda Cloud（轻量对话与持久媒体任务）与跨端接力入口；工作台、Agent、插件安装和本机工具只在客户端。
 
 ## 当前共享边界
 
@@ -41,9 +41,7 @@
 
 ## 独立 Harness 模块
 
-> 本节描述产品系列中 **Coda Harness** 的现行实现（M2 拆包并移除 DSH 兼容后）。
-
-Coda Harness 已独立为前端包 `packages/harness`（`@coda/harness`，仅桌面与按需下载，不进入线上 Web `--mode web` 构建）；原 DSH 兼容代码（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及 `/api/modules/*`、`ModuleRuntime`）已全面移除。Harness 统一使用基于 codacli 的内置对话与工具能力，在独立页（`/harness`，保留 `/module/*` 重定向）可直接复用宿主的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
+Coda Harness 已独立为前端包 `packages/harness`（`@coda/harness`，仅桌面与按需下载，不进入线上 Web `--mode web` 构建）；DSH 兼容层（含 `/api/modules/*` 与 `ModuleRuntime`）已退役，不得恢复。Harness 统一使用基于 codacli 的内置对话与工具能力，在独立页（`/harness`，保留 `/module/*` 重定向）可直接复用宿主的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
 
 打开 Work 工程后，当 `hostCapabilities.agent && harnessAvailable` 均成立时，工作区顶部「工作台 | 文件 | Harness」分段可一键切换并由宿主转接渲染 `embeddedHarness`（覆盖在工作区之上，工作区页面保持挂载且复用当前工程目录）；切回「工作台」或「文件」、或在「设置 → 模块」关闭/删除 Harness 时自动收起覆盖层（若在 `/harness` 路由则回到 `/coda`）。用户在 `/workbench` 打开工程后通过一级入口切到 `/coda` 或 `/harness` 时，已打开的工作区均保留在后台保活（不卸载、不释放租约），直到回到 `/workbench` 或退出工程。模块界面的下载、开关与删除由桌面 Rust 宿主 `crates/codaRuntime/src/routes/workbench.rs`（基于 `coda_core::update::verifyModule`）与 `apps/desktop/web/src/components/settings/panels/modules.vue` 统一管理。
 

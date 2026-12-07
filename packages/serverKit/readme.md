@@ -25,11 +25,12 @@
 - 路由生成默认挂载在 `/api` 下，宿主可覆盖；字段校验默认读取请求体，不将解析结果写回请求。
 - 本包提供工具而不单独启动 HTTP 服务；具体路由装配、请求授权和业务规则由宿主负责。
 
-## Windows 流式模型请求（仅 `apps/lite/server` 使用 `ai` 入口）
+## `ai` 入口的流式请求边界
 
-当前仅云端服务端 `apps/lite/server` 使用 `ai` 入口（客户端已收敛为单 Rust 宿主）。Windows Bun `>= 1.4.0` 下原生 `fetch` 在部分模型服务返回 HTTP 200 后读取 SSE 时会报 `ECONNRESET`。`ai` 入口在 Windows Bun `>= 1.4.0` 下使用项目已有的 Undici 8.12.3 npm `request`，通过 `Readable.toWeb` 转为标准 `Response`（排除 Linux 容器等 Bun 1.3.x 环境，避免模块求值触发 `CacheStorage` 报错）；不能直接用 Undici `fetch`，其响应流在该运行时下可能吞掉取消或断连通知，导致 Agent 会话一直占用。Undici 代理显式禁用 HTTP/2（`allowH2: false`，覆盖直连与代理 TLS 隧道，避免 Bun `node:http2` 流定时器收到数据帧不续期导致流式长回复在 `bodyTimeout` 截断及探针阻塞后续同源请求），开启双栈连接回退，并将响应头超时对齐模型 SDK 的 10 分钟、块间空闲超时设为 5 分钟。取消和连接错误由 Node 响应流传给模型 SDK，并释放当前运行。
+`ai` 入口目前只有 `apps/lite/server` 使用（客户端已收敛为单 Rust 宿主）。
 
-请求仍经同一个 `trackedFetch` 保留鉴权、幂等键、错误摘要（最多 8 KiB，带 5 秒非阻塞保护）和流式读取。流式模型请求默认声明 `Accept-Encoding: identity`，避免反向代理对 SSE 事件流做块缓冲压缩；非流式请求与上游错误响应仍由 Undici 解压拦截器流式解压；HEAD、204、205、304 不创建响应正文。模型接口不跟随重定向，`manual` 保留原始响应，否则报错；不自动重试生成请求，也不关闭 TLS 校验。使用 `undici/index.js` 避免 Bun 将裸模块名映射到内置实现。代理沿用 HTTP(S) 代理环境变量及 `ALL_PROXY` 回退，`NO_PROXY` 由 Undici 处理；不修改 Windows 系统代理。其他运行环境继续使用原生 `fetch`。
+- **Windows Bun `>= 1.4.0`**：原生 `fetch` 在部分模型服务返回 200 后读取 SSE 会报 `ECONNRESET`，因此改用按需加载的 npm Undici `request`（经 `undici/index.js` 引入，避免被 Bun 映射回原生实现）并以 `Readable.toWeb` 转为标准 `Response`；代理禁用 HTTP/2（`allowH2: false`），响应头超时 10 分钟、块间空闲超时 5 分钟，代理沿用 HTTP(S) 代理环境变量、`ALL_PROXY` 与 `NO_PROXY`。其他运行环境继续用原生 `fetch`。
+- **所有平台**：请求统一经 `trackedFetch` 保留鉴权、幂等键与错误摘要（最多 8 KiB）；流式请求声明 `Accept-Encoding: identity`；模型接口不跟随重定向，不自动重试生成请求，也不关闭 TLS 校验。
 
 ## 常用命令
 

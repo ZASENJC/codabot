@@ -25,7 +25,7 @@
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`。
 - 进出工作台与协作空间联动：`staysInBackground(to)`（切到 `/coda` 或 `/harness` 时是否留在后台）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）、`pendingWorkspaceId`（`openInWorkspace` 卡片或外部命令传入的待进入协作空间 ID）、`startCfDeployGuide`（唤起 Cloudflare 部署引导，Coda Bot 下切回 `/coda` 激活引导，独立 Work App 下由浮窗 Agent 承接）、`registerCollabLeaveGuard`（登记协作空间未保存离开守卫）。
 - 提示与动效：`toast`、`confirmDialog`、`createEasedFollow`。
-- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`）。
+- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、`spinnerIcon`）。
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
@@ -35,11 +35,11 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/home/` | Work 首页：`index.vue`（双轨切换「画布工程」与「Workspace 协作空间」、最近工程、新建与打开工程、素材库入口）、`homeHero`、`homeRail`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover` 与弹窗动效 `dockMotion.ts` |
+| `src/home/` | Work 首页：`index.vue`（双轨切换「画布工程」与「Workspace 协作空间」、最近工程、新建与打开工程、素材库入口）、`homeHero`、`homeRail`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover`、协作空间新建/连接弹窗 `collabSetupDialog`（本地空间、Cloudflare 一键建云空间、连接在线空间）与弹窗动效 `dockMotion.ts` |
 | `src/workspace/` | 画布工作台页面：`index.vue`（顶栏、工作台/文件/Harness 覆盖层切换、页面控制登记、离开守卫）、`panels/canvas/`（画布、节点加载、素材库、任务日志）、`panels/document/`（文件树、编辑器与文件扩展）、`components/`（工作台菜单、浮动 Agent 外框） |
 | `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`workspaceSettingsModal.vue`、`api.ts` |
 | `src/assetLibraryDialog.vue` | Work 首页的素材库弹窗 |
-| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 v2.0 `collabModal` 与宿主下拉原语） |
+| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 `collab/collabModal.vue` 与宿主下拉原语） |
 | `src/audioTranscription.ts` | 节点与工作台工具共用的本机音频转写入口 |
 | `src/tiptapHost.ts` | 节点与文件扩展需要时加载的 Tiptap 宿主全局 |
 

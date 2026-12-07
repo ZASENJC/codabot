@@ -1,4 +1,4 @@
-// CI 与自构建两条发布链路共用的平台表、版本比较、发布配置与 GitHub 调用。
+// 自构建（selfBuild.ts）与发布（publishRelease.ts）共用的平台表、版本比较、发布配置与 GitHub 调用。
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "@coda/file";
@@ -237,7 +237,7 @@ export function listReleases(repo: string): ReleaseInfo[] {
   return JSON.parse(raw);
 }
 
-export const currentRepo = () => process.env.GITHUB_REPOSITORY || gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+export const currentRepo = () => gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
 
 const isComplete = (release: ReleaseInfo) => targetNames.every(name => release.assets.some(targets[name].isInstaller));
 

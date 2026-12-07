@@ -8,7 +8,7 @@ use super::api::{
     Persistence, Subscribe, TerminalInput, TerminalStatus, TerminalView,
 };
 use super::pty::{PtyControl, PtyEvent, PtyIo};
-use super::tmux::{TmuxBinding, TmuxTarget};
+use super::tmux::{TmuxBinding, TmuxTarget, leaveScrollKey, wheelUpKey};
 use super::portHints::PortHintScanner;
 use super::screen::{Screen, ScreenNow};
 use super::stream::{SnapshotData, StreamRegistry};
@@ -112,6 +112,11 @@ pub struct Terminal {
     control: Mutex<Arc<dyn PtyControl>>,
     /// 本地正在关闭（`detach` / `kill`）：接回任务据此放弃。
     closing: AtomicBool,
+    /// tmux 终端：滚轮上滚过（私有键），窗格可能停在回滚模式；下一次真人按键、粘贴或 Harness 写入前先退出回滚。
+    scrollback: AtomicBool,
+    /// 已从注册表移除（前端已收到或即将收到 `term.removed`）：此后不再广播 `term.state`，跟踪任务据此收尾。
+    /// 与状态广播共用这把锁：一次广播要么在标记之前发完（排在 `term.removed` 之前），要么看到标记而放弃。
+    removed: Mutex<bool>,
     /// 最近几次接回的时间，用于识别「接回即被关」的循环。
     rebinds: Mutex<VecDeque<Instant>>,
     /// tmux 终端通道关闭时通知接回任务（普通终端为 `None`，通道关闭即结束）。
@@ -217,6 +222,18 @@ impl Terminal {
 
     pub(crate) fn setClosing(&self, closing: bool) {
         self.closing.store(closing, Ordering::SeqCst);
+    }
+
+    /// 是否已从注册表移除。
+    pub(crate) fn isRemoved(&self) -> bool {
+        *self.removed.lock()
+    }
+
+    /// 从注册表移除时调用：此后的状态变化（关闭时读取任务补发的「已结束」、跟踪任务的适配器与工作目录更新、接回）
+    /// 都不再广播；同时唤醒等画面变化的跟踪任务，让它看到标记后收尾。
+    fn markRemoved(&self) {
+        *self.removed.lock() = true;
+        self.frame.send_modify(|_| {});
     }
 
     pub fn view(&self) -> TerminalView {
@@ -394,7 +411,56 @@ impl Terminal {
         if self.status() == TerminalStatus::Ended {
             return Err(endedError());
         }
-        self.writeWhole(gate, Bytes::copy_from_slice(bytes)).await.map(drop)
+        self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes.to_vec()))).await.map(drop)
+    }
+
+    /// 窗格正停在 tmux 回滚模式（屏幕上是历史，不是程序当前的画面）。
+    pub(crate) fn inTmuxScrollback(&self) -> bool {
+        self.tmux.is_some() && self.state.lock().screen.tmuxScrollback()
+    }
+
+    /// 滚轮上滚的私有键经过时记下：窗格可能进了回滚模式。
+    fn noteWheel(&self, bytes: &[u8]) {
+        if self.tmux.is_some() && bytes.windows(wheelUpKey.len()).any(|w| w == wheelUpKey) {
+            self.scrollback.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 回滚模式会吞掉按键：滚轮上滚过或屏幕上正是回滚模式时，在这次写入前补一个退出键（tmux 终端，设计 §4.5）。
+    fn leavingScrollback(&self, bytes: Vec<u8>) -> Vec<u8> {
+        if self.tmux.is_none() || bytes.is_empty() {
+            return bytes;
+        }
+        let pending = self.scrollback.swap(false, Ordering::SeqCst);
+        if !pending && !self.inTmuxScrollback() {
+            return bytes;
+        }
+        [leaveScrollKey, bytes.as_slice()].concat()
+    }
+
+    /// Harness 发送前：窗格停在 tmux 回滚模式时先退出，并等 tmux 重绘回实时画面（最多 1 秒），
+    /// 之后的读屏与对话框防护看到的才是程序当前的画面。
+    pub(crate) async fn leaveScrollbackAsHarness(&self, lease: &ControlLease) -> Result<(), RemoteError> {
+        if self.tmux.is_none() {
+            return Ok(());
+        }
+        let gate = self.inputGate.clone().lock_owned().await;
+        if !lease.valid() {
+            return Err(reclaimedError());
+        }
+        let pending = self.scrollback.swap(false, Ordering::SeqCst);
+        if !pending && !self.inTmuxScrollback() {
+            return Ok(());
+        }
+        let mut frames = self.frameWatch();
+        drop(self.writeWhole(gate, Bytes::from_static(leaveScrollKey)).await?);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while self.inTmuxScrollback() {
+            if !matches!(timeout_at(deadline, frames.changed()).await, Ok(Ok(()))) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// 把一段字节完整写进 PTY：写入放在独立任务里并带着输入闸门，调用方中途被取消（工具取消、请求断开）时
@@ -446,7 +512,10 @@ impl Terminal {
     }
 
     fn broadcastState(&self, view: TerminalView) {
-        self.streams.broadcast(Event::TermState { terminal: view });
+        let removed = self.removed.lock();
+        if !*removed {
+            self.streams.broadcast(Event::TermState { terminal: view });
+        }
     }
 
     /// 处理一段输出：喂网格、分发给各流（同一把锁内，保证快照与输出无缺口），返回需写回的应答。
@@ -487,7 +556,7 @@ impl Terminal {
         if bracketed {
             bytes.extend_from_slice(b"\x1b[201~");
         }
-        let _gate = self.writeWhole(gate, Bytes::from(bytes)).await?;
+        let _gate = self.writeWhole(gate, Bytes::from(self.leavingScrollback(bytes))).await?;
         self.state.lock().lastHumanInput = Some(Instant::now());
         Ok(())
     }
@@ -604,6 +673,14 @@ impl Terminal {
             st.lastHumanInput = Some(Instant::now());
             return Ok(InputAck { applied: input.inputSeq, reclaimed: true });
         }
+        let bytes = match input.origin {
+            InputOrigin::Key | InputOrigin::Paste => self.leavingScrollback(bytes),
+            InputOrigin::Mouse => {
+                self.noteWheel(&bytes);
+                bytes
+            }
+            InputOrigin::Focus => bytes,
+        };
         // 写完后仍在闸门内更新已应用序号，保持同一终端内的顺序
         let _gate = if bytes.is_empty() { gate } else { self.writeWhole(gate, Bytes::from(bytes)).await? };
         let mut st = self.state.lock();
@@ -759,6 +836,8 @@ impl TerminalRegistry {
             state: Mutex::new(state),
             control: Mutex::new(io.control),
             closing: AtomicBool::new(false),
+            scrollback: AtomicBool::new(false),
+            removed: Mutex::new(false),
             rebinds: Mutex::new(VecDeque::new()),
             frame: watch::channel(0).0,
             streams: self.streams.clone(),
@@ -801,11 +880,12 @@ impl TerminalRegistry {
         views
     }
 
-    /// 关闭并移除终端，广播 `term.removed`。
+    /// 关闭并移除终端，广播 `term.removed`；先打上移除标记，之后不会再有该终端的 `term.state` 发出。
     pub async fn remove(&self, terminalId: &str) -> Result<(), RemoteError> {
         let term = self.terminals.lock().remove(terminalId).ok_or_else(|| {
             RemoteError::notFound("TERMINAL_NOT_FOUND", "终端不存在")
         })?;
+        term.markRemoved();
         term.close().await;
         self.streams.removeTerminal(terminalId);
         self.streams.broadcast(Event::TermRemoved { terminalId: terminalId.to_string() });

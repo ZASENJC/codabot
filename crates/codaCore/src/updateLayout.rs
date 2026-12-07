@@ -1,6 +1,6 @@
-//! 更新歸檔的布局版本。`version.json` 的 `layoutVersion` 隨歸檔被已簽名的 tar SHA-256 覆蓋，
-//! 缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局（N5-B 起產出），其餘值一律拒絕。
-//! 歸檔掃描（下載後）與解包後的目錄檢查（安裝助手）共用同一份必需檔案表。
+//! 更新归档的布局版本。`version.json` 的 `layoutVersion` 随归档被已签名的 tar SHA-256 覆盖，
+//! 缺省或 1 是 N5-B 之前带 Bun 的 sidecar 旧布局（旧安装与旧归档仍按它识别），2 是现行的单 Rust 宿主布局（N5-B 起产出），其余值一律拒绝。
+//! 归档扫描（下载后）与解包后的目录检查（安装助手）共用同一份必需文件表。
 use super::{AppTarget, Error, Result, json};
 use serde::{Deserialize, Deserializer};
 use std::{
@@ -10,9 +10,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-/// 現行布局：Bun sidecar 與 `app/sidecar.js`。
+/// N5-B 之前的旧布局：Bun sidecar 与 `app/sidecar.js`。
 pub const bunLayout: u32 = 1;
-/// 單 Rust 宿主布局：沒有 Bun 與 sidecar，改為驗真實宿主、助手與靜態資源。
+/// 现行的单 Rust 宿主布局：没有 Bun 与 sidecar，改为验真实宿主、助手与静态资源。
 pub const nativeLayout: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    /// 缺欄位視為現行布局；已知值之外（含 0、更大的版本）一律不當成可安裝的歸檔。
+    /// 缺字段视为旧的 Bun 布局；已知值之外（含 0、更大的版本）一律不当成可安装的归档。
     pub fn parse(version: Option<u32>) -> Result<Self> {
         match version {
             None | Some(bunLayout) => Ok(Self::Bun),
@@ -50,7 +50,7 @@ where
 pub struct Required {
     /// 相對頂層目錄（`Coda Bot.app` 或 `CodaBot`）。
     pub path: PathBuf,
-    /// 只在 Unix 檢查執行位；現行布局不加這項要求，維持原行為。
+    /// 只在 Unix 检查执行位；旧的 Bun 布局不加这项要求，维持原行为。
     pub executable: bool,
 }
 

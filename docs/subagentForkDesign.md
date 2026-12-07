@@ -1,7 +1,7 @@
 # 分叉子代理（Subagent Fork）立项设计
 
-> 状态（2026-12-07）：**立项设计（规划中 · 已按两轮评审修订，待拍板项已收口）**。本立项分支只含设计文档与索引条目，尚未进入源码实现、构建验证或实机验收；两轮对照源码的评审处理记录见 §8，维护者拍板结论见 §7 并已落进对应决策。§1.1 行号以 `origin/dev`（2026-12-07）为准。
-> 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C3 会话契约与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，对话回合与权限审查服从 [`docs/botMode.md`](./botMode.md)，上下文压缩服从 [`docs/memoryAndContext.md`](./memoryAndContext.md)。与立项分支 `plan/sessionGoal` 的 `docs/sessionGoalDesign.md`（持久化会话目标，规划中，尚未进入 `dev`）共用「以初始污点创建 `TurnApproval`」的入口，落地顺序见 §5、§6。
+> 状态（2026-12-07）：**立项设计（规划中 · 已按两轮评审修订，待拍板项已收口）**。设计已于 2026-12-07 合入 `dev`（`b83a73d0`），实现未在 `dev` 实施，尚无构建验证或实机验收；两轮对照源码的评审处理记录见 §8，维护者拍板结论见 §7 并已落进对应决策。§1.1 行号以 `origin/dev`（2026-12-07）为准。
+> 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C3 会话契约与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，对话回合与权限审查服从 [`docs/botMode.md`](./botMode.md)，上下文压缩服从 [`docs/memoryAndContext.md`](./memoryAndContext.md)。与 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)（持久化会话目标，规划中，设计已合入 `dev`、未实施）共用「以初始污点创建 `TurnApproval`」的入口，落地顺序见 §5、§6。
 
 ---
 
