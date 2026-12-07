@@ -245,7 +245,11 @@
                         @click="selectSubAgentFromPopover(sub.file)">
                         <span class="subPopDot" :data-status="sub.status" aria-hidden="true" />
                         <span class="subPopInfo">
-                          <span class="subPopName">{{ sub.name }}</span>
+                          <span class="subPopNameRow">
+                            <span class="subPopName" :title="sub.name">{{ sub.name }}</span>
+                            <span v-if="sub.context === 'fork'" class="subPopForkTag" :title="forkSourceTitle(sub)">分叉</span>
+                          </span>
+                          <span v-if="sub.context === 'fork' && sub.forkedFrom" class="subPopForkSource" :title="forkSourceTitle(sub)">分叉自 {{ formatForkSource(sub.forkedFrom) }}</span>
                           <span v-if="sub.result || sub.task" class="subPopSummary">{{ sub.result || sub.task }}</span>
                         </span>
                         <icon-check v-if="sub.file === agentState.sessionFile" :size="14" class="subPopCheck" aria-hidden="true" />
@@ -689,6 +693,7 @@ import {
   type HarnessProject,
   type WorkspacePickerHandle,
 } from "./host";
+import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, acpKernelEnabled, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
@@ -1774,6 +1779,17 @@ function commitTitleEdit(event: Event) {
 function selectSubAgentFromPopover(file: string) {
   subAgentsVisible.value = false;
   void agentView.value?.selectConversation?.(file);
+}
+
+function formatForkSource(from: NonNullable<AgentSubAgent["forkedFrom"]>): string {
+  return from.leafId ? `节点 ${from.leafId.slice(0, 8)}` : from.file;
+}
+
+function forkSourceTitle(item: AgentSubAgent): string {
+  if (!item.forkedFrom) return "分叉自当前对话上下文";
+  return item.forkedFrom.leafId
+    ? `来源文件 ${item.forkedFrom.file} · 节点 ${item.forkedFrom.leafId}`
+    : `来源文件 ${item.forkedFrom.file}`;
 }
 
 async function prepareAcpDraft(directory: string) {
@@ -3439,9 +3455,40 @@ onBeforeUnmount(() => {
         gap: 2px;
         min-width: 0;
 
-        .subPopName {
+        .subPopNameRow {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+          min-width: 0;
+
+          .subPopName {
+            min-width: 0;
+            overflow: hidden;
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .subPopForkTag {
+            flex-shrink: 0;
+            padding: 0 var(--uiSpace6);
+            border: 1px solid var(--uiBorderSubtle);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiFillSubtle);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
+            font-weight: 500;
+            white-space: nowrap;
+          }
+        }
+
+        .subPopForkSource {
           overflow: hidden;
-          font-size: var(--uiFontBodySm);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           text-overflow: ellipsis;
           white-space: nowrap;
         }
@@ -3451,6 +3498,7 @@ onBeforeUnmount(() => {
           -webkit-box-orient: vertical;
           -webkit-line-clamp: 2;
           overflow: hidden;
+          overflow-wrap: anywhere;
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           line-height: var(--uiLineCaption);

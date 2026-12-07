@@ -86,6 +86,8 @@ pub(crate) struct CatalogInput {
     pub host: Option<crate::desktop::DesktopHost>,
     pub source: crate::dispatch::RequestSource,
     pub lease: Option<String>,
+    /// 回合初始安全护栏状态（污点标记与本机内容指纹，供分叉子回合、持久化目标等统一注入）。
+    pub initialGuard: crate::approval::InitialTurnGuard,
 }
 
 /// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
@@ -953,6 +955,7 @@ async fn assemble(
         question: asker,
         ownerWords: input.ownerWords,
         profile: input.profile,
+        initialGuard: input.initialGuard,
     }));
     live.approval.set(Arc::downgrade(&approval)).ok();
     #[cfg(feature = "harness")]
