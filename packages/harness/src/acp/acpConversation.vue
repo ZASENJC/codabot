@@ -160,14 +160,15 @@
                     </span>
                   </button>
                   <div v-if="isBlockOpen(block.key, false)" class="acpThinkingText" :class="{ plain: !messageMarkdown }">
-                    <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" />
+                    <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
                     <template v-else>{{ block.text }}</template>
                   </div>
                 </div>
 
-                <!-- 正文与内置内核同一个 Markdown 渲染（表格、有序列表、代码高亮、工作区文件链接） -->
+                <!-- 正文与内置内核同一个 Markdown 渲染（表格、有序列表、代码高亮、工作区文件链接）；
+                     外部内核会读不可信的远端内容，远程图片只显示为链接，不自动下载进工程（防经图片网址外传数据） -->
                 <div v-else-if="block.kind === 'text'" class="acpProse" :class="{ plain: !messageMarkdown }">
-                  <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" />
+                  <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
                   <template v-else>{{ block.text }}</template>
                 </div>
 
