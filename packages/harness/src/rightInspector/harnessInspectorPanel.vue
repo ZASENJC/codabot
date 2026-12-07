@@ -68,7 +68,7 @@
       </div>
       <!-- 远程面常驻挂载（隐藏时其中的连接、对齐与转发监听照常工作） -->
       <div
-        v-if="remoteTerminalEnabled && !isGuidePreview"
+        v-if="!isGuidePreview"
         v-show="remoteFace"
         class="remoteInspectorPane">
         <remotePanel :view="activeTab === 'remoteFiles' ? 'files' : 'terminal'" :dragRegion="windowDrag" @update:view="onRemoteView">
@@ -97,12 +97,12 @@ import { IconBrain, IconFileCode, IconGitCompare, IconLayoutSidebarLeftExpand } 
 import { useHost } from "../host";
 import { fileRevealRequest } from "../remote/files/fileReveal";
 import remotePanel from "../remote/remotePanel.vue";
-import { remoteTerminalEnabled, type RemotePanelView } from "../remote/remoteSession";
+import type { RemotePanelView } from "../remote/remoteSession";
 import dockActions from "./dockActions.vue";
 import fileInspector from "./fileInspector.vue";
 import gitDiffInspector, { type GitSummary } from "./gitDiffInspector.vue";
 
-// 右栏的标签：检视面的本地文件、Git 变更、工程记忆，以及开启预览后的远程面（终端 remote / 远端文件 remoteFiles）。
+// 右栏的标签：检视面的本地文件、Git 变更、工程记忆，以及远程面（终端 remote / 远端文件 remoteFiles）。
 export type HarnessInspectorTab = "files" | "git" | "memory" | "remote" | "remoteFiles";
 export type InspectorLocalTab = "files" | "git" | "memory";
 
@@ -147,7 +147,7 @@ const emit = defineEmits<{
   gitSummary: [summary: GitSummary];
 }>();
 
-const remoteFace = computed(() => remoteTerminalEnabled && !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
+const remoteFace = computed(() => !props.isGuidePreview && (props.activeTab === "remote" || props.activeTab === "remoteFiles"));
 const dockProps = computed(() => ({
   maximized: props.maximized,
   canMaximize: props.canMaximize,
@@ -206,7 +206,7 @@ watch(
 
 // 远程终端里点开目录或「在远端文件中显示」：切到「远端文件」标签，由文件栏取走请求。
 watch(fileRevealRequest, request => {
-  if (request && remoteTerminalEnabled && !props.isGuidePreview) emit("update:activeTab", "remoteFiles");
+  if (request && !props.isGuidePreview) emit("update:activeTab", "remoteFiles");
 });
 
 onMounted(() => {

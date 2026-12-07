@@ -28,20 +28,6 @@ export function isAcpFileKey(file: string | undefined): boolean {
   return parseAcpFileKey(file) !== null;
 }
 
-// A2/A3 实机验收（macOS / Windows）完成前，正式构建默认藏在本机预览开关后；
-// 开发/测试模式（import.meta.env.DEV）默认开启（除非显式设 localStorage.codaHarnessAcpPreview = "0"），避免每次重启换端口反复手开。
-function readAcpPreviewFlag(): boolean {
-  try {
-    const raw = globalThis.localStorage?.getItem("codaHarnessAcpPreview");
-    if (import.meta.env.DEV) return raw !== "0";
-    return raw === "1";
-  } catch {
-    return Boolean(import.meta.env.DEV);
-  }
-}
-
-export const acpKernelEnabled = readAcpPreviewFlag();
-
 const reconnectMaxMs = 10_000;
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -297,7 +283,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function start() {
-    if (started || !acpKernelEnabled) return;
+    if (started) return;
     started = true;
     controller = new AbortController();
     void runStreamLoop(controller.signal);
@@ -311,7 +297,6 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
-    if (!acpKernelEnabled) return null;
     loadingStatus.value = true;
     lastError.value = "";
     try {
@@ -359,7 +344,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   async function loadDirectorySessions(directory: string) {
-    if (!acpKernelEnabled || !directory) return;
+    if (!directory) return;
     if (status.value && (!status.value.available || status.value.authState === "authRequired")) return;
     try {
       const res = await api.listAcpSessions(directory);
