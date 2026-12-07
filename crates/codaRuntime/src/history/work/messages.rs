@@ -49,6 +49,7 @@ struct Relations<'a> {
     results: HashMap<&'a str, &'a Value>,
     relays: HashMap<&'a str, &'a Value>,
     directs: HashMap<&'a str, &'a Value>,
+    goalRounds: HashMap<String, Value>,
     extracted: HashSet<&'a str>,
 }
 impl<'a> Relations<'a> {
@@ -94,6 +95,18 @@ impl<'a> Relations<'a> {
                 }
                 "codaDirectTalk" if strings(d, &["messageId", "name", "file"], &[]) => {
                     links.directs.insert(text(d, "messageId"), d);
+                }
+                crate::goal::goalRoundCustomType => {
+                    if let Some(data) = crate::goal::decodeGoalRoundRow(row) {
+                        links.goalRounds.insert(
+                            data.messageId,
+                            json!({
+                                "goalId": data.goalId,
+                                "roundIndex": data.roundIndex,
+                                "maxGoalRounds": data.maxGoalRounds,
+                            }),
+                        );
+                    }
                 }
                 "codaStatusReplySource" | "codaStatusReply"
                     if (row["customType"] == "codaStatusReplySource" || validStatus(d))
@@ -169,6 +182,9 @@ impl<'a> Relations<'a> {
         }
         if let Some(v) = self.directs.get(id) {
             item["directTo"] = json!({"file":v["file"],"name":v["name"]});
+        }
+        if let Some(meta) = self.goalRounds.get(id) {
+            item["goalRound"] = meta.clone();
         }
         Some(item)
     }
