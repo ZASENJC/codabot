@@ -124,8 +124,13 @@ impl TurnInput {
             if matches!(goalInput, crate::goal::GoalTurnInput::Start { .. }) {
                 let goalPrompt = crate::goal::trimText(input.prompt.as_deref().unwrap_or(""));
                 let len = crate::goal::utf16Len(goalPrompt);
-                if !(4..=2000).contains(&len) {
-                    return Err(TurnError::bad("目标描述长度须为 4 至 2000 个字符"));
+                if !(crate::goal::minObjectiveChars..=crate::goal::maxObjectiveChars).contains(&len)
+                {
+                    return Err(TurnError::bad(&format!(
+                        "目标描述长度须为 {} 至 {} 个字符",
+                        crate::goal::minObjectiveChars,
+                        crate::goal::maxObjectiveChars
+                    )));
                 }
             }
         }

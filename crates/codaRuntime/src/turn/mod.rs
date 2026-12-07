@@ -357,6 +357,7 @@ enum Slot {
 struct Pending {
     key: Key,
     source: RequestSource,
+    localOwner: bool,
     lease: Option<String>,
     signals: TurnSignals,
 }
@@ -390,7 +391,9 @@ impl Turns {
         let _ = self.background.set(bg);
     }
     pub fn activeCount(&self) -> usize {
-        self.runs.lock().unwrap().len() + self.pending.lock().unwrap().len()
+        let running = self.runs.lock().unwrap().len();
+        let pending = self.pending.lock().unwrap().len();
+        running + pending
     }
     pub(crate) fn signals(&self) -> TurnSignals {
         let cancelled = self.shutdown.stopped.child_token();
@@ -477,8 +480,7 @@ impl Turns {
     fn register(
         &self,
         key: Key,
-        source: &RequestSource,
-        lease: Option<String>,
+        context: &RequestContext,
         signals: &TurnSignals,
     ) -> Registration {
         let id = Uuid::new_v4();
@@ -486,8 +488,9 @@ impl Turns {
             id,
             Pending {
                 key,
-                source: source.clone(),
-                lease,
+                source: context.source.clone(),
+                localOwner: context.localOwner,
+                lease: context.lease.clone(),
                 signals: signals.clone(),
             },
         );
@@ -552,9 +555,11 @@ impl Turns {
                 return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
             }
             if isWork
-                && requests
-                    .clone()
-                    .any(|item| item.source != context.source || item.lease != context.lease)
+                && requests.clone().any(|item| {
+                    item.source != context.source
+                        || item.localOwner != context.localOwner
+                        || item.lease != context.lease
+                })
             {
                 return context.error(TurnError::forbidden("不能停止其他客户端的对话"));
             }
@@ -680,7 +685,7 @@ impl Turns {
         let signals = self.signals();
         let pending = botKey
             .or(workKey)
-            .map(|key| self.register(key, &context.source, context.lease.clone(), &signals));
+            .map(|key| self.register(key, &context, &signals));
         self.start(request, signals, pending, appendTarget, bgGuard)
             .await
     }
@@ -912,11 +917,7 @@ impl Turns {
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
         if req.input.goal.is_some() {
-            return Err(TurnError {
-                status: StatusCode::CONFLICT,
-                message: "对话正在进行中，请先停止当前回复".into(),
-                code: Some("GOAL_RUNNING".into()),
-            });
+            return Err(crate::goal::goalRunningError("对话正在进行中，请先停止当前回复"));
         }
         if active.source != req.context.source || active.localOwner != req.context.localOwner {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
