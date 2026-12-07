@@ -279,11 +279,7 @@ fn execute(
             if request.goalAction.as_deref() != Some("cancel") {
                 return Err(TurnError::bad("参数错误"));
             }
-            let goalRunning = || TurnError {
-                status: StatusCode::CONFLICT,
-                message: "目标正在推进中，请先停止当前回复后再终止".into(),
-                code: Some("GOAL_RUNNING".into()),
-            };
+            let goalRunning = || crate::goal::goalRunningError("目标正在推进中，请先停止当前回复后再终止");
             if host.activeHistory(target, file)?.is_some() {
                 return Err(goalRunning());
             }
@@ -296,32 +292,11 @@ fn execute(
                 return Err(TurnError::forbidden("子会话不支持会话目标"));
             }
             let Some(record) = work.sessionGoal(history.leaf()).map_err(historyError)? else {
-                return Err(TurnError {
-                    status: StatusCode::CONFLICT,
-                    message: "目标状态已变更，请刷新后重试".into(),
-                    code: Some("GOAL_CONFLICT".into()),
-                });
+                return Err(crate::goal::goalConflictError("目标状态已变更，请刷新后重试"));
             };
             let next = record
                 .cancel(goalId, revision, crate::goal::nowIso())
-                .map_err(|err| match err {
-                    crate::goal::GoalError::Conflict(msg) => TurnError {
-                        status: StatusCode::CONFLICT,
-                        message: msg,
-                        code: Some("GOAL_CONFLICT".into()),
-                    },
-                    crate::goal::GoalError::BadInput(msg) => TurnError::bad(&msg),
-                    crate::goal::GoalError::NotFound => TurnError {
-                        status: StatusCode::CONFLICT,
-                        message: err.to_string(),
-                        code: Some("GOAL_CONFLICT".into()),
-                    },
-                    crate::goal::GoalError::AlreadyExists => TurnError {
-                        status: StatusCode::CONFLICT,
-                        message: err.to_string(),
-                        code: Some("GOAL_ALREADY_EXISTS".into()),
-                    },
-                })?;
+                .map_err(crate::goal::goalErrorToTurn)?;
             history
                 .appendHost(crate::goal::encodeGoalRow(
                     crate::goal::GoalEventKind::Cancelled,

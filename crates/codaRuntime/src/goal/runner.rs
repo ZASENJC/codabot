@@ -153,6 +153,21 @@ pub fn continuationPrompt(
     )
 }
 
+fn isAssistantMessageRow(row: &Value) -> bool {
+    row["type"].as_str() == Some("message") && row["message"]["role"].as_str() == Some("assistant")
+}
+
+pub(crate) fn countAssistantMessagesSince(branch: &[&Value], startIndex: usize) -> u32 {
+    branch
+        .get(startIndex..)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|row| isAssistantMessageRow(row))
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 pub fn summarizeRoundFromBranch(
     branch: &[&Value],
     startIndex: usize,

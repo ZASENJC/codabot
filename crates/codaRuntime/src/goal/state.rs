@@ -270,25 +270,33 @@ pub fn parseGoalTurnInput(value: &Value) -> Result<GoalTurnInput, String> {
     }
 }
 
+pub fn validateGoalStartInput(
+    objective: &str,
+    maxGoalRounds: Option<u32>,
+) -> Result<(String, u32), GoalError> {
+    let trimmed = trimText(objective);
+    let len = utf16Len(trimmed);
+    if !(minObjectiveChars..=maxObjectiveChars).contains(&len) {
+        return Err(GoalError::BadInput(format!(
+            "目标描述去空白后长度须在 {minObjectiveChars} 到 {maxObjectiveChars} 个字符之间"
+        )));
+    }
+    let rounds = validateMaxGoalRounds(maxGoalRounds)?;
+    Ok((trimmed.to_owned(), rounds))
+}
+
 impl GoalRecord {
     pub fn start(
         objective: &str,
         maxGoalRounds: Option<u32>,
         now: String,
     ) -> Result<Self, GoalError> {
-        let trimmed = trimText(objective);
-        let len = utf16Len(trimmed);
-        if !(minObjectiveChars..=maxObjectiveChars).contains(&len) {
-            return Err(GoalError::BadInput(format!(
-                "目标描述去空白后长度须在 {minObjectiveChars} 到 {maxObjectiveChars} 个字符之间"
-            )));
-        }
-        let maxGoalRounds = validateMaxGoalRounds(maxGoalRounds)?;
+        let (trimmed, maxGoalRounds) = validateGoalStartInput(objective, maxGoalRounds)?;
         Ok(Self {
             goalId: Uuid::new_v4().to_string(),
             revision: 1,
             status: GoalStatus::Active,
-            objective: trimmed.to_owned(),
+            objective: trimmed,
             maxGoalRounds,
             maxGoalRequests: defaultMaxGoalRequests,
             segmentRounds: 0,
@@ -441,6 +449,36 @@ impl GoalRecord {
             pauseReason: None,
             summary: None,
         })
+    }
+}
+
+/// 统一校验并构造 `start` / `resume` 的目标状态迁移，供预检与执行阶段共用。
+pub fn prepareGoalTransition(
+    existing: Option<GoalRecord>,
+    input: &GoalTurnInput,
+    objective: &str,
+    now: String,
+) -> Result<(GoalEventKind, GoalRecord), GoalError> {
+    match input {
+        GoalTurnInput::Start { maxGoalRounds } => {
+            if let Some(current) = existing
+                && !current.status.isTerminal()
+            {
+                return Err(GoalError::AlreadyExists);
+            }
+            let created = GoalRecord::start(objective, *maxGoalRounds, now)?;
+            Ok((GoalEventKind::Created, created))
+        }
+        GoalTurnInput::Resume {
+            goalId,
+            revision,
+            maxGoalRounds,
+        } => {
+            let current = existing
+                .ok_or_else(|| GoalError::Conflict("目标状态已变更，请刷新后重试".into()))?;
+            let resumed = current.resume(goalId, *revision, *maxGoalRounds, now)?;
+            Ok((GoalEventKind::Resumed, resumed))
+        }
     }
 }
 

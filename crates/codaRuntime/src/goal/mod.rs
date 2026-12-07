@@ -10,15 +10,46 @@ pub use state::*;
 use crate::{
     approval::ApprovedCall,
     driver::{ApprovedExecutor, DriverHistory, UpdateSink, toolResult},
+    turn::TurnError,
 };
 use anyhow::{Result, bail};
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use coda_contracts::KernelToolResult;
 use coda_kernel::embedded::CancellationToken;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+pub(crate) fn goalRunningError(message: &str) -> TurnError {
+    TurnError {
+        status: StatusCode::CONFLICT,
+        message: message.into(),
+        code: Some("GOAL_RUNNING".into()),
+    }
+}
+
+pub(crate) fn goalConflictError(message: &str) -> TurnError {
+    TurnError {
+        status: StatusCode::CONFLICT,
+        message: message.into(),
+        code: Some("GOAL_CONFLICT".into()),
+    }
+}
+
+pub(crate) fn goalErrorToTurn(err: GoalError) -> TurnError {
+    match err {
+        GoalError::BadInput(msg) => TurnError::bad(&msg),
+        GoalError::AlreadyExists => TurnError {
+            status: StatusCode::CONFLICT,
+            message: "当前会话已有未终结的目标".into(),
+            code: Some("GOAL_ALREADY_EXISTS".into()),
+        },
+        GoalError::Conflict(msg) => goalConflictError(&msg),
+        GoalError::NotFound => goalConflictError(&err.to_string()),
+    }
+}
 
 pub fn updateGoalDescriptor() -> Value {
     json!({
@@ -56,61 +87,33 @@ pub struct ActiveGoalRound {
     tx: mpsc::Sender<Value>,
     history: OnceLock<DriverHistory>,
     isRoundZero: bool,
-    startBranchLen: OnceLock<usize>,
+    startBranchLen: usize,
     writeLock: AsyncMutex<()>,
 }
 
 impl ActiveGoalRound {
-    pub fn new(state: Arc<Mutex<GoalRecord>>, tx: mpsc::Sender<Value>) -> Arc<Self> {
-        let isRoundZero = state.lock().segmentRounds == 0;
-        Arc::new(Self {
-            state,
-            tx,
-            history: OnceLock::new(),
-            isRoundZero,
-            startBranchLen: OnceLock::new(),
-            writeLock: AsyncMutex::new(()),
-        })
-    }
-
-    pub fn newWithRound(
+    pub fn new(
         state: Arc<Mutex<GoalRecord>>,
         tx: mpsc::Sender<Value>,
         isRoundZero: bool,
         startBranchLen: usize,
     ) -> Arc<Self> {
-        let branchSlot = OnceLock::new();
-        let _ = branchSlot.set(startBranchLen);
         Arc::new(Self {
             state,
             tx,
             history: OnceLock::new(),
             isRoundZero,
-            startBranchLen: branchSlot,
+            startBranchLen,
             writeLock: AsyncMutex::new(()),
         })
     }
 
     pub fn attachHistory(&self, history: DriverHistory) {
-        if self.startBranchLen.get().is_none()
-            && let Ok((view, leaf)) = history.view()
-            && let Ok(branch) = view.branch(leaf.as_deref())
-        {
-            let _ = self.startBranchLen.set(branch.len());
-        }
         let _ = self.history.set(history);
     }
 
     pub fn snapshot(&self) -> GoalRecord {
         self.state.lock().clone()
-    }
-
-    pub fn isRoundZero(&self) -> bool {
-        self.isRoundZero
-    }
-
-    pub fn startBranchLen(&self) -> Option<usize> {
-        self.startBranchLen.get().copied()
     }
 }
 
@@ -181,9 +184,8 @@ impl UpdateGoalExecutor {
             bail!("goalId 与当前活动会话目标不匹配");
         }
 
-        if !self.round.isRoundZero
-            && let Some(startIndex) = self.round.startBranchLen.get().copied()
-        {
+        if !self.round.isRoundZero {
+            let startIndex = self.round.startBranchLen;
             let hView = history.clone();
             let addedRequests = tokio::task::spawn_blocking(move || -> u32 {
                 let Ok((view, leaf)) = hView.view() else {
@@ -192,17 +194,7 @@ impl UpdateGoalExecutor {
                 let Ok(branch) = view.branch(leaf.as_deref()) else {
                     return 0;
                 };
-                branch
-                    .get(startIndex..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|row| {
-                        row["type"].as_str() == Some("message")
-                            && row["message"]["role"].as_str() == Some("assistant")
-                    })
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX)
+                runner::countAssistantMessagesSince(&branch, startIndex)
             })
             .await
             .unwrap_or(0);
