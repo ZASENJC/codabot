@@ -13,7 +13,11 @@ fn keys(v: &Value, fields: &[&str]) -> bool {
         .is_some_and(|o| o.keys().all(|k| fields.contains(&k.as_str())))
 }
 pub(super) fn validate(input: &TurnInput) -> Result<(), TurnError> {
-    if input.text().is_empty() && !input.hasReferences() {
+    let allowEmpty = matches!(
+        input.goal,
+        Some(crate::goal::GoalTurnInput::Resume { .. })
+    );
+    if !allowEmpty && input.text().is_empty() && !input.hasReferences() {
         return Err(TurnError::bad("请输入消息、提及或添加附件"));
     }
     for a in input.attachments.iter().flatten() {

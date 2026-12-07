@@ -750,6 +750,96 @@ impl TurnHost for DesktopHost {
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
         Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
             .map_err(turnError)?;
+        if let Some(goalInput) = &request.input.goal {
+            if request.entry != Entry::Bot
+                || request.background.is_some()
+                || matches!(request.context.source, RequestSource::Paired(_))
+                || !request.context.localOwner
+                || self.isMobile()
+                || file.starts_with("devices/")
+                || file.contains('/')
+            {
+                return Err(TurnError::forbidden(
+                    "会话目标仅支持桌面本机或同账号接力的 Coda 单聊",
+                ));
+            }
+            let registry = readJson(&workspace, "bots.json").map_err(turnError)?;
+            if registry["bots"][&file]["members"].is_array() {
+                return Err(TurnError::forbidden("群聊不支持会话目标"));
+            }
+            if self.active(&workspace, &file).is_some() {
+                return Err(TurnError {
+                    status: StatusCode::CONFLICT,
+                    message: "对话正在进行中，请先停止当前回复".into(),
+                    code: Some("GOAL_RUNNING".into()),
+                });
+            }
+            if let crate::goal::GoalTurnInput::Start { maxGoalRounds } = goalInput {
+                crate::goal::GoalRecord::start(
+                    request.input.text(),
+                    *maxGoalRounds,
+                    String::new(),
+                )
+                .map_err(|err| TurnError::bad(&err.to_string()))?;
+            }
+            let dir = HistoryDirectory::open(
+                workspace
+                    .to_str()
+                    .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+                ".agent/sessions",
+                self.workspaceClient(&workspace, &request.context),
+            )
+            .map_err(turnError)?;
+            let currentGoal = match dir.read(&file) {
+                Ok(stored) => {
+                    let branch = stored
+                        .work
+                        .branch(stored.work.lastLeaf())
+                        .map_err(turnError)?;
+                    crate::goal::reduceGoal(&branch, stored.work.rows())
+                }
+                Err(KernelError("ENOENT")) => None,
+                Err(err) => return Err(turnError(err)),
+            };
+            match goalInput {
+                crate::goal::GoalTurnInput::Start { .. } => {
+                    if let Some(existing) = currentGoal
+                        && !existing.status.isTerminal()
+                    {
+                        return Err(TurnError {
+                            status: StatusCode::CONFLICT,
+                            message: "当前会话已有未终结的目标".into(),
+                            code: Some("GOAL_ALREADY_EXISTS".into()),
+                        });
+                    }
+                }
+                crate::goal::GoalTurnInput::Resume {
+                    goalId, revision, ..
+                } => {
+                    let Some(existing) = currentGoal else {
+                        return Err(TurnError {
+                            status: StatusCode::CONFLICT,
+                            message: "目标状态已变更，请刷新后重试".into(),
+                            code: Some("GOAL_CONFLICT".into()),
+                        });
+                    };
+                    if existing.goalId != *goalId
+                        || existing.revision != *revision
+                        || existing.status.isTerminal()
+                    {
+                        return Err(TurnError {
+                            status: StatusCode::CONFLICT,
+                            message: if existing.status.isTerminal() {
+                                "目标已终结，无法继续".into()
+                            } else {
+                                "目标状态已变更，请刷新后重试".into()
+                            },
+                            code: Some("GOAL_CONFLICT".into()),
+                        });
+                    }
+                }
+            }
+        }
         let execution = Execution::new(self.clone(), workspace.clone(), file.clone());
         execution.setRelay(request.background.is_some());
         Ok(PreparedTurn {

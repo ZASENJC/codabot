@@ -4,6 +4,7 @@ pub(super) struct Original {
     pub(super) recorded: Arc<Mutex<Option<Uuid>>>,
     pub(super) public: Option<Value>,
     pub(super) background: Option<crate::delegation::background::BackgroundTurn>,
+    pub(super) goalRound: Option<crate::goal::GoalRoundMeta>,
 }
 pub(super) struct OutputHost {
     files: ScopedFiles,
@@ -50,13 +51,17 @@ impl DriverHost for OutputHost {
             && let Some(original) = self.original.lock().take()
         {
             let h = self.history.get().context("未打开原生历史")?;
-            let id = v["id"].as_str().context("用户消息缺少标识")?;
+            let id = v["id"].as_str().context("用户消息缺少标识")?.to_owned();
             if let Some(receipt) = original.receipt {
                 h.append(json!({"type":"custom","customType":"codaRequestReceipt","data":{"requestId":receipt,"messageId":id}}))?;
                 *original.recorded.lock() = Some(receipt);
             }
             if let Some(bg) = original.background {
-                h.append(bg.sourceRow(id))?;
+                h.append(bg.sourceRow(&id))?;
+            }
+            if let Some(meta) = original.goalRound {
+                h.append(crate::goal::encodeGoalRoundRow(&id, &meta))?;
+                v["goalRound"] = json!(meta);
             }
             if let Some(mut data) = original.public {
                 data["messageId"] = json!(id);

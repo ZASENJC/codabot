@@ -264,7 +264,11 @@ impl TurnOutput {
         {
             event["file"] = json!(bot);
         }
-        tokio::select! { biased; _ = self.signals.pageReleased.cancelled() => {}, _ = self.writer.send(&event) => {} }
+        if event["type"] == "goalEvent" {
+            self.writer.send(&event).await;
+        } else {
+            tokio::select! { biased; _ = self.signals.pageReleased.cancelled() => {}, _ = self.writer.send(&event) => {} }
+        }
         Ok(())
     }
 }
@@ -661,6 +665,7 @@ impl Turns {
             if !ending {
                 if request.input.append
                     || request.input.directTo.is_some()
+                    || request.input.goal.is_some()
                     || !active.execution.pendingQuestion()
                 {
                     admission = Some(guard);
@@ -776,6 +781,13 @@ impl Turns {
         req: &TurnRequest,
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
+        if req.input.goal.is_some() {
+            return Err(TurnError {
+                status: StatusCode::CONFLICT,
+                message: "对话正在进行中，请先停止当前回复".into(),
+                code: Some("GOAL_RUNNING".into()),
+            });
+        }
         if active.source != req.context.source || active.localOwner != req.context.localOwner {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
         }

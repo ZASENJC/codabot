@@ -162,6 +162,8 @@ struct State {
     closed: bool,
     /// 本回合已读过远端终端或命令输出；只增不减，随回合结束消失。
     tainted: bool,
+    /// 本回合内主人是否在授权卡上拒绝或跳过过授权。
+    ownerDenied: bool,
     /// 本回合读到的本机内容指纹，供外传闸门比对。
     local: guard::Fingerprints,
     /// 同步信任门的串行锁：并行的 shell 调用只弹一张卡。
@@ -353,6 +355,14 @@ impl TurnApproval {
         let mut state = self.state.lock();
         state.closed = true;
         state.permits.clear();
+    }
+
+    pub fn isTainted(&self) -> bool {
+        self.state.lock().tainted
+    }
+
+    pub fn ownerDenied(&self) -> bool {
+        self.state.lock().ownerDenied
     }
 
     async fn named(&self, call: &IntentCall, cancel: &CancellationToken) -> Result<bool, Denied> {
@@ -563,8 +573,16 @@ impl TurnApproval {
             };
             return Err(toolDenied(format!("「{label}」{reason}。{guidance}")));
         }
-        if let Some(workspace) = &workspace {
-            self.syncTrustGate(call, label, workspace, cancel).await?;
+        if let Some(workspace) = &workspace
+            && let Err(err) = self.syncTrustGate(call, label, workspace, cancel).await
+        {
+            if self.question.is_some()
+                && err.isToolError()
+                && err.message.contains("主人没有确认")
+            {
+                self.state.lock().ownerDenied = true;
+            }
+            return Err(err);
         }
         if !matches!(decision, ReviewDecision::RequireConfirmation { .. })
             && let Some((actual, finish)) = self.chooseModel(call, cancel).await?
@@ -643,6 +661,7 @@ impl TurnApproval {
         if !confirm && !skipped && choice == Some(allowTurnChoice) {
             self.liveState(call, cancel)?.allowed.insert(key.to_owned());
         } else if skipped || choice != Some(allowChoice) {
+            self.state.lock().ownerDenied = true;
             return Err(toolDenied(
                 "主人没有允许这次操作，已取消。不要换别的工具绕过，先问主人想怎么做。",
             ));
@@ -707,6 +726,7 @@ pub struct CapabilityConfirmer {
     preConfirmed: Option<coda_contracts::HostCapabilities>,
     question: Option<Arc<dyn Asker>>,
     end: CancellationToken,
+    state: Arc<Mutex<State>>,
 }
 
 impl CapabilityConfirmer {
@@ -757,6 +777,7 @@ impl CapabilityConfirmer {
         let skipped = answer.get("skipped").is_some_and(redact::truthy);
         let choice = answer.get("answer").and_then(Value::as_str);
         if skipped || choice != Some(allowChoice) {
+            self.state.lock().ownerDenied = true;
             return Err("主人拒绝了该插件的能力授权，已取消安装".into());
         }
         Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
@@ -809,6 +830,7 @@ impl ApprovedCall {
             preConfirmed,
             question: self.question.clone(),
             end: self.end.clone(),
+            state: self.state.clone(),
         }
     }
     pub fn sessionId(&self) -> &str {
