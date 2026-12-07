@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-07，第三版：D1–D15 已定）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件，进度以第 7 节状态表为准。当前快照：M0–M4、M7、S0、W0、H0、A0、T0 已完成，M5 底座已完成（首次 `npm publish` 暂不执行）；Harness 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4（首轮实机验收发现的 7 项缺陷已修复，待复验）与外部 ACP 内核 A1–A3（含 `A-D12` 完全访问）已合入 `dev`，前端预览开关已移除并默认开放；M6 独立 App 发布验收待用户同意。设计已合入 `dev`、实现尚未进入 `dev` 的其他立项（分层记忆 M4 旁路提取、`subagentFork`、`sessionGoal`、`browserUse`、`remoteDesktop`）见 [`docMap.md`](./docMap.md)。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-08，第三版：D1–D15 已定）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件，进度以第 7 节状态表为准。当前快照：M0–M4、M7、S0、W0、H0、A0、T0 已完成，N0 已完成（在立项分支 `plan/codaNews` 推进 N1），M5 底座已完成（首次 `npm publish` 暂不执行）；Harness 远程 VPS 侧边栏 H1a-1～H3、远程工具包 T1–T4（首轮实机验收发现的 7 项缺陷已修复，待复验）与外部 ACP 内核 A1–A3（含 `A-D12` 完全访问）已合入 `dev`，前端预览开关已移除并默认开放；M6 独立 App 发布验收待用户同意。设计已合入 `dev`、实现尚未进入 `dev` 的其他立项（分层记忆 M4 旁路提取、`subagentFork`、`sessionGoal`、`browserUse`、`remoteDesktop`）见 [`docMap.md`](./docMap.md)。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -236,6 +236,7 @@ flowchart TB
 | A3 | 外部 ACP 内核：Steering、图片/文件上下文、Slash Commands、`--sandbox` 与双平台开放 | A2 合入 `dev` | **已合入 `dev` 并默认开放**：Steering、附件、斜线命令与 `--sandbox` 已实现；2026-12-07 追加的 `A-D12`（权限菜单补齐会话模式、终端沙盒与主人亲手开启的「完全访问」）与会话显示统一已在 `dev` 实现，预览开关已移除；macOS 界面点测与 Windows x64 专项待实机复验 |
 | WT0 | Coda for Work 协作空间工具包（52 条路由逐条归入 35 个原生 Rust 工具或「只给真人」，开放给内嵌 codacli、外部 ACP 内核与本机 / 远端 MCP） | W1 完成 | **WT1–WT4 已在 `dev` 工作树完成编码与本机静态验证**（2026-12-07，决策 `WT-D1`～`WT-D10`，详见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）；实机验收（该设计 §11）待做 |
 | T0 | Coda Harness 远程工具包开放立项（侧栏 VPS 功能补齐为工具并开放给内嵌 codacli、外部 ACP 内核与对外 MCP） | 用户拍板 `T-D1`～`T-D10` | **已合入 `dev`**（2026-12-06，详见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)），**T1–T4 已合入 `dev`**（T1 工具补齐、T2 外部授权收件箱与作用域授权及 agy 注入、T3 对外授权签发界面、T4 文档与实机验收清单）；2026-12-07 完成 macOS / Windows 首轮实机验收，发现的 7 项缺陷已在 `dev` 修复、待实机复验（详见该设计 §11）；界面入口已随远程侧边栏默认开放 |
+| N0 | Coda News 科技与 AI 编程间隙资讯模块立项（双形态入口、云端+本地混合聚合与 Harness 间隙守望联动） | 用户拍板 `N-D1`～`N-D12` | **已定稿（2026-12-08）**：详见 [`newsDesign.md`](./newsDesign.md) 与 7.13；N1 桌面内置模块 MVP 在立项分支 `plan/codaNews` 推进 |
 
 ### 7.1 M1：入口与命名（已完成）
 
@@ -350,6 +351,14 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 1. **产品范围与合规红线（`A-D1`、`C-1`～`C-6`）**：仅限桌面端 Coda Harness（Coda Bot 内置模块与独立 App 共用，不进 Bot 主对话、Work、Science、Android 与线上 Web）。仅调用用户本机未修改的官方 `agy acp` 与公开参数白名单；`initialize.clientInfo` 如实申报 `Coda Harness`（无需向 Google 申请，绝不伪装白名单 IDE，如实使用官方开放的 Gemini 模型）；凭据零接触、零提取、不入钥匙串，认证完全委托 `agy` 官方流程；严禁改造成底层模型代理（不入 `modelProxy` / `offlineProviders`）；`/api/harness/acp/*` 列入 `relayLocalOnly` 与 `pairedLocalOnly` 并过 `guard::strictLocal`，仅本机桌面主人可用。
 2. **Rust ACP 引擎与事件流（`A-D2`、`A-D3`、`A-D7`）**：后端落在 `crates/codaHarness/src/acp/`（仅 `harness` feature 编译），以「通用 ACP v1 客户端 + `agy` 官方适配」两层实现，子进程统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object 并随 `Control::shutdownHarness()` 回收；提供单条多路复用 NDJSON 事件流 `GET /api/harness/acp/events`，规避回环网关 HTTP/1.1 连接上限。
 3. **会话面板顶栏切换与首期原生工具（`A-D4`～`A-D6`、`A-D8`～`A-D11`）**：单会话固定绑定单内核，顶栏右侧分支选择旁常驻同等尺度的 `[ Coda | Antigravity ]` 滑块胶囊（草稿态即时切核，已有历史会话点击另一侧直接以目标内核开新对话，不使用弹层）；左栏合并展示两类会话并附内核徽章；未安装或未登录时提供内嵌引导与官方登录卡；首期使用 `agy` 原生工具与本机权限规则（只经 ACP `mcpServers` 注入远程工具包，`A-D11` 取代 `A-D9` 的「不桥接」；镜像目录存在待审改动时顶栏提醒），`HarnessHost` 升至 v6，前端默认按本机 `agy` 探测结果开放。
+
+### 7.13 N0：Coda News 立项摘要
+
+完整立项边界、混合云端与本地 Rust 架构、双形态界面布局、Harness 间隙联动、原生路由与宿主契约及 N1–N3 分期路线唯一以 [`newsDesign.md`](./newsDesign.md) 为准，摘要如下：
+
+1. **定位与双形态界面（`N-D1`、`N-D6`）**：面向 vibe coding 与 AI 编程回合等待间隙的科技/AI 资讯伴侣，采用左侧一级入口全页 `/news`（三栏刊物台，N1 落地后并列于 `Coda → Work → Harness → Science → News`）+ 宿主级全局右侧伴随抽屉（`Cmd/Ctrl+Shift+N` 与边缘轻触发柄，宽屏可选并排停靠、`v-show` 保活阅读位置、进入 `/news` 自动隐藏并支持一键展开全页）双形态；围绕四大核心体验组织：① 30 秒高密度快讯卡 + 三口吻按需 AI 锐评（一句话吃瓜 / 极客毒舌 / 技术深挖）；② 反无限下滑的定量 8–12 条「今日 AI 早晚报」刊物感（已逛进度、收尾卡与 `fun_toys` 今日好玩开源玩具/科技梗栏目）；③ Harness 间隙守望 `agentPulseBar`（`waitingApproval > running > settled`）与双向预填联动；④ 干净正文阅读器（原文 / 双语对照 / 中文精读、划词问 Coda 与 `MemoryStore` 沉淀）。
+2. **混合云端 + 本地 Rust 架构与安全合规（`N-D2`～`N-D5`、`N-D7`、`N-D8`）**：云端 `apps/news` 为零 `@coda/*` 依赖的公开只读 Cloudflare Worker + D1 + Cron（30 分钟增量抓取公开源、URL 去重聚类、含每日硬上限熔断的快模型预加工，以及每日两次冻结早晚报快照，经边缘缓存暴露 `/v1/*`）；严守 X 合规红线，X 热点**仅由云端合规渠道写入 D1 `curated_x_items` 下发**，客户端绝不直连 X 账号或破解反爬/付费墙。本机 `crates/codaNews` 基于 `<data>/news/news.db`（SQLite WAL）承接云端离线镜像、自定义 RSS/Atom/JSON Feed 与 OPML 导入导出、`NewsOutbound` SSRF 防护（复用 `coda_core::origin::resolvePublicAddresses` 锁定公网 IP、仅限 `https://`、禁凭据 URL、手工限 5 跳与 4 MiB 封顶）、静态 HTML 转 Clean Markdown 阅读器（带不可抽取优雅降级）及复用 `ModelAuthority` 的流式三口吻锐评/双语译文（按 `(itemId, kind, tone)` 缓存）。所有新闻摘要、RSS 与网页正文统一视作不可信外部输入（`untrusted`），`askCoda` 与 `sendToHarness` **仅跳转并预填输入框草稿（附不可信引用边界，绝不静默自动发送或执行）**；`/api/news/pulse*`、`/api/news/sources*`、`/api/news/items/*/remember` 与 N2 安装/卸载路由纳入 `guard.rs` 的 `pairedLocalOnly` / `relayLocalOnly` 限权。
+3. **模块边界与 N1–N3 分期路线（`N-D9`～`N-D12`）**：前端独立包 `packages/news`（`@coda/news`）与原生后端 `crates/codaNews`（`coda-news`）严格遵守零跨模块互导边界，只经 `NewsHost` v1（`newsHostVersion = 1`）与 `/api/news/*` 通信；N1 聚焦 Coda Bot 桌面内置 MVP（不进 `--mode web` 线上 Web、移动端与独立桌面 App），第 1–6 节现行产品清单及全仓目录索引（`readme.md` / `docMap.md`）随 N1 源码落地同步更新；N2 补齐 Ed25519 按需下载签名包（`BundleKind::News`）、设置页三态管理、`@coda/bot` `"news"` 折叠工具组（对外 MCP 同构且标注 `untrusted`）及 `routine` 每日早晚报推送；N3 再评估跨设备同步、Android 轻量阅读入口与独立 App 必要性。
 
 ## 8. 已定决策
 
