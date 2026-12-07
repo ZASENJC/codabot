@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-07（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间、Coda for Science、分层记忆 M1–M3、Harness 远程 VPS 侧边栏与远程工具包、外部 ACP 内核 `agy`、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.1.7`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.8`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android `aarch64-linux-android` 链接、Gradle APK 组装与 ARM64 真机运行尚待具备 NDK 的环境验证。产品线进度见第 11 节 |
 
 ## 1. 全景
@@ -419,7 +419,7 @@ flowchart LR
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
 | `dev:liteServer`、`dev:webWorkbench` 等 | 线上轻量服务端与 Web 模式开发入口 |
 
-`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机；Android 默认跳过，`CODA_SELF_BUILD_ANDROID=1` 才构建；模块包与远端助手与平台构建并行提前打好）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包；内核提交未变时复用线上已签名归档）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
+`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机；Android 默认跳过，`CODA_SELF_BUILD_ANDROID=1` 才构建；模块包与远端助手与平台构建并行提前打好）、`remoteJob.ts`（Windows / Linux 远端后台构建作业：发起机断网不影响构建，重跑接上同一作业，产物按清单断点续传并核对 SHA-256）、`publishRelease.ts`（唯一发布脚本）、`releaseNotes.ts`（中英文发布说明与补写）、`smokeLaunch.ts`/`linuxSmoke.sh`（发布前启动检查）、`desktopConfig.ts`、`packModule.ts` 与 `packWorkbench.ts`/`packHarness.ts`/`packScience.ts`（模块签名包）、`packCli.ts`/`cliRelease.ts`（Harness CLI 归档与 npm 包；内核提交未变时复用线上已签名归档）、`packHarnessAgent.ts`（Harness 远端助手 musl 静态构建与签名，构建机须装两个 musl rustup 目标）、签名与版本脚本。
 
 CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR 来自本仓库 `dev`，仓库零机密）；多平台构建、签名公证、启动检查与发布统一由维护者自部署链路执行。
 

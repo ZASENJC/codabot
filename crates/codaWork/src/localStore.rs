@@ -5,9 +5,9 @@ use crate::{
     secretScanner::{hasHighSeveritySecretFlags, scanSecrets},
     types::{
         AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord, KbProposalRecord,
-        SearchHit, SpaceRecord, SurveyIpExportMode, SurveyRecord, SurveyResponseRecord,
-        SurveySummary, TodoRecord, WorkspaceExportSnapshot, WorkspaceManifest, WorkspaceMode,
-        WorkspaceRole, WorkspaceSummary,
+        SearchHit, SpaceRecord, SurveyDeleteResult, SurveyIpExportMode, SurveyRecord,
+        SurveyResponseRecord, SurveySummary, TodoRecord, WorkspaceExportSnapshot, WorkspaceManifest,
+        WorkspaceMode, WorkspaceRole, WorkspaceSummary,
     },
 };
 use chrono::Utc;
@@ -27,6 +27,8 @@ use std::{
 use uuid::Uuid;
 
 pub const maxAttachmentBytes: usize = 64 * 1024 * 1024;
+/// 调研头图解码后的上限，与 `apps/workspace/src/surveyCover.ts` 一致。
+pub const maxSurveyCoverBytes: usize = 512 * 1024;
 const maxJsonReadBytes: usize = 16 * 1024 * 1024;
 const manifestFileName: &str = ".codaWorkspace.json";
 const dbFileName: &str = "workspace.db";
@@ -142,6 +144,58 @@ fn writeAtomicViaQueue(root: &Path, relPath: &str, bytes: &[u8]) -> WorkResult<(
     let scoped = ScopedFiles::openUnleasedScoped(&canonRoot, &scopeId)?;
     scoped.write(relPath, bytes, WriteMode::Atomic, None)?;
     Ok(())
+}
+
+fn removeViaQueue(root: &Path, relPath: &str) -> WorkResult<()> {
+    let _ = validateRelativeSafe(relPath)?;
+    let canonRoot = ensureSafeDir(root)?;
+    let scoped = ScopedFiles::openUnleased(&canonRoot)?;
+    scoped.remove(relPath, false)?;
+    Ok(())
+}
+
+/// 头图只收 PNG / JPEG / WebP / GIF 的 base64 data URL（不收 SVG），解码后不超过 `maxSurveyCoverBytes`。
+fn isValidSurveyCoverDataUrl(value: &str) -> bool {
+    let Some((mime, b64)) = value.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")) else {
+        return false;
+    };
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
+        return false;
+    }
+    let bytes = b64.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return false;
+    }
+    let padding = bytes.iter().rev().take_while(|b| **b == b'=').count();
+    if padding > 2
+        || !bytes[..bytes.len() - padding]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+    {
+        return false;
+    }
+    let decoded = bytes.len() / 4 * 3 - padding;
+    decoded > 0 && decoded <= maxSurveyCoverBytes
+}
+
+/// 校验并规整调研 `introJson`：必须是对象；`cover` 为空视同去掉，否则只保留合规的 `{ dataUrl }`。
+/// 规则与 Worker 的 `normalizeSurveyIntroJson` 一致（头图存在调研行里，不占附件归属类型）。
+pub fn normalizeSurveyIntroJson(value: Value) -> WorkResult<Value> {
+    let Value::Object(mut map) = value else {
+        return Err(WorkError::bad("introJson 必须是 JSON 对象"));
+    };
+    match map.remove("cover") {
+        None | Some(Value::Null) => {}
+        Some(cover) => {
+            let dataUrl = cover
+                .get("dataUrl")
+                .and_then(Value::as_str)
+                .filter(|s| isValidSurveyCoverDataUrl(s))
+                .ok_or_else(|| WorkError::bad("头图须为 PNG / JPEG / WebP / GIF 的 base64 data URL，且不超过 512 KiB"))?;
+            map.insert("cover".to_owned(), json!({ "dataUrl": dataUrl }));
+        }
+    }
+    Ok(Value::Object(map))
 }
 
 fn readViaQueue(root: &Path, relPath: &str, limit: usize) -> WorkResult<Vec<u8>> {
@@ -1861,7 +1915,7 @@ impl LocalWorkspaceStore {
         let id = format!("srv_{}", Uuid::new_v4().simple());
         let now = nowEpochMs();
         let schemaJson = serde_json::to_string(&input.fields)?;
-        let introJson = serde_json::to_string(&input.introJson.unwrap_or_else(|| json!({})))?;
+        let introJson = serde_json::to_string(&normalizeSurveyIntroJson(input.introJson.unwrap_or_else(|| json!({})))?)?;
         conn.execute(
             "INSERT INTO surveys (id, spaceId, title, introMd, introJson, schemaJson, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, revision, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15, ?15)",
             params![
@@ -1911,7 +1965,10 @@ impl LocalWorkspaceStore {
             .unwrap_or(&current.title)
             .to_owned();
         let nextIntro = input.introMd.unwrap_or(current.introMd);
-        let nextIntroJson = serde_json::to_string(&input.introJson.unwrap_or(current.introJson))?;
+        let nextIntroJson = match input.introJson {
+            Some(value) => serde_json::to_string(&normalizeSurveyIntroJson(value)?)?,
+            None => serde_json::to_string(&current.introJson)?,
+        };
         let nextFields = input.fields.unwrap_or(current.fields);
         let nextSchemaJson = serde_json::to_string(&nextFields)?;
         let nextIsOpen = input.isOpen.unwrap_or(current.isOpen);
@@ -2001,6 +2058,43 @@ impl LocalWorkspaceStore {
             maxFileBytes: input.maxFileBytes,
             turnstileSiteKey: input.turnstileSiteKey,
         })
+    }
+
+    /// 删除调研：连同全部回复样本（含原始 IP）与受访者附件一起永久删除；附件文件在事务提交后尽力清理。
+    /// 关联的洞察报告文档是独立文档，保留不动。
+    pub fn deleteSurvey(&self, surveyId: &str, expectedRevision: Option<i64>) -> WorkResult<SurveyDeleteResult> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = Self::readSurveyFromConn(&tx, surveyId)?;
+        if let Some(exp) = expectedRevision
+            && current.revision != exp
+        {
+            return Err(WorkError::conflictWithData(
+                "VERSION_CONFLICT",
+                "调研表已在其他端更新，请刷新后再删除",
+                json!({ "conflict": true, "latest": current }),
+            ));
+        }
+        let ownedAttachments = "ownerType = 'surveyResponse' AND ownerId IN (SELECT id FROM surveyResponses WHERE surveyId = ?1)";
+        let storageKeys: Vec<String> = {
+            let mut stmt = tx.prepare(&format!("SELECT storageKey FROM attachments WHERE {ownedAttachments}"))?;
+            let rows = stmt.query_map(params![surveyId], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        tx.execute(&format!("DELETE FROM attachments WHERE {ownedAttachments}"), params![surveyId])?;
+        let responsesDeleted = tx.execute("DELETE FROM surveyResponses WHERE surveyId = ?1", params![surveyId])?;
+        let affected = tx.execute(
+            "DELETE FROM surveys WHERE id = ?1 AND revision = ?2",
+            params![surveyId, current.revision],
+        )?;
+        if affected == 0 {
+            return Err(WorkError::conflict("VERSION_CONFLICT", "调研表已在其他端更新，请刷新后再删除"));
+        }
+        tx.commit()?;
+        for key in &storageKeys {
+            let _ = removeViaQueue(&self.root, key);
+        }
+        Ok(SurveyDeleteResult { deleted: true, responsesDeleted, attachmentsDeleted: storageKeys.len() })
     }
 
     pub fn listSurveyResponses(
@@ -2946,4 +3040,88 @@ fn parseCsvRows(input: &str) -> Vec<Vec<String>> {
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod surveyDeleteAndCoverTests {
+    use super::*;
+
+    fn pngDataUrl(decodedBytes: usize) -> String {
+        // 只校验形状与大小，不解码内容：用 "AAAA"（3 字节）拼出目标长度。
+        format!("data:image/png;base64,{}", "AAAA".repeat(decodedBytes / 3))
+    }
+
+    fn newStore() -> (tempfile::TempDir, LocalWorkspaceStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dataRoot = dir.path().join("data");
+        let wsDir = dir.path().join("ws");
+        fs::create_dir_all(&dataRoot).expect("dataRoot");
+        fs::create_dir_all(&wsDir).expect("wsDir");
+        let store = LocalWorkspaceStore::init(&dataRoot, &wsDir, "调研测试").expect("init");
+        (dir, store)
+    }
+
+    #[test]
+    fn introJsonCoverIsValidatedAndNormalized() {
+        let ok = normalizeSurveyIntroJson(json!({ "keep": 1, "cover": { "dataUrl": pngDataUrl(300), "extra": "x" } })).unwrap();
+        assert_eq!(ok["keep"], 1);
+        assert_eq!(ok["cover"], json!({ "dataUrl": pngDataUrl(300) }));
+
+        let removed = normalizeSurveyIntroJson(json!({ "cover": null })).unwrap();
+        assert!(removed.get("cover").is_none());
+
+        assert!(normalizeSurveyIntroJson(json!({ "cover": { "dataUrl": "data:image/svg+xml;base64,PHN2Zz4=" } })).is_err());
+        assert!(normalizeSurveyIntroJson(json!({ "cover": { "dataUrl": "https://example.com/a.png" } })).is_err());
+        assert!(normalizeSurveyIntroJson(json!({ "cover": { "dataUrl": "data:image/png;base64,AA=A" } })).is_err());
+        assert!(normalizeSurveyIntroJson(json!({ "cover": { "dataUrl": pngDataUrl(maxSurveyCoverBytes + 3) } })).is_err());
+        assert!(normalizeSurveyIntroJson(json!({ "cover": { "dataUrl": pngDataUrl(maxSurveyCoverBytes - 2) } })).is_ok());
+        assert!(normalizeSurveyIntroJson(json!(["not", "object"])).is_err());
+    }
+
+    #[test]
+    fn deleteSurveyRemovesResponsesAttachmentsAndFiles() {
+        let (_dir, store) = newStore();
+        let survey = store
+            .createSurvey(CreateSurveyInput {
+                spaceId: "sp-general".to_owned(),
+                title: "删除测试".to_owned(),
+                introMd: None,
+                introJson: Some(json!({ "cover": { "dataUrl": pngDataUrl(30) } })),
+                fields: json!([{ "id": "q1", "type": "singleText", "label": "问题一" }]),
+                isOpen: Some(false),
+                startsAt: None,
+                endsAt: None,
+                limitPerIp: None,
+                privacyNotice: None,
+                allowAttachment: None,
+                maxFileBytes: None,
+                turnstileSiteKey: None,
+            })
+            .unwrap();
+        assert_eq!(survey.introJson["cover"]["dataUrl"], pngDataUrl(30));
+        assert_eq!(store.importSurveyCsv(&survey.id, "问题一\n甲\n乙\n").unwrap(), 2);
+        let responses = store.listSurveyResponses(&survey.id, 10, 0).unwrap();
+        assert_eq!(responses.len(), 2);
+        let attachment = store
+            .saveAttachment(None, "surveyResponse", &responses[0].id, "a.txt", "text/plain", b"hello", None)
+            .unwrap();
+        let assetPath = store.root.join(&attachment.storageKey);
+        assert!(assetPath.exists());
+
+        let conflict = store.deleteSurvey(&survey.id, Some(survey.revision + 1)).unwrap_err();
+        assert_eq!(conflict.status, 409);
+
+        let result = store.deleteSurvey(&survey.id, Some(survey.revision)).unwrap();
+        assert!(result.deleted);
+        assert_eq!(result.responsesDeleted, 2);
+        assert_eq!(result.attachmentsDeleted, 1);
+        assert!(!assetPath.exists());
+        assert_eq!(store.getSurvey(&survey.id).unwrap_err().status, 404);
+        let leftover: i64 = store
+            .conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover, 0);
+    }
 }

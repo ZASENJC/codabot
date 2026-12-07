@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果开放顶栏双内核切换；macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）仍待实机复验。`A-D13`（协作空间工具包注入，[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §6）2026-12-07 在 `dev` 工作树完成编码与本机静态验证，待实机验收。  
+> 状态（2026-12-07）：**A1–A3、`A-D11` 与 `A-D12` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D12` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单（会话模式记忆、终端沙盒与完全访问）与会话显示统一（§6.1 第 5 项）于 `259b24db` 合入，待实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果开放顶栏双内核切换；macOS 界面点测与 Windows x64 专项（路径探测、Job Object 清理）仍待实机复验。`A-D13`（协作空间工具包注入，[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §6）2026-12-07 在 `dev` 工作树完成编码与本机静态验证，待实机验收。表单提问卡与正文 Markdown 渲染（§4.1 提问能力、§6.1 第 4、5 项）2026-12-07 完成编码与类型检查，待实机验收。  
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -131,7 +131,8 @@ flowchart TB
   - `stdout` 仅解析 JSON-RPC 消息；`stderr` 单独按行采集进有界环形缓冲用于诊断展示，不污染协议流。
   - 支持双向请求：
     - Client → Agent：`initialize`、`authenticate`、`session/new`、`session/load`、`session/resume`、`session/list`、`session/close`、`session/set_config_option`（旧版 `modes` 时为 `session/set_mode`）、`session/prompt`、`session/cancel`。
-    - Agent → Client 反向请求：`session/request_permission`（权限审批）与提问答复（ACP elicitation forms），在收到前端响应前阻塞该反向请求而不阻塞主读循环。
+    - Agent → Client 反向请求：`session/request_permission`（权限审批）与提问答复（ACP elicitation 表单，`elicitation/create`），在收到前端响应前阻塞该反向请求而不阻塞主读循环。
+    - 提问能力：`initialize` 的 `clientCapabilities` 只声明 `elicitation.form`（ACP 规定缺省即不支持）。不声明时 `agy` 的 ask_question 会把问题写成「[1] (Recommended) …」编号文本并结束回合；声明后改发表单：每题一个属性 `qN`（单选 `oneOf: [{ const, title }]`，多选 `type: array` + `items.anyOf`），配一个可选自由回答 `qN_other`，推荐项标题以「(Recommended)」开头，带 `sessionId` 与 `toolCallId`。回答为 `{ action: "accept", content }`，`content` 用表单自己的键与 `const` 值，跳过为 `decline`。其他模式（如 `url`）回 `-32602`；没有 `sessionId` 的请求级提问页面无处显示，直接回 `cancel`。
 - `process.rs`：
   - 借助 `coda_core::supervisor::processGroup` 创建受管子进程，纳入跨平台进程组（macOS / Linux）与 Windows Job Object（Windows x64），避免 App 异常退出遗留僵尸 `agy` 进程。
 - `hub.rs`：
@@ -236,13 +237,15 @@ sequenceDiagram
    - 处于 `Antigravity` 会话时，底部模型与思考档位下拉绑定 ACP 返回的 Model（账号可用 Gemini 模型，底部附官方 ACP 范围提示）与 Thinking Level（`Low` / `Medium` / `High` / `Extra` / `Max`）。
    - 支持斜线命令候选项、图片粘贴与 `@` 文件引用传递给 ACP。
 4. **原生权限授权卡与提问答复卡**：
-   - 收到 `acp.permission.requested` 时在对应工具消息下方渲染 Allow / Deny 授权卡（展示拟执行命令或文件变更预览）；收到 `acp.elicit.requested` 时渲染对应问答表单。
+   - 收到 `acp.permission.requested` 时在对应工具消息下方渲染 Allow / Deny 授权卡（展示拟执行命令或文件变更预览）；收到 `acp.elicit.requested` 时渲染提问卡（`acpQuestionCard.vue`，表单解析在 `acpElicitForm.ts`）。
+   - 提问卡与授权卡同形：每题一组可点选的选项行（悬停 `fillDefault`，选中 `fillStrong` + 600 + 墨色对勾，推荐项去掉「(Recommended)」前缀改标「推荐」，多选题标「可多选」并按 `maxItems` 封顶，单选再点一次取消），配对的 `qN_other` 显示为选项下方的「其他回答（可选）」输入框；扁平表单里的字符串、数字、布尔字段同样可填。答了至少一题且必答题都有效才能提交；「跳过」回 `decline`。`agy` 的套话 message（「The agent has N questions.」）不重复显示，标题写「Antigravity 有 N 个问题」。答完后卡片收起，工具行显示为「提问 · 首个问题」，展开列出问题、选项与 `agy` 回传的回答。
    - 授权卡与内置内核的 `permissionCard` 同形：`fillSubtle` 底板、`md 16` 圆角、无描边；头部一行「需要你确认：工具名」，长标题（如整条命令）另起一行等宽换行显示；一张卡最多一个主按钮（第一个「允许」类选项）。
 5. **会话内容显示（2026-12-07，与内置内核统一）**：
    - 思考、单个工具调用与执行时间线共用一种行（`acpRow.scss`，与 `messageList.vue` / `toolMessage.vue` 的 Harness 视图同规格）：无底板、悬停才铺 `fillSubtle`，左侧 14px 图标位（运行中换成 §9.4 品牌色光点），工具名与目标摘要靠左（目标等宽、单行省略、完整内容放悬停提示），尾部是 `tabular-nums` 的增删行数、耗时与旋转的展开箭头；成功不写「已完成」，只有等待确认与失败才标出。展开的内容挂在图标中线的 `1.5px borderDefault` 竖轨上。
    - 连续两个及以上的工具调用收成执行时间线「执行了 N 个步骤」（运行中为「正在执行…」扫光），收起时显示最新一步，展开逐步列出；单独出现的改文件与运行命令默认展开。
    - 展开后：运行命令为 `--uiTerminalBg` 终端块（命令 + 输出，最大高 `280`），改文件为按行对比、只留改动附近上下文的 Diff 块（`bgNode`、`fillSubtle` 头部、§2.4 Diff 色），其余工具为参数与输出。
    - 思考显示「思考 · N 秒」（用时由前端实时收流时记下，回放的历史没有），正在输出时为「正在思考」扫光；正文用正文字体、`textSecondary`。主人消息与内置内核同形（`fillDefault`、无描边），阅读列宽 `min(100%, 880px)`。
+   - 助手正文与展开的思考经宿主可选组件 `messageMarkdown` 渲染，与内置内核同一实现（表格、有序与嵌套列表、引用、代码高亮、工作区文件链接），正在生成的最后一段按流式渲染；字号行高同内置内核正文（`fontBodySm` / `lineBodySm`）。
 
 ### 6.2 未安装 / 未登录引导态（`A-D6`）
 
@@ -252,7 +255,7 @@ sequenceDiagram
 ### 6.3 宿主契约升级（`HarnessHost` v6）
 
 - `packages/harness/src/host.ts` 的 `harnessHostVersion` 由 `5` 升至 `6`，同步更新 `crates/codaHarness/src/lib.rs` 的 `expectedHostVersion = 6`。
-- 在 `HarnessHost` 新增 `acp: HarnessAcpBridge`（`request`、`stream`）与可选宿主组件 `thinkingSlider`、`modelIcon`；宿主实现集中在 `apps/desktop/web/src/lib/harness.ts`，保持 `packages/harness` 与 `apps/*` 零源码穿透。
+- 在 `HarnessHost` 新增 `acp: HarnessAcpBridge`（`request`、`stream`）与可选宿主组件 `thinkingSlider`、`modelIcon`、`messageMarkdown`（对话正文 Markdown，2026-12-07 追加，可选成员不改契约版本）；宿主实现集中在 `apps/desktop/web/src/lib/harness.ts`，保持 `packages/harness` 与 `apps/*` 零源码穿透。
 
 ---
 

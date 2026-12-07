@@ -43,7 +43,7 @@ import { markdownLocale } from "@/lib/i18n";
 import { isMediaFile } from "@/lib/workspaceFiles";
 import { createMarkdownBlocks } from "./markdownBlocks";
 
-const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage } = defineProps<{
+const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage, remoteImages = true } = defineProps<{
   content: string;
   streaming?: boolean;
   codeOptions?: CodeOptions;
@@ -51,23 +51,41 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId, 
   workspace?: string;
   storeId?: string;
   generatedImage?: string;
+  /** 为 false 时远程图片只显示为链接：不自动下载、不写进工程目录，也不预览图片后缀的网址（用于外部 ACP 内核等不可信来源的正文）。 */
+  remoteImages?: boolean;
 }>();
 const scope = useAgentScope();
 const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
 const effectiveDirectory = computed(() => directory ?? scope.directory());
 const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
 const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
-const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, {
-  image,
-  directory: effectiveDirectory.value!,
-  workspace: effectiveWorkspace.value,
-  storeId: effectiveStoreId.value,
-  streaming,
-  generatedImage,
-});
+const isRemoteUrl = (url: string) => /^(?:https?:)?\/\//i.test(url);
+const renderImage = (image: ImageNodeRendererProps) => {
+  const url = image.node.url ?? "";
+  if (!remoteImages && (isRemoteUrl(url) || !effectiveDirectory.value)) {
+    const label = image.node.alt || url;
+    if (!isRemoteUrl(url)) return h("span", { class: "markdownLinkPlain" }, label);
+    return h("a", {
+      href: url.startsWith("//") ? `https:${url}` : url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      class: "markdownExternalLink",
+      title: url,
+    }, label);
+  }
+  return h(markdownImage, {
+    image,
+    directory: effectiveDirectory.value!,
+    workspace: effectiveWorkspace.value,
+    storeId: effectiveStoreId.value,
+    streaming,
+    generatedImage,
+  });
+};
+// 关掉远程图片时始终接管图片渲染，没有工程目录也不落到默认的 <img> 直接加载。
 const nodeRenderers = computed(() => ({
   link: renderLink,
-  ...(effectiveDirectory.value ? { image: renderImage } : {}),
+  ...(effectiveDirectory.value || !remoteImages ? { image: renderImage } : {}),
 }));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false, katex: false } as const;
@@ -224,7 +242,8 @@ function renderLink(link: LinkNodeRendererProps) {
     catch { return anchor; }
     // ACT: 只预览带图片后缀的纯文字链接；普通网页和已含缩略图的链接保持原样。
     if (
-      !effectiveDirectory.value
+      !remoteImages
+      || !effectiveDirectory.value
       || !/^https?:$/.test(url.protocol)
       || !/\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(url.pathname)
       || !link.node.children.every(node => node.type === "text")

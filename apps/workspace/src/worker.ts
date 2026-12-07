@@ -4,14 +4,16 @@
 //   - POST /api/bootstrap
 //   - /api/v1/*（成员鉴权业务接口）
 //   - /p/:slug（公开只读文档）
-//   - /f/:slug、/f/:slug/submit（公开匿名调研表）
+//   - /f/:slug、/f/:slug/submit（公开匿名调研表）、GET /f/:slug/cover（调研头图）
+//   - GET /brand/codaMark.svg（公开页左上角的 Coda 品牌标记）
 //   - POST /mcp（远端受限 MCP Streamable HTTP）
 
 import { handleApiV1 } from "./apiRoutes";
 import { handleBootstrap, handleHealth } from "./bootstrap";
-import { ApiError, htmlResponse, jsonError } from "./http";
+import { codaMarkSvg } from "./brandMark";
+import { ApiError, htmlResponse, jsonError, svgResponse } from "./http";
 import { handleMcpRequest } from "./mcp";
-import { handlePublicDocPage, handlePublicSurveyPage, handlePublicSurveySubmit } from "./publicPages";
+import { handlePublicDocPage, handlePublicSurveyCover, handlePublicSurveyPage, handlePublicSurveySubmit } from "./publicPages";
 import type { Env, ExecutionContext } from "./workerTypes";
 
 function matchSlug(pathname: string, prefix: string, suffix = ""): string | null {
@@ -55,9 +57,18 @@ export default {
         return await handlePublicSurveySubmit(request, env, surveySubmitSlug);
       }
 
+      const surveyCoverSlug = matchSlug(path, "/f/", "/cover");
+      if (surveyCoverSlug && request.method === "GET") {
+        return await handlePublicSurveyCover(env, surveyCoverSlug);
+      }
+
       const surveySlug = matchSlug(path, "/f/");
       if (surveySlug && request.method === "GET") {
         return await handlePublicSurveyPage(env, surveySlug);
+      }
+
+      if (path === "/brand/codaMark.svg" && request.method === "GET") {
+        return svgResponse(codaMarkSvg);
       }
 
       if (path.startsWith("/api/")) {

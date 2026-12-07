@@ -12,9 +12,9 @@ use crate::{
     schema::applySchema,
     types::{
         AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
-        InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SpaceRecord, SurveyIpExportMode,
-        SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord, WorkspaceMode,
-        WorkspaceOverview, WorkspaceRole, WorkspaceSummary,
+        InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SpaceRecord, SurveyDeleteResult,
+        SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
+        WorkspaceMode, WorkspaceOverview, WorkspaceRole, WorkspaceSummary,
     },
     vaultStore::{SaveRemoteWorkspaceInput, VaultWorkspaceRecord, WorkspaceVaultStore},
 };
@@ -1275,6 +1275,23 @@ impl WorkspaceAdapter {
             WorkspaceTarget::Remote(_) => self
                 .remote
                 .deleteTodo(&self.vault, workspaceId, todoId, expectedRevision, cancel)
+                .await
+                .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e }),
+        }
+    }
+
+    pub async fn deleteSurvey(
+        &self,
+        workspaceId: &str,
+        surveyId: &str,
+        expectedRevision: Option<i64>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyDeleteResult> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.deleteSurvey(surveyId, expectedRevision),
+            WorkspaceTarget::Remote(_) => self
+                .remote
+                .deleteSurvey(&self.vault, workspaceId, surveyId, expectedRevision, cancel)
                 .await
                 .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e }),
         }

@@ -736,11 +736,8 @@ const menuLabel = computed(() => {
   return `对话 ${target.session.name || "未命名对话"} 操作`;
 });
 
-const canRemoveMenuSession = computed(() => {
-  const target = menuTarget.value;
-  if (!target || target.kind !== "session") return false;
-  return target.embedded ? props.history.length > 1 : rawSessionsForProject(target.directory).length > 1;
-});
+// Harness 删到没有会话时回到空白新对话，任何会话都可删除（agy 为关闭）；不按合并后的条数判断，避免与删除方的条件对不上而点了没反应。
+const canRemoveMenuSession = computed(() => menuTarget.value?.kind === "session" && !props.isGuidePreview);
 
 function createPointAnchor(x: number, y: number): MenuAnchor {
   return {

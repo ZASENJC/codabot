@@ -149,7 +149,8 @@ flowchart TB
   - `/api/bootstrap`：一次性幂等建表与 Schema 升级接口（`ADMIN_SECRET` 鉴权）。
   - `/api/v1/*`：桌面端管理与读写 API（成员 Token Bearer 鉴权，区分 `owner/admin/editor/viewer`）。
   - `/p/<slug>`：公开只读文档渲染页（匿名访问，可选访问密码与过期时间，内置严格 CSP 与 XSS 清洗）。
-  - `/f/<slug>` 与 `POST /f/<slug>/submit`：对外匿名调研填表页与提交接口（强制记录 `CF-Connecting-IP` 与 IP 限频）。
+  - `/f/<slug>` 与 `POST /f/<slug>/submit`：对外匿名调研填表页与提交接口（强制记录 `CF-Connecting-IP` 与 IP 限频）；`GET /f/<slug>/cover`：调研头图（§6.5）。
+  - `GET /brand/codaMark.svg`：公开页共用顶栏的 Coda 品牌标记（文档页与调研页左上角为 Coda 标志与「Coda for Work」，点击在新页面打开官网 `https://codabot.app/`；右上角两行说明，说明不进浏览器标签标题）。
   - `/mcp`：标准 MCP Streamable HTTP 远端接口（独立最小权限 Agent Token 鉴权，见 §7.1）。
 - **版本兼容**：桌面端连接在线 Worker 时核验 `apiVersion` 与 `schemaVersion`；当客户端新版带来新增 SQL 迁移时，拥有 `owner` 权限的用户可在桌面端一键触发幂等升级。
 
@@ -239,7 +240,7 @@ sequenceDiagram
 | `docRevisions` | 历史版本快照 | `id`、`docId`、`revision`、`title`、`contentMd`、`changeSummary`、`authorId`、`createdAt` |
 | `kbProposals` | **运维知识库强制审稿箱** | `id`、`spaceId`、`targetDocId`（空为新建，非空为修订）、`baseRevision`、`proposedTitle`、`proposedMd`、`metaJson`、`sourceKind`（`codaBot \| localMcp \| remoteMcp \| manual`）、`sourceDetail`、**`secretScanFlagsJson`**、`status`（`pending \| approved \| rejected`）、`submittedBy`、`reviewedBy`、`reviewNote`、`createdAt`、`reviewedAt` |
 | `todos` | TODO 文档便签 | `id`、`spaceId`、`title`、`bodyMd`、`status`（`todo \| doing \| done \| archived`）、`priority`（`low \| medium \| high \| urgent`）、`assigneeId`、`tagsJson`、`dueAt`、`linkedDocId`、**`revision`**、`sortOrder`、`updatedAt` |
-| `surveys` | 用户调研表定义 | `id`、`spaceId`、`title`、`introMd`、`schemaJson`（字段定义列表）、`publicSlug`、`isOpen`、`startsAt`、`endsAt`、`limitPerIp`、`privacyNotice`、`allowAttachment`、`maxFileBytes`、`linkedReportDocId`、**`revision`** |
+| `surveys` | 用户调研表定义 | `id`、`spaceId`、`title`、`introMd`、`introJson`（`cover.dataUrl` 头图）、`schemaJson`（字段定义列表）、`publicSlug`、`isOpen`、`startsAt`、`endsAt`、`limitPerIp`、`privacyNotice`、`allowAttachment`、`maxFileBytes`、`linkedReportDocId`、**`revision`** |
 | `surveyResponses` | 调研提交记录 | `id`、`surveyId`、`answersJson`、**`submitterIp`**（强制来自 `CF-Connecting-IP`）、`submitterIpHash`、`submitterCountry`、`userAgent`、`submittedAt` |
 | `attachments` | 附件与图片元数据 | `id`、`ownerType`（`doc \| todo \| surveyResponse`）、`ownerId`、`fileName`、`mime`、`sizeBytes`、`sha256`、`storageKey`、`createdBy`、`createdAt` |
 
@@ -302,6 +303,8 @@ sequenceDiagram
 
 - **克制字段模型（不做关系型多维公式引擎）**：支持 9 种实用字段类型——单行文本、多行文本、单选、多选、量表评分（1–5 / 1–10）、数字、日期、联系方式（邮箱/手机格式校验）、文件上传（仅在线 R2 启用且表单显式勾选时可用）。
 - **「调研说明文档 + 表单」一体化**：表单上方支持嵌入一段 Tiptap 富文本说明（用于呈现背景介绍、产品原型截图或对比说明），对外统一以 `/f/<publicSlug>` 单链接发出，适配移动端与桌面浏览器。
+- **头图（顶图）**：调研面板可上传一张头图，贴公网表单卡片顶边显示。图存于调研行 `introJson.cover.dataUrl`（不新增表、不占附件归属类型，本地 / 在线、归档与离线缓存都随调研一起走），只收 PNG / JPEG / WebP / GIF（不收 SVG），解码后不超过 512 KiB；桌面端先把大图缩到最宽 1600px 再压缩，Worker 与本地库按同一规则校验。公网页面通过 `GET /f/<slug>/cover?v=<revision>` 单独取图，仅在问卷可填写时返回。
+- **删除调研**：调研面板顶栏的删除按钮连同全部回复样本（含原始 IP）与受访者附件一起永久删除，公开链接随即失效；关联的洞察报告文档保留。不可恢复，所以只给真人（`Op::SurveysDelete` 为 `HumanOnly`），在线空间另限 owner / admin（Worker `POST /api/v1/surveys/:id/delete`）。「开放公网提交」开关仍是暂停收集（下线）的方式。
 - **匿名提交与 IP 收集风控**：
   - 无需登录即可填写提交；表单顶部展示管理员可定制的隐私提示文案（明确告知将记录提交者 IP 用于防刷与去重）。
   - Worker 侧强制仅从 `request.headers.get("CF-Connecting-IP")` 提取来源 IP，同时记录 `CF-IPCountry` 与加盐哈希指纹 `submitterIpHash`，严格执行每 IP 滑动窗口限频及单问卷每 IP 最大提交数（`limitPerIp`）。
@@ -339,7 +342,7 @@ sequenceDiagram
 | 强制授权卡（5） | `workspaceDocDelete`、`workspaceDocRestore`、`workspaceTodoDelete`、`workspaceSurveyImportCsv`、`workspaceAttachmentUpload` | 执行器每次弹主人授权卡（不受权限模式豁免）；外部来源的卡只在 Coda 桌面弹 |
 | 仅本机主人（3） | `workspaceCfPreflight`、`workspaceCfDeploy`、`openInWorkspace` | 只在 Coda 对话；CF 凭据只经 `cfDeployCard.vue` 直交 Rust 内存（`W-D11`） |
 
-**只给真人、绝不做成工具的操作**（在 `crates/codaRuntime/src/routes/workspaceCollab/mod.rs` 的 `Op::binding()` 登记为 `HumanOnly`）：运维知识库审稿发布与驳回（`W-D5`）、成员角色升降与停用、邀请码与 Agent Token 的签发 / 查看 / 吊销、调研原始 IP（`submitterIp`）读取与导出、CF 凭据明文入模、新建 / 打开 / 连接 / 切换地址 / 移除整个协作空间、整空间归档导入导出，以及工具包自身的授权收件箱与授权管理。远端 Worker `/mcp` 只提供出口为 `everywhere` 的 15 个工具，不提供任何需要授权卡的工具。
+**只给真人、绝不做成工具的操作**（在 `crates/codaRuntime/src/routes/workspaceCollab/mod.rs` 的 `Op::binding()` 登记为 `HumanOnly`）：运维知识库审稿发布与驳回（`W-D5`）、成员角色升降与停用、邀请码与 Agent Token 的签发 / 查看 / 吊销、调研原始 IP（`submitterIp`）读取与导出、删除调研（连同回复样本与附件永久删除）、CF 凭据明文入模、新建 / 打开 / 连接 / 切换地址 / 移除整个协作空间、整空间归档导入导出，以及工具包自身的授权收件箱与授权管理。远端 Worker `/mcp` 只提供出口为 `everywhere` 的 15 个工具，不提供任何需要授权卡的工具。
 
 ### 7.3 宿主登记点（对齐白皮书 §2.5、§3.4 与 §6.1）
 

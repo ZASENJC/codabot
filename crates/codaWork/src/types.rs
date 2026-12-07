@@ -360,6 +360,15 @@ pub enum SurveyIpExportMode {
     None,
 }
 
+/// 删除调研的结果：调研连同回复样本与受访者附件一起删除。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveyDeleteResult {
+    pub deleted: bool,
+    pub responsesDeleted: usize,
+    pub attachmentsDeleted: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurveySummary {

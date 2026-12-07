@@ -52,6 +52,19 @@ export function jsonError(status: number, message: string, data: unknown = null,
   });
 }
 
+// 内嵌的静态 SVG（品牌标记）：只给 <img> 引用，CSP 禁掉其中一切脚本与外部加载；内容随部署变化，缓存一天。
+export function svgResponse(svg: string): Response {
+  return new Response(svg, {
+    status: 200,
+    headers: {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      ...baseSecurityHeaders,
+    },
+  });
+}
+
 export function htmlResponse(
   html: string,
   status = 200,

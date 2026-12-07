@@ -159,13 +159,18 @@
                       <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
                     </span>
                   </button>
-                  <div v-if="isBlockOpen(block.key, false)" class="acpThinkingText">{{ block.text }}</div>
+                  <div v-if="isBlockOpen(block.key, false)" class="acpThinkingText" :class="{ plain: !messageMarkdown }">
+                    <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
+                    <template v-else>{{ block.text }}</template>
+                  </div>
                 </div>
 
-                <div
-                  v-else-if="block.kind === 'text'"
-                  class="acpProse"
-                  v-html="renderAcpMarkdown(block.text)" />
+                <!-- 正文与内置内核同一个 Markdown 渲染（表格、有序列表、代码高亮、工作区文件链接）；
+                     外部内核会读不可信的远端内容，远程图片只显示为链接，不自动下载进工程（防经图片网址外传数据） -->
+                <div v-else-if="block.kind === 'text'" class="acpProse" :class="{ plain: !messageMarkdown }">
+                  <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
+                  <template v-else>{{ block.text }}</template>
+                </div>
 
                 <!-- 单个工具调用 -->
                 <acpToolStep
@@ -264,27 +269,12 @@
           </div>
         </div>
 
-        <!-- 待答复提问卡 -->
-        <div
+        <!-- 待答复提问卡（ACP 表单提问，agy 的 ask_question） -->
+        <acpQuestionCard
           v-for="elicit in session.pendingElicitations"
           :key="elicit.requestId"
-          class="acpPermissionCard"
-          role="region"
-          aria-label="Antigravity 补充信息">
-          <div class="acpPermHead">
-            <strong>Antigravity 需要补充信息</strong>
-          </div>
-          <p class="acpCardDesc">{{ elicit.message }}</p>
-          <div class="acpPathRow">
-            <textInput
-              v-model="elicitDrafts[elicit.requestId]"
-              size="small"
-              placeholder="输入回复内容…"
-              @keydown.enter.prevent="submitElicit(elicit.requestId)" />
-            <actionButton variant="ink" size="small" @click="submitElicit(elicit.requestId)">提交</actionButton>
-            <actionButton size="small" @click="store.replyElicit(session.sessionId, elicit.requestId, 'decline')">拒绝</actionButton>
-          </div>
-        </div>
+          :elicit="elicit"
+          :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
       </div>
     </div>
 
@@ -746,7 +736,7 @@ import {
 import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
-import { renderAcpMarkdown } from "./acpMarkdown";
+import acpQuestionCard from "./acpQuestionCard.vue";
 import acpToolStep from "./acpToolStep.vue";
 import { buildAcpBlocks, diffView, formatJson, hasArgs, isTerminalTool, shortPath, toolLabel } from "./acpToolMeta";
 
@@ -765,7 +755,7 @@ const {
   useWorkspaceFiles,
   toast,
   confirmDialog,
-  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
+  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, messageMarkdown },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
@@ -788,7 +778,6 @@ const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
 // 思考、工具与执行时间线的展开状态（按块的 key）；没点过的用各自的默认值。
 const openBlocks = reactive<Record<string, boolean>>({});
-const elicitDrafts = reactive<Record<string, string>>({});
 
 const composerEngaged = ref(false);
 const composerOverflowVisible = ref(false);
@@ -1455,13 +1444,6 @@ async function onSubmit() {
   await props.store.sendPrompt(targetSessionId, text, attachments);
 }
 
-async function submitElicit(requestId: string) {
-  if (!session.value) return;
-  const answer = (elicitDrafts[requestId] ?? "").trim();
-  await props.store.replyElicit(session.value.sessionId, requestId, "accept", { response: answer });
-  delete elicitDrafts[requestId];
-}
-
 function focusInput() {
   expandComposer(true);
 }
@@ -1887,12 +1869,14 @@ defineExpose({ focusInput });
 
   .acpThinkingText {
     @include rail;
+    min-width: 0;
     padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace12);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
+
+    &.plain { white-space: pre-wrap; }
   }
 
   .acpTimelineSteps {
@@ -1903,55 +1887,16 @@ defineExpose({ focusInput });
     padding-left: var(--uiSpace6);
   }
 
+  // 字号与行高同内置内核 Harness 视图的正文（messageList 的 .messageMarkdown）。
   .acpProse {
-    font-size: 13.5px;
-    line-height: 1.68;
+    min-width: 0;
+    max-width: 100%;
     color: var(--uiTextPrimary);
-    word-break: break-word;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    overflow-wrap: anywhere;
 
-    :deep(.acpParagraph) {
-      margin: 0 0 8px;
-      &:last-child { margin-bottom: 0; }
-    }
-
-    :deep(.acpHeading) {
-      margin: 12px 0 6px;
-      font-weight: 600;
-    }
-
-    :deep(.acpList) {
-      margin: 4px 0 8px;
-      padding-left: 20px;
-    }
-
-    :deep(.acpInlineCode) {
-      padding: 1px 5px;
-      border-radius: 4px;
-      background: var(--uiFillSubtle);
-      font-family: var(--uiFontMono);
-      font-size: 12px;
-    }
-
-    :deep(.acpCodeBlock) {
-      position: relative;
-      margin: 8px 0;
-      padding: 10px 12px;
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      border: 1px solid var(--uiBorderDefault);
-      overflow-x: auto;
-      font-family: var(--uiFontMono);
-      font-size: 12px;
-      line-height: 1.5;
-
-      .acpCodeLang {
-        position: absolute;
-        top: 4px;
-        right: 8px;
-        font-size: 10px;
-        color: var(--uiTextTertiary);
-      }
-    }
+    &.plain { white-space: pre-wrap; }
   }
 
   .acpToolPre {

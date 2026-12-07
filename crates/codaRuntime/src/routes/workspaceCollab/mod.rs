@@ -66,6 +66,7 @@ pub(in crate::routes) enum Op {
     SurveysList,
     SurveysGet,
     SurveysUpsert,
+    SurveysDelete,
     SurveysResponses,
     SurveysValidity,
     SurveysSummary,
@@ -128,6 +129,7 @@ const routeTable: &[(&str, &str, Op)] = &[
     ("POST", "/api/workspace/surveys/list", Op::SurveysList),
     ("POST", "/api/workspace/surveys/get", Op::SurveysGet),
     ("POST", "/api/workspace/surveys/upsert", Op::SurveysUpsert),
+    ("POST", "/api/workspace/surveys/delete", Op::SurveysDelete),
     ("POST", "/api/workspace/surveys/responses", Op::SurveysResponses),
     ("POST", "/api/workspace/surveys/validity", Op::SurveysValidity),
     ("POST", "/api/workspace/surveys/summary", Op::SurveysSummary),
@@ -212,6 +214,7 @@ impl Op {
             Op::SurveysList => Tools(&["workspaceSurveyList"]),
             Op::SurveysGet => Tools(&["workspaceSurveyRead"]),
             Op::SurveysUpsert => Tools(&["workspaceSurveyUpsert"]),
+            Op::SurveysDelete => HumanOnly("删除调研会连同全部回复样本（含原始 IP）与受访者附件永久删除，只给真人"),
             Op::SurveysResponses => Tools(&["workspaceSurveyResponses"]),
             Op::SurveysValidity => Tools(&["workspaceSurveyValidity"]),
             Op::SurveysSummary => Tools(&["workspaceSurveySummary"]),
@@ -555,6 +558,7 @@ pub(in crate::routes) async fn handle(
         Op::SurveysList
         | Op::SurveysGet
         | Op::SurveysUpsert
+        | Op::SurveysDelete
         | Op::SurveysResponses
         | Op::SurveysValidity
         | Op::SurveysSummary

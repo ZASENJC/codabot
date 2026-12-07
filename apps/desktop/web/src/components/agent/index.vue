@@ -414,25 +414,42 @@ async function archiveConversation(file: string, archived: boolean) {
   }
 }
 
+// 返回会话文件是否已删除。Harness 左栏的列表另行刷新，可能有本页历史里还没有的会话，照样删除；拒绝时给出原因，不悄悄跳过。
 async function removeConversation(file: string) {
   const directory = scope.directory();
-  if (!directory || loading.value || historyLoading.value || history.value.length <= 1 || !history.value.some(item => item.file === file)) return;
-  if (!/^[\w-]+\.jsonl$/.test(file)) return toast.error("对话文件名无效");
+  if (!directory) return false;
+  if (!/^[\w-]+\.jsonl$/.test(file)) {
+    toast.error("对话文件名无效");
+    return false;
+  }
+  // Coda for Work 至少保留一个对话；Harness 删光后回到空白新对话。
+  if (scope.surface !== "harness" && history.value.length <= 1) return false;
+  if (loading.value || historyLoading.value) {
+    toast.warning("对话列表正在加载，请稍后再删除");
+    return false;
+  }
+  const opened = conversations.value.find(item => item.file === file);
+  if (opened && conversationRefs.get(opened.key)?.isBusy()) {
+    toast.warning("对话正在进行中，请等待结束后再删除");
+    return false;
+  }
   const currentRequest = ++requestId;
   loading.value = true;
   try {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
-    if (currentRequest !== requestId) return;
+    if (currentRequest !== requestId) return true;
     history.value = history.value.filter(item => item.file !== file);
     if (file === sessionFile.value) {
       showConversation(null);
       initialized.value = true;
     }
     conversations.value = conversations.value.filter(item => item.file !== file);
+    return true;
   } catch (error) {
     if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "移除历史对话失败"
       : error instanceof Error ? error.message : "移除历史对话失败");
+    return false;
   } finally {
     if (currentRequest === requestId) loading.value = false;
   }

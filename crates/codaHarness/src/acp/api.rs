@@ -311,6 +311,9 @@ pub struct AcpPermissionReplyRequest {
 pub struct AcpElicitRequest {
     pub requestId: String,
     pub sessionId: String,
+    /// 提问所属的工具调用（`agy` 的 ask_question）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolCallId: Option<String>,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,

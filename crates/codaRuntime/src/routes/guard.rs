@@ -87,6 +87,7 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspace/kb/review",
     "/api/workspace/docs/delete",
     "/api/workspace/todos/delete",
+    "/api/workspace/surveys/delete",
     "/api/workspace/docs/share",
 ];
 const pluginPrefixes: &[&str] = &[
