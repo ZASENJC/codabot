@@ -166,7 +166,7 @@
               <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
               <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
               <tooltipHint
-                v-if="showGoalToggle && compact && !mobileChat"
+                v-if="showGoalToggle && !mobileChat"
                 :content="goalMode ? '已设为会话目标（再次点击取消）' : '设为会话目标（自动多轮推进）'"
                 placement="top">
                 <actionButton
@@ -397,6 +397,7 @@ const harnessHasContent = computed(() =>
   || draftAttachments.value.length > 0
   || draftMentions.value.length > 0
   || Boolean(editingId.value)
+  || goalMode.value
   || voiceActive.value
   || draggingAttachments.value
   || mentionQuery.value !== undefined
@@ -409,10 +410,10 @@ const harnessExpandedWidth = computed(() =>
     ? Math.min(660, Math.max(0, harnessContainerWidth.value - 48))
     : 660,
 );
-// 窄宽自动把模型框收成 28px 图标，保证底栏始终单行不换行（显示思考滑块时提高收起阈值）。
+// 窄宽自动把模型框收成 28px 图标，保证底栏始终单行不换行（显示思考滑块或目标开关时提高收起阈值）。
 const harnessCompactModel = computed(() => {
   if (!harnessSurface || compact || mobileChat) return false;
-  const threshold = showThinkingSlider.value ? 464 : 360;
+  const threshold = (showThinkingSlider.value ? 464 : 360) + (props.showGoalToggle ? 32 : 0);
   return harnessExpandedWidth.value < threshold;
 });
 const harnessCompactModelPillWidth = computed(() =>
@@ -1676,6 +1677,7 @@ defineExpose({
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: var(--uiSpace8);
       padding: 4px 12px;
       color: var(--uiTextSecondary);
       font-size: 12px;
@@ -1750,6 +1752,10 @@ defineExpose({
           background-color: var(--uiBrandFill);
           color: var(--uiTextOnBrand);
         }
+      }
+
+      .tooltipTrigger {
+        flex-shrink: 0;
       }
 
       .goalToggleButton {
@@ -1847,6 +1853,7 @@ defineExpose({
           }
 
           .permissionButton,
+          .goalToggleButton,
           .voiceButton {
             width: 28px;
             height: 28px;

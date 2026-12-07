@@ -3,6 +3,7 @@
     <button
       type="button"
       class="goalBarMain"
+      :class="{ compactPreview: isPaused }"
       :aria-expanded="detailOpen"
       :aria-label="`查看会话目标详情：${statusLabel}`"
       @click="openDetail">
@@ -16,6 +17,7 @@
     <div class="goalBarActions">
       <actionButton
         v-if="isRunning"
+        class="goalActionButton"
         variant="secondary"
         compactTouch
         aria-label="停止推进会话目标"
@@ -25,6 +27,7 @@
       </actionButton>
       <template v-else-if="isPaused">
         <actionButton
+          class="goalActionButton"
           variant="ink"
           compactTouch
           :disabled="actionsDisabled"
@@ -34,6 +37,7 @@
           <span>继续</span>
         </actionButton>
         <actionButton
+          class="goalActionButton"
           variant="danger"
           compactTouch
           :loading="cancelling"
@@ -46,6 +50,7 @@
       </template>
       <actionButton
         v-else
+        class="goalActionButton"
         iconOnly
         compactTouch
         aria-label="关闭目标状态条"
@@ -305,13 +310,17 @@ function onCancelFromDetail() {
   align-items: center;
   gap: var(--uiSpace8);
   box-sizing: border-box;
+  width: calc(100% - var(--uiSpace12) * 2);
   min-height: 36px;
   margin: 0 var(--uiSpace12) var(--uiSpace6);
   padding: var(--uiSpace4) var(--uiSpace6) var(--uiSpace4) var(--uiSpace8);
+  overflow: hidden;
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   box-shadow: none;
+  container-type: inline-size;
+  container-name: goalStatusBar;
 
   .goalBarMain {
     display: flex;
@@ -322,6 +331,7 @@ function onCancelFromDetail() {
     height: var(--uiControlDense);
     margin: 0;
     padding: 0 var(--uiSpace6);
+    overflow: hidden;
     border: 0;
     border-radius: var(--uiRadiusSm);
     background: transparent;
@@ -370,17 +380,20 @@ function onCancelFromDetail() {
     }
 
     .goalStatusLabel {
-      flex-shrink: 0;
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
       color: var(--uiTextPrimary);
       font-size: var(--uiFontBodySm);
       font-weight: 500;
       line-height: var(--uiLineBodySm);
       font-variant-numeric: tabular-nums;
+      text-overflow: ellipsis;
       white-space: nowrap;
     }
 
     .goalObjectivePreview {
-      flex: 1;
+      flex: 1 1 0;
       min-width: 0;
       overflow: hidden;
       color: var(--uiTextSecondary);
@@ -407,6 +420,40 @@ function onCancelFromDetail() {
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace4);
+
+    .goalActionButton {
+      white-space: nowrap;
+    }
+  }
+}
+
+@container goalStatusBar (max-width: 440px) {
+  .goalStatusBar {
+    .goalBarMain.compactPreview {
+      .goalObjectivePreview {
+        display: none;
+      }
+    }
+  }
+}
+
+@container goalStatusBar (max-width: 360px) {
+  .goalStatusBar {
+    .goalBarMain {
+      gap: var(--uiSpace6);
+      padding: 0 var(--uiSpace4);
+
+      .goalObjectivePreview {
+        display: none;
+      }
+    }
+
+    .goalBarActions {
+      .goalActionButton:not(.iconOnly) {
+        gap: var(--uiSpace4);
+        padding: 0 var(--uiSpace8);
+      }
+    }
   }
 }
 

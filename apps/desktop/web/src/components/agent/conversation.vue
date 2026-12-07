@@ -36,7 +36,7 @@
         :busy="busy || remoteRunning"
         :cancelling="cancellingGoal"
         :disabled="locked"
-        @stop="stopMessage"
+        @stop="stopMessage('user')"
         @resume="resumeGoal"
         @cancel="cancelGoal"
         @dismiss="dismissSessionGoal" />
@@ -68,7 +68,7 @@
         :goalToggleDisabled="hasActiveGoal || locked || remoteRunning || editingId !== undefined || Boolean(directTarget)"
         @modelPicked="saveModel"
         @submit="submitMessage"
-        @stop="stopMessage"
+        @stop="stopMessage('user')"
         @clearDirect="directTarget = undefined"
         @openKeyboard="!editingId && list?.scrollToBottom()" />
     </div>
@@ -79,7 +79,7 @@
       </template>
       <div class="goalStartBody">
         <p class="goalStartDesc">
-          确认后 Coda 会在本会话自动连续推进，最多 {{ clampedGoalConfirmRounds }} 轮、最多 {{ defaultMaxGoalRequests }} 次模型请求，可随时停止。
+          确认后 Coda 会在本会话自动连续推进，最多 {{ clampedGoalConfirmRounds }} 轮、最多 {{ defaultMaxGoalRequests }} 次模型请求，可随时停止{{ scope.kind === "project" ? "；离开页面或切换工程时会自动暂停" : "" }}。
         </p>
         <div class="goalStartObjective">{{ goalConfirmObjective }}</div>
         <div class="goalStartLimitRow">
@@ -114,7 +114,7 @@ import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { IconTarget } from "@tabler/icons-vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
-import { clientId } from "@/lib/projectLease";
+import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import { isWeb } from "@/lib/host";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { mobileConnection } from "@/lib/mobile";
@@ -163,7 +163,7 @@ function isSubagentForkPreviewEnabled(): boolean {
   }
 }
 
-// 持久化会话目标 G1 实机验收前仅在前端开关开启时展示入口，绝不向后端发送预览标志。
+// 持久化会话目标实机验收前仅在前端开关开启时展示入口，绝不向后端发送预览标志。
 function isSessionGoalPreviewEnabled(): boolean {
   try {
     return globalThis.localStorage?.getItem("codaSessionGoalPreview") === "1";
@@ -209,9 +209,11 @@ const sessionGoalEligible = computed(() =>
   isSessionGoalPreviewEnabled()
   && !isWeb
   && (!isMobile || mobileConnection.value.kind === "relay")
-  && scope.kind === "bot"
-  && !scope.group?.()
-  && (!isRemoteConnection || mobileConnection.value.kind === "relay"),
+  && (!isRemoteConnection || mobileConnection.value.kind === "relay")
+  && (
+    (scope.kind === "bot" && !scope.group?.())
+    || (scope.kind === "project" && !props.initialSession?.parentFile)
+  ),
 );
 const hasActiveGoal = computed(() => Boolean(sessionGoal.value && !isGoalTerminal(sessionGoal.value)));
 const showGoalToggle = computed(() => sessionGoalEligible.value && !hasActiveGoal.value);
@@ -240,6 +242,74 @@ function updateSessionGoal(next: SessionGoalSnapshot | null, markRecentTerminal 
 
 function dismissSessionGoal() {
   if (sessionGoal.value) dismissedTerminalGoalId.value = sessionGoal.value.goalId;
+}
+
+const goalSyncRetryDelaysMs = [120, 200, 350, 500] as const;
+let latestSessionFile = props.sessionFile;
+let unmounted = false;
+let goalSyncController: AbortController | undefined;
+let goalSyncWaitingNotRunning = false;
+
+function activeSessionFile(): string | undefined {
+  return props.sessionFile ?? latestSessionFile ?? props.initialSession?.file;
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(!signal.aborted);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+// Work / Harness 顶层会话不会在 settled 时重拉完整会话，停止、冲突或异常断流后单独同步目标快照。
+async function syncSessionGoal(waitForNotRunning = false) {
+  const sessionFile = activeSessionFile();
+  if (unmounted || scope.kind !== "project" || !sessionGoalEligible.value || !directory || !sessionFile) return;
+  if (goalSyncController && !goalSyncController.signal.aborted && (!waitForNotRunning || goalSyncWaitingNotRunning)) {
+    return;
+  }
+  goalSyncController?.abort();
+  const syncController = new AbortController();
+  goalSyncController = syncController;
+  goalSyncWaitingNotRunning = waitForNotRunning;
+  const maxAttempts = waitForNotRunning ? goalSyncRetryDelaysMs.length + 1 : 1;
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const waited = await sleepWithAbort(goalSyncRetryDelaysMs[attempt - 1]!, syncController.signal);
+        if (!waited || unmounted || goalSyncController !== syncController) return;
+      }
+      const { data } = await axios.get<{ code: number; data?: { goal?: SessionGoalSnapshot | null }; message?: string }>(
+        "/api/agent/goal",
+        {
+          params: { directory, sessionFile },
+          headers: { "x-coda-workspace": "1" },
+          signal: syncController.signal,
+        },
+      );
+      if (syncController.signal.aborted || unmounted || goalSyncController !== syncController) return;
+      if (data.code !== 200) return;
+      const goal = data.data?.goal ?? null;
+      if (waitForNotRunning && goal?.running && attempt + 1 < maxAttempts) continue;
+      updateSessionGoal(goal, isGoalTerminal(goal));
+      if (!waitForNotRunning || !goal?.running) return;
+    }
+  } catch {
+    // 同步中止或会话尚未落盘时静默结束，不打断当前界面。
+  } finally {
+    if (goalSyncController === syncController) {
+      goalSyncController = undefined;
+      goalSyncWaitingNotRunning = false;
+    }
+  }
 }
 
 const busy = ref(false);
@@ -320,7 +390,10 @@ function applyEvent(event: AgentEvent) {
       break;
     case "compaction": compacting.value = event.active; break;
     case "goalEvent": updateSessionGoal(event.goal, isGoalTerminal(event.goal)); break;
-    case "session": emit("session", event.file); break;
+    case "session":
+      latestSessionFile = event.file;
+      emit("session", event.file);
+      break;
     case "stats": stats.value = event.stats; contextUsage.value = event.contextUsage; break;
     default: stream.receive(event);
   }
@@ -479,6 +552,7 @@ defineExpose({
   refresh,
   talkTo,
   sendPrompt,
+  stop: () => stopMessage("detach"),
   // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
   hasDraft: () => {
     const draft = input.value?.getDraft();
@@ -574,18 +648,20 @@ async function cancelGoal() {
     toast.warning("目标正在运行中，请先停止后再终止");
     return;
   }
-  if (!directory || !props.sessionFile) {
+  const sessionFile = activeSessionFile();
+  if (!directory || !sessionFile) {
     toast.error("请重新打开对话后再操作");
     return;
   }
   cancellingGoal.value = true;
   let shouldSettle = false;
+  let shouldSyncProjectGoal = false;
   try {
     const { data } = await axios.post<{ code: number; data: { goal: SessionGoalSnapshot }; message?: string }>(
       "/api/agent/goal",
       {
         directory,
-        sessionFile: props.sessionFile,
+        sessionFile,
         goalId: goal.goalId,
         revision: goal.revision,
         action: "cancel",
@@ -609,14 +685,19 @@ async function cancelGoal() {
     if (errorCode === "GOAL_RUNNING") {
       toast.warning(message || "目标正在运行中，请先停止后再终止");
       shouldSettle = true;
+      shouldSyncProjectGoal = true;
     } else if (errorCode === "GOAL_CONFLICT") {
       toast.warning(message || "目标状态已更新，正在刷新");
       shouldSettle = true;
+      shouldSyncProjectGoal = true;
     } else {
       toast.error(message);
     }
   } finally {
     cancellingGoal.value = false;
+  }
+  if (shouldSyncProjectGoal && scope.kind === "project") {
+    void syncSessionGoal(false);
   }
   if (shouldSettle) emit("settled");
 }
@@ -682,29 +763,72 @@ async function deleteMessage(item: AgentMessage) {
   }
 }
 
-function stopMessage() {
+let workStopFallbackTimer: number | undefined;
+function clearWorkStopFallbackTimer() {
+  if (workStopFallbackTimer !== undefined) {
+    window.clearTimeout(workStopFallbackTimer);
+    workStopFallbackTimer = undefined;
+  }
+}
+
+function stopMessage(reason: "user" | "detach" = "user") {
   for (const item of appendControllers) item.abort();
   appendControllers.clear();
   stopRequested = true;
-  const streaming = Boolean(controller);
+  clearWorkStopFallbackTimer();
+  const activeController = controller;
+  const streaming = Boolean(activeController);
   const stoppingGoal = Boolean(sessionGoal.value?.running);
+  const sessionFile = activeSessionFile();
   // Coda 的回复在服务端独立运行，断开连接不会停止，须显式通知服务端。
-  if (scope.kind === "bot" && props.sessionFile) {
+  if (scope.kind === "bot" && sessionFile) {
     void fetch("/api/bot", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
-      body: JSON.stringify({ sessionFile: props.sessionFile, stop: true }),
+      body: JSON.stringify({ sessionFile, stop: true }),
     }).then(() => {
       if (!streaming || stoppingGoal) emit("settled");
     }).catch(() => {});
   }
+  // Work / Harness 主人手动点击停止：先显式通知服务端写 userStopped，避免客户端先断开流被记作 pageDetached；
+  // 离开页面、切工程与卸载走 reason === "detach"，直接中止流按 pageDetached 落盘。
+  if (scope.kind === "project" && reason === "user" && directory && sessionFile && streaming) {
+    workStopFallbackTimer = window.setTimeout(() => {
+      workStopFallbackTimer = undefined;
+      if (controller === activeController) {
+        activeController?.abort();
+        if (stoppingGoal) void syncSessionGoal(true);
+      }
+    }, 1500);
+    void fetch("/api/agent", {
+      method: "POST",
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
+      body: JSON.stringify({ directory, sessionFile, stop: true }),
+      keepalive: true,
+    }).then(response => {
+      if (!response.ok && controller === activeController) {
+        clearWorkStopFallbackTimer();
+        activeController?.abort();
+        if (stoppingGoal) void syncSessionGoal(true);
+      }
+    }).catch(() => {
+      if (controller === activeController) {
+        clearWorkStopFallbackTimer();
+        activeController?.abort();
+        if (stoppingGoal) void syncSessionGoal(true);
+      }
+    });
+    return;
+  }
   if (stoppingGoal) emit("reconnect");
-  if (controller) {
-    controller.abort();
+  if (activeController) {
+    activeController.abort();
+    if (scope.kind === "project" && stoppingGoal && reason === "user") void syncSessionGoal(true);
     return;
   }
   remoteRunning.value = false;
   compacting.value = false;
+  if (scope.kind === "project" && stoppingGoal && reason === "user") void syncSessionGoal(true);
 }
 
 async function uploadAttachments(attachments: AgentAttachment[], directory: string, signal: AbortSignal) {
@@ -823,7 +947,11 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
   const canvasDirectory = canvasContext && scope.kind === "project" ? directory : undefined;
   controller = requestController;
   stopRequested = false;
+  goalSyncController?.abort();
+  goalSyncController = undefined;
+  goalSyncWaitingNotRunning = false;
   let detached = false;
+  let receivedFinalGoalEvent = false;
   busy.value = true;
   compacting.value = false;
   const now = new Date().toISOString();
@@ -876,8 +1004,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
             ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
             // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
             ...(scope.surface === "harness" ? { harness: true } : {}),
+            ...(goalRequest ? { goal: goalRequest } : {}),
           }),
-        modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom,
+        modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
         contextWindow: contextLimit.value, maxOutputTokens: outputLimit.value,
         canvas: canvasContext?.id && canvasDirectory ? { id: canvasContext.id, tools: canvasContext.tools } : undefined,
       }),
@@ -912,6 +1041,8 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
         continue;
       }
       if (event.type === "accepted" || event.type === "userMessage") pendingSends.settle(clientRequestId);
+      if (event.type === "goalEvent") receivedFinalGoalEvent = !event.goal.running;
+      if (event.type === "error" && (event as { code?: unknown }).code === "leaseLost") confirmLeaseLost();
       switch (event.type) {
         case "accepted":
           forwarded = true;
@@ -1039,6 +1170,9 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       }
       return;
     }
+    const errorCode = (error as { code?: unknown; response?: { data?: { data?: { code?: unknown }; code?: unknown } } })?.code
+      ?? (error as { response?: { data?: { data?: { code?: unknown }; code?: unknown } } })?.response?.data?.data?.code;
+    if (errorCode === "leaseLost") confirmLeaseLost();
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     const message = responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
     if (!accepted || !ownsStream) {
@@ -1068,10 +1202,14 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
       }
     }
     if (ownsStream && !forwarded && !detached) stream.finish();
+    clearWorkStopFallbackTimer();
     compacting.value = false;
     busy.value = false;
     retryAttempt.value = undefined;
     controller = undefined;
+    if (scope.kind === "project" && !unmounted && !receivedFinalGoalEvent && ((posted && goalRequest) || sessionGoal.value?.running)) {
+      void syncSessionGoal(true);
+    }
     emit("settled");
   }
 }
@@ -1236,6 +1374,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  clearWorkStopFallbackTimer();
+  goalSyncController?.abort();
+  goalSyncController = undefined;
+  goalSyncWaitingNotRunning = false;
   const draft = draftDirectory ? input.value?.draftToKeep() : undefined;
   if (draftDirectory && draft) keepDraft(draftKey(draftDirectory, props.sessionFile), draft);
   if (scope.kind === "bot" && previousLiveSessionFile) {
@@ -1259,6 +1402,17 @@ onBeforeUnmount(() => {
   // Coda 输入条在回复中亮起光云（§9.4），光要从输入条底边向下透出约 26px：纵向不裁切，横向仍裁切。
   &.botSurface {
     overflow: clip visible;
+  }
+
+  // Harness 中栏输入条居中限宽 660px，目标状态条同步居中对齐，避免跨满宽中栏。
+  &.harnessSurface {
+    .composerDock {
+      .goalStatusBar {
+        width: calc(100% - var(--uiSpace48));
+        max-width: 660px;
+        margin: var(--uiSpace8) auto 0;
+      }
+    }
   }
 
   .composerDock {

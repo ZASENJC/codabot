@@ -107,6 +107,7 @@ export type WorkbenchControl = {
   getState(): { directory: string | null; canvasId: string | null; panel: string; tools: NodeToolInfo[]; document?: unknown };
   call(request: WorkbenchControlCall, signal: AbortSignal): Promise<unknown>;
   flushSave(): Promise<void>;
+  stopAgents?(): void;
 };
 
 export type WorkbenchGeneralSettings = {
