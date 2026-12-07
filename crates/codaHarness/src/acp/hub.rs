@@ -435,13 +435,13 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` 只影响之后新建或载入的会话，
-    /// 已打开的会话与它们的注入授权保持不变（不断开 agy）。
+    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` / `workspaceToolkit`
+    /// 只影响之后新建或载入的会话（不断开 agy）：已载入的会话标记为待重新载入，下次打开时按新开关注入并吊销旧授权。
     pub async fn updateSettings(
         self: &Arc<Self>,
         patch: AcpSettingsUpdateRequest,
     ) -> Result<AcpStatusResponse, AcpError> {
-        let restart = {
+        let (restart, toolkitChanged) = {
             let mut cur = self.settings.lock();
             let before = cur.clone();
             if let Some(path) = patch.agyPath {
@@ -463,8 +463,19 @@ impl AcpHub {
                 saveSettings(&self.harnessDir, &cur)?;
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
             }
-            cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess
+            let restart = cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess;
+            let toolkitChanged =
+                cur.remoteToolkit != before.remoteToolkit || cur.workspaceToolkit != before.workspaceToolkit;
+            (restart, toolkitChanged)
         };
+
+        // 工具包开关变了：已载入的会话下次打开时重新 `session/load`，按新开关注入并吊销旧授权，
+        // 关掉的工具包在重开会话后即失效（openSession 对已载入会话直接复用内存态）。
+        if toolkitChanged && !restart {
+            for state in self.sessions.lock().values_mut() {
+                state.loaded = false;
+            }
+        }
 
         if restart {
             self.disconnectCurrent().await;
