@@ -56,7 +56,24 @@
         <actionButton v-if="installFailure.downloadUrl" variant="brand" size="medium" compactTouch :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       </template>
     </modalDialog>
+    <hostActiveBanner v-if="isRemoteDesktopHostClient" />
+    <hostConfirmModal v-if="isRemoteDesktopHostClient" />
   </template>
+  <!-- 云端接力页面提供轻量悬浮入口，一键打开远程桌面查看器。 -->
+  <div v-if="!isStandaloneApp && isCloudRelay && !remoteDesktopViewerOpen" class="cloudRelayRemoteDock">
+    <tooltipHint content="远程查看宿主机桌面" placement="left">
+      <button
+        type="button"
+        class="cloudRelayRemoteButton"
+        aria-label="远程查看宿主机桌面"
+        @click="openRemoteDesktopViewer()"
+      >
+        <icon-screen-share :size="18" aria-hidden="true" />
+        <span>远程桌面</span>
+      </button>
+    </tooltipHint>
+  </div>
+  <remoteDesktopViewer v-if="!isStandaloneApp && remoteDesktopViewerOpen" />
   <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
   <feedbackNotice />
   <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
@@ -64,13 +81,13 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
-import { IconAlertTriangle } from "@tabler/icons-vue";
-import { useRoute, type RouteLocationNormalizedLoaded } from "vue-router";
+import { IconAlertTriangle, IconScreenShare } from "@tabler/icons-vue";
+import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from "vue-router";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
+import { isCloudRelay, isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
@@ -83,9 +100,16 @@ import { dispatchMenuCommand } from "@/lib/menuCommand";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { toast } from "@/components/ui/toast";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
+import {
+  isRemoteDesktopHostClient,
+  openRemoteDesktopViewer,
+  remoteDesktopViewerOpen,
+  type RemoteDesktopViewerTarget,
+} from "@/components/remoteDesktop/remoteDesktopState";
 import updateNotes from "@/components/updateBox.md?raw";
 
 const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
@@ -109,9 +133,13 @@ const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
 const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
+const hostActiveBanner = defineAsyncComponent(() => import("@/components/remoteDesktop/hostActiveBanner.vue"));
+const hostConfirmModal = defineAsyncComponent(() => import("@/components/remoteDesktop/hostConfirmModal.vue"));
+const remoteDesktopViewer = defineAsyncComponent(() => import("@/components/remoteDesktop/remoteDesktopViewer.vue"));
 if (hostCapabilities.mcp) useMcpControl();
 
 const route = useRoute();
+const router = useRouter();
 // 首次导航完成前路由停在 "/"，此时不显示一级入口栏。
 const modeReady = computed(() => route.path !== "/");
 const botMounted = ref(false);
@@ -275,6 +303,64 @@ window.addEventListener("gesturestart", preventGestureZoom, { passive: false });
 window.addEventListener("gesturechange", preventGestureZoom, { passive: false });
 // 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
 window.addEventListener("keydown", preventPageZoomShortcut);
+
+function isRemoteDesktopQueryEnabled(value: unknown): boolean {
+  return value === "1" || (Array.isArray(value) && value.includes("1"));
+}
+
+function clearRemoteDesktopLaunchParams(clearSearch: boolean, clearRouteQuery: boolean) {
+  if (clearSearch) {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("remoteDesktop")) {
+        url.searchParams.delete("remoteDesktop");
+        window.history.replaceState(window.history.state, "", url.toString());
+      }
+    } catch {
+      // 忽略异常环境下的历史记录替换失败
+    }
+  }
+  if (clearRouteQuery && "remoteDesktop" in route.query) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.remoteDesktop;
+    void router.replace({ path: route.path, query: nextQuery, hash: route.hash });
+  }
+}
+
+function checkRemoteDesktopLaunchTrigger() {
+  if (isStandaloneApp) return;
+  const search = new URLSearchParams(window.location.search);
+  const hash = window.location.hash || "";
+  const hasSearchFlag = search.get("remoteDesktop") === "1";
+  const hasRouteQueryFlag = isRemoteDesktopQueryEnabled(route.query.remoteDesktop);
+  const hasHashRoute = /^#\/remoteDesktop(?:[/?]|$)/.test(hash);
+  if (hasSearchFlag || hasRouteQueryFlag || hasHashRoute) {
+    openRemoteDesktopViewer();
+    clearRemoteDesktopLaunchParams(hasSearchFlag, hasRouteQueryFlag);
+  }
+}
+
+function handleOpenRemoteDesktopEvent(event: Event) {
+  if (isStandaloneApp) return;
+  const detail = (event as CustomEvent<Partial<RemoteDesktopViewerTarget> | undefined>).detail;
+  openRemoteDesktopViewer(detail);
+}
+
+if (!isStandaloneApp) {
+  checkRemoteDesktopLaunchTrigger();
+  watch(
+    () => route.query.remoteDesktop,
+    value => {
+      if (!isRemoteDesktopQueryEnabled(value)) return;
+      openRemoteDesktopViewer();
+      clearRemoteDesktopLaunchParams(false, true);
+    },
+    { immediate: true },
+  );
+  window.addEventListener("hashchange", checkRemoteDesktopLaunchTrigger);
+  window.addEventListener("coda:open-remote-desktop", handleOpenRemoteDesktopEvent);
+}
+
 onBeforeUnmount(() => {
   cancelModeWipe();
   stopDesktopUpdateObservation();
@@ -282,6 +368,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("gesturestart", preventGestureZoom);
   window.removeEventListener("gesturechange", preventGestureZoom);
   window.removeEventListener("keydown", preventPageZoomShortcut);
+  window.removeEventListener("hashchange", checkRemoteDesktopLaunchTrigger);
+  window.removeEventListener("coda:open-remote-desktop", handleOpenRemoteDesktopEvent);
   document.removeEventListener("visibilitychange", syncPageVisible);
 });
 
@@ -439,6 +527,65 @@ watchEffect(() => {
   ::view-transition-old(root),
   ::view-transition-new(root) {
     animation: none;
+  }
+}
+
+.cloudRelayRemoteDock {
+  position: fixed;
+  top: calc(var(--windowInsetTop, 0px) + var(--uiSpace12));
+  right: var(--uiSpace16);
+  z-index: var(--uiZModeSwitch);
+}
+
+.cloudRelayRemoteButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  height: var(--uiControlMd);
+  padding: 0 var(--uiSpace16);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiMaterialGlass);
+  box-shadow: var(--uiShadowFloat);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontSans);
+  font-size: var(--uiFontBodySm);
+  font-weight: 500;
+  line-height: var(--uiLineBodySm);
+  cursor: pointer;
+  user-select: none;
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  transition:
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    background: var(--uiBgElevated);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  &:hover {
+    background: var(--uiFillDefault);
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: translateY(0.5px) scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
   }
 }
 
