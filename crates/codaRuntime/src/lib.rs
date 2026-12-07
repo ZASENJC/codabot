@@ -16,6 +16,7 @@ pub mod management;
 pub mod mcpServer;
 pub mod events;
 pub mod files;
+pub mod goal;
 pub mod history;
 pub mod interactions;
 pub mod memory;

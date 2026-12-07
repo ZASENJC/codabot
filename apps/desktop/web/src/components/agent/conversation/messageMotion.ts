@@ -227,7 +227,7 @@ export function useMessageMotion(options: {
     const added = options.messages.value.filter(item => !knownIds.has(item.id));
     knownIds = new Set(ids);
     if (!added.length) return;
-    const sent = added.find(item => item.role === "user" && !item.entryId && !item.relay);
+    const sent = added.find(item => item.role === "user" && !item.entryId && !item.relay && !item.goalRound);
     // 直接滚到底，随后各行测量出真实高度时由上面的贴底逻辑逐帧校正，不用虚拟列表按估算高度的多帧对齐。
     if (sent) scrollToBottom();
     if (!options.animated()) return;

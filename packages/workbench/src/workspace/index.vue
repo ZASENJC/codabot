@@ -244,8 +244,9 @@ onScopeDispose(() => {
 // 在 Coda 时工作台在后台，只关闭它，主人留在 Coda。
 let leaseLost = false;
 function onLeaseLost(event: Event) {
-  // 立即停止保存并关闭工作台，不等用户关闭提示：接管方的修改不能再被本页的排队保存覆盖。
+  // 立即停止本地活跃对话流与保存并关闭工作台，不等用户关闭提示：接管方的修改不能再被本页的排队保存或会话续跑覆盖。
   leaseLost = true;
+  stopActiveAgents();
   documentPanelRef.value?.cancelSave();
   canvasPanelRef.value?.cancelSave();
   void leaveWorkspace();
@@ -269,6 +270,7 @@ const harnessOpened = ref(false);
 const canUseHarness = computed(() => hostCapabilities.agent && harnessAvailable.value);
 watch(canUseHarness, available => {
   if (!available) {
+    harnessRef.value?.stopAll?.();
     harnessOpen.value = false;
     harnessOpened.value = false;
   }
@@ -377,6 +379,7 @@ registerWorkspaceControl({
     document: documentPanelRef.value?.getDocument(false),
   }),
   flushSave,
+  stopAgents: stopActiveAgents,
   async call(request, signal) {
     const directory = workspaceStore.project?.directory;
     if (!directory) throw new Error("请先打开工作区");
@@ -441,7 +444,12 @@ async function refreshWorkspace() {
 
 const { tasks: canvasTasks } = useCanvasTasks();
 const agentPanel = ref<InstanceType<typeof floatingAgent>>();
-const harnessRef = ref<{ isBusy(): boolean }>();
+const harnessRef = ref<{ isBusy(): boolean; stopAll?(): void }>();
+
+function stopActiveAgents() {
+  agentPanel.value?.stopAll?.();
+  harnessRef.value?.stopAll?.();
+}
 
 // 还有任务在运行时提醒一次，主人仍可退出。带 requestId 的媒体与音乐任务在服务端运行，退出只停止跟踪，重新打开节点后续查原任务；
 // 文本、局部重绘和 Agent 回复依赖这个页面，退出后会中止，如实告知。
@@ -475,6 +483,7 @@ onBeforeRouteLeave(async to => {
   if (!await confirmLeaveWithTasks()) return false;
   try {
     await flushSave();
+    stopActiveAgents();
     await releaseLease();
     return true;
   } catch (error) {
@@ -495,6 +504,7 @@ onBeforeRouteLeave(async to => {
     if (leave) {
       documentPanelRef.value?.cancelSave();
       canvasPanelRef.value?.cancelSave();
+      stopActiveAgents();
       await releaseLease();
     }
     return leave;

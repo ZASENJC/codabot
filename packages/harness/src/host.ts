@@ -105,6 +105,8 @@ export type HarnessAgentState = {
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
+  /** 立即停止当前组件内所有运行中的会话流。 */
+  stopAll?(): void;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
   newConversation?: () => Promise<void> | void;

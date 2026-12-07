@@ -46,8 +46,11 @@ const embeddedHarness = defineComponent({
   },
   emits: ["exit"],
   setup(props, { emit, expose }) {
-    const pageRef = ref<{ isBusy?(): boolean }>();
-    expose({ isBusy: () => pageRef.value?.isBusy?.() ?? false });
+    const pageRef = ref<{ isBusy?(): boolean; stopAll?(): void }>();
+    expose({
+      isBusy: () => pageRef.value?.isBusy?.() ?? false,
+      stopAll: () => pageRef.value?.stopAll?.(),
+    });
     const inner = defineAsyncComponent(() =>
       import("@/lib/harness")
         .then(({ loadHarness }) => loadHarness())

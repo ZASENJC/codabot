@@ -8,6 +8,9 @@ pub(super) struct Input {
     pub archived: Option<bool>,
     pub ids: Option<Vec<String>>,
     pub reply: Option<String>,
+    pub goalId: Option<String>,
+    pub revision: Option<u64>,
+    pub goalAction: Option<String>,
     pub id: Option<String>,
 }
 fn invalid() -> TurnError {
@@ -24,6 +27,8 @@ impl Input {
         let file = if matches!(
             action,
             WorkAction::Get
+                | WorkAction::GoalGet
+                | WorkAction::GoalCancel
                 | WorkAction::Rename
                 | WorkAction::Archive
                 | WorkAction::Message
@@ -54,14 +59,52 @@ impl Input {
             archived: None,
             ids: None,
             reply: None,
+            goalId: None,
+            revision: None,
+            goalAction: None,
             id: None,
         };
         match action {
-            WorkAction::Get => {
+            WorkAction::Get | WorkAction::GoalGet => {
                 request.leaf = v
                     .get("leafId")
                     .map(|s| text(s, 1024).map(str::to_owned))
                     .transpose()?
+            }
+            WorkAction::GoalCancel => {
+                let obj = v.as_object().ok_or_else(invalid)?;
+                for (key, value) in obj {
+                    if !matches!(
+                        key.as_str(),
+                        "directory" | "sessionFile" | "goalId" | "revision" | "action"
+                    ) || value.is_null()
+                    {
+                        return Err(invalid());
+                    }
+                }
+                let goalAction = obj
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .filter(|s| *s == "cancel")
+                    .ok_or_else(invalid)?;
+                let rawGoalId = obj
+                    .get("goalId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?;
+                let goalId = rawGoalId.trim_matches(|c: char| {
+                    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+                });
+                if goalId.is_empty() || rawGoalId.encode_utf16().count() > 64 {
+                    return Err(invalid());
+                }
+                let revision = obj
+                    .get("revision")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(invalid)?;
+                request.goalId = Some(goalId.to_owned());
+                request.revision = Some(revision);
+                request.goalAction = Some(goalAction.to_owned());
             }
             WorkAction::Rename => {
                 let name = v["name"]

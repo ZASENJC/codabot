@@ -37,6 +37,7 @@ router.beforeEach(async (to, from) => {
   const keepsBackground = to.path === "/workbench" || to.path === "/coda" || to.path === "/harness";
   if (!inBackgroundOrigin || !hostCapabilities.agent || workRoute.value?.path !== "/workbench" || keepsBackground) return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workbench"; }
+  currentWorkspaceControl()?.stopAgents?.();
   await releaseLease();
   if (to.path !== "/work" && !isCollabPath(to.path)) leaveWorkspace();
   else codaProject.value = undefined;
@@ -85,6 +86,7 @@ export async function leaveWork() {
   if (isCollabPath(workRoute.value?.path ?? "")) workRoute.value = undefined;
   if (workspaceInBackground.value) {
     await currentWorkspaceControl()?.flushSave();
+    currentWorkspaceControl()?.stopAgents?.();
     await releaseLease();
     leaveWorkspace();
   }
@@ -133,6 +135,7 @@ export async function leaveCanvasView() {
   if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return false;
   if (workspaceInBackground.value) {
     await currentWorkspaceControl()?.flushSave();
+    currentWorkspaceControl()?.stopAgents?.();
     await releaseLease();
     leaveWorkspace();
   } else if (workRoute.value?.path === "/workbench") {
@@ -271,6 +274,7 @@ async function workbenchFor(directory: string, signal: AbortSignal) {
     if (!onCoda.value) throw new Error("主人已离开 Coda，请回到 Coda 后再操作工作台");
     if (mounted) {
       await currentWorkspaceControl()?.flushSave();
+      currentWorkspaceControl()?.stopAgents?.();
       await releaseLease();
     }
     try {

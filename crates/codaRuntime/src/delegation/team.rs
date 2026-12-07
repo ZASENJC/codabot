@@ -36,6 +36,7 @@ const excluded: &[&str] = &[
     "teamResources",
     "requestInput",
     "loadTools",
+    "updateGoal",
     "bash",
     "bashOutput",
     "bashStop",

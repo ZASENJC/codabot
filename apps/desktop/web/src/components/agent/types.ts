@@ -1,4 +1,23 @@
-import type { AgentToolCall, AgentStats, AgentContext, AgentSubAgent, AgentMention } from "@coda/contracts/agent/types";
+import type {
+  AgentContext,
+  AgentGoalRound,
+  AgentMention,
+  AgentStats,
+  AgentSubAgent,
+  AgentToolCall,
+  GoalEventKind,
+  GoalPauseReason,
+  GoalStatus,
+  SessionGoalSnapshot,
+} from "@coda/contracts/agent/types";
+
+export type {
+  AgentGoalRound,
+  GoalEventKind,
+  GoalPauseReason,
+  GoalStatus,
+  SessionGoalSnapshot,
+};
 
 export type AgentAttachment = { name: string; path: string; mimeType: string; file?: File };
 
@@ -24,6 +43,8 @@ export type AgentMessage = {
   report?: { file: string; name: string; kind?: "group" };
   // bot：不是主人亲自发送的消息（其他 bot、群聊主持、例行任务）的来源。
   relay?: { kind: "bot" | "group" | "timer"; name: string; file?: string };
+  // 会话目标自动续跑轮次的宿主标注，前端渲染为居中分隔条，不显示为主人气泡。
+  goalRound?: AgentGoalRound;
   // 群聊：主人右键 @ 某位成员单独传话，不经主持。
   directTo?: { file: string; name: string };
   // bot：主人在回复中追加、还在排队等送达的消息（服务端读取会话时附在末尾，还没有会话条目）。
@@ -54,6 +75,7 @@ export type AgentConversation = {
   contextUsage?: AgentContext;
   parentFile?: string;
   subAgents?: AgentSubAgent[];
+  goal?: SessionGoalSnapshot | null;
   running?: boolean;
   archived?: boolean;
 };

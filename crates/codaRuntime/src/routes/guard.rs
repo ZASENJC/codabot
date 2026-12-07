@@ -41,6 +41,7 @@ const pairedLocalOnly: &[&str] = &[
     "/a2a",
     "/api/agent/services",
     "/api/mcp",
+    "/api/agent/goal",
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",

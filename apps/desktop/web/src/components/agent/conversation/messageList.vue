@@ -56,9 +56,23 @@
             :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
             class="messageRow"
             :style="{ transform: `translateY(${row.start}px)` }"
-            :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
+            :class="{ userMessage: item.role === 'user' && !item.relay && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
-            <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div
+              v-if="item.goalRound"
+              class="goalRoundDivider"
+              role="separator"
+              :aria-label="`自动续跑，第 ${item.goalRound.roundIndex}/${item.goalRound.maxGoalRounds} 轮`"
+              @vue:updated="measureMessage($event.el?.parentElement ?? null)"
+              @animationend.self="settle">
+              <span class="goalRoundLine" aria-hidden="true" />
+              <span class="goalRoundBadge">
+                <icon-repeat :size="14" aria-hidden="true" />
+                <span>自动续跑 · 第 {{ item.goalRound.roundIndex }}/{{ item.goalRound.maxGoalRounds }} 轮</span>
+              </span>
+              <span class="goalRoundLine" aria-hidden="true" />
+            </div>
+            <div v-else class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
                   <thinkingOrb />
@@ -217,7 +231,7 @@
                 </div>
               </div>
             </div>
-            <div v-if="!item.streaming" class="messageActions">
+            <div v-if="!item.streaming && !item.goalRound" class="messageActions">
               <template v-if="editingId === item.id">
                 <actionButton :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" aria-hidden="true" />取消</actionButton>
                 <span class="editingHint">正在下方编辑</span>
@@ -263,7 +277,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconRefresh, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -919,7 +933,7 @@ const locatorItems = computed(() => {
   if (scope.kind !== "bot") return [];
   const result: LocatorItem[] = [];
   for (const item of displayedMessages.value) {
-    if (item.role === "user" && !item.relay && !item.report) {
+    if (item.role === "user" && !item.relay && !item.report && !item.goalRound) {
       result.push({ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" });
       continue;
     }
@@ -933,7 +947,7 @@ const locatorItems = computed(() => {
 const plainReply = (text: string) => text.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[#>*_`~|]+/g, "").replace(/\s+/g, " ").trim();
 // 你和 Coda 的对话合计超过四句时显示（Coda 的回复只算带最终文字的那几条，提醒与纯工具卡不算）。
 const dialogueCount = computed(() => displayedMessages.value.filter(item => item.role === "user"
-  ? !item.relay && !item.report
+  ? !item.relay && !item.report && !item.goalRound
   : item.role === "assistant" && !isNoticeMessage(item) && (item.parts?.length ? finalTexts(item).length > 0 : Boolean(item.content.trim()))).length);
 const showLocator = computed(() => dialogueCount.value > 4 && locatorItems.value.length > 0 && !narrowScreen.value && !touchInput.value);
 // Coda 页把定位条挂到满宽的对话页根节点上，贴近窗口右缘；没有挂载点时留在消息列表内。
@@ -1398,6 +1412,41 @@ const welcomeSuggestions = [
       font-variant-numeric: tabular-nums;
     }
 
+    .goalRoundDivider {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--uiSpace10);
+      width: 100%;
+      padding: var(--uiSpace4) 0;
+
+      .goalRoundLine {
+        flex: 1;
+        height: 1px;
+        background: var(--uiBorderSubtle);
+      }
+
+      .goalRoundBadge {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: var(--uiSpace6);
+        padding: var(--uiSpace4) var(--uiSpace10);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        font-weight: 500;
+        line-height: var(--uiLineLabel);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+
+        > svg {
+          flex-shrink: 0;
+        }
+      }
+    }
+
     .messageRow {
       position: absolute;
       top: 0;
@@ -1425,7 +1474,8 @@ const welcomeSuggestions = [
             bubblePopOpacity var(--uiDurationBase) var(--uiEaseOutExpo) calc(var(--bubbleIndex, 0) * 55ms) both,
             bubblePopTransform var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--bubbleIndex, 0) * 55ms) both;
         }
-        .messageTime { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
+        .messageTime,
+        .goalRoundDivider { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
         .messageActions { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) 160ms both; }
       }
 
@@ -2034,6 +2084,7 @@ const welcomeSuggestions = [
   &.harnessSurface {
     .messageViewport {
       .messageRow > .chatEntry,
+      .messageRow > .goalRoundDivider,
       .messageRow > .messageActions,
       .messageRow > .browserPreview,
       .messageRow > .messageTime {

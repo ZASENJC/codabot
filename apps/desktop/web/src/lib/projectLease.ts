@@ -121,6 +121,11 @@ export function confirmLeaseAfterRejection(error: unknown) {
   if (!isWeb && active && conflictCode(error) === "leaseLost") void renew(active.directory);
 }
 
+// NDJSON 流收到 leaseLost 终态错误时立即触发一次续约复核，让工作台立刻响应租约丢失。
+export function confirmLeaseLost() {
+  if (!isWeb && active) void renew(active.directory);
+}
+
 // 打开项目前领取占用；其他端正在编辑时询问是否接管，取消返回 false。
 export async function acquireLease(directory: string, ask = true) {
   if (isWeb) {
