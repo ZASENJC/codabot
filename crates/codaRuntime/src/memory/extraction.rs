@@ -162,6 +162,231 @@ fn matchesCandidateUpdatedAt(
     Ok(currentUpdatedAt(tx, ephTx, id)?.as_deref() == Some(expected.as_str()))
 }
 
+struct ExtractionTx<'a, 'conn> {
+    tx: &'a rusqlite::Transaction<'conn>,
+    ephTx: &'a rusqlite::Transaction<'conn>,
+    context: &'a MemoryContext,
+    scopes: &'a [String],
+    writer: &'a str,
+    shown: &'a HashSet<String>,
+    readonlyIds: &'a HashSet<String>,
+    candidateUpdatedAt: &'a HashMap<String, String>,
+    restricted: bool,
+    sidecar: bool,
+    retentionDays: u32,
+    activeEmbedModel: Option<&'a str>,
+    addVectors: Option<(&'a str, &'a [Option<Vec<f32>>])>,
+}
+
+impl<'a, 'conn> ExtractionTx<'a, 'conn> {
+    fn isTargetMutable(&self, id: &str) -> MemoryResult<bool> {
+        if self.restricted
+            && (self.readonlyIds.contains(id) || isProtectedHighTier(self.tx, id)?)
+        {
+            return Ok(false);
+        }
+        if self.sidecar
+            && !matchesCandidateUpdatedAt(self.tx, self.ephTx, self.candidateUpdatedAt, id)?
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn probeVector(&self, idx: usize) -> Option<(&'a str, &'a [f32])> {
+        if !self.sidecar {
+            return None;
+        }
+        let (vecModel, vecs) = self.addVectors?;
+        if self.activeEmbedModel != Some(vecModel) {
+            return None;
+        }
+        let qVec = vecs.get(idx).and_then(Option::as_deref)?;
+        Some((vecModel, qVec))
+    }
+
+    fn applyOperation(&self, idx: usize, op: &Value) -> MemoryResult<bool> {
+        let content = text(op, "content", 500);
+        let id = text(op, "id", 64).filter(|id| self.shown.contains(*id));
+        let rawTier = text(op, "tier", 20);
+        let effectiveRawTier = if self.restricted && rawTier == Some("explicit") {
+            Some("durable")
+        } else {
+            rawTier
+        };
+        let rawKind = text(op, "kind", 20);
+        let why = text(op, "why", 200);
+        if self.sidecar
+            && (op["content"]
+                .as_str()
+                .is_some_and(super::secret::isSecretLike)
+                || op["why"]
+                    .as_str()
+                    .is_some_and(super::secret::isSecretLike))
+        {
+            return Ok(false);
+        }
+        match (op["op"].as_str(), content, id) {
+            (Some("add"), Some(content), _) => {
+                self.applyAdd(idx, op, content, effectiveRawTier, rawKind, why)
+            }
+            (Some("update"), Some(content), Some(id)) => {
+                self.applyUpdate(id, content, effectiveRawTier, why)
+            }
+            (Some("invalidate"), _, Some(id)) => self.applyInvalidate(op, id),
+            _ => Ok(false),
+        }
+    }
+
+    fn applyAdd(
+        &self,
+        idx: usize,
+        op: &Value,
+        content: &str,
+        effectiveRawTier: Option<&str>,
+        rawKind: Option<&str>,
+        why: Option<&str>,
+    ) -> MemoryResult<bool> {
+        let scope = text(op, "scope", 20);
+        let Some((_, key)) = self
+            .context
+            .write
+            .iter()
+            .find(|(s, _)| Some(s.name()) == scope)
+        else {
+            return Ok(false);
+        };
+        let probeVec = self.probeVector(idx);
+        if let Some((vecModel, qVec)) = probeVec
+            && let Some((_, sim)) = search::maxSimilarityInScope(self.tx, key, vecModel, qVec)?
+            && sim >= sidecarNoveltyThreshold
+        {
+            return Ok(false);
+        }
+        let write = MemoryWrite {
+            writer: self.writer,
+            ..self.context.bind(content)
+        };
+        if effectiveRawTier == Some("ephemeral") {
+            let kind = match rawKind {
+                Some("rule" | "preference" | "fact" | "procedure" | "episode") => {
+                    rawKind.unwrap_or("episode")
+                }
+                _ => "episode",
+            };
+            ephemeral::add(self.ephTx, key, kind, why, write, self.retentionDays)?;
+            return Ok(true);
+        }
+        if self.restricted && hasProtectedContent(self.tx, key, content)? {
+            return Ok(false);
+        }
+        // M-D4：无 why 依据的 explicit 自动降为 A 级。
+        let tierCode = if effectiveRawTier == Some("explicit") && why.is_some() {
+            "S"
+        } else {
+            "A"
+        };
+        let kind = match rawKind {
+            Some("rule" | "preference" | "fact" | "procedure") => rawKind.unwrap_or("fact"),
+            _ => "fact",
+        };
+        let row = store::addWithMeta(
+            self.tx,
+            key,
+            false,
+            HighTierMeta {
+                tier: tierCode,
+                kind,
+                why,
+            },
+            write,
+            None,
+        )?;
+        if let Some((vecModel, qVec)) = probeVec
+            && !qVec.is_empty()
+            && qVec.iter().all(|v| v.is_finite())
+        {
+            let bytes: Vec<u8> = qVec.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let _ = self.tx.execute(
+                "update memories set embedding = ?, embeddingModel = ? where id = ?",
+                rusqlite::params![bytes, vecModel, row.id],
+            );
+        }
+        Ok(true)
+    }
+
+    fn applyUpdate(
+        &self,
+        id: &str,
+        content: &str,
+        effectiveRawTier: Option<&str>,
+        why: Option<&str>,
+    ) -> MemoryResult<bool> {
+        if !self.isTargetMutable(id)? {
+            return Ok(false);
+        }
+        let tierOverride = if effectiveRawTier == Some("explicit") && why.is_some() {
+            Some("S")
+        } else {
+            None
+        };
+        let write = MemoryWrite {
+            writer: self.writer,
+            ..self.context.bind(content)
+        };
+        if store::updateWithMeta(self.tx, id, self.scopes, tierOverride, why, write).is_ok() {
+            return Ok(true);
+        }
+        let Some(eph) = ephemeral::getById(self.ephTx, id, self.retentionDays)? else {
+            return Ok(false);
+        };
+        if !self.scopes.contains(&eph.scope) {
+            return Ok(false);
+        }
+        if tierOverride == Some("S") || effectiveRawTier == Some("durable") {
+            if self.restricted && hasProtectedContent(self.tx, &eph.scope, content)? {
+                return Ok(false);
+            }
+            store::addWithMeta(
+                self.tx,
+                &eph.scope,
+                false,
+                HighTierMeta {
+                    tier: tierOverride.unwrap_or("A"),
+                    kind: "fact",
+                    why: why.or(eph.why.as_deref()),
+                },
+                write,
+                None,
+            )?;
+            ephemeral::deleteByIds(self.ephTx, &[id.to_owned()])?;
+        } else {
+            ephemeral::updateContent(self.ephTx, id, content)?;
+        }
+        Ok(true)
+    }
+
+    fn applyInvalidate(&self, op: &Value, id: &str) -> MemoryResult<bool> {
+        if !self.isTargetMutable(id)? {
+            return Ok(false);
+        }
+        let Some(reason) = text(op, "reason", 200) else {
+            return Ok(false);
+        };
+        if store::invalidate(self.tx, id, self.scopes, reason).is_ok() {
+            return Ok(true);
+        }
+        let Some(eph) = ephemeral::getById(self.ephTx, id, self.retentionDays)? else {
+            return Ok(false);
+        };
+        if !self.scopes.contains(&eph.scope) {
+            return Ok(false);
+        }
+        ephemeral::deleteByIds(self.ephTx, &[id.to_owned()])?;
+        Ok(true)
+    }
+}
+
 impl MemoryStore {
     fn prepareLocked(
         &self,
@@ -350,191 +575,26 @@ impl MemoryStore {
             let runRes = (|| -> MemoryResult<usize> {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let ephTx = ephDb.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let exec = ExtractionTx {
+                    tx: &tx,
+                    ephTx: &ephTx,
+                    context: &context,
+                    scopes: &scopes,
+                    writer: &writer,
+                    shown: &shown,
+                    readonlyIds: &readonlyIds,
+                    candidateUpdatedAt: &candidateUpdatedAt,
+                    restricted,
+                    sidecar,
+                    retentionDays,
+                    activeEmbedModel: activeEmbedModel.as_deref(),
+                    addVectors,
+                };
                 let mut changed = 0usize;
                 for (idx, op) in operations.iter().take(5).enumerate() {
-                    let content = text(op, "content", 500);
-                    let id = text(op, "id", 64).filter(|id| shown.contains(*id));
-                    let rawTier = text(op, "tier", 20);
-                    let effectiveRawTier = if restricted && rawTier == Some("explicit") {
-                        Some("durable")
-                    } else {
-                        rawTier
-                    };
-                    let rawKind = text(op, "kind", 20);
-                    let why = text(op, "why", 200);
-                    if sidecar
-                        && (op["content"]
-                            .as_str()
-                            .is_some_and(super::secret::isSecretLike)
-                            || op["why"]
-                                .as_str()
-                                .is_some_and(super::secret::isSecretLike))
-                    {
-                        continue;
+                    if exec.applyOperation(idx, op)? {
+                        changed += 1;
                     }
-                    match (op["op"].as_str(), content, id) {
-                        (Some("add"), Some(content), _) => {
-                            let scope = text(op, "scope", 20);
-                            let Some((_, key)) =
-                                context.write.iter().find(|(s, _)| Some(s.name()) == scope)
-                            else {
-                                continue;
-                            };
-                            let probeVec = if sidecar
-                                && let Some((vecModel, vecs)) = addVectors
-                                && activeEmbedModel.as_deref() == Some(vecModel)
-                                && let Some(qVec) = vecs.get(idx).and_then(Option::as_deref)
-                            {
-                                Some((vecModel, qVec))
-                            } else {
-                                None
-                            };
-                            if let Some((vecModel, qVec)) = probeVec
-                                && let Some((_, sim)) =
-                                    search::maxSimilarityInScope(&tx, key, vecModel, qVec)?
-                                && sim >= sidecarNoveltyThreshold
-                            {
-                                continue;
-                            }
-                            let write = MemoryWrite {
-                                writer: &writer,
-                                ..context.bind(content)
-                            };
-                            if effectiveRawTier == Some("ephemeral") {
-                                let kind = match rawKind {
-                                    Some("rule" | "preference" | "fact" | "procedure" | "episode") => {
-                                        rawKind.unwrap_or("episode")
-                                    }
-                                    _ => "episode",
-                                };
-                                ephemeral::add(&ephTx, key, kind, why, write, retentionDays)?;
-                            } else {
-                                if restricted && hasProtectedContent(&tx, key, content)? {
-                                    continue;
-                                }
-                                // M-D4：无 why 依据的 explicit 自动降为 A 级。
-                                let tierCode =
-                                    if effectiveRawTier == Some("explicit") && why.is_some() {
-                                        "S"
-                                    } else {
-                                        "A"
-                                    };
-                                let kind = match rawKind {
-                                    Some("rule" | "preference" | "fact" | "procedure") => {
-                                        rawKind.unwrap_or("fact")
-                                    }
-                                    _ => "fact",
-                                };
-                                let row = store::addWithMeta(
-                                    &tx,
-                                    key,
-                                    false,
-                                    HighTierMeta {
-                                        tier: tierCode,
-                                        kind,
-                                        why,
-                                    },
-                                    write,
-                                    None,
-                                )?;
-                                if let Some((vecModel, qVec)) = probeVec
-                                    && !qVec.is_empty()
-                                    && qVec.iter().all(|v| v.is_finite())
-                                {
-                                    let bytes: Vec<u8> =
-                                        qVec.iter().flat_map(|v| v.to_ne_bytes()).collect();
-                                    let _ = tx.execute(
-                                        "update memories set embedding = ?, embeddingModel = ? where id = ?",
-                                        rusqlite::params![bytes, vecModel, row.id],
-                                    );
-                                }
-                            }
-                        }
-                        (Some("update"), Some(content), Some(id)) => {
-                            if restricted
-                                && (readonlyIds.contains(id)
-                                    || isProtectedHighTier(&tx, id)?)
-                            {
-                                continue;
-                            }
-                            if sidecar
-                                && !matchesCandidateUpdatedAt(&tx, &ephTx, &candidateUpdatedAt, id)?
-                            {
-                                continue;
-                            }
-                            let tierOverride =
-                                if effectiveRawTier == Some("explicit") && why.is_some() {
-                                    Some("S")
-                                } else {
-                                    None
-                                };
-                            let write = MemoryWrite {
-                                writer: &writer,
-                                ..context.bind(content)
-                            };
-                            if store::updateWithMeta(&tx, id, &scopes, tierOverride, why, write)
-                                .is_err()
-                            {
-                                if let Some(eph) = ephemeral::getById(&ephTx, id, retentionDays)?
-                                    && scopes.contains(&eph.scope)
-                                {
-                                    if tierOverride == Some("S")
-                                        || effectiveRawTier == Some("durable")
-                                    {
-                                        if restricted
-                                            && hasProtectedContent(&tx, &eph.scope, content)?
-                                        {
-                                            continue;
-                                        }
-                                        store::addWithMeta(
-                                            &tx,
-                                            &eph.scope,
-                                            false,
-                                            HighTierMeta {
-                                                tier: tierOverride.unwrap_or("A"),
-                                                kind: "fact",
-                                                why: why.or(eph.why.as_deref()),
-                                            },
-                                            write,
-                                            None,
-                                        )?;
-                                        ephemeral::deleteByIds(&ephTx, &[id.to_owned()])?;
-                                    } else {
-                                        ephemeral::updateContent(&ephTx, id, content)?;
-                                    }
-                                } else {
-                                    continue;
-                                }
-                            }
-                        }
-                        (Some("invalidate"), _, Some(id)) => {
-                            if restricted
-                                && (readonlyIds.contains(id)
-                                    || isProtectedHighTier(&tx, id)?)
-                            {
-                                continue;
-                            }
-                            if sidecar
-                                && !matchesCandidateUpdatedAt(&tx, &ephTx, &candidateUpdatedAt, id)?
-                            {
-                                continue;
-                            }
-                            let Some(reason) = text(op, "reason", 200) else {
-                                continue;
-                            };
-                            if store::invalidate(&tx, id, &scopes, reason).is_err() {
-                                if let Some(eph) = ephemeral::getById(&ephTx, id, retentionDays)?
-                                    && scopes.contains(&eph.scope)
-                                {
-                                    ephemeral::deleteByIds(&ephTx, &[id.to_owned()])?;
-                                } else {
-                                    continue;
-                                }
-                            }
-                        }
-                        _ => continue,
-                    }
-                    changed += 1;
                 }
                 tx.commit()?;
                 ephTx.commit()?;
