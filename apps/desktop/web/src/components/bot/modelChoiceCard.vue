@@ -167,7 +167,7 @@ onBeforeUnmount(() => stopPopperTrack?.());
 const decided = ref<string>();
 // 选定时不是“默认”的参数，显示在状态里。
 const decidedParams = ref("");
-const waiting = computed(() => tool.status === "running" && decided.value === undefined);
+const waiting = computed(() => tool.status === "running" && decided.value === undefined && !tool.question?.answered);
 watch(waiting, value => { if (!value) onSelectVisibleChange(false); });
 const details = computed(() => {
   const args = tool.question?.toolArgs ?? tool.args;
@@ -178,8 +178,8 @@ const details = computed(() => {
 const stateText = computed(() => {
   if (tool.status === "interrupted") return "已停止";
   if (decided.value === "") return "已取消";
-  // 重新打开对话时不知道当时选了哪个，只显示结果。
-  if (decided.value === undefined) return tool.status === "success" ? "已生成" : "未生成";
+  // 重新打开对话时不知道当时选了哪个，只显示结果或进行中状态。
+  if (decided.value === undefined) return tool.status === "running" ? "正在生成…" : tool.status === "success" ? "已生成" : "未生成";
   const params = decidedParams.value ? ` · ${decidedParams.value}` : "";
   const picked = `已选「${decided.value}」${params}`;
   return { running: `${picked}，正在生成…`, error: `${picked}，生成失败`, success: picked }[tool.status];
@@ -197,7 +197,10 @@ async function answer(cancel: boolean) {
     decided.value = cancel ? "" : selected.value;
     decidedParams.value = cancel ? "" : Object.values(paramValues.value).filter(value => value && value !== "默认").join(" · ");
     // 选好后生成还要一阵，此时不再算等主人答卡，主人可以追加消息。
-    if (tool.question?.callId === callId) tool.question.answered = true;
+    if (tool.question?.callId === callId) {
+      tool.question.answered = true;
+      if (cancel) tool.question.skipped = true;
+    }
   } catch (error) {
     toast.error(errorMessage(error, "提交选择失败，请重试"));
   } finally {

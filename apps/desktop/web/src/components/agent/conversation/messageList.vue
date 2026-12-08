@@ -289,6 +289,7 @@ import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import { isActiveImageGenTool } from "@/components/ui/imageGenMeta";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
@@ -558,7 +559,7 @@ function isCenteredNoticePart(part: AgentMessagePart, todoAnchorPartId?: string)
   const { tool } = part;
   if (tool.name === botTools.plan && part.id === todoAnchorPartId) return false;
   const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
-  if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion) return false;
+  if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion || isActiveImageGenTool(tool)) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
   if (isGroupMemberReplyTool(tool)) return false;
   return true;
@@ -593,7 +594,7 @@ function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
 function isHarnessTimelinePart(part: ToolPart): boolean {
   if (scope.kind === "bot" || scope.surface !== "harness") return false;
   if (part.tool.question && !part.tool.question.answered) return false;
-  if (isBrowserTool(part.tool)) return false;
+  if (isBrowserTool(part.tool) || isActiveImageGenTool(part.tool)) return false;
   return true;
 }
 

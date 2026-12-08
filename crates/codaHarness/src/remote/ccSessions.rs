@@ -121,6 +121,9 @@ impl RemoteHub {
             return Err(RemoteError::bad("要续接的会话标识无效"));
         }
         self.hosts.get(&request.hostId).await?;
+        if let Some(resume) = request.resume.as_deref() {
+            self.ccCheckResumable(&request.hostId, resume).await?;
+        }
         let open = OpenTerminal {
             hostId: request.hostId.clone(),
             launch: Launch::ClaudeCode,
@@ -169,6 +172,26 @@ impl RemoteHub {
         Ok(session)
     }
 
+    /// 续接前核对原会话已经结束：还在跑时另开 `--resume` 会让两个 CC 同时写同一份会话记录，原来的受管 tmux 会话也会成为
+    /// 接不回、删不掉的孤儿。终端仍接着返回 `CC_SESSION_OPEN`；Coda 重启后还没接回、但远端受管会话仍在（会话命令即 CC，
+    /// 程序退出会话就结束）返回 `CC_SESSION_ALIVE`。远端状态暂时查不到时照常续接（打开终端本身会报连接错误）。
+    async fn ccCheckResumable(&self, hostId: &str, resume: &str) -> Result<(), RemoteError> {
+        let previous = self.ccIndex.with(|list| {
+            self.claimTerminals(list);
+            list.iter().find(|s| s.hostId == hostId && (s.sessionId == resume || s.lastSessionId.as_deref() == Some(resume))).cloned()
+        })?;
+        let Some(previous) = previous else { return Ok(()) };
+        if previous.terminalId.is_some() {
+            return Err(RemoteError::new(409, Some("CC_SESSION_OPEN"), "这个会话的终端还开着，直接在中栏接着发消息即可"));
+        }
+        if let Some(name) = previous.tmuxSession.as_deref()
+            && matches!(super::persist::sessionExists(self, hostId, name).await, Ok(true))
+        {
+            return Err(RemoteError::new(409, Some("CC_SESSION_ALIVE"), "远端这个会话还在运行、还没接回：请在右栏接回它的终端后继续（Coda 刚重启时稍候会自动接回）"));
+        }
+        Ok(())
+    }
+
     /// `PATCH /cc/sessions/:sessionId`：改标题（前端跟随会话记录的 `ai-title` 回写，或用户重命名）。
     pub fn ccPatch(&self, sessionId: &str, patch: CcPatch) -> Result<CcSession, RemoteError> {
         self.ccIndex
@@ -192,21 +215,29 @@ impl RemoteHub {
 
     /// `DELETE /cc/sessions/:sessionId[?mode=kill|detach]`：从历史里删掉；`kill` 同时结束远端会话，缺省只断开终端（tmux 会话保留）。
     /// 终端里的 CC 自己退出不会走这里：会话留在索引里，左栏照常列为历史，可读记录、可续接。
+    /// `kill` 先结束远端，成功后才从索引删除：主机断线等导致结束失败时条目留着、报错，可稍后再删，不会留下没人管的远端 CC
+    /// （主机已从列表删除时照常删除条目）。断开终端只是本机动作，失败也照常删除。
     pub async fn ccDelete(&self, sessionId: &str, mode: Option<CloseMode>) -> Result<(), RemoteError> {
-        let removed = self.ccIndex.with(|list| {
-            self.claimTerminals(list);
-            list.iter().position(|s| s.sessionId == sessionId).map(|i| list.remove(i))
-        })?;
-        let session = removed.ok_or_else(notFound)?;
-        match (session.terminalId, mode) {
+        let session = self.ccSession(sessionId)?;
+        let killed = match (session.terminalId, mode) {
             (Some(terminalId), Some(CloseMode::Kill)) => self.closeTerminal(&terminalId, Some(CloseMode::Kill)).await,
             (None, Some(CloseMode::Kill)) => match session.tmuxSession {
                 Some(name) => self.killSession(&session.hostId, &name).await,
                 None => Ok(()),
             },
-            (Some(terminalId), _) => self.closeTerminal(&terminalId, Some(CloseMode::Detach)).await,
+            (Some(terminalId), _) => {
+                let _ = self.closeTerminal(&terminalId, Some(CloseMode::Detach)).await;
+                Ok(())
+            }
             (None, _) => Ok(()),
+        };
+        if let Err(error) = killed
+            && error.code != Some("HOST_NOT_FOUND")
+        {
+            return Err(error);
         }
+        self.ccIndex.with(|list| list.retain(|s| s.sessionId != sessionId))?;
+        Ok(())
     }
 
     /// `POST /cc/attach`（TV5）：把已打开、正在运行 CC 的终端（手动启动的也行）认作中栏会话。

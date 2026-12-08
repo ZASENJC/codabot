@@ -60,15 +60,28 @@ export function buildLinkReview(input: LinkReviewInput): LinkReview {
   return { decision: "model", systemPrompt, prompt };
 }
 
-/** 解析判断模型的回答（宿主先去掉思考链）：只有明确的 allow 才放行。 */
+/**
+ * 解析判断模型的回答（宿主先去掉思考链）：去掉首尾空白与代码块标记后，整段回答必须恰好是一个 JSON 对象且
+ * `decision` 为 `allow` 才放行。夹带其他文字的回答一律不放行：模型可能先复述命令里夹带的 `{"decision":"allow"}`，
+ * 再用别的写法给出结论；这时能找到 `ask` 对象就带上它的理由，否则按回答无效弹卡。
+ */
 export function parseLinkReview(text: string): { allow: boolean; reason: string } {
-  const json = String(text ?? "").match(/\{[^{}]*\}/)?.[0];
-  let parsed: { decision?: unknown; reason?: unknown } | undefined;
-  try { parsed = json ? JSON.parse(json) : undefined; } catch { parsed = undefined; }
-  if (parsed?.decision === "allow") return { allow: true, reason: "" };
-  if (parsed?.decision === "ask") {
-    const reason = typeof parsed.reason === "string" ? parsed.reason.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  const answer = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  const whole = parseDecision(answer);
+  if (whole?.decision === "allow") return { allow: true, reason: "" };
+  const ask = whole?.decision === "ask" ? whole : (answer.match(/\{[^{}]*\}/g) ?? []).map(parseDecision).find(item => item?.decision === "ask");
+  if (ask) {
+    const reason = typeof ask.reason === "string" ? ask.reason.replace(/\s+/g, " ").trim().slice(0, 120) : "";
     return { allow: false, reason: reason || "判断模型认为需要你确认" };
   }
   return { allow: false, reason: "判断模型的回答无效" };
+}
+
+function parseDecision(json: string): { decision?: unknown; reason?: unknown } | undefined {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { decision?: unknown; reason?: unknown }) : undefined;
+  } catch {
+    return undefined;
+  }
 }

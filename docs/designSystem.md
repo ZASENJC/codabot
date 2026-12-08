@@ -28,6 +28,7 @@
   - 入场光彗原先贴着轮廓外侧绕行，长条光在转角处随切线转向，过于显眼。先后试过两种方案，实机仍觉得生硬：一是卡片下沿内侧绕行的圆形柔光，二是卡片背后的同形灯板沿小椭圆晃一圈。
   - 最终取消入场动画，切入时光云整层渐显（`--uiGlowFade` 900ms），`--uiGlowComet` / `--uiGlowCometEase` 随之删除。
   - `--uiGlowCometMid` / `--uiGlowCometSoft` 不再有使用方，已删除。
+- **三产品共用会话图片生成色散点阵占位动效（2026-12-09）**：新增 `apps/desktop/web/src/components/ui/imageGenCard.vue`（与工具解析辅助 `imageGenMeta.ts`），服务 Coda Bot（含 Coda Cloud `liteCoda.vue` 与移动端）、Coda Harness（`codacli`、`agy` ACP 与远程 CC，经 `HarnessHost.components.imageGenCard` 注入）及 Coda for Science（`generateImage` 与 `runScienceFigure` 绘图态，经 `ScienceHost.components.imageGenCard` 注入）。采用 WebGL2 渲染 5.0 秒无缝循环的三段斜向折射光带与六边形 RGB 三色色散圆点阵（预乘透明羽化边缘，自动按目标画幅保持正圆点阵与等距圆角；深色模式为 `#1A1B20` 深石墨底 + 珠光银灰波带 + RGB 色散点阵，浅色模式切换为 `#E7ECF2` 冷银瓷雾底 + 亮白珠光波带 + 棱镜减色微色散点阵），顶部附三点波浪↔旋转三角加载图标与左向右渐变擦除状态文案；完整遵循 `prefers-reduced-motion`（定格单帧静图、零 rAF）、离屏 / 后台 / `macLiveResizing` 自动停帧，WebGL2 不可用时降级为 CSS 点阵波纹材质。
 
 ### v2.0（2026-12-02，定稿）
 

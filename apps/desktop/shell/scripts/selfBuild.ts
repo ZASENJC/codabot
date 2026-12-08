@@ -34,9 +34,9 @@ const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
 const requested = parseTargets(positionals[1], product);
-// Android 发布构建从 v0.1.2 起一直失败：AGP 9 依赖准备的变体歧义、QuickJS 缺 Android 绑定已修，但 coda-runtime 里仍有
-// 桌面专用模块被共用代码直接引用，Android 目标编译不过。现与 macOS 在本机同时构建、不再排在其后；仍默认跳过，
-// Android 能编译、本机 Android 构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 纳入。
+// Android 发布构建从 v0.1.2 起一直失败。AGP 9 依赖准备的变体歧义、QuickJS 缺 Android 绑定与桌面专用模块的条件编译已修，
+// Android 目标能编译并打出 debug APK（卡牌舞台 MVP 真机验收中），但发布构建还没在发布机上跑通。现与 macOS 在本机同时构建、
+// 不再排在其后；仍默认跳过，发布构建跑通后设置 CODA_SELF_BUILD_ANDROID=1 纳入。
 const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
 const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
 if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");

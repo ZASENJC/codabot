@@ -2090,6 +2090,8 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                             });
                             if let Some(ref replyId) = explicitReplyId {
                                 mediaReq["msg_id"] = json!(replyId);
+                                let seq = bg.nextReplyMsgSeq(&chatKey, replyId).await;
+                                mediaReq["msg_seq"] = json!(seq);
                             }
                             let mediaBody = serde_json::to_vec(&mediaReq)
                                 .map_err(|_| fail(500, "INTERNAL", "构造富媒体消息失败"))?;
@@ -2139,6 +2141,10 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         };
                         if let Some(ref replyId) = explicitReplyId {
                             reqObj["msg_id"] = json!(replyId);
+                            if chatType == "group" || chatType == "c2c" {
+                                let seq = bg.nextReplyMsgSeq(&chatKey, replyId).await;
+                                reqObj["msg_seq"] = json!(seq);
+                            }
                         }
                         let bodyBytes = serde_json::to_vec(&reqObj)
                             .map_err(|_| fail(500, "INTERNAL", "无法构造 QQ 消息请求"))?;
@@ -2163,6 +2169,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         lastResp = sendJson;
                         recordOutboundSignature(&chatKey, &cleanText);
                     }
+                    bg.markToolSentToChat(chatType, &targetId);
 
                     json!({
                         "ok": true,
