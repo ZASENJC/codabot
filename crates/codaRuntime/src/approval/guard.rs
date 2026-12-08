@@ -90,8 +90,8 @@ const maxHighPrecisionPrints: usize = 10_000;
 const maxHighPrecisionLengths: usize = 64;
 /// 子串预筛用的多项式滚动哈希底数（奇数，按 2^64 取模）；预筛命中后仍以 `hashOf` 精确比对。
 const rollBase: u64 = 0x0000_0100_0000_01b3;
-/// 子串预筛位图的 64 位字数（共 2^16 位，按滚动哈希高 16 位置位）。
-const rollFilterWords: usize = 1 << 10;
+/// 子串预筛位图的 64 位字数（共 2^20 位、128 KiB，按滚动哈希高 20 位置位；登记满 1 万条时置位率约 1%）。
+const rollFilterWords: usize = 1 << 14;
 /// 来源标签最多这么多个，超出后不再登记新来源。
 const maxLabels: usize = 256;
 /// 单次记录或比对最多处理的字节数，防止超大输出拖慢审批层。
@@ -532,7 +532,7 @@ fn rollPower(length: usize) -> u64 {
 }
 
 fn rollFilterBit(roll: u64) -> usize {
-    (roll >> 48) as usize
+    (roll >> 44) as usize
 }
 
 fn clipped(text: &str) -> &str {
