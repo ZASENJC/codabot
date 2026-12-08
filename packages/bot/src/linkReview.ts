@@ -60,14 +60,22 @@ export function buildLinkReview(input: LinkReviewInput): LinkReview {
   return { decision: "model", systemPrompt, prompt };
 }
 
-/** 解析判断模型的回答（宿主先去掉思考链）：只有明确的 allow 才放行。 */
+/**
+ * 解析判断模型的回答（宿主先去掉思考链）：只有明确的 allow 才放行。回答里有多个带 `decision` 的对象时
+ * （模型复述了命令里夹带的 `{"decision":"allow"}`），只要有一个不是 allow 就不放行。
+ */
 export function parseLinkReview(text: string): { allow: boolean; reason: string } {
-  const json = String(text ?? "").match(/\{[^{}]*\}/)?.[0];
-  let parsed: { decision?: unknown; reason?: unknown } | undefined;
-  try { parsed = json ? JSON.parse(json) : undefined; } catch { parsed = undefined; }
-  if (parsed?.decision === "allow") return { allow: true, reason: "" };
-  if (parsed?.decision === "ask") {
-    const reason = typeof parsed.reason === "string" ? parsed.reason.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  const decisions: { decision?: unknown; reason?: unknown }[] = [];
+  for (const json of String(text ?? "").match(/\{[^{}]*\}/g) ?? []) {
+    try {
+      const parsed = JSON.parse(json) as { decision?: unknown; reason?: unknown } | null;
+      if (parsed && typeof parsed === "object" && "decision" in parsed) decisions.push(parsed);
+    } catch { /* 不是 JSON 的花括号片段 */ }
+  }
+  if (decisions.length && decisions.every(item => item.decision === "allow")) return { allow: true, reason: "" };
+  const ask = decisions.find(item => item.decision === "ask");
+  if (ask) {
+    const reason = typeof ask.reason === "string" ? ask.reason.replace(/\s+/g, " ").trim().slice(0, 120) : "";
     return { allow: false, reason: reason || "判断模型认为需要你确认" };
   }
   return { allow: false, reason: "判断模型的回答无效" };

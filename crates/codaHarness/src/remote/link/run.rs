@@ -77,7 +77,19 @@ fn describe(command: &str) -> (String, Vec<&'static str>) {
                 warn("含 Unicode 双向控制字符，显示顺序可能与实际执行不同", &mut warnings);
                 shown.push_str(&format!("⟦U+{:04X}⟧", c as u32));
             }
-            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => {
+            // 零宽、不可见运算符、标签字符（人看不见、模型读得懂，可借此给判断模型夹带指令）、填充字符与变体选择符
+            '\u{200B}'..='\u{200D}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FEFF}'
+            | '\u{00AD}'
+            | '\u{180E}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}' => {
                 warn("含零宽或不可见字符", &mut warnings);
                 shown.push_str(&format!("⟦U+{:04X}⟧", c as u32));
             }
@@ -184,13 +196,9 @@ async fn judge(ctx: &Ctx, systemPrompt: String, prompt: String) -> Result<Result
     })
 }
 
-/// 判定是否放行，返回放行来源。待审项存在时先让主人处理，处理完再判；需要主人时出卡。
+/// 判定是否放行，返回放行来源。待审项存在时先让主人处理，处理完再判（「本次联调都允许」与各模式都不免，§7.1、§16.2）；需要主人时出卡。
 async fn approve(ctx: &Ctx, command: &str, cwdRel: &str, local: &std::path::Path, timeout: Option<u64>) -> Result<&'static str, LinkFail> {
     let key = (command.to_owned(), cwdRel.to_owned());
-    if ctx.link.allowed.lock().contains(&key) {
-        ctx.reply.note("这条命令已获「本次联调都允许」，直接执行").await;
-        return Ok(grantSession);
-    }
     let rt = ctx.hub.sync.runtime(&ctx.binding.bindingId).ok_or_else(|| LinkFail::unavailable("同步绑定不可用"))?;
     let (shown, warnings) = describe(command);
     let hidden = warnings.iter().any(|w| *w != multiLineWarning);
@@ -228,6 +236,10 @@ async fn approve(ctx: &Ctx, command: &str, cwdRel: &str, local: &std::path::Path
                 }
             }
             continue;
+        }
+        if ctx.link.allowed.lock().contains(&key) {
+            ctx.reply.note("这条命令已获「本次联调都允许」，直接执行").await;
+            return Ok(grantSession);
         }
         let mut why = None;
         if let Some(grant) = decide(ctx, command, &key, local, hidden, &mut why).await? {
@@ -347,14 +359,24 @@ pub(super) async fn run(ctx: &Ctx, args: &Value) -> Result<i32, LinkFail> {
         LinkRunView { reqId: ctx.reqId.to_string(), command: command.clone(), cwd: cwdRel.clone(), terminal: ctx.source.clone(), state: LinkRunState::Approval, startedAt: nowMs() },
     );
     let _entry = RunEntry(ctx);
-    updateRun(ctx, Some(LinkRunState::Approval));
-    let grant = approve(ctx, &command, &cwdRel, &local, timeout).await?;
-    *ctx.grant.lock() = Some(grant);
-    updateRun(ctx, Some(LinkRunState::Queued));
-    ctx.reply.note("已放行，正在同步屏障（拉齐远端刚写的代码）").await;
-    tokio::select! {
-        r = barrier(ctx, arrived) => r?,
-        () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+    loop {
+        updateRun(ctx, Some(LinkRunState::Approval));
+        let grant = approve(ctx, &command, &cwdRel, &local, timeout).await?;
+        *ctx.grant.lock() = Some(grant);
+        updateRun(ctx, Some(LinkRunState::Queued));
+        ctx.reply.note("已放行，正在同步屏障（拉齐远端刚写的代码）").await;
+        tokio::select! {
+            r = barrier(ctx, arrived) => r?,
+            () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+        }
+        // 屏障拉回的远端改动可能落成待审项（改过的 `package.json` 脚本、Agent 指令文件等）：放行时还没有，执行前再查一次，
+        // 有就回到审批，主人处理完再判（§7.1）。智能允许与「本次联调都允许」的记录照旧，但都要等待审项清空
+        let pending = ctx.hub.sync.runtime(&ctx.binding.bindingId).is_some_and(|rt| !rt.reviews.lock().is_empty());
+        if !pending {
+            break;
+        }
+        *ctx.grant.lock() = None;
+        ctx.reply.note("同步屏障拉回了待审项，重新审批").await;
     }
     let _permit = match ctx.hostLink.runs.clone().try_acquire_owned() {
         Ok(permit) => permit,

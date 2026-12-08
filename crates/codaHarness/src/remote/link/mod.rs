@@ -451,14 +451,21 @@ impl RemoteHub {
         self.hosts.read(linkConfigFile).await
     }
 
-    /// `POST /link/config`。清空判断模型后，正在用智能允许的联调每条命令都会弹卡并说明原因。
+    /// `POST /link/config`。清空判断模型后，正在用智能允许的联调每条命令都会弹卡并说明原因；
+    /// 判断模型换了或清空时，各联调「模型已放行」的记录一并清空，之后的命令按新设置重新判定。
     pub async fn linkSetConfig(&self, config: LinkConfig) -> Result<LinkConfig, RemoteError> {
         let reviewModelId = config.reviewModelId.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
         if reviewModelId.as_ref().is_some_and(|id| id.len() > 512 || id.chars().any(char::is_control)) {
             return Err(RemoteError::bad("判断模型标识无效"));
         }
+        let previous = self.linkConfig().await.ok().and_then(|c| c.reviewModelId);
         let config = LinkConfig { reviewModelId };
         self.hosts.write(linkConfigFile, &config).await?;
+        if previous != config.reviewModelId {
+            for link in self.link.links.lock().values() {
+                link.judged.lock().clear();
+            }
+        }
         Ok(config)
     }
 
@@ -506,7 +513,15 @@ impl RemoteHub {
             let wait = Duration::from_millis(until.saturating_sub(nowMs()));
             *link.expiry.lock() = Some(tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
-                hub.linkCommandMode(&bindingId).await;
+                // 定时器按单调时钟睡，到期按墙钟判：墙钟被往回调或减速时会早醒，没到期就睡到剩余时间再判
+                loop {
+                    hub.linkCommandMode(&bindingId).await;
+                    let left = hub.link.find(&bindingId).and_then(|l| *l.fullUntil.lock()).map(|t| t.saturating_sub(nowMs()));
+                    match left {
+                        Some(ms) if ms > 0 => tokio::time::sleep(Duration::from_millis(ms)).await,
+                        _ => break,
+                    }
+                }
             }));
         }
     }
