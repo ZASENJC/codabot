@@ -274,8 +274,19 @@
         <!-- 附件预览行 -->
         <div v-if="draftAttachments.length" class="acpDraftAttachments">
           <span v-for="(item, idx) in draftAttachments" :key="idx" class="acpDraftChip">
-            <icon-paperclip :size="12" aria-hidden="true" />
-            <span>{{ item.label }}</span>
+            <button
+              v-if="imageEditor && item.payload.type === 'image'"
+              type="button"
+              class="acpChipOpenBtn"
+              title="点击编辑图片附件"
+              @click="openDraftImageEditor(idx)">
+              <icon-photo :size="12" aria-hidden="true" />
+              <span>{{ item.label }}</span>
+            </button>
+            <template v-else>
+              <icon-paperclip :size="12" aria-hidden="true" />
+              <span>{{ item.label }}</span>
+            </template>
             <button type="button" class="acpChipRemove" aria-label="移除附件" @click="draftAttachments.splice(idx, 1)">×</button>
           </span>
         </div>
@@ -619,6 +630,17 @@
         <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">保存</actionButton>
       </template>
     </modalDialog>
+
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && editingDraftImage"
+      v-model:open="editingDraftImage.open"
+      :src="editingDraftImage.src"
+      :title="editingDraftImage.label"
+      :directory="directory"
+      saveLabel="更新附件"
+      :onSave="saveEditedDraftImage"
+      @close="editingDraftImage = null" />
   </div>
 </template>
 
@@ -682,7 +704,7 @@ const {
   useWorkspaceFiles,
   toast,
   confirmDialog,
-  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
+  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, imageEditor },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
@@ -709,6 +731,37 @@ let attachmentDragDepth = 0;
 
 type DraftAttachment = { label: string; payload: AcpPromptAttachment };
 const draftAttachments = ref<DraftAttachment[]>([]);
+const editingDraftImage = ref<{ open: boolean; index: number; src: string; label: string } | null>(null);
+
+function openDraftImageEditor(index: number) {
+  const item = draftAttachments.value[index];
+  if (!item || item.payload.type !== "image") return;
+  editingDraftImage.value = {
+    open: true,
+    index,
+    src: `data:${item.payload.mimeType};base64,${item.payload.data}`,
+    label: item.label,
+  };
+}
+
+async function saveEditedDraftImage(payload: { blob: Blob; mimeType: string }) {
+  const current = editingDraftImage.value;
+  if (!current) return;
+  const item = draftAttachments.value[current.index];
+  if (!item || item.payload.type !== "image") return;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error ?? new Error("图片编码失败"));
+    reader.readAsDataURL(payload.blob);
+  });
+  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1]! : dataUrl;
+  item.payload = {
+    ...item.payload,
+    data: base64,
+    mimeType: payload.mimeType || payload.blob.type || "image/png",
+  };
+}
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
@@ -1335,7 +1388,16 @@ function focusInput() {
   expandComposer(true);
 }
 
-defineExpose({ focusInput });
+function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
+  if (!isReady.value || props.store.loadingSession.value) return false;
+  inputText.value = options?.append && inputText.value.trim()
+    ? `${inputText.value.trimEnd()}\n\n${prompt}`
+    : prompt;
+  expandComposer(true);
+  return true;
+}
+
+defineExpose({ focusInput, fillPrompt });
 </script>
 
 <style lang="scss" scoped>
@@ -1954,6 +2016,28 @@ defineExpose({ focusInput });
 
         &:hover { background: var(--uiFillSubtle); }
       }
+    }
+  }
+
+  .acpChipOpenBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--uiBrandText);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+      border-radius: var(--uiRadiusSm);
     }
   }
 

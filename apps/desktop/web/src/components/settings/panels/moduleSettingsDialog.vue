@@ -22,7 +22,7 @@
 <script lang="ts">
 import { defineAsyncComponent, type Component } from "vue";
 
-export type ManagedModuleId = "work" | "harness" | "science";
+export type ManagedModuleId = "work" | "harness" | "science" | "news";
 
 type ModuleSettingsEntry = {
   subtitle: string;

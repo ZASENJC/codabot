@@ -8,7 +8,7 @@
     topWidth="max-content"
     :downloadUrl="previewUrl"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
-    @fullscreen="previewVisible = true"
+    @fullscreen="openFullscreenEditor"
     :style="{ width: previewUrl && imageWidth ? `${imageWidth}px` : undefined }">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
@@ -71,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, inject, nextTick, ref } from "vue";
 import { IconPhoto, IconUpload, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { ElButton, ElImageViewer, ElMessage } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@coda/nodes-scaffold/runtime";
@@ -110,6 +110,22 @@ const panorama = ref<InstanceType<typeof imagePanorama>>();
 const uploading = ref(false);
 const previewVisible = ref(false);
 const imageWidth = ref(0);
+const openImageEditor = inject<((request: { src: string; title?: string; sourcePath?: string; nodeId?: string; label?: string }) => void) | undefined>("openImageEditor", undefined);
+
+function openFullscreenEditor() {
+  if (!previewUrl.value) return;
+  if (openImageEditor) {
+    openImageEditor({
+      src: previewUrl.value,
+      title: String(node.data.label || "图片"),
+      sourcePath: outputFile.value?.url,
+      nodeId: node.id,
+      label: String(node.data.label || "图片"),
+    });
+    return;
+  }
+  previewVisible.value = true;
+}
 
 const outputFile = computed(() => outputs.value.image?.dataType === "IMAGE" ? outputs.value.image.value : undefined);
 const previewUrl = files.useFileUrl(

@@ -1,0 +1,191 @@
+/* Coda News 共享动效原语（严格遵守 docs/designSystem.md §9 & §12）：
+   - 弹簧曲线仅作用于 transform，opacity 始终使用 --uiEaseOutExpo / --uiEaseExit；
+   - 菜单与浮层退出只做淡出，卡片禁止阴影/尺寸/滤镜动画；
+   - prefers-reduced-motion 统一归零。 */
+
+.newsPanel-enter-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.newsPanel-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.newsPanel-enter-from,
+.newsPanel-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+
+.newsToolbar-enter-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+  &[data-placement="bottom"] {
+    transform-origin: top center;
+  }
+}
+
+.newsToolbar-leave-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+
+  &[data-placement="bottom"] {
+    transform-origin: top center;
+  }
+}
+
+.newsToolbar-enter-from,
+.newsToolbar-leave-to {
+  opacity: 0;
+  transform: translateY(5px) scale(0.95);
+
+  &[data-placement="bottom"] {
+    transform: translateY(-5px) scale(0.95);
+  }
+}
+
+.newsSlideX-enter-active {
+  transition:
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.newsSlideX-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.newsSlideX-enter-from {
+  opacity: 0;
+  transform: translateX(14px);
+}
+
+.newsSlideX-leave-to {
+  opacity: 0;
+  transform: translateX(-10px);
+}
+
+.newsDrawerLeft-enter-active,
+.newsDrawerRight-enter-active {
+  transition:
+    opacity var(--uiDurationSlow) var(--uiEaseOutExpo),
+    visibility var(--uiDurationSpringGentle) linear;
+
+  .drawerSheet {
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+  }
+}
+
+.newsDrawerLeft-leave-active,
+.newsDrawerRight-leave-active {
+  transition: opacity var(--uiDurationBase) var(--uiEaseExit);
+
+  .drawerSheet {
+    transition: transform var(--uiDurationBase) var(--uiEaseExit);
+  }
+}
+
+.newsDrawerLeft-enter-from,
+.newsDrawerLeft-leave-to {
+  opacity: 0;
+
+  .drawerSheet {
+    transform: translateX(-100%);
+  }
+}
+
+.newsDrawerRight-enter-from,
+.newsDrawerRight-leave-to {
+  opacity: 0;
+
+  .drawerSheet {
+    transform: translateX(100%);
+  }
+}
+
+.newsListItem-move,
+.newsListItem-enter-active {
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.newsListItem-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.newsListItem-enter-from,
+.newsListItem-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+}
+
+.newsCheckPop-enter-active {
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationInstant) var(--uiEaseOutExpo);
+}
+
+.newsCheckPop-leave-active {
+  transition: opacity var(--uiDurationInstant) var(--uiEaseExit);
+}
+
+.newsCheckPop-enter-from,
+.newsCheckPop-leave-to {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .newsPanel-enter-active,
+  .newsPanel-leave-active,
+  .newsToolbar-enter-active,
+  .newsToolbar-leave-active,
+  .newsSlideX-enter-active,
+  .newsSlideX-leave-active,
+  .newsDrawerLeft-enter-active,
+  .newsDrawerLeft-leave-active,
+  .newsDrawerRight-enter-active,
+  .newsDrawerRight-leave-active,
+  .newsDrawerLeft-enter-active .drawerSheet,
+  .newsDrawerLeft-leave-active .drawerSheet,
+  .newsDrawerRight-enter-active .drawerSheet,
+  .newsDrawerRight-leave-active .drawerSheet,
+  .newsListItem-move,
+  .newsListItem-enter-active,
+  .newsListItem-leave-active,
+  .newsCheckPop-enter-active,
+  .newsCheckPop-leave-active {
+    transition: none;
+  }
+
+  .newsPanel-enter-from,
+  .newsPanel-leave-to,
+  .newsToolbar-enter-from,
+  .newsToolbar-leave-to,
+  .newsSlideX-enter-from,
+  .newsSlideX-leave-to,
+  .newsDrawerLeft-enter-from .drawerSheet,
+  .newsDrawerLeft-leave-to .drawerSheet,
+  .newsDrawerRight-enter-from .drawerSheet,
+  .newsDrawerRight-leave-to .drawerSheet,
+  .newsListItem-enter-from,
+  .newsListItem-leave-to,
+  .newsCheckPop-enter-from,
+  .newsCheckPop-leave-to {
+    transform: none;
+  }
+}

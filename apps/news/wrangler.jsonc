@@ -1,0 +1,25 @@
+// Coda News 云端新闻聚合 Worker，专用域名 news.codabot.app。部署：在本目录执行 `bun run deploy`（先应用 D1 迁移再发布）。
+// 部署前先创建 D1 数据库并替换 database_id（维护者实际 database_id 不入公开仓库）。
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "coda-news",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "news.codabot.app", "custom_domain": true }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "coda-news", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  "ratelimits": [
+    { "name": "IP_LIMIT", "namespace_id": "4301", "simple": { "limit": 120, "period": 60 } },
+    { "name": "ADMIN_LIMIT", "namespace_id": "4302", "simple": { "limit": 20, "period": 60 } }
+  ],
+  "vars": {
+    "NEWS_LLM_DAILY_CAP": "40",
+    "NEWS_LLM_BATCH_LIMIT": "10",
+    "NEWS_USER_AGENT": "CodaNews/0.1 (+https://codabot.app)"
+  },
+  // 每 30 分钟增量抓取与预处理，每日 00:15 UTC（北京时间 08:15）与 10:15 UTC（北京时间 18:15）冻结早晚报快照。
+  "triggers": { "crons": ["*/30 * * * *", "15 0 * * *", "15 10 * * *"] }
+}

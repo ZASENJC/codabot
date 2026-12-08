@@ -1,5 +1,5 @@
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{layout::Layout, window};
+use crate::{autoStart, layout::Layout, window};
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountConfig, RelayAgent},
     gateway::{ExecutionDevice, NativeRoutes},
@@ -14,9 +14,9 @@ use coda_runtime::{
     mcpServer::McpHost,
     plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
-        BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
-        NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell, UpdateFault,
-        UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        AutoStartStatus, BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame,
+        NativeLink, NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell,
+        UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
 };
 use std::io;
@@ -66,6 +66,24 @@ pub(crate) fn currentAppName() -> &'static str {
         "science" => "Coda for Science",
         _ => "Coda Bot",
     }
+}
+
+/// 为当前桌面应用实例 + 数据目录派生稳定的首选回环端口（`[44200, 48199]`），
+/// 使 WebView 的 `IndexedDB` 与 `localStorage` 跨重启复用同一 origin；
+/// 隔离冒烟检查模式返回 `0` 以避免与日常实例冲突。
+fn preferredLoopbackPort(dataDir: &Path) -> u16 {
+    if crate::desktop::isSmoke() {
+        return 0;
+    }
+    const portBase: u16 = 44_200;
+    const portSpan: u64 = 4_000;
+    let seed = format!("{}|{}", currentAppIdentifier(), dataDir.display());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in seed.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    portBase + (hash % portSpan) as u16
 }
 
 fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
@@ -384,6 +402,7 @@ struct NativeShell {
     workbenchSource: WorkbenchSource,
     harnessSource: WorkbenchSource,
     scienceSource: WorkbenchSource,
+    autoStartSpec: autoStart::AutoStartSpec,
 }
 #[async_trait::async_trait]
 impl Shell for NativeShell {
@@ -542,6 +561,33 @@ impl Shell for NativeShell {
     }
     fn setRemoteMode(&self, remote: bool) {
         self.app.state::<window::Navigation>().set_remote(remote);
+    }
+    async fn autoStartStatus(&self) -> Result<AutoStartStatus, String> {
+        let spec = self.autoStartSpec.clone();
+        let state = tokio::task::spawn_blocking(move || autoStart::status(&spec))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(AutoStartStatus {
+            supported: state.supported,
+            enabled: state.enabled,
+            startHidden: state.startHidden,
+        })
+    }
+    async fn setAutoStart(
+        &self,
+        enabled: bool,
+        startHidden: bool,
+    ) -> Result<AutoStartStatus, String> {
+        let spec = self.autoStartSpec.clone();
+        let state =
+            tokio::task::spawn_blocking(move || autoStart::apply(&spec, enabled, startHidden))
+                .await
+                .map_err(|e| e.to_string())??;
+        Ok(AutoStartStatus {
+            supported: state.supported,
+            enabled: state.enabled,
+            startHidden: state.startHidden,
+        })
     }
 }
 
@@ -797,6 +843,13 @@ impl Native {
             device: device.clone(),
             staticRoot: assets.join("web"),
         }));
+        let autoStartSpec = autoStart::AutoStartSpec {
+            identifier: app.config().identifier.clone(),
+            appName: appName.to_owned(),
+            installDir: layout.install.clone(),
+            isDev: cfg!(debug_assertions),
+            isSmoke: crate::desktop::isSmoke(),
+        };
         let shell: Arc<dyn Shell> = Arc::new(NativeShell {
             app: app.clone(),
             relay: relayAgent.clone(),
@@ -807,6 +860,7 @@ impl Native {
             workbenchSource,
             harnessSource,
             scienceSource,
+            autoStartSpec,
         });
         // 先于 McpHost 恢复已保存的客户端连接并确定 `device` 初值，避免恢复为远端连接时本机 MCP 被短暂拉起或写运行文件。
         let remoteClient = RemoteClient::open(RemoteClientConfig {
@@ -933,11 +987,15 @@ impl Native {
             link.attachControlRoutes(&control);
         }
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
-        let gatewayPort =
-            gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
+        let preferredPort = preferredLoopbackPort(&roots.data);
+        let gatewayPort = gateway.ensureStartedWithPreferredPort(
+            tauri::async_runtime::handle().inner(),
+            preferredPort,
+            move |g| {
                 g.withNativeRoutes(publicRoutes, move || *selected.read())
                     .withStaticPage(assets.join("web"))
-            })?;
+            },
+        )?;
         remoteClient.setLocalGatewayPort(gatewayPort);
         remoteClient.startHeartbeat(tauri::async_runtime::handle().inner());
         #[cfg(debug_assertions)]

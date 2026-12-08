@@ -1,0 +1,247 @@
+import { readonly, ref } from "vue";
+import { toast } from "@/components/ui/toast";
+import { isStandaloneApp } from "@/lib/appProduct";
+import { mobileConnection } from "@/lib/mobile";
+import { isCloudRelay, isDesktop, isRemoteConnection } from "@/lib/platform";
+import {
+  fetchRemoteDesktopSettings,
+  subscribeHostSettingsEvents,
+  type ActiveSessionSummary,
+  type HostSettingsEvent,
+  type PendingConfirmation,
+  type RemoteDesktopSettingsView,
+} from "./remoteDesktopApi";
+
+export type RemoteDesktopViewerTarget = {
+  hostKey: string;
+  hostName: string;
+  fallbackBrowserUrl?: string;
+};
+
+export const isRemoteDesktopHostClient = !isStandaloneApp && isDesktop && !isRemoteConnection && !isCloudRelay;
+
+const viewerOpenRef = ref(false);
+const viewerTargetRef = ref<RemoteDesktopViewerTarget>({
+  hostKey: "default",
+  hostName: "宿主机桌面",
+});
+
+export const remoteDesktopViewerOpen = readonly(viewerOpenRef);
+export const remoteDesktopViewerTarget = readonly(viewerTargetRef);
+
+function inferDefaultTarget(): RemoteDesktopViewerTarget {
+  if (isRemoteConnection) {
+    const conn = mobileConnection.value;
+    return {
+      hostKey: conn.deviceId || conn.url || "remoteHost",
+      hostName: conn.name || "宿主机桌面",
+    };
+  }
+  if (isCloudRelay) {
+    return {
+      hostKey: `relay:${window.location.origin}`,
+      hostName: "宿主机桌面",
+    };
+  }
+  return {
+    hostKey: "localHost",
+    hostName: "本机桌面",
+  };
+}
+
+export function resolveAuthoritativeHostKey(
+  hostDeviceId: string | null | undefined,
+  fallbackHostKey: string,
+): string {
+  const trimmedId = hostDeviceId?.trim();
+  if (trimmedId) return `host:${trimmedId}`;
+  return fallbackHostKey.trim() || "default";
+}
+
+export function updateRemoteDesktopViewerHostKey(hostKey: string) {
+  const trimmed = hostKey.trim();
+  if (!trimmed || viewerTargetRef.value.hostKey === trimmed) return;
+  viewerTargetRef.value = {
+    ...viewerTargetRef.value,
+    hostKey: trimmed,
+  };
+}
+
+export function openRemoteDesktopViewer(options?: Partial<RemoteDesktopViewerTarget>) {
+  if (isStandaloneApp) return;
+  const defaults = inferDefaultTarget();
+  viewerTargetRef.value = {
+    hostKey: options?.hostKey?.trim() || defaults.hostKey,
+    hostName: options?.hostName?.trim() || defaults.hostName,
+    fallbackBrowserUrl: options?.fallbackBrowserUrl ?? defaults.fallbackBrowserUrl,
+  };
+  viewerOpenRef.value = true;
+}
+
+export function closeRemoteDesktopViewer() {
+  viewerOpenRef.value = false;
+}
+
+// ---------------------------------------------------------------------------
+// 宿主机本机状态订阅（单一 NDJSON 流，由 hostConfirmModal / hostActiveBanner / deviceLink 共享）
+// ---------------------------------------------------------------------------
+
+export type HostRemoteDesktopSnapshot = {
+  enabled: boolean;
+  trustDays: number;
+  pending: PendingConfirmation | null;
+  activeSession: ActiveSessionSummary | null;
+};
+
+const hostStateRef = ref<HostRemoteDesktopSnapshot>({
+  enabled: false,
+  trustDays: 30,
+  pending: null,
+  activeSession: null,
+});
+const hostEventsRevisionRef = ref(0);
+
+export const hostRemoteDesktopState = readonly(hostStateRef);
+export const hostEventsRevision = readonly(hostEventsRevisionRef);
+
+let hostSubscriptionRefs = 0;
+let hostStreamController: AbortController | null = null;
+let hostStateRevision = 0;
+
+function bumpHostRevision() {
+  hostStateRevision += 1;
+  hostEventsRevisionRef.value += 1;
+}
+
+function handleHostSettingsEvent(event: HostSettingsEvent) {
+  if (event.type === "heartbeat") return;
+  if (event.type === "warning") {
+    toast.warning(event.message || "远程桌面配置告警");
+    return;
+  }
+  const current = hostStateRef.value;
+  if (event.type === "snapshot") {
+    hostStateRef.value = {
+      ...current,
+      enabled: Boolean(event.enabled),
+      pending: event.pending ?? null,
+      activeSession: event.activeSession ?? null,
+    };
+    bumpHostRevision();
+    return;
+  }
+  if (event.type === "pending") {
+    hostStateRef.value = {
+      ...current,
+      pending: event.pending,
+    };
+    bumpHostRevision();
+    return;
+  }
+  if (event.type === "pendingCleared") {
+    if (!event.sessionId || current.pending?.sessionId === event.sessionId) {
+      hostStateRef.value = {
+        ...current,
+        pending: null,
+      };
+      bumpHostRevision();
+    }
+    return;
+  }
+  if (event.type === "sessionUpdated") {
+    const nextPending = current.pending?.sessionId === event.activeSession.sessionId ? null : current.pending;
+    hostStateRef.value = {
+      ...current,
+      pending: nextPending,
+      activeSession: event.activeSession,
+    };
+    bumpHostRevision();
+    return;
+  }
+  if (event.type === "sessionClosed") {
+    if (!event.sessionId || current.activeSession?.sessionId === event.sessionId) {
+      hostStateRef.value = {
+        ...current,
+        activeSession: null,
+      };
+      bumpHostRevision();
+    }
+  }
+}
+
+export function applyHostSettingsView(view: RemoteDesktopSettingsView) {
+  hostStateRevision += 1;
+  hostStateRef.value = {
+    enabled: view.enabled,
+    trustDays: view.trustDays || 30,
+    pending: view.pending ?? null,
+    activeSession: view.activeSession ?? null,
+  };
+}
+
+export function clearLocalPending(sessionId?: string) {
+  const current = hostStateRef.value;
+  if (!current.pending) return;
+  if (sessionId && current.pending.sessionId !== sessionId) return;
+  hostStateRef.value = { ...current, pending: null };
+  bumpHostRevision();
+}
+
+export function clearLocalActiveSession(sessionId?: string) {
+  const current = hostStateRef.value;
+  if (!current.activeSession) return;
+  if (sessionId && current.activeSession.sessionId !== sessionId) return;
+  hostStateRef.value = { ...current, activeSession: null };
+  bumpHostRevision();
+}
+
+async function syncInitialHostSettings(signal: AbortSignal) {
+  const capturedRevision = hostStateRevision;
+  try {
+    const view = await fetchRemoteDesktopSettings(signal);
+    if (signal.aborted) return;
+    if (hostStateRevision !== capturedRevision) {
+      // 初始拉取返回前事件流已推进状态，仅补充事件流不含的 trustDays，避免旧快照覆盖新状态。
+      hostStateRef.value = {
+        ...hostStateRef.value,
+        trustDays: view.trustDays || 30,
+      };
+      return;
+    }
+    applyHostSettingsView(view);
+  } catch {
+    // 宿主机后端未启用或未就绪时静默忽略，交由事件流与设置页处理。
+  }
+}
+
+function startHostStream() {
+  if (!isRemoteDesktopHostClient || hostStreamController) return;
+  const controller = new AbortController();
+  hostStreamController = controller;
+  void syncInitialHostSettings(controller.signal);
+  void subscribeHostSettingsEvents(
+    {
+      onEvent: handleHostSettingsEvent,
+    },
+    controller.signal,
+  );
+}
+
+function stopHostStream() {
+  if (!hostStreamController) return;
+  hostStreamController.abort();
+  hostStreamController = null;
+}
+
+export function acquireHostEventSubscription(): () => void {
+  if (!isRemoteDesktopHostClient) return () => {};
+  hostSubscriptionRefs += 1;
+  if (hostSubscriptionRefs === 1) startHostStream();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    hostSubscriptionRefs = Math.max(0, hostSubscriptionRefs - 1);
+    if (hostSubscriptionRefs === 0) stopHostStream();
+  };
+}

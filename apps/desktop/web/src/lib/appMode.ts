@@ -12,16 +12,21 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { harnessBundleInstalled, harnessDisabled, harnessDownloadable } from "@/lib/harnessState";
+import { newsBundleInstalled, newsDisabled, newsDownloadable } from "@/lib/newsState";
 import { scienceBundleInstalled, scienceDisabled, scienceDownloadable } from "@/lib/scienceState";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { settings } from "@/stores/settings";
 
-// 一级入口：bot（Coda，路由 /coda）加上已安装且启用的产品模块（Work → Harness → Science）。
+// 一级入口：bot（Coda，路由 /coda）加上已安装且启用的产品模块（Work → Harness → Science → News）。
 // 当前入口由路由决定；来回切换只记在本页本地存储，不写入服务端设置。
 export type AppMode = PrimaryEntryId;
 const modeKey = "coda.appMode";
 const modeVersionKey = "coda.appMode.version";
 const currentModeVersion = "2";
+
+function isSavedAppMode(value: unknown): value is AppMode {
+  return isPrimaryEntryId(value);
+}
 
 // 旧版曾用 "harness" 指代 Work；迁移时自动改写为 "work" 并打上版本标记，避免升级后误判成 Coda Harness。
 function savedMode(): AppMode | undefined {
@@ -29,14 +34,14 @@ function savedMode(): AppMode | undefined {
     const version = localStorage.getItem(modeVersionKey);
     const value = localStorage.getItem(modeKey);
     if (version === currentModeVersion) {
-      return isPrimaryEntryId(value) ? value : undefined;
+      return isSavedAppMode(value) ? value : undefined;
     }
     if (value === "harness") {
       localStorage.setItem(modeKey, "work");
       localStorage.setItem(modeVersionKey, currentModeVersion);
       return "work";
     }
-    if (isPrimaryEntryId(value)) {
+    if (isSavedAppMode(value)) {
       localStorage.setItem(modeVersionKey, currentModeVersion);
       return value;
     }
@@ -81,16 +86,37 @@ export const scienceInstalled = computed(() =>
 export const scienceEnabled = computed(() => isStandaloneApp ? appProduct === "science" : isModuleEnabled("science"));
 export const scienceAvailable = computed(() => scienceEnabled.value && scienceInstalled.value);
 
+// Coda News 在 N1 阶段仅作为桌面 Coda Bot 内置模块提供，移动端与线上 Web 停用。
+export const newsInstalled = computed(() =>
+  !isMobile && !isWeb && !newsDisabled && hostCapabilities.agent && (!newsDownloadable || newsBundleInstalled.value),
+);
+export const newsEnabled = computed(() => !isStandaloneApp && isModuleEnabled("news"));
+export const newsAvailable = computed(() => newsEnabled.value && newsInstalled.value);
+
 export function isModuleInstalled(id: ProductModuleId): boolean {
-  if (id === "work") return workbenchInstalled.value;
-  if (id === "harness") return harnessInstalled.value;
-  return scienceInstalled.value;
+  switch (id) {
+    case "work":
+      return workbenchInstalled.value;
+    case "harness":
+      return harnessInstalled.value;
+    case "science":
+      return scienceInstalled.value;
+    case "news":
+      return newsInstalled.value;
+  }
 }
 
 export function isModuleAvailable(id: ProductModuleId): boolean {
-  if (id === "work") return workbenchAvailable.value;
-  if (id === "harness") return harnessAvailable.value;
-  return scienceAvailable.value;
+  switch (id) {
+    case "work":
+      return workbenchAvailable.value;
+    case "harness":
+      return harnessAvailable.value;
+    case "science":
+      return scienceAvailable.value;
+    case "news":
+      return newsAvailable.value;
+  }
 }
 
 // 手机端与独立桌面 App 不显示模块切换栏；桌面/Web Coda Bot 按产品模块注册表固定顺序返回当前可用模块。
@@ -118,14 +144,35 @@ export const workRoute = shallowRef<RouteLocationNormalizedLoaded>();
 export const harnessRoute = shallowRef<RouteLocationNormalizedLoaded>();
 // Science 一侧最后停留的页面：切回 Science 时优先回到这里，默认 /science。
 export const scienceRoute = shallowRef<RouteLocationNormalizedLoaded>();
+// News 一侧最后停留的页面与伴随抽屉开关。
+export const newsRoute = shallowRef<RouteLocationNormalizedLoaded>();
+export const newsDrawerOpen = ref(false);
 
 // bot 请求在工作台内置 Agent 中打开的会话；对应工程的 Agent 面板取走后清空。
 export const harnessSession = shallowRef<{ directory: string; file: string }>();
+export type PendingHarnessPulseTarget = {
+  source?: "codacli" | "acp" | "remote";
+  directory?: string;
+  sessionId?: string;
+  hostId?: string;
+  terminalId?: string;
+  approvalId?: string;
+  requestId?: string;
+};
+
 // Science 或其他模块请求在 Coda Harness 中直接打开的目标目录；Harness 页面取走后清空。
 export const pendingHarnessDirectory = ref<string | undefined>();
+// Coda News Agent 脉搏条跳转目标；Harness 页面取走后清空。
+export const pendingHarnessPulseTarget = shallowRef<PendingHarnessPulseTarget | undefined>();
+// Coda News Agent 脉搏条跳转目标（bot 文件名）；Coda 页面取走后清空。
+export const pendingBotFile = ref<string | undefined>();
 // bot 或对外 MCP 请求在 Coda for Science 中直接打开的论文工作区目录；Science 页面取走后清空。
 export const pendingScienceDirectory = ref<string | undefined>();
 // bot openInWorkspace 卡片或外部命令请求在 Coda for Work 中直接进入的协作空间 ID；协作空间页面取走后清空。
 export const pendingWorkspaceId = ref<string | undefined>();
 // Work 首页或工作区发起「AI 引导部署在线 Cloudflare Worker」时的待激活引导意图；由 Coda Bot 或浮窗 Agent 取走后清空。
 export const pendingCfDeployPrompt = ref<{ workspaceName?: string } | undefined>();
+// Coda News 发起「发给 Coda 聊聊」时的预填草稿；由 Coda 页面取走后清空。
+export const pendingBotNewsDraft = shallowRef<{ prompt: string; botFile?: string; requestId?: string } | undefined>();
+// Coda News 发起「发给 Harness 调研」时的预填草稿；由 Harness 页面取走后清空。
+export const pendingHarnessNewsDraft = shallowRef<{ directory?: string; prompt: string; requestId?: string } | undefined>();

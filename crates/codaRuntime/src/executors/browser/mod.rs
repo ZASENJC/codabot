@@ -21,13 +21,19 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Semaphore, watch};
 
 /// 同时存活的浏览器上限。
 // ACT: 每个会话独占一个浏览器进程；满额时回收最久没用的空闲会话，没有闲置超时。
 const maxSessions: usize = 8;
+
+fn nowMillis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct BrowserSettings {
@@ -38,6 +44,15 @@ pub struct BrowserSettings {
 /// 宿主读取插件设置；插件参数里的同名字段在 `codaHost` 已被拒绝。
 pub trait BrowserSettingsProvider: Send + Sync {
     fn settings(&self, pluginId: &str) -> BrowserSettings;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTabSummary {
+    pub tabId: String,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -51,6 +66,11 @@ pub struct BrowserSessionState {
     pub canGoForward: bool,
     pub status: &'static str,
     pub control: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention: Option<&'static str>,
+    /// 实时标签页列表：不进入模型 `toolResult`，仅向 `/api/browser/*` 人工视图接口与流输出。
+    #[serde(skip)]
+    pub tabs: Vec<BrowserTabSummary>,
     /// 最近一次被拦截的原因，供画面订阅方提示。
     #[serde(skip)]
     pub error: Option<String>,
@@ -67,9 +87,19 @@ impl Default for BrowserSessionState {
             canGoForward: false,
             status: "",
             control: "agent",
+            attention: None,
+            tabs: Vec::new(),
             error: None,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserSessionRecord {
+    pub owner: BrowserOwner,
+    pub state: BrowserSessionState,
+    pub startedAt: u64,
+    pub updatedAt: u64,
 }
 
 /// 一帧 JPEG（base64）。
@@ -94,6 +124,8 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
 struct Held {
     slot: Slot,
     used: Instant,
+    startedAt: u64,
+    updatedAt: u64,
 }
 
 /// 画面订阅与人工输入的调用方；受限标记与工具调用的 `BrowserContext` 同义。
@@ -118,7 +150,9 @@ fn classifyInputClaim(input: &Value) -> InputClaim {
         "mouse" if event == Some("down") => InputClaim::Canvas,
         "click" | "wheel" | "text" => InputClaim::Canvas,
         "key" if event != Some("up") => InputClaim::Canvas,
-        "navigate" | "back" | "forward" | "reload" => InputClaim::Toolbar,
+        "navigate" | "back" | "forward" | "reload" | "selectTab" | "newTab" | "closeTab" => {
+            InputClaim::Toolbar
+        }
         _ => InputClaim::None,
     }
 }
@@ -223,14 +257,17 @@ impl NativeBrowserBridge {
 
     /// 取出归属者的槽位并记录使用时间。
     fn used(&self, owner: &BrowserOwner) -> Option<Slot> {
+        let now = nowMillis();
         self.slots().get_mut(owner).map(|held| {
             held.used = Instant::now();
+            held.updatedAt = now;
             held.slot.clone()
         })
     }
 
     /// 只有 `open` 能新建槽位，其他动作不会因此挤掉别人的会话。
     fn slot(&self, owner: &BrowserOwner, opening: bool) -> Result<Slot, HostFailure> {
+        let now = nowMillis();
         let mut slots = self.slots();
         // 清掉已关闭且没有人持有的槽位。
         slots.retain(|_, held| {
@@ -242,6 +279,7 @@ impl NativeBrowserBridge {
         });
         if let Some(held) = slots.get_mut(owner) {
             held.used = Instant::now();
+            held.updatedAt = now;
             return Ok(held.slot.clone());
         }
         if !opening {
@@ -253,10 +291,81 @@ impl NativeBrowserBridge {
         let held = Held {
             slot: Slot::default(),
             used: Instant::now(),
+            startedAt: now,
+            updatedAt: now,
         };
         let slot = held.slot.clone();
         slots.insert(owner.clone(), held);
         Ok(slot)
+    }
+
+    async fn removeSessionIfSame(&self, owner: &BrowserOwner, target: &Arc<Session>) {
+        let slot = self.slots().get(owner).map(|held| held.slot.clone());
+        if let Some(slot) = slot {
+            {
+                let mut held = slot.lock().await;
+                if held.as_ref().is_some_and(|s| Arc::ptr_eq(s, target)) {
+                    held.take();
+                } else {
+                    return;
+                }
+            }
+            let mut slots = self.slots();
+            if slots
+                .get(owner)
+                .is_some_and(|h| h.slot.try_lock().is_ok_and(|g| g.is_none()))
+            {
+                slots.remove(owner);
+            }
+        }
+    }
+
+    /// 按启动时间列出仍在运行的受控浏览器，供常驻远程状态面板展示。
+    pub async fn listSessions(&self) -> Vec<BrowserSessionRecord> {
+        let pairs: Vec<(BrowserOwner, Slot, u64, u64)> = {
+            let mut slots = self.slots();
+            slots.retain(|_, held| {
+                Arc::strong_count(&held.slot) > 1
+                    || held
+                        .slot
+                        .try_lock()
+                        .map_or(true, |s| s.as_ref().is_some_and(|s| !s.isClosed()))
+            });
+            slots
+                .iter()
+                .map(|(owner, held)| {
+                    (
+                        owner.clone(),
+                        held.slot.clone(),
+                        held.startedAt,
+                        held.updatedAt,
+                    )
+                })
+                .collect()
+        };
+        let mut records = Vec::with_capacity(pairs.len());
+        for (owner, slot, startedAt, updatedAt) in pairs {
+            let session = slot.lock().await.clone();
+            let Some(session) = session.filter(|s| !s.isClosed()) else {
+                continue;
+            };
+            let mut state = session.published.borrow().clone();
+            if state.tabs.is_empty() {
+                state.tabs = session.tabSummaries();
+            }
+            records.push(BrowserSessionRecord {
+                owner,
+                state,
+                startedAt,
+                updatedAt,
+            });
+        }
+        records.sort_by(|a, b| {
+            a.startedAt
+                .cmp(&b.startedAt)
+                .then_with(|| a.state.browserSessionId.cmp(&b.state.browserSessionId))
+        });
+        records
     }
 
     /// 只返回属于该归属者且仍在运行的会话。
@@ -393,7 +502,32 @@ impl NativeBrowserBridge {
             }
             InputClaim::None => {}
         }
-        let release = input["type"] == "release";
+        let kind = input["type"].as_str().unwrap_or_default();
+        if matches!(kind, "selectTab" | "newTab" | "closeTab") {
+            let _turn = session.actions.lock().await;
+            if session.isClosed() {
+                return Err(failure(
+                    409,
+                    "BROWSER_CLOSED",
+                    "浏览器会话已关闭，请重新 open",
+                ));
+            }
+            let mut guard = CloseOnCancel(Some(session.clone()));
+            let result = tokio::time::timeout(
+                defaultBrowserTimeout,
+                actions::manualTab(&session, &input),
+            )
+            .await
+            .map_err(|_| failure(504, "TIMEOUT", "浏览器操作超时，已关闭当前浏览器会话"))?;
+            guard.0 = None;
+            result?;
+            if session.isClosed() {
+                self.removeSessionIfSame(owner, &session).await;
+                return Ok(session.published.borrow().clone());
+            }
+            return Ok(session.refresh().await);
+        }
+        let release = kind == "release";
         let before = {
             let mut state = session.lock();
             state.tab(tabId).map(|tab| {
@@ -435,6 +569,22 @@ impl NativeBrowserBridge {
             return Err(error);
         }
         Ok(session.refresh().await)
+    }
+
+    /// 立即关闭指定运行中浏览器进程树并释放槽位。
+    pub async fn closeSession(
+        &self,
+        viewer: &BrowserViewer,
+        browserSessionId: &str,
+    ) -> Result<BrowserSessionState, HostFailure> {
+        admit(viewer.restricted, viewer.mobile, &viewer.owner.ownerSessionId)?;
+        let session = self.existing(&viewer.owner, browserSessionId).await?;
+        let reaped = session.close();
+        self.removeSessionIfSame(&viewer.owner, &session).await;
+        if let Some(reaped) = reaped {
+            let _ = reaped.await;
+        }
+        Ok(session.published.borrow().clone())
     }
 
     /// 主人显式将控制权交还给 Agent；释放按住的输入并清空全部元素引用。

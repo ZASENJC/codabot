@@ -14,6 +14,7 @@ lanTls = ["credentials", "dep:axum", "dep:bytes", "dep:http-body-util", "dep:hyp
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]
 offlineProviders = ["credentials", "model", "dep:axum", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "dep:uuid"]
 oidc = ["credentials", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util"]
+remoteDesktop = ["credentials", "dep:rcgen", "dep:time"]
 storage = ["dep:cap-std", "dep:cap-fs-ext", "dep:parking_lot", "dep:rustix", "dep:uuid", "dep:winx"]
 supervisor = ["gateway", "dep:tokio"]
 
@@ -66,4 +67,4 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winx = { version = "0.36.4", optional = true }
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

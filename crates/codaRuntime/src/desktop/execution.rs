@@ -143,13 +143,19 @@ pub(super) struct Execution {
     tracker: Mutex<EventTracker>,
     pages: Mutex<Option<Pages>>,
     relay: AtomicBool,
-    childFile: AtomicBool,
+    pub(super) childFile: AtomicBool,
     accepted: AtomicBool,
+    pub(super) isBot: AtomicBool,
+    pub(super) startedAtMs: i64,
     /// 会话目标续跑循环正在运行（含轮间）；普通回合为 false，目标快照只在此时投影为运行中。
     goalRunning: AtomicBool,
 }
 impl Execution {
     pub(super) fn new(host: DesktopHost, workspace: PathBuf, file: String) -> Arc<Self> {
+        let startedAtMs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
         Arc::new_cyclic(|w| Self {
             host,
             workspace,
@@ -167,6 +173,8 @@ impl Execution {
             relay: AtomicBool::new(false),
             childFile: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
+            isBot: AtomicBool::new(false),
+            startedAtMs,
             goalRunning: AtomicBool::new(false),
         })
     }
@@ -904,6 +912,7 @@ impl Execution {
                 Ok(())
             })?;
         }
+        self.isBot.store(isBot, Ordering::Release);
         let mut host = OutputHost::new(
             files,
             policy.clone(),

@@ -9,6 +9,11 @@ export type ScienceModelOption = {
   vendor?: string;
   providerLabel?: string;
   category?: string;
+  categoryOrder?: number;
+  group?: string;
+  groups?: readonly string[];
+  groupRatio?: number;
+  originalGroupRatio?: number;
   customProviderId?: string;
   supportsVision?: boolean;
   thinkingLevels?: readonly ThinkingLevel[];
@@ -78,6 +83,7 @@ export type ScienceHostComponents = {
   settings: Component;
   messageMarkdown: Component;
   memoryPanel: Component;
+  modelPopover: Component;
   thinkingSlider: Component;
   actionButton: Component;
   modalDialog: Component;
@@ -90,6 +96,8 @@ export type ScienceHostComponents = {
   thinkingOrb: Component;
   // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
   imageGenCard?: Component;
+  // 沉浸式图片编辑浮层（描述修改、局部重绘、标记、打光、多角度、裁切与切分）。
+  imageEditor?: Component;
   // 设计规范 §11.4：8 辐条加载转圈。
   spinnerIcon: Component;
   scienceMark?: Component;
@@ -99,6 +107,7 @@ export type ScienceHost = {
   settings: Ref<Record<string, unknown>>;
   saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined): Promise<unknown>;
   availableModels: Readonly<Ref<readonly ScienceModelOption[]>>;
+  ensureModelsLoaded?: () => void;
   defaultModelId: Readonly<Ref<string>>;
   defaultThinkingLevel: Readonly<Ref<ThinkingLevel | string | undefined>>;
   darkTheme: Readonly<Ref<boolean>>;

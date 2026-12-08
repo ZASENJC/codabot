@@ -27,9 +27,23 @@
           <div v-if="mobileConnection.primaryDirectory" class="settingRowDesc">
             主工作区目录：<code dir="ltr">{{ mobileConnection.primaryDirectory }}</code>
           </div>
+          <div v-if="!isStandaloneApp && mobileConnection.kind !== 'relay'" class="settingRowDesc">
+            配对连接不支持远程控制，请使用同账号接力。
+          </div>
         </div>
         <div class="settingRowControl">
           <span class="settingTag">{{ mobileConnectionLabel }}</span>
+          <actionButton
+            v-if="!isStandaloneApp && mobileConnection.kind === 'relay'"
+            variant="secondary"
+            size="medium"
+            compactTouch
+            :disabled="saving || mobileConnection.online === false"
+            @click="openCurrentRelayRemoteDesktop"
+          >
+            <icon-screen-share :size="16" aria-hidden="true" />
+            <span>远程查看桌面</span>
+          </actionButton>
           <actionButton
             v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
             variant="secondary"
@@ -194,9 +208,258 @@
             <span class="settingTag">{{ !client.online ? "离线" : client.connectedDeviceId === relay?.deviceId && (client.transport === 'lan' || relay?.connected) ? "接力中" : "在线" }}</span>
           </div>
         </div>
-
-        <div class="settingSubTitle">配对连接</div>
       </template>
+
+      <template v-if="isDesktop">
+        <div class="settingSubTitle">后台常驻</div>
+        <div class="settingRow" aria-labelledby="autoStartTitle">
+          <div class="settingRowText">
+            <div id="autoStartTitle" class="settingRowTitle">开机自动启动</div>
+            <div class="settingRowDesc">
+              {{ startup?.supported === false ? "当前运行环境不支持开机自启。" : "登录系统后自动启动本机应用，便于跨端接力随时在线。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="startup?.autoStart ?? false"
+              :loading="startupSaving"
+              :disabled="!startup || !startup.supported"
+              aria-label="开机自动启动"
+              @change="value => saveStartup({ autoStart: value })"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="startHiddenTitle">
+          <div class="settingRowText">
+            <div id="startHiddenTitle" class="settingRowTitle">无窗启动（仅托盘）</div>
+            <div class="settingRowDesc">启动时不自动弹出主窗口，只保留系统托盘图标；接力照常在线，可随时从托盘打开。</div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="startup?.startHidden ?? false"
+              :loading="startupSaving"
+              :disabled="!startup"
+              aria-label="无窗启动（仅托盘）"
+              @change="value => saveStartup({ startHidden: value })"
+            />
+          </div>
+        </div>
+      </template>
+
+      <template v-if="isDesktop && !isStandaloneApp">
+        <div class="settingSubTitle">远程控制</div>
+
+        <inlineAlert
+          v-if="rdSettings?.hostIdentityError"
+          class="rdAlert"
+          :title="rdSettings.hostIdentityError"
+          type="error"
+          showIcon
+        />
+        <inlineAlert
+          v-if="rdSettings?.platformNote && rdSettings.platformNote !== rdSettings.hostIdentityError"
+          class="rdAlert"
+          :title="rdSettings.platformNote"
+          :type="rdSettings.supported ? 'info' : 'warning'"
+          showIcon
+        />
+        <inlineAlert v-if="rdError" class="rdAlert" :title="rdError" type="error" showIcon />
+
+        <div class="settingRow" aria-labelledby="rdEnabledTitle">
+          <div class="settingRowText">
+            <div id="rdEnabledTitle" class="settingRowTitle">启用远程控制</div>
+            <div class="settingRowDesc">
+              {{ rdSettings?.supported === false ? "当前系统环境暂不支持作为远程控制宿主机。" : "默认关闭。开启后允许同账号接力设备查看本机桌面（当前仅查看模式），每次新设备连接须经本机 6 位短码确认。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="rdSettings?.enabled ?? false"
+              :loading="rdSaving"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              aria-label="启用远程控制"
+              @change="value => saveRdSettings({ enabled: value })"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdPublicStunTitle">
+          <div class="settingRowText">
+            <div id="rdPublicStunTitle" class="settingRowTitle">使用公共 STUN 服务器</div>
+            <div class="settingRowDesc">
+              使用公共 STUN（如 <code class="codeText" dir="ltr">stun.cloudflare.com:3478</code>）会向该服务暴露本机公网 IP；关闭后仅使用局域网候选与自建服务器。
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <toggleSwitch
+              :modelValue="rdSettings?.publicStunEnabled ?? true"
+              :loading="rdSaving"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              aria-label="使用公共 STUN 服务器"
+              @change="value => saveRdSettings({ publicStunEnabled: value })"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdRoutePolicyTitle">
+          <div class="settingRowText">
+            <div id="rdRoutePolicyTitle" class="settingRowTitle">选路策略</div>
+            <div class="settingRowDesc">自动优先尝试局域网与直连，不可达时回退自建中转。</div>
+          </div>
+          <div class="settingRowControl">
+            <segmentedRadio
+              :modelValue="rdSettings?.routePolicy ?? 'auto'"
+              :options="routePolicyOptions"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              aria-label="选路策略"
+              @change="value => saveRdSettings({ routePolicy: value })"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdTrustDaysTitle">
+          <div class="settingRowText">
+            <div id="rdTrustDaysTitle" class="settingRowTitle">设备信任有效期（天）</div>
+            <div class="settingRowDesc">在本机确认窗选择「允许并信任此设备」时的有效天数（1–365 天，默认 30 天）。</div>
+          </div>
+          <div class="settingRowControl">
+            <numberInput
+              v-model="rdTrustDays"
+              :min="1"
+              :max="365"
+              :precision="0"
+              controlsPosition="right"
+              :disabled="!rdSettings || !rdSettings.supported || rdBusy"
+              aria-label="设备信任有效期（天）"
+              @change="value => saveRdTrustDays(value)"
+            />
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdIdentityTitle">
+          <div class="settingRowText">
+            <div id="rdIdentityTitle" class="settingRowTitle">本机身份指纹</div>
+            <div class="settingRowDesc">
+              <template v-if="rdSettings?.hostFingerprint">
+                <tooltipHint :content="rdSettings.hostFingerprint" placement="top">
+                  <code class="codeText" dir="ltr">{{ formatFingerprintShort(rdSettings.hostFingerprint) }}</code>
+                </tooltipHint>
+              </template>
+              <template v-else>
+                尚未生成，启用远程控制或首次建连时自动创建。
+              </template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton
+              v-if="rdSettings?.hostFingerprint"
+              size="medium"
+              compactTouch
+              :disabled="rdBusy"
+              @click="copyConnectionInfo(rdSettings.hostFingerprint)"
+            >
+              复制
+            </actionButton>
+            <actionButton
+              variant="danger"
+              size="medium"
+              compactTouch
+              :loading="rdRotating"
+              :disabled="!rdSettings || rdBusy"
+              @click="rotateRdHostIdentity"
+            >
+              <icon-rotate-clockwise v-if="!rdRotating" :size="16" aria-hidden="true" />
+              <span>重置宿主机证书</span>
+            </actionButton>
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdTrustedDevicesTitle">
+          <div class="settingRowText">
+            <div id="rdTrustedDevicesTitle" class="settingRowTitle">已信任设备</div>
+            <div class="settingRowDesc">
+              {{ rdSettings?.trustedDevices.length ? "按查看端 DTLS 证书指纹绑定；设备名称为请求端自报，仅作辨认。" : "暂无已信任设备。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton class="compactIconButton" variant="secondary" compactTouch :loading="rdLoading" :disabled="rdBusy" @click="loadRemoteDesktopSettings()">
+              <icon-refresh v-if="!rdLoading" :size="14" aria-hidden="true" />
+              <span>刷新</span>
+            </actionButton>
+          </div>
+        </div>
+        <div v-for="trusted in rdSettings?.trustedDevices ?? []" :key="trusted.id" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle rdItemTitle">
+              <span>{{ trusted.selfReportedName || "未命名设备" }}</span>
+              <span class="selfReportedTag">自报</span>
+            </div>
+            <div class="settingRowDesc">
+              <tooltipHint :content="trusted.fingerprint" placement="top">
+                <code class="codeText" dir="ltr">{{ formatFingerprintShort(trusted.fingerprint) }}</code>
+              </tooltipHint>
+              · 有效期至 {{ formatRdTimestamp(trusted.expiresAt) }}
+              <template v-if="trusted.lastUsedAt"> · 最近使用 {{ formatRdTimestamp(trusted.lastUsedAt) }}</template>
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton
+              variant="danger"
+              size="medium"
+              compactTouch
+              :disabled="rdBusy"
+              @click="revokeRdTrustedDevice(trusted)"
+            >
+              <icon-trash :size="16" aria-hidden="true" />
+              <span>撤销</span>
+            </actionButton>
+          </div>
+        </div>
+
+        <div class="settingRow" aria-labelledby="rdAuditTitle">
+          <div class="settingRowText">
+            <div id="rdAuditTitle" class="settingRowTitle">会话审计记录</div>
+            <div class="settingRowDesc">
+              仅记录连接时间、路径、模式与证书指纹，不记录画面与键入内容。{{ rdAuditList.length ? "" : "暂无会话记录。" }}
+            </div>
+          </div>
+          <div class="settingRowControl">
+            <actionButton
+              v-if="rdAuditList.length"
+              variant="danger"
+              size="medium"
+              compactTouch
+              :loading="rdClearingAudit"
+              :disabled="rdBusy"
+              @click="clearRdAudit"
+            >
+              <icon-trash v-if="!rdClearingAudit" :size="16" aria-hidden="true" />
+              <span>清除记录</span>
+            </actionButton>
+          </div>
+        </div>
+        <div v-for="entry in rdAuditList" :key="entry.id" class="settingRow">
+          <div class="settingRowText">
+            <div class="settingRowTitle rdItemTitle">
+              <span>{{ entry.selfReportedDeviceName || "未命名设备" }}</span>
+              <span class="selfReportedTag">自报</span>
+              <span class="settingTag">{{ formatRdOutcome(entry.outcome) }}</span>
+            </div>
+            <div class="settingRowDesc">
+              {{ formatRdTimestamp(entry.startedAt) }} · {{ formatSessionModeLabel(entry.mode) }} · {{ formatMediaPathLabel(entry.mediaPath) }} · 时长 {{ formatRdDuration(entry.durationMs) }}
+            </div>
+            <div class="settingRowDesc">
+              指纹：
+              <tooltipHint :content="entry.viewerFingerprint" placement="top">
+                <code class="codeText" dir="ltr">{{ formatFingerprintShort(entry.viewerFingerprint) }}</code>
+              </tooltipHint>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="hostCapabilities.desktopAccount || isDesktop" class="settingSubTitle">配对连接</div>
 
       <div v-if="mobileConnection.pairedConnection" class="settingRow" aria-label="已保存的配对连接">
         <div class="settingRowText">
@@ -437,7 +700,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
+import { locale, msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -449,8 +712,9 @@ import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 import qrCode from "@/components/qrCode.vue";
-import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
+import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconRotateClockwise, IconScreenShare, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import workspacePicker from "@/components/workspacePicker.vue";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -465,8 +729,30 @@ import {
   type AccountRelayClient,
   type AccountRelayDevice,
 } from "@/lib/mobile";
-import { isRemoteConnection } from "@/lib/platform";
+import { isStandaloneApp } from "@/lib/appProduct";
+import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { hostCapabilities } from "@/lib/host";
+import { patchLocalSettings } from "@/stores/settings";
+import {
+  clearRemoteDesktopAudit,
+  fetchRemoteDesktopSettings,
+  formatFingerprintShort,
+  formatMediaPathLabel,
+  formatSessionModeLabel,
+  getApiErrorMessage,
+  revokeTrustedDevice,
+  rotateHostIdentity,
+  updateRemoteDesktopSettings,
+  type RemoteDesktopSettingsPatch,
+  type RemoteDesktopSettingsView,
+  type RoutePolicy,
+  type TrustedDevice,
+} from "@/components/remoteDesktop/remoteDesktopApi";
+import {
+  applyHostSettingsView,
+  hostEventsRevision,
+  openRemoteDesktopViewer,
+} from "@/components/remoteDesktop/remoteDesktopState";
 
 type LinkStatus = { enabled: boolean; hubEnabled?: boolean; initialized: boolean; pairingAvailable: boolean; lastPairedDeviceId?: string; deviceId?: string; port: number; addresses: string[]; publicUrl: string; fingerprint?: string; shortFingerprint?: string; directories: string[]; appVersion?: string; devices: { id: string; name: string; online: boolean; lastSeen?: number; appVersion?: string }[] };
 type Pairing = { qrCode: string; manualCode: string; url: string; fingerprint?: string; shortFingerprint?: string };
@@ -532,6 +818,50 @@ type RelayStatus = {
   clients?: { id: string; name: string; platform: string; appVersion: string; channel: "lan" | "cloud"; lastSeenAt: number }[];
 };
 const desktopHeaders = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
+
+type StartupStatus = {
+  supported: boolean;
+  autoStart: boolean;
+  startHidden: boolean;
+};
+const startup = ref<StartupStatus>();
+const startupSaving = ref(false);
+
+async function loadStartup() {
+  if (!isDesktop || isRemoteConnection) return;
+  try {
+    const { data } = await axios.get<ApiResponse<StartupStatus>>("/api/desktop/startup", { headers: desktopHeaders });
+    if (data.code !== 200 || !data.data) return;
+    startup.value = data.data;
+    patchLocalSettings({
+      deviceLink: {
+        autoStart: data.data.autoStart,
+        startHidden: data.data.startHidden,
+      },
+    });
+  } catch {}
+}
+
+async function saveStartup(patch: { autoStart?: boolean; startHidden?: boolean }) {
+  if (!isDesktop || isRemoteConnection || startupSaving.value) return;
+  startupSaving.value = true;
+  try {
+    const { data } = await axios.post<ApiResponse<StartupStatus>>("/api/desktop/startup", patch, { headers: desktopHeaders });
+    if (data.code !== 200 || !data.data) throw new Error(data.message || "保存后台常驻设置失败");
+    startup.value = data.data;
+    patchLocalSettings({
+      deviceLink: {
+        autoStart: data.data.autoStart,
+        startHidden: data.data.startHidden,
+      },
+    });
+  } catch (cause) {
+    toast.error(errorMessage(cause));
+  } finally {
+    startupSaving.value = false;
+  }
+}
+
 const relay = ref<RelayStatus>();
 const relaySaving = ref(false);
 const peerDevices = ref<AccountRelayDevice[]>([]);
@@ -812,6 +1142,240 @@ async function revokeDevice(id: string) {
   }
 }
 
+// 远程控制设置（仅 Coda Bot 本机桌面生效；独立 App 不加载）
+const routePolicyOptions: readonly SegmentedRadioOption<RoutePolicy>[] = [
+  { value: "auto", label: "自动" },
+  { value: "directOnly", label: "仅直连" },
+  { value: "relayOnly", label: "仅中转" },
+];
+const rdSettings = ref<RemoteDesktopSettingsView>();
+const rdTrustDays = ref(30);
+const rdLoading = ref(false);
+const rdSaving = ref(false);
+const rdRotating = ref(false);
+const rdRevoking = ref(false);
+const rdClearingAudit = ref(false);
+const rdError = ref("");
+const rdBusy = computed(() => rdLoading.value || rdSaving.value || rdRotating.value || rdRevoking.value || rdClearingAudit.value);
+const rdAuditList = computed(() => [...(rdSettings.value?.audit ?? [])].sort((a, b) => b.startedAt - a.startedAt));
+let rdController: AbortController | undefined;
+
+function openCurrentRelayRemoteDesktop() {
+  if (isStandaloneApp || mobileConnection.value.kind !== "relay") return;
+  openRemoteDesktopViewer({
+    hostKey: mobileConnection.value.deviceId || mobileConnection.value.url || "relayHost",
+    hostName: mobileConnection.value.name || "宿主机桌面",
+  });
+}
+
+async function loadRemoteDesktopSettings(quiet = false) {
+  if (!isDesktop || isRemoteConnection || isStandaloneApp) return;
+  rdController?.abort();
+  const request = new AbortController();
+  rdController = request;
+  if (!quiet) {
+    rdLoading.value = true;
+    rdError.value = "";
+  }
+  try {
+    const view = await fetchRemoteDesktopSettings(request.signal);
+    if (request.signal.aborted) return;
+    rdSettings.value = view;
+    rdTrustDays.value = view.trustDays || 30;
+    applyHostSettingsView(view);
+  } catch (cause) {
+    if (!request.signal.aborted && !quiet) {
+      rdError.value = getApiErrorMessage(cause, "读取远程控制设置失败");
+    }
+  } finally {
+    if (rdController === request) rdLoading.value = false;
+  }
+}
+
+async function saveRdSettings(patch: RemoteDesktopSettingsPatch) {
+  if (!isDesktop || isRemoteConnection || isStandaloneApp || rdBusy.value) return;
+  rdSaving.value = true;
+  rdError.value = "";
+  try {
+    const updated = await updateRemoteDesktopSettings(patch);
+    rdSettings.value = updated;
+    rdTrustDays.value = updated.trustDays || 30;
+    applyHostSettingsView(updated);
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "保存远程控制设置失败");
+    toast.error(rdError.value);
+    if (rdSettings.value) rdTrustDays.value = rdSettings.value.trustDays || 30;
+  } finally {
+    rdSaving.value = false;
+  }
+}
+
+async function saveRdTrustDays(value: number | undefined) {
+  if (rdBusy.value) {
+    rdTrustDays.value = rdSettings.value?.trustDays ?? 30;
+    return;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 365) {
+    rdTrustDays.value = rdSettings.value?.trustDays ?? 30;
+    return;
+  }
+  if (rdSettings.value && value === rdSettings.value.trustDays) return;
+  await saveRdSettings({ trustDays: value });
+}
+
+async function rotateRdHostIdentity() {
+  if (rdBusy.value) return;
+  try {
+    await confirmDialog.confirm(
+      "重置宿主机证书后，当前进行中的远程查看会话将立即断开，所有查看端都必须重新经本机 6 位短码确认后才能再次连接。",
+      "重置宿主机证书",
+      { confirmButtonText: "确认重置", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
+    );
+  } catch {
+    return;
+  }
+  rdRotating.value = true;
+  rdError.value = "";
+  try {
+    const updated = await rotateHostIdentity();
+    if (updated) {
+      rdSettings.value = updated;
+      rdTrustDays.value = updated.trustDays || 30;
+      applyHostSettingsView(updated);
+    } else {
+      await loadRemoteDesktopSettings();
+    }
+    toast.success("已重置宿主机证书");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "重置宿主机证书失败");
+    toast.error(rdError.value);
+  } finally {
+    rdRotating.value = false;
+  }
+}
+
+async function revokeRdTrustedDevice(device: TrustedDevice) {
+  if (rdBusy.value) return;
+  try {
+    await confirmDialog.confirm(
+      `撤销后，「${device.selfReportedName || "未命名设备"}」下次连接将需要重新经本机 6 位短码确认。`,
+      "撤销设备信任",
+      { confirmButtonText: "撤销信任", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
+    );
+  } catch {
+    return;
+  }
+  rdRevoking.value = true;
+  rdError.value = "";
+  try {
+    await revokeTrustedDevice(device.id);
+    await loadRemoteDesktopSettings(true);
+    toast.success("已撤销设备信任");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "撤销设备信任失败");
+    toast.error(rdError.value);
+  } finally {
+    rdRevoking.value = false;
+  }
+}
+
+async function clearRdAudit() {
+  if (rdBusy.value) return;
+  try {
+    await confirmDialog.confirm(
+      "确定清除本机全部远程控制会话审计记录吗？清除后无法恢复。",
+      "清除会话审计记录",
+      { confirmButtonText: "清除记录", cancelButtonText: "取消", type: "warning", confirmVariant: "danger" },
+    );
+  } catch {
+    return;
+  }
+  rdClearingAudit.value = true;
+  rdError.value = "";
+  try {
+    await clearRemoteDesktopAudit();
+    await loadRemoteDesktopSettings(true);
+    toast.success("已清除会话审计记录");
+  } catch (cause) {
+    rdError.value = getApiErrorMessage(cause, "清除会话审计记录失败");
+    toast.error(rdError.value);
+  } finally {
+    rdClearingAudit.value = false;
+  }
+}
+
+function formatRdTimestamp(ts: number | null | undefined): string {
+  if (!ts || !Number.isFinite(ts)) return "—";
+  return new Date(ts).toLocaleString(locale.value, { hour12: false });
+}
+
+function formatRdDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec} 秒`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min} 分 ${sec} 秒` : `${min} 分钟`;
+  const hour = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hour} 小时 ${remMin} 分` : `${hour} 小时`;
+}
+
+function formatRdOutcome(outcome: string): string {
+  const map: Record<string, string> = {
+    pending: "等待确认",
+    approved: "已允许",
+    approved_trusted: "已自动允许（已信任）",
+    approved_and_trusted: "已允许并信任",
+    approved_trust_save_failed: "已允许（保存信任失败）",
+    connected: "进行中",
+    rejected: "已拒绝",
+    timeout: "确认超时",
+    host_rejected: "宿主机已拒绝",
+    host_disconnected: "宿主机断开",
+    viewer_closed: "查看端断开",
+    viewer_cancelled: "查看端取消",
+    host_disabled: "宿主机已关闭远控",
+    identity_rotated: "宿主机证书已重置",
+    host_identity_unavailable: "宿主机证书不可用",
+    host_identity_changed: "宿主机证书已变化",
+    host_shutdown: "宿主机已退出",
+    fingerprint_mismatch: "指纹校验失败",
+    host_fingerprint_mismatch: "宿主机指纹校验失败",
+    worker_spawn_failed: "媒体进程启动失败",
+    worker_crashed: "媒体进程异常退出",
+    worker_exited: "媒体进程已退出",
+    worker_closed: "媒体进程已关闭",
+    worker_error: "媒体进程出错",
+    ice_disconnected_timeout: "网络连接中断超时",
+    rtp_send_failed: "媒体发送失败",
+    capture_failed: "屏幕采集失败",
+    encode_failed: "视频编码失败",
+    connect_timeout: "连接建立超时",
+    peer_closed: "对端连接已关闭",
+    offer_rejected: "协商被拒绝",
+    replaced_by_new_session: "已被新会话接管",
+    shutdown: "宿主机退出",
+    active: "进行中",
+    completed: "已结束",
+    closed: "已结束",
+    disconnected: "已断开",
+    hostDisconnected: "宿主机断开",
+    viewerDisconnected: "查看端断开",
+    expired: "确认超时",
+    replaced: "已被新会话接管",
+    failed: "连接失败",
+    error: "异常中断",
+  };
+  return map[outcome] ?? outcome;
+}
+
+watch(hostEventsRevision, () => {
+  if (props.visible && isDesktop && !isRemoteConnection && !isStandaloneApp && !rdBusy.value) {
+    void loadRemoteDesktopSettings(true);
+  }
+});
+
 watch(pairingUrl, () => {
   pairing.value = undefined;
   pairingMessage.value = "";
@@ -821,6 +1385,7 @@ watch(pairingUrl, () => {
 watch(() => props.visible, visible => {
   clearInterval(timer);
   readController?.abort();
+  rdController?.abort();
   pairingController?.abort();
   pairingController = undefined;
   generating.value = false;
@@ -832,6 +1397,8 @@ watch(() => props.visible, visible => {
   if (!visible || isRemoteConnection) return;
   addressMode.value = "lan";
   selectedAddress.value = "";
+  void loadStartup();
+  void loadRemoteDesktopSettings();
   void loadStatus();
   updatePolling();
 }, { immediate: true });
@@ -854,6 +1421,7 @@ function visibilityChanged() {
 onMounted(() => document.addEventListener("visibilitychange", visibilityChanged));
 onBeforeUnmount(() => {
   readController?.abort();
+  rdController?.abort();
   pairingController?.abort();
   clearInterval(timer);
   document.removeEventListener("visibilitychange", visibilityChanged);
@@ -869,6 +1437,30 @@ onBeforeUnmount(() => {
 
   .compactIconButton {
     gap: var(--uiSpace4);
+  }
+
+  .rdAlert {
+    margin-bottom: var(--uiSpace8);
+  }
+
+  .rdItemTitle {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+  }
+
+  .selfReportedTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--uiSpace6);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    line-height: var(--uiLineCaption);
+    white-space: nowrap;
   }
 
   .codeText {

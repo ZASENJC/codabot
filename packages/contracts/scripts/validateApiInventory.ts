@@ -14,7 +14,7 @@ console.log(`Validated ${inventory.routes.length} routes in packages/contracts/f
 // crates/codaRuntime/src/routes/workspaceCollab/mod.rs。这里逐行解析两处，与 frontendApi.json、packages/bot 的工具组与审查分级、
 // 桌面工具行标签、插件保留名单、污点来源、团队排除、远端 Worker MCP、Agent scope 与权威设计文档交叉核对；任一处漏登记即失败。
 
-const read = (path: string) => readFile(resolve(root, path), "utf8");
+const read = (path: string) => readFile(resolve(root, path), "utf8").then(text => text.replaceAll("\r\n", "\n"));
 const problems: string[] = [];
 const fail = (message: string) => problems.push(message);
 

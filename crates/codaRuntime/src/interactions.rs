@@ -155,6 +155,18 @@ fn checkSource(
     Err(TurnError::new(StatusCode::CONFLICT, message))
 }
 
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "news"), allow(dead_code))]
+pub struct PendingQuestionSnapshot {
+    pub callId: String,
+    pub directory: PathBuf,
+    pub sessionId: String,
+    pub runId: String,
+    pub isPermission: bool,
+    pub title: Option<String>,
+    pub question: Option<String>,
+}
+
 /// 进程内唯一的待答登记表；G 在宿主装配时创建一份并分给各回合。
 #[derive(Default)]
 pub struct Interactions {
@@ -246,6 +258,37 @@ impl Interactions {
                 && e.ended().is_none()
                 && matches!(e.slot, Slot::Question { .. })
         })
+    }
+
+    #[cfg_attr(not(feature = "news"), allow(dead_code))]
+    pub fn pendingQuestionsSnapshot(&self) -> Vec<PendingQuestionSnapshot> {
+        self.pending
+            .lock()
+            .values()
+            .filter(|e| e.ended().is_none())
+            .filter_map(|e| match &e.slot {
+                Slot::Question { card, .. } => Some(PendingQuestionSnapshot {
+                    callId: card
+                        .get("callId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    directory: e.owner.directory.clone(),
+                    sessionId: e.owner.sessionId.clone(),
+                    runId: e.owner.runId.clone(),
+                    isPermission: isTrue(card.get("permission")),
+                    title: card
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    question: card
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                }),
+                Slot::Page(..) => None,
+            })
+            .collect()
     }
 
     /// 在已由认证适配器按发起页面绑定的通道内结算。旧工作台回调正文只有 callId，

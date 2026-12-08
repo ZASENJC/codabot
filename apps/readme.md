@@ -13,6 +13,7 @@
 | `workspace/` | 自建协作空间模板 | 用户自部署 Cloudflare Worker（D1 + 可选 R2，零 `@coda/*` 依赖，提供 TODO/文档/知识库/调研与 `/mcp`） | [workspace/readme.md](./workspace/readme.md) |
 | `feedback/` | 问题反馈收集 | Cloudflare Worker + D1，脱敏摘要由 `codabot-app` 同步公开仓库 Issue，附图与日志留存私有 D1 | [feedback/readme.md](./feedback/readme.md) |
 | `telemetry/` | 匿名使用统计 | Cloudflare Worker + D1（可在隐私设置中关闭） | [telemetry/readme.md](./telemetry/readme.md) |
+| `news/` | 科技/AI 资讯聚合 | Cloudflare Worker + D1 + Cron（零 `@coda/*` 依赖，公开只读早晚报/快讯与合规 X 入库，支持离线确定性回退） | [news/readme.md](./news/readme.md) |
 
 ## 硬性边界摘要
 

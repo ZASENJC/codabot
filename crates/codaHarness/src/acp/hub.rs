@@ -59,6 +59,30 @@ struct PendingElicit {
     conn: Arc<AcpConnection>,
 }
 
+#[derive(Clone, Debug)]
+pub struct AcpPulseRunningSession {
+    pub sessionId: String,
+    pub directory: String,
+    pub title: String,
+    pub startedAtMs: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AcpPulsePendingItem {
+    pub kind: &'static str,
+    pub requestId: String,
+    pub sessionId: String,
+    pub directory: String,
+    pub title: String,
+    pub toolName: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AcpPulseSnapshot {
+    pub running: Vec<AcpPulseRunningSession>,
+    pub pending: Vec<AcpPulsePendingItem>,
+}
+
 #[derive(Clone)]
 struct SessionState {
     sessionId: String,
@@ -66,6 +90,7 @@ struct SessionState {
     title: String,
     running: bool,
     activePrompts: usize,
+    startedAtMs: Option<i64>,
     replaying: bool,
     /// 该会话是否已在当前 `agy` 进程中创建或载入并保持活跃；断开或重启 `agy` 时清零。
     loaded: bool,
@@ -96,6 +121,7 @@ impl SessionState {
             title: String::new(),
             running: false,
             activePrompts: 0,
+            startedAtMs: None,
             replaying: false,
             loaded: false,
             configOptions: Vec::new(),
@@ -557,6 +583,7 @@ impl AcpHub {
             for (id, state) in sessions.iter_mut() {
                 state.running = false;
                 state.activePrompts = 0;
+                state.startedAtMs = None;
                 state.replaying = false;
                 state.loaded = false;
                 state.clearBackground();
@@ -1159,6 +1186,9 @@ impl AcpHub {
             let wasRunning = state.activePrompts > 0 || state.running;
             state.activePrompts += 1;
             state.running = true;
+            if !wasRunning {
+                state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
+            }
             // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
             state.autonomous = false;
             state.background = false;
@@ -1216,6 +1246,7 @@ impl AcpHub {
                             }
                             if state.activePrompts == 0 {
                                 state.running = false;
+                                state.startedAtMs = None;
                                 // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
                                 if stopReason == "cancelled" {
                                     state.clearBackground();
@@ -1259,6 +1290,7 @@ impl AcpHub {
                             state.activePrompts = state.activePrompts.saturating_sub(1);
                             if state.activePrompts == 0 {
                                 state.running = false;
+                                state.startedAtMs = None;
                                 state.clearBackground();
                                 state.background = false;
                                 true
@@ -1486,6 +1518,56 @@ impl AcpHub {
         self.streams.lock().clear();
     }
 
+    pub fn pulseSnapshot(&self) -> AcpPulseSnapshot {
+        let sessions = self.sessions.lock();
+        let sessionDirs = self.sessionDirs.lock();
+        let pendingPermissions = self.pendingPermissions.lock();
+        let pendingElicitations = self.pendingElicitations.lock();
+
+        let running = sessions
+            .values()
+            .filter(|s| s.running || s.activePrompts > 0)
+            .map(|s| AcpPulseRunningSession {
+                sessionId: s.sessionId.clone(),
+                directory: s.directory.clone(),
+                title: s.title.clone(),
+                startedAtMs: s.startedAtMs,
+            })
+            .collect();
+
+        let resolveDir = |sessionId: &str| -> String {
+            sessions
+                .get(sessionId)
+                .map(|s| s.directory.clone())
+                .or_else(|| sessionDirs.get(sessionId).cloned())
+                .unwrap_or_default()
+        };
+
+        let mut pending = Vec::new();
+        for p in pendingPermissions.values() {
+            pending.push(AcpPulsePendingItem {
+                kind: "permission",
+                requestId: p.request.requestId.clone(),
+                sessionId: p.request.sessionId.clone(),
+                directory: resolveDir(&p.request.sessionId),
+                title: p.request.title.clone(),
+                toolName: p.request.toolName.clone(),
+            });
+        }
+        for e in pendingElicitations.values() {
+            pending.push(AcpPulsePendingItem {
+                kind: "elicit",
+                requestId: e.request.requestId.clone(),
+                sessionId: e.request.sessionId.clone(),
+                directory: resolveDir(&e.request.sessionId),
+                title: e.request.message.clone(),
+                toolName: String::new(),
+            });
+        }
+
+        AcpPulseSnapshot { running, pending }
+    }
+
     fn cancelPendingForSession(&self, sessionId: &str) {
         let permIds: Vec<String> = self
             .pendingPermissions
@@ -1615,6 +1697,7 @@ impl AcpHub {
                                 if state.running || state.activePrompts > 0 {
                                     state.running = false;
                                     state.activePrompts = 0;
+                                    state.startedAtMs = None;
                                     ids.push(id.clone());
                                 }
                                 state.replaying = false;

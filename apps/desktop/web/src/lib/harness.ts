@@ -23,6 +23,7 @@ import memoryPanel from "@/components/memory/memoryPanel.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
@@ -43,7 +44,7 @@ import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
-import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
+import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -205,6 +206,8 @@ function createHarnessHost(): HarnessHost {
     services,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
+    pendingPulseTarget: pendingHarnessPulseTarget,
+    pendingNewsDraft: pendingHarnessNewsDraft,
     useWorkspaceFiles,
     isMediaFile,
     leaseClientId: clientId,
@@ -240,6 +243,7 @@ function createHarnessHost(): HarnessHost {
       modelIcon,
       glowField,
       imageGenCard,
+      imageEditor,
       spinnerIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
       messageMarkdown,

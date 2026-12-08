@@ -6,11 +6,13 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["bot", "work", "harness", "science"]
+default = ["bot", "work", "harness", "science", "news", "remoteDesktop"]
 bot = []
 work = ["dep:coda-work"]
 harness = ["dep:coda-harness", "coda-core/harnessSsh"]
 science = ["dep:coda-science"]
+remoteDesktop = ["coda-core/remoteDesktop"]
+news = ["dep:coda-news"]
 
 [build-dependencies]
 coda-bundler = { path = "../codaBundler" }
@@ -29,6 +31,7 @@ coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "la
 coda-harness = { path = "../codaHarness", optional = true }
 coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
+coda-news = { path = "../codaNews", optional = true }
 coda-plugin-host = { path = "../codaPluginHost" }
 coda-science = { path = "../codaScience", optional = true }
 coda-work = { path = "../codaWork", optional = true }

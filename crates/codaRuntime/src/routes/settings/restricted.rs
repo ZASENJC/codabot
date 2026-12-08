@@ -24,6 +24,8 @@ const protectedSettings: &[(&str, &str)] = &[
     ("memory", "全局记忆配置只能在电脑本机上修改"),
     ("ffmpeg", "FFmpeg 运行环境只能在电脑本机上修改"),
     ("workbench", "工作台开关只能在电脑本机上修改"),
+    ("deviceLink", "后台常驻与自启设置只能在电脑本机上修改"),
+    ("news", "资讯配置只能在电脑本机上修改"),
 ];
 
 /// 与 Node `isDeepStrictEqual` 对 JSON 值的语义一致：数字按 IEEE 754 数值比较，对象键顺序无关。
@@ -143,6 +145,19 @@ pub(super) fn keepDeviceSecrets(
         Some(Value::Object(map)) => Ok(map),
         _ => Ok(Map::new()),
     }
+}
+
+/// 同账号接力禁止修改本机后台常驻与自启设置；原样带回旧值时正常放行。
+pub(super) fn protectRelayLocalSettings(
+    incoming: &Map<String, Value>,
+    current: &Map<String, Value>,
+) -> Result<(), StoreError> {
+    if !deepEq(incoming.get("deviceLink"), current.get("deviceLink")) {
+        return Err(StoreError::forbidden(
+            "后台常驻与自启设置只能在电脑本机上修改",
+        ));
+    }
+    Ok(())
 }
 
 /// 本地配对设备保护：不允许改受保护顶层键，并保留脱敏凭据原值。

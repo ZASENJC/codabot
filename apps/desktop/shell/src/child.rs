@@ -42,6 +42,15 @@ impl Backend {
     }
 
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {
+        self.startWithHidden(app, layout, false)
+    }
+
+    pub fn startWithHidden(
+        &self,
+        app: &AppHandle,
+        layout: Layout,
+        startHidden: bool,
+    ) -> io::Result<()> {
         let mut gateway = self.gateway.lock().unwrap();
         let native = Native::start(app, &layout, &mut gateway)?;
         let remote = native.isRemote();
@@ -60,6 +69,7 @@ impl Backend {
                 remote,
                 open: format!("打开 {appName}"),
                 quit: format!("退出 {appName}"),
+                startHidden,
             },
         ) {
             if let Err(stopErr) = self.stop() {
@@ -89,6 +99,7 @@ impl Backend {
                 }
                 native.control.control().shutdownA2a();
                 runtime.block_on(native.control.control().shutdownHarness());
+                runtime.block_on(native.control.control().shutdownRemoteDesktop());
                 if let Err(err) = runtime.block_on(native.routes.shutdown()) {
                     shutdownErr = Some(io::Error::other(err.message));
                 }

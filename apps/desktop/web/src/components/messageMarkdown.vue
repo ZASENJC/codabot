@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale, touchInput]"
+      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale, remoteImages, localFiles, touchInput]"
       class="markdownChunk"
       :class="{ isStreamingChunk: streaming && index === chunks.length - 1 }"
       :content="chunk"
@@ -12,6 +12,7 @@
       :shikiOptions="shikiOptions"
       :codeOptions="codeOptions"
       :controls="markdownControls"
+      :previewers="localFiles && remoteImages ? undefined : false"
       :uiOptions="{ hideTooltip: touchInput }"
       :linkOptions="{ safetyCheck: false }"
       :cdnOptions="cdnOptions"
@@ -45,7 +46,7 @@ import { touchInput } from "@/lib/viewport";
 import { isMediaFile } from "@/lib/workspaceFiles";
 import { createMarkdownBlocks } from "./markdownBlocks";
 
-const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage, remoteImages = true } = defineProps<{
+const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage, remoteImages = true, localFiles = true } = defineProps<{
   content: string;
   streaming?: boolean;
   codeOptions?: CodeOptions;
@@ -55,16 +56,18 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId, 
   generatedImage?: string;
   /** 为 false 时远程图片只显示为链接：不自动下载、不写进工程目录，也不预览图片后缀的网址（用于外部 ACP 内核等不可信来源的正文）。 */
   remoteImages?: boolean;
+  /** 为 false 时禁用本地/工作区/UNC/file:// 文件解析与打开（用于外部新闻资讯等不可信内容）。 */
+  localFiles?: boolean;
 }>();
 const scope = useAgentScope();
-const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
-const effectiveDirectory = computed(() => directory ?? scope.directory());
-const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
-const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
+const markdownComponents = computed(() => (localFiles ? { ...markdownOverlays, Image: chatImage } : markdownOverlays));
+const effectiveDirectory = computed(() => (localFiles ? (directory ?? scope.directory()) : ""));
+const effectiveWorkspace = computed(() => (localFiles ? (workspace ?? scope.workspace?.()) : undefined));
+const effectiveStoreId = computed(() => (localFiles ? (storeId ?? scope.storeId?.()) : undefined));
 const isRemoteUrl = (url: string) => /^(?:https?:)?\/\//i.test(url);
 const renderImage = (image: ImageNodeRendererProps) => {
   const url = image.node.url ?? "";
-  if (!remoteImages && (isRemoteUrl(url) || !effectiveDirectory.value)) {
+  if ((!localFiles && !isRemoteUrl(url)) || ((!remoteImages || !localFiles) && (isRemoteUrl(url) || !effectiveDirectory.value))) {
     const label = image.node.alt || url;
     if (!isRemoteUrl(url)) return h("span", { class: "markdownLinkPlain" }, label);
     return h("a", {
@@ -84,10 +87,10 @@ const renderImage = (image: ImageNodeRendererProps) => {
     generatedImage,
   });
 };
-// 关掉远程图片时始终接管图片渲染，没有工程目录也不落到默认的 <img> 直接加载。
+// 关掉远程图片或禁用本地文件时始终接管图片渲染，没有工程目录也不落到默认的 <img> 直接加载。
 const nodeRenderers = computed(() => ({
   link: renderLink,
-  ...(effectiveDirectory.value || !remoteImages ? { image: renderImage } : {}),
+  ...(effectiveDirectory.value || !remoteImages || !localFiles ? { image: renderImage } : {}),
 }));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false, katex: false } as const;
@@ -184,6 +187,9 @@ function renderLink(link: LinkNodeRendererProps) {
 
   const parsed = parseMarkdownLink(link.node.url);
   if (parsed.kind === "local") {
+    if (!localFiles) {
+      return h("span", { class: "markdownLinkPlain" }, [children]);
+    }
     const resolved = resolveDialogFile(parsed.path, {
       directory: effectiveDirectory.value,
       workspace: effectiveWorkspace.value,

@@ -109,6 +109,8 @@ export type AgentHandle = {
   stopAll?(): void;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
+  /** 仅将外部参考草稿预填进输入框，不自动发送；不可用时返回 `false`。 */
+  fillPrompt?: (prompt: string, options?: { append?: boolean }) => Promise<boolean> | boolean;
   /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
   sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;
@@ -191,6 +193,22 @@ export type HarnessAcpBridge = {
   stream(path: string, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void>;
 };
 
+export type HarnessPulseTarget = {
+  source?: "codacli" | "acp" | "remote";
+  directory?: string;
+  sessionId?: string;
+  hostId?: string;
+  terminalId?: string;
+  approvalId?: string;
+  requestId?: string;
+};
+
+export type HarnessNewsDraft = {
+  directory?: string;
+  prompt: string;
+  requestId?: string;
+};
+
 export type HarnessHost = {
   remote: HarnessRemoteBridge;
   acp: HarnessAcpBridge;
@@ -198,6 +216,8 @@ export type HarnessHost = {
   services?: HarnessServicesBridge;
   workspace: HarnessWorkspace;
   pendingDirectory?: Ref<string | undefined>;
+  pendingPulseTarget?: Ref<HarnessPulseTarget | undefined>;
+  pendingNewsDraft?: Ref<HarnessNewsDraft | undefined>;
   useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>): HarnessWorkspaceFiles;
   isMediaFile(path: string): boolean;
   leaseClientId?: () => string;
@@ -238,6 +258,8 @@ export type HarnessHost = {
     glowField?: Component;
     // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
     imageGenCard?: Component;
+    // 沉浸式图片编辑浮层（描述修改、局部重绘、标记、打光、多角度、裁切与切分）。
+    imageEditor?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址

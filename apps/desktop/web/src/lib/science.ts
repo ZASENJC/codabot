@@ -9,9 +9,11 @@ import { botLastModel } from "@/components/bot/botState";
 import settingsPanel from "@/components/settings/index.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
+import modelPopover from "@/components/modelPopover.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
@@ -86,6 +88,11 @@ function createScienceHost(): ScienceHost {
         vendor: model.vendor,
         providerLabel: model.providerLabel,
         category: model.category,
+        categoryOrder: model.categoryOrder,
+        group: model.group,
+        groups: model.groups,
+        groupRatio: model.pricing?.groupRatio,
+        originalGroupRatio: model.pricing?.originalGroupRatio,
         customProviderId: model.customProviderId,
         supportsVision: extended.supportsVision ?? extended.vision ?? !model.customProviderId,
         thinkingLevels: model.reasoningLevels,
@@ -105,6 +112,7 @@ function createScienceHost(): ScienceHost {
     settings,
     saveSettings,
     availableModels,
+    ensureModelsLoaded: ensureAiModelsLoaded,
     defaultModelId,
     defaultThinkingLevel,
     darkTheme,
@@ -131,6 +139,7 @@ function createScienceHost(): ScienceHost {
       settings: settingsPanel,
       messageMarkdown,
       memoryPanel,
+      modelPopover,
       thinkingSlider,
       actionButton,
       modalDialog,
@@ -141,6 +150,7 @@ function createScienceHost(): ScienceHost {
       glowField,
       thinkingOrb,
       imageGenCard,
+      imageEditor,
       spinnerIcon,
       scienceMark,
     },

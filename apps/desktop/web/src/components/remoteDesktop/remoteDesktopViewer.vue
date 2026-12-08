@@ -1,0 +1,1942 @@
+<template>
+  <teleport to="body">
+    <div
+      ref="viewerRootRef"
+      class="remoteDesktopViewer"
+      :style="{ zIndex: overlayZIndex }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="远程桌面查看器"
+    >
+      <!-- Linux 桌面回退卡片：不创建 WebKitGTK RTCPeerConnection -->
+      <div v-if="isLinuxDesktop" class="stateBackdrop">
+        <div class="stateCard">
+          <span class="dialogBadge" data-tone="info">
+            <icon-device-desktop aria-hidden="true" />
+          </span>
+          <h2 class="stateTitle">在系统浏览器中查看远程桌面</h2>
+          <p class="stateDesc">
+            Linux 桌面内置 WebView（WebKitGTK）对 WebRTC 编解码与抖动缓冲支持不一，为保证低延迟与画面稳定，请使用系统浏览器打开接力页面查看远程桌面。
+          </p>
+          <div class="stateActions">
+            <actionButton variant="ink" size="large" compactTouch @click="openInSystemBrowser">
+              <icon-external-link :size="18" aria-hidden="true" />
+              <span>在系统浏览器中打开</span>
+            </actionButton>
+            <actionButton variant="secondary" size="large" compactTouch @click="handleClose">
+              <span>关闭</span>
+            </actionButton>
+          </div>
+        </div>
+      </div>
+
+      <!-- 正常查看器界面 -->
+      <template v-else>
+        <!-- 顶部可收起工具栏 -->
+        <div class="toolbarDock" :class="{ collapsed: toolbarCollapsed }">
+          <button
+            v-if="toolbarCollapsed"
+            type="button"
+            class="toolbarRestorePill"
+            aria-label="展开远程桌面工具栏"
+            @click="toolbarCollapsed = false"
+          >
+            <span class="statusDot" :class="statusTone" aria-hidden="true" />
+            <span class="restoreLabel">{{ target.hostName }} · 仅查看</span>
+            <icon-chevron-down :size="14" aria-hidden="true" />
+          </button>
+
+          <header v-else class="viewerToolbar" role="toolbar" aria-label="远程桌面操作栏">
+            <div class="toolbarLeft">
+              <span class="statusDot" :class="statusTone" aria-hidden="true" />
+              <span class="hostTitle">{{ target.hostName }}</span>
+              <span class="modeBadge">仅查看</span>
+              <span class="statusText">{{ statusText }}</span>
+            </div>
+
+            <div class="toolbarActions">
+              <tooltipHint :content="scaleMode === 'fit' ? '切换为 1:1 原始像素' : '切换为适应窗口'" placement="bottom">
+                <actionButton
+                  size="small"
+                  compactTouch
+                  :disabled="phase !== 'connected'"
+                  @click="toggleScaleMode"
+                >
+                  <icon-aspect-ratio v-if="scaleMode === 'fit'" :size="15" aria-hidden="true" />
+                  <icon-resize v-else :size="15" aria-hidden="true" />
+                  <span class="actionLabel">{{ scaleMode === "fit" ? "适应窗口" : "1:1 像素" }}</span>
+                </actionButton>
+              </tooltipHint>
+
+              <tooltipHint :content="isFullscreen ? '退出全屏' : '全屏显示'" placement="bottom">
+                <actionButton iconOnly size="small" compactTouch :aria-label="isFullscreen ? '退出全屏' : '全屏显示'" @click="toggleFullscreen">
+                  <icon-minimize v-if="isFullscreen" :size="16" aria-hidden="true" />
+                  <icon-maximize v-else :size="16" aria-hidden="true" />
+                </actionButton>
+              </tooltipHint>
+
+              <tooltipHint content="请求关键帧刷新画面" placement="bottom">
+                <actionButton
+                  iconOnly
+                  size="small"
+                  compactTouch
+                  aria-label="请求关键帧"
+                  :disabled="phase !== 'connected'"
+                  @click="requestKeyframe"
+                >
+                  <icon-refresh :size="16" aria-hidden="true" />
+                </actionButton>
+              </tooltipHint>
+
+              <tooltipHint :content="statsOpen ? '隐藏连接统计' : '显示连接统计'" placement="bottom">
+                <actionButton
+                  iconOnly
+                  size="small"
+                  compactTouch
+                  :variant="statsOpen ? 'tonal' : 'ghost'"
+                  :aria-pressed="statsOpen"
+                  aria-label="切换连接统计浮层"
+                  @click="statsOpen = !statsOpen"
+                >
+                  <icon-activity :size="16" aria-hidden="true" />
+                </actionButton>
+              </tooltipHint>
+
+              <tooltipHint content="收起工具栏" placement="bottom">
+                <actionButton iconOnly size="small" compactTouch aria-label="收起工具栏" @click="toolbarCollapsed = true">
+                  <icon-chevron-up :size="16" aria-hidden="true" />
+                </actionButton>
+              </tooltipHint>
+
+              <actionButton variant="danger" size="small" compactTouch @click="handleUserDisconnect">
+                <icon-plug-connected-x :size="15" aria-hidden="true" />
+                <span>断开</span>
+              </actionButton>
+            </div>
+          </header>
+        </div>
+
+        <!-- 视频舞台 -->
+        <main ref="stageRef" class="videoStage" :class="{ pixelExact: scaleMode === 'original' }">
+          <video
+            v-show="hasVideoTrack && (phase === 'connected' || phase === 'reconnecting')"
+            ref="videoRef"
+            class="remoteVideo"
+            :class="{ pixelExact: scaleMode === 'original' }"
+            :style="videoExactStyle"
+            autoplay
+            playsinline
+            muted
+          />
+
+          <!-- 连接中 / 核对短码 / 错误 / 宿主机身份变化等状态覆层 -->
+          <div v-if="phase !== 'connected' || !hasVideoTrack" class="stateBackdrop" :class="{ translucent: phase === 'reconnecting' && hasVideoTrack }">
+            <!-- 宿主机指纹不一致：硬阻断警告 -->
+            <div v-if="phase === 'fingerprintMismatch'" class="stateCard">
+              <span class="dialogBadge" data-tone="danger">
+                <icon-shield-x aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">宿主机身份已变化，已拒绝连接</h2>
+              <p class="stateDesc">
+                本次收到的宿主机证书指纹与之前固定的记录不一致。如果宿主机并未重置证书，可能存在中间人篡改或连接到了其他设备。
+              </p>
+              <dl class="fingerprintDiff">
+                <div>
+                  <dt>已固定指纹</dt>
+                  <dd><code dir="ltr">{{ formatFingerprintShort(mismatchExpectedFp) }}</code></dd>
+                </div>
+                <div>
+                  <dt>本次收到指纹</dt>
+                  <dd><code dir="ltr">{{ formatFingerprintShort(mismatchReceivedFp) }}</code></dd>
+                </div>
+              </dl>
+              <div class="stateActions">
+                <actionButton variant="danger" size="large" compactTouch @click="clearPinnedAndReconnect">
+                  <icon-rotate-clockwise :size="18" aria-hidden="true" />
+                  <span>我知道宿主机重置了证书，清除旧记录并重新核对短码</span>
+                </actionButton>
+                <actionButton variant="secondary" size="large" compactTouch @click="handleClose">
+                  <span>取消并关闭</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <!-- 等待宿主机本机确认：醒目展示本地派生的 6 位短码 -->
+            <div v-else-if="phase === 'awaitingConfirm'" class="stateCard">
+              <span class="dialogBadge" data-tone="info">
+                <icon-shield-lock aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">等待宿主机本机确认</h2>
+              <p class="stateDesc">
+                请在宿主机弹窗中核对以下 6 位短码并允许本次远程查看（剩余 {{ confirmRemainingSeconds }} 秒）。
+              </p>
+              <div class="shortCodeBox">
+                <span class="shortCodeCaption">本地计算的 6 位核对短码</span>
+                <div class="shortCodeDigits" dir="ltr">{{ localShortCode }}</div>
+              </div>
+              <dl class="identitySummary">
+                <div>
+                  <dt>本端指纹</dt>
+                  <dd>
+                    <tooltipHint :content="localViewerFingerprint" placement="top">
+                      <code dir="ltr">{{ formatFingerprintShort(localViewerFingerprint) }}</code>
+                    </tooltipHint>
+                  </dd>
+                </div>
+                <div>
+                  <dt>宿主机指纹</dt>
+                  <dd>
+                    <tooltipHint :content="lockedHostFingerprint" placement="top">
+                      <code dir="ltr">{{ formatFingerprintShort(lockedHostFingerprint) }}</code>
+                    </tooltipHint>
+                  </dd>
+                </div>
+              </dl>
+              <inlineAlert v-if="persistenceNote" :title="persistenceNote" type="warning" showIcon />
+              <inlineAlert v-if="streamTransientNotice" :title="streamTransientNotice" type="info" showIcon />
+              <div class="stateActions">
+                <actionButton variant="secondary" size="large" compactTouch @click="handleUserDisconnect">
+                  <span>取消连接</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <!-- 宿主机未开启远程控制 -->
+            <div v-else-if="phase === 'disabled'" class="stateCard">
+              <span class="dialogBadge" data-tone="warning">
+                <icon-screen-share-off aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">宿主机未开启远程控制</h2>
+              <p class="stateDesc">
+                宿主机未开启远程控制，请在宿主机设置 → 设备互联 → 远程控制中开启。
+              </p>
+              <div class="stateActions">
+                <actionButton variant="ink" size="large" compactTouch @click="retryConnection">
+                  <icon-refresh :size="18" aria-hidden="true" />
+                  <span>重新检查</span>
+                </actionButton>
+                <actionButton variant="secondary" size="large" compactTouch @click="handleClose">
+                  <span>关闭</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <!-- 宿主机不支持 -->
+            <div v-else-if="phase === 'unsupported'" class="stateCard">
+              <span class="dialogBadge" data-tone="warning">
+                <icon-alert-triangle aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">当前宿主机暂不支持远程桌面</h2>
+              <p class="stateDesc">{{ errorMessage || "宿主机平台缺少远程桌面所需能力。" }}</p>
+              <div class="stateActions">
+                <actionButton variant="secondary" size="large" compactTouch @click="handleClose">
+                  <span>关闭</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <!-- 出错 / 被拒绝 / 断开 -->
+            <div v-else-if="phase === 'error'" class="stateCard">
+              <span class="dialogBadge" data-tone="danger">
+                <icon-alert-triangle aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">{{ errorTitle || "连接已结束" }}</h2>
+              <p class="stateDesc">{{ errorMessage || "远程查看连接已中断，请检查网络或宿主机状态后重试。" }}</p>
+              <div class="stateActions">
+                <actionButton variant="ink" size="large" compactTouch @click="retryConnection">
+                  <icon-refresh :size="18" aria-hidden="true" />
+                  <span>重新连接</span>
+                </actionButton>
+                <actionButton variant="secondary" size="large" compactTouch @click="handleClose">
+                  <span>关闭</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <!-- 检查中 / 准备中 / 建连中 / 重连中 -->
+            <div v-else class="stateCard compact">
+              <span class="dialogBadge" data-tone="info">
+                <icon-device-desktop aria-hidden="true" />
+              </span>
+              <h2 class="stateTitle">{{ pendingHeadline }}</h2>
+              <p class="stateDesc">{{ pendingSubtext }}</p>
+              <inlineAlert v-if="persistenceNote" :title="persistenceNote" type="warning" showIcon />
+              <inlineAlert v-if="streamTransientNotice" :title="streamTransientNotice" type="info" showIcon />
+              <div class="stateActions">
+                <actionButton variant="secondary" size="medium" compactTouch @click="handleUserDisconnect">
+                  <span>取消</span>
+                </actionButton>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <!-- 统计浮层 -->
+        <transition name="statsFade">
+          <div v-if="statsOpen" class="statsDock">
+            <remoteDesktopStats :stats="stats" @close="statsOpen = false" />
+          </div>
+        </transition>
+      </template>
+    </div>
+  </teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type CSSProperties } from "vue";
+import {
+  IconActivity,
+  IconAlertTriangle,
+  IconAspectRatio,
+  IconChevronDown,
+  IconChevronUp,
+  IconDeviceDesktop,
+  IconExternalLink,
+  IconMaximize,
+  IconMinimize,
+  IconPlugConnectedX,
+  IconRefresh,
+  IconResize,
+  IconRotateClockwise,
+  IconScreenShareOff,
+  IconShieldLock,
+  IconShieldX,
+} from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
+import { toast } from "@/components/ui/toast";
+import { acquireOverlayZIndex } from "@/lib/floating";
+import { isLinuxDesktop } from "@/lib/platform";
+import remoteDesktopStats, { type RemoteDesktopStatsData } from "./remoteDesktopStats.vue";
+import {
+  createRemoteDesktopSession,
+  deleteRemoteDesktopSession,
+  fetchRemoteDesktopStatus,
+  formatFingerprintShort,
+  formatMediaPathLabel,
+  getApiErrorMessage,
+  postSessionCandidates,
+  postSessionOffer,
+  subscribeSessionEvents,
+  type ControlIncomingMessage,
+  type ControlOutgoingMessage,
+  type SessionIceCandidate,
+  type SessionStreamEvent,
+} from "./remoteDesktopApi";
+import {
+  closeRemoteDesktopViewer,
+  remoteDesktopViewerTarget,
+  resolveAuthoritativeHostKey,
+  updateRemoteDesktopViewerHostKey,
+} from "./remoteDesktopState";
+import {
+  buildDefaultViewerName,
+  clearPinnedHostFingerprint,
+  deriveShortCode,
+  extractSdpFingerprint,
+  getOrCreateViewerIdentity,
+  getPinnedHostFingerprint,
+  normalizeFingerprint,
+  pinHostFingerprint,
+} from "./viewerIdentity";
+
+type ViewerPhase =
+  | "checking"
+  | "disabled"
+  | "unsupported"
+  | "preparing"
+  | "awaitingConfirm"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "fingerprintMismatch"
+  | "error";
+
+type VideoFrameCallbackHandle = number;
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: (now: DOMHighResTimeStamp, metadata: { presentedFrames?: number }) => void) => VideoFrameCallbackHandle;
+  cancelVideoFrameCallback?: (handle: VideoFrameCallbackHandle) => void;
+};
+type ReceiverWithJitterBuffer = RTCRtpReceiver & {
+  jitterBufferTarget?: number | null;
+};
+type SyncSourceWithCaptureTime = RTCRtpSynchronizationSource & {
+  captureTimestamp?: number;
+  senderCaptureTimeOffset?: number;
+};
+
+const maxIceRestarts = 3;
+const iceRestartTimeoutMs = 15_000;
+const maxChannelReconnectAttempts = 1;
+const stableConnectionResetMs = 5_000;
+const ntpEpochOffsetMs = 2_208_988_800_000;
+
+const target = remoteDesktopViewerTarget;
+const viewerRootRef = ref<HTMLElement | null>(null);
+const stageRef = ref<HTMLElement | null>(null);
+const videoRef = ref<HTMLVideoElement | null>(null);
+
+const overlayZIndex = ref(2050);
+let releaseOverlayZIndex: (() => void) | undefined;
+
+const phase = ref<ViewerPhase>("checking");
+const toolbarCollapsed = ref(false);
+const statsOpen = ref(false);
+const scaleMode = ref<"fit" | "original">("fit");
+const isFullscreen = ref(false);
+const hasVideoTrack = ref(false);
+
+const localShortCode = ref("");
+const localViewerFingerprint = ref("");
+const lockedHostFingerprint = ref("");
+const lockedHostKey = ref("");
+const mismatchExpectedFp = ref("");
+const mismatchReceivedFp = ref("");
+const persistenceNote = ref<string | null>(null);
+const streamTransientNotice = ref("");
+const errorTitle = ref("");
+const errorMessage = ref("");
+
+const confirmExpiresAt = ref(0);
+const nowMs = ref(Date.now());
+
+const stats = reactive<RemoteDesktopStatsData>({
+  mediaPath: null,
+  encoder: "",
+  hardwareEncode: null,
+  captureBackend: "",
+  width: 0,
+  height: 0,
+  displayFps: null,
+  hostFps: null,
+  rttMs: null,
+  packetLossPct: null,
+  bitrateBps: null,
+  decodeMs: null,
+  encodeMs: null,
+  estimatedLatencyMs: null,
+  absCaptureTimeSupported: false,
+  iceState: "new",
+});
+
+// 运行时资源句柄（全部在 teardown 时彻底清理）
+let runGeneration = 0;
+let activeSessionId: string | null = null;
+let peerConnection: RTCPeerConnection | null = null;
+let controlChannel: RTCDataChannel | null = null;
+let videoReceiver: RTCRtpReceiver | null = null;
+let remoteMediaStream: MediaStream | null = null;
+let setupAbortController: AbortController | null = null;
+let eventsAbortController: AbortController | null = null;
+let remoteDescriptionSet = false;
+let hasConnectedOnce = false;
+let expectedHostPinnedBeforeSession = false;
+let iceRestartCount = 0;
+let iceRestartInFlight = false;
+let iceRestartTimer: ReturnType<typeof setTimeout> | undefined;
+let channelReconnectAttempts = 0;
+let lastConnectedAt = 0;
+let hostAbsCaptureTime = false;
+let viewerSupportsAbsCaptureTime = false;
+
+let pendingLocalCandidates: SessionIceCandidate[] = [];
+let pendingRemoteCandidates: RTCIceCandidateInit[] = [];
+let candidateFlushTimer: ReturnType<typeof setTimeout> | undefined;
+let countdownTimer: ReturnType<typeof setInterval> | undefined;
+let statsTimer: ReturnType<typeof setInterval> | undefined;
+let pingTimer: ReturnType<typeof setInterval> | undefined;
+let viewportResizeTimer: ReturnType<typeof setTimeout> | undefined;
+let stageResizeObserver: ResizeObserver | undefined;
+let videoFrameCallbackId: number | null = null;
+
+// 统计差值缓存
+let prevBytesReceived: number | null = null;
+let prevBytesTimestamp: number | null = null;
+let prevPacketsLost: number | null = null;
+let prevPacketsReceived: number | null = null;
+let prevTotalDecodeTime: number | null = null;
+let prevFramesDecoded: number | null = null;
+let lastPongRttMs: number | null = null;
+const frameTimestamps: number[] = [];
+
+const confirmRemainingSeconds = computed(() => {
+  if (!confirmExpiresAt.value) return 0;
+  return Math.max(0, Math.ceil((confirmExpiresAt.value - nowMs.value) / 1000));
+});
+
+const statusTone = computed(() => {
+  if (phase.value === "connected") return "connected";
+  if (phase.value === "error" || phase.value === "fingerprintMismatch") return "danger";
+  if (phase.value === "disabled" || phase.value === "unsupported" || phase.value === "reconnecting") return "warning";
+  return "pending";
+});
+
+const statusText = computed(() => {
+  if (phase.value === "connected") {
+    const pathText = stats.mediaPath ? ` · ${formatMediaPathLabel(stats.mediaPath)}` : "";
+    return `已连接${pathText}`;
+  }
+  if (phase.value === "reconnecting") return "正在恢复连接…";
+  if (phase.value === "awaitingConfirm") return "等待宿主机确认";
+  if (phase.value === "connecting") return "正在建立媒体连接…";
+  if (phase.value === "preparing") return "正在初始化证书…";
+  if (phase.value === "checking") return "正在检查宿主机状态…";
+  if (phase.value === "disabled") return "宿主机未开启";
+  if (phase.value === "unsupported") return "宿主机不支持";
+  if (phase.value === "fingerprintMismatch") return "身份校验失败";
+  return "已断开";
+});
+
+const pendingHeadline = computed(() => {
+  if (phase.value === "checking") return "正在检查宿主机状态";
+  if (phase.value === "preparing") return "正在准备安全连接";
+  if (phase.value === "reconnecting") return "网络波动，正在恢复画面";
+  return "正在建立 WebRTC 视频通道";
+});
+
+const pendingSubtext = computed(() => {
+  if (phase.value === "reconnecting") return "正在发起 ICE restart 重新协商媒体路径，无需重新确认…";
+  if (phase.value === "connecting") return "宿主机已批准连接，正在进行端到端 DTLS 加密握手与直连协商…";
+  return "正在读取宿主机能力与持久化查看端证书…";
+});
+
+const videoExactStyle = computed<CSSProperties | undefined>(() => {
+  if (scaleMode.value !== "original" || stats.width <= 0 || stats.height <= 0) return undefined;
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  return {
+    width: `${Math.round(stats.width / dpr)}px`,
+    height: `${Math.round(stats.height / dpr)}px`,
+  };
+});
+
+function resetStatsState() {
+  stats.mediaPath = null;
+  stats.encoder = "";
+  stats.hardwareEncode = null;
+  stats.captureBackend = "";
+  stats.width = 0;
+  stats.height = 0;
+  stats.displayFps = null;
+  stats.hostFps = null;
+  stats.rttMs = null;
+  stats.packetLossPct = null;
+  stats.bitrateBps = null;
+  stats.decodeMs = null;
+  stats.encodeMs = null;
+  stats.estimatedLatencyMs = null;
+  stats.absCaptureTimeSupported = false;
+  stats.iceState = "new";
+  prevBytesReceived = null;
+  prevBytesTimestamp = null;
+  prevPacketsLost = null;
+  prevPacketsReceived = null;
+  prevTotalDecodeTime = null;
+  prevFramesDecoded = null;
+  lastPongRttMs = null;
+  frameTimestamps.length = 0;
+}
+
+function getCurrentViewport() {
+  const stage = stageRef.value;
+  const width = Math.max(320, Math.round(stage?.clientWidth || window.innerWidth || 1280));
+  const height = Math.max(240, Math.round(stage?.clientHeight || window.innerHeight || 720));
+  const dpr = Math.min(4, Math.max(1, Number((window.devicePixelRatio || 1).toFixed(2))));
+  return { width, height, dpr };
+}
+
+function detectAbsCaptureTimeSupport(): boolean {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities?.("video");
+    if (!caps?.headerExtensions) return false;
+    return caps.headerExtensions.some(ext => /abs-capture-time/i.test(ext.uri));
+  } catch {
+    return false;
+  }
+}
+
+function sendControlMessage(message: ControlOutgoingMessage): boolean {
+  if (!controlChannel || controlChannel.readyState !== "open") return false;
+  try {
+    controlChannel.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function closeEventStream() {
+  streamTransientNotice.value = "";
+  if (!eventsAbortController) return;
+  eventsAbortController.abort();
+  eventsAbortController = null;
+}
+
+function clearIceRestartTimer() {
+  if (iceRestartTimer !== undefined) {
+    clearTimeout(iceRestartTimer);
+    iceRestartTimer = undefined;
+  }
+}
+
+function stopCountdownTimer() {
+  if (countdownTimer !== undefined) {
+    clearInterval(countdownTimer);
+    countdownTimer = undefined;
+  }
+}
+
+function startCountdownTimer(expiresAt: number) {
+  stopCountdownTimer();
+  confirmExpiresAt.value = expiresAt;
+  nowMs.value = Date.now();
+  countdownTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 500);
+}
+
+function stopVideoFrameMetrics() {
+  const video = videoRef.value as VideoWithFrameCallback | null;
+  if (videoFrameCallbackId !== null && video?.cancelVideoFrameCallback) {
+    try {
+      video.cancelVideoFrameCallback(videoFrameCallbackId);
+    } catch {
+      // 忽略清理异常
+    }
+  }
+  videoFrameCallbackId = null;
+  frameTimestamps.length = 0;
+}
+
+function startVideoFrameMetrics() {
+  stopVideoFrameMetrics();
+  const video = videoRef.value as VideoWithFrameCallback | null;
+  if (!video?.requestVideoFrameCallback) return;
+  const onFrame = (now: DOMHighResTimeStamp) => {
+    frameTimestamps.push(now);
+    const cutoff = now - 1000;
+    while (frameTimestamps.length > 0 && frameTimestamps[0]! < cutoff) {
+      frameTimestamps.shift();
+    }
+    stats.displayFps = frameTimestamps.length;
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      stats.width = video.videoWidth;
+      stats.height = video.videoHeight;
+    }
+    if (videoRef.value === video && hasVideoTrack.value) {
+      videoFrameCallbackId = video.requestVideoFrameCallback?.(onFrame) ?? null;
+    } else {
+      videoFrameCallbackId = null;
+    }
+  };
+  videoFrameCallbackId = video.requestVideoFrameCallback(onFrame);
+}
+
+function attachStreamToVideo() {
+  const video = videoRef.value;
+  if (!video || !remoteMediaStream) return;
+  if (video.srcObject !== remoteMediaStream) {
+    video.srcObject = remoteMediaStream;
+  }
+  void video.play().catch(() => {});
+  startVideoFrameMetrics();
+}
+
+watch(videoRef, () => {
+  if (remoteMediaStream) attachStreamToVideo();
+});
+
+function stopRuntimeTimers() {
+  stopCountdownTimer();
+  stopVideoFrameMetrics();
+  clearIceRestartTimer();
+  if (candidateFlushTimer !== undefined) {
+    clearTimeout(candidateFlushTimer);
+    candidateFlushTimer = undefined;
+  }
+  if (statsTimer !== undefined) {
+    clearInterval(statsTimer);
+    statsTimer = undefined;
+  }
+  if (pingTimer !== undefined) {
+    clearInterval(pingTimer);
+    pingTimer = undefined;
+  }
+  if (viewportResizeTimer !== undefined) {
+    clearTimeout(viewportResizeTimer);
+    viewportResizeTimer = undefined;
+  }
+  stageResizeObserver?.disconnect();
+  stageResizeObserver = undefined;
+}
+
+function teardownSession(sendRemoteDisconnect: boolean, reason: string) {
+  runGeneration += 1;
+  stopRuntimeTimers();
+
+  if (setupAbortController) {
+    setupAbortController.abort();
+    setupAbortController = null;
+  }
+  closeEventStream();
+
+  if (sendRemoteDisconnect) {
+    sendControlMessage({ type: "disconnect", reason });
+  }
+
+  const sessionToDelete = activeSessionId;
+  activeSessionId = null;
+  if (sendRemoteDisconnect && sessionToDelete) {
+    void deleteRemoteDesktopSession(sessionToDelete).catch(() => {});
+  }
+
+  if (controlChannel) {
+    controlChannel.onopen = null;
+    controlChannel.onmessage = null;
+    controlChannel.onclose = null;
+    controlChannel.onerror = null;
+    try {
+      controlChannel.close();
+    } catch {
+      // 忽略关闭异常
+    }
+    controlChannel = null;
+  }
+
+  if (peerConnection) {
+    peerConnection.ontrack = null;
+    peerConnection.onicecandidate = null;
+    peerConnection.oniceconnectionstatechange = null;
+    peerConnection.onconnectionstatechange = null;
+    try {
+      peerConnection.close();
+    } catch {
+      // 忽略关闭异常
+    }
+    peerConnection = null;
+  }
+
+  videoReceiver = null;
+  remoteMediaStream = null;
+  hasVideoTrack.value = false;
+  remoteDescriptionSet = false;
+  hasConnectedOnce = false;
+  lastConnectedAt = 0;
+  iceRestartInFlight = false;
+  iceRestartCount = 0;
+  pendingLocalCandidates = [];
+  pendingRemoteCandidates = [];
+
+  if (videoRef.value) {
+    videoRef.value.srcObject = null;
+  }
+}
+
+function failSession(title: string, message: string, sendRemoteDelete = true) {
+  teardownSession(sendRemoteDelete, "viewerError");
+  errorTitle.value = title;
+  errorMessage.value = message;
+  phase.value = "error";
+}
+
+function triggerFingerprintMismatch(expectedFp: string, receivedFp: string, sessionIdToDelete?: string | null) {
+  if (sessionIdToDelete) {
+    void deleteRemoteDesktopSession(sessionIdToDelete).catch(() => {});
+  }
+  teardownSession(false, "fingerprintMismatch");
+  mismatchExpectedFp.value = expectedFp;
+  mismatchReceivedFp.value = receivedFp;
+  phase.value = "fingerprintMismatch";
+}
+
+function flushLocalCandidates() {
+  if (!activeSessionId || !remoteDescriptionSet || !pendingLocalCandidates.length) return;
+  const sessionId = activeSessionId;
+  const batch = pendingLocalCandidates.splice(0, pendingLocalCandidates.length);
+  void postSessionCandidates(sessionId, batch).catch(() => {
+    // 单批候选上报失败不阻断已连通的候选对
+  });
+}
+
+function scheduleCandidateFlush() {
+  if (!activeSessionId || !remoteDescriptionSet || candidateFlushTimer !== undefined) return;
+  candidateFlushTimer = setTimeout(() => {
+    candidateFlushTimer = undefined;
+    flushLocalCandidates();
+  }, 50);
+}
+
+async function applyPendingRemoteCandidates(pc: RTCPeerConnection) {
+  if (!pendingRemoteCandidates.length) return;
+  const queue = pendingRemoteCandidates.splice(0, pendingRemoteCandidates.length);
+  for (const item of queue) {
+    try {
+      await pc.addIceCandidate(item);
+    } catch {
+      // 忽略无效或过期候选
+    }
+  }
+}
+
+function startViewportObservation() {
+  stageResizeObserver?.disconnect();
+  const stage = stageRef.value;
+  if (!stage || typeof ResizeObserver === "undefined") return;
+  stageResizeObserver = new ResizeObserver(() => {
+    if (viewportResizeTimer !== undefined) clearTimeout(viewportResizeTimer);
+    viewportResizeTimer = setTimeout(() => {
+      viewportResizeTimer = undefined;
+      sendControlMessage({ type: "viewport", ...getCurrentViewport() });
+    }, 250);
+  });
+  stageResizeObserver.observe(stage);
+}
+
+async function sampleWebRtcStats(generation: number) {
+  if (generation !== runGeneration || !peerConnection) return;
+  try {
+    const report = await peerConnection.getStats();
+    if (generation !== runGeneration) return;
+
+    let selectedPairId = "";
+    let selectedPair: Record<string, unknown> | null = null;
+    const localCandidates = new Map<string, Record<string, unknown>>();
+    const remoteCandidates = new Map<string, Record<string, unknown>>();
+
+    report.forEach(entry => {
+      const rec = entry as unknown as Record<string, unknown>;
+      if (rec.type === "transport" && typeof rec.selectedCandidatePairId === "string") {
+        selectedPairId = rec.selectedCandidatePairId;
+      } else if (rec.type === "local-candidate" && typeof rec.id === "string") {
+        localCandidates.set(rec.id, rec);
+      } else if (rec.type === "remote-candidate" && typeof rec.id === "string") {
+        remoteCandidates.set(rec.id, rec);
+      } else if (rec.type === "inbound-rtp" && rec.kind === "video") {
+        const bytes = typeof rec.bytesReceived === "number" ? rec.bytesReceived : null;
+        const ts = typeof rec.timestamp === "number" ? rec.timestamp : null;
+        if (bytes !== null && ts !== null) {
+          if (prevBytesReceived !== null && prevBytesTimestamp !== null && ts > prevBytesTimestamp) {
+            const deltaBytes = Math.max(0, bytes - prevBytesReceived);
+            const deltaSec = (ts - prevBytesTimestamp) / 1000;
+            stats.bitrateBps = Math.round((deltaBytes * 8) / deltaSec);
+          }
+          prevBytesReceived = bytes;
+          prevBytesTimestamp = ts;
+        }
+
+        const lost = typeof rec.packetsLost === "number" ? rec.packetsLost : null;
+        const received = typeof rec.packetsReceived === "number" ? rec.packetsReceived : null;
+        if (lost !== null && received !== null) {
+          if (prevPacketsLost !== null && prevPacketsReceived !== null) {
+            const dLost = Math.max(0, lost - prevPacketsLost);
+            const dRecv = Math.max(0, received - prevPacketsReceived);
+            const total = dLost + dRecv;
+            stats.packetLossPct = total > 0 ? (dLost / total) * 100 : 0;
+          }
+          prevPacketsLost = lost;
+          prevPacketsReceived = received;
+        }
+
+        const totalDecode = typeof rec.totalDecodeTime === "number" ? rec.totalDecodeTime : null;
+        const framesDecoded = typeof rec.framesDecoded === "number" ? rec.framesDecoded : null;
+        if (totalDecode !== null && framesDecoded !== null) {
+          if (prevTotalDecodeTime !== null && prevFramesDecoded !== null && framesDecoded > prevFramesDecoded) {
+            stats.decodeMs = ((totalDecode - prevTotalDecodeTime) / (framesDecoded - prevFramesDecoded)) * 1000;
+          }
+          prevTotalDecodeTime = totalDecode;
+          prevFramesDecoded = framesDecoded;
+        }
+
+        if (typeof rec.frameWidth === "number" && rec.frameWidth > 0) stats.width = rec.frameWidth;
+        if (typeof rec.frameHeight === "number" && rec.frameHeight > 0) stats.height = rec.frameHeight;
+      }
+    });
+
+    report.forEach(entry => {
+      const rec = entry as unknown as Record<string, unknown>;
+      if (rec.type !== "candidate-pair") return;
+      if (selectedPairId && rec.id === selectedPairId) {
+        selectedPair = rec;
+      } else if (!selectedPair && rec.state === "succeeded" && (rec.nominated || rec.selected)) {
+        selectedPair = rec;
+      }
+    });
+
+    if (selectedPair) {
+      const pair = selectedPair as Record<string, unknown>;
+      if (typeof pair.currentRoundTripTime === "number" && Number.isFinite(pair.currentRoundTripTime)) {
+        stats.rttMs = pair.currentRoundTripTime * 1000;
+      } else if (lastPongRttMs !== null) {
+        stats.rttMs = lastPongRttMs;
+      }
+      if (!stats.mediaPath) {
+        const localCand = typeof pair.localCandidateId === "string" ? localCandidates.get(pair.localCandidateId) : undefined;
+        const remoteCand = typeof pair.remoteCandidateId === "string" ? remoteCandidates.get(pair.remoteCandidateId) : undefined;
+        const localType = String(localCand?.candidateType ?? "");
+        const remoteType = String(remoteCand?.candidateType ?? "");
+        if (localType === "relay" || remoteType === "relay") {
+          stats.mediaPath = "selfHostedRelay";
+        } else if (localType === "host" && remoteType === "host") {
+          stats.mediaPath = "lan";
+        } else if (localType || remoteType) {
+          stats.mediaPath = "direct";
+        }
+      }
+    } else if (lastPongRttMs !== null) {
+      stats.rttMs = lastPongRttMs;
+    }
+
+    // 若浏览器与宿主机均支持 abs-capture-time，计算端到端参考估算
+    let estimated: number | null = null;
+    if (hostAbsCaptureTime && videoReceiver && typeof videoReceiver.getSynchronizationSources === "function") {
+      const sources = videoReceiver.getSynchronizationSources() as SyncSourceWithCaptureTime[];
+      const src = sources[0];
+      if (src && typeof src.captureTimestamp === "number" && typeof src.timestamp === "number") {
+        let captureMs = src.captureTimestamp;
+        if (captureMs > ntpEpochOffsetMs) captureMs -= ntpEpochOffsetMs;
+        if (typeof src.senderCaptureTimeOffset === "number" && Number.isFinite(src.senderCaptureTimeOffset)) {
+          captureMs += src.senderCaptureTimeOffset;
+        }
+        const diff = src.timestamp - captureMs;
+        if (Number.isFinite(diff) && diff >= 0 && diff < 5000) {
+          estimated = diff;
+        }
+      }
+    }
+    stats.estimatedLatencyMs = estimated;
+  } catch {
+    // 忽略单次采样失败
+  }
+}
+
+function startStatsAndPingLoops(generation: number) {
+  if (statsTimer !== undefined) clearInterval(statsTimer);
+  if (pingTimer !== undefined) clearInterval(pingTimer);
+  statsTimer = setInterval(() => {
+    void sampleWebRtcStats(generation);
+  }, 1000);
+  pingTimer = setInterval(() => {
+    sendControlMessage({ type: "ping", ts: Date.now() });
+  }, 5000);
+}
+
+function handleControlMessage(raw: string, generation: number) {
+  if (generation !== runGeneration) return;
+  let message: ControlIncomingMessage;
+  try {
+    message = JSON.parse(raw) as ControlIncomingMessage;
+  } catch {
+    return;
+  }
+
+  if (message.type === "ready") {
+    const readyHostFp = normalizeFingerprint(message.hostFingerprint);
+    if (!readyHostFp || readyHostFp !== lockedHostFingerprint.value) {
+      triggerFingerprintMismatch(lockedHostFingerprint.value, readyHostFp || message.hostFingerprint, activeSessionId);
+      return;
+    }
+    stats.mediaPath = message.mediaPath;
+    stats.encoder = message.encoder;
+    stats.hardwareEncode = message.hardwareEncode;
+    stats.captureBackend = message.captureBackend;
+    hostAbsCaptureTime = Boolean(message.absCaptureTime);
+    stats.absCaptureTimeSupported = hostAbsCaptureTime && viewerSupportsAbsCaptureTime;
+    if (message.width > 0) stats.width = message.width;
+    if (message.height > 0) stats.height = message.height;
+    phase.value = "connected";
+    hasConnectedOnce = true;
+    return;
+  }
+
+  if (message.type === "displayChanged") {
+    if (message.width > 0) stats.width = message.width;
+    if (message.height > 0) stats.height = message.height;
+    return;
+  }
+
+  if (message.type === "modeChanged") {
+    return;
+  }
+
+  if (message.type === "stats") {
+    if (Number.isFinite(message.fps)) stats.hostFps = message.fps;
+    if (Number.isFinite(message.encodeMs)) stats.encodeMs = message.encodeMs;
+    if (stats.bitrateBps === null && Number.isFinite(message.bitrateBps)) {
+      stats.bitrateBps = message.bitrateBps;
+    }
+    return;
+  }
+
+  if (message.type === "pong") {
+    const rtt = Date.now() - message.ts;
+    if (Number.isFinite(rtt) && rtt >= 0 && rtt < 60_000) {
+      lastPongRttMs = rtt;
+    }
+    return;
+  }
+
+  if (message.type === "error") {
+    failSession("宿主机返回错误", message.message || `错误码：${message.code}`, true);
+    return;
+  }
+
+  if (message.type === "disconnect") {
+    const reasonText = message.reason ? `宿主机已断开连接（${message.reason}）` : "宿主机已断开连接";
+    teardownSession(false, "hostDisconnected");
+    errorTitle.value = "会话已结束";
+    errorMessage.value = reasonText;
+    phase.value = "error";
+  }
+}
+
+function openSessionEventStream(sessionId: string, generation: number) {
+  closeEventStream();
+  const controller = new AbortController();
+  eventsAbortController = controller;
+
+  void subscribeSessionEvents(
+    sessionId,
+    {
+      onConnected: () => {
+        if (generation !== runGeneration || controller.signal.aborted) return;
+        streamTransientNotice.value = "";
+      },
+      onEvent: event => {
+        if (generation !== runGeneration || controller.signal.aborted) return;
+        streamTransientNotice.value = "";
+        void handleStreamEvent(event, sessionId, generation);
+      },
+      onTransientError: (_error, attempt) => {
+        if (generation !== runGeneration || controller.signal.aborted) return;
+        streamTransientNotice.value =
+          attempt > 1
+            ? `事件流短暂波动，正在自动重连（第 ${attempt} 次）…`
+            : "事件流短暂波动，正在自动重连…";
+      },
+      onStreamError: error => {
+        if (generation !== runGeneration || controller.signal.aborted) return;
+        streamTransientNotice.value = "";
+        const msg = getApiErrorMessage(error, "会话事件流中断");
+        if (phase.value !== "connected") {
+          failSession("信令连接中断", msg, false);
+        }
+      },
+    },
+    controller.signal,
+  );
+}
+
+async function handleStreamEvent(event: SessionStreamEvent, sessionId: string, generation: number) {
+  if (generation !== runGeneration || activeSessionId !== sessionId) return;
+
+  if (event.type === "heartbeat") return;
+
+  if (event.type === "state") {
+    if (event.state === "pending" && phase.value !== "connected") {
+      phase.value = "awaitingConfirm";
+    } else if ((event.state === "approved" || event.state === "connecting") && phase.value === "awaitingConfirm") {
+      stopCountdownTimer();
+      phase.value = "connecting";
+    } else if (event.state === "closed") {
+      teardownSession(false, "hostClosed");
+      errorTitle.value = "会话已结束";
+      errorMessage.value = "宿主机已关闭当前远程查看会话。";
+      phase.value = "error";
+    }
+    return;
+  }
+
+  if (event.type === "confirmed") {
+    stopCountdownTimer();
+    if (phase.value !== "connected") {
+      phase.value = "connecting";
+    }
+    return;
+  }
+
+  if (event.type === "rejected") {
+    teardownSession(false, "rejected");
+    errorTitle.value = "宿主机已拒绝连接";
+    errorMessage.value = event.reason || "宿主机未允许本次远程查看请求。";
+    phase.value = "error";
+    return;
+  }
+
+  if (event.type === "answer") {
+    const pc = peerConnection;
+    if (!pc || pc.signalingState !== "have-local-offer") return;
+    const sdpFp = extractSdpFingerprint(event.sdp);
+    const eventHostFp = normalizeFingerprint(event.hostFingerprint);
+    const pinKey = lockedHostKey.value || target.value.hostKey;
+    const pinned = getPinnedHostFingerprint(pinKey);
+
+    if (
+      !sdpFp ||
+      !eventHostFp ||
+      !lockedHostFingerprint.value ||
+      sdpFp !== lockedHostFingerprint.value ||
+      eventHostFp !== lockedHostFingerprint.value ||
+      (pinned && pinned.hostFingerprint !== sdpFp)
+    ) {
+      triggerFingerprintMismatch(
+        pinned?.hostFingerprint || lockedHostFingerprint.value,
+        sdpFp || eventHostFp || event.hostFingerprint || "",
+        sessionId,
+      );
+      return;
+    }
+
+    try {
+      await pc.setRemoteDescription({ type: "answer", sdp: event.sdp });
+      if (generation !== runGeneration) return;
+      remoteDescriptionSet = true;
+      await applyPendingRemoteCandidates(pc);
+      flushLocalCandidates();
+    } catch (cause) {
+      if (generation !== runGeneration) return;
+      failSession("应用应答失败", getApiErrorMessage(cause, "无法完成 WebRTC 应答协商"), true);
+    }
+    return;
+  }
+
+  if (event.type === "candidate") {
+    const pc = peerConnection;
+    if (!pc || !event.candidate) return;
+    const candidateInit: RTCIceCandidateInit = {
+      candidate: event.candidate,
+      sdpMid: event.sdpMid ?? undefined,
+      sdpMLineIndex: event.sdpMLineIndex ?? undefined,
+    };
+    if (remoteDescriptionSet) {
+      void pc.addIceCandidate(candidateInit).catch(() => {});
+    } else {
+      pendingRemoteCandidates.push(candidateInit);
+    }
+    return;
+  }
+
+  if (event.type === "error") {
+    failSession("远程桌面连接出错", event.message || `错误码：${event.code}`, false);
+    return;
+  }
+
+  if (event.type === "closed") {
+    teardownSession(false, "closed");
+    errorTitle.value = "会话已结束";
+    errorMessage.value = event.reason || "宿主机已结束当前远程查看会话。";
+    phase.value = "error";
+  }
+}
+
+function handleUnexpectedChannelClosed(generation: number) {
+  if (generation !== runGeneration) return;
+  // 先关闭事件流并停止重连定时器，确保任何分支绝不残留未关闭的 HTTP 事件流。
+  closeEventStream();
+  clearIceRestartTimer();
+
+  if (lastConnectedAt > 0 && Date.now() - lastConnectedAt >= stableConnectionResetMs) {
+    channelReconnectAttempts = 0;
+  }
+
+  if (channelReconnectAttempts < maxChannelReconnectAttempts) {
+    channelReconnectAttempts += 1;
+    teardownSession(true, "controlChannelClosed");
+    toast.info("控制通道已中断，正在自动重新建立连接…");
+    void startSession({ preserveReconnectBudget: true });
+    return;
+  }
+
+  failSession("控制通道已断开", "远程桌面控制通道意外关闭，自动重连未能恢复，请手动重新连接。", true);
+}
+
+async function performIceRestart(generation: number) {
+  if (generation !== runGeneration || !peerConnection || !activeSessionId || iceRestartInFlight) return;
+  if (!controlChannel || controlChannel.readyState !== "open") {
+    handleUnexpectedChannelClosed(generation);
+    return;
+  }
+  if (iceRestartCount >= maxIceRestarts) {
+    closeEventStream();
+    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+    return;
+  }
+  iceRestartInFlight = true;
+  iceRestartCount += 1;
+  phase.value = "reconnecting";
+  remoteDescriptionSet = false;
+
+  const sessionId = activeSessionId;
+  const pc = peerConnection;
+
+  clearIceRestartTimer();
+  iceRestartTimer = setTimeout(() => {
+    iceRestartTimer = undefined;
+    if (generation !== runGeneration || !iceRestartInFlight) return;
+    iceRestartInFlight = false;
+    closeEventStream();
+    if (!controlChannel || controlChannel.readyState !== "open") {
+      handleUnexpectedChannelClosed(generation);
+      return;
+    }
+    if (iceRestartCount < maxIceRestarts) {
+      void performIceRestart(generation);
+      return;
+    }
+    failSession("网络中断无法恢复", "连续尝试自动重连均未成功，请检查两端网络或自建中转配置后重新连接。", true);
+  }, iceRestartTimeoutMs);
+
+  try {
+    closeEventStream();
+    const offer = await pc.createOffer({ iceRestart: true });
+    if (generation !== runGeneration) return;
+    if (!offer.sdp) {
+      throw new Error("无法生成 ICE restart Offer");
+    }
+    await pc.setLocalDescription(offer);
+    if (generation !== runGeneration) return;
+    await postSessionOffer(sessionId, offer.sdp);
+    if (generation !== runGeneration) return;
+    // 宿主机收到 POST /sessions/{id}/offer 时才清空旧事件缓冲，成功后再重开事件流避免重放旧 Answer。
+    openSessionEventStream(sessionId, generation);
+  } catch (cause) {
+    if (generation !== runGeneration) return;
+    clearIceRestartTimer();
+    iceRestartInFlight = false;
+    closeEventStream();
+    failSession("自动重连失败", getApiErrorMessage(cause, "ICE restart 发起失败，请手动重新连接。"), true);
+  }
+}
+
+async function startSession(options?: { preserveReconnectBudget?: boolean }) {
+  if (isLinuxDesktop) return;
+  if (!options?.preserveReconnectBudget) {
+    channelReconnectAttempts = 0;
+  }
+  teardownSession(false, "restart");
+  resetStatsState();
+
+  const generation = ++runGeneration;
+  const setupController = new AbortController();
+  setupAbortController = setupController;
+
+  phase.value = "checking";
+  errorTitle.value = "";
+  errorMessage.value = "";
+  localShortCode.value = "";
+  localViewerFingerprint.value = "";
+  lockedHostFingerprint.value = "";
+  lockedHostKey.value = target.value.hostKey;
+  mismatchExpectedFp.value = "";
+  mismatchReceivedFp.value = "";
+  persistenceNote.value = null;
+  streamTransientNotice.value = "";
+
+  try {
+    // 1. 查询宿主机远控状态与 ICE 配置
+    const status = await fetchRemoteDesktopStatus(setupController.signal);
+    if (generation !== runGeneration) return;
+
+    if (!status.supported) {
+      errorMessage.value = status.platformNote || "宿主机当前平台暂不支持远程桌面。";
+      phase.value = "unsupported";
+      return;
+    }
+
+    if (!status.enabled) {
+      phase.value = "disabled";
+      return;
+    }
+
+    const statusHostDeviceId = status.hostDeviceId?.trim() || "";
+    if (!statusHostDeviceId) {
+      failSession(
+        "宿主机设备标识校验失败，已终止会话",
+        "状态查询未返回有效的宿主机设备标识，已终止会话。",
+        true,
+      );
+      return;
+    }
+    const authoritativeHostKey = resolveAuthoritativeHostKey(statusHostDeviceId, target.value.hostKey);
+    lockedHostKey.value = authoritativeHostKey;
+    updateRemoteDesktopViewerHostKey(authoritativeHostKey);
+
+    // 2. 载入持久查看端证书
+    phase.value = "preparing";
+    const identity = await getOrCreateViewerIdentity();
+    if (generation !== runGeneration) return;
+    persistenceNote.value = identity.persistenceNote;
+
+    // 3. 创建 RTCPeerConnection
+    const iceServers: RTCIceServer[] = (status.iceServers ?? []).map(server => ({
+      urls: server.urls,
+      ...(server.username ? { username: server.username } : {}),
+      ...(server.credential ? { credential: server.credential } : {}),
+    }));
+    const hasTurnServer = iceServers.some(server => {
+      const list = Array.isArray(server.urls) ? server.urls : [server.urls];
+      return list.some(url => /^turns?:/i.test(url));
+    });
+    const pc = new RTCPeerConnection({
+      certificates: [identity.certificate],
+      iceServers,
+      iceTransportPolicy: status.routePolicy === "relayOnly" && hasTurnServer ? "relay" : "all",
+    });
+    peerConnection = pc;
+
+    viewerSupportsAbsCaptureTime = detectAbsCaptureTimeSupport();
+    pc.addTransceiver("video", { direction: "recvonly" });
+
+    const dc = pc.createDataChannel("control", { ordered: true });
+    controlChannel = dc;
+
+    pc.ontrack = event => {
+      if (generation !== runGeneration) return;
+      videoReceiver = event.receiver;
+      // Chromium / WebView2 压低抖动缓冲至最小
+      const receiver = event.receiver as ReceiverWithJitterBuffer;
+      if ("jitterBufferTarget" in receiver) {
+        try {
+          receiver.jitterBufferTarget = 0;
+        } catch {
+          // 忽略不支持写入 0 的环境
+        }
+      }
+      remoteMediaStream = event.streams[0] ?? new MediaStream([event.track]);
+      hasVideoTrack.value = true;
+      attachStreamToVideo();
+    };
+
+    pc.onicecandidate = event => {
+      if (generation !== runGeneration) return;
+      if (!event.candidate || !event.candidate.candidate) return;
+      pendingLocalCandidates.push({
+        candidate: event.candidate.candidate,
+        sdpMid: event.candidate.sdpMid,
+        sdpMLineIndex: event.candidate.sdpMLineIndex,
+      });
+      if (remoteDescriptionSet && activeSessionId) {
+        scheduleCandidateFlush();
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (generation !== runGeneration || peerConnection !== pc) return;
+      stats.iceState = pc.iceConnectionState;
+      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+        clearIceRestartTimer();
+        iceRestartInFlight = false;
+        iceRestartCount = 0;
+        if (controlChannel?.readyState === "open") {
+          // ICE restart 完成后再次立即关闭 HTTP 事件流，避免残留长流。
+          closeEventStream();
+          phase.value = "connected";
+          hasConnectedOnce = true;
+          if (!lastConnectedAt) lastConnectedAt = Date.now();
+        } else if (hasConnectedOnce) {
+          // 已关闭的 control DataChannel 不会随 ICE 恢复自动重开，立即关闭事件流并转入干净重建或报错结束。
+          handleUnexpectedChannelClosed(generation);
+        } else if (!controlChannel || controlChannel.readyState === "closing" || controlChannel.readyState === "closed") {
+          closeEventStream();
+          failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
+        }
+      } else if ((pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") && hasConnectedOnce) {
+        if (!controlChannel || controlChannel.readyState !== "open") {
+          handleUnexpectedChannelClosed(generation);
+        } else {
+          void performIceRestart(generation);
+        }
+      } else if (pc.iceConnectionState === "failed" && !hasConnectedOnce) {
+        failSession("媒体通道建立失败", "WebRTC 连通性检查未通过，请确认双方在同一局域网或已正确配置穿透与自建中转。", true);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (generation !== runGeneration || peerConnection !== pc) return;
+      if (
+        phase.value === "connecting" &&
+        (pc.connectionState === "failed" || pc.connectionState === "closed")
+      ) {
+        failSession(
+          "媒体连接建立失败",
+          "WebRTC 端到端连接建立失败或已关闭，请确认网络连通性后重新连接。",
+          true,
+        );
+      }
+    };
+
+    dc.onopen = () => {
+      if (generation !== runGeneration) return;
+      // 关键：control DataChannel 连通后立即关闭 HTTP 事件流，不再占用中继长流。
+      closeEventStream();
+      clearIceRestartTimer();
+      stopCountdownTimer();
+      iceRestartInFlight = false;
+      iceRestartCount = 0;
+
+      // 首次短码确认通过并成功完成 DTLS 握手后，按权威宿主机键固定指纹。
+      const pinKey = lockedHostKey.value || target.value.hostKey;
+      if (!expectedHostPinnedBeforeSession && lockedHostFingerprint.value) {
+        pinHostFingerprint(pinKey, lockedHostFingerprint.value, target.value.hostName);
+        expectedHostPinnedBeforeSession = true;
+      }
+
+      hasConnectedOnce = true;
+      lastConnectedAt = Date.now();
+      phase.value = "connected";
+
+      sendControlMessage({
+        type: "ready",
+        viewerVersion: String(import.meta.env.appVersion ?? "0.0.0"),
+        supportsAbsCaptureTime: viewerSupportsAbsCaptureTime,
+      });
+      sendControlMessage({
+        type: "viewport",
+        ...getCurrentViewport(),
+      });
+      startViewportObservation();
+      startStatsAndPingLoops(generation);
+    };
+
+    dc.onmessage = event => {
+      if (typeof event.data === "string") {
+        handleControlMessage(event.data, generation);
+      }
+    };
+
+    dc.onclose = () => {
+      if (generation !== runGeneration) return;
+      if (phase.value === "connected" || phase.value === "reconnecting") {
+        handleUnexpectedChannelClosed(generation);
+      } else if (phase.value === "connecting") {
+        failSession("控制通道建立失败", "控制数据通道在建连阶段已关闭，请重新连接。", true);
+      }
+    };
+
+    // 4. 生成 Offer 并提交会话
+    const offer = await pc.createOffer();
+    if (generation !== runGeneration || !offer.sdp) return;
+    await pc.setLocalDescription(offer);
+    if (generation !== runGeneration) return;
+
+    const viewerFp = extractSdpFingerprint(offer.sdp) || identity.fingerprint;
+    if (!viewerFp) {
+      failSession("证书指纹缺失", "无法从 WebRTC Offer 提取有效的 SHA-256 证书指纹。", false);
+      return;
+    }
+    localViewerFingerprint.value = viewerFp;
+
+    const created = await createRemoteDesktopSession(
+      {
+        offerSdp: offer.sdp,
+        mode: "viewOnly",
+        viewport: getCurrentViewport(),
+        displayId: null,
+        viewerName: buildDefaultViewerName(),
+      },
+      setupController.signal,
+    );
+    if (generation !== runGeneration) {
+      void deleteRemoteDesktopSession(created.sessionId).catch(() => {});
+      return;
+    }
+
+    activeSessionId = created.sessionId;
+    const createdHostDeviceId = created.hostDeviceId?.trim() || "";
+    if (!statusHostDeviceId || !createdHostDeviceId || statusHostDeviceId !== createdHostDeviceId) {
+      failSession(
+        "宿主机设备标识校验失败，已终止会话",
+        "会话返回的宿主机设备标识缺失或与状态查询不一致，疑似目标主机切换或信令异常，已终止会话。",
+        true,
+      );
+      return;
+    }
+
+    const hostFp = normalizeFingerprint(created.hostFingerprint);
+    const serverViewerFp = normalizeFingerprint(created.viewerFingerprint);
+
+    if (!hostFp) {
+      failSession("宿主机身份无效", "宿主机未返回有效的 DTLS 证书指纹，已中止连接。", true);
+      return;
+    }
+    if (!serverViewerFp || serverViewerFp !== viewerFp) {
+      failSession("信令校验失败", "服务端未返回有效或一致的本端证书指纹，疑似信令异常，已中止连接。", true);
+      return;
+    }
+
+    // 5. 双向指纹固定校验
+    const pinKey = lockedHostKey.value || target.value.hostKey;
+    const pinned = getPinnedHostFingerprint(pinKey);
+    expectedHostPinnedBeforeSession = Boolean(pinned);
+    if (pinned && pinned.hostFingerprint !== hostFp) {
+      triggerFingerprintMismatch(pinned.hostFingerprint, hostFp, created.sessionId);
+      return;
+    }
+
+    lockedHostFingerprint.value = hostFp;
+
+    // 查看端本地独立派生并严格核对 6 位短码，缺失或不一致一律 fail-closed 中止
+    const derivedCode = await deriveShortCode(hostFp, viewerFp);
+    if (generation !== runGeneration) return;
+    if (!created.shortCode || created.shortCode.trim() !== derivedCode) {
+      failSession("短码核验失败", "服务端未返回有效或一致的 6 位核对短码，疑似信令异常，已中止连接。", true);
+      return;
+    }
+    localShortCode.value = derivedCode;
+
+    if (created.state === "pending") {
+      phase.value = "awaitingConfirm";
+      startCountdownTimer(created.expiresAt);
+    } else {
+      phase.value = "connecting";
+    }
+
+    // 6. 立即订阅会话事件流（45 秒无字节自动重开）
+    openSessionEventStream(created.sessionId, generation);
+  } catch (cause) {
+    if (generation !== runGeneration) return;
+    failSession("发起远程查看失败", getApiErrorMessage(cause, "无法建立远程桌面连接，请重试"), Boolean(activeSessionId));
+  }
+}
+
+function toggleScaleMode() {
+  scaleMode.value = scaleMode.value === "fit" ? "original" : "fit";
+}
+
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (viewerRootRef.value?.requestFullscreen) {
+      await viewerRootRef.value.requestFullscreen();
+    }
+  } catch {
+    toast.warning("当前环境无法切换全屏显示");
+  }
+}
+
+function onFullscreenChange() {
+  isFullscreen.value = Boolean(document.fullscreenElement);
+}
+
+function requestKeyframe() {
+  if (!sendControlMessage({ type: "requestKeyframe" })) {
+    toast.warning("控制通道尚未就绪");
+    return;
+  }
+  toast.info("已请求关键帧刷新");
+}
+
+function buildSystemBrowserFallbackUrl(): string {
+  const explicitUrl = target.value.fallbackBrowserUrl?.trim();
+  if (explicitUrl && explicitUrl !== window.location.href) {
+    return explicitUrl;
+  }
+  try {
+    const parsed = new URL(window.location.href);
+    parsed.searchParams.delete("remoteDesktop");
+    parsed.hash = "#/remoteDesktop";
+    return parsed.toString();
+  } catch {
+    return `${window.location.origin}${window.location.pathname}${window.location.search}#/remoteDesktop`;
+  }
+}
+
+function openInSystemBrowser() {
+  const url = buildSystemBrowserFallbackUrl();
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function retryConnection() {
+  void startSession();
+}
+
+function clearPinnedAndReconnect() {
+  clearPinnedHostFingerprint(lockedHostKey.value || target.value.hostKey);
+  void startSession();
+}
+
+function handleUserDisconnect() {
+  teardownSession(true, "userDisconnected");
+  closeRemoteDesktopViewer();
+}
+
+function handleClose() {
+  teardownSession(true, "viewerClosed");
+  closeRemoteDesktopViewer();
+}
+
+function onPageUnload() {
+  teardownSession(true, "pageUnload");
+}
+
+onMounted(() => {
+  const layer = acquireOverlayZIndex();
+  overlayZIndex.value = layer.zIndex;
+  releaseOverlayZIndex = layer.release;
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  window.addEventListener("pagehide", onPageUnload);
+  if (!isLinuxDesktop) {
+    void startSession();
+  }
+});
+
+onBeforeUnmount(() => {
+  teardownSession(true, "unmount");
+  document.removeEventListener("fullscreenchange", onFullscreenChange);
+  window.removeEventListener("pagehide", onPageUnload);
+  if (document.fullscreenElement === viewerRootRef.value) {
+    void document.exitFullscreen().catch(() => {});
+  }
+  releaseOverlayZIndex?.();
+  releaseOverlayZIndex = undefined;
+});
+</script>
+
+<style lang="scss" scoped>
+.remoteDesktopViewer {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--uiTerminalBg);
+  color: var(--uiTextPrimary);
+  overflow: hidden;
+
+  .toolbarDock {
+    position: fixed;
+    top: calc(var(--windowInsetTop, 0px) + var(--uiSpace10));
+    left: 50%;
+    z-index: 20;
+    transform: translateX(-50%);
+    max-width: calc(100vw - var(--windowInsetLeft, 0px) - var(--windowInsetRight, 0px) - 24px);
+
+    .toolbarRestorePill {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      height: var(--uiControlSm);
+      padding: 0 var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiShadowFloat);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontLabel);
+      font-weight: 500;
+      cursor: pointer;
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      backdrop-filter: blur(20px) saturate(160%);
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+      }
+
+      .restoreLabel {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .viewerToolbar {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace6) var(--uiSpace12);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiShadowFloat);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      backdrop-filter: blur(20px) saturate(160%);
+
+      @media (prefers-reduced-transparency: reduce) {
+        background: var(--uiBgElevated);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+
+      .toolbarLeft {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        min-width: 0;
+
+        .hostTitle {
+          max-width: 180px;
+          overflow: hidden;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          font-weight: 600;
+          line-height: var(--uiLineBodySm);
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .modeBadge {
+          padding: 0 var(--uiSpace8);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandContainer);
+          color: var(--uiOnBrandContainer);
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+          line-height: var(--uiLineCaption);
+          white-space: nowrap;
+        }
+
+        .statusText {
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          white-space: nowrap;
+        }
+      }
+
+      .toolbarActions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+
+        .actionLabel {
+          white-space: nowrap;
+        }
+      }
+    }
+
+    .statusDot {
+      width: 8px;
+      height: 8px;
+      flex-shrink: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+
+      &.connected {
+        background: var(--uiSuccessIcon);
+      }
+
+      &.warning {
+        background: var(--uiWarningIcon);
+      }
+
+      &.danger {
+        background: var(--uiDangerIcon);
+      }
+    }
+  }
+
+  .videoStage {
+    position: relative;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+
+    &.pixelExact {
+      align-items: flex-start;
+      justify-content: flex-start;
+      overflow: auto;
+    }
+
+    .remoteVideo {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      background: var(--uiTerminalBg);
+      user-select: none;
+
+      &.pixelExact {
+        max-width: none;
+        max-height: none;
+        object-fit: fill;
+        margin: auto;
+      }
+    }
+  }
+
+  .stateBackdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: calc(var(--windowInsetTop, 0px) + var(--uiSpace48)) var(--uiSpace16) var(--uiSpace24);
+    background: var(--uiBgCanvas);
+    overflow: auto;
+
+    &.translucent {
+      background: var(--uiScrim);
+    }
+
+    .stateCard {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: var(--uiSpace12);
+      width: min(460px, 100%);
+      padding: var(--uiSpace24);
+      border-radius: var(--uiRadiusXl);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiShadowModal);
+      text-align: center;
+
+      &.compact {
+        width: min(400px, 100%);
+      }
+
+      .stateTitle {
+        margin: 0;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontTitle);
+        font-weight: 600;
+        line-height: var(--uiLineTitle);
+        letter-spacing: -0.012em;
+        font-variation-settings: "ROND" var(--uiRondTitle);
+      }
+
+      .stateDesc {
+        margin: 0;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        overflow-wrap: anywhere;
+      }
+
+      .shortCodeBox {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--uiSpace4);
+        width: 100%;
+        padding: var(--uiSpace16);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+
+        .shortCodeCaption {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+        }
+
+        .shortCodeDigits {
+          color: var(--uiTextPrimary);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontDisplay);
+          font-weight: 600;
+          line-height: var(--uiLineDisplay);
+          letter-spacing: 0.14em;
+          font-variant-numeric: tabular-nums;
+          user-select: all;
+        }
+      }
+
+      .identitySummary,
+      .fingerprintDiff {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace8);
+        width: 100%;
+        margin: 0;
+        padding: var(--uiSpace12) var(--uiSpace16);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        text-align: left;
+
+        > div {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: var(--uiSpace12);
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+
+          dt {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+          }
+
+          dd {
+            margin: 0;
+            min-width: 0;
+            color: var(--uiTextPrimary);
+            text-align: right;
+            overflow-wrap: anywhere;
+
+            code {
+              font-family: var(--uiFontMono);
+              user-select: text;
+            }
+          }
+        }
+      }
+
+      .stateActions {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--uiSpace8);
+        width: 100%;
+        margin-top: var(--uiSpace8);
+
+        :deep(.actionButton) {
+          width: 100%;
+        }
+      }
+    }
+  }
+
+  .statsDock {
+    position: fixed;
+    top: calc(var(--windowInsetTop, 0px) + var(--uiSpace64));
+    right: var(--uiSpace16);
+    z-index: 25;
+  }
+}
+
+.statsFade-enter-active {
+  transition:
+    opacity var(--uiDurationBase) var(--uiEaseEnter),
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+}
+
+.statsFade-leave-active {
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.statsFade-enter-from {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.statsFade-leave-to {
+  opacity: 0;
+}
+
+@media (max-width: 640px) {
+  .remoteDesktopViewer .toolbarDock .viewerToolbar {
+    border-radius: var(--uiRadiusLg);
+
+    .toolbarLeft .statusText,
+    .toolbarActions .actionLabel {
+      display: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statsFade-enter-active,
+  .statsFade-leave-active {
+    transition: none;
+  }
+
+  .statsFade-enter-from {
+    transform: none;
+  }
+}
+</style>

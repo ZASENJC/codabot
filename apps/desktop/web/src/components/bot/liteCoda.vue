@@ -21,7 +21,12 @@
                 maxWidth="360px" />
               <p v-else-if="!item.assets.length" class="status">{{ item.message || stateText[item.state] }}</p>
               <figure v-for="asset in item.assets" :key="asset.path" class="asset">
-                <img v-if="asset.mediaType === 'image'" :src="assetUrl(asset.path)" alt="生成的图片" loading="lazy" />
+                <chatImage
+                  v-if="asset.mediaType === 'image'"
+                  class="cloudAssetImage"
+                  :src="assetUrl(asset.path)"
+                  alt="生成的图片"
+                  :allowAiEdit="false" />
                 <video v-else-if="asset.mediaType === 'video'" :src="assetUrl(asset.path)" controls preload="metadata" />
                 <audio v-else :src="assetUrl(asset.path)" controls preload="metadata" />
                 <a :href="assetUrl(asset.path, true)" download>下载</a>
@@ -76,6 +81,7 @@ import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
 import botAvatar from "./botAvatar.vue";
+import chatImage from "./chatImage.vue";
 
 // 线上 Web 的 Coda Cloud：跑在服务器上，只用登录账号有权益的模型；文本对话走 /api/cloud/chat，图片、视频、音乐走异步任务 /api/cloud/tasks。
 // 每个账号只有一个会话（服务端固定工程），不读写本地文件夹，也没有 Agent 工具。
@@ -370,7 +376,7 @@ void load();
         gap: var(--uiSpace4);
         margin: 0;
 
-        img, video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
+        img, :deep(.cloudAssetImage), video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
         audio { width: min(480px, 100%); }
         a {
           color: var(--uiTextPrimary);
