@@ -1,8 +1,9 @@
 <template>
   <modalDialog v-model="mobileUpdateVisible" class="mobileUpdateDialog" width="420px" alignCenter>
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge" :data-tone="available ? 'brand' : mobileUpdateError ? 'warning' : 'success'">
-        <icon-download v-if="available" aria-hidden="true" />
+      <span class="dialogBadge" :data-tone="mobileUpdateChecking || available ? 'brand' : mobileUpdateError ? 'warning' : 'success'">
+        <spinnerIcon v-if="mobileUpdateChecking" :size="20" aria-hidden="true" />
+        <icon-download v-else-if="available" aria-hidden="true" />
         <icon-alert-circle v-else-if="mobileUpdateError" aria-hidden="true" />
         <icon-circle-check v-else aria-hidden="true" />
       </span>
@@ -37,6 +38,7 @@ import { computed, defineAsyncComponent } from "vue";
 import { IconAlertCircle, IconArrowRight, IconCircleCheck, IconDownload } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { checkMobileUpdate, mobileUpdate, mobileUpdateChecking, mobileUpdateError, mobileUpdateVisible } from "@/lib/mobileUpdate";
 

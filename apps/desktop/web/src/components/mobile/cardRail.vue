@@ -185,6 +185,7 @@ function press(event: PointerEvent, entry: Entry) {
       if (!longPress) return;
       longPress.fired = true;
       suppressClick = true;
+      window.getSelection()?.removeAllRanges();
       haptic("long");
       emit("action", target);
     }, 480),
@@ -208,11 +209,10 @@ function endPress(event: PointerEvent) {
   if (fired) window.setTimeout(() => { suppressClick = false; }, 400);
 }
 
-// 当前会话变化（启动、新建、从别处打开）时把它带到中央；所在分组自动展开。
-watch(() => active, async file => {
+// 当前会话或所属分组变化（启动、新建、移入分组、从别处打开）时把它带到中央；所在分组自动展开。
+watch(() => [active, active ? folderOf(active)?.id : undefined] as const, async ([file, folderId]) => {
   if (!file) return;
-  const folder = folderOf(file);
-  if (folder && openFolder.value !== folder.id) openFolder.value = folder.id;
+  if (folderId && openFolder.value !== folderId) openFolder.value = folderId;
   await nextTick();
   const key = entryKeyOf(file);
   if (centered.value !== key) scrollToKey(key, centered.value !== undefined);
@@ -247,6 +247,9 @@ onBeforeUnmount(() => {
   position: relative;
   flex-shrink: 0;
   overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   // 两侧渐隐：卡牌从边缘淡入，中央的牌最清晰。
   mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);

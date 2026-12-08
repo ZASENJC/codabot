@@ -534,7 +534,12 @@ impl Execution {
             None => vec![],
         });
         let collab = req
-            .filter(|r| r.entry == Entry::Bot && resource.profile.ownerContext() && child.is_none())
+            .filter(|r| {
+                r.entry == Entry::Bot
+                    && resource.profile.ownerContext()
+                    && !resource.profile.chatOnly()
+                    && child.is_none()
+            })
             .map(|r| {
                 let background = r.background.as_ref();
                 let mut value =

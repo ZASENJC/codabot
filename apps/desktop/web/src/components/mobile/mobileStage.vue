@@ -1,5 +1,5 @@
 <template>
-  <main class="mobileStage" :class="{ keyboardUp: keyboardOpen }">
+  <main class="mobileStage" :class="{ keyboardUp: keyboardOpen, isPrintingUsage: usagePrinting }">
     <header class="stageBar">
       <button class="mobileIconButton profileButton" :class="{ isSignedIn: account.signedIn }" type="button" :aria-label="account.signedIn ? `设置（已登录 ${accountName}）` : '设置'" @click="openSettings()">
         <span v-if="account.signedIn" class="profileInitial">{{ accountInitial }}</span>
@@ -36,7 +36,7 @@
       </div>
     </section>
 
-    <cardRail class="stageRail" :active="current" @select="selectBot" @create="openCreate" @action="openActions" />
+    <cardRail class="stageRail" :inert="usagePrinting" :active="current" @select="selectBot" @create="openCreate" @action="openActions" />
 
     <!-- 设置是从底部滑到状态栏下方的卡片浮窗，舞台原位保留；点遮罩收起，二级面板在卡片内左右切换。 -->
     <transition name="mobileSheet">
@@ -96,7 +96,7 @@
 
     <mobileConnect v-model="connectVisible" @openAccount="openSettings('account')" />
     <mobileUpdateDialog />
-    <dailyUsage v-if="directory" ref="dailyUsageRef" :covered="screen !== 'stage'" />
+    <dailyUsage v-if="directory" ref="dailyUsageRef" v-model:printing="usagePrinting" :covered="screen !== 'stage'" />
     <botAvatarPicker v-if="avatarTarget" :bot="avatarTarget" @close="avatarBot = undefined" />
     <botAvatarPicker
       v-if="createAvatarPickerVisible"
@@ -151,6 +151,7 @@ const loading = ref(false);
 const error = ref("");
 // 昨日用量胶囊与「打印我今天的用量小票」口令：与桌面 Coda 页同一个组件，口令在页面里处理、不发给模型。
 const dailyUsageRef = ref<InstanceType<typeof dailyUsage>>();
+const usagePrinting = ref(false);
 const removeDialogRef = ref<InstanceType<typeof botRemoveDialog>>();
 provide(agentScopeKey, { kind: "bot", directory: () => directory.value, command: prompt => dailyUsageRef.value?.runCommand(prompt) ?? false });
 
@@ -664,18 +665,25 @@ onBeforeUnmount(() => {
     overflow-wrap: anywhere;
   }
 
-  // 卡牌带：软键盘打开时收起，让浮岛贴着键盘；语音胶囊时让位变淡。
+  // 卡牌带：软键盘打开时收起，让浮岛贴着键盘；打印用量小票时沉下让出打印口；语音胶囊时让位变淡。
   .stageRail {
     max-height: 140px;
     padding-bottom: env(safe-area-inset-bottom, 0px);
     transition:
       max-height var(--uiDurationSlow) var(--uiEaseOutExpo),
+      transform var(--uiDurationSlow) var(--uiEaseOutExpo),
       opacity var(--uiDurationBase) var(--uiEaseStandard);
   }
 
   &.keyboardUp .stageRail {
     max-height: 0;
     opacity: 0;
+    pointer-events: none;
+  }
+
+  &.isPrintingUsage .stageRail {
+    opacity: 0;
+    transform: translate3d(0, calc(100% + var(--uiSpace16)), 0);
     pointer-events: none;
   }
 
@@ -772,6 +780,9 @@ onBeforeUnmount(() => {
   font-size: var(--uiFontTitle);
   text-align: start;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
   & + .mobileRow { border-top: 1px solid var(--uiBorderSubtle); }

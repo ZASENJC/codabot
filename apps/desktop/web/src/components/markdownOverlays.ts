@@ -1,6 +1,7 @@
 import { Teleport, Transition, defineComponent, h, ref, watch, type Component, type PropType } from "vue";
 import { UI } from "vue-stream-markdown";
 import { acquireOverlayZIndex } from "@/lib/floating";
+import { darkTheme } from "@/stores/settings";
 
 const openLayers = new Map<symbol, number>();
 const overlaySelector = ".modalDialogOverlay, .markdownModalOverlay, .imageLightbox, .el-overlay, .el-drawer";
@@ -92,7 +93,7 @@ const markdownPopupModal = defineComponent({
       h(Transition, { name: "markdownModalFade", appear: true }, {
         default: () => (props.open
           ? h("div", {
-              class: "markdownModalOverlay stream-markdown",
+              class: ["markdownModalOverlay", "stream-markdown", darkTheme.value ? "dark" : "light"],
               style: { zIndex: zIndex.value },
               onClick: (event: MouseEvent) => {
                 if (event.target === event.currentTarget) closeModal();

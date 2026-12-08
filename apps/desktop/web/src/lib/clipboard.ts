@@ -21,7 +21,13 @@ export async function readClipboardImage(): Promise<Blob | null> {
     return new Blob([Uint8Array.from(binary, (char) => char.charCodeAt(0))], { type: "image/png" });
   }
   if (!navigator.clipboard?.read) throw new Error("当前环境不支持读取剪贴板图片");
-  for (const item of await navigator.clipboard.read()) {
+  let items: ClipboardItems;
+  try {
+    items = await navigator.clipboard.read();
+  } catch {
+    throw new Error("无法直接读取剪贴板图片，请使用粘贴手势或选择本地图片");
+  }
+  for (const item of items) {
     const imageType = item.types.find((type) => type.startsWith("image/"));
     if (imageType) return item.getType(imageType);
   }

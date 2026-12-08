@@ -157,7 +157,7 @@
                 :active="active"
                 :disabled="thinkingDisabled"
                 @commit="commitThinkingEffort" />
-              <contextUsagePopover v-if="!mobileChat || contextUsage" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
+              <contextUsagePopover v-if="!mobileChat || hasMobileContextUsage" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
               <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
               <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
               <actionButton v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" iconOnly compactTouch :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" aria-hidden="true" /></actionButton>
@@ -335,6 +335,10 @@ const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
+const hasMobileContextUsage = computed(() => (
+  (props.contextUsage?.tokens ?? 0) > 0
+  || ((props.stats?.tokens.input ?? 0) + (props.stats?.tokens.output ?? 0) + (props.stats?.tokens.cacheRead ?? 0) + (props.stats?.tokens.cacheWrite ?? 0)) > 0
+));
 const running = computed(() => props.busy || props.remoteRunning);
 // 保存模型配置期间只锁输入与发送；模型与思考强度控件保持可用，否则刚点选一档就因保存变成禁用而把弹层关掉。
 // 保存本身按快照串行排队，连续点选不会被先发后到的旧请求覆盖。
