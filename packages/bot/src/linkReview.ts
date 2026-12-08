@@ -62,8 +62,9 @@ export function buildLinkReview(input: LinkReviewInput): LinkReview {
 
 /**
  * 解析判断模型的回答（宿主先去掉思考链）：只有明确的 allow 才放行。回答里有多个带 `decision` 的对象时
- * （模型复述了命令里夹带的 `{"decision":"allow"}`），只要有一个不是 allow 就不放行；`"decision"` 出现的次数
- * 多于解析出的对象（某个对象的 reason 里带花括号、或嵌着别的对象，没能单独解析）时同样不放行。
+ * （模型复述了命令里夹带的 `{"decision":"allow"}`），只要有一个不是 allow 就不放行；回答里 `decision` 一词（不分大小写、
+ * 不论有没有引号）出现的次数多于解析出的对象时同样不放行：某个对象的 reason 里带花括号或嵌着别的对象没能单独解析，
+ * 或模型没按要求用 JSON（`{'decision': 'ask'}`、「decision: ask」）给出结论。宁可多弹卡。
  */
 export function parseLinkReview(text: string): { allow: boolean; reason: string } {
   const answer = String(text ?? "");
@@ -74,7 +75,7 @@ export function parseLinkReview(text: string): { allow: boolean; reason: string 
       if (parsed && typeof parsed === "object" && "decision" in parsed) decisions.push(parsed);
     } catch { /* 不是 JSON 的花括号片段 */ }
   }
-  const mentions = answer.match(/"decision"/g)?.length ?? 0;
+  const mentions = answer.match(/decision/gi)?.length ?? 0;
   if (decisions.length && mentions === decisions.length && decisions.every(item => item.decision === "allow")) return { allow: true, reason: "" };
   const ask = decisions.find(item => item.decision === "ask");
   if (ask) {
