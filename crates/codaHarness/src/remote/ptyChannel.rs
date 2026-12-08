@@ -125,7 +125,7 @@ fn envPrelude(link: Option<&LinkEnv>) -> String {
 /// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
 /// 前导设置的 `codaLaunch`（联调启动包装的调用前缀，可能为空）由外层 sh 展开，用户 shell 再展开其中的 `$CODA_LINK_BIN`。
-pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>, resume: bool, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
@@ -136,6 +136,7 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, ses
     Ok(match launch {
         Launch::Shell => format!("{pre}{exec}{sh}"),
         Launch::ClaudeCode => match sessionId {
+            Some(id) if validSessionId(id) && resume => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --resume {id}\""),
             Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --session-id {id}\""),
             Some(_) => return Err(RemoteError::bad("会话标识无效")),
             None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude\""),
@@ -150,7 +151,7 @@ fn plainCommand(spec: &PtySpec, terminalId: &str) -> Result<String, RemoteError>
     if !validUploadKey(terminalId) {
         return Err(RemoteError::bad("终端标识无效"));
     }
-    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref(), spec.link.as_ref())?;
+    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref(), spec.resume, spec.link.as_ref())?;
     let uploads = uploadsDirExpr(terminalId);
     let pidFile = pidFileExpr(terminalId);
     // 包装自身的 pid 记在缓存目录里（`<缓存根>/pids/<id>`），本机据此识别终端里手动启动的 CLI；退出时与上传目录一并删除。

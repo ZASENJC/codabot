@@ -232,6 +232,8 @@ export interface HarnessRemoteOpenTerminal {
   title?: string;
   /** 接入已存在的受管 tmux 会话（含其他电脑创建的）；须 `persistence: "tmux"`，此时忽略 `launch` 与 `cwd`。 */
   attachSession?: string;
+  /** `launch: "claudeCode"` 时续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。 */
+  resumeSession?: string;
 }
 
 /** `DELETE /terminals/:terminalId?mode=`：`detach` 断开侧边栏、远端会话继续（tmux 默认）；`kill` 彻底结束远端会话并清理上传目录（普通终端只有此方式）。 */
@@ -434,6 +436,8 @@ export interface HarnessRemoteHelperConsentRequest {
 export interface HarnessRemoteSubscribe {
   terminals: string[];
   sync: boolean;
+  /** 订阅中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立，至多 16 个（设计 harnessTermViewDesign §4.3）。 */
+  conversation?: string[];
 }
 
 /**
@@ -1135,6 +1139,10 @@ export type HarnessRemoteEvent =
   | { type: "term.output"; terminalId: string; seq: number; data: string }
   | { type: "term.state"; terminal: HarnessRemoteTerminal }
   | { type: "term.removed"; terminalId: string }
+  /** 会话记录增量（只发给订阅了该终端中栏会话的流）：条目来自 `[fromOffset, nextOffset)` 的完整行；`reset` 表示换了会话文件，从新文件开头读起；`meta` 只带这一批里出现过的字段。 */
+  | { type: "term.transcript"; terminalId: string; path: string; fromOffset: number; nextOffset: number; entries: HarnessConvEntry[]; meta?: HarnessConvMeta; reset?: boolean }
+  /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
+  | { type: "term.live"; terminalId: string; seq: number; live: HarnessConvLive | null }
   | { type: "term.portHint"; terminalId: string; hostId: string; port: number; text: string }
   | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
   | { type: "forward.state"; forward: HarnessRemoteForward }
@@ -1378,3 +1386,143 @@ export type HarnessRemoteErrorCode =
   | "OWNER_UNAVAILABLE"
   | "APPROVAL_NOT_FOUND"
   | "TOO_MANY_APPROVALS";
+
+// ---- 中栏 CC 内核（设计 harnessTermViewDesign，与 crates/codaHarness/src/remote/convApi.rs 逐字段对应） ----
+
+/** 会话记录的展示级条目内容；条目只追加不回改，工具结果是单独的 `toolResult`，按 `toolUseId` 与调用配对。 */
+export type HarnessConvBody =
+  | { kind: "user"; text: string; images?: number; queued?: boolean }
+  | { kind: "command"; name: string; args: string }
+  | { kind: "commandOutput"; text: string }
+  | { kind: "text"; text: string; messageId?: string; aborted?: boolean; truncated?: boolean }
+  | { kind: "thinking"; text: string }
+  | { kind: "toolUse"; toolUseId: string; name: string; input: unknown; truncated?: boolean }
+  | { kind: "toolResult"; toolUseId: string; text: string; isError?: boolean; truncated?: boolean; extra?: Record<string, unknown> }
+  | { kind: "interrupted" }
+  | { kind: "turnEnd"; durationMs: number }
+  | { kind: "divider"; reason: "compact" | "clear" | string }
+  | { kind: "notice"; text: string; level: "info" | "warning" | "error" | string }
+  | { kind: "queue"; op: "enqueue" | "remove" | "dequeue" | "popAll" | string; text: string };
+
+/** 一条条目：`id` 为 `<offset>:<index>`，`offset` 为来源行的起始字节偏移。 */
+export type HarnessConvEntry = HarnessConvBody & { id: string; offset: number; at?: string };
+
+/** 会话元数据（输入框状态条与标题）；事件里只带出现过的字段，按字段合并。 */
+export interface HarnessConvMeta {
+  model?: string;
+  permissionMode?: string;
+  effort?: string;
+  title?: string;
+  contextTokens?: number;
+  cwd?: string;
+  gitBranch?: string;
+}
+
+/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页。 */
+export interface HarnessConvPage {
+  path: string;
+  sessionId: string;
+  startOffset: number;
+  /** 读到的完整行末尾；`term.transcript` 的 `fromOffset` 大于它时说明有缺口，重新拉取。 */
+  endOffset: number;
+  hasMore: boolean;
+  entries: HarnessConvEntry[];
+  meta: HarnessConvMeta;
+}
+
+/** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息；等待主人时的对话框；终端页脚上的权限模式。 */
+export interface HarnessConvLive {
+  spinner?: { verb: string; detail?: string };
+  text?: string;
+  tool?: { title: string; lines: string[] };
+  queued?: string[];
+  dialog?: HarnessConvLiveDialog;
+  /** `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`；会话记录只在下次提交时才写，状态条以这里为准。 */
+  mode?: string;
+}
+
+/** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
+export interface HarnessConvLiveDialog {
+  kind: HarnessRemoteDialogKind;
+  /** 选项之上的说明（已去掉框线）。 */
+  title: string;
+  options: string[];
+  selected?: number;
+  fingerprint: string;
+  /** `model`：`/model` 打开的模型选择器，作答用 `modelPick`（只改本会话），绝不回车。 */
+  picker?: "model" | string;
+}
+
+/** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */
+export interface HarnessConvSubagent {
+  agentId: string;
+  entries: HarnessConvEntry[];
+  truncated: boolean;
+}
+
+/** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
+export interface HarnessConvCompose {
+  message?: string;
+  /** 本机附件路径（拖入的文件），由后端上传。 */
+  files?: string[];
+  /** 已上传到远端的附件路径（粘贴的图片先经 `POST /terminals/:terminalId/files` 上传）。 */
+  uploaded?: string[];
+  command?: string;
+  key?: string;
+  queue?: boolean;
+  clearPrompt?: boolean;
+  dialogFingerprint?: string;
+  /** 切权限模式：按 `Shift+Tab` 循环并核对页脚。 */
+  mode?: string;
+  /** 在已打开的模型选择器里选第几项（从 0 起，须带 `dialogFingerprint`）。 */
+  modelPick?: number;
+}
+
+/** `compose` 的结果。 */
+export interface HarnessConvComposeOutcome {
+  tookControl: boolean;
+  queued: boolean;
+  transcriptOffset?: number;
+  agent: HarnessRemoteTerminal["agent"];
+  /** 切权限模式后页脚显示的模式。 */
+  mode?: string;
+}
+
+/** 中栏 CC 会话索引的一项（本机只存元数据）。 */
+export interface HarnessCcSession {
+  sessionId: string;
+  hostId: string;
+  cwd: string;
+  tmuxSession?: string;
+  terminalId?: string;
+  title: string;
+  project?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HarnessCcSessionList {
+  sessions: HarnessCcSession[];
+}
+
+/** `POST /cc/sessions`：在远端新建 CC 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
+export interface HarnessCcCreate {
+  hostId: string;
+  cwd: string;
+  project?: string;
+  cols?: number;
+  rows?: number;
+  resume?: string;
+}
+
+/** `POST /cc/attach`：把已打开的终端认作中栏会话。 */
+export interface HarnessCcAttach {
+  terminalId: string;
+  project?: string;
+}
+
+/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd }`）：远端某目录下最近的 CC 会话。 */
+export interface HarnessCcHistory {
+  items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
+}
+

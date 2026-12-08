@@ -1,5 +1,5 @@
-// Antigravity 会话的工具调用与思考如何成行：图标、名称、目标摘要、Diff 统计，以及把连续的工具调用收成执行时间线
-// （与内置内核 Harness 视图同一套规则：连续两个及以上的工具调用合成一条可展开的时间线）。
+// 外部内核会话（Antigravity、远程 Claude Code）的工具调用与思考如何成行：图标、名称、目标摘要、Diff 统计，以及把连续的
+// 工具调用收成执行时间线（与内置内核 Harness 视图同一套规则：连续两个及以上的工具调用合成一条可展开的时间线）。
 import type { Component } from "vue";
 import {
   IconArrowsExchange,
@@ -15,6 +15,14 @@ import {
 } from "@tabler/icons-vue";
 import type { AcpDiffBlock, AcpMessage, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { collapseDiff, diffLines, type DiffRow } from "../remote/sync/lineDiff";
+
+/** 消息列表的一项：ACP 消息，加上 CC 会话记录才有的分界 / 提示 / 打断（`note`）、排队送达、图片数与斜杠命令标记。 */
+export type RowMessage = AcpMessage & {
+  note?: { kind: "divider" | "notice" | "interrupted"; text: string; level?: string };
+  queued?: boolean;
+  images?: number;
+  command?: boolean;
+};
 
 export type AcpToolState = "running" | "pending" | "completed" | "failed";
 

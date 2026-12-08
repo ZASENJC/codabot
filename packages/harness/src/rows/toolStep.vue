@@ -1,5 +1,5 @@
 <template>
-  <div class="acpToolStep" :data-state="state">
+  <div class="toolStep" :data-state="state">
     <button type="button" class="stepRow" :aria-expanded="open" @click="emit('toggle')">
       <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
       <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
@@ -66,12 +66,15 @@
       <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty">
         {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
       </div>
+
+      <!-- 子代理自己的会话记录（远程 CC 内核提供） -->
+      <component :is="subagentSlot.view" v-if="subagentSlot && agentId" :agentId="agentId" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { IconChevronRight, IconFileDiff } from "@tabler/icons-vue";
 import type { AcpToolCall } from "@coda/contracts/harnessAcp";
 import {
@@ -87,7 +90,8 @@ import {
   toolLabel,
   toolState,
   toolTarget,
-} from "./acpToolMeta";
+} from "./toolMeta";
+import { subagentSlotKey } from "./subagentSlot";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
 // 单独出现时展开内容挂在竖轨上；在执行时间线里时间线本身已有竖轨，不再重复。
@@ -108,12 +112,14 @@ const command = computed(() => terminalCommand(props.tool) || (props.tool.title 
 const diffs = computed(() => (props.tool.diffs ?? []).map(diffView));
 const totals = computed(() => diffTotals([props.tool]));
 const questions = computed(() => questionItems(props.tool));
+const subagentSlot = inject(subagentSlotKey, null);
+const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
 </script>
 
 <style lang="scss" scoped>
-@use "./acpRow" as *;
+@use "./rowStyle" as *;
 
-.acpToolStep {
+.toolStep {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace4);

@@ -333,7 +333,7 @@ fn vaultError(e: RemoteError) -> RemoteError {
     RemoteError::unavailable("VAULT_UNAVAILABLE", "系统钥匙串不可用，凭据未保存或无法读取")
 }
 
-fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, RemoteError> {
+pub(crate) fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, RemoteError> {
     let files = match ScopedFiles::openUnleased(dir) {
         Ok(f) => f,
         Err(e) if e.code() == "ENOENT" => return Ok(T::default()),
@@ -346,7 +346,7 @@ fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, 
     }
 }
 
-fn writeBytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+pub(crate) fn writeBytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RemoteError> {
     std::fs::create_dir_all(dir).map_err(|_| storageFailure())?;
     let files = ScopedFiles::openUnleased(dir).map_err(|_| storageFailure())?;
     files.write(name, bytes, WriteMode::Atomic, None).map_err(|_| storageFailure())

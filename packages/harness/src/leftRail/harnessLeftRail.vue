@@ -210,6 +210,14 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <img
+                            v-else-if="sess.kernel === 'tui:claudeCode'"
+                            class="kernelLogo"
+                            :src="claudeCodeLogo"
+                            width="14"
+                            height="14"
+                            alt="Claude Code"
+                            title="远程 Claude Code">
                           <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
                         </button>
                         <div class="sessionTrailing" @click.stop>
@@ -344,7 +352,7 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy'"
+            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -355,7 +363,7 @@
             :icon="IconTrash"
             divided
             danger>
-            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
+            {{ menuTarget.session.kernel === "acp:agy" || menuTarget.session.kernel === "tui:claudeCode" ? "关闭会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>
@@ -400,6 +408,7 @@ import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
+import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
 
 const {

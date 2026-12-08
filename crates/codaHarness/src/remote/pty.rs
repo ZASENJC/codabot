@@ -34,6 +34,8 @@ pub struct PtySpec {
     pub program: PtyProgram,
     /// `claudeCode` 以 `--session-id` 启动时使用的会话 id（设计 §5.3）。
     pub sessionId: Option<String>,
+    /// `sessionId` 是要续接的已有会话（`claude --resume`），不是新建。
+    pub resume: bool,
     /// 远程联调的终端环境（新开普通终端时导出；附着已有会话时缺省）。
     pub link: Option<super::ptyChannel::LinkEnv>,
 }

@@ -86,8 +86,8 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`。 */
-  kernel?: "codacli" | "acp:agy";
+  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`，远程 Claude Code 会话为 `"tui:claudeCode"`。 */
+  kernel?: "codacli" | "acp:agy" | "tui:claudeCode";
 };
 
 export type HarnessAgentState = {

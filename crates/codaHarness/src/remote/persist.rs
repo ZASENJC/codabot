@@ -157,6 +157,7 @@ async fn reopen(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) -> Result<(), Remote
         term: "xterm-256color",
         program: PtyProgram::Command(attachCommand(&binding.sessionName, binding.target)),
         sessionId: None,
+        resume: false,
         link: None,
     };
     let io = hub.connections.openPty(term.hostId(), spec).await?;

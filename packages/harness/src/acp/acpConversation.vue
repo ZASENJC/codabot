@@ -129,90 +129,7 @@
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList">
-        <article
-          v-for="msg in session.messages"
-          :key="msg.id"
-          class="acpMsg"
-          :class="msg.role">
-          <template v-if="msg.role === 'user'">
-            <div class="acpUserBubble">
-              <div v-if="msg.attachments?.length" class="acpAttachTags">
-                <span v-for="(att, idx) in msg.attachments" :key="idx" class="acpAttachChip">
-                  <icon-paperclip :size="12" aria-hidden="true" />
-                  <span>{{ att.path || att.name }}</span>
-                </span>
-              </div>
-              <p v-if="msg.text" class="acpUserText">{{ msg.text }}</p>
-            </div>
-          </template>
-          <template v-else>
-            <div class="acpAssistantBody">
-              <template v-for="block in assistantBlocks(msg)" :key="block.key">
-                <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
-                <div v-if="block.kind === 'thinking'" class="acpThinking">
-                  <button type="button" class="acpRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
-                    <span v-if="block.live" class="rowPulse" aria-hidden="true" />
-                    <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
-                    <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
-                    <span class="rowMeta">
-                      <span v-if="block.duration" class="rowDuration">{{ block.duration }}</span>
-                      <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
-                    </span>
-                  </button>
-                  <div v-if="isBlockOpen(block.key, false)" class="acpThinkingText" :class="{ plain: !messageMarkdown }">
-                    <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
-                    <template v-else>{{ block.text }}</template>
-                  </div>
-                </div>
-
-                <!-- 正文与内置内核同一个 Markdown 渲染（表格、有序列表、代码高亮、工作区文件链接）；
-                     外部内核会读不可信的远端内容，远程图片只显示为链接，不自动下载进工程（防经图片网址外传数据） -->
-                <div v-else-if="block.kind === 'text'" class="acpProse" :class="{ plain: !messageMarkdown }">
-                  <component :is="messageMarkdown" v-if="messageMarkdown" :content="block.text" :streaming="block.live" :directory="directory" :remote-images="false" />
-                  <template v-else>{{ block.text }}</template>
-                </div>
-
-                <!-- 单个工具调用 -->
-                <acpToolStep
-                  v-else-if="block.kind === 'tool'"
-                  :tool="block.tool"
-                  :directory="directory"
-                  :open="isBlockOpen(block.key, defaultToolOpen(block.tool))"
-                  @toggle="toggleBlock(block.key, defaultToolOpen(block.tool))" />
-
-                <!-- 连续的工具调用收成执行时间线（§11.11） -->
-                <div v-else class="acpTimeline">
-                  <button type="button" class="acpRow" :aria-expanded="isBlockOpen(block.key, false)" @click="toggleBlock(block.key, false)">
-                    <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
-                    <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
-                    <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
-                    <span class="rowTitle" :class="{ shimmer: block.state === 'running' }">
-                      {{ block.state === 'running' ? `正在执行 ${block.tools.length} 个步骤…` : `执行了 ${block.tools.length} 个步骤` }}
-                    </span>
-                    <span v-if="!isBlockOpen(block.key, false) && block.latest" class="rowTarget" :title="block.latest">{{ block.latest }}</span>
-                    <span class="rowMeta">
-                      <span v-if="block.diff" class="rowDiff">
-                        <span v-if="block.diff.added" class="added">+{{ block.diff.added }}</span>
-                        <span v-if="block.diff.removed" class="removed">-{{ block.diff.removed }}</span>
-                      </span>
-                      <icon-chevron-right class="rowChevron" :class="{ open: isBlockOpen(block.key, false) }" :size="14" aria-hidden="true" />
-                    </span>
-                  </button>
-                  <div v-if="isBlockOpen(block.key, false)" class="acpTimelineSteps">
-                    <acpToolStep
-                      v-for="tool in block.tools"
-                      :key="tool.toolCallId"
-                      :tool="tool"
-                      :directory="directory"
-                      inTimeline
-                      :open="isBlockOpen(tool.toolCallId, false)"
-                      @toggle="toggleBlock(tool.toolCallId, false)" />
-                  </div>
-                </div>
-              </template>
-            </div>
-          </template>
-        </article>
+        <messageRows :messages="session.messages" :busy="busy" :directory="directory" />
 
         <!-- 运行中指示；回合结束后后台命令还在跑（或 agy 跑完后自己接着汇报）时照样显示，会话不当作已结束 -->
         <div v-if="busy && !session.pendingPermissions.length && !session.pendingElicitations.length" class="acpRunningBar">
@@ -709,17 +626,13 @@ import type {
 } from "@coda/contracts/harnessAcp";
 import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
-  IconAlertCircle,
   IconAlertTriangle,
   IconArrowUp,
   IconAt,
-  IconAtom,
   IconBook,
   IconBox,
   IconCheck,
   IconChevronDown,
-  IconChevronRight,
-  IconCircleCheck,
   IconListCheck,
   IconPaperclip,
   IconPhoto,
@@ -738,8 +651,8 @@ import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpQuestionCard from "./acpQuestionCard.vue";
-import acpToolStep from "./acpToolStep.vue";
-import { buildAcpBlocks, diffView, formatJson, hasArgs, isTerminalTool, shortPath, toolLabel } from "./acpToolMeta";
+import messageRows from "../rows/messageRows.vue";
+import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/toolMeta";
 
 const props = defineProps<{
   directory: string;
@@ -756,7 +669,7 @@ const {
   useWorkspaceFiles,
   toast,
   confirmDialog,
-  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, messageMarkdown },
+  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
@@ -777,8 +690,6 @@ const modePopOpen = ref(false);
 const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
-// 思考、工具与执行时间线的展开状态（按块的 key）；没点过的用各自的默认值。
-const openBlocks = reactive<Record<string, boolean>>({});
 
 const composerEngaged = ref(false);
 const composerOverflowVisible = ref(false);
@@ -1302,26 +1213,6 @@ async function applyPathSettings() {
   }
 }
 
-// 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
-function assistantBlocks(msg: AcpMessage) {
-  const current = session.value;
-  const live = busy.value && current?.messages.at(-1)?.id === msg.id;
-  return buildAcpBlocks(msg, live, props.directory);
-}
-
-function isBlockOpen(key: string, fallback: boolean): boolean {
-  return openBlocks[key] ?? fallback;
-}
-
-function toggleBlock(key: string, fallback: boolean) {
-  openBlocks[key] = !isBlockOpen(key, fallback);
-}
-
-// 单独出现的改文件与运行命令默认展开（与内置内核的 Diff、终端块一致），其余默认收起。
-function defaultToolOpen(tool: AcpToolCall): boolean {
-  return Boolean(tool.diffs?.length) || isTerminalTool(tool);
-}
-
 function permissionLabel(perm: AcpPermissionRequest): string {
   return toolLabel({ name: perm.toolName, title: perm.title, kind: perm.kind } as AcpToolCall);
 }
@@ -1457,7 +1348,7 @@ defineExpose({ focusInput });
 </script>
 
 <style lang="scss" scoped>
-@use "./acpRow" as *;
+@use "../rows/rowStyle" as *;
 
 .acpConversation {
   display: flex;
@@ -1810,98 +1701,6 @@ defineExpose({ focusInput });
     max-width: 880px;
     width: 100%;
     margin: 0 auto;
-  }
-
-  .acpMsg.user {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  // 主人消息与内置内核同形：右对齐、fillDefault 底板、无描边。
-  .acpUserBubble {
-    max-width: 85%;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiChatBubbleUser, var(--uiFillDefault));
-    color: var(--uiTextPrimary);
-  }
-
-  .acpUserText {
-    margin: 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-  }
-
-  .acpAttachTags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 6px;
-  }
-
-  .acpAttachChip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiBgSurface);
-    border: 1px solid var(--uiBorderDefault);
-    font-size: 11px;
-    color: var(--uiTextSecondary);
-  }
-
-  .acpAssistantBody {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace6);
-    min-width: 0;
-  }
-
-  .acpRow {
-    @include row;
-  }
-
-  .acpThinking,
-  .acpTimeline {
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    min-width: 0;
-  }
-
-  .acpThinkingText {
-    @include rail;
-    min-width: 0;
-    padding: var(--uiSpace2) 0 var(--uiSpace4) var(--uiSpace12);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-    overflow-wrap: anywhere;
-
-    &.plain { white-space: pre-wrap; }
-  }
-
-  .acpTimelineSteps {
-    @include rail;
-    display: flex;
-    flex-direction: column;
-    gap: var(--uiSpace2);
-    padding-left: var(--uiSpace6);
-  }
-
-  // 字号与行高同内置内核 Harness 视图的正文（messageList 的 .messageMarkdown）。
-  .acpProse {
-    min-width: 0;
-    max-width: 100%;
-    color: var(--uiTextPrimary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-    overflow-wrap: anywhere;
-
-    &.plain { white-space: pre-wrap; }
   }
 
   .acpToolPre {
