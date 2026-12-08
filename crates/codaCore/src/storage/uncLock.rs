@@ -1,9 +1,7 @@
 //! Cross-process synchronization helpers for Windows UNC and WSL 9P shares.
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use crate::storage::WriteGuard;
-#[cfg(windows)]
-use crate::storage::StorageError;
+use crate::storage::{StorageError, WriteGuard};
 use std::marker::PhantomData;
 #[cfg(windows)]
 use std::{
@@ -127,9 +125,106 @@ impl UncSqliteGuard {
 /// - If unsupported on a non-WSL remote share, returns an error instead of running lockless SQLite.
 #[cfg(windows)]
 pub fn acquireUncSqliteLock(dbPath: &Path) -> Result<(&'static str, UncSqliteGuard), StorageError> {
-    use crate::storage::{
-        LockKind, PathKey, WriteQueue, defaultWaitTimeout, isLink,
+    use crate::storage::{LockKind, PathKey, WriteQueue, defaultWaitTimeout};
+
+    let supportsFileLock = probeNativeFileLock(dbPath)?;
+    let dbKey = PathKey::resolve(dbPath)?;
+    let queueGuard = WriteQueue::global().acquireLocal(
+        &[dbKey],
+        LockKind::Write,
+        false,
+        None,
+        Some(defaultWaitTimeout),
+    )?;
+
+    if supportsFileLock {
+        return Ok(("win32-longpath", UncSqliteGuard::fromNativeLock(queueGuard)));
+    }
+
+    let mutexGuard =
+        WinNamedMutexGuard::acquire(&wslSqliteMutexName(dbPath)?, defaultWaitTimeout)?;
+    Ok((
+        "win32-longpath-none",
+        UncSqliteGuard::fromWslMutex(mutexGuard, queueGuard),
+    ))
+}
+
+/// For a SQLite connection that stays open for a long time on a Windows UNC share, where holding a
+/// cross-process lock for the connection's lifetime would lock out every other Coda app.
+/// The caller opens the connection with [`Self::vfs`] in `DELETE` journal mode, serializes its own
+/// in-process use (one connection behind one mutex), and holds [`Self::enter`] around every use.
+/// On a share with native `LockFileEx` support SQLite locks the file itself and `enter` is a no-op;
+/// on a local WSL share `enter` takes the same machine-wide mutex as [`acquireUncSqliteLock`].
+#[derive(Clone, Debug)]
+pub struct UncSqliteShare {
+    vfs: &'static str,
+    #[cfg(windows)]
+    mutexName: Option<String>,
+}
+
+impl UncSqliteShare {
+    /// Probes the share that holds `dbPath`; errors on a non-WSL share without file locks.
+    #[cfg(windows)]
+    pub fn probe(dbPath: &Path) -> Result<Self, StorageError> {
+        if probeNativeFileLock(dbPath)? {
+            return Ok(Self {
+                vfs: "win32-longpath",
+                mutexName: None,
+            });
+        }
+        Ok(Self {
+            vfs: "win32-longpath-none",
+            mutexName: Some(wslSqliteMutexName(dbPath)?),
+        })
+    }
+
+    pub fn vfs(&self) -> &'static str {
+        self.vfs
+    }
+
+    /// Blocks (up to the default wait timeout, then `Busy`) until no other process uses the database.
+    /// The returned access must be dropped on the thread that created it.
+    pub fn enter(&self) -> Result<UncSqliteAccess, StorageError> {
+        #[cfg(windows)]
+        if let Some(name) = &self.mutexName {
+            return Ok(UncSqliteAccess {
+                _mutex: Some(WinNamedMutexGuard::acquire(
+                    name,
+                    crate::storage::defaultWaitTimeout,
+                )?),
+                _notSend: PhantomData,
+            });
+        }
+        Ok(UncSqliteAccess {
+            #[cfg(windows)]
+            _mutex: None,
+            _notSend: PhantomData,
+        })
+    }
+}
+
+/// One use of an [`UncSqliteShare`] connection; releases the cross-process mutex on drop.
+pub struct UncSqliteAccess {
+    #[cfg(windows)]
+    _mutex: Option<WinNamedMutexGuard>,
+    _notSend: PhantomData<*mut ()>,
+}
+
+#[cfg(windows)]
+fn wslSqliteMutexName(dbPath: &Path) -> Result<String, StorageError> {
+    let Some((distro, linuxDbPath)) = crate::path::parseWslUncPath(dbPath) else {
+        return Err(StorageError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "该网络共享不支持文件锁，无法安全访问本地数据库",
+        )));
     };
+    Ok(wslLockKey("sqlite", &distro, &linuxDbPath))
+}
+
+/// Whether the share holding `dbPath` supports `LockFileEx`, probed on a sibling `<name>.lock` file.
+#[cfg(windows)]
+fn probeNativeFileLock(dbPath: &Path) -> Result<bool, StorageError> {
+    use crate::storage::isLink;
     use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
     use cap_std::{
         ambient_authority,
@@ -162,42 +257,13 @@ pub fn acquireUncSqliteLock(dbPath: &Path) -> Result<(&'static str, UncSqliteGua
         return Err(StorageError::Forbidden);
     }
     let probeStd = probeCapFile.into_std();
-    let supportsFileLock = match probeStd.try_lock_shared() {
+    match probeStd.try_lock_shared() {
         Ok(()) => {
             let _ = probeStd.unlock();
-            true
+            Ok(true)
         }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(std::fs::TryLockError::Error(e)) if matches!(e.raw_os_error(), Some(1 | 50)) => false,
-        Err(std::fs::TryLockError::Error(e)) => return Err(StorageError::Io(e)),
-    };
-    drop(probeStd);
-
-    let dbKey = PathKey::resolve(dbPath)?;
-    let queueGuard = WriteQueue::global().acquireLocal(
-        &[dbKey],
-        LockKind::Write,
-        false,
-        None,
-        Some(defaultWaitTimeout),
-    )?;
-
-    if supportsFileLock {
-        return Ok(("win32-longpath", UncSqliteGuard::fromNativeLock(queueGuard)));
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) if matches!(e.raw_os_error(), Some(1 | 50)) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(StorageError::Io(e)),
     }
-
-    let Some((distro, linuxDbPath)) = crate::path::parseWslUncPath(dbPath) else {
-        return Err(StorageError::Io(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "该网络共享不支持文件锁，无法安全访问本地数据库",
-        )));
-    };
-    let mutexGuard = WinNamedMutexGuard::acquire(
-        &wslLockKey("sqlite", &distro, &linuxDbPath),
-        defaultWaitTimeout,
-    )?;
-    Ok((
-        "win32-longpath-none",
-        UncSqliteGuard::fromWslMutex(mutexGuard, queueGuard),
-    ))
 }

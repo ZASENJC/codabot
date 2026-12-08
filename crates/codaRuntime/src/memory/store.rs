@@ -1,4 +1,5 @@
 use super::*;
+use coda_core::storage::UncSqliteShare;
 use rusqlite::{OpenFlags, OptionalExtension, Row, params};
 use serde::Serialize;
 use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, time::Duration};
@@ -94,7 +95,63 @@ pub(super) fn rejectLink(path: &Path) -> MemoryResult<()> {
     }
 }
 
-pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, ScopedFiles, PathBuf)> {
+pub(super) struct Opened {
+    pub db: Connection,
+    pub ephDb: Connection,
+    pub documents: ScopedFiles,
+    pub memoryDir: PathBuf,
+    pub share: Option<UncSqliteShare>,
+}
+
+/// 网络共享（含 WSL 的 `\\wsl.localhost\...`）上的库：Windows 文件锁与 WAL 共享内存都不可用，
+/// 改用 `UncSqliteShare` 的 VFS 与 DELETE 日志，跨进程互斥由每次 `lock()` 时进入的共享锁承担。
+#[cfg(windows)]
+fn uncShare(root: &Path, dbPath: &Path) -> MemoryResult<Option<UncSqliteShare>> {
+    if !coda_core::path::isUncPath(root) {
+        return Ok(None);
+    }
+    UncSqliteShare::probe(dbPath).map(Some).map_err(shareError)
+}
+
+#[cfg(not(windows))]
+fn uncShare(_root: &Path, _dbPath: &Path) -> MemoryResult<Option<UncSqliteShare>> {
+    Ok(None)
+}
+
+pub(super) fn openConnection(
+    path: &Path,
+    share: Option<&UncSqliteShare>,
+) -> MemoryResult<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = match share {
+        Some(share) => Connection::open_with_flags_and_vfs(path, flags, share.vfs())?,
+        None => Connection::open_with_flags(path, flags)?,
+    };
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// 本机磁盘用 WAL；网络共享上 WAL 的共享内存不可用，改用 DELETE。
+pub(super) fn setJournalMode(
+    db: &Connection,
+    share: Option<&UncSqliteShare>,
+    label: &str,
+) -> MemoryResult<()> {
+    let wanted = if share.is_some() { "delete" } else { "wal" };
+    let mode: String =
+        db.query_row(&format!("pragma journal_mode = {wanted}"), [], |r| r.get(0))?;
+    if mode.eq_ignore_ascii_case(wanted) {
+        Ok(())
+    } else if share.is_some() {
+        Err(MemoryError::new(500, format!("{label}无法切换到网络共享可用的日志模式")))
+    } else {
+        Err(MemoryError::new(500, format!("{label}无法启用 WAL")))
+    }
+}
+
+pub(super) fn open(dataRoot: &Path) -> MemoryResult<Opened> {
     if !dataRoot.is_absolute() {
         return Err(MemoryError::new(400, "记忆数据目录必须是绝对路径"));
     }
@@ -113,15 +170,15 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, Sco
     ] {
         rejectLink(&directory.join(file))?;
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db = Connection::open_with_flags(directory.join("memory.db"), flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(MemoryError::new(500, "记忆库无法启用 WAL"));
-    }
+    let dbPath = directory.join("memory.db");
+    let share = uncShare(&root, &dbPath)?;
+    let _access = share
+        .as_ref()
+        .map(UncSqliteShare::enter)
+        .transpose()
+        .map_err(shareError)?;
+    let mut db = openConnection(&dbPath, share.as_ref())?;
+    setJournalMode(&db, share.as_ref(), "记忆库")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let hadIndex: bool = tx.query_row(
         "select exists(select 1 from sqlite_master where name = 'memoriesFts')",
@@ -182,8 +239,14 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, Sco
         )?;
     }
     tx.commit()?;
-    let ephDb = super::ephemeral::open(&directory)?;
-    Ok((db, ephDb, ScopedFiles::openUnleased(&root)?, directory))
+    let ephDb = super::ephemeral::open(&directory, share.as_ref())?;
+    Ok(Opened {
+        db,
+        ephDb,
+        documents: ScopedFiles::openUnleased(&root)?,
+        memoryDir: directory,
+        share,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]

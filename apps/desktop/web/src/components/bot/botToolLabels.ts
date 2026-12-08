@@ -151,6 +151,7 @@ const scienceActionLabels: Record<string, Record<string, [string, string]>> = {
   [scienceTools.scienceKnowledge]: {
     search: ["检索", "文献知识库"],
     read: ["精读", "文献笔记"],
+    list: ["浏览", "工作区目录"],
     saveCard: ["保存", "研究知识卡"],
     importPaper: ["导入", "学术文献"],
   },

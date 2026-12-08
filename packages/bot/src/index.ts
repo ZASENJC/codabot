@@ -1471,7 +1471,7 @@ function reviewScienceTool(
   }
   if (name !== scienceTools.scienceKnowledge) return undefined;
   const action = String(args.action ?? "");
-  if (action === "search" || action === "read") return { allow: true };
+  if (action === "search" || action === "read" || action === "list") return { allow: true };
   if (action === "saveCard") {
     return strict ? { allow: false, reason: "会在论文工作区内写入知识卡片" } : { allow: true };
   }
