@@ -64,7 +64,7 @@
               <icon-download :size="14" aria-hidden="true" />
               <span>导出 OPML</span>
             </component>
-            <component :is="actionButton" variant="ghost" size="small" @click="pasteMode = !pasteMode">
+            <component :is="actionButton" variant="secondary" size="small" @click="pasteMode = !pasteMode">
               <span>{{ pasteMode ? "收起文本框" : "粘贴 XML" }}</span>
             </component>
           </div>

@@ -13,7 +13,7 @@ use axum::{
 use bytes::Bytes;
 use coda_news::{
     NewsCommentaryEvent, NewsCommentaryKind, NewsCommentaryRequest, NewsEditionSlot,
-    NewsEditionsLatestResponse, NewsFeedQuery, NewsOutbound, NewsReadStateRequest,
+    NewsEditionsLatestResponse, NewsFeedQuery, NewsItemOrigin, NewsOutbound, NewsReadStateRequest,
     NewsRefreshRequest, NewsRefreshResponse, NewsRememberRequest, NewsRememberResponse,
     NewsSettings, NewsTone,
     cloudSync::{refreshAll, resolveCloudBaseUrl, syncCloud},
@@ -21,7 +21,7 @@ use coda_news::{
     error::NewsError,
     isNewsRoutePath, nowMs,
     outbound::{FetchHeaders, FetchOutcome},
-    reader::extractCleanArticle,
+    reader::{buildCuratedFallbackArticle, extractCleanArticle, isDirectFetchDisallowedHost},
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -557,14 +557,33 @@ async fn handleItemArticle(control: &Control, itemId: String, parts: &Parts) -> 
     let targetUrl = Url::parse(&item.url).map_err(|_| mapNewsErr(NewsError::invalidUrl("条目链接无效")))?;
     let outbound: Arc<NewsOutbound> = control.newsOutbound()?;
     let cancel = CancellationToken::new();
-    let article = if targetUrl.scheme() != "https" {
+    let fallbackSummary = match (
+        item.oneLiner.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        item.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(one), Some(sum)) if !sum.contains(one) => Some(format!("{one}\n\n{sum}")),
+        (Some(one), _) => Some(one.to_owned()),
+        (None, Some(sum)) => Some(sum.to_owned()),
+        (None, None) => None,
+    };
+    let article = if item.origin == NewsItemOrigin::CuratedX
+        || isDirectFetchDisallowedHost(targetUrl.host_str())
+    {
+        buildCuratedFallbackArticle(
+            &item.id,
+            &item.url,
+            "X 平台原帖需登录后查看，遵循 N-D5 合规边界客户端不直连抓取；已展示云端精选导语，可点击下方在浏览器中打开原帖",
+            Some(item.zhTitle.as_deref().unwrap_or(&item.originalTitle)),
+            fallbackSummary.as_deref(),
+        )
+    } else if targetUrl.scheme() != "https" {
         extractCleanArticle(
             &item.id,
             b"",
             None,
             &item.url,
             Some(item.zhTitle.as_deref().unwrap_or(&item.originalTitle)),
-            item.summary.as_deref().or(item.oneLiner.as_deref()),
+            fallbackSummary.as_deref(),
         )
     } else {
         match outbound

@@ -460,6 +460,7 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace16);
     flex: 1;
     min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     padding: var(--uiSpace4) var(--uiSpace4) var(--uiSpace20);
   }
@@ -653,14 +654,25 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
-    max-width: 68ch;
+    width: 100%;
+    min-width: 0;
+    max-width: min(68ch, 100%);
   }
 
   .proseBody {
+    min-width: 0;
+    max-width: 100%;
     color: var(--uiTextPrimary);
     font-size: var(--uiFontProse);
     line-height: var(--uiLineProse);
     overflow-wrap: anywhere;
+    word-break: break-word;
+
+    :deep(img),
+    :deep(pre),
+    :deep(table) {
+      max-width: 100%;
+    }
   }
 
   .readerStatus {

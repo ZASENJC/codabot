@@ -412,6 +412,27 @@ fn buildFallbackArticle(
     }
 }
 
+pub fn isDirectFetchDisallowedHost(host: Option<&str>) -> bool {
+    let Some(raw) = host else {
+        return false;
+    };
+    let normalized = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    normalized == "x.com"
+        || normalized.ends_with(".x.com")
+        || normalized == "twitter.com"
+        || normalized.ends_with(".twitter.com")
+}
+
+pub fn buildCuratedFallbackArticle(
+    itemId: &str,
+    pageUrl: &str,
+    reason: &str,
+    fallbackTitle: Option<&str>,
+    fallbackSummary: Option<&str>,
+) -> NewsArticle {
+    buildFallbackArticle(itemId, pageUrl, reason, fallbackTitle, fallbackSummary, nowMs())
+}
+
 pub fn extractCleanArticle(
     itemId: &str,
     bytes: &[u8],
