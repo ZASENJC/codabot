@@ -111,7 +111,7 @@ flowchart TB
 | Rust ACP 引擎 | `crates/codaHarness/src/acp/` | 仅随 `harness` feature 编译；实现 ACP v1 传输、`agy` 探测与合规启动器、`AcpHub` 与事件映射；不依赖 `coda-runtime`，不读取任何 Antigravity 凭据文件 |
 | 宿主路由与守卫 | `crates/codaRuntime/src/routes/harnessAcp/`、`routes/guard.rs` | 登记 `/api/harness/acp` 至 `relayLocalOnly` 与 `pairedLocalOnly`，复用 `guard::strictLocal` 与 `validateCodingDirectory`；在 `Control` 首次使用时懒初始化 `AcpHub`，停服随 `Control::shutdownHarness()` 统一清理 |
 | 宿主前端桥接 | `apps/desktop/web/src/lib/harness.ts` | 实现 `HarnessHost.acp`（`request` / `stream`），并注入 `thinkingSlider` 与 `modelIcon` 供 ACP 输入浮岛复用；不改动 `/api/agent`（`codacli`）核心路径 |
-| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` 升至 v6；维护 ACP 前端会话状态与唯一事件流（`acpSession.ts`）、顶栏内核切换胶囊、左栏双内核会话合流、登录/安装引导卡与右栏刷新联动；会话视图 `acpConversation.vue` 以 `acpToolStep.vue`、`acpToolMeta.ts` 与 `acpRow.scss` 渲染思考、工具调用、Diff 与终端块，授权卡与提问卡在包内实现 |
+| Harness 前端模块 | `packages/harness/src/acp/`、`harnessPage.vue`、`leftRail/harnessLeftRail.vue`、`host.ts` | `HarnessHost` 升至 v6；维护 ACP 前端会话状态与唯一事件流（`acpSession.ts`）、顶栏内核切换胶囊、左栏双内核会话合流、登录/安装引导卡与右栏刷新联动；会话视图 `acpConversation.vue` 以公共行组件 `src/rows/`（`messageRows.vue`、`toolStep.vue`、`toolMeta.ts`、`rowStyle.scss`，原 `acpToolStep.vue` / `acpToolMeta.ts` / `acpRow.scss`，2026-12 起与远程 Claude Code 内核共用）渲染思考、工具调用、Diff 与终端块，授权卡与提问卡在包内实现 |
 
 ---
 
@@ -140,7 +140,7 @@ flowchart TB
   - `AcpHub` 作为应用级常驻中枢，托管单个 `agy acp` 连接承载全部会话（进程参数变化时重启，意外退出时以 `ACP_EXITED` 结束进行中的回合并吊销注入授权），管理会话状态、活跃回合、待决权限/提问挂起表、以及面向 `GET /api/harness/acp/events` 的广播通道；不做空闲回收。
 - `mapper.rs`：
   - 将 ACP `session/update` 通知转换为统一前端事件：文本增量、思考增量、工具调用与状态更新、文件 Diff、会话标题更新、可用 Slash Commands、Model / Thinking Level 与会话模式配置选项变化。
-  - 对 `agy` 工具调用与原生 Diff 载荷做标准化映射，供前端 `acpToolMeta.ts` 渲染 Diff 与终端块；未识别工具名走通用参数/输出兜底，对协议新增未知字段宽容忽略。
+  - 对 `agy` 工具调用与原生 Diff 载荷做标准化映射，供前端 `rows/toolMeta.ts` 渲染 Diff 与终端块；未识别工具名走通用参数/输出兜底，对协议新增未知字段宽容忽略。
 
 ### 4.2 认证流程（严守 `C-3`）
 
@@ -248,7 +248,7 @@ sequenceDiagram
    - 提问卡与授权卡同形：每题一组可点选的选项行（悬停 `fillDefault`，选中 `fillStrong` + 600 + 墨色对勾，推荐项去掉「(Recommended)」前缀改标「推荐」，多选题标「可多选」并按 `maxItems` 封顶，单选再点一次取消），配对的 `qN_other` 显示为选项下方的「其他回答（可选）」输入框；扁平表单里的字符串、数字、布尔字段同样可填。答了至少一题且必答题都有效才能提交；「跳过」回 `decline`。`agy` 的套话 message（「The agent has N questions.」）不重复显示，标题写「Antigravity 有 N 个问题」。答完后卡片收起，工具行显示为「提问 · 首个问题」，展开列出问题、选项与 `agy` 回传的回答。
    - 授权卡与内置内核的 `permissionCard` 同形：`fillSubtle` 底板、`md 16` 圆角、无描边；头部一行「需要你确认：工具名」，长标题（如整条命令）另起一行等宽换行显示；一张卡最多一个主按钮（第一个「允许」类选项）。
 5. **会话内容显示（2026-12-07，与内置内核统一）**：
-   - 思考、单个工具调用与执行时间线共用一种行（`acpRow.scss`，与 `messageList.vue` / `toolMessage.vue` 的 Harness 视图同规格）：无底板、悬停才铺 `fillSubtle`，左侧 14px 图标位（运行中换成 §9.4 品牌色光点），工具名与目标摘要靠左（目标等宽、单行省略、完整内容放悬停提示），尾部是 `tabular-nums` 的增删行数、耗时与旋转的展开箭头；成功不写「已完成」，只有等待确认与失败才标出。展开的内容挂在图标中线的 `1.5px borderDefault` 竖轨上。
+   - 思考、单个工具调用与执行时间线共用一种行（`rows/rowStyle.scss`，与 `messageList.vue` / `toolMessage.vue` 的 Harness 视图同规格）：无底板、悬停才铺 `fillSubtle`，左侧 14px 图标位（运行中换成 §9.4 品牌色光点），工具名与目标摘要靠左（目标等宽、单行省略、完整内容放悬停提示），尾部是 `tabular-nums` 的增删行数、耗时与旋转的展开箭头；成功不写「已完成」，只有等待确认与失败才标出。展开的内容挂在图标中线的 `1.5px borderDefault` 竖轨上。
    - 连续两个及以上的工具调用收成执行时间线「执行了 N 个步骤」（运行中为「正在执行…」扫光），收起时显示最新一步，展开逐步列出；单独出现的改文件与运行命令默认展开。
    - 展开后：运行命令为 `--uiTerminalBg` 终端块（命令 + 输出，最大高 `280`），改文件为按行对比、只留改动附近上下文的 Diff 块（`bgNode`、`fillSubtle` 头部、§2.4 Diff 色），其余工具为参数与输出。
    - 思考显示「思考 · N 秒」（用时由前端实时收流时记下，回放的历史没有），正在输出时为「正在思考」扫光；正文用正文字体、`textSecondary`。主人消息与内置内核同形（`fillDefault`、无描边），阅读列宽 `min(100%, 880px)`。

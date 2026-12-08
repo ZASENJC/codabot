@@ -1,5 +1,5 @@
 <template>
-  <div class="acpToolStep" :data-state="state">
+  <div class="toolStep" :data-state="state">
     <button type="button" class="stepRow" :aria-expanded="open" @click="emit('toggle')">
       <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
       <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
@@ -87,7 +87,7 @@ import {
   toolLabel,
   toolState,
   toolTarget,
-} from "./acpToolMeta";
+} from "./toolMeta";
 
 // 一次工具调用：一行摘要（图标、名称、目标、增删行数、状态），点开后显示终端输出、文件改动或参数与输出。
 // 单独出现时展开内容挂在竖轨上；在执行时间线里时间线本身已有竖轨，不再重复。
@@ -111,9 +111,9 @@ const questions = computed(() => questionItems(props.tool));
 </script>
 
 <style lang="scss" scoped>
-@use "./acpRow" as *;
+@use "./rowStyle" as *;
 
-.acpToolStep {
+.toolStep {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace4);
