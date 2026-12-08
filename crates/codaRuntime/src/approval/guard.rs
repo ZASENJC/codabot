@@ -80,6 +80,9 @@ pub(super) fn isLocalSource(name: &str) -> bool {
 const maxPrints: usize = 50_000;
 /// 每回合最多保留的高精度凭据指纹数，超出后保留最早的。
 const maxHighPrecisionPrints: usize = 10_000;
+/// 网址比对时按已登记凭据的长度截取子串；最多记这么多种长度，超出后保留最早的。
+// ACT: 长度种类上限保证单次网址比对的哈希次数有界（起点数 × 64）；凭据长度更分散时再改为按长度分桶。
+const maxHighPrecisionLengths: usize = 64;
 /// 来源标签最多这么多个，超出后不再登记新来源。
 const maxLabels: usize = 256;
 /// 单次记录或比对最多处理的字节数，防止超大输出拖慢审批层。
@@ -191,6 +194,8 @@ static kvSecretRegex: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Fingerprints {
     prints: HashMap<u64, u16>,
     highPrecision: HashMap<u64, u16>,
+    /// 已登记高精度凭据的字节长度（去重），供网址比对截取子串。
+    highPrecisionLengths: Vec<usize>,
     labels: Vec<String>,
 }
 
@@ -217,20 +222,25 @@ impl Fingerprints {
         }
     }
 
-    /// 登记一次本机内容来源中的高精度凭据指纹。`prints` 由 `highPrecisionPrintsOf` 在锁外算好。
-    pub(super) fn recordHighPrecision(&mut self, label: &str, prints: Vec<u64>) {
+    /// 登记一次本机内容来源中的高精度凭据指纹（哈希与字节长度）。`prints` 由 `highPrecisionPrintsOf` 在锁外算好。
+    pub(super) fn recordHighPrecision(&mut self, label: &str, prints: Vec<(u64, usize)>) {
         if prints.is_empty() {
             return;
         }
         let Some(index) = self.labelIndex(label) else {
             return;
         };
-        for print in prints {
+        for (print, length) in prints {
             if self.highPrecision.len() >= maxHighPrecisionPrints {
                 break;
             }
             if let Entry::Vacant(slot) = self.highPrecision.entry(print) {
                 slot.insert(index);
+            }
+            if !self.highPrecisionLengths.contains(&length)
+                && self.highPrecisionLengths.len() < maxHighPrecisionLengths
+            {
+                self.highPrecisionLengths.push(length);
             }
         }
     }
@@ -269,6 +279,9 @@ impl Fingerprints {
             .collect()
     }
 
+    /// 片段整段、去首尾标点后，以及从开头或任一 `. - _ + :` 之后起、长度等于已登记凭据的子串各比对一次：
+    /// 凭据被拼上前后缀、放进子域名或文件名（如 `x_<凭据>`、`<凭据>.png`、`<凭据>.example.com`）时仍能命中，
+    /// 凭据自身含 `-`、`_` 也不受影响。
     fn checkHighPrecisionCandidate(&self, candidate: &str, found: &mut Vec<u16>) -> bool {
         let mut tryHash = |text: &str| -> bool {
             if text.is_empty() {
@@ -284,11 +297,27 @@ impl Fingerprints {
             }
             false
         };
-        if tryHash(candidate) {
+        let trimmed = candidate.trim_matches(['.', '/', '-', '\'', '"']);
+        if tryHash(candidate) || (trimmed != candidate && tryHash(trimmed)) {
             return true;
         }
-        let trimmed = candidate.trim_matches(['.', '/', '-', '\'', '"']);
-        trimmed != candidate && tryHash(trimmed)
+        let starts = std::iter::once(0).chain(
+            candidate
+                .match_indices(['.', '-', '_', '+', ':'])
+                .map(|(at, _)| at + 1),
+        );
+        for start in starts {
+            for &length in &self.highPrecisionLengths {
+                let end = start + length;
+                if end <= candidate.len()
+                    && candidate.is_char_boundary(end)
+                    && tryHash(&candidate[start..end])
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn scanHighPrecisionText(&self, text: &str, found: &mut Vec<u16>) -> bool {
@@ -364,7 +393,8 @@ impl Fingerprints {
     }
 
     /// 网址外传闸门：只查高精度凭据子集（避免 UUID / Git SHA 等常见网址片段误报），
-    /// 同时扫描原文、RFC 3986 解码（保留字面 `+`）、表单解码（`+`→空格）、路径后缀与逐段解码结果；
+    /// 同时扫描原文、RFC 3986 解码（保留字面 `+`）、表单解码（`+`→空格）、路径后缀与逐段解码结果，
+    /// 每个片段再按已登记凭据长度截取子串比对（见 `checkHighPrecisionCandidate`）；
     /// 去重按首次命中顺序最多返回 5 个来源标签，绝不返回命中原文。
     pub(super) fn highPrecisionUrlHits(&self, url: &str) -> Vec<String> {
         if self.highPrecision.is_empty() {
@@ -614,17 +644,17 @@ fn isPwdDirectoryValue(key: &str, value: &str) -> bool {
             && matches!(bytes[2], b'\\' | b'/'))
 }
 
-fn pushHighPrecision(token: &str, out: &mut Vec<u64>) {
+fn pushHighPrecision(token: &str, out: &mut Vec<(u64, usize)>) {
     if token.is_empty() || isExcludedIdentifier(token) {
         return;
     }
-    out.push(hashOf(token));
+    out.push((hashOf(token), token.len()));
 }
 
 /// 高精度凭据子集指纹（对齐 PR-CB-15 与 browserUseDesign §8 第 3 项）：
 /// 显式排除标准 UUID 与纯十六进制串，仅收录明确凭据前缀/格式、Bearer/Basic 高熵令牌、
 /// 键值对凭据赋值，以及敏感来源文件中的高熵词。
-pub(super) fn highPrecisionPrintsOf(text: &str, sensitiveSource: bool) -> Vec<u64> {
+pub(super) fn highPrecisionPrintsOf(text: &str, sensitiveSource: bool) -> Vec<(u64, usize)> {
     let clippedText = clipped(text);
     let mut out = Vec::new();
 
