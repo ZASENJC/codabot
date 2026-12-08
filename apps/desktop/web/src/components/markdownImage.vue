@@ -6,10 +6,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, provide, ref, watch } from "vue";
 import axios from "axios";
 import { COMPONENT_RENDERERS, UI, useContext, type ImageNodeRendererProps } from "vue-stream-markdown";
 import { useAgentScope } from "@/components/agent/scope";
+import { imageEditorContextKey } from "@/components/ui/imageEditor/editorContext";
 import {
   fileDataset,
   isAncestorDirectory,
@@ -49,6 +50,10 @@ const resolvedNode = computed(() => workspaceImage.value
 const { parsedNodes, provideContext } = useContext();
 // ACT: 落盘图片按单张预览；多图切换需集中维护解析后的地址，避免重新请求原网址或相对路径。
 provideContext({ parsedNodes: computed(() => workspaceImage.value ? [resolvedNode.value] : parsedNodes.value) });
+provide(imageEditorContextKey, {
+  directory: computed(() => resolvedFile.value?.directory ?? props.directory),
+  sourcePath: computed(() => resolvedFile.value?.path),
+});
 
 function onImageError(event: Event) {
   if (event.target instanceof HTMLImageElement && imageUrl.value && !loading.value) {

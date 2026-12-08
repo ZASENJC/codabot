@@ -15,6 +15,15 @@
           @click="toggleRendered">
           <icon-markdown :size="15" aria-hidden="true" />
         </button>
+        <button
+          v-if="imageEditor && remoteImageSrc"
+          type="button"
+          class="metaButton"
+          aria-label="编辑图片"
+          title="打开图片编辑器"
+          @click="imageEditorOpen = true">
+          <icon-edit :size="14" aria-hidden="true" />
+        </button>
         <button type="button" class="metaButton" aria-label="复制路径" title="复制路径" @click="copyPath">
           <icon-copy :size="14" aria-hidden="true" />
         </button>
@@ -36,7 +45,16 @@
           </div>
         </div>
         <div v-else-if="data.kind === 'image'" class="viewerImage">
-          <img :src="`data:${data.mime};base64,${data.dataBase64}`" :alt="name" />
+          <img
+            :src="remoteImageSrc"
+            :alt="name"
+            :role="imageEditor ? 'button' : undefined"
+            :tabindex="imageEditor ? 0 : undefined"
+            :title="imageEditor ? '点击打开图片编辑器' : name"
+            :class="{ isEditable: Boolean(imageEditor) }"
+            @click="imageEditor && (imageEditorOpen = true)"
+            @keydown.enter.prevent="imageEditor && (imageEditorOpen = true)"
+            @keydown.space.prevent="imageEditor && (imageEditorOpen = true)" />
         </div>
         <p v-else class="viewerNote">{{ data.kind === "tooLarge" ? "图片超过 8 MiB，无法预览，可在远端文件中右键下载" : "二进制文件，无法预览" }}</p>
         <p v-if="lineBeyond" class="viewerNote">第 {{ target?.line }} 行不在预览范围内</p>
@@ -44,11 +62,18 @@
       </template>
     </div>
   </modalDialog>
+  <component
+    :is="imageEditor"
+    v-if="imageEditor && remoteImageSrc"
+    v-model:open="imageEditorOpen"
+    :src="remoteImageSrc"
+    :title="name"
+    :allowAiEdit="false" />
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { IconCopy, IconFolderSearch, IconMarkdown } from "@tabler/icons-vue";
+import { IconCopy, IconEdit, IconFolderSearch, IconMarkdown } from "@tabler/icons-vue";
 import type { HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorMessage } from "../remoteApi";
@@ -66,10 +91,14 @@ const props = defineProps<{ hostId: string; target: PathTarget | null }>();
 // `navigate`：文档里点了另一个远端文件，换到它。
 const emit = defineEmits<{ close: [revealed: boolean]; navigate: [target: PathTarget] }>();
 
-const { toast, remote, components: { modalDialog, markdownView } } = useHost();
+const { toast, remote, components: { modalDialog, markdownView, imageEditor } } = useHost();
 const session = useRemoteSession();
 
 const data = ref<HarnessRemoteFilePreview>();
+const imageEditorOpen = ref(false);
+const remoteImageSrc = computed(() =>
+  data.value?.kind === "image" ? `data:${data.value.mime};base64,${data.value.dataBase64}` : "",
+);
 const loading = ref(false);
 const error = ref("");
 const scrollRef = ref<HTMLElement>();
@@ -105,6 +134,7 @@ const infoText = computed(() => {
 watch(() => props.target, target => {
   data.value = undefined;
   error.value = "";
+  imageEditorOpen.value = false;
   showRendered.value = !target?.line && markdownRendered.value;
   if (target) void load(target);
 }, { immediate: true });
@@ -342,6 +372,10 @@ function reveal() {
     max-width: 100%;
     max-height: min(62vh, 560px);
     object-fit: contain;
+
+    &.isEditable {
+      cursor: zoom-in;
+    }
   }
 }
 

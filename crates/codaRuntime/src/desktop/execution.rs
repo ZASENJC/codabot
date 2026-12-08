@@ -568,9 +568,21 @@ impl Execution {
         tx: mpsc::Sender<Value>,
         opts: DriveOptions<'_>,
     ) -> Result<DriveOutcome> {
+        let allowLocalConnectorModel = matches!(ctx.source, RequestSource::Local)
+            && opts
+                .request
+                .and_then(|r| r.background.as_ref())
+                .is_some_and(|bg| bg.externalConnector && !bg.restricted && bg.cloudRelay.is_none());
         let model = self
             .host
-            .bindModel(ctx, &self.workspace, modelId, None, &signals.cancelled)
+            .bindModelWithAccess(
+                ctx,
+                &self.workspace,
+                modelId,
+                None,
+                allowLocalConnectorModel,
+                &signals.cancelled,
+            )
             .await?;
         let files =
             Leases::open(&self.workspace, self.host.workspaceClient(&self.workspace, ctx))?

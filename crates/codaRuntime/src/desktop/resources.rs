@@ -133,6 +133,18 @@ impl DesktopHost {
         temporary: Option<&str>,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Arc<crate::model::BoundModel>> {
+        self.bindModelWithAccess(context, path, modelId, temporary, false, cancel)
+            .await
+    }
+    pub(super) async fn bindModelWithAccess(
+        &self,
+        context: &RequestContext,
+        path: &Path,
+        modelId: &str,
+        temporary: Option<&str>,
+        allowLocalCustom: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Arc<crate::model::BoundModel>> {
         let model = self.model.as_ref().context("模型凭据托管服务不可用")?;
         let relay = match &context.source {
             RequestSource::Relay(raw) => {
@@ -146,7 +158,8 @@ impl DesktopHost {
             relay,
             workspace: ScopedFiles::openUnleased(path)?,
             modelId: modelId.into(),
-            localOwner: matches!(context.source, RequestSource::Local) && context.localOwner,
+            localOwner: matches!(context.source, RequestSource::Local)
+                && (context.localOwner || allowLocalCustom),
             temporary: temporary.map(str::to_owned),
         };
         Ok(Arc::new(

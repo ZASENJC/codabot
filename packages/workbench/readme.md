@@ -25,7 +25,7 @@
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`。
 - 进出工作台与协作空间联动：`staysInBackground(to)`（离开当前 Work 页面时是否留在后台：画布工作台只在切到 `/coda` 或 `/harness` 时，首页与协作空间切到任何其他一级入口时，均不保存、不释放占用、不确认放弃）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）、`pendingWorkspaceId`（`openInWorkspace` 卡片或外部命令传入的待进入协作空间 ID）、`startCfDeployGuide`（唤起 Cloudflare 部署引导，Coda Bot 下切回 `/coda` 激活引导，独立 Work App 下由浮窗 Agent 承接）、`registerCollabLeaveGuard`（登记协作空间未保存离开守卫）。
 - 提示与动效：`toast`、`confirmDialog`、`createEasedFollow`。
-- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、`spinnerIcon`）。
+- 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、可选 `imageEditor`、`spinnerIcon`）。画布 `panels/canvas/index.vue` 通过 `provide("openImageEditor", ...)` 将宿主 `imageEditor` 提供给图片节点与图片生成节点全屏打开并支持保存/宫格切分回写为连线图片节点；「库」面板 `libraryPanel.vue` 打开图片时同样优先复用 `imageEditor` 并支持保存与切分入库。
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 

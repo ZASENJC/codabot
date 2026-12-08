@@ -14,6 +14,15 @@
         @click="toggleRendered">
         <icon-markdown :size="13" aria-hidden="true" />
       </button>
+      <button
+        v-if="imageEditor && remoteImageSrc"
+        type="button"
+        class="previewClose"
+        aria-label="编辑图片"
+        title="打开图片编辑器"
+        @click="imageEditorOpen = true">
+        <icon-edit :size="13" aria-hidden="true" />
+      </button>
       <button type="button" class="previewClose" aria-label="关闭预览" @click="emit('close')">
         <icon-x :size="13" aria-hidden="true" />
       </button>
@@ -26,17 +35,33 @@
       </div>
       <pre v-else-if="data.kind === 'text'" class="previewText" dir="ltr">{{ data.text }}</pre>
       <div v-else-if="data.kind === 'image'" class="previewImage">
-        <img :src="`data:${data.mime};base64,${data.dataBase64}`" :alt="name" />
+        <img
+          :src="remoteImageSrc"
+          :alt="name"
+          :role="imageEditor ? 'button' : undefined"
+          :tabindex="imageEditor ? 0 : undefined"
+          :title="imageEditor ? '点击打开图片编辑器' : name"
+          :class="{ isEditable: Boolean(imageEditor) }"
+          @click="imageEditor && (imageEditorOpen = true)"
+          @keydown.enter.prevent="imageEditor && (imageEditorOpen = true)"
+          @keydown.space.prevent="imageEditor && (imageEditorOpen = true)" />
       </div>
       <p v-else class="previewNote">{{ data.kind === "tooLarge" ? "图片超过 8 MiB，无法预览，可右键下载" : "二进制文件，无法预览" }}</p>
       <p v-if="data.truncated" class="previewNote">仅显示前 1 MiB</p>
     </template>
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && remoteImageSrc"
+      v-model:open="imageEditorOpen"
+      :src="remoteImageSrc"
+      :title="name"
+      :allowAiEdit="false" />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconMarkdown, IconX } from "@tabler/icons-vue";
+import { IconEdit, IconMarkdown, IconX } from "@tabler/icons-vue";
 import type { HarnessRemoteFilePreview } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorMessage } from "../remoteApi";
@@ -48,9 +73,13 @@ import { createImageResolver, docLinkOf, isMarkdownDoc, markdownRendered, statDo
 const props = defineProps<{ hostId: string; path: string; data?: HarnessRemoteFilePreview; loading: boolean; error: string }>();
 // `open`：文档里点了另一个远端文件或目录，由文件栏进入并选中。
 const emit = defineEmits<{ close: []; open: [path: string, kind: "file" | "dir"] }>();
-const { toast, remote, components: { markdownView } } = useHost();
+const { toast, remote, components: { markdownView, imageEditor } } = useHost();
 const session = useRemoteSession();
 const name = computed(() => baseName(props.path));
+const imageEditorOpen = ref(false);
+const remoteImageSrc = computed(() =>
+  props.data?.kind === "image" ? `data:${props.data.mime};base64,${props.data.dataBase64}` : "",
+);
 
 // Markdown 文档默认渲染，可切回源码；选择与预览框共用、本次运行内沿用。
 const docRef = ref<HTMLElement>();
@@ -176,6 +205,10 @@ async function onDocClick(event: MouseEvent) {
       max-width: 100%;
       max-height: 100%;
       object-fit: contain;
+
+      &.isEditable {
+        cursor: zoom-in;
+      }
     }
   }
 

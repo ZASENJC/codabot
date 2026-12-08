@@ -57,7 +57,7 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId, 
   remoteImages?: boolean;
 }>();
 const scope = useAgentScope();
-const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
+const markdownComponents = { ...markdownOverlays, Image: chatImage };
 const effectiveDirectory = computed(() => directory ?? scope.directory());
 const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
 const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
