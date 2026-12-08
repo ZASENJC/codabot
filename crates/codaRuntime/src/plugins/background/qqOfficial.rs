@@ -913,9 +913,27 @@ impl QqOfficialBackground {
     }
 
     fn readMetaStoreUnlocked(&self) -> Option<QqMetaStore> {
-        let files = ScopedFiles::openUnleased(&self.toolDataDir()).ok()?;
-        let bytes = files.read(metaFileName, 256 * 1024).ok()?;
-        let raw = serde_json::from_slice::<Value>(&bytes).ok()?;
+        self.loadMetaStoreUnlocked().ok().flatten()
+    }
+
+    /// 读存档：没有文件或内容损坏为 `Ok(None)`；文件在但读不出来（被占用、超出上限等）为 `Err`，
+    /// 保存时不能把它当作空存档覆盖，否则其他账号的绑定会被清掉。
+    fn loadMetaStoreUnlocked(&self) -> Result<Option<QqMetaStore>, ()> {
+        let files = match ScopedFiles::openUnleased(&self.toolDataDir()) {
+            Ok(files) => files,
+            Err(err) if err.code() == "ENOENT" => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let bytes = match files.read(metaFileName, 256 * 1024) {
+            Ok(bytes) => bytes,
+            Err(err) if err.code() == "ENOENT" => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        Ok(Self::parseMetaStore(&bytes))
+    }
+
+    fn parseMetaStore(bytes: &[u8]) -> Option<QqMetaStore> {
+        let raw = serde_json::from_slice::<Value>(bytes).ok()?;
         if raw.get("scopes").is_some_and(Value::is_object) {
             return serde_json::from_value::<QqMetaStore>(raw).ok();
         }
@@ -948,10 +966,13 @@ impl QqOfficialBackground {
             .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法创建 QQ 数据目录"))?;
         let files = ScopedFiles::openUnleased(&dir)
             .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法访问 QQ 数据目录"))?;
-        let mut store = self.readMetaStoreUnlocked().unwrap_or(QqMetaStore {
-            version: 2,
-            scopes: BTreeMap::new(),
-        });
+        let mut store = self
+            .loadMetaStoreUnlocked()
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "读取 QQ 状态失败，本次未保存（避免覆盖其他账号的绑定）"))?
+            .unwrap_or(QqMetaStore {
+                version: 2,
+                scopes: BTreeMap::new(),
+            });
         store.version = 2;
         store.scopes.insert(
             scopeStorageKey(meta.accountScope.as_deref()).to_owned(),
