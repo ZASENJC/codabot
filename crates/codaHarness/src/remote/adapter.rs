@@ -142,6 +142,11 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
     (below <= 4).then_some(BoxSpan { top, bottom })
 }
 
+/// 输入框上分隔线所在行（实时层只读它之上的动态区，见 `liveRegion.rs`）；没有识别出输入框返回 `None`。
+pub(crate) fn promptBoxTop(adapter: Adapter, rows: &[&str]) -> Option<usize> {
+    findBox(rows, patternsOf(adapter)?).map(|span| span.top)
+}
+
 /// 正在运行：输入框紧上方或页脚有忙碌片段，或输入框上方（可隔着待办列表等）有转圈行。
 /// 页脚只靠片段不够：窄终端（侧边栏）里 `⏵⏵ bypass permissions on · esc to interrupt` 会被截成 `… · esc to inter…`。
 fn isBusy(rows: &[&str], span: BoxSpan, p: &Patterns) -> bool {
@@ -369,12 +374,19 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     if title.iter().all(|r| r.trim().is_empty()) {
         return None;
     }
-    let around = clipText(&title.iter().copied().chain(below.iter().copied()).collect::<Vec<_>>());
+    // 模型选择器的思考强度行随高亮的模型和 `←` / `→` 变化：不入摘要，移动高亮、调强度不算画面变了
+    let around = clipText(&title.iter().copied().chain(below.iter().copied().filter(|r| !isEffortLine(r))).collect::<Vec<_>>());
     let region: Vec<&str> = title.into_iter().chain(rows[block.first..].iter().copied()).collect();
     let text = clipText(&region);
     let kind = classify(&text, p);
     // 摘要只含标题、页脚与选项文字：光标箭头的位置不入摘要，导航键不改变它
     Some(DialogInfo { kind, fingerprint: fingerprintOf(kind, &around, &block.options), text, options: block.options, selected: Some(block.selected) })
+}
+
+/// 模型选择器的思考强度行（`◉ xHigh effort ←/→ to adjust`、`Effort not supported for …`）。
+fn isEffortLine(row: &str) -> bool {
+    let lower = row.to_lowercase();
+    lower.contains("effort") && (lower.contains('←') || lower.contains("adjust") || lower.contains("not supported"))
 }
 
 fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {

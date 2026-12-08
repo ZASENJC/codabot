@@ -6,7 +6,13 @@ import type { Grid, Write } from "x-sender";
 // 光标停在占位符之前时，WebKit 把组字光标画到最后一个字中间。组字开始前按库的删除逻辑清掉选区，
 // 再把光标移到占位符之后。只适配 Write 与行内标签（行内 Input 标签目前无人使用），库修复后可移除。
 type RangeTarget = { anchorInstance: Write; anchorOffset: number; focusInstance: Write; focusOffset: number };
-type EditorRuntime = xSender["chatEditor"] & { $el: HTMLElement; deleteRangeNode(target: RangeTarget): void };
+type EditorRuntime = xSender["chatEditor"] & {
+  $el: HTMLElement;
+  isComposition: boolean;
+  IME_MODEL: boolean;
+  reset(options: unknown): Promise<void>;
+  deleteRangeNode(target: RangeTarget): void;
+};
 type RangeOwner = { deleteRangeNode(target: RangeTarget): void };
 
 const voidKey = "﻿";
@@ -63,11 +69,57 @@ function prepareComposition(instance: xSender) {
   }
 }
 
-/** 为桌面端 x-sender 编辑器挂上组字前的选区规整，返回卸载函数。移动端组字走库的 IME_MODEL 分支，不介入。 */
+function syncPlaceholder(instance: xSender, chatEditor: EditorRuntime) {
+  const element = instance.chatElement.placeholder;
+  if (!element) return;
+  const visible = !chatEditor.isComposition && instance.isEmpty(false);
+  element.classList.toggle("chat-view-show", visible);
+  element.classList.toggle("chat-view-hidden", !visible);
+  element.style.display = visible ? "block" : "none";
+}
+
+/**
+ * 为 x-sender 编辑器挂上输入法组字修正，返回卸载函数：
+ * 1. 桌面端组字开始前清掉跨节点选区并把光标移到空节点占位符后；
+ * 2. ACT: x-sender 1.4.6 在 keydown 中用 `keyCode === 229` 置 `isComposition = true`，且 `compositionend` 与 `reset()`
+ *    不恢复该标志与占位提示，导致 Android WebView 软键盘输入或清空后 `isComposition` 常驻为真、占位提示永久消失且回车无法换行；
+ *    在非组字 input/keyup、组字结束、失焦及 reset 前复位并同步占位提示，库修复后可移除。
+ */
 export function guardXSenderComposition(instance: xSender) {
-  if (!instance.deviceInfo.isPc) return () => {};
   const editor = instance.chatElement.richText;
+  const chatEditor = instance.chatEditor as EditorRuntime;
+  const isPc = instance.deviceInfo.isPc;
   const prepare = () => prepareComposition(instance);
-  editor.addEventListener("compositionstart", prepare, true);
-  return () => editor.removeEventListener("compositionstart", prepare, true);
+  const onBeforeInputSync = (event: Event) => {
+    if (event instanceof InputEvent && !event.isComposing) chatEditor.isComposition = false;
+  };
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (!event.isComposing && chatEditor.isComposition) {
+      chatEditor.isComposition = false;
+      syncPlaceholder(instance, chatEditor);
+    }
+  };
+  const onCompositionSettled = () => {
+    chatEditor.isComposition = false;
+    syncPlaceholder(instance, chatEditor);
+  };
+  const originalReset = chatEditor.reset;
+  chatEditor.reset = async function (options: unknown) {
+    chatEditor.isComposition = false;
+    chatEditor.IME_MODEL = false;
+    return await originalReset.call(this, options);
+  };
+  if (isPc) editor.addEventListener("compositionstart", prepare, true);
+  editor.addEventListener("input", onBeforeInputSync, true);
+  editor.addEventListener("keyup", onKeyUp);
+  editor.addEventListener("compositionend", onCompositionSettled);
+  editor.addEventListener("blur", onCompositionSettled);
+  return () => {
+    chatEditor.reset = originalReset;
+    if (isPc) editor.removeEventListener("compositionstart", prepare, true);
+    editor.removeEventListener("input", onBeforeInputSync, true);
+    editor.removeEventListener("keyup", onKeyUp);
+    editor.removeEventListener("compositionend", onCompositionSettled);
+    editor.removeEventListener("blur", onCompositionSettled);
+  };
 }

@@ -23,6 +23,7 @@ const policyWhitelist: &[&str] = &[
     "src/characterCard.ts",
     "src/intent.ts",
     "src/intro.ts",
+    "src/linkReview.ts",
     "src/memory.ts",
     "src/shell.ts",
 ];

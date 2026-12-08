@@ -2,7 +2,7 @@
 //! 直接在 Rust 宿主内编译生成可加载的 v2 工具插件（`schemaVersion: 2, apiVersion: 2, backend: "esm"`）
 //! 与流程技能包（`SKILL.md` + `.skill.zip`），共用 N1 `WorkspaceFiles` 读写工作区与原生安装器落盘。
 use super::{
-    assets::WorkspaceAccess,
+    WorkspaceAccess,
     common::{badRequest, byStatus, failure, forbidden, upstream},
     turn::CallScope,
 };

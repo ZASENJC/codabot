@@ -130,7 +130,7 @@ const moduleActions: Record<ProductModuleId, {
     remove: removeWorkbench,
     removePrompt: {
       title: "删除 Coda for Work",
-      message: "删除后 Work 界面与素材库将移除，工程与会话保留，之后随时可在「设置 → 模块」重新下载。",
+      message: "删除后 Work 界面将移除，工程与会话保留，之后随时可在「设置 → 模块」重新下载。",
     },
     errorPrefix: "工作台",
   },

@@ -60,7 +60,7 @@ description: 通过 Coda Bot MCP 操作工作区、实时工作台、节点、�
 
 ## 管理应用与委托 Agent
 
-- 插件、全局技能、素材库和对话历史通过按需发现的应用操作管理。先用 `listAppOperations` 传入 `{ "args": {} }` 查询目录，或 `{ "args": { "name": "操作名" } }` 读取单项 schema，再用 `appOperation` 传入 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。不要猜测参数，也不要把全部操作描述一次性塞进后续上下文。
+- 插件、全局技能和对话历史通过按需发现的应用操作管理。先用 `listAppOperations` 传入 `{ "args": {} }` 查询目录，或 `{ "args": { "name": "操作名" } }` 读取单项 schema，再用 `appOperation` 传入 `{ "args": { "name": "操作名", "parameters": {} } }` 执行。不要猜测参数，也不要把全部操作描述一次性塞进后续上下文。
 - 会话管理的工作目录由 `target.directory` 或指定连接的工作区注入，不在 `parameters` 里另设目录。安装、覆盖或卸载应符合用户请求。
 - 密钥等字段返回 `[REDACTED]` 时，这只是脱敏占位符。不要将含占位符的对象整体写回；按 schema 提交变更，必填密钥使用真实值。
 - 只有用户需要委托 Coda Bot 内置 Agent 时使用 `runAgent`。`args` 必填 `modelId`、`prompt`，可选 `sessionFile` 继续已有对话；模型标识来自当前站点目录。该调用会消耗所选模型服务，等待本轮完成后返回 `sessionFile` 和回复，不用它测试连接。

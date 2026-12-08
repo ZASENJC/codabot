@@ -680,7 +680,6 @@ impl NativeMcpSource {
                     agentDirectory,
                     crate::dispatch::RequestSource::Local,
                     true,
-                    false,
                     lease.as_deref(),
                     &cancel,
                 )

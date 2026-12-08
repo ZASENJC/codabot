@@ -34,7 +34,7 @@
             showPassword
             dir="ltr"
             :disabled="disabled || busy"
-            placeholder="请输入 QQ 开放平台机器人的 AppSecret"
+            :placeholder="appSecretPlaceholder"
             @update:modelValue="setField('appSecret', $event)" />
         </formField>
         <div class="actions">
@@ -44,7 +44,7 @@
         </div>
       </template>
       <p class="connectionStatus" role="status" aria-live="polite">{{ statusText }}</p>
-      <inlineAlert v-if="error" :title="error" type="error" showIcon />
+      <inlineAlert v-if="displayError" :title="displayError" type="error" showIcon />
 
       <div class="settingRow">
         <div class="settingRowText">
@@ -250,9 +250,37 @@ const statusText = computed(() => {
   if (!status.value) return "未连接";
   const base = labels[status.value.phase];
   const account = status.value.account ? `：${status.value.account.nickname}（${status.value.account.id}）` : "";
-  const msg = status.value.message ? `：${status.value.message}` : "";
+  const msg = status.value.phase !== "error" && status.value.message ? `：${status.value.message}` : "";
   return `${base}${account}${msg}`;
 });
+
+const displayError = computed(() => {
+  if (error.value) return error.value;
+  if (status.value?.phase === "error") {
+    return status.value.message || status.value.lastError || "连接 QQ 官方机器人失败";
+  }
+  return "";
+});
+
+const hasSavedSecretForCurrentApp = computed(() => {
+  const bound = status.value?.boundCredentials;
+  if (!bound?.hasSecret) return false;
+  const typedAppId = draft.value.appId.trim();
+  return !typedAppId || !bound.appId || bound.appId === typedAppId;
+});
+
+const appSecretPlaceholder = computed(() =>
+  hasSavedSecretForCurrentApp.value
+    ? "已保存密钥到系统钥匙串；留空可沿用，或重新粘贴以更新"
+    : "请输入 QQ 开放平台机器人的 AppSecret",
+);
+
+function extractErrorMessage(err: unknown): string {
+  if (axios.isAxiosError<{ message?: string }>(err)) {
+    return err.response?.data?.message || err.message || "操作失败，请重试";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
 
 function stopPolling() {
   generation++;
@@ -371,14 +399,19 @@ function removeWhitelistEntry(entry: string) {
   setField("proactiveGroupWhitelist", draft.value.proactiveGroupWhitelist.filter(item => item !== entry));
 }
 
-function syncBoundFields(next: QqOfficialConnectionStatus | undefined) {
-  if (!next?.boundCredentials) return;
+function syncBoundFields(next: QqOfficialConnectionStatus | undefined, clearSecret = false) {
   const updates: Partial<QqOfficialConfig> = {};
-  if (next.boundCredentials.appId && next.boundCredentials.appId !== draft.value.appId) {
-    updates.appId = next.boundCredentials.appId;
+  if (next?.boundCredentials) {
+    const boundAppId = next.boundCredentials.appId;
+    if (boundAppId && (draft.value.authMode === "qr" || !draft.value.appId.trim()) && boundAppId !== draft.value.appId) {
+      updates.appId = boundAppId;
+    }
+    if (next.boundCredentials.ownerOpenid && !draft.value.ownerOpenid) {
+      updates.ownerOpenid = next.boundCredentials.ownerOpenid;
+    }
   }
-  if (next.boundCredentials.ownerOpenid && !draft.value.ownerOpenid) {
-    updates.ownerOpenid = next.boundCredentials.ownerOpenid;
+  if (clearSecret && draft.value.appSecret) {
+    updates.appSecret = "";
   }
   if (Object.keys(updates).length > 0) {
     emit("update:modelValue", { ...draft.value, ...updates });
@@ -396,7 +429,7 @@ function schedulePolling() {
       syncBoundFields(next);
       schedulePolling();
     } catch (e) {
-      if (id === generation) error.value = e instanceof Error ? e.message : String(e);
+      if (id === generation) error.value = extractErrorMessage(e);
     }
   }, 1800);
 }
@@ -411,10 +444,11 @@ async function perform(action: string, input: Record<string, unknown> = {}) {
     const next = await props.callAction(action, input) as QqOfficialConnectionStatus;
     if (id !== generation) return;
     status.value = next;
-    syncBoundFields(next);
+    const clearSecret = action === "connect" && (next.connected || next.phase === "connecting");
+    syncBoundFields(next, clearSecret);
     schedulePolling();
   } catch (e) {
-    if (id === generation) error.value = e instanceof Error ? e.message : String(e);
+    if (id === generation) error.value = extractErrorMessage(e);
   } finally {
     busy.value = false;
   }

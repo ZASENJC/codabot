@@ -916,16 +916,16 @@ pub(super) async fn start(
             let hostClone = hostForSciMem.clone();
             let leaseForMem = leaseOwned.clone();
             tokio::task::spawn_blocking(move || {
-                super::chat::prepareScienceWorkspaceMemorySync(
+                match super::chat::prepareScienceWorkspaceMemorySync(
                     &hostClone,
                     &dirForMem,
                     leaseForMem.as_deref(),
-                )
-                .map(|(_, _, b)| b)
+                ) {
+                    Ok(prepared) => prepared.map(|(_, _, b)| b).unwrap_or_default(),
+                    Err(reason) => super::chat::scienceMemoryUnavailableNotice(&reason),
+                }
             })
             .await
-            .ok()
-            .flatten()
             .unwrap_or_default()
         } else {
             String::new()

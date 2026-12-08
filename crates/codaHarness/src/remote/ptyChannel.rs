@@ -122,10 +122,48 @@ fn envPrelude(link: Option<&LinkEnv>) -> String {
     )
 }
 
+/// Claude Code 的思考强度（`--effort`，CC 2.1 实测五档）。
+pub(crate) const claudeEfforts: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// 模型名：别名（`opus`、`sonnet[1m]`）或模型全名，只许字母数字与少数符号。
+pub(crate) fn validClaudeModel(model: &str) -> bool {
+    !model.is_empty() && model.len() <= 80 && model.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']' | '/' | '@'))
+}
+
+/// 新建或续接 Claude Code 时追加的启动参数（设计 harnessTermViewDesign §6.2）：`--model`（单引号包住，`[1m]` 不被当通配）与 `--effort`。
+/// 空值表示按 CLI 自己的默认；非法值报错，不静默丢弃。
+pub(crate) fn claudeFlags(model: Option<&str>, effort: Option<&str>) -> Result<String, RemoteError> {
+    let mut out = String::new();
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if !validClaudeModel(model) {
+            return Err(RemoteError::bad("模型名无效"));
+        }
+        out.push_str(&format!(" --model '{model}'"));
+    }
+    if let Some(effort) = effort.map(str::trim).filter(|e| !e.is_empty()) {
+        if !claudeEfforts.contains(&effort) {
+            return Err(RemoteError::bad("未知的思考强度"));
+        }
+        out.push_str(&format!(" --effort {effort}"));
+    }
+    Ok(out)
+}
+
 /// 登录 shell 里运行的脚本：先进入起始目录，再启动登录 shell；`claudeCode` / `codex` 经登录且交互式的 shell
 /// 运行，使 rc 文件里的 PATH 生效，程序退出即 shell 退出、通道结束。`replace` 为真时用 `exec` 替换当前进程。
 /// 前导设置的 `codaLaunch`（联调启动包装的调用前缀，可能为空）由外层 sh 展开，用户 shell 再展开其中的 `$CODA_LINK_BIN`。
-pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, sessionId: Option<&str>, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
+/// `claude` 只用于 `claudeCode`。
+/// `claudeCode` 怎么启动：以 `--session-id` 新建或以 `--resume` 续接的会话 id，以及 [`claudeFlags`] 校验过的追加参数。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ClaudeStart<'a> {
+    pub sessionId: Option<&'a str>,
+    /// `sessionId` 是要续接的已有会话。
+    pub resume: bool,
+    pub flags: &'a str,
+}
+
+pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, claude: ClaudeStart, link: Option<&LinkEnv>) -> Result<String, RemoteError> {
+    let ClaudeStart { sessionId, resume, flags } = claude;
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
     if cwd.is_some_and(|c| c.chars().any(|ch| ch == '\0' || ch == '\n' || ch == '\r')) {
         return Err(RemoteError::bad("起始目录包含非法字符"));
@@ -136,9 +174,10 @@ pub(super) fn launchScript(launch: Launch, cwd: Option<&str>, replace: bool, ses
     Ok(match launch {
         Launch::Shell => format!("{pre}{exec}{sh}"),
         Launch::ClaudeCode => match sessionId {
-            Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --session-id {id}\""),
+            Some(id) if validSessionId(id) && resume => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --resume {id}{flags}\""),
+            Some(id) if validSessionId(id) => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude --session-id {id}{flags}\""),
             Some(_) => return Err(RemoteError::bad("会话标识无效")),
-            None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude\""),
+            None => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}claude{flags}\""),
         },
         Launch::Codex => format!("{pre}{exec}{sh} -i -c \"${{codaLaunch}}codex\""),
     })
@@ -150,7 +189,8 @@ fn plainCommand(spec: &PtySpec, terminalId: &str) -> Result<String, RemoteError>
     if !validUploadKey(terminalId) {
         return Err(RemoteError::bad("终端标识无效"));
     }
-    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, spec.sessionId.as_deref(), spec.link.as_ref())?;
+    let claude = ClaudeStart { sessionId: spec.sessionId.as_deref(), resume: spec.resume, flags: &spec.claudeFlags };
+    let script = launchScript(spec.launch, spec.cwd.as_deref(), false, claude, spec.link.as_ref())?;
     let uploads = uploadsDirExpr(terminalId);
     let pidFile = pidFileExpr(terminalId);
     // 包装自身的 pid 记在缓存目录里（`<缓存根>/pids/<id>`），本机据此识别终端里手动启动的 CLI；退出时与上传目录一并删除。

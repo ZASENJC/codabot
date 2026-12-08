@@ -16,6 +16,7 @@ pub mod management;
 pub mod mcpServer;
 pub mod events;
 pub mod files;
+pub mod goal;
 pub mod history;
 pub mod interactions;
 pub mod memory;
@@ -43,3 +44,10 @@ pub mod registry;
 pub mod executors;
 #[cfg(feature = "harness")]
 pub(crate) mod harnessToolkit;
+
+/// 安装进程级缺省 `rustls`（`ring`）密码提供方（线程安全、幂等）。
+/// 工作区内的 `reqwest 0.13` 开启了 `rustls-no-provider`，提前注册可避免 Tauri、`rmcp` 等依赖构建默认客户端时 panic。
+#[allow(non_snake_case)]
+pub fn ensureCryptoProvider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

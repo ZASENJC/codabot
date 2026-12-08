@@ -89,6 +89,7 @@ import type { HarnessSyncBuildPreset } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { useRemoteSession } from "../remoteSession";
 import { requestGitReview } from "../git/gitEntry";
+import { commandModeText } from "../link/linkMode";
 import { useLinkStore } from "../link/linkStore";
 import { requestSyncDialog } from "../syncEntry";
 import { handoff, pauseBinding, resumeBinding } from "./syncApi";
@@ -123,6 +124,7 @@ const linkText = computed(() => {
   const current = link.value;
   if (!current) return "";
   const parts = ["联调中"];
+  if (current.settings.commandMode && current.settings.commandMode !== "ask") parts.push(commandModeText(current));
   if (current.runs.length) parts.push(`命令 ${current.runs.length}`);
   if (current.pendingCards) parts.push(`待批 ${current.pendingCards}`);
   if (current.paused) parts.push("已暂停");
@@ -134,7 +136,12 @@ const linkTitle = computed(() => (link.value?.paused
   ? "连续 10 轮远端来信之间没有你的消息，已暂停自动来回：点开后选择「继续联调」"
   : linkStuck.value
     ? "有远端来信等着投到联调会话，但它不在当前工程或尚未打开：点开处理"
-    : "远程联调中：这台主机上的进程可以读本机同步工作区、请求在本机跑命令（每条需你批准）。点开看命令、来信与审计"));
+    : `远程联调中：这台主机上的进程可以读本机同步工作区、请求在本机跑命令（${commandModeHint[link.value?.settings.commandMode ?? "ask"]}）。点开看命令、来信与审计`));
+const commandModeHint = {
+  ask: "每条需你批准",
+  smart: "智能允许：规则与判断模型放行常规命令，其余需你批准",
+  full: "完全访问：不再逐条确认",
+} as const;
 const tone = computed(() => (status.value ? syncTone(status.value) : "offline"));
 const paused = computed(() => status.value?.state === "paused");
 const transfer = computed(() => (status.value ? transferText(status.value) : ""));

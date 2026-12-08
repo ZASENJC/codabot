@@ -943,8 +943,10 @@ impl Drop for SyncBindingLock {
 pub enum SyncBindingLockError {
     /// 已被另一个绑定持有；`holder` 为持有方的 App 名（读不到时为空）。
     Held { holder: Option<String> },
-    /// 目录不可用或锁位置不可写。
-    Unavailable,
+    /// 本地目录不存在（被删除、改名或所在磁盘未挂载）。
+    DirectoryMissing,
+    /// 目录无法访问或锁位置不可写；`detail` 为操作系统给出的原因，供界面展示与排查。
+    Unavailable { detail: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1017,15 +1019,22 @@ fn prepareBindingLockRoot(root: &Path) -> io::Result<()> {
 
 /// 取得某本地目录的同步绑定锁；被其他绑定（含其他 Coda App）持有时返回 [`SyncBindingLockError::Held`]。
 pub fn acquireSyncBindingLock(directory: &Path) -> Result<SyncBindingLock, SyncBindingLockError> {
-    let root = syncBindingLockRoot().ok_or(SyncBindingLockError::Unavailable)?;
-    let key = bindingLockKey(directory).map_err(|_| SyncBindingLockError::Unavailable)?;
-    prepareBindingLockRoot(&root).map_err(|_| SyncBindingLockError::Unavailable)?;
+    let unavailable = |what: &str, err: &dyn std::fmt::Display| SyncBindingLockError::Unavailable { detail: format!("{what}：{err}") };
+    match std::fs::metadata(directory) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(SyncBindingLockError::DirectoryMissing),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(SyncBindingLockError::DirectoryMissing),
+        Err(err) => return Err(unavailable("无法访问本机目录", &err)),
+    }
+    let root = syncBindingLockRoot().ok_or_else(|| SyncBindingLockError::Unavailable { detail: "找不到用户目录，无法确定锁文件位置".to_owned() })?;
+    let key = bindingLockKey(directory).map_err(|err| unavailable("无法识别本机目录", &err))?;
+    prepareBindingLockRoot(&root).map_err(|err| unavailable(&format!("无法创建锁目录 {}", root.display()), &err))?;
     let infoPath = root.join(format!("{key}.json"));
-    let file = openBindingLockFile(&root.join(format!("{key}.lock"))).map_err(|_| SyncBindingLockError::Unavailable)?;
+    let file = openBindingLockFile(&root.join(format!("{key}.lock"))).map_err(|err| unavailable("无法打开锁文件", &err))?;
     match file.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Err(SyncBindingLockError::Held { holder: readBindingHolder(&infoPath) }),
-        Err(std::fs::TryLockError::Error(_)) => return Err(SyncBindingLockError::Unavailable),
+        Err(std::fs::TryLockError::Error(err)) => return Err(unavailable("无法加锁", &err)),
     }
     let info = BindingLockInfo { appName: appName(), pid: std::process::id() };
     if let Ok(bytes) = serde_json::to_vec(&info) {
@@ -1039,5 +1048,21 @@ pub fn probeSyncBindingLock(directory: &Path) -> Option<String> {
     match acquireSyncBindingLock(directory) {
         Err(SyncBindingLockError::Held { holder }) => Some(holder.unwrap_or_default()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod syncBindingLockTests {
+    use super::*;
+
+    #[test]
+    fn missingDirectoryIsReportedAsMissing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        assert!(matches!(acquireSyncBindingLock(&gone), Err(SyncBindingLockError::DirectoryMissing)));
+        let file = tmp.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(matches!(acquireSyncBindingLock(&file), Err(SyncBindingLockError::DirectoryMissing)));
+        assert_eq!(probeSyncBindingLock(&gone), None);
     }
 }

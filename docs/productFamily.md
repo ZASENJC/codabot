@@ -144,7 +144,7 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间；原全局素材库已于 2026-12-08 移除，由按工程的「库」取代）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除；工作区顶部的「Harness」覆盖层曾经宿主 `embeddedHarness` 转接 `@coda/harness`，2026-12-08 起移除，画布工作台内只保留 Coda Bot 浮窗一个 Agent 入口（`workbenchHostVersion = 7`）。线上 Web 打包与冗余中继已随 M7 移除。
 - **目标**：
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
   - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生路由与 `"workspace"` 35 工具组；工具包开放给 codacli、ACP 内核与本机 / 远端 MCP，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）。

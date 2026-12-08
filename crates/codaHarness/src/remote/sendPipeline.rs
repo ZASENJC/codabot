@@ -3,7 +3,10 @@
 
 use super::adapter::{Observation, observe};
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
+use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
+use super::liveRegion::{dialogView, footerMode, pickerEffort};
+use super::ptyChannel::claudeEfforts;
 use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
 use super::tracker::transcriptFor;
@@ -141,7 +144,7 @@ impl RemoteHub {
             return Err(endedError());
         }
         let (lease, borrowed) = acquire(&term, runId, &grant)?;
-        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0 };
+        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: false };
         // 用户停在 tmux 回滚模式时先退出，后面的对话框防护与读屏才是程序当前的画面
         let result = match term.leaveScrollbackAsHarness(&lease).await {
             Ok(()) => flow.runAll(&acts).await,
@@ -156,6 +159,179 @@ impl RemoteHub {
             Err(e) => return Err(withProgress(e, flow.applied)),
         };
         Ok(flow.outcome(reclaimed).await)
+    }
+}
+
+/// 清空输入框的轮数上限（每轮 `Ctrl+U` 加若干退格，TV0 实测；不用 `Escape`：工作中会打断）。
+const clearRounds: usize = 12;
+const clearBackspaces: usize = 64;
+const clearWait: Duration = Duration::from_millis(600);
+/// 切权限模式时 `Shift+Tab` 最多按几次（一圈至多 5 种模式）与每次等页脚变化的时长。
+const modePressMax: usize = 6;
+/// 中栏发消息前等屏幕状态认得出的时长。
+const stateSettleWait: Duration = Duration::from_millis(1200);
+const modeWait: Duration = Duration::from_millis(1500);
+const modes: &[&str] = &["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+/// 模型选择器里移动高亮最多按几次方向键、每次等高亮变化的时长、按 `s` 后等选择器关闭的时长。
+const pickMovesMax: usize = 16;
+const pickWait: Duration = Duration::from_millis(1000);
+const pickCloseWait: Duration = Duration::from_secs(3);
+/// 直接切换模型：发 `/model` 后等选择器出现的上限。
+const pickerOpenWait: Duration = Duration::from_secs(6);
+/// 调思考强度时 `←` / `→` 至多按几次。
+const effortPressMax: usize = 8;
+
+/// 中栏一次发送的动作：恰好一种。
+enum ComposeAct {
+    Message { text: String, files: Vec<String>, uploaded: Vec<String> },
+    Command(String),
+    Key(String),
+    Digit(char),
+    Mode(String),
+    ModelPick(usize),
+    SwitchModel(ModelSwitch),
+}
+
+fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
+    let hasMessage = req.message.as_deref().is_some_and(|m| !m.trim().is_empty()) || !req.files.is_empty() || !req.uploaded.is_empty();
+    let given = [hasMessage, req.command.is_some(), req.key.is_some(), req.mode.is_some(), req.modelPick.is_some(), req.switchModel.is_some()].iter().filter(|b| **b).count();
+    if given != 1 {
+        return Err(invalid("须恰好指定消息（可带附件）、command、key、mode、modelPick、switchModel 之一"));
+    }
+    if let Some(switch) = &req.switchModel {
+        let model = switch.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let effort = switch.effort.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        if model.is_none() && effort.is_none() {
+            return Err(invalid("switchModel 须给出模型或思考强度"));
+        }
+        if model.is_some_and(|m| m.chars().count() > 80 || m.chars().any(char::is_control)) {
+            return Err(invalid("模型名无效"));
+        }
+        if effort.is_some_and(|e| !claudeEfforts.contains(&e)) {
+            return Err(invalid("未知的思考强度"));
+        }
+        return Ok(ComposeAct::SwitchModel(ModelSwitch { model: model.map(str::to_owned), effort: effort.map(str::to_owned) }));
+    }
+    if let Some(mode) = &req.mode {
+        if !modes.contains(&mode.as_str()) {
+            return Err(invalid("未知的权限模式"));
+        }
+        return Ok(ComposeAct::Mode(mode.clone()));
+    }
+    if let Some(index) = req.modelPick {
+        if req.dialogFingerprint.is_none() {
+            return Err(invalid("modelPick 须带模型选择器的 dialogFingerprint"));
+        }
+        return Ok(ComposeAct::ModelPick(index));
+    }
+    if req.files.len() + req.uploaded.len() > filesMax {
+        return Err(invalid("附件至多 20 个"));
+    }
+    if let Some(command) = &req.command {
+        let Act::Command(line) = parseCommand(command)? else { unreachable!() };
+        return Ok(ComposeAct::Command(line));
+    }
+    if let Some(key) = &req.key {
+        let mut chars = key.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && c.is_ascii_digit()
+        {
+            return Ok(ComposeAct::Digit(c));
+        }
+        if !semanticKeys.contains(&key.as_str()) {
+            return Err(invalid("未知的语义按键"));
+        }
+        return Ok(ComposeAct::Key(key.clone()));
+    }
+    if req.uploaded.iter().any(|p| !p.starts_with('/') || p.contains(['\n', '\r', '\0'])) {
+        return Err(invalid("已上传附件须是远端绝对路径"));
+    }
+    Ok(ComposeAct::Message { text: req.message.clone().unwrap_or_default(), files: req.files.clone(), uploaded: req.uploaded.clone() })
+}
+
+/// 直接切换后的选择器状态。
+struct ModelSwitched {
+    model: String,
+    effort: Option<String>,
+    models: Vec<String>,
+}
+
+/// 选项行的名称部分：`Sonnet 5.5   Most efficient…` → `Sonnet 5.5`（两个以上空格分隔说明，去掉当前项的 `✔`）。
+fn optionLabel(line: &str) -> String {
+    let name = line.split("  ").next().unwrap_or(line);
+    name.trim().trim_end_matches('✔').trim().to_owned()
+}
+
+/// 比较用：只留字母数字、小写。
+fn modelKey(text: &str) -> String {
+    text.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
+}
+
+/// 在选择器的选项里找目标模型：名称完全一致优先，其次按名称开头匹配（别名 `opus` 对 `Opus 5.5`、`default` 对 `Default (recommended)`），
+/// 最后按名称里含有它。
+/// 模型全名（`claude-opus-5-5`）先去掉 `claude-` 前缀与日期后缀再比。
+fn matchModel(options: &[String], target: &str) -> Option<usize> {
+    let trimmed = target.trim().trim_start_matches("claude-");
+    let trimmed = trimmed.rsplit_once('-').filter(|(_, tail)| tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit())).map_or(trimmed, |(head, _)| head);
+    let want = modelKey(trimmed);
+    if want.is_empty() {
+        return None;
+    }
+    let labels: Vec<String> = options.iter().map(|o| modelKey(&optionLabel(o))).collect();
+    labels.iter().position(|l| *l == want).or_else(|| labels.iter().position(|l| l.starts_with(&want))).or_else(|| labels.iter().position(|l| l.contains(&want)))
+}
+
+impl RemoteHub {
+    /// `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端（设计 harnessTermViewDesign §6.4）。
+    /// Harness 接管中先收回；工作中发送消息按 CC 自己的排队（回车即排队）；终端输入框已有半句时返回 `PROMPT_NOT_EMPTY`，
+    /// 带 `clearPrompt` 则先清空再发；回答对话框（确认类按键）须带屏幕给出的指纹，画面变了返回 `DIALOG_CHANGED`。
+    pub async fn compose(self: &Arc<Self>, terminalId: &str, req: ComposeRequest) -> Result<ComposeOutcome, RemoteError> {
+        let act = parseCompose(&req)?;
+        let term = self.terminals.get(terminalId)?;
+        if term.status() == super::api::TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        let (lease, tookControl) = term.humanLease();
+        let grant = SendGrant { borrowed: false, dialogApproved: req.dialogFingerprint.clone() };
+        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: true };
+        term.leaveScrollbackAsHarness(&lease).await?;
+        let mut queued = false;
+        let mut mode = None;
+        let mut switched = None;
+        match &act {
+            ComposeAct::Message { text, files, uploaded } => {
+                queued = flow.composeMessage(text, files, uploaded, req.queue, req.clearPrompt).await?;
+            }
+            ComposeAct::Command(command) => {
+                if req.clearPrompt {
+                    flow.clearPrompt().await?;
+                }
+                flow.guardDialog(&Act::Command(command.clone()))?;
+                flow.command(command).await?;
+            }
+            ComposeAct::Key(name) => {
+                if let Some(fingerprint) = req.dialogFingerprint.as_deref() {
+                    flow.expectDialog(fingerprint).await?;
+                }
+                let probe = Act::Key { name: name.clone(), repeat: 1 };
+                flow.guardDialog(&probe)?;
+                flow.key(name, 1).await?;
+            }
+            ComposeAct::Digit(c) => {
+                if let Some(fingerprint) = req.dialogFingerprint.as_deref() {
+                    flow.expectDialog(fingerprint).await?;
+                }
+                flow.guardDialog(&Act::Text(c.to_string()))?;
+                flow.settleDialog().await?;
+                flow.write(c.to_string().as_bytes()).await?;
+            }
+            ComposeAct::Mode(target) => mode = Some(flow.switchMode(target).await?),
+            ComposeAct::ModelPick(index) => flow.pickModel(*index, req.dialogFingerprint.as_deref().unwrap_or_default()).await?,
+            ComposeAct::SwitchModel(target) => switched = Some(flow.switchModel(target, req.clearPrompt).await?),
+        }
+        let agent = freshObs(&term).view;
+        let (model, effort, models) = switched.map_or((None, None, Vec::new()), |s| (Some(s.model), s.effort, s.models));
+        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models })
     }
 }
 
@@ -189,6 +365,8 @@ struct Flow<'a> {
     /// 最近一条已核对的用户消息之后的会话记录偏移。
     offset: Option<u64>,
     applied: u32,
+    /// 中栏以真人身份发送：核对时认排队消息、不因别的用户消息报 `MESSAGE_MANGLED`。
+    human: bool,
 }
 
 impl Flow<'_> {
@@ -348,6 +526,250 @@ impl Flow<'_> {
         self.write(&bytes).await
     }
 
+    // ---- 中栏（真人） ----
+
+    /// 切权限模式（§6.6）：按 `Shift+Tab` 循环，每按一次等页脚变化，直到页脚显示目标模式；转一圈没出现则转回原来的模式并返回
+    /// `MODE_UNAVAILABLE`。屏幕上有对话框时不按（`Shift+Tab` 在权限菜单里另有含义）。
+    async fn switchMode(&self, target: &str) -> Result<String, RemoteError> {
+        let adapter = self.adapter();
+        if adapter != Adapter::ClaudeCode {
+            return Err(RemoteError::conflict("MODE_UNKNOWN", "只有 Claude Code 终端能切权限模式"));
+        }
+        let original = footerMode(adapter, &self.term.screenNow().contents).ok_or_else(|| RemoteError::conflict("MODE_UNKNOWN", "终端页脚上没认出权限模式"))?;
+        if self.cycleMode(target).await? {
+            return Ok(target.to_owned());
+        }
+        let _ = self.cycleMode(original).await?;
+        Err(RemoteError::conflict("MODE_UNAVAILABLE", "按 Shift+Tab 转了一圈没有出现这个权限模式（可能未启用），已转回原来的模式"))
+    }
+
+    /// 按 `Shift+Tab` 直到页脚显示 `target`（至多 [`modePressMax`] 次）；没出现返回 `false`。
+    async fn cycleMode(&self, target: &str) -> Result<bool, RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let current = || footerMode(adapter, &term.screenNow().contents);
+        for _ in 0..modePressMax {
+            if freshObs(term).dialog.is_some() {
+                return Err(RemoteError::conflict("AWAITING_HUMAN", "终端上有对话框，先作答再切权限模式"));
+            }
+            let now = current().ok_or_else(|| RemoteError::conflict("MODE_UNKNOWN", "终端页脚上没认出权限模式"))?;
+            if now == target {
+                return Ok(true);
+            }
+            self.write(b"\x1b[Z").await?;
+            let _ = self.waitFor(modeWait, || current().filter(|m| *m != now)).await?;
+        }
+        Ok(current() == Some(target))
+    }
+
+    /// 中栏卡片作答前核对屏幕上的对话框仍是卡片上那个（任何种类；须主人授权的种类另由 `guardDialog` 核对）。
+    /// 重画中途的半帧可能认不出对话框，等一小会儿指纹一致的那一帧。
+    async fn expectDialog(&self, fingerprint: &str) -> Result<(), RemoteError> {
+        let term = self.term;
+        match self.waitFor(pickWait, || freshObs(term).dialog.filter(|d| d.fingerprint == fingerprint)).await? {
+            Some(_) => Ok(()),
+            None => Err(RemoteError::conflict("DIALOG_CHANGED", "屏幕上的对话框与卡片上的不一致，未作答")),
+        }
+    }
+
+    /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后按 `s`（只改本会话）。
+    /// 绝不按回车：回车会把所选模型存成新会话的默认值。
+    async fn pickModel(&self, index: usize, fingerprint: &str) -> Result<(), RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model"));
+        let changed = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
+        // 重画中途的半帧可能认不出选择器：等一小会儿指纹一致的那一帧，等不到才算画面变了
+        let same = || picker().filter(|d| d.fingerprint == fingerprint && d.selected.is_some());
+        let opened = self.waitFor(pickWait, same).await?.ok_or_else(changed)?;
+        if index >= opened.options.len() {
+            return Err(invalid("选择器里没有这一项"));
+        }
+        self.settleDialog().await?;
+        for _ in 0..pickMovesMax {
+            let now = self.waitFor(pickWait, same).await?.ok_or_else(changed)?;
+            let selected = now.selected.ok_or_else(changed)?;
+            if selected == index {
+                self.write(b"s").await?;
+                return match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
+                    Some(()) => Ok(()),
+                    None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+                };
+            }
+            let key = if selected < index { "Down" } else { "Up" };
+            let bytes = keyBytes(key, term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?;
+            self.write(bytes).await?;
+            let _ = self.waitFor(pickWait, || same().and_then(|d| d.selected).filter(|s| *s != selected)).await?;
+        }
+        Err(RemoteError::conflict("PICK_NOT_APPLIED", "没能把高亮移到所选模型上，未切换"))
+    }
+
+    /// 直接切换模型与思考强度（§6.6）：空闲时发 `/model`，等选择器出现；按名称找到目标、方向键移过去，再按 `←` / `→`
+    /// 把思考强度调到目标，核对后按 `s`（只改本会话，绝不回车——回车会存成新会话的默认值）。中途出错按 `Esc` 关掉选择器。
+    async fn switchModel(&self, target: &ModelSwitch, clear: bool) -> Result<ModelSwitched, RemoteError> {
+        if self.adapter() != Adapter::ClaudeCode {
+            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 终端能切换模型"));
+        }
+        let term = self.term;
+        let known = || Some(freshObs(term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
+        match self.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(term).view.state) {
+            AgentState::Idle => {}
+            AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "终端上有对话框，先作答再切换模型")),
+            _ => return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在工作，回合结束后再切换模型")),
+        }
+        if clear {
+            self.clearPrompt().await?;
+        }
+        self.command("/model").await?;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let Some(opened) = self.waitFor(pickerOpenWait, picker).await? else {
+            return Err(RemoteError::conflict("PICKER_NOT_SHOWN", "发出 /model 后没有等到模型选择器，请在终端里查看"));
+        };
+        match self.adjustPicker(opened.options, target).await {
+            Ok(done) => Ok(done),
+            Err(error) => {
+                self.closePicker().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn adjustPicker(&self, models: Vec<String>, target: &ModelSwitch) -> Result<ModelSwitched, RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
+        self.settleDialog().await?;
+        if let Some(name) = target.model.as_deref() {
+            let index = matchModel(&models, name).ok_or_else(|| RemoteError::conflict("MODEL_NOT_FOUND", format!("模型选择器里没有「{name}」")))?;
+            self.movePicker(index).await?;
+        }
+        if let Some(effort) = target.effort.as_deref() {
+            self.adjustEffort(effort).await?;
+        }
+        let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
+        let model = now.selected.and_then(|i| now.options.get(i)).map(|line| optionLabel(line)).unwrap_or_default();
+        let effort = pickerEffort(&term.screenNow().contents);
+        self.write(b"s").await?;
+        match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
+            Some(()) => Ok(ModelSwitched { model, effort, models }),
+            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+        }
+    }
+
+    /// 把选择器的高亮移到第 `index` 项（每按一次方向键等高亮变化）。
+    async fn movePicker(&self, index: usize) -> Result<(), RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
+        for _ in 0..pickMovesMax {
+            let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
+            let selected = now.selected.ok_or_else(gone)?;
+            if selected == index {
+                return Ok(());
+            }
+            let key = if selected < index { "Down" } else { "Up" };
+            self.write(keyBytes(key, term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?).await?;
+            let _ = self.waitFor(pickWait, || picker().and_then(|d| d.selected).filter(|s| *s != selected)).await?;
+        }
+        Err(RemoteError::conflict("PICK_NOT_APPLIED", "没能把高亮移到所选模型上，未切换"))
+    }
+
+    /// 按 `←` / `→` 把选择器里的思考强度调到 `target`；所选模型不支持调节或调不到时返回 `EFFORT_UNAVAILABLE`。
+    async fn adjustEffort(&self, target: &str) -> Result<(), RemoteError> {
+        let term = self.term;
+        let unavailable = || RemoteError::conflict("EFFORT_UNAVAILABLE", format!("所选模型不支持「{target}」思考强度"));
+        let want = claudeEfforts.iter().position(|e| *e == target).ok_or_else(|| invalid("未知的思考强度"))?;
+        let current = || pickerEffort(&term.screenNow().contents);
+        for _ in 0..effortPressMax {
+            let now = self.waitFor(pickWait, current).await?.ok_or_else(unavailable)?;
+            if now == target {
+                return Ok(());
+            }
+            let key = match claudeEfforts.iter().position(|e| *e == now) {
+                Some(at) if at > want => "Left",
+                _ => "Right",
+            };
+            self.write(keyBytes(key, term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?).await?;
+            if self.waitFor(pickWait, || current().filter(|e| *e != now)).await?.is_none() {
+                return Err(unavailable());
+            }
+        }
+        Err(unavailable())
+    }
+
+    /// 出错后关掉自己打开的模型选择器（`Esc` 保留原模型）；关不掉也不再报错，终端里照常可见。
+    async fn closePicker(&self) {
+        let term = self.term;
+        let adapter = self.adapter();
+        let open = || dialogView(adapter, &term.screenNow().contents).is_some_and(|d| d.picker.as_deref() == Some("model"));
+        if !open() || !self.lease.valid() {
+            return;
+        }
+        if self.write(b"\x1b").await.is_ok() {
+            let _ = self.waitFor(pickCloseWait, || (!open()).then_some(())).await;
+        }
+    }
+
+    /// 输入框里有内容时清空：每轮 `Ctrl+U` 加退格，直到输入框为空；清不掉返回 `PROMPT_NOT_EMPTY`。
+    async fn clearPrompt(&self) -> Result<(), RemoteError> {
+        let term = self.term;
+        let empty = || freshObs(term).prompt.is_some_and(|p| p.empty).then_some(());
+        for _ in 0..clearRounds {
+            if empty().is_some() {
+                return Ok(());
+            }
+            let mut bytes = vec![0x15u8];
+            bytes.extend(std::iter::repeat_n(0x7fu8, clearBackspaces));
+            self.write(&bytes).await?;
+            if self.waitFor(clearWait, empty).await?.is_some() {
+                return Ok(());
+            }
+        }
+        Err(RemoteError::conflict("PROMPT_NOT_EMPTY", "终端输入框没能清空，未发送"))
+    }
+
+    /// 中栏消息：空闲时直接发；工作中且 `queue` 时按 CC 原生排队（回车即排队，会话记录写 `queue-operation`）。
+    /// 返回是否排队。附件先上传并把路径写进输入框，图片等到 `[Image #n]` 出现。
+    async fn composeMessage(&mut self, text: &str, files: &[String], uploaded: &[String], queue: bool, clear: bool) -> Result<bool, RemoteError> {
+        // 重画中途的半帧可能认不出状态：先等一小会儿认得出的那一帧
+        let term = self.term;
+        let known = || Some(freshObs(term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
+        let state = match self.waitFor(stateSettleWait, known).await? {
+            Some(state) => state,
+            None => freshObs(term).view.state,
+        };
+        let queued = match state {
+            AgentState::Idle => false,
+            AgentState::Working if queue => true,
+            AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "远端正在等你在终端里作答，未发送")),
+            other => return Err(RemoteError::conflict("AGENT_BUSY", format!("远端 CLI 当前不是空闲状态（{other:?}），未发送"))),
+        };
+        if clear {
+            self.clearPrompt().await?;
+        }
+        self.requireEmptyPrompt()?;
+        let baseline = self.baseline().await;
+        if !files.is_empty() {
+            self.files(files).await?;
+        }
+        if !uploaded.is_empty() {
+            let words: Vec<String> = uploaded.iter().map(|p| pasteWord(p)).collect();
+            self.paste(&words.join(" ")).await?;
+        }
+        let sent = guardLeading(sanitize(text));
+        for segment in splitSegments(&sent).into_iter().filter(|s| !s.is_empty()) {
+            let base = self.promptBase();
+            self.paste(&segment).await?;
+            let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
+            self.confirmEcho(&tailKey(&segment), base, timeout).await?;
+        }
+        self.submit(&sent, baseline).await?;
+        Ok(queued)
+    }
+
     // ---- message ----
 
     async fn message(&mut self, text: &str, queue: bool) -> Result<(), RemoteError> {
@@ -485,11 +907,11 @@ impl Flow<'_> {
         let obs = freshObs(self.term);
         watch.emptied |= obs.dialog.is_none() && obs.prompt.is_some_and(|p| p.empty);
         let Some(tr) = &watch.tr else { return Ok(None) };
-        let (users, next) = readUsers(self.hub, self.term.hostId(), tr, watch.from).await?;
+        let (users, next) = readUsers(self.hub, self.term.hostId(), tr, watch.from, self.human).await?;
         if let Some((_, after)) = users.iter().find(|(text, _)| squash(text).contains(&watch.sent)) {
             return Ok(Some(*after));
         }
-        if !users.is_empty() {
+        if !users.is_empty() && !self.human {
             return Err(RemoteError::conflict("MESSAGE_MANGLED", "会话记录里的用户消息与所发内容不一致（可能被改动或截断）"));
         }
         watch.from = next;
@@ -530,4 +952,29 @@ struct SubmitWatch {
     from: u64,
     /// 提交后输入框已清空（会话记录始终无法定位时的兜底依据）。
     emptied: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modelMatching() {
+        let options: Vec<String> = [
+            "Default (recommended)  Opus 5.5 · Best for everyday tasks",
+            "Opus 5.5 ✔             For complex work",
+            "Opus 5.5 (1M context)  For long sessions",
+            "Haiku 5.5              Fastest for quick answers",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(optionLabel(&options[1]), "Opus 5.5");
+        assert_eq!(matchModel(&options, "default"), Some(0));
+        assert_eq!(matchModel(&options, "opus"), Some(1));
+        assert_eq!(matchModel(&options, "Opus 5.5 (1M context)"), Some(2));
+        assert_eq!(matchModel(&options, "claude-haiku-5-5-20261001"), Some(3));
+        assert_eq!(matchModel(&options, "haiku"), Some(3));
+        assert_eq!(matchModel(&options, "sonnet"), None);
+        assert_eq!(matchModel(&["Fake Opus  For complex work".to_owned()], "opus"), Some(0));
+    }
 }

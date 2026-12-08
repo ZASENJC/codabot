@@ -408,6 +408,14 @@ impl Terminal {
         self.changeHolder(|holder| matches!(holder, Holder::Harness { borrowed: true, .. }).then_some(Holder::Human));
     }
 
+    /// 中栏以真人身份发送时的凭据（设计 harnessTermViewDesign §6.4）：Harness 接管中先收回（其当前工具调用收到
+    /// `CONTROL_RECLAIMED`），再按当前代次给出凭据；之后控制权再变化（Harness 重新接管）即失效。返回（凭据，是否收回了）。
+    pub(crate) fn humanLease(self: &Arc<Self>) -> (ControlLease, bool) {
+        let reclaimed = self.reclaim();
+        let epoch = *self.controlEpoch.borrow();
+        (ControlLease { term: self.clone(), epoch }, reclaimed)
+    }
+
     /// 真人收回控制权（点「收回」或在接管期间按键）：Harness 尚未执行的动作随凭据失效而取消。
     pub fn reclaim(&self) -> bool {
         self.changeHolder(|holder| matches!(holder, Holder::Harness { .. }).then_some(Holder::Human)).0
@@ -922,6 +930,7 @@ impl TerminalRegistry {
     /// 替换某条流的终端订阅集；新增的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
     pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
         let added = self.streams.setTerminals(streamId, &request.terminals, request.sync)?;
+        self.streams.setConversation(streamId, &request.conversation)?;
         for id in added {
             match self.find(&id) {
                 Some(term) => term.attachStream(streamId),

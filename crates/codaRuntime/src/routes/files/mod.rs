@@ -1,11 +1,15 @@
-//! N4-B：工作区文件、素材与工程目录的原生入口（21 条）。旧实现见 Bun 的 `routes/{assets,workspaces}`。
+//! N4-B：工作区文件与工程目录的原生入口（20 条）。旧实现见 Bun 的 `routes/workspaces`。
+//! 全局素材库（`/api/assets/*`）已于 2026-12-08 移除，`<data>/assets` 里的旧文件不再对外提供；
+//! 取而代之的是按工程的「库」（`/api/workspaces/files/library/*`，见 `library.rs`）。
 //! 配对设备的内部文件保护（`restrictedDeviceWorkspace`）仍在 Bun 转交前执行：配对与接力请求只经 Bun 进入。
-pub(crate) mod assets;
 mod audio;
 mod clone;
 mod directories;
 pub(super) mod fsPath;
 mod importImage;
+mod importLocal;
+#[cfg(feature = "work")]
+mod library;
 mod openFile;
 pub(super) mod outbound;
 pub(super) mod pairedGuard;
@@ -25,12 +29,6 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
-    AssetList,
-    AssetMkdir,
-    AssetRead,
-    AssetRemove,
-    AssetRename,
-    AssetSave,
     Check,
     Clone,
     List,
@@ -40,6 +38,7 @@ pub(super) enum Op {
     ProjectSave,
     FileCopy,
     FileImportImage,
+    FileImportLocal,
     FileList,
     FileMkdir,
     FileOpen,
@@ -48,6 +47,14 @@ pub(super) enum Op {
     FileRename,
     FileReveal,
     FileWrite,
+    #[cfg(feature = "work")]
+    LibraryList,
+    #[cfg(feature = "work")]
+    LibraryRename,
+    #[cfg(feature = "work")]
+    LibraryRecord,
+    #[cfg(feature = "work")]
+    LibraryExport,
 }
 
 impl Op {
@@ -58,12 +65,6 @@ impl Op {
         let put = *method == Method::PUT;
         let delete = *method == Method::DELETE;
         Some(match path {
-            "/api/assets/list" if get => Self::AssetList,
-            "/api/assets/mkdir" if post => Self::AssetMkdir,
-            "/api/assets/read" if get => Self::AssetRead,
-            "/api/assets/remove" if delete => Self::AssetRemove,
-            "/api/assets/rename" if post => Self::AssetRename,
-            "/api/assets/save" if put => Self::AssetSave,
             "/api/workspaces/check" if get => Self::Check,
             "/api/workspaces/clone" if post => Self::Clone,
             "/api/workspaces/list" if get => Self::List,
@@ -73,6 +74,7 @@ impl Op {
             "/api/workspaces/projects/save" if post => Self::ProjectSave,
             "/api/workspaces/files/copy" if post => Self::FileCopy,
             "/api/workspaces/files/importimage" if post => Self::FileImportImage,
+            "/api/workspaces/files/importlocal" if post => Self::FileImportLocal,
             "/api/workspaces/files/list" if get => Self::FileList,
             "/api/workspaces/files/mkdir" if post => Self::FileMkdir,
             "/api/workspaces/files/open" if post => Self::FileOpen,
@@ -81,6 +83,14 @@ impl Op {
             "/api/workspaces/files/rename" if post => Self::FileRename,
             "/api/workspaces/files/reveal" if post => Self::FileReveal,
             "/api/workspaces/files/write" if put => Self::FileWrite,
+            #[cfg(feature = "work")]
+            "/api/workspaces/files/library/list" if get => Self::LibraryList,
+            #[cfg(feature = "work")]
+            "/api/workspaces/files/library/rename" if post => Self::LibraryRename,
+            #[cfg(feature = "work")]
+            "/api/workspaces/files/library/record" if post => Self::LibraryRecord,
+            #[cfg(feature = "work")]
+            "/api/workspaces/files/library/export" if post => Self::LibraryExport,
             _ => return None,
         })
     }
@@ -88,9 +98,9 @@ impl Op {
     /// 成功时带 `Cache-Control: no-store` 的 JSON 接口；文件响应自行设置。
     pub(super) fn noStore(self) -> bool {
         match self {
-            Self::AssetList | Self::Check | Self::List | Self::FileList | Self::FileRead => true,
+            Self::Check | Self::List | Self::FileList | Self::FileRead => true,
             #[cfg(feature = "work")]
-            Self::ProjectList => true,
+            Self::ProjectList | Self::LibraryList => true,
             _ => false,
         }
     }
@@ -245,33 +255,14 @@ pub(super) async fn handle(
             .map(str::to_owned),
         botSessionClient: control.desktopHost.internalClient().to_owned(),
     };
-    if matches!(
-        op,
-        Op::AssetList
-            | Op::AssetMkdir
-            | Op::AssetRead
-            | Op::AssetRemove
-            | Op::AssetRename
-            | Op::AssetSave
-    ) {
-        super::guard::pageRequest(caller)?;
-    }
-    // 写入原始字节的两条路由参数在查询串里，正文单独读取。
-    match op {
-        Op::FileWrite => {
-            guardPaired(op, &scope, &super::queryMap(parts)).await?;
-            return workspaceFiles::write(control, scope, parts, body).await;
-        }
-        Op::AssetSave => return assets::save(scope, parts, body).await,
-        _ => {}
+    // 写入原始字节的路由参数在查询串里，正文单独读取。
+    if op == Op::FileWrite {
+        guardPaired(op, &scope, &super::queryMap(parts)).await?;
+        return workspaceFiles::write(control, scope, parts, body).await;
     }
     let input = super::input(parts, body).await?;
     guardPaired(op, &scope, &input).await?;
     match op {
-        Op::AssetList | Op::AssetMkdir | Op::AssetRemove | Op::AssetRename => {
-            blocking(move || assets::handle(op, &scope, &input)).await
-        }
-        Op::AssetRead => assets::read(scope, parts, input).await,
         Op::Check | Op::List => blocking(move || directories::handle(op, &scope, &input)).await,
         #[cfg(feature = "work")]
         Op::ProjectList => blocking(move || directories::handle(op, &scope, &input)).await,
@@ -279,6 +270,7 @@ pub(super) async fn handle(
         Op::ProjectSave => directories::save(control, caller, &input).await,
         Op::Clone => clone::handle(scope, input).await,
         Op::FileImportImage => importImage::handle(scope, input).await,
+        Op::FileImportLocal => importLocal::handle(scope, input).await,
         Op::FileRead => workspaceFiles::read(scope, parts, input).await,
         Op::FileOpen | Op::FileReveal => {
             blocking(move || openFile::handle(op, &scope, &input)).await
@@ -286,6 +278,14 @@ pub(super) async fn handle(
         Op::FileCopy | Op::FileList | Op::FileMkdir | Op::FileRemove | Op::FileRename => {
             blocking(move || workspaceFiles::handle(op, &scope, &input)).await
         }
-        Op::FileWrite | Op::AssetSave => Err(super::unavailable()),
+        #[cfg(feature = "work")]
+        Op::LibraryList => library::handle(library::Action::List, scope, input).await,
+        #[cfg(feature = "work")]
+        Op::LibraryRename => library::handle(library::Action::Rename, scope, input).await,
+        #[cfg(feature = "work")]
+        Op::LibraryRecord => library::handle(library::Action::Record, scope, input).await,
+        #[cfg(feature = "work")]
+        Op::LibraryExport => library::handle(library::Action::Export, scope, input).await,
+        Op::FileWrite => Err(super::unavailable()),
     }
 }

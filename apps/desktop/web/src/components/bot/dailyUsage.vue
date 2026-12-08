@@ -98,7 +98,7 @@ import usageReceipt from "./usageReceipt.vue";
 // 出完纸可以点一下或往上拽把它撕下来，1 秒没动就自动撕下；撕下的小票飞到屏幕正中，完全落定后底下出现「分享」，保存带背景的小票图片。
 // 关闭胶囊只对当天生效（记在本设备），次日零点再出现；昨天没有用量时不出现。printing 由 Coda 页用来收起卡牌栏。
 // 在任意 Coda 对话里发送「打印我今天的用量小票」（runCommand，经对话作用域的本地口令接入）同样走这套效果，打印今天到目前为止的用量。
-// 手机 Coda 也挂这个组件（没有卡牌栏）：covered 表示详情、设置、创作等覆盖页盖在上面，此时收起胶囊，正在打印或展示的小票也一并收起；
+// 手机 Coda 也挂这个组件（打印期间由 printing 收起卡牌带）：covered 表示设置等覆盖页盖在上面，此时收起胶囊，正在打印或展示的小票也一并收起；
 // 胶囊位置与打印口的让位由外层用 --usagePillTop、--usagePrinterAvoid 调整。
 const printing = defineModel<boolean>("printing", { default: false });
 const { covered = false } = defineProps<{ covered?: boolean }>();
@@ -435,7 +435,7 @@ onBeforeUnmount(() => {
   right: 0;
   bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + var(--uiSpace8));
   left: 0;
-  z-index: 3;
+  z-index: var(--uiZPopover);
   width: min(360px, calc(100% - var(--uiSpace32)));
   height: var(--bodyHeight);
   margin: 0 auto;
@@ -544,7 +544,7 @@ onBeforeUnmount(() => {
 .receiptStage {
   position: fixed;
   inset: 0;
-  z-index: 4;
+  z-index: var(--uiZPopover);
   display: grid;
   place-items: center;
   padding: calc(max(var(--windowInsetTop), env(safe-area-inset-top, 0px)) + var(--uiSpace16)) var(--uiSpace16) max(var(--uiSpace16), env(safe-area-inset-bottom));

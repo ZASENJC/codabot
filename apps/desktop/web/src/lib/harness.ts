@@ -1,7 +1,6 @@
 import type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
-  HarnessFileDropEvent,
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
@@ -10,6 +9,7 @@ import type {
   HarnessSessionServiceOutput,
 } from "@coda/harness";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
+import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
@@ -44,12 +44,13 @@ import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
+import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
 import { locale } from "@coda/i18n/vue";
 import { defineAsyncComponent } from "vue";
 
-// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
+// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由只经 loadHarness() 取用其公开入口。
 const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
 
 function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {
@@ -109,13 +110,6 @@ async function openExternal(url: string) {
   if (!/^https?:\/\//i.test(url)) throw new Error("只允许打开 http / https 链接");
   const opened = window.open(url, "_blank");
   if (opened) opened.opener = null;
-}
-
-// 桌面外壳把系统拖放事件以 `coda:file-drop` 自定义事件注入页面（页面是外部 URL，没有 Tauri JS API）。
-function onFileDrop(handler: (event: HarnessFileDropEvent) => void) {
-  const listener = (event: Event) => handler((event as CustomEvent<HarnessFileDropEvent>).detail);
-  window.addEventListener("coda:file-drop", listener);
-  return () => window.removeEventListener("coda:file-drop", listener);
 }
 
 const remote: HarnessRemoteBridge = {
@@ -223,6 +217,9 @@ function createHarnessHost(): HarnessHost {
     toast,
     confirmDialog,
     exitHarness: () => router.push("/coda"),
+    // 切到其他一级入口时 Harness 页面留在后台；关闭或删除 Harness 时先清掉保留的路由，照常走离开确认。
+    staysInBackground: () => Boolean(keptHarnessRoute.value),
+    registerLeaveGuard: registerHarnessLeaveGuard,
     components: {
       agent,
       settings: settingsPanel,

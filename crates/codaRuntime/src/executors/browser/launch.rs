@@ -1,18 +1,24 @@
-//! 查找并启动本机 Chromium 内核浏览器，每次使用独立临时 profile。
+//! 查找并启动本机 Chromium 内核浏览器，每次使用独立临时 profile，经 `--remote-debugging-pipe` 匿名管道通信。
 use super::super::{failure, internal, invalid, process::Owned};
 use coda_contracts::HostFailure;
 use std::{
-    io::{BufRead, BufReader},
+    ffi::OsString,
+    io::{self, PipeReader, PipeWriter, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
 };
-use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use tokio::{runtime::Handle, task::JoinHandle};
 
 /// 浏览器进程与临时 profile。元组顺序即释放顺序：先结束进程树，再删除 profile。
 pub(super) struct Process(Option<(Owned, tempfile::TempDir)>);
 
 impl Process {
+    /// 浏览器主进程是否已退出（已回收或查询失败也算退出）；不阻塞。
+    pub fn exited(&mut self) -> bool {
+        self.0
+            .as_mut()
+            .is_none_or(|(owned, _)| owned.exited().unwrap_or(true))
+    }
+
     /// 等待子进程与删除 profile 都会阻塞，交给阻塞线程；返回值可用来等回收完成。
     pub fn reap(&mut self) -> Option<JoinHandle<()>> {
         let parts = self.0.take()?;
@@ -30,6 +36,12 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.reap();
     }
+}
+
+/// 宿主侧持有的 `--remote-debugging-pipe` 双向匿名管道端点。
+pub(super) struct CdpPipe {
+    pub reader: PipeReader, // 宿主读（对端为浏览器 fd 4）
+    pub writer: PipeWriter, // 宿主写（对端为浏览器 fd 3）
 }
 
 fn usable(path: &Path) -> bool {
@@ -111,70 +123,560 @@ fn executable(configured: Option<&Path>) -> Result<PathBuf, HostFailure> {
     }
 }
 
-/// 返回进程与仅监听回环的 DevTools 地址。
-pub(super) async fn start(configured: Option<&Path>) -> Result<(Process, String), HostFailure> {
+fn buildArgs(profilePath: &Path, proxyUrl: Option<&str>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "--headless=new",
+        "--remote-debugging-pipe",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1280,800",
+        "--screen-info={1280x800}",
+        "--disable-background-networking",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--disable-breakpad",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-extensions",
+        "--disable-sync",
+        "--metrics-recording-only",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--hide-scrollbars",
+        "--mute-audio",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let mut userDataArg = OsString::from("--user-data-dir=");
+    userDataArg.push(profilePath);
+    args.push(userDataArg);
+    if let Some(proxy) = proxyUrl {
+        args.push(OsString::from(format!("--proxy-server={proxy}")));
+        args.push(OsString::from("--proxy-bypass-list=<-loopback>"));
+        args.push(OsString::from("--disable-quic"));
+        args.push(OsString::from(
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        args.push(OsString::from("--disable-dev-shm-usage"));
+        // 与旧实现一致：仅 root 下关闭沙箱，否则 Chromium 无法启动。
+        if unsafe { libc::getuid() } == 0 {
+            args.push(OsString::from("--no-sandbox"));
+            args.push(OsString::from("--disable-setuid-sandbox"));
+        }
+    }
+    args.push(OsString::from("about:blank"));
+    args
+}
+
+/// 后台排空浏览器 stderr，避免管道缓冲区写满导致子进程阻塞。
+fn drainStderr(mut reader: PipeReader) {
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+fn dup2Retry(src: libc::c_int, dst: libc::c_int) -> io::Result<()> {
+    loop {
+        if unsafe { libc::dup2(src, dst) } >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn clearCloexec(fd: libc::c_int) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::FD_CLOEXEC != 0
+        && unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn spawnUnix(program: &Path, args: &[OsString]) -> io::Result<(Owned, CdpPipe, PipeReader)> {
+    use std::{
+        os::unix::{io::AsRawFd, process::CommandExt},
+        process::{Command, Stdio},
+    };
+    let (childRead, hostWrite) = io::pipe()?;
+    let (hostRead, childWrite) = io::pipe()?;
+    let (stderrReader, stderrWriter) = io::pipe()?;
+    let rawRead = childRead.as_raw_fd();
+    let rawWrite = childWrite.as_raw_fd();
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(stderrWriter);
+    // SAFETY: pre_exec 仅调用异步信号安全的 fcntl/dup2/close，不分配内存；
+    // childRead/childWrite 在下方 spawn 返回前保持有效。
+    unsafe {
+        command.pre_exec(move || {
+            let srcRead = rawRead;
+            let mut srcWrite = rawWrite;
+            // 若 srcWrite 恰好占用 fd 3，先复制到 >= 5 的临时 fd，防止被 dup2(_, 3) 覆盖。
+            if srcWrite == 3 {
+                let moved = libc::fcntl(srcWrite, libc::F_DUPFD_CLOEXEC, 5);
+                if moved < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                srcWrite = moved;
+            }
+            if srcRead != 3 {
+                dup2Retry(srcRead, 3)?;
+                if srcRead > 4 {
+                    let _ = libc::close(srcRead);
+                }
+            } else {
+                clearCloexec(3)?;
+            }
+            if srcWrite != 4 {
+                dup2Retry(srcWrite, 4)?;
+                if srcWrite > 4 {
+                    let _ = libc::close(srcWrite);
+                }
+            } else {
+                clearCloexec(4)?;
+            }
+            Ok(())
+        });
+    }
+    let spawned = Owned::spawn(command);
+    // 无论启动是否成功，立即丢弃父进程持有的子端描述符，确保子进程退出后能收到 EOF。
+    drop(childRead);
+    drop(childWrite);
+    let child = spawned?;
+    Ok((
+        child,
+        CdpPipe {
+            reader: hostRead,
+            writer: hostWrite,
+        },
+        stderrReader,
+    ))
+}
+
+#[cfg(windows)]
+mod win {
+    use super::{CdpPipe, Owned};
+    use coda_core::supervisor::processGroup;
+    use std::{
+        ffi::{OsStr, OsString},
+        io::{self, PipeReader},
+        mem::{self, size_of},
+        os::windows::{
+            ffi::OsStrExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+        },
+        path::Path,
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT,
+            INVALID_HANDLE_VALUE, SetHandleInformation,
+        },
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        },
+        System::Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+            WaitForSingleObject,
+        },
+    };
+
+    const crtHandleCount: u32 = 5;
+    // MSVCRT 标志：FOPEN (0x01) | FPIPE (0x08)。
+    const crtOpenPipe: u8 = 0x01 | 0x08;
+
+    struct AttrList(Vec<usize>);
+
+    impl AttrList {
+        fn new(attributeCount: u32) -> io::Result<Self> {
+            let mut size = 0usize;
+            let firstOk = unsafe {
+                InitializeProcThreadAttributeList(ptr::null_mut(), attributeCount, 0, &mut size)
+            };
+            if firstOk == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+                    return Err(error);
+                }
+            }
+            if size == 0 {
+                return Err(io::Error::other("无法分配进程线程属性列表"));
+            }
+            let words = size.div_ceil(size_of::<usize>());
+            let mut buffer = vec![0usize; words];
+            if unsafe {
+                InitializeProcThreadAttributeList(
+                    buffer.as_mut_ptr().cast(),
+                    attributeCount,
+                    0,
+                    &mut size,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(buffer))
+        }
+
+        fn asPtr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+            self.0.as_mut_ptr().cast()
+        }
+    }
+
+    impl Drop for AttrList {
+        fn drop(&mut self) {
+            unsafe { DeleteProcThreadAttributeList(self.asPtr()) };
+        }
+    }
+
+    fn openNulInheritable() -> io::Result<OwnedHandle> {
+        let path: Vec<u16> = r"\\.\NUL".encode_utf16().chain(Some(0)).collect();
+        let security = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+        let raw = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &security,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                0,
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW 成功返回有效独占句柄，交由 OwnedHandle 托管释放。
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw as _) })
+    }
+
+    fn setInheritable(handle: RawHandle, inherit: bool) -> io::Result<()> {
+        let flags = if inherit { HANDLE_FLAG_INHERIT } else { 0 };
+        if unsafe { SetHandleInformation(handle as HANDLE, HANDLE_FLAG_INHERIT, flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn encodeWideNull(value: &OsStr) -> io::Result<Vec<u16>> {
+        let mut wide = Vec::with_capacity(value.len() + 1);
+        for unit in value.encode_wide() {
+            if unit == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "命令行参数包含非法空字符",
+                ));
+            }
+            wide.push(unit);
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    fn appendWindowsArg(cmd: &mut Vec<u16>, arg: &OsStr, forceQuote: bool) -> io::Result<()> {
+        let mut wide = Vec::new();
+        for unit in arg.encode_wide() {
+            if unit == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "命令行参数包含非法空字符",
+                ));
+            }
+            wide.push(unit);
+        }
+        let quote = forceQuote
+            || wide.is_empty()
+            || wide
+                .iter()
+                .any(|&unit| unit == b' ' as u16 || unit == b'\t' as u16 || unit == b'"' as u16);
+        if !quote {
+            cmd.extend_from_slice(&wide);
+            return Ok(());
+        }
+        cmd.push(b'"' as u16);
+        let mut backslashes = 0usize;
+        for unit in wide {
+            if unit == b'\\' as u16 {
+                backslashes += 1;
+            } else if unit == b'"' as u16 {
+                for _ in 0..backslashes * 2 + 1 {
+                    cmd.push(b'\\' as u16);
+                }
+                cmd.push(b'"' as u16);
+                backslashes = 0;
+            } else {
+                for _ in 0..backslashes {
+                    cmd.push(b'\\' as u16);
+                }
+                backslashes = 0;
+                cmd.push(unit);
+            }
+        }
+        for _ in 0..backslashes * 2 {
+            cmd.push(b'\\' as u16);
+        }
+        cmd.push(b'"' as u16);
+        Ok(())
+    }
+
+    fn buildCommandLine(program: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
+        let mut cmd = Vec::new();
+        appendWindowsArg(&mut cmd, program, true)?;
+        for arg in args {
+            cmd.push(b' ' as u16);
+            appendWindowsArg(&mut cmd, arg.as_os_str(), false)?;
+        }
+        cmd.push(0);
+        Ok(cmd)
+    }
+
+    /// 仅在当前进程存在 `FFREPORT` 时构造剔除该变量的 Unicode 环境块；否则直接继承当前环境。
+    fn buildEnvironmentWithoutFfreport() -> Option<Vec<u16>> {
+        let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let hasFfreport = vars
+            .iter()
+            .any(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("FFREPORT"));
+        if !hasFfreport {
+            return None;
+        }
+        let mut entries: Vec<(Vec<u16>, Vec<u16>, Vec<u16>)> = Vec::with_capacity(vars.len());
+        for (key, value) in vars {
+            if key.to_string_lossy().eq_ignore_ascii_case("FFREPORT") {
+                continue;
+            }
+            let keyWide: Vec<u16> = key.encode_wide().collect();
+            let valueWide: Vec<u16> = value.encode_wide().collect();
+            if keyWide.contains(&0) || valueWide.contains(&0) {
+                continue;
+            }
+            let sortKey: Vec<u16> = key
+                .to_string_lossy()
+                .to_uppercase()
+                .encode_utf16()
+                .collect();
+            entries.push((sortKey, keyWide, valueWide));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut block = Vec::new();
+        for (_, key, value) in entries {
+            block.extend_from_slice(&key);
+            block.push(b'=' as u16);
+            block.extend_from_slice(&value);
+            block.push(0);
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        Some(block)
+    }
+
+    pub(super) fn spawn(
+        program: &Path,
+        args: &[OsString],
+    ) -> io::Result<(Owned, CdpPipe, PipeReader)> {
+        let (childRead, hostWrite) = io::pipe()?;
+        let (hostRead, childWrite) = io::pipe()?;
+        let (stderrReader, stderrWriter) = io::pipe()?;
+        let nulHandle = openNulInheritable()?;
+
+        // 仅允许白名单内的子端句柄继承；宿主保留端显式取消继承位。
+        setInheritable(hostWrite.as_raw_handle(), false)?;
+        setInheritable(hostRead.as_raw_handle(), false)?;
+        setInheritable(stderrReader.as_raw_handle(), false)?;
+        setInheritable(nulHandle.as_raw_handle(), true)?;
+        setInheritable(stderrWriter.as_raw_handle(), true)?;
+        setInheritable(childRead.as_raw_handle(), true)?;
+        setInheritable(childWrite.as_raw_handle(), true)?;
+
+        // 构造 MSVCRT STARTUPINFOW::lpReserved2 继承块：fd 0..2 置 0x00 令 CRT 沿用
+        // STARTF_USESTDHANDLES，fd 3 与 fd 4 直接绑定 CDP 读写管道句柄。
+        let mut reserved = Vec::with_capacity(4 + 5 + 5 * size_of::<isize>());
+        reserved.extend_from_slice(&crtHandleCount.to_le_bytes());
+        reserved.extend_from_slice(&[0x00, 0x00, 0x00, crtOpenPipe, crtOpenPipe]);
+        let invalidHandle = INVALID_HANDLE_VALUE;
+        reserved.extend_from_slice(&invalidHandle.to_le_bytes());
+        reserved.extend_from_slice(&invalidHandle.to_le_bytes());
+        reserved.extend_from_slice(&invalidHandle.to_le_bytes());
+        reserved.extend_from_slice(&(childRead.as_raw_handle() as isize).to_le_bytes());
+        reserved.extend_from_slice(&(childWrite.as_raw_handle() as isize).to_le_bytes());
+
+        let mut inheritHandles: Vec<HANDLE> = Vec::with_capacity(4);
+        for handle in [
+            nulHandle.as_raw_handle() as HANDLE,
+            stderrWriter.as_raw_handle() as HANDLE,
+            childRead.as_raw_handle() as HANDLE,
+            childWrite.as_raw_handle() as HANDLE,
+        ] {
+            if !inheritHandles.contains(&handle) {
+                inheritHandles.push(handle);
+            }
+        }
+
+        let mut attrList = AttrList::new(1)?;
+        // SAFETY: attrList 已初始化；inheritHandles 在 CreateProcessW 返回前保持有效且不移动。
+        if unsafe {
+            UpdateProcThreadAttribute(
+                attrList.asPtr(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                inheritHandles.as_ptr().cast(),
+                inheritHandles.len() * size_of::<HANDLE>(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = nulHandle.as_raw_handle() as HANDLE;
+        startup.StartupInfo.hStdOutput = nulHandle.as_raw_handle() as HANDLE;
+        startup.StartupInfo.hStdError = stderrWriter.as_raw_handle() as HANDLE;
+        startup.StartupInfo.cbReserved2 = reserved.len() as u16;
+        startup.StartupInfo.lpReserved2 = reserved.as_mut_ptr();
+        startup.lpAttributeList = attrList.asPtr();
+
+        let programWide = encodeWideNull(program.as_os_str())?;
+        let mut cmdLine = buildCommandLine(program.as_os_str(), args)?;
+        let envBlock = buildEnvironmentWithoutFfreport();
+        let mut creationFlags =
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+        let envPtr = match envBlock.as_ref() {
+            Some(block) => {
+                creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+                block.as_ptr().cast()
+            }
+            None => ptr::null(),
+        };
+
+        let mut procInfo: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+        // SAFETY: 所有指针指向当前栈帧与存活缓冲区，在 CreateProcessW 返回前保持有效。
+        let created = unsafe {
+            CreateProcessW(
+                programWide.as_ptr(),
+                cmdLine.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                creationFlags,
+                envPtr,
+                ptr::null(),
+                (&raw const startup).cast(),
+                &mut procInfo,
+            )
+        };
+        drop(attrList);
+        drop(inheritHandles);
+        drop(reserved);
+        drop(envBlock);
+        if created == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        // SAFETY: CreateProcessW 成功返回有效句柄，立即交由 OwnedHandle 托管释放。
+        let processHandle = unsafe { OwnedHandle::from_raw_handle(procInfo.hProcess as _) };
+        let threadHandle = unsafe { OwnedHandle::from_raw_handle(procInfo.hThread as _) };
+        // 立即释放父进程侧子端句柄，避免子进程退出后管道写端未关闭。
+        drop(childRead);
+        drop(childWrite);
+        drop(stderrWriter);
+        drop(nulHandle);
+
+        let group = match processGroup::Group::create().and_then(|group| {
+            group.assignHandle(processHandle.as_raw_handle())?;
+            Ok(group)
+        }) {
+            Ok(group) => group,
+            Err(error) => {
+                unsafe {
+                    let _ = TerminateProcess(processHandle.as_raw_handle() as HANDLE, 1);
+                    let _ = WaitForSingleObject(processHandle.as_raw_handle() as HANDLE, 1000);
+                }
+                return Err(error);
+            }
+        };
+
+        if unsafe { ResumeThread(threadHandle.as_raw_handle() as HANDLE) } == u32::MAX {
+            let error = io::Error::last_os_error();
+            let _ = group.terminate();
+            unsafe {
+                let _ = TerminateProcess(processHandle.as_raw_handle() as HANDLE, 1);
+                let _ = WaitForSingleObject(processHandle.as_raw_handle() as HANDLE, 1000);
+            }
+            return Err(error);
+        }
+        drop(threadHandle);
+
+        let owned = Owned::fromWindowsProcess(processHandle, group);
+        Ok((
+            owned,
+            CdpPipe {
+                reader: hostRead,
+                writer: hostWrite,
+            },
+            stderrReader,
+        ))
+    }
+}
+
+/// 启动受托管浏览器并返回进程句柄与 `--remote-debugging-pipe` 匿名管道。
+pub(super) async fn start(
+    configured: Option<&Path>,
+    proxyUrl: Option<&str>,
+) -> Result<(Process, CdpPipe), HostFailure> {
     let program = executable(configured)?;
     let profile = tempfile::Builder::new()
         .prefix("codaBrowser")
         .tempdir()
         .map_err(|_| internal("无法创建浏览器临时目录"))?;
-    let (reader, writer) = std::io::pipe().map_err(|_| internal("无法启动浏览器"))?;
-    let mut command = Command::new(program);
-    command
-        .args([
-            "--headless=new",
-            "--remote-debugging-port=0",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-blink-features=AutomationControlled",
-            "--window-size=1280,800",
-            "--screen-info={1280x800}",
-            "--disable-background-networking",
-            "--disable-background-timer-throttling",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding",
-            "--disable-breakpad",
-            "--disable-component-update",
-            "--disable-default-apps",
-            "--disable-extensions",
-            "--disable-sync",
-            "--metrics-recording-only",
-            "--password-store=basic",
-            "--use-mock-keychain",
-            "--hide-scrollbars",
-            "--mute-audio",
-        ])
-        .arg(format!("--user-data-dir={}", profile.path().display()))
-        .stdout(Stdio::null())
-        .stderr(writer);
-    #[cfg(target_os = "linux")]
-    {
-        command.arg("--disable-dev-shm-usage");
-        // 与旧实现一致：仅 root 下关闭沙箱，否则 Chromium 无法启动。
-        if unsafe { libc::getuid() } == 0 {
-            command.args(["--no-sandbox", "--disable-setuid-sandbox"]);
-        }
-    }
-    command.arg("about:blank");
-    let child = Owned::spawn(command).map_err(|_| internal("无法启动浏览器"))?;
-    let process = Process(Some((child, profile)));
-    let (sender, receiver) = oneshot::channel();
-    std::thread::spawn(move || {
-        let mut sender = Some(sender);
-        // 读到进程退出为止，避免浏览器因管道写满而阻塞。
-        for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            if let Some(endpoint) = line.trim().strip_prefix("DevTools listening on ")
-                && let Some(sender) = sender.take()
-            {
-                let _ = sender.send(endpoint.to_owned());
-            }
-        }
-    });
-    let endpoint = tokio::time::timeout(Duration::from_secs(15), receiver)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| failure(504, "TIMEOUT", "浏览器启动超时"))?;
-    Ok((process, endpoint))
+    let args = buildArgs(profile.path(), proxyUrl);
+    #[cfg(unix)]
+    let (child, pipe, stderrReader) =
+        spawnUnix(&program, &args).map_err(|_| internal("无法启动浏览器"))?;
+    #[cfg(windows)]
+    let (child, pipe, stderrReader) =
+        win::spawn(&program, &args).map_err(|_| internal("无法启动浏览器"))?;
+    drainStderr(stderrReader);
+    Ok((Process(Some((child, profile))), pipe))
 }

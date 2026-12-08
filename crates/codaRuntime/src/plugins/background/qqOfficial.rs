@@ -16,7 +16,10 @@ use axum::body::to_bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_contracts::{HostFailure, HostId, HostServiceInput, HostServiceInputService};
 use coda_core::{
-    credentials::{CredentialHandle, PluginHttpMethod, SocketAuthExchange, Vault},
+    credentials::{
+        CredentialHandle, PluginHttpMethod, QqTokenExchangeOutcome, SocketAuthExchange, Vault,
+        VaultError,
+    },
     desktopAccount::DesktopAccountAuthority,
     lease::Leases,
     storage::{FileKind, ScopedFiles, WriteMode},
@@ -33,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -48,6 +51,18 @@ const maxStoredMessages: usize = 200;
 const metaFileName: &str = "nativeQqMeta.json";
 const legacySecretBackupFile: &str = "legacyAppSecret.backup.json";
 const legacyMigratedMarker: &str = "legacyMigrated.json";
+const accessTokenRefreshMarginMs: u64 = 120_000;
+const wsSendTimeout: Duration = Duration::from_secs(15);
+const wsReadyTimeout: Duration = Duration::from_secs(20);
+
+const intentGroupAndC2c: u64 = 1 << 25;
+const intentPublicGuild: u64 = (1 << 30) | (1 << 12) | (1 << 0);
+const intentCandidates: [u64; 4] = [
+    intentGroupAndC2c | intentPublicGuild,
+    intentGroupAndC2c | (1 << 30),
+    intentGroupAndC2c,
+    intentPublicGuild,
+];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +82,46 @@ struct QqMeta {
     sessionId: Option<String>,
     #[serde(default)]
     lastSeq: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QqMetaStore {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    scopes: BTreeMap<String, QqMeta>,
+}
+
+fn scopeStorageKey(accountScope: Option<&str>) -> &str {
+    accountScope.unwrap_or("local")
+}
+
+#[derive(Clone)]
+struct CachedAccessToken {
+    accountScope: Option<String>,
+    appId: String,
+    sandbox: bool,
+    secretHandle: String,
+    accessHandle: CredentialHandle,
+    expiresAtMs: u64,
+}
+
+struct QqTokenFailure {
+    failure: HostFailure,
+    permanent: bool,
+}
+
+enum SessionOutcome {
+    Cancelled,
+    Reconnect {
+        hadReady: bool,
+        immediate: bool,
+        clearSession: bool,
+        tryNextIntent: bool,
+        lastError: Option<String>,
+    },
+    Fatal(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,6 +151,7 @@ struct LegacyQqCredentials {
 
 #[derive(Clone, Debug)]
 struct ConnectionStatus {
+    accountScope: Option<String>,
     connected: bool,
     phase: String,
     appId: String,
@@ -106,6 +162,7 @@ struct ConnectionStatus {
 }
 
 struct QrBindSession {
+    accountScope: Option<String>,
     taskId: String,
     key: Zeroizing<[u8; 32]>,
     authUrl: String,
@@ -116,6 +173,7 @@ struct QrBindSession {
 }
 
 struct RunningGateway {
+    accountScope: Option<String>,
     appId: String,
     sandbox: bool,
     secretHandle: String,
@@ -132,8 +190,10 @@ pub(crate) struct QqOfficialBackground {
     settings: Arc<SettingsStore>,
     account: Option<Arc<DesktopAccountAuthority>>,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
+    metaLock: Mutex<()>,
     status: Mutex<ConnectionStatus>,
     gateway: tokio::sync::Mutex<Option<RunningGateway>>,
+    tokenCache: tokio::sync::Mutex<Option<CachedAccessToken>>,
     qrSession: tokio::sync::Mutex<Option<QrBindSession>>,
     qrPollLock: tokio::sync::Mutex<()>,
 }
@@ -151,6 +211,156 @@ fn fail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
         status,
         code: HostId::try_from(code).expect("static host code"),
         message: message.into(),
+    }
+}
+
+fn mapVaultTokenError(err: VaultError) -> QqTokenFailure {
+    match err {
+        VaultError::Missing => QqTokenFailure {
+            failure: fail(
+                404,
+                err.code(),
+                "钥匙串中未找到已保存的 QQ 密钥，请重新填写 AppSecret 或重新扫码授权",
+            ),
+            permanent: true,
+        },
+        VaultError::Forbidden => QqTokenFailure {
+            failure: fail(
+                403,
+                err.code(),
+                "QQ 密钥校验失败或目标地址被安全策略拦截，请重新填写 AppSecret",
+            ),
+            permanent: true,
+        },
+        VaultError::Invalid => QqTokenFailure {
+            failure: fail(
+                400,
+                err.code(),
+                "QQ AppID 或 AppSecret 格式无效，请检查后重试",
+            ),
+            permanent: true,
+        },
+        VaultError::Timeout => QqTokenFailure {
+            failure: fail(
+                504,
+                err.code(),
+                "连接 QQ 鉴权服务（bots.qq.com）超时，请检查网络或代理设置后重试",
+            ),
+            permanent: false,
+        },
+        VaultError::Busy => QqTokenFailure {
+            failure: fail(429, err.code(), "QQ 鉴权请求过于繁忙，请稍后重试"),
+            permanent: false,
+        },
+        VaultError::TooLarge => QqTokenFailure {
+            failure: fail(502, "UPSTREAM_ERROR", "QQ 鉴权服务响应异常（超出大小上限）"),
+            permanent: false,
+        },
+        VaultError::Unavailable => QqTokenFailure {
+            failure: fail(
+                503,
+                err.code(),
+                "无法连接 QQ 鉴权服务（bots.qq.com）或钥匙串暂时不可用，请检查网络后重试",
+            ),
+            permanent: false,
+        },
+    }
+}
+
+fn mapUpstreamTokenFailure(outcome: &QqTokenExchangeOutcome) -> QqTokenFailure {
+    let code = outcome.upstreamCode;
+    let msg = outcome.upstreamMessage.as_deref().unwrap_or("");
+    let lower = msg.to_ascii_lowercase();
+    let codeSuffix = code.map(|c| format!("code={c}")).unwrap_or_default();
+    let detailSuffix = match (code, msg.is_empty()) {
+        (Some(c), false) => format!("（code={c}，{msg}）"),
+        (Some(c), true) => format!("（code={c}）"),
+        (None, false) => format!("（{msg}）"),
+        (None, true) => String::new(),
+    };
+
+    if matches!(code, Some(11244 | 11253))
+        || lower.contains("whitelist")
+        || lower.contains("white list")
+        || lower.contains("ip ")
+        || lower.contains(" ip")
+    {
+        return QqTokenFailure {
+            failure: fail(
+                400,
+                "INVALID_INPUT",
+                format!(
+                    "QQ 鉴权被拒：当前出口 IP 未加入 QQ 开放平台 IP 白名单{detailSuffix}。请在 QQ 开放平台「开发设置 → IP 白名单」添加当前公网 IP 后重试"
+                ),
+            ),
+            permanent: true,
+        };
+    }
+
+    if code == Some(100007) {
+        return QqTokenFailure {
+            failure: fail(
+                400,
+                "INVALID_INPUT",
+                format!("QQ 鉴权失败：AppID 无效{detailSuffix}，请核对 QQ 开放平台中的机器人 AppID"),
+            ),
+            permanent: true,
+        };
+    }
+
+    if matches!(code, Some(100004 | 100014 | 100015 | 100016))
+        || lower.contains("secret")
+        || lower.contains("appid")
+    {
+        return QqTokenFailure {
+            failure: fail(
+                400,
+                "INVALID_INPUT",
+                format!(
+                    "QQ 鉴权失败：AppID 或 AppSecret 不匹配{detailSuffix}。请确认填写的是 QQ 开放平台「开发设置」里的 AppSecret（不是 Token）；若近期重新扫码或重置过密钥，旧 AppSecret 会立即失效"
+                ),
+            ),
+            permanent: true,
+        };
+    }
+
+    if outcome.httpStatus == 429 || outcome.httpStatus >= 500 {
+        return QqTokenFailure {
+            failure: fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!(
+                    "QQ 鉴权服务返回异常（HTTP {}{}），请稍后重试",
+                    outcome.httpStatus,
+                    if codeSuffix.is_empty() {
+                        String::new()
+                    } else {
+                        format!("，{codeSuffix}")
+                    }
+                ),
+            ),
+            permanent: false,
+        };
+    }
+
+    if code.is_some() || !msg.is_empty() {
+        return QqTokenFailure {
+            failure: fail(
+                400,
+                "INVALID_INPUT",
+                format!("QQ 鉴权失败{detailSuffix}，请核对 AppID、AppSecret 与开放平台配置"),
+            ),
+            permanent: true,
+        };
+    }
+
+    QqTokenFailure {
+        failure: fail(
+            502,
+            "UPSTREAM_ERROR",
+            format!("获取 QQ 访问令牌失败（HTTP {}），请稍后重试", outcome.httpStatus),
+        ),
+        permanent: false,
     }
 }
 
@@ -604,7 +814,9 @@ impl QqOfficialBackground {
             settings,
             account,
             isLocal,
+            metaLock: Mutex::new(()),
             status: Mutex::new(ConnectionStatus {
+                accountScope: None,
                 connected: false,
                 phase: "idle".into(),
                 appId: String::new(),
@@ -614,6 +826,7 @@ impl QqOfficialBackground {
                 lastError: None,
             }),
             gateway: tokio::sync::Mutex::new(None),
+            tokenCache: tokio::sync::Mutex::new(None),
             qrSession: tokio::sync::Mutex::new(None),
             qrPollLock: tokio::sync::Mutex::new(()),
         })
@@ -699,19 +912,73 @@ impl QqOfficialBackground {
         }
     }
 
-    fn readMeta(&self) -> Option<QqMeta> {
-        let files = ScopedFiles::openUnleased(&self.toolDataDir()).ok()?;
-        let bytes = files.read(metaFileName, 64 * 1024).ok()?;
-        serde_json::from_slice::<QqMeta>(&bytes).ok()
+    fn readMetaStoreUnlocked(&self) -> Option<QqMetaStore> {
+        self.loadMetaStoreUnlocked().ok().flatten()
     }
 
-    fn saveMeta(&self, meta: &QqMeta) -> Result<(), HostFailure> {
+    /// 读存档：没有文件或内容损坏为 `Ok(None)`；文件在但读不出来（被占用、超出上限等）为 `Err`，
+    /// 保存时不能把它当作空存档覆盖，否则其他账号的绑定会被清掉。
+    fn loadMetaStoreUnlocked(&self) -> Result<Option<QqMetaStore>, ()> {
+        let files = match ScopedFiles::openUnleased(&self.toolDataDir()) {
+            Ok(files) => files,
+            Err(err) if err.code() == "ENOENT" => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let bytes = match files.read(metaFileName, 256 * 1024) {
+            Ok(bytes) => bytes,
+            Err(err) if err.code() == "ENOENT" => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        Ok(Self::parseMetaStore(&bytes))
+    }
+
+    fn parseMetaStore(bytes: &[u8]) -> Option<QqMetaStore> {
+        let raw = serde_json::from_slice::<Value>(bytes).ok()?;
+        if raw.get("scopes").is_some_and(Value::is_object) {
+            return serde_json::from_value::<QqMetaStore>(raw).ok();
+        }
+        let legacy = serde_json::from_value::<QqMeta>(raw).ok()?;
+        let key = scopeStorageKey(legacy.accountScope.as_deref()).to_owned();
+        let mut scopes = BTreeMap::new();
+        scopes.insert(key, legacy);
+        Some(QqMetaStore { version: 2, scopes })
+    }
+
+    fn readMetaStore(&self) -> Option<QqMetaStore> {
+        let _guard = self.metaLock.lock();
+        self.readMetaStoreUnlocked()
+    }
+
+    fn readMetaForScope(&self, accountScope: Option<&str>) -> Option<QqMeta> {
+        let store = self.readMetaStore()?;
+        let meta = store.scopes.get(scopeStorageKey(accountScope))?.clone();
+        if meta.accountScope.as_deref() == accountScope {
+            Some(meta)
+        } else {
+            None
+        }
+    }
+
+    fn saveMetaForScope(&self, meta: &QqMeta) -> Result<(), HostFailure> {
+        let _guard = self.metaLock.lock();
         let dir = self.toolDataDir();
         std::fs::create_dir_all(&dir)
             .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法创建 QQ 数据目录"))?;
         let files = ScopedFiles::openUnleased(&dir)
             .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法访问 QQ 数据目录"))?;
-        let bytes = serde_json::to_vec_pretty(meta)
+        let mut store = self
+            .loadMetaStoreUnlocked()
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "读取 QQ 状态失败，本次未保存（避免覆盖其他账号的绑定）"))?
+            .unwrap_or(QqMetaStore {
+                version: 2,
+                scopes: BTreeMap::new(),
+            });
+        store.version = 2;
+        store.scopes.insert(
+            scopeStorageKey(meta.accountScope.as_deref()).to_owned(),
+            meta.clone(),
+        );
+        let bytes = serde_json::to_vec_pretty(&store)
             .map_err(|_| fail(500, "INTERNAL", "无法序列化 QQ 状态"))?;
         files
             .write(metaFileName, &bytes, WriteMode::Atomic, None)
@@ -889,7 +1156,7 @@ impl QqOfficialBackground {
         if cleanSecret.is_empty() {
             return Err(fail(400, "INVALID_INPUT", "缺少 QQ AppSecret"));
         }
-        let existing = self.readMeta();
+        let existing = self.readMetaForScope(accountScope);
         let effectiveAppId = if !appId.trim().is_empty() {
             appId.trim().to_owned()
         } else {
@@ -915,7 +1182,7 @@ impl QqOfficialBackground {
             if !ownerOpenid.is_empty() {
                 meta.ownerOpenid = ownerOpenid.to_owned();
             }
-            self.saveMeta(&meta)?;
+            self.saveMetaForScope(&meta)?;
             return Ok(meta);
         }
         let newHandle = vault
@@ -939,10 +1206,11 @@ impl QqOfficialBackground {
             sessionId: None,
             lastSeq: None,
         };
-        // 先保存新 meta，确认持久化成功后再仅在显式绑定路径按旧 accountScope 删除旧句柄。
-        self.saveMeta(&meta)?;
+        // 先保存新 meta，确认持久化成功后再仅在显式绑定路径删除同一作用域的旧句柄。
+        self.saveMetaForScope(&meta)?;
         if deleteOldHandles
             && let Some(oldMeta) = existing
+            && oldMeta.accountScope.as_deref() == accountScope
             && let Ok(oldVault) = self.openVault(oldMeta.accountScope.as_deref())
         {
             if let Ok(oldSecret) = CredentialHandle::fromWire(&oldMeta.secretHandle) {
@@ -953,6 +1221,278 @@ impl QqOfficialBackground {
             {
                 let _ = oldVault.remove(&oldAccess);
             }
+        }
+        Ok(meta)
+    }
+
+    async fn exchangeTokenWithHandle(
+        &self,
+        vault: &Vault,
+        secretHandle: &CredentialHandle,
+        appId: &str,
+        apiOrigin: &str,
+    ) -> Result<(CredentialHandle, u64), QqTokenFailure> {
+        let outcome = vault
+            .exchangeQqAppToken(secretHandle, appId, apiOrigin)
+            .await
+            .map_err(mapVaultTokenError)?;
+        if let Some(handle) = outcome.accessHandle {
+            Ok((handle, outcome.expiresIn))
+        } else {
+            Err(mapUpstreamTokenFailure(&outcome))
+        }
+    }
+
+    async fn clearTokenCacheForScope(&self, accountScope: Option<&str>) {
+        let mut cache = self.tokenCache.lock().await;
+        if cache
+            .as_ref()
+            .is_some_and(|entry| entry.accountScope.as_deref() == accountScope)
+        {
+            *cache = None;
+        }
+    }
+
+    /// 统一获取或刷新当前作用域的 QQ `access_token` 句柄：
+    /// - 提前 2 分钟自动刷新，避免长连接超过 2 小时后自动回复与工具调用静默 401；
+    /// - 串行化刷新并在 `staleHandle` 已由并发任务轮换时直接复用新句柄，避免误删仍在使用的句柄。
+    async fn ensureAccessToken(
+        &self,
+        meta: &mut QqMeta,
+        accountScope: Option<&str>,
+        forceRefresh: bool,
+        staleHandleWire: Option<&str>,
+    ) -> Result<(CredentialHandle, u64), QqTokenFailure> {
+        let mut cache = self.tokenCache.lock().await;
+        let now = nowMs();
+        if let Some(entry) = cache.as_ref() {
+            let matchesMeta = entry.accountScope.as_deref() == accountScope
+                && entry.appId == meta.appId
+                && entry.sandbox == meta.sandbox
+                && entry.secretHandle == meta.secretHandle;
+            let notExpiringSoon = now.saturating_add(accessTokenRefreshMarginMs) < entry.expiresAtMs;
+            let alreadyRotated =
+                staleHandleWire.is_some_and(|stale| entry.accessHandle.toWire() != stale);
+            if matchesMeta && notExpiringSoon && (!forceRefresh || alreadyRotated) {
+                let remainingSecs = entry.expiresAtMs.saturating_sub(now) / 1000;
+                return Ok((entry.accessHandle.clone(), remainingSecs.max(1)));
+            }
+        }
+
+        let apiOrigin = apiOriginFor(meta.sandbox);
+        let vault = self.openVault(accountScope).map_err(|f| QqTokenFailure {
+            failure: f,
+            permanent: false,
+        })?;
+        let secretHandle = CredentialHandle::fromWire(&meta.secretHandle).map_err(|_| QqTokenFailure {
+            failure: fail(500, "INTERNAL", "QQ 密钥句柄无效"),
+            permanent: true,
+        })?;
+        let (freshHandle, expiresIn) = self
+            .exchangeTokenWithHandle(&vault, &secretHandle, &meta.appId, apiOrigin)
+            .await?;
+        let freshWire = freshHandle.toWire();
+        let oldAccessWire = meta.accessHandle.clone();
+        meta.accessHandle = Some(freshWire.clone());
+        let savedOk = self.saveMetaForScope(meta).is_ok();
+        let prevCachedWire = cache
+            .as_ref()
+            .filter(|e| e.accountScope.as_deref() == accountScope)
+            .map(|e| e.accessHandle.toWire());
+        *cache = Some(CachedAccessToken {
+            accountScope: accountScope.map(str::to_owned),
+            appId: meta.appId.clone(),
+            sandbox: meta.sandbox,
+            secretHandle: meta.secretHandle.clone(),
+            accessHandle: freshHandle.clone(),
+            expiresAtMs: nowMs().saturating_add(expiresIn.saturating_mul(1000)),
+        });
+        drop(cache);
+
+        if savedOk {
+            let mut toRemove: Vec<String> = Vec::new();
+            if let Some(old) = oldAccessWire
+                && old != freshWire
+            {
+                toRemove.push(old);
+            }
+            if let Some(prev) = prevCachedWire
+                && prev != freshWire
+                && !toRemove.contains(&prev)
+            {
+                toRemove.push(prev);
+            }
+            if !toRemove.is_empty() {
+                let vaultClone = vault.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for wire in toRemove {
+                        if let Ok(handle) = CredentialHandle::fromWire(&wire) {
+                            let _ = vaultClone.remove(&handle);
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+        Ok((freshHandle, expiresIn))
+    }
+
+    /// 先在钥匙串临时绑定并向 `bots.qq.com` 实测换取 `access_token`，
+    /// 鉴权通过后再原子落盘并清理同作用域旧句柄；失败则清理临时句柄，不破坏已有可用绑定。
+    #[allow(clippy::too_many_arguments)]
+    async fn verifyAndBindSecretInVault(
+        self: &Arc<Self>,
+        appId: String,
+        appSecret: Zeroizing<String>,
+        sandbox: bool,
+        ownerOpenid: String,
+        accountScope: Option<String>,
+    ) -> Result<QqMeta, QqTokenFailure> {
+        let cleanSecret = Zeroizing::new(appSecret.trim().to_owned());
+        if cleanSecret.is_empty() {
+            return Err(QqTokenFailure {
+                failure: fail(400, "INVALID_INPUT", "缺少 QQ AppSecret"),
+                permanent: true,
+            });
+        }
+        let existing = self.readMetaForScope(accountScope.as_deref());
+        let effectiveAppId = if !appId.trim().is_empty() {
+            appId.trim().to_owned()
+        } else {
+            existing
+                .as_ref()
+                .map(|m| m.appId.clone())
+                .unwrap_or_default()
+        };
+        if effectiveAppId.is_empty() {
+            return Err(QqTokenFailure {
+                failure: fail(400, "INVALID_INPUT", "缺少 QQ AppID"),
+                permanent: true,
+            });
+        }
+        let vault = self
+            .openVault(accountScope.as_deref())
+            .map_err(|f| QqTokenFailure {
+                failure: f,
+                permanent: false,
+            })?;
+        let vaultForBind = vault.clone();
+        let existingForBind = existing.clone();
+        let appIdForBind = effectiveAppId.clone();
+        let secretForBind = cleanSecret.clone();
+        let (candidateHandle, reusedExisting) = tokio::task::spawn_blocking(move || {
+            if let Some(meta) = existingForBind
+                && meta.appId == appIdForBind
+                && !meta.secretHandle.is_empty()
+                && let Ok(existingHandle) = CredentialHandle::fromWire(&meta.secretHandle)
+                && vaultForBind
+                    .verifySecret(&existingHandle, "https://bots.qq.com", &secretForBind)
+                    .unwrap_or(false)
+            {
+                return Ok((existingHandle, true));
+            }
+            let handle = vaultForBind
+                .bind("https://bots.qq.com", &secretForBind)
+                .map_err(|_| QqTokenFailure {
+                    failure: fail(503, "SERVICE_UNAVAILABLE", "无法将 QQ 密钥写入钥匙串"),
+                    permanent: false,
+                })?;
+            Ok((handle, false))
+        })
+        .await
+        .map_err(|_| QqTokenFailure {
+            failure: fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据保存任务中断"),
+            permanent: false,
+        })??;
+
+        let apiOrigin = apiOriginFor(sandbox);
+        let (freshAccess, expiresIn) = match self
+            .exchangeTokenWithHandle(&vault, &candidateHandle, &effectiveAppId, apiOrigin)
+            .await
+        {
+            Ok(ok) => ok,
+            Err(err) => {
+                if !reusedExisting {
+                    let vaultCleanup = vault.clone();
+                    let handleCleanup = candidateHandle.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = vaultCleanup.remove(&handleCleanup);
+                    })
+                    .await;
+                }
+                return Err(err);
+            }
+        };
+
+        let freshAccessWire = freshAccess.toWire();
+        let candidateWire = candidateHandle.toWire();
+        let meta = QqMeta {
+            appId: effectiveAppId,
+            sandbox,
+            secretHandle: candidateWire.clone(),
+            accessHandle: Some(freshAccessWire.clone()),
+            accountScope: accountScope.clone(),
+            ownerOpenid: if !ownerOpenid.is_empty() {
+                ownerOpenid
+            } else {
+                existing
+                    .as_ref()
+                    .map(|m| m.ownerOpenid.clone())
+                    .unwrap_or_default()
+            },
+            explicitlyStopped: false,
+            sessionId: None,
+            lastSeq: None,
+        };
+        if let Err(err) = self.saveMetaForScope(&meta) {
+            let vaultCleanup = vault.clone();
+            let accessCleanup = freshAccess.clone();
+            let secretCleanup = (!reusedExisting).then_some(candidateHandle);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = vaultCleanup.remove(&accessCleanup);
+                if let Some(h) = secretCleanup {
+                    let _ = vaultCleanup.remove(&h);
+                }
+            })
+            .await;
+            return Err(QqTokenFailure {
+                failure: err,
+                permanent: false,
+            });
+        }
+
+        {
+            let mut cache = self.tokenCache.lock().await;
+            *cache = Some(CachedAccessToken {
+                accountScope: accountScope.clone(),
+                appId: meta.appId.clone(),
+                sandbox: meta.sandbox,
+                secretHandle: meta.secretHandle.clone(),
+                accessHandle: freshAccess,
+                expiresAtMs: nowMs().saturating_add(expiresIn.saturating_mul(1000)),
+            });
+        }
+
+        if let Some(oldMeta) = existing {
+            let vaultCleanup = vault.clone();
+            let oldSecret = (!reusedExisting && oldMeta.secretHandle != candidateWire)
+                .then_some(oldMeta.secretHandle);
+            let oldAccess = oldMeta
+                .accessHandle
+                .filter(|old| old != &freshAccessWire);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(wire) = oldSecret
+                    && let Ok(h) = CredentialHandle::fromWire(&wire)
+                {
+                    let _ = vaultCleanup.remove(&h);
+                }
+                if let Some(wire) = oldAccess
+                    && let Ok(h) = CredentialHandle::fromWire(&wire)
+                {
+                    let _ = vaultCleanup.remove(&h);
+                }
+            })
+            .await;
         }
         Ok(meta)
     }
@@ -980,6 +1520,7 @@ impl QqOfficialBackground {
         })
         .await
         .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据保存任务中断"))??;
+        self.clearTokenCacheForScope(scopeForKv.as_deref()).await;
         self.syncKvState(&meta, false, "idle", scopeForKv.as_deref())
             .await;
         Ok(meta)
@@ -1025,18 +1566,19 @@ impl QqOfficialBackground {
             .unwrap_or_default()
             .to_owned();
 
-        // 已有任意作用域下的 meta 视为已迁移（顺手补写缺失标记）；若作用域与当前不一致则直接返回未绑定，
-        // 绝不再回落读旧来源，也不删除任何作用域的句柄。
-        if let Some(meta) = self.readMeta() {
+        // 已有任意作用域下的 meta 视为已迁移（顺手补写缺失标记）；若当前作用域无绑定则直接返回未绑定，
+        // 绝不再回落读旧来源，也不删除其他作用域的句柄。
+        if let Some(store) = self.readMetaStore() {
             if !self.hasLegacyMigratedMarker() {
                 let _ = self.markLegacyMigrated();
             }
-            if meta.accountScope == accountScope
+            if let Some(meta) = store.scopes.get(scopeStorageKey(accountScope.as_deref()))
+                && meta.accountScope == accountScope
                 && !meta.appId.is_empty()
                 && !meta.secretHandle.is_empty()
                 && (cfgAppId.is_empty() || cfgAppId == meta.appId)
             {
-                return Ok(Some(meta));
+                return Ok(Some(meta.clone()));
             }
             return Ok(None);
         }
@@ -1163,6 +1705,124 @@ impl QqOfficialBackground {
         let _ = self.startGateway(meta, accountScope).await;
     }
 
+    /// Coda 账号登录、退出或切换后立即停掉旧作用域的网关/扫码会话，并恢复新作用域已绑定的 QQ 机器人。
+    pub(crate) async fn onAccountChanged(self: &Arc<Self>) {
+        let accountScope = currentAccountScope(self.account.as_deref()).await;
+        let stopQr = {
+            let mut slot = self.qrSession.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|session| session.accountScope != accountScope)
+            {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(qr) = stopQr {
+            qr.cancel.cancel();
+        }
+        let mismatchGateway = {
+            let guard = self.gateway.lock().await;
+            guard
+                .as_ref()
+                .is_some_and(|gw| gw.accountScope != accountScope || gw.task.is_finished())
+        };
+        if mismatchGateway {
+            self.stopGatewayOnly().await;
+        }
+        {
+            let mut st = self.status.lock();
+            if st.accountScope != accountScope {
+                st.accountScope = accountScope.clone();
+                st.connected = false;
+                st.phase = "idle".into();
+                st.appId.clear();
+                st.selfId = None;
+                st.selfNickname = None;
+                st.lastError = None;
+            }
+        }
+        if !(self.isLocal)() || !self.runtime.isPluginEnabled("qqOfficial") {
+            return;
+        }
+        let hasActiveGateway = {
+            let guard = self.gateway.lock().await;
+            guard
+                .as_ref()
+                .is_some_and(|gw| gw.accountScope == accountScope && !gw.task.is_finished())
+        };
+        if hasActiveGateway {
+            return;
+        }
+        let Some(meta) = self.readMetaForScope(accountScope.as_deref()) else {
+            return;
+        };
+        if meta.explicitlyStopped || meta.appId.is_empty() || meta.secretHandle.is_empty() {
+            return;
+        }
+        let _ = self.startGateway(meta, accountScope).await;
+    }
+
+    /// 周期性对账当前账号作用域与网关运行状态（捕获后台 SSO 失效或重登后的作用域变化）。
+    pub(crate) async fn reconcileAccountScope(self: &Arc<Self>) {
+        if !(self.isLocal)() || !self.runtime.isPluginEnabled("qqOfficial") {
+            return;
+        }
+        let accountScope = currentAccountScope(self.account.as_deref()).await;
+        let (hasActiveForScope, hasWrongScope) = {
+            let guard = self.gateway.lock().await;
+            match guard.as_ref() {
+                Some(gw) if gw.accountScope != accountScope => (false, true),
+                Some(gw) if !gw.task.is_finished() => (true, false),
+                _ => (false, false),
+            }
+        };
+        if hasWrongScope {
+            self.onAccountChanged().await;
+            return;
+        }
+        if hasActiveForScope {
+            return;
+        }
+        let hasActiveQr = {
+            let mut slot = self.qrSession.lock().await;
+            match slot.as_ref() {
+                Some(session)
+                    if !session.expired
+                        && nowMs().saturating_sub(session.createdAtMs) <= 5 * 60_000 =>
+                {
+                    true
+                }
+                Some(_) => {
+                    if let Some(expired) = slot.take() {
+                        expired.cancel.cancel();
+                    }
+                    false
+                }
+                None => false,
+            }
+        };
+        if hasActiveQr {
+            return;
+        }
+        // 已因永久性错误（如密钥无效/4004）停机时不再后台刷接口，等主人重新保存或连接。
+        let inErrorForScope = {
+            let st = self.status.lock();
+            st.accountScope == accountScope && st.phase == "error"
+        };
+        if inErrorForScope {
+            return;
+        }
+        let Some(meta) = self.readMetaForScope(accountScope.as_deref()) else {
+            return;
+        };
+        if meta.explicitlyStopped || meta.appId.is_empty() || meta.secretHandle.is_empty() {
+            return;
+        }
+        let _ = self.startGateway(meta, accountScope).await;
+    }
+
     pub(crate) async fn stop(&self) {
         if let Some(qr) = self.qrSession.lock().await.take() {
             qr.cancel.cancel();
@@ -1175,6 +1835,7 @@ impl QqOfficialBackground {
         let mut st = self.status.lock();
         st.connected = false;
         st.phase = "idle".into();
+        st.lastError = None;
     }
 
     async fn stopGatewayOnly(&self) {
@@ -1186,21 +1847,26 @@ impl QqOfficialBackground {
         let mut st = self.status.lock();
         st.connected = false;
         st.phase = "idle".into();
+        st.lastError = None;
     }
 
     fn buildStatusPayload(
         &self,
         cfg: &QqRuntimeConfig,
         meta: Option<&QqMeta>,
+        accountScope: Option<&str>,
         qrExtra: Option<(&str, &str, &str, Option<&str>)>,
     ) -> Value {
         let st = self.status.lock().clone();
-        let effectiveAppId = if !st.appId.is_empty() {
+        let stMatchesScope = st.accountScope.as_deref() == accountScope;
+        let effectiveAppId = if stMatchesScope && !st.appId.is_empty() {
             st.appId.clone()
-        } else if !cfg.appId.is_empty() {
-            cfg.appId.clone()
+        } else if let Some(m) = meta
+            && !m.appId.is_empty()
+        {
+            m.appId.clone()
         } else {
-            meta.map(|m| m.appId.clone()).unwrap_or_default()
+            cfg.appId.clone()
         };
         let hasSecret = meta.is_some_and(|m| !m.secretHandle.is_empty());
         let effectiveOwner = if !cfg.ownerOpenid.is_empty() {
@@ -1218,12 +1884,16 @@ impl QqOfficialBackground {
             }
             obj
         });
-        let account = st.selfId.as_ref().map(|id| {
-            json!({
-                "id": id,
-                "nickname": st.selfNickname.as_deref().unwrap_or("QQ官方机器人"),
+        let account = if stMatchesScope {
+            st.selfId.as_ref().map(|id| {
+                json!({
+                    "id": id,
+                    "nickname": st.selfNickname.as_deref().unwrap_or("QQ官方机器人"),
+                })
             })
-        });
+        } else {
+            None
+        };
         if let Some((phase, qrDataUrl, authUrl, msg)) = qrExtra {
             let mut out = json!({
                 "authMode": "qr",
@@ -1245,11 +1915,22 @@ impl QqOfficialBackground {
             }
             return out;
         }
-        let phase = if st.connected {
+        let connected = stMatchesScope && st.connected;
+        let lastError = if stMatchesScope {
+            st.lastError.clone()
+        } else {
+            None
+        };
+        let phase = if connected {
             "ready"
-        } else if st.phase == "connecting" {
+        } else if stMatchesScope && st.phase == "connecting" {
             "connecting"
-        } else if st.lastError.is_some() && meta.is_some() && !st.phase.eq_ignore_ascii_case("idle") {
+        } else if stMatchesScope
+            && (st.phase == "error"
+                || (lastError.is_some()
+                    && meta.is_some()
+                    && !st.phase.eq_ignore_ascii_case("idle")))
+        {
             "error"
         } else {
             "idle"
@@ -1257,25 +1938,25 @@ impl QqOfficialBackground {
         let mut out = json!({
             "authMode": cfg.authMode,
             "phase": phase,
-            "connected": st.connected,
+            "connected": connected,
             "appId": effectiveAppId,
-            "sandbox": if !st.appId.is_empty() { st.sandbox } else { cfg.sandbox },
-            "lastError": st.lastError,
+            "sandbox": if stMatchesScope && !st.appId.is_empty() { st.sandbox } else { cfg.sandbox },
+            "lastError": lastError,
             "boundCredentials": boundCredentials,
             "account": account,
         });
-        if let Some(err) = st.lastError.as_deref()
-            && !st.connected
+        if let Some(err) = lastError.as_deref()
+            && !connected
         {
             out["message"] = json!(err);
         }
         out
     }
 
-    pub(crate) fn statusSnapshot(&self) -> Value {
+    pub(crate) fn statusSnapshot(&self, accountScope: Option<&str>) -> Value {
         let cfg = self.readConfig();
-        let meta = self.readMeta();
-        self.buildStatusPayload(&cfg, meta.as_ref(), None)
+        let meta = self.readMetaForScope(accountScope);
+        self.buildStatusPayload(&cfg, meta.as_ref(), accountScope, None)
     }
 
     pub(crate) fn botHome(&self) -> Option<PathBuf> {
@@ -1310,16 +1991,14 @@ impl QqOfficialBackground {
             Ok(())
         });
         res.map_err(|e| fail(i64::from(e.status), "STORAGE_UNAVAILABLE", e.message))?;
-        if let Some(mut meta) = self.readMeta()
-            && let Some(owner) = updated.get("ownerOpenid").and_then(Value::as_str)
-        {
-            meta.ownerOpenid = owner.trim().to_owned();
-            let _ = self.saveMeta(&meta);
-        }
         Ok(updated)
     }
 
-    fn saveValidatedSettings(&self, rawConfig: &Map<String, Value>) -> Result<Map<String, Value>, HostFailure> {
+    fn saveValidatedSettings(
+        &self,
+        rawConfig: &Map<String, Value>,
+        accountScope: Option<&str>,
+    ) -> Result<Map<String, Value>, HostFailure> {
         let mut sanitized = rawConfig.clone();
         sanitized.insert("appSecret".into(), Value::String(String::new()));
         let validated = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get("qqOfficial") {
@@ -1334,9 +2013,16 @@ impl QqOfficialBackground {
             sanitized
         };
         let toSave = validated.clone();
-        self.updateConfigFields(|qqObj| {
+        let updated = self.updateConfigFields(|qqObj| {
             *qqObj = toSave;
-        })
+        })?;
+        if let Some(mut meta) = self.readMetaForScope(accountScope)
+            && let Some(owner) = updated.get("ownerOpenid").and_then(Value::as_str)
+        {
+            meta.ownerOpenid = owner.trim().to_owned();
+            let _ = self.saveMetaForScope(&meta);
+        }
+        Ok(updated)
     }
 
     async fn waitForGatewayReady(&self, maxWait: Duration) {
@@ -1344,7 +2030,7 @@ impl QqOfficialBackground {
         loop {
             {
                 let st = self.status.lock();
-                if st.connected || st.lastError.is_some() || st.phase == "idle" {
+                if st.connected || st.phase == "error" || st.phase == "idle" {
                     break;
                 }
             }
@@ -1364,13 +2050,11 @@ impl QqOfficialBackground {
         if let Some(cfgObj) = rawConfig {
             let mut next = cfgObj.clone();
             next.insert("authMode".into(), json!("qr"));
-            self.saveValidatedSettings(&next)?;
+            self.saveValidatedSettings(&next, accountScope.as_deref())?;
         }
+        // 开启扫码时仅暂停当前网关连接，不改写磁盘上的 `explicitlyStopped`，
+        // 避免用户未完成扫码即关闭弹窗后原有已绑定机器人下次无法自动恢复。
         self.stopGatewayOnly().await;
-        if let Some(mut meta) = self.readMeta() {
-            meta.explicitlyStopped = true;
-            let _ = self.saveMeta(&meta);
-        }
         if let Some(oldQr) = self.qrSession.lock().await.take() {
             oldQr.cancel.cancel();
         }
@@ -1439,6 +2123,7 @@ impl QqOfficialBackground {
         {
             let mut slot = self.qrSession.lock().await;
             *slot = Some(QrBindSession {
+                accountScope: accountScope.clone(),
                 taskId: taskId.clone(),
                 key: keyBytes,
                 authUrl: authUrl.clone(),
@@ -1448,7 +2133,8 @@ impl QqOfficialBackground {
                 cancel: sessionCancel.clone(),
             });
         }
-        if notifyOwner {
+        // 设置面板与工具流程均启动后台轮询，防止用户在扫码确认前关闭弹窗导致绑定结果丢失。
+        {
             let this = self.clone();
             let scopeForBg = accountScope.clone();
             tokio::spawn(async move {
@@ -1460,7 +2146,7 @@ impl QqOfficialBackground {
                     if sessionCancel.is_cancelled() || !this.runtime.isPluginEnabled("qqOfficial") {
                         break;
                     }
-                    match this.pollQrOnce(true, scopeForBg.clone()).await {
+                    match this.pollQrOnce(notifyOwner, scopeForBg.clone()).await {
                         Ok(Some(statusVal)) => {
                             let phase = statusVal["phase"].as_str().unwrap_or("");
                             if phase != "waitingScan" {
@@ -1475,10 +2161,11 @@ impl QqOfficialBackground {
         }
 
         let cfg = self.readConfig();
-        let meta = self.readMeta();
+        let meta = self.readMetaForScope(accountScope.as_deref());
         Ok(self.buildStatusPayload(
             &cfg,
             meta.as_ref(),
+            accountScope.as_deref(),
             Some(("waitingScan", &qrDataUrl, &authUrl, None)),
         ))
     }
@@ -1494,11 +2181,15 @@ impl QqOfficialBackground {
             let Some(session) = slot.as_mut() else {
                 return Ok(None);
             };
+            if session.accountScope != accountScope {
+                return Ok(None);
+            }
             if session.expired || nowMs().saturating_sub(session.createdAtMs) > 5 * 60_000 {
                 session.expired = true;
                 return Ok(Some(self.buildStatusPayload(
                     &self.readConfig(),
-                    self.readMeta().as_ref(),
+                    self.readMetaForScope(accountScope.as_deref()).as_ref(),
+                    accountScope.as_deref(),
                     Some((
                         "expired",
                         &session.qrDataUrl,
@@ -1554,10 +2245,11 @@ impl QqOfficialBackground {
                 session.expired = true;
             }
             let cfg = self.readConfig();
-            let meta = self.readMeta();
+            let meta = self.readMetaForScope(accountScope.as_deref());
             return Ok(Some(self.buildStatusPayload(
                 &cfg,
                 meta.as_ref(),
+                accountScope.as_deref(),
                 Some((
                     "expired",
                     &qrDataUrl,
@@ -1605,7 +2297,7 @@ impl QqOfficialBackground {
                 )
                 .await?;
             meta.explicitlyStopped = false;
-            self.saveMeta(&meta)?;
+            self.saveMetaForScope(&meta)?;
             self.updateConfigFields(|qqObj| {
                 qqObj.insert("authMode".into(), json!("qr"));
                 qqObj.insert("appId".into(), json!(appId));
@@ -1614,37 +2306,33 @@ impl QqOfficialBackground {
                 }
             })?;
             self.startGateway(meta.clone(), accountScope.clone()).await?;
+            self.waitForGatewayReady(Duration::from_secs(12)).await;
             if notifyOwner && !effectiveOwner.is_empty() {
-                self.waitForGatewayReady(Duration::from_secs(12)).await;
-                let apiOrigin = apiOriginFor(meta.sandbox);
-                let vault = self.openVault(accountScope.as_deref())?;
-                if let Some(ah) = self
-                    .readMeta()
-                    .and_then(|m| m.accessHandle)
-                    .and_then(|s| CredentialHandle::fromWire(&s).ok())
-                {
-                    let _ = self
-                        .sendQqReply(
-                            &vault,
-                            &ah,
-                            apiOrigin,
-                            "c2c",
-                            &effectiveOwner,
-                            "",
-                            "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
-                        )
-                        .await;
-                }
+                let _ = self
+                    .sendQqReply(
+                        accountScope.as_deref(),
+                        "c2c",
+                        &effectiveOwner,
+                        "",
+                        "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+                    )
+                    .await;
             }
             let nextCfg = self.readConfig();
-            return Ok(Some(self.buildStatusPayload(&nextCfg, Some(&meta), None)));
+            return Ok(Some(self.buildStatusPayload(
+                &nextCfg,
+                Some(&meta),
+                accountScope.as_deref(),
+                None,
+            )));
         }
 
         let cfg = self.readConfig();
-        let meta = self.readMeta();
+        let meta = self.readMetaForScope(accountScope.as_deref());
         Ok(Some(self.buildStatusPayload(
             &cfg,
             meta.as_ref(),
+            accountScope.as_deref(),
             Some(("waitingScan", &qrDataUrl, &authUrl, None)),
         )))
     }
@@ -1680,16 +2368,19 @@ impl QqOfficialBackground {
         let mut res = self.manage("connect", &input).await?;
         let st = self.status.lock().clone();
         if let Some(obj) = res.as_object_mut() {
-            obj.insert("selfId".into(), json!(st.selfId));
-            obj.insert("selfNickname".into(), json!(st.selfNickname));
-        }
-        if st.connected {
-            return Ok(res);
-        }
-        if let Some(scope) = accountScope
-            && st.appId.is_empty()
-        {
-            let _ = scope;
+            let matchesScope = st.accountScope == accountScope;
+            obj.insert(
+                "selfId".into(),
+                if matchesScope { json!(st.selfId) } else { Value::Null },
+            );
+            obj.insert(
+                "selfNickname".into(),
+                if matchesScope {
+                    json!(st.selfNickname)
+                } else {
+                    Value::Null
+                },
+            );
         }
         Ok(res)
     }
@@ -1702,8 +2393,8 @@ impl QqOfficialBackground {
         body: Option<&[u8]>,
     ) -> Result<(u16, Value), HostFailure> {
         let mut meta = self
-            .readMeta()
-            .filter(|m| m.accountScope.as_deref() == accountScope && !m.secretHandle.is_empty())
+            .readMetaForScope(accountScope)
+            .filter(|m| !m.secretHandle.is_empty())
             .ok_or_else(|| {
                 fail(
                     400,
@@ -1718,30 +2409,16 @@ impl QqOfficialBackground {
             format!("{apiOrigin}{endpointPath}")
         };
         let vault = self.openVault(accountScope)?;
-        let secretHandle = CredentialHandle::fromWire(&meta.secretHandle)
-            .map_err(|_| fail(500, "INTERNAL", "QQ 密钥句柄无效"))?;
-        let mut accessHandle = match meta
-            .accessHandle
-            .as_deref()
-            .and_then(|raw| CredentialHandle::fromWire(raw).ok())
-        {
-            Some(ah) => ah,
-            None => {
-                let (fresh, _) = vault
-                    .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
-                    .await
-                    .map_err(|e| fail(i64::from(e.status()), e.code(), "获取 QQ 访问令牌失败"))?;
-                meta.accessHandle = Some(fresh.toWire());
-                let _ = self.saveMeta(&meta);
-                fresh
-            }
-        };
+        let (mut accessHandle, _) = self
+            .ensureAccessToken(&mut meta, accountScope, false, None)
+            .await
+            .map_err(|e| e.failure)?;
         let mut headers = HashMap::new();
         headers.insert("accept".to_owned(), "application/json".to_owned());
         if body.is_some() {
             headers.insert("content-type".to_owned(), "application/json".to_owned());
         }
-        let mut res = vault
+        let firstAttempt = vault
             .fetchPlugin(
                 &accessHandle,
                 apiOrigin,
@@ -1751,32 +2428,31 @@ impl QqOfficialBackground {
                 body,
                 maxQqResponseBytes,
             )
-            .await
-            .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ API 请求失败"))?;
-        if res.status == 401 {
-            let oldAccess = accessHandle;
-            let (fresh, _) = vault
-                .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
-                .await
-                .map_err(|e| fail(i64::from(e.status()), e.code(), "刷新 QQ 访问令牌失败"))?;
-            meta.accessHandle = Some(fresh.toWire());
-            if self.saveMeta(&meta).is_ok() {
-                let _ = vault.remove(&oldAccess);
+            .await;
+        let res = match firstAttempt {
+            Ok(resp) if resp.status != 401 => resp,
+            Ok(_) | Err(VaultError::Missing) => {
+                let staleWire = accessHandle.toWire();
+                let (fresh, _) = self
+                    .ensureAccessToken(&mut meta, accountScope, true, Some(&staleWire))
+                    .await
+                    .map_err(|e| e.failure)?;
+                accessHandle = fresh;
+                vault
+                    .fetchPlugin(
+                        &accessHandle,
+                        apiOrigin,
+                        &url,
+                        method,
+                        &headers,
+                        body,
+                        maxQqResponseBytes,
+                    )
+                    .await
+                    .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ API 请求失败"))?
             }
-            accessHandle = fresh;
-            res = vault
-                .fetchPlugin(
-                    &accessHandle,
-                    apiOrigin,
-                    &url,
-                    method,
-                    &headers,
-                    body,
-                    maxQqResponseBytes,
-                )
-                .await
-                .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ API 请求失败"))?;
-        }
+            Err(e) => return Err(fail(i64::from(e.status()), e.code(), "QQ API 请求失败")),
+        };
         let parsed = serde_json::from_slice::<Value>(&res.body).unwrap_or(Value::Null);
         Ok((res.status, parsed))
     }
@@ -1790,11 +2466,11 @@ impl QqOfficialBackground {
         let accountScope = currentAccountScope(self.account.as_deref()).await;
         match action {
             "status" => {
-                if let Some(qrStatus) = self.pollQrOnce(false, accountScope).await? {
+                if let Some(qrStatus) = self.pollQrOnce(false, accountScope.clone()).await? {
                     return Ok(qrStatus);
                 }
-                let meta = self.readMeta();
-                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), None))
+                let meta = self.readMetaForScope(accountScope.as_deref());
+                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), accountScope.as_deref(), None))
             }
             "startQr" => {
                 let rawConfig = input.get("config").and_then(Value::as_object);
@@ -1804,16 +2480,16 @@ impl QqOfficialBackground {
             "cancelQr" | "disconnect" => {
                 self.stop().await;
                 if action == "disconnect"
-                    && let Some(mut meta) = self.readMeta()
+                    && let Some(mut meta) = self.readMetaForScope(accountScope.as_deref())
                 {
                     meta.explicitlyStopped = true;
-                    let _ = self.saveMeta(&meta);
+                    let _ = self.saveMetaForScope(&meta);
                     self.syncKvState(&meta, false, "idle", accountScope.as_deref())
                         .await;
                 }
                 let nextCfg = self.readConfig();
-                let meta = self.readMeta();
-                Ok(self.buildStatusPayload(&nextCfg, meta.as_ref(), None))
+                let meta = self.readMetaForScope(accountScope.as_deref());
+                Ok(self.buildStatusPayload(&nextCfg, meta.as_ref(), accountScope.as_deref(), None))
             }
             "listModels" => {
                 if self.runtime.nativeServices().is_none() {
@@ -1843,8 +2519,8 @@ impl QqOfficialBackground {
             }
             "autoStart" => {
                 self.autoStart().await;
-                let meta = self.readMeta();
-                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), None))
+                let meta = self.readMetaForScope(accountScope.as_deref());
+                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), accountScope.as_deref(), None))
             }
             "bindSecret" => {
                 let appId = input
@@ -1871,19 +2547,19 @@ impl QqOfficialBackground {
                     .map(str::to_owned)
                     .unwrap_or_else(|| cfg.ownerOpenid.clone());
                 let meta = self
-                    .bindSecretInVault(
+                    .verifyAndBindSecretInVault(
                         appId,
                         Zeroizing::new(appSecret.to_owned()),
                         sandbox,
                         ownerOpenid,
                         accountScope,
-                        true,
                     )
-                    .await?;
+                    .await
+                    .map_err(|err| err.failure)?;
                 Ok(json!({ "bound": true, "appId": meta.appId }))
             }
             "applyConfig" => {
-                let Some(mut meta) = self.readMeta() else {
+                let Some(mut meta) = self.readMetaForScope(accountScope.as_deref()) else {
                     return Ok(json!({ "applied": true, "connected": false, "phase": "idle" }));
                 };
                 if !cfg.appId.is_empty() && cfg.appId != meta.appId {
@@ -1892,15 +2568,22 @@ impl QqOfficialBackground {
                     return Ok(json!({ "applied": true, "connected": false, "phase": "idle" }));
                 }
                 let sandboxChanged = meta.sandbox != cfg.sandbox;
+                if sandboxChanged {
+                    meta.sessionId = None;
+                    meta.lastSeq = None;
+                    self.clearTokenCacheForScope(accountScope.as_deref()).await;
+                }
                 meta.sandbox = cfg.sandbox;
                 meta.ownerOpenid = cfg.ownerOpenid.clone();
-                self.saveMeta(&meta)?;
+                self.saveMetaForScope(&meta)?;
                 let sameRunning = {
                     let guard = self.gateway.lock().await;
                     guard.as_ref().is_some_and(|gw| {
-                        gw.appId == meta.appId
+                        gw.accountScope == accountScope
+                            && gw.appId == meta.appId
                             && gw.sandbox == meta.sandbox
                             && gw.secretHandle == meta.secretHandle
+                            && !gw.task.is_finished()
                     })
                 };
                 if (!sameRunning || sandboxChanged) && !meta.explicitlyStopped && (self.isLocal)() {
@@ -1967,31 +2650,42 @@ impl QqOfficialBackground {
                     hasOwnerPatch = true;
                 }
                 let mut meta = if let Some(secret) = inputSecret {
-                    self.bindSecretInVault(
+                    // 先向 bots.qq.com 实测鉴权再落盘，避免无效密钥或 IP 白名单拒绝覆写并删掉原本可用的绑定。
+                    self.verifyAndBindSecretInVault(
                         effectiveCfg.appId.clone(),
                         Zeroizing::new(secret),
                         effectiveCfg.sandbox,
                         effectiveCfg.ownerOpenid.clone(),
                         accountScope.clone(),
-                        true,
                     )
-                    .await?
+                    .await
+                    .map_err(|err| err.failure)?
                 } else {
-                    self.readMeta()
-                        .filter(|m| {
-                            m.accountScope == accountScope
-                                && !m.appId.is_empty()
+                    let existing = self.readMetaForScope(accountScope.as_deref());
+                    match existing {
+                        Some(m)
+                            if !m.appId.is_empty()
                                 && !m.secretHandle.is_empty()
                                 && (effectiveCfg.appId.is_empty()
-                                    || effectiveCfg.appId == m.appId)
-                        })
-                        .ok_or_else(|| {
-                            fail(
+                                    || effectiveCfg.appId == m.appId) =>
+                        {
+                            m
+                        }
+                        Some(m) if !effectiveCfg.appId.is_empty() && effectiveCfg.appId != m.appId => {
+                            return Err(fail(
+                                400,
+                                "INVALID_INPUT",
+                                "已修改 AppID，请填写对应机器人的 AppSecret，或使用「登录授权连接」重新扫码绑定",
+                            ));
+                        }
+                        _ => {
+                            return Err(fail(
                                 400,
                                 "INVALID_INPUT",
                                 "请先填写 AppID 与 AppSecret，或使用「登录授权连接」扫码绑定",
-                            )
-                        })?
+                            ));
+                        }
+                    }
                 };
                 if let Some(obj) = nestedCfg {
                     let mut savedMap = obj.clone();
@@ -2002,7 +2696,7 @@ impl QqOfficialBackground {
                     {
                         savedMap.insert("appId".into(), json!(meta.appId));
                     }
-                    self.saveValidatedSettings(&savedMap)?;
+                    self.saveValidatedSettings(&savedMap, accountScope.as_deref())?;
                 } else if input.contains_key("appId")
                     || input.contains_key("sandbox")
                     || hasOwnerPatch
@@ -2018,16 +2712,26 @@ impl QqOfficialBackground {
                         }
                     })?;
                 }
+                if meta.sandbox != effectiveCfg.sandbox {
+                    meta.sessionId = None;
+                    meta.lastSeq = None;
+                    self.clearTokenCacheForScope(accountScope.as_deref()).await;
+                }
                 meta.sandbox = effectiveCfg.sandbox;
                 if hasOwnerPatch {
                     meta.ownerOpenid = effectiveCfg.ownerOpenid.clone();
                 }
                 meta.explicitlyStopped = false;
-                self.saveMeta(&meta)?;
-                self.startGateway(meta.clone(), accountScope).await?;
+                self.saveMetaForScope(&meta)?;
+                self.startGateway(meta.clone(), accountScope.clone()).await?;
                 self.waitForGatewayReady(Duration::from_secs(12)).await;
                 let latestCfg = self.readConfig();
-                Ok(self.buildStatusPayload(&latestCfg, Some(&meta), None))
+                Ok(self.buildStatusPayload(
+                    &latestCfg,
+                    Some(&meta),
+                    accountScope.as_deref(),
+                    None,
+                ))
             }
             _ => Err(fail(400, "INVALID_INPUT", "未知 QQ 管理动作")),
         }
@@ -2042,20 +2746,25 @@ impl QqOfficialBackground {
         let cancel = CancellationToken::new();
         {
             let mut st = self.status.lock();
+            st.accountScope = accountScope.clone();
             st.appId = meta.appId.clone();
             st.sandbox = meta.sandbox;
             st.phase = "connecting".into();
+            st.selfId = None;
+            st.selfNickname = None;
             st.lastError = None;
         }
         let appId = meta.appId.clone();
         let sandbox = meta.sandbox;
         let secretHandle = meta.secretHandle.clone();
+        let scopeForStruct = accountScope.clone();
         let this = self.clone();
         let loopCancel = cancel.clone();
         let task = tokio::spawn(async move {
             this.gatewayLoop(meta, accountScope, loopCancel).await;
         });
         *self.gateway.lock().await = Some(RunningGateway {
+            accountScope: scopeForStruct,
             appId,
             sandbox,
             secretHandle,
@@ -2072,36 +2781,103 @@ impl QqOfficialBackground {
         cancel: CancellationToken,
     ) {
         let mut backoffSecs = 2u64;
+        let mut intentIndex = 0usize;
+        let mut fatalError: Option<String> = None;
+
         while !cancel.is_cancelled() {
             if !(self.isLocal)() || !self.runtime.isPluginEnabled("qqOfficial") {
                 break;
             }
             match self
-                .runOneGatewaySession(&mut meta, accountScope.as_deref(), &cancel)
+                .runOneGatewaySession(&mut meta, accountScope.as_deref(), intentIndex, &cancel)
                 .await
             {
-                Ok(()) => {
-                    backoffSecs = 2;
+                SessionOutcome::Cancelled => break,
+                SessionOutcome::Fatal(message) => {
+                    meta.sessionId = None;
+                    meta.lastSeq = None;
+                    let _ = self.saveMetaForScope(&meta);
+                    fatalError = Some(message);
+                    break;
                 }
-                Err(err) => {
+                SessionOutcome::Reconnect {
+                    hadReady,
+                    immediate,
+                    clearSession,
+                    tryNextIntent,
+                    lastError,
+                } => {
+                    if clearSession {
+                        meta.sessionId = None;
+                        meta.lastSeq = None;
+                        let _ = self.saveMetaForScope(&meta);
+                    }
+                    if hadReady {
+                        backoffSecs = 2;
+                    }
+                    if tryNextIntent {
+                        if intentIndex + 1 < intentCandidates.len() {
+                            intentIndex += 1;
+                            meta.sessionId = None;
+                            meta.lastSeq = None;
+                            let _ = self.saveMetaForScope(&meta);
+                            {
+                                let mut st = self.status.lock();
+                                st.connected = false;
+                                st.phase = "connecting".into();
+                                st.lastError = None;
+                            }
+                            tokio::select! {
+                                _ = cancel.cancelled() => break,
+                                _ = tokio::time::sleep(Duration::from_millis(400)) => {}
+                            }
+                            continue;
+                        }
+                        meta.sessionId = None;
+                        meta.lastSeq = None;
+                        let _ = self.saveMetaForScope(&meta);
+                        fatalError = Some(lastError.unwrap_or_else(|| {
+                            "QQ 官方网关拒绝了当前机器人的事件订阅权限（code=4014），请在 QQ 开放平台检查机器人事件权限配置".into()
+                        }));
+                        break;
+                    }
                     {
                         let mut st = self.status.lock();
                         st.connected = false;
                         st.phase = "connecting".into();
-                        st.lastError = Some(err.message.clone());
+                        st.lastError = lastError;
                     }
                     self.syncKvState(&meta, false, "connecting", accountScope.as_deref())
                         .await;
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let wait = if immediate {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_secs(backoffSecs)
+                    };
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    if !immediate {
+                        backoffSecs = (backoffSecs * 2).min(60);
+                    }
                 }
             }
-            if cancel.is_cancelled() {
-                break;
+        }
+
+        if let Some(errMsg) = fatalError {
+            {
+                let mut st = self.status.lock();
+                st.connected = false;
+                st.phase = "error".into();
+                st.lastError = Some(errMsg);
             }
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(Duration::from_secs(backoffSecs)) => {}
-            }
-            backoffSecs = (backoffSecs * 2).min(60);
+            self.syncKvState(&meta, false, "error", accountScope.as_deref())
+                .await;
+            return;
         }
         {
             let mut st = self.status.lock();
@@ -2116,95 +2892,341 @@ impl QqOfficialBackground {
         self: &Arc<Self>,
         meta: &mut QqMeta,
         accountScope: Option<&str>,
+        intentIndex: usize,
         cancel: &CancellationToken,
-    ) -> Result<(), HostFailure> {
+    ) -> SessionOutcome {
         let apiOrigin = apiOriginFor(meta.sandbox);
-        let vault = self.openVault(accountScope)?;
-        let secretHandle = CredentialHandle::fromWire(&meta.secretHandle)
-            .map_err(|_| fail(500, "INTERNAL", "QQ 密钥句柄无效"))?;
-        let (accessHandle, _expiresIn) = vault
-            .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
+        let vault = match self.openVault(accountScope) {
+            Ok(v) => v,
+            Err(err) => {
+                return SessionOutcome::Reconnect {
+                    hadReady: false,
+                    immediate: false,
+                    clearSession: false,
+                    tryNextIntent: false,
+                    lastError: Some(err.message),
+                };
+            }
+        };
+        let (mut accessHandle, _) = match self
+            .ensureAccessToken(meta, accountScope, false, None)
             .await
-            .map_err(|e| fail(i64::from(e.status()), e.code(), "获取 QQ 访问令牌失败"))?;
-        let oldAccess = meta
-            .accessHandle
-            .as_deref()
-            .and_then(|old| CredentialHandle::fromWire(old).ok());
-        meta.accessHandle = Some(accessHandle.toWire());
-        if self.saveMeta(meta).is_ok()
-            && let Some(oldHandle) = oldAccess
         {
-            let _ = vault.remove(&oldHandle);
-        }
+            Ok(pair) => pair,
+            Err(err) if err.permanent => return SessionOutcome::Fatal(err.failure.message),
+            Err(err) => {
+                return SessionOutcome::Reconnect {
+                    hadReady: false,
+                    immediate: false,
+                    clearSession: false,
+                    tryNextIntent: false,
+                    lastError: Some(err.failure.message),
+                };
+            }
+        };
 
         let mut headers = HashMap::new();
         headers.insert("accept".to_owned(), "application/json".to_owned());
-        let gwRes = vault
+        let gatewayUrl = format!("{apiOrigin}/gateway");
+        let gwRes = match vault
             .fetchPlugin(
                 &accessHandle,
                 apiOrigin,
-                &format!("{apiOrigin}/gateway"),
+                &gatewayUrl,
                 PluginHttpMethod::Get,
                 &headers,
                 None,
                 64 * 1024,
             )
             .await
-            .map_err(|e| fail(i64::from(e.status()), e.code(), "获取 QQ 网关地址失败"))?;
+        {
+            Ok(resp) if resp.status != 401 => resp,
+            Ok(_) | Err(VaultError::Missing) => {
+                let staleWire = accessHandle.toWire();
+                let (fresh, _) = match self
+                    .ensureAccessToken(meta, accountScope, true, Some(&staleWire))
+                    .await
+                {
+                    Ok(pair) => pair,
+                    Err(err) if err.permanent => return SessionOutcome::Fatal(err.failure.message),
+                    Err(err) => {
+                        return SessionOutcome::Reconnect {
+                            hadReady: false,
+                            immediate: false,
+                            clearSession: false,
+                            tryNextIntent: false,
+                            lastError: Some(err.failure.message),
+                        };
+                    }
+                };
+                accessHandle = fresh;
+                match vault
+                    .fetchPlugin(
+                        &accessHandle,
+                        apiOrigin,
+                        &gatewayUrl,
+                        PluginHttpMethod::Get,
+                        &headers,
+                        None,
+                        64 * 1024,
+                    )
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        return SessionOutcome::Reconnect {
+                            hadReady: false,
+                            immediate: false,
+                            clearSession: false,
+                            tryNextIntent: false,
+                            lastError: Some(format!("获取 QQ 网关地址失败（{}）", e.code())),
+                        };
+                    }
+                }
+            }
+            Err(e) => {
+                return SessionOutcome::Reconnect {
+                    hadReady: false,
+                    immediate: false,
+                    clearSession: false,
+                    tryNextIntent: false,
+                    lastError: Some(format!("获取 QQ 网关地址失败（{}）", e.code())),
+                };
+            }
+        };
         if !(200..300).contains(&gwRes.status) {
-            return Err(fail(502, "UPSTREAM_ERROR", "获取 QQ 网关地址失败"));
+            if matches!(gwRes.status, 401 | 403) {
+                return SessionOutcome::Fatal(format!(
+                    "获取 QQ 网关地址被拒（HTTP {}），请检查机器人 AppID / AppSecret、沙箱设置或 IP 白名单",
+                    gwRes.status
+                ));
+            }
+            return SessionOutcome::Reconnect {
+                hadReady: false,
+                immediate: false,
+                clearSession: false,
+                tryNextIntent: false,
+                lastError: Some(format!("获取 QQ 网关地址失败（HTTP {}）", gwRes.status)),
+            };
         }
-        let gwJson: Value = serde_json::from_slice(&gwRes.body)
-            .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 网关响应无效"))?;
-        let wssUrlStr = gwJson["url"]
+        let Ok(gwJson) = serde_json::from_slice::<Value>(&gwRes.body) else {
+            return SessionOutcome::Reconnect {
+                hadReady: false,
+                immediate: false,
+                clearSession: false,
+                tryNextIntent: false,
+                lastError: Some("QQ 网关响应无效".into()),
+            };
+        };
+        let Some(wssUrlStr) = gwJson["url"]
             .as_str()
             .filter(|s| s.starts_with("wss://"))
-            .ok_or_else(|| fail(502, "UPSTREAM_ERROR", "QQ 网关未返回有效 WSS 地址"))?;
-        let parsedWss = url::Url::parse(wssUrlStr)
-            .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 网关 WSS 地址格式无效"))?;
+        else {
+            return SessionOutcome::Reconnect {
+                hadReady: false,
+                immediate: false,
+                clearSession: false,
+                tryNextIntent: false,
+                lastError: Some("QQ 网关未返回有效 WSS 地址".into()),
+            };
+        };
+        let Ok(parsedWss) = url::Url::parse(wssUrlStr) else {
+            return SessionOutcome::Reconnect {
+                hadReady: false,
+                immediate: false,
+                clearSession: false,
+                tryNextIntent: false,
+                lastError: Some("QQ 网关 WSS 地址格式无效".into()),
+            };
+        };
         if parsedWss.scheme() != "wss"
             || parsedWss.host_str().is_none_or(|h| !isAllowedQqGatewayHost(h))
         {
-            return Err(fail(403, "FORBIDDEN", "QQ 网关地址不在 *.qq.com 白名单内"));
+            return SessionOutcome::Fatal("QQ 网关地址不在 *.qq.com 白名单内".into());
         }
-        let tlsConfig = rustls::ClientConfig::builder_with_provider(Arc::new(
+        let tlsConfig = match rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .and_then(|b| b.with_platform_verifier())
-        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法初始化 WSS TLS"))?
-        .with_no_client_auth();
-        let mut ws =
-            coda_host::connectTlsWss(wssUrlStr, Arc::new(tlsConfig), 2 * 1024 * 1024).await?;
+        {
+            Ok(b) => b.with_no_client_auth(),
+            Err(_) => {
+                return SessionOutcome::Reconnect {
+                    hadReady: false,
+                    immediate: false,
+                    clearSession: false,
+                    tryNextIntent: false,
+                    lastError: Some("无法初始化 WSS TLS".into()),
+                };
+            }
+        };
+        let mut ws = tokio::select! {
+            _ = cancel.cancelled() => return SessionOutcome::Cancelled,
+            conn = coda_host::connectTlsWss(wssUrlStr, Arc::new(tlsConfig), 2 * 1024 * 1024) => {
+                match conn {
+                    Ok(stream) => stream,
+                    Err(err) => {
+                        return SessionOutcome::Reconnect {
+                            hadReady: false,
+                            immediate: false,
+                            clearSession: false,
+                            tryNextIntent: false,
+                            lastError: Some(err.message),
+                        };
+                    }
+                }
+            }
+        };
 
         let mut heartbeatMs = 30_000u64;
         let mut lastSeq = meta.lastSeq;
-        let mut nextBeat = tokio::time::interval(Duration::from_millis(heartbeatMs));
+        let mut nextBeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_millis(heartbeatMs),
+            Duration::from_millis(heartbeatMs),
+        );
         nextBeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let readySleep = tokio::time::sleep(wsReadyTimeout);
+        tokio::pin!(readySleep);
         let mut identified = false;
+        let mut receivedReady = false;
+        let mut usedResume = false;
+        let mut awaitingHeartbeatAck = false;
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
-                    let _ = ws.close(None).await;
-                    return Ok(());
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                    return SessionOutcome::Cancelled;
+                }
+                _ = &mut readySleep, if !receivedReady => {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                    return SessionOutcome::Reconnect {
+                        hadReady: false,
+                        immediate: true,
+                        clearSession: usedResume,
+                        tryNextIntent: false,
+                        lastError: Some("等待 QQ 网关就绪超时，正在重新连接".into()),
+                    };
                 }
                 _ = nextBeat.tick(), if identified => {
+                    if awaitingHeartbeatAck {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                        return SessionOutcome::Reconnect {
+                            hadReady: receivedReady,
+                            immediate: true,
+                            clearSession: !receivedReady && usedResume,
+                            tryNextIntent: false,
+                            lastError: Some("QQ 网关长时间未响应心跳，正在重新连接".into()),
+                        };
+                    }
                     let beat = json!({ "op": 1, "d": lastSeq });
-                    ws.send(Message::Text(beat.to_string().into()))
-                        .await
-                        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 心跳发送失败"))?;
+                    let sendRes = tokio::time::timeout(
+                        wsSendTimeout,
+                        ws.send(Message::Text(beat.to_string().into())),
+                    )
+                    .await;
+                    if !matches!(sendRes, Ok(Ok(()))) {
+                        return SessionOutcome::Reconnect {
+                            hadReady: receivedReady,
+                            immediate: receivedReady,
+                            clearSession: !receivedReady && usedResume,
+                            tryNextIntent: false,
+                            lastError: Some("QQ 心跳发送失败，正在重新连接".into()),
+                        };
+                    }
+                    awaitingHeartbeatAck = true;
                 }
                 incoming = ws.next() => {
                     let Some(frame) = incoming else {
-                        return Err(fail(503, "SERVICE_UNAVAILABLE", "QQ 网关连接已断开"));
+                        return SessionOutcome::Reconnect {
+                            hadReady: receivedReady,
+                            immediate: receivedReady,
+                            clearSession: !receivedReady && usedResume,
+                            tryNextIntent: false,
+                            lastError: if receivedReady {
+                                None
+                            } else {
+                                Some("QQ 网关连接已断开，正在重连".into())
+                            },
+                        };
                     };
-                    let msg = frame.map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "读取 QQ 网关帧失败"))?;
+                    let msg = match frame {
+                        Ok(m) => m,
+                        Err(_) => {
+                            return SessionOutcome::Reconnect {
+                                hadReady: receivedReady,
+                                immediate: receivedReady,
+                                clearSession: !receivedReady && usedResume,
+                                tryNextIntent: false,
+                                lastError: Some("读取 QQ 网关帧失败，正在重连".into()),
+                            };
+                        }
+                    };
                     let text = match msg {
                         Message::Text(t) => t.to_string(),
-                        Message::Close(_) => return Err(fail(503, "SERVICE_UNAVAILABLE", "QQ 网关主动关闭")),
+                        Message::Close(closeFrame) => {
+                            let code = closeFrame.as_ref().map(|f| u16::from(f.code));
+                            match code {
+                                Some(4004) => {
+                                    return SessionOutcome::Fatal(
+                                        "QQ 官方网关鉴权失败（code=4004），请检查 AppID、AppSecret 与沙箱设置".into(),
+                                    );
+                                }
+                                Some(4914) => {
+                                    return SessionOutcome::Fatal(
+                                        "该 QQ 机器人已下架（code=4914），无法连接正式环境".into(),
+                                    );
+                                }
+                                Some(4915) => {
+                                    return SessionOutcome::Fatal(
+                                        "该 QQ 机器人已被封禁（code=4915），无法连接".into(),
+                                    );
+                                }
+                                Some(4013 | 4014) if !receivedReady => {
+                                    return SessionOutcome::Reconnect {
+                                        hadReady: false,
+                                        immediate: true,
+                                        clearSession: true,
+                                        tryNextIntent: true,
+                                        lastError: Some(format!(
+                                            "QQ 官方网关拒绝当前事件权限（code={}），请检查机器人权限配置",
+                                            code.unwrap_or(4014)
+                                        )),
+                                    };
+                                }
+                                Some(4009) | Some(4900..=4913) => {
+                                    return SessionOutcome::Reconnect {
+                                        hadReady: receivedReady,
+                                        immediate: true,
+                                        clearSession: true,
+                                        tryNextIntent: false,
+                                        lastError: if receivedReady {
+                                            None
+                                        } else {
+                                            Some(format!(
+                                                "QQ 网关会话已失效（code={}），正在重新鉴权连接",
+                                                code.unwrap_or(4009)
+                                            ))
+                                        },
+                                    };
+                                }
+                                _ => {
+                                    let detail = code
+                                        .map(|c| format!("QQ 网关主动关闭（code={c}），正在重连"))
+                                        .unwrap_or_else(|| "QQ 网关主动关闭，正在重连".into());
+                                    return SessionOutcome::Reconnect {
+                                        hadReady: receivedReady,
+                                        immediate: receivedReady,
+                                        clearSession: !receivedReady && usedResume,
+                                        tryNextIntent: false,
+                                        lastError: if receivedReady { None } else { Some(detail) },
+                                    };
+                                }
+                            }
+                        }
                         Message::Ping(p) => {
-                            let _ = ws.send(Message::Pong(p)).await;
+                            let _ = tokio::time::timeout(wsSendTimeout, ws.send(Message::Pong(p))).await;
                             continue;
                         }
                         _ => continue,
@@ -2223,12 +3245,16 @@ impl QqOfficialBackground {
                                 .as_u64()
                                 .unwrap_or(30_000)
                                 .clamp(5_000, 120_000);
-                            nextBeat = tokio::time::interval(Duration::from_millis(heartbeatMs));
+                            nextBeat = tokio::time::interval_at(
+                                tokio::time::Instant::now() + Duration::from_millis(heartbeatMs),
+                                Duration::from_millis(heartbeatMs),
+                            );
                             nextBeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                             let mut params = HashMap::new();
                             let authFrame = if let (Some(sid), Some(seq)) =
                                 (meta.sessionId.as_ref(), lastSeq)
                             {
+                                usedResume = true;
                                 params.insert("session_id".to_owned(), json!(sid));
                                 params.insert("seq".to_owned(), json!(seq));
                                 vault
@@ -2240,7 +3266,12 @@ impl QqOfficialBackground {
                                     )
                                     .await
                             } else {
-                                params.insert("intents".to_owned(), json!((1u64 << 25) | (1u64 << 30)));
+                                usedResume = false;
+                                let intents = intentCandidates
+                                    .get(intentIndex)
+                                    .copied()
+                                    .unwrap_or(intentGroupAndC2c);
+                                params.insert("intents".to_owned(), json!(intents));
                                 params.insert("shard".to_owned(), json!([0, 1]));
                                 vault
                                     .buildSocketAuthFrame(
@@ -2250,26 +3281,73 @@ impl QqOfficialBackground {
                                         &params,
                                     )
                                     .await
-                            }
-                            .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ 网关鉴权帧构造失败"))?;
+                            };
+                            let authFrame = match authFrame {
+                                Ok(frame) => frame,
+                                Err(e) => {
+                                    return SessionOutcome::Reconnect {
+                                        hadReady: false,
+                                        immediate: false,
+                                        clearSession: usedResume,
+                                        tryNextIntent: false,
+                                        lastError: Some(format!("QQ 网关鉴权帧构造失败（{}）", e.code())),
+                                    };
+                                }
+                            };
                             let wire = authFrame.intoWireText();
-                            ws.send(Message::Text((*wire).clone().into()))
-                                .await
-                                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 网关鉴权发送失败"))?;
+                            let sendRes = tokio::time::timeout(
+                                wsSendTimeout,
+                                ws.send(Message::Text((*wire).clone().into())),
+                            )
+                            .await;
+                            if !matches!(sendRes, Ok(Ok(()))) {
+                                return SessionOutcome::Reconnect {
+                                    hadReady: false,
+                                    immediate: false,
+                                    clearSession: usedResume,
+                                    tryNextIntent: false,
+                                    lastError: Some("QQ 网关鉴权发送失败".into()),
+                                };
+                            }
                             identified = true;
+                            awaitingHeartbeatAck = false;
+                            readySleep.as_mut().reset(tokio::time::Instant::now() + wsReadyTimeout);
                         }
-                        7 => return Err(fail(503, "SERVICE_UNAVAILABLE", "QQ 网关要求重连")),
+                        11 => {
+                            awaitingHeartbeatAck = false;
+                        }
+                        7 => {
+                            let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                            return SessionOutcome::Reconnect {
+                                hadReady: receivedReady,
+                                immediate: true,
+                                clearSession: false,
+                                tryNextIntent: false,
+                                lastError: None,
+                            };
+                        }
                         9 => {
-                            meta.sessionId = None;
-                            meta.lastSeq = None;
-                            return Err(fail(401, "UNAUTHORIZED", "QQ 网关会话失效"));
+                            let tryNext = !receivedReady && !usedResume && intentIndex + 1 < intentCandidates.len();
+                            return SessionOutcome::Reconnect {
+                                hadReady: receivedReady,
+                                immediate: true,
+                                clearSession: true,
+                                tryNextIntent: tryNext,
+                                lastError: if receivedReady {
+                                    None
+                                } else {
+                                    Some("QQ 网关会话无效或权限不匹配，正在重新鉴权连接".into())
+                                },
+                            };
                         }
                         0 => {
                             let eventType = packet["t"].as_str().unwrap_or_default();
                             if eventType == "READY" {
+                                receivedReady = true;
+                                awaitingHeartbeatAck = false;
                                 if let Some(sid) = packet["d"]["session_id"].as_str() {
                                     meta.sessionId = Some(sid.to_owned());
-                                    let _ = self.saveMeta(meta);
+                                    let _ = self.saveMetaForScope(meta);
                                 }
                                 let selfId = packet["d"]["user"]["id"]
                                     .as_str()
@@ -2283,6 +3361,7 @@ impl QqOfficialBackground {
                                     .map(str::to_owned);
                                 {
                                     let mut st = self.status.lock();
+                                    st.accountScope = accountScope.map(str::to_owned);
                                     st.connected = true;
                                     st.phase = "ready".into();
                                     st.selfId = selfId.or_else(|| st.selfId.take());
@@ -2293,8 +3372,11 @@ impl QqOfficialBackground {
                                 self.syncKvState(meta, true, "ready", accountScope)
                                     .await;
                             } else if eventType == "RESUMED" {
+                                receivedReady = true;
+                                awaitingHeartbeatAck = false;
                                 {
                                     let mut st = self.status.lock();
+                                    st.accountScope = accountScope.map(str::to_owned);
                                     st.connected = true;
                                     st.phase = "ready".into();
                                     st.lastError = None;
@@ -2305,18 +3387,12 @@ impl QqOfficialBackground {
                                 let this = self.clone();
                                 let evName = eventType.to_owned();
                                 let data = packet["d"].clone();
-                                let vaultClone = vault.clone();
-                                let accessClone = accessHandle.clone();
-                                let originOwned = apiOrigin.to_owned();
                                 let scopeOwned = accountScope.map(str::to_owned);
                                 let metaOwner = meta.ownerOpenid.clone();
                                 tokio::spawn(async move {
                                     this.handleDispatchEvent(
                                         &evName,
                                         &data,
-                                        &vaultClone,
-                                        &accessClone,
-                                        &originOwned,
                                         scopeOwned.as_deref(),
                                         &metaOwner,
                                     )
@@ -2331,14 +3407,10 @@ impl QqOfficialBackground {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handleDispatchEvent(
         &self,
         eventType: &str,
         d: &Value,
-        vault: &Vault,
-        accessHandle: &CredentialHandle,
-        apiOrigin: &str,
         accountScope: Option<&str>,
         fallbackOwnerOpenid: &str,
     ) {
@@ -2564,17 +3636,12 @@ impl QqOfficialBackground {
         } else {
             finalText
         };
-        let _ = self
-            .sendQqReply(
-                vault,
-                accessHandle,
-                apiOrigin,
-                chatType,
-                targetId,
-                messageId,
-                &outboundText,
-            )
-            .await;
+        if let Err(err) = self
+            .sendQqReply(accountScope, chatType, targetId, messageId, &outboundText)
+            .await
+        {
+            eprintln!("QQ 官方机器人自动回复发送失败（{}）：{}", err.code.as_str(), err.message);
+        }
     }
 
     async fn prepareInboundTarget(
@@ -2649,12 +3716,9 @@ impl QqOfficialBackground {
         .flatten()
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn sendQqReply(
         &self,
-        vault: &Vault,
-        accessHandle: &CredentialHandle,
-        apiOrigin: &str,
+        accountScope: Option<&str>,
         chatType: &str,
         targetId: &str,
         replyToMessageId: &str,
@@ -2663,37 +3727,35 @@ impl QqOfficialBackground {
         let encoded =
             url::form_urlencoded::byte_serialize(targetId.as_bytes()).collect::<String>();
         let endpoint = match chatType {
-            "group" => format!("{apiOrigin}/v2/groups/{encoded}/messages"),
-            "c2c" => format!("{apiOrigin}/v2/users/{encoded}/messages"),
-            "dms" => format!("{apiOrigin}/dms/{encoded}/messages"),
-            _ => format!("{apiOrigin}/channels/{encoded}/messages"),
+            "group" => format!("/v2/groups/{encoded}/messages"),
+            "c2c" => format!("/v2/users/{encoded}/messages"),
+            "dms" => format!("/dms/{encoded}/messages"),
+            _ => format!("/channels/{encoded}/messages"),
         };
-        let mut payload = json!({
-            "msg_type": 0,
-            "content": text,
-        });
+        let mut payload = if chatType == "group" || chatType == "c2c" {
+            json!({
+                "msg_type": 0,
+                "content": text,
+            })
+        } else {
+            json!({
+                "content": text,
+            })
+        };
         if !replyToMessageId.is_empty() {
             payload["msg_id"] = json!(replyToMessageId);
         }
         let body = serde_json::to_vec(&payload)
             .map_err(|_| fail(400, "INVALID_INPUT", "无法构造 QQ 回复正文"))?;
-        let mut headers = HashMap::new();
-        headers.insert("content-type".to_owned(), "application/json".to_owned());
-        headers.insert("accept".to_owned(), "application/json".to_owned());
-        let res = vault
-            .fetchPlugin(
-                accessHandle,
-                apiOrigin,
-                &endpoint,
-                PluginHttpMethod::Post,
-                &headers,
-                Some(&body),
-                maxQqResponseBytes,
-            )
-            .await
-            .map_err(|e| fail(i64::from(e.status()), e.code(), "发送 QQ 回复失败"))?;
-        if !(200..300).contains(&res.status) {
-            return Err(fail(502, "UPSTREAM_ERROR", "发送 QQ 回复失败"));
+        let (status, _) = self
+            .apiRequest(accountScope, PluginHttpMethod::Post, &endpoint, Some(&body))
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!("发送 QQ 回复失败（HTTP {status}）"),
+            ));
         }
         Ok(())
     }

@@ -175,18 +175,12 @@ pub(super) async fn exfilCard(
     hits: &[String],
     toolArgs: Value,
 ) -> Result<bool, HostFailure> {
-    let listed = hits
-        .iter()
-        .take(maxListed)
-        .map(|h| format!("· {h}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let more = if hits.len() > maxListed {
-        format!("\n…另有 {} 项", hits.len() - maxListed)
-    } else {
-        String::new()
-    };
-    let question = format!("{what}即将发往远端 {alias}，{}\n{listed}{more}\n仍要发送吗？", caller.exfilReason());
+    let question = super::exfilCard::formatExfilQuestion(
+        &format!("远端 {alias}"),
+        what,
+        caller.exfilReason(),
+        hits,
+    );
     confirm(caller, question, toolArgs).await
 }
 

@@ -134,7 +134,7 @@ export async function removeFolder(id: string) {
 }
 
 // 卡牌栏顶层顺序：默认按创建先后（分组排在最早成员的位置），保存过的 dockOrder 在前，其余按默认补齐。
-// 只含仍存在的 Coda 与至少有一个现存成员的分组；桌面卡牌栏与手机首页分组共用。
+// 只含仍存在的 Coda 与至少有一个现存成员的分组；桌面卡牌栏与手机卡牌带共用。
 export function effectiveDockKeys(): string[] {
   const placed = new Set<string>();
   const defaults: string[] = [];
@@ -152,13 +152,6 @@ export function effectiveDockKeys(): string[] {
   const rest = new Set(defaults);
   const ordered = dockOrder.value.filter(key => rest.delete(key));
   return [...ordered, ...rest];
-}
-
-// 手机首页调整分组先后：只在顶层顺序里分组原本占的位置之间重排，单个 Coda 在桌面卡牌栏的位置不变。
-export async function reorderFolders(folderIds: string[]) {
-  const queue = folderIds.map(id => `folder:${id}`);
-  const next = effectiveDockKeys().map(key => key.startsWith("folder:") ? queue.shift() ?? key : key);
-  await saveDockOrder({ dockOrder: next });
 }
 
 export async function saveDockOrder(options: { dockOrder?: string[]; folderId?: string; folderItems?: string[] }) {

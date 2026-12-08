@@ -153,12 +153,7 @@ impl InboundRouter {
         }
 
         // 统一设备限权守卫：命中原生路由或静态资源之前，先在此处拦截。
-        if let Err(err) = guard::devicePolicy(
-            &source,
-            req.method(),
-            req.uri().path(),
-            req.uri().query(),
-        ) {
+        if let Err(err) = guard::devicePolicy(&source, req.method(), req.uri().path()) {
             return self.jsonError(err.status, &err.message, acceptLang.as_deref());
         }
 

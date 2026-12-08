@@ -162,20 +162,14 @@ fn signalGroup(id: i32, signal: i32) -> io::Result<bool> {
 
 #[cfg(windows)]
 impl Group {
-    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
-        Self::spawnInJob(command, 0)
-    }
-
-    fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
+    /// 创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object。
+    pub fn create() -> io::Result<Self> {
         use std::{
             mem::{size_of_val, zeroed},
-            os::windows::{
-                io::{AsRawHandle, FromRawHandle, OwnedHandle},
-                process::CommandExt,
-            },
+            os::windows::io::{FromRawHandle, OwnedHandle},
             ptr,
         };
-        use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
+        use windows_sys::Win32::System::JobObjects::*;
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if raw == 0 {
             return Err(io::Error::last_os_error());
@@ -194,15 +188,36 @@ impl Group {
         {
             return Err(io::Error::last_os_error());
         }
+        Ok(Self(job))
+    }
+
+    /// 将已有进程句柄加入本 Job Object。
+    pub fn assignHandle(&self, processHandle: std::os::windows::io::RawHandle) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle() as _, processHandle as _) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        Self::spawnInJob(command, 0)
+    }
+
+    fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        let group = Self::create()?;
         // 原生 shell 以挂起状态加入 Job，随后才运行用户命令。
         let mut child = command.creation_flags(CREATE_NO_WINDOW | flags).spawn()?;
-        if unsafe { AssignProcessToJobObject(raw, child.as_raw_handle() as _) } == 0 {
-            let error = io::Error::last_os_error();
-            child.kill()?;
-            child.wait()?;
+        if let Err(error) = group.assignHandle(child.as_raw_handle()) {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(error);
         }
-        Ok((child, Self(job)))
+        Ok((child, group))
     }
 
     pub fn active(&self) -> io::Result<bool> {

@@ -1,10 +1,11 @@
 use super::search::{rawTerms, searchTerms};
-use super::store::rejectLink;
+use super::store::{openConnection, rejectLink, setJournalMode};
 use super::{MemoryError, MemoryResult, MemoryWrite, jsLength, jsTrim};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use coda_core::storage::UncSqliteShare;
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
 pub const expiryThreshold: f64 = 0.10;
@@ -112,7 +113,8 @@ fn mapRow(row: &Row<'_>, retentionDays: u32, now: DateTime<Utc>) -> rusqlite::Re
     })
 }
 
-pub(super) fn open(directory: &Path) -> MemoryResult<Connection> {
+/// 调用方在网络共享上须已进入 `share`（与主库同一把跨进程锁）。
+pub(super) fn open(directory: &Path, share: Option<&UncSqliteShare>) -> MemoryResult<Connection> {
     for file in [
         "ephemeral.db",
         "ephemeral.db-wal",
@@ -121,19 +123,12 @@ pub(super) fn open(directory: &Path) -> MemoryResult<Connection> {
     ] {
         rejectLink(&directory.join(file))?;
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let db = Connection::open_with_flags(directory.join("ephemeral.db"), flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    let db = openConnection(&directory.join("ephemeral.db"), share)?;
     let pages: i64 = db.query_row("pragma page_count", [], |r| r.get(0)).unwrap_or(1);
     if pages == 0 {
         let _ = db.execute_batch("pragma auto_vacuum = incremental;");
     }
-    let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(MemoryError::new(500, "临时记忆库无法启用 WAL"));
-    }
+    setJournalMode(&db, share, "临时记忆库")?;
     db.execute_batch(schema)?;
     Ok(db)
 }

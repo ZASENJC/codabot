@@ -246,9 +246,12 @@ pub(crate) struct Read {
     pub page: TranscriptPage,
 }
 
-/// 只取用户消息的原文（不截断），供发送后核对会话记录。
-pub(crate) fn userTexts(format: Format, line: &str) -> Vec<String> {
+/// 用户消息的原文（不截断），供发送后核对会话记录；`queued` 时另认 Claude Code 工作中排队的消息（`queue-operation` 的 `enqueue`，TV0 实测）。
+pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<String> {
     let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    if queued && format == Format::Claude && rec.get("type").and_then(Value::as_str) == Some("queue-operation") && rec.get("operation").and_then(Value::as_str) == Some("enqueue") {
+        return rec.get("content").map(contentText).into_iter().collect();
+    }
     match format {
         Format::Claude => {
             let user = rec.get("type").and_then(Value::as_str) == Some("user") && rec.get("isSidechain").and_then(Value::as_bool) != Some(true);
@@ -268,7 +271,7 @@ pub(crate) fn userTexts(format: Format, line: &str) -> Vec<String> {
 }
 
 /// 读取 `offset` 起的原始字节（至多 `chunk`），返回（文件大小，数据）。
-async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u64, chunk: usize) -> Result<(u64, Vec<u8>), RemoteError> {
+pub(crate) async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u64, chunk: usize) -> Result<(u64, Vec<u8>), RemoteError> {
     let script = format!("f={}\nprintf 'SIZE %s\\n' \"$(wc -c < \"$f\" 2>/dev/null || echo -1)\"\ntail -c +{} \"$f\" 2>/dev/null | head -c {chunk}\nexit 0\n", shellQuote(path), offset + 1);
     let out = runSh(hub, hostId, &script, Duration::from_secs(20), chunk + 64).await?;
     let (size, data) = splitSize(&out.stdout)?;
@@ -276,14 +279,14 @@ async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u64, chunk: 
 }
 
 /// `offset` 之后出现的用户消息原文（各带其所在行末尾的偏移），以及读到的完整行末尾偏移。
-pub(crate) async fn readUsers(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64) -> Result<(Vec<(String, u64)>, u64), RemoteError> {
+pub(crate) async fn readUsers(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64, queued: bool) -> Result<(Vec<(String, u64)>, u64), RemoteError> {
     let (_, data) = readRaw(hub, hostId, &tr.path, offset, verifyChunk).await?;
     let end = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let mut texts = Vec::new();
     let mut at = offset;
     for line in data[..end].split_inclusive(|b| *b == b'\n') {
         at += line.len() as u64;
-        texts.extend(userTexts(tr.format, &String::from_utf8_lossy(line)).into_iter().map(|t| (t, at)));
+        texts.extend(submittedTexts(tr.format, &String::from_utf8_lossy(line), queued).into_iter().map(|t| (t, at)));
     }
     Ok((texts, offset + end as u64))
 }
@@ -391,7 +394,7 @@ fn validPath(text: &str) -> Option<String> {
     (line.starts_with('/') && line.len() < 1024 && !line.chars().any(char::is_control)).then(|| line.to_owned())
 }
 
-fn validSessionId(id: &str) -> bool {
+pub(crate) fn validSessionId(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
@@ -408,15 +411,21 @@ pub(crate) async fn locateClaudeBySession(hub: &RemoteHub, hostId: &str, sid: &s
 /// 手动启动的 Claude Code：先读进程自己登记的会话（`<配置目录>/sessions/<pid>.json`），
 /// 取不到再按工作目录与启动时间找最新的会话文件。
 pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, cwd: Option<&str>, startedAt: u64) -> Option<TranscriptRef> {
-    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nhead -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1\nexit 0\n");
-    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
-    let text = out.stdoutText();
-    if let Some(sid) = text.trim().strip_prefix("\"sessionId\":\"").and_then(|s| s.strip_suffix('"'))
-        && let Some(found) = locateClaudeBySession(hub, hostId, sid).await
+    if let Some(sid) = claudeSessionOfPid(hub, hostId, pid).await
+        && let Some(found) = locateClaudeBySession(hub, hostId, &sid).await
     {
         return Some(found);
     }
     locateClaudeByCwd(hub, hostId, cwd?, startedAt).await
+}
+
+/// 进程登记的当前会话 id（`<配置目录>/sessions/<pid>.json`）；`/clear`、`/resume` 之后随之更新（TV0 实测）。
+pub(crate) async fn claudeSessionOfPid(hub: &RemoteHub, hostId: &str, pid: u32) -> Option<String> {
+    let script = format!("H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nhead -c 2000 \"$H/sessions/{pid}.json\" 2>/dev/null | grep -o '\"sessionId\":\"[^\"]*\"' | head -n 1\nexit 0\n");
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    let text = out.stdoutText();
+    let sid = text.trim().strip_prefix("\"sessionId\":\"").and_then(|s| s.strip_suffix('"'))?;
+    validSessionId(sid).then(|| sid.to_owned())
 }
 
 /// 工作目录在 Claude Code 项目目录名里的写法：非字母数字一律换成 `-`。

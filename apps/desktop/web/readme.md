@@ -16,7 +16,7 @@
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（Work 画布工程列表 `coda.projectList` 与清单/编辑状态）、`harnessWorkspace.ts`（Coda Harness 独立工程列表 `coda.harness.projectList`，不写 `.coda.json`、与 Work 隔离）、`desktopUpdate.ts`（桌面更新状态，后台静默检查与下载；就绪弹窗时机见 `docs/development.md`）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
 | `src/main.ts` | 前端启动入口：挂载 `webSession` 拦截器、执行 WebView 内核能力预检、拉取工作台、Harness 与 Science 模块状态并通知桌面宿主就绪 |
-| `src/App.vue` | 根组件：常驻保活 Coda 页面与后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时均保持挂载；切到 `/science` 前经离开守卫保存并释放 `/workbench` 租约） |
+| `src/App.vue` | 根组件：常驻保活 Coda 页面、后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时保持挂载）与各模块页面层（Work 首页与协作空间、Harness、Science 各一层，切走后最后停留的页面隐藏保留；保留规则见 `lib/modeRoute.ts` 的 `kept*Route`） |
 
 其他目录：`public/` 存放站点与品牌静态图标资源。
 
@@ -46,7 +46,7 @@
 - **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **工程清单与账号**：清单读写经 `src/lib/projectManifest.ts`，账号状态与联网生产前清单校验经 `src/lib/cloudClient.ts`（见 [AGENTS.md §工程清单与工程位置](../../../AGENTS.md)）。
-- **Coda、Work、Harness 与 Science 切换保活**：Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）按路由切换，Coda 页首次进入后隐藏保留，切到 `/coda` 或 `/harness` 时已打开的 `/workbench` 留在后台隐藏保活，切到 `/science` 前先经离开守卫保存并释放后台 `/workbench` 租约（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
+- **Coda、Work、Harness 与 Science 切换保活**：Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）按路由切换，Coda 页首次进入后隐藏保留，切到 `/coda` 或 `/harness` 时已打开的 `/workbench` 留在后台隐藏保活，切到 `/science` 前先经离开守卫保存并释放后台 `/workbench` 租约后卸下（仍记着工程，回来时重新挂载并领取租约）；Work 首页与协作空间、Harness、Science 切走后最后停留的页面隐藏保留，切回时原样继续（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
 
 ## 相关文档
 

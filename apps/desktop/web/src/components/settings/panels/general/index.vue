@@ -4,7 +4,7 @@
     <div class="settingRow">
       <div class="settingRowText">
         <span id="workCanvasVisibleTitle" class="settingRowTitle">显示画布</span>
-        <span class="settingRowDesc">{{ onlyCanvasEnabled ? "画布与协作空间至少保留一项显示。" : "在 Coda for Work 中显示画布工程、素材库与画布工作台。" }}</span>
+        <span class="settingRowDesc">{{ onlyCanvasEnabled ? "画布与协作空间至少保留一项显示。" : "在 Coda for Work 中显示画布工程与画布工作台。" }}</span>
       </div>
       <div class="settingRowControl">
         <toggleSwitch

@@ -12,6 +12,7 @@
       <template v-if="link?.active">
         <p class="summary">
           <span class="dot" aria-hidden="true" />联调中 · {{ since }} 开启 · 会话 {{ link.settings.sessionTitle || (link.settings.sessionFile ? link.settings.sessionFile : "未指定") }}
+          · 本机命令：{{ commandModeText(link) }}
           <template v-if="link.settings.takeover"> · 可接管终端</template>
           <template v-if="link.allowedCommands"> · 本次联调已放行 {{ link.allowedCommands }} 条命令</template>
         </p>
@@ -81,6 +82,7 @@ import { errorMessage } from "../remoteApi";
 import { formatBytes } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
 import { deleteLinkMessage, disableLink, resumeLink, stopLinkRun } from "./linkApi";
+import { commandModeText } from "./linkMode";
 import { useLinkStore } from "./linkStore";
 
 // 联调面板（设计 harnessRemoteLinkDesign §3）：运行中的本机命令（可逐条停止）、排队来信（可逐条删除）、审计与一键停止。
@@ -97,7 +99,7 @@ const queued = computed(() => (id.value ? store.queuedOf(id.value) : []));
 const running = computed(() => Object.values(store.messages.value).filter(item => item.bindingId === id.value && item.state === "running"));
 const stuckHere = computed(() => store.stuckBindings.value.has(id.value));
 const since = computed(() => (link.value?.startedAt ? clock(link.value.startedAt) : ""));
-const runStateText: Record<HarnessLinkRunState, string> = { approval: "待批准", queued: "排队", running: "运行中" };
+const runStateText: Record<HarnessLinkRunState, string> = { approval: "待放行", queued: "排队", running: "运行中" };
 
 watch(id, next => { if (next) void store.loadAudit(next); }, { immediate: true });
 

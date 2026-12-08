@@ -131,6 +131,7 @@ impl Roots {
             readonlyOperations,
             builtinNames: protected.builtinNames,
             tainted: false,
+            remoteOrigin: false,
         })
     }
 }
@@ -326,7 +327,6 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "browser",
             "ffmpeg",
             "mediaGeneration",
-            "assetOperator",
             "skillOperator",
             "pluginBuilder",
             "fishPet",
@@ -334,6 +334,8 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "mailbox",
             "qqOfficial",
             "qqOnebot",
+            // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
+            "assetOperator",
         ],
         BuiltinKind::Node => &[
             "audioGenerationNode",

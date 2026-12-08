@@ -20,6 +20,8 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 pub enum WorkAction {
     List,
     Get,
+    GoalGet,
+    GoalCancel,
     Create,
     Rename,
     Archive,
@@ -69,6 +71,8 @@ impl WorkAction {
             (Method::POST, "canvasResult", Self::CanvasResult),
             (Method::GET, "list", Self::List),
             (Method::GET, "get", Self::Get),
+            (Method::GET, "goal", Self::GoalGet),
+            (Method::POST, "goal", Self::GoalCancel),
             (Method::POST, "create", Self::Create),
             (Method::PATCH, "rename", Self::Rename),
             (Method::PATCH, "archive", Self::Archive),
@@ -89,6 +93,8 @@ pub struct ActiveHistory {
     pub work: WorkHistory,
     pub leaf: Option<String>,
     pub messages: Vec<Value>,
+    /// 活动执行器是会话目标续跑循环；普通回合运行时目标不投影为运行中。
+    pub goalRunning: bool,
 }
 #[async_trait]
 pub trait ManagementHost: Send + Sync + 'static {
@@ -226,6 +232,7 @@ fn execute(
             file,
             history.leaf(),
             false,
+            false,
             &children,
         );
     }
@@ -238,7 +245,14 @@ fn execute(
             if let Some(active) = host.activeHistory(target, file)? {
                 let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
                 let running = leaf == active.leaf.as_deref();
-                let mut value = detail(&active.work, file, leaf, running, &children)?;
+                let mut value = detail(
+                    &active.work,
+                    file,
+                    leaf,
+                    running,
+                    active.goalRunning,
+                    &children,
+                )?;
                 if running && let Some(messages) = value["messages"].as_array_mut() {
                     messages.extend(active.messages);
                 }
@@ -250,8 +264,73 @@ fn execute(
                 file,
                 request.leaf.as_deref().or_else(|| stored.work.lastLeaf()),
                 false,
+                false,
                 &children,
             )
+        }
+        WorkAction::GoalGet => {
+            if let Some(active) = host.activeHistory(target, file)? {
+                if active.work.parentSession().is_some() {
+                    return Err(TurnError::forbidden("子会话不支持会话目标"));
+                }
+                let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
+                let running = active.goalRunning && leaf == active.leaf.as_deref();
+                let goal = active
+                    .work
+                    .sessionGoal(leaf)
+                    .map_err(historyError)?
+                    .map(|record| crate::goal::projectGoal(&record, running));
+                return Ok(json!({ "goal": goal }));
+            }
+            let stored = dir.read(file).map_err(historyError)?;
+            if stored.work.parentSession().is_some() {
+                return Err(TurnError::forbidden("子会话不支持会话目标"));
+            }
+            let leaf = request.leaf.as_deref().or_else(|| stored.work.lastLeaf());
+            let goal = stored
+                .work
+                .sessionGoal(leaf)
+                .map_err(historyError)?
+                .map(|record| crate::goal::projectGoal(&record, false));
+            Ok(json!({ "goal": goal }))
+        }
+        WorkAction::GoalCancel => {
+            let goalId = request
+                .goalId
+                .as_deref()
+                .ok_or_else(|| TurnError::bad("参数错误"))?;
+            let revision = request
+                .revision
+                .ok_or_else(|| TurnError::bad("参数错误"))?;
+            if request.goalAction.as_deref() != Some("cancel") {
+                return Err(TurnError::bad("参数错误"));
+            }
+            let goalRunning = || crate::goal::goalRunningError("目标正在推进中，请先停止当前回复后再终止");
+            if host.activeHistory(target, file)?.is_some() {
+                return Err(goalRunning());
+            }
+            let mut history = dir.take(file, Selection::Last).map_err(|err| match err.0 {
+                "EBUSY" | "SESSION_BUSY" => goalRunning(),
+                _ => historyError(err),
+            })?;
+            let work = history.work().map_err(historyError)?;
+            if work.parentSession().is_some() {
+                return Err(TurnError::forbidden("子会话不支持会话目标"));
+            }
+            let Some(record) = work.sessionGoal(history.leaf()).map_err(historyError)? else {
+                return Err(crate::goal::goalConflictError("目标状态已变更，请刷新后重试"));
+            };
+            let next = record
+                .cancel(goalId, revision, crate::goal::nowIso())
+                .map_err(crate::goal::goalErrorToTurn)?;
+            history
+                .appendHost(crate::goal::encodeGoalRow(
+                    crate::goal::GoalEventKind::Cancelled,
+                    crate::goal::GoalActor::Owner,
+                    &next,
+                ))
+                .map_err(historyError)?;
+            Ok(json!({ "goal": crate::goal::projectGoal(&next, false) }))
         }
         WorkAction::Rename => {
             let name = request
@@ -300,6 +379,7 @@ fn execute(
                 file,
                 history.leaf(),
                 false,
+                false,
                 &children,
             )
         }
@@ -338,10 +418,11 @@ fn detail(
     file: &str,
     leaf: Option<&str>,
     running: bool,
+    goalRunning: bool,
     children: &HashSet<String>,
 ) -> Result<Value, TurnError> {
     let mut value = work
-        .detailWithActivity(file, leaf, running, children)
+        .detailWithActivity(file, leaf, running, goalRunning, children)
         .map_err(historyError)?;
     let branch = work
         .branch(leaf)

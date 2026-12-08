@@ -128,7 +128,7 @@ const moduleActions: Record<ManagedModuleId, {
     },
     removePrompt: {
       title: "删除 Coda for Work",
-      message: "删除后 Work 首页、工作台与素材库界面都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
+      message: "删除后 Work 首页与工作台界面都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
     },
     errorPrefix: "工作台",
   },
@@ -161,8 +161,8 @@ const moduleActions: Record<ManagedModuleId, {
 function moduleDescription(id: ProductModuleId) {
   if (id === "work") {
     return workbenchInstalled.value
-      ? "Work 首页、画布工作台、文件面板、协作空间与素材库。关闭后界面隐藏 Work 入口，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
-      : "Work 首页、画布工作台、文件面板、协作空间与素材库，下载后使用；未下载时界面不展示 Work。";
+      ? "Work 首页、画布工作台、文件面板与协作空间。关闭后界面隐藏 Work 入口，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
+      : "Work 首页、画布工作台、文件面板与协作空间，下载后使用；未下载时界面不展示 Work。";
   }
   if (id === "harness") {
     if (!harnessInstalled.value) return "面向开发者的编程 Agent（/harness），下载后使用；未下载时界面不展示 Harness。";

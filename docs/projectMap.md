@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-07（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间、Coda for Science、分层记忆 M1–M3、Harness 远程 VPS 侧边栏与远程工具包、外部 ACP 内核 `agy`、设计规范 v3.0「辉光」与桌面静默更新） |
-| 版本 | `0.1.9`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.2.0`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android `aarch64-linux-android` 链接、Gradle APK 组装与 ARM64 真机运行尚待具备 NDK 的环境验证。产品线进度见第 11 节 |
 
 ## 1. 全景
@@ -171,7 +171,7 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
-| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；17 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；16 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer`、`harnessToolkit`（仅 `harness` feature） | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp）；`harnessToolkit` 把远程 VPS 工具包经 `/mcp` 开放给 agy 会话（ACP 注入）与主人签发的对外 MCP 授权（`coda_hrt_` 令牌、作用域、外部授权卡、外传密钥扫描） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
@@ -180,12 +180,12 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 417 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，2026-12-08 共 442 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
 | `routes/mod.rs` 内联（account、avatar、providers、fetchModels、testModel、relay、lease、settings） | 27 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`、`/api/audiotranscription/config` |
-| `files/` | 21 | `/api/workspaces/*`、`/api/assets/*` |
+| `files/` | 20 | `/api/workspaces/*`（含工程「库」`/api/workspaces/files/library/*`；全局素材库 `/api/assets/*` 已于 2026-12-08 移除） |
 | `plugins/` | 22 | `/api/{tools,nodes,ext,plugins}/*`、`/api/desktop/plugins/install` |
 | `bot/` | 14 | `/api/bot/*`（另有 `dispatch` 的回合端点） |
 | `music/` | 14 | `/api/ai/music/*` |
@@ -249,7 +249,7 @@ sequenceDiagram
 
 | 构建 | 产物 | 用途 |
 | --- | --- | --- |
-| `build` | `build/web` | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed`、`CODA_WEB_SCIENCE=installed` 时不打包工作台、Harness 与 Science |
+| `build` | `build/web`（Android 构建经 `CODA_WEB_OUT_DIR` 输出到 `build/mobile/web`，与同时进行的桌面构建互不覆盖） | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed`、`CODA_WEB_SCIENCE=installed` 时不打包工作台、Harness 与 Science |
 | `build:web`（`--mode web`） | `build/webWorkbench` | 线上 Web，由 `apps/lite/server` 托管，注入 `VITE_CODA_HOST="web"` 且不打包工作台、Harness 与 Science |
 
 路由（`src/router/index.ts`，hash history）：
@@ -258,11 +258,11 @@ sequenceDiagram
 | --- | --- | --- |
 | `/` | 重定向到 `/coda`、`/work`、`/harness` 或 `/science` | 手机或首次启动去 `/coda` |
 | `/coda` | 空渲染，Coda 页常驻 `App.vue` | 全端 |
-| `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向） |
-| `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web） |
-| `/science` | `loadScience().loadSciencePage()` | Science 可用（非手机、非 Web） |
-| `/workbench` | `loadWorkbench().loadWorkbenchPage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活 |
-| `/workspace/:id?` | `loadWorkbench().loadWorkspacePage()` | Work 协作空间，可用状态同 Work |
+| `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向）；切到其他一级入口时留在后台 |
+| `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web）；切到其他一级入口时留在后台，对话照常推进 |
+| `/science` | `loadScience().loadSciencePage()` | Science 可用（非手机、非 Web）；切走时释放租约、页面留在后台，切回时重新领取 |
+| `/workbench` | `loadWorkbench().loadWorkbenchPage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活，切到 `/science` 时卸下但记着工程 |
+| `/workspace/:id?` | `loadWorkbench().loadWorkspacePage()` | Work 协作空间，可用状态同 Work；切到其他一级入口时留在后台 |
 | `/canvas`、`/home`、`/module/:pathMatch(.*)*` | 重定向旧地址（分别到 `/workbench`、`/work` 与 `/harness`） | — |
 
 目录：
@@ -274,9 +274,9 @@ sequenceDiagram
 
 ### 4.2 `packages/workbench`（`@coda/workbench`）与 `packages/harness`（`@coda/harness`）
 
-- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadAssetLibraryDialog`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 6`，含 `isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard` 及宿主转接 `embeddedHarness`）。
+- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkbenchPage`、`loadWorkspacePage`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`（重导出 `@coda/contracts/canvasShortcuts`）。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 7`，含系统文件拖放 `onFileDrop`、工作区文件 `importLocal` 与工程「库」接口 `listLibrary` / `renameLibraryItem` / `recordLibraryImports` / `exportLibraryItems`、`isStandaloneWorkApp`、`pendingWorkspaceId`、`startCfDeployGuide`、`registerCollabLeaveGuard`；画布不再内嵌 Harness，已去掉 `embeddedHarness` 与 `harnessAvailable`）。
 - `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含三栏工作区 `harnessPage.vue`（设计规范 D70 版式）、`leftRail/harnessLeftRail.vue`、`harnessSearchModal.vue`、`rightInspector/`（检视面：`harnessInspectorPanel`、文件、变更与 Git 差异，`dockActions.vue` 为中栏面板开关）、`gitApi.ts`、`format.ts`、`host.ts`（`HarnessHost`，`harnessHostVersion = 6`，含通用 `remote` 与 `acp` 桥与工作区文件/确认弹窗能力）、`acp/`（外部 ACP 内核 API、单流状态管理、安全 Markdown、`acpConversation.vue` 会话视图与权限菜单，默认按本机 `agy` 探测结果开放）与 `remote/`（空态右侧栏、远程会话、终端视图与连接对话框，以及 `files/` 远端文件栏、`sync/` 镜像同步界面、`git/` 远端 Git 审阅、`helperCard.vue` 助手同意卡与 `jumpPath.ts` 多跳路径显示；工作区内默认接入三栏右栏远程面）。
-- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 6`、`harnessHostVersion = 6`、`scienceHostVersion = 4`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
+- 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness,packScience}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 7`、`harnessHostVersion = 6`、`scienceHostVersion = 4`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness,science}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState,scienceState}.ts`、`settings/panels/modules.vue`。
 
 ### 4.3 页面与后端的连接方式
 
@@ -332,7 +332,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
-### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 17 个原生内置工具组，已退役 `packages/tools/*`）
+### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 16 个原生内置工具组，已退役 `packages/tools/*`）
 
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
@@ -344,7 +344,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | ffmpeg | ffmpeg、ffprobe、transcribeAudio | — |
 | webSearch / webFetch | web_search / web_fetch | `webSearch/configPanel.vue` |
 | browser | browser | `browser/browserPanel.vue`、`browser/browserClient.ts` |
-| assetOperator / skillOperator / pluginBuilder | 同名 | — |
+| skillOperator / pluginBuilder | 同名 | — |
 | biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
 | mailbox | mailbox | `mailbox/mailboxPanel.vue` |

@@ -53,7 +53,7 @@ const textValue = computed(() => {
 });
 
 function sourceLabel(mention: AgentMention) {
-  return mention.source.kind === "asset" ? `全局素材 / ${mention.source.path}`
+  return mention.source.kind === "asset" ? mention.label
     : `${mention.source.canvasName} / ${mention.source.nodeName} / ${mention.source.outputName}（${mention.source.nodeId}）`;
 }
 
@@ -78,13 +78,7 @@ watch([previewVisible, selected, () => props.directory], async ([visible, mentio
   onCleanup(() => { controller.abort(); release(); });
   loading.value = true;
   try {
-    if (mention.source.kind === "asset" && mentionThumbnailProps(mention).globalAsset) {
-      const { data } = await axios.get<Blob>("/api/assets/read", { params: { path: mention.source.path }, responseType: "blob", signal: controller.signal });
-      controller.signal.throwIfAborted();
-      previewUrl.value = URL.createObjectURL(data);
-      const url = previewUrl.value;
-      release = () => URL.revokeObjectURL(url);
-    } else if (directory && value?.url) {
+    if (directory && value?.url) {
       const preview = useWorkspaceFiles(directory).acquireUrl(value.url, value.mimeType);
       release = preview.release;
       const url = await preview.url;

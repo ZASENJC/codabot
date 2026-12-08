@@ -43,15 +43,16 @@
     <div class="canvasMenuGroup">
       <el-card class="canvasMenu" shadow="never" :bodyStyle="{ padding: '4px' }">
         <div class="menuContent">
-          <el-tooltip v-if="hostCapabilities.assetLibrary" :showArrow="false" :content="assetsVisible ? '关闭素材库' : '打开素材库'" placement="bottom" :hideAfter="0" :enterable="false" :triggerKeys="[]">
+          <el-tooltip :showArrow="false" :content="libraryVisible ? '关闭库' : '打开库'" placement="bottom" :hideAfter="0" :enterable="false" :triggerKeys="[]">
             <el-button
               class="toolButton"
-              :class="{ activeTool: assetsVisible }"
+              :class="{ activeTool: libraryVisible }"
               text
-              :aria-pressed="assetsVisible"
-              aria-label="素材库"
-              @click="assetsVisible = !assetsVisible">
-              <icon-folders :size="18" />
+              :disabled="!directory"
+              :aria-pressed="libraryVisible"
+              aria-label="库"
+              @click="libraryVisible = !libraryVisible">
+              <icon-library-photo :size="18" />
             </el-button>
           </el-tooltip>
           <el-tooltip :showArrow="false" content="任务日志" placement="bottom" :hideAfter="0" :enterable="false" :triggerKeys="[]" :disabled="tasksVisible">
@@ -145,14 +146,14 @@ import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref, type ShallowRef } from "vue";
 import { Panel, useVueFlow, type FlowExportObject } from "@vue-flow/core";
 import { ElMessage, ElMessageBox, type DropdownInstance, type FilterNodeMethodFunction, type InputInstance, type LoadFunction, type TreeInstance } from "element-plus";
-import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconDots, IconExternalLink, IconFolder, IconFolderOpen, IconFolderPlus, IconFolders, IconListCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "@tabler/icons-vue";
+import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconDots, IconExternalLink, IconFolder, IconFolderOpen, IconFolderPlus, IconLibraryPhoto, IconListCheck, IconPlus, IconRefresh, IconSearch, IconTrash } from "@tabler/icons-vue";
 import type { CanvasTaskState } from "@coda/nodes-scaffold/nodeAi";
 import { displayModelId } from "@coda/contracts/customModel";
 import { getCanvasAssetDirectories, isCanvasFile } from "../../../canvasFile";
 import taskLogPanel from "./taskLogPanel.vue";
 import { useHost, type TextSnapshot } from "../../../../host";
 
-const { hostCapabilities, useWorkspaceFiles } = useHost();
+const { useWorkspaceFiles } = useHost();
 
 const props = defineProps<{
   active?: boolean;
@@ -163,7 +164,8 @@ const props = defineProps<{
   refreshing?: boolean;
 }>();
 defineEmits<{ refresh: [] }>();
-const assetsVisible = defineModel<boolean>("assetsVisible", { default: false });
+// 工作台「库」面板经默认插槽放在菜单下方，开关在这里。
+const libraryVisible = defineModel<boolean>("libraryVisible", { default: false });
 const tasksVisible = ref(false);
 const taskLogPopoutVisible = ref(false);
 const taskLogPanelRef = ref<InstanceType<typeof taskLogPanel>>();
@@ -967,7 +969,7 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 </script>
 
 <style lang="scss" scoped>
-// 素材库与任务日志放在工作区共享顶栏下方，避免与左侧的项目/工作台选择重叠。
+// 菜单面板放在工作区共享顶栏下方，避免与左侧的项目/工作台选择重叠。
 .canvasMenuPanel.vue-flow__panel {
   top: var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop)));
   left: 16px;

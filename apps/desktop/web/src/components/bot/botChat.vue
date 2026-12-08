@@ -94,7 +94,6 @@ function runIntroSerial<T>(signal: AbortSignal, task: () => Promise<T>): Promise
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
 import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
-import { isBrowserAsrSupported } from "@coda/asr";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
 import { readAgentEvents } from "@/components/agent/replyStream";
@@ -102,6 +101,7 @@ import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieDefaultModel, modelChoices } from "@/stores/settings";
 import { hostCapabilities } from "@/lib/host";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
+import { isSpeechSupported } from "@/lib/speechInput";
 import { mobileConnection } from "@/lib/mobile";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
@@ -141,8 +141,8 @@ provide(agentScopeKey, {
 });
 const scope = parentScope;
 const session = ref<AgentConversation>();
-// 输入框没有麦克风按钮，支持原生语音识别时提示按住输入框转文字。
-const holdHint = isBrowserAsrSupported() ? "，按住转文字" : "";
+// 输入框没有麦克风按钮，支持语音识别时提示按住输入框说话：手机按住说话松开即发送，其他端按住转文字。
+const holdHint = isSpeechSupported() ? isMobile ? "，按住说话" : "，按住转文字" : "";
 const inputPlaceholder = computed(() =>
   bot.workspace ? `给 ${bot.name} 发消息${holdHint} · ${workspaceDisplayName(bot.workspace)}` : `给 ${bot.name} 发消息${holdHint}`,
 );

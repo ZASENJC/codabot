@@ -1,7 +1,8 @@
 import type { AgentMention } from "@coda/contracts/agent/types";
 
 export function mentionName(mention: AgentMention) {
-  return `${mention.source.kind === "asset" ? "全局素材" : mention.source.canvasName} / ${mention.label}`;
+  // 旧会话里的全局素材引用（素材库已于 2026-12-08 移除）只显示名称。
+  return mention.source.kind === "asset" ? mention.label : `${mention.source.canvasName} / ${mention.label}`;
 }
 
 export function mentionThumbnailProps(mention: AgentMention) {
@@ -9,7 +10,6 @@ export function mentionThumbnailProps(mention: AgentMention) {
   return {
     thumbnail: ["IMAGE", "MASK", "VIDEO"].includes(mention.dataType) && typeof value?.url === "string" && typeof value.mimeType === "string"
       ? { url: value.url, mimeType: value.mimeType } : undefined,
-    globalAsset: mention.source.kind === "asset" && value?.url === mention.source.path,
   };
 }
 

@@ -417,7 +417,8 @@ async function runFileCommand(command: unknown) {
   flex-direction: column;
   gap: var(--uiSpace12);
   min-height: 0;
-  overflow: visible;
+  overflow-x: clip;
+  overflow-y: visible;
 
   .workspaceCard {
     display: flex;

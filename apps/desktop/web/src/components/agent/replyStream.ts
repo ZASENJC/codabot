@@ -11,7 +11,18 @@ export function isStreamDetached(error: unknown) {
 export async function* readAgentEvents<T extends { type: string; message?: string } = AgentEvent>(response: Response, signal: AbortSignal) {
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw Object.assign(new Error(error?.message || `请求失败（${response.status}）`), { detached: [502, 503, 504].includes(response.status) });
+    const code = typeof error?.data?.code === "string"
+      ? error.data.code
+      : typeof error?.code === "string"
+        ? error.code
+        : undefined;
+    throw Object.assign(
+      new Error(error?.message || `请求失败（${response.status}）`),
+      {
+        detached: [502, 503, 504].includes(response.status),
+        ...(code ? { code } : {}),
+      },
+    );
   }
   if (!response.body) throw new Error("未收到响应流");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -192,11 +203,29 @@ export function createConversationStream(messages: Ref<AgentMessage[]>) {
 
   function receive(event: AgentEvent) {
     if (event.type === "userMessage") {
-      const existing = messages.value.find(message => message.entryId === event.id)
-        // 协作中的单独传话不经主持，服务端不会为它回 userMessage；标着失败的消息没交给服务端。按正文匹配时都跳过。
-        ?? messages.value.find(message => message.role === "user" && !message.entryId && !message.directTo && !message.error && message.content === event.content);
-      if (existing) { existing.entryId = event.id; existing.error = undefined; existing.mentions = event.mentions; }
-      else messages.value.push({ id: event.id, entryId: event.id, role: "user", content: event.content ?? "", attachments: event.attachments, mentions: event.mentions, at: new Date().toISOString() });
+      // 自动续跑轮的 userMessage 附带 goalRound，绝不匹配未确认的乐观主人气泡，仅按 entryId 去重。
+      const existing = event.goalRound
+        ? messages.value.find(message => message.entryId === event.id)
+        : (messages.value.find(message => message.entryId === event.id)
+          // 协作中的单独传话不经主持，服务端不会为它回 userMessage；标着失败的消息没交给服务端。按正文匹配时都跳过。
+          ?? messages.value.find(message => message.role === "user" && !message.entryId && !message.directTo && !message.error && !message.goalRound && message.content === event.content));
+      if (existing) {
+        existing.entryId = event.id;
+        existing.error = undefined;
+        existing.mentions = event.mentions;
+        if (event.goalRound) existing.goalRound = event.goalRound;
+      } else {
+        messages.value.push({
+          id: event.id,
+          entryId: event.id,
+          role: "user",
+          content: event.content ?? "",
+          attachments: event.attachments,
+          mentions: event.mentions,
+          ...(event.goalRound ? { goalRound: event.goalRound } : {}),
+          at: new Date().toISOString(),
+        });
+      }
       ensureReply(event.id);
     } else if (event.type === "statusReply") {
       if (messages.value.some(item => item.id === event.id)) return;

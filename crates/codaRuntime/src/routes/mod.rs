@@ -74,6 +74,7 @@ use coda_core::{
 };
 pub use bot::{BotRegistryStore, BotScheduler};
 pub use connection::{RemoteClient, RemoteClientConfig};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use ffmpeg::resolveFfmpegPrograms;
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
@@ -263,6 +264,7 @@ pub struct Control {
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
+    turns: std::sync::OnceLock<crate::turn::Turns>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -347,7 +349,16 @@ impl Control {
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
+            turns: std::sync::OnceLock::new(),
         })
+    }
+
+    pub fn setTurns(&self, turns: crate::turn::Turns) {
+        let _ = self.turns.set(turns);
+    }
+
+    pub(crate) fn turns(&self) -> Option<&crate::turn::Turns> {
+        self.turns.get()
     }
 
     /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。
@@ -427,7 +438,18 @@ impl Control {
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
                 );
                 hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
-                hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost));
+                let (bundleTools, protectedRoots) = self
+                    .teamsConfig
+                    .get()
+                    .map(|c| (c.bundleTools.clone(), c.protectedRoots.clone()))
+                    .unwrap_or_default();
+                hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost::new(
+                    self.data.clone(),
+                    self.bots.clone(),
+                    bundleTools,
+                    protectedRoots,
+                    self.model.clone(),
+                )));
                 hub
             })
             .clone()
@@ -1203,12 +1225,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<files::Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         files::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1219,12 +1236,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<music::Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         music::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1235,12 +1247,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         desktop::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1250,12 +1257,7 @@ impl ControlRoutes {
         parts: &axum::http::request::Parts,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         update::handle(op, &self.control, caller, parts).await
     }
 
@@ -1266,12 +1268,7 @@ impl ControlRoutes {
         parts: &axum::http::request::Parts,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         workbench::handle(op, &self.control, caller, parts).await
     }
 
@@ -1283,12 +1280,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         harnessGit::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1300,12 +1292,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         workspaceCollab::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1317,12 +1304,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         science::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1334,12 +1316,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         ffmpeg::handle(op, &self.control, caller, &*self.locale, parts, body).await
     }
 
@@ -1350,12 +1327,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         ai::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1367,12 +1339,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         let map = input(parts, body).await?;
         bot::handle(op, &self.control, caller, &map).await
     }
@@ -1384,12 +1351,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
     }
 
@@ -1400,12 +1362,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
     }
 
@@ -1416,12 +1373,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         plugins::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1433,12 +1385,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         harnessRemote::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1450,12 +1397,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         harnessAcp::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1466,12 +1408,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         agent::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1482,12 +1419,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         connection::handle(op, &self.control, parts, body, caller).await
     }
 
@@ -1498,12 +1430,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         teams::a2aServer::handle(&self.control, parts, body, caller).await
     }
 
@@ -1514,12 +1441,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Reply {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         if route.isDesktop() {
             if parts.method == Method::POST && !(caller.appPage && caller.desktop) {
                 return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。").into());

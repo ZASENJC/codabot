@@ -10,7 +10,7 @@
         {{ binding.binding.localDirectory }} ↔ {{ binding.hostAlias }}:{{ binding.binding.remotePath }}
       </p>
       <p v-if="!active" class="hint">
-        开启后，这台主机上的进程可以用 <code>coda-local</code> 读本机同步工作区里的文件、在本机跑命令（每条都要你在这里批准），并向联调会话提问。
+        开启后，这台主机上的进程可以用 <code>coda-local</code> 读本机同步工作区里的文件、按下面选的方式在本机跑命令，并向联调会话提问。
       </p>
 
       <div class="block">
@@ -19,6 +19,27 @@
           <input v-model="sessionChoice" type="radio" name="linkSession" :value="item.value" />
           <span class="radioText">{{ item.label }}<span class="hint">{{ item.hint }}</span></span>
         </label>
+      </div>
+
+      <div class="block">
+        <span class="blockTitle">本机命令</span>
+        <label v-for="item in modeOptions" :key="item.value" class="radioRow" :class="{ disabled: item.disabled }">
+          <input v-model="commandMode" type="radio" name="linkCommandMode" :value="item.value" :disabled="item.disabled" />
+          <span class="radioText">{{ item.label }}<span class="hint">{{ item.hint }}</span></span>
+        </label>
+        <template v-if="commandMode === 'full'">
+          <div class="durationRow" role="radiogroup" aria-label="完全访问的时长">
+            <span class="hint">时长</span>
+            <label v-for="item in durationOptions" :key="item.value" class="radioRow inline">
+              <input v-model="fullDuration" type="radio" name="linkFullDuration" :value="item.value" />
+              <span>{{ item.label }}</span>
+            </label>
+          </div>
+          <p class="hint">{{ fullDuration === "end" ? "持续到联调结束。" : "到期后自动改为智能允许（没设判断模型时改为逐条确认）。" }}硬性禁止、删除目标不确定、待审项和隐藏字符仍会拦下或弹卡。</p>
+          <checkBox v-if="!wasFull" v-model="fullRiskAccepted" class="checkRow risk">
+            我知道：时长内远端可以不经我确认，以我的身份在本机执行任何命令
+          </checkBox>
+        </template>
       </div>
 
       <checkBox v-model="takeover" class="checkRow">联调期间主会话可持续接管这台主机上 Coda 打开的终端</checkBox>
@@ -45,15 +66,16 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { HarnessLinkSettings } from "@coda/contracts/harnessRemote";
+import type { HarnessLinkCommandMode, HarnessLinkSettings } from "@coda/contracts/harnessRemote";
 import { useHost } from "../../host";
 import { errorCode, errorMessage } from "../remoteApi";
 import { pathWithin } from "../sync/syncFormat";
 import { useSyncStore } from "../sync/syncStore";
-import { enableLink, updateLink } from "./linkApi";
+import { enableLink, linkConfig, updateLink } from "./linkApi";
+import { rememberMode, rememberedMode } from "./linkMode";
 import { useLinkStore } from "./linkStore";
 
-// 开启远程联调与联调设置（设计 harnessRemoteLinkDesign §3）：联调会话、持续接管、追加排除与风险确认。
+// 开启远程联调与联调设置（设计 harnessRemoteLinkDesign §3、§16）：联调会话、本机命令授权模式、持续接管、追加排除与风险确认。
 const { toast, components: { modalDialog, actionButton, checkBox } } = useHost();
 const store = useLinkStore();
 const syncStore = useSyncStore();
@@ -67,6 +89,12 @@ const sessionChoice = ref<SessionChoice>("current");
 const takeover = ref(false);
 const excludeText = ref("");
 const riskAccepted = ref(false);
+type FullDuration = "60" | "240" | "end";
+const commandMode = ref<HarnessLinkCommandMode>("ask");
+const fullDuration = ref<FullDuration>("240");
+const fullRiskAccepted = ref(false);
+// 判断模型是否已在「设置 → 模块 → Harness」里选好：没选时智能允许不可选。读不到时按没选处理。
+const modelReady = ref(false);
 const saving = ref(false);
 const error = ref("");
 // 打开弹窗时的当前会话：联调会话须在绑定的本机目录（或其所在工程）里
@@ -78,6 +106,26 @@ const currentUsable = computed(() => {
   return Boolean(session?.file && local && (pathWithin(session.directory, local) || pathWithin(local, session.directory)));
 });
 const existing = computed(() => link.value?.settings.sessionFile ? link.value.settings : undefined);
+// 弹窗打开时联调已经在完全访问：保存其他设置不必再勾一次风险确认。
+const wasFull = computed(() => active.value && link.value?.settings.commandMode === "full");
+const modeOptions = computed(() => [
+  { value: "ask" as const, label: "逐条确认", hint: "每条命令都在 Coda 里弹卡，由你批准", disabled: false },
+  {
+    value: "smart" as const,
+    label: "智能允许",
+    hint: modelReady.value
+      ? "规则先判，构建、测试这类常规开发命令由判断模型放行；删除、推送、提权、碰凭据等仍弹卡"
+      : "需要先在「设置 → 模块 → Harness」里选择判断模型",
+    disabled: !modelReady.value,
+  },
+  { value: "full" as const, label: "完全访问", hint: "限定时长内不再弹卡，远端的命令直接在本机执行", disabled: false },
+]);
+const durationOptions: { value: FullDuration; label: string }[] = [
+  { value: "60", label: "1 小时" },
+  { value: "240", label: "4 小时" },
+  { value: "end", label: "到联调结束" },
+];
+
 const sessionOptions = computed(() => {
   const options: { value: SessionChoice; label: string; hint: string }[] = [];
   if (existing.value && existing.value.sessionFile !== current.value?.file) {
@@ -97,7 +145,16 @@ watch(() => store.dialogId.value, id => {
   takeover.value = settings?.takeover ?? false;
   excludeText.value = (settings?.excludes ?? []).join("\n");
   riskAccepted.value = false;
+  fullRiskAccepted.value = false;
   error.value = "";
+  commandMode.value = settings?.commandMode ?? rememberedMode(id);
+  fullDuration.value = settings?.commandMode === "full" ? (settings.fullAccessMinutes === 60 ? "60" : settings.fullAccessMinutes === 240 ? "240" : "end") : "240";
+  modelReady.value = false;
+  void linkConfig().then(config => {
+    if (store.dialogId.value !== id) return;
+    modelReady.value = Boolean(config.reviewModelId);
+    if (!modelReady.value && commandMode.value === "smart" && !settings) commandMode.value = "ask";
+  }).catch(() => {});
   sessionChoice.value = settings?.sessionFile ? (settings.sessionFile === current.value?.file ? "current" : "keep") : currentUsable.value ? "current" : "none";
 }, { immediate: true });
 
@@ -106,10 +163,16 @@ const excludeProblem = computed(() => {
   const bad = excludes.value.find(line => line.startsWith("!") || line.length > 512);
   return bad ? `排除规则不能以 ! 放开，且每条不超过 512 字：${bad.slice(0, 40)}` : "";
 });
-const canSave = computed(() => Boolean(binding.value) && !saving.value && !excludeProblem.value && (active.value || riskAccepted.value));
+const modeProblem = computed(() => {
+  if (commandMode.value === "smart" && !modelReady.value) return "智能允许需要先在「设置 → 模块 → Harness」里选择判断模型";
+  if (commandMode.value === "full" && !wasFull.value && !fullRiskAccepted.value) return "选完全访问需要先勾选它的风险确认";
+  return "";
+});
+const canSave = computed(() => Boolean(binding.value) && !saving.value && !excludeProblem.value && !modeProblem.value && (active.value || riskAccepted.value));
 
 function settings(): HarnessLinkSettings {
-  const base: HarnessLinkSettings = { takeover: takeover.value, excludes: excludes.value };
+  const base: HarnessLinkSettings = { takeover: takeover.value, excludes: excludes.value, commandMode: commandMode.value };
+  if (commandMode.value === "full" && fullDuration.value !== "end") base.fullAccessMinutes = Number(fullDuration.value);
   if (sessionChoice.value === "keep" && existing.value) {
     return { ...base, sessionDirectory: existing.value.sessionDirectory, sessionFile: existing.value.sessionFile, sessionTitle: existing.value.sessionTitle };
   }
@@ -134,6 +197,7 @@ async function save() {
   try {
     const status = wasActive ? await updateLink(id, settings()) : await enableLink(id, { settings: settings(), riskAccepted: riskAccepted.value });
     store.links.value = { ...store.links.value, [id]: status };
+    rememberMode(id, commandMode.value);
     toast.success(wasActive ? "联调设置已保存" : "远程联调已开启");
     close();
   } catch (failure) {
@@ -174,6 +238,9 @@ async function save() {
 .indent { margin-top: calc(var(--uiSpace8) * -1); padding-left: var(--uiSpace20, 20px); }
 .radioRow { display: flex; align-items: flex-start; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .radioText { display: flex; flex-direction: column; gap: var(--uiSpace2); }
+.radioRow.disabled { opacity: 0.55; }
+.radioRow.inline { align-items: center; }
+.durationRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--uiSpace12); padding-left: var(--uiSpace20, 20px); }
 .linkForm .checkRow { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
 .linkForm .risk { color: var(--uiTextPrimary); }
 .fieldArea {

@@ -28,7 +28,8 @@ use crate::{
     sources::{AcademicSource, SnowballMode, SourceSearchQuery, searchAcademicSources},
     systemOcr::probeSystemOcr,
     workspace::{
-        CreateScienceProjectRequest, createScienceProject, listScienceProjects, openScienceProject,
+        CreateScienceProjectRequest, createScienceProject, listScienceProjects, listWorkspaceDir,
+        openScienceProject, workspaceRelativePath,
     },
     zotero::{queryZoteroLibrary, zoteroStatus},
 };
@@ -254,7 +255,7 @@ fn scienceKnowledgeDescriptor(inWorkspace: bool) -> ToolDescriptor {
     }
     props.insert(
         "action".into(),
-        json!({ "type": "string", "enum": ["search", "read", "saveCard", "importPaper"] }),
+        json!({ "type": "string", "enum": ["search", "read", "list", "saveCard", "importPaper"] }),
     );
     props.insert("query".into(), json!({ "type": "string", "maxLength": 1000 }));
     props.insert(
@@ -271,7 +272,14 @@ fn scienceKnowledgeDescriptor(inWorkspace: bool) -> ToolDescriptor {
     );
     props.insert("limit".into(), json!({ "type": "integer", "minimum": 1, "maximum": 50 }));
     props.insert("paperSlug".into(), json!({ "type": "string", "maxLength": 96 }));
-    props.insert("relPath".into(), json!({ "type": "string", "maxLength": 512 }));
+    props.insert(
+        "relPath".into(),
+        json!({
+            "type": "string",
+            "maxLength": 512,
+            "description": "Path relative to the paper workspace root, '/'-separated (e.g. `AGENTS.md`, `reference/notes.md`). `read` takes any UTF-8 text file in the workspace; `list` takes a directory (omit for the root). An absolute path inside this workspace is accepted too."
+        }),
+    );
     props.insert("startPage".into(), json!({ "type": "integer", "minimum": 1, "maximum": 10000 }));
     props.insert("endPage".into(), json!({ "type": "integer", "minimum": 1, "maximum": 10000 }));
     props.insert("startLine".into(), json!({ "type": "integer", "minimum": 1, "maximum": 1000000 }));
@@ -309,7 +317,7 @@ fn scienceKnowledgeDescriptor(inWorkspace: bool) -> ToolDescriptor {
 
     buildDescriptor(
         "scienceKnowledge",
-        "Operate on a paper workspace's literature & knowledge base: hybrid search (`search`), page/line read (`read`), save provenance knowledge card (`saveCard`), or import paper via OA/Zotero/local PDF + text-layer or multimodal vision OCR (`importPaper`).",
+        "Operate on a paper workspace's literature & knowledge base: hybrid search over literature/knowledge/manuscript (`search`), read a paper by page (`read` + `paperSlug`) or any UTF-8 text file in the workspace by line (`read` + `relPath`, e.g. AGENTS.md or reference/notes.md), list a workspace directory to find files (`list`, optional `relPath`), save provenance knowledge card (`saveCard`), or import paper via OA/Zotero/local PDF + text-layer or multimodal vision OCR (`importPaper`).",
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
@@ -487,7 +495,7 @@ fn scienceManuscriptDescriptor(workspaceBound: bool) -> ToolDescriptor {
         json!({
             "type": "string",
             "maxLength": 512,
-            "description": "Relative path under manuscript/ or knowledge/ (e.g. manuscript/outline.md)."
+            "description": "Path relative to the paper workspace root, under manuscript/ or knowledge/ (e.g. manuscript/outline.md). For other workspace files use scienceKnowledge `read` / `list`."
         }),
     );
     props.insert("startLine".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 200000 }));
@@ -924,11 +932,17 @@ async fn execScienceKnowledge(
                     "endPage": endPage,
                     "content": text,
                 }))
-            } else if let Some(relPath) = args.get("relPath").and_then(Value::as_str) {
+            } else if let Some(rawPath) = args.get("relPath").and_then(Value::as_str) {
+                let relPath = workspaceRelativePath(&workspace, rawPath)?;
+                if relPath.is_empty() {
+                    return Err(ScienceError::bad(
+                        "relPath 指向工作区根目录；请给出文件路径，或用 list 浏览目录",
+                    ));
+                }
                 let startLine = args.get("startLine").and_then(Value::as_u64).map(|v| v as u32);
                 let endLine = args.get("endLine").and_then(Value::as_u64).map(|v| v as u32);
                 let text =
-                    readWorkspaceMarkdownFile(&workspace, relPath, startLine, endLine, maxChars)?;
+                    readWorkspaceMarkdownFile(&workspace, &relPath, startLine, endLine, maxChars)?;
                 Ok(json!({
                     "relPath": relPath,
                     "startLine": startLine,
@@ -938,6 +952,13 @@ async fn execScienceKnowledge(
             } else {
                 Err(ScienceError::bad("read 操作必须提供 paperSlug 或 relPath"))
             }
+        }
+        "list" => {
+            let dir = match args.get("relPath").and_then(Value::as_str) {
+                Some(raw) => workspaceRelativePath(&workspace, raw)?,
+                None => String::new(),
+            };
+            Ok(serde_json::to_value(listWorkspaceDir(&workspace, &dir)?)?)
         }
         "saveCard" => {
             let title = args
@@ -1361,6 +1382,18 @@ async fn execScienceOcrWorkflow(
     }
 }
 
+/// scienceManuscript 的 path：先化成工作区相对路径，不在 manuscript/、knowledge/ 下时指明该用哪个工具。
+fn manuscriptToolPath(workspace: &Path, raw: &str) -> ScienceResult<String> {
+    let rel = workspaceRelativePath(workspace, raw)?;
+    if !matches!(rel.split('/').next(), Some("manuscript" | "knowledge")) {
+        return Err(ScienceError::bad(format!(
+            "scienceManuscript 只处理 manuscript/ 与 knowledge/ 下的文稿（收到 {}）；读取工作区里的其他文本文件请用 scienceKnowledge 的 read（relPath），浏览目录用 list",
+            raw.trim()
+        )));
+    }
+    Ok(rel)
+}
+
 fn execScienceManuscript(
     ctx: &ScienceToolContext,
     mode: ToolCatalogMode,
@@ -1380,10 +1413,11 @@ fn execScienceManuscript(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ScienceError::bad("read 操作缺少 path 参数"))?;
+            let path = manuscriptToolPath(&workspace, path)?;
             let startLine = args.get("startLine").and_then(Value::as_u64).map(|n| n as usize);
             let endLine = args.get("endLine").and_then(Value::as_u64).map(|n| n as usize);
             let heading = args.get("heading").and_then(Value::as_str);
-            let res = readManuscriptDoc(&workspace, path, startLine, endLine, heading)?;
+            let res = readManuscriptDoc(&workspace, &path, startLine, endLine, heading)?;
             Ok(serde_json::to_value(res)?)
         }
         "listSuggestions" => {
@@ -1393,11 +1427,12 @@ fn execScienceManuscript(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ScienceError::bad("listSuggestions 操作缺少 path 参数"))?;
+            let path = manuscriptToolPath(&workspace, path)?;
             let includeResolved = args
                 .get("includeResolved")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let res = listManuscriptSuggestions(&workspace, path, includeResolved)?;
+            let res = listManuscriptSuggestions(&workspace, &path, includeResolved)?;
             Ok(serde_json::to_value(res)?)
         }
         "proposeEdit" => {
@@ -1407,6 +1442,7 @@ fn execScienceManuscript(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ScienceError::bad("proposeEdit 操作缺少 path 参数"))?;
+            let path = manuscriptToolPath(&workspace, path)?;
             let editsVal = args
                 .get("edits")
                 .cloned()
@@ -1425,7 +1461,7 @@ fn execScienceManuscript(
             let res = proposeManuscriptEdit(
                 &workspace,
                 ctx.clientId.as_deref(),
-                path,
+                &path,
                 edits,
                 source,
                 sessionId,

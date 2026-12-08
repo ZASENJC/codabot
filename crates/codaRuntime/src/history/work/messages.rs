@@ -50,6 +50,7 @@ struct Relations<'a> {
     relays: HashMap<&'a str, &'a Value>,
     directs: HashMap<&'a str, &'a Value>,
     links: HashMap<&'a str, &'a Value>,
+    goalRounds: HashMap<String, Value>,
     extracted: HashSet<&'a str>,
 }
 impl<'a> Relations<'a> {
@@ -101,6 +102,18 @@ impl<'a> Relations<'a> {
                     if strings(d, &["messageId", "content", "source", "kind"], &["hostId", "bindingId", "linkMessageId"]) =>
                 {
                     links.links.insert(text(d, "messageId"), d);
+                }
+                crate::goal::goalRoundCustomType => {
+                    if let Some(data) = crate::goal::decodeGoalRoundRow(row) {
+                        links.goalRounds.insert(
+                            data.messageId,
+                            json!({
+                                "goalId": data.goalId,
+                                "roundIndex": data.roundIndex,
+                                "maxGoalRounds": data.maxGoalRounds,
+                            }),
+                        );
+                    }
                 }
                 "codaStatusReplySource" | "codaStatusReply"
                     if (row["customType"] == "codaStatusReplySource" || validStatus(d))
@@ -182,6 +195,9 @@ impl<'a> Relations<'a> {
             let mut info = json!({"kind":v["kind"],"source":v["source"]});
             copyField(&mut info, "hostId", v, "hostId");
             item["link"] = info;
+        }
+        if let Some(meta) = self.goalRounds.get(id) {
+            item["goalRound"] = meta.clone();
         }
         Some(item)
     }

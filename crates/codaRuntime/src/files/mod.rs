@@ -18,19 +18,6 @@ use unicode_normalization::UnicodeNormalization;
 
 pub type FileResult<T> = Result<T, String>;
 
-pub(crate) fn readImageSnapshot(bytes: &[u8], options: ImageOptions) -> FileResult<Option<Value>> {
-    image::read(bytes, &options)
-}
-
-pub(crate) fn pageTextSnapshot(
-    bytes: &[u8],
-    path: &str,
-    offset: usize,
-    limit: usize,
-) -> FileResult<Value> {
-    output::page(bytes, path, offset, limit)
-}
-
 /// 未安装、未启用、加载失败或已交给 v2 的实例均传 Unavailable。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceMode {

@@ -213,13 +213,13 @@ onBeforeUnmount(() => { generation++; window.removeEventListener("coda:account-a
   }
   .settingsSubPage {
     z-index: 1;
-    box-shadow: var(--uiShadowModal);
 
     // 「关于」自己铺满背景字符画，不要外层留白。
     &.isFlush { padding: 0; }
 
     &.mobilePageSlide-enter-active,
     &.mobilePageSlide-leave-active {
+      box-shadow: var(--uiShadowModal);
       transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
     }
 
