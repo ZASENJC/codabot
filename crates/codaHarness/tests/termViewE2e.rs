@@ -151,9 +151,12 @@ async fn ccConversationEndToEnd() {
     waitState(&hub, &terminalId, "idle", Duration::from_secs(20)).await;
     step("compose");
 
-    // 中栏发送：空闲时直接发，会话记录核对到用户消息
+    // 中栏发送：空闲时直接发，会话记录核对到用户消息；Harness 接管中则先收回（TV3）
+    hub.takeover(&terminalId, "e2eRun", "端到端测试接管").await.unwrap();
     let outcome = hub.compose(&terminalId, compose(json!({"message": "hello e2e"}))).await.unwrap();
-    assert!(!outcome.queued && !outcome.tookControl);
+    assert!(!outcome.queued && outcome.tookControl, "接管中发送应先收回控制权");
+    let control = hub.listTerminals().await.terminals.iter().find(|t| t.terminalId == terminalId).map(|t| serde_json::to_value(&t.control).unwrap());
+    assert_eq!(control.as_ref().map(|c| c["kind"].clone()), Some(json!("human")), "收回后应由真人控制：{control:?}");
     waitEvent(&events, Duration::from_secs(15), "用户消息与回复推送", |_| hasEntry(&events, &terminalId, "text", "Echo: hello e2e")).await;
     // 新会话的记录文件在首条消息后才出现：跟读从开头读起，首条用户消息也在推送里
     assert!(hasEntry(&events, &terminalId, "user", "hello e2e"));
