@@ -31,6 +31,33 @@
           </label>
           <p v-if="draftHint" class="ccPlaceHint">{{ draftHint }}</p>
         </div>
+
+        <!-- 接入已有终端与续接远端历史（TV5） -->
+        <div v-if="hostConnected(draftHostId)" class="ccResume">
+          <section v-if="attachable.length" class="ccResumeGroup" aria-label="可接入的终端">
+            <div class="ccResumeHead">这台主机上开着的 Claude Code 终端</div>
+            <button v-for="item in attachable" :key="item.terminalId" type="button" class="ccResumeItem" :disabled="busyResume" @click="attachExisting(item.terminalId)">
+              <img :src="claudeCodeLogo" class="ccResumeLogo" alt="" aria-hidden="true" />
+              <span class="ccResumeName">{{ item.title }}</span>
+              <span class="ccResumeMeta">{{ item.workDir || item.cwd || "" }}</span>
+              <span class="ccResumeAction">接入</span>
+            </button>
+          </section>
+          <section v-if="draftCwd.startsWith('/')" class="ccResumeGroup" aria-label="此目录的历史会话">
+            <div class="ccResumeHead">
+              <span>此目录的历史会话</span>
+              <button type="button" class="ccLinkBtn" :disabled="historyState.loading" @click="loadHistory()">刷新</button>
+            </div>
+            <p v-if="historyState.loading && !historyState.items.length" class="ccResumeNote">正在读取…</p>
+            <p v-else-if="historyState.error" class="ccResumeNote error">{{ historyState.error }}</p>
+            <p v-else-if="!historyState.items.length" class="ccResumeNote">这个目录下还没有 Claude Code 会话记录。</p>
+            <button v-for="item in historyState.items.slice(0, historyShown)" :key="item.sessionId" type="button" class="ccResumeItem" :disabled="busyResume" @click="resumeHistory(item.sessionId)">
+              <span class="ccResumeName">{{ item.title || `会话 ${item.sessionId.slice(0, 8)}` }}</span>
+              <span class="ccResumeMeta">{{ formatTime(item.modifiedAt) }}</span>
+              <span class="ccResumeAction">{{ openSessionIds.has(item.sessionId) ? "打开" : "续接" }}</span>
+            </button>
+          </section>
+        </div>
         <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
       </div>
 
@@ -67,8 +94,37 @@
           <span class="ccSpinnerText">{{ spinnerText }}</span>
         </div>
 
-        <!-- 等待主人：去终端作答（§6.5） -->
-        <div v-if="awaiting" class="ccAwait" role="alert">
+        <!-- 等待主人：编号菜单在中栏作答（权限菜单、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
+        <div v-if="dialogCard" class="ccDialog" role="group" :aria-label="dialogCardLabel">
+          <div class="ccDialogHead">
+            <component :is="dialogCardIcon" :size="15" aria-hidden="true" />
+            <span class="ccDialogKind">{{ dialogCardLabel }}</span>
+            <span class="ccSpacer" />
+            <button type="button" class="ccLinkBtn muted" @click="openTerminal">去终端</button>
+          </div>
+          <pre v-if="dialogCard.title" class="ccDialogTitle">{{ dialogCard.title }}</pre>
+          <div class="ccDialogOptions" role="list">
+            <button
+              v-for="(option, index) in dialogCard.options"
+              :key="index"
+              type="button"
+              role="listitem"
+              class="ccOption"
+              :class="{ current: dialogCard.picker === 'model' && optionParts(option).current }"
+              :disabled="answering"
+              @click="chooseOption(index)">
+              <span class="ccOptionNum">{{ index + 1 }}</span>
+              <span class="ccOptionText">{{ optionParts(option).label }}</span>
+              <span v-if="optionParts(option).desc" class="ccOptionDesc">{{ optionParts(option).desc }}</span>
+            </button>
+          </div>
+          <div class="ccDialogFoot">
+            <span>{{ dialogCard.picker === "model" ? "只改本会话，不改新会话的默认模型" : "与在终端里按对应数字等效；画面变了会提示重选" }}</span>
+            <span class="ccSpacer" />
+            <button type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
+          </div>
+        </div>
+        <div v-else-if="awaiting" class="ccAwait" role="alert">
           <icon-alert-triangle :size="15" aria-hidden="true" />
           <span>需要在终端作答：{{ dialogLabel }}</span>
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
@@ -120,16 +176,28 @@
             <icon-photo :size="16" aria-hidden="true" />
           </button>
           <input ref="imageInputRef" type="file" accept="image/*" multiple hidden @change="onPickImages" />
-          <!-- 状态条：模型、思考强度、权限模式与上下文用量（取自会话记录，§6.6；点一下去终端） -->
+          <!-- 状态条：模型、思考强度、权限模式与上下文用量（§6.6）；模型点开选择器（只改本会话），权限模式按页脚切换（TV5） -->
           <div v-if="session" class="ccMeta">
-            <button v-if="meta.model" type="button" class="ccMetaChip" :title="`模型 ${meta.model}（在终端里用 /model 切换）`" @click="openTerminal">
+            <button
+              type="button"
+              class="ccMetaChip"
+              :disabled="!idle || switching"
+              :title="meta.model ? `模型 ${meta.model}，点击切换（只改本会话）` : '切换模型（只改本会话）'"
+              @click="onOpenModelPicker">
               <img :src="claudeCodeLogo" class="ccMetaLogo" alt="" aria-hidden="true" />
-              <span>{{ shortModel(meta.model) }}</span>
+              <span>{{ meta.model ? shortModel(meta.model) : "模型" }}</span>
             </button>
             <span v-if="meta.effort" class="ccMetaChip plain" :title="`思考强度 ${meta.effort}`">{{ meta.effort }}</span>
-            <button v-if="meta.permissionMode" type="button" class="ccMetaChip" :title="`权限模式 ${meta.permissionMode}（在终端里按 Shift+Tab 切换）`" @click="openTerminal">
-              {{ modeLabel(meta.permissionMode) }}
-            </button>
+            <component :is="dropdownMenu" v-if="currentMode" trigger="click" placement="top-start" :offset="6" menuLabel="切换权限模式" @command="onModeCommand">
+              <button type="button" class="ccMetaChip" :disabled="ended || awaiting || switching" :title="`权限模式：${modeLabel(currentMode)}（与终端里按 Shift+Tab 等效）`">
+                {{ modeLabel(currentMode) }}
+              </button>
+              <template #dropdown>
+                <component :is="dropdownItem" v-for="mode in modeChoices" :key="mode" :command="mode" :selected="mode === currentMode">
+                  {{ modeLabel(mode) }}
+                </component>
+              </template>
+            </component>
             <span v-if="meta.contextTokens" class="ccMetaChip plain" title="最近一次请求的上下文用量">{{ formatTokens(meta.contextTokens) }}</span>
           </div>
           <span class="ccSpacer" />
@@ -178,8 +246,9 @@
 <script setup lang="ts">
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
-import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { IconAlertTriangle, IconArrowUp, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-vue";
+import { computed, defineComponent, h, nextTick, onMounted, provide, reactive, ref, watch } from "vue";
+import { IconAlertTriangle, IconArrowUp, IconCpu, IconMessageQuestion, IconPhoto, IconPlayerStopFilled, IconShieldCheck } from "@tabler/icons-vue";
+import type { HarnessCcHistory } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
@@ -190,6 +259,8 @@ import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import messageRows from "../rows/messageRows.vue";
+import { subagentSlotKey } from "../rows/subagentSlot";
+import ccSubagent from "./ccSubagent.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
 import { buildCcMessages, normalizeText } from "./ccMessages";
@@ -210,7 +281,7 @@ const emit = defineEmits<{
   sessionCreated: [sessionId: string];
 }>();
 
-const { toast, components: { spinnerIcon, glowField } } = useHost();
+const { toast, components: { spinnerIcon, glowField, dropdownMenu, dropdownItem } } = useHost();
 const remote = useRemoteSession();
 const syncStore = useSyncStore();
 const connector = useConnectFlow(remote);
@@ -234,6 +305,7 @@ const view = computed(() => buildCcMessages(conv.value?.entries ?? []));
 const meta = computed(() => conv.value?.meta ?? {});
 const working = computed(() => terminal.value?.agent.state === "working");
 const awaiting = computed(() => terminal.value?.agent.state === "awaitingHuman" && props.store.startPhase.value !== "blocked");
+const idle = computed(() => terminal.value?.agent.state === "idle" && !ended.value);
 const ended = computed(() => Boolean(session.value) && (!terminal.value || terminal.value.status === "ended"));
 
 // —— 实时层（§5.3）：屏幕上会话记录里还没有的进行中内容，合进消息列表末尾；会话记录到达后按规范化文本去掉 ——
@@ -301,6 +373,121 @@ const dialogLabels: Record<string, string> = {
   unknownDialog: "终端里的对话框",
 };
 const dialogLabel = computed(() => dialogLabels[terminal.value?.agent.dialog ?? "unknownDialog"] ?? "终端里的对话框");
+
+// —— 对话框卡片（TV5）：选项与指纹来自实时层；信任目录、登录、引导类只在终端作答 ——
+
+const terminalOnlyDialogs = new Set(["trust", "signIn", "onboarding"]);
+const answering = ref(false);
+
+const dialogCard = computed(() => {
+  if (!awaiting.value) return null;
+  const dialog = conv.value?.live?.dialog;
+  return dialog && !terminalOnlyDialogs.has(dialog.kind) && dialog.options.length ? dialog : null;
+});
+
+const dialogCardLabel = computed(() => {
+  const dialog = dialogCard.value;
+  if (!dialog) return "";
+  if (dialog.picker === "model") return "切换模型";
+  if (dialog.kind === "permission") return "权限确认";
+  if (/^Ask\b/.test(dialog.title)) return "Claude Code 的提问";
+  return dialogLabels[dialog.kind] ?? "需要你选择";
+});
+
+const dialogCardIcon = computed(() => {
+  const dialog = dialogCard.value;
+  if (dialog?.picker === "model") return IconCpu;
+  return dialog?.kind === "permission" ? IconShieldCheck : IconMessageQuestion;
+});
+
+/** 选项文字：模型选择器一行是「名称  说明」（两个以上空格分隔，当前模型带 ✔），其余整行就是选项。 */
+function optionParts(option: string): { label: string; desc: string; current: boolean } {
+  const [label = option, ...rest] = option.split(/\s{2,}/);
+  const current = /\s*✔$/.test(label);
+  return { label: label.replace(/\s*✔$/, ""), desc: rest.join("  "), current };
+}
+
+async function chooseOption(index: number) {
+  const dialog = dialogCard.value;
+  if (!dialog || answering.value) return;
+  const label = optionParts(dialog.options[index] ?? "").label;
+  // 需要打字的选项（「Type something else」等）与第 10 项之后没有数字键：去终端作答
+  if (dialog.picker !== "model" && (/^(type something|chat about this)/i.test(label) || index >= 9)) {
+    toast.info("这一项需要在终端里输入");
+    openTerminal();
+    return;
+  }
+  answering.value = true;
+  try {
+    const result = dialog.picker === "model" ? await props.store.pickModel(index, dialog.fingerprint) : await props.store.answer(String(index + 1), dialog.fingerprint);
+    if (!result.ok) dialogFailed(result);
+  } finally {
+    answering.value = false;
+  }
+}
+
+async function cancelDialog() {
+  const dialog = dialogCard.value;
+  if (!dialog || answering.value) return;
+  answering.value = true;
+  try {
+    const result = await props.store.answer("Escape", dialog.fingerprint);
+    if (!result.ok) dialogFailed(result);
+  } finally {
+    answering.value = false;
+  }
+}
+
+function dialogFailed(result: Extract<CcSendResult, { ok: false }>) {
+  if (result.code === "DIALOG_CHANGED") toast.warning("终端里的对话框已经变了，请按最新的选项再选一次");
+  else toast.error(result.message);
+}
+
+// —— 状态条切换（TV5） ——
+
+const switching = ref(false);
+const currentMode = computed(() => conv.value?.live?.mode ?? meta.value.permissionMode ?? "");
+const modeChoices = computed(() => {
+  const base = ["default", "acceptEdits", "plan", "auto"];
+  return currentMode.value && !base.includes(currentMode.value) ? [...base, currentMode.value] : base;
+});
+
+async function onModeCommand(mode: string) {
+  if (mode === currentMode.value || switching.value) return;
+  switching.value = true;
+  try {
+    const result = await props.store.setMode(mode);
+    if (!result.ok) toast.error(result.code === "MODE_UNAVAILABLE" ? `终端里没有「${modeLabel(mode)}」这个模式（可能未启用）` : result.message);
+  } finally {
+    switching.value = false;
+  }
+}
+
+async function onOpenModelPicker() {
+  if (switching.value) return;
+  switching.value = true;
+  try {
+    stickToBottom.value = true;
+    const result = await props.store.openModelPicker();
+    if (!result.ok) handleResult(result, { text: "", files: [] });
+  } finally {
+    switching.value = false;
+  }
+}
+
+// —— 子代理（TV5）：工具行展开时显示子代理自己的会话记录 ——
+
+const subagentView = defineComponent({
+  props: { agentId: { type: String, required: true } },
+  setup(slotProps) {
+    return () => h(ccSubagent, { agentId: slotProps.agentId, store: props.store, directory: session.value?.cwd });
+  },
+});
+
+provide(subagentSlotKey, {
+  agentOf: toolCallId => props.store.agentIds.value.get(toolCallId),
+  view: subagentView,
+});
 
 const startPhaseText = computed(() => {
   switch (props.store.startPhase.value) {
@@ -373,6 +560,77 @@ const draftHint = computed(() => {
   return "";
 });
 
+// —— 接入已有终端与续接远端历史（TV5） ——
+
+const busyResume = ref(false);
+const historyShown = 8;
+const historyState = reactive<{ key: string; loading: boolean; error: string; items: HarnessCcHistory["items"] }>({ key: "", loading: false, error: "", items: [] });
+const attachable = computed(() => (draftHostId.value ? props.store.attachableTerminals(draftHostId.value) : []));
+const openSessionIds = computed(() => new Set(props.store.sessions.value.filter(item => props.store.isOpen(item)).map(item => item.sessionId)));
+
+async function loadHistory() {
+  const hostId = draftHostId.value;
+  const cwd = draftCwd.value;
+  if (!hostConnected(hostId) || !cwd.startsWith("/")) return;
+  const key = `${hostId}:${cwd}`;
+  if (historyState.key !== key) historyState.items = [];
+  Object.assign(historyState, { key, loading: true, error: "" });
+  try {
+    const result = await props.store.history(hostId, cwd);
+    if (historyState.key === key) historyState.items = result.items;
+  } catch (error) {
+    if (historyState.key === key) historyState.error = error instanceof Error ? error.message : "读取历史会话失败";
+  } finally {
+    if (historyState.key === key) historyState.loading = false;
+  }
+}
+
+let historyTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => [session.value ? "" : draftHostId.value, draftCwd.value, hostConnected(draftHostId.value)] as const,
+  ([hostId, cwd, connected]) => {
+    if (historyTimer) clearTimeout(historyTimer);
+    if (!hostId || !connected || !cwd.startsWith("/")) return;
+    historyTimer = setTimeout(() => void loadHistory(), 400);
+  },
+  { immediate: true },
+);
+
+function rememberLocation() {
+  localStorage.setItem(locationKey(props.directory), JSON.stringify({ hostId: draftHostId.value, cwd: draftCwd.value }));
+}
+
+async function attachExisting(terminalId: string) {
+  busyResume.value = true;
+  try {
+    const sessionId = await props.store.attachTerminal(terminalId, props.directory);
+    if (sessionId) emit("sessionCreated", sessionId);
+  } finally {
+    busyResume.value = false;
+  }
+}
+
+async function resumeHistory(sessionId: string) {
+  if (openSessionIds.value.has(sessionId)) {
+    props.store.select(sessionId);
+    emit("sessionCreated", sessionId);
+    return;
+  }
+  busyResume.value = true;
+  try {
+    rememberLocation();
+    stickToBottom.value = true;
+    const created = await props.store.create({ hostId: draftHostId.value, cwd: draftCwd.value, project: props.directory, text: "", resume: sessionId });
+    if (created) emit("sessionCreated", created);
+  } finally {
+    busyResume.value = false;
+  }
+}
+
+function formatTime(ms: number) {
+  return new Date(ms).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 // —— 发送 ——
 
 async function uploadAll(terminalId: string, files: File[]): Promise<string[]> {
@@ -426,7 +684,7 @@ async function submit(clearPrompt = false, pending?: { text: string; files: File
 
 async function createAndSend(message: string, files: File[]) {
   if (!draftReady.value) return;
-  localStorage.setItem(locationKey(props.directory), JSON.stringify({ hostId: draftHostId.value, cwd: draftCwd.value }));
+  rememberLocation();
   text.value = "";
   attachments.value = [];
   stickToBottom.value = true;
@@ -554,7 +812,7 @@ function onScroll() {
 }
 
 watch(
-  () => [conv.value?.entries.length, pendingQueue.value.length, working.value, awaiting.value, props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
+  () => [conv.value?.entries.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
   () => {
     if (!stickToBottom.value) return;
     void nextTick(() => {
@@ -806,6 +1064,173 @@ defineExpose({ focusInput });
   margin: 0 auto var(--uiSpace8);
 }
 
+.ccDialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace10) var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+}
+
+.ccDialogHead {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  color: var(--uiTextSecondary);
+}
+
+.ccDialogKind {
+  color: var(--uiTextPrimary);
+  font-weight: 600;
+}
+
+.ccDialogTitle {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption, 12px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ccDialogOptions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.ccOption {
+  display: flex;
+  align-items: baseline;
+  gap: var(--uiSpace8);
+  width: 100%;
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border: none;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextPrimary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover:not(:disabled) { background: var(--uiFillDefault, var(--uiFillSubtle)); }
+  &:focus-visible { outline: 2px solid var(--uiFocusRing, var(--uiBrand)); outline-offset: -2px; }
+  &:disabled { color: var(--uiTextTertiary); cursor: default; }
+  &.current .ccOptionText { color: var(--uiBrandText, var(--uiBrand)); }
+}
+
+.ccOptionNum {
+  flex-shrink: 0;
+  width: 14px;
+  color: var(--uiTextTertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ccOptionText { overflow-wrap: anywhere; }
+
+.ccOptionDesc {
+  margin-left: auto;
+  padding-left: var(--uiSpace8);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+  white-space: nowrap;
+}
+
+.ccDialogFoot {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+}
+
+.ccResume {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  width: 100%;
+  margin-top: var(--uiSpace8);
+  text-align: left;
+}
+
+.ccResumeGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.ccResumeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--uiSpace8) var(--uiSpace4);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+}
+
+.ccResumeItem {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-width: 0;
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border: none;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  text-align: left;
+  cursor: pointer;
+
+  &:hover:not(:disabled) { background: var(--uiFillSubtle); }
+  &:hover:not(:disabled) .ccResumeAction { opacity: 1; }
+  &:disabled { color: var(--uiTextTertiary); cursor: default; }
+}
+
+.ccResumeLogo {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.ccResumeName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ccResumeMeta {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+  font-variant-numeric: tabular-nums;
+}
+
+.ccResumeAction {
+  flex-shrink: 0;
+  color: var(--uiBrandText, var(--uiBrand));
+  font-size: var(--uiFontLabel);
+  opacity: 0.7;
+}
+
+.ccResumeNote {
+  margin: 0;
+  padding: 0 var(--uiSpace8);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+
+  &.error { color: var(--uiDangerText); }
+}
+
 .ccError {
   margin: 0;
   color: var(--uiDangerText);
@@ -922,6 +1347,7 @@ defineExpose({ focusInput });
 
   &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
   &.plain { cursor: default; &:hover { background: transparent; color: var(--uiTextSecondary); } }
+  &:disabled { opacity: 0.55; cursor: default; &:hover { background: transparent; color: var(--uiTextSecondary); } }
 }
 
 .ccMetaLogo {

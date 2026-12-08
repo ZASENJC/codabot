@@ -8,6 +8,7 @@ import type {
   HarnessConvComposeOutcome,
   HarnessConvEntry,
   HarnessConvPage,
+  HarnessConvSubagent,
   HarnessRemoteConnectRequest,
   HarnessRemoteConnectResult,
   HarnessRemoteCloseMode,
@@ -78,6 +79,9 @@ export const conversationPage = (terminalId: string, before?: number, limit?: nu
 export const conversationItem = (terminalId: string, offset: number, index: number) =>
   bridge().request<HarnessConvEntry>("GET", `/terminals/${terminalId}/conversation/item?offset=${offset}&index=${index}`);
 /** 中栏输入：按真人输入写入终端（收回 Harness 控制权、工作中原生排队、清空半句、回答编号菜单）。 */
+export const conversationSubagent = (terminalId: string, agentId: string) =>
+  bridge().request<HarnessConvSubagent>("GET", `/terminals/${terminalId}/conversation/subagent?agentId=${encodeURIComponent(agentId)}`);
+
 export const composeInput = (terminalId: string, body: HarnessConvCompose) => bridge().request<HarnessConvComposeOutcome>("POST", `/terminals/${terminalId}/compose`, body);
 // 中栏 CC 会话索引（§6.2）：本机只存元数据。
 export const listCcSessions = () => bridge().request<HarnessCcSessionList>("GET", "/cc/sessions");

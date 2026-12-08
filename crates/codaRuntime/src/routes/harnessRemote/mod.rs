@@ -80,6 +80,7 @@ pub(super) enum Op {
     TerminalReclaim,
     Conversation,
     ConversationItem,
+    ConversationSubagent,
     Compose,
     CcSessions,
     CcCreate,
@@ -182,6 +183,7 @@ impl Op {
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
             ("GET", ["terminals", id, "conversation"]) if validId(id) => Self::Conversation,
             ("GET", ["terminals", id, "conversation", "item"]) if validId(id) => Self::ConversationItem,
+            ("GET", ["terminals", id, "conversation", "subagent"]) if validId(id) => Self::ConversationSubagent,
             ("POST", ["terminals", id, "compose"]) if validId(id) => Self::Compose,
             ("GET", ["cc", "sessions"]) => Self::CcSessions,
             ("POST", ["cc", "sessions"]) => Self::CcCreate,
@@ -536,6 +538,10 @@ pub(super) async fn handle(
             let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;
             let index = numParam(parts, "index")?.unwrap_or(0).min(1024) as usize;
             data(&hub.conversationItem(&idAt(parts, 1)?, offset, index).await.map_err(remoteFail)?)
+        }
+        Op::ConversationSubagent => {
+            let agentId = queryParam(parts, "agentId").unwrap_or_default();
+            data(&hub.conversationSubagent(&idAt(parts, 1)?, agentId).await.map_err(remoteFail)?)
         }
         Op::TerminalFiles => {
             let request: UploadRequest = required(op, parts, body).await?;

@@ -1,7 +1,9 @@
 // 中栏 Claude Code 内核的前端状态（设计 harnessTermViewDesign §4、§6）：CC 会话索引、当前会话的会话记录（分页 + `term.transcript`
-// 增量推送 + `term.live` 实时层）、中栏发送与新建。会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p`。
+// 增量推送 + `term.live` 实时层）、中栏发送与新建；TV5 的对话框作答、权限模式与模型切换、子代理记录、接入已有终端与续接。
+// 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p`。
 import { computed, reactive, ref, watch } from "vue";
 import type {
+  HarnessCcHistory,
   HarnessCcSession,
   HarnessConvCompose,
   HarnessConvComposeOutcome,
@@ -44,6 +46,14 @@ export interface CcConversation {
   /** 还没有会话记录（新会话首条消息之前 CC 不建文件）或读取失败的说明。 */
   error: string;
   generation: number;
+}
+
+/** 一个子代理的会话记录（TV5）。 */
+export interface CcSubagentView {
+  loading: boolean;
+  error: string;
+  entries: HarnessConvEntry[];
+  truncated: boolean;
 }
 
 export type CcSendResult =
@@ -341,11 +351,100 @@ export function createCcStore(remote: RemoteSession) {
     return compose(terminal.terminalId, { key: "Escape" });
   }
 
-  /** 回答编号菜单（权限卡、提问卡，TV5）：带对话框指纹，画面变了后端返回 `DIALOG_CHANGED`。 */
-  function answer(key: string, dialogFingerprint?: string): Promise<CcSendResult> {
+  function composeActive(body: HarnessConvCompose): Promise<CcSendResult> {
     const terminal = activeTerminal.value;
     if (!terminal) return Promise.resolve({ ok: false, code: "TERMINAL_NOT_FOUND", message: "这个会话的终端已经关闭" });
-    return compose(terminal.terminalId, { key, dialogFingerprint });
+    return compose(terminal.terminalId, body);
+  }
+
+  /** 回答编号菜单（权限卡、提问卡，TV5）：带对话框指纹，画面变了后端返回 `DIALOG_CHANGED`。 */
+  function answer(key: string, dialogFingerprint?: string): Promise<CcSendResult> {
+    return composeActive({ key, dialogFingerprint });
+  }
+
+  /** 切权限模式（§6.6）：后端按 `Shift+Tab` 循环并核对终端页脚。 */
+  function setMode(mode: string): Promise<CcSendResult> {
+    return composeActive({ mode });
+  }
+
+  /** 打开模型选择器：发 `/model`，选择器出现后由实时层带成卡片（`picker: "model"`）。 */
+  function openModelPicker(): Promise<CcSendResult> {
+    return composeActive({ command: "/model" });
+  }
+
+  /** 在模型选择器里选第 `index` 项：后端用方向键移过去再按 `s`，只改本会话，绝不回车（回车会改新会话的默认模型）。 */
+  function pickModel(index: number, dialogFingerprint: string): Promise<CcSendResult> {
+    return composeActive({ modelPick: index, dialogFingerprint });
+  }
+
+  // —— 子代理（TV5）：工具结果带 `agentId`，按它读主会话记录旁边子代理自己的记录 ——
+
+  /** 当前会话里工具调用 → 子代理 id。 */
+  const agentIds = computed(() => {
+    const map = new Map<string, string>();
+    for (const entry of activeConversation.value?.entries ?? []) {
+      if (entry.kind !== "toolResult") continue;
+      const agentId = entry.extra?.agentId;
+      if (typeof agentId === "string" && agentId) map.set(entry.toolUseId, agentId);
+    }
+    return map;
+  });
+
+  const subagents = reactive<Record<string, CcSubagentView>>({});
+
+  function subagentKey(agentId: string) {
+    return `${activeTerminal.value?.terminalId ?? ""}/${agentId}`;
+  }
+
+  function subagentOf(agentId: string): CcSubagentView | undefined {
+    return subagents[subagentKey(agentId)];
+  }
+
+  async function loadSubagent(agentId: string, force = false) {
+    const terminal = activeTerminal.value;
+    if (!terminal) return;
+    const key = subagentKey(agentId);
+    const existing = subagents[key];
+    if (existing && (existing.loading || (!force && !existing.error && existing.entries.length))) return;
+    const state = existing ?? (subagents[key] = { loading: false, error: "", entries: [], truncated: false });
+    state.loading = true;
+    state.error = "";
+    try {
+      const result = await api.conversationSubagent(terminal.terminalId, agentId);
+      state.entries = result.entries;
+      state.truncated = result.truncated;
+    } catch (error) {
+      state.error = api.errorMessage(error, "读取子代理记录失败");
+    } finally {
+      state.loading = false;
+    }
+  }
+
+  // —— 接入已有终端与远端历史（TV5） ——
+
+  /** 主机上开着、里面在运行 Claude Code、还没被中栏认领的终端（右栏手动开的或手动启动的 CC）。 */
+  function attachableTerminals(hostId: string): HarnessRemoteTerminal[] {
+    const claimed = new Set(sessions.value.map(item => item.terminalId).filter(Boolean));
+    return remote.terminals.value.filter(item => item.hostId === hostId && item.status === "running" && item.agent.adapter === "claudeCode" && !claimed.has(item.terminalId));
+  }
+
+  /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
+  async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
+    startError.value = "";
+    try {
+      const session = await api.attachCcSession({ terminalId, project });
+      sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
+      activeSessionId.value = session.sessionId;
+      return session.sessionId;
+    } catch (error) {
+      startError.value = api.errorMessage(error, "接入这个终端失败");
+      return undefined;
+    }
+  }
+
+  /** 远端某目录下最近的 CC 会话（续接用）。 */
+  function history(hostId: string, cwd: string): Promise<HarnessCcHistory> {
+    return api.ccHistory(hostId, cwd);
   }
 
   // —— 新建 ——
@@ -451,7 +550,8 @@ export function createCcStore(remote: RemoteSession) {
   return {
     sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, startError, pendingFirst,
-    load, select, clearActive, remove, create, send, stop, answer, loadOlder,
+    load, select, clearActive, remove, create, send, stop, answer, setMode, openModelPicker, pickModel, loadOlder,
+    agentIds, subagentOf, loadSubagent, attachableTerminals, attachTerminal, history,
     terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,
   };
 }

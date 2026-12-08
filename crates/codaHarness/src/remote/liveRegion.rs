@@ -2,9 +2,9 @@
 //! 转圈行（动词、耗时、token 数）、正在生成的正文（TV0 实测 CC 会逐行画出，比会话记录早数秒）、运行中工具的输出尾部、
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
-use super::adapter::promptBoxTop;
+use super::adapter::{observe, promptBoxTop};
 use super::api::{Adapter, AgentState, Event};
-use super::convApi::{LiveSpinner, LiveTool, LiveView};
+use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
 use super::RemoteHub;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -244,8 +244,47 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
         None => {}
     }
 
-    let view = LiveView { spinner, text, tool, queued: queued.into_iter().map(|(_, _, text)| text).collect() };
+    let view = LiveView { spinner, text, tool, queued: queued.into_iter().map(|(_, _, text)| text).collect(), ..LiveView::default() };
     (view != LiveView::default()).then_some(view)
+}
+
+fn isRule(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty() && t.chars().all(|c| matches!(c, '─' | '━' | '╌' | '┄' | '-' | '═'))
+}
+
+fn isOptionLine(line: &str) -> bool {
+    let t = line.trim_start().trim_start_matches(['❯', '›', '>']).trim_start();
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && digits <= 2 && t[digits..].starts_with(['.', ')'])
+}
+
+/// 终端页脚上的权限模式（输入框之下几行；CC 2.1 实测：`⏵⏵ auto mode on`、`⏸ manual mode on`、`⏵⏵ accept edits on`、
+/// `⏸ plan mode on`，旧版默认模式只显示 `? for shortcuts`）。认不出返回 `None`。
+pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static str> {
+    if adapter != Adapter::ClaudeCode {
+        return None;
+    }
+    let rows: Vec<&str> = contents.split('\n').collect();
+    let start = match promptBoxTop(adapter, &rows) {
+        // 输入框（上分隔线、输入行、下分隔线）之下才是页脚
+        Some(top) => rows.iter().enumerate().skip(top + 1).find(|(_, row)| isRule(row)).map_or(rows.len(), |(i, _)| i + 1),
+        None => rows.len().saturating_sub(3),
+    };
+    let footer = rows[start..].iter().take(3).map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
+    let marks = [("accept edits on", "acceptEdits"), ("plan mode on", "plan"), ("auto mode on", "auto"), ("manual mode on", "default"), ("bypass permissions on", "bypassPermissions")];
+    marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
+}
+
+/// 等待主人时屏幕上的编号菜单（TV5）：选项与指纹来自适配器的对话框识别，说明取选项之上的文字（去掉框线）。
+pub(crate) fn dialogView(adapter: Adapter, contents: &str) -> Option<LiveDialog> {
+    let info = observe(adapter, contents).dialog?;
+    if info.options.len() < 2 {
+        return None;
+    }
+    let title: Vec<&str> = info.text.lines().take_while(|line| !isOptionLine(line)).filter(|line| !isRule(line)).map(str::trim).filter(|line| !line.is_empty()).collect();
+    let picker = title.iter().any(|line| line.eq_ignore_ascii_case("Select model")).then(|| "model".to_owned());
+    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker })
 }
 
 /// 中栏订阅期间的实时层推送：画面变化后节流读屏，内容变了才发；空闲或不是 CC 时发 `null` 清掉。
@@ -271,13 +310,16 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             continue;
         }
         let agent = term.agentView();
+        let screen = term.screenNow();
         // 不看 `alternateScreen`：受管 tmux 客户端本身就画在备用屏上
-        let live = if agent.state == AgentState::Working {
-            let screen = term.screenNow();
-            extract(agent.adapter, &screen.contents, screen.cols)
-        } else {
-            None
+        let mut live = match agent.state {
+            AgentState::Working => extract(agent.adapter, &screen.contents, screen.cols),
+            AgentState::AwaitingHuman => dialogView(agent.adapter, &screen.contents).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
+            _ => None,
         };
+        if let Some(mode) = footerMode(agent.adapter, &screen.contents) {
+            live.get_or_insert_with(LiveView::default).mode = Some(mode.to_owned());
+        }
         if sent && live == last {
             continue;
         }
@@ -349,6 +391,46 @@ mod tests {
     fn idleScreenHasNothingInProgress() {
         assert!(extract(Adapter::ClaudeCode, &screen("idle"), 110).is_none());
         assert!(extract(Adapter::Codex, &screen("streamingText"), 110).is_none());
+    }
+
+    #[test]
+    fn permissionMenuBecomesCard() {
+        let dialog = dialogView(Adapter::ClaudeCode, &screen("permission")).unwrap();
+        assert_eq!(dialog.kind, super::super::api::DialogKind::Permission);
+        assert!(dialog.title.starts_with("Bash command\n"), "{}", dialog.title);
+        assert!(dialog.title.ends_with("Do you want to proceed?"), "{}", dialog.title);
+        assert_eq!(dialog.options.len(), 4);
+        assert_eq!(dialog.options[0], "Yes");
+        assert_eq!(dialog.options[3], "No");
+        assert_eq!(dialog.selected, Some(0));
+        assert!(!dialog.fingerprint.is_empty());
+    }
+
+    #[test]
+    fn footerModes() {
+        assert_eq!(footerMode(Adapter::ClaudeCode, &screen("idle")), Some("auto"));
+        assert_eq!(footerMode(Adapter::ClaudeCode, &screen("queued")), Some("default"));
+        assert_eq!(footerMode(Adapter::ClaudeCode, &screen("modelPicker")), None);
+        assert_eq!(footerMode(Adapter::Generic, &screen("idle")), None);
+    }
+
+    #[test]
+    fn modelPickerIsMarked() {
+        let dialog = dialogView(Adapter::ClaudeCode, &screen("modelPicker")).unwrap();
+        assert_eq!(dialog.picker.as_deref(), Some("model"));
+        assert_eq!(dialog.options.len(), 5, "{:?}", dialog.options);
+        assert!(dialog.options[4].starts_with("Haiku 5.5"), "{:?}", dialog.options);
+        assert_eq!(dialog.selected, Some(1));
+        assert!(!dialog.kind.needsOwner());
+        assert!(dialogView(Adapter::ClaudeCode, &screen("permission")).unwrap().picker.is_none());
+    }
+
+    #[test]
+    fn askQuestionMenu() {
+        let dialog = dialogView(Adapter::ClaudeCode, &screen("askQuestion")).unwrap();
+        assert!(dialog.title.contains("Ask · Color") && dialog.title.contains("Which color do you prefer?"), "{}", dialog.title);
+        assert_eq!(dialog.options, ["Red", "Blue", "Type something else"]);
+        assert!(dialogView(Adapter::ClaudeCode, &screen("idle")).is_none());
     }
 
     #[test]

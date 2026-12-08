@@ -1,13 +1,16 @@
-//! 中栏 CC 内核的端到端验证（设计 harnessTermViewDesign §11 TV2–TV4）：经真实 SSH 连到测试 sshd，在受管 tmux 里运行
+//! 中栏 CC 内核的端到端验证（设计 harnessTermViewDesign §11 TV2–TV5）：经真实 SSH 连到测试 sshd，在受管 tmux 里运行
 //! 模拟 Claude Code TUI 的脚本（`tests/fixtures/fakeClaude.sh`，按 TV0 实测格式写会话记录、画输入框与转圈行），
-//! 走一遍新建会话、中栏发送、工作中原生排队、清空半句输入框、`tail -F` 增量推送、分页与 `/clear` 换文件。
+//! 走一遍新建会话、中栏发送、工作中原生排队、清空半句输入框、`tail -F` 增量推送、分页与 `/clear` 换文件、实时层、
+//! 重启接回，以及 TV5 的权限卡、权限模式、模型选择器、子代理记录、接入已有终端与远端历史续接。不动用真实 CC。
 //!
 //! 默认忽略。运行前把脚本装进测试机（`~/.local/bin/claude` 以 `exec -a claude` 调用它），再：
 //! `CODA_HARNESS_E2E_SSH=127.0.0.1:22922 CODA_HARNESS_E2E_USER=coda CODA_HARNESS_E2E_KEY=<私钥路径> cargo test -p coda-harness --test termViewE2e -- --ignored --nocapture`
 #![allow(non_snake_case)]
 
 use coda_harness::remote::api::{ConnectResult, Subscribe, TerminalInput};
-use coda_harness::remote::convApi::{CcCreate, ComposeRequest};
+use coda_harness::remote::agentApi::ExecRequest;
+use coda_harness::remote::api::CloseMode;
+use coda_harness::remote::convApi::{CcAttach, CcCreate, ComposeRequest};
 use coda_harness::remote::{RemoteError, RemoteHub, SecretStore};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -37,15 +40,26 @@ impl SecretStore for MemSecrets {
 type Events = Arc<Mutex<Vec<Value>>>;
 
 async fn waitEvent(events: &Events, timeout: Duration, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    waitEventFrom(events, 0, timeout, what, pred).await
+}
+
+/// 只看第 `from` 个事件之后的。
+async fn waitEventFrom(events: &Events, from: usize, timeout: Duration, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + timeout;
     loop {
         let snapshot = events.lock().clone();
-        if let Some(found) = snapshot.into_iter().find(|e| pred(e)) {
+        if let Some(found) = snapshot.into_iter().skip(from).find(|e| pred(e)) {
             return found;
         }
         assert!(Instant::now() < deadline, "等待超时：{what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// 画面稳定后（重画中途的半帧过去）最新的一个满足条件的实时层事件，像前端一样以最新的为准。
+async fn settledLive(events: &Events, pred: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    events.lock().iter().rev().find(|e| e["type"] == "term.live" && pred(e)).cloned().expect("实时层事件")
 }
 
 fn entriesOf(events: &Events, terminalId: &str) -> Vec<Value> {
@@ -101,6 +115,16 @@ async fn ccConversationEndToEnd() {
         let trusted = hub.connect(&hostId, serde_json::from_value(json!({"trustFingerprint": fingerprint})).unwrap()).await.unwrap();
         assert!(matches!(trusted, ConnectResult::Connected { .. }));
     }
+
+    // 上次失败的运行可能留下模拟 CC 的 tmux 会话与会话记录：先清掉（只动测试目录里的）
+    let _ = hub
+        .remoteExec(ExecRequest {
+            hostId: hostId.clone(),
+            command: "tmux -L coda-harness list-panes -a -F '#{session_name} #{pane_current_path}' 2>/dev/null | awk '$2 == \"/home/coda/proj\" {print $1}' | xargs -r -n1 tmux -L coda-harness kill-session -t; rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved".into(),
+            cwd: None,
+            timeoutMs: None,
+        })
+        .await;
 
     // 事件流：收集全部事件
     step("stream");
@@ -158,7 +182,11 @@ async fn ccConversationEndToEnd() {
     let lives: Vec<Value> = events.lock().iter().filter(|e| e["type"] == "term.live").cloned().collect();
     assert!(lives.iter().any(|e| e["live"]["text"] == "Echo: busy turn"), "实时层没有正在生成的正文");
     assert!(lives.iter().any(|e| e["live"]["queued"].as_array().is_some_and(|q| q.iter().any(|t| t == "queued one"))), "实时层没有排队消息");
-    waitEvent(&events, Duration::from_secs(5), "空闲后清掉实时块", |e| e["type"] == "term.live" && e["live"].is_null()).await;
+    // 空闲后实时层只剩页脚模式：最后一个带转圈行或正文的事件之后，要有一个两者都没有的
+    let lastBusy = events.lock().iter().rposition(|e| e["type"] == "term.live" && (!e["live"]["spinner"].is_null() || !e["live"]["text"].is_null())).unwrap();
+    let idleLive = waitEventFrom(&events, lastBusy + 1, Duration::from_secs(5), "空闲后清掉实时块", |e| e["type"] == "term.live").await;
+    assert!(idleLive["live"]["spinner"].is_null() && idleLive["live"]["text"].is_null() && idleLive["live"]["queued"].is_null(), "{idleLive}");
+    assert_eq!(idleLive["live"]["mode"], "default");
     let seqs: Vec<u64> = events.lock().iter().filter(|e| e["type"] == "term.live").map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "实时层序号不递增：{seqs:?}");
 
@@ -187,6 +215,84 @@ async fn ccConversationEndToEnd() {
     let page = hub.conversationPage(&terminalId, None, None).await.unwrap();
     assert_eq!(page.path, newPath);
     assert_eq!(page.meta.title.as_deref(), Some("Fake after clear"));
+
+    // TV5 权限模式：Shift+Tab 循环到目标并核对页脚，实时层带页脚模式；转一圈没有的模式拒绝并转回原来的
+    step("mode");
+    let switched = hub.compose(&terminalId, compose(json!({"mode": "plan"}))).await.unwrap();
+    assert_eq!(switched.mode.as_deref(), Some("plan"));
+    waitEvent(&events, Duration::from_secs(5), "实时层页脚模式 plan", |e| e["type"] == "term.live" && e["live"]["mode"] == "plan").await;
+    let refused = hub.compose(&terminalId, compose(json!({"mode": "bypassPermissions"}))).await.unwrap_err();
+    assert_eq!(refused.code, Some("MODE_UNAVAILABLE"));
+    let back = hub.compose(&terminalId, compose(json!({"mode": "default"}))).await.unwrap();
+    assert_eq!(back.mode.as_deref(), Some("default"));
+
+    // TV5 权限菜单：实时层带卡片（选项与指纹），指纹不符拒绝、等待作答时不收消息，带对的指纹按数字作答
+    step("permission");
+    let mark = events.lock().len();
+    hub.compose(&terminalId, compose(json!({"message": "perm:echo hi"}))).await.unwrap();
+    waitEventFrom(&events, mark, Duration::from_secs(10), "权限卡", |e| e["type"] == "term.live" && e["live"]["dialog"]["kind"] == "permission").await;
+    let asked = settledLive(&events, |e| e["live"]["dialog"]["kind"] == "permission").await;
+    let dialog = &asked["live"]["dialog"];
+    assert_eq!(dialog["options"][0], "Yes");
+    assert_eq!(dialog["options"][2], "No");
+    assert!(dialog["title"].as_str().unwrap().contains("Do you want to proceed?"), "{dialog}");
+    let fingerprint = dialog["fingerprint"].as_str().unwrap().to_owned();
+    let stale = hub.compose(&terminalId, compose(json!({"key": "1", "dialogFingerprint": "stale"}))).await.unwrap_err();
+    assert_eq!(stale.code, Some("DIALOG_CHANGED"));
+    let blocked = hub.compose(&terminalId, compose(json!({"message": "while asking"}))).await.unwrap_err();
+    assert_eq!(blocked.code, Some("AWAITING_HUMAN"));
+    hub.compose(&terminalId, compose(json!({"key": "1", "dialogFingerprint": fingerprint}))).await.unwrap();
+    waitEvent(&events, Duration::from_secs(15), "授权后执行并回复", |_| hasEntry(&events, &terminalId, "text", "Echo: ran echo hi")).await;
+    assert!(hasEntry(&events, &terminalId, "toolResult", "ran echo hi"));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    // 拒绝：选「No」后回合被打断
+    let mark = events.lock().len();
+    hub.compose(&terminalId, compose(json!({"message": "perm:touch nope"}))).await.unwrap();
+    waitEventFrom(&events, mark, Duration::from_secs(10), "第二张权限卡", |e| e["type"] == "term.live" && e["live"]["dialog"]["kind"] == "permission").await;
+    let asked = settledLive(&events, |e| e["live"]["dialog"]["kind"] == "permission").await;
+    let fingerprint = asked["live"]["dialog"]["fingerprint"].as_str().unwrap().to_owned();
+    hub.compose(&terminalId, compose(json!({"key": "3", "dialogFingerprint": fingerprint}))).await.unwrap();
+    waitEventFrom(&events, mark, Duration::from_secs(10), "拒绝后打断", |e| e["type"] == "term.transcript" && e["entries"].as_array().is_some_and(|list| list.iter().any(|x| x["kind"] == "interrupted"))).await;
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+
+    // TV5 模型：`/model` 打开选择器 → 实时层标成 model 选择器 → 方向键移到所选项再按 s（只改本会话），绝不回车
+    step("model");
+    let mark = events.lock().len();
+    hub.compose(&terminalId, compose(json!({"command": "/model"}))).await.unwrap();
+    waitEventFrom(&events, mark, Duration::from_secs(10), "模型选择器", |e| e["type"] == "term.live" && e["live"]["dialog"]["picker"] == "model").await;
+    let picker = settledLive(&events, |e| e["live"]["dialog"]["picker"] == "model").await;
+    let dialog = &picker["live"]["dialog"];
+    assert_eq!(dialog["selected"], 1);
+    assert!(dialog["options"][2].as_str().unwrap().starts_with("Fake Haiku"), "{dialog}");
+    let fingerprint = dialog["fingerprint"].as_str().unwrap().to_owned();
+    let stale = hub.compose(&terminalId, compose(json!({"modelPick": 2, "dialogFingerprint": "stale"}))).await.unwrap_err();
+    assert_eq!(stale.code, Some("DIALOG_CHANGED"));
+    // 不需主人授权的对话框，中栏卡片带了指纹也核对
+    let stale = hub.compose(&terminalId, compose(json!({"key": "1", "dialogFingerprint": "stale"}))).await.unwrap_err();
+    assert_eq!(stale.code, Some("DIALOG_CHANGED"));
+    hub.compose(&terminalId, compose(json!({"modelPick": 2, "dialogFingerprint": fingerprint}))).await.unwrap();
+    waitEvent(&events, Duration::from_secs(10), "切模型的命令输出", |_| hasEntry(&events, &terminalId, "commandOutput", "Set model to Fake Haiku for this session only")).await;
+    let saved = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "test -e ~/.claude/fakeDefaultSaved && echo SAVED || echo CLEAN".into(), cwd: None, timeoutMs: None }).await.unwrap();
+    assert_eq!(saved.stdout.trim(), "CLEAN", "选择器里按过回车（改了默认模型）");
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    hub.compose(&terminalId, compose(json!({"message": "after model"}))).await.unwrap();
+    waitEvent(&events, Duration::from_secs(15), "换模型后的回复", |_| hasEntry(&events, &terminalId, "text", "Echo: after model")).await;
+    assert_eq!(hub.conversationPage(&terminalId, None, None).await.unwrap().meta.model.as_deref(), Some("claude-fake-haiku"));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+
+    // TV5 子代理：工具结果带 agentId，按它读子代理自己的会话记录
+    step("subagent");
+    hub.compose(&terminalId, compose(json!({"message": "sub: go"}))).await.unwrap();
+    waitEvent(&events, Duration::from_secs(15), "子代理回合", |_| hasEntry(&events, &terminalId, "text", "Echo: sub: go")).await;
+    let agentId = entriesOf(&events, &terminalId).iter().find_map(|e| (e["kind"] == "toolResult").then(|| e["extra"]["agentId"].as_str().map(str::to_owned)).flatten()).expect("工具结果里的 agentId");
+    let sub = hub.conversationSubagent(&terminalId, &agentId).await.unwrap();
+    let subEntries: Vec<Value> = sub.entries.iter().map(|e| serde_json::to_value(e).unwrap()).collect();
+    assert!(subEntries.iter().any(|e| e["kind"] == "user" && e["text"] == "say hi"), "{subEntries:?}");
+    assert!(subEntries.iter().any(|e| e["kind"] == "text" && e["text"] == "Sub says hi"), "{subEntries:?}");
+    assert!(!sub.truncated);
+    assert!(hub.conversationSubagent(&terminalId, "../x").await.is_err());
+    assert_eq!(hub.conversationSubagent(&terminalId, "anope").await.unwrap_err().code, Some("SUBAGENT_NOT_FOUND"));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
 
     // 索引：列出并认领终端
     step("index");
@@ -218,11 +324,59 @@ async fn ccConversationEndToEnd() {
         }
     };
     assert_eq!(page.path, newPath);
-    hub2.closeTerminal(&attached.terminalId, Some(coda_harness::remote::api::CloseMode::Detach)).await.unwrap();
+    hub2.closeTerminal(&attached.terminalId, Some(CloseMode::Detach)).await.unwrap();
     drop(hub2);
 
+    // TV5 接入已有终端：右栏手动开的 CC 终端，接入后进索引
+    step("attach");
+    let manual = hub
+        .openTerminal(serde_json::from_value(json!({"hostId": hostId, "launch": "claudeCode", "persistence": "tmux", "cols": 120, "rows": 36, "cwd": "/home/coda/proj"})).unwrap())
+        .await
+        .unwrap();
+    waitState(&hub, &manual.terminalId, "idle", Duration::from_secs(20)).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let manualCc = loop {
+        match hub.ccAttach(CcAttach { terminalId: manual.terminalId.clone(), project: Some("/tmp/e2eProject".into()) }).await {
+            Ok(session) => break session,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "接入已有终端失败：{}", error.message);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    assert!(hub.ccSessions().unwrap().sessions.iter().any(|s| s.sessionId == manualCc.sessionId && s.terminalId.as_deref() == Some(manual.terminalId.as_str())));
+    hub.ccDelete(&manualCc.sessionId, Some(CloseMode::Kill)).await.unwrap();
+
     // 删除时结束远端会话
-    hub.ccDelete(&created.sessionId, Some(coda_harness::remote::api::CloseMode::Kill)).await.unwrap();
+    hub.ccDelete(&created.sessionId, Some(CloseMode::Kill)).await.unwrap();
     assert!(hub.ccSessions().unwrap().sessions.is_empty());
+
+    // TV5 远端历史与续接：`/clear` 之后的那个文件在历史里，续接后读到原来的记录
+    step("history");
+    let newId = newPath.rsplit('/').next().unwrap().trim_end_matches(".jsonl").to_owned();
+    let history = hub.ccHistory(&hostId, "/home/coda/proj").await.unwrap();
+    let item = history.items.iter().find(|i| i.sessionId == newId).expect("历史里有换文件后的会话");
+    assert!(item.title.starts_with("Fake "), "{}", item.title);
+    step("resume");
+    let resumed = hub.ccCreate(serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "project": "/tmp/e2eProject", "resume": newId})).unwrap()).await.unwrap();
+    assert_eq!(resumed.sessionId, newId);
+    let resumedTerminal = resumed.terminalId.clone().unwrap();
+    waitState(&hub, &resumedTerminal, "idle", Duration::from_secs(20)).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let page = hub.conversationPage(&resumedTerminal, None, None).await;
+        if let Ok(page) = page
+            && page.path == newPath
+            && page.entries.iter().any(|e| serde_json::to_value(e).unwrap()["text"] == "Echo: after clear")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "续接后读不到原来的会话记录");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    hub.ccDelete(&resumed.sessionId, Some(CloseMode::Kill)).await.unwrap();
+
+    // 清掉测试机上这次留下的会话记录与标记
+    let _ = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved".into(), cwd: None, timeoutMs: None }).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

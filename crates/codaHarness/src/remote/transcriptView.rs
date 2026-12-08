@@ -123,6 +123,16 @@ pub(crate) fn mapRecord(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEnt
     if flag(rec, "isSidechain") {
         return Vec::new();
     }
+    mapAny(rec, offset, limits)
+}
+
+/// 子代理自己的会话记录（每条都带 `isSidechain`）：照常映射（TV5）。
+pub(crate) fn mapSubagentLine(line: &str, offset: u64, limits: Limits) -> Vec<ConvEntry> {
+    let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    mapAny(&rec, offset, limits)
+}
+
+fn mapAny(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
     let at = str(rec, "timestamp").map(str::to_owned);
     let bodies = match str(rec, "type") {
         Some("user") if !flag(rec, "isMeta") && !flag(rec, "isCompactSummary") && !flag(rec, "isVisibleInTranscriptOnly") => userBodies(rec, limits),

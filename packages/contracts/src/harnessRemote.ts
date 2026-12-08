@@ -1430,12 +1430,34 @@ export interface HarnessConvPage {
   meta: HarnessConvMeta;
 }
 
-/** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息。 */
+/** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息；等待主人时的对话框；终端页脚上的权限模式。 */
 export interface HarnessConvLive {
   spinner?: { verb: string; detail?: string };
   text?: string;
   tool?: { title: string; lines: string[] };
   queued?: string[];
+  dialog?: HarnessConvLiveDialog;
+  /** `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`；会话记录只在下次提交时才写，状态条以这里为准。 */
+  mode?: string;
+}
+
+/** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
+export interface HarnessConvLiveDialog {
+  kind: HarnessRemoteDialogKind;
+  /** 选项之上的说明（已去掉框线）。 */
+  title: string;
+  options: string[];
+  selected?: number;
+  fingerprint: string;
+  /** `model`：`/model` 打开的模型选择器，作答用 `modelPick`（只改本会话），绝不回车。 */
+  picker?: "model" | string;
+}
+
+/** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */
+export interface HarnessConvSubagent {
+  agentId: string;
+  entries: HarnessConvEntry[];
+  truncated: boolean;
 }
 
 /** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
@@ -1450,6 +1472,10 @@ export interface HarnessConvCompose {
   queue?: boolean;
   clearPrompt?: boolean;
   dialogFingerprint?: string;
+  /** 切权限模式：按 `Shift+Tab` 循环并核对页脚。 */
+  mode?: string;
+  /** 在已打开的模型选择器里选第几项（从 0 起，须带 `dialogFingerprint`）。 */
+  modelPick?: number;
 }
 
 /** `compose` 的结果。 */
@@ -1458,6 +1484,8 @@ export interface HarnessConvComposeOutcome {
   queued: boolean;
   transcriptOffset?: number;
   agent: HarnessRemoteTerminal["agent"];
+  /** 切权限模式后页脚显示的模式。 */
+  mode?: string;
 }
 
 /** 中栏 CC 会话索引的一项（本机只存元数据）。 */

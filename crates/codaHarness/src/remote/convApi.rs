@@ -139,6 +139,30 @@ pub struct LiveView {
     /// 屏幕上排队中的消息。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<String>,
+    /// 等待主人时屏幕上的对话框（权限菜单、提问菜单等，TV5）：中栏渲染成卡片，作答时带 `fingerprint`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<LiveDialog>,
+    /// 终端页脚上的权限模式（`default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`）；
+    /// 会话记录只在下次提交时才写，状态条以这里为准（§6.6）。空闲时实时层只带这一项。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDialog {
+    pub kind: super::api::DialogKind,
+    /// 选项之上的说明（去掉框线），如 `Bash command` / `Do you want to proceed?`、`Ask · Color` / 问题。
+    pub title: String,
+    pub options: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<usize>,
+    /// 适配器给的稳定指纹：作答时原样带回，画面变了后端返回 `DIALOG_CHANGED`。
+    pub fingerprint: String,
+    /// 特定选择器：`model`（`/model` 打开的模型选择器，作答用 `modelPick`，绝不回车——回车会改全局默认）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picker: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -184,6 +208,12 @@ pub struct ComposeRequest {
     /// 回答对话框时带上屏幕给出的指纹，画面变了返回 `DIALOG_CHANGED`。
     #[serde(default)]
     pub dialogFingerprint: Option<String>,
+    /// 切换权限模式（`default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`）：按 `Shift+Tab` 循环并核对页脚（TV5）。
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// 在已打开的模型选择器里选第几项（从 0 起，须带 `dialogFingerprint`）：方向键移过去再按 `s`，只改本会话（TV5）。
+    #[serde(default)]
+    pub modelPick: Option<usize>,
 }
 
 /// `compose` 的结果。
@@ -198,6 +228,19 @@ pub struct ComposeOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcriptOffset: Option<u64>,
     pub agent: super::api::AgentView,
+    /// 切换权限模式后页脚显示的模式。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5）。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvSubagent {
+    pub agentId: String,
+    pub entries: Vec<ConvEntry>,
+    /// 文件过大，只读了末尾。
+    pub truncated: bool,
 }
 
 /// 中栏 CC 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。

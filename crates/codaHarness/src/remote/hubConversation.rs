@@ -1,10 +1,10 @@
 //! [`RemoteHub`] 的中栏会话方法（设计 harnessTermViewDesign §4.4）：按字节倒读会话记录末尾一页、按偏移取单条全文。
 //! 增量推送见 [`super::transcriptTail`]。会话内容只在内存里经过，不写本机磁盘（§8）。
 
-use super::convApi::{ConvEntry, ConvMeta, ConvPage};
+use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
 use super::transcript::{self, transcriptUnavailable};
 use super::transcriptTail::conversationRef;
-use super::transcriptView::{Limits, mapChunk, mapLine};
+use super::transcriptView::{Limits, mapChunk, mapLine, mapSubagentLine};
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
 
@@ -18,6 +18,20 @@ const backChunkMax: u64 = 8 * 1024 * 1024;
 const backTotalMax: u64 = 16 * 1024 * 1024;
 /// 单条全文的读取上限。
 const itemMax: usize = 32 * 1024 * 1024;
+/// 子代理会话记录只读末尾这么多字节。
+const subagentMax: u64 = 4 * 1024 * 1024;
+/// 子代理记录最多返回的条目数。
+const subagentEntriesMax: usize = 400;
+
+fn validAgentId(agentId: &str) -> bool {
+    !agentId.is_empty() && agentId.len() <= 64 && agentId.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 主会话记录 `<dir>/<sessionId>.jsonl` 旁边子代理的记录：`<dir>/<sessionId>/subagents/agent-<agentId>.jsonl`。
+fn subagentPath(transcript: &str, agentId: &str) -> Option<String> {
+    let base = transcript.strip_suffix(".jsonl")?;
+    Some(format!("{base}/subagents/agent-{agentId}.jsonl"))
+}
 
 impl ConvMeta {
     /// 用更早的记录补上还没有的字段（倒读时新的优先）。
@@ -108,6 +122,32 @@ impl RemoteHub {
             entries,
             meta,
         })
+    }
+
+    /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5），
+    /// 只读末尾 4 MiB、至多 400 条。
+    pub async fn conversationSubagent(self: &Arc<Self>, terminalId: &str, agentId: &str) -> Result<ConvSubagent, RemoteError> {
+        if !validAgentId(agentId) {
+            return Err(RemoteError::bad("agentId 只能含字母、数字、`-` 与 `_`".to_owned()));
+        }
+        let term = self.terminals.get(terminalId)?;
+        let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
+        let path = subagentPath(&tr.path, agentId).ok_or_else(transcriptUnavailable)?;
+        let hostId = term.hostId();
+        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(|| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
+        let from = size.saturating_sub(subagentMax);
+        let (_, data) = transcript::readRaw(self, hostId, &path, from, (size - from) as usize).await?;
+        let skip = if from == 0 { 0 } else { data.iter().position(|b| *b == b'\n').map_or(data.len(), |nl| nl + 1) };
+        let mut entries = Vec::new();
+        let mut at = from + skip as u64;
+        for line in data[skip..].split_inclusive(|b| *b == b'\n') {
+            if line.ends_with(b"\n") {
+                entries.extend(mapSubagentLine(&String::from_utf8_lossy(line), at, Limits::view));
+            }
+            at += line.len() as u64;
+        }
+        let truncated = from > 0 || entries.len() > subagentEntriesMax;
+        Ok(ConvSubagent { agentId: agentId.to_owned(), entries: keepLast(entries, subagentEntriesMax), truncated })
     }
 
     /// `GET /terminals/:terminalId/conversation/item?offset=&index=`：按偏移取当前会话文件里某一行的某条全文（不截断）。
