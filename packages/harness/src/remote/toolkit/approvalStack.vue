@@ -1,5 +1,5 @@
 <template>
-  <!-- 挂到 body：Work 收起 Harness 覆盖层（v-show）或整个 Work 退到后台时，页面仍挂载、事件流仍在，后端照常把卡片交给它；
+  <!-- 挂到 body：Harness 页面退到后台（切到其他一级入口）时，页面仍挂载、事件流仍在，后端照常把卡片交给它；
        留在页面里会被藏进 display: none / inert 的容器，主人看不到也点不了。 -->
   <Teleport to="body">
     <section v-if="owner && approvals.length" class="approvalStack" aria-label="外部 Agent 待授权操作" aria-live="polite">
@@ -45,7 +45,7 @@ import { useHost } from "../../host";
 import { useToolkitStore } from "./toolkitStore";
 
 // 外部授权收件箱（设计 harnessRemoteToolkitDesign §4、T-D3）：agy 会话与对外 MCP 授权的主人授权卡只在 Coda 桌面弹出。
-// 同一时刻可能有主页面与工作台嵌入页各挂一份，只让最后挂载的那份显示，避免同一张卡出现两次。
+// 同一时刻若挂着多份（如页面切换的过渡期），只让最后挂载的那份显示，避免同一张卡出现两次。
 const { components: { actionButton } } = useHost();
 const { approvals, answering, errors, answer } = useToolkitStore();
 

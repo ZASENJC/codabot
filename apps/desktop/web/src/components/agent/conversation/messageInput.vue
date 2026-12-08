@@ -590,19 +590,12 @@ watch(
   () => [harnessSurface, props.active, !props.disabled, Boolean(messageInputRef.value), appMode.value, harnessGlowEntrySeq.value] as const,
   ([isHarness, isActive, isReady, mounted, mode, entrySeq]) => {
     // 必须等会话加载就绪（!props.disabled）再认领序号，避免 agent/index.vue 首帧占位空会话抢先消耗掉切入渐显。
-    if (!isHarness || !isActive || !isReady || !mounted) return;
-    if (mode === "harness") {
-      if (entrySeq > lastHarnessGlowSweptSeq) {
-        lastHarnessGlowSweptSeq = entrySeq;
-        triggerHarnessGlowAppear();
-      } else if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
-        harnessGlowOn.value = true;
-      }
-      return;
-    }
-    // Work 顶栏切入的嵌入版 Harness：每次打开覆盖层挂载时渐显一次，不与独立 Harness 序号冲突。
-    if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
+    if (!isHarness || !isActive || !isReady || !mounted || mode !== "harness") return;
+    if (entrySeq > lastHarnessGlowSweptSeq) {
+      lastHarnessGlowSweptSeq = entrySeq;
       triggerHarnessGlowAppear();
+    } else if (!harnessGlowOn.value && !harnessIntroDelayTimer) {
+      harnessGlowOn.value = true;
     }
   },
   { immediate: true },

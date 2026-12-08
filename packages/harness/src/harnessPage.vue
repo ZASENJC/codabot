@@ -1,5 +1,5 @@
 <template>
-  <main ref="pageRef" class="harnessPage" :class="{ embedded, standalone: isStandaloneApp }" data-density="dense">
+  <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
     <div v-if="hasInsetTitlebar" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
@@ -8,7 +8,6 @@
       ref="workspaceRef"
       class="harnessWorkspace"
       :class="{
-        embedded,
         narrow: effectiveNarrow,
         standalone: isStandaloneApp,
         swapped: centerRightSwapped,
@@ -27,7 +26,6 @@
           :aria-hidden="leftDockHidden || undefined">
           <div class="dockInner">
             <harnessLeftRail
-              :embedded="embedded"
               :isGuidePreview="isGuidePreview && !currentDirectory"
               :currentDirectory="displayDirectory"
               :projects="displayProjects"
@@ -63,9 +61,7 @@
               @refreshSessions="onRefreshSessions"
               @selectSession="onSelectSession"
               @selectProjectSession="onSelectProjectSession"
-              @renameSession="onRenameSession"
               @renameProjectSession="onRenameProjectSession"
-              @removeSession="onRemoveSession"
               @removeProjectSession="onRemoveProjectSession" />
           </div>
         </div>
@@ -98,7 +94,6 @@
             @click.self="leftDrawerOpen = false">
             <div class="drawerSheet left" role="dialog" aria-label="工程与会话导航抽屉">
               <harnessLeftRail
-                :embedded="embedded"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 :currentDirectory="displayDirectory"
                 :projects="displayProjects"
@@ -134,9 +129,7 @@
                 @refreshSessions="onRefreshSessions"
                 @selectSession="onSelectSessionFromDrawer"
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
-                @renameSession="onRenameSession"
                 @renameProjectSession="onRenameProjectSession"
-                @removeSession="onRemoveSession"
                 @removeProjectSession="onRemoveProjectSession" />
             </div>
           </div>
@@ -152,7 +145,7 @@
         :inert="centerDockHidden || undefined"
         :aria-hidden="centerDockHidden || undefined">
         <div class="centerDockInner">
-          <header class="stageTopBar" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+          <header class="stageTopBar electrobun-webkit-app-region-drag">
             <div class="barLeft">
               <button
                 v-if="showStageExpandLeft"
@@ -456,7 +449,7 @@
               :streaming="isAnySessionRunning"
               :showExpandLeft="centerRightSwapped && leftCollapsed"
               :isGuidePreview="isGuidePreview && !currentDirectory"
-              :windowDrag="!embedded"
+              windowDrag
               @toggleSwap="toggleCenterRightSwap"
               @toggleMaximize="toggleInspectorMaximize"
               @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
@@ -491,17 +484,17 @@
     <!-- 空态：尚未打开任何工程文件夹。左侧是顶栏 + 居中引导，右侧是与工作区右栏同形制的远程侧边栏卡片（同一套外边距） -->
     <div v-else class="piEmptyShell">
       <div class="emptyMain">
-        <header class="emptyHeader" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+        <header class="emptyHeader electrobun-webkit-app-region-drag">
           <div class="emptyHeaderLeft">
             <button
-              v-if="embedded || !isStandaloneApp"
+              v-if="!isStandaloneApp"
               class="exitHomeButton"
               type="button"
-              :aria-label="exitLabel"
-              :title="exitLabel"
+              aria-label="退出 Coda Harness"
+              title="退出 Coda Harness"
               @click="exitPage">
               <icon-arrow-left :size="14" aria-hidden="true" />
-              <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
+              <span>退出 Harness</span>
             </button>
             <div v-else class="standaloneBrand">
               <component :is="harnessMark" v-if="harnessMark" :size="20" />
@@ -527,25 +520,23 @@
               <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
               <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
             </button>
-            <template v-if="!embedded">
-              <button
-                class="iconActionButton"
-                type="button"
-                :disabled="pickingDirectory"
-                aria-label="打开项目文件夹"
-                title="打开项目文件夹"
-                @click="pickProjectDirectory">
-                <icon-folder-plus :size="16" aria-hidden="true" />
-              </button>
-              <button
-                class="iconActionButton"
-                type="button"
-                aria-label="设置"
-                title="设置"
-                @click="settingsVisible = true">
-                <icon-settings :size="16" aria-hidden="true" />
-              </button>
-            </template>
+            <button
+              class="iconActionButton"
+              type="button"
+              :disabled="pickingDirectory"
+              aria-label="打开项目文件夹"
+              title="打开项目文件夹"
+              @click="pickProjectDirectory">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+            </button>
+            <button
+              class="iconActionButton"
+              type="button"
+              aria-label="设置"
+              title="设置"
+              @click="settingsVisible = true">
+              <icon-settings :size="16" aria-hidden="true" />
+            </button>
           </div>
         </header>
 
@@ -619,7 +610,7 @@
       <rightSidebar
         v-if="emptyRemoteOpen && !effectiveNarrow"
         v-model:view="emptyRemoteTab"
-        :windowDrag="!embedded"
+        windowDrag
         @close="emptyRemoteOpen = false" />
     </div>
 
@@ -641,10 +632,9 @@
     </component>
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
-    <archiveDialog v-if="!embedded" @archived="onWorktreeArchived" />
+    <archiveDialog @archived="onWorktreeArchived" />
     <approvalStack v-if="!isGuidePreview" />
     <harnessSearchModal
-      v-if="!embedded"
       v-model="searchModalVisible"
       :projects="displayProjects"
       :currentDirectory="displayDirectory"
@@ -661,7 +651,7 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <settings v-if="!embedded && appMode === 'harness'" v-model="settingsVisible" />
+    <settings v-if="appMode === 'harness'" v-model="settingsVisible" />
   </main>
 </template>
 
@@ -731,12 +721,10 @@ const {
   components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
-// ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
-const props = defineProps<{ embedded?: boolean; projectDirectory?: string }>();
-const emit = defineEmits<{ exit: [] }>();
+// ACT: 复用宿主的内置 Agent 组件；同一会话被其他页面同时打开时，由服务端会话锁保证不并发写入。
 const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router);
 const route = hasRouter ? useRoute() : undefined;
-const isGuidePreview = computed(() => !props.embedded && route?.query.guidePreview === "1");
+const isGuidePreview = computed(() => route?.query.guidePreview === "1");
 
 const previewProjects = [
   { name: "coda-runtime", directory: "~/Code/coda/crates/codaRuntime" },
@@ -812,18 +800,14 @@ type PendingProjectAction =
 const pendingProjectAction = ref<PendingProjectAction | null>(null);
 
 function consumePendingDirectory(): string {
-  if (props.embedded || !pendingDirectory?.value) return "";
+  if (!pendingDirectory?.value) return "";
   const dir = pendingDirectory.value;
   pendingDirectory.value = undefined;
   return dir;
 }
 
 const initialPendingDirectory = consumePendingDirectory();
-const currentDirectory = ref(
-  props.embedded
-    ? (props.projectDirectory ?? "")
-    : (initialPendingDirectory || workspaceStore.project?.directory || projectList.value[0]?.directory || ""),
-);
+const currentDirectory = ref(initialPendingDirectory || workspaceStore.project?.directory || projectList.value[0]?.directory || "");
 
 watch(
   [projectList, currentDirectory],
@@ -1017,7 +1001,6 @@ const displayProjectName = computed(() => {
   if (!dir) return "";
   return displayProjects.value.find(item => item.directory === dir)?.name || projectBaseName(dir);
 });
-const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
 
 const agentState = reactive<HarnessAgentState>({
   name: "新对话",
@@ -1116,9 +1099,9 @@ const containerWidth = ref(0);
 const resizingSide = ref<ResizeSide | null>(null);
 const mediaNarrow = ref(false);
 
-// 嵌入 Work 覆盖层默认收起右栏以保持宽裕对话区，独立 /harness 默认三栏全开。
+// 默认三栏全开。
 const leftCollapsed = ref(false);
-const rightCollapsed = ref(Boolean(props.embedded));
+const rightCollapsed = ref(false);
 const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
 const inspectorMaximized = ref(false);
@@ -1441,7 +1424,6 @@ function openGitInspector() {
 }
 
 function openSearchModal() {
-  if (props.embedded) return;
   searchModalVisible.value = true;
 }
 
@@ -1664,14 +1646,14 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
 
 // 左侧对话经工具归档的工作树工程：与归档对话框同样移出工程列表（当前在它上面时先切回主工程）。
 watch(() => syncStore.toolArchived.value, async event => {
-  if (!event || props.embedded) return;
+  if (!event) return;
   syncStore.toolArchived.value = null;
   await onWorktreeArchived(event, event.parentDirectory);
 });
 
 // 左侧对话经工具新建的工作树工程：加入工程列表（不切换当前工程），并提示可切过去。
 watch(() => syncStore.toolProject.value, async event => {
-  if (!event || props.embedded) return;
+  if (!event) return;
   syncStore.toolProject.value = null;
   const keep = currentDirectory.value;
   try {
@@ -1691,12 +1673,12 @@ watch(() => syncStore.toolProject.value, async event => {
 
 // 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
 const openWorkspaceHook = async (directory: string) => {
-  if (props.embedded || switchingDirectory.value) return false;
+  if (switchingDirectory.value) return false;
   await activateDirectory(directory);
   return currentDirectory.value === directory;
 };
 const openSessionHook = async (directory: string, file: string) => {
-  if (props.embedded || switchingDirectory.value) return false;
+  if (switchingDirectory.value) return false;
   await selectProjectSession(directory, file);
   return currentDirectory.value === directory;
 };
@@ -1714,26 +1696,12 @@ const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
     : null),
   // 与左栏点选同一条路：跨工程时等新工程的历史载完再选中，停在 agy 会话时切回 codacli
   openSession: async (directory, file) => {
-    if (props.embedded || switchingDirectory.value) return false;
+    if (switchingDirectory.value) return false;
     await selectProjectSession(directory, file);
     return currentDirectory.value === directory;
   },
 };
-let unregisterLinkHooks = linkStore.registerHooks(linkHooks);
-
-// 同步与联调钩子全局只有一份，后挂载的页面会接管：独立页留在后台期间工作台里的内嵌页可能接管，回到前台时重新接管。
-function claimRemoteHooks() {
-  syncStore.hooks.openWorkspace = openWorkspaceHook;
-  syncStore.hooks.openSession = openSessionHook;
-  syncStore.hooks.send = sendHook;
-  syncStore.workspaceDirectory.value = currentDirectory.value;
-  syncStore.projectDirectories.value = displayProjects.value.map(item => item.directory);
-  unregisterLinkHooks();
-  unregisterLinkHooks = linkStore.registerHooks(linkHooks);
-}
-watch(appMode, mode => {
-  if (mode === (props.embedded ? "work" : "harness")) claimRemoteHooks();
-});
+const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
@@ -1756,13 +1724,8 @@ watch(hasWorkspace, (opened, prev) => {
   }
 });
 
-defineExpose({
-  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.busyIds.value.length > 0,
-  stopAll: () => agentView.value?.stopAll?.(),
-});
-
 async function loadProjectSessions(directory: string) {
-  if (!directory || props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+  if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
   const seq = (sessionLoadSeq.get(directory) ?? 0) + 1;
   sessionLoadSeq.set(directory, seq);
   loadingDirectories[directory] = true;
@@ -1788,7 +1751,7 @@ async function loadProjectSessions(directory: string) {
 }
 
 function refreshAllProjectSessions() {
-  if (props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+  if (isGuidePreview.value && !currentDirectory.value) return;
   for (const project of displayProjects.value) {
     void loadProjectSessions(project.directory);
   }
@@ -2104,10 +2067,6 @@ function clearActiveRecent(directory: string) {
 }
 
 function exitPage() {
-  if (props.embedded) {
-    emit("exit");
-    return;
-  }
   if (isStandaloneApp) return;
   void exitHarness();
 }
@@ -2193,7 +2152,7 @@ async function confirmLeave(): Promise<boolean> {
   agentView.value?.stopAll?.();
   return true;
 }
-if (hasRouter && !props.embedded) {
+if (hasRouter) {
   // 切到其他一级入口时页面留在后台，对话与会话目标照常推进，不必暂停。
   onBeforeRouteLeave(async () => staysInBackground?.() || confirmLeave());
   registerLeaveGuard?.(confirmLeave);
@@ -2242,7 +2201,7 @@ function syncNarrowMedia() {
 function isPageActive(): boolean {
   const el = pageRef.value;
   if (!el || el.closest("[inert]") || el.getClientRects().length === 0) return false;
-  return props.embedded ? appMode.value === "work" : appMode.value === "harness";
+  return appMode.value === "harness";
 }
 
 const spaceEditableSelector =
@@ -2271,7 +2230,7 @@ function shouldIgnoreSpaceActivation(event: KeyboardEvent): boolean {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (!hasWorkspace.value || !isPageActive()) return;
-  if (!props.embedded && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
     event.preventDefault();
     searchModalVisible.value = !searchModalVisible.value;
     return;
@@ -2329,22 +2288,13 @@ function onWindowKeydown(event: KeyboardEvent) {
 watch(agentVisible, visible => {
   if (!visible) {
     agentVisible.value = true;
-    if (props.embedded || !isStandaloneApp) exitPage();
+    if (!isStandaloneApp) exitPage();
   }
-});
-
-watch(() => props.projectDirectory, directory => {
-  if (!props.embedded) return;
-  const nextDirectory = directory ?? "";
-  if (nextDirectory !== currentDirectory.value && agentView.value?.isBusy()) {
-    agentView.value.stopAll?.();
-  }
-  currentDirectory.value = nextDirectory;
 });
 
 // 留在后台时不提前切换工程：等真正切到 Harness（导航可能被别的页面取消）再处理。
 watch(
-  () => (props.embedded || appMode.value !== "harness" ? undefined : pendingDirectory?.value),
+  () => (appMode.value !== "harness" ? undefined : pendingDirectory?.value),
   dir => {
     if (!dir) return;
     if (pendingDirectory) pendingDirectory.value = undefined;
@@ -2400,7 +2350,7 @@ watch(
 watch(
   () => displayProjects.value.map(item => item.directory).join("\n"),
   () => {
-    if (props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+    if (isGuidePreview.value && !currentDirectory.value) return;
     const activeDirs = new Set(displayProjects.value.map(item => item.directory));
     for (const dir of Object.keys(sessionsByDirectory)) {
       if (!activeDirs.has(dir)) {
@@ -2432,14 +2382,14 @@ watch(workspaceRef, el => {
 });
 
 useMenuCommand("settings", () => {
-  if (!props.embedded && isPageActive()) settingsVisible.value = true;
+  if (isPageActive()) settingsVisible.value = true;
 });
 
 useMenuCommand("new", () => {
   if (!isPageActive()) return;
   if (currentDirectory.value) {
     onNewChat();
-  } else if (!props.embedded) {
+  } else {
     void pickProjectDirectory();
   }
 });
@@ -2470,7 +2420,7 @@ onMounted(() => {
       }
     });
   }
-  if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
+  if (currentDirectory.value) void activateDirectory(currentDirectory.value, true);
   // 启动轻量本机探测：仅当本机已安装官方 agy 时在顶栏显示双内核切换滑块，不提前拉起常驻子进程。
   if (!isGuidePreview.value) {
     void acpStore.refreshStatus(false);
@@ -2479,7 +2429,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   agentView.value?.stopAll?.();
-  // 只清本页登记的钩子，不清另一页（留在后台的独立页或工作台内嵌页）接管后的。
+  // 只清本页登记的钩子，不清之后挂载的页面登记的。
   if (syncStore.hooks.openWorkspace === openWorkspaceHook) syncStore.hooks.openWorkspace = undefined;
   if (syncStore.hooks.openSession === openSessionHook) syncStore.hooks.openSession = undefined;
   if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
@@ -2527,13 +2477,8 @@ onBeforeUnmount(() => {
     --harnessTopGutter: max(var(--uiSpace12), var(--windowControlsTop, 0px), var(--windowInsetTop, 0px));
   }
 
-  &.embedded {
-    --harnessTopGutter: calc(var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop, 0px))) + var(--uiSpace8));
-    background: var(--uiBgAppNested);
-  }
-
   // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
-  &:not(.embedded) > .windowDragRegion {
+  > .windowDragRegion {
     height: var(--harnessTopGutter);
   }
 
@@ -3508,7 +3453,7 @@ onBeforeUnmount(() => {
 
 // 宿主在页面之上另挂了一条全局拖动带（高 --windowInsetTop，macOS 40、Windows 36，z-index 1），它会压在顶边只留 12 的卡片顶栏上，
 // 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。独立窗口里的 Harness 在时让它退场，只用页面自带、高度等于顶边外边距的那条。
-:global(html:has(.harnessPage:not(.embedded)) .windowDragRegion:not(.harnessDragRegion)) {
+:global(html:has(.harnessPage) .windowDragRegion:not(.harnessDragRegion)) {
   display: none;
 }
 
