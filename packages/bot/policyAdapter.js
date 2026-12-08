@@ -1,9 +1,9 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
-  buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview,
+  buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
   buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
   exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
-  maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview,
+  maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
   parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
@@ -98,6 +98,10 @@ export function callBot(op, input) {
       return buildIntentReview(input.owner, input.call);
     case "parseIntentReview":
       return parseIntentReview(input.text);
+    case "buildLinkReview":
+      return buildLinkReview(input);
+    case "parseLinkReview":
+      return parseLinkReview(stripThinkingChain(input.text));
     case "parseCharacterCard":
       return characterCard(input);
     case "replaceCardMacros":

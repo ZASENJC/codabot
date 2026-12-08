@@ -61,7 +61,7 @@ mod transport;
 mod uploads;
 
 pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
-pub use link::{LinkHost, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
+pub use link::{LinkCommandReview, LinkFuture, LinkHost, LinkJudgement, LinkReviewRequest, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
 
 use std::path::PathBuf;
 use std::sync::Arc;

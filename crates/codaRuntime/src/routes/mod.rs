@@ -437,7 +437,18 @@ impl Control {
                     Arc::new(harnessRemote::VaultSecrets::new(self.vaultProfile())),
                 );
                 hub.useMachineId(&mobileLink::identity::getUniqueDeviceId(&self.data));
-                hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost));
+                let (bundleTools, protectedRoots) = self
+                    .teamsConfig
+                    .get()
+                    .map(|c| (c.bundleTools.clone(), c.protectedRoots.clone()))
+                    .unwrap_or_default();
+                hub.setLinkHost(Arc::new(harnessRemote::RuntimeLinkHost::new(
+                    self.data.clone(),
+                    self.bots.clone(),
+                    bundleTools,
+                    protectedRoots,
+                    self.model.clone(),
+                )));
                 hub
             })
             .clone()

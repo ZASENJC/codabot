@@ -166,6 +166,8 @@ impl BotPolicy {
             PolicyInput::NamedByOwner(_) => call!(NamedByOwner),
             PolicyInput::BuildIntentReview(_) => call!(BuildIntentReview),
             PolicyInput::ParseIntentReview { .. } => call!(ParseIntentReview),
+            PolicyInput::BuildLinkReview(_) => call!(BuildLinkReview),
+            PolicyInput::ParseLinkReview { .. } => call!(ParseLinkReview),
             PolicyInput::ParseCharacterCard(_) => {
                 let op = PolicyOp::ParseCharacterCard;
                 let result: ParsedCharacterCard = decode(invoke(op)?, op)?;

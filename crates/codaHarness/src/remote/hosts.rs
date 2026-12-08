@@ -305,12 +305,12 @@ impl HostStore {
         }
     }
 
-    async fn read<T: DeserializeOwned + Default + Send + 'static>(&self, name: &'static str) -> Result<T, RemoteError> {
+    pub(crate) async fn read<T: DeserializeOwned + Default + Send + 'static>(&self, name: &'static str) -> Result<T, RemoteError> {
         let dir = self.inner.dir.clone();
         blocking(move || readJson(&dir, name)).await
     }
 
-    async fn write<T: Serialize + Send + Sync>(&self, name: &'static str, value: &T) -> Result<(), RemoteError> {
+    pub(crate) async fn write<T: Serialize + Send + Sync>(&self, name: &'static str, value: &T) -> Result<(), RemoteError> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|_| storageFailure())?;
         let dir = self.inner.dir.clone();
         blocking(move || writeBytes(&dir, name, &bytes)).await

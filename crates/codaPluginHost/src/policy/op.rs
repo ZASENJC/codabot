@@ -28,6 +28,8 @@ policyOperations! {
     NamedByOwner => "namedByOwner",
     BuildIntentReview => "buildIntentReview",
     ParseIntentReview => "parseIntentReview",
+    BuildLinkReview => "buildLinkReview",
+    ParseLinkReview => "parseLinkReview",
     ParseCharacterCard => "parseCharacterCard",
     ReplaceCardMacros => "replaceCardMacros",
     FormatRelayMessage => "formatRelayMessage",

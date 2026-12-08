@@ -1159,6 +1159,9 @@ export type HarnessRemoteEvent =
   | { type: "link.message"; message: HarnessLinkMessage };
 
 /** 远程联调设置（设计 harnessRemoteLinkDesign §3）：联调会话、持续接管与追加排除。 */
+/** 本机命令的授权模式（`L-D13`，设计 §16）：逐条确认、智能允许（规则 + 判断模型）、完全访问。 */
+export type HarnessLinkCommandMode = "ask" | "smart" | "full";
+
 export type HarnessLinkSettings = {
   /** 联调会话所在的本机工程目录与会话文件名；未指定时远端 ask / tell 返回「联调会话不可用」。 */
   sessionDirectory?: string;
@@ -1168,6 +1171,16 @@ export type HarnessLinkSettings = {
   takeover: boolean;
   /** 内置排除清单之外追加的读取排除（`.gitignore` 语法，不能以 `!` 放开内置项）。 */
   excludes: string[];
+  /** 本机命令的授权模式，缺省为逐条确认；智能允许须先在设置里选判断模型。 */
+  commandMode?: HarnessLinkCommandMode;
+  /** 完全访问的时长（分钟，60 或 240）；缺省为到联调结束。 */
+  fullAccessMinutes?: number;
+};
+
+/** `GET` / `POST /api/harness/remote/link/config`：联调的全局设置（§16.4）。 */
+export type HarnessLinkConfig = {
+  /** 智能允许的判断模型；为空时不能选智能允许。 */
+  reviewModelId: string | null;
 };
 
 /** `POST /api/harness/remote/sync/bindings/:bindingId/link`。 */
@@ -1199,6 +1212,8 @@ export type HarnessLinkStatus = {
   /** 无人参与的连续来回到上限（10）而暂停，主人点「继续联调」恢复。 */
   paused: boolean;
   allowedCommands: number;
+  /** 有时限的完全访问到期时间（Unix 毫秒）；到期后宿主把 `settings.commandMode` 降级并推送状态。 */
+  fullAccessUntil?: number;
   reason?: string;
 };
 

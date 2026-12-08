@@ -120,6 +120,8 @@ pub(super) enum Op {
     ToolkitGrantRevoke,
     SelfCheck,
     Links,
+    LinkConfig,
+    LinkConfigSet,
     LinkStatus,
     LinkAudit,
     LinkEnable,
@@ -190,6 +192,8 @@ impl Op {
             ("PATCH", ["sync", "bindings", id]) if validId(id) => Self::BindingUpdate,
             ("DELETE", ["sync", "bindings", id]) if validId(id) => Self::BindingDelete,
             ("GET", ["link"]) => Self::Links,
+            ("GET", ["link", "config"]) => Self::LinkConfig,
+            ("POST", ["link", "config"]) => Self::LinkConfigSet,
             ("PATCH", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkUpdate,
             ("DELETE", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkDisable,
             ("GET", ["sync", "bindings", id, view]) if validId(id) => Self::bindingView(view)?,
@@ -498,6 +502,11 @@ pub(super) async fn handle(
             data(&status)
         }
         Op::Links => link::list(&hub),
+        Op::LinkConfig => data(&hub.linkConfig().await.map_err(remoteFail)?),
+        Op::LinkConfigSet => {
+            let config: coda_harness::remote::linkApi::LinkConfig = required(op, parts, body).await?;
+            data(&hub.linkSetConfig(config).await.map_err(remoteFail)?)
+        }
         Op::ToolkitApprovals => data(&hub.toolkitApprovals().list()),
         Op::ToolkitApprove => {
             let reply: toolkit::ApprovalReply = required(op, parts, body).await?;
