@@ -25,7 +25,7 @@ import { appProduct } from "@/lib/appProduct";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, harnessAvailable, pendingCfDeployPrompt, pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
+import { appMode, harnessAvailable, pendingCfDeployPrompt, pendingWorkspaceId } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
@@ -33,7 +33,7 @@ import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipbo
 import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
-import { leaveWorkspace, registerCollabLeaveGuard } from "@/lib/modeRoute";
+import { leaveWorkspace, registerCollabLeaveGuard, workPageStaysInBackground } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
@@ -90,8 +90,8 @@ function createWorkbenchHost(): WorkbenchHost {
     toast, confirmDialog, createEasedFollow,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, registerWorkspaceControl, waitForControlValue,
-    // 切到 Coda 或 Harness 时保留后台工作台；关闭工作台或画布显示时照常保存并释放占用。
-    staysInBackground: to => (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible,
+    // 切到其他一级入口时 Work 页面留在后台（画布只在 Coda 或 Harness）；关闭工作台或画布、协作空间显示时照常走离开守卫。
+    staysInBackground: workPageStaysInBackground,
     leaveWorkspace,
     exitProject: () => router.push("/work"),
     pendingWorkspaceId,

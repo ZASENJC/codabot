@@ -525,13 +525,16 @@ function handleProjectCommand(command: unknown) {
   else if (command === "remove") removeProject(project);
 }
 
+// 首页切到其他一级入口时留在后台：期间完成的打开或新建不再把主人拉回 Work，与页面卸载时一致。
+const onHomePage = () => !pageLifetime.signal.aborted && route.path === "/work";
+
 async function enterWorkbench() {
-  if (pageLifetime.signal.aborted) return;
+  if (!onHomePage()) return;
   await router.push("/workbench");
 }
 
 async function enterCollabWorkspace(workspaceId?: string) {
-  if (pageLifetime.signal.aborted) return;
+  if (!onHomePage()) return;
   const target = workspaceId?.trim();
   await router.push(target ? `/workspace/${encodeURIComponent(target)}` : "/workspace");
 }

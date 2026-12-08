@@ -20,7 +20,7 @@
 `src/host.ts` 的 `HarnessHost`（`harnessHostVersion = 6`）列出 Coda Harness 对宿主的全部依赖：
 
 - 工程与文件：`workspace`（由宿主独立 Pinia store `useHarnessWorkspaceStore` 提供，持久化键 `coda.harness.projectList`，仅走 `/api/workspaces/check` 校验目录而不生成 `.coda.json`，与 Work 的 `coda.projectList` 完全隔离）、可选 `pendingDirectory`（供 Science 等其他模块转接目标目录）、`useWorkspaceFiles`、`isMediaFile`、可选 `leaseClientId`、`agentScopeKey`。
-- 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`useMenuCommand`、`exitHarness`。
+- 环境与菜单：`hostCapabilities`（`agent`）、`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`useMenuCommand`、`exitHarness`、可选 `staysInBackground()`（离开 `/harness` 时页面是否留在后台：留在后台时对话照常推进，不弹暂停确认）与 `registerLeaveGuard(guard)`（页面留在后台时关闭、删除 Harness 或更新重启前，宿主经它确认暂停进行中的对话）。
 - 远程 VPS 桥：`remote`，包含 `request(method, path, body?, signal?)`（路径相对 `/api/harness/remote`，解开 `{code,data,message}` 信封，失败抛带 `status`、`code` 的错误）、`stream(path, onEvent, signal)`（NDJSON 事件流，忽略空心跳行）、`revealInFileManager(path)`、`openExternal(url)`（仅 http / https），以及可选的 `writeClipboard(text)`（桌面网页宿主走原生剪贴板；不提供时用 `navigator.clipboard`）、`onFileDrop`（订阅外壳转发的系统文件拖放）与 `startFileDrag`（H2a 起由桌面网页宿主提供，调用 `POST /stages/drag`，在拖拽会话结束时 resolve；宿主不提供时文件栏拖动行只携带远端路径文本，传输改用「下载到…」）。
 - 会话后台服务桥（可选）：`services`，包含 `list`、`output`、`stop` 与可选的 `sessions`（工程内挂着运行中服务的会话，左栏标记用），对应 `/api/agent/services*`，仅本机主人页面可用。
   - `src/sessionServices.vue` 用它在会话顶栏的镜像标签旁显示「▶ N 个进程」胶囊；镜像标签在顶栏里只留云图标与同步状态点。

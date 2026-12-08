@@ -258,11 +258,11 @@ sequenceDiagram
 | --- | --- | --- |
 | `/` | 重定向到 `/coda`、`/work`、`/harness` 或 `/science` | 手机或首次启动去 `/coda` |
 | `/coda` | 空渲染，Coda 页常驻 `App.vue` | 全端 |
-| `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向） |
-| `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web） |
-| `/science` | `loadScience().loadSciencePage()` | Science 可用（非手机、非 Web） |
-| `/workbench` | `loadWorkbench().loadWorkbenchPage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活 |
-| `/workspace/:id?` | `loadWorkbench().loadWorkspacePage()` | Work 协作空间，可用状态同 Work |
+| `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向）；切到其他一级入口时留在后台 |
+| `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web）；切到其他一级入口时留在后台，对话照常推进 |
+| `/science` | `loadScience().loadSciencePage()` | Science 可用（非手机、非 Web）；切走时释放租约、页面留在后台，切回时重新领取 |
+| `/workbench` | `loadWorkbench().loadWorkbenchPage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活，切到 `/science` 时卸下但记着工程 |
+| `/workspace/:id?` | `loadWorkbench().loadWorkspacePage()` | Work 协作空间，可用状态同 Work；切到其他一级入口时留在后台 |
 | `/canvas`、`/home`、`/module/:pathMatch(.*)*` | 重定向旧地址（分别到 `/workbench`、`/work` 与 `/harness`） | — |
 
 目录：

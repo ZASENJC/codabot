@@ -184,7 +184,8 @@ export type WorkbenchHost = {
   releaseLease(): Promise<void>;
   registerWorkspaceControl(control: WorkbenchControl): void;
   waitForControlValue<T>(read: WatchSource<T | undefined>, signal: AbortSignal): Promise<T>;
-  // 切到 Coda 或 Harness 时工作台是否留在后台继续运行（不保存、不释放占用）。
+  // 离开当前 Work 页面去 to 时页面是否留在后台（不保存、不释放占用、不确认放弃）：画布工作台在切到 Coda 或 Harness 时，
+  // 首页与协作空间在切到任何其他一级入口时留在后台，切回时原样继续。
   staysInBackground(to: RouteLocationNormalized): boolean;
   // 失去占用等情况下关闭工作台；在后台保活模式时只关闭后台工作台。
   leaveWorkspace(): unknown;

@@ -44,6 +44,7 @@ import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
+import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
 import { locale } from "@coda/i18n/vue";
@@ -223,6 +224,9 @@ function createHarnessHost(): HarnessHost {
     toast,
     confirmDialog,
     exitHarness: () => router.push("/coda"),
+    // 切到其他一级入口时 Harness 页面留在后台；关闭或删除 Harness 时先清掉保留的路由，照常走离开确认。
+    staysInBackground: () => Boolean(keptHarnessRoute.value),
+    registerLeaveGuard: registerHarnessLeaveGuard,
     components: {
       agent,
       settings: settingsPanel,

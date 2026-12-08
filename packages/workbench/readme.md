@@ -23,7 +23,7 @@
 - 登录状态：`requireLogin`、`sessionUser`。
 - 剪贴板与下载：`readClipboardFiles`、`readClipboardText`、`writeClipboardImage`、`writeClipboardText`、`saveFile`。
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`。
-- 进出工作台与协作空间联动：`staysInBackground(to)`（切到 `/coda` 或 `/harness` 时是否留在后台）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）、`pendingWorkspaceId`（`openInWorkspace` 卡片或外部命令传入的待进入协作空间 ID）、`startCfDeployGuide`（唤起 Cloudflare 部署引导，Coda Bot 下切回 `/coda` 激活引导，独立 Work App 下由浮窗 Agent 承接）、`registerCollabLeaveGuard`（登记协作空间未保存离开守卫）。
+- 进出工作台与协作空间联动：`staysInBackground(to)`（离开当前 Work 页面时是否留在后台：画布工作台只在切到 `/coda` 或 `/harness` 时，首页与协作空间切到任何其他一级入口时，均不保存、不释放占用、不确认放弃）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）、`pendingWorkspaceId`（`openInWorkspace` 卡片或外部命令传入的待进入协作空间 ID）、`startCfDeployGuide`（唤起 Cloudflare 部署引导，Coda Bot 下切回 `/coda` 激活引导，独立 Work App 下由浮窗 Agent 承接）、`registerCollabLeaveGuard`（登记协作空间未保存离开守卫）。
 - 提示与动效：`toast`、`confirmDialog`、`createEasedFollow`。
 - 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、`spinnerIcon`）。
 

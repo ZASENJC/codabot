@@ -726,6 +726,8 @@ const {
   toast,
   confirmDialog,
   exitHarness,
+  staysInBackground,
+  registerLeaveGuard,
   components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
@@ -1688,21 +1690,24 @@ watch(() => syncStore.toolProject.value, async event => {
 });
 
 // 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
-syncStore.hooks.openWorkspace = async directory => {
+const openWorkspaceHook = async (directory: string) => {
   if (props.embedded || switchingDirectory.value) return false;
   await activateDirectory(directory);
   return currentDirectory.value === directory;
 };
-syncStore.hooks.openSession = async (directory, file) => {
+const openSessionHook = async (directory: string, file: string) => {
   if (props.embedded || switchingDirectory.value) return false;
   await selectProjectSession(directory, file);
   return currentDirectory.value === directory;
 };
-syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
+const sendHook = (text: string) => agentView.value?.send?.(text) ?? false;
+syncStore.hooks.openWorkspace = openWorkspaceHook;
+syncStore.hooks.openSession = openSessionHook;
+syncStore.hooks.send = sendHook;
 
 // 远程联调（设计 harnessRemoteLinkDesign §9.2）：远端来信由本页代办投递到联调会话；开启弹窗读当前会话作默认联调会话。
 const linkStore = useLinkStore();
-const unregisterLinkHooks = linkStore.registerHooks({
+const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
   sendLink: link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false),
   currentSession: () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
     ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
@@ -1713,6 +1718,21 @@ const unregisterLinkHooks = linkStore.registerHooks({
     await selectProjectSession(directory, file);
     return currentDirectory.value === directory;
   },
+};
+let unregisterLinkHooks = linkStore.registerHooks(linkHooks);
+
+// 同步与联调钩子全局只有一份，后挂载的页面会接管：独立页留在后台期间工作台里的内嵌页可能接管，回到前台时重新接管。
+function claimRemoteHooks() {
+  syncStore.hooks.openWorkspace = openWorkspaceHook;
+  syncStore.hooks.openSession = openSessionHook;
+  syncStore.hooks.send = sendHook;
+  syncStore.workspaceDirectory.value = currentDirectory.value;
+  syncStore.projectDirectories.value = displayProjects.value.map(item => item.directory);
+  unregisterLinkHooks();
+  unregisterLinkHooks = linkStore.registerHooks(linkHooks);
+}
+watch(appMode, mode => {
+  if (mode === (props.embedded ? "work" : "harness")) claimRemoteHooks();
 });
 
 watch(currentDirectory, directory => {
@@ -2153,26 +2173,31 @@ async function activateDirectory(path: string, silent = false) {
 }
 
 let pendingLeaveConfirm: Promise<boolean> | null = null;
+// 页面要卸载（离开 /harness 不留在后台，或留在后台时关闭、删除 Harness 与更新重启）前：仍有对话推进时确认后暂停。
+async function confirmLeave(): Promise<boolean> {
+  if (!agentView.value?.isBusy()) return true;
+  if (!pendingLeaveConfirm) {
+    pendingLeaveConfirm = confirmDialog
+      .confirm("当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？", "离开页面", {
+        type: "warning",
+        confirmButtonText: "暂停并离开",
+        cancelButtonText: "留在当前页",
+      })
+      .then(() => true, () => false)
+      .finally(() => {
+        pendingLeaveConfirm = null;
+      });
+  }
+  const confirmed = await pendingLeaveConfirm;
+  if (!confirmed) return false;
+  agentView.value?.stopAll?.();
+  return true;
+}
 if (hasRouter && !props.embedded) {
-  onBeforeRouteLeave(async () => {
-    if (!agentView.value?.isBusy()) return true;
-    if (!pendingLeaveConfirm) {
-      pendingLeaveConfirm = confirmDialog
-        .confirm("当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？", "离开页面", {
-          type: "warning",
-          confirmButtonText: "暂停并离开",
-          cancelButtonText: "留在当前页",
-        })
-        .then(() => true, () => false)
-        .finally(() => {
-          pendingLeaveConfirm = null;
-        });
-    }
-    const confirmed = await pendingLeaveConfirm;
-    if (!confirmed) return false;
-    agentView.value?.stopAll?.();
-    return true;
-  });
+  // 切到其他一级入口时页面留在后台，对话与会话目标照常推进，不必暂停。
+  onBeforeRouteLeave(async () => staysInBackground?.() || confirmLeave());
+  registerLeaveGuard?.(confirmLeave);
+  onBeforeUnmount(() => registerLeaveGuard?.(null));
 }
 
 function selectProjectDirectory(value: string) {
@@ -2317,8 +2342,9 @@ watch(() => props.projectDirectory, directory => {
   currentDirectory.value = nextDirectory;
 });
 
+// 留在后台时不提前切换工程：等真正切到 Harness（导航可能被别的页面取消）再处理。
 watch(
-  () => (props.embedded ? undefined : pendingDirectory?.value),
+  () => (props.embedded || appMode.value !== "harness" ? undefined : pendingDirectory?.value),
   dir => {
     if (!dir) return;
     if (pendingDirectory) pendingDirectory.value = undefined;
@@ -2453,9 +2479,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   agentView.value?.stopAll?.();
-  syncStore.hooks.openWorkspace = undefined;
-  syncStore.hooks.openSession = undefined;
-  syncStore.hooks.send = undefined;
+  // 只清本页登记的钩子，不清另一页（留在后台的独立页或工作台内嵌页）接管后的。
+  if (syncStore.hooks.openWorkspace === openWorkspaceHook) syncStore.hooks.openWorkspace = undefined;
+  if (syncStore.hooks.openSession === openSessionHook) syncStore.hooks.openSession = undefined;
+  if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
   unregisterLinkHooks();
   remoteSession.stop();
   acpStore.stop();
