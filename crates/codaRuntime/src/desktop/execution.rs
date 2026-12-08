@@ -66,11 +66,17 @@ pub(super) struct Execution {
     tracker: Mutex<EventTracker>,
     pages: Mutex<Option<Pages>>,
     relay: AtomicBool,
-    childFile: AtomicBool,
+    pub(super) childFile: AtomicBool,
     accepted: AtomicBool,
+    pub(super) isBot: AtomicBool,
+    pub(super) startedAtMs: i64,
 }
 impl Execution {
     pub(super) fn new(host: DesktopHost, workspace: PathBuf, file: String) -> Arc<Self> {
+        let startedAtMs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
         Arc::new_cyclic(|w| Self {
             host,
             workspace,
@@ -87,6 +93,8 @@ impl Execution {
             relay: AtomicBool::new(false),
             childFile: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
+            isBot: AtomicBool::new(false),
+            startedAtMs,
         })
     }
     pub(super) fn setSink(&self, tx: mpsc::Sender<Value>) {
@@ -655,11 +663,13 @@ impl Execution {
             };
             history.appendHost(json!({"type":"custom_message","customType":"codaRuntimeContext","content":content,"display":false,"details":{"body":body}}))?;
         }
+        let isBotEntry = req.is_some_and(|r| r.entry == Entry::Bot);
+        self.isBot.store(isBotEntry, Ordering::Release);
         let mut host = OutputHost::new(
             files,
             policy.clone(),
             model.description().vision,
-            req.is_some_and(|r| r.entry == Entry::Bot),
+            isBotEntry,
             tx.clone(),
         );
         host.route = Some(delegated);

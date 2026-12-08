@@ -16,6 +16,7 @@
     "./productModules": "./src/productModules.ts",
     "./harnessAcp": "./src/harnessAcp.ts",
     "./harnessRemote": "./src/harnessRemote.ts",
+    "./news": "./src/news.ts",
     "./projectManifest": "./src/projectManifest.ts",
     "./nodeMenu": "./src/nodeMenu.ts",
     "./modelReasoning": "./src/modelReasoning.ts",

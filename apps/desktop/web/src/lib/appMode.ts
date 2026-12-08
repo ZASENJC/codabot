@@ -23,20 +23,24 @@ const modeKey = "coda.appMode";
 const modeVersionKey = "coda.appMode.version";
 const currentModeVersion = "2";
 
+function isSavedAppMode(value: unknown): value is AppMode {
+  return isPrimaryEntryId(value) && value !== "news";
+}
+
 // 旧版曾用 "harness" 指代 Work；迁移时自动改写为 "work" 并打上版本标记，避免升级后误判成 Coda Harness。
 function savedMode(): AppMode | undefined {
   try {
     const version = localStorage.getItem(modeVersionKey);
     const value = localStorage.getItem(modeKey);
     if (version === currentModeVersion) {
-      return isPrimaryEntryId(value) ? value : undefined;
+      return isSavedAppMode(value) ? value : undefined;
     }
     if (value === "harness") {
       localStorage.setItem(modeKey, "work");
       localStorage.setItem(modeVersionKey, currentModeVersion);
       return "work";
     }
-    if (isPrimaryEntryId(value)) {
+    if (isSavedAppMode(value)) {
       localStorage.setItem(modeVersionKey, currentModeVersion);
       return value;
     }
@@ -82,15 +86,29 @@ export const scienceEnabled = computed(() => isStandaloneApp ? appProduct === "s
 export const scienceAvailable = computed(() => scienceEnabled.value && scienceInstalled.value);
 
 export function isModuleInstalled(id: ProductModuleId): boolean {
-  if (id === "work") return workbenchInstalled.value;
-  if (id === "harness") return harnessInstalled.value;
-  return scienceInstalled.value;
+  switch (id) {
+    case "work":
+      return workbenchInstalled.value;
+    case "harness":
+      return harnessInstalled.value;
+    case "science":
+      return scienceInstalled.value;
+    case "news":
+      return false;
+  }
 }
 
 export function isModuleAvailable(id: ProductModuleId): boolean {
-  if (id === "work") return workbenchAvailable.value;
-  if (id === "harness") return harnessAvailable.value;
-  return scienceAvailable.value;
+  switch (id) {
+    case "work":
+      return workbenchAvailable.value;
+    case "harness":
+      return harnessAvailable.value;
+    case "science":
+      return scienceAvailable.value;
+    case "news":
+      return false;
+  }
 }
 
 // 手机端与独立桌面 App 不显示模块切换栏；桌面/Web Coda Bot 按产品模块注册表固定顺序返回当前可用模块。

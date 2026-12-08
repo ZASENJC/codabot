@@ -2,7 +2,7 @@ import type { ProductId } from "@coda/contracts/productModules";
 import { appVersion } from "../../../../appVersion";
 import officialKeys from "../updateKeys.json";
 
-export type DesktopAppProduct = ProductId;
+export type DesktopAppProduct = Exclude<ProductId, "news">;
 export type ModulePackMode = "installed" | "bundled" | "disabled";
 
 export type DesktopProductProfile = {

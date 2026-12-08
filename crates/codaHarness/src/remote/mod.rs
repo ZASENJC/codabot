@@ -163,4 +163,15 @@ impl RemoteHub {
         self.terminals.shutdown().await;
         self.connections.shutdown().await;
     }
+
+    /// 按需读取主机别名映射，仅在存在活跃终端时供脉冲摘要使用。
+    pub async fn hostAliases(&self) -> std::collections::HashMap<String, String> {
+        self.hosts
+            .records()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.hostId, r.alias))
+            .collect()
+    }
 }

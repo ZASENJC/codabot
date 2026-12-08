@@ -128,7 +128,7 @@ flowchart TB
 
 - 数据落地：`<data>/news/news.db`（`rusqlite` bundled + WAL），存储云端离线镜像、用户自定义源、本地抓取条目、已读/收藏/笔记、正文清洗缓存与 AI 锐评/译文缓存。
 - 安全出站（`NewsOutbound`）：复用 `coda_core::origin::resolvePublicAddresses` 锁定公网 IP 防 SSRF，强制 `https://`，禁凭据 URL，手工处理最多 5 跳重定向（每跳重验），单响应封顶 4 MiB，全程支持 `CancellationToken`。
-- 路由守卫（`crates/codaRuntime/src/routes/guard.rs`）：`/api/news/pulse*`（含 `/pulse` 与 `/pulse/stream`）、`/api/news/sources*`（含源增删改与 OPML 导入导出）、`/api/news/items/*/remember` 与 N2 的 `/api/news/install` / `/api/news/remove` 纳入 `pairedLocalOnly` / `relayLocalOnly` 限权策略。
+- 路由守卫（`crates/codaRuntime/src/routes/guard.rs`）：采用精确前缀与路径段匹配，将 `/api/news/pulse`（覆盖 `/pulse` 与 `/pulse/stream`）、`/api/news/sources`（覆盖源增删改与 OPML 导入导出）、`/api/news/items/:id/remember`（路径段精确判定 `isNewsRememberPath`）与 N2 的 `/api/news/install` / `/api/news/remove` 纳入 `pairedLocalOnly` / `relayLocalOnly` 限权策略，并经 `guard::strictLocal` 限制为电脑本机主人操作。
 
 ---
 
@@ -151,7 +151,8 @@ flowchart TB
 | `POST` | `/api/news/sources` | 新增本地 RSS/Atom/JSON Feed 源（即时验证安全出站与格式） |
 | `PATCH` | `/api/news/sources/:id` | 更新本地源名称、分组或启停状态 |
 | `DELETE` | `/api/news/sources/:id` | 删除本地源及其本地条目 |
-| `POST` | `/api/news/sources/opml` | 导入或导出 OPML 订阅清单 |
+| `POST` | `/api/news/sources/opml/import` | 导入 OPML 订阅清单并批量校验安全出站 |
+| `GET` | `/api/news/sources/opml/export` | 导出当前本地订阅源为 OPML 2.0 XML |
 | `GET` | `/api/news/pulse` | 只读获取当前本机 Harness / Bot Agent 脉搏快照 |
 | `GET` | `/api/news/pulse/stream` | NDJSON 实时脉搏推送流（20 秒心跳） |
 

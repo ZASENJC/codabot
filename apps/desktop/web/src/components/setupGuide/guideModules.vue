@@ -107,17 +107,19 @@ import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { downloadScience, refreshScienceState, scienceDisabled, scienceDownloadable, scienceState } from "@/lib/scienceState";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
-// 首屏模块装配列表：复用与「设置 → 模块」同一套下载、删除与开关链路。
-const switching = reactive<Record<ProductModuleId, boolean>>({ work: false, harness: false, science: false });
-const removing = reactive<Record<ProductModuleId, boolean>>({ work: false, harness: false, science: false });
+type GuideModuleId = Exclude<ProductModuleId, "news">;
 
-const moduleSummaries: Record<ProductModuleId, string> = {
+// 首屏模块装配列表：复用与「设置 → 模块」同一套下载、删除与开关链路。
+const switching = reactive<Record<GuideModuleId, boolean>>({ work: false, harness: false, science: false });
+const removing = reactive<Record<GuideModuleId, boolean>>({ work: false, harness: false, science: false });
+
+const moduleSummaries: Record<GuideModuleId, string> = {
   work: "节点画布工作台、TODO 看板与协作空间",
   harness: "编程 Agent、行级 Diff 审阅与终端流",
   science: "三栏论文区、OCR 审校与多模型圆桌",
 };
 
-const moduleActions: Record<ProductModuleId, {
+const moduleActions: Record<GuideModuleId, {
   download(): Promise<unknown>;
   setEnabled(enabled: boolean): Promise<boolean>;
   remove(): Promise<boolean>;
@@ -157,7 +159,7 @@ const moduleActions: Record<ProductModuleId, {
 };
 
 type ModuleEntry = {
-  id: ProductModuleId;
+  id: GuideModuleId;
   displayName: string;
   summary: string;
   installed: boolean;
@@ -172,7 +174,8 @@ type ModuleEntry = {
 };
 
 const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
-  .filter(item => {
+  .filter((item): item is typeof item & { id: GuideModuleId } => {
+    if (item.id === "news") return false;
     if (item.id === "work") return true;
     if (item.id === "harness") return !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent;
     return !isMobile && !isWeb && !scienceDisabled && hostCapabilities.agent;

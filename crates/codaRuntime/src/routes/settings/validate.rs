@@ -29,6 +29,7 @@ const maxSafeInt: f64 = 9_007_199_254_740_991.0;
 
 const updateSources: &[&str] = &["auto", "official", "github", "custom"];
 const kernelValues: &[&str] = &["pi", "codacli"];
+const newsTones: &[&str] = &["gossip", "roast", "deep"];
 const asrEngines: &[&str] = &["auto", "native", "whisper"];
 const personalizationDocs: &[&str] = &["memory", "agents", "persona"];
 const revisionPattern: &str = "/^[a-f0-9]{64}$/";
@@ -253,6 +254,104 @@ pub(super) fn validateSettingsSave<'a>(
             }
             None => issues.push(
                 "settings.science",
+                &invalidType(language, "object", typeName(Some(value))),
+                true,
+            ),
+        }
+    }
+
+    // 5c. news
+    if let Some(value) = settings.get("news") {
+        match value.as_object() {
+            Some(news) => {
+                if let Some(enabled) = news.get("enabled")
+                    && !enabled.is_boolean()
+                {
+                    issues.push(
+                        "settings.news.enabled",
+                        &invalidType(language, "boolean", typeName(Some(enabled))),
+                        true,
+                    );
+                }
+                if let Some(useOfficial) = news.get("useOfficialFeed")
+                    && !useOfficial.is_boolean()
+                {
+                    issues.push(
+                        "settings.news.useOfficialFeed",
+                        &invalidType(language, "boolean", typeName(Some(useOfficial))),
+                        true,
+                    );
+                }
+                if let Some(disabled) = news.get("disabledChannels") {
+                    match disabled.as_array() {
+                        Some(arr) => {
+                            if arr.len() > 32 {
+                                issues.push(
+                                    "settings.news.disabledChannels",
+                                    &tooBigNumber(language, "array", "32"),
+                                    false,
+                                );
+                            }
+                            for (idx, elem) in arr.iter().enumerate() {
+                                let path = format!("settings.news.disabledChannels.{idx}");
+                                match elem.as_str() {
+                                    Some(ch) => {
+                                        if ch.chars().count() > 64 {
+                                            issues.push(&path, &tooBigString(language, 64), false);
+                                        }
+                                    }
+                                    None => issues.push(
+                                        &path,
+                                        &invalidType(language, "string", typeName(Some(elem))),
+                                        true,
+                                    ),
+                                }
+                            }
+                        }
+                        None => issues.push(
+                            "settings.news.disabledChannels",
+                            &invalidType(language, "array", typeName(Some(disabled))),
+                            true,
+                        ),
+                    }
+                }
+                if let Some(tone) = news.get("defaultTone")
+                    && !tone.as_str().is_some_and(|s| newsTones.contains(&s))
+                {
+                    issues.push(
+                        "settings.news.defaultTone",
+                        &invalidOption(language, newsTones),
+                        true,
+                    );
+                }
+                if let Some(cloudUrl) = news.get("cloudBaseUrl") {
+                    match cloudUrl.as_str() {
+                        Some(text) => {
+                            if text.chars().count() > maxUpdateUrlLength {
+                                issues.push(
+                                    "settings.news.cloudBaseUrl",
+                                    &tooBigString(language, maxUpdateUrlLength as u64),
+                                    false,
+                                );
+                            }
+                            if !text.is_empty() && !isValidUpdateUrl(text) {
+                                issues.push(
+                                    "settings.news.cloudBaseUrl",
+                                    updateUrlRequirement,
+                                    false,
+                                );
+                            }
+                        }
+                        None => issues.push(
+                            "settings.news.cloudBaseUrl",
+                            &invalidType(language, "string", typeName(Some(cloudUrl))),
+                            true,
+                        ),
+                    }
+                }
+            }
+            None => issues.push(
+                "settings.news",
                 &invalidType(language, "object", typeName(Some(value))),
                 true,
             ),
