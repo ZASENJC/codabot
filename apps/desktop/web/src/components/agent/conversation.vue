@@ -755,7 +755,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
             // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
             ...(scope.surface === "harness" ? { harness: true } : {}),
             // 远程联调来信：宿主按编号取出原文开回合，不信任这里的 prompt（harnessRemoteLinkDesign §9.2）。
-            ...(scope.surface === "harness" && userMessage.link?.messageId ? { linkMessageId: userMessage.link.messageId } : {}),
+            ...(scope.surface === "harness" && userMessage?.link?.messageId ? { linkMessageId: userMessage?.link?.messageId } : {}),
             ...(goalRequest ? { goal: goalRequest } : {}),
           }),
         modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: activeSessionFile(), resendFrom,
