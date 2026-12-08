@@ -86,8 +86,12 @@ const maxPrints: usize = 50_000;
 /// 每回合最多保留的高精度凭据指纹数，超出后保留最早的。
 const maxHighPrecisionPrints: usize = 10_000;
 /// 网址比对时按已登记凭据的长度截取子串；最多记这么多种长度，超出后保留最早的。
-// ACT: 长度种类上限保证单次网址比对的哈希次数有界（起点数 × 64）；凭据长度更分散时再改为按长度分桶。
+// ACT: 长度种类上限保证单次网址比对的预筛次数有界（起点数 × 64）；凭据长度更分散时再改为按长度分桶。
 const maxHighPrecisionLengths: usize = 64;
+/// 子串预筛用的多项式滚动哈希底数（奇数，按 2^64 取模）；预筛命中后仍以 `hashOf` 精确比对。
+const rollBase: u64 = 0x0000_0100_0000_01b3;
+/// 子串预筛位图的 64 位字数（共 2^16 位，按滚动哈希高 16 位置位）。
+const rollFilterWords: usize = 1 << 10;
 /// 来源标签最多这么多个，超出后不再登记新来源。
 const maxLabels: usize = 256;
 /// 单次记录或比对最多处理的字节数，防止超大输出拖慢审批层。
@@ -199,9 +203,18 @@ static kvSecretRegex: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Fingerprints {
     prints: HashMap<u64, u16>,
     highPrecision: HashMap<u64, u16>,
-    /// 已登记高精度凭据的字节长度（去重），供网址比对截取子串。
-    highPrecisionLengths: Vec<usize>,
+    /// 已登记高精度凭据的字节长度（去重）及对应的滚动哈希底数幂，供网址比对截取子串。
+    highPrecisionLengths: Vec<(usize, u64)>,
+    /// 已登记高精度凭据滚动哈希的预筛位图；尚无登记时为空。
+    highPrecisionRolls: Vec<u64>,
     labels: Vec<String>,
+}
+
+/// 一条高精度凭据指纹：精确哈希、字节长度与子串预筛用的滚动哈希。
+pub(super) struct HighPrecisionPrint {
+    hash: u64,
+    length: usize,
+    roll: u64,
 }
 
 impl Fingerprints {
@@ -227,25 +240,34 @@ impl Fingerprints {
         }
     }
 
-    /// 登记一次本机内容来源中的高精度凭据指纹（哈希与字节长度）。`prints` 由 `highPrecisionPrintsOf` 在锁外算好。
-    pub(super) fn recordHighPrecision(&mut self, label: &str, prints: Vec<(u64, usize)>) {
+    /// 登记一次本机内容来源中的高精度凭据指纹。`prints` 由 `highPrecisionPrintsOf` 在锁外算好。
+    pub(super) fn recordHighPrecision(&mut self, label: &str, prints: Vec<HighPrecisionPrint>) {
         if prints.is_empty() {
             return;
         }
         let Some(index) = self.labelIndex(label) else {
             return;
         };
-        for (print, length) in prints {
+        for print in prints {
             if self.highPrecision.len() >= maxHighPrecisionPrints {
                 break;
             }
-            if let Entry::Vacant(slot) = self.highPrecision.entry(print) {
+            if let Entry::Vacant(slot) = self.highPrecision.entry(print.hash) {
                 slot.insert(index);
             }
-            if !self.highPrecisionLengths.contains(&length)
+            if self.highPrecisionRolls.is_empty() {
+                self.highPrecisionRolls = vec![0; rollFilterWords];
+            }
+            let bit = rollFilterBit(print.roll);
+            self.highPrecisionRolls[bit / 64] |= 1 << (bit % 64);
+            if !self
+                .highPrecisionLengths
+                .iter()
+                .any(|&(length, _)| length == print.length)
                 && self.highPrecisionLengths.len() < maxHighPrecisionLengths
             {
-                self.highPrecisionLengths.push(length);
+                self.highPrecisionLengths
+                    .push((print.length, rollPower(print.length)));
             }
         }
     }
@@ -284,39 +306,57 @@ impl Fingerprints {
             .collect()
     }
 
-    /// 片段整段、去首尾标点后，以及从开头或任一 `. - _ + :` 之后起、长度等于已登记凭据的子串各比对一次：
-    /// 凭据被拼上前后缀、放进子域名或文件名（如 `x_<凭据>`、`<凭据>.png`、`<凭据>.example.com`）时仍能命中，
-    /// 凭据自身含 `-`、`_` 也不受影响。
+    fn tryHighPrecision(&self, text: &str, found: &mut Vec<u16>) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        if let Some(&index) = self.highPrecision.get(&hashOf(text))
+            && !found.contains(&index)
+        {
+            found.push(index);
+            return found.len() >= maxHitLabels;
+        }
+        false
+    }
+
+    /// 片段整段与去首尾标点后各比对一次。
     fn checkHighPrecisionCandidate(&self, candidate: &str, found: &mut Vec<u16>) -> bool {
-        let mut tryHash = |text: &str| -> bool {
-            if text.is_empty() {
-                return false;
-            }
-            if let Some(&index) = self.highPrecision.get(&hashOf(text))
-                && !found.contains(&index)
-            {
-                found.push(index);
-                if found.len() >= maxHitLabels {
-                    return true;
-                }
-            }
-            false
-        };
         let trimmed = candidate.trim_matches(['.', '/', '-', '\'', '"']);
-        if tryHash(candidate) || (trimmed != candidate && tryHash(trimmed)) {
-            return true;
+        self.tryHighPrecision(candidate, found)
+            || (trimmed != candidate && self.tryHighPrecision(trimmed, found))
+    }
+
+    /// 从文本开头及任一非 ASCII 字母数字字符之后起，截取长度等于已登记凭据的子串比对：凭据被拼上前后缀、
+    /// 放进子域名、路径或文件名（如 `x_<凭据>`、`~<凭据>`、`<凭据>.png`、`<凭据>.example.com`）时仍能命中，
+    /// 凭据自身含 `-`、`_`、`/` 也不受影响。先用前缀滚动哈希查预筛位图、命中再精确比对，
+    /// 单次开销与「起点数 × 长度种类数」成正比，与子串长度无关。
+    fn scanHighPrecisionSubstrings(&self, text: &str, found: &mut Vec<u16>) -> bool {
+        if self.highPrecisionRolls.is_empty() || text.is_empty() {
+            return false;
+        }
+        let bytes = text.as_bytes();
+        let mut prefix = Vec::with_capacity(bytes.len() + 1);
+        prefix.push(0u64);
+        for &byte in bytes {
+            let last = prefix[prefix.len() - 1];
+            prefix.push(rollStep(last, byte));
         }
         let starts = std::iter::once(0).chain(
-            candidate
-                .match_indices(['.', '-', '_', '+', ':'])
-                .map(|(at, _)| at + 1),
+            text.char_indices()
+                .filter(|&(_, ch)| !ch.is_ascii_alphanumeric())
+                .map(|(at, ch)| at + ch.len_utf8()),
         );
         for start in starts {
-            for &length in &self.highPrecisionLengths {
+            for &(length, power) in &self.highPrecisionLengths {
                 let end = start + length;
-                if end <= candidate.len()
-                    && candidate.is_char_boundary(end)
-                    && tryHash(&candidate[start..end])
+                if end > bytes.len() {
+                    continue;
+                }
+                let roll = prefix[end].wrapping_sub(prefix[start].wrapping_mul(power));
+                let bit = rollFilterBit(roll);
+                if self.highPrecisionRolls[bit / 64] & (1 << (bit % 64)) != 0
+                    && text.is_char_boundary(end)
+                    && self.tryHighPrecision(&text[start..end], found)
                 {
                     return true;
                 }
@@ -328,10 +368,15 @@ impl Fingerprints {
     fn scanHighPrecisionText(&self, text: &str, found: &mut Vec<u16>) -> bool {
         for line in text.lines() {
             let trimmed = line.trim();
-            if !trimmed.is_empty() && self.checkHighPrecisionCandidate(trimmed, found) {
+            if !trimmed.is_empty()
+                && (self.checkHighPrecisionCandidate(trimmed, found)
+                    || self.scanHighPrecisionSubstrings(trimmed, found))
+            {
                 return true;
             }
         }
+        // 下列片段（分隔切片、以 `\b` 起头的已知格式与 Bearer 令牌）都从行首或非字母数字字符之后开始，
+        // 其子串已由上面的整行子串扫描覆盖，只做整段比对。
         for piece in text.split(isUrlSeparator) {
             if self.checkHighPrecisionCandidate(piece, found) {
                 return true;
@@ -359,7 +404,9 @@ impl Fingerprints {
         false
     }
 
-    fn scanHighPrecisionUrlPath(&self, raw: &str, found: &mut Vec<u16>) -> bool {
+    /// 解析后的路径已规范化（点段被消去、部分字符被转义），可能不是原文的子串：整段、各级后缀及其解码结果
+    /// 只做整段比对；路径及其解码结果不在已扫描文本中原样出现（前面紧跟 `/`）时，再整体做子串扫描。
+    fn scanHighPrecisionUrlPath(&self, raw: &str, scanned: &[&str], found: &mut Vec<u16>) -> bool {
         let Ok(parsed) = url::Url::parse(raw) else {
             return false;
         };
@@ -394,12 +441,30 @@ impl Fingerprints {
                 return true;
             }
         }
+        let variants = [
+            path.to_owned(),
+            percentDecodeUrl(path, false),
+            percentDecodeUrl(path, true),
+        ];
+        for (at, variant) in variants.iter().enumerate() {
+            let anchored = format!("/{variant}");
+            if variants[..at].contains(variant)
+                || scanned.iter().any(|text| text.contains(anchored.as_str()))
+            {
+                continue;
+            }
+            for line in variant.lines() {
+                if self.scanHighPrecisionSubstrings(line.trim(), found) {
+                    return true;
+                }
+            }
+        }
         false
     }
 
     /// 网址外传闸门：只查高精度凭据子集（避免 UUID / Git SHA 等常见网址片段误报），
     /// 同时扫描原文、RFC 3986 解码（保留字面 `+`）、表单解码（`+`→空格）、路径后缀与逐段解码结果，
-    /// 每个片段再按已登记凭据长度截取子串比对（见 `checkHighPrecisionCandidate`）；
+    /// 各文本整行再按已登记凭据长度截取子串比对（见 `scanHighPrecisionSubstrings`），相同的解码结果只扫一次；
     /// 去重按首次命中顺序最多返回 5 个来源标签，绝不返回命中原文。
     pub(super) fn highPrecisionUrlHits(&self, url: &str) -> Vec<String> {
         if self.highPrecision.is_empty() {
@@ -410,9 +475,11 @@ impl Fingerprints {
         let rfcDecoded = percentDecodeUrl(raw, false);
         let mut found: Vec<u16> = Vec::new();
         let done = self.scanHighPrecisionText(raw, &mut found)
-            || self.scanHighPrecisionText(&formDecoded, &mut found)
-            || (rfcDecoded != formDecoded && self.scanHighPrecisionText(&rfcDecoded, &mut found))
-            || self.scanHighPrecisionUrlPath(raw, &mut found);
+            || (formDecoded != raw && self.scanHighPrecisionText(&formDecoded, &mut found))
+            || (rfcDecoded != formDecoded
+                && rfcDecoded != raw
+                && self.scanHighPrecisionText(&rfcDecoded, &mut found))
+            || self.scanHighPrecisionUrlPath(raw, &[raw, &formDecoded, &rfcDecoded], &mut found);
         if !done {
             for segment in raw.split(isRawUrlDelimiter) {
                 if !segment.contains('%') && !segment.contains('+') {
@@ -453,6 +520,19 @@ fn hashOf(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+fn rollStep(roll: u64, byte: u8) -> u64 {
+    roll.wrapping_mul(rollBase)
+        .wrapping_add(u64::from(byte) + 1)
+}
+
+fn rollPower(length: usize) -> u64 {
+    rollBase.wrapping_pow(u32::try_from(length).unwrap_or(u32::MAX))
+}
+
+fn rollFilterBit(roll: u64) -> usize {
+    (roll >> 48) as usize
 }
 
 fn clipped(text: &str) -> &str {
@@ -649,17 +729,21 @@ fn isPwdDirectoryValue(key: &str, value: &str) -> bool {
             && matches!(bytes[2], b'\\' | b'/'))
 }
 
-fn pushHighPrecision(token: &str, out: &mut Vec<(u64, usize)>) {
+fn pushHighPrecision(token: &str, out: &mut Vec<HighPrecisionPrint>) {
     if token.is_empty() || isExcludedIdentifier(token) {
         return;
     }
-    out.push((hashOf(token), token.len()));
+    out.push(HighPrecisionPrint {
+        hash: hashOf(token),
+        length: token.len(),
+        roll: token.bytes().fold(0, rollStep),
+    });
 }
 
 /// 高精度凭据子集指纹（对齐 PR-CB-15 与 browserUseDesign §8 第 3 项）：
 /// 显式排除标准 UUID 与纯十六进制串，仅收录明确凭据前缀/格式、Bearer/Basic 高熵令牌、
 /// 键值对凭据赋值，以及敏感来源文件中的高熵词。
-pub(super) fn highPrecisionPrintsOf(text: &str, sensitiveSource: bool) -> Vec<(u64, usize)> {
+pub(super) fn highPrecisionPrintsOf(text: &str, sensitiveSource: bool) -> Vec<HighPrecisionPrint> {
     let clippedText = clipped(text);
     let mut out = Vec::new();
 
