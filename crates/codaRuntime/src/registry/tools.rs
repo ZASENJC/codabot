@@ -373,7 +373,7 @@ pub fn appOperationDescriptors() -> Vec<Value> {
         json!({
             "name": "listAppOperations",
             "label": "查询应用操作",
-            "description": "Look up app operations and their parameters for nodes, tools, skills, teams, the asset library, Agent history and daily model usage. Query the schema before calling appOperation.",
+            "description": "Look up app operations and their parameters for nodes, tools, skills, teams, Agent history and daily model usage. Query the schema before calling appOperation.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -16,6 +16,8 @@ pub(crate) enum StreamClass {
     Watch,
     /// 批量传输（打包流、历史回流）。
     Bulk,
+    /// 中栏会话记录跟读（`tail -F`，设计 harnessTermViewDesign §4.3）。
+    Tail,
 }
 
 /// 流上的一个事件。

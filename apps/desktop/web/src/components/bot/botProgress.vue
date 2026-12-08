@@ -143,7 +143,6 @@ const writingTools = new Set<string>([
   "createMusicUpload",
   "sendMusicUpload",
   "removeMusicUpload",
-  "assetOperator",
   botTools.copy,
   botTools.plan,
   botTools.post,

@@ -11,12 +11,12 @@ mod paths;
 mod run;
 pub(crate) mod talk;
 
-pub use host::{LinkHost, LinkRunOutcome, LinkRunRequest};
+pub use host::{LinkCommandReview, LinkFuture, LinkHost, LinkJudgement, LinkReviewRequest, LinkRunOutcome, LinkRunRequest};
 pub use talk::{LinkTurnOutcome, LinkTurnStart};
 
 use super::api::Event;
 use super::helper::HelperSession;
-use super::linkApi::{LinkAuditEntry, LinkEnableRequest, LinkRunView, LinkSettings, LinkStatus};
+use super::linkApi::{LinkAuditEntry, LinkCommandMode, LinkConfig, LinkEnableRequest, LinkRunView, LinkSettings, LinkStatus, fullAccessChoices};
 use super::remoteShell::{cacheRootExpr, shellQuote};
 use super::sync::remoteScan::runSh;
 use super::syncApi::SyncBinding;
@@ -44,6 +44,8 @@ const maxRuns: usize = 4;
 const maxCards: usize = 5;
 /// 审计只留最近 200 条。
 const auditMax: usize = 200;
+/// 判断模型设置（§16.4），与主机配置同目录。
+const linkConfigFile: &str = "linkConfig.json";
 /// 单帧载荷（助手侧上限 8 MiB）。
 const chunkBytes: usize = 1 << 20;
 /// 一帧送回远端的时限：超时说明通道已坏（助手会话随之作废）。助手按顺序处理请求，同步的 `list` / `hash` / `delta`
@@ -141,6 +143,12 @@ pub(crate) struct LinkState {
     pub(crate) exclusions: Mutex<Arc<paths::Exclusions>>,
     /// 「本次联调都允许」的命令：（命令原文，相对执行目录）。
     pub(crate) allowed: Mutex<HashSet<(String, String)>>,
+    /// 智能允许下判断模型放行过的命令（同上的键）；改模式或联调结束时清空（§16.3）。
+    pub(crate) judged: Mutex<HashSet<(String, String)>>,
+    /// 有时限的完全访问到期时间（Unix 毫秒）。
+    pub(crate) fullUntil: Mutex<Option<u64>>,
+    /// 完全访问到期的定时任务（改模式或联调结束时撤销）。
+    expiry: Mutex<Option<tokio::task::JoinHandle<()>>>,
     audit: Mutex<VecDeque<LinkAuditEntry>>,
     pub(crate) runs: Mutex<BTreeMap<u64, LinkRunView>>,
     pub(crate) cancel: Cancel,
@@ -223,6 +231,8 @@ pub(crate) struct Ctx {
     pub reply: Reply,
     pub cancel: Cancel,
     pub reqId: u64,
+    /// `run` 的放行来源（写进审计，§16.5）。
+    pub grant: Mutex<Option<&'static str>>,
 }
 
 impl Ctx {
@@ -287,6 +297,7 @@ impl LinkHub {
             queuedMessages: link.talk.queued(),
             paused: link.talk.paused(),
             allowedCommands: link.allowed.lock().len() as u32,
+            fullAccessUntil: *link.fullUntil.lock(),
             reason,
         }
     }
@@ -346,6 +357,7 @@ impl RemoteHub {
             queuedMessages: 0,
             paused: false,
             allowedCommands: 0,
+            fullAccessUntil: None,
             reason: Some(reason),
         })
     }
@@ -366,6 +378,8 @@ impl RemoteHub {
         if let Some(line) = paths::invalidExclude(&request.settings.excludes) {
             return Err(RemoteError::bad(format!("排除规则无效：{line}")));
         }
+        let mut request = request;
+        self.checkCommandMode(&mut request.settings).await?;
         if self.link.host.read().is_none() {
             return Err(RemoteError::unavailable("LINK_UNAVAILABLE", "宿主未提供联调能力"));
         }
@@ -389,8 +403,11 @@ impl RemoteHub {
             hostId: hostId.clone(),
             startedAt: nowMs(),
             exclusions: Mutex::new(Arc::new(paths::Exclusions::new(&request.settings.excludes))),
-            settings: Mutex::new(request.settings),
+            settings: Mutex::new(LinkSettings::default()),
             allowed: Mutex::new(HashSet::new()),
+            judged: Mutex::new(HashSet::new()),
+            fullUntil: Mutex::new(None),
+            expiry: Mutex::new(None),
             audit: Mutex::new(VecDeque::new()),
             runs: Mutex::new(BTreeMap::new()),
             cancel: Cancel::new(),
@@ -399,16 +416,20 @@ impl RemoteHub {
         });
         self.link.stopped.lock().remove(bindingId);
         self.link.links.lock().insert(bindingId.to_owned(), link.clone());
+        self.applyCommandMode(&link, &request.settings);
+        *link.settings.lock() = request.settings;
         let status = self.link.statusOf(&link, true, None);
         self.streams.broadcast(Event::LinkState { status: Box::new(status.clone()) });
         Ok(status)
     }
 
-    /// `PATCH /sync/bindings/:id/link`：改联调会话、接管选项与追加排除。
-    pub fn linkUpdate(&self, bindingId: &str, settings: LinkSettings) -> Result<LinkStatus, RemoteError> {
+    /// `PATCH /sync/bindings/:id/link`：改联调会话、接管选项、追加排除与命令授权模式。
+    pub async fn linkUpdate(&self, bindingId: &str, settings: LinkSettings) -> Result<LinkStatus, RemoteError> {
         if let Some(line) = paths::invalidExclude(&settings.excludes) {
             return Err(RemoteError::bad(format!("排除规则无效：{line}")));
         }
+        let mut settings = settings;
+        self.checkCommandMode(&mut settings).await?;
         let link = self.link.find(bindingId).ok_or_else(|| RemoteError::notFound("LINK_NOT_ACTIVE", "联调未开启"))?;
         self.applySettings(&link, settings);
         Ok(self.link.statusOf(&link, true, None))
@@ -417,11 +438,108 @@ impl RemoteHub {
     fn applySettings(&self, link: &Arc<LinkState>, settings: LinkSettings) {
         *link.exclusions.lock() = Arc::new(paths::Exclusions::new(&settings.excludes));
         let takeoverOff = link.settings.lock().takeover && !settings.takeover;
+        self.applyCommandMode(link, &settings);
         *link.settings.lock() = settings;
         if takeoverOff {
             self.linkReleaseTakeover(&link.bindingId);
         }
         self.link.emit(self, link);
+    }
+
+    /// `GET /link/config`：联调的全局设置（判断模型，§16.4）。
+    pub async fn linkConfig(&self) -> Result<LinkConfig, RemoteError> {
+        self.hosts.read(linkConfigFile).await
+    }
+
+    /// `POST /link/config`。清空判断模型后，正在用智能允许的联调每条命令都会弹卡并说明原因。
+    pub async fn linkSetConfig(&self, config: LinkConfig) -> Result<LinkConfig, RemoteError> {
+        let reviewModelId = config.reviewModelId.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+        if reviewModelId.as_ref().is_some_and(|id| id.len() > 512 || id.chars().any(char::is_control)) {
+            return Err(RemoteError::bad("判断模型标识无效"));
+        }
+        let config = LinkConfig { reviewModelId };
+        self.hosts.write(linkConfigFile, &config).await?;
+        Ok(config)
+    }
+
+    /// 开启或修改联调时核对命令授权模式：智能允许须已选判断模型，完全访问的时长只能是 1 小时、4 小时或到联调结束。
+    async fn checkCommandMode(&self, settings: &mut LinkSettings) -> Result<(), RemoteError> {
+        match settings.commandMode {
+            LinkCommandMode::Smart if self.linkConfig().await?.reviewModelId.is_none() => {
+                return Err(RemoteError::bad("智能允许需要先在「设置 → 模块 → Harness」里选择判断模型"));
+            }
+            LinkCommandMode::Full if settings.fullAccessMinutes.is_some_and(|m| !fullAccessChoices.contains(&m)) => {
+                return Err(RemoteError::bad("完全访问的时长只能是 1 小时、4 小时或到联调结束"));
+            }
+            _ => {}
+        }
+        if settings.commandMode != LinkCommandMode::Full {
+            settings.fullAccessMinutes = None;
+        }
+        Ok(())
+    }
+
+    /// 应用新的命令授权模式（在写入 `settings` 之前调用）：模式变了就清空「模型已放行」清单；
+    /// 完全访问按时长重新计时（模式与时长都没变时保留原到期时间），并安排到期降级。
+    fn applyCommandMode(&self, link: &Arc<LinkState>, next: &LinkSettings) {
+        let (mode, minutes) = {
+            let current = link.settings.lock();
+            (current.commandMode, current.fullAccessMinutes)
+        };
+        if mode != next.commandMode {
+            link.judged.lock().clear();
+        }
+        let unchanged = mode == next.commandMode && minutes == next.fullAccessMinutes && link.expiry.lock().is_some();
+        if next.commandMode == LinkCommandMode::Full && unchanged {
+            return;
+        }
+        if let Some(task) = link.expiry.lock().take() {
+            task.abort();
+        }
+        let until = match (next.commandMode, next.fullAccessMinutes) {
+            (LinkCommandMode::Full, Some(m)) => Some(nowMs() + u64::from(m) * 60_000),
+            _ => None,
+        };
+        *link.fullUntil.lock() = until;
+        if let (Some(until), Ok(hub)) = (until, self.arcSelf()) {
+            let bindingId = link.bindingId.clone();
+            let wait = Duration::from_millis(until.saturating_sub(nowMs()));
+            *link.expiry.lock() = Some(tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                hub.linkCommandMode(&bindingId).await;
+            }));
+        }
+    }
+
+    /// 当前生效的命令授权模式：有时限的完全访问到期后降为智能允许（没设判断模型时降为逐条确认），记一条审计并推送状态。
+    pub(crate) async fn linkCommandMode(&self, bindingId: &str) -> LinkCommandMode {
+        let Some(link) = self.link.find(bindingId) else { return LinkCommandMode::Ask };
+        let mode = link.settings.lock().commandMode;
+        let expired = mode == LinkCommandMode::Full && link.fullUntil.lock().is_some_and(|t| t <= nowMs());
+        if !expired {
+            return mode;
+        }
+        let next = match self.linkConfig().await {
+            Ok(LinkConfig { reviewModelId: Some(_) }) => LinkCommandMode::Smart,
+            _ => LinkCommandMode::Ask,
+        };
+        {
+            let mut settings = link.settings.lock();
+            if settings.commandMode != LinkCommandMode::Full {
+                return settings.commandMode;
+            }
+            settings.commandMode = next;
+            settings.fullAccessMinutes = None;
+        }
+        *link.fullUntil.lock() = None;
+        link.judged.lock().clear();
+        if let Some(task) = link.expiry.lock().take() {
+            task.abort();
+        }
+        let label = if next == LinkCommandMode::Smart { "智能允许" } else { "逐条确认" };
+        self.audit(&link, LinkAuditEntry { at: nowMs(), source: "Coda".to_owned(), op: "mode".to_owned(), target: String::new(), outcome: format!("完全访问到期，改为{label}"), bytes: 0 });
+        self.link.emit(self, &link);
+        next
     }
 
     /// `DELETE /sync/bindings/:id/link`：主人停止联调。
@@ -435,6 +553,9 @@ impl RemoteHub {
     pub(crate) async fn linkStop(&self, bindingId: &str, reason: &str) {
         let Some(link) = self.link.links.lock().remove(bindingId) else { return };
         link.cancel.cancel();
+        if let Some(task) = link.expiry.lock().take() {
+            task.abort();
+        }
         link.talk.close(self, &link);
         self.link.turnRuns.lock().retain(|_, r| r.bindingId != bindingId);
         self.linkReleaseTakeover(bindingId);
@@ -675,6 +796,7 @@ async fn handle(hub: Arc<RemoteHub>, hostId: String, hostLink: Arc<HostLink>, ra
         reply,
         cancel: cancel.clone(),
         reqId: raw.reqId,
+        grant: Mutex::new(None),
     };
     let op = raw.op.clone();
     let target = clip(&targetOf(&op, &raw.args), 200);
@@ -702,7 +824,14 @@ async fn handle(hub: Arc<RemoteHub>, hostId: String, hostLink: Arc<HostLink>, ra
     watcher.abort();
     hostLink.inflight.lock().remove(&raw.reqId);
     let (code, error, text) = match outcome {
-        Ok(code) => (code, String::new(), if op == "run" { format!("退出码 {code}") } else { "完成".to_owned() }),
+        Ok(code) => {
+            let text = match (op.as_str(), *ctx.grant.lock()) {
+                ("run", Some(grant)) => format!("{grant} · 退出码 {code}"),
+                ("run", None) => format!("退出码 {code}"),
+                _ => "完成".to_owned(),
+            };
+            (code, String::new(), text)
+        }
         Err(fail) => {
             let text = if cancel.isCancelled() && !link.cancel.isCancelled() { "已取消".to_owned() } else { format!("未完成：{}", clip(&fail.message, 120)) };
             (fail.code, fail.message, text)

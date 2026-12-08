@@ -96,13 +96,26 @@ pub struct TurnSignals {
     /// Coda 的答卡在断页后仍存活，停止或回合结束才释放。
     pub questionsReleased: CancellationToken,
     pub cancelled: CancellationToken,
+    /// 页面流断开或显式释放工作区租约触发的断页信号（独立于 cancelled）。
+    pub detached: CancellationToken,
+    /// 工作区租约被其他客户端强制接管触发的失租信号（独立于 cancelled）。
+    pub leaseLost: CancellationToken,
+    /// 宿主停服信号（cancelled 的父令牌）；会话目标据此区分应用退出与主人停止。
+    pub shutdown: CancellationToken,
 }
 impl TurnSignals {
     fn detach(&self, entry: Entry) {
+        if !self.cancelled.is_cancelled() {
+            self.detached.cancel();
+        }
         self.pageReleased.cancel();
         if entry == Entry::Work {
             self.stop();
         }
+    }
+    pub(crate) fn loseLease(&self) {
+        self.leaseLost.cancel();
+        self.stop();
     }
     fn stop(&self) {
         self.cancelled.cancel();
@@ -126,6 +139,14 @@ pub trait TurnHost: Send + Sync {
     /// 返回连接被授予的规范化绝对根；宿主未装配共享目录时拒绝配对入口。
     async fn pairedRoots(&self, _peer: &str) -> Result<PairedRoots, TurnError> {
         Err(TurnError::forbidden("共享连接未获得工作区授权"))
+    }
+    /// 解析并校验 Work 请求目录，供显式停止与预检期 pending 登记定位同一规范化工作区。
+    fn resolveWorkDirectory(
+        &self,
+        _context: &RequestContext,
+        _directory: &str,
+    ) -> Result<PathBuf, TurnError> {
+        Err(TurnError::forbidden("工作区不可用"))
     }
     /// 在发头前校验工作区/lease、配对设备目录和引用、附件/提及/画布结构与请求模型。
     /// 显式追加只验证输入，不加载请求里选的模型。不得在此开始内核或追加历史。
@@ -264,7 +285,11 @@ impl TurnOutput {
         {
             event["file"] = json!(bot);
         }
-        tokio::select! { biased; _ = self.signals.pageReleased.cancelled() => {}, _ = self.writer.send(&event) => {} }
+        if event["type"] == "goalEvent" {
+            self.writer.send(&event).await;
+        } else {
+            tokio::select! { biased; _ = self.signals.pageReleased.cancelled() => {}, _ = self.writer.send(&event) => {} }
+        }
         Ok(())
     }
 }
@@ -279,14 +304,14 @@ impl Key {
         Self::Bot(sessionName(file))
     }
     fn work(cwd: PathBuf, file: String) -> Self {
-        Self::Work(
-            if cfg!(windows) {
-                PathBuf::from(cwd.to_string_lossy().to_lowercase())
-            } else {
-                cwd
-            },
-            sessionName(&file),
-        )
+        Self::Work(workspaceKey(&cwd), sessionName(&file))
+    }
+}
+fn workspaceKey(cwd: &std::path::Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(cwd.to_string_lossy().to_lowercase())
+    } else {
+        cwd.to_path_buf()
     }
 }
 fn sessionName(name: &str) -> String {
@@ -300,6 +325,7 @@ fn sessionName(name: &str) -> String {
 struct Running {
     backgroundId: Option<Uuid>,
     source: RequestSource,
+    lease: Option<String>,
     ending: CancellationToken,
     admission: Arc<tokio::sync::Mutex<()>>,
     failure: Mutex<Option<TurnError>>,
@@ -333,6 +359,8 @@ enum Slot {
 struct Pending {
     key: Key,
     source: RequestSource,
+    localOwner: bool,
+    lease: Option<String>,
     signals: TurnSignals,
 }
 type PendingRuns = Arc<Mutex<HashMap<Uuid, Pending>>>;
@@ -365,7 +393,9 @@ impl Turns {
         let _ = self.background.set(bg);
     }
     pub fn activeCount(&self) -> usize {
-        self.runs.lock().unwrap().len() + self.pending.lock().unwrap().len()
+        let running = self.runs.lock().unwrap().len();
+        let pending = self.pending.lock().unwrap().len();
+        running + pending
     }
     pub(crate) fn signals(&self) -> TurnSignals {
         let cancelled = self.shutdown.stopped.child_token();
@@ -373,6 +403,65 @@ impl Turns {
             pageReleased: cancelled.child_token(),
             questionsReleased: cancelled.child_token(),
             cancelled,
+            detached: CancellationToken::new(),
+            leaseLost: CancellationToken::new(),
+            shutdown: self.shutdown.stopped.clone(),
+        }
+    }
+    pub(crate) async fn detachWorkspace(&self, workspace: &std::path::Path, client: &str) {
+        let target = workspaceKey(workspace);
+        let settled: Vec<CancellationToken> = {
+            let pending = self.pending.lock().unwrap();
+            for item in pending.values() {
+                if let Key::Work(cwd, _) = &item.key
+                    && cwd == &target
+                    && item.lease.as_deref() == Some(client)
+                {
+                    item.signals.detach(Entry::Work);
+                }
+            }
+            let runs = self.runs.lock().unwrap();
+            runs.iter()
+                .filter_map(|(key, active)| match key {
+                    Key::Work(cwd, _)
+                        if cwd == &target && active.lease.as_deref() == Some(client) =>
+                    {
+                        active.signals.detach(Entry::Work);
+                        Some(active.settled.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        if settled.is_empty() {
+            return;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            for token in settled {
+                token.cancelled().await;
+            }
+        })
+        .await;
+    }
+    pub(crate) fn revokeWorkspace(&self, workspace: &std::path::Path, newClient: &str) {
+        let target = workspaceKey(workspace);
+        let pending = self.pending.lock().unwrap();
+        for item in pending.values() {
+            if let Key::Work(cwd, _) = &item.key
+                && cwd == &target
+                && item.lease.as_deref() != Some(newClient)
+            {
+                item.signals.loseLease();
+            }
+        }
+        let runs = self.runs.lock().unwrap();
+        for (key, active) in runs.iter() {
+            if let Key::Work(cwd, _) = key
+                && cwd == &target
+                && active.lease.as_deref() != Some(newClient)
+            {
+                active.signals.loseLease();
+            }
         }
     }
     pub(crate) async fn settleRepairs(&self) -> Result<(), TurnError> {
@@ -391,13 +480,20 @@ impl Turns {
         }
         error.map_or(Ok(()), Err)
     }
-    fn register(&self, key: Key, source: &RequestSource, signals: &TurnSignals) -> Registration {
+    fn register(
+        &self,
+        key: Key,
+        context: &RequestContext,
+        signals: &TurnSignals,
+    ) -> Registration {
         let id = Uuid::new_v4();
         self.pending.lock().unwrap().insert(
             id,
             Pending {
                 key,
-                source: source.clone(),
+                source: context.source.clone(),
+                localOwner: context.localOwner,
+                lease: context.lease.clone(),
                 signals: signals.clone(),
             },
         );
@@ -420,6 +516,7 @@ impl Turns {
         let active = Arc::new(Running {
             backgroundId: req.background.as_ref().map(|b| b.requestId),
             source: req.context.source.clone(),
+            lease: req.context.lease.clone(),
             ending: CancellationToken::new(),
             admission: Default::default(),
             failure: Default::default(),
@@ -451,6 +548,7 @@ impl Turns {
         Ok(())
     }
     async fn stop(&self, key: &Key, context: &RequestContext) -> Response {
+        let isWork = matches!(key, Key::Work(_, _));
         let active = {
             let pending = self.pending.lock().unwrap();
             let requests = pending.values().filter(|item| &item.key == key);
@@ -458,6 +556,15 @@ impl Turns {
                 && requests.clone().any(|item| item.source != context.source)
             {
                 return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
+            }
+            if isWork
+                && requests.clone().any(|item| {
+                    item.source != context.source
+                        || item.localOwner != context.localOwner
+                        || item.lease != context.lease
+                })
+            {
+                return context.error(TurnError::forbidden("不能停止其他客户端的对话"));
             }
             for item in requests {
                 item.signals.stop();
@@ -468,6 +575,13 @@ impl Turns {
             if matches!(context.source, RequestSource::Paired(_)) && context.source != active.source
             {
                 return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
+            }
+            if isWork
+                && (active.source != context.source
+                    || active.localOwner != context.localOwner
+                    || active.lease != context.lease)
+            {
+                return context.error(TurnError::forbidden("不能停止其他客户端的对话"));
             }
             if active.settled.is_cancelled() {
                 let _guard = active.admission.lock().await;
@@ -493,14 +607,8 @@ impl Turns {
         if paired && input.directTo.is_some() {
             return context.error(TurnError::forbidden("共享连接不能单独传话"));
         }
-        if paired
-            && input
-                .mentions
-                .iter()
-                .flatten()
-                .any(|item| item["source"]["kind"] == "asset")
-        {
-            return context.error(TurnError::forbidden("共享连接不能引用未共享的全局素材库"));
+        if paired && input.goal.is_some() {
+            return context.error(TurnError::forbidden("共享连接不支持会话目标"));
         }
         let botThread = (entry == Entry::Bot)
             .then_some(input.sessionFile.as_ref())
@@ -518,6 +626,29 @@ impl Turns {
         {
             return self.stop(key, &context).await;
         }
+        let workKey = if entry == Entry::Work {
+            if input.stop {
+                let workspace = match self
+                    .host
+                    .resolveWorkDirectory(&context, input.directory.as_deref().unwrap_or_default())
+                {
+                    Ok(ws) => ws,
+                    Err(err) => return context.error(err),
+                };
+                let Some(file) = input.sessionFile.clone() else {
+                    return context.error(TurnError::bad("参数错误"));
+                };
+                let key = Key::work(workspace, file);
+                return self.stop(&key, &context).await;
+            }
+            input
+                .directory
+                .as_deref()
+                .and_then(|dir| self.host.resolveWorkDirectory(&context, dir).ok())
+                .map(|ws| Key::work(ws, input.sessionFile.clone().unwrap_or_default()))
+        } else {
+            None
+        };
         // 显式追加绑定请求进入时的活动回合。异步预检期间即使同名会话重开也不会串轮。
         let appendTarget = if input.append {
             botKey
@@ -546,7 +677,9 @@ impl Turns {
             botThread,
         };
         let signals = self.signals();
-        let pending = botKey.map(|key| self.register(key, &context.source, &signals));
+        let pending = botKey
+            .or(workKey)
+            .map(|key| self.register(key, &context, &signals));
         self.start(request, signals, pending, appendTarget, bgGuard)
             .await
     }
@@ -665,6 +798,7 @@ impl Turns {
             if !ending {
                 if request.input.append
                     || request.input.directTo.is_some()
+                    || request.input.goal.is_some()
                     || !active.execution.pendingQuestion()
                 {
                     admission = Some(guard);
@@ -788,6 +922,9 @@ impl Turns {
         req: &TurnRequest,
         output: &mut TurnOutput,
     ) -> Result<(), TurnError> {
+        if req.input.goal.is_some() {
+            return Err(crate::goal::goalRunningError("对话正在进行中，请先停止当前回复"));
+        }
         if active.source != req.context.source || active.localOwner != req.context.localOwner {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
         }
@@ -824,8 +961,12 @@ impl Turns {
 
 fn errorEvent(entry: Entry, err: &TurnError) -> Value {
     let mut event = json!({"type":"error","message":err.message});
-    if entry == Entry::Bot
-        && let Some(code) = &err.code
+    if let Some(code) = &err.code
+        && (entry == Entry::Bot
+            || matches!(
+                code.as_str(),
+                "leaseLost" | "GOAL_ALREADY_EXISTS" | "GOAL_CONFLICT" | "GOAL_RUNNING"
+            ))
     {
         event["code"] = json!(code);
     }

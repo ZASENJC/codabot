@@ -8,6 +8,9 @@ mod document;
 mod ephemeral;
 mod extraction;
 mod search;
+pub mod secret;
+pub mod sidecar;
+pub mod slice;
 mod store;
 mod tool;
 mod vector;
@@ -23,17 +26,22 @@ pub use consolidate::{
 };
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
-pub use extraction::MemoryExtraction;
+pub use extraction::{
+    ExtractionCursor, ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason,
+};
 pub use search::{SearchOptions, searchTerms};
-pub use store::{HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest};
+pub use sidecar::{SidecarExtractor, SidecarStatus, SidecarTurnEnd};
+pub use store::{
+    HighTierMeta, MemoryEntry, MemoryWrite, SessionDigest, SkillDigest, normalizeSessionKey,
+};
 pub use vector::{EmbeddingStats, MemoryEmbedder, MemoryEmbeddingFuture};
 
-use coda_core::storage::{ScopedFiles, StorageError};
+use coda_core::storage::{ScopedFiles, StorageError, UncSqliteAccess, UncSqliteShare};
 use rusqlite::{Connection, TransactionBehavior};
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 use tokio::task::JoinHandle;
@@ -80,6 +88,7 @@ pub type MemoryResult<T> = Result<T, MemoryError>;
 pub struct MemoryConfig {
     pub enabled: bool,
     pub embeddingModel: Option<String>,
+    pub extractorModel: Option<String>,
     pub consolidationModel: Option<String>,
     pub consolidationInterval: String,
     pub ephemeralRetentionDays: u32,
@@ -90,6 +99,7 @@ impl Default for MemoryConfig {
         Self {
             enabled: true,
             embeddingModel: None,
+            extractorModel: None,
             consolidationModel: None,
             consolidationInterval: "weekly".to_owned(),
             ephemeralRetentionDays: 30,
@@ -134,6 +144,12 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
         .map(jsTrim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let extractorModel = mem
+        .get("extractorModelId")
+        .and_then(serde_json::Value::as_str)
+        .map(jsTrim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let consolidationModel = mem
         .get("consolidationModelId")
         .and_then(serde_json::Value::as_str)
@@ -152,6 +168,7 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
     MemoryConfig {
         enabled,
         embeddingModel,
+        extractorModel,
         consolidationModel,
         consolidationInterval,
         ephemeralRetentionDays,
@@ -161,6 +178,7 @@ pub fn parseSettingsConfig(settingsRoot: &serde_json::Value) -> MemoryConfig {
 struct Settings {
     enabled: bool,
     model: Option<String>,
+    extractorModel: Option<String>,
     consolidationModel: Option<String>,
     consolidationInterval: String,
     ephemeralRetentionDays: u32,
@@ -204,7 +222,40 @@ pub struct MemoryStore {
     memoryDir: PathBuf,
     workspaceLeaseDir: Option<PathBuf>,
     documents: ScopedFiles,
+    /// 库在网络共享上时的跨进程锁；`lock()` 每次进入，本机磁盘为 `None`。
+    share: Option<UncSqliteShare>,
     state: Mutex<State>,
+    sidecar: Arc<SidecarExtractor>,
+}
+
+/// `lock()` 的结果：先放开跨进程共享锁，再放开本进程状态锁（字段按声明顺序析构）。
+struct StateGuard<'a> {
+    _share: Option<UncSqliteAccess>,
+    state: MutexGuard<'a, State>,
+}
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+fn shareError(error: StorageError) -> MemoryError {
+    match error {
+        StorageError::Busy => MemoryError::new(
+            503,
+            "记忆库正被另一个 Coda 应用使用，请稍后重试",
+        ),
+        StorageError::Io(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            MemoryError::new(500, format!("无法打开记忆库：{e}"))
+        }
+        other => other.into(),
+    }
 }
 
 impl MemoryStore {
@@ -232,18 +283,26 @@ impl MemoryStore {
         drainLegacy: impl FnOnce() -> MemoryResult<()>,
     ) -> MemoryResult<Self> {
         drainLegacy()?;
-        let (db, ephDb, documents, memoryDir) = store::open(dataRoot)?;
+        let store::Opened {
+            db,
+            ephDb,
+            documents,
+            memoryDir,
+            share,
+        } = store::open(dataRoot)?;
         Ok(Self {
             identity: Uuid::new_v4(),
             memoryDir,
             workspaceLeaseDir,
             documents,
+            share,
             state: Mutex::new(State {
                 db: Some(db),
                 ephDb: Some(ephDb),
                 settings: Settings {
                     enabled: true,
                     model: None,
+                    extractorModel: None,
                     consolidationModel: None,
                     consolidationInterval: "weekly".to_owned(),
                     ephemeralRetentionDays: 30,
@@ -254,7 +313,16 @@ impl MemoryStore {
                 pendingIndex: None,
                 failedAt: None,
             }),
+            sidecar: Arc::new(SidecarExtractor::new()),
         })
+    }
+
+    pub fn sidecar(&self) -> &Arc<SidecarExtractor> {
+        &self.sidecar
+    }
+
+    pub fn sidecarStatus(&self) -> SidecarStatus {
+        self.sidecar.status()
     }
 
     pub fn assertWorkspaceLease(&self, leaseClient: Option<&str>) -> MemoryResult<()> {
@@ -285,16 +353,28 @@ impl MemoryStore {
         Ok(MemoryConfig {
             enabled: state.settings.enabled,
             embeddingModel: state.settings.model.clone(),
+            extractorModel: state.settings.extractorModel.clone(),
             consolidationModel: state.settings.consolidationModel.clone(),
             consolidationInterval: state.settings.consolidationInterval.clone(),
             ephemeralRetentionDays: state.settings.ephemeralRetentionDays,
         })
     }
 
-    fn lock(&self) -> MemoryResult<MutexGuard<'_, State>> {
-        self.state
+    fn lock(&self) -> MemoryResult<StateGuard<'_>> {
+        let state = self
+            .state
             .lock()
-            .map_err(|_| MemoryError::new(503, "记忆库锁不可用"))
+            .map_err(|_| MemoryError::new(503, "记忆库锁不可用"))?;
+        let share = self
+            .share
+            .as_ref()
+            .map(UncSqliteShare::enter)
+            .transpose()
+            .map_err(shareError)?;
+        Ok(StateGuard {
+            _share: share,
+            state,
+        })
     }
 
     /// 配置和写入在同一把锁下生效。中途关闭再开启也不能恢复早先的整理任务。
@@ -304,6 +384,8 @@ impl MemoryStore {
         if state.settings.enabled && !enabled {
             state.settings.generation += 1;
             state.settings.disableOrClearGeneration += 1;
+            self.sidecar.clearIssue();
+            self.sidecar.invalidateAll();
         }
         state.settings.enabled = enabled;
         state.settings.model = model
@@ -322,15 +404,33 @@ impl MemoryStore {
             .map(jsTrim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
-        if state.settings.enabled && !config.enabled {
+        let nextExtractorModel = config
+            .extractorModel
+            .as_deref()
+            .map(jsTrim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        let disabling = state.settings.enabled && !config.enabled;
+        let embeddingChanged = state.settings.model != nextModel;
+        let extractorChanged = state.settings.extractorModel != nextExtractorModel;
+        if disabling {
             state.settings.disableOrClearGeneration += 1;
         }
-        if (state.settings.enabled && !config.enabled) || state.settings.model != nextModel {
-            state.settings.generation += 1;
+        if disabling || embeddingChanged {
             state.failedAt = None;
+        }
+        if disabling || embeddingChanged || extractorChanged {
+            state.settings.generation += 1;
+        }
+        if disabling || extractorChanged {
+            self.sidecar.clearIssue();
+        }
+        if disabling || nextExtractorModel.is_none() {
+            self.sidecar.invalidateAll();
         }
         state.settings.enabled = config.enabled;
         state.settings.model = nextModel;
+        state.settings.extractorModel = nextExtractorModel;
         state.settings.consolidationModel = config
             .consolidationModel
             .as_deref()
@@ -359,6 +459,7 @@ impl MemoryStore {
     pub async fn closeForHandoff(&self) -> MemoryResult<()> {
         let (db, ephDb, task) = {
             let mut state = self.lock()?;
+            self.sidecar.invalidateAll();
             (
                 state.db.take().ok_or_else(closed)?,
                 state.ephDb.take().ok_or_else(closed)?,
@@ -382,4 +483,27 @@ fn jsWhitespace(c: char) -> bool {
 }
 fn jsTrim(text: &str) -> &str {
     text.trim_matches(jsWhitespace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn localStoreKeepsWalAndReopensAfterHandoff() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = MemoryStore::openAfterDrain(dir.path(), || Ok(())).expect("open");
+        assert!(store.share.is_none());
+        assert!(store.pinnedMemories("science:workspace").expect("read").is_empty());
+        for name in ["memory.db", "ephemeral.db"] {
+            let probe = Connection::open(store.memoryDirectory().join(name)).expect("probe");
+            let mode: String = probe
+                .query_row("pragma journal_mode", [], |r| r.get(0))
+                .expect("journal mode");
+            assert_eq!(mode, "wal", "{name}");
+        }
+        store.closeForHandoff().await.expect("close");
+        let reopened = MemoryStore::openAfterDrain(dir.path(), || Ok(())).expect("reopen");
+        assert!(reopened.currentConfig().expect("config").enabled);
+    }
 }

@@ -32,17 +32,18 @@ pub(crate) fn openPluginKv(
 }
 
 /// 从桌面账号权威解析当前已登录账号的隔离范围（`<tenant>:<userId>`）；未登录返回 `None`。
+/// 走本机 `currentAccount()` 而非 `status()`，避免为了读当前账号范围发起额外的 `/api/sso/sites` 网络请求。
 pub(crate) async fn currentAccountScope(
     account: Option<&DesktopAccountAuthority>,
 ) -> Option<String> {
     let authority = account?;
-    let status = authority.status().await.ok()?;
-    let value = serde_json::to_value(status).ok()?;
-    if value["signedIn"].as_bool() != Some(true) {
+    let view = authority.currentAccount().await.ok()?;
+    if !view.signedIn {
         return None;
     }
-    let tenant = value["tenant"].as_str()?.trim();
-    let userId = value["user"]["id"].as_str()?.trim();
+    let tenant = view.tenant?.asStr().trim();
+    let userId = view.user?.id;
+    let userId = userId.trim();
     if tenant.is_empty()
         || userId.is_empty()
         || tenant.chars().any(char::is_control)

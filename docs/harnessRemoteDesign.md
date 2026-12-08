@@ -138,7 +138,7 @@ flowchart TB
 | **构建链接与分发** | `coda-harness` 随宿主常驻链接；前端 `@coda/harness` 按需下载同版本 Ed25519 签名包（`kind: "harness"`，`harnessHostVersion = 6`） | 构建档仅链接共用核心 + `coda-harness`（不含 Work / Science 后端）；`@coda/harness` 随安装包内置 |
 | **模块关闭与删除行为** | 关闭界面或删除前端包前，先弹窗提示并优雅断开活跃 SSH 连接、暂停后台同步（受管 tmux 会话在远端继续运行；保留 `<data>/harness/`、钥匙串凭据与本地镜像文件夹）；Work / Science 独立 App 通过 `--no-default-features` 完全裁剪本能力 | 常驻启用，使用独立数据目录（`data-harness`）与独立钥匙串条目 |
 | **同机共存** | 两种形态数据目录不同、各存一套主机档案与同步绑定；同一本地目录的同步绑定由跨 App 绑定锁互斥，后绑定方返回 `409` 并提示占用方 | 同左 |
-| **Work 覆盖层嵌入（`embedded: true`）** | Work 工作区顶部切出的嵌入 Harness 覆盖层复用同一 `harnessPage.vue`，可唤出同一全局常驻 SSH 侧边栏 | 无 Work 覆盖层 |
+| **Work 覆盖层嵌入（`embedded: true`）** | 已移除（2026-12-08）：Work 画布工作台不再内嵌 Harness 覆盖层，`harnessPage` 的 `embedded` 模式一并删除 | 无 Work 覆盖层 |
 | **非本机调用边界** | 线上 Web（`--mode web`）、Android、同账号接力与局域网配对设备一律不能使用：`/api/harness/remote` 列入 `routes/guard.rs` 的 `relayLocalOnly` 与 `pairedLocalOnly`，路由再过要求 `RequestSource::Local` 的严格守卫（含 GET 与事件流）；工具组不在这些来源的回合展开，对外 `/mcp` 只认本机签发的作用域授权、全局令牌看不到（§8.1） | 同左，仅限本机桌面主人 |
 
 ---

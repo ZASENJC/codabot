@@ -9,7 +9,7 @@ use super::remoteExec::ExecOptions;
 use super::remoteShell::uploadsDirExpr;
 use super::tracker;
 use super::terminal::{Terminal, TerminalSpec, validateSize};
-use super::ptyChannel::LinkEnv;
+use super::ptyChannel::{ClaudeStart, LinkEnv, claudeFlags};
 use super::tmux::{TmuxBinding, TmuxTarget, attachCommand, historyCommand, killSessionCommand, newSessionCommand, newSessionName, shWrap, validSessionName};
 use super::{RemoteError, RemoteHub, persist, probe};
 use base64::Engine;
@@ -19,16 +19,36 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// 一条事件流至多订阅几个终端的中栏会话。
+const maxConversationSubs: usize = 16;
+
 /// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
 const historyMaxBytes: usize = 32 * 1024 * 1024;
 
-fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>, link: Option<LinkEnv>) -> PtySpec {
-    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, link }
+fn ptySpec(request: &OpenTerminal, cwd: Option<String>, program: PtyProgram, sessionId: Option<String>, claudeFlags: String, link: Option<LinkEnv>) -> PtySpec {
+    let resume = sessionId.is_some() && request.resumeSession.is_some();
+    PtySpec { cols: request.cols, rows: request.rows, launch: request.launch, cwd, term: "xterm-256color", program, sessionId, resume, claudeFlags, link }
 }
 
-/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录。
-fn newClaudeSession(request: &OpenTerminal) -> Option<String> {
-    (request.launch == Launch::ClaudeCode && request.attachSession.is_none()).then(|| uuid::Uuid::new_v4().to_string())
+/// 新建或续接 Claude Code 时的 `--model` / `--effort`（接入已有会话与其他程序没有）。
+fn launchFlags(request: &OpenTerminal) -> Result<String, RemoteError> {
+    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+        return Ok(String::new());
+    }
+    claudeFlags(request.model.as_deref(), request.effort.as_deref())
+}
+
+/// 新建 Claude Code 终端时预先定下会话 id，以 `--session-id` 启动，之后据此定位会话记录；
+/// 续接已有会话（`resumeSession`）时用它的 id 以 `--resume` 启动。
+fn newClaudeSession(request: &OpenTerminal) -> Result<Option<String>, RemoteError> {
+    if request.launch != Launch::ClaudeCode || request.attachSession.is_some() {
+        return Ok(None);
+    }
+    match request.resumeSession.as_deref() {
+        Some(id) if super::transcript::validSessionId(id) => Ok(Some(id.to_owned())),
+        Some(_) => Err(RemoteError::bad("要续接的会话标识无效")),
+        None => Ok(Some(uuid::Uuid::new_v4().to_string())),
+    }
 }
 
 fn terminalSpec(terminalId: String, tmux: Option<TmuxBinding>, request: OpenTerminal, openedBy: OpenedBy, sessionId: Option<String>) -> TerminalSpec {
@@ -90,9 +110,10 @@ impl RemoteHub {
 
     async fn openPlain(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
         let terminalId = self.terminals.newTerminalId();
-        let sessionId = newClaudeSession(&request);
+        let sessionId = newClaudeSession(&request)?;
+        let flags = launchFlags(&request)?;
         let link = LinkEnv { socket: self.linkSocketName().await?, terminal: terminalId.clone(), mcp: self.linkActiveOnHost(&request.hostId) };
-        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone(), Some(link));
+        let spec = ptySpec(&request, request.cwd.clone(), PtyProgram::Plain { terminalId: terminalId.clone() }, sessionId.clone(), flags, Some(link));
         let io = self.connections.openPty(&request.hostId, spec).await?;
         let term = self.terminals.adopt(terminalSpec(terminalId, None, request, openedBy, sessionId), io);
         tracker::start(self, &term);
@@ -100,20 +121,34 @@ impl RemoteHub {
     }
 
     async fn openTmux(self: &Arc<Self>, request: OpenTerminal, openedBy: OpenedBy) -> Result<TerminalView, RemoteError> {
+        // 接入同一个受管会话串行进行：本机已有终端接着它时直接返回那个终端，不再开第二个内容一模一样的标签
+        let _attaching = match request.attachSession.as_deref() {
+            Some(name) => {
+                let guard = self.attachLock.lock().await;
+                if let Some(existing) = self.terminals.sessionTerminals(&request.hostId).remove(name).and_then(|id| self.terminals.find(&id)) {
+                    return Ok(existing.view());
+                }
+                Some(guard)
+            }
+            None => None,
+        };
         let target = self.tmuxTarget(&request.hostId).await?;
-        let sessionId = newClaudeSession(&request);
+        let sessionId = newClaudeSession(&request)?;
+        let flags = launchFlags(&request)?;
+        let resume = sessionId.is_some() && request.resumeSession.is_some();
         let (sessionName, command) = match request.attachSession.as_deref() {
             Some(name) => (name.to_owned(), self.attachExisting(&request.hostId, name, target).await?),
             None => {
                 let name = newSessionName(&self.hosts.localId().await?);
                 // tmux 会话跨 Coda 重启保留、终端编号会变：按会话名标出来源
                 let link = LinkEnv { socket: self.linkSocketName().await?, terminal: format!("tmux:{name}"), mcp: self.linkActiveOnHost(&request.hostId) };
-                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), sessionId.as_deref(), Some(&link))?;
+                let claude = ClaudeStart { sessionId: sessionId.as_deref(), resume, flags: &flags };
+                let command = newSessionCommand(&name, target, request.launch, request.cwd.as_deref(), claude, Some(&link))?;
                 (name, command)
             }
         };
         let terminalId = self.terminals.newTerminalId();
-        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, None)).await?;
+        let io = self.connections.openPty(&request.hostId, ptySpec(&request, None, PtyProgram::Command(command), None, String::new(), None)).await?;
         let binding = TmuxBinding { sessionName, target };
         let term = self.terminals.adopt(terminalSpec(terminalId, Some(binding), request, openedBy, sessionId), io);
         tracker::start(self, &term);
@@ -234,8 +269,17 @@ impl RemoteHub {
         EventStream { streamId, lines }
     }
 
-    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
-        self.terminals.subscribe(streamId, request)
+    /// 替换该流的终端画面订阅与中栏会话订阅；中栏会话订阅的终端各起一个跟读任务（已在跑则无操作）。
+    pub fn subscribe(self: &Arc<Self>, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
+        if request.conversation.len() > maxConversationSubs {
+            return Err(RemoteError::bad("中栏会话订阅过多"));
+        }
+        let conversation = request.conversation.clone();
+        self.terminals.subscribe(streamId, request)?;
+        for id in conversation.iter().filter(|id| self.terminals.find(id).is_some()) {
+            self.convTails.ensure(self, id);
+        }
+        Ok(())
     }
 
     pub fn closeStream(&self, streamId: &str) {

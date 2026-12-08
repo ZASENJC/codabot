@@ -13,10 +13,57 @@ use tokio_util::sync::CancellationToken;
 #[cfg(unix)]
 pub(crate) struct Owned(processGroup::ShellChild);
 
-// ACT: Windows 上进程启动后才加入 Job，浏览器极早派生的后代理论上可能漏出；
-// 需要收紧时改用挂起启动（终端的 `ShellChild` 做法）并在加入后恢复主线程。
 #[cfg(windows)]
-pub(crate) struct Owned(std::process::Child, processGroup::Group);
+enum WinProcess {
+    Child(std::process::Child),
+    Raw(std::os::windows::io::OwnedHandle),
+}
+
+#[cfg(windows)]
+impl WinProcess {
+    fn exited(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Child(child) => Ok(child.try_wait()?.is_some()),
+            Self::Raw(handle) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::{
+                    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+                    System::Threading::WaitForSingleObject,
+                };
+                match unsafe { WaitForSingleObject(handle.as_raw_handle() as _, 0) } {
+                    WAIT_OBJECT_0 => Ok(true),
+                    WAIT_TIMEOUT => Ok(false),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            }
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        match self {
+            Self::Child(child) => child.wait(),
+            Self::Raw(handle) => {
+                use std::os::windows::{io::AsRawHandle, process::ExitStatusExt};
+                use windows_sys::Win32::{
+                    Foundation::WAIT_OBJECT_0,
+                    System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+                };
+                let raw = handle.as_raw_handle() as _;
+                if unsafe { WaitForSingleObject(raw, INFINITE) } != WAIT_OBJECT_0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut code = 0u32;
+                if unsafe { GetExitCodeProcess(raw, &mut code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(ExitStatus::from_raw(code))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct Owned(WinProcess, processGroup::Group);
 
 impl Owned {
     /// `command` 按值传入：启动后立即丢弃，宿主不再持有管道写端。
@@ -35,19 +82,21 @@ impl Owned {
         #[cfg(windows)]
         {
             let (child, group) = processGroup::Group::spawn(&mut command)?;
-            Ok(Self(child, group))
+            Ok(Self(WinProcess::Child(child), group))
         }
     }
 
+    /// 接管已加入 Job Object 的原生 Windows 进程句柄（如挂起启动后绑定的浏览器主进程）。
+    #[cfg(windows)]
+    pub fn fromWindowsProcess(
+        processHandle: std::os::windows::io::OwnedHandle,
+        group: processGroup::Group,
+    ) -> Self {
+        Self(WinProcess::Raw(processHandle), group)
+    }
+
     pub fn exited(&mut self) -> io::Result<bool> {
-        #[cfg(unix)]
-        {
-            self.0.exited()
-        }
-        #[cfg(windows)]
-        {
-            Ok(self.0.try_wait()?.is_some())
-        }
+        self.0.exited()
     }
 
     /// 清理残余后代并返回退出状态。
@@ -59,7 +108,17 @@ impl Owned {
     #[cfg(windows)]
     pub fn finish(mut self) -> io::Result<ExitStatus> {
         self.1.terminate()?;
-        self.0.wait()
+        let status = self.0.wait()?;
+        self.waitJobDrained();
+        Ok(status)
+    }
+
+    #[cfg(windows)]
+    fn waitJobDrained(&self) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while self.1.active().unwrap_or(false) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -68,6 +127,7 @@ impl Drop for Owned {
     fn drop(&mut self) {
         let _ = self.1.terminate();
         let _ = self.0.wait();
+        self.waitJobDrained();
     }
 }
 

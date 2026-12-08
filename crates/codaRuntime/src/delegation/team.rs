@@ -36,6 +36,7 @@ const excluded: &[&str] = &[
     "teamResources",
     "requestInput",
     "loadTools",
+    "updateGoal",
     "bash",
     "bashOutput",
     "bashStop",
@@ -181,7 +182,6 @@ impl Delegation {
             member: Some(route.clone()),
             child: None,
             history: None,
-            forkPreview: false,
             workTopLevel: false,
             ..self.clone()
         };

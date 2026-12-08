@@ -38,3 +38,6 @@ zeroize = "1"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["storage", "supervisor"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

@@ -91,7 +91,7 @@ export const guideSteps: GuideStep[] = [
     points: [
       { icon: IconTopologyStar3, title: "多模态节点连线", text: "自由串联文本、生图、视频与配乐，产物自动落盘。" },
       { icon: IconSparkles, title: "Agent 辅助搭流", text: "右侧 Agent 自动读写工程、连线并调参。" },
-      { icon: IconFolderCode, title: "本地目录与素材库", text: "工程文件与资产统一落盘，右下角随时调用素材。" },
+      { icon: IconFolderCode, title: "本地工程目录", text: "工程文件与生成产物统一落盘在工程目录。" },
     ],
   },
   {

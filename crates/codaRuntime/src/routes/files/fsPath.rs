@@ -1,4 +1,4 @@
-//! 工作区与素材路由共用的路径校验、错误映射、写队列锁、占用核验与原子写。
+//! 工作区文件路由共用的路径校验、错误映射、写队列锁、占用核验、原子写与文件名排序。
 //! 规则对照 `packages/serverKit/src/files.ts`、`utils/workspace/{files,locks,lease}.ts` 与 `@coda/file`。
 use super::super::{Fail, guard, workspace};
 use crate::turn::TurnError;
@@ -7,12 +7,31 @@ use coda_core::{
     lease::Leases,
     storage::{LockKind, PathKey, StorageError, WriteGuard, WriteQueue, renameExclusivePath},
 };
+use icu_collator::{
+    Collator, CollatorBorrowed, CollatorPreferences, options::CollatorOptions,
+    preferences::CollationNumericOrdering,
+};
 use std::{
+    cmp::Ordering,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 use uuid::Uuid;
+
+static collator: LazyLock<Option<CollatorBorrowed<'static>>> = LazyLock::new(|| {
+    let mut preferences = CollatorPreferences::from(icu_locale_core::locale!("zh-CN"));
+    preferences.numeric_ordering = Some(CollationNumericOrdering::True);
+    Collator::try_new(preferences, CollatorOptions::default()).ok()
+});
+
+/// 对应 `localeCompare(b, "zh-CN", { numeric: true })`。
+pub(in crate::routes) fn compareNames(a: &str, b: &str) -> Ordering {
+    collator
+        .as_ref()
+        .map_or_else(|| a.cmp(b), |c| c.compare(a, b))
+}
 
 pub(in crate::routes) fn fail(status: StatusCode, message: impl Into<String>) -> Fail {
     TurnError::new(status, message).into()

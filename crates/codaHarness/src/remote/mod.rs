@@ -9,9 +9,11 @@ pub mod agentApi;
 pub mod api;
 mod agentRead;
 mod auth;
+mod ccSessions;
 mod claudeTui;
 mod codexTui;
 mod connection;
+pub mod convApi;
 mod execStream;
 mod forwards;
 mod hosts;
@@ -20,6 +22,7 @@ mod hubAgent;
 mod browseOps;
 mod browseXfer;
 mod hubBrowse;
+mod hubConversation;
 mod hubSync;
 mod hubFiles;
 mod hubForwards;
@@ -30,6 +33,7 @@ mod keys;
 mod knownHosts;
 mod link;
 pub mod linkApi;
+mod liveRegion;
 mod persist;
 mod portHints;
 mod portScan;
@@ -57,11 +61,13 @@ mod tmux;
 pub mod toolkit;
 mod tracker;
 mod transcript;
+mod transcriptTail;
+mod transcriptView;
 mod transport;
 mod uploads;
 
 pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
-pub use link::{LinkHost, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
+pub use link::{LinkCommandReview, LinkFuture, LinkHost, LinkJudgement, LinkReviewRequest, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -128,6 +134,12 @@ pub struct RemoteHub {
     pub(crate) toolkit: toolkit::ToolkitApprovals,
     /// 远程联调（设计 harnessRemoteLinkDesign）。
     pub(crate) link: link::LinkHub,
+    /// 中栏会话记录跟读（设计 harnessTermViewDesign §4.3）。
+    pub(crate) convTails: transcriptTail::ConvTails,
+    /// 中栏 CC 会话索引（`<data>/harness/ccSessions.json`）。
+    pub(crate) ccIndex: ccSessions::CcIndex,
+    /// 接入已有受管 tmux 会话时串行：先查本机是否已有终端接着它，避免并发接入出两个相同的标签。
+    pub(crate) attachLock: tokio::sync::Mutex<()>,
 }
 
 impl RemoteHub {
@@ -141,6 +153,7 @@ impl RemoteHub {
         let streams = Arc::new(stream::StreamRegistry::new());
         let syncHub = sync::SyncHub::new(&harnessDir);
         let approvals = toolkit::ToolkitApprovals::new(streams.clone());
+        let ccIndex = ccSessions::CcIndex::new(harnessDir.clone());
         let hub = Arc::new(Self {
             hosts: hosts::HostStore::new(harnessDir, secrets.clone()),
             connections: connection::ConnectionPool::new(secrets, streams.clone()),
@@ -153,6 +166,9 @@ impl RemoteHub {
             helper: helper::HelperHub::default(),
             toolkit: approvals,
             link: link::LinkHub::default(),
+            convTails: transcriptTail::ConvTails::default(),
+            ccIndex,
+            attachLock: tokio::sync::Mutex::new(()),
         });
         hub.startSync();
         housekeeping::start(&hub);

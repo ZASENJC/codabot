@@ -91,6 +91,9 @@ impl RemoteHub {
             rows: openRows,
             title: request.title,
             attachSession: None,
+            resumeSession: None,
+            model: None,
+            effort: None,
         };
         let view = self.openTerminalAs(open, OpenedBy::Harness).await?;
         let term = self.terminals.get(&view.terminalId)?;

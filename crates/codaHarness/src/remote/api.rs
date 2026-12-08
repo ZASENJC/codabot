@@ -399,6 +399,15 @@ pub struct OpenTerminal {
     /// 接入已存在的受管 tmux 会话（须 `persistence: tmux`）。
     #[serde(default)]
     pub attachSession: Option<String>,
+    /// `claudeCode`：续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。
+    #[serde(default)]
+    pub resumeSession: Option<String>,
+    /// `claudeCode`：本会话用的模型（别名如 `opus` 或模型全名，`--model`），缺省按 CLI 自己的默认值。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `claudeCode`：本会话的思考强度（`low` / `medium` / `high` / `xhigh` / `max`，`--effort`）。
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// 关闭终端的方式（`DELETE /terminals/:terminalId?mode=`）。
@@ -474,6 +483,9 @@ pub struct Subscribe {
     pub terminals: Vec<String>,
     #[serde(default)]
     pub sync: bool,
+    /// 订阅中栏会话（会话记录增量与实时层）的终端（设计 harnessTermViewDesign §4.3）。
+    #[serde(default)]
+    pub conversation: Vec<String>,
 }
 
 /// 受管 tmux 会话。
@@ -670,6 +682,27 @@ pub enum Event {
     TermState { terminal: TerminalView },
     #[serde(rename = "term.removed", rename_all = "camelCase")]
     TermRemoved { terminalId: String },
+    /// 会话记录增量（只发给订阅了该终端中栏会话的流）：`entries` 来自 `[fromOffset, nextOffset)` 的完整行；
+    /// `reset`：换了会话文件（`/clear`、`/resume`），从新文件开头读起；`meta` 只带这一批里出现过的字段。
+    #[serde(rename = "term.transcript", rename_all = "camelCase")]
+    TermTranscript {
+        terminalId: String,
+        path: String,
+        fromOffset: u64,
+        nextOffset: u64,
+        entries: Vec<super::convApi::ConvEntry>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        meta: Option<super::convApi::ConvMeta>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+    },
+    /// 实时层（屏幕上会话记录里还没有的进行中内容）；`live` 为空表示没有进行中内容。
+    #[serde(rename = "term.live", rename_all = "camelCase")]
+    TermLive {
+        terminalId: String,
+        seq: u64,
+        live: Option<super::convApi::LiveView>,
+    },
     #[serde(rename = "term.portHint", rename_all = "camelCase")]
     TermPortHint {
         terminalId: String,

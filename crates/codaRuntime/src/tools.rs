@@ -19,6 +19,7 @@ pub struct BotToolPolicy {
     pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
     pub coreBotToolPlugins: Vec<String>,
     pub exclusiveBotToolPlugins: Vec<String>,
+    pub readOnlyTools: Vec<String>,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -129,7 +130,6 @@ fn restrictedPlugin(name: &str) -> bool {
         name,
         "qqOfficial"
             | "mailbox"
-            | "assetOperator"
             | "pluginBuilder"
             | "ffmpeg"
             | "browser"
@@ -178,6 +178,7 @@ fn hostReserved(name: &str) -> bool {
                 | "botWorkspace"
                 | "botGroupMembers"
                 | "todoPlan"
+                | "updateGoal"
                 | "delegate"
                 | "teamResources"
                 | "requestInput"
@@ -307,6 +308,18 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
             )
         }
         "todoPlan" => matches!(profile.channel(), Some(BotChannel::Page { .. })),
+        "updateGoal" => {
+            matches!(
+                profile.entry(),
+                Entry::Bot {
+                    channel: BotChannel::Page { .. },
+                    seat: BotSeat::Default | BotSeat::Solo,
+                } | Entry::Work { child: false, .. }
+            ) && !profile.restricted()
+                && !profile.chatOnly()
+                && profile.ownerContext()
+                && profile.sender().owner
+        }
         n if document(n) => work || profile.hasWorkbenchBridge(),
         _ => false,
     }

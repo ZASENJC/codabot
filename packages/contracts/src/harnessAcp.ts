@@ -3,7 +3,8 @@
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-export type HarnessKernelId = "codacli" | "acp:agy";
+/** 中栏内核：内置 Coda、外部 ACP（`agy`）、远程 Claude Code 原版 TUI（`tui:claudeCode`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode";
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 

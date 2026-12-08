@@ -1,9 +1,9 @@
 //! 进程级业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
-//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`assets`、`pluginBuilder`
-//! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这五个服务一律 403。
+//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`pluginBuilder`
+//! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这四个服务一律 403。
 //!
-//! 60 个动作的落点：
-//! - 已原生（44）：`question`(1)、`canvas`(18)、`skills`(4)、`assets`(8，复用 `routes::files::assets`)、
+//! 52 个动作的落点：
+//! - 已原生（36）：`question`(1)、`canvas`(18)、`skills`(4)、
 //!   `pluginBuilder`(3，原生 v2 编译、安装与工作区源码同步)、`search`(1)、`modelCatalog`(1)、
 //!   `companionWindow`(6，按插件实例隔离，互动三项见 `companion.rs` 的 ACT)、
 //!   `media` 只读两项（`listModels`、`musicConnectionStatus`）；
@@ -148,7 +148,6 @@ impl NativeServices {
             HostServiceInputService::Question
             | HostServiceInputService::Canvas
             | HostServiceInputService::Skills
-            | HostServiceInputService::Assets
             | HostServiceInputService::PluginBuilder => Err(forbidden("当前调用没有回合通道")),
         }
     }

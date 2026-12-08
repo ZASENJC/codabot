@@ -133,7 +133,7 @@ const props = defineProps<{
   showExpandLeft?: boolean;
   isGuidePreview?: boolean;
   closable?: boolean;
-  // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉与 Work 嵌入覆盖层不用）。
+  // 停靠在独立窗口里时顶栏空白处兼作窗口拖动区（窄屏抽屉不用）。
   windowDrag?: boolean;
 }>();
 

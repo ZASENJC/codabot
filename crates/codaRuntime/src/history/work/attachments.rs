@@ -240,6 +240,7 @@ fn validMention(m: &Value) -> bool {
     }
     let s = &m["source"];
     let sourceValid = match text(s, "kind") {
+        // 全局素材库已于 2026-12-08 移除，新消息不再产生这种来源；只为旧会话记录照常读出。
         "asset" => keys(s, &["kind", "path"]) && bounded(&s["path"], 4096),
         "canvas" => {
             keys(

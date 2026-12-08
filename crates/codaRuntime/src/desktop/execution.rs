@@ -1,6 +1,8 @@
 #[cfg(feature = "harness")]
 mod link;
+mod goal;
 mod output;
+mod sidecar;
 use super::*;
 use crate::{
     context::{
@@ -47,6 +49,8 @@ impl CardSink for Emitter {
     }
 }
 
+pub(super) type ActiveView = (WorkHistory, Option<String>, Vec<Value>);
+
 #[derive(Clone)]
 pub(super) struct McpCanvasBinding {
     pub info: Value,
@@ -54,22 +58,95 @@ pub(super) struct McpCanvasBinding {
     pub pinned: (String, Uuid),
 }
 
+struct DriveOptions<'a> {
+    entry: Entry,
+    request: Option<&'a TurnRequest>,
+    maxRequests: NonZeroU16,
+    goalRound: Option<crate::goal::GoalRoundMeta>,
+    goalHandle: Option<Arc<crate::goal::ActiveGoalRound>>,
+    initialGuard: crate::approval::InitialTurnGuard,
+    manageRegistration: bool,
+    skipExtraction: bool,
+    contextWindow: Option<u32>,
+    maxOutputTokens: Option<u32>,
+    canvas: Option<Value>,
+}
+
+struct DriveOutcome {
+    history: Option<History>,
+    result: Result<()>,
+    tainted: bool,
+    ownerDenied: bool,
+}
+
+enum HistorySlot<'a> {
+    Owned(Option<Box<History>>),
+    Direct(&'a Execution),
+}
+
+impl HistorySlot<'_> {
+    fn withRef<T>(&self, f: impl FnOnce(&History) -> Result<T>) -> Result<T> {
+        match self {
+            Self::Owned(history) => f(history.as_deref().context("会话历史不可用")?),
+            Self::Direct(exec) => exec.withDirectHistory(f),
+        }
+    }
+
+    fn withMut<T>(&mut self, f: impl FnOnce(&mut History) -> Result<T>) -> Result<T> {
+        match self {
+            Self::Owned(history) => f(history.as_deref_mut().context("会话历史不可用")?),
+            Self::Direct(exec) => exec.withDirectHistoryMut(f),
+        }
+    }
+
+    fn take(&mut self, fallback: bool) -> Result<History> {
+        match self {
+            Self::Owned(history) => history.take().map(|h| *h).context("会话历史不可用"),
+            Self::Direct(exec) => {
+                let mut dh = exec.directHistory.lock();
+                let slot = dh.take().context("会话历史不可用")?;
+                let history = Arc::try_unwrap(slot)
+                    .map(Mutex::into_inner)
+                    .map_err(|_| anyhow!("会话历史正在使用中"))?;
+                if fallback {
+                    *exec.fallbackView.lock() =
+                        Some((history.work()?, history.leaf().map(str::to_owned)));
+                }
+                Ok(history)
+            }
+        }
+    }
+
+    fn putBack(&mut self, history: History) -> Option<History> {
+        match self {
+            Self::Owned(_) => Some(history),
+            Self::Direct(exec) => {
+                *exec.directHistory.lock() = Some(Arc::new(Mutex::new(history)));
+                None
+            }
+        }
+    }
+}
+
 pub(super) struct Execution {
     pub(super) host: DesktopHost,
     pub(super) workspace: PathBuf,
     pub(super) file: String,
     pub(super) directHistory: Mutex<Option<Arc<Mutex<History>>>>,
+    fallbackView: Mutex<Option<(WorkHistory, Option<String>)>>,
     pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
     own: Weak<Self>,
     handles: Mutex<Option<DriverHandles>>,
-    sink: OnceLock<mpsc::Sender<Value>>,
+    sink: Mutex<Option<mpsc::Sender<Value>>>,
     tracker: Mutex<EventTracker>,
     pages: Mutex<Option<Pages>>,
     relay: AtomicBool,
     childFile: AtomicBool,
     accepted: AtomicBool,
+    /// 会话目标续跑循环正在运行（含轮间）；普通回合为 false，目标快照只在此时投影为运行中。
+    goalRunning: AtomicBool,
 }
 impl Execution {
     pub(super) fn new(host: DesktopHost, workspace: PathBuf, file: String) -> Arc<Self> {
@@ -78,24 +155,67 @@ impl Execution {
             workspace,
             file,
             directHistory: Default::default(),
+            fallbackView: Default::default(),
             mcpCanvas: Default::default(),
             recorded: Default::default(),
             inherited: OnceLock::new(),
             own: w.clone(),
             handles: Default::default(),
-            sink: OnceLock::new(),
+            sink: Default::default(),
             tracker: Default::default(),
             pages: Default::default(),
             relay: AtomicBool::new(false),
             childFile: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
+            goalRunning: AtomicBool::new(false),
         })
     }
+    pub(super) fn goalRunning(&self) -> bool {
+        self.goalRunning.load(Ordering::Acquire)
+    }
     pub(super) fn setSink(&self, tx: mpsc::Sender<Value>) {
-        let _ = self.sink.set(tx);
+        *self.sink.lock() = Some(tx);
     }
     pub(super) fn setInherited(&self, resources: super::resources::Resources) {
         let _ = self.inherited.set((resources, None));
+    }
+    fn withDirectHistory<T>(&self, f: impl FnOnce(&History) -> Result<T>) -> Result<T> {
+        let guard = self.directHistory.lock();
+        let slot = guard.as_ref().context("会话历史不可用")?;
+        let history = slot.lock();
+        f(&history)
+    }
+    fn withDirectHistoryMut<T>(&self, f: impl FnOnce(&mut History) -> Result<T>) -> Result<T> {
+        let guard = self.directHistory.lock();
+        let slot = guard.as_ref().context("会话历史不可用")?;
+        let mut history = slot.lock();
+        f(&mut history)
+    }
+    /// 持有 `directHistory` 锁期间按 `dh -> fv -> tracker` 顺序原子读取快照，与 `resetRoundTransientState` 配对消除轮界竞态。
+    fn snapshotUnderDirectLock(
+        &self,
+        workFallback: Option<(WorkHistory, Option<String>)>,
+        useFallbackView: bool,
+    ) -> Result<Option<ActiveView>> {
+        let dh = self.directHistory.lock();
+        if let Some(h) = dh.as_ref() {
+            let h = h.lock();
+            return Ok(Some((
+                h.work()?,
+                h.leaf().map(str::to_owned),
+                self.liveMessages(),
+            )));
+        }
+        if let Some((work, leaf)) = workFallback {
+            return Ok(Some((work, leaf, self.liveMessages())));
+        }
+        if useFallbackView {
+            let fv = self.fallbackView.lock();
+            if let Some((work, leaf)) = fv.as_ref() {
+                return Ok(Some((work.clone(), leaf.clone(), self.liveMessages())));
+            }
+        }
+        Ok(None)
     }
     pub(super) fn sameSource(&self, source: &RequestSource) -> bool {
         self.pages
@@ -111,14 +231,51 @@ impl Execution {
             let h = h.lock();
             return Ok(Some((h.work()?, h.leaf().map(str::to_owned))));
         }
-        self.writer().map(|w| w.view()).transpose()
+        if let Some(w) = self.writer() {
+            match w.view() {
+                Ok(view) => return Ok(Some(view)),
+                Err(err) => {
+                    let dh = self.directHistory.lock();
+                    if let Some(h) = dh.as_ref() {
+                        let h = h.lock();
+                        return Ok(Some((h.work()?, h.leaf().map(str::to_owned))));
+                    }
+                    if let Some(fallback) = self.fallbackView.lock().clone() {
+                        return Ok(Some(fallback));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        let dh = self.directHistory.lock();
+        if let Some(h) = dh.as_ref() {
+            let h = h.lock();
+            return Ok(Some((h.work()?, h.leaf().map(str::to_owned))));
+        }
+        Ok(self.fallbackView.lock().clone())
+    }
+    pub(super) fn activeSnapshot(&self) -> Result<Option<ActiveView>> {
+        if let Some(snapshot) = self.snapshotUnderDirectLock(None, false)? {
+            return Ok(Some(snapshot));
+        }
+        if let Some(w) = self.writer() {
+            return match w.view() {
+                Ok((work, leaf)) => self.snapshotUnderDirectLock(Some((work, leaf)), false),
+                Err(err) => match self.snapshotUnderDirectLock(None, true)? {
+                    Some(snapshot) => Ok(Some(snapshot)),
+                    None => Err(err),
+                },
+            };
+        }
+        self.snapshotUnderDirectLock(None, true)
     }
     pub(super) fn writer(&self) -> Option<DriverHistory> {
         self.handles.lock().as_ref().map(|h| h.history.clone())
     }
     pub(super) fn send(&self, v: Value) -> Result<()> {
         self.sink
-            .get()
+            .lock()
+            .as_ref()
             .context("页面流尚未建立")?
             .try_send(v)
             .map_err(|_| anyhow!("页面流已关闭或过载"))
@@ -274,7 +431,7 @@ impl Execution {
             ..Default::default()
         };
         let (tx, mut rx) = mpsc::channel(256);
-        let _ = childExec.sink.set(tx.clone());
+        childExec.setSink(tx.clone());
         let prompt = child.prompt.clone();
         let routing = child.routing.clone();
         let mut finalText = String::new();
@@ -355,7 +512,7 @@ impl Execution {
         &self,
         ctx: &RequestContext,
         signals: TurnSignals,
-        mut history: History,
+        history: History,
         modelId: &str,
         thinking: Option<&str>,
         req: Option<&TurnRequest>,
@@ -363,6 +520,54 @@ impl Execution {
         child: Option<ChildTurn>,
         tx: mpsc::Sender<Value>,
     ) -> Result<(History, Result<()>)> {
+        let initialGuard = child
+            .as_ref()
+            .map(|c| c.initialGuard.clone())
+            .unwrap_or_default();
+        let entry = req.map_or(Entry::Work, |r| r.entry);
+        let outcome = self
+            .driveWith(
+                ctx,
+                signals,
+                HistorySlot::Owned(Some(Box::new(history))),
+                modelId,
+                thinking,
+                text,
+                child,
+                tx,
+                DriveOptions {
+                    entry,
+                    request: req,
+                    maxRequests: NonZeroU16::new(crate::goal::maxRequestsPerRound).unwrap(),
+                    goalRound: None,
+                    goalHandle: None,
+                    initialGuard,
+                    manageRegistration: true,
+                    skipExtraction: false,
+                    contextWindow: req.and_then(|r| r.input.contextWindow),
+                    maxOutputTokens: req.and_then(|r| r.input.maxOutputTokens),
+                    canvas: req.and_then(|r| r.input.canvas.clone()),
+                },
+            )
+            .await?;
+        Ok((
+            outcome.history.context("会话历史缺失")?,
+            outcome.result,
+        ))
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn driveWith(
+        &self,
+        ctx: &RequestContext,
+        signals: TurnSignals,
+        mut slot: HistorySlot<'_>,
+        modelId: &str,
+        thinking: Option<&str>,
+        text: String,
+        child: Option<ChildTurn>,
+        tx: mpsc::Sender<Value>,
+        opts: DriveOptions<'_>,
+    ) -> Result<DriveOutcome> {
         let model = self
             .host
             .bindModel(ctx, &self.workspace, modelId, None, &signals.cancelled)
@@ -370,19 +575,13 @@ impl Execution {
         let files =
             Leases::open(&self.workspace, self.host.workspaceClient(&self.workspace, ctx))?
                 .scope("")?;
-        let mut attachments = if let Some(r) = req {
+        let mut attachments = if let Some(r) = opts.request {
             let saved = if let Some(id) = r.input.resendFrom.as_deref() {
-                history.startResend(id)?
+                slot.withMut(|history| Ok(history.startResend(id)?))?
             } else {
                 vec![]
             };
-            inputs::content(
-                &self.host.data,
-                &files,
-                &r.input,
-                &saved,
-                matches!(ctx.source, RequestSource::Paired(_)),
-            )?
+            inputs::content(&files, &r.input, &saved)?
         } else {
             inputs::Content {
                 model: text.clone(),
@@ -391,14 +590,16 @@ impl Execution {
                 media: vec![],
             }
         };
+        let (sessionId, workView) =
+            slot.withRef(|history| Ok((history.id().to_owned(), history.work()?)))?;
         let target = RunTarget {
-            sessionId: history.id().to_owned(),
+            sessionId,
             runId: Uuid::new_v4().to_string(),
         };
         // 远程联调：来信回合按编号认领原文并从第一步起带污点；联调会话的真人回合也登记（接管随会话延续）
         #[cfg(feature = "harness")]
         let linkTurn = if child.is_none() {
-            link::begin(&self.host, req, &self.workspace, &self.file, &target.runId)?
+            link::begin(&self.host, opts.request, &self.workspace, &self.file, &target.runId)?
         } else {
             None
         };
@@ -410,7 +611,6 @@ impl Execution {
         #[cfg(not(feature = "harness"))]
         let linkRecord: Option<Value> = None;
         let policy = Arc::new(BotPolicy::start()?);
-        let workView = history.work()?;
         let isChild = workView.parentSession().is_some();
         let isForkChild = child.as_ref().is_some_and(|c| c.forked)
             || (isChild
@@ -421,10 +621,11 @@ impl Execution {
         let (resource, botFile) = if let Some(inherited) = self.inherited.get() {
             inherited.clone()
         } else {
-            let mut r = self
-                .host
-                .resources(ctx, &self.workspace, &history, req, &policy, isChild)?;
-            if req.is_none()
+            let mut r = slot.withRef(|history| {
+                self.host
+                    .resources(ctx, &self.workspace, history, opts.request, &policy, isChild)
+            })?;
+            if opts.request.is_none()
                 && self.mcpCanvas.lock().is_some()
                 && r.profile.workbench() != crate::profile::Workbench::Missing
                 && let crate::profile::Entry::Work {
@@ -450,7 +651,8 @@ impl Execution {
                 )
                 .withScience(prevScience);
             }
-            let f = req
+            let f = opts
+                .request
                 .filter(|r| r.entry == Entry::Bot)
                 .and_then(|r| r.input.sessionFile.clone());
             let _ = self.inherited.set((r.clone(), f.clone()));
@@ -470,7 +672,6 @@ impl Execution {
         ) && child.is_none()
             && !isChild
             && resource.profile.ownerContext();
-        let forkPreview = isWorkTopLevel && req.is_some_and(|r| r.input.subagentForkPreview);
         let parentHistory = isWorkTopLevel.then(crate::history::HistoryReader::new);
         let mut base = Delegation::work(
             self.workspace.to_string_lossy().into_owned(),
@@ -486,77 +687,79 @@ impl Execution {
         if let Some(reader) = &parentHistory {
             base = base.withHistory(reader.clone());
         }
-        base = base
-            .withWorkTopLevel(isWorkTopLevel)
-            .withForkPreview(forkPreview);
+        base = base.withWorkTopLevel(isWorkTopLevel);
         let delegated = if let Some(c) = &child {
             c.routing.clone().withHost(children)
         } else if isChild {
-            base.withChild(WorkChild::resume(&history, &signals.cancelled)?)?
+            let resumed =
+                slot.withRef(|history| Ok(WorkChild::resume(history, &signals.cancelled)?))?;
+            base.withChild(resumed)?
         } else {
             base
         };
-        let previous = history.work()?;
-        let prior = previous.detail(
-            self.file.rsplit('/').next().unwrap_or(&self.file),
-            history.leaf(),
-        )?;
-        if prior["modelId"] != modelId {
-            history
-                .appendHost(json!({"type":"model_change","provider":"newApi","modelId":modelId}))?;
-        }
-        let config = req.map(|r| &r.input);
-        let reasoning = json!({"thinkingLevel":thinking,"contextWindow":config.and_then(|i|i.contextWindow),"maxOutputTokens":config.and_then(|i|i.maxOutputTokens)});
-        if previous
-            .branch(history.leaf())
-            .ok()
-            .and_then(|rows| {
-                rows.iter()
-                    .rev()
-                    .find(|r| r["customType"] == "codaReasoning")
-                    .map(|r| r["data"].clone())
-            })
-            .as_ref()
-            != Some(&reasoning)
-        {
-            history.appendHost(
-                json!({"type":"custom","customType":"codaReasoning","data":reasoning}),
+        let reasoning = json!({"thinkingLevel":thinking,"contextWindow":opts.contextWindow,"maxOutputTokens":opts.maxOutputTokens});
+        let (prior, groups, run, leafBeforePrompt) = slot.withMut(|history| {
+            let previous = history.work()?;
+            let prior = previous.detail(
+                self.file.rsplit('/').next().unwrap_or(&self.file),
+                history.leaf(),
             )?;
-        }
-        let run = history.work()?;
-        let groups = run.loadedToolGroups(history.leaf())?;
+            if prior["modelId"] != modelId {
+                history.appendHost(
+                    json!({"type":"model_change","provider":"newApi","modelId":modelId}),
+                )?;
+            }
+            if previous
+                .branch(history.leaf())
+                .ok()
+                .and_then(|rows| {
+                    rows.iter()
+                        .rev()
+                        .find(|r| r["customType"] == "codaReasoning")
+                        .map(|r| r["data"].clone())
+                })
+                .as_ref()
+                != Some(&reasoning)
+            {
+                history.appendHost(
+                    json!({"type":"custom","customType":"codaReasoning","data":reasoning}),
+                )?;
+            }
+            let run = history.work()?;
+            let leaf = history.leaf().map(str::to_owned);
+            let groups = run.loadedToolGroups(leaf.as_deref())?;
+            Ok((prior, groups, run, leaf))
+        })?;
         // 任务正文和成员说明可由模型或团队包生成，不能充当已验主人的授权依据。
-        let words = req.map_or_else(Vec::new, |request| match &request.background {
+        let words = opts.request.map_or_else(Vec::new, |request| match &request.background {
             Some(bg) => bg.intent.clone().into_iter().collect(),
             None if resource.profile.ownerContext() && resource.profile.sender().owner => {
                 vec![request.input.text().to_owned()]
             }
             None => vec![],
         });
-        let collab = req
-            .filter(|r| {
-                r.entry == Entry::Bot
-                    && resource.profile.ownerContext()
-                    && !resource.profile.chatOnly()
-                    && child.is_none()
-            })
-            .map(|r| {
-                let background = r.background.as_ref();
-                let mut value =
-                    json!({"file":botFile,"depth":background.and_then(|b|b.depth).unwrap_or(0)});
-                if let Some(bg) = background
-                    .filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
-                {
-                    value["room"] =
-                        json!({"file":bg.relay.file,"name":bg.relay.name,"direct":bg.relay.direct});
-                }
-                if let RequestSource::Relay(scope) = &ctx.source
-                    && let Some((tenant, userId)) = scope.split_once(':')
-                {
-                    value["cloudRelay"] = json!({"tenant":tenant,"userId":userId});
-                }
-                value
-            });
+        let isBot = opts.entry == Entry::Bot;
+        let collab = (isBot
+            && resource.profile.ownerContext()
+            && !resource.profile.chatOnly()
+            && child.is_none())
+        .then(|| {
+            let background = opts.request.and_then(|r| r.background.as_ref());
+            let mut value =
+                json!({"file":botFile,"depth":background.and_then(|b|b.depth).unwrap_or(0)});
+            if let Some(bg) = background
+                .filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
+            {
+                value["room"] =
+                    json!({"file":bg.relay.file,"name":bg.relay.name,"direct":bg.relay.direct});
+            }
+            if let RequestSource::Relay(scope) = &ctx.source
+                && let Some((tenant, userId)) = scope.split_once(':')
+            {
+                value["cloudRelay"] = json!({"tenant":tenant,"userId":userId});
+            }
+            value
+        });
         let (mcpCanvasInfo, mcpPinned) = self
             .mcpCanvas
             .lock()
@@ -604,9 +807,7 @@ impl Execution {
                 model: model.clone(),
                 policy: policy.clone(),
                 pages,
-                canvas: req
-                    .and_then(|r| r.input.canvas.clone())
-                    .or(mcpCanvasInfo),
+                canvas: opts.canvas.or(mcpCanvasInfo),
                 connectionId: mcpPinned.as_ref().map(|(id, _)| id.clone()),
                 ownerWords: words,
                 loadedGroups: groups,
@@ -627,11 +828,9 @@ impl Execution {
                 initialGuard: if linkRecord.is_some() {
                     crate::approval::InitialTurnGuard::remoteOrigin()
                 } else {
-                    child
-                        .as_ref()
-                        .map(|c| c.initialGuard.clone())
-                        .unwrap_or_default()
+                    opts.initialGuard
                 },
+                goal: opts.goalHandle.clone(),
                 services: resource.profile.hasHarnessShell().then(|| {
                     crate::shell::services::Owner {
                         workspace: self.workspace.clone(),
@@ -642,7 +841,7 @@ impl Execution {
             &signals.cancelled,
         )
         .await?;
-        let (system, sections) = self
+        let (system, mut sections) = self
             .host
             .prompt(
                 &self.workspace,
@@ -653,13 +852,23 @@ impl Execution {
                 !catalog.descriptors.is_empty(),
             )
             .await?;
+        let branch = run.branch(leafBeforePrompt.as_deref())?;
+        if !isChild
+            && child.is_none()
+            && resource.profile.ownerContext()
+            && !resource.profile.restricted()
+            && !resource.profile.chatOnly()
+            && let Some(goal) = crate::goal::reduceGoal(&branch, run.rows())
+            && let Some(section) = crate::goal::runtimeContextSection(&goal)
+        {
+            sections.push(section);
+        }
         let body = sections
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let previous = run
-            .branch(history.leaf())?
+        let previous = branch
             .into_iter()
             .rev()
             .take_while(|r| r["type"] != "compaction")
@@ -678,17 +887,20 @@ impl Execution {
                     .replace_all(&body, |c: &regex::Captures| format!("<\\{}", &c[0][1..]));
                 format!("<system-reminder>\n{intro}\n\n{escaped}\n</system-reminder>")
             };
-            history.appendHost(json!({"type":"custom_message","customType":"codaRuntimeContext","content":content,"display":false,"details":{"body":body}}))?;
+            slot.withMut(|history| {
+                history.appendHost(json!({"type":"custom_message","customType":"codaRuntimeContext","content":content,"display":false,"details":{"body":body}}))?;
+                Ok(())
+            })?;
         }
         let mut host = OutputHost::new(
             files,
             policy.clone(),
             model.description().vision,
-            req.is_some_and(|r| r.entry == Entry::Bot),
+            isBot,
             tx.clone(),
         );
         host.route = Some(delegated);
-        host.extraction = if isForkChild {
+        host.extraction = if isForkChild || opts.skipExtraction {
             None
         } else {
             resource
@@ -703,25 +915,36 @@ impl Execution {
             None
         };
         host.original = Mutex::new(Some(Original {
-            receipt: req.and_then(|r| r.input.clientRequestId),
+            receipt: opts.request.and_then(|r| r.input.clientRequestId),
             recorded: self.recorded.clone(),
             public,
-            background: req.and_then(|r| r.background.clone()),
+            background: opts.request.and_then(|r| r.background.clone()),
             link: linkRecord,
+            goalRound: opts.goalRound,
         }));
         let emitter = Arc::new(host);
+        let prevLeaf = slot.withRef(|history| Ok(history.leaf().map(str::to_owned)))?;
+        let sidecarPlan = sidecar::SidecarTurnPlan::prepare(sidecar::SidecarPrepare {
+            exec: self,
+            ctx,
+            profile: &resource.profile,
+            req: opts.request.filter(|_| !opts.skipExtraction),
+            isChildTurn: child.is_some() || isChild,
+            emitter: &emitter,
+            prevLeaf: prevLeaf.as_deref(),
+        });
+        let approval = catalog.approval.clone();
         let config = DriverConfig {
-            approval: catalog.approval.clone(),
-            target: if req.is_some_and(|r| r.entry == Entry::Bot) {
+            approval: approval.clone(),
+            target: if isBot {
                 EventTarget::Bot
             } else {
                 EventTarget::Agent
             },
-            maxRequests: NonZeroU16::new(64).unwrap(),
+            maxRequests: opts.maxRequests,
             runId: target.runId.clone(),
             autoCompact: child.as_ref().is_none_or(|_| isChild),
         };
-        let opt = req.map(|r| &r.input);
         let mut modelOption = json!({"modelId":modelId});
         if let Some((p, id)) = modelId
             .strip_prefix("custom:")
@@ -729,9 +952,15 @@ impl Execution {
         {
             modelOption = json!({"modelId":id,"customProviderId":p});
         }
-        let opts: RunOptions = serde_json::from_value(
-            json!({"model":modelOption,"content":attachments.runContent(),"runId":target.runId,"systemPrompt":system,"thinkingLevel":thinking.map(|v|if v=="ultra"{"xhigh"}else{v}),"contextWindow":opt.and_then(|v|v.contextWindow),"maxOutputTokens":opt.and_then(|v|v.maxOutputTokens)}),
+        let runOpts: RunOptions = serde_json::from_value(
+            json!({"model":modelOption,"content":attachments.runContent(),"runId":target.runId,"systemPrompt":system,"thinkingLevel":thinking.map(|v|if v=="ultra"{"xhigh"}else{v}),"contextWindow":opts.contextWindow,"maxOutputTokens":opts.maxOutputTokens}),
         )?;
+        ensure!(!signals.cancelled.is_cancelled(), KernelError("ABORTED"));
+        ensure!(
+            model.description().toolCalls || catalog.tools.descriptors().is_empty(),
+            "MODEL_TOOLS_UNSUPPORTED"
+        );
+        let history = slot.take(!opts.manageRegistration)?;
         let driver = Driver::open(
             history,
             model.clone(),
@@ -758,15 +987,20 @@ impl Execution {
         catalog.attach(handles.clone())?;
         *self.handles.lock() = Some(handles);
         let key = (self.workspace.clone(), self.file.clone());
-        if let Some(arc) = self.own.upgrade() {
+        if opts.manageRegistration
+            && let Some(arc) = self.own.upgrade()
+        {
             self.host.registerRun(key.clone(), arc);
+        }
+        if let Some(ref plan) = sidecarPlan {
+            plan.onTurnStarted();
         }
         let result = async {
             tx.send(json!({"type":"session","file":self.file.rsplit('/').next()}))
                 .await?;
             tx.send(json!({"type":"stats","stats":prior["stats"]}))
                 .await?;
-            driver.run(opts).await
+            driver.run(runOpts).await
         }
         .await;
         let finished = driver.finish().await;
@@ -774,17 +1008,38 @@ impl Execution {
         if let Some(turn) = linkTurn {
             turn.finish(
                 finished.as_ref().ok(),
-                &catalog.approval.turnGuard(),
+                &approval.turnGuard(),
                 signals.cancelled.is_cancelled(),
                 result.as_ref().err().map(|e| e.to_string()),
             );
         }
-        if finished.is_ok() {
+        if finished.is_ok() || !opts.manageRegistration {
             self.handles.lock().take();
         }
-        self.host.runs.lock().remove(&key);
+        if opts.manageRegistration {
+            self.host.runs.lock().remove(&key);
+        }
         self.pages.lock().take();
-        Ok((finished?, result))
+        if let Some(plan) = sidecarPlan {
+            plan.finish(
+                &self.workspace,
+                &finished,
+                result.is_ok(),
+                approval.isTainted(),
+            );
+        }
+        let hist = finished?;
+        let history = if opts.manageRegistration {
+            slot.putBack(hist)
+        } else {
+            Some(hist)
+        };
+        Ok(DriveOutcome {
+            history,
+            result,
+            tainted: approval.isTainted(),
+            ownerDenied: approval.ownerDenied(),
+        })
     }
 }
 #[async_trait]
@@ -888,6 +1143,9 @@ impl TurnExecution for Execution {
         if request.input.directTo.is_some() {
             return self.direct(request, signals, output).await;
         }
+        if let Some(goalInput) = &request.input.goal {
+            return self.runGoal(request, goalInput, signals, output).await;
+        }
         let (dir, file) = self.directory(&request.context).map_err(turnError)?;
         let history=if request.input.sessionFile.is_none(){dir.create(file,None,&[])}else{match dir.take(file,Selection::Last){Err(KernelError("ENOENT")) if self.file.starts_with("devices/")=>dir.create(file,None,&[json!({"type":"custom","customType":"codaRestrictedThread","data":{"bot":file}}),json!({"type":"session_info","name":"受限设备对话"})]),other=>other}}.map_err(turnError)?;
         if let Some(bg) = &request.background
@@ -895,13 +1153,20 @@ impl TurnExecution for Execution {
         {
             return Ok(());
         }
+        // 全新会话建档后立即告诉页面档名（之后 drive 里还会再发一次，页面按档名幂等处理）：
+        // 绑定模型等步骤失败时页面已记住这个会话，重发沿用它，不会每失败一次就在会话列表里多留一个空会话。
+        if request.input.sessionFile.is_none() {
+            output
+                .emit(json!({"type":"session","file":self.file.rsplit('/').next()}))
+                .await?;
+        }
         let modelId = request
             .input
             .modelId
             .as_deref()
             .ok_or_else(|| TurnError::bad("请选择模型"))?;
         let (tx, mut rx) = mpsc::channel(256);
-        let _ = self.sink.set(tx.clone());
+        self.setSink(tx.clone());
         let future = self.drive(
             &request.context,
             signals.clone(),

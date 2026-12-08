@@ -11,6 +11,7 @@ export type AgentMention = {
   label: string;
   source:
     | { kind: "canvas"; canvasId: string; canvasName: string; nodeId: string; nodeName: string; outputId: string; outputName: string }
+    // 全局素材库已于 2026-12-08 移除：新消息不再产生 asset 来源，只在旧会话记录里出现。
     | { kind: "asset"; path: string };
   dataType: string;
   value: unknown;
@@ -37,6 +38,43 @@ export type AgentSubAgent = {
   forkedFrom?: { file: string; leafId?: string };
 };
 
+export type AgentGoalRound = {
+  goalId: string;
+  roundIndex: number;
+  maxGoalRounds: number;
+};
+
+export type GoalStatus = "active" | "paused" | "completed" | "blocked" | "cancelled";
+
+export type GoalEventKind = "created" | "resumed" | "roundStarted" | "paused" | "completed" | "blocked" | "cancelled";
+
+export type GoalPauseReason =
+  | "maxRoundsReached"
+  | "requestBudgetReached"
+  | "noProgress"
+  | "turnError"
+  | "ownerDenied"
+  | "userStopped"
+  | "pageDetached"
+  | "interrupted";
+
+export type SessionGoalSnapshot = {
+  goalId: string;
+  revision: number;
+  status: GoalStatus;
+  objective: string;
+  maxGoalRounds: number;
+  maxGoalRequests: number;
+  segmentRounds: number;
+  segmentRequests: number;
+  totalRounds: number;
+  createdAt: string;
+  updatedAt: string;
+  pauseReason: GoalPauseReason | null;
+  summary: string | null;
+  running: boolean;
+};
+
 export type AgentEvent =
   | { type: "text" | "thinking"; blockId: string; delta?: string; content?: string; done?: boolean }
   | { type: "modelRetry"; attempt: number; code: string }
@@ -48,8 +86,9 @@ export type AgentEvent =
   | ({ type: "question"; toolCallId: string } & AgentQuestion)
   | { type: "error"; message: string; code?: string }
   | { type: "session"; file: string }
-  | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[]; link?: { kind: "ask" | "tell"; source: string; hostId?: string } }
+  | { type: "userMessage"; id: string; content?: string; attachments?: { name: string; path: string; mimeType: string }[]; mentions?: AgentMention[]; link?: { kind: "ask" | "tell"; source: string; hostId?: string }; goalRound?: AgentGoalRound }
   | { type: "statusReply"; id: string; content: string; stepBlockPrefix?: string; speaker?: string; speakerFile?: string; at: string }
+  | { type: "goalEvent"; event: GoalEventKind; goal: SessionGoalSnapshot }
   | { type: "subAgent"; agent: AgentSubAgent }
   | { type: "subAgentEvent"; file: string; event: AgentEvent }
   | { type: "report"; parentFile: string; file: string; name: string; content: string; id: string }

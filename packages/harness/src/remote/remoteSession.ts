@@ -17,6 +17,9 @@ import { useLinkStore } from "./link/linkStore";
 
 export type TerminalFeedEvent = Extract<HarnessRemoteEvent, { type: "term.snapshot" | "term.output" }>;
 type TerminalFeed = (event: TerminalFeedEvent) => void;
+/** 中栏 CC 会话的推送：会话记录增量、屏幕实时层，以及事件流重连（`resync`：可能漏了推送，重新拉取末页）。 */
+export type ConversationFeedEvent = Extract<HarnessRemoteEvent, { type: "term.transcript" | "term.live" }> | { type: "resync" };
+type ConversationFeed = (event: ConversationFeedEvent) => void;
 
 // 远程面板的两个视图：终端与远端文件（检视栏的远程面与首页侧边栏共用）。
 export type RemotePanelView = "terminal" | "files";
@@ -81,6 +84,8 @@ export function createRemoteSession() {
 
   const feeds = new Map<string, TerminalFeed>();
   const wanted = new Set<string>();
+  // 中栏 CC 会话订阅（设计 harnessTermViewDesign §4.3）：与终端画面订阅分开，中栏看会话不必挂终端视图。
+  const conversations = new Map<string, ConversationFeed>();
   let streamId = "";
   let controller: AbortController | undefined;
   let pushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -178,6 +183,7 @@ export function createRemoteSession() {
       backoff = 500;
       streamOnline.value = true;
       toolkitStore.reset();
+      for (const feed of conversations.values()) feed({ type: "resync" });
       void refresh();
       void syncStore.load();
       void linkStore.load();
@@ -191,6 +197,8 @@ export function createRemoteSession() {
       upsertTerminal(event.terminal);
       notifyAgentChange(before, event.terminal);
       if (event.terminal.hostId === selectedHostId.value && !activeTerminalId.value && event.terminal.openedBy !== "harness") activeTerminalId.value = event.terminal.terminalId;
+    } else if (event.type === "term.transcript" || event.type === "term.live") {
+      conversations.get(event.terminalId)?.(event);
     } else if (event.type === "term.removed") {
       markRemoved(event.terminalId);
       terminals.value = terminals.value.filter(item => item.terminalId !== event.terminalId);
@@ -392,7 +400,7 @@ export function createRemoteSession() {
       pushTimer = undefined;
       if (!streamId) return;
       try {
-        await api.subscribeEvents(streamId, { terminals: [...wanted], sync: true });
+        await api.subscribeEvents(streamId, { terminals: [...wanted], conversation: [...conversations.keys()], sync: true });
       } catch {
         // 流已失效时会随断线重连重新订阅，这里无需提示。
       }
@@ -412,12 +420,23 @@ export function createRemoteSession() {
     };
   }
 
+  // 中栏会话挂载时登记（同一终端只保留最后一个订阅者）；返回的函数在卸载时取消登记。
+  function attachConversation(terminalId: string, feed: ConversationFeed) {
+    conversations.set(terminalId, feed);
+    pushSubscription();
+    return () => {
+      if (conversations.get(terminalId) !== feed) return;
+      conversations.delete(terminalId);
+      pushSubscription();
+    };
+  }
+
   return {
     hosts, hostStates, terminals, selectedHostId, activeTerminalId, loaded, loadError, streamOnline, pendingAddHost,
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, resubscribe: pushSubscription,
+    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe: pushSubscription,
   };
 }
 

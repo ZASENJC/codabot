@@ -71,7 +71,6 @@ pub(crate) const staticBuiltinTools: &[&str] = &[
     "browser",
     "ffmpeg",
     "mediaGeneration",
-    "assetOperator",
     "skillOperator",
     "pluginBuilder",
     "fishPet",
@@ -79,6 +78,8 @@ pub(crate) const staticBuiltinTools: &[&str] = &[
     "mailbox",
     "qqOfficial",
     "qqOnebot",
+    // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
+    "assetOperator",
 ];
 
 pub(crate) const staticBuiltinSkills: &[&str] = &[
@@ -466,13 +467,14 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "sendMusicUpload",
         "getMusicUpload",
         "removeMusicUpload",
-        "assetOperator",
         "skillOperator",
         "pluginBuilder",
         "fishPet",
         "biliEyes",
         "mailbox",
         "qqOfficial",
+        // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
+        "assetOperator",
         // 宿主与 Bot 保留工具
         "bash",
         "bashOutput",
@@ -580,6 +582,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "botWorkspace",
         "botGroupMembers",
         "todoPlan",
+        "updateGoal",
         "listAppOperations",
         "appOperation",
         "getAppState",

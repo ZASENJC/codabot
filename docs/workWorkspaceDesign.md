@@ -43,7 +43,7 @@ W1 已对 Work 路由完成一次性破坏性更新，使产品概念、前端�
 | 入口与界面 | W1 前旧路由 | 现行路由 | 职责边界 |
 | --- | --- | --- | --- |
 | Work 首页 | `/home` | **`/work`** | 并列展示「画布工程」与「Workspace 协作空间」入口卡片及新建/部署入口 |
-| 画布工作台 | `/workspace` | **`/workbench`** | 原有本地媒体与节点画布工程（`.coda.json` + 单端独占租约 `Leases` + 文件面板 + 嵌入 Harness 覆盖层） |
+| 画布工作台 | `/workspace` | **`/workbench`** | 原有本地媒体与节点画布工程（`.coda.json` + 单端独占租约 `Leases` + 文件面板 + Coda Bot 浮窗） |
 | 协作空间 | （新增） | **`/workspace` 及 `/workspace/:id?`** | 新增团队协作空间（TODO 文档便签、在线文档、运维知识库与审稿箱、用户调研文档/表格） |
 
 迁移时 `@coda/contracts/desktop` 的 `workbenchHostVersion` 由 `5` 升至 `6`，阻止旧签名包错配加载；`@coda/workbench` 不导入 `apps/*` 或其他模块包（见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)），`/work` 首页唤起 Coda Bot 部署引导经 `WorkbenchHost` v6 的 `startCfDeployGuide` 由宿主转接。
@@ -271,7 +271,7 @@ sequenceDiagram
 界面视觉严格遵循 [`docs/designSystem.md`](./designSystem.md) v3.0（冷中性浅底 / 石墨暗底、Coda Blue 只给点火与光、全局零 Emoji 与 Tabler 线性图标、卡片统一 16px 圆角且零阴影、去顶沿细线与标题分割线）：
 
 1. **`/work` 首页（原 `/home` 升级）**：
-   - 顶部轻量分段切换或并列分区展示两类工作资产：**「Workspace 协作空间」**（标注「本地」或「在线 · Worker 域名」徽章、角色徽章、待审知识库数量提示）与 **「画布工程」**（原有 `.coda.json` 工程卡片与素材库入口）。
+   - 顶部轻量分段切换或并列分区展示两类工作资产：**「Workspace 协作空间」**（标注「本地」或「在线 · Worker 域名」徽章、角色徽章、待审知识库数量提示）与 **「画布工程」**（原有 `.coda.json` 工程卡片；首页素材库入口已于 2026-12-08 随全局素材库移除）。
    - 新建协作空间提供三条并列入口：「新建离线本地空间」「AI 引导部署在线 Cloudflare Worker（主推）」「连接已有 Worker / 粘贴邀请码」。
 2. **`/workspace/:id?` 协作空间主界面**：
    - **左侧导航栏**：顶部当前空间切换器（显示连接状态与角色），下方固定四大一级分区——`TODO 便签`、`在线文档`（可展开 Space 与多级页面树）、`运维知识库`（含带角标的「待审草稿箱」入口）、`用户调研`，底部为空间设置（成员与邀请、Agent MCP Token 管理、R2/公开页配置、导入导出与离线缓存）。

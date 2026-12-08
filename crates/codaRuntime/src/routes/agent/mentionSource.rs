@@ -1,17 +1,13 @@
-//! `GET /api/agent/mentionSource`：提及素材与离线工作台索引，对照 `routes/agent/mentionSource.ts`、
+//! `GET /api/agent/mentionSource`：离线工作台的提及索引，对照 `routes/agent/mentionSource.ts`、
 //! `agent/mentionFiles.ts` 与 `@coda/contracts/agent/mentionSources`。
 use super::{
     super::{
         Caller, Control, Fail, Out,
-        files::{
-            assets::{assetsRoot, compareNames, maxAssetBytes, mentionAssetType, queryAssets},
-            fsPath::{self, badRequest, fail, ioFail},
-        },
+        files::fsPath::{self, badRequest, compareNames, fail, ioFail},
         invalidField, queryMap, text, unavailable,
     },
     resolveAgentWorkspace,
 };
-use crate::{dispatch::RequestSource, turn::TurnError};
 use axum::http::{StatusCode, request::Parts};
 use parking_lot::Mutex;
 use regex::Regex;
@@ -736,32 +732,6 @@ fn storedMentionOutput(
     }))
 }
 
-fn selectMentionAsset(data: &Path, relativePath: &str) -> Result<Value, Fail> {
-    let root = assetsRoot(data)?;
-    let target = fsPath::resolve(&root, relativePath, false)?;
-    let info = fs::metadata(&target).map_err(ioFail)?;
-    if !info.is_file() || info.len() == 0 || info.len() > maxAssetBytes as u64 {
-        return Err(badRequest("请选择非空且不超过 100 MB 的素材文件"));
-    }
-    let (mimeType, dataType) = mentionAssetType(relativePath);
-    let value = if dataType == "STRING" {
-        Value::String(readMentionText(&root, relativePath)?)
-    } else {
-        json!({ "url": relativePath, "mimeType": mimeType })
-    };
-    let label = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(relativePath);
-    Ok(json!({
-        "id": Uuid::new_v4().to_string(),
-        "label": label,
-        "source": { "kind": "asset", "path": relativePath },
-        "dataType": dataType,
-        "value": value,
-    }))
-}
-
 pub(super) async fn handle(
     control: &Control,
     caller: &Caller,
@@ -769,55 +739,25 @@ pub(super) async fn handle(
 ) -> Result<Out, Fail> {
     let query = queryMap(parts);
     let operation = match query.get("operation").and_then(Value::as_str) {
-        Some(
-            op @ ("canvases" | "nodes" | "outputs" | "selectCanvas" | "assets" | "selectAsset"),
-        ) => op.to_owned(),
+        Some(op @ ("canvases" | "nodes" | "outputs" | "selectCanvas")) => op.to_owned(),
         _ => return Err(invalidField("operation")),
     };
     let directory = text(&query, "directory", 1, 4096)?.to_owned();
     let canvasId = optionalText(&query, "canvasId", 1, 4096)?;
     let nodeId = optionalText(&query, "nodeId", 1, 256)?;
     let outputId = optionalText(&query, "outputId", 1, 256)?;
-    let path = optionalText(&query, "path", 0, 4096)?;
     let searchQuery = optionalText(&query, "query", 0, 200)?;
     let cursor = optionalText(&query, "cursor", 0, 4096)?;
     let limit = parseLimit(&query)?;
 
-    if matches!(caller.source, RequestSource::Paired(_))
-        && matches!(operation.as_str(), "assets" | "selectAsset")
-    {
-        return Err(TurnError::forbidden("共享连接不能访问本机管理接口").into());
-    }
     let cwd = resolveAgentWorkspace(control, caller, &directory)?;
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let _dropCancel = CancelOnDrop(cancelled.clone());
-    let data = control.data.clone();
 
     let result = tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         let out = match operation.as_str() {
             "canvases" => listMentionCanvases(&cwd, &cancelled)?,
-            "assets" => {
-                checkCancelled(&cancelled)?;
-                let page = queryAssets(
-                    &data,
-                    path.as_deref(),
-                    searchQuery.as_deref(),
-                    cursor.as_deref(),
-                    limit,
-                )?;
-                let mut body = json!({ "items": page.items });
-                if let Some(nextCursor) = page.nextCursor {
-                    body["nextCursor"] = json!(nextCursor);
-                }
-                body
-            }
-            "selectAsset" => {
-                let Some(relPath) = path.as_deref().filter(|p| !p.is_empty()) else {
-                    return Err(badRequest("请选择素材"));
-                };
-                selectMentionAsset(&data, relPath)?
-            }
             "nodes" => {
                 let Some(cid) = canvasId.as_deref().filter(|s| !s.is_empty()) else {
                     return Err(badRequest("请选择工作台"));

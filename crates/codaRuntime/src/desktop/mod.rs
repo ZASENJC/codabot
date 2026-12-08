@@ -5,6 +5,7 @@ pub use catalog::protectedPaths;
 mod children;
 mod direct;
 mod execution;
+mod goal;
 mod history;
 mod inputs;
 mod locale;
@@ -388,6 +389,8 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "EBUSY"
             | "LEASE_HELD"
             | "LEASE_LOST"
+            | "leaseHeld"
+            | "leaseLost"
             | "HISTORY_READONLY"
             | "MODEL_GRANT_CHANGED",
         ) => 409,
@@ -754,6 +757,13 @@ impl TurnHost for DesktopHost {
             shared: self.shared()?,
         })
     }
+    fn resolveWorkDirectory(
+        &self,
+        context: &RequestContext,
+        directory: &str,
+    ) -> Result<PathBuf, TurnError> {
+        self.resolveWorkspace(context, directory)
+    }
     async fn preflight(
         &self,
         request: &TurnRequest,
@@ -777,6 +787,9 @@ impl TurnHost for DesktopHost {
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
         Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
             .map_err(turnError)?;
+        if let Some(goalInput) = &request.input.goal {
+            self.preflightGoal(request, &workspace, &file, goalInput)?;
+        }
         let execution = Execution::new(self.clone(), workspace.clone(), file.clone());
         execution.setRelay(request.background.is_some());
         Ok(PreparedTurn {

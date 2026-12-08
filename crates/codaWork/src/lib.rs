@@ -80,10 +80,10 @@ pub fn computeUnifiedDiff(
         .to_string()
 }
 
-/// Coda for Work 前端模块包规格（与 `@coda/contracts/desktop` 的 `workbenchHostVersion = 6` 同步）。
+/// Coda for Work 前端模块包规格（与 `@coda/contracts/desktop` 的 `workbenchHostVersion = 7` 同步）。
 pub const workbenchSpec: ModuleSpec<'static> = ModuleSpec {
     kind: "workbench",
-    expectedHostVersion: 6,
+    expectedHostVersion: 7,
     jsName: "workbench.js",
     cssName: "workbench.css",
 };

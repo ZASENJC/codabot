@@ -1,5 +1,6 @@
 import type {
   HarnessLinkAuditEntry,
+  HarnessLinkConfig,
   HarnessLinkEnable,
   HarnessLinkOverview,
   HarnessLinkSettings,
@@ -12,6 +13,7 @@ const bridge = () => useHost().remote;
 const base = (bindingId: string) => `/sync/bindings/${bindingId}`;
 
 export const linkOverview = () => bridge().request<HarnessLinkOverview>("GET", "/link");
+export const linkConfig = () => bridge().request<HarnessLinkConfig>("GET", "/link/config");
 export const linkAudit = (bindingId: string) => bridge().request<HarnessLinkAuditEntry[]>("GET", `${base(bindingId)}/linkAudit`);
 export const enableLink = (bindingId: string, body: HarnessLinkEnable) => bridge().request<HarnessLinkStatus>("POST", `${base(bindingId)}/link`, body);
 export const updateLink = (bindingId: string, settings: HarnessLinkSettings) => bridge().request<HarnessLinkStatus>("PATCH", `${base(bindingId)}/link`, settings);

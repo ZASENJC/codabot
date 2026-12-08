@@ -4,16 +4,16 @@ import { allBotAvatarIds } from "./index.ts";
 import { toolNameSchema } from "@coda/tools-scaffold/runtime";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
 
-export const maxAssetOperationBytes = 20 * 1024 * 1024;
+export const maxOperationBytes = 20 * 1024 * 1024;
 const directory = z.string().min(1).max(4096);
 const path = z.string().min(1).max(4096);
 const pluginName = z.string().regex(/^[a-z][a-zA-Z0-9]*$/);
 const skillName = z.string().min(1).max(1024);
 const skillPath = z.string().min(1).max(1024);
 const sessionFile = z.string().regex(/^[\w-]+\.jsonl$/);
-const base64 = z.string().max(Math.ceil(maxAssetOperationBytes / 3) * 4).base64();
+const base64 = z.string().max(Math.ceil(maxOperationBytes / 3) * 4).base64();
 const sourceFields = {
-  source: z.string().min(1).max(maxAssetOperationBytes).optional(),
+  source: z.string().min(1).max(maxOperationBytes).optional(),
   url: z.url().max(4096).optional(),
   force: z.boolean().optional(),
 };
@@ -96,7 +96,7 @@ export const appOperations: {
   },
   {
     name: "saveSkillFile", description: "Save an existing skill file. The main SKILL.md must keep the same frontmatter name and a valid description.", method: "PUT", path: "/api/skills/save", readOnly: false,
-    parameters: z.strictObject({ name: skillName, path: skillPath.optional(), content: z.string().max(maxAssetOperationBytes) }), refresh: { type: "skill", nameField: "name" },
+    parameters: z.strictObject({ name: skillName, path: skillPath.optional(), content: z.string().max(maxOperationBytes) }), refresh: { type: "skill", nameField: "name" },
   },
   {
     name: "moveSkillFile", description: "Move or rename a file inside a skill without overwriting an existing target.", method: "PUT", path: "/api/skills/move", readOnly: false,
@@ -124,7 +124,7 @@ export const appOperations: {
   },
   {
     name: "saveTeamFile", description: "Save an editable instruction, skill or knowledge file of a local team.", method: "PUT", path: "/api/agents/save", readOnly: false,
-    parameters: z.strictObject({ name: pluginName, path: skillPath, content: z.string().max(maxAssetOperationBytes) }),
+    parameters: z.strictObject({ name: pluginName, path: skillPath, content: z.string().max(maxOperationBytes) }),
   },
   {
     name: "installTeam", description: "Install a team package from fileName/base64, or download from url; force explicitly allows overwriting.", method: "POST", path: "/api/agents/install", readOnly: false,
@@ -145,24 +145,6 @@ export const appOperations: {
       }, "请填写不含账号密码和锚点的 HTTP/HTTPS 地址"),
       token: z.string().max(8192).optional(),
     }),
-  },
-  {
-    name: "listAssets", description: "List the file and folder tree of the global asset library (not the workspace assets directory).", method: "GET", path: "/api/assets/list", readOnly: true, parameters: z.strictObject({}),
-  },
-  {
-    name: "createAssetDirectory", description: "Create a folder in the global asset library; path is relative to the library.", method: "POST", path: "/api/assets/mkdir", readOnly: false, parameters: z.strictObject({ path }),
-  },
-  {
-    name: "renameAsset", description: "Move or rename a file or folder in the global asset library without overwriting an existing target.", method: "POST", path: "/api/assets/rename", readOnly: false, parameters: z.strictObject({ path, target: path }),
-  },
-  {
-    name: "removeAsset", description: "Delete a file or empty folder from the global asset library. Never deletes recursively.", method: "DELETE", path: "/api/assets/remove", readOnly: false, parameters: z.strictObject({ path }),
-  },
-  {
-    name: "readAsset", description: "Read a global asset file up to 20 MB; returns base64 and MIME type.", method: "GET", path: "/api/assets/read", readOnly: true, parameters: z.strictObject({ path }),
-  },
-  {
-    name: "saveAsset", description: "Upload a file up to 20 MB as base64 to the global asset library. Never overwrites; the parent folder must exist.", method: "PUT", path: "/api/assets/save", readOnly: false, parameters: z.strictObject({ path, base64 }),
   },
   {
     name: "readDailyUsage",

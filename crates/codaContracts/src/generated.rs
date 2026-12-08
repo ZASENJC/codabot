@@ -910,8 +910,6 @@ pub enum FileRoot {
     Bot,
     #[serde(rename = "shared")]
     Shared,
-    #[serde(rename = "assets")]
-    Assets,
     #[serde(rename = "skills")]
     Skills,
     #[serde(rename = "pluginData")]
@@ -925,7 +923,6 @@ impl ::std::fmt::Display for FileRoot {
             Self::Workspace => f.write_str("workspace"),
             Self::Bot => f.write_str("bot"),
             Self::Shared => f.write_str("shared"),
-            Self::Assets => f.write_str("assets"),
             Self::Skills => f.write_str("skills"),
             Self::PluginData => f.write_str("pluginData"),
             Self::Temporary => f.write_str("temporary"),
@@ -939,7 +936,6 @@ impl ::std::str::FromStr for FileRoot {
             "workspace" => Ok(Self::Workspace),
             "bot" => Ok(Self::Bot),
             "shared" => Ok(Self::Shared),
-            "assets" => Ok(Self::Assets),
             "skills" => Ok(Self::Skills),
             "pluginData" => Ok(Self::PluginData),
             "temporary" => Ok(Self::Temporary),
@@ -1716,8 +1712,6 @@ impl ::std::convert::TryFrom<::std::string::String> for HostCapabilitiesRoutesIt
     PartialOrd,
 )]
 pub enum HostCapabilitiesServicesItem {
-    #[serde(rename = "assets")]
-    Assets,
     #[serde(rename = "skills")]
     Skills,
     #[serde(rename = "canvas")]
@@ -1740,7 +1734,6 @@ pub enum HostCapabilitiesServicesItem {
 impl ::std::fmt::Display for HostCapabilitiesServicesItem {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::Assets => f.write_str("assets"),
             Self::Skills => f.write_str("skills"),
             Self::Canvas => f.write_str("canvas"),
             Self::Question => f.write_str("question"),
@@ -1757,7 +1750,6 @@ impl ::std::str::FromStr for HostCapabilitiesServicesItem {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "assets" => Ok(Self::Assets),
             "skills" => Ok(Self::Skills),
             "canvas" => Ok(Self::Canvas),
             "question" => Ok(Self::Question),
@@ -2602,8 +2594,6 @@ pub struct HostServiceInput {
     PartialOrd,
 )]
 pub enum HostServiceInputService {
-    #[serde(rename = "assets")]
-    Assets,
     #[serde(rename = "skills")]
     Skills,
     #[serde(rename = "canvas")]
@@ -2626,7 +2616,6 @@ pub enum HostServiceInputService {
 impl ::std::fmt::Display for HostServiceInputService {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::Assets => f.write_str("assets"),
             Self::Skills => f.write_str("skills"),
             Self::Canvas => f.write_str("canvas"),
             Self::Question => f.write_str("question"),
@@ -2643,7 +2632,6 @@ impl ::std::str::FromStr for HostServiceInputService {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "assets" => Ok(Self::Assets),
             "skills" => Ok(Self::Skills),
             "canvas" => Ok(Self::Canvas),
             "question" => Ok(Self::Question),

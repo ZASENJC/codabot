@@ -2,7 +2,7 @@ use crate::error::{ScienceError, ScienceResult};
 use chrono::{DateTime, SecondsFormat, Utc};
 use coda_core::{
     lease::Leases,
-    storage::{LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue},
+    storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -354,6 +354,133 @@ pub fn validateRelativeSegments(relative: &str) -> ScienceResult<Vec<String>> {
         return Err(ScienceError::bad("工作区文件路径不能为空"));
     }
     Ok(parts)
+}
+
+/// 把工具参数里的路径化成相对工作区根、以 `/` 分隔的路径（工作区根本身返回空串）。
+/// 相对路径里的 `\` 视作分隔符；绝对路径只在落在当前工作区内时接受，包括
+/// `\\wsl.localhost\<发行版>\...`、`\\wsl$\...` 与该 WSL 发行版内的 Linux 写法（`/home/...`）。
+pub fn workspaceRelativePath(workspace: &Path, raw: &str) -> ScienceResult<String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "" | "." | "./") {
+        return Ok(String::new());
+    }
+    if !looksAbsolutePath(trimmed) {
+        return validateRelativeSegments(&trimmed.replace('\\', "/"))
+            .map(|parts| parts.join("/"))
+            .map_err(|err| {
+                ScienceError::bad(format!(
+                    "{}。路径须相对论文工作区根目录、用 / 分隔，例如 reference/notes.md",
+                    err.message
+                ))
+            });
+    }
+    let root = resolveExistingDirectory(workspace)?;
+    let rel = absoluteWithin(&root, trimmed).ok_or_else(|| {
+        ScienceError::bad(format!(
+            "路径不在当前论文工作区内：{trimmed}。请改用相对工作区根目录的路径，例如 reference/notes.md"
+        ))
+    })?;
+    if rel.is_empty() {
+        return Ok(rel);
+    }
+    Ok(validateRelativeSegments(&rel)?.join("/"))
+}
+
+fn looksAbsolutePath(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    Path::new(raw).is_absolute()
+        || raw.starts_with(['/', '\\'])
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || raw.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("file://"))
+        || raw.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("wsl://"))
+}
+
+fn absoluteWithin(root: &Path, raw: &str) -> Option<String> {
+    let normalized = coda_core::path::normalizeDirectoryInput(raw);
+    if let Some(suffix) = coda_core::path::stripLogicalPrefix(root, Path::new(&normalized)) {
+        let mut parts = Vec::new();
+        for comp in suffix.components() {
+            match comp {
+                Component::Normal(seg) => parts.push(seg.to_str()?),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        return Some(parts.join("/"));
+    }
+    // Windows 上打开的 WSL 工作区：模型常给发行版内的 Linux 路径。
+    let (_, linuxRoot) = coda_core::path::parseWslUncPath(root)?;
+    let base = linuxRoot.trim_end_matches('/');
+    if normalized == base {
+        return Some(String::new());
+    }
+    normalized
+        .strip_prefix(base)?
+        .strip_prefix('/')
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirEntry {
+    pub name: String,
+    pub relPath: String,
+    /// `dir` 或 `file`。
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirListing {
+    pub relPath: String,
+    pub entries: Vec<WorkspaceDirEntry>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+const maxListedEntries: usize = 300;
+
+/// 只读列出工作区内一个目录（`relPath` 为空即根目录）：目录在前，隐藏以 `.` 开头的条目
+/// （含 `.coda/`、`.git/`），不列符号链接，最多 300 条。
+pub fn listWorkspaceDir(workspace: &Path, relPath: &str) -> ScienceResult<WorkspaceDirListing> {
+    let root = resolveExistingDirectory(workspace)?;
+    let dir = if relPath.is_empty() {
+        String::new()
+    } else {
+        validateRelativeSegments(relPath)?.join("/")
+    };
+    let mut visible: Vec<_> = ScopedFiles::openUnleased(&root)?
+        .list(&dir)?
+        .into_iter()
+        .filter(|entry| !entry.name.starts_with('.'))
+        .collect();
+    visible.sort_by_key(|entry| entry.kind != FileKind::Directory);
+    let total = visible.len();
+    let entries = visible
+        .into_iter()
+        .take(maxListedEntries)
+        .map(|entry| {
+            let isDir = entry.kind == FileKind::Directory;
+            WorkspaceDirEntry {
+                relPath: if dir.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{dir}/{}", entry.name)
+                },
+                name: entry.name,
+                kind: if isDir { "dir" } else { "file" },
+                size: (!isDir).then_some(entry.size),
+            }
+        })
+        .collect();
+    Ok(WorkspaceDirListing {
+        relPath: dir,
+        entries,
+        total,
+        truncated: total > maxListedEntries,
+    })
 }
 
 pub fn resolveSafeWorkspacePath(
@@ -1589,4 +1716,60 @@ pub fn jsonStringOrEmpty(v: Option<&Value>) -> Option<String> {
 
 pub fn emptyJsonObject() -> Value {
     json!({})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = fs::canonicalize(dir.path()).expect("canonicalize");
+        (dir, root)
+    }
+
+    #[test]
+    fn relativePathsAreNormalized() {
+        let (_dir, root) = workspace();
+        assert_eq!(workspaceRelativePath(&root, "reference\\notes.md").unwrap(), "reference/notes.md");
+        assert_eq!(workspaceRelativePath(&root, " ./reference//a.md ").unwrap(), "reference/a.md");
+        assert_eq!(workspaceRelativePath(&root, ".").unwrap(), "");
+        let err = workspaceRelativePath(&root, "../secret.md").unwrap_err();
+        assert!(err.message.contains("reference/notes.md"), "{}", err.message);
+    }
+
+    #[test]
+    fn absolutePathsInsideWorkspaceBecomeRelative() {
+        let (_dir, root) = workspace();
+        let inside = root.join("reference").join("a.md");
+        assert_eq!(
+            workspaceRelativePath(&root, &inside.to_string_lossy()).unwrap(),
+            "reference/a.md"
+        );
+        assert_eq!(workspaceRelativePath(&root, &root.to_string_lossy()).unwrap(), "");
+        let outside = workspaceRelativePath(&root, "/etc/passwd").unwrap_err();
+        assert!(outside.message.contains("不在当前论文工作区内"), "{}", outside.message);
+        let escape = format!("{}/../x.md", root.display());
+        assert!(workspaceRelativePath(&root, &escape).is_err());
+    }
+
+    #[test]
+    fn listingHidesDotEntriesAndPutsDirectoriesFirst() {
+        let (_dir, root) = workspace();
+        fs::write(root.join("b.md"), "b").unwrap();
+        fs::write(root.join(".hidden"), "h").unwrap();
+        fs::create_dir_all(root.join(".coda/science")).unwrap();
+        fs::create_dir_all(root.join("reference")).unwrap();
+        fs::write(root.join("reference/c.txt"), "cc").unwrap();
+
+        let top = listWorkspaceDir(&root, "").unwrap();
+        let names: Vec<_> = top.entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+        assert_eq!(names, [("reference", "dir"), ("b.md", "file")]);
+        assert_eq!(top.entries[1].size, Some(1));
+        assert!(!top.truncated);
+
+        let nested = listWorkspaceDir(&root, "reference").unwrap();
+        assert_eq!(nested.entries[0].relPath, "reference/c.txt");
+        assert!(listWorkspaceDir(&root, "missing").is_err());
+    }
 }

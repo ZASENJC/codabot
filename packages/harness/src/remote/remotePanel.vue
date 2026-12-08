@@ -1,7 +1,7 @@
 <template>
   <section class="remotePanel" :aria-label="view === 'files' ? '远端文件' : '远程终端'">
     <!-- 远程面板自己的顶栏，不与检视栏（文件 / 变更 / 记忆）共用：左侧终端 / 文件切换；
-         右侧是主机（状态点在选择框里、编辑在下拉选项里）、延迟、端口转发与「⋯」（添加、导入、外部 Agent 授权、断开）；最右是所在面板的动作。 -->
+         右侧是主机（状态点在选择框里、编辑在下拉选项里）、延迟、端口转发与「⋯」（添加、导入、外部 Agent 授权、终端字号、断开）；最右是所在面板的动作。 -->
     <header class="panelHeader" :class="{ 'electrobun-webkit-app-region-drag': dragRegion }">
       <slot name="lead" />
       <div class="viewTabs" role="tablist" aria-label="远程视图">
@@ -96,6 +96,9 @@
             <dropdownItem command="add" :icon="IconPlus">添加主机…</dropdownItem>
             <dropdownItem command="import" :icon="IconFileImport">从 ~/.ssh/config 导入</dropdownItem>
             <dropdownItem command="grants" :icon="IconKey">外部 Agent 授权…</dropdownItem>
+            <dropdownItem command="fontIn" :icon="IconZoomIn" divided>放大终端字号（{{ terminalFontSize }}）</dropdownItem>
+            <dropdownItem command="fontOut" :icon="IconZoomOut">缩小终端字号</dropdownItem>
+            <dropdownItem v-if="terminalFontSize !== terminalFontDefault" command="fontReset" :icon="IconZoomReset">恢复默认字号</dropdownItem>
             <dropdownItem v-if="status === 'connected'" command="disconnect" :icon="IconPlugConnectedX" divided>
               断开连接（终端保留在服务端）
             </dropdownItem>
@@ -297,7 +300,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX } from "@tabler/icons-vue";
+import { IconArrowsTransferDown, IconDots, IconExternalLink, IconFileImport, IconFolder, IconGitBranch, IconKey, IconPlugConnectedX, IconPlus, IconSettings, IconTerminal2, IconX, IconZoomIn, IconZoomOut, IconZoomReset } from "@tabler/icons-vue";
+import { resetTerminalFont, terminalFontDefault, terminalFontSize, zoomTerminalFont } from "./terminalFont";
 import type { HarnessRemoteConnectionStatus, HarnessRemoteForward, HarnessRemoteHost, HarnessRemoteLaunch, HarnessRemoteTerminal, HarnessRemoteTmuxSession, HarnessSyncStatus } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "./connectDialog.vue";
@@ -353,6 +357,9 @@ function onMore(command: string | number) {
   else if (command === "import") importVisible.value = true;
   else if (command === "grants") grantsVisible.value = true;
   else if (command === "disconnect") void disconnect();
+  else if (command === "fontIn") zoomTerminalFont(1);
+  else if (command === "fontOut") zoomTerminalFont(-1);
+  else if (command === "fontReset") resetTerminalFont();
 }
 const importer = useSshImport();
 const menuOpen = ref(false);

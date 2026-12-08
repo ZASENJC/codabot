@@ -6,6 +6,7 @@ pub(super) struct Original {
     pub(super) background: Option<crate::delegation::background::BackgroundTurn>,
     /// 远程联调来信（harnessRemoteLinkDesign §9.2）：记为 `codaLinkMessage`，界面显示原文与来源，模型看到带来源说明的正文。
     pub(super) link: Option<Value>,
+    pub(super) goalRound: Option<crate::goal::GoalRoundMeta>,
 }
 pub(super) struct OutputHost {
     files: ScopedFiles,
@@ -44,6 +45,18 @@ impl OutputHost {
             extraction: None,
         }
     }
+
+    pub(super) fn extractionTuple(
+        &self,
+    ) -> Option<(
+        Arc<crate::memory::MemoryStore>,
+        crate::memory::MemoryContext,
+        Arc<crate::model::BoundModel>,
+    )> {
+        self.extraction
+            .as_ref()
+            .map(|(store, ctx, model)| (store.clone(), ctx.clone(), model.clone()))
+    }
 }
 #[async_trait]
 impl DriverHost for OutputHost {
@@ -60,6 +73,10 @@ impl DriverHost for OutputHost {
             }
             if let Some(bg) = original.background {
                 h.append(bg.sourceRow(id))?;
+            }
+            if let Some(meta) = original.goalRound {
+                h.append(crate::goal::encodeGoalRoundRow(id, &meta))?;
+                v["goalRound"] = json!(meta);
             }
             if let Some(mut data) = original.link {
                 data["messageId"] = json!(id);

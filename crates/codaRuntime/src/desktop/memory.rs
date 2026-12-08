@@ -1,5 +1,5 @@
 use crate::{
-    memory::{MemoryContext, MemoryExtraction, MemoryStore},
+    memory::{ExtractionMode, ExtractionOutcome, MemoryContext, MemoryExtraction, MemoryStore},
     model::BoundModel,
     policy::{BotPolicy, PolicyInput, PolicyOutput},
 };
@@ -29,7 +29,18 @@ pub fn afterCompaction(
     policy: Arc<BotPolicy>,
     summary: &str,
 ) -> Result<()> {
-    let Some(snapshot) = store.prepareExtraction(&context, summary)? else {
+    let Some((extractorModelId, snapshot)) =
+        store.prepareCompactionExtraction(&context, summary, |configured| match configured {
+            None => (None, ExtractionMode::Current),
+            Some(id) if id.starts_with("custom:") && !model.isLocalOwner() => {
+                (None, ExtractionMode::Current)
+            }
+            Some(id) if !id.starts_with("custom:") && model.isCustom() => {
+                (None, ExtractionMode::Current)
+            }
+            Some(id) => (Some(id.to_owned()), ExtractionMode::Restricted),
+        })?
+    else {
         return Ok(());
     };
     let summary = summary.to_owned();
@@ -37,7 +48,15 @@ pub fn afterCompaction(
         let cancel = CancellationToken::new();
         match tokio::time::timeout(
             Duration::from_secs(60),
-            extract(store, snapshot, model, policy, summary, &cancel),
+            extract(
+                store,
+                snapshot,
+                model,
+                extractorModelId,
+                policy,
+                summary,
+                &cancel,
+            ),
         )
         .await
         {
@@ -56,10 +75,15 @@ async fn extract(
     store: Arc<MemoryStore>,
     snapshot: MemoryExtraction,
     model: Arc<BoundModel>,
+    extractorModelId: Option<String>,
     policy: Arc<BotPolicy>,
     summary: String,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    let activeModel = match extractorModelId {
+        Some(extId) => Arc::new(model.rebind(&extId, cancel).await?),
+        None => model.clone(),
+    };
     let input = PolicyInput::BuildMemoryExtraction {
         summary,
         scopes: snapshot.scopeMeanings(),
@@ -69,21 +93,24 @@ async fn extract(
             .cloned()
             .map(serde_json::from_value)
             .collect::<Result<_, _>>()?,
+        restricted: snapshot.mode() != ExtractionMode::Current,
+        slice: false,
     };
     let PolicyOutput::BuildMemoryExtraction(prompt) = policy.callBot(input, Cancellation::new())?
     else {
         bail!("整理策略没有返回提示词")
     };
+    // 向量调用始终锚定原会话句柄，避免提取模型切到 custom: 时丢失原账号快照。
     let embedder = model.embedding(&store).await?;
     let request = ModelRequest {
         purpose: RequestPurpose::Generation,
         session_id: Uuid::new_v4().to_string(),
         run_id: Some(Uuid::new_v4().to_string()),
-        model: model.selectedModel(),
+        model: activeModel.selectedModel(),
         settings: ModelSettings {
             thinking_level: None,
             context_window: None,
-            max_output_tokens: Some(model.description().maxOutputTokens.min(1200)),
+            max_output_tokens: Some(activeModel.description().maxOutputTokens.min(1200)),
         },
         system_prompt: prompt.systemPrompt,
         messages: vec![Message::User {
@@ -93,8 +120,8 @@ async fn extract(
         }],
         tools: vec![],
     };
-    model.preflight(&request)?;
-    let reply = model
+    activeModel.preflight(&request)?;
+    let reply = activeModel
         .complete(&request, &|_| Ok(()), cancel.clone())
         .await?;
     let text = reply
@@ -123,6 +150,9 @@ async fn extract(
     else {
         bail!("整理策略没有返回操作")
     };
-    store.applyExtraction(snapshot, &serde_json::to_value(ops)?, embedder)?;
+    match store.applyExtraction(snapshot, &serde_json::to_value(ops)?, embedder)? {
+        ExtractionOutcome::Applied(_) => (),
+        ExtractionOutcome::Skipped(reason) => eprintln!("压缩时整理记忆已跳过：{reason}"),
+    }
     Ok(())
 }

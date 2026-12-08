@@ -12,7 +12,8 @@ pub(crate) const patterns: Patterns = Patterns {
     promptGlyph: '❯',
     busy: &["esc to interrupt"],
     spinnerGlyphs: &['·', '✢', '✳', '✶', '✻', '✽', '*'],
-    placeholders: &[],
+    // 工作中排队后输入框的占位文字（TV0 实测，harnessTermViewDesign §13）
+    placeholders: &["press up to edit queued messages"],
     placeholderPrefixes: &["try \""],
     dialogKinds: &[
         (DialogKind::Trust, &["do you trust", "one you trust", "trust this folder", "trust the files"]),
