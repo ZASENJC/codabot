@@ -187,8 +187,15 @@ impl Follow<'_> {
         }
     }
 
+    /// `tail -F` 不读标准输入：BusyBox 或较旧 coreutils 的 `tail` 在通道关闭后不会自行退出，会一直占着远端会话名额。
+    /// 同 `sync/remoteWatch.rs` 的 `inotifywait`：放到后台，前台 `cat` 等标准输入关闭后由 EXIT 陷阱杀掉 `tail` 与看门狗；
+    /// 看门狗确认 `tail` 仍在，`tail` 自己退出时让外层 shell 随之结束，调用方照常看到流结束。
     async fn openTail(&self) -> Option<ExecStream> {
-        let script = format!("exec tail -c +{} -F {} 2>/dev/null", self.offset + 1, shellQuote(&self.tr.path));
+        let script = format!(
+            "tail -c +{} -F {} 2>/dev/null &\nP=$!\n(while kill -0 $P 2>/dev/null; do sleep 1; done; kill $$ 2>/dev/null) >/dev/null 2>&1 </dev/null &\nW=$!\ntrap 'kill $P $W 2>/dev/null' EXIT\ncat >/dev/null 2>&1\n",
+            self.offset + 1,
+            shellQuote(&self.tr.path)
+        );
         self.hub.connections.openStream(self.term.hostId(), &script, StreamClass::Tail, Duration::from_millis(1)).await.ok()
     }
 
