@@ -529,6 +529,20 @@ pub fn normalizeSessionKey(workspace: &Path, relFile: &str) -> String {
         .into_owned()
 }
 
+/// 写入或推进一条旁路提取游标；旁路批次落盘时与记忆写入在同一主库事务内调用。
+pub(super) fn upsertExtractionCursor(
+    db: &Connection,
+    sessionKey: &str,
+    scopeKey: &str,
+    leafId: &str,
+) -> MemoryResult<()> {
+    db.execute(
+        "insert into extractionCursors (sessionKey, scopeKey, leafId, updatedAt) values (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(sessionKey) do update set scopeKey = excluded.scopeKey, leafId = excluded.leafId, updatedAt = excluded.updatedAt",
+        params![sessionKey, scopeKey, leafId],
+    )?;
+    Ok(())
+}
+
 impl MemoryStore {
     pub fn getExtractionCursor(&self, sessionKey: &str) -> MemoryResult<Option<String>> {
         let state = self.lock()?;
@@ -566,10 +580,7 @@ impl MemoryStore {
         if !allow() {
             return Ok(false);
         }
-        db.execute(
-            "insert into extractionCursors (sessionKey, scopeKey, leafId, updatedAt) values (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(sessionKey) do update set scopeKey = excluded.scopeKey, leafId = excluded.leafId, updatedAt = excluded.updatedAt",
-            params![sessionKey, scopeKey, leafId],
-        )?;
+        upsertExtractionCursor(db, sessionKey, scopeKey, leafId)?;
         Ok(true)
     }
 

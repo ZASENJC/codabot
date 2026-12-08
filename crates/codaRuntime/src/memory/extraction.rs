@@ -45,6 +45,15 @@ impl std::fmt::Display for SkipReason {
     }
 }
 
+/// 旁路批次随记忆写入在同一主库事务内推进的提取游标：落盘提交即游标推进，二者不会分离。
+pub struct ExtractionCursor<'a> {
+    pub sessionKey: &'a str,
+    pub scopeKey: &'a str,
+    pub leafId: &'a str,
+    /// 会话失效守卫：在状态锁与事务内、提交前调用，返回 false 时整批回滚（含本批记忆写入）。
+    pub allow: &'a dyn Fn() -> bool,
+}
+
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtractionOutcome {
@@ -509,15 +518,19 @@ impl MemoryStore {
         operations: &Value,
         embedder: Option<Arc<dyn MemoryEmbedder>>,
     ) -> MemoryResult<ExtractionOutcome> {
-        self.applyExtractionWithVectors(snapshot, operations, embedder, None)
+        self.applyExtractionWithVectors(snapshot, operations, embedder, None, None)
     }
 
+    /// `cursor` 只由旁路传入：与本批记忆写入同一 `memory.db` 事务提交（含零条变更），
+    /// 返回 `Applied` 即表示游标已推进；`Skipped` 与出错时两者都不落盘。
+    /// 提交前守卫 `cursor.allow` 不通过（会话已失效）时整批回滚，返回 `Skipped(GenerationChanged)`。
     pub fn applyExtractionWithVectors(
         self: &Arc<Self>,
         snapshot: MemoryExtraction,
         operations: &Value,
         embedder: Option<Arc<dyn MemoryEmbedder>>,
         addVectors: Option<(&str, &[Option<Vec<f32>>])>,
+        cursor: Option<ExtractionCursor<'_>>,
     ) -> MemoryResult<ExtractionOutcome> {
         if snapshot.store != self.identity {
             return Ok(ExtractionOutcome::Skipped(SkipReason::StoreMismatch));
@@ -564,12 +577,8 @@ impl MemoryStore {
                 state.db = Some(db);
                 return Ok(ExtractionOutcome::Skipped(SkipReason::StoreClosed));
             };
-            let Some(operations) = operations.as_array() else {
-                state.db = Some(db);
-                state.ephDb = Some(ephDb);
-                return Ok(ExtractionOutcome::Applied(0));
-            };
-            let runRes = (|| -> MemoryResult<usize> {
+            let operations = operations.as_array().map(Vec::as_slice).unwrap_or_default();
+            let runRes = (|| -> MemoryResult<Option<usize>> {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let ephTx = ephDb.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let exec = ExtractionTx {
@@ -593,13 +602,28 @@ impl MemoryStore {
                         changed += 1;
                     }
                 }
+                if let Some(cursor) = cursor {
+                    // 与 invalidate 同在状态锁下判定：删会话、清库或关闭旁路后在途批次不写回记忆与游标。
+                    if !(cursor.allow)() {
+                        return Ok(None);
+                    }
+                    super::store::upsertExtractionCursor(
+                        &tx,
+                        cursor.sessionKey,
+                        cursor.scopeKey,
+                        cursor.leafId,
+                    )?;
+                }
                 tx.commit()?;
                 ephTx.commit()?;
-                Ok(changed)
+                Ok(Some(changed))
             })();
             state.db = Some(db);
             state.ephDb = Some(ephDb);
-            runRes?
+            let Some(changed) = runRes? else {
+                return Ok(ExtractionOutcome::Skipped(SkipReason::GenerationChanged));
+            };
+            changed
         };
 
         if changed > 0 {

@@ -26,7 +26,9 @@ pub use consolidate::{
 };
 pub use context::{BotMemoryBinding, MemoryContext, MemoryScope};
 pub use ephemeral::{EphemeralEntry, retentionAt};
-pub use extraction::{ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason};
+pub use extraction::{
+    ExtractionCursor, ExtractionMode, ExtractionOutcome, MemoryExtraction, SkipReason,
+};
 pub use search::{SearchOptions, searchTerms};
 pub use sidecar::{SidecarExtractor, SidecarStatus, SidecarTurnEnd};
 pub use store::{

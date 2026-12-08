@@ -253,7 +253,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 4. **游标（`extractionCursors`，见 §3.3）**：
    - 不放在 `sessionDigests`：该表虽以 `botFile` 为主键，实际按作用域成行（`store.rs` 的 `markDirtyForScope` 把 `workspace:*` 整个工作区写成一行，`owner` 与 `science:workspace` 分别写成 `__shared__` 与 `__science__`），Harness 同一工作区多个会话共用一行必然串位；
    - 每次只读当前分支 `(leafId, 当前叶子]` 的消息；`leafId` 不在当前分支祖先链上（切分支、重发）时重置为当前叶子，本次不提取；删消息只把消息与关联行改写为占位（`history/work/delete.rs`），不影响游标，占位行不进切片；首次启用（无行）从启用后的第一个回合开始，不回扫历史；
-   - **推进条件**：只有 `applyExtraction` 返回 `Applied(n)`（含 `n = 0`：模型判为噪音输出空数组、各条均被校验丢弃）或本地预过滤直接跳过时，才推进到本批末尾叶子；模型调用失败（超时、非法 JSON、模型报错）、按 §4.4.4 跳过、以及 `applyExtraction` 返回 `Skipped(reason)`（存储实例已切换、记忆已关闭、`generation` 变化、工作区写租约失效、库未打开）都不推进，只记录最近一次失败或跳过原因，等下一次触发。现行 `applyExtraction` 在这些情况下返回 `Ok(0)`，与「成功但无变更」无法区分，据此推进会把未落盘的批次误判为已提取，因此返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`（M4a 随降级模式一并改签名）；
+   - **推进条件**：只有 `applyExtraction` 返回 `Applied(n)`（含 `n = 0`：模型判为噪音输出空数组、各条均被校验丢弃）或本地预过滤直接跳过时，才推进到本批末尾叶子；模型调用失败（超时、非法 JSON、模型报错）、按 §4.4.4 跳过、以及 `applyExtraction` 返回 `Skipped(reason)`（存储实例已切换、记忆已关闭、`generation` 变化、工作区写租约失效、库未打开）都不推进，只记录最近一次失败或跳过原因，等下一次触发。现行 `applyExtraction` 在这些情况下返回 `Ok(0)`，与「成功但无变更」无法区分，据此推进会把未落盘的批次误判为已提取，因此返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`（M4a 随降级模式一并改签名）；旁路批次的游标经 `applyExtractionWithVectors` 的 `cursor` 参数与本批记忆写入在同一 `memory.db` 事务内提交（零条变更同样提交游标），提交前在状态锁内核对会话 epoch（与 `invalidateAll` / `invalidateScopes` 同一把锁），删会话、清库、关闭旁路或有污点回合登记导致会话已失效时整批回滚、记忆与游标都不写（返回 `Skipped(GenerationChanged)`，本批静默结束），返回 `Applied` 即游标已推进，不存在记忆已写而游标未动、下批重复提取同一切片的窗口；
    - **清理**：Bot 会话删除时，`DELETE /api/bot/remove` 经 `store.rs` 的 `removeBotScopesOnly` 在删除 `sessionDigests` 行的同一事务内删除对应游标行；Harness 没有删除会话的路由（`management/mod.rs` 的 `/api/agent/*` 只有 `archive` 归档标记，会话文件保留），不在路由里清游标；清空记忆库时整表清空；会话文件已不存在的孤儿行（磁盘上被删的 Harness 会话、工程移动后的旧路径等）由 `MemoryConsolidator` 每次运行时顺带清理。
 5. **本地预过滤**：切片只取用户原话与助手最终正文，丢弃思维链、工具调用参数与**全部工具结果**（网页、命令、远端终端输出都不进切片）、图片与长代码块；会话目标（`sessionGoal`）落地后，另过滤 `codaGoalRound` 标注的续跑用户消息（宿主生成的续跑提示）及标注行本身，续跑轮的助手正文同样不进切片（续跑轮由工具驱动、旁路不登记，拿不到其污点状态）；转达（`codaRelay`）与远程联调来信（`codaLinkMessage`）标注的用户消息连同该轮助手正文同样整轮过滤，也不作前文锚点；被过滤内容不占 2500 字预算；整批只剩极短确认词（如“好 / 嗯 / 收到”）时不调模型，直接推进游标。
 6. **防双写**：
@@ -261,7 +261,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
    - **向量新颖度拦截（M4b 新增，现行提取路径没有）**：现行 `≥ 0.92` 拦截只存在于工具 `add`（`memory/tool.rs` 约 376–381 行），依赖锁外先算好的探测向量；`applyExtraction` 的 `add` 直接调 `store::addWithMeta`，没有新颖度检查。旁路在解析出 `operations` 后、调用 `applyExtraction` 前，于锁外为每条 `add` 内容算向量，`applyExtraction` 加锁后用 `search::maxSimilarityInScope` 在同作用域比对，`≥ 0.92` 即丢弃该条（不强化旧条，避免误判推高命中）；未配置向量模型或向量模型与当前设置不一致时跳过这一道；
    - **无向量时**：只有 `store::addWithMeta` 现有的同作用域原文完全相同去重，不存在「FTS5 高重叠检测」，M4 也不新增。
 7. **并发与丢失更新**：沿用两段式锁（`prepareExtraction` 在同一临界区取候选与 `generation` → 释放锁发请求 → `applyExtraction` 重新加锁校验 `generation`、`shown` 与工作区租约）。`generation` 只在改设置、清库时递增，防不住同一条目被并发修改，因此旁路模式下候选快照额外记录每条的 `updatedAt`，`update` / `invalidate` 落盘前比对，不一致即丢弃该条。已核实：高熵 `update` 本就写时复制（`store::updateWithMeta` 新建行，旧行写 `invalidAt` 与 `supersededBy`），主模型改过的旧 ID 已失效，旁路再改会因查不到有效行被跳过；需要这道比对的是原地修改的路径——`.memory/MEMORY.md` 双向同步与界面编辑（`memory/archive.rs` 原地 `update memories set content`）以及临时库 `ephemeral::updateContent`。检索命中也会刷新临时条目的 `updatedAt`，少数批次会因此保守丢弃，可以接受。
-8. **超时与上限**：旁路单次超时由压缩提取的 60 s 改为 **25 s**，输出上限由 `min(模型上限, 1200)` 改为 **`min(模型上限, 512)`** Token；压缩提取保持 60 s / 1200 不变。
+8. **超时与上限**：旁路单次超时由压缩提取的 60 s 改为 **25 s**，输出上限由 `min(模型上限, 1200)` 改为 **`min(模型上限, 512)`** Token；压缩提取保持 60 s / 1200 不变。25 s 只覆盖提取模型推理与锁外向量探测，落盘（不可取消的阻塞写入）在超时之外完成，避免写入已提交却按超时处理。
 
 #### 4.4.3 输入输出契约与 Rust 校验
 
