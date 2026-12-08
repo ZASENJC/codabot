@@ -289,3 +289,10 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 | 新目录首次启动先出「Quick safety check … trust this folder」 | 现有 `trust` 对话框；中栏只提示去终端 |
 | 每条 `assistant` 记录一个内容块，`message.usage` 与 `message.model` 每条都有；`ai-title` 在第一轮早期写入并随后重复 | 状态条取最后一条的模型与用量；标题取最新的 `ai-title` |
 
+## 14. 实施记录
+
+| 阶段 | 内容 | 验证 |
+| --- | --- | --- |
+| TV0 | 实测与夹具（§13），`TV-D13` 定为显示未完成正文 | 夹具入库，脱敏检查无账号、组织、邮箱、用量与本机路径 |
+| TV1 | `remote/terminalFont.ts`（字号全局一份、11–24、Ctrl / ⌘ + `=` / `-` / `0`、「⋯」菜单三项、中文等宽回退字体栈），`terminalView.vue` 行高 1.15、`customGlyphs`、`rescaleOverlappingGlyphs`、四周 12px 留白放在挂载点外层、细滚动条去内阴影；底板颜色沿用 `--uiTerminalBg` 不改 | `vue-tsc` 通过；实机浅深双模式待验收 |
+

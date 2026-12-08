@@ -16,7 +16,9 @@
       <span class="controlText">由 Harness 打开</span>
       <button type="button" class="controlButton" @click="dismissOpenedBar">知道了</button>
     </div>
-    <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
+    <div class="terminalFrame">
+      <div ref="screenRef" class="terminalScreen" :aria-label="`远程终端 ${terminal.title}`" @contextmenu="onContextMenu" />
+    </div>
     <!-- 挂到 body：侧栏外框的 transform 与 contain 会让 fixed 改按外框定位，菜单被推出侧栏并裁掉 -->
     <Teleport to="body">
       <selectionMenu
@@ -89,6 +91,7 @@ import { loopbackTarget, parseFileUri } from "./terminalUrls";
 import { openRemoteUrl, parseOpenRequest, shortUrl } from "./openRemoteUrl";
 import selectionMenu from "./sync/selectionMenu.vue";
 import { uploadBlobFiles } from "./terminalUpload";
+import { fontKeyStep, resetTerminalFont, terminalFontFamily, terminalFontSize, zoomTerminalFont } from "./terminalFont";
 import { terminalAppearance } from "./terminalTheme";
 import { installWheelBoost } from "./terminalWheel";
 
@@ -193,6 +196,17 @@ function copyKey(event: KeyboardEvent) {
   if (!event.ctrlKey || event.altKey || event.metaKey) return false;
   if (key === "insert") return !event.shiftKey;
   return key === "c" && (event.shiftKey || Boolean(term?.hasSelection()));
+}
+
+// Ctrl / ⌘ + `=` / `-` / `0` 调整字号（全局，所有终端一起变），按键不送到远端。
+function handleFontKey(event: KeyboardEvent) {
+  const step = fontKeyStep(event);
+  if (!step) return false;
+  if (event.type !== "keydown") return true;
+  event.preventDefault();
+  if (step === "reset") resetTerminalFont();
+  else zoomTerminalFont(step === "in" ? 1 : -1);
+  return true;
 }
 
 function handleCopyKey(event: KeyboardEvent) {
@@ -486,8 +500,12 @@ function createTerminal(element: HTMLElement) {
     // 远端程序接管鼠标时（如 Claude Code 全屏界面）拖动会交给程序：macOS 上按住 Option 拖动改为终端自己选中文字，
     // 与 Windows / Linux 上按住 Shift 一致（代价是 macOS 上不再用 Option 做列选）。
     macOptionClickForcesSelection: true,
-    fontSize: 13,
-    fontFamily: style.getPropertyValue("--uiFontMono").trim() || "monospace",
+    fontSize: terminalFontSize.value,
+    fontFamily: terminalFontFamily(style.getPropertyValue("--uiFontMono").trim()),
+    // 行高略放松，框线字符由 xterm 自绘（customGlyphs）保持上下连贯；宽字形溢出相邻格时按格缩放。
+    lineHeight: 1.15,
+    customGlyphs: true,
+    rescaleOverlappingGlyphs: true,
     theme,
     minimumContrastRatio,
     linkHandler: {
@@ -541,6 +559,7 @@ function bindInput(created: Terminal) {
   created.attachCustomKeyEventHandler(event => {
     // 输入法补丁要看到每一个按键事件（含复制键），先调用再判断复制。
     const pass = imeText?.onKey(event) ?? true;
+    if (handleFontKey(event)) return false;
     return handleCopyKey(event) ? false : pass;
   });
   created.onData(data => routeInput(data, "utf8"));
@@ -597,6 +616,13 @@ onMounted(async () => {
   if (props.terminal.openedBy !== "harness") term.focus();
 });
 
+// 字号变了：重排并按新的行列数同步远端 PTY。
+watch(terminalFontSize, size => {
+  if (!term) return;
+  term.options.fontSize = size;
+  scheduleResize();
+});
+
 watch(() => props.terminal.status, status => {
   if (term) term.options.disableStdin = status === "ended" || status === "reconnecting";
 });
@@ -631,10 +657,19 @@ defineExpose({ focus: () => term?.focus() });
   border-radius: var(--uiRadiusSm);
   overflow: hidden;
 
-  .terminalScreen {
+  // 四周留白放在外层：FitAddon 按挂载点的尺寸算行列，挂载点本身不带内边距才不会多算一行。
+  .terminalFrame {
+    display: flex;
     flex: 1;
     min-height: 0;
-    padding: var(--uiSpace4) var(--uiSpace6);
+    padding: var(--uiSpace12);
+    padding-right: var(--uiSpace6);
+  }
+
+  .terminalScreen {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
 
     :deep(.xterm) {
@@ -643,6 +678,18 @@ defineExpose({ focus: () => term?.focus() });
 
     :deep(.xterm-viewport) {
       background: transparent !important;
+    }
+
+    // 滚动条：细的悬浮滑块，不要 xterm 自带的顶部内阴影。
+    :deep(.xterm-scrollable-element > .shadow) {
+      display: none !important;
+    }
+
+    :deep(.xterm-scrollable-element > .scrollbar.vertical > .slider) {
+      left: auto !important;
+      right: 1px;
+      width: 6px !important;
+      border-radius: 3px;
     }
   }
 
