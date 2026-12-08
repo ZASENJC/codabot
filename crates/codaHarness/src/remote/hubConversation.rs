@@ -23,6 +23,52 @@ const subagentMax: u64 = 4 * 1024 * 1024;
 /// 子代理记录最多返回的条目数。
 const subagentEntriesMax: usize = 400;
 
+/// 倒读会话记录的游标（`end` 总是行首或文件末尾）：每块从 `end` 往前读 `chunk` 字节；块里没有完整的行就把块加倍，
+/// 加到上限仍没有（单行超过块上限，如巨大的工具输出）就跳过这一行。
+struct BackScan {
+    end: u64,
+    chunk: u64,
+    total: u64,
+}
+
+impl BackScan {
+    fn new(end: u64) -> Self {
+        Self { end, chunk: backFirst, total: 0 }
+    }
+
+    /// 下一块的起点；读到文件开头或读够一次请求的总量时为 `None`。
+    fn next(&self) -> Option<u64> {
+        (self.end > 0 && self.total < backTotalMax).then(|| self.end.saturating_sub(self.chunk))
+    }
+
+    /// 读到 `[from, end)` 后：返回块里第一个完整行在块内的起点；没有完整行时调整块大小或跳过，返回 `None` 再读。
+    fn feed(&mut self, from: u64, data: &[u8]) -> Option<usize> {
+        self.total += data.len() as u64;
+        if from == 0 {
+            return Some(0);
+        }
+        // 第一行可能从中间截断，跳到第一个换行之后。唯一的换行是末字节时块里只有某一行的尾部（贴图、读图结果等超大单行），
+        // 同样算没有完整行：否则起点落在 `end` 上，游标原地不动
+        match data.iter().position(|b| *b == b'\n') {
+            Some(nl) if nl + 1 < data.len() => Some(nl + 1),
+            _ if self.chunk < backChunkMax => {
+                self.chunk *= 2;
+                None
+            }
+            _ => {
+                self.end = from;
+                None
+            }
+        }
+    }
+
+    /// 块里从 `lineStart` 起的行已映射完，下一块从它往前读。
+    fn advance(&mut self, lineStart: u64) {
+        self.end = lineStart;
+        self.chunk = backFirst.max(self.chunk);
+    }
+}
+
 fn validAgentId(agentId: &str) -> bool {
     !agentId.is_empty() && agentId.len() <= 64 && agentId.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -90,27 +136,14 @@ impl RemoteHub {
     async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(transcriptUnavailable)?;
         let limit = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
-        let mut end = before.map_or(size, |b| b.min(size));
+        let mut scan = BackScan::new(before.map_or(size, |b| b.min(size)));
         let mut endOffset: Option<u64> = None;
         let (mut entries, mut meta) = (Vec::new(), ConvMeta::default());
-        let (mut chunk, mut total) = (backFirst, 0u64);
-        while end > 0 && entries.len() < limit && total < backTotalMax {
-            let from = end.saturating_sub(chunk);
-            let (_, data) = transcript::readRaw(self, hostId, &path, from, (end - from) as usize).await?;
-            total += data.len() as u64;
-            // 第一行可能从中间截断：不从文件开头读时跳到第一个换行之后
-            let skip = if from == 0 {
-                0
-            } else if let Some(nl) = data.iter().position(|b| *b == b'\n') {
-                nl + 1
-            } else if chunk < backChunkMax {
-                chunk *= 2;
-                continue;
-            } else {
-                // 单行超过块上限（巨大的工具输出）：跳过它
-                end = from;
-                continue;
-            };
+        while entries.len() < limit
+            && let Some(from) = scan.next()
+        {
+            let (_, data) = transcript::readRaw(self, hostId, &path, from, (scan.end - from) as usize).await?;
+            let Some(skip) = scan.feed(from, &data) else { continue };
             let lineStart = from + skip as u64;
             let mut older = ConvMeta::default();
             let (mut got, consumed) = mapChunk(&data[skip..], lineStart, Limits::view, &mut older);
@@ -118,9 +151,9 @@ impl RemoteHub {
             meta.fillFrom(older);
             got.extend(entries);
             entries = got;
-            end = lineStart;
-            chunk = backFirst.max(chunk);
+            scan.advance(lineStart);
         }
+        let end = scan.end;
         let trimmed = entries.len() > limit;
         let entries = keepLast(entries, limit);
         // 截掉了更早的条目时从保留的第一条接着翻；否则从读到的最早行首接着翻
@@ -193,6 +226,89 @@ mod tests {
         let kept = keepLast(entries.clone(), 2);
         assert_eq!(kept.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["10:0", "10:1", "20:0"]);
         assert_eq!(keepLast(entries, 10).len(), 4);
+    }
+
+    /// 按 [`BackScan`] 倒读内存里的文件一次（同一次分页请求），返回读到的完整行的起点（从早到晚）、下次接着翻的位置与读取次数。
+    fn scanPage(file: &[u8], end: u64) -> (Vec<u64>, u64, usize) {
+        let mut scan = BackScan::new(end);
+        let (mut starts, mut reads) = (Vec::new(), 0);
+        while let Some(from) = scan.next() {
+            reads += 1;
+            let data = &file[from as usize..scan.end as usize];
+            let Some(skip) = scan.feed(from, data) else { continue };
+            let lineStart = from + skip as u64;
+            let mut got = Vec::new();
+            let mut at = lineStart;
+            for line in data[skip..].split_inclusive(|b| *b == b'\n') {
+                if line.ends_with(b"\n") {
+                    got.push(at);
+                }
+                at += line.len() as u64;
+            }
+            got.extend(starts);
+            starts = got;
+            scan.advance(lineStart);
+        }
+        (starts, scan.end, reads)
+    }
+
+    /// 像前端「载入更早的消息」一样一页页往前翻到文件开头，返回全部行起点与每页的读取次数。
+    fn scanLines(file: &[u8], end: u64) -> (Vec<u64>, Vec<usize>) {
+        let (mut all, mut reads, mut end) = (Vec::new(), Vec::new(), end);
+        while end > 0 && reads.len() < 10 {
+            let (mut got, next, n) = scanPage(file, end);
+            got.extend(all);
+            all = got;
+            reads.push(n);
+            end = next;
+        }
+        assert_eq!(end, 0, "没有翻到文件开头");
+        (all, reads)
+    }
+
+    fn file(lines: &[usize]) -> (Vec<u8>, Vec<u64>) {
+        let (mut data, mut starts) = (Vec::new(), Vec::new());
+        for (i, len) in lines.iter().enumerate() {
+            starts.push(data.len() as u64);
+            data.extend(std::iter::repeat_n(b'a' + (i % 26) as u8, *len));
+            data.push(b'\n');
+        }
+        (data, starts)
+    }
+
+    #[test]
+    fn backScanReadsPastHugeLine() {
+        // 50 行小记录 + 一行 600 KiB（如贴图）+ 10 行：原先首页只拿到末尾 10 行，往前翻永远为空
+        let mut lens = vec![200; 50];
+        lens.push(600 * 1024);
+        lens.extend([200; 10]);
+        let (data, starts) = file(&lens);
+        let (got, reads) = scanLines(&data, data.len() as u64);
+        assert_eq!(got, starts);
+        assert_eq!(reads.len(), 1, "一页就该读完：{reads:?}");
+        assert!(reads[0] < 8, "读了 {reads:?} 次");
+    }
+
+    #[test]
+    fn backScanSkipsLineOverChunkMax() {
+        let mut lens = vec![100; 5];
+        lens.push(backChunkMax as usize + 1024);
+        lens.extend([100; 3]);
+        let (data, starts) = file(&lens);
+        let (got, _) = scanLines(&data, data.len() as u64);
+        let mut expected = starts.clone();
+        expected.remove(5);
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn backScanFromMiddleAndIncompleteTail() {
+        let (mut data, starts) = file(&[10, 20, 30]);
+        data.extend_from_slice(b"partial");
+        let (got, _) = scanLines(&data, data.len() as u64);
+        assert_eq!(got, starts);
+        let (got, _) = scanLines(&data, starts[2]);
+        assert_eq!(got, starts[..2]);
     }
 
     #[test]
