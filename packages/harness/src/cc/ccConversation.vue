@@ -47,10 +47,10 @@
           {{ ended ? "终端已结束。" : `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
-        <messageRows :messages="view.messages" :busy="working" :directory="session.cwd" />
+        <messageRows :messages="rows" :busy="working" :directory="session.cwd" />
 
-        <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4） -->
-        <div v-for="(text, index) in view.pending" :key="`q${index}`" class="ccQueued">
+        <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
+        <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued">
           <span class="ccQueuedTag">排队中</span>
           <span class="ccQueuedText">{{ text }}</span>
         </div>
@@ -61,10 +61,10 @@
           <span>{{ startPhaseText }}</span>
         </div>
 
-        <!-- 运行中指示：转圈行由实时层（TV4）补上动词、耗时与 token 数 -->
+        <!-- 运行中指示：实时层的转圈行（动词、耗时与 token 数，§5） -->
         <div v-else-if="working" class="ccStatusRow" role="status">
-          <component :is="spinnerIcon" :size="14" />
-          <span>Claude Code 正在执行…（可以继续输入，回车即排队）</span>
+          <span class="ccPulse" aria-hidden="true" />
+          <span class="ccSpinnerText">{{ spinnerText }}</span>
         </div>
 
         <!-- 等待主人：去终端作答（§6.5） -->
@@ -190,7 +190,9 @@ import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import messageRows from "../rows/messageRows.vue";
-import { buildCcMessages } from "./ccMessages";
+import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { RowMessage } from "../rows/toolMeta";
+import { buildCcMessages, normalizeText } from "./ccMessages";
 import type { CcSendResult, CcStore } from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
 
@@ -233,6 +235,62 @@ const meta = computed(() => conv.value?.meta ?? {});
 const working = computed(() => terminal.value?.agent.state === "working");
 const awaiting = computed(() => terminal.value?.agent.state === "awaitingHuman" && props.store.startPhase.value !== "blocked");
 const ended = computed(() => Boolean(session.value) && (!terminal.value || terminal.value.status === "ended"));
+
+// —— 实时层（§5.3）：屏幕上会话记录里还没有的进行中内容，合进消息列表末尾；会话记录到达后按规范化文本去掉 ——
+
+const live = computed(() => (working.value ? conv.value?.live ?? null : null));
+
+/** 当前回合（最后一条用户消息之后）会话记录里的正文，规范化后用于比对。 */
+const turnTexts = computed(() => {
+  const messages = view.value.messages;
+  let start = messages.length;
+  while (start > 0 && messages[start - 1]!.role !== "user") start -= 1;
+  return messages.slice(start).flatMap(item => (item.parts ?? []).flatMap(part => (part.type === "text" ? [normalizeText(part.text)] : [])));
+});
+
+const liveText = computed(() => {
+  const text = live.value?.text;
+  if (!text) return "";
+  const key = normalizeText(text).slice(0, 48);
+  if (!key) return "";
+  return turnTexts.value.some(done => done.includes(key) || (done.length >= 8 && key.startsWith(done.slice(0, 48)))) ? "" : text;
+});
+
+function lastRunningTool(messages: RowMessage[]): AcpToolCall | undefined {
+  const last = messages.at(-1);
+  if (!last || last.role !== "assistant" || last.note) return undefined;
+  return [...(last.parts ?? [])].reverse().find((part): part is Extract<AcpMessagePart, { type: "tool" }> => part.type === "tool" && part.tool.status === "in_progress")?.tool;
+}
+
+/** 消息列表 + 实时内容：运行中工具的输出尾部填进会话记录里那个还没结果的调用，正在生成的正文接在末尾。 */
+const rows = computed<RowMessage[]>(() => {
+  const messages = view.value.messages;
+  const current = live.value;
+  if (!current || (!current.tool && !liveText.value)) return messages;
+  const extra: AcpMessagePart[] = [];
+  let out = messages;
+  const running = current.tool ? lastRunningTool(messages) : undefined;
+  if (current.tool && running) {
+    const last = messages.at(-1)!;
+    const parts = (last.parts ?? []).map(part => (part.type === "tool" && part.tool === running ? { type: "tool" as const, tool: { ...running, output: current.tool!.lines.join("\n") } } : part));
+    out = [...messages.slice(0, -1), { ...last, parts }];
+  } else if (current.tool) {
+    extra.push({ type: "tool", tool: { toolCallId: "live:tool", name: current.tool.title || "运行中", title: current.tool.title, kind: "execute", status: "in_progress", args: {}, output: current.tool.lines.join("\n") } });
+  }
+  if (liveText.value) extra.push({ type: "text", text: liveText.value });
+  if (!extra.length) return out;
+  const last = out.at(-1);
+  if (last && last.role === "assistant" && !last.note) return [...out.slice(0, -1), { ...last, parts: [...(last.parts ?? []), ...extra] }];
+  return [...out, { id: "live", role: "assistant", text: "", parts: extra, createdAt: Date.now() }];
+});
+
+const pendingQueue = computed(() => (view.value.pending.length ? view.value.pending : live.value?.queued ?? []));
+
+const spinnerText = computed(() => {
+  const spinner = live.value?.spinner;
+  if (!spinner) return "Claude Code 正在执行…（可以继续输入，回车即排队）";
+  return `${spinner.verb}…${spinner.detail ? `（${spinner.detail}）` : ""}`;
+});
 
 const dialogLabels: Record<string, string> = {
   trust: "信任目录",
@@ -496,7 +554,7 @@ function onScroll() {
 }
 
 watch(
-  () => [conv.value?.entries.length, view.value.pending.length, working.value, awaiting.value, props.store.startPhase.value],
+  () => [conv.value?.entries.length, pendingQueue.value.length, working.value, awaiting.value, props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
   () => {
     if (!stickToBottom.value) return;
     void nextTick(() => {
@@ -661,6 +719,37 @@ defineExpose({ focusInput });
 }
 
 .ccCenter { justify-content: center; padding: var(--uiSpace24) 0; }
+
+// 运行中：§9.4 品牌色光点，与行组件的 rowPulse 同形。
+.ccPulse {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+
+  &::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrand);
+    animation: ccPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+  }
+}
+
+.ccSpinnerText {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes ccPulse {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ccPulse::before { animation: none; }
+}
 
 .ccOlder {
   align-self: center;

@@ -33,6 +33,7 @@ mod keys;
 mod knownHosts;
 mod link;
 pub mod linkApi;
+mod liveRegion;
 mod persist;
 mod portHints;
 mod portScan;

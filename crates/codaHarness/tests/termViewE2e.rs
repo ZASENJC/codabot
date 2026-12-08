@@ -145,15 +145,22 @@ async fn ccConversationEndToEnd() {
         assert_eq!(pair[0].1, pair[1].0, "推送偏移不连续：{offsets:?}");
     }
 
-    // 工作中原生排队
+    // 工作中原生排队；实时层推转圈行与屏幕上正在生成的正文，空闲后推 null 清掉
     step("queue");
     hub.compose(&terminalId, compose(json!({"message": "busy turn"}))).await.unwrap();
     waitState(&hub, &terminalId, "working", Duration::from_secs(5)).await;
+    waitEvent(&events, Duration::from_secs(5), "实时层转圈行", |e| e["type"] == "term.live" && e["live"]["spinner"]["verb"] == "Fakeing").await;
     let queued = hub.compose(&terminalId, compose(json!({"message": "queued one", "queue": true}))).await.unwrap();
     assert!(queued.queued);
     waitEvent(&events, Duration::from_secs(20), "排队消息送达并回复", |_| hasEntry(&events, &terminalId, "text", "Echo: queued one")).await;
     assert!(entriesOf(&events, &terminalId).iter().any(|e| e["kind"] == "queue" && e["op"] == "enqueue"));
     waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    let lives: Vec<Value> = events.lock().iter().filter(|e| e["type"] == "term.live").cloned().collect();
+    assert!(lives.iter().any(|e| e["live"]["text"] == "Echo: busy turn"), "实时层没有正在生成的正文");
+    assert!(lives.iter().any(|e| e["live"]["queued"].as_array().is_some_and(|q| q.iter().any(|t| t == "queued one"))), "实时层没有排队消息");
+    waitEvent(&events, Duration::from_secs(5), "空闲后清掉实时块", |e| e["type"] == "term.live" && e["live"].is_null()).await;
+    let seqs: Vec<u64> = events.lock().iter().filter(|e| e["type"] == "term.live").map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "实时层序号不递增：{seqs:?}");
 
     // 终端输入框有半句：拒绝，确认清空后发送
     step("draft");
@@ -181,10 +188,40 @@ async fn ccConversationEndToEnd() {
     assert_eq!(page.path, newPath);
     assert_eq!(page.meta.title.as_deref(), Some("Fake after clear"));
 
-    // 索引：列出并认领终端，删除时结束远端会话
+    // 索引：列出并认领终端
     step("index");
     let list = hub.ccSessions().unwrap();
     assert!(list.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(terminalId.as_str())));
+
+    // 「重启」：同一数据目录新起一个中枢，按索引里的受管 tmux 会话名接回后认领，并能读到换文件后的会话记录
+    step("restart");
+    let tmuxName = created.tmuxSession.clone().expect("受管 tmux 会话名");
+    let hub2 = RemoteHub::new(dir.clone(), Arc::new(MemSecrets::default()));
+    let reconnected = hub2.connect(&hostId, serde_json::from_value(json!({})).unwrap()).await.unwrap();
+    assert!(matches!(reconnected, ConnectResult::Connected { .. }), "指纹已信任，应直接连上");
+    let before = hub2.ccSessions().unwrap();
+    assert!(before.sessions.iter().all(|s| s.terminalId.is_none()), "重启后终端编号不应沿用");
+    let attached = hub2
+        .openTerminal(serde_json::from_value(json!({"hostId": hostId, "launch": "claudeCode", "persistence": "tmux", "cols": 120, "rows": 36, "attachSession": tmuxName})).unwrap())
+        .await
+        .unwrap();
+    let claimed = hub2.ccSessions().unwrap();
+    assert!(claimed.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(attached.terminalId.as_str())), "接回后没有认领");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let page = loop {
+        match hub2.conversationPage(&attached.terminalId, None, None).await {
+            Ok(page) => break page,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "接回后读不到会话记录：{}", error.message);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    assert_eq!(page.path, newPath);
+    hub2.closeTerminal(&attached.terminalId, Some(coda_harness::remote::api::CloseMode::Detach)).await.unwrap();
+    drop(hub2);
+
+    // 删除时结束远端会话
     hub.ccDelete(&created.sessionId, Some(coda_harness::remote::api::CloseMode::Kill)).await.unwrap();
     assert!(hub.ccSessions().unwrap().sessions.is_empty());
     let _ = std::fs::remove_dir_all(&dir);

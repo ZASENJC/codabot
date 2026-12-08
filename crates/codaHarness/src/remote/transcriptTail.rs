@@ -60,7 +60,8 @@ impl ConvTails {
         let id = terminalId.to_owned();
         tokio::spawn(async move {
             loop {
-                run(&hub, &id).await;
+                // 结构层（会话记录跟读）与实时层（屏幕）并行，都在没人订阅一段时间后退出
+                tokio::join!(run(&hub, &id), super::liveRegion::run(&hub, &id));
                 // 退出与新订阅之间的空窗：持锁再核对一次，仍有人要就重新跑
                 let mut active = hub.convTails.active.lock();
                 if hub.streams.wantsConversation(&id) && hub.terminals.find(&id).is_some() {

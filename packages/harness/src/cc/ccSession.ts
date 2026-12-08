@@ -122,6 +122,29 @@ export function createCcStore(remote: RemoteSession) {
     },
   );
 
+  // 重启 Coda 后受管 tmux 会话还在远端：主机连上时按索引里的会话名自动接回（每个会话本次运行只试一次；
+  // 本次运行里接入过的不再自动接回，主人在右栏手动断开的不会弹回来），接回后由后端认领（§6.2）。
+  const reattachSeen = new Set<string>();
+  watch(
+    () => [sessions.value, remote.hostStates.value, remote.terminals.value] as const,
+    () => {
+      for (const item of sessions.value) {
+        if (terminalOf(item)) reattachSeen.add(item.sessionId);
+        if (!item.tmuxSession || reattachSeen.has(item.sessionId)) continue;
+        if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
+        if (remote.terminals.value.some(t => t.hostId === item.hostId && t.sessionName === item.tmuxSession)) continue;
+        reattachSeen.add(item.sessionId);
+        void api
+          .openTerminal({ hostId: item.hostId, launch: "claudeCode", persistence: "tmux", cols: 120, rows: 36, attachSession: item.tmuxSession })
+          .then(terminal => {
+            remote.upsertTerminal(terminal);
+            void load();
+          })
+          .catch(() => undefined);
+      }
+    },
+  );
+
   function sessionsForProject(project: string): HarnessCcSession[] {
     return sessions.value.filter(item => item.project === project && isOpen(item));
   }

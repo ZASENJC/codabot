@@ -142,6 +142,11 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
     (below <= 4).then_some(BoxSpan { top, bottom })
 }
 
+/// 输入框上分隔线所在行（实时层只读它之上的动态区，见 `liveRegion.rs`）；没有识别出输入框返回 `None`。
+pub(crate) fn promptBoxTop(adapter: Adapter, rows: &[&str]) -> Option<usize> {
+    findBox(rows, patternsOf(adapter)?).map(|span| span.top)
+}
+
 /// 正在运行：输入框紧上方或页脚有忙碌片段，或输入框上方（可隔着待办列表等）有转圈行。
 /// 页脚只靠片段不够：窄终端（侧边栏）里 `⏵⏵ bypass permissions on · esc to interrupt` 会被截成 `… · esc to inter…`。
 fn isBusy(rows: &[&str], span: BoxSpan, p: &Patterns) -> bool {

@@ -150,6 +150,7 @@ flowchart LR
 - 实时区 = 「最近一次会话记录追加之后发生变化的行」∩「输入框与转圈行之上的动态区」。变化行由 `agentCtx.rs` 的行跟踪给出，输入框与转圈行由适配器的屏幕特征定位；全屏模式下同样按此取，tmux 回滚模式中暂停（沿用 `tracker.rs`）。
 - 提取为纯文本行：去掉 TUI 装饰（`⏺`、`⎿`、缩进、框线），把 CLI 自己折行的段落按宽度启发式接回。不保证与最终正文逐字一致，只作临时显示。
 - 适配器 `Patterns` 增加实时区所需的屏幕特征（新文件 `liveRegion.rs` 负责提取，适配器只提供模式串）。
+- 实现（TV4）：不依赖变化行跟踪，按屏幕结构取——输入框上分隔线以上，自下而上先收排队块（`❯ 文字` + `⎿  Queued`），第一条非排队的 `❯` 用户行之后为当前回合；回合里只取最后一个进行中的块（`●` 起头的正文，或 `⎿` 行及其上一行说明构成的工具），遇到回合结束行（`✻ … done`）即无进行中块；回合开头已滚出屏幕时整屏续行按正文。正文按「上一行写满即软折行」接回（CJK 不加空格）。受管 tmux 客户端本身画在备用屏上，所以不以 `alternateScreen` 排除；tmux 回滚模式中保持上一次结果。
 
 ### 5.3 推送与合成
 
@@ -298,4 +299,5 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 | TV2 | `convApi.rs`、`transcriptView.rs`（按 TV0 实测映射，宽容解析）、`transcriptTail.rs`（`tail -c +N -F`，轮询兜底，按进程登记跟上换文件）、`hubConversation.rs` 与两条路由，事件 `term.transcript` / `term.live`，订阅加 `conversation` | 映射与分页单元测试通过；契约 `vue-tsc` 通过 |
 | TV3 后端 | `compose`（真人输入：收回 Harness 控制权、空闲直接发、工作中原生排队并按 `queue-operation enqueue` 核对、`AWAITING_HUMAN`、`PROMPT_NOT_EMPTY` 后 `Ctrl+U` 加退格清空，不用 `Esc`）；`ccSessions.rs` 本机索引与 7 条路由（新建 / 列出 / 改名 / 关闭 / 认领 / 远端历史，`--resume` 续接贯通到受管 tmux 启动脚本）；跟读在订阅后才出现、不超过 1 MiB 的记录文件从开头读（新会话首条消息才建文件） | `tests/termViewE2e.rs` 经测试 sshd 跑通：新建、发送与推送偏移首尾相接、工作中排队、半句拒绝后清空发送、`/clear` 换文件带 `reset`、索引认领与删除；模拟 TUI 见 `tests/fixtures/fakeClaude.sh`，未动用真实 CC 额度 |
 | TV3 前端 | 公共行组件 `src/rows/`（`messageRows.vue` 自 `acpConversation.vue` 抽出，`toolStep.vue` / `toolMeta.ts` / `rowStyle.scss` 自 `acp/` 移入，`agy` 改用）；`src/cc/`（`ccSession.ts` 索引、末页 + 增量推送 + 缺口重拉、发送与新建；`ccMessages.ts` 条目合成消息；`ccConversation.vue` 草稿态选位置、排队、去终端作答、清空半句、附图、只读状态条）；切换条 `Coda` 文字 + `agy` / CC 标志，CC 段常驻；左栏 CC 标志与「关闭会话」（结束远端终端）；右栏跟随；`remoteSession.attachConversation` | `vue-tsc`（harness 与桌面前端）、harness 构建通过；条目合成用临时脚本核对；本机无法运行桌面壳（缺 GTK），界面待实机验收 |
+| TV4 | `liveRegion.rs`（转圈行、正在生成的正文、运行中工具输出尾部、排队消息；60 ms 节流、内容变了才发 `term.live`，空闲发 `null`，序号全局递增），与结构层跟读同一任务并行；前端把运行中工具的输出填进会话记录里还没结果的那个调用、正在生成的正文接在末尾，按规范化文本与当前回合已写入的正文比对后去掉，排队优先用会话记录、没有时用屏幕；转圈行显示动词、耗时与 token 数。另：主机连上后按索引自动接回受管 tmux 会话（每会话每次运行一次，手动断开的不弹回） | 屏幕夹具单元测试 7 项；端到端（测试 sshd + 模拟 TUI）核对转圈行、正文、排队、空闲清空与序号递增，以及「重启」后按 tmux 会话名接回、认领并读到换文件后的会话记录 |
 
