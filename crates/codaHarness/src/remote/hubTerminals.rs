@@ -19,6 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// 一条事件流至多订阅几个终端的中栏会话。
+const maxConversationSubs: usize = 16;
+
 /// 历史输出的字节上限（5 万行带转义序列的宽屏内容）。
 const historyMaxBytes: usize = 32 * 1024 * 1024;
 
@@ -234,8 +237,17 @@ impl RemoteHub {
         EventStream { streamId, lines }
     }
 
-    pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
-        self.terminals.subscribe(streamId, request)
+    /// 替换该流的终端画面订阅与中栏会话订阅；中栏会话订阅的终端各起一个跟读任务（已在跑则无操作）。
+    pub fn subscribe(self: &Arc<Self>, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
+        if request.conversation.len() > maxConversationSubs {
+            return Err(RemoteError::bad("中栏会话订阅过多"));
+        }
+        let conversation = request.conversation.clone();
+        self.terminals.subscribe(streamId, request)?;
+        for id in conversation.iter().filter(|id| self.terminals.find(id).is_some()) {
+            self.convTails.ensure(self, id);
+        }
+        Ok(())
     }
 
     pub fn closeStream(&self, streamId: &str) {

@@ -77,6 +77,8 @@ pub(super) enum Op {
     TerminalHistory,
     TerminalFiles,
     TerminalReclaim,
+    Conversation,
+    ConversationItem,
     FileList,
     FilePreview,
     FileStat,
@@ -170,6 +172,8 @@ impl Op {
             ("GET", ["terminals", id, "history"]) if validId(id) => Self::TerminalHistory,
             ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
+            ("GET", ["terminals", id, "conversation"]) if validId(id) => Self::Conversation,
+            ("GET", ["terminals", id, "conversation", "item"]) if validId(id) => Self::ConversationItem,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
@@ -388,6 +392,14 @@ fn queryParam<'a>(parts: &'a Parts, key: &str) -> Option<&'a str> {
     })
 }
 
+/// 可选的非负整数查询参数；给了却不是数字时按参数错误处理。
+fn numParam(parts: &Parts, key: &str) -> Result<Option<u64>, Fail> {
+    match queryParam(parts, key) {
+        None | Some("") => Ok(None),
+        Some(text) => text.parse::<u64>().map(Some).map_err(|_| invalidBody()),
+    }
+}
+
 fn closeMode(parts: &Parts) -> Result<Option<CloseMode>, Fail> {
     match queryParam(parts, "mode") {
         None => Ok(None),
@@ -473,6 +485,16 @@ pub(super) async fn handle(
         }
         Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::TerminalReclaim => data(&hub.reclaim(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::Conversation => {
+            let before = numParam(parts, "before")?;
+            let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
+            data(&hub.conversationPage(&idAt(parts, 1)?, before, limit).await.map_err(remoteFail)?)
+        }
+        Op::ConversationItem => {
+            let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;
+            let index = numParam(parts, "index")?.unwrap_or(0).min(1024) as usize;
+            data(&hub.conversationItem(&idAt(parts, 1)?, offset, index).await.map_err(remoteFail)?)
+        }
         Op::TerminalFiles => {
             let request: UploadRequest = required(op, parts, body).await?;
             let terminalId = idAt(parts, 1)?;

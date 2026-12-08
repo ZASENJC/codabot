@@ -434,6 +434,8 @@ export interface HarnessRemoteHelperConsentRequest {
 export interface HarnessRemoteSubscribe {
   terminals: string[];
   sync: boolean;
+  /** 订阅中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立，至多 16 个（设计 harnessTermViewDesign §4.3）。 */
+  conversation?: string[];
 }
 
 /**
@@ -1135,6 +1137,10 @@ export type HarnessRemoteEvent =
   | { type: "term.output"; terminalId: string; seq: number; data: string }
   | { type: "term.state"; terminal: HarnessRemoteTerminal }
   | { type: "term.removed"; terminalId: string }
+  /** 会话记录增量（只发给订阅了该终端中栏会话的流）：条目来自 `[fromOffset, nextOffset)` 的完整行；`reset` 表示换了会话文件，从新文件开头读起；`meta` 只带这一批里出现过的字段。 */
+  | { type: "term.transcript"; terminalId: string; path: string; fromOffset: number; nextOffset: number; entries: HarnessConvEntry[]; meta?: HarnessConvMeta; reset?: boolean }
+  /** 实时层：屏幕上会话记录里还没有的进行中内容；`live` 为空表示没有。 */
+  | { type: "term.live"; terminalId: string; seq: number; live: HarnessConvLive | null }
   | { type: "term.portHint"; terminalId: string; hostId: string; port: number; text: string }
   | { type: "upload.progress"; terminalId: string; uploadId: string; name: string; sent: number; total: number; status: "running" | "done" | "failed"; error?: string }
   | { type: "forward.state"; forward: HarnessRemoteForward }
@@ -1378,3 +1384,104 @@ export type HarnessRemoteErrorCode =
   | "OWNER_UNAVAILABLE"
   | "APPROVAL_NOT_FOUND"
   | "TOO_MANY_APPROVALS";
+
+// ---- 中栏 CC 内核（设计 harnessTermViewDesign，与 crates/codaHarness/src/remote/convApi.rs 逐字段对应） ----
+
+/** 会话记录的展示级条目内容；条目只追加不回改，工具结果是单独的 `toolResult`，按 `toolUseId` 与调用配对。 */
+export type HarnessConvBody =
+  | { kind: "user"; text: string; images?: number; queued?: boolean }
+  | { kind: "command"; name: string; args: string }
+  | { kind: "commandOutput"; text: string }
+  | { kind: "text"; text: string; messageId?: string; aborted?: boolean; truncated?: boolean }
+  | { kind: "thinking"; text: string }
+  | { kind: "toolUse"; toolUseId: string; name: string; input: unknown; truncated?: boolean }
+  | { kind: "toolResult"; toolUseId: string; text: string; isError?: boolean; truncated?: boolean; extra?: Record<string, unknown> }
+  | { kind: "interrupted" }
+  | { kind: "turnEnd"; durationMs: number }
+  | { kind: "divider"; reason: "compact" | "clear" | string }
+  | { kind: "notice"; text: string; level: "info" | "warning" | "error" | string }
+  | { kind: "queue"; op: "enqueue" | "remove" | "dequeue" | "popAll" | string; text: string };
+
+/** 一条条目：`id` 为 `<offset>:<index>`，`offset` 为来源行的起始字节偏移。 */
+export type HarnessConvEntry = HarnessConvBody & { id: string; offset: number; at?: string };
+
+/** 会话元数据（输入框状态条与标题）；事件里只带出现过的字段，按字段合并。 */
+export interface HarnessConvMeta {
+  model?: string;
+  permissionMode?: string;
+  effort?: string;
+  title?: string;
+  contextTokens?: number;
+  cwd?: string;
+  gitBranch?: string;
+}
+
+/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页。 */
+export interface HarnessConvPage {
+  path: string;
+  sessionId: string;
+  startOffset: number;
+  /** 读到的完整行末尾；`term.transcript` 的 `fromOffset` 大于它时说明有缺口，重新拉取。 */
+  endOffset: number;
+  hasMore: boolean;
+  entries: HarnessConvEntry[];
+  meta: HarnessConvMeta;
+}
+
+/** 实时层（屏幕）：转圈行、正在生成的正文、运行中工具与排队中的消息。 */
+export interface HarnessConvLive {
+  spinner?: { verb: string; detail?: string };
+  text?: string;
+  tool?: { title: string; lines: string[] };
+  queued?: string[];
+}
+
+/** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
+export interface HarnessConvCompose {
+  message?: string;
+  files?: string[];
+  command?: string;
+  key?: string;
+  queue?: boolean;
+  clearPrompt?: boolean;
+  dialogFingerprint?: string;
+}
+
+/** 中栏 CC 会话索引的一项（本机只存元数据）。 */
+export interface HarnessCcSession {
+  sessionId: string;
+  hostId: string;
+  cwd: string;
+  tmuxSession?: string;
+  terminalId?: string;
+  title: string;
+  project?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HarnessCcSessionList {
+  sessions: HarnessCcSession[];
+}
+
+/** `POST /cc/sessions`：在远端新建 CC 会话（受管 tmux 终端）；`resume` 续接远端已有会话。 */
+export interface HarnessCcCreate {
+  hostId: string;
+  cwd: string;
+  project?: string;
+  cols?: number;
+  rows?: number;
+  resume?: string;
+}
+
+/** `POST /cc/attach`：把已打开的终端认作中栏会话。 */
+export interface HarnessCcAttach {
+  terminalId: string;
+  project?: string;
+}
+
+/** `GET /hosts/:hostId/cc/history?cwd=`：远端某目录下的 CC 会话。 */
+export interface HarnessCcHistory {
+  items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
+}
+

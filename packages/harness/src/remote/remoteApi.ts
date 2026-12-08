@@ -1,4 +1,6 @@
 import type {
+  HarnessConvEntry,
+  HarnessConvPage,
   HarnessRemoteConnectRequest,
   HarnessRemoteConnectResult,
   HarnessRemoteCloseMode,
@@ -61,6 +63,13 @@ export const sendInput = (terminalId: string, body: HarnessRemoteInput) => bridg
 export const reclaimTerminal = (terminalId: string) => bridge().request<HarnessRemoteTerminal>("POST", `/terminals/${terminalId}/reclaim`, {});
 export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<unknown>("POST", `/terminals/${terminalId}/resize`, body);
 export const subscribeEvents = (streamId: string, body: HarnessRemoteSubscribe) => bridge().request<unknown>("POST", `/events/${streamId}/subscribe`, body);
+// 中栏 CC 会话（设计 harnessTermViewDesign §4.4）：末尾一页 / `before` 之前一页、按偏移取单条全文。
+export const conversationPage = (terminalId: string, before?: number, limit?: number) => {
+  const query = [before === undefined ? "" : `before=${before}`, limit === undefined ? "" : `limit=${limit}`].filter(Boolean).join("&");
+  return bridge().request<HarnessConvPage>("GET", `/terminals/${terminalId}/conversation${query ? `?${query}` : ""}`);
+};
+export const conversationItem = (terminalId: string, offset: number, index: number) =>
+  bridge().request<HarnessConvEntry>("GET", `/terminals/${terminalId}/conversation/item?offset=${offset}&index=${index}`);
 
 export function errorCode(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.code ?? "";

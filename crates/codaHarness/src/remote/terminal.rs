@@ -922,6 +922,7 @@ impl TerminalRegistry {
     /// 替换某条流的终端订阅集；新增的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
     pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
         let added = self.streams.setTerminals(streamId, &request.terminals, request.sync)?;
+        self.streams.setConversation(streamId, &request.conversation)?;
         for id in added {
             match self.find(&id) {
                 Some(term) => term.attachStream(streamId),

@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as base64Std;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
@@ -48,6 +48,8 @@ struct StreamInner {
     sync: bool,
     control: VecDeque<Bytes>,
     subs: HashMap<String, Subscription>,
+    /// 订阅了中栏会话（`term.transcript` / `term.live`）的终端，与终端画面订阅相互独立。
+    conv: HashSet<String>,
 }
 
 struct StreamShared {
@@ -176,6 +178,41 @@ impl StreamRegistry {
         for shared in streams.values() {
             let overflow = {
                 let mut inner = shared.inner.lock();
+                inner.control.push_back(line.clone());
+                inner.control.len() > maxControlLines
+            };
+            if overflow {
+                shared.markClosed();
+            } else {
+                shared.wake.notify_one();
+            }
+        }
+    }
+
+    /// 用 `ids` 替换该流的中栏会话订阅集。
+    pub(crate) fn setConversation(&self, streamId: &str, ids: &[String]) -> Result<(), RemoteError> {
+        let shared = self.get(streamId)?;
+        shared.inner.lock().conv = ids.iter().cloned().collect();
+        Ok(())
+    }
+
+    /// 是否还有流订阅着该终端的中栏会话（跟读任务据此决定是否继续）。
+    pub(crate) fn wantsConversation(&self, terminalId: &str) -> bool {
+        self.streams.read().values().any(|s| {
+            let inner = s.inner.lock();
+            !inner.closed && inner.conv.contains(terminalId)
+        })
+    }
+
+    /// 只发给订阅了该终端中栏会话的流；永不阻塞，积压超限的流被关闭（客户端重连后重新拉取）。
+    pub(crate) fn sendConversation(&self, terminalId: &str, event: &Event) {
+        let Some(line) = encodeLine(event) else { return };
+        for shared in self.streams.read().values() {
+            let overflow = {
+                let mut inner = shared.inner.lock();
+                if !inner.conv.contains(terminalId) {
+                    continue;
+                }
                 inner.control.push_back(line.clone());
                 inner.control.len() > maxControlLines
             };

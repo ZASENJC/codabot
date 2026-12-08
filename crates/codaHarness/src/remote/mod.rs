@@ -12,6 +12,7 @@ mod auth;
 mod claudeTui;
 mod codexTui;
 mod connection;
+pub mod convApi;
 mod execStream;
 mod forwards;
 mod hosts;
@@ -20,6 +21,7 @@ mod hubAgent;
 mod browseOps;
 mod browseXfer;
 mod hubBrowse;
+mod hubConversation;
 mod hubSync;
 mod hubFiles;
 mod hubForwards;
@@ -57,6 +59,8 @@ mod tmux;
 pub mod toolkit;
 mod tracker;
 mod transcript;
+mod transcriptTail;
+mod transcriptView;
 mod transport;
 mod uploads;
 
@@ -128,6 +132,8 @@ pub struct RemoteHub {
     pub(crate) toolkit: toolkit::ToolkitApprovals,
     /// 远程联调（设计 harnessRemoteLinkDesign）。
     pub(crate) link: link::LinkHub,
+    /// 中栏会话记录跟读（设计 harnessTermViewDesign §4.3）。
+    pub(crate) convTails: transcriptTail::ConvTails,
 }
 
 impl RemoteHub {
@@ -153,6 +159,7 @@ impl RemoteHub {
             helper: helper::HelperHub::default(),
             toolkit: approvals,
             link: link::LinkHub::default(),
+            convTails: transcriptTail::ConvTails::default(),
         });
         hub.startSync();
         housekeeping::start(&hub);
