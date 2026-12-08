@@ -69,7 +69,12 @@ pub(super) fn isTaintSource(name: &str) -> bool {
 
 /// 同步工具的结果带远端可控的文件名（待审或冲突列表非空）时视为污点来源。
 pub(super) fn taintedByResult(name: &str, result: &KernelToolResult) -> bool {
-    conditionalTaintSources.contains(&name) && result.details.0.get("untrusted") == Some(&Value::Bool(true))
+    taintedByDetails(name, &result.details.0)
+}
+
+/// 同上，直接看结果详情（会话历史里的工具结果行）。
+pub(super) fn taintedByDetails(name: &str, details: &Value) -> bool {
+    conditionalTaintSources.contains(&name) && details.get("untrusted") == Some(&Value::Bool(true))
 }
 
 pub(super) fn isLocalSource(name: &str) -> bool {

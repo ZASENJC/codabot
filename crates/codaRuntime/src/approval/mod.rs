@@ -21,6 +21,11 @@ pub use redact::{redactResult, redactSecrets};
 pub(crate) fn remoteTainted(name: &str, result: &coda_contracts::KernelToolResult) -> bool {
     guard::isTaintSource(name) || guard::taintedByResult(name, result)
 }
+
+/// 会话历史里的工具结果行是否带远端不可信内容（与 `remoteTainted` 同一判定，只看工具名与结果详情）。
+pub(crate) fn remoteTaintedRow(name: &str, details: &Value) -> bool {
+    guard::isTaintSource(name) || guard::taintedByDetails(name, details)
+}
 pub(crate) use redact::{secretKey, truthy};
 
 use crate::policy::{

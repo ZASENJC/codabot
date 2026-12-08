@@ -1,5 +1,5 @@
 //! 旁路记忆提取切片构建器：按分支游标切分前文锚点与待提取对话切片，
-//! 过滤工具结果、占位行、续跑轮、转达与远程联调来信、图片与长代码块，并做极短确认词预过滤。
+//! 过滤工具结果、占位行、续跑轮、转达与远程联调来信、读过不可信内容的污点轮、图片与长代码块，并做极短确认词预过滤。
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -261,6 +261,13 @@ fn extractTurns(rows: &[&Value], meta: &BranchMeta<'_>, initialSkip: bool) -> (V
                         if skipTurn {
                             continue;
                         }
+                        // 读到远端终端、网页等不可信内容的回合：已收集的原话与正文一并丢弃，
+                        // 余下行跳到下一条用户消息，既不进切片也不作前文锚点（覆盖未登记或污点推进丢失的回合）。
+                        if isTaintedToolResult(message, &meta.toolCalls) {
+                            current = None;
+                            skipTurn = true;
+                            continue;
+                        }
                         if let Some(summary) = extractMemoryWriteSummary(message, &meta.toolCalls) {
                             let turn = current.get_or_insert_with(Turn::default);
                             if !turn.memoryWrites.contains(&summary) {
@@ -277,6 +284,18 @@ fn extractTurns(rows: &[&Value], meta: &BranchMeta<'_>, initialSkip: bool) -> (V
 
     flushTurn(&mut turns, &mut current);
     (turns, skipTurn)
+}
+
+fn isTaintedToolResult(message: &Value, toolCalls: &HashMap<&str, ToolCallInfo>) -> bool {
+    let toolName = nonEmptyStr(&message["toolName"])
+        .or_else(|| nonEmptyStr(&message["name"]))
+        .or_else(|| {
+            nonEmptyStr(&message["toolCallId"])
+                .or_else(|| nonEmptyStr(&message["callId"]))
+                .and_then(|id| toolCalls.get(id))
+                .map(|info| info.toolName.as_str())
+        });
+    toolName.is_some_and(|name| crate::approval::remoteTaintedRow(name, &message["details"]))
 }
 
 fn extractMemoryWriteSummary(

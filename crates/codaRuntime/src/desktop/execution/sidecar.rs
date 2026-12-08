@@ -181,14 +181,7 @@ fn turnBranchTainted(history: &History, prevLeaf: Option<&str>) -> bool {
         else {
             continue;
         };
-        let details = message.get("details").cloned().unwrap_or(Value::Null);
-        let isError = message["isError"].as_bool();
-        let toolResult = coda_contracts::KernelToolResult {
-            content: vec![],
-            details: coda_contracts::KernelJson(details),
-            is_error: isError,
-        };
-        if crate::approval::remoteTainted(toolName, &toolResult) {
+        if crate::approval::remoteTaintedRow(toolName, &message["details"]) {
             return true;
         }
     }
