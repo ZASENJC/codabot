@@ -31,6 +31,9 @@ const pollChunk: usize = 1024 * 1024;
 const lineMax: usize = 16 * 1024 * 1024;
 /// 定位不到会话记录时的重试间隔。
 const locateRetry: Duration = Duration::from_millis(1500);
+/// 订阅之后才出现的会话记录（新会话的首条消息才建文件）不超过这么大时从开头读起，免得漏掉首条消息；
+/// 更大的从末尾接上，由前端按偏移缺口补页。
+const freshMax: u64 = 1024 * 1024;
 
 /// 会话记录只认 CLI 自己的项目目录（§8）：定位结果都在 `<配置目录>/projects/` 下，这里再挡一道。
 pub(crate) fn safePath(path: &str) -> bool {
@@ -88,18 +91,23 @@ impl Wanted {
 async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
     let mut wanted = Wanted { since: None };
     let mut lastPath: Option<String> = None;
+    let mut missed = false;
     loop {
         let Some(term) = hub.terminals.find(terminalId) else { return };
         if !wanted.check(hub, terminalId) {
             return;
         }
         let Some(tr) = conversationRef(hub, &term).await else {
+            missed |= lastPath.is_none();
             tokio::time::sleep(locateRetry).await;
             continue;
         };
-        // 换了文件就从新文件开头读，并让前端插入分界线；首次跟读从当前末尾接上（之前的由分页读取）
+        // 换了文件就从新文件开头读，并让前端插入分界线；首次跟读从当前末尾接上（之前的由分页读取），
+        // 订阅后才出现的小文件从开头读（前端按偏移去重）
         let switched = lastPath.as_deref().is_some_and(|p| p != tr.path);
-        let start = if switched { 0 } else { transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0) };
+        let size = transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0);
+        let fresh = lastPath.is_none() && missed && size <= freshMax;
+        let start = if switched || fresh { 0 } else { size };
         lastPath = Some(tr.path.clone());
         Follow { hub, term: &term, tr: &tr, offset: start, buf: Vec::new(), pid: None }.run(switched, &mut wanted).await;
     }

@@ -295,4 +295,6 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 | --- | --- | --- |
 | TV0 | 实测与夹具（§13），`TV-D13` 定为显示未完成正文 | 夹具入库，脱敏检查无账号、组织、邮箱、用量与本机路径 |
 | TV1 | `remote/terminalFont.ts`（字号全局一份、11–24、Ctrl / ⌘ + `=` / `-` / `0`、「⋯」菜单三项、中文等宽回退字体栈），`terminalView.vue` 行高 1.15、`customGlyphs`、`rescaleOverlappingGlyphs`、四周 12px 留白放在挂载点外层、细滚动条去内阴影；底板颜色沿用 `--uiTerminalBg` 不改 | `vue-tsc` 通过；实机浅深双模式待验收 |
+| TV2 | `convApi.rs`、`transcriptView.rs`（按 TV0 实测映射，宽容解析）、`transcriptTail.rs`（`tail -c +N -F`，轮询兜底，按进程登记跟上换文件）、`hubConversation.rs` 与两条路由，事件 `term.transcript` / `term.live`，订阅加 `conversation` | 映射与分页单元测试通过；契约 `vue-tsc` 通过 |
+| TV3 后端 | `compose`（真人输入：收回 Harness 控制权、空闲直接发、工作中原生排队并按 `queue-operation enqueue` 核对、`AWAITING_HUMAN`、`PROMPT_NOT_EMPTY` 后 `Ctrl+U` 加退格清空，不用 `Esc`）；`ccSessions.rs` 本机索引与 7 条路由（新建 / 列出 / 改名 / 关闭 / 认领 / 远端历史，`--resume` 续接贯通到受管 tmux 启动脚本）；跟读在订阅后才出现、不超过 1 MiB 的记录文件从开头读（新会话首条消息才建文件） | `tests/termViewE2e.rs` 经测试 sshd 跑通：新建、发送与推送偏移首尾相接、工作中排队、半句拒绝后清空发送、`/clear` 换文件带 `reset`、索引认领与删除；模拟 TUI 见 `tests/fixtures/fakeClaude.sh`，未动用真实 CC 额度 |
 

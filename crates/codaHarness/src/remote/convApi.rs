@@ -163,16 +163,19 @@ pub struct ComposeRequest {
     /// 消息正文（多行按粘贴写入，回车提交）。
     #[serde(default)]
     pub message: Option<String>,
-    /// 已上传到远端的附件路径（图片核对 `[Image #n]`）。
+    /// 本机附件路径（拖入的文件）：上传到远端后把路径写进输入框，图片核对 `[Image #n]`。
     #[serde(default)]
     pub files: Vec<String>,
+    /// 已经上传到远端的附件路径（粘贴的图片等先经 `POST /terminals/:terminalId/files` 上传）。
+    #[serde(default)]
+    pub uploaded: Vec<String>,
     /// 斜杠命令（如 `/compact`）。
     #[serde(default)]
     pub command: Option<String>,
-    /// 单个按键（`Escape`、`Enter`、`Up`、`Down`、`Tab`、`ShiftTab`、数字等）。
+    /// 单个按键：语义按键（`Escape`、`Enter`、`Up`、`Down`、`Shift+Tab` 等）或一位数字（回答编号菜单）。
     #[serde(default)]
     pub key: Option<String>,
-    /// 工作中也发送（CC 自己排队）。
+    /// 工作中也发送（CC 原生排队：回车即排队）。
     #[serde(default)]
     pub queue: bool,
     /// 终端输入框里已有半句时先清空再发送（`PROMPT_NOT_EMPTY` 之后由用户确认）。
@@ -181,6 +184,20 @@ pub struct ComposeRequest {
     /// 回答对话框时带上屏幕给出的指纹，画面变了返回 `DIALOG_CHANGED`。
     #[serde(default)]
     pub dialogFingerprint: Option<String>,
+}
+
+/// `compose` 的结果。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeOutcome {
+    /// 发送前从 Harness 手里收回了控制权。
+    pub tookControl: bool,
+    /// 消息按 CC 原生排队发出（工作中）。
+    pub queued: bool,
+    /// 核对到的用户消息之后的会话记录偏移。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcriptOffset: Option<u64>,
+    pub agent: super::api::AgentView,
 }
 
 /// 中栏 CC 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。
@@ -248,7 +265,14 @@ pub struct CcAttach {
     pub project: Option<String>,
 }
 
-/// `GET /hosts/:hostId/cc/history?cwd=`：远端某目录下的 CC 会话（续接用，TV5）。
+/// `POST /hosts/:hostId/cc/history` 的正文。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CcHistoryRequest {
+    pub cwd: String,
+}
+
+/// `POST /hosts/:hostId/cc/history`：远端某目录下的 CC 会话（续接用，TV5）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CcHistoryItem {

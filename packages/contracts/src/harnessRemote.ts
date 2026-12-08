@@ -232,6 +232,8 @@ export interface HarnessRemoteOpenTerminal {
   title?: string;
   /** 接入已存在的受管 tmux 会话（含其他电脑创建的）；须 `persistence: "tmux"`，此时忽略 `launch` 与 `cwd`。 */
   attachSession?: string;
+  /** `launch: "claudeCode"` 时续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。 */
+  resumeSession?: string;
 }
 
 /** `DELETE /terminals/:terminalId?mode=`：`detach` 断开侧边栏、远端会话继续（tmux 默认）；`kill` 彻底结束远端会话并清理上传目录（普通终端只有此方式）。 */
@@ -1439,12 +1441,23 @@ export interface HarnessConvLive {
 /** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
 export interface HarnessConvCompose {
   message?: string;
+  /** 本机附件路径（拖入的文件），由后端上传。 */
   files?: string[];
+  /** 已上传到远端的附件路径（粘贴的图片先经 `POST /terminals/:terminalId/files` 上传）。 */
+  uploaded?: string[];
   command?: string;
   key?: string;
   queue?: boolean;
   clearPrompt?: boolean;
   dialogFingerprint?: string;
+}
+
+/** `compose` 的结果。 */
+export interface HarnessConvComposeOutcome {
+  tookControl: boolean;
+  queued: boolean;
+  transcriptOffset?: number;
+  agent: HarnessRemoteTerminal["agent"];
 }
 
 /** 中栏 CC 会话索引的一项（本机只存元数据）。 */
@@ -1480,7 +1493,7 @@ export interface HarnessCcAttach {
   project?: string;
 }
 
-/** `GET /hosts/:hostId/cc/history?cwd=`：远端某目录下的 CC 会话。 */
+/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd }`）：远端某目录下最近的 CC 会话。 */
 export interface HarnessCcHistory {
   items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
 }

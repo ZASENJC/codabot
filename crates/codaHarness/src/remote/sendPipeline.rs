@@ -3,6 +3,7 @@
 
 use super::adapter::{Observation, observe};
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
+use super::convApi::{ComposeOutcome, ComposeRequest};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
 use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
@@ -141,7 +142,7 @@ impl RemoteHub {
             return Err(endedError());
         }
         let (lease, borrowed) = acquire(&term, runId, &grant)?;
-        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0 };
+        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: false };
         // 用户停在 tmux 回滚模式时先退出，后面的对话框防护与读屏才是程序当前的画面
         let result = match term.leaveScrollbackAsHarness(&lease).await {
             Ok(()) => flow.runAll(&acts).await,
@@ -156,6 +157,92 @@ impl RemoteHub {
             Err(e) => return Err(withProgress(e, flow.applied)),
         };
         Ok(flow.outcome(reclaimed).await)
+    }
+}
+
+/// 清空输入框的轮数上限（每轮 `Ctrl+U` 加若干退格，TV0 实测；不用 `Escape`：工作中会打断）。
+const clearRounds: usize = 12;
+const clearBackspaces: usize = 64;
+const clearWait: Duration = Duration::from_millis(600);
+
+/// 中栏一次发送的动作：恰好一种。
+enum ComposeAct {
+    Message { text: String, files: Vec<String>, uploaded: Vec<String> },
+    Command(String),
+    Key(String),
+    Digit(char),
+}
+
+fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
+    let hasMessage = req.message.as_deref().is_some_and(|m| !m.trim().is_empty()) || !req.files.is_empty() || !req.uploaded.is_empty();
+    let given = [hasMessage, req.command.is_some(), req.key.is_some()].iter().filter(|b| **b).count();
+    if given != 1 {
+        return Err(invalid("须恰好指定消息（可带附件）、command、key 之一"));
+    }
+    if req.files.len() + req.uploaded.len() > filesMax {
+        return Err(invalid("附件至多 20 个"));
+    }
+    if let Some(command) = &req.command {
+        let Act::Command(line) = parseCommand(command)? else { unreachable!() };
+        return Ok(ComposeAct::Command(line));
+    }
+    if let Some(key) = &req.key {
+        let mut chars = key.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && c.is_ascii_digit()
+        {
+            return Ok(ComposeAct::Digit(c));
+        }
+        if !semanticKeys.contains(&key.as_str()) {
+            return Err(invalid("未知的语义按键"));
+        }
+        return Ok(ComposeAct::Key(key.clone()));
+    }
+    if req.uploaded.iter().any(|p| !p.starts_with('/') || p.contains(['\n', '\r', '\0'])) {
+        return Err(invalid("已上传附件须是远端绝对路径"));
+    }
+    Ok(ComposeAct::Message { text: req.message.clone().unwrap_or_default(), files: req.files.clone(), uploaded: req.uploaded.clone() })
+}
+
+impl RemoteHub {
+    /// `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端（设计 harnessTermViewDesign §6.4）。
+    /// Harness 接管中先收回；工作中发送消息按 CC 自己的排队（回车即排队）；终端输入框已有半句时返回 `PROMPT_NOT_EMPTY`，
+    /// 带 `clearPrompt` 则先清空再发；回答对话框（确认类按键）须带屏幕给出的指纹，画面变了返回 `DIALOG_CHANGED`。
+    pub async fn compose(self: &Arc<Self>, terminalId: &str, req: ComposeRequest) -> Result<ComposeOutcome, RemoteError> {
+        let act = parseCompose(&req)?;
+        let term = self.terminals.get(terminalId)?;
+        if term.status() == super::api::TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        let (lease, tookControl) = term.humanLease();
+        let grant = SendGrant { borrowed: false, dialogApproved: req.dialogFingerprint.clone() };
+        let mut flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: true };
+        term.leaveScrollbackAsHarness(&lease).await?;
+        let mut queued = false;
+        match &act {
+            ComposeAct::Message { text, files, uploaded } => {
+                queued = flow.composeMessage(text, files, uploaded, req.queue, req.clearPrompt).await?;
+            }
+            ComposeAct::Command(command) => {
+                if req.clearPrompt {
+                    flow.clearPrompt().await?;
+                }
+                flow.guardDialog(&Act::Command(command.clone()))?;
+                flow.command(command).await?;
+            }
+            ComposeAct::Key(name) => {
+                let probe = Act::Key { name: name.clone(), repeat: 1 };
+                flow.guardDialog(&probe)?;
+                flow.key(name, 1).await?;
+            }
+            ComposeAct::Digit(c) => {
+                flow.guardDialog(&Act::Text(c.to_string()))?;
+                flow.settleDialog().await?;
+                flow.write(c.to_string().as_bytes()).await?;
+            }
+        }
+        let agent = freshObs(&term).view;
+        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent })
     }
 }
 
@@ -189,6 +276,8 @@ struct Flow<'a> {
     /// 最近一条已核对的用户消息之后的会话记录偏移。
     offset: Option<u64>,
     applied: u32,
+    /// 中栏以真人身份发送：核对时认排队消息、不因别的用户消息报 `MESSAGE_MANGLED`。
+    human: bool,
 }
 
 impl Flow<'_> {
@@ -348,6 +437,59 @@ impl Flow<'_> {
         self.write(&bytes).await
     }
 
+    // ---- 中栏（真人） ----
+
+    /// 输入框里有内容时清空：每轮 `Ctrl+U` 加退格，直到输入框为空；清不掉返回 `PROMPT_NOT_EMPTY`。
+    async fn clearPrompt(&self) -> Result<(), RemoteError> {
+        let term = self.term;
+        let empty = || freshObs(term).prompt.is_some_and(|p| p.empty).then_some(());
+        for _ in 0..clearRounds {
+            if empty().is_some() {
+                return Ok(());
+            }
+            let mut bytes = vec![0x15u8];
+            bytes.extend(std::iter::repeat_n(0x7fu8, clearBackspaces));
+            self.write(&bytes).await?;
+            if self.waitFor(clearWait, empty).await?.is_some() {
+                return Ok(());
+            }
+        }
+        Err(RemoteError::conflict("PROMPT_NOT_EMPTY", "终端输入框没能清空，未发送"))
+    }
+
+    /// 中栏消息：空闲时直接发；工作中且 `queue` 时按 CC 原生排队（回车即排队，会话记录写 `queue-operation`）。
+    /// 返回是否排队。附件先上传并把路径写进输入框，图片等到 `[Image #n]` 出现。
+    async fn composeMessage(&mut self, text: &str, files: &[String], uploaded: &[String], queue: bool, clear: bool) -> Result<bool, RemoteError> {
+        let state = freshObs(self.term).view.state;
+        let queued = match state {
+            AgentState::Idle => false,
+            AgentState::Working if queue => true,
+            AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "远端正在等你在终端里作答，未发送")),
+            other => return Err(RemoteError::conflict("AGENT_BUSY", format!("远端 CLI 当前不是空闲状态（{other:?}），未发送"))),
+        };
+        if clear {
+            self.clearPrompt().await?;
+        }
+        self.requireEmptyPrompt()?;
+        let baseline = self.baseline().await;
+        if !files.is_empty() {
+            self.files(files).await?;
+        }
+        if !uploaded.is_empty() {
+            let words: Vec<String> = uploaded.iter().map(|p| pasteWord(p)).collect();
+            self.paste(&words.join(" ")).await?;
+        }
+        let sent = guardLeading(sanitize(text));
+        for segment in splitSegments(&sent).into_iter().filter(|s| !s.is_empty()) {
+            let base = self.promptBase();
+            self.paste(&segment).await?;
+            let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
+            self.confirmEcho(&tailKey(&segment), base, timeout).await?;
+        }
+        self.submit(&sent, baseline).await?;
+        Ok(queued)
+    }
+
     // ---- message ----
 
     async fn message(&mut self, text: &str, queue: bool) -> Result<(), RemoteError> {
@@ -485,11 +627,11 @@ impl Flow<'_> {
         let obs = freshObs(self.term);
         watch.emptied |= obs.dialog.is_none() && obs.prompt.is_some_and(|p| p.empty);
         let Some(tr) = &watch.tr else { return Ok(None) };
-        let (users, next) = readUsers(self.hub, self.term.hostId(), tr, watch.from).await?;
+        let (users, next) = readUsers(self.hub, self.term.hostId(), tr, watch.from, self.human).await?;
         if let Some((_, after)) = users.iter().find(|(text, _)| squash(text).contains(&watch.sent)) {
             return Ok(Some(*after));
         }
-        if !users.is_empty() {
+        if !users.is_empty() && !self.human {
             return Err(RemoteError::conflict("MESSAGE_MANGLED", "会话记录里的用户消息与所发内容不一致（可能被改动或截断）"));
         }
         watch.from = next;

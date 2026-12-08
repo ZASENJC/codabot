@@ -246,9 +246,12 @@ pub(crate) struct Read {
     pub page: TranscriptPage,
 }
 
-/// 只取用户消息的原文（不截断），供发送后核对会话记录。
-pub(crate) fn userTexts(format: Format, line: &str) -> Vec<String> {
+/// 用户消息的原文（不截断），供发送后核对会话记录；`queued` 时另认 Claude Code 工作中排队的消息（`queue-operation` 的 `enqueue`，TV0 实测）。
+pub(crate) fn submittedTexts(format: Format, line: &str, queued: bool) -> Vec<String> {
     let Ok(rec) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    if queued && format == Format::Claude && rec.get("type").and_then(Value::as_str) == Some("queue-operation") && rec.get("operation").and_then(Value::as_str) == Some("enqueue") {
+        return rec.get("content").map(contentText).into_iter().collect();
+    }
     match format {
         Format::Claude => {
             let user = rec.get("type").and_then(Value::as_str) == Some("user") && rec.get("isSidechain").and_then(Value::as_bool) != Some(true);
@@ -276,14 +279,14 @@ pub(crate) async fn readRaw(hub: &RemoteHub, hostId: &str, path: &str, offset: u
 }
 
 /// `offset` 之后出现的用户消息原文（各带其所在行末尾的偏移），以及读到的完整行末尾偏移。
-pub(crate) async fn readUsers(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64) -> Result<(Vec<(String, u64)>, u64), RemoteError> {
+pub(crate) async fn readUsers(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef, offset: u64, queued: bool) -> Result<(Vec<(String, u64)>, u64), RemoteError> {
     let (_, data) = readRaw(hub, hostId, &tr.path, offset, verifyChunk).await?;
     let end = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let mut texts = Vec::new();
     let mut at = offset;
     for line in data[..end].split_inclusive(|b| *b == b'\n') {
         at += line.len() as u64;
-        texts.extend(userTexts(tr.format, &String::from_utf8_lossy(line)).into_iter().map(|t| (t, at)));
+        texts.extend(submittedTexts(tr.format, &String::from_utf8_lossy(line), queued).into_iter().map(|t| (t, at)));
     }
     Ok((texts, offset + end as u64))
 }

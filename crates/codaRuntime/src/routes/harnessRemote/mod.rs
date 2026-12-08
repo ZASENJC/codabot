@@ -25,6 +25,7 @@ use coda_harness::remote::{
         CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest, HostInput,
         HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
+    convApi::{CcAttach, CcCreate, CcHistoryRequest, CcPatch, ComposeRequest},
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
@@ -79,6 +80,13 @@ pub(super) enum Op {
     TerminalReclaim,
     Conversation,
     ConversationItem,
+    Compose,
+    CcSessions,
+    CcCreate,
+    CcPatch,
+    CcDelete,
+    CcAttach,
+    CcHistory,
     FileList,
     FilePreview,
     FileStat,
@@ -174,6 +182,13 @@ impl Op {
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
             ("GET", ["terminals", id, "conversation"]) if validId(id) => Self::Conversation,
             ("GET", ["terminals", id, "conversation", "item"]) if validId(id) => Self::ConversationItem,
+            ("POST", ["terminals", id, "compose"]) if validId(id) => Self::Compose,
+            ("GET", ["cc", "sessions"]) => Self::CcSessions,
+            ("POST", ["cc", "sessions"]) => Self::CcCreate,
+            ("PATCH", ["cc", "sessions", id]) if validId(id) => Self::CcPatch,
+            ("DELETE", ["cc", "sessions", id]) if validId(id) => Self::CcDelete,
+            ("POST", ["cc", "attach"]) => Self::CcAttach,
+            ("POST", ["hosts", id, "cc", "history"]) if validId(id) => Self::CcHistory,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
@@ -282,7 +297,7 @@ impl Op {
 
     fn bodyLimit(self) -> usize {
         match self {
-            Self::TerminalInput => maxInputBytes,
+            Self::TerminalInput | Self::Compose => maxInputBytes,
             Self::TerminalFiles => maxUploadBytes,
             _ => maxBodyBytes,
         }
@@ -489,6 +504,33 @@ pub(super) async fn handle(
             let before = numParam(parts, "before")?;
             let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
             data(&hub.conversationPage(&idAt(parts, 1)?, before, limit).await.map_err(remoteFail)?)
+        }
+        Op::Compose => {
+            let request: ComposeRequest = required(op, parts, body).await?;
+            let terminalId = idAt(parts, 1)?;
+            data(&hub.compose(&terminalId, request).await.map_err(remoteFail)?)
+        }
+        Op::CcSessions => data(&hub.ccSessions().map_err(remoteFail)?),
+        Op::CcCreate => {
+            let request: CcCreate = required(op, parts, body).await?;
+            data(&hub.ccCreate(request).await.map_err(remoteFail)?)
+        }
+        Op::CcPatch => {
+            let patch: CcPatch = required(op, parts, body).await?;
+            data(&hub.ccPatch(&idAt(parts, 2)?, patch).map_err(remoteFail)?)
+        }
+        Op::CcDelete => {
+            let mode = closeMode(parts)?;
+            hub.ccDelete(&idAt(parts, 2)?, mode).await.map_err(remoteFail)?;
+            ok()
+        }
+        Op::CcAttach => {
+            let request: CcAttach = required(op, parts, body).await?;
+            data(&hub.ccAttach(request).await.map_err(remoteFail)?)
+        }
+        Op::CcHistory => {
+            let request: CcHistoryRequest = required(op, parts, body).await?;
+            data(&hub.ccHistory(&idAt(parts, 1)?, &request.cwd).await.map_err(remoteFail)?)
         }
         Op::ConversationItem => {
             let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;

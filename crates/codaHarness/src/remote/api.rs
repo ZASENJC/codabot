@@ -399,6 +399,9 @@ pub struct OpenTerminal {
     /// 接入已存在的受管 tmux 会话（须 `persistence: tmux`）。
     #[serde(default)]
     pub attachSession: Option<String>,
+    /// `claudeCode`：续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。
+    #[serde(default)]
+    pub resumeSession: Option<String>,
 }
 
 /// 关闭终端的方式（`DELETE /terminals/:terminalId?mode=`）。
