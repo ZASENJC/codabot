@@ -564,7 +564,12 @@ function stopMessage(reason: "user" | "detach" = "user") {
       if (!response.ok && controller === activeController) {
         clearWorkStopFallbackTimer();
         activeController?.abort();
-        if (stoppingGoal) void syncSessionGoal(true);
+      }
+      // 服务端等本段续跑停稳（目标已写 paused、运行已注销）才返回，此时快照即最终状态；兜底中止可能已丢掉最终 goalEvent，
+      // 这里重读一次，停止被拒时按原有上限等待。已开始新回合则不再重读。
+      if (stoppingGoal && (!controller || controller === activeController)) {
+        abortGoalSync();
+        void syncSessionGoal(!response.ok);
       }
     }).catch(() => {
       if (controller === activeController) {
