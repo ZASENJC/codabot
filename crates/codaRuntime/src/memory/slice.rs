@@ -1,5 +1,5 @@
 //! 旁路记忆提取切片构建器：按分支游标切分前文锚点与待提取对话切片，
-//! 过滤工具结果、占位行、续跑轮、转达消息、图片与长代码块，并做极短确认词预过滤。
+//! 过滤工具结果、占位行、续跑轮、转达与远程联调来信、图片与长代码块，并做极短确认词预过滤。
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -137,7 +137,8 @@ fn scanBranchMeta<'a>(branch: &[&'a Value]) -> BranchMeta<'a> {
                             meta.goalRoundUserIds.insert(msgId);
                         }
                     }
-                    Some("codaRelay") => {
+                    // 转达与远程联调来信都不是主人在场的原话：整轮（含助手回复）不进切片，也不作前文锚点。
+                    Some("codaRelay" | "codaLinkMessage") => {
                         if let Some(msgId) = nonEmptyStr(&data["messageId"]) {
                             meta.relayUserIds.insert(msgId);
                         }

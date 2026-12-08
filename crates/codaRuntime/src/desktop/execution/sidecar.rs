@@ -83,10 +83,19 @@ impl SidecarTurnPlan {
         self.store.sidecar().notifyTurnStarted(&self.sessionKey);
     }
 
-    pub(super) fn finish(self, workspace: &Path, finished: &Result<History>, succeeded: bool) {
+    /// `approvalTainted` 为本回合审批护栏的污点状态（含远程联调来信等初始护栏给定的污点），
+    /// 与分支内工具结果扫描取或，二者任一成立即按污点回合推过游标。
+    pub(super) fn finish(
+        self,
+        workspace: &Path,
+        finished: &Result<History>,
+        succeeded: bool,
+        approvalTainted: bool,
+    ) {
         if let Ok(finHistory) = finished {
             let endLeaf = finHistory.leaf().map(str::to_owned);
-            let tainted = turnBranchTainted(finHistory, self.prevLeaf.as_deref());
+            let tainted =
+                approvalTainted || turnBranchTainted(finHistory, self.prevLeaf.as_deref());
             if tainted || succeeded {
                 self.store
                     .sidecar()

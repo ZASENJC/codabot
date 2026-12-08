@@ -1028,7 +1028,12 @@ impl Execution {
         }
         self.pages.lock().take();
         if let Some(plan) = sidecarPlan {
-            plan.finish(&self.workspace, &finished, result.is_ok());
+            plan.finish(
+                &self.workspace,
+                &finished,
+                result.is_ok(),
+                approval.isTainted(),
+            );
         }
         let hist = finished?;
         let history = if opts.manageRegistration {
