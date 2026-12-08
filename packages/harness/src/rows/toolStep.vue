@@ -1,75 +1,83 @@
 <template>
   <div class="toolStep" :data-state="state">
-    <button type="button" class="stepRow" :aria-expanded="open" @click="emit('toggle')">
-      <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
-      <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
-      <span class="rowName">{{ label }}</span>
-      <span v-if="target" class="rowTarget" :title="target">{{ target }}</span>
-      <span class="rowMeta">
-        <span v-if="totals" class="rowDiff" :aria-label="`新增 ${totals.added} 行，删除 ${totals.removed} 行`">
-          <span v-if="totals.added || !totals.removed" class="added">+{{ totals.added }}</span>
-          <span v-if="totals.removed" class="removed">-{{ totals.removed }}</span>
-        </span>
-        <span v-if="state === 'pending'" class="rowState">等待确认</span>
-        <span v-else-if="state === 'failed'" class="rowState error">失败</span>
-        <icon-chevron-right class="rowChevron" :class="{ open }" :size="14" aria-hidden="true" />
-      </span>
-    </button>
-
-    <div v-if="open" class="stepBody" :class="{ railed: !inTimeline }">
-      <!-- 终端：命令 + 输出，底板 --uiTerminalBg（§11.11 终端输出块） -->
-      <div v-if="terminal" class="terminalBlock">
-        <div v-if="command" class="terminalCommand"><span class="terminalPrompt" aria-hidden="true">$</span>{{ command }}</div>
-        <pre class="terminalOutput" tabindex="0" aria-label="终端输出">{{ tool.output || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
-      </div>
-
-      <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
-      <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
-        <div class="diffHead">
-          <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
-          <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
-          <span class="rowDiff">
-            <span v-if="view.added || !view.removed" class="added">+{{ view.added }}</span>
-            <span v-if="view.removed" class="removed">-{{ view.removed }}</span>
+    <component
+      :is="imageGenCard"
+      v-if="activeImageGen && imageGenCard"
+      class="stepImageGen"
+      :status="imageGenLabel"
+      :aspectRatio="imageGenRatio" />
+    <template v-else>
+      <button type="button" class="stepRow" :aria-expanded="open" @click="emit('toggle')">
+        <span v-if="state === 'running'" class="rowPulse" role="img" aria-label="执行中" />
+        <component :is="icon" v-else class="rowIcon" :class="{ error: state === 'failed' }" :size="14" aria-hidden="true" />
+        <span class="rowName">{{ label }}</span>
+        <span v-if="target" class="rowTarget" :title="target">{{ target }}</span>
+        <span class="rowMeta">
+          <span v-if="totals" class="rowDiff" :aria-label="`新增 ${totals.added} 行，删除 ${totals.removed} 行`">
+            <span v-if="totals.added || !totals.removed" class="added">+{{ totals.added }}</span>
+            <span v-if="totals.removed" class="removed">-{{ totals.removed }}</span>
           </span>
+          <span v-if="state === 'pending'" class="rowState">等待确认</span>
+          <span v-else-if="state === 'failed'" class="rowState error">失败</span>
+          <icon-chevron-right class="rowChevron" :class="{ open }" :size="14" aria-hidden="true" />
+        </span>
+      </button>
+
+      <div v-if="open" class="stepBody" :class="{ railed: !inTimeline }">
+        <!-- 终端：命令 + 输出，底板 --uiTerminalBg（§11.11 终端输出块） -->
+        <div v-if="terminal" class="terminalBlock">
+          <div v-if="command" class="terminalCommand"><span class="terminalPrompt" aria-hidden="true">$</span>{{ command }}</div>
+          <pre class="terminalOutput" tabindex="0" aria-label="终端输出">{{ tool.output || (state === 'running' ? '正在执行…' : '(无输出)') }}</pre>
         </div>
-        <div class="diffBody" tabindex="0" :aria-label="`${shortPath(view.path, directory)} 代码变更`">
-          <template v-for="(row, rowIndex) in view.rows" :key="rowIndex">
-            <div v-if="row.kind === 'gap'" class="diffGap">··· {{ row.hidden }} 行未改动</div>
-            <div v-else class="diffLine" :class="row.kind">
-              <span class="diffPrefix" aria-hidden="true">{{ row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ' }}</span>
-              <span class="diffCode">{{ row.text || '​' }}</span>
-            </div>
-          </template>
+
+        <!-- 文件改动：按行对比，只留改动附近的上下文（§11.11 代码 Diff 块） -->
+        <div v-for="(view, index) in diffs" :key="index" class="diffBlock">
+          <div class="diffHead">
+            <icon-file-diff class="diffHeadIcon" :size="14" aria-hidden="true" />
+            <span class="diffPath" :title="view.path">{{ shortPath(view.path, directory) }}</span>
+            <span class="rowDiff">
+              <span v-if="view.added || !view.removed" class="added">+{{ view.added }}</span>
+              <span v-if="view.removed" class="removed">-{{ view.removed }}</span>
+            </span>
+          </div>
+          <div class="diffBody" tabindex="0" :aria-label="`${shortPath(view.path, directory)} 代码变更`">
+            <template v-for="(row, rowIndex) in view.rows" :key="rowIndex">
+              <div v-if="row.kind === 'gap'" class="diffGap">··· {{ row.hidden }} 行未改动</div>
+              <div v-else class="diffLine" :class="row.kind">
+                <span class="diffPrefix" aria-hidden="true">{{ row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ' }}</span>
+                <span class="diffCode">{{ row.text || '​' }}</span>
+              </div>
+            </template>
+          </div>
         </div>
+
+        <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
+        <ol v-if="questions.length" class="questionList">
+          <li v-for="(item, index) in questions" :key="index" class="questionItem">
+            <span class="questionText">{{ item.question }}<span v-if="item.multi" class="questionHint">可多选</span></span>
+            <span v-for="(option, optionIndex) in item.options" :key="optionIndex" class="questionOption">{{ option }}</span>
+          </li>
+        </ol>
+
+        <!-- 其余工具：参数与输出 -->
+        <template v-if="!terminal">
+          <div v-if="!diffs.length && !questions.length && hasArgs(tool.args)" class="dataBlock">
+            <span class="dataLabel">参数</span>
+            <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
+          </div>
+          <div v-if="tool.output" class="dataBlock">
+            <span class="dataLabel">{{ questions.length ? "回答" : "输出" }}</span>
+            <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
+          </div>
+        </template>
+        <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty">
+          {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
+        </div>
+
+        <!-- 子代理自己的会话记录（远程 CC 内核提供） -->
+        <component :is="subagentSlot.view" v-if="subagentSlot && agentId" :agentId="agentId" />
       </div>
-
-      <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
-      <ol v-if="questions.length" class="questionList">
-        <li v-for="(item, index) in questions" :key="index" class="questionItem">
-          <span class="questionText">{{ item.question }}<span v-if="item.multi" class="questionHint">可多选</span></span>
-          <span v-for="(option, optionIndex) in item.options" :key="optionIndex" class="questionOption">{{ option }}</span>
-        </li>
-      </ol>
-
-      <!-- 其余工具：参数与输出 -->
-      <template v-if="!terminal">
-        <div v-if="!diffs.length && !questions.length && hasArgs(tool.args)" class="dataBlock">
-          <span class="dataLabel">参数</span>
-          <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
-        </div>
-        <div v-if="tool.output" class="dataBlock">
-          <span class="dataLabel">{{ questions.length ? "回答" : "输出" }}</span>
-          <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
-        </div>
-      </template>
-      <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty">
-        {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
-      </div>
-
-      <!-- 子代理自己的会话记录（远程 CC 内核提供） -->
-      <component :is="subagentSlot.view" v-if="subagentSlot && agentId" :agentId="agentId" />
-    </div>
+    </template>
   </div>
 </template>
 
@@ -77,11 +85,15 @@
 import { computed, inject } from "vue";
 import { IconChevronRight, IconFileDiff } from "@tabler/icons-vue";
 import type { AcpToolCall } from "@coda/contracts/harnessAcp";
+import { useHost } from "../host";
 import {
   diffTotals,
   diffView,
   formatJson,
   hasArgs,
+  imageGenAspectRatio,
+  imageGenStatus,
+  isActiveImageGenTool,
   isTerminalTool,
   questionItems,
   shortPath,
@@ -102,8 +114,12 @@ const props = defineProps<{
   inTimeline?: boolean;
 }>();
 const emit = defineEmits<{ toggle: [] }>();
+const { components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
+const activeImageGen = computed(() => isActiveImageGenTool(props.tool));
+const imageGenRatio = computed(() => imageGenAspectRatio(props.tool));
+const imageGenLabel = computed(() => imageGenStatus(props.tool));
 const icon = computed(() => toolIcon(props.tool));
 const label = computed(() => toolLabel(props.tool));
 const target = computed(() => toolTarget(props.tool, props.directory));
@@ -124,6 +140,10 @@ const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
   flex-direction: column;
   gap: var(--uiSpace4);
   min-width: 0;
+}
+
+.stepImageGen {
+  margin: var(--uiSpace4) 0;
 }
 
 .stepRow {

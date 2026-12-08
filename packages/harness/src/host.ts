@@ -231,6 +231,8 @@ export type HarnessHost = {
     modelIcon?: Component;
     // 设计规范 §9.4：输入浮岛下的光云。
     glowField?: Component;
+    // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
+    imageGenCard?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址

@@ -12,6 +12,7 @@ import memoryPanel from "@/components/memory/memoryPanel.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
+import imageGenCard from "@/components/ui/imageGenCard.vue";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -139,6 +140,7 @@ function createScienceHost(): ScienceHost {
       textInput,
       glowField,
       thinkingOrb,
+      imageGenCard,
       spinnerIcon,
       scienceMark,
     },
