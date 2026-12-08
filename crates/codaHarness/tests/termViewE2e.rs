@@ -329,6 +329,10 @@ async fn ccConversationEndToEnd() {
     let list = hub.ccSessions().unwrap();
     assert!(list.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(terminalId.as_str())));
 
+    // 原会话还在跑时不另开 `--resume`（两个 CC 会写同一份会话记录，原 tmux 会话成孤儿）
+    let resumeRequest = || serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "resume": created.sessionId})).unwrap();
+    assert_eq!(hub.ccCreate(resumeRequest()).await.unwrap_err().code, Some("CC_SESSION_OPEN"));
+
     // 「重启」：同一数据目录新起一个中枢，按索引里的受管 tmux 会话名接回后认领，并能读到换文件后的会话记录
     step("restart");
     let tmuxName = created.tmuxSession.clone().expect("受管 tmux 会话名");
@@ -337,6 +341,8 @@ async fn ccConversationEndToEnd() {
     assert!(matches!(reconnected, ConnectResult::Connected { .. }), "指纹已信任，应直接连上");
     let before = hub2.ccSessions().unwrap();
     assert!(before.sessions.iter().all(|s| s.terminalId.is_none()), "重启后终端编号不应沿用");
+    // 还没接回、远端受管会话仍在：同样不续接
+    assert_eq!(hub2.ccCreate(resumeRequest()).await.unwrap_err().code, Some("CC_SESSION_ALIVE"));
     // 同时接回同一个会话两次（前端监听重入）：只开一个终端
     let attachRequest = || serde_json::from_value(json!({"hostId": hostId, "launch": "claudeCode", "persistence": "tmux", "cols": 120, "rows": 36, "attachSession": tmuxName})).unwrap();
     let (first, second) = tokio::join!(hub2.openTerminal(attachRequest()), hub2.openTerminal(attachRequest()));
