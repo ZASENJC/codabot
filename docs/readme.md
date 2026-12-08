@@ -15,6 +15,8 @@
 
 ## 使用、运维与架构现状
 
+- [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：独立 CLI 与桌面分工，技能和面板动作搜索，ACP 命令来源与键盘交互。
+
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
 - [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、459 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
