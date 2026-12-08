@@ -47,10 +47,10 @@ export type OidcAccessTokenClaims = z.infer<typeof oidcAccessTokenClaimsSchema>;
 export const oidcIdTokenClaimsSchema = baseClaimsSchema.extend({
   nonce: z.string().min(1).max(256).optional(),
   auth_time: z.number().int().nonnegative().optional(),
-  email: z.string().max(320).optional(),
-  email_verified: z.boolean().optional(),
-  preferred_username: z.string().min(1).max(256),
-  name: z.string().min(1).max(256),
+  email: z.string().max(320).nullish(),
+  email_verified: z.boolean().nullish(),
+  preferred_username: z.string().min(1).max(256).nullish(),
+  name: z.string().min(1).max(256).nullish(),
 });
 
 export type OidcIdTokenClaims = z.infer<typeof oidcIdTokenClaimsSchema>;
@@ -58,10 +58,10 @@ export type OidcIdTokenClaims = z.infer<typeof oidcIdTokenClaimsSchema>;
 export const oidcUserInfoSchema = z.object({
   sub: z.string().min(1).max(256),
   tenant: z.enum(["coda", "siteA", "siteB"]),
-  email: z.string().max(320).optional(),
-  email_verified: z.boolean().optional(),
-  preferred_username: z.string().min(1).max(256),
-  name: z.string().min(1).max(256),
+  email: z.string().max(320).nullish(),
+  email_verified: z.boolean().nullish(),
+  preferred_username: z.string().min(1).max(256).nullish(),
+  name: z.string().min(1).max(256).nullish(),
 });
 
 export type OidcUserInfo = z.infer<typeof oidcUserInfoSchema>;

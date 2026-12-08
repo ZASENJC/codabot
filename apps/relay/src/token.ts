@@ -109,13 +109,13 @@ export async function verifyToken(env: Env, token: string, allowedClients: reado
 
 // 实时核验：由 SSO 检查会话、用户与客户端状态，并确认令牌仍属于同一账号。
 export async function liveCheck(env: Env, token: string, identity: Identity) {
-  const response = await ssoFetch(env, "/api/sso/auth/me", { headers: { authorization: `Bearer ${token}`, accept: "application/json" } });
+  const response = await ssoFetch(env, "/api/auth/me", { headers: { authorization: `Bearer ${token}`, accept: "application/json" } });
   if (response.status === 401) throw new RelayError(401, "登录已失效，请重新登录");
   if (response.status === 403) throw new RelayError(403, "账号权限无效，请重新登录");
   if (!response.ok) throw new RelayError(503, unavailableMessage);
-  const body = await response.json().catch(() => null) as { code?: unknown; data?: { id?: unknown; tenant?: unknown } } | null;
-  if (body?.code !== 200 || typeof body.data?.id !== "string") throw new RelayError(503, unavailableMessage);
-  if (body.data.id.toLowerCase() !== identity.sub || body.data.tenant !== identity.tenant) throw new RelayError(403, "登录账号已变化，请重新登录");
+  const body = await response.json().catch(() => null) as { userId?: unknown; tenant?: unknown } | null;
+  if (typeof body?.userId !== "string") throw new RelayError(503, unavailableMessage);
+  if (body.userId.toLowerCase() !== identity.sub || body.tenant !== identity.tenant) throw new RelayError(403, "登录账号已变化，请重新登录");
 }
 
 export function bearerToken(request: Request) {
