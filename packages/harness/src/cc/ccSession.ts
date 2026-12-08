@@ -172,7 +172,13 @@ export function createCcStore(remote: RemoteSession) {
   // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
   const startPhases = reactive<Record<string, CcStartPhase>>({});
   const startPhase = computed<CcStartPhase>(() => startPhases[activeSessionId.value] ?? "");
-  const startError = ref("");
+  // 启动或接入失败的原因同样按会话记，只在出错的会话里显示
+  const startErrors = reactive<Record<string, string>>({});
+  const startError = computed(() => startErrors[activeSessionId.value] ?? "");
+  // 正在发出（上传附件、等启动）的会话：只挡住这些会话的重复发送，别的会话照常可发
+  const sendingKeys = reactive(new Set<string>());
+  // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
+  const drafts = new Map<string, { text: string; files: File[] }>();
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
 
@@ -468,6 +474,16 @@ export function createCcStore(remote: RemoteSession) {
     else delete startPhases[key];
   }
 
+  function setStartError(key: string, message: string) {
+    if (message) startErrors[key] = message;
+    else delete startErrors[key];
+  }
+
+  /** 清掉当前会话上次启动或接入失败的提示（再次发送前）。 */
+  function clearStartError() {
+    setStartError(activeSessionId.value, "");
+  }
+
   /**
    * 中栏发送：工作中按 CC 原生排队发出；斜杠命令原样作为命令发送。
    * `terminalId` 为发起发送时所在会话的终端：上传附件或等 CC 启动期间左栏可能已切到别的会话，不能发给届时选中的会话。
@@ -595,14 +611,15 @@ export function createCcStore(remote: RemoteSession) {
 
   /** 把已开着的终端认作中栏会话（后端按会话记录定位会话 id）。 */
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
-    startError.value = "";
+    const key = activeSessionId.value;
+    setStartError(key, "");
     try {
       const session = await api.attachCcSession({ terminalId, project });
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
       activeSessionId.value = session.sessionId;
       return session.sessionId;
     } catch (error) {
-      startError.value = api.errorMessage(error, "接入这个终端失败");
+      setStartError(key, api.errorMessage(error, "接入这个终端失败"));
       return undefined;
     }
   }
@@ -654,9 +671,11 @@ export function createCcStore(remote: RemoteSession) {
     launch?: CcLaunchChoice;
     /** 终端开好后上传附件，返回远端路径。 */
     upload?: (terminalId: string) => Promise<string[]>;
+    /** 会话已建好、第一条消息却没发出去（启动超时、CC 已退出、上传或发送失败）时调用，调用方把消息放回这个会话的草稿。 */
+    onUnsent?: (sessionId: string) => void;
   }): Promise<string | undefined> {
-    startError.value = "";
     const openingKey = activeSessionId.value;
+    setStartError(openingKey, "");
     setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
@@ -670,7 +689,7 @@ export function createCcStore(remote: RemoteSession) {
       });
     } catch (error) {
       setStartPhase(openingKey, "");
-      startError.value = api.errorMessage(error, "在远端启动 Claude Code 失败");
+      setStartError(openingKey, api.errorMessage(error, "在远端启动 Claude Code 失败"));
       return undefined;
     }
     setStartPhase(openingKey, "");
@@ -687,7 +706,8 @@ export function createCcStore(remote: RemoteSession) {
     if (started !== "idle" || !terminalId) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      startError.value = started === "gone" ? "远端的 Claude Code 已退出，请在终端里查看原因" : "等待 Claude Code 启动超时，请在终端里查看";
+      setStartError(key, started === "gone" ? "远端的 Claude Code 已退出，请在终端里查看原因" : "等待 Claude Code 启动超时，请在终端里查看");
+      input.onUnsent?.(key);
       return key;
     }
     setStartPhase(key, "sending");
@@ -697,18 +717,22 @@ export function createCcStore(remote: RemoteSession) {
     } catch (error) {
       setStartPhase(key, "");
       pendingFirst.value = null;
-      startError.value = api.errorMessage(error, "上传附件失败");
+      setStartError(key, api.errorMessage(error, "上传附件失败"));
+      input.onUnsent?.(key);
       return key;
     }
     const result = await send(input.text, { terminalId, uploaded });
     setStartPhase(key, "");
     pendingFirst.value = null;
-    if (!result.ok) startError.value = result.message;
+    if (!result.ok) {
+      setStartError(key, result.message);
+      input.onUnsent?.(key);
+    }
     return key;
   }
 
   /** 续接已结束的会话：在原主机与目录以 `--resume`（`/clear` 后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
-  function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]> } = {}) {
+  function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
     const session = sessions.value.find(item => item.sessionId === sessionId);
     if (!session) return Promise.resolve(undefined);
     return create({
@@ -720,29 +744,31 @@ export function createCcStore(remote: RemoteSession) {
       replaces: session.sessionId,
       launch: input.launch,
       upload: input.upload,
+      onUnsent: input.onUnsent,
     });
   }
 
   function select(sessionId: string) {
     activeSessionId.value = sessionId;
-    startError.value = "";
   }
 
   function clearActive() {
     activeSessionId.value = "";
-    startError.value = "";
+    setStartError("", "");
   }
 
   async function remove(sessionId: string, kill: boolean) {
     await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
     sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
     delete conversations[sessionId];
+    setStartError(sessionId, "");
+    drafts.delete(sessionId);
     if (activeSessionId.value === sessionId) clearActive();
   }
 
   return {
     sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, startError, pendingFirst,
+    startPhase, startError, clearStartError, sendingKeys, drafts, pendingFirst,
     load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
     agentIds, subagentOf, loadSubagent, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
     terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,

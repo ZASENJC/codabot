@@ -393,7 +393,7 @@
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
 // 输入浮岛与 agy 同一套结构与样式：新建与续接时选模型与思考强度作启动参数，会话中直接切换（只改本会话）。
-import { computed, defineComponent, h, nextTick, onMounted, provide, reactive, ref, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import {
   IconAlertTriangle,
   IconArrowUp,
@@ -466,7 +466,8 @@ const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 const modelPopOpen = ref(false);
 const modePopOpen = ref(false);
-const sending = ref(false);
+// 发送中按会话记（上传附件、等新会话启动最长约 90 秒）：切到别的会话照常可发
+const sending = computed(() => props.store.sendingKeys.has(props.store.activeSessionId.value));
 const pickerOpen = ref(false);
 /** 一次中栏发送：`terminalId` 在发起时定下，`uploaded` 是已传到远端的附件（冲突后重发不再上传）。 */
 interface CcOutgoing {
@@ -966,7 +967,9 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
   const message = pending?.text ?? text.value;
   const files = pending?.files ?? [...attachments.value];
   if (!message.trim() && !files.length) return;
-  sending.value = true;
+  const sendingKey = props.store.activeSessionId.value;
+  props.store.sendingKeys.add(sendingKey);
+  props.store.clearStartError();
   try {
     if (!session.value) {
       await createAndSend(message, files);
@@ -998,12 +1001,12 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
     const outgoing: CcOutgoing = { text: message, files, terminalId, uploaded };
     handleResult(sessionKey, await props.store.send(message, { terminalId, uploaded, clearPrompt }), outgoing);
   } finally {
-    sending.value = false;
+    props.store.sendingKeys.delete(sendingKey);
   }
 }
 
-// 草稿按会话分开（§6.4）：切会话时存下输入框里的文字与附件，切回来还原；新建草稿的键为空串
-const drafts = new Map<string, { text: string; files: File[] }>();
+// 草稿按会话分开（§6.4）：切会话时存下输入框里的文字与附件，切回来还原；新建草稿的键为空串。存在 store 里，切内核卸掉本组件也不丢
+const drafts = props.store.drafts;
 
 /** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
 function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }) {
@@ -1030,6 +1033,7 @@ async function createAndSend(message: string, files: File[]) {
     text: message,
     launch: { ...launch },
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
+    onUnsent: created => restoreDraft(created, { text: message, files }),
   });
   if (sessionId) emit("sessionCreated", sessionId);
   else restoreDraft(sessionKey, { text: message, files });
@@ -1049,6 +1053,7 @@ async function resumeNow(message = "", files: File[] = []) {
     text: message,
     launch: { ...launch },
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
+    onUnsent: message || files.length ? created => restoreDraft(created, { text: message, files }) : undefined,
   });
   if (sessionId) emit("sessionCreated", sessionId);
   else if (message || files.length) restoreDraft(sessionKey, { text: message, files });
@@ -1246,6 +1251,8 @@ watch(() => props.store.activeSessionId.value, (next, previous) => {
   stickToBottom.value = true;
   const pending = conflict.value;
   conflict.value = null;
+  // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
+  if (previous && !props.store.sessions.value.some(item => item.sessionId === previous)) return;
   const leaving = { text: text.value, files: [...attachments.value] };
   // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
   if (pending && !leaving.text && !leaving.files.length) Object.assign(leaving, { text: pending.text, files: [...pending.files] });
@@ -1261,7 +1268,21 @@ function focusInput() {
   expandComposer(true);
 }
 
-onMounted(autoGrow);
+onMounted(() => {
+  // 切内核回来：还原这个会话离开时的草稿
+  const key = props.store.activeSessionId.value;
+  const saved = drafts.get(key);
+  if (saved) {
+    drafts.delete(key);
+    text.value = saved.text;
+    attachments.value = [...saved.files];
+  }
+  autoGrow();
+});
+
+onBeforeUnmount(() => {
+  if (text.value || attachments.value.length) drafts.set(props.store.activeSessionId.value, { text: text.value, files: [...attachments.value] });
+});
 
 defineExpose({ focusInput });
 </script>

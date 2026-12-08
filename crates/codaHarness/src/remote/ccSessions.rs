@@ -187,7 +187,7 @@ impl RemoteHub {
         if let Some(name) = previous.tmuxSession.as_deref()
             && matches!(super::persist::sessionExists(self, hostId, name).await, Ok(true))
         {
-            return Err(RemoteError::new(409, Some("CC_SESSION_ALIVE"), "远端这个会话还在运行、尚未接回：请稍候自动接回，或在右栏接回终端后继续"));
+            return Err(RemoteError::new(409, Some("CC_SESSION_ALIVE"), "远端这个会话还在运行、还没接回：请在右栏接回它的终端后继续（Coda 刚重启时稍候会自动接回）"));
         }
         Ok(())
     }
