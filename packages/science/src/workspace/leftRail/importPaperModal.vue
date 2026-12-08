@@ -37,20 +37,14 @@
           <selectOption value="vision" label="多模态大模型分页精翻（较慢·含公式）" />
           <selectOption value="none" label="仅导入题录与 PDF" />
         </selectBox>
-        <selectBox
+        <modelSelect
           v-if="ocrMode === 'vision'"
           v-model="selectedVisionModel"
-          size="small"
-          filterable
           class="visionSelect"
+          visionFirst
+          showVisionTag
           placeholder="选择视觉模型"
-          ariaLabel="选择多模态 OCR 视觉模型">
-          <selectOption
-            v-for="m in visionModelCandidates"
-            :key="m.id"
-            :label="m.supportsVision ? `${m.label}（视觉）` : m.label"
-            :value="m.id" />
-        </selectBox>
+          ariaLabel="选择多模态 OCR 视觉模型" />
       </div>
 
       <!-- Tab 1: 公开信源检索 -->
@@ -308,6 +302,7 @@ import {
 } from "../../api";
 import { useScienceHost } from "../../host";
 import { literatureSourceOptions, type LiteratureSource } from "../../presets";
+import modelSelect from "../modelSelect.vue";
 
 const {
   availableModels,

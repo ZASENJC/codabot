@@ -9,6 +9,11 @@ export type ScienceModelOption = {
   vendor?: string;
   providerLabel?: string;
   category?: string;
+  categoryOrder?: number;
+  group?: string;
+  groups?: readonly string[];
+  groupRatio?: number;
+  originalGroupRatio?: number;
   customProviderId?: string;
   supportsVision?: boolean;
   thinkingLevels?: readonly ThinkingLevel[];
@@ -78,6 +83,7 @@ export type ScienceHostComponents = {
   settings: Component;
   messageMarkdown: Component;
   memoryPanel: Component;
+  modelPopover: Component;
   thinkingSlider: Component;
   actionButton: Component;
   modalDialog: Component;
@@ -101,6 +107,7 @@ export type ScienceHost = {
   settings: Ref<Record<string, unknown>>;
   saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined): Promise<unknown>;
   availableModels: Readonly<Ref<readonly ScienceModelOption[]>>;
+  ensureModelsLoaded?: () => void;
   defaultModelId: Readonly<Ref<string>>;
   defaultThinkingLevel: Readonly<Ref<ThinkingLevel | string | undefined>>;
   darkTheme: Readonly<Ref<boolean>>;

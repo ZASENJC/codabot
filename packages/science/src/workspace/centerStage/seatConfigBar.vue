@@ -109,24 +109,13 @@
             :disabled="disabled"
             aria-label="席位角色名称" />
           <div class="cellPick cellModel">
-            <selectBox
+            <modelSelect
               :modelValue="seat.modelId"
-              size="small"
-              filterable
               class="modelPick"
               placeholder="选择模型"
               ariaLabel="选择席位模型"
               :disabled="disabled"
-              @change="updateSeatModel(idx, String($event))">
-              <template #prefix>
-                <modelIcon v-if="seat.modelId" :model="seat.modelId" :size="14" />
-              </template>
-              <selectOption
-                v-for="m in availableModels"
-                :key="m.id"
-                :label="m.label"
-                :value="m.id" />
-            </selectBox>
+              @change="updateSeatModel(idx, $event)" />
           </div>
           <div class="cellPick cellThinking">
             <selectBox
@@ -162,24 +151,13 @@
         <icon-gavel :size="14" class="moderatorIcon" aria-hidden="true" />
         <span class="moderatorRoleLabel">主持收束</span>
         <div class="cellPick cellModel">
-          <selectBox
+          <modelSelect
             :modelValue="moderator.modelId"
-            size="small"
-            filterable
             class="modelPick"
             placeholder="选择主持模型"
             ariaLabel="选择主持模型"
             :disabled="disabled"
-            @change="updateModeratorModel(String($event))">
-            <template #prefix>
-              <modelIcon v-if="moderator.modelId" :model="moderator.modelId" :size="14" />
-            </template>
-            <selectOption
-              v-for="m in availableModels"
-              :key="m.id"
-              :label="m.label"
-              :value="m.id" />
-          </selectBox>
+            @change="updateModeratorModel($event)" />
         </div>
         <div class="cellPick cellThinking">
           <selectBox
@@ -224,10 +202,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconX } from "@tabler/icons-vue";
-import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
 import { useScienceHost } from "../../host";
+import modelSelect from "../modelSelect.vue";
 import {
   loadCustomRoundtablePresets,
   maxCustomRoundtablePresets,
