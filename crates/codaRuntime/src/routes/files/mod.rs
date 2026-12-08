@@ -1,4 +1,4 @@
-//! N4-B：工作区文件、素材与工程目录的原生入口（21 条）。旧实现见 Bun 的 `routes/{assets,workspaces}`。
+//! N4-B：工作区文件、素材与工程目录的原生入口（22 条）。旧实现见 Bun 的 `routes/{assets,workspaces}`。
 //! 配对设备的内部文件保护（`restrictedDeviceWorkspace`）仍在 Bun 转交前执行：配对与接力请求只经 Bun 进入。
 pub(crate) mod assets;
 mod audio;
@@ -6,6 +6,7 @@ mod clone;
 mod directories;
 pub(super) mod fsPath;
 mod importImage;
+mod importLocal;
 mod openFile;
 pub(super) mod outbound;
 pub(super) mod pairedGuard;
@@ -40,6 +41,7 @@ pub(super) enum Op {
     ProjectSave,
     FileCopy,
     FileImportImage,
+    FileImportLocal,
     FileList,
     FileMkdir,
     FileOpen,
@@ -73,6 +75,7 @@ impl Op {
             "/api/workspaces/projects/save" if post => Self::ProjectSave,
             "/api/workspaces/files/copy" if post => Self::FileCopy,
             "/api/workspaces/files/importimage" if post => Self::FileImportImage,
+            "/api/workspaces/files/importlocal" if post => Self::FileImportLocal,
             "/api/workspaces/files/list" if get => Self::FileList,
             "/api/workspaces/files/mkdir" if post => Self::FileMkdir,
             "/api/workspaces/files/open" if post => Self::FileOpen,
@@ -279,6 +282,7 @@ pub(super) async fn handle(
         Op::ProjectSave => directories::save(control, caller, &input).await,
         Op::Clone => clone::handle(scope, input).await,
         Op::FileImportImage => importImage::handle(scope, input).await,
+        Op::FileImportLocal => importLocal::handle(scope, input).await,
         Op::FileRead => workspaceFiles::read(scope, parts, input).await,
         Op::FileOpen | Op::FileReveal => {
             blocking(move || openFile::handle(op, &scope, &input)).await

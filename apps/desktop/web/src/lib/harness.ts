@@ -1,7 +1,6 @@
 import type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
-  HarnessFileDropEvent,
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
@@ -10,6 +9,7 @@ import type {
   HarnessSessionServiceOutput,
 } from "@coda/harness";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
+import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
@@ -110,13 +110,6 @@ async function openExternal(url: string) {
   if (!/^https?:\/\//i.test(url)) throw new Error("只允许打开 http / https 链接");
   const opened = window.open(url, "_blank");
   if (opened) opened.opener = null;
-}
-
-// 桌面外壳把系统拖放事件以 `coda:file-drop` 自定义事件注入页面（页面是外部 URL，没有 Tauri JS API）。
-function onFileDrop(handler: (event: HarnessFileDropEvent) => void) {
-  const listener = (event: Event) => handler((event as CustomEvent<HarnessFileDropEvent>).detail);
-  window.addEventListener("coda:file-drop", listener);
-  return () => window.removeEventListener("coda:file-drop", listener);
 }
 
 const remote: HarnessRemoteBridge = {

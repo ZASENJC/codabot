@@ -63,6 +63,9 @@
           :loading="nodeLoads.has(type) || (nodeListLoading && !nodeTypes[type] && !nodeErrors[type])" />
       </template>
       <div class="canvasDots vue-flow__container" :style="canvasDotsStyle" aria-hidden="true" />
+      <div v-if="fileDropCount" class="fileDropHint vue-flow__container" role="status">
+        <span>松开导入 {{ fileDropCount }} 个文件到画布</span>
+      </div>
       <canvasEmpty
         v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
@@ -181,13 +184,13 @@ import { useNodeToolsContext } from "@coda/nodes-scaffold/nodeTools";
 import { setNodeAiHostFallback, type NodeAiHost } from "@coda/nodes-scaffold/nodeAi";
 import { workspaceAudioTranscription } from "../../../audioTranscription";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "../../../canvasShortcuts";
-import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
+import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, importLocalCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
-import { useHost, type TextSnapshot } from "../../../host";
+import { useHost, type TextSnapshot, type WorkbenchFileDropEvent } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai } = useHost();
+const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -523,6 +526,33 @@ async function dropFiles(event: DragEvent) {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
   }
+}
+
+// 系统文件拖放：桌面外壳接管后 HTML5 drop 收不到本机文件，改由外壳事件按坐标命中当前画布的空白处。
+const fileDropCount = ref(0);
+let fileDropPaths: string[] = [];
+
+function fileDropPoint(event: WorkbenchFileDropEvent) {
+  if (!props.active || props.settingsVisible || !canvasId.value || !project.value?.directory) return;
+  const ratio = window.devicePixelRatio || 1;
+  const point = { x: event.x / ratio, y: event.y / ratio };
+  const element = document.elementFromPoint(point.x, point.y);
+  if (!element || !canvasElement.value?.contains(element) || !element.closest(".vue-flow__pane")) return;
+  return point;
+}
+
+function handleShellFileDrop(event: WorkbenchFileDropEvent) {
+  if (event.phase === "enter") fileDropPaths = event.paths;
+  const point = event.phase === "leave" ? undefined : fileDropPoint(event);
+  const paths = event.phase === "drop" && event.paths.length ? event.paths : fileDropPaths;
+  fileDropCount.value = point && event.phase !== "drop" ? paths.length : 0;
+  if (event.phase === "drop" || event.phase === "leave") fileDropPaths = [];
+  const directory = project.value?.directory;
+  if (event.phase !== "drop" || !point || !paths.length || !directory) return;
+  const context = { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow };
+  void canvasHistory.batch(() => importLocalCanvasFiles(paths, screenToFlowCoordinate(point), context)).catch(error => {
+    if (!context.signal.aborted) ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
+  });
 }
 
 function selectFiles(position: { x: number; y: number }) {
@@ -1182,6 +1212,7 @@ function refreshInstalled(event: Event) {
 }
 
 const refreshNodeConfig = () => { void loadRemoteNodes(); };
+let stopFileDrop: (() => void) | undefined;
 
 onMounted(() => {
   // 在捕获阶段同步修饰键，避免节点编辑器截断 keydown/keyup 后缩放状态丢失或卡住。
@@ -1195,6 +1226,7 @@ onMounted(() => {
   document.addEventListener("copy", copyNode);
   document.addEventListener("beforecopy", beforeClipboard);
   document.addEventListener("beforepaste", beforeClipboard);
+  stopFileDrop = onFileDrop(handleShellFileDrop);
   void loadRemoteNodes();
 });
 onBeforeUnmount(() => {
@@ -1208,6 +1240,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("copy", copyNode);
   document.removeEventListener("beforecopy", beforeClipboard);
   document.removeEventListener("beforepaste", beforeClipboard);
+  stopFileDrop?.();
   workspaceController.abort(new Error("工作区已关闭"));
   canvasController.abort(new Error("工作台已关闭"));
   saveCanvas.flush();
@@ -1416,6 +1449,26 @@ const defaultEdgeOptions = markRaw({
     pointer-events: none;
   }
 
+  // 系统文件拖到画布空白处时的轻提示：整块淡蓝铺底加居中说明，不拦截命中测试。
+  .fileDropHint {
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--uiBrand) 6%, transparent);
+    animation: fileDropFade var(--uiDurationFast, 120ms) var(--uiEaseStandard, ease-out);
+
+    span {
+      padding: 8px 16px;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiBrandText);
+      background: var(--uiBrandTint);
+      font-size: var(--uiFontLabel);
+      font-weight: 500;
+    }
+  }
+
   :deep(.vue-flow) {
     user-select: none;
   }
@@ -1490,5 +1543,13 @@ const defaultEdgeOptions = markRaw({
   height: 32px;
   padding: 0;
   transform: translate(-50%, -50%);
+}
+
+@keyframes fileDropFade {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas .fileDropHint { animation: none; }
 }
 </style>

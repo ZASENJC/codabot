@@ -30,6 +30,7 @@ import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
 import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
+import { onFileDrop } from "@/lib/fileDrop";
 import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
@@ -88,7 +89,7 @@ function createWorkbenchHost(): WorkbenchHost {
     narrowScreen, touchInput, appMode, harnessAvailable, useMenuCommand, anonymousData,
     requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
-    readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
+    readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile, onFileDrop,
     acquireLease, releaseLease, registerWorkspaceControl, waitForControlValue,
     // 切到其他一级入口时 Work 页面留在后台（画布只在 Coda 或 Harness）；关闭工作台或画布、协作空间显示时照常走离开守卫。
     staysInBackground: workPageStaysInBackground,

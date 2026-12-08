@@ -19,6 +19,8 @@ export type WorkspaceFiles = {
   stat(path: string, signal?: AbortSignal): Promise<{ size: number }>;
   read(path: string): Promise<ArrayBuffer>;
   importImage(url: string): Promise<{ path: string; mimeType: string }>;
+  // 把系统拖放进来的本机文件（绝对路径）由本机服务直接复制到工程内 target（同扩展名、不存在、父目录已建），只在本机桌面页面可用。
+  importLocal(source: string, target: string): Promise<{ path: string; size: number }>;
   cloneProject(project: { url: string; name: string }, signal?: AbortSignal): Promise<{ directory: string }>;
   acquireUrl(path: string, mimeType?: string): { url: Promise<string>; release(): void };
   readText(path: string, maxBytes?: number, signal?: AbortSignal): Promise<string>;
@@ -35,6 +37,9 @@ export type WorkspaceFiles = {
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
 };
+
+// 桌面外壳转发的系统拖放事件：x、y 为窗口内容区的物理像素坐标（用 devicePixelRatio 换算为 CSS 像素）。
+export type WorkbenchFileDropEvent = { phase: "enter" | "over" | "drop" | "leave"; paths: string[]; x: number; y: number };
 
 // 最近工程列表里的一项（宿主 stores/workspace.ts 的 Project）。
 export type WorkbenchProject = {
@@ -179,6 +184,8 @@ export type WorkbenchHost = {
   writeClipboardImage(image: Blob): Promise<void>;
   writeClipboardText(text: string): Promise<void>;
   saveFile(content: Blob | (() => Promise<Blob>), fileName: string): Promise<boolean>;
+  // 系统文件拖放（桌面外壳接管后页面收不到 HTML5 文件放置）；返回取消函数，浏览器与远程页面不会触发。
+  onFileDrop(handler: (event: WorkbenchFileDropEvent) => void): () => void;
   // 单端占用、页面控制与进出工作台
   acquireLease(directory: string, ask?: boolean): Promise<boolean>;
   releaseLease(): Promise<void>;

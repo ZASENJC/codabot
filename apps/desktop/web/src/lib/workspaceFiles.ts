@@ -81,6 +81,14 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data.data;
   }
 
+  // 系统拖放的本机文件由本机服务直接复制进工程，大文件不经页面内存。
+  async function importLocal(source: string, target: string) {
+    const directory = getDirectory();
+    const { data } = await client.post<{ data: { path: string; size: number } }>("/importLocal", { directory, source, target });
+    invalidateUrls(directory, data.data.path);
+    return data.data;
+  }
+
   async function cloneProject(project: { url: string; name: string }, signal?: AbortSignal) {
     const { data } = await client.post<{ data: { directory: string } }>("/clone", { directory: getDirectory(), ...project }, { baseURL: "/api/workspaces", signal });
     return data.data;
@@ -207,5 +215,5 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, stat, read, importImage, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, openFile, remove, mkdir };
+  return { list, stat, read, importImage, importLocal, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, openFile, remove, mkdir };
 }

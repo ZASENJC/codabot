@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）、文件面板与素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件、Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）、文件面板与素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件、Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。原暂留本包的编程 Agent 与 DSH 兼容代码已拆出/移除，Coda Harness 已独立为 [`@coda/harness`](../harness/readme.md)。
 
@@ -28,6 +28,8 @@
 - 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`、`spinnerIcon`）。
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
+
+画布接收系统文件拖放：桌面外壳接管系统拖放后页面的 HTML5 放置区收不到本机文件，外壳改以 `coda:file-drop` 事件转发阶段、本机路径与物理像素坐标，宿主经 `onFileDrop` 交给画布；画布按 `devicePixelRatio` 换算坐标，只接受落在当前画布空白处（`.vue-flow__pane`）的拖放并显示淡蓝提示，松开后经工作区文件 `importLocal`（`POST /api/workspaces/files/importLocal`，仅本机桌面页面）由本机服务把文件流式复制进 `assets/<节点 ID>/`，再按图片、音频、视频、文本建节点；文本与网页拖入一致，读出内容存进节点后删除临时副本（上限 20 MB），文件夹与无扩展名文件提示不支持，单个文件上限 4 GiB。
 
 `vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明，画布上下文与操作 Schema 统一从 `@coda/contracts/canvas` 导入。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
 
