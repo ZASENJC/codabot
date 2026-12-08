@@ -99,7 +99,7 @@
 | **B2：连接面收紧** | `B-D4`、`B-D5` | 浏览器存活期间没有 CDP 调试端口；重绑定到回环的域名、`localhost`、WebSocket、Worker 与 WebRTC 均不能连到私网；系统代理环境下按 §8 第 5 项的选择行为正确；三平台启动正常 |
 | **B3：上传与下载**（已推迟，有明确需求时再立项） | `B-D8`、`B-D9` | 工作区外路径上传被拒；完全访问模式下 `upload` 仍弹卡；MCP 调用 `upload` 被拒；下载超限被拒；读取下载目录文件后回合带污点 |
 
-- B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。只有新增界面入口（控制权标识与「交还」按钮、下载列表）在 `localStorage.codaBrowserHardeningPreview` 后先行验收。
+- B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。新增界面入口（控制权标识与「交还」按钮、下载列表）同样默认显示（原 `localStorage.codaBrowserHardeningPreview` 预览开关已于 2026-12-08 按维护者要求移除）。
 - B1 后自动模式下读过网页的回合里，本机高风险操作会多弹授权卡；没有提问通道的后台与例行任务回合里，这些操作直接拒绝。合入说明须写明这一体验变化。
 
 ## 6. 与其他立项的交叉

@@ -23,8 +23,6 @@ pub struct TurnInput {
     #[serde(default)]
     pub stop: bool,
     pub directTo: Option<String>,
-    #[serde(default)]
-    pub subagentForkPreview: bool,
     #[serde(skip)]
     pub goal: Option<crate::goal::GoalTurnInput>,
     /// Work 回合来自 Harness 页面；是否开放本机终端仍由 `Profile::hasHarnessShell` 按来源判定。
@@ -51,7 +49,7 @@ impl TurnInput {
         // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
         let allowed = match entry {
             Entry::Bot => &["clientRequestId", "append", "stop", "directTo", "goal"][..],
-            Entry::Work => &["directory", "canvas", "subagentForkPreview", "harness", "linkMessageId", "goal", "stop"][..],
+            Entry::Work => &["directory", "canvas", "harness", "linkMessageId", "goal", "stop"][..],
         };
         fields.retain(|name, _| {
             matches!(

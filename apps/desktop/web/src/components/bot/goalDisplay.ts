@@ -5,15 +5,6 @@ export const defaultMaxGoalRequests = 128;
 export const minGoalObjectiveChars = 4;
 export const maxGoalObjectiveChars = 2000;
 
-// 持久化会话目标实机验收前仅在前端开关开启时展示入口，绝不向后端发送预览标志。
-export function isSessionGoalPreviewEnabled(): boolean {
-  try {
-    return globalThis.localStorage?.getItem("codaSessionGoalPreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
 export function isGoalTerminal(goal: SessionGoalSnapshot | null | undefined): boolean {
   return Boolean(goal && (goal.status === "completed" || goal.status === "blocked" || goal.status === "cancelled"));
 }

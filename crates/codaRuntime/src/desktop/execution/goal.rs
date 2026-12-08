@@ -215,7 +215,6 @@ impl Execution {
                     contextWindow: request.input.contextWindow,
                     maxOutputTokens: request.input.maxOutputTokens,
                     canvas: request.input.canvas.clone(),
-                    subagentForkPreview: request.input.subagentForkPreview,
                 },
             );
             tokio::pin!(future);

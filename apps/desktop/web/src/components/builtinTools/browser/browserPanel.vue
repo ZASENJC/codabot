@@ -115,13 +115,6 @@ import type { BrowserControl, BrowserInput, BrowserSessionState, BrowserStreamEv
 type PanelSession = Pick<BrowserSessionState, "browserSessionId"> & Partial<Omit<BrowserSessionState, "browserSessionId">>;
 const props = withDefaults(defineProps<{ tools: ToolCall[]; fallbackSessionId?: string; directory?: string; toolSessionId?: string; active: boolean; live?: boolean; interactive?: boolean }>(), { interactive: true });
 type BrowserScope = { directory: string } | { toolSessionId: string };
-const hardeningPreview = computed(() => {
-  try {
-    return globalThis.localStorage?.getItem("codaBrowserHardeningPreview") === "1";
-  } catch {
-    return false;
-  }
-});
 const browserScope = computed<BrowserScope | undefined>(() => props.toolSessionId ? { toolSessionId: props.toolSessionId } : props.directory ? { directory: props.directory } : undefined);
 const latestTool = computed(() => props.tools.at(-1));
 const session = shallowRef<PanelSession>();
@@ -141,7 +134,7 @@ const controlHint = ref("");
 let handbackController: AbortController | undefined;
 const canInteract = computed(() => props.interactive && props.active && props.live !== false && status.value === "live");
 const canNavigate = computed(() => canInteract.value && session.value?.status === "running" && !!session.value.tabId && !!browserScope.value && !navigationPending.value);
-const showControlBar = computed(() => (hardeningPreview.value || isHumanControl.value) && props.live !== false && session.value?.status === "running" && status.value !== "ended");
+const showControlBar = computed(() => props.live !== false && session.value?.status === "running" && status.value !== "ended");
 const isHumanControl = computed(() => session.value?.control === "human");
 const canHandback = computed(() => isHumanControl.value && canInteract.value && !!session.value?.browserSessionId && !!browserScope.value);
 const composing = ref(false);

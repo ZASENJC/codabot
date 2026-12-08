@@ -70,7 +70,6 @@ struct DriveOptions<'a> {
     contextWindow: Option<u32>,
     maxOutputTokens: Option<u32>,
     canvas: Option<Value>,
-    subagentForkPreview: bool,
 }
 
 struct DriveOutcome {
@@ -548,7 +547,6 @@ impl Execution {
                     contextWindow: req.and_then(|r| r.input.contextWindow),
                     maxOutputTokens: req.and_then(|r| r.input.maxOutputTokens),
                     canvas: req.and_then(|r| r.input.canvas.clone()),
-                    subagentForkPreview: req.is_some_and(|r| r.input.subagentForkPreview),
                 },
             )
             .await?;
@@ -680,7 +678,6 @@ impl Execution {
         ) && child.is_none()
             && !isChild
             && resource.profile.ownerContext();
-        let forkPreview = isWorkTopLevel && opts.subagentForkPreview;
         let parentHistory = isWorkTopLevel.then(crate::history::HistoryReader::new);
         let mut base = Delegation::work(
             self.workspace.to_string_lossy().into_owned(),
@@ -696,9 +693,7 @@ impl Execution {
         if let Some(reader) = &parentHistory {
             base = base.withHistory(reader.clone());
         }
-        base = base
-            .withWorkTopLevel(isWorkTopLevel)
-            .withForkPreview(forkPreview);
+        base = base.withWorkTopLevel(isWorkTopLevel);
         let delegated = if let Some(c) = &child {
             c.routing.clone().withHost(children)
         } else if isChild {

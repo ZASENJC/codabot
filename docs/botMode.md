@@ -115,9 +115,9 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - 调度在 `crates/codaRuntime/src/routes/bot/scheduler.rs`（`BotScheduler`），由外壳组合根 `apps/desktop/shell/src/native.rs` 在数据目录就绪后启动；桌面窗口关闭时停止。每 30 秒检查一次，串行执行。执行每个任务前在登记的串行队列里重新核对它仍存在、启用且到期，按此时的最新配置领取：先记下 `lastRunAt` 并排好 `nextRunAt`，进程中途退出不会重复触发同一次；会话正在回复，或领取后运行时因会话被占用（`EBUSY`）尚未开始时，恢复原执行记录并在 60 秒后重试；其他失败原因写入 `lastError`，不自动重发；领取后被主人修改过的任务不回写；会话已删除时清除登记。
 - 只在应用运行时执行。应用关闭期间错过的任务，下次启动时补执行一次，之后按正常节奏排期。
 
-## 持久化会话目标与自动续跑（G1–G2，预览开关内）
+## 持久化会话目标与自动续跑（G1–G2）
 
-- 当前 G1–G2 开放给桌面本机与同账号接力的 Coda Bot 单聊（`BotSeat::Default` / `BotSeat::Solo` 页面通道）及 Work / Harness / Science 顶层会话（`Entry::Work { child: false }`），入口仍藏于本机预览开关 `localStorage.codaSessionGoalPreview === "1"`（宿主不读取预览标志，未带 `goal` 的普通回合行为不变）。群聊、子代理（`WorkChild`）、例行任务、外部连接器、本地配对设备（`Device::Paired`）、Android 本机与线上 Web 均不启用。
+- 当前 G1–G2 开放给桌面本机与同账号接力的 Coda Bot 单聊（`BotSeat::Default` / `BotSeat::Solo` 页面通道）及 Work / Harness / Science 顶层会话（`Entry::Work { child: false }`），入口默认显示（宿主不读取任何预览标志，未带 `goal` 的普通回合行为不变）。群聊、子代理（`WorkChild`）、例行任务、外部连接器、本地配对设备（`Device::Paired`）、Android 本机与线上 Web 均不启用。
 - 建目标只经主人界面「设为目标」开关加确认弹窗，续跑只由 `goal.start` / `goal.resume` 显式触发（普通消息、重发或应用重启后磁盘残留状态均不自动续跑）；每段续跑默认上限 8 轮（可选 1–30 轮）与 128 次模型请求预算，并设连续 3 轮无非只读工具成功执行的空转熔断（`readOnlyTools` 显式白名单，不含 `bash` / `bashStop`）。
 - 续跑循环与预算由 Rust 宿主（`crates/codaRuntime/src/goal/`）驱动，模型只有 `updateGoal`（`complete` / `blocked`）用于报告终态，不进入对外 `/mcp`；目标运行中对目标控制面的写入一律返回 `409 GOAL_RUNNING`。Bot 单聊断页后台继续，Work / Harness / Science 显式点击停止发 `stop: true` 写 `userStopped`、切页/切工程/离开守卫中止流写 `pageDetached`，且租约释放前同步收尾、他端抢占租约立即中止（零孤儿写入）。完整状态机、C3 持久化、污点继承与分期规则见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)。
 
@@ -180,11 +180,11 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - **硬性禁止**（参照 Hermes 的 hardline 清单）：删除根目录或主目录（含 Windows 盘符根目录如 `C:\`、`/c/`、`/mnt/c/`，以及 `$HOME`、`%USERPROFILE%`）、fork 炸弹、格式化磁盘（含 `format C:`、`Format-Volume`、`Clear-Disk`）、直接写磁盘设备（含 `PhysicalDrive`）、改动根目录权限（含对盘符根目录的 `icacls`、`takeown`）的 `bash` 命令，以及自我改动、覆盖或卸载任何系统内置插件（含经 `pluginBuilder`、`skillOperator`、`teamResources`、`appOperation`、文件写入、终端写删命令或本机插件管理接口触碰内置工具、节点、文件扩展、技能与团队，或停用核心基础工具），任何模式（含完全访问）都不执行，也不提供授权（需要定制能力时引导以新名称构建独立插件）。硬性禁止是词法与工具入口层面的拦截，不是操作系统沙箱：别名、脚本、子进程与刻意混淆仍可能改变实际操作，需要严格隔离时应在容器或系统沙箱中运行。
 - 任何模式都直接执行：只读或只动 Coda 工作区的工具（读写文件、列目录、下载图片、联网搜索与读网页、查询媒体模型与媒体/音乐任务状态、只接受只读探测选项的 `ffprobe`）、`listAppOperations`、`askUser`、bot 间协作与例行任务、查看最近工程与打开 Work。
 - 每次询问模式下的其他规则：技能工具的查看、读取以及工作区技能的新建与修改直接执行，改动全局技能（修改不指定范围时按全局处理）需要授权；素材工具的查看、读取与导入直接执行（导入目标同样不能是会话、清单与登记等内部文件），其他素材操作需要授权；`otherAgentMemory` 的 `list` 与只读 `appOperation` 直接执行，`read` 与修改型 `appOperation` 需要授权；媒体生成、`runTeam`、浏览器、FFmpeg、`transcribeAudio`、外部 MCP 工具、音乐来源上传等其他工具和没登记的工具一律需要授权。
-- **Work 子代理委派（`subAgent`）**：`subAgent` / `report` 属会话内编排原语，仅在 Work 入口内提供（详见 [`subagentForkDesign.md`](./subagentForkDesign.md)），不进入 Coda 对话或对外 `/mcp`。因 Work 与 Coda 共用 `packages/bot` 的 `reviewToolCall()`，`subAgent` 登记为「消耗算力」类——每次询问与自动模式下需主人授权，完全访问模式放行，回合污点时逐次确认（完全访问模式下只有远程联调来信回合逐次确认）；当调用包含 `context: "fork"`（F1 阶段藏于本机预览开关 `localStorage.codaSubagentForkPreview` 后）时，授权卡会标明 `fork` 会将当前对话上下文整段交给子代理。
+- **Work 子代理委派（`subAgent`）**：`subAgent` / `report` 属会话内编排原语，仅在 Work 入口内提供（详见 [`subagentForkDesign.md`](./subagentForkDesign.md)），不进入 Coda 对话或对外 `/mcp`。因 Work 与 Coda 共用 `packages/bot` 的 `reviewToolCall()`，`subAgent` 登记为「消耗算力」类——每次询问与自动模式下需主人授权，完全访问模式放行，回合污点时逐次确认（完全访问模式下只有远程联调来信回合逐次确认）；当调用包含 `context: "fork"`（仅顶层 Work 回合可用）时，授权卡会标明 `fork` 会将当前对话上下文整段交给子代理。
 - **回合污点、外传闸门与受控浏览器护栏**（详见 [`browserUseDesign.md`](./browserUseDesign.md) 与 [`harnessRemoteDesign.md`](./harnessRemoteDesign.md)）：
   - **回合污点（`taintSources` 与 `isTaintSafe`）**：`crates/codaRuntime/src/approval/guard.rs` 的 `taintSources` 登记了远端终端/命令输出、协作空间公网/他人可写内容以及受控浏览器 `browser`（网页内容不记入本机内容指纹）。回合内一旦读过上述来源，后续本机高风险操作一律走 `reviewTaintedTurn` 逐次请主人确认（自动模式也会弹卡，无提问通道的后台或例行任务直接拒绝），`taintedReason` 同时说明远端终端与网页内容风险；`packages/bot` 的 `isTaintSafe` 白名单放行不产生本机副作用或自带执行器主人卡的工具以及 `browser`（其出网内容由外传闸门兜底）。
   - **本机内容外传闸门**：回合内读过 `localSources` 的本机文件或用户数据后，向远端终端发送文本或经 `browser` 的 `type` 输入文本（整行与片段指纹）以及 `navigate` / `open` / `newTab` 跳转网址（百分号解码后按高精度凭据子集比对，避免 UUID 与 Git SHA 误报；凭据被拼上前后缀、放进子域名或文件名时同样命中）在执行前比对本机内容指纹；命中时一律由公共 `exfilCard` 弹主人授权卡（自动与完全访问模式也不免，只展示来源标签不展示原文）。对外 `/mcp` 单次调用新建 `TurnApproval`、不共享污点与指纹，v2 插件桥结果记在插件工具名下，两者不受回合级污点与外传闸门保护。
-  - **敏感输入与人机控制权**：目标或当前聚焦元素为密码框、支付卡号或验证码类输入框时，`browser` 的 `type` 与 `pressKey` 拒绝代填并返回 `SENSITIVE_INPUT`，交由主人在画面中亲自输入（经跨端接力访问时在画面中输入的密码会经过中继连接，建议在电脑本机输入）。浏览器会话维护 `control: "agent" | "human"`（缺省 `"agent"`）：主人在画面中的点击、按键或滚动立即抢占为 `"human"` 且触发抢占的那一下不送达页面；抢占期间 Agent 的写入、导航与交互动作返回 `CONTROL_RECLAIMED`（`snapshot`、`read`、`screenshot`、`tabs` 只读动作仍可用），Agent 不能自行恢复，仅主人经 `POST /api/browser/handback` 确认交还后恢复 `"agent"` 并清空全部元素 `ref`（本地配对受限设备禁止接管与交还，同账号接力按本机主人放行；新增界面入口在验收期置于 `localStorage.codaBrowserHardeningPreview` 后）。
+  - **敏感输入与人机控制权**：目标或当前聚焦元素为密码框、支付卡号或验证码类输入框时，`browser` 的 `type` 与 `pressKey` 拒绝代填并返回 `SENSITIVE_INPUT`，交由主人在画面中亲自输入（经跨端接力访问时在画面中输入的密码会经过中继连接，建议在电脑本机输入）。浏览器会话维护 `control: "agent" | "human"`（缺省 `"agent"`）：主人在画面中的点击、按键或滚动立即抢占为 `"human"` 且触发抢占的那一下不送达页面；抢占期间 Agent 的写入、导航与交互动作返回 `CONTROL_RECLAIMED`（`snapshot`、`read`、`screenshot`、`tabs` 只读动作仍可用），Agent 不能自行恢复，仅主人经 `POST /api/browser/handback` 确认交还后恢复 `"agent"` 并清空全部元素 `ref`（本地配对受限设备禁止接管与交还，同账号接力按本机主人放行；浏览器面板默认显示控制权标识与「交还」入口）。
   - **连接与出网边界**：受控浏览器以 `--remote-debugging-pipe` 管道取代回环调试端口；直连环境经本机过滤代理出网且开启 `allowPrivateNetwork` 后仍始终拦截回环地址，检测到系统代理或 PAC（或检测超时无法确认）时退回 `Fetch` + DNS 预检（保留残余窗口）。
 - 每次询问模式下的 `bash` 参照 Claude Code 与 Codex 的审批规则，宁可多问：命令按 `;`、`|`、`&`、换行切段，每段都是只读命令（`ls`、`cat`、`head`、`tail`、`wc`、`grep`、`rg`、`find`、`tree`、`sort`、`diff`、`stat`、`du`、`cd <目录>` 等；排除 `find -exec/-delete`、`sort -o/--files0-from`、`rg --pre`、`tree -o/-R` 这类会写文件或执行程序的参数；`uniq` 只在只带选项时放行），参数里没有绝对路径、盘符路径（`C:/…`）、`~`、`..`、以 `.` 或 `-` 开头的通配时直接执行。含变量、命令替换、注释、反斜杠、子 shell、花括号、环境变量赋值或写文件的重定向（只放行完整的 `2>&1` 与 `>/dev/null`）的命令无法确认只读，一律请主人授权。`git` 会按仓库配置运行外部程序（fsmonitor、textconv 等），任何子命令都需要授权。
 - 提示词告诉 bot 不必事先口头征求同意，直接调用、由授权卡把关，也不要为了少弹卡把一件事拆成很多次小调用。
@@ -210,7 +210,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话；G1–G2 预览开关内单聊（及 Work / Harness / Science 顶层会话经 `POST /api/agent`）可带 `goal`（`start` / `resume`）进入有限自动续跑并随流下发 `goalEvent` 帧 |
+| `POST /api/bot` | 与指定 bot 对话（NDJSON 流），`sessionFile` 必填；群聊可带 `directTo`（成员的 `file`）单独传话；G1–G2 单聊（及 Work / Harness / Science 顶层会话经 `POST /api/agent`）可带 `goal`（`start` / `resume`）进入有限自动续跑并随流下发 `goalEvent` 帧 |
 | `GET` / `POST /api/agent/goal` | 读取当前分支持久化会话目标快照（`GET`，叠加运行中与中断投影）或终止非运行中的目标（`POST`，`action: "cancel"`，运行中写入返回 `409 GOAL_RUNNING`，列入 `pairedLocalOnly`）；完整契约见 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md) |
 | `GET /api/bot/state` | Coda 工作区 |
 | `POST /api/bot/workbenchResult` | 页面回传本轮 `workbenchCall` 的结果（`callId`，`result` 或 `error`） |

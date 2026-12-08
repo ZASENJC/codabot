@@ -121,15 +121,6 @@ const workspaceStore = useWorkspaceStore();
 const scope = useAgentScope();
 const directory = scope.directory();
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
-// 分叉子代理 F1 实机验收完成前由本机开关控制，仅在 Work 回合（/api/agent）随请求带入宿主。
-function isSubagentForkPreviewEnabled(): boolean {
-  try {
-    return globalThis.localStorage?.getItem("codaSubagentForkPreview") === "1";
-  } catch {
-    return false;
-  }
-}
-
 // 正在生成的回复与排队中的追加没有稳定 ID，在页面里另行分配。
 function normalizeSessionMessage(message: AgentMessage): AgentMessage {
   return { ...message, id: message.id === "streaming" || message.queued ? crypto.randomUUID() : message.id };
@@ -757,7 +748,6 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
           }
           : {
             directory,
-            ...(isSubagentForkPreviewEnabled() ? { subagentForkPreview: true } : {}),
             // Harness 页面：宿主按来源判定后为本机主人的顶层回合开放本机终端与后台服务。
             ...(scope.surface === "harness" ? { harness: true } : {}),
             // 远程联调来信：宿主按编号取出原文开回合，不信任这里的 prompt（harnessRemoteLinkDesign §9.2）。

@@ -8,7 +8,6 @@ import { clientId, confirmLeaseLost } from "@/lib/projectLease";
 import {
   clampGoalRounds,
   isGoalTerminal,
-  isSessionGoalPreviewEnabled,
   maxGoalObjectiveChars,
   minGoalObjectiveChars,
 } from "@/components/bot/goalDisplay";
@@ -67,8 +66,7 @@ export default function useSessionGoal(deps: SessionGoalDeps) {
   let goalSyncWaitingNotRunning = false;
 
   const sessionGoalEligible = computed(() =>
-    isSessionGoalPreviewEnabled()
-    && !isWeb
+    !isWeb
     && (!isMobile || mobileConnection.value.kind === "relay")
     && (!isRemoteConnection || mobileConnection.value.kind === "relay")
     && (
