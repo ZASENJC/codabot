@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-08）：**B1 + B2 已在立项分支 `plan/browserUse` 实现并通过两轮独立代码审查签收（B3 按 §8 第 8 项推迟）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）；**macOS 与 Linux 编译及实机验证、桌面 UI 交互实测尚未完成**，按 §8 第 4 项三平台实机核实后再合入 `dev`。
+> 状态（2026-12-08）：**B1 + B2 已在立项分支 `plan/browserUse` 实现并通过两轮独立代码审查签收，已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启（B3 按 §8 第 8 项推迟）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，尚未在 Windows 上重新编译复验。**macOS 编译检查、macOS 与 Linux 实机验证、桌面 UI 交互实测仍待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），这些验证改在 `dev` 上补做。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---
@@ -118,7 +118,8 @@
 4. 主人经接力在画面里输入的密码会经过中继连接；界面在敏感输入提示中注明，建议在电脑本机输入。
 5. 系统代理检测只识别标准代理环境变量、Windows WinHTTP 设置与 WPAD、macOS `scutil --proxy`、Linux GNOME（`gsettings`）与 KDE（`kioslaverc`）设置，浏览器策略文件等其他途径配置的代理识别不到；Linux 两种桌面设置都查、不按当前桌面区分。检测总时限 3 秒，超时（如 Windows WPAD 探测过慢）或无法确认时按已配置处理（§8 第 5 项：不让依赖系统代理上网的用户断网），该会话退回 `Fetch` + DNS 预检、失去过滤代理的加固，每次打开会话重新检测。
 6. 会话以浏览器主进程退出为结束信号（每 0.5 秒轮询），关闭时进行中的 CDP 调用立即失败。Windows 上并发启动的其他子进程若在句柄继承窗口内拿到管道写端副本，会话仍能按时结束，但管道读线程与事件分发任务要等那个子进程退出才结束。`executablePath` 须指向浏览器主程序本身，启动后自行退出、另起浏览器进程的包装程序会被当作浏览器已退出。
-7. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
+7. 本机运行 TUN 模式代理并启用 fake-ip（域名解析结果落在 `198.18.0.0/15`）时，过滤代理只能看到假地址：为不让这类用户断网，DNS 结果中的 fake-ip 地址照常放行连接（字面 fake-ip 地址仍拦截），真实解析与出网发生在 TUN 代理侧，可能解析到私网或回环。这类环境不属于系统代理、也检测不出来，`B-D5`「按实际连接的 IP 判定」在此退化为依赖 TUN 代理自身的规则，残余窗口与系统代理环境相同。
+8. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
 
 ## 8. 维护者决定（2026-12-07 确认，均采用推荐项）
 
