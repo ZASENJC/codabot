@@ -19,7 +19,7 @@ required-features = ["forwarder"]
 
 [features]
 default = ["product-bot"]
-product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science"]
+product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science", "coda-runtime/remoteDesktop", "dep:coda-remote-desktop"]
 product-work = ["coda-runtime/work"]
 product-harness = ["coda-runtime/harness"]
 product-science = ["coda-runtime/science"]
@@ -38,6 +38,7 @@ tauri-plugin-opener = "2"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false }
 coda-core = { path = "../../../crates/codaCore", features = ["gateway", "supervisor", "storage", "offlineProviders", "desktopAccount", "lanTls"] }
+coda-remote-desktop = { path = "../../../crates/codaRemoteDesktop", optional = true }
 coda-runtime = { path = "../../../crates/codaRuntime", default-features = false }
 coda-contracts = { path = "../../../crates/codaContracts" }
 async-trait = "0.1"
@@ -60,6 +61,7 @@ coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
+winreg = "0.56"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 drag = "2.1.1"

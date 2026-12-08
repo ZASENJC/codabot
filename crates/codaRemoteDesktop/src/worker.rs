@@ -1,0 +1,1567 @@
+//! 远程桌面媒体工作进程（`--coda-remote-desktop-worker`）与能力探测子进程（`--coda-remote-desktop-probe`）入口。
+//!
+//! 线程与安全边界：
+//! - `stdin` 读线程以 `Zeroizing` 缓冲读取指令并立刻清零，私钥解码后即刻销毁；
+//! - DTLS 握手完成且远端证书指纹恒定时间核对通过前，绝不打开桌面采集或视频编码器；
+//! - 采集与编码在专用线程中运行，通过容量为 2 的 `sync_channel` 低延迟送帧，静止桌面严格保持 0 fps；
+//! - 会话活跃期间在 Windows 上阻止系统休眠与息屏，退出时经 `Drop` 守卫自动恢复。
+#![allow(non_snake_case, non_upper_case_globals)]
+
+use crate::capture::{self, CapturePoll, ScreenCapturer};
+use crate::encode::{self, EncodedFrame, EncoderConfig, VideoEncoder};
+use crate::protocol::{
+    ControlInbound, ControlOutbound, DisplayWire, HostToWorker, ProbeResult, WorkerToHost,
+};
+use crate::webrtc::{
+    WebRtcEvent, WebRtcSession, extractSdpFingerprint, fingerprintsMatch, normalizeFingerprint,
+};
+use base64::{Engine, engine::general_purpose::STANDARD as base64Std};
+use std::io::{self, BufRead, BufReader, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+use str0m::IceConnectionState;
+use zeroize::Zeroizing;
+
+const maxStdinLineBytes: usize = 1024 * 1024;
+const maxLoopWaitDuration: Duration = Duration::from_millis(4);
+const handshakeLoopWaitDuration: Duration = Duration::from_millis(2);
+const statsReportInterval: Duration = Duration::from_secs(1);
+const capturePollTimeout: Duration = Duration::from_millis(50);
+const captureReinitMaxAttempts: usize = 5;
+const captureReinitRetryDelay: Duration = Duration::from_millis(150);
+const maxConsecutiveCaptureErrors: usize = 3;
+const maxConsecutiveEncodeErrors: usize = 5;
+const initialConnectTimeout: Duration = Duration::from_secs(30);
+const disconnectedGraceTimeout: Duration = Duration::from_secs(30);
+
+// ============================================================================
+// 防休眠与防息屏守卫（§5.9）
+// ============================================================================
+
+#[cfg(windows)]
+struct SleepInhibitGuard {
+    active: bool,
+}
+
+#[cfg(windows)]
+impl SleepInhibitGuard {
+    fn acquire() -> Self {
+        use windows::Win32::System::Power::{
+            ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+        };
+        let prev = unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        };
+        Self { active: prev.0 != 0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SleepInhibitGuard {
+    fn drop(&mut self) {
+        if self.active {
+            use windows::Win32::System::Power::{ES_CONTINUOUS, SetThreadExecutionState};
+            unsafe {
+                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+            }
+            self.active = false;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SleepInhibitGuard;
+
+#[cfg(not(windows))]
+impl SleepInhibitGuard {
+    fn acquire() -> Self {
+        Self
+    }
+}
+
+// ============================================================================
+// 短生命周期能力探测子进程
+// ============================================================================
+
+/// 运行 `--coda-remote-desktop-probe`，输出单行 `ProbeResult` JSON 到 stdout 并退出。
+pub fn runProbeWorker() -> i32 {
+    capture::initProcessDpiAwareness();
+    let displays: Vec<DisplayWire> = capture::listDisplays()
+        .into_iter()
+        .map(DisplayWire::from)
+        .collect();
+    let encProbe = encode::probeHardwareH264();
+
+    #[cfg(windows)]
+    let platformNote = if !encProbe.hardwareH264 {
+        Some("未检测到硬件 H.264 编码器，建立会话时将回退到软件 H.264 编码".to_owned())
+    } else if displays.is_empty() {
+        Some("当前未检测到可用的桌面显示器输出".to_owned())
+    } else {
+        None
+    };
+
+    #[cfg(not(windows))]
+    let platformNote = Some("当前阶段（RD1b）仅支持 Windows 宿主机桌面远程控制".to_owned());
+
+    let result = ProbeResult {
+        supported: cfg!(windows),
+        hardwareH264: encProbe.hardwareH264,
+        encoderName: encProbe.encoderName,
+        displays,
+        platformNote,
+    };
+
+    let Ok(line) = serde_json::to_string(&result) else {
+        return 1;
+    };
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
+    if writeln!(handle, "{line}").is_err() || handle.flush().is_err() {
+        return 1;
+    }
+    0
+}
+
+// ============================================================================
+// 采集与编码专用线程
+// ============================================================================
+
+struct OutgoingVideoFrame {
+    encoded: EncodedFrame,
+    capturedAt: Instant,
+    capturedSystemTime: SystemTime,
+    width: u32,
+    height: u32,
+}
+
+enum CaptureEvent {
+    Ready {
+        encoderName: String,
+        hardwareEncode: bool,
+        captureBackend: String,
+        width: u32,
+        height: u32,
+    },
+    DisplayChanged {
+        width: u32,
+        height: u32,
+    },
+    FatalError {
+        code: String,
+        message: String,
+    },
+}
+
+struct CachedFrame {
+    width: u32,
+    height: u32,
+    stride: u32,
+    bgra: Vec<u8>,
+}
+
+struct CapturePipelineConfig {
+    displayId: Option<String>,
+    maxFps: u32,
+    bitrateBps: u32,
+}
+
+struct CapturePipeline {
+    stopFlag: Arc<AtomicBool>,
+    forceKeyframe: Arc<AtomicBool>,
+    frameRx: Option<Receiver<OutgoingVideoFrame>>,
+    eventRx: Receiver<CaptureEvent>,
+    joinHandle: Option<JoinHandle<()>>,
+}
+
+impl CapturePipeline {
+    fn start(config: CapturePipelineConfig) -> Result<Self, String> {
+        let stopFlag = Arc::new(AtomicBool::new(false));
+        let forceKeyframe = Arc::new(AtomicBool::new(true));
+        let (frameTx, frameRx) = mpsc::sync_channel::<OutgoingVideoFrame>(2);
+        let (eventTx, eventRx) = mpsc::channel::<CaptureEvent>();
+
+        let stopThread = Arc::clone(&stopFlag);
+        let keyframeThread = Arc::clone(&forceKeyframe);
+
+        let handle = thread::Builder::new()
+            .name("coda-rd-capture-encode".to_owned())
+            .spawn(move || {
+                runCaptureEncodeLoop(config, stopThread, keyframeThread, frameTx, eventTx);
+            })
+            .map_err(|e| format!("启动桌面采集编码线程失败：{e}"))?;
+
+        Ok(Self {
+            stopFlag,
+            forceKeyframe,
+            frameRx: Some(frameRx),
+            eventRx,
+            joinHandle: Some(handle),
+        })
+    }
+
+    fn requestKeyframe(&self) {
+        self.forceKeyframe.store(true, Ordering::Release);
+    }
+
+    fn shutdown(&mut self) {
+        self.stopFlag.store(true, Ordering::Release);
+        // 丢弃接收端以立即解除采集线程在发送关键帧时的阻塞等待。
+        let _ = self.frameRx.take();
+        if let Some(handle) = self.joinHandle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CapturePipeline {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn alignEvenDim(value: u32) -> u32 {
+    (value & !1).max(64)
+}
+
+type CaptureEncoderPair = (Box<dyn ScreenCapturer>, Box<dyn VideoEncoder>);
+type CaptureOpenResult = Result<CaptureEncoderPair, (&'static str, String)>;
+
+fn openCaptureAndEncoder(
+    displayId: Option<&str>,
+    fps: u32,
+    bitrateBps: u32,
+) -> CaptureOpenResult {
+    let capturer = capture::openCapturer(displayId).map_err(|e| ("capture_init_failed", e))?;
+    let encWidth = alignEvenDim(capturer.width());
+    let encHeight = alignEvenDim(capturer.height());
+    let encConfig = EncoderConfig {
+        width: encWidth,
+        height: encHeight,
+        fps: fps.clamp(1, 120),
+        bitrateBps: bitrateBps.max(200_000),
+        lowLatency: true,
+    };
+    let mut encoder = encode::openH264Encoder(encConfig).map_err(|e| ("encode_init_failed", e))?;
+    encoder.requestKeyframe();
+    Ok((capturer, encoder))
+}
+
+fn reopenCaptureAndEncoder(
+    displayId: Option<&str>,
+    fps: u32,
+    bitrateBps: u32,
+    stopFlag: &AtomicBool,
+) -> CaptureOpenResult {
+    let mut lastErr: (&'static str, String) =
+        ("display_reinit_failed", "重建桌面采集器与编码器失败".to_owned());
+    for attempt in 0..captureReinitMaxAttempts {
+        if stopFlag.load(Ordering::Acquire) {
+            return Err(("stopped", "会话已停止".to_owned()));
+        }
+        match openCaptureAndEncoder(displayId, fps, bitrateBps) {
+            Ok(pair) => return Ok(pair),
+            Err(err) => {
+                lastErr = err;
+                if attempt + 1 < captureReinitMaxAttempts {
+                    thread::sleep(captureReinitRetryDelay);
+                }
+            }
+        }
+    }
+    Err(lastErr)
+}
+
+fn sendFrameLowLatency(
+    frameTx: &SyncSender<OutgoingVideoFrame>,
+    item: OutgoingVideoFrame,
+    stopFlag: &AtomicBool,
+    forceKeyframe: &AtomicBool,
+    encoder: &mut dyn VideoEncoder,
+) -> bool {
+    let isKeyframe = item.encoded.isKeyframe;
+    match frameTx.try_send(item) {
+        Ok(()) => true,
+        Err(TrySendError::Disconnected(_)) => false,
+        Err(TrySendError::Full(mut pending)) => {
+            if !isKeyframe {
+                // 队列满时丢弃当前非关键帧以保低延迟，并请求下一帧编成关键帧防止参考链断裂。
+                encoder.requestKeyframe();
+                forceKeyframe.store(true, Ordering::Release);
+                return true;
+            }
+            for _ in 0..25 {
+                if stopFlag.load(Ordering::Acquire) {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(2));
+                match frameTx.try_send(pending) {
+                    Ok(()) => return true,
+                    Err(TrySendError::Disconnected(_)) => return false,
+                    Err(TrySendError::Full(returned)) => pending = returned,
+                }
+            }
+            // 关键帧仍未入队时标记重发，不无限阻塞采集线程。
+            encoder.requestKeyframe();
+            forceKeyframe.store(true, Ordering::Release);
+            true
+        }
+    }
+}
+
+fn runCaptureEncodeLoop(
+    config: CapturePipelineConfig,
+    stopFlag: Arc<AtomicBool>,
+    forceKeyframe: Arc<AtomicBool>,
+    frameTx: SyncSender<OutgoingVideoFrame>,
+    eventTx: mpsc::Sender<CaptureEvent>,
+) {
+    let fps = config.maxFps.clamp(1, 120);
+    let minFrameInterval = Duration::from_micros(1_000_000 / u64::from(fps));
+
+    let (mut capturer, mut encoder) =
+        match openCaptureAndEncoder(config.displayId.as_deref(), fps, config.bitrateBps) {
+            Ok(pair) => pair,
+            Err((code, message)) => {
+                let _ = eventTx.send(CaptureEvent::FatalError {
+                    code: code.to_owned(),
+                    message,
+                });
+                return;
+            }
+        };
+
+    if eventTx
+        .send(CaptureEvent::Ready {
+            encoderName: encoder.name().to_owned(),
+            hardwareEncode: encoder.isHardware(),
+            captureBackend: capturer.backendName().to_owned(),
+            width: encoder.width(),
+            height: encoder.height(),
+        })
+        .is_err()
+    {
+        return;
+    }
+
+    let sessionStart = Instant::now();
+    let mut lastTimestampUs: u64 = 0;
+    let mut lastEncodeAt: Option<Instant> = None;
+    let mut sentFirstFrame = false;
+    let mut consecutiveCaptureErrors: usize = 0;
+    let mut consecutiveEncodeErrors: usize = 0;
+    let mut lastFrame: Option<CachedFrame> = None;
+
+    while !stopFlag.load(Ordering::Acquire) {
+        match capturer.nextFrame(capturePollTimeout) {
+            Ok(CapturePoll::Unchanged) => {
+                consecutiveCaptureErrors = 0;
+                // 静止桌面严格保证 0 fps：仅当收到显式关键帧请求且已有缓存帧时补发一帧 IDR。
+                if !forceKeyframe.swap(false, Ordering::AcqRel) {
+                    continue;
+                }
+                let Some(cached) = lastFrame.as_ref() else {
+                    forceKeyframe.store(true, Ordering::Release);
+                    continue;
+                };
+                if cached.width < encoder.width() || cached.height < encoder.height() {
+                    continue;
+                }
+                let now = Instant::now();
+                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
+                match encoder.encodeBgra(&cached.bgra, cached.stride, timestampUs, true) {
+                    Ok(Some(encoded)) => {
+                        consecutiveEncodeErrors = 0;
+                        sentFirstFrame = true;
+                        lastEncodeAt = Some(now);
+                        let item = OutgoingVideoFrame {
+                            encoded,
+                            capturedAt: now,
+                            capturedSystemTime: SystemTime::now(),
+                            width: encoder.width(),
+                            height: encoder.height(),
+                        };
+                        if !sendFrameLowLatency(
+                            &frameTx,
+                            item,
+                            &stopFlag,
+                            &forceKeyframe,
+                            encoder.as_mut(),
+                        ) {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        forceKeyframe.store(true, Ordering::Release);
+                    }
+                    Err(err) => {
+                        consecutiveEncodeErrors += 1;
+                        forceKeyframe.store(true, Ordering::Release);
+                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
+                            let _ = eventTx.send(CaptureEvent::FatalError {
+                                code: "encode_failed".to_owned(),
+                                message: err,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(CapturePoll::ModeChanged { .. }) => {
+                lastFrame = None;
+                drop(encoder);
+                drop(capturer);
+                match reopenCaptureAndEncoder(
+                    config.displayId.as_deref(),
+                    fps,
+                    config.bitrateBps,
+                    &stopFlag,
+                ) {
+                    Ok((newCapturer, newEncoder)) => {
+                        capturer = newCapturer;
+                        encoder = newEncoder;
+                        consecutiveEncodeErrors = 0;
+                        sentFirstFrame = false;
+                        forceKeyframe.store(true, Ordering::Release);
+                        let _ = eventTx.send(CaptureEvent::DisplayChanged {
+                            width: encoder.width(),
+                            height: encoder.height(),
+                        });
+                    }
+                    Err((code, message)) => {
+                        if !stopFlag.load(Ordering::Acquire) {
+                            let _ = eventTx.send(CaptureEvent::FatalError {
+                                code: code.to_owned(),
+                                message,
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+            Ok(CapturePoll::Frame(frame)) => {
+                consecutiveCaptureErrors = 0;
+                if frame.width < encoder.width() || frame.height < encoder.height() {
+                    lastFrame = None;
+                    drop(encoder);
+                    drop(capturer);
+                    match reopenCaptureAndEncoder(
+                        config.displayId.as_deref(),
+                        fps,
+                        config.bitrateBps,
+                        &stopFlag,
+                    ) {
+                        Ok((newCapturer, newEncoder)) => {
+                            capturer = newCapturer;
+                            encoder = newEncoder;
+                            consecutiveEncodeErrors = 0;
+                            sentFirstFrame = false;
+                            forceKeyframe.store(true, Ordering::Release);
+                            let _ = eventTx.send(CaptureEvent::DisplayChanged {
+                                width: encoder.width(),
+                                height: encoder.height(),
+                            });
+                            continue;
+                        }
+                        Err((code, message)) => {
+                            if !stopFlag.load(Ordering::Acquire) {
+                                let _ = eventTx.send(CaptureEvent::FatalError {
+                                    code: code.to_owned(),
+                                    message,
+                                });
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // 遵守 maxFps 上限，避免高刷显示器超速推送，同时不丢弃动作末帧。
+                if let Some(prevAt) = lastEncodeAt {
+                    let elapsed = prevAt.elapsed();
+                    if elapsed < minFrameInterval && !stopFlag.load(Ordering::Acquire) {
+                        let remain = minFrameInterval - elapsed;
+                        thread::sleep(remain.min(Duration::from_millis(16)));
+                    }
+                }
+                if stopFlag.load(Ordering::Acquire) {
+                    break;
+                }
+
+                let wantKeyframe = forceKeyframe.swap(false, Ordering::AcqRel) || !sentFirstFrame;
+                let capturedAt = frame.capturedAt;
+                let capturedSystemTime = SystemTime::now()
+                    .checked_sub(capturedAt.elapsed())
+                    .unwrap_or_else(SystemTime::now);
+                let timestampUs = nextMonotonicTimestampUs(sessionStart, &mut lastTimestampUs);
+
+                // 更新缓存帧供静止态 PLI / 手动关键帧请求使用。
+                match lastFrame.as_mut() {
+                    Some(cached) => {
+                        cached.width = frame.width;
+                        cached.height = frame.height;
+                        cached.stride = frame.stride;
+                        cached.bgra.clear();
+                        cached.bgra.extend_from_slice(&frame.bgra);
+                    }
+                    None => {
+                        lastFrame = Some(CachedFrame {
+                            width: frame.width,
+                            height: frame.height,
+                            stride: frame.stride,
+                            bgra: frame.bgra.clone(),
+                        });
+                    }
+                }
+
+                match encoder.encodeBgra(&frame.bgra, frame.stride, timestampUs, wantKeyframe) {
+                    Ok(Some(encoded)) => {
+                        consecutiveEncodeErrors = 0;
+                        sentFirstFrame = true;
+                        lastEncodeAt = Some(Instant::now());
+                        let item = OutgoingVideoFrame {
+                            encoded,
+                            capturedAt,
+                            capturedSystemTime,
+                            width: encoder.width(),
+                            height: encoder.height(),
+                        };
+                        if !sendFrameLowLatency(
+                            &frameTx,
+                            item,
+                            &stopFlag,
+                            &forceKeyframe,
+                            encoder.as_mut(),
+                        ) {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        if wantKeyframe {
+                            forceKeyframe.store(true, Ordering::Release);
+                        }
+                    }
+                    Err(err) => {
+                        consecutiveEncodeErrors += 1;
+                        encoder.requestKeyframe();
+                        forceKeyframe.store(true, Ordering::Release);
+                        if consecutiveEncodeErrors >= maxConsecutiveEncodeErrors {
+                            let _ = eventTx.send(CaptureEvent::FatalError {
+                                code: "encode_failed".to_owned(),
+                                message: err,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                consecutiveCaptureErrors += 1;
+                if consecutiveCaptureErrors >= maxConsecutiveCaptureErrors {
+                    if !stopFlag.load(Ordering::Acquire) {
+                        let _ = eventTx.send(CaptureEvent::FatalError {
+                            code: "capture_failed".to_owned(),
+                            message: err,
+                        });
+                    }
+                    break;
+                }
+                // 采集句柄瞬时异常时等待片刻并尝试重建；连续失败超过上限后立即报错退出，避免锁屏/UAC 桌面下空转。
+                thread::sleep(captureReinitRetryDelay);
+                if stopFlag.load(Ordering::Acquire) {
+                    break;
+                }
+                lastFrame = None;
+                drop(encoder);
+                drop(capturer);
+                match reopenCaptureAndEncoder(
+                    config.displayId.as_deref(),
+                    fps,
+                    config.bitrateBps,
+                    &stopFlag,
+                ) {
+                    Ok((newCapturer, newEncoder)) => {
+                        capturer = newCapturer;
+                        encoder = newEncoder;
+                        consecutiveEncodeErrors = 0;
+                        sentFirstFrame = false;
+                        forceKeyframe.store(true, Ordering::Release);
+                        let _ = eventTx.send(CaptureEvent::DisplayChanged {
+                            width: encoder.width(),
+                            height: encoder.height(),
+                        });
+                    }
+                    Err(_) => {
+                        if !stopFlag.load(Ordering::Acquire) {
+                            let _ = eventTx.send(CaptureEvent::FatalError {
+                                code: "capture_failed".to_owned(),
+                                message: err,
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn nextMonotonicTimestampUs(sessionStart: Instant, lastTimestampUs: &mut u64) -> u64 {
+    let raw = sessionStart.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+    let next = if raw <= *lastTimestampUs {
+        lastTimestampUs.saturating_add(1)
+    } else {
+        raw
+    };
+    *lastTimestampUs = next;
+    next
+}
+
+// ============================================================================
+// 媒体工作进程主循环
+// ============================================================================
+
+struct MediaRuntimeInfo {
+    encoderName: String,
+    hardwareEncode: bool,
+    captureBackend: String,
+    width: u32,
+    height: u32,
+}
+
+struct StatsAccumulator {
+    windowStart: Instant,
+    windowFrames: u64,
+    windowBytes: u64,
+    windowEncodeUs: u64,
+    framesSentTotal: u64,
+}
+
+impl StatsAccumulator {
+    fn new(now: Instant) -> Self {
+        Self {
+            windowStart: now,
+            windowFrames: 0,
+            windowBytes: 0,
+            windowEncodeUs: 0,
+            framesSentTotal: 0,
+        }
+    }
+
+    fn recordFrame(&mut self, bytes: usize, encodeUs: u64) {
+        self.framesSentTotal = self.framesSentTotal.saturating_add(1);
+        self.windowFrames = self.windowFrames.saturating_add(1);
+        self.windowBytes = self.windowBytes.saturating_add(bytes as u64);
+        self.windowEncodeUs = self.windowEncodeUs.saturating_add(encodeUs);
+    }
+
+    fn takeWindowIfDue(&mut self, now: Instant) -> Option<(f64, u64, f64, u64)> {
+        let elapsed = now.duration_since(self.windowStart);
+        if elapsed < statsReportInterval {
+            return None;
+        }
+        let secs = elapsed.as_secs_f64().max(0.001);
+        let fps = if self.windowFrames == 0 {
+            0.0
+        } else {
+            ((self.windowFrames as f64 / secs) * 10.0).round() / 10.0
+        };
+        let bitrateBps = if self.windowBytes == 0 {
+            0
+        } else {
+            ((self.windowBytes as f64 * 8.0) / secs).round() as u64
+        };
+        let encodeMs = if self.windowFrames == 0 {
+            0.0
+        } else {
+            (((self.windowEncodeUs as f64 / self.windowFrames as f64) / 1000.0) * 100.0).round()
+                / 100.0
+        };
+        let total = self.framesSentTotal;
+        self.windowStart = now;
+        self.windowFrames = 0;
+        self.windowBytes = 0;
+        self.windowEncodeUs = 0;
+        Some((fps, bitrateBps, encodeMs, total))
+    }
+}
+
+struct WorkerState {
+    session: WebRtcSession,
+    displayId: Option<String>,
+    maxFps: u32,
+    bitrateBps: u32,
+    viewportWidth: u32,
+    viewportHeight: u32,
+    sleepGuard: Option<SleepInhibitGuard>,
+    pipeline: Option<CapturePipeline>,
+    mediaInfo: Option<MediaRuntimeInfo>,
+    verifiedRemoteFp: Option<String>,
+    mediaPath: String,
+    startedAt: Instant,
+    everConnected: bool,
+    hostConnectedReported: bool,
+    controlReadySent: bool,
+    viewerSupportsAbsCaptureTime: bool,
+    disconnectedSince: Option<Instant>,
+    stats: StatsAccumulator,
+    exitReason: Option<String>,
+    notifyPeerDisconnect: bool,
+}
+
+impl WorkerState {
+    fn maybeSendReadyAndConnected(&mut self) {
+        let (Some(remoteFp), Some(info)) =
+            (self.verifiedRemoteFp.as_ref(), self.mediaInfo.as_ref())
+        else {
+            return;
+        };
+        self.mediaPath = self.session.mediaPath().to_owned();
+
+        if !self.hostConnectedReported {
+            self.hostConnectedReported = true;
+            if !emitHost(&WorkerToHost::Connected {
+                remoteFingerprint: remoteFp.clone(),
+                mediaPath: self.mediaPath.clone(),
+                encoder: info.encoderName.clone(),
+                hardwareEncode: info.hardwareEncode,
+                captureBackend: info.captureBackend.clone(),
+            }) {
+                self.exitReason = Some("host_pipe_closed".to_owned());
+                return;
+            }
+        }
+
+        if self.session.isControlOpen() && !self.controlReadySent {
+            let readyMsg = ControlOutbound::Ready {
+                mode: "viewOnly".to_owned(),
+                mediaPath: self.mediaPath.clone(),
+                hostFingerprint: self.session.hostFingerprint().to_owned(),
+                encoder: info.encoderName.clone(),
+                hardwareEncode: info.hardwareEncode,
+                captureBackend: info.captureBackend.clone(),
+                absCaptureTime: self.session.absCaptureTimeNegotiated(),
+                width: info.width,
+                height: info.height,
+            };
+            match self.session.sendControl(&readyMsg) {
+                Ok((true, events)) => {
+                    self.controlReadySent = true;
+                    self.handleWebRtcEvents(events);
+                }
+                Ok((false, events)) => {
+                    self.handleWebRtcEvents(events);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn handleWebRtcEvents(&mut self, events: Vec<WebRtcEvent>) {
+        for ev in events {
+            if self.exitReason.is_some() {
+                break;
+            }
+            match ev {
+                WebRtcEvent::Connected {
+                    remoteFingerprint,
+                    mediaPath,
+                } => {
+                    self.everConnected = true;
+                    self.verifiedRemoteFp = Some(remoteFingerprint);
+                    self.mediaPath = mediaPath;
+                    self.disconnectedSince = None;
+
+                    if self.sleepGuard.is_none() {
+                        self.sleepGuard = Some(SleepInhibitGuard::acquire());
+                    }
+
+                    // 严格在 DTLS 握手完成且远端指纹校验通过后才启动采集与编码线程！
+                    if self.pipeline.is_none() {
+                        match CapturePipeline::start(CapturePipelineConfig {
+                            displayId: self.displayId.clone(),
+                            maxFps: self.maxFps,
+                            bitrateBps: self.bitrateBps,
+                        }) {
+                            Ok(pipe) => {
+                                self.pipeline = Some(pipe);
+                            }
+                            Err(err) => {
+                                let _ = emitHost(&WorkerToHost::Error {
+                                    code: "capture_thread_failed".to_owned(),
+                                    message: err,
+                                });
+                                self.exitReason = Some("capture_thread_failed".to_owned());
+                                return;
+                            }
+                        }
+                    }
+
+                    self.maybeSendReadyAndConnected();
+                }
+                WebRtcEvent::FingerprintMismatch { .. } => {
+                    let _ = emitHost(&WorkerToHost::Error {
+                        code: "fingerprint_mismatch".to_owned(),
+                        message: "DTLS 握手查看端证书指纹与期望不符，已拒绝推流并断开".to_owned(),
+                    });
+                    self.exitReason = Some("fingerprint_mismatch".to_owned());
+                    return;
+                }
+                WebRtcEvent::ControlOpen => {
+                    if !emitHost(&WorkerToHost::ControlOpen) {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                    self.maybeSendReadyAndConnected();
+                    if let Some(pipe) = self.pipeline.as_ref() {
+                        pipe.requestKeyframe();
+                    }
+                }
+                WebRtcEvent::ControlClosed => {
+                    self.controlReadySent = false;
+                }
+                WebRtcEvent::ControlMessage(msg) => {
+                    self.handleControlInbound(msg);
+                }
+                WebRtcEvent::KeyframeRequested => {
+                    if let Some(pipe) = self.pipeline.as_ref() {
+                        pipe.requestKeyframe();
+                    }
+                    if self.session.isControlOpen() {
+                        self.maybeSendReadyAndConnected();
+                    }
+                }
+                WebRtcEvent::IceStateChanged(state) => match state {
+                    IceConnectionState::Connected | IceConnectionState::Completed => {
+                        self.disconnectedSince = None;
+                        self.mediaPath = self.session.mediaPath().to_owned();
+                    }
+                    IceConnectionState::Disconnected => {
+                        if self.disconnectedSince.is_none() {
+                            self.disconnectedSince = Some(Instant::now());
+                        }
+                    }
+                    IceConnectionState::New | IceConnectionState::Checking => {}
+                },
+                WebRtcEvent::Closed => {
+                    self.exitReason = Some("peer_closed".to_owned());
+                    return;
+                }
+            }
+        }
+    }
+
+    fn handleControlInbound(&mut self, msg: ControlInbound) {
+        match msg {
+            ControlInbound::Ready {
+                viewerVersion: _,
+                supportsAbsCaptureTime,
+            } => {
+                if let Some(supported) = supportsAbsCaptureTime {
+                    self.viewerSupportsAbsCaptureTime = supported;
+                }
+                self.maybeSendReadyAndConnected();
+                if let Some(pipe) = self.pipeline.as_ref() {
+                    pipe.requestKeyframe();
+                }
+            }
+            ControlInbound::Viewport {
+                width,
+                height,
+                dpr: _,
+            } => {
+                if width >= 64 && height >= 64 {
+                    self.viewportWidth = width;
+                    self.viewportHeight = height;
+                }
+            }
+            ControlInbound::RequestKeyframe => {
+                if let Some(pipe) = self.pipeline.as_ref() {
+                    pipe.requestKeyframe();
+                }
+            }
+            ControlInbound::Ping { ts } => {
+                if let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Pong { ts }) {
+                    self.handleWebRtcEvents(events);
+                }
+            }
+            ControlInbound::Disconnect { reason } => {
+                let clean = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("viewer_disconnected")
+                    .to_owned();
+                self.notifyPeerDisconnect = false;
+                self.exitReason = Some(clean);
+            }
+        }
+    }
+
+    fn handleHostCommand(&mut self, cmd: HostToWorker) {
+        match cmd {
+            HostToWorker::Init { .. } => {
+                // 会话已初始化，忽略重复 Init 并立刻丢弃内部数据。
+            }
+            HostToWorker::AddCandidates { candidates } => {
+                for cand in &candidates {
+                    match self.session.addRemoteCandidate(cand) {
+                        Ok(events) => self.handleWebRtcEvents(events),
+                        Err(err) => {
+                            let _ = emitHost(&WorkerToHost::Error {
+                                code: "candidate_error".to_owned(),
+                                message: err,
+                            });
+                            self.exitReason = Some("candidate_error".to_owned());
+                            return;
+                        }
+                    }
+                    if self.exitReason.is_some() {
+                        return;
+                    }
+                }
+            }
+            HostToWorker::Reoffer {
+                offerSdp,
+                expectedViewerFingerprint,
+            } => match self
+                .session
+                .acceptReoffer(&offerSdp, &expectedViewerFingerprint)
+            {
+                Ok((answerSdp, localCandidates, events)) => {
+                    if !emitHost(&WorkerToHost::Answer {
+                        sdp: answerSdp,
+                        hostFingerprint: self.session.hostFingerprint().to_owned(),
+                    }) {
+                        self.exitReason = Some("host_pipe_closed".to_owned());
+                        return;
+                    }
+                    for cand in localCandidates {
+                        if !emitHost(&WorkerToHost::Candidate {
+                            candidate: cand.candidate,
+                            sdpMid: cand.sdpMid,
+                            sdpMLineIndex: cand.sdpMLineIndex,
+                        }) {
+                            self.exitReason = Some("host_pipe_closed".to_owned());
+                            return;
+                        }
+                    }
+                    if let Some(pipe) = self.pipeline.as_ref() {
+                        pipe.requestKeyframe();
+                    }
+                    self.handleWebRtcEvents(events);
+                }
+                Err(err) => {
+                    let code = if err.contains("指纹") {
+                        "fingerprint_mismatch"
+                    } else {
+                        "reoffer_failed"
+                    };
+                    let _ = emitHost(&WorkerToHost::Error {
+                        code: code.to_owned(),
+                        message: err,
+                    });
+                    self.exitReason = Some(code.to_owned());
+                }
+            },
+            HostToWorker::RequestKeyframe => {
+                if let Some(pipe) = self.pipeline.as_ref() {
+                    pipe.requestKeyframe();
+                }
+            }
+            HostToWorker::Stop { reason } => {
+                let clean = if reason.trim().is_empty() {
+                    "host_stopped".to_owned()
+                } else {
+                    reason.trim().to_owned()
+                };
+                self.notifyPeerDisconnect = clean != "host_pipe_closed";
+                self.exitReason = Some(clean);
+            }
+        }
+    }
+
+    fn drainCaptureEvents(&mut self) -> bool {
+        let mut collected = Vec::new();
+        if let Some(pipe) = self.pipeline.as_ref() {
+            while let Ok(ev) = pipe.eventRx.try_recv() {
+                collected.push(ev);
+            }
+        }
+        if collected.is_empty() {
+            return false;
+        }
+        for ev in collected {
+            if self.exitReason.is_some() {
+                break;
+            }
+            match ev {
+                CaptureEvent::Ready {
+                    encoderName,
+                    hardwareEncode,
+                    captureBackend,
+                    width,
+                    height,
+                } => {
+                    self.mediaInfo = Some(MediaRuntimeInfo {
+                        encoderName,
+                        hardwareEncode,
+                        captureBackend,
+                        width,
+                        height,
+                    });
+                    self.maybeSendReadyAndConnected();
+                }
+                CaptureEvent::DisplayChanged { width, height } => {
+                    if let Some(info) = self.mediaInfo.as_mut() {
+                        info.width = width;
+                        info.height = height;
+                    }
+                    if let Ok((_, events)) = self
+                        .session
+                        .sendControl(&ControlOutbound::DisplayChanged { width, height })
+                    {
+                        self.handleWebRtcEvents(events);
+                    }
+                }
+                CaptureEvent::FatalError { code, message } => {
+                    if self.session.isControlOpen() {
+                        let _ = self.session.sendControl(&ControlOutbound::Error {
+                            code: code.clone(),
+                            message: message.clone(),
+                        });
+                    }
+                    let _ = emitHost(&WorkerToHost::Error {
+                        code: code.clone(),
+                        message,
+                    });
+                    self.notifyPeerDisconnect = false;
+                    self.exitReason = Some(code);
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    fn sendFrameBatch(&mut self, first: OutgoingVideoFrame) {
+        let second = self
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.frameRx.as_ref())
+            .and_then(|rx| rx.try_recv().ok());
+
+        match second {
+            Some(newer) if newer.encoded.isKeyframe && !first.encoded.isKeyframe => {
+                // 丢弃旧非关键帧，直接发送最新的关键帧以降低端到端延迟。
+                self.sendSingleFrame(newer);
+            }
+            Some(newer) => {
+                self.sendSingleFrame(first);
+                if self.exitReason.is_none() {
+                    self.sendSingleFrame(newer);
+                }
+            }
+            None => {
+                self.sendSingleFrame(first);
+            }
+        }
+    }
+
+    fn sendSingleFrame(&mut self, frame: OutgoingVideoFrame) {
+        if !self.session.isConnected() {
+            return;
+        }
+        if let Some(info) = self.mediaInfo.as_mut() {
+            info.width = frame.width;
+            info.height = frame.height;
+        }
+        let bytes = frame.encoded.data.len();
+        let encodeUs = frame.encoded.encodeDurationUs;
+        match self
+            .session
+            .sendVideoFrame(&frame.encoded, frame.capturedAt, frame.capturedSystemTime)
+        {
+            Ok((sent, events)) => {
+                if sent {
+                    self.stats.recordFrame(bytes, encodeUs);
+                }
+                self.handleWebRtcEvents(events);
+            }
+            Err(err) => {
+                let _ = emitHost(&WorkerToHost::Error {
+                    code: "rtp_send_failed".to_owned(),
+                    message: err,
+                });
+                self.exitReason = Some("rtp_send_failed".to_owned());
+            }
+        }
+    }
+
+    fn maybeReportStats(&mut self, now: Instant) {
+        if !self.session.isConnected() || !self.hostConnectedReported {
+            return;
+        }
+        let Some((fps, bitrateBps, encodeMs, framesSent)) = self.stats.takeWindowIfDue(now) else {
+            return;
+        };
+        let (width, height) = self
+            .mediaInfo
+            .as_ref()
+            .map(|i| (i.width, i.height))
+            .unwrap_or((self.viewportWidth, self.viewportHeight));
+
+        if !emitHost(&WorkerToHost::Stats {
+            fps,
+            bitrateBps,
+            encodeMs,
+            width,
+            height,
+            framesSent,
+            absCaptureTimeEnabled: self.session.absCaptureTimeNegotiated(),
+        }) {
+            self.exitReason = Some("host_pipe_closed".to_owned());
+            return;
+        }
+
+        if self.session.isControlOpen()
+            && let Ok((_, events)) = self.session.sendControl(&ControlOutbound::Stats {
+                fps,
+                encodeMs,
+                bitrateBps,
+                framesSent,
+            })
+        {
+            self.handleWebRtcEvents(events);
+        }
+    }
+
+    fn finishAndCleanup(mut self) {
+        let reason = self
+            .exitReason
+            .take()
+            .unwrap_or_else(|| "session_closed".to_owned());
+
+        if self.notifyPeerDisconnect && self.session.isControlOpen() {
+            let _ = self.session.sendControl(&ControlOutbound::Disconnect {
+                reason: reason.clone(),
+            });
+        }
+        self.session.closeAndFlush();
+
+        if let Some(mut pipe) = self.pipeline.take() {
+            pipe.shutdown();
+        }
+        drop(self.sleepGuard.take());
+
+        let _ = emitHost(&WorkerToHost::Closed { reason });
+    }
+}
+
+/// 运行 `--coda-remote-desktop-worker` 独立媒体工作进程。
+pub fn runSessionWorker() -> i32 {
+    capture::initProcessDpiAwareness();
+    let cmdRx = spawnStdinReader();
+
+    let firstCmd = match cmdRx.recv() {
+        Ok(cmd) => cmd,
+        Err(_) => return 0,
+    };
+
+    let (
+        hostCertDerBase64,
+        hostKeyDerBase64,
+        expectedViewerFingerprint,
+        offerSdp,
+        displayId,
+        viewportWidth,
+        viewportHeight,
+        maxFps,
+        bitrateBps,
+    ) = match firstCmd {
+        HostToWorker::Init {
+            sessionId: _,
+            hostCertDerBase64,
+            hostKeyDerBase64,
+            expectedViewerFingerprint,
+            offerSdp,
+            displayId,
+            viewportWidth,
+            viewportHeight,
+            maxFps,
+            bitrateBps,
+        } => (
+            hostCertDerBase64,
+            hostKeyDerBase64,
+            expectedViewerFingerprint,
+            offerSdp,
+            displayId,
+            viewportWidth,
+            viewportHeight,
+            maxFps,
+            bitrateBps,
+        ),
+        HostToWorker::Stop { reason } => {
+            let _ = emitHost(&WorkerToHost::Closed { reason });
+            return 0;
+        }
+        _ => {
+            let _ = emitHost(&WorkerToHost::Error {
+                code: "protocol_error".to_owned(),
+                message: "工作进程首条指令必须为 init".to_owned(),
+            });
+            let _ = emitHost(&WorkerToHost::Closed {
+                reason: "protocol_error".to_owned(),
+            });
+            return 0;
+        }
+    };
+
+    // 校验预期查看端指纹与 Offer 指纹完全一致。
+    let expectedViewerNorm = match normalizeFingerprint(&expectedViewerFingerprint) {
+        Ok(fp) => fp,
+        Err(err) => {
+            drop(hostKeyDerBase64);
+            emitInitErrorAndClose("invalid_fingerprint", err);
+            return 0;
+        }
+    };
+    let offerFp = match extractSdpFingerprint(&offerSdp) {
+        Ok(fp) => fp,
+        Err(err) => {
+            drop(hostKeyDerBase64);
+            emitInitErrorAndClose("invalid_offer", err);
+            return 0;
+        }
+    };
+    if !fingerprintsMatch(&offerFp, &expectedViewerNorm) {
+        drop(hostKeyDerBase64);
+        emitInitErrorAndClose(
+            "fingerprint_mismatch",
+            "Offer SDP 查看端指纹与期望指纹不一致".to_owned(),
+        );
+        return 0;
+    }
+
+    let hostCertDer = match base64Std.decode(hostCertDerBase64.trim()) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => {
+            drop(hostKeyDerBase64);
+            emitInitErrorAndClose("invalid_host_cert", "宿主机 DTLS 证书编码无效".to_owned());
+            return 0;
+        }
+    };
+    let hostKeyDer = match base64Std.decode(hostKeyDerBase64.trim()) {
+        Ok(bytes) if !bytes.is_empty() => Zeroizing::new(bytes),
+        _ => {
+            drop(hostKeyDerBase64);
+            emitInitErrorAndClose("invalid_host_key", "宿主机 DTLS 私钥编码无效".to_owned());
+            return 0;
+        }
+    };
+    // Base64 私钥字符串解码后立即释放清零。
+    drop(hostKeyDerBase64);
+
+    let mut session = match WebRtcSession::new(hostCertDer, hostKeyDer, &expectedViewerNorm) {
+        Ok(s) => s,
+        Err(err) => {
+            emitInitErrorAndClose("webrtc_init_failed", err);
+            return 0;
+        }
+    };
+
+    let (answerSdp, localCandidates, initialEvents) = match session.acceptOffer(&offerSdp) {
+        Ok(res) => res,
+        Err(err) => {
+            emitInitErrorAndClose("offer_rejected", err);
+            return 0;
+        }
+    };
+
+    if !emitHost(&WorkerToHost::Answer {
+        sdp: answerSdp,
+        hostFingerprint: session.hostFingerprint().to_owned(),
+    }) {
+        return 0;
+    }
+    for cand in localCandidates {
+        if !emitHost(&WorkerToHost::Candidate {
+            candidate: cand.candidate,
+            sdpMid: cand.sdpMid,
+            sdpMLineIndex: cand.sdpMLineIndex,
+        }) {
+            return 0;
+        }
+    }
+
+    let startedAt = Instant::now();
+    let mut state = WorkerState {
+        session,
+        displayId,
+        maxFps: maxFps.clamp(1, 120),
+        bitrateBps: bitrateBps.max(200_000),
+        viewportWidth,
+        viewportHeight,
+        sleepGuard: None,
+        pipeline: None,
+        mediaInfo: None,
+        verifiedRemoteFp: None,
+        mediaPath: "lan".to_owned(),
+        startedAt,
+        everConnected: false,
+        hostConnectedReported: false,
+        controlReadySent: false,
+        viewerSupportsAbsCaptureTime: false,
+        disconnectedSince: None,
+        stats: StatsAccumulator::new(startedAt),
+        exitReason: None,
+        notifyPeerDisconnect: false,
+    };
+
+    state.handleWebRtcEvents(initialEvents);
+
+    while state.exitReason.is_none() {
+        let mut didWork = false;
+
+        // 1. 消费宿主 stdin 控制命令。
+        loop {
+            match cmdRx.try_recv() {
+                Ok(cmd) => {
+                    didWork = true;
+                    state.handleHostCommand(cmd);
+                    if state.exitReason.is_some() {
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    state.exitReason = Some("host_pipe_closed".to_owned());
+                    break;
+                }
+            }
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 2. 消费采集线程生命周期事件（Ready / DisplayChanged / FatalError）。
+        if state.drainCaptureEvents() {
+            didWork = true;
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 3. 接收 UDP 包并驱动 str0m。
+        match state.session.pollUdp() {
+            Ok((count, events)) => {
+                if count > 0 || !events.is_empty() {
+                    didWork = true;
+                }
+                state.handleWebRtcEvents(events);
+            }
+            Err(err) => {
+                let _ = emitHost(&WorkerToHost::Error {
+                    code: "udp_error".to_owned(),
+                    message: err,
+                });
+                state.exitReason = Some("udp_error".to_owned());
+                break;
+            }
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 4. 发送已就绪的编码帧（非阻塞先取）。
+        let readyFrame = state
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.frameRx.as_ref())
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(frame) = readyFrame {
+            didWork = true;
+            state.sendFrameBatch(frame);
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 5. 按 str0m 下次到期时间推进定时器。
+        let now = Instant::now();
+        if now >= state.session.nextTimeout() {
+            didWork = true;
+            match state.session.handleTimeout(now) {
+                Ok(events) => state.handleWebRtcEvents(events),
+                Err(err) => {
+                    let _ = emitHost(&WorkerToHost::Error {
+                        code: "webrtc_timeout_error".to_owned(),
+                        message: err,
+                    });
+                    state.exitReason = Some("webrtc_timeout_error".to_owned());
+                    break;
+                }
+            }
+        }
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 6. 检查连接状态与每秒统计上报。
+        if !state.session.isAlive() {
+            state.exitReason = Some("webrtc_closed".to_owned());
+            break;
+        }
+        if !state.everConnected
+            && !state.session.isConnected()
+            && now.duration_since(state.startedAt) >= initialConnectTimeout
+        {
+            let _ = emitHost(&WorkerToHost::Error {
+                code: "connect_timeout".to_owned(),
+                message: "等待查看端建立媒体通道超时".to_owned(),
+            });
+            state.exitReason = Some("connect_timeout".to_owned());
+            break;
+        }
+        if let Some(since) = state.disconnectedSince
+            && now.duration_since(since) >= disconnectedGraceTimeout
+        {
+            state.exitReason = Some("ice_disconnected_timeout".to_owned());
+            break;
+        }
+        state.maybeReportStats(now);
+        if state.exitReason.is_some() {
+            break;
+        }
+
+        // 7. 空闲时精准短等（上限 ≤ 5 ms）；采集管线启动后通过 frameRx.recv_timeout 实现有帧 0 ms 唤醒。
+        if !didWork {
+            let cap = if state.pipeline.is_some() {
+                maxLoopWaitDuration
+            } else {
+                handshakeLoopWaitDuration
+            };
+            let wait = state
+                .session
+                .nextTimeout()
+                .saturating_duration_since(Instant::now())
+                .min(cap);
+
+            if !wait.is_zero() {
+                if let Some(rx) = state.pipeline.as_ref().and_then(|p| p.frameRx.as_ref()) {
+                    if let Ok(frame) = rx.recv_timeout(wait) {
+                        state.sendFrameBatch(frame);
+                    }
+                } else {
+                    thread::sleep(wait);
+                }
+            }
+        }
+    }
+
+    state.finishAndCleanup();
+    0
+}
+
+fn emitInitErrorAndClose(code: &str, message: String) {
+    let _ = emitHost(&WorkerToHost::Error {
+        code: code.to_owned(),
+        message,
+    });
+    let _ = emitHost(&WorkerToHost::Closed {
+        reason: code.to_owned(),
+    });
+}
+
+fn emitHost(msg: &WorkerToHost) -> bool {
+    let Ok(line) = serde_json::to_string(msg) else {
+        return false;
+    };
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
+    writeln!(handle, "{line}").is_ok() && handle.flush().is_ok()
+}
+
+fn spawnStdinReader() -> Receiver<HostToWorker> {
+    let (tx, rx) = mpsc::channel::<HostToWorker>();
+    let _ = thread::Builder::new()
+        .name("coda-rd-worker-stdin".to_owned())
+        .spawn(move || {
+            let stdin = io::stdin();
+            let mut reader = BufReader::new(stdin.lock());
+            loop {
+                match readLineBoundedZeroizing(&mut reader, maxStdinLineBytes) {
+                    Ok(Some(lineBytes)) => {
+                        let parsed = std::str::from_utf8(&lineBytes)
+                            .ok()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .and_then(|s| serde_json::from_str::<HostToWorker>(s).ok());
+                        // 立刻释放并清零原始 stdin 行缓冲（防止 Init 中的私钥残留在堆中）。
+                        drop(lineBytes);
+                        if let Some(cmd) = parsed {
+                            let isStop = matches!(cmd, HostToWorker::Stop { .. });
+                            if tx.send(cmd).is_err() || isStop {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        let _ = tx.send(HostToWorker::Stop {
+                            reason: "host_pipe_closed".to_owned(),
+                        });
+                        break;
+                    }
+                }
+            }
+        });
+    rx
+}
+
+fn readLineBoundedZeroizing<R: BufRead>(
+    reader: &mut R,
+    maxBytes: usize,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut buf = Zeroizing::new(Vec::new());
+    let mut oversized = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..pos];
+            if !oversized && buf.len().saturating_add(chunk.len()) <= maxBytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                oversized = true;
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let len = available.len();
+        if !oversized && buf.len().saturating_add(len) <= maxBytes {
+            buf.extend_from_slice(available);
+        } else {
+            oversized = true;
+        }
+        reader.consume(len);
+    }
+    if oversized {
+        buf.clear();
+        return Ok(Some(buf));
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some(buf))
+}

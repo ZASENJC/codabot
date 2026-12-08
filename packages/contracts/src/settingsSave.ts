@@ -36,6 +36,7 @@ export function settingsSaveShape(messages: SettingsSaveMessages) {
       harness: z.object({ enabled: z.boolean().optional() }).optional(),
       science: z.object({ enabled: z.boolean().optional() }).optional(),
       agent: z.object({ kernel: z.enum(kernelValues).optional() }).optional(),
+      deviceLink: z.object({ autoStart: z.boolean().optional(), startHidden: z.boolean().optional() }).optional(),
     })).refine(value => value.desktopUpdateSource !== "custom" || !!value.desktopUpdateCustomUrl, {
       path: ["desktopUpdateCustomUrl"], message: customUrlRequired,
     }),

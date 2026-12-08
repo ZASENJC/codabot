@@ -281,6 +281,37 @@ pub(super) fn validateSettingsSave<'a>(
         }
     }
 
+    // 6b. deviceLink
+    if let Some(value) = settings.get("deviceLink") {
+        match value.as_object() {
+            Some(deviceLink) => {
+                if let Some(autoStart) = deviceLink.get("autoStart")
+                    && !autoStart.is_boolean()
+                {
+                    issues.push(
+                        "settings.deviceLink.autoStart",
+                        &invalidType(language, "boolean", typeName(Some(autoStart))),
+                        true,
+                    );
+                }
+                if let Some(startHidden) = deviceLink.get("startHidden")
+                    && !startHidden.is_boolean()
+                {
+                    issues.push(
+                        "settings.deviceLink.startHidden",
+                        &invalidType(language, "boolean", typeName(Some(startHidden))),
+                        true,
+                    );
+                }
+            }
+            None => issues.push(
+                "settings.deviceLink",
+                &invalidType(language, "object", typeName(Some(value))),
+                true,
+            ),
+        }
+    }
+
     // 7. 跨字段 refine：仅在未发生中断型类型/枚举错误时执行（与 Zod 4 一致）。
     if !issues.aborted()
         && settings.get("desktopUpdateSource").and_then(Value::as_str) == Some("custom")

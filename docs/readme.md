@@ -36,7 +36,7 @@
 - [Coda Harness 远程工具包开放设计（T0–T4）](./harnessRemoteToolkitDesign.md)：T1–T4 已合入 `dev`（2026-12-06），2026-12-07 首轮 macOS / Windows 实机验收未通过，发现的 7 项缺陷已在 `dev` 修复、待实机复验（详见 §11），把侧边栏 VPS 远程的全部功能补齐为 24 个 `vps*` 工具（一份实现、调用方抽象 `RemoteCaller`），并开放到内嵌 codacli、外部 ACP 内核（`mcpServers` 注入 stdio 桥）与对外 MCP（作用域授权令牌 `coda_hrt_`），涵盖只给真人的操作清单、外部授权收件箱（授权卡只在 Coda 桌面弹）、接管跟随会话、外部来源外传闸门与剩余风险及 T1–T4 路线。
 - [Coda Harness 远程联调设计（L0–L4）](./harnessRemoteLinkDesign.md)：L1–L4 已合入 `dev`（2026-12-07），入口默认开放（已提前去掉预览开关），macOS / Windows 实机验收待做（§15）。主人按同步绑定开启联调后，远端 CLI Agent 经复用的远端助手通道（本机发起，远端只监听 Unix 套接字，不实现 `-R`）读写本机同步工作区（排除 `.git/`、硬排除与密钥类文件）、请求执行本机命令（每条主人卡，只记忆完全相同的命令）、经 `ask` / `tell` 与本机 Harness 主会话双向联动（来信回合从第一步起带污点，回复经外传闸门回传），命令行 `coda-local` 与 stdio MCP 两种入口；§15 记录实施出入、验证结果与待验收项。
 - [Coda Harness 远程终端会话视图立项设计（TV0–TV5 已合入，TV6 未开始）](./harnessTermViewDesign.md)：TV0–TV5 已合入 `dev`，待实机验收（Q1–Q5 已拍板）；TV6（Codex）未开始。中栏顶栏内核切换加入 Claude Code（除 Coda 外各内核改为图标标志），选它新建的会话跑在远程终端的原生 TUI 里，中栏以对话形式查看并操作：结构层读 CLI 自己的会话记录、按内容块即时推送，实时层从后端屏幕模型取转圈、运行中工具输出与 CLI 已画出的未完成正文，两者合成并尽可能流式；中栏输入等同真人输入走发送流水线；另含终端观感改进。不用 `claude -p`、只用 TUI；MVP（TV0–TV4）只做 Claude Code 与新建的远程会话，本机 CC 内核（本机 TUI + Coda 代理模型）在 MVP 之后。
-- [Coda Bot 宿主机桌面远程控制立项设计（规划中）](./remoteDesktopDesign.md)：RD0.2 规划中（已立项，A 组已拍板，未实施），基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；双向 DTLS 证书指纹固定与无人值守 PIN 等授权安全、平台矩阵，以及先做仅查看的 RD1a–RD1d 与 RD2–RD5 路线。
+- [Coda Bot 宿主机桌面远程控制立项设计](./remoteDesktopDesign.md)：RD0.2–RD0.3 设计与 RD1a（常驻）、RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`，并已在 §10.1 细化 RD1c（Windows 键鼠控制与无人值守 PIN）落地方案，下一阶段推进 RD1c 与 RD2a（跨网查看端 TURN 中转）；基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；双向 DTLS 证书指纹固定与无人值守 PIN 等授权安全、平台矩阵，以及 RD1a–RD1d 与 RD2–RD5 路线。
 - [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：F1 分叉核心已合入 `dev` 并默认开放（预览开关已按维护者要求移除，待双平台实机验收），F2–F3 待做，为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
 - [Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计](./sessionGoalDesign.md)：G1（Coda Bot 单聊）与 G2（Work / Harness / Science 顶层会话）均已合入 `dev`（Windows 本机静态检查与实机验收已完成），入口默认开放（预览开关已按维护者要求移除），待维护者验证与跨平台复验，G3（跨平台验收与收口）待做；定义零 `codacli` 内核改动的宿主有限续跑架构（`G-D1`～`G-D13`）：建目标只经主人界面确认、续跑只由显式触发拉起、模型只能经 `updateGoal` 报告完成或阻断、C3 `codaSessionGoal`/`codaGoalRound` 分支持久化、每段轮数与请求预算、Work 显式停止与租约零孤儿写入协同、`GET`/`POST /api/agent/goal` 控制面及 G1–G3 分期路线。
 - [受控浏览器（Browser Use）安全与能力加固立项设计](./browserUseDesign.md)：B1+B2 已合入 `dev`、B3 推迟、B4（`B-D12` 常驻远程状态与接管面板）实施中，涵盖网页内容纳入回合污点、外传闸门覆盖浏览器输入与网址、敏感输入交还主人、人工输入即刻抢占的人机控制权、CDP 改走管道与出网经本机过滤代理，以及跨模式常驻状态胶囊、`/api/browser/{sessions,close}` 与按需拉流多标签接管面板。
@@ -73,7 +73,8 @@
 | [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢 `remote/`、外部 ACP 内核 `acp/`；远端助手 `agent/` 为独立 crate `coda-harness-agent`） |
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 419 条前端登记路由 |
+| [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI、MF H.264 编解码、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与 433 条前端登记路由 |
 
 ### 共享包（`packages/`）
 

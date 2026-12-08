@@ -49,3 +49,4 @@
 
 - [跨端接力](../../docs/crossDeviceHandoff.md)
 - [模块边界](../../docs/moduleBoundaries.md)
+- [宿主机桌面远程控制立项设计（规划中）](../../docs/remoteDesktopDesign.md)（远控信令作为宿主机 `/api/remoteDesktop/*` 路由经现有请求转发，不改中继协议、不承载视频流）

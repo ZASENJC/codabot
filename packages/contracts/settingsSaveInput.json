@@ -84,6 +84,17 @@
                   ]
                 }
               }
+            },
+            "deviceLink": {
+              "type": "object",
+              "properties": {
+                "autoStart": {
+                  "type": "boolean"
+                },
+                "startHidden": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         }

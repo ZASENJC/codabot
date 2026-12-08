@@ -81,6 +81,15 @@ impl WorkbenchSource {
     }
 }
 
+/// 桌面开机自启与无窗启动的平台状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoStartStatus {
+    pub supported: bool,
+    pub enabled: bool,
+    pub startHidden: bool,
+}
+
 /// 外壳提供的窗口、剪贴板、对话框、更新与账号变更通知。
 #[async_trait]
 pub trait Shell: Send + Sync {
@@ -149,4 +158,12 @@ pub trait Shell: Send + Sync {
     }
     /// 设备连接模式切换后通知外壳同步主窗口导航的远端标记。
     fn setRemoteMode(&self, _remote: bool) {}
+    /// 查询桌面开机自启与无窗启动的平台状态；移动端等不支持的平台默认返回 `supported: false`。
+    async fn autoStartStatus(&self) -> Result<AutoStartStatus, String> {
+        Ok(AutoStartStatus::default())
+    }
+    /// 应用桌面开机自启配置（`enabled = false` 时须清理平台自启项，不残留）。
+    async fn setAutoStart(&self, _enabled: bool, _startHidden: bool) -> Result<AutoStartStatus, String> {
+        Err("当前平台不支持开机自启".to_owned())
+    }
 }

@@ -11,7 +11,9 @@ fn main() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("啟動程式不在安裝目錄"))?;
     let args: Vec<_> = env::args_os().skip(1).collect();
     match exe.file_stem().and_then(|name| name.to_str()) {
-        Some("startupLauncher") if args.is_empty() => (),
+        Some("startupLauncher")
+            if args.is_empty()
+                || (args.len() == 1 && args[0].to_str() == Some("--start-hidden")) => {}
         Some("protocolLauncher")
             if args.len() == 1
                 && args[0]

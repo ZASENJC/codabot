@@ -6,11 +6,12 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["bot", "work", "harness", "science"]
+default = ["bot", "work", "harness", "science", "remoteDesktop"]
 bot = []
 work = ["dep:coda-work"]
 harness = ["dep:coda-harness", "coda-core/harnessSsh"]
 science = ["dep:coda-science"]
+remoteDesktop = ["coda-core/remoteDesktop"]
 
 [build-dependencies]
 coda-bundler = { path = "../codaBundler" }

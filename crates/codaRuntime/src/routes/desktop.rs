@@ -1,9 +1,9 @@
 //! N4-C：外壳交互（窗口、剪贴板、开发者工具、音乐律动、协议链接、页面就绪、文件与目录对话框）。
 //! 全部能力经 `Shell` trait 直接调用桌面外壳，不经 Bun。
 use super::{
-    Caller, Control, Fail, Out,
+    Caller, Control, Fail, Out, StoreError,
     files::fsPath,
-    guard, invalidField, queryMap, text,
+    guard, invalidField, queryMap, settings, text,
 };
 use crate::turn::TurnError;
 use axum::{
@@ -47,6 +47,8 @@ pub(super) enum Op {
     SaveFile,
     SelectDirectory,
     SelectSaveFile,
+    StartupGet,
+    StartupSet,
     WorkspaceSelectDirectory,
 }
 
@@ -65,13 +67,18 @@ impl Op {
             "/api/desktop/savefile" if post => Self::SaveFile,
             "/api/desktop/selectdirectory" if post => Self::SelectDirectory,
             "/api/desktop/selectsavefile" if post => Self::SelectSaveFile,
+            "/api/desktop/startup" if get => Self::StartupGet,
+            "/api/desktop/startup" if post => Self::StartupSet,
             "/api/workspaces/selectdirectory" if post => Self::WorkspaceSelectDirectory,
             _ => return None,
         })
     }
 
     pub(super) fn noStore(self) -> bool {
-        matches!(self, Self::WorkspaceSelectDirectory)
+        matches!(
+            self,
+            Self::StartupGet | Self::StartupSet | Self::WorkspaceSelectDirectory
+        )
     }
 }
 
@@ -484,6 +491,30 @@ async fn saveFileRawBody(parts: &Parts, body: Body) -> Result<Vec<u8>, Fail> {
     Ok(bytes.into())
 }
 
+struct SavedStartup {
+    startHidden: Option<bool>,
+}
+
+fn readSavedStartup(root: &Map<String, Value>) -> SavedStartup {
+    let obj = root
+        .get("settings")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("deviceLink"))
+        .and_then(Value::as_object);
+    SavedStartup {
+        startHidden: obj.and_then(|m| m.get("startHidden")).and_then(Value::as_bool),
+    }
+}
+
+fn startupShellError(status: StatusCode, fallback: &str, msg: String) -> Fail {
+    let text = if msg.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        msg
+    };
+    TurnError::new(status, text).into()
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -596,6 +627,127 @@ pub(super) async fn handle(
             .await
             .map_err(|_| super::unavailable())??;
             return Ok(Out::Data(json!({ "saved": true })));
+        }
+        Op::StartupGet => {
+            guard::desktopPost(caller)?;
+            if !caller.localOwner {
+                return Err(TurnError::forbidden("仅允许本机客户端管理后台常驻设置").into());
+            }
+            let _guard = control.startupLock.lock().await;
+            let store = control.settings.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                let root = store.read()?;
+                Ok::<_, StoreError>(readSavedStartup(&root))
+            })
+            .await
+            .map_err(|_| super::unavailable())?
+            .map_err(settings::storeFail)?;
+            let platform = control.shell.autoStartStatus().await.map_err(|msg| {
+                startupShellError(StatusCode::SERVICE_UNAVAILABLE, "读取开机自启状态失败", msg)
+            })?;
+            let autoStart = platform.supported && platform.enabled;
+            let startHidden = saved.startHidden.unwrap_or(platform.startHidden);
+            return Ok(Out::Data(json!({
+                "supported": platform.supported,
+                "autoStart": autoStart,
+                "startHidden": startHidden,
+            })));
+        }
+        Op::StartupSet => {
+            guard::desktopPost(caller)?;
+            if !caller.localOwner {
+                return Err(TurnError::forbidden("仅允许本机客户端管理后台常驻设置").into());
+            }
+            let _guard = control.startupLock.lock().await;
+            let input = super::input(parts, body).await?;
+            super::strictObject(&input, &["autoStart", "startHidden"])?;
+            let reqAutoStart = match input.get("autoStart") {
+                None => None,
+                Some(Value::Bool(v)) => Some(*v),
+                Some(_) => return Err(invalidField("autoStart")),
+            };
+            let reqStartHidden = match input.get("startHidden") {
+                None => None,
+                Some(Value::Bool(v)) => Some(*v),
+                Some(_) => return Err(invalidField("startHidden")),
+            };
+            if reqAutoStart.is_none() && reqStartHidden.is_none() {
+                return Err(TurnError::bad("请提供 autoStart 或 startHidden 参数").into());
+            }
+            let store = control.settings.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                let root = store.read()?;
+                Ok::<_, StoreError>(readSavedStartup(&root))
+            })
+            .await
+            .map_err(|_| super::unavailable())?
+            .map_err(settings::storeFail)?;
+            let prevPlatform = control.shell.autoStartStatus().await.map_err(|msg| {
+                startupShellError(StatusCode::SERVICE_UNAVAILABLE, "读取开机自启状态失败", msg)
+            })?;
+            let supported = prevPlatform.supported;
+            let curAutoStart = supported && prevPlatform.enabled;
+            let curStartHidden = saved.startHidden.unwrap_or(prevPlatform.startHidden);
+            let nextAutoStart = reqAutoStart.unwrap_or(curAutoStart);
+            let nextStartHidden = reqStartHidden.unwrap_or(curStartHidden);
+            let finalAutoStart = if supported {
+                let applied = control
+                    .shell
+                    .setAutoStart(nextAutoStart, nextStartHidden)
+                    .await
+                    .map_err(|msg| {
+                        startupShellError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "更新开机自启设置失败",
+                            msg,
+                        )
+                    })?;
+                applied.enabled
+            } else {
+                if nextAutoStart {
+                    return Err(TurnError::new(
+                        StatusCode::CONFLICT,
+                        "当前运行环境不支持开启开机自启",
+                    )
+                    .into());
+                }
+                false
+            };
+            let store = control.settings.clone();
+            let writeResult = tokio::task::spawn_blocking(move || {
+                store.update(|root| {
+                    if !root.get("settings").is_some_and(Value::is_object) {
+                        root.insert("settings".into(), Value::Object(Map::new()));
+                    }
+                    if let Some(settingsObj) = root.get_mut("settings").and_then(Value::as_object_mut) {
+                        settingsObj.insert(
+                            "deviceLink".into(),
+                            json!({
+                                "autoStart": finalAutoStart,
+                                "startHidden": nextStartHidden,
+                            }),
+                        );
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(|_| super::unavailable())
+            .and_then(|res| res.map_err(settings::storeFail));
+            if let Err(err) = writeResult {
+                if supported {
+                    let _ = control
+                        .shell
+                        .setAutoStart(prevPlatform.enabled, prevPlatform.startHidden)
+                        .await;
+                }
+                return Err(err);
+            }
+            return Ok(Out::Data(json!({
+                "supported": supported,
+                "autoStart": finalAutoStart,
+                "startHidden": nextStartHidden,
+            })));
         }
         _ => {}
     }
@@ -806,8 +958,10 @@ pub(super) async fn handle(
             let token = control.saveDialog.issueToken(path);
             Ok(Out::Data(json!({ "token": token })))
         }
-        Op::MusicPulse | Op::WorkspaceSelectDirectory | Op::SaveFile => {
-            Err(super::unavailable())
-        }
+        Op::MusicPulse
+        | Op::StartupGet
+        | Op::StartupSet
+        | Op::WorkspaceSelectDirectory
+        | Op::SaveFile => Err(super::unavailable()),
     }
 }

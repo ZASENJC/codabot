@@ -28,6 +28,10 @@ const router = createRouter({
       path: "/coda",
       component: { render: () => null },
     },
+    {
+      path: "/remoteDesktop",
+      redirect: to => (appProduct === "bot" ? { path: "/coda", query: { ...to.query, remoteDesktop: "1" } } : "/"),
+    },
     // Work 的首页、画布工作台与协作空间都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
     {
       path: "/work",
