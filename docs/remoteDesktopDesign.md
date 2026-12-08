@@ -1,6 +1,6 @@
 # Coda Bot 宿主机桌面远程控制立项设计
 
-> 状态（2026-12-07）：**RD0.2 设计已合入 `dev`；RD1a（常驻）与 RD1b（Windows 局域网仅查看）已在立项分支实现待验收，RD1c–RD5 未启动（严格按 §1.4 止损判据待维护者拍板）**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连）与 RD1b（Windows 局域网仅查看：`crates/codaRemoteDesktop` DXGI/GDI + MF H.264 硬编 + `str0m` WebRTC 独立工作进程、系统钥匙串宿主机 DTLS 证书与双向指纹固定、14 条 `/api/remoteDesktop/*` 控制面路由与 20 s 心跳 NDJSON 事件流、查看器/统计浮层/宿主机确认窗/提示条/设备互联远控分区，且仅在桌面 `product-bot` 档链接、Android 与独立 App 档均零链接）已在 `plan/remoteDesktop` 完成实现、多轮只读代码审查与 Windows 临时副本实机验证（含硬件 H.264 探测、403 守卫、默认关闭、钥匙串证书、`pending` 秒回 + 20 s 心跳 + 单流替换、`str0m` Answer + `abs-capture-time` + 篡改指纹 403 拒连、worker 崩溃隔离与 30 天信任设备）；待维护者在自有局域网环境实测拍屏法 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复及 Android 目标回归，其中 RD1b 合入 `dev` 排在 F1/G1 之后，RD1c 及之后未经维护者明确指示不开工。 **2026-12-09 修订（RD0.3）**：维护者确认跨网走「用户自建公网服务器 + 标准 TURN」，一台服务器给账号下所有被控端当中转，查看端零配置；新增 `RD-D17`（设置三层）与 `RD-D18`（自建中转分 RD2a 查看端中转 / RD2b 宿主机中转两步），§11 B1 拍板为 A8，落地方案见 §4.4、§4.5，处理记录见 §13.3。
+> 状态（2026-12-09）：**RD0.2–RD0.3 设计与 RD1a（常驻）、RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`，并已补齐 RD1c 落地方案（见 §10.1）；RD1c（Windows 键鼠控制与无人值守）与 RD2a（跨网查看端 TURN 中转）待下一阶段实施**。主轴为「在现有账号接力之上自研宿主机桌面远控」，视频流分「本地直连 / 自建服务器」两种方案；已按 2026-12-07 独立评审补上查看端设备身份（`RD-D15`）、构建档归属（`RD-D16`）、信令待确认与查看端候选、可度量的延迟验收，并把 RD1 拆为 RD1a–RD1d，先做仅查看；第二轮源码复核后补上事件流心跳与建连后改走 DataChannel、双向指纹固定与 PIN 参数、Android 构建不链接媒体 crate（处理记录见 §13）。维护者已于 2026-12-07 拍板 §11 A 组：立项并严格按 §1.4 止损，决策 `RD-D1`～`RD-D16` 定稿；B 组在对应阶段开工前确定。RD1a（无窗仅托盘启动、三平台开机自启、睡眠唤醒与切网快速重连）与 RD1b（Windows 局域网仅查看：`crates/codaRemoteDesktop` DXGI/GDI + MF H.264 编解码与 WebRTC `str0m` 独立工作进程、系统钥匙串宿主机 DTLS 证书与双向指纹固定、14 条 `/api/remoteDesktop/*` 控制面路由与 20 s 心跳 NDJSON 事件流、查看器/统计浮层/宿主机确认窗/提示条/设备互联远控分区，且仅在桌面 `product-bot` 档链接、Android 与独立 App 档均零链接）已通过代码审查与 Windows 实机/远程端口转发联调验证；后续仍待在自有纯局域网硬件编码环境复测拍屏法 1080p60 P50 ≤ 80 ms、静止 0 fps 观感、已登录休眠唤醒 10 s 恢复及 Android 目标回归。 **2026-12-09 修订（RD0.3 & RD1c 规划）**：维护者确认跨网走「用户自建公网服务器 + 标准 TURN」，一台服务器给账号下所有被控端当中转，查看端零配置；新增 `RD-D17`（设置三层）与 `RD-D18`（自建中转分 RD2a 查看端中转 / RD2b 宿主机中转两步），§11 B1 拍板为 A8（落地方案见 §4.4、§4.5、§13.3），并在 §10.1 细化 RD1c 键鼠注入、光标分离与无人值守 PIN 挑战应答方案。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，原生内置工具与构建链服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，账号接力、内网直连与设备互联服从 [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。远程 VPS 终端与 TUI 归 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)，与本立项互不重叠。
 
 ---
@@ -594,8 +594,8 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 
 - 第一批（互不冲突）：`memorySidecarExtractor` 的 M4a 与本立项的 **RD1a**；
 - 第二批：`subagentFork` F1 → `sessionGoal` G1（共用 `TurnApproval` 初始污点入口，须与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 串行），本立项不参与；
-- 第三批：`memorySidecarExtractor` 的 M4b 与本立项的 **RD1b**；RD1b 验收后按 §1.4 决定是否续投 RD1c 及之后。
-- 第四批（2026-12-09 维护者确认）：先做 `browserUse` 远程状态面板（浏览器画面与接管做成常驻面板，经现有账号接力即可跨网使用，不依赖 WebRTC 与 TURN，归 `docs/browserUseDesign.md`），再做本立项 **RD2a**；RD2a 以 RD1b 验收通过为前提，不等 RD1c。RD2b 按 §4.4.4 的开工条件另行决定。
+- 第三批：`memorySidecarExtractor` 的 M4b；`browserUse` B4（远程状态与接管浮窗）与本立项 **RD1a / RD1b** 随 `v0.2.1` 同批合入 `dev`。
+- 第四批（下一阶段，2026-12-09 维护者确认）：**RD1c**（Windows 键鼠控制与无人值守 PIN，见 §10.1）与 **RD2a**（跨网查看端 TURN 中转，见 §4.4）；RD2b 按 §4.4.4 的开工条件另行决定。
 
 | 阶段 | 范围 | 关键验收 |
 | --- | --- | --- |
@@ -608,6 +608,21 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 | **RD3：视频流深度优化** | • GPU 零拷贝管线；<br>• 静止补清晰；<br>• 按视口编码与局部放大流；<br>• 帧率自适应；<br>• 帧内刷新与长期参考帧；<br>• 编码能力探测与缓存；<br>• HEVC / AV1 协商、软件 VP9 兜底；<br>• 单窗口采集 | • 局域网端到端 P50 ≤ 40 ms（拍屏计时法）；<br>• 办公文字在停止变化后 300 ms 内清晰；<br>• 手机放大后仍 1:1 清晰；<br>• 无硬编的机器也能用；<br>• 硬编 1080p60 时宿主 CPU ≤ 单核 15% |
 | **RD4：快捷键与周边功能** | • 键盘：修饰键映射方案与自定义映射；系统组合键捕获；快捷键面板与宏；文本模式；<br>• 移动端：触控板模式、手势与额外按键行；<br>• 周边：剪贴板、文件传输、多显示器切换、音频、画质预设 | • 跨系统常用快捷键（复制粘贴、切换窗口、截图）一致可用；<br>• 手机可完成精确点选与文字输入；<br>• 文件传输不明显拖慢画面 |
 | **RD5：平台扩展与 Agent** | • Linux X11 / Wayland 被控端；<br>• Windows 可选服务模式（UAC、锁屏、登录界面、UIPI）；<br>• Coda Bot `desktop` 内置工具（`RD-D14`） | 开工前另行评审 |
+
+### 10.1 RD1c（Windows 键鼠控制与无人值守）落地方案
+
+1. **Windows 键鼠注入与防卡键**：
+   - 在 `crates/codaRemoteDesktop/src/input/`（`mod.rs`、`windows.rs`）落地 Windows 输入注入，`crates/codaRemoteDesktop/Cargo.toml` 为 `windows` 开启 `Win32_UI_Input_KeyboardAndMouse` 特性调用 `SendInput`（不新增第三方键鼠依赖）。
+   - 键盘沿 `KeyboardEvent.code` 映射 Windows 硬件扫描码注入，消除两端输入法或键盘布局差异；鼠标按当前采集显示器在虚拟桌面内的归一化坐标（`0–65535`）映射左右中键、移动拖拽及 `WHEEL_DELTA` 分数高精度滚轮。
+   - 工作进程维护当前按下的扫描码与鼠标键集合；当查看端失焦、切回「仅查看」、会话断开或输入处理器析构（`Drop`）时，自动补发全部按键/鼠标释放事件防止卡键。按 §7.3 在 UI 明确提示：RD5 服务模式前，普通权限被控端无法向管理员权限窗口（UIPI）及 UAC/锁屏安全桌面注入输入。
+2. **光标分离与数据通道扩展**：
+   - `crates/codaRemoteDesktop/src/capture/windows.rs` 已具备 DXGI `GetFramePointerShape` 与 Win32 `GetCursorInfo` 光标形状解析；RD1c 增加光标分离模式：分离启用时跳过 `compositeCursor` 画面内叠加，改为把光标位图与热点坐标按 SHA-256 内容哈希缓存去重后经可靠有序 `cursor` 通道下发，位置变化增量同步，查看端在 `<video>` 之上本地绘制实时光标以消除网络延迟导致的拖拽滞后感。
+   - `crates/codaRemoteDesktop/src/webrtc.rs` 除既有 `control` 通道外，接入 `input`（可靠有序：按键、点击、滚轮）与 `pointer`（不可靠无重传：鼠标移动）两条 DataChannel，并在服务端严格门控于 `SessionMode::Control` 且完成认证之后才消费输入包。
+3. **「仅查看 / 控制」双向切换与宿主机接管**：
+   - 打通前后端契约已预留的 `SessionMode = "viewOnly" | "control"`：确认弹窗与发起选项允许协商控制权限，查看器（`remoteDesktopViewer.vue`）顶栏增加「仅查看 / 控制」切换，宿主机常驻提示条（`hostActiveBanner.vue`）增加「暂停控制（切回仅查看）」按钮并经 `control` 通道同步状态，保障宿主机主人随时立即收回操控权。
+4. **无人值守 6–8 位 PIN 挑战应答**：
+   - 宿主机设置面板（`deviceLink.vue` 远程控制基础区）支持本机预设、修改及解锁 6–8 位无人值守 PIN；宿主生成随机盐并用 workspace 既有密码学原语（`pbkdf2` / `hmac` / `sha2`）将慢哈希派生值密封存入系统钥匙串（`coda_core::credentials::Vault` 专用绑定域，明文 PIN 与派生值永不出 Rust），磁盘只保留非机密元数据与失败/锁定计数。
+   - 无人值守仅对双向 DTLS 证书指纹均已固定的信任设备生效：DTLS 握手双向核对通过后，宿主机经已加密 `control` 通道下发一次性随机挑战，查看端利用浏览器原生 WebCrypto `crypto.subtle` 计算绑定「挑战 + 两端 DTLS 指纹」的证明（PIN 与派生值绝不出现在任何 HTTP 或中继请求中）。查看端发现宿主机指纹变化时硬阻断并不发任何证明；认证未通过前严禁采集、推流或接收输入。连续输错 5 次锁定 15 分钟、自上次成功起累计 10 次停用无人值守并须宿主机本机解锁，全部异常写入会话审计。
 
 ---
 
