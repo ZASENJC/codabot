@@ -88,6 +88,10 @@ pub(crate) struct CatalogInput {
     pub lease: Option<String>,
     /// 回合初始安全护栏状态（污点标记与本机内容指纹，供分叉子回合、持久化目标等统一注入）。
     pub initialGuard: crate::approval::InitialTurnGuard,
+    /// 持久化会话目标续跑模式句柄；仅续跑模式传入，普通回合为 None。
+    pub goal: Option<Arc<crate::goal::ActiveGoalRound>>,
+    /// Harness 对话的后台服务归属（规范化工作区与会话文件），仅本机终端开放时传入。
+    pub services: Option<crate::shell::services::Owner>,
 }
 
 /// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
@@ -124,9 +128,13 @@ pub(crate) struct OpenedCatalog {
     pub approval: Arc<TurnApproval>,
     pub descriptors: Vec<Value>,
     live: Arc<Live>,
+    goal: Option<Arc<crate::goal::ActiveGoalRound>>,
 }
 impl OpenedCatalog {
     pub fn attach(&self, handles: DriverHandles) -> Result<()> {
+        if let Some(round) = &self.goal {
+            round.attachHistory(handles.history.clone());
+        }
         self.live
             .handles
             .set(handles.downgrade())
@@ -485,7 +493,6 @@ async fn assemble(
                     agentDirectory: cwd.to_string_lossy().into_owned(),
                     source: input.source.clone(),
                     localClient: input.profile.localClient(),
-                    restricted: input.profile.restricted(),
                     lease: input.lease.clone(),
                 }),
                 &mut executors,
@@ -770,6 +777,26 @@ async fn assemble(
                 cwd: cwd.clone(),
                 shellPath: None,
                 mode: ShellMode::Coda,
+                services: None,
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+    } else if let Some(owner) = input.services.clone()
+        && input.profile.hasHarnessShell()
+        && let Some(bash) = shell::descriptor(ShellMode::Work)
+    {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            std::iter::once(bash)
+                .chain(shell::serviceDescriptors())
+                .collect(),
+            Arc::new(ShellExecutor {
+                cwd: cwd.clone(),
+                shellPath: None,
+                mode: ShellMode::Work,
+                services: Some(owner),
             }),
             &mut executors,
             &mut metadata,
@@ -801,6 +828,20 @@ async fn assemble(
             if isMember { Source::Team } else { Source::Host },
             d.descriptors(),
             d.clone(),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
+    let goal = input.goal;
+    if let Some(goalRound) = goal.clone()
+        && single.is_none()
+        && !input.profile.chatOnly()
+    {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![crate::goal::updateGoalDescriptor()],
+            Arc::new(crate::goal::UpdateGoalExecutor::new(goalRound)),
             &mut executors,
             &mut metadata,
         )?;
@@ -967,6 +1008,7 @@ async fn assemble(
         tools,
         approval,
         live,
+        goal,
     })
 }
 pub(crate) use discovery::{SingleProbe, singleDescriptors};

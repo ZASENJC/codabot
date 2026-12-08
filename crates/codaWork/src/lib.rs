@@ -13,6 +13,7 @@ pub mod projects;
 pub mod remoteClient;
 pub mod schema;
 pub mod secretScanner;
+pub mod toolCatalog;
 pub mod tools;
 pub mod types;
 pub mod vaultStore;
@@ -31,7 +32,8 @@ pub use localStore::{
     CreateDocInput, CreateSurveyInput, CreateTodoInput, KbProposeInput, KbReviewInput,
     LocalRegistryRecord, LocalWorkspaceStore, UpdateDocInput, UpdateSurveyInput, UpdateTodoInput,
     UpsertSpaceInput, UpsertSurveyInput, UpsertTodoInput, formatSurveyCsv, listLocalRegistry,
-    nowEpochMs, summarizeSurveyResponses, unregisterLocalWorkspace,
+    maxSurveyCoverBytes, normalizeSurveyIntroJson, nowEpochMs, summarizeSurveyResponses,
+    unregisterLocalWorkspace,
 };
 pub use remoteClient::{
     BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, TokenOverviewOutcome,
@@ -39,17 +41,23 @@ pub use remoteClient::{
 };
 pub use schema::{applySchema, workspaceSchemaSql, workspaceSchemaVersion};
 pub use secretScanner::{hasHighSeveritySecretFlags, scanSecrets};
+pub use toolCatalog::{
+    WorkspaceToolCatalogMode, WorkspaceToolExit, WorkspaceToolRisk, WorkspaceToolSpec,
+    WorkspaceToolSubset, opsKbSkillMarkdown, surveyFieldTypes, workspaceBotToolGroupEntry,
+    workspaceToolDescriptors, workspaceToolDescriptorsForMode, workspaceToolSpec,
+    workspaceToolSpecs,
+};
 pub use tools::{
-    CfDeployCardBridge, WorkspacePageOpener, WorkspaceToolCatalogMode, WorkspaceToolContext,
-    executeWorkspaceTool, opsKbSkillMarkdown, workspaceBotToolGroupEntry,
-    workspaceToolDescriptors, workspaceToolDescriptorsForMode,
+    CfDeployCardBridge, WorkspaceCallerBridge, WorkspaceLocalFile, WorkspaceOwnerCard,
+    WorkspacePageOpener, WorkspaceToolContext, executeWorkspaceTool, ownerCardAllow,
+    ownerCardDeny,
 };
 pub use types::{
     AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
     InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SecretScanFlag, SpaceRecord,
-    SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
-    WorkspaceExportSnapshot, WorkspaceManifest, WorkspaceMode, WorkspaceOverview, WorkspaceRole,
-    WorkspaceSummary,
+    SurveyDeleteResult, SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary,
+    TodoRecord, WorkspaceExportSnapshot, WorkspaceManifest, WorkspaceMode, WorkspaceOverview,
+    WorkspaceRole, WorkspaceSummary,
 };
 pub use vaultStore::{
     SaveRemoteWorkspaceInput, VaultWorkspaceRecord, WorkspaceVaultStore,
@@ -72,10 +80,10 @@ pub fn computeUnifiedDiff(
         .to_string()
 }
 
-/// Coda for Work 前端模块包规格（与 `@coda/contracts/desktop` 的 `workbenchHostVersion = 6` 同步）。
+/// Coda for Work 前端模块包规格（与 `@coda/contracts/desktop` 的 `workbenchHostVersion = 7` 同步）。
 pub const workbenchSpec: ModuleSpec<'static> = ModuleSpec {
     kind: "workbench",
-    expectedHostVersion: 6,
+    expectedHostVersion: 7,
     jsName: "workbench.js",
     cssName: "workbench.css",
 };

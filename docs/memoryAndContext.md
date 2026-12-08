@@ -12,7 +12,7 @@
 
 | 层 | 做法 | 触发 | 是否调用模型 |
 |---|---|---|---|
-| 0 入口限流 | 单次工具输出设上限：bot 的 `bash` 只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
+| 0 入口限流 | 单次工具输出设上限：bot 与 Harness 的 `bash`（含 `bashOutput`）只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
 | 1 旧工具输出裁剪 | 发给模型前（宿主在 codacli 每次请求前的 `beforeModel` 回调里投影，`crates/codaRuntime/src/context/projection.rs`），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
 | 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `before_request` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
 
@@ -62,6 +62,8 @@
 ## 自动整理记忆
 
 - 在第 2 层压缩时顺带提取（不额外每轮调用模型）：只处理主人在场的对话，跳过例行任务与转达；剥掉图片 base64 和大段工具输出；提取结果按上面的规则写入，写前先检索同作用域的候选，按 id 更新或失效。
+- **日常记忆提取模型（M4a，`settings.memory.extractorModelId`）**：在「设置 → 记忆」可单独指定日常提取模型（独立于周期整理模型，默认留空；同账号接力保存不能新选 `custom:` 本机自定义模型，返回 `403`）。留空时压缩提取与既有行为完全一致，且旁路提取不启动；选定后压缩提取改用该模型并以**降级模式**（`ExtractionMode::Restricted`）运行——提示词与 Rust `applyExtraction` 双重约束不产生 `S` 级（`add` 与 `update` 含临时转高熵的 `explicit` 均降为 `A`），已有 `S` 级候选标为只读且指向 `S` 的 `update` / `invalidate` 直接丢弃。若同账号接力回合遇到 `custom:` 提取模型，或主会话为离线 `custom:` 模型而提取模型为在线模型，压缩提取自动回退到主会话模型并保持现行语义；`applyExtraction` 返回 `ExtractionOutcome::{Applied(usize), Skipped(SkipReason)}` 区分正常写入与租约失效、`generation` 变化、存储实例不符、记忆关闭、库未打开等跳过原因。
+- **旁路提取调度器（M4b，`SidecarExtractor`）**：配置 `extractorModelId` 后，仅对桌面 Coda Bot 单聊与 Coda Harness 的主人交互回合启用（群聊、Science、例行任务与转达、受限配对设备、Android 与分叉子回合不启用）。回合开始时取消空闲延时，回合结束后非阻塞登记：未提取回合达 6 次立即触发，否则空闲满 3 分钟触发，同会话单飞、25 s 超时、`min(模型上限, 512)` Token 输出上限，不阻塞主回合也不影响主会话前缀缓存。游标按规范化会话文件路径存于 `memory.db` 的 `extractionCursors` 表（首次启用不回扫历史；切分支/重发重置到当前叶子；污点回合（审批护栏回合污点，含远程联调来信回合）直接推过游标；Bot 删会话经 `removeBotScopesOnly` 同事务清理、清库整表清空、孤儿行由 `MemoryConsolidator` 每次运行清理）。切片构建器（`memory/slice.rs`）剥离思维链、工具结果、占位行、长代码块、`codaGoalRound` 续跑轮、读过污点来源工具结果的回合以及转达与远程联调来信轮（`codaRelay` / `codaLinkMessage`，用户消息与助手正文均不进切片、不作锚点且不占 2500 字预算；前文锚点 ≤ 300 字），附注主模型同步写入记忆标记并预过滤纯确认短词。`ExtractionMode::Sidecar` 落盘前依次执行 8 道校验：全路径禁产/禁改 S 级、`updatedAt` 并发冲突比对、锁外探测向量新颖度 `≥ 0.92` 拦截、`memory/secret.rs` 专用真实密钥拦截（覆盖 `content` / `why` / 作废 `reason`，识别已知前缀、PEM、Bearer、JWT、网址内嵌口令、按口令 / 强 / 弱三档键名判定的赋值值与高熵长 token；仅丢弃命中单条，不复用外传闸门 `secretLike`），写入来源标为 `（旁路提取）`；仅 `Applied` 推进游标（游标与本批记忆写入在同一 `memory.db` 事务内提交，提交前在状态锁内核对会话 epoch，会话已失效时整批回滚；25 s 超时只覆盖模型推理与向量探测，不覆盖落盘），`Skipped`、非法 JSON、超时、模型失败与接力遇 `custom:` / 离线主会话遇在线提取模型跳过均不推进游标，并在 `GET /api/settings/memory/status` 与「设置 → 记忆」展示最近一次失败或跳过原因。
 
 ## 高低熵四档分层与周期整理（M1–M3 已落地，详见 [`tieredMemoryDesign.md`](./tieredMemoryDesign.md)）
 
@@ -96,6 +98,8 @@
 | 5 | 压缩时自动整理记忆 | 已实现（支持 S/A/B 四档分流） |
 | 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
 | 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
+| 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已在立项分支实现（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
+| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已在立项分支实现（`extractionCursors`、`memory/{secret.rs,slice.rs,sidecar/}`、`desktop/execution/sidecar.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 过滤已按设计约定实现，待 G1 合入后联调实测） |
 
 ### 实现位置
 
@@ -103,4 +107,4 @@
 - 群聊线程：`crates/codaRuntime/src/desktop/direct.rs`、`turn/background.rs` 与 `registry/groupBus.rs`，群聊主持交来的回合使用独立线程会话。
 - 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
 - 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
-- 自动整理：`packages/bot/src/memory.ts`（提示词与解析）与 `crates/codaRuntime/src/memory/`（压缩成功后后台提炼，记忆关闭/清空或目标 Coda 已删除时放弃写入）。
+- 自动整理与旁路提取：`packages/bot/src/memory.ts`（提示词与解析）、`crates/codaRuntime/src/memory/{extraction.rs,secret.rs,slice.rs,sidecar/}` 与 `crates/codaRuntime/src/desktop/{memory.rs,execution/sidecar.rs}`（压缩成功后后台提炼 + 旁路空闲/回合阈值提取，记忆关闭/清空或目标 Coda 已删除时放弃写入并失效待执行旁路槽位）。

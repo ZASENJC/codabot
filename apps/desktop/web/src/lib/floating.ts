@@ -65,7 +65,7 @@ function isCollabModalTopmost(): boolean {
   if (!topCollab) return false;
   const collabZ = Number.parseInt(window.getComputedStyle(topCollab).zIndex, 10) || 0;
   const hostOverlays = document.querySelectorAll<HTMLElement>(
-    ".modalDialogOverlay, .dropdownMenuSurface, .popoverSurface, .selectPopper, .popConfirmSurface",
+    ".modalDialogOverlay, .mobileModelSplitOverlay, .dropdownMenuSurface, .popoverSurface, .selectPopper, .popConfirmSurface",
   );
   for (const overlay of hostOverlays) {
     if (window.getComputedStyle(overlay).display === "none") continue;

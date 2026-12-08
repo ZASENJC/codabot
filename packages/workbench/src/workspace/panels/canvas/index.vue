@@ -63,6 +63,9 @@
           :loading="nodeLoads.has(type) || (nodeListLoading && !nodeTypes[type] && !nodeErrors[type])" />
       </template>
       <div class="canvasDots vue-flow__container" :style="canvasDotsStyle" aria-hidden="true" />
+      <div v-if="fileDropCount" class="fileDropHint vue-flow__container" role="status">
+        <span>松开导入 {{ fileDropCount }} 个文件到画布</span>
+      </div>
       <canvasEmpty
         v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
@@ -70,7 +73,7 @@
       <canvasMenu
         ref="canvasMenuRef"
         v-model:canvasId="canvasId"
-        v-model:assetsVisible="assetsVisible"
+        v-model:libraryVisible="libraryVisible"
         :active="active"
         :directory="project?.directory"
         :initialCanvasId="initialCanvasId"
@@ -78,7 +81,7 @@
         :flushSave="flushCanvases ?? flushCanvasSave"
         :refreshing="refreshing"
         @refresh="$emit('refresh')">
-        <assetLibrary v-if="hostCapabilities.assetLibrary" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
+        <libraryPanel v-model="libraryVisible" :directory="project?.directory" />
       </canvasMenu>
       <canvasControls
         ref="canvasControlsRef"
@@ -127,6 +130,19 @@
         <icon-unlink :size="16" />
       </el-button>
     </teleport>
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && canvasImageEditor"
+      v-model:open="canvasImageEditor.open"
+      :src="canvasImageEditor.src"
+      :title="canvasImageEditor.title"
+      :directory="project?.directory"
+      :sourcePath="canvasImageEditor.sourcePath"
+      saveLabel="生成图片节点"
+      gridSplitLabel="切分为图片节点"
+      :onSave="saveCanvasEditorResult"
+      :onGridSplit="splitCanvasEditorResult"
+      @close="canvasImageEditor = undefined" />
   </div>
 </template>
 
@@ -168,7 +184,7 @@ import remoteNode from "./components/remoteNode.vue";
 import canvasMenu from "./components/canvasMenu.vue";
 import canvasControls from "./components/canvasControls.vue";
 import canvasEmpty from "./components/canvasEmpty.vue";
-import assetLibrary from "./components/assetLibrary.vue";
+import libraryPanel from "./components/libraryPanel.vue";
 import groupNode from "./components/groupNode.vue";
 import selectionToolbar from "./components/selectionToolbar.vue";
 import nodeSearch from "./components/nodeSearch.vue";
@@ -181,13 +197,13 @@ import { useNodeToolsContext } from "@coda/nodes-scaffold/nodeTools";
 import { setNodeAiHostFallback, type NodeAiHost } from "@coda/nodes-scaffold/nodeAi";
 import { workspaceAudioTranscription } from "../../../audioTranscription";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "../../../canvasShortcuts";
-import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
+import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, importLocalCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
-import { useHost, type TextSnapshot } from "../../../host";
+import { useHost, type TextSnapshot, type WorkbenchFileDropEvent } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai } = useHost();
+const { isMobile, isDesktop, touchInput, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop, components: { imageEditor } } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -237,8 +253,7 @@ let gestureScale: number | undefined;
 let spaceTap = false;
 let copyingNodes = false;
 const showEdges = ref(true);
-const assetsVisible = ref(false);
-const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
+const libraryVisible = ref(false);
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
 const flow = useVueFlow(props.runtimeKey);
 const nodeDocument: NodeDocumentContext = { targets: shallowReactive(new Map()), mounts: new Map(), states: shallowReactive(new Map()) };
@@ -295,7 +310,120 @@ provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboar
 });
 provide("retainNodeFiles", true);
 provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
-provide("saveNodeToAssets", (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave(label, outputs));
+
+type CanvasImageEditorRequest = {
+  src: string;
+  title?: string;
+  sourcePath?: string;
+  nodeId?: string;
+  label?: string;
+};
+const canvasImageEditor = ref<(CanvasImageEditorRequest & { open: boolean }) | undefined>();
+
+function openCanvasImageEditor(request: CanvasImageEditorRequest) {
+  if (!request.src) return;
+  canvasImageEditor.value = { ...request, open: true };
+}
+
+async function saveCanvasEditorResult(payload: { blob: Blob; mimeType: string; summary: string }) {
+  const directory = project.value?.directory;
+  const current = canvasImageEditor.value;
+  if (!directory || !current) return;
+  const files = useWorkspaceFiles(directory);
+  const sourceNode = current.nodeId ? findNode(current.nodeId) : undefined;
+  if (sourceNode && nodeTypes.value["remote-imageNode"]) {
+    const newId = crypto.randomUUID();
+    const folder = `assets/${newId}`;
+    const filePath = `${folder}/${crypto.randomUUID()}.png`;
+    await files.mkdir(folder, true);
+    await files.write(filePath, payload.blob, false);
+    const width = sourceNode.dimensions.width || 280;
+    const height = sourceNode.dimensions.height || 240;
+    const x = sourceNode.computedPosition.x + width + 80;
+    let y = sourceNode.computedPosition.y;
+    for (const other of [...flow.getNodes.value].sort((left, right) => left.computedPosition.y - right.computedPosition.y)) {
+      if (other.computedPosition.x < x + width && other.computedPosition.x + (other.dimensions.width || 240) > x && other.computedPosition.y < y + height && other.computedPosition.y + (other.dimensions.height || 200) > y) {
+        y = other.computedPosition.y + (other.dimensions.height || 200) + 40;
+      }
+    }
+    const baseLabel = current.label || current.title || "图片";
+    const suffix = payload.summary && payload.summary !== "原图" ? ` - ${payload.summary}` : " - 编辑";
+    await canvasHistory.batch(async () => {
+      addNodes([{
+        id: newId,
+        type: "remote-imageNode",
+        position: { x, y },
+        data: {
+          label: `${baseLabel}${suffix}`,
+          outputs: { image: { dataType: "IMAGE", value: { url: filePath, mimeType: payload.mimeType || "image/png" } } },
+        },
+      }]);
+      addEdges([{
+        id: crypto.randomUUID(),
+        source: sourceNode.id,
+        sourceHandle: "image",
+        target: newId,
+        targetHandle: "in",
+      }]);
+    });
+    return;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  await files.mkdir("assets/edited", true);
+  await files.write(`assets/edited/edited-${stamp}-${crypto.randomUUID().slice(0, 6)}.png`, payload.blob, false);
+}
+
+async function splitCanvasEditorResult(payload: { rows: number; columns: number; tiles: { row: number; column: number; blob: Blob }[] }) {
+  const directory = project.value?.directory;
+  const current = canvasImageEditor.value;
+  if (!directory || !current) return;
+  const files = useWorkspaceFiles(directory);
+  const sourceNode = current.nodeId ? findNode(current.nodeId) : undefined;
+  if (sourceNode && nodeTypes.value["remote-imageNode"]) {
+    const baseX = sourceNode.computedPosition.x + (sourceNode.dimensions.width || 280) + 80;
+    const baseY = sourceNode.computedPosition.y;
+    const stepX = 320;
+    const stepY = 300;
+    const baseLabel = current.label || current.title || "图片";
+    const createdNodes: Node[] = [];
+    const createdEdges: Edge[] = [];
+    for (const tile of payload.tiles) {
+      const tileId = crypto.randomUUID();
+      const folder = `assets/${tileId}`;
+      const filePath = `${folder}/${crypto.randomUUID()}.png`;
+      await files.mkdir(folder, true);
+      await files.write(filePath, tile.blob, false);
+      createdNodes.push({
+        id: tileId,
+        type: "remote-imageNode",
+        position: { x: baseX + (tile.column - 1) * stepX, y: baseY + (tile.row - 1) * stepY },
+        data: {
+          label: `${baseLabel} (${tile.row}-${tile.column})`,
+          outputs: { image: { dataType: "IMAGE", value: { url: filePath, mimeType: "image/png" } } },
+        },
+      });
+      createdEdges.push({
+        id: crypto.randomUUID(),
+        source: sourceNode.id,
+        sourceHandle: "image",
+        target: tileId,
+        targetHandle: "in",
+      });
+    }
+    await canvasHistory.batch(async () => {
+      addNodes(createdNodes);
+      addEdges(createdEdges);
+    });
+    return;
+  }
+  await files.mkdir("assets/edited", true);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  for (const tile of payload.tiles) {
+    await files.write(`assets/edited/grid-${stamp}-r${tile.row}c${tile.column}.png`, tile.blob, false);
+  }
+}
+
+if (imageEditor) provide("openImageEditor", openCanvasImageEditor);
 let canvasController = new AbortController();
 let workspaceController = new AbortController();
 const createCanvasContext = useCanvasTools({
@@ -523,6 +651,33 @@ async function dropFiles(event: DragEvent) {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
   }
+}
+
+// 系统文件拖放：桌面外壳接管后 HTML5 drop 收不到本机文件，改由外壳事件按坐标命中当前画布的空白处。
+const fileDropCount = ref(0);
+let fileDropPaths: string[] = [];
+
+function fileDropPoint(event: WorkbenchFileDropEvent) {
+  if (!props.active || props.settingsVisible || !canvasId.value || !project.value?.directory) return;
+  const ratio = window.devicePixelRatio || 1;
+  const point = { x: event.x / ratio, y: event.y / ratio };
+  const element = document.elementFromPoint(point.x, point.y);
+  if (!element || !canvasElement.value?.contains(element) || !element.closest(".vue-flow__pane")) return;
+  return point;
+}
+
+function handleShellFileDrop(event: WorkbenchFileDropEvent) {
+  if (event.phase === "enter") fileDropPaths = event.paths;
+  const point = event.phase === "leave" ? undefined : fileDropPoint(event);
+  const paths = event.phase === "drop" && event.paths.length ? event.paths : fileDropPaths;
+  fileDropCount.value = point && event.phase !== "drop" ? paths.length : 0;
+  if (event.phase === "drop" || event.phase === "leave") fileDropPaths = [];
+  const directory = project.value?.directory;
+  if (event.phase !== "drop" || !point || !paths.length || !directory) return;
+  const context = { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow };
+  void canvasHistory.batch(() => importLocalCanvasFiles(paths, screenToFlowCoordinate(point), context)).catch(error => {
+    if (!context.signal.aborted) ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
+  });
 }
 
 function selectFiles(position: { x: number; y: number }) {
@@ -792,7 +947,7 @@ watch(
 
 // ACT: 切换显示面板不会卸载工作台；仅清理交互，不中断本轮工具调用。
 watch(() => props.active, (active) => {
-  if (!active) assetsVisible.value = false;
+  if (!active) libraryVisible.value = false;
   edgeDisconnect.value = undefined;
   dragCopy = undefined;
   pointerPosition = undefined;
@@ -1182,6 +1337,7 @@ function refreshInstalled(event: Event) {
 }
 
 const refreshNodeConfig = () => { void loadRemoteNodes(); };
+let stopFileDrop: (() => void) | undefined;
 
 onMounted(() => {
   // 在捕获阶段同步修饰键，避免节点编辑器截断 keydown/keyup 后缩放状态丢失或卡住。
@@ -1195,6 +1351,7 @@ onMounted(() => {
   document.addEventListener("copy", copyNode);
   document.addEventListener("beforecopy", beforeClipboard);
   document.addEventListener("beforepaste", beforeClipboard);
+  stopFileDrop = onFileDrop(handleShellFileDrop);
   void loadRemoteNodes();
 });
 onBeforeUnmount(() => {
@@ -1208,6 +1365,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("copy", copyNode);
   document.removeEventListener("beforecopy", beforeClipboard);
   document.removeEventListener("beforepaste", beforeClipboard);
+  stopFileDrop?.();
   workspaceController.abort(new Error("工作区已关闭"));
   canvasController.abort(new Error("工作台已关闭"));
   saveCanvas.flush();
@@ -1416,6 +1574,26 @@ const defaultEdgeOptions = markRaw({
     pointer-events: none;
   }
 
+  // 系统文件拖到画布空白处时的轻提示：整块淡蓝铺底加居中说明，不拦截命中测试。
+  .fileDropHint {
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--uiBrand) 6%, transparent);
+    animation: fileDropFade var(--uiDurationFast, 120ms) var(--uiEaseStandard, ease-out);
+
+    span {
+      padding: 8px 16px;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiBrandText);
+      background: var(--uiBrandTint);
+      font-size: var(--uiFontLabel);
+      font-weight: 500;
+    }
+  }
+
   :deep(.vue-flow) {
     user-select: none;
   }
@@ -1490,5 +1668,13 @@ const defaultEdgeOptions = markRaw({
   height: 32px;
   padding: 0;
   transform: translate(-50%, -50%);
+}
+
+@keyframes fileDropFade {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas .fileDropHint { animation: none; }
 }
 </style>

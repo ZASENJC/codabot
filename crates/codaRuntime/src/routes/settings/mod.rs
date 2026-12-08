@@ -211,6 +211,7 @@ async fn saveSettings(
                     let restored = restricted::keepDeviceSecrets(&incoming, &currentStored)?;
                     for (section, field) in [
                         ("memory", "embeddingModelId"),
+                        ("memory", "extractorModelId"),
                         ("memory", "consolidationModelId"),
                         ("personalization", "embeddingModelId"),
                     ] {

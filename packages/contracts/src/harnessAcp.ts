@@ -3,7 +3,8 @@
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-export type HarnessKernelId = "codacli" | "acp:agy";
+/** 中栏内核：内置 Coda、外部 ACP（`agy`）、远程 Claude Code 原版 TUI（`tui:claudeCode`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode";
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 
@@ -58,6 +59,8 @@ export type AcpStatusResponse = {
   sandbox: boolean;
   /** 新建与载入的会话是否注入 Harness 远程工具包（`A-D11`，默认开启）。 */
   remoteToolkit: boolean;
+  /** 新建与载入的会话是否注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启）。 */
+  workspaceToolkit: boolean;
   /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
   fullAccess: boolean;
   configuredPath: string;
@@ -68,6 +71,7 @@ export type AcpSettingsUpdateRequest = {
   agyPath?: string;
   sandbox?: boolean;
   remoteToolkit?: boolean;
+  workspaceToolkit?: boolean;
   fullAccess?: boolean;
 };
 
@@ -82,6 +86,8 @@ export type AcpSessionSummary = {
   title: string;
   updatedAt: string;
   running: boolean;
+  /** 没有进行中的回合，但 agy 还有后台命令在跑或自己在接着输出。 */
+  background: boolean;
 };
 
 export type AcpListSessionsResponse = {
@@ -129,7 +135,10 @@ export type AcpPermissionRequest = {
 export type AcpElicitRequest = {
   requestId: string;
   sessionId: string;
+  /** 提问所属的工具调用（`agy` 的 ask_question）。 */
+  toolCallId?: string;
   message: string;
+  /** ACP 表单提问的 `requestedSchema`：扁平对象，属性为字符串、数字、布尔、单选（`enum` / `oneOf`）与多选数组。 */
   schema?: unknown;
 };
 
@@ -169,6 +178,8 @@ export type AcpSessionDetail = {
   directory: string;
   title: string;
   running: boolean;
+  /** 同 `AcpSessionSummary.background`。 */
+  background: boolean;
   configOptions: AcpConfigOption[];
   commands: AcpSlashCommand[];
   tier?: AcpTierInfo;
@@ -202,6 +213,7 @@ export type AcpStreamEvent =
       commands?: AcpSlashCommand[];
       running?: boolean;
       usage?: AcpUsage;
+      background?: boolean;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }

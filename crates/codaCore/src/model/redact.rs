@@ -288,6 +288,27 @@ pub fn redactAndParseUpstreamError(
         {
             noCharge = true;
         }
+        if let Some(details) = errObj.and_then(|o| o.get("details")).and_then(Value::as_array) {
+            for detail in details {
+                let Some(obj) = detail.as_object() else {
+                    continue;
+                };
+                if code.is_none()
+                    && let Some(reason) = obj.get("reason").and_then(Value::as_str)
+                {
+                    code = normalizeErrorCode(reason, secrets);
+                }
+                if obj
+                    .get("metadata")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get("no_charge"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                {
+                    noCharge = true;
+                }
+            }
+        }
         if let Some(rawMsg) = errObj
             .and_then(|o| o.get("message"))
             .and_then(Value::as_str)

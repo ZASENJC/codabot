@@ -125,17 +125,34 @@
         <div v-if="!compareMode" class="previewSection">
           <div class="previewToolbar">
             <span class="sectionSubLabel">高清图表预览 ({{ targetRecord?.version }})</span>
-            <div v-if="targetRecord?.svgFile && targetRecord?.previewFile" class="formatSwitch">
-              <button type="button" class="fmtBtn" :aria-pressed="previewFormat === 'svg'" @click="previewFormat = 'svg'">SVG</button>
-              <button type="button" class="fmtBtn" :aria-pressed="previewFormat === 'png'" @click="previewFormat = 'png'">PNG</button>
+            <div class="previewToolbarActions">
+              <div v-if="targetRecord?.svgFile && targetRecord?.previewFile" class="formatSwitch">
+                <button type="button" class="fmtBtn" :aria-pressed="previewFormat === 'svg'" @click="previewFormat = 'svg'">SVG</button>
+                <button type="button" class="fmtBtn" :aria-pressed="previewFormat === 'png'" @click="previewFormat = 'png'">PNG</button>
+              </div>
+              <button
+                v-if="imageEditor && singlePreviewUrl"
+                type="button"
+                class="editFigureBtn"
+                @click="openFigureEditor(singlePreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)">
+                <icon-edit :size="13" aria-hidden="true" />
+                <span>编辑图片</span>
+              </button>
             </div>
           </div>
           <div class="imageStage">
             <img
               v-if="singlePreviewUrl"
               class="figureImg"
+              :class="{ isEditable: Boolean(imageEditor) }"
               :src="singlePreviewUrl"
-              :alt="`${detail.title} ${targetRecord?.version}`" />
+              :alt="`${detail.title} ${targetRecord?.version}`"
+              :role="imageEditor ? 'button' : undefined"
+              :tabindex="imageEditor ? 0 : undefined"
+              :title="imageEditor ? '点击打开图片编辑器' : undefined"
+              @click="openFigureEditor(singlePreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)"
+              @keydown.enter.prevent="openFigureEditor(singlePreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)"
+              @keydown.space.prevent="openFigureEditor(singlePreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)" />
             <span v-else class="noImgHint">该版本暂无预览图像</span>
           </div>
         </div>
@@ -147,8 +164,15 @@
               <img
                 v-if="basePreviewUrl"
                 class="figureImg"
+                :class="{ isEditable: Boolean(imageEditor) }"
                 :src="basePreviewUrl"
-                :alt="`${detail.title} ${baseRecord?.version}`" />
+                :alt="`${detail.title} ${baseRecord?.version}`"
+                :role="imageEditor ? 'button' : undefined"
+                :tabindex="imageEditor ? 0 : undefined"
+                :title="imageEditor ? '点击打开图片编辑器' : undefined"
+                @click="openFigureEditor(basePreviewUrl, `${detail.title || detail.figId} ${baseRecord?.version ?? ''}`)"
+                @keydown.enter.prevent="openFigureEditor(basePreviewUrl, `${detail.title || detail.figId} ${baseRecord?.version ?? ''}`)"
+                @keydown.space.prevent="openFigureEditor(basePreviewUrl, `${detail.title || detail.figId} ${baseRecord?.version ?? ''}`)" />
               <span v-else class="noImgHint">无预览图</span>
             </div>
           </div>
@@ -158,8 +182,15 @@
               <img
                 v-if="targetPreviewUrl"
                 class="figureImg"
+                :class="{ isEditable: Boolean(imageEditor) }"
                 :src="targetPreviewUrl"
-                :alt="`${detail.title} ${targetRecord?.version}`" />
+                :alt="`${detail.title} ${targetRecord?.version}`"
+                :role="imageEditor ? 'button' : undefined"
+                :tabindex="imageEditor ? 0 : undefined"
+                :title="imageEditor ? '点击打开图片编辑器' : undefined"
+                @click="openFigureEditor(targetPreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)"
+                @keydown.enter.prevent="openFigureEditor(targetPreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)"
+                @keydown.space.prevent="openFigureEditor(targetPreviewUrl, `${detail.title || detail.figId} ${targetRecord?.version ?? ''}`)" />
               <span v-else class="noImgHint">无预览图</span>
             </div>
           </div>
@@ -272,6 +303,15 @@
         </actionButton>
       </footer>
     </template>
+
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && figureEditorState"
+      v-model:open="figureEditorState.open"
+      :src="figureEditorState.src"
+      :title="figureEditorState.title"
+      :directory="directory"
+      @close="figureEditorState = null" />
   </section>
 </template>
 
@@ -284,6 +324,7 @@ import {
   IconChartLine,
   IconCheck,
   IconCircleCheck,
+  IconEdit,
   IconPlayerPlay,
   IconTerminal2,
 } from "@tabler/icons-vue";
@@ -295,7 +336,7 @@ import { computeLineDiff } from "../../presets";
 const host = useScienceHost();
 const {
   toast,
-  components: { actionButton, selectBox, selectOption },
+  components: { actionButton, selectBox, selectOption, imageEditor },
 } = host;
 
 const props = defineProps<{
@@ -316,7 +357,13 @@ const showIntegrityDetails = ref(false);
 const showDiffView = ref(true);
 const activating = ref(false);
 const rerunning = ref(false);
+const figureEditorState = ref<{ open: boolean; src: string; title: string } | null>(null);
 let controller: AbortController | undefined;
+
+function openFigureEditor(src: string, title: string) {
+  if (!imageEditor || !src) return;
+  figureEditorState.value = { open: true, src, title: title.trim() || "科研图表" };
+}
 
 const showOpenInHarness = computed(() => Boolean(host.harnessAvailable?.value === true && host.openInHarness));
 
@@ -749,6 +796,39 @@ function openHarnessForWorkspace() {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: var(--uiSpace8);
+
+        .previewToolbarActions {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+        }
+
+        .editFigureBtn {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          height: 26px;
+          padding: 0 var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillDefault);
+          color: var(--uiTextSecondary);
+          font: inherit;
+          font-size: var(--uiFontCaption);
+          cursor: pointer;
+
+          &:hover {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFocusPlate);
+            color: var(--uiTextPrimary);
+          }
+        }
       }
     }
 
@@ -821,6 +901,10 @@ function openHarnessForWorkspace() {
         max-height: 100%;
         object-fit: contain;
         border-radius: var(--uiRadiusSm);
+
+        &.isEditable {
+          cursor: zoom-in;
+        }
       }
 
       .noImgHint {

@@ -1108,7 +1108,34 @@ impl Vault {
             status,
         })
     }
+}
 
+pub struct QqTokenExchangeOutcome {
+    pub accessHandle: Option<CredentialHandle>,
+    pub expiresIn: u64,
+    pub httpStatus: u16,
+    pub upstreamCode: Option<i64>,
+    pub upstreamMessage: Option<String>,
+}
+
+fn sanitizeQqUpstreamMessage(raw: Option<&str>, secret: &str) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if !secret.is_empty() && memchr::memmem::find(text.as_bytes(), secret.as_bytes()).is_some() {
+        return None;
+    }
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+impl Vault {
     /// 仅限 `qqOfficial` 后台鉴权：在 `Vault` 内用已绑定的 `appSecret` 向 `bots.qq.com` 换取
     /// `QQBot <access_token>` 句柄并绑定到 `apiOrigin`；明文密钥与令牌永不离开 `Vault`。
     pub async fn exchangeQqAppToken(
@@ -1116,12 +1143,13 @@ impl Vault {
         secretHandle: &CredentialHandle,
         appId: &str,
         apiOrigin: &str,
-    ) -> Result<(CredentialHandle, u64), VaultError> {
+    ) -> Result<QqTokenExchangeOutcome, VaultError> {
         const tokenEndpoint: &str = "https://bots.qq.com/app/getAppAccessToken";
         const allowedApiOrigins: &[&str] = &[
             "https://api.sgroup.qq.com",
             "https://sandbox.api.sgroup.qq.com",
         ];
+        const maxTokenBodyBytes: usize = 64 * 1024;
         if !allowedApiOrigins.contains(&apiOrigin) || appId.trim().is_empty() {
             return Err(VaultError::Forbidden);
         }
@@ -1137,7 +1165,7 @@ impl Vault {
         );
         let parsed = Url::parse(tokenEndpoint).map_err(|_| VaultError::Invalid)?;
         let dest = origin::connect(&parsed).await?;
-        let reply = timeout(
+        let mut reply = timeout(
             Duration::from_secs(15),
             dest.client
                 .post(parsed)
@@ -1156,22 +1184,47 @@ impl Vault {
         {
             return Err(VaultError::Forbidden);
         }
-        if !reply.status().is_success() {
-            return Err(VaultError::Unavailable);
-        }
-        let raw = timeout(Duration::from_secs(15), reply.bytes())
+        let httpStatus = reply.status().as_u16();
+        let mut raw = Zeroizing::new(Vec::new());
+        while let Some(chunk) = timeout(Duration::from_secs(15), reply.chunk())
             .await
             .map_err(|_| VaultError::Timeout)?
-            .map_err(|_| VaultError::Unavailable)?;
+            .map_err(|_| VaultError::Unavailable)?
+        {
+            if raw.len().saturating_add(chunk.len()) > maxTokenBodyBytes {
+                return Err(VaultError::TooLarge);
+            }
+            raw.extend_from_slice(&chunk);
+        }
         let body: serde_json::Value =
-            serde_json::from_slice(&raw).map_err(|_| VaultError::Unavailable)?;
-        let accessToken = Zeroizing::new(
-            body["access_token"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or(VaultError::Forbidden)?
-                .to_owned(),
+            serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+        let upstreamCode = body["code"]
+            .as_i64()
+            .or_else(|| body["code"].as_str().and_then(|s| s.parse().ok()))
+            .or_else(|| body["ret"].as_i64());
+        let upstreamMessage = sanitizeQqUpstreamMessage(
+            body["message"].as_str().or_else(|| body["msg"].as_str()),
+            clientSecret.as_str(),
         );
+        if !(200..300).contains(&httpStatus) {
+            return Ok(QqTokenExchangeOutcome {
+                accessHandle: None,
+                expiresIn: 0,
+                httpStatus,
+                upstreamCode,
+                upstreamMessage,
+            });
+        }
+        let Some(accessTokenStr) = body["access_token"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(QqTokenExchangeOutcome {
+                accessHandle: None,
+                expiresIn: 0,
+                httpStatus,
+                upstreamCode,
+                upstreamMessage,
+            });
+        };
+        let accessToken = Zeroizing::new(accessTokenStr.to_owned());
         let expiresIn = body["expires_in"]
             .as_u64()
             .or_else(|| body["expires_in"].as_str().and_then(|s| s.parse().ok()))
@@ -1183,7 +1236,13 @@ impl Vault {
         let handle = tokio::task::spawn_blocking(move || vaultClone.bind(&apiOriginOwned, &prefixed))
             .await
             .map_err(|_| VaultError::Unavailable)??;
-        Ok((handle, expiresIn))
+        Ok(QqTokenExchangeOutcome {
+            accessHandle: Some(handle),
+            expiresIn,
+            httpStatus,
+            upstreamCode: None,
+            upstreamMessage: None,
+        })
     }
 }
 

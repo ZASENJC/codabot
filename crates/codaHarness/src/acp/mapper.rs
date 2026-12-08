@@ -283,6 +283,7 @@ pub fn parseSessionList(result: &Value) -> Vec<AcpSessionSummary> {
                 title,
                 updatedAt,
                 running: false,
+                background: false,
             })
         })
         .collect()
@@ -467,13 +468,19 @@ pub fn parsePermissionRequest(requestId: String, params: &Value) -> Option<AcpPe
     })
 }
 
+/// 会话内的表单提问（`elicitation/create`）。不带 `sessionId` 的请求级提问页面上没处显示，返回 `None` 由调用方回 `cancel`，
+/// 免得 `agy` 一直等。
 pub fn parseElicitRequest(requestId: String, params: &Value) -> Option<AcpElicitRequest> {
     let obj = params.as_object()?;
     let sessionId = obj
         .get("sessionId")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .filter(|id| !id.is_empty())?
         .to_owned();
+    let toolCallId = obj
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let message = obj
         .get("message")
         .or_else(|| obj.get("prompt"))
@@ -487,6 +494,7 @@ pub fn parseElicitRequest(requestId: String, params: &Value) -> Option<AcpElicit
     Some(AcpElicitRequest {
         requestId,
         sessionId,
+        toolCallId,
         message,
         schema,
     })

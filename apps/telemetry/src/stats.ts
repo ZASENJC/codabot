@@ -1,14 +1,15 @@
 // GET /stats?days=7|30|90：管理后台「使用统计」页的汇总数据，只返回聚合后的数字，不返回会话或匿名 ID。
 // 只认 Authorization: Bearer <STATS_SECRET>，由管理后台服务端转发管理员请求时携带；浏览器不直接访问。
 // 日期一律按北京时间（UTC+8）切日。一个会话按最后一次上报所在的那天计入活跃，跨零点的会话只算一天。
-// ACT: 每次请求直接在原始表上聚合，结果缓存 30 秒；会话量到百万行级别时改为每天定时预汇总，这里只读汇总表。
+// ACT: 每次请求直接在原始表上聚合，完整响应缓存 30 秒、历史汇总缓存 5 分钟（命中汇总缓存时只查实时在线）；会话量到百万行级别时改为每天定时预汇总，这里只读汇总表。
 
 import type { D1PreparedStatement, Env, ExecutionContext } from "./bindings";
 
 const dayMs = 86_400_000;
 const offsetMs = 8 * 3_600_000;
 const liveWindowMs = 120_000;
-const cacheSeconds = 30;
+const liveCacheSeconds = 30;
+const summaryCacheSeconds = 300;
 const allowedDays = [7, 30, 90];
 const distributionFields = ["client", "appVersion", "platform", "language"] as const;
 const distributionLimit = 10;
@@ -50,17 +51,23 @@ function agentTotals(row: Row | undefined, scope: "coda" | "work"): AgentTotals 
   };
 }
 
+const liveQuery = "SELECT count(DISTINCT anonymousId) AS users, count(*) AS sessions FROM sessions WHERE lastReceivedAt >= ?1";
+
 // 每个匿名 ID 的活跃日取各会话首次与最后一次上报所在日；首个活跃日即为新用户日，次日、第 7 天再出现记为留存。
-// ACT: 首日要看全部历史才能判断，这条查询扫全表；数据量变大时与日活一起改为预汇总。
+// 按 sessionsAnonymousId 索引单次扫描，每人只拼去重后的活跃日（保留期 365 天内最多 365 个日期），避免无索引 CTE 相关子查询退化为 O(N²)。
+// ACT: 首日要看全部历史才能判断，这条查询扫全表；数据量到百万行级别时与日活一起改为预汇总。
 const cohortQuery = `
-WITH act AS (
-  SELECT anonymousId, ${dayOf("firstReceivedAt")} AS d FROM sessions
-  UNION SELECT anonymousId, ${dayOf("lastReceivedAt")} FROM sessions
-), first AS (SELECT anonymousId, min(d) AS f FROM act GROUP BY anonymousId)
+WITH perUser AS (
+  SELECT
+    min(min(${dayOf("firstReceivedAt")}, ${dayOf("lastReceivedAt")})) AS f,
+    ',' || group_concat(DISTINCT ${dayOf("firstReceivedAt")}) || ',' || group_concat(DISTINCT ${dayOf("lastReceivedAt")}) || ',' AS days
+  FROM sessions
+  GROUP BY anonymousId
+)
 SELECT f AS day, count(*) AS newUsers,
-  sum(EXISTS (SELECT 1 FROM act a WHERE a.anonymousId = first.anonymousId AND a.d = first.f + 1)) AS retained1,
-  sum(EXISTS (SELECT 1 FROM act a WHERE a.anonymousId = first.anonymousId AND a.d = first.f + 7)) AS retained7
-FROM first WHERE f >= ?1 GROUP BY f`;
+  sum(instr(days, ',' || (f + 1) || ',') > 0) AS retained1,
+  sum(instr(days, ',' || (f + 7) || ',') > 0) AS retained7
+FROM perUser WHERE f >= ?1 GROUP BY f`;
 
 // 画布按每个匿名 ID 最近一次上报的快照计，同一块画布不会因多次打开被重复计数。
 const latestCanvas = `
@@ -69,14 +76,22 @@ WITH latest AS (
   FROM sessions WHERE lastReceivedAt >= ?1 AND canvas IS NOT NULL
 )`;
 
-async function computeStats(env: Env, days: number) {
-  const now = Date.now();
-  const today = Math.floor((now + offsetMs) / dayMs);
+function liveStats(row: Row | undefined) {
+  return { users: num(row?.users), sessions: num(row?.sessions), windowSeconds: liveWindowMs / 1000 };
+}
+
+function putCache(ctx: ExecutionContext, key: Request, body: string, maxAge: number) {
+  ctx.waitUntil(caches.default.put(key, new Response(body, {
+    headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${maxAge}` },
+  })));
+}
+
+async function computeStats(env: Env, days: number, now: number, today: number) {
   const firstDay = today - days + 1;
   const since = firstDay * dayMs - offsetMs;
   const statement = (query: string, ...values: unknown[]): D1PreparedStatement => env.DB.prepare(query).bind(...values);
   const results = await env.DB.batch([
-    statement("SELECT count(DISTINCT anonymousId) AS users, count(*) AS sessions FROM sessions WHERE lastReceivedAt >= ?1", now - liveWindowMs),
+    statement(liveQuery, now - liveWindowMs),
     statement(`SELECT ${dayOf("lastReceivedAt")} AS day, count(DISTINCT anonymousId) AS users, count(*) AS sessions,
       sum(activeDurationSeconds) AS activeSeconds, ${agentColumns}
       FROM sessions WHERE lastReceivedAt >= ?1 GROUP BY day`, since),
@@ -133,26 +148,27 @@ async function computeStats(env: Env, days: number) {
   const featureRow = features![0];
   const canvasRow = canvas![0];
   return {
-    generatedAt: now,
-    timeZone: "Asia/Shanghai",
-    days,
-    today: dateOf(today),
-    live: { users: num(live![0]?.users), sessions: num(live![0]?.sessions), windowSeconds: liveWindowMs / 1000 },
-    series,
-    retention: { nextDay: retention(1, "retained1"), day7: retention(7, "retained7") },
-    distributions: Object.fromEntries(distributionFields.map((field, index) => [
-      field,
-      distributions[index]!.map(row => ({ key: String(row.key ?? ""), users: num(row.users), sessions: num(row.sessions) })),
-    ])),
-    features: {
-      users: num(featureRow?.users), codaUsers: num(featureRow?.codaUsers), workUsers: num(featureRow?.workUsers),
-      events: events!.map(row => ({ key: String(row.key), total: num(row.total), users: num(row.users) })),
+    live: liveStats(live![0]),
+    summary: {
+      timeZone: "Asia/Shanghai",
+      days,
+      today: dateOf(today),
+      series,
+      retention: { nextDay: retention(1, "retained1"), day7: retention(7, "retained7") },
+      distributions: Object.fromEntries(distributionFields.map((field, index) => [
+        field,
+        distributions[index]!.map(row => ({ key: String(row.key ?? ""), users: num(row.users), sessions: num(row.sessions) })),
+      ])),
+      features: {
+        users: num(featureRow?.users), codaUsers: num(featureRow?.codaUsers), workUsers: num(featureRow?.workUsers),
+        events: events!.map(row => ({ key: String(row.key), total: num(row.total), users: num(row.users) })),
+      },
+      canvas: {
+        canvases: num(canvasRow?.canvases), avgNodes: num(canvasRow?.avgNodes), avgEdges: num(canvasRow?.avgEdges),
+        nodeTypes: nodeTypes!.map(row => ({ key: String(row.key), nodes: num(row.nodes), canvases: num(row.canvases) })),
+      },
+      agent: { coda: agentTotals(featureRow, "coda"), work: agentTotals(featureRow, "work") },
     },
-    canvas: {
-      canvases: num(canvasRow?.canvases), avgNodes: num(canvasRow?.avgNodes), avgEdges: num(canvasRow?.avgEdges),
-      nodeTypes: nodeTypes!.map(row => ({ key: String(row.key), nodes: num(row.nodes), canvases: num(row.canvases) })),
-    },
-    agent: { coda: agentTotals(featureRow, "coda"), work: agentTotals(featureRow, "work") },
   };
 }
 
@@ -164,13 +180,30 @@ export async function handleStats(request: Request, env: Env, ctx: ExecutionCont
   const days = Number(new URL(request.url).searchParams.get("days") ?? 30);
   if (!allowedDays.includes(days)) return json(400, { message: "days 只能是 7、30 或 90" });
 
-  // 缓存键不含密钥；缓存只在本机房生效，多个管理员同时轮询时只查一次 D1。
-  const cacheKey = new Request(`https://telemetry.internal/stats?days=${days}`);
-  const cached = await caches.default.match(cacheKey);
+  const now = Date.now();
+  const today = Math.floor((now + offsetMs) / dayMs);
+  // 缓存键不含密钥且按北京时间自然日切分（零点自动换新）；缓存只在本机房生效。
+  // 完整响应缓存 30 秒，历史聚合部分缓存 5 分钟；后台 30 秒轮询命中汇总缓存时只查实时在线一行，避免反复扫全表。
+  const responseKey = new Request(`https://telemetry.internal/stats?days=${days}&day=${today}`);
+  const cached = await caches.default.match(responseKey);
   if (cached) return json(200, await cached.text());
+  const summaryKey = new Request(`https://telemetry.internal/stats/summary?days=${days}&day=${today}`);
   try {
-    const body = JSON.stringify(await computeStats(env, days));
-    ctx.waitUntil(caches.default.put(cacheKey, new Response(body, { headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${cacheSeconds}` } })));
+    const cachedSummary = await caches.default.match(summaryKey);
+    if (cachedSummary) {
+      const [summaryText, liveResult] = await Promise.all([
+        cachedSummary.text(),
+        env.DB.prepare(liveQuery).bind(now - liveWindowMs).all(),
+      ]);
+      const summary = JSON.parse(summaryText) as Record<string, unknown>;
+      const body = JSON.stringify({ generatedAt: now, ...summary, live: liveStats(liveResult.results[0]) });
+      putCache(ctx, responseKey, body, liveCacheSeconds);
+      return json(200, body);
+    }
+    const { live, summary } = await computeStats(env, days, now, today);
+    const body = JSON.stringify({ generatedAt: now, ...summary, live });
+    putCache(ctx, summaryKey, JSON.stringify(summary), summaryCacheSeconds);
+    putCache(ctx, responseKey, body, liveCacheSeconds);
     return json(200, body);
   } catch (error) {
     console.error("telemetry stats failed", error);

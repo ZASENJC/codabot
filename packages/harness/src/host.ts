@@ -86,8 +86,8 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`。 */
-  kernel?: "codacli" | "acp:agy";
+  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`，远程 Claude Code 会话为 `"tui:claudeCode"`。 */
+  kernel?: "codacli" | "acp:agy" | "tui:claudeCode";
 };
 
 export type HarnessAgentState = {
@@ -105,12 +105,17 @@ export type HarnessAgentState = {
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
+  /** 立即停止当前组件内所有运行中的会话流。 */
+  stopAll?(): void;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
+  /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
+  sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;
   selectConversation?: (file: string) => Promise<void> | void;
   renameConversation?: (file: string, value: string) => Promise<void> | void;
-  removeConversation?: (file: string) => Promise<void> | void;
+  /** 返回 `false` 表示没有删除（已提示原因）；旧宿主不返回值。 */
+  removeConversation?: (file: string) => Promise<boolean | void> | boolean | void;
   archiveConversation?: (file: string, archived: boolean) => Promise<void> | void;
   loadHistory?: (openLatest?: boolean) => Promise<void> | void;
   backToParent?: () => void;
@@ -138,10 +143,38 @@ export type HarnessRemoteBridge = {
   revealInFileManager(path: string): Promise<void>;
   /** 仅 http / https。 */
   openExternal(url: string): Promise<void>;
+  /** 写入本机剪贴板文本。桌面外壳走原生剪贴板，不受 WebView 只认按键、点击当下写入的限制；不提供时用 `navigator.clipboard`。 */
+  writeClipboard?(text: string): Promise<void>;
   /** 订阅桌面外壳转发的系统文件拖放（仅桌面外壳提供）；返回取消订阅函数。 */
   onFileDrop?(handler: (event: HarnessFileDropEvent) => void): () => void;
   /** H2a：从远端拖出文件到本机。 */
   startFileDrag?(paths: string[]): Promise<void>;
+};
+
+/** Harness 会话的后台服务（codacli 的 bash 以 background 启动，挂在会话上跨回合运行）。 */
+export type HarnessSessionService = {
+  id: string;
+  command: string;
+  cwd: string;
+  pid: number;
+  /** 毫秒时间戳。 */
+  startedAt: number;
+  status: "running" | "exited" | "stopped";
+  exitCode: number | null;
+  endedAt: number | null;
+  /** 输出里识别到的本机地址（只认回环地址）。 */
+  urls: string[];
+};
+export type HarnessSessionServiceOutput = HarnessSessionService & { output: string; truncated: boolean };
+
+/** 宿主提供的会话后台服务桥（`/api/agent/services*`，仅本机主人页面）。 */
+export type HarnessServicesBridge = {
+  list(directory: string, sessionFile: string, signal?: AbortSignal): Promise<HarnessSessionService[]>;
+  output(directory: string, sessionFile: string, id: string, signal?: AbortSignal): Promise<HarnessSessionServiceOutput>;
+  /** 停止并移出列表；已退出的服务同样移除。 */
+  stop(directory: string, sessionFile: string, id: string): Promise<void>;
+  /** 工程内挂着运行中服务的会话文件名（左栏标记用）；旧宿主不提供。 */
+  sessions?(directory: string, signal?: AbortSignal): Promise<string[]>;
 };
 
 /** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */
@@ -156,6 +189,8 @@ export type HarnessAcpBridge = {
 export type HarnessHost = {
   remote: HarnessRemoteBridge;
   acp: HarnessAcpBridge;
+  /** 会话后台服务；不提供时顶栏不显示服务。 */
+  services?: HarnessServicesBridge;
   workspace: HarnessWorkspace;
   pendingDirectory?: Ref<string | undefined>;
   useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>): HarnessWorkspaceFiles;
@@ -173,6 +208,10 @@ export type HarnessHost = {
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;
   exitHarness(): Promise<unknown> | unknown;
+  /** 离开 /harness 时页面是否留在后台（切到其他一级入口，对话照常进行、不必暂停）；不提供时按离开即卸载处理。 */
+  staysInBackground?(): boolean;
+  /** 页面留在后台时关闭、删除 Harness 或更新重启前由宿主调用的离开确认（仍有对话推进时确认后暂停）；返回 false 表示主人取消。 */
+  registerLeaveGuard?(guard: (() => Promise<boolean>) | null): void;
   components: {
     agent: Component;
     settings: Component;
@@ -192,11 +231,18 @@ export type HarnessHost = {
     modelIcon?: Component;
     // 设计规范 §9.4：输入浮岛下的光云。
     glowField?: Component;
+    // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
+    imageGenCard?: Component;
+    // 沉浸式图片编辑浮层（描述修改、局部重绘、标记、打光、多角度、裁切与切分）。
+    imageEditor?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址
     // 换成可显示的地址；链接点击由 Harness 在外层接管。宿主不提供时只显示源码。
     markdownView?: Component;
+    // 对话正文与思考的 Markdown 渲染，与内置内核同一实现（表格、有序列表、代码高亮、工作区文件链接）：props `content`、
+    // `streaming`（流式时未闭合的语法先不展开）与 `directory`（解析工作区文件链接）。宿主不提供时 ACP 会话只显示原文。
+    messageMarkdown?: Component;
   };
 };
 

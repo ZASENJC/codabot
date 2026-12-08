@@ -22,8 +22,10 @@
 | `src/storage.ts` | R2 私有桶单入口附件读写模块（唯一接触 `env.BUCKET`） |
 | `src/rateLimit.ts` | 基于 D1 `rateLimits` 表的限频与 `CF-Connecting-IP` 提取 |
 | `src/markdown.ts` | 防 XSS Markdown 转 HTML 渲染器 |
-| `src/publicPages.ts` | 对外公开只读文档页 `/p/:slug` 与匿名调研填表 `/f/:slug`、`/f/:slug/submit` |
-| `src/mcp.ts` | 远端受限 MCP Streamable HTTP 端点 `POST /mcp`（8 个受限工具与 `opsKbSkill` 资源） |
+| `src/publicPages.ts` | 对外公开只读文档页 `/p/:slug` 与匿名调研填表 `/f/:slug`、`/f/:slug/submit`（文档页与调研页共用顶栏：左上角 Coda 标志与「Coda for Work」，点击在新页面打开官网，右上角两行说明；调研页有头图时贴卡片顶边显示） |
+| `src/surveyCover.ts` | 调研头图规则：`introJson.cover.dataUrl` 校验（PNG / JPEG / WebP / GIF，≤ 512 KiB）、解析与解码 |
+| `src/brandMark.ts` | 内嵌的 Coda 品牌标记 SVG（与 `brand/logo/mark/logoMark.svg` 逐字一致），由 `GET /brand/codaMark.svg` 提供 |
+| `src/mcp.ts` | 远端受限 MCP Streamable HTTP 端点 `POST /mcp`（15 个受限工具与 `opsKbSkill` 资源；工具集合是 `crates/codaWork/src/toolCatalog.rs` 中出口为 `everywhere` 的子集，同名同参，由 `packages/contracts` 的 `validate:inventory` 核对，见 `docs/workWorkspaceToolkitDesign.md` §5.3；调研样本在查询层不读 IP、IP 哈希与 UA） |
 
 ## 环境变量与绑定
 
@@ -38,10 +40,12 @@
 
 - `GET /api/health`：返回服务版本、`r2Enabled` 与初始化状态
 - `POST /api/bootstrap`：凭 `ADMIN_SECRET` 幂等建表、初始化 4 个默认空间并签发首个 Owner Token
-- `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口并附带 `workspaceId` / `name` / `r2Enabled`；普通文档接口出站自动剥离 `publicConfigJson` 中的 `passwordHash` 与 `passwordSalt`，仅 `owner/admin` 专用的全量备份导出 `GET /api/v1/export` 保留原始备份结构）
+- `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口并附带 `workspaceId` / `name` / `r2Enabled`；普通文档接口出站自动剥离 `publicConfigJson` 中的 `passwordHash` 与 `passwordSalt`，仅 `owner/admin` 专用的全量备份导出 `GET /api/v1/export` 保留原始备份结构；`POST /api/v1/surveys/:id/delete` 仅 `owner/admin`，连同回复样本与 R2 附件一起删除）
 - `GET/POST /p/:slug`：公开只读文档页（支持可选访问密码、过期时间与 `noindex`）
 - `GET /f/:slug`、`POST /f/:slug/submit`：公开匿名调研页与提交接口（仅采信 `CF-Connecting-IP`）
-- `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌）
+- `GET /f/:slug/cover`：调研头图（只在问卷可填写时返回，内容类型取白名单、禁止嗅探，页面以 `?v=<revision>` 引用并缓存一天）
+- `GET /brand/codaMark.svg`：公开页引用的 Coda 品牌标记（缓存一天，CSP 禁脚本）
+- `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌；scope 共 7 个，`survey:read` 解锁去 IP 单条样本；删除、公开分享、开放调研等需主人授权卡的操作与审稿、成员、令牌管理一样不在远端提供）
 
 ## 常用命令
 
@@ -51,6 +55,8 @@ bun run dev         # 应用本地 D1 迁移并在 http://127.0.0.1:8787 启动�
 bun run migrate     # 将 migrations/ 应用到远端 D1
 bun run deploy      # 应用远端迁移并部署 Worker
 ```
+
+`migrate` / `deploy` 只适用于按本目录 `wrangler.jsonc` 独立建的空间。桌面端一键部署的空间由 `POST /api/bootstrap` 幂等建表、没有 `d1_migrations` 记录，用 wrangler 更新它时不要跑这两个脚本：沿用一键部署的 Worker 名、D1 / R2 绑定、`compatibility_date` 与 `workers.dev` / 预览地址开关，`no_bundle` 上传 `coda_work` 内嵌的同一份 bundle，只执行 `wrangler deploy`（见 [`docs/workWorkspaceToolkitDesign.md`](../../docs/workWorkspaceToolkitDesign.md) §11 验证记录）。
 
 ## 相关文档
 

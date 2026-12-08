@@ -1,12 +1,11 @@
 //! 插件宿主能力的注入点。
 //!
 //! `PluginServices` 把四类受信桥交给每次调用的 `Invocation`：
-//! - `service`（10 个业务服务、60 个动作）由 N2-B 实现（落点见 `native`），权威表在 `coda_host::service`；
+//! - `service`（9 个业务服务、52 个动作）由 N2-B 实现（落点见 `native`），权威表在 `coda_host::service`；
 //! - `browser`、`ffmpeg`、`asr` 由 N2-C 实现（`executors` 模块），协议见 `coda_host` 同名模块；
 //! - `extension` 是留给 N2-B 的钩子，用于挂 secretStore、KV、工作区租约与回环路由等实例级能力。
 //!
 //! 未接入的桥统一返回 503 `SERVICE_UNAVAILABLE`，不回落到 Bun。
-pub(crate) mod assets;
 pub(crate) mod builder;
 pub(crate) mod canvas;
 mod catalog;
@@ -24,7 +23,6 @@ pub(crate) mod skills;
 mod storage;
 mod turn;
 
-pub use assets::WorkspaceAccess;
 pub use companion::{CompanionActionHandler, OverlayWindows};
 pub use media::MediaTasks;
 pub use native::{NativeServices, NativeServicesConfig};
@@ -41,8 +39,19 @@ use coda_host::{
     AsrBridge, AsrContext, BoxFuture, BrowserBridge, BrowserContext, FfmpegBridge, FfmpegContext,
     Invocation, ServiceBridge, ServiceContext,
 };
+use crate::{driver::DriverFilePolicy, files::WorkspaceFiles};
 use serde_json::Value;
 use std::sync::Arc;
+
+pub type PolicyProvider = Arc<dyn Fn() -> anyhow::Result<DriverFilePolicy> + Send + Sync>;
+
+/// 当前回合授予的工作区文件与保护策略，由宿主按已验证入口构造，不来自路由或插件参数。
+#[derive(Clone)]
+pub struct WorkspaceAccess {
+    pub files: Arc<WorkspaceFiles>,
+    pub policy: PolicyProvider,
+    pub vision: bool,
+}
 
 /// 挂在 `Invocation` 上的实例级能力扩展。只能在宿主构造调用时运行，插件无法触发或替换。
 pub trait InvocationExtension: Send + Sync {
@@ -91,7 +100,7 @@ pub(crate) enum LimitedTarget {
 }
 
 /// 在任意服务桥外套上在途上限与具名超时；超时或外层取消时经 RAII 守卫立即触发本次调用的子取消令牌，
-/// 使 `TurnService` 内的阻塞与异步任务（`skills`/`assets`/`question`/`canvas`/`builder`）感知取消。
+/// 使 `TurnService` 内的阻塞与异步任务（`skills`/`question`/`canvas`/`builder`）感知取消。
 pub(crate) struct Limited {
     pub target: LimitedTarget,
     pub permits: Arc<Semaphore>,

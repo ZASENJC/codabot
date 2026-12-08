@@ -230,6 +230,11 @@ pub fn compareVersions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(version(left)?.cmp(&version(right)?))
 }
 
+/// 是否为发布脚本认可的版本号（`X.Y.Z` 或 `X.Y.Z-<渠道>.N`）。
+pub fn validVersion(value: &str) -> bool {
+    version(value).is_some()
+}
+
 fn version(value: &str) -> Option<(u64, u64, u64, u8, u64)> {
     fn number(s: &str) -> Option<u64> {
         if s.is_empty()
@@ -489,6 +494,12 @@ impl<'a> ModuleSpec<'a> {
             self.cssName,
         )
     }
+
+    /// 应用更新前预取下一版本的模块包：只核对签名、类型、目标版本与文件规格，不核对宿主接口版本
+    /// （新版本可能升级接口号）。预取的包只能由新版本按 [`Self::verify`] 完整复核后启用。
+    pub fn verifyStaged(&self, signature: &[u8], targetVersion: &str) -> Result<VerifiedModule> {
+        verifyModuleFor(signature, self.kind, None, targetVersion, self.jsName, self.cssName)
+    }
 }
 
 #[derive(Deserialize)]
@@ -542,6 +553,14 @@ impl VerifiedModule {
         verifyBytes(js, &self.js.sha256, Some(self.js.size))?;
         verifyBytes(css, &self.css.sha256, Some(self.css.size))
     }
+    /// 单独核对脚本：本机已有内容相同的文件时可直接沿用，不必重新下载。
+    pub fn verifyJs(&self, js: impl Read) -> Result<()> {
+        verifyBytes(js, &self.js.sha256, Some(self.js.size))
+    }
+    /// 单独核对样式，用途同 [`Self::verifyJs`]。
+    pub fn verifyCss(&self, css: impl Read) -> Result<()> {
+        verifyBytes(css, &self.css.sha256, Some(self.css.size))
+    }
 }
 
 fn validModuleFileName(name: &str) -> bool {
@@ -563,11 +582,23 @@ pub fn verifyModule(
     jsName: &str,
     cssName: &str,
 ) -> Result<VerifiedModule> {
-    if !matches!(kind, "workbench" | "harness" | "science") {
-        return Err(Error::Configuration("不支援的模組類型"));
-    }
     if expectedHostVersion == 0 {
         return Err(Error::Configuration("模組宿主介面版本無效"));
+    }
+    verifyModuleFor(signature, kind, Some(expectedHostVersion), installedVersion, jsName, cssName)
+}
+
+/// `expectedHostVersion` 为 `None` 时不核对宿主接口版本（只用于预取，见 [`ModuleSpec::verifyStaged`]）。
+fn verifyModuleFor(
+    signature: &[u8],
+    kind: &str,
+    expectedHostVersion: Option<u32>,
+    installedVersion: &str,
+    jsName: &str,
+    cssName: &str,
+) -> Result<VerifiedModule> {
+    if !matches!(kind, "workbench" | "harness" | "science") {
+        return Err(Error::Configuration("不支援的模組類型"));
     }
     if !validModuleFileName(jsName) || !validModuleFileName(cssName) || jsName == cssName {
         return Err(Error::Configuration("模組檔案名稱規格無效"));
@@ -577,7 +608,8 @@ pub fn verifyModule(
         return Err(Error::Conflict("模組簽名缺少必要檔案條目"));
     };
     if bundle.kind != kind
-        || bundle.hostVersion != expectedHostVersion
+        || bundle.hostVersion == 0
+        || expectedHostVersion.is_some_and(|expected| bundle.hostVersion != expected)
         || version(&bundle.version).is_none()
         || bundle.version != installedVersion
         || bundle.files.len() != 2

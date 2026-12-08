@@ -335,15 +335,161 @@ async fn press(session: &Session, tab: &Tab, raw: &str) -> Result<(), HostFailur
     result
 }
 
-const inspectElement: &str = "function() { const e = this.nodeType === 1 ? this : this.parentElement; \
-    return { connected: this.isConnected, href: e?.closest('a[href]')?.getAttribute('href') ?? null, base: this.ownerDocument.baseURI }; }";
-const fillElement: &str = "function(text) { const e = this.nodeType === 1 ? this : this.parentElement; if (!e) return 'invalid'; e.focus(); \
-    const notify = () => { e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }; \
-    if (e.tagName === 'SELECT') { const o = [...e.options].find(o => o.value === text || o.label === text); if (!o) return 'invalid'; e.value = o.value; notify(); return 'done'; } \
-    if (e.tagName === 'INPUT' && ['color','date','datetime-local','month','range','time','week'].includes(e.type)) { e.value = text; notify(); return 'done'; } \
-    if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') { e.select(); return 'type'; } \
-    if (e.isContentEditable) { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return 'type'; } \
-    return 'invalid'; }";
+macro_rules! sensitivePredicateJs {
+    () => {
+        r#"const isSensitive = el => {
+            if (!el || el.nodeType !== 1) return false;
+            const tag = String(el.tagName || '').toUpperCase();
+            const type = String(el.getAttribute('type') || el.type || '').trim().toLowerCase();
+            if (tag === 'INPUT' && type === 'password') return true;
+            const ac = String(el.getAttribute('autocomplete') || (typeof el.autocomplete === 'string' ? el.autocomplete : '') || '').toLowerCase();
+            return ac.split(/\s+/).some(t => t === 'current-password' || t === 'new-password' || t === 'one-time-code' || t.startsWith('cc-'));
+        };"#
+    };
+}
+
+macro_rules! deepActiveSensitiveJs {
+    () => {
+        r#"const activeSensitiveState = doc => {
+            let el = doc?.activeElement;
+            for (let i = 0; i < 16 && el; i++) {
+                if (isSensitive(el)) return 'sensitive';
+                const tag = String(el.tagName || '').toUpperCase();
+                if (tag === 'IFRAME' || tag === 'FRAME') {
+                    try {
+                        const sub = el.contentDocument;
+                        if (!sub) return 'crossOriginIframe';
+                        const inner = sub.activeElement;
+                        if (!inner || inner === el) return 'safe';
+                        el = inner;
+                        continue;
+                    } catch {
+                        return 'crossOriginIframe';
+                    }
+                }
+                let next = null;
+                try {
+                    if (el.shadowRoot?.activeElement && el.shadowRoot.activeElement !== el) next = el.shadowRoot.activeElement;
+                } catch {}
+                if (!next) break;
+                el = next;
+            }
+            return isSensitive(el) ? 'sensitive' : 'safe';
+        };"#
+    };
+}
+
+const inspectElement: &str = concat!(
+    "function() { ",
+    sensitivePredicateJs!(),
+    " const e = this.nodeType === 1 ? this : this.parentElement; ",
+    r#"const checkTarget = el => {
+        if (!el || el.nodeType !== 1) return false;
+        if (isSensitive(el)) return true;
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+        const label = el.closest?.('label');
+        if (label?.control && isSensitive(label.control)) return true;
+        for (const child of el.querySelectorAll?.('input, textarea, select') ?? []) {
+            if (isSensitive(child)) return true;
+        }
+        for (const child of el.shadowRoot?.querySelectorAll?.('input, textarea, select') ?? []) {
+            if (isSensitive(child)) return true;
+        }
+        return false;
+    };
+    return { connected: this.isConnected, href: e?.closest('a[href]')?.getAttribute('href') ?? null, base: this.ownerDocument.baseURI, sensitive: checkTarget(e) }; }"#
+);
+const fillElement: &str = concat!(
+    "function(text) { ",
+    sensitivePredicateJs!(),
+    deepActiveSensitiveJs!(),
+    r#" const e = this.nodeType === 1 ? this : this.parentElement; if (!e) return 'invalid'; e.focus();
+    if (isSensitive(e) || activeSensitiveState(e.ownerDocument) !== 'safe') return 'sensitive';
+    const notify = () => { e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
+    if (e.tagName === 'SELECT') { const o = [...e.options].find(o => o.value === text || o.label === text); if (!o) return 'invalid'; e.value = o.value; notify(); return 'done'; }
+    if (e.tagName === 'INPUT' && ['color','date','datetime-local','month','range','time','week'].includes(e.type)) { e.value = text; notify(); return 'done'; }
+    if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') { e.select(); return 'type'; }
+    if (e.isContentEditable) { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return 'type'; }
+    return 'invalid'; }"#
+);
+const activeSensitiveExpr: &str = concat!(
+    "(() => { ",
+    sensitivePredicateJs!(),
+    deepActiveSensitiveJs!(),
+    " return activeSensitiveState(document); })()"
+);
+const iframeActiveSensitiveExpr: &str = concat!(
+    "(() => { ",
+    sensitivePredicateJs!(),
+    deepActiveSensitiveJs!(),
+    " if (!document.hasFocus()) return 'unfocused'; return activeSensitiveState(document); })()"
+);
+
+fn sensitiveTypeError() -> HostFailure {
+    failure(
+        403,
+        "SENSITIVE_INPUT",
+        "该输入框为密码、支付卡或验证码等敏感输入，已禁止 Agent 代填，请主人在浏览器画面中亲自输入",
+    )
+}
+
+fn sensitiveKeyError() -> HostFailure {
+    failure(
+        403,
+        "SENSITIVE_INPUT",
+        "当前焦点位于密码、支付卡或验证码等敏感输入框，已禁止 Agent 逐键代填，请主人在浏览器画面中亲自输入",
+    )
+}
+
+async fn assertActiveNotSensitive(session: &Session, tab: &Tab) -> Result<(), HostFailure> {
+    let result = session
+        .send(
+            tab,
+            "Runtime.evaluate",
+            json!({"expression": activeSensitiveExpr, "returnByValue": true}),
+        )
+        .await
+        .map_err(|_| sensitiveKeyError())?;
+    if result.get("exceptionDetails").is_some() {
+        return Err(sensitiveKeyError());
+    }
+    match result["result"]["value"].as_str() {
+        Some("safe") => Ok(()),
+        Some("crossOriginIframe") => {
+            // 焦点落在跨源 iframe（OOPIF）内：逐个核查已附加的 iframe CDP 会话；任一命中敏感输入或无法核验时 fail-closed 拒绝。
+            let iframes = session.lock().iframes.clone();
+            let mut focusedSafe = false;
+            for iframeSession in iframes {
+                let Ok(reply) = session
+                    .cdp
+                    .call(
+                        Some(&iframeSession),
+                        "Runtime.evaluate",
+                        json!({"expression": iframeActiveSensitiveExpr, "returnByValue": true}),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if reply.get("exceptionDetails").is_some() {
+                    return Err(sensitiveKeyError());
+                }
+                match reply["result"]["value"].as_str() {
+                    Some("unfocused") => {}
+                    Some("safe") => focusedSafe = true,
+                    _ => return Err(sensitiveKeyError()),
+                }
+            }
+            if focusedSafe {
+                Ok(())
+            } else {
+                Err(sensitiveKeyError())
+            }
+        }
+        _ => Err(sensitiveKeyError()),
+    }
+}
 
 async fn element(
     session: &Session,
@@ -388,11 +534,15 @@ async fn element(
             .await?;
     }
     if action == Action::Type {
+        if info["sensitive"] == true {
+            return Err(sensitiveTypeError());
+        }
         let value = text(args, "text", 20_000)?;
         match callOn(session, &tab, &object, fillElement, json!(value))
             .await?
             .as_str()
         {
+            Some("sensitive") => return Err(sensitiveTypeError()),
             Some("done") => {}
             Some("type") if value.is_empty() => press(session, &tab, "Delete").await?,
             Some("type") => {
@@ -506,6 +656,32 @@ fn toolResult(session: &Session, data: Value, image: Option<String>) -> Value {
     json!({"content": content, "details": details})
 }
 
+fn controlReclaimed() -> HostFailure {
+    failure(
+        409,
+        "CONTROL_RECLAIMED",
+        "主人已接管当前浏览器画面，Agent 交互操作已暂停；请等待主人操作完成并点击「交还」后再继续（只读动作 snapshot / read / screenshot / tabs 仍可用）",
+    )
+}
+
+fn requiresAgentControl(action: Action, args: &Map<String, Value>) -> bool {
+    match action {
+        Action::Click
+        | Action::Hover
+        | Action::Type
+        | Action::PressKey
+        | Action::Scroll
+        | Action::Navigate
+        | Action::NewTab
+        | Action::SelectTab
+        | Action::CloseTab => true,
+        Action::Open => args.contains_key("url"),
+        Action::Snapshot | Action::Read | Action::Screenshot | Action::Tabs | Action::Close => {
+            false
+        }
+    }
+}
+
 /// 调用方已持有会话的动作队列。
 pub(super) async fn perform(
     session: &Session,
@@ -513,6 +689,11 @@ pub(super) async fn perform(
     action: Action,
     args: &Map<String, Value>,
 ) -> Result<Value, HostFailure> {
+    let needsControl = requiresAgentControl(action, args);
+    let epochBefore = session.controlEpoch();
+    if needsControl && session.isHumanControlled() {
+        return Err(controlReclaimed());
+    }
     if action == Action::Close {
         session.close();
         return Ok(toolResult(session, Value::Null, None));
@@ -537,91 +718,103 @@ pub(super) async fn perform(
     let url = args.get("url").and_then(Value::as_str);
     let mut data = Value::Null;
     let mut image = None;
-    match action {
-        Action::Open | Action::Navigate | Action::NewTab => {
-            if action == Action::NewTab {
-                let created = session
-                    .cdp
-                    .call(None, "Target.createTarget", json!({"url": "about:blank"}))
-                    .await?;
-                let id = created["targetId"]
-                    .as_str()
-                    .ok_or_else(|| internal("无法打开新标签页"))?
-                    .to_owned();
-                session
-                    .waitFor(Duration::from_secs(10), |state| {
-                        state.tabs.iter().any(|t| t.id == id && t.ready)
-                    })
-                    .await?;
-                session.activate(&id).await?;
-            }
-            match url {
-                Some(url) => navigate(session, policy, url).await?,
-                None if action == Action::Navigate => return Err(invalid("navigate 需要 url")),
-                None => {}
-            }
-        }
-        Action::Snapshot => data = snapshot(session, offset(args)?).await?,
-        Action::Read => data = read(session, offset(args)?).await?,
-        Action::Click | Action::Hover | Action::Type => {
-            element(session, policy, action, args).await?;
-        }
-        Action::PressKey => press(session, &tab, text(args, "key", 50)?).await?,
-        Action::Scroll => {
-            let amount = args.get("amount").map_or(Some(600), Value::as_i64);
-            let amount = amount
-                .filter(|n| (1..=10_000).contains(n))
-                .ok_or_else(|| invalid("amount 必须是 1 到 10000 的整数"))?;
-            let (x, y) = match text(args, "direction", 5)? {
-                "left" => (-amount, 0),
-                "right" => (amount, 0),
-                "up" => (0, -amount),
-                "down" => (0, amount),
-                _ => return Err(invalid("direction 必须是 up/down/left/right 之一")),
-            };
-            mouse(
-                session,
-                &tab,
-                json!({"type": "mouseMoved", "x": 640, "y": 400}),
-            )
-            .await?;
-            mouse(
-                session,
-                &tab,
-                json!({"type": "mouseWheel", "x": 640, "y": 400, "deltaX": x, "deltaY": y}),
-            )
-            .await?;
-        }
-        Action::Screenshot => {
-            for quality in [80, 50, 30] {
-                let mut shot = session
-                    .send(
-                        &tab,
-                        "Page.captureScreenshot",
-                        json!({"format": "jpeg", "quality": quality}),
-                    )
-                    .await?;
-                image = shot["data"].take().as_str().map(str::to_owned);
-                if image
-                    .as_ref()
-                    .is_some_and(|data| data.len() <= maxScreenshotBase64)
-                {
-                    break;
+    let outcome: Result<(), HostFailure> = async {
+        match action {
+            Action::Open | Action::Navigate | Action::NewTab => {
+                if action == Action::NewTab {
+                    let created = session
+                        .cdp
+                        .call(None, "Target.createTarget", json!({"url": "about:blank"}))
+                        .await?;
+                    let id = created["targetId"]
+                        .as_str()
+                        .ok_or_else(|| internal("无法打开新标签页"))?
+                        .to_owned();
+                    session
+                        .waitFor(Duration::from_secs(10), |state| {
+                            state.tabs.iter().any(|t| t.id == id && t.ready)
+                        })
+                        .await?;
+                    session.activate(&id).await?;
+                }
+                match url {
+                    Some(url) => navigate(session, policy, url).await?,
+                    None if action == Action::Navigate => return Err(invalid("navigate 需要 url")),
+                    None => {}
                 }
             }
+            Action::Snapshot => data = snapshot(session, offset(args)?).await?,
+            Action::Read => data = read(session, offset(args)?).await?,
+            Action::Click | Action::Hover | Action::Type => {
+                element(session, policy, action, args).await?;
+            }
+            Action::PressKey => {
+                let key = text(args, "key", 50)?;
+                assertActiveNotSensitive(session, &tab).await?;
+                press(session, &tab, key).await?;
+            }
+            Action::Scroll => {
+                let amount = args.get("amount").map_or(Some(600), Value::as_i64);
+                let amount = amount
+                    .filter(|n| (1..=10_000).contains(n))
+                    .ok_or_else(|| invalid("amount 必须是 1 到 10000 的整数"))?;
+                let (x, y) = match text(args, "direction", 5)? {
+                    "left" => (-amount, 0),
+                    "right" => (amount, 0),
+                    "up" => (0, -amount),
+                    "down" => (0, amount),
+                    _ => return Err(invalid("direction 必须是 up/down/left/right 之一")),
+                };
+                mouse(
+                    session,
+                    &tab,
+                    json!({"type": "mouseMoved", "x": 640, "y": 400}),
+                )
+                .await?;
+                mouse(
+                    session,
+                    &tab,
+                    json!({"type": "mouseWheel", "x": 640, "y": 400, "deltaX": x, "deltaY": y}),
+                )
+                .await?;
+            }
+            Action::Screenshot => {
+                for quality in [80, 50, 30] {
+                    let mut shot = session
+                        .send(
+                            &tab,
+                            "Page.captureScreenshot",
+                            json!({"format": "jpeg", "quality": quality}),
+                        )
+                        .await?;
+                    image = shot["data"].take().as_str().map(str::to_owned);
+                    if image
+                        .as_ref()
+                        .is_some_and(|data| data.len() <= maxScreenshotBase64)
+                    {
+                        break;
+                    }
+                }
+            }
+            Action::Tabs => data = tabs(session, offset(args)?).await?,
+            Action::SelectTab => session.activate(text(args, "tabId", 100)?).await?,
+            Action::CloseTab => {
+                let id = match args.get("tabId") {
+                    Some(_) => text(args, "tabId", 100)?,
+                    None => &tab.id,
+                };
+                closeTab(session, id).await?;
+            }
+            Action::Close => {}
         }
-        Action::Tabs => data = tabs(session, offset(args)?).await?,
-        Action::SelectTab => session.activate(text(args, "tabId", 100)?).await?,
-        Action::CloseTab => {
-            let id = match args.get("tabId") {
-                Some(_) => text(args, "tabId", 100)?,
-                None => &tab.id,
-            };
-            closeTab(session, id).await?;
-        }
-        Action::Close => {}
+        Ok(())
     }
+    .await;
     session.refresh().await;
+    if needsControl && (session.isHumanControlled() || session.controlEpoch() != epochBefore) {
+        return Err(controlReclaimed());
+    }
+    outcome?;
     Ok(toolResult(session, data, image))
 }
 
@@ -661,8 +854,8 @@ async fn holdKey(session: &Session, tab: &str, key: &str, down: bool) -> Result<
             .ok_or_else(|| failure(409, "PAGE_CHANGED", "标签页已关闭"))?;
         if down {
             target.keys.insert(key.to_owned());
-        } else {
-            target.keys.remove(key);
+        } else if !target.keys.remove(key) {
+            return Ok(());
         }
         (target.clone(), modifierMask(&target.keys))
     };

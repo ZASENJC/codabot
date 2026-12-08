@@ -217,21 +217,24 @@ fn buildWorkspaceScienceTools(
     tools
 }
 
+pub(super) type ScienceWorkspaceMemory = (
+    Arc<crate::memory::MemoryStore>,
+    crate::memory::MemoryContext,
+    String,
+);
+
+/// `Ok(None)`：用户关闭了本地记忆；`Err`：记忆库打不开，原因要告诉模型，免得它拿别的文件顶替。
 pub(super) fn prepareScienceWorkspaceMemorySync(
     host: &crate::desktop::DesktopHost,
     dir: &std::path::Path,
     leaseClient: Option<&str>,
-) -> Option<(
-    Arc<crate::memory::MemoryStore>,
-    crate::memory::MemoryContext,
-    String,
-)> {
-    let conf = host.settings().ok()?;
+) -> Result<Option<ScienceWorkspaceMemory>, String> {
+    let conf = host.settings().map_err(|e| format!("读取设置失败：{e}"))?;
     let memCfg = crate::memory::parseSettingsConfig(&conf);
     if !memCfg.enabled {
-        return None;
+        return Ok(None);
     }
-    let store = host.scienceMemoryStore(dir).ok()?;
+    let store = host.scienceMemoryStore(dir).map_err(|e| e.to_string())?;
     let wsName = crate::routes::settings::readWorkspaceDisplayName(dir);
     let leaseOwned = leaseClient.map(str::to_owned);
     let target =
@@ -256,7 +259,14 @@ pub(super) fn prepareScienceWorkspaceMemorySync(
             lines.join("\n")
         );
     }
-    Some((store, ctx, block))
+    Ok(Some((store, ctx, block)))
+}
+
+/// 记忆库打不开时给模型的说明（单聊系统提示与圆桌提问共用）。
+pub(super) fn scienceMemoryUnavailableNotice(reason: &str) -> String {
+    format!(
+        "<science_workspace_memory>\n本论文工作区记忆（.coda/science/memories/）本轮打不开：{reason}\n研究者要读取、整理或沉淀工作区记忆时，先如实说明记忆库暂不可用及原因，建议在右侧「记忆」面板重试；不要拿工作区里的其他文件冒充工作区记忆。\n</science_workspace_memory>"
+    )
 }
 
 fn pushConversationMessage(out: &mut Vec<Message>, msg: Message) {
@@ -441,11 +451,12 @@ pub(super) async fn stream(
                 prepareScienceWorkspaceMemorySync(&hostClone, &dirForMem, leaseForMem.as_deref())
             })
             .await
-            .ok()
-            .flatten()
+            .unwrap_or_else(|_| Err("打开记忆库的任务异常中断".to_owned()))
         } else {
-            None
+            Ok(None)
         };
+        let memoryUnavailable = sciWorkspaceMemory.as_ref().err().cloned();
+        let sciWorkspaceMemory = sciWorkspaceMemory.ok().flatten();
         let memoryEnabled = sciWorkspaceMemory.is_some();
 
         let pinnedContext = buildPinnedContext(&dir, &pinnedCore);
@@ -465,9 +476,14 @@ pub(super) async fn stream(
                     )
                 }
             })
+            .or_else(|| {
+                memoryUnavailable
+                    .as_deref()
+                    .map(|reason| format!("\n\n{}", scienceMemoryUnavailableNotice(reason)))
+            })
             .unwrap_or_default();
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。{}",
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献、浏览与读取工作区内文件、读取文稿并通过 `scienceManuscript(proposeEdit)` 提交待审阅修改建议（不直接覆盖原文），以及运行和查看科研绘图快照。{}",
             scienceSystemPromptText(),
             memSystemAddon
         );
@@ -529,6 +545,7 @@ pub(super) async fn stream(
                         question: true,
                         canvas: false,
                         workbench: false,
+                        harness: false,
                     },
                 },
                 seat: BotSeat::Solo,

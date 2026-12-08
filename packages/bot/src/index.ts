@@ -5,8 +5,16 @@ import { replaceCardMacros } from "./characterCard.ts";
 
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
 export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
+export { buildLinkReview, parseLinkReview, type LinkCommandMode, type LinkReview, type LinkReviewInput } from "./linkReview.ts";
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
-export { buildMemoryExtraction, buildQqGroupMemoryExtraction, parseMemoryExtraction, type MemoryCandidate, type MemoryOperation } from "./memory.ts";
+export {
+  buildMemoryExtraction,
+  buildQqGroupMemoryExtraction,
+  parseMemoryExtraction,
+  type MemoryCandidate,
+  type MemoryExtractionOptions,
+  type MemoryOperation,
+} from "./memory.ts";
 export {
   extractPngCardPayload,
   maxCharacterCardBytes,
@@ -285,14 +293,37 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   runScienceFigure: "正在运行科研绘图脚本",
   scienceOcrWorkflow: "正在执行 OCR 与三审三校工作流",
   workspaceList: "正在查看协作空间列表",
+  workspaceOverview: "正在查看协作空间概览",
   workspaceSearch: "正在检索协作空间内容",
+  workspaceDocList: "正在列出协作空间文档",
   workspaceDocRead: "正在读取协作空间文档",
+  workspaceDocRevisions: "正在查看文档历史版本",
   workspaceKbSearch: "正在检索运维知识库",
-  workspaceKbPropose: "正在提交运维知识库提案",
+  workspaceKbProposals: "正在查看知识库待审提案",
   workspaceTodoList: "正在查看协作空间待办",
-  workspaceTodoUpsert: "正在保存协作空间待办",
+  workspaceSurveyList: "正在列出调研",
+  workspaceSurveyRead: "正在读取调研表单",
   workspaceSurveySummary: "正在汇总调研统计",
+  workspaceSurveyResponses: "正在查看调研样本",
+  workspaceSurveyExportCsv: "正在导出去标识调研样本",
+  workspaceAttachmentRead: "正在读取协作空间附件",
+  workspaceMemberList: "正在查看协作空间成员",
+  workspaceCacheSync: "正在刷新离线只读缓存",
   workspaceDocDraft: "正在创建协作空间草稿",
+  workspaceDocSave: "正在保存协作空间文档",
+  workspaceDocLock: "正在设置文档编辑软锁",
+  workspaceDocVerify: "正在标记文档已核验",
+  workspaceSpaceUpsert: "正在保存协作空间分区",
+  workspaceKbPropose: "正在提交运维知识库提案",
+  workspaceTodoUpsert: "正在保存协作空间待办",
+  workspaceSurveyUpsert: "正在保存调研表单",
+  workspaceSurveyValidity: "正在标记调研样本有效性",
+  workspaceDocDelete: "正在等待主人确认删除文档",
+  workspaceDocRestore: "正在等待主人确认恢复历史版本",
+  workspaceDocShare: "正在设置文档公开分享",
+  workspaceTodoDelete: "正在等待主人确认删除待办",
+  workspaceSurveyImportCsv: "正在等待主人确认导入调研样本",
+  workspaceAttachmentUpload: "正在等待主人确认上传附件",
   workspaceCfPreflight: "正在等待 Cloudflare 安全预检",
   workspaceCfDeploy: "正在部署协作空间 Worker",
   openInWorkspace: "正在打开协作空间",
@@ -477,17 +508,41 @@ export const scienceTools = {
   scienceOcrWorkflow: "scienceOcrWorkflow",
   openInScience: "openInScience",
 } as const;
-// Coda for Work 协作空间原生工具：检索文档与运维知识库、提交待审 Runbook 提案、管理 TODO 便签、统计调研、安全部署 Cloudflare Worker 与跳转页面。
+// Coda for Work 协作空间原生工具包（设计 workWorkspaceToolkitDesign §2，唯一工具目录在 crates/codaWork/src/toolCatalog.rs）：
+// 只读检索、团队内写入（CAS / 待审提案）、执行器强制主人授权卡的高风险写入，以及仅本机主人对话的 CF 部署与页面跳转。
 export const workspaceTools = {
   list: "workspaceList",
+  overview: "workspaceOverview",
   search: "workspaceSearch",
+  docList: "workspaceDocList",
   docRead: "workspaceDocRead",
+  docRevisions: "workspaceDocRevisions",
   kbSearch: "workspaceKbSearch",
-  kbPropose: "workspaceKbPropose",
+  kbProposals: "workspaceKbProposals",
   todoList: "workspaceTodoList",
-  todoUpsert: "workspaceTodoUpsert",
+  surveyList: "workspaceSurveyList",
+  surveyRead: "workspaceSurveyRead",
   surveySummary: "workspaceSurveySummary",
+  surveyResponses: "workspaceSurveyResponses",
+  surveyExportCsv: "workspaceSurveyExportCsv",
+  attachmentRead: "workspaceAttachmentRead",
+  memberList: "workspaceMemberList",
+  cacheSync: "workspaceCacheSync",
   docDraft: "workspaceDocDraft",
+  docSave: "workspaceDocSave",
+  docLock: "workspaceDocLock",
+  docVerify: "workspaceDocVerify",
+  spaceUpsert: "workspaceSpaceUpsert",
+  kbPropose: "workspaceKbPropose",
+  todoUpsert: "workspaceTodoUpsert",
+  surveyUpsert: "workspaceSurveyUpsert",
+  surveyValidity: "workspaceSurveyValidity",
+  docDelete: "workspaceDocDelete",
+  docRestore: "workspaceDocRestore",
+  docShare: "workspaceDocShare",
+  todoDelete: "workspaceTodoDelete",
+  surveyImportCsv: "workspaceSurveyImportCsv",
+  attachmentUpload: "workspaceAttachmentUpload",
   cfPreflight: "workspaceCfPreflight",
   cfDeploy: "workspaceCfDeploy",
   openInWorkspace: "openInWorkspace",
@@ -595,27 +650,13 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
     "getMusicStatus", "stopMusic", "recoverMusic", "listMusicWorks", "getMusicConnection",
     "resolveMusicBilibili", "extractMusicBilibili", "createMusicUpload", "sendMusicUpload", "getMusicUpload", "removeMusicUpload",
   ],
-  assetOperator: ["assetOperator"],
   skillOperator: ["skillOperator"],
   pluginBuilder: ["pluginBuilder"],
   fishPet: ["fishPet"],
   biliEyes: ["biliEyes"],
   mailbox: ["mailbox"],
   qqOfficial: ["qqOfficial"],
-  workspace: [
-    "workspaceList",
-    "workspaceSearch",
-    "workspaceDocRead",
-    "workspaceKbSearch",
-    "workspaceKbPropose",
-    "workspaceTodoList",
-    "workspaceTodoUpsert",
-    "workspaceSurveySummary",
-    "workspaceDocDraft",
-    "workspaceCfPreflight",
-    "workspaceCfDeploy",
-    "openInWorkspace",
-  ],
+  workspace: Object.values(workspaceTools),
   harnessRemote: Object.values(vpsTools),
 };
 
@@ -669,7 +710,6 @@ export const botToolGroups = [
   },
   { name: "ffmpeg", label: "音视频处理", description: "Cut, transcode and compose audio and video with FFmpeg, inspect media with ffprobe, transcribe audio with transcribeAudio", tools: ["ffmpeg", "ffprobe", "transcribeAudio"] },
   { name: "browser", label: "浏览器", description: "Open web pages and click, type and take screenshots (a separate temporary browser profile without the owner's logins)", tools: ["browser"] },
-  { name: "assets", label: "素材库", description: "View, import and manage the global asset library (also used by Work)", tools: ["assetOperator"] },
   {
     name: "science",
     label: "学术科研",
@@ -679,21 +719,8 @@ export const botToolGroups = [
   {
     name: "workspace",
     label: "协作空间",
-    description: "List and search Coda for Work collaboration workspaces, read docs and ops runbooks, submit reviewed ops KB proposals (pending review queue), manage workspace TODOs and survey summaries, safely run Cloudflare preflight/deploy via local interactive card, and open workspace in Work",
-    tools: [
-      "workspaceList",
-      "workspaceSearch",
-      "workspaceDocRead",
-      "workspaceKbSearch",
-      "workspaceKbPropose",
-      "workspaceTodoList",
-      "workspaceTodoUpsert",
-      "workspaceSurveySummary",
-      "workspaceDocDraft",
-      "workspaceCfPreflight",
-      "workspaceCfDeploy",
-      "openInWorkspace",
-    ],
+    description: "Coda for Work collaboration workspaces: overview/spaces, search, docs (list/read/draft/save with CAS/soft lock/revisions/verify), ops KB search/proposals (pending review only), TODOs, full survey flow (forms with 9 field types, de-identified responses/stats/CSV export, validity), attachments and offline cache; deleting, restoring revisions, public sharing, opening surveys, CSV import and local file upload always ask the owner on the Coda desktop; plus Cloudflare preflight/deploy via local secure card and opening Work",
+    tools: Object.values(workspaceTools),
   },
   {
     name: "harnessRemote",
@@ -936,7 +963,7 @@ export type ScienceMode = "science" | "background" | "off";
 function workbenchGuidance(mode: WorkbenchMode) {
   if (mode === "off") return "- Coda for Work (the workbench & collaboration workspaces) is not downloaded on this device (or was deleted); if the owner asks for Work or collaboration workspaces, tell them to download 「Coda for Work」 in 「设置 → 模块」, and to turn it on there if they also want the Work interface.";
   const operate = `- When the owner wants you to create in a Work project, find it with ${harnessTools.list}, then operate its workbench in the background with ${harnessTools.workbench}: start with getCanvas to see the current state, add nodes, connect them and call node functions as needed, and finish by saying which nodes changed. Look for the owner's project name among recent projects first and ask only if nothing or several things match. If ${harnessTools.workbench} is not available this turn, explain that the owner must chat with you on the Coda page to operate the workbench.
-- Collaboration Workspaces (collapsible group "workspace"): when the owner asks to list/search collaboration workspaces, read workspace docs/runbooks, submit ops KB proposals (${workspaceTools.kbPropose}), manage workspace TODOs (${workspaceTools.todoList}/${workspaceTools.todoUpsert}), check survey summaries, draft docs, or deploy an online Cloudflare Worker, call loadTools({ groups: ["workspace"] }) first if "workspace" is listed in loadTools (if "workspace" is not listed in loadTools, this Coda does not have the "workspace" tool plugin bound — never pass an unlisted group to loadTools; explain this to the owner or offer to enable "workspace" with ${botTools.plugins}). Always search existing runbooks with ${workspaceTools.kbSearch} before calling ${workspaceTools.kbPropose}, never include raw secrets/tokens in proposals, and never ask the owner to paste Cloudflare API tokens in chat — call ${workspaceTools.cfPreflight} directly to open the secure local preflight card.`;
+- Collaboration Workspaces (collapsible group "workspace"): when the owner asks about collaboration workspaces — searching or reading/editing docs and runbooks, ops KB proposals (${workspaceTools.kbPropose}), TODOs (${workspaceTools.todoList}/${workspaceTools.todoUpsert}), surveys (forms, de-identified responses, stats, CSV), attachments, or deploying an online Cloudflare Worker — call loadTools({ groups: ["workspace"] }) first if "workspace" is listed in loadTools (if "workspace" is not listed in loadTools, this Coda does not have the "workspace" tool plugin bound — never pass an unlisted group to loadTools; explain this to the owner or offer to enable "workspace" with ${botTools.plugins}). Always search existing runbooks with ${workspaceTools.kbSearch} before calling ${workspaceTools.kbPropose}; published runbooks change only via proposals. New surveys are unopened drafts; deleting docs/TODOs, restoring revisions, enabling public sharing, opening a survey or editing an open one, CSV import and local file upload show an owner approval card — if the owner declines, stop and do not retry another way. Reviewing KB proposals, member roles, invites, Agent Tokens, raw survey IPs, adding/removing whole workspaces and archives are human-only (no tools). Never include raw secrets/tokens in proposals, and never ask the owner to paste Cloudflare API tokens in chat — call ${workspaceTools.cfPreflight} directly to open the secure local preflight card.`;
   return mode === "work"
     ? `${operate}\n- Use ${harnessTools.open} to take the owner to Work only when they explicitly ask to "open it in Work", and use ${workspaceTools.openInWorkspace} when they ask to open a collaboration workspace in Work (or right after deploying one); otherwise do not mention Work.`
     : `${operate}\n- The Work interface is turned off on this device (background workspace data tools remain active), so you cannot take the owner to Work or call ${harnessTools.open} / ${workspaceTools.openInWorkspace}; if they ask to open something in Work, tell them to turn on 「Coda for Work」 in 「设置 → 模块」. Otherwise do not mention Work.`;
@@ -1024,7 +1051,7 @@ export type ToolReview = { allow: true } | { allow: false; reason: string; block
 // 权限模式，参照 Hermes（smart / manual / off）与 Grok Bot（Auto Review / 每次询问 / 总是允许），主人在 Coda 输入框里切换，所有 Coda 共用：
 // - auto 自动（默认）：日常操作直接做，只在消耗算力、删除覆盖、提权、对外发送、接触凭据、写到工作区外这类有后果的操作前询问。
 // - ask 每次询问：只有只读、只动 Coda 工作区的操作直接做，其余都先问。
-// - full 完全访问：已确定的操作直接执行；硬性禁止的命令拒绝，不确定目标的删除仍须逐次确认。
+// - full 完全访问：已确定的操作直接执行，读过远端输出的回合也不再逐次确认；硬性禁止的命令拒绝，不确定目标的删除与远程联调来信回合的本机操作仍须逐次确认。
 export const permissionModes = ["auto", "ask", "full"] as const;
 export type PermissionMode = (typeof permissionModes)[number];
 export const defaultPermissionMode: PermissionMode = "auto";
@@ -1041,18 +1068,42 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 const autoTools = new Set<string>([
   harnessTools.list, harnessTools.open,
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
-  workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
-  workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
+  workspaceTools.list, workspaceTools.overview, workspaceTools.search, workspaceTools.docList, workspaceTools.docRead,
+  workspaceTools.docRevisions, workspaceTools.kbSearch, workspaceTools.kbProposals, workspaceTools.todoList,
+  workspaceTools.surveyList, workspaceTools.surveyRead, workspaceTools.surveySummary, workspaceTools.surveyResponses,
+  workspaceTools.surveyExportCsv, workspaceTools.attachmentRead, workspaceTools.memberList, workspaceTools.openInWorkspace,
   vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
   vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
-  // 展开后的每个工具照常逐次审查。归为「只动会话自身」，任何模式直接放行。
-  "loadTools", "memory",
+  // 展开后的每个工具照常逐次审查。updateGoal 只能把当前活动目标推向终态（complete / blocked），不读写工作区。两者均归为「只动会话自身」，任何模式直接放行。
+  "loadTools", "updateGoal", "memory",
+  // Harness 会话后台服务：只读本会话自己起的服务的输出、停掉它们（启动走 bash，照常按命令审查）。
+  "bashOutput", "bashStop",
   "read", "ls", "glob", "grep", "runtimeInfo", "write", "edit", "downloadImage", "getDocument", "web_search", "web_fetch", "askUser", "ffprobe",
   "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload", "stopMusic",
 ]);
+// 空转熔断使用的只读工具白名单（docs/sessionGoalDesign.md §4.2）：
+// 仅收录只读取、不改工作区与全局状态、不产生外部副作用的工具，以及只与主人对话或只动会话自身的 askUser / loadTools / todoPlan；
+// 明确不包含 bash、write、edit、downloadImage、memory、appOperation（以及 v2 插件与外部 MCP），由 policyAdapter 经 botToolPolicy 带回 Rust 宿主。
+export const readOnlyTools: readonly string[] = [
+  "read", "ls", "glob", "grep",
+  "runtimeInfo", "getDocument", "web_search", "web_fetch", "ffprobe", "bashOutput",
+  "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection", "listMusicWorks", "getMusicUpload",
+  hostTools.listAppOperations,
+  "askUser", "loadTools", botTools.plan,
+  harnessTools.list,
+  "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
+  botTools.list, botTools.read,
+  scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.zoteroLibrary, scienceTools.listScienceProjects,
+  workspaceTools.list, workspaceTools.overview, workspaceTools.search, workspaceTools.docList, workspaceTools.docRead,
+  workspaceTools.docRevisions, workspaceTools.kbSearch, workspaceTools.kbProposals, workspaceTools.todoList,
+  workspaceTools.surveyList, workspaceTools.surveyRead, workspaceTools.surveySummary, workspaceTools.surveyResponses,
+  workspaceTools.surveyExportCsv, workspaceTools.attachmentRead, workspaceTools.memberList,
+  vpsTools.listSessions, vpsTools.terminalSnapshot, vpsTools.terminalWait, vpsTools.agentTranscript, vpsTools.syncStatus,
+  vpsTools.filesList, vpsTools.fileRead, vpsTools.portsList, vpsTools.gitReview, vpsTools.syncDetail,
+];
 // 消耗算力类工具；subAgent 同属「消耗算力」类，由 reviewSubAgent() 单独区分 context: "fork" 文案。
 const costTools = new Set<string>(["generateImage", "generateVideo", "generateAudio", "generateMusic"]);
 // 自动模式下也直接放行的工具：浏览器用独立的临时资料（不带主人的登录），FFmpeg 与音频转写只在工作区里读写，文档面板、B 站解析、音乐任务恢复、桌宠互动与只读 Zotero 文献库。
@@ -1085,8 +1136,10 @@ export type ReviewToolOptions = {
   protectedPluginPaths?: readonly string[];
   workspace?: string;
   home?: string;
-  // 本回合已读过远端终端或命令输出（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
+  // 本回合已读过远端终端、网页或其他外部不可信内容（回合污点）：本机高风险操作改为每次都须主人确认，见 reviewTaintedTurn。
   tainted?: boolean;
+  // 本回合由远端发起（远程联调来信），从第一步起带污点；完全访问模式也照常逐次确认，见 reviewTaintedTurn。
+  remoteOrigin?: boolean;
 };
 
 function normalizeLookupPath(raw: string, workspace?: string, home?: string): string {
@@ -1418,7 +1471,7 @@ function reviewScienceTool(
   }
   if (name !== scienceTools.scienceKnowledge) return undefined;
   const action = String(args.action ?? "");
-  if (action === "search" || action === "read") return { allow: true };
+  if (action === "search" || action === "read" || action === "list") return { allow: true };
   if (action === "saveCard") {
     return strict ? { allow: false, reason: "会在论文工作区内写入知识卡片" } : { allow: true };
   }
@@ -1445,7 +1498,37 @@ function reviewScienceTool(
   return { allow: false, reason: "会操作论文工作区文献与知识库" };
 }
 
-function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefined {
+// 执行器每次强制弹主人授权卡的协作空间工具（workWorkspaceToolkitDesign §2.1）：这里不重复弹卡。
+const workspaceCardTools = new Set<string>([
+  workspaceTools.docDelete, workspaceTools.docRestore, workspaceTools.todoDelete,
+  workspaceTools.surveyImportCsv, workspaceTools.attachmentUpload,
+]);
+// 团队内可回滚写入（CAS 乐观锁 / 软锁 / 核验 / 分区 / 样本有效性 / 离线缓存）：严格模式询问，自动模式放行。
+const workspaceWriteReasons: Record<string, string> = {
+  [workspaceTools.kbPropose]: "会向协作空间运维知识库审稿箱提交待审提案（pending）",
+  [workspaceTools.todoUpsert]: "会在协作空间新建或更新 TODO 便签",
+  [workspaceTools.docDraft]: "会在协作空间新建文档草稿",
+  [workspaceTools.docSave]: "会保存协作空间文档的新版本",
+  [workspaceTools.docLock]: "会设置或释放协作空间文档的编辑软锁",
+  [workspaceTools.docVerify]: "会把协作空间文档标记为已核验",
+  [workspaceTools.spaceUpsert]: "会新建或修改协作空间分区",
+  [workspaceTools.surveyValidity]: "会修改调研样本的有效性标记",
+  [workspaceTools.cacheSync]: "会刷新本机的协作空间离线只读缓存",
+  [workspaceTools.surveyUpsert]: "会新建或修改调研表单草稿",
+  [workspaceTools.docShare]: "会关闭协作空间文档的公开分享",
+};
+
+// 这次调用一定会由执行器弹主人授权卡：强制卡工具，或触及公网暴露的条件卡（开放调研收集、开启公开分享）。
+function workspaceExecutorCarded(name: string, args?: Record<string, unknown>): boolean {
+  if (workspaceCardTools.has(name)) return true;
+  if (name === workspaceTools.surveyUpsert) return args?.isOpen === true;
+  if (name === workspaceTools.docShare) return args?.enabled === true;
+  return false;
+}
+
+function reviewWorkspaceTool(name: string, strict: boolean, args?: Record<string, unknown>): ToolReview | undefined {
+  // 执行器弹卡的调用这里不重复弹；条件卡工具的其余调用按普通写入分级。
+  if (workspaceExecutorCarded(name, args)) return { allow: true };
   if (name === workspaceTools.cfPreflight) {
     // 预检工具参数不含明文凭据，仅在本机主人对话唤起内存态安全密码卡。
     return { allow: true };
@@ -1457,21 +1540,8 @@ function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefi
       requireConfirmation: true,
     };
   }
-  if (name === workspaceTools.kbPropose) {
-    return strict
-      ? { allow: false, reason: "会向协作空间运维知识库审稿箱提交待审提案（pending）" }
-      : { allow: true };
-  }
-  if (name === workspaceTools.todoUpsert) {
-    return strict
-      ? { allow: false, reason: "会在协作空间新建或更新 TODO 便签" }
-      : { allow: true };
-  }
-  if (name === workspaceTools.docDraft) {
-    return strict
-      ? { allow: false, reason: "会在协作空间新建文档草稿" }
-      : { allow: true };
-  }
+  const reason = workspaceWriteReasons[name];
+  if (reason) return strict ? { allow: false, reason } : { allow: true };
   return undefined;
 }
 
@@ -1496,7 +1566,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
   if (scienceReview) return scienceReview;
-  const workspaceReview = reviewWorkspaceTool(name, true);
+  const workspaceReview = reviewWorkspaceTool(name, true, args);
   if (workspaceReview) return workspaceReview;
   if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
@@ -1514,7 +1584,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
       ? { allow: true }
-      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+      : { allow: false, reason: "会修改应用插件、技能、团队或会话配置" };
   }
   if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellCommand(String(command ?? ""), options?.workspace);
@@ -1529,9 +1599,6 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   }
   if (name === "browser") return { allow: false, reason: "会启动浏览器访问外部网页" };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
-  if (name === "assetOperator") {
-    return ["list", "read", "import"].includes(String(action)) ? { allow: true } : { allow: false, reason: "会改动全局素材库，Work 也会用到" };
-  }
   if (name === "skillOperator") {
     // 修改不指定范围时按同名优先级可能落到全局技能，按全局处理。
     const global = scope === "global" || (action === "update" && scope !== "workspace");
@@ -1561,7 +1628,7 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;
-  const workspaceReview = reviewWorkspaceTool(name, false);
+  const workspaceReview = reviewWorkspaceTool(name, false, args);
   if (workspaceReview) return workspaceReview;
   if (name === "qqOfficial") {
     if (changesQqConnection(name, args)) return { allow: false, reason: qqConnectionReason };
@@ -1577,13 +1644,12 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
       ? { allow: true }
-      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+      : { allow: false, reason: "会修改应用插件、技能、团队或会话配置" };
   }
   if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellDanger(String(command ?? ""), options?.workspace);
   if (name === harnessTools.workbench) return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
   if (canvasToolSet.has(name)) return name === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
-  if (name === "assetOperator") return action === "delete" ? { allow: false, reason: "会删除全局素材库里的内容" } : { allow: true };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
 }
@@ -1626,19 +1692,21 @@ function reviewVpsTool(name: string, args: Record<string, unknown>, mode: Permis
   return undefined;
 }
 
-// 回合污点：本回合读过远端终端或命令输出后，远端内容可能夹带提示注入，诱导模型对本机做高风险操作（设计 §8.2、§9 第 6 项）。
-// 白名单思路：只有「不产生本机副作用、也不向外发送」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
+// 回合污点：本回合读过远端终端、网页或其他外部不可信内容后，其中可能夹带提示注入，诱导模型对本机做高风险操作（设计 harnessRemoteDesign §8.2、§9 第 6 项，browserUseDesign §3.1 B-D1）。
+// 完全访问模式下主人已选择不再逐次确认，主人自己发起的回合读过远端内容后照常放行；远端发起的回合（联调来信）不在此列，见 reviewTaintedTurn。
+// 白名单思路：只有「不产生本机副作用、也不向外发送」或「出网内容已由执行器外传闸门兜底」的工具在污点下照常走原有审查，其余一律要主人逐次确认，
 // 这样新增工具默认受保护，不会因漏登记而绕过。
 // - 内置 vps* 工具（只读的列目录、读文件、端口、Git 审阅与同步明细；vpsWorktreeOpen、传文件、删除、转发、冲突处理与归档总是弹主人卡）：自带主人卡片与外传闸门，不在这里重复拦截；vpsSyncHandoff 见下，推回（to 缺省或 remote）自带总是弹出的主人卡，拉齐（to=local）按工作区写入处理。
-// - askUser、loadTools：只与主人对话或只展开本会话的工具组。
-// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端内容固化进长期记忆，须确认。
+// - browser（upload 除外）：在 isTaintSafe 动态放行，网页输入与跳转地址由执行器外传闸门（B-D3）兜底；upload 保留排除，须逐次确认。
+// - askUser、loadTools、updateGoal：只与主人对话、只展开本会话的工具组，或只把当前活动目标推向终态（不读写工作区）。
+// - 记忆：只放行读取与检索；保存、新增、更新、作废会把远端或不可信内容固化进长期记忆，须确认。
 // - 文件读取类（read、ls、glob、grep）：仅限工作区内的路径；工作区外可能读到凭据再被外传，须确认。
 //   这里按路径文字归一化判断，不解析符号链接；工作区内指向外部的链接由文件执行器自身的路径策略兜底。
 // - 其余纯只读或只看状态的工具（运行信息、媒体与音乐状态查询、只读应用操作）。
-// bash、写文件、网络与外发（web_fetch、web_search、browser、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
+// bash、写文件、browser 的 upload、网络与外发（web_fetch、web_search、邮箱、QQ、连接器）、插件与技能安装、MCP 等都不在白名单内。
 const taintSafeTools = new Set<string>([
-  "askUser", "loadTools", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
-  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations,
+  "askUser", "loadTools", "updateGoal", "runtimeInfo", "listMediaModels", "getMediaStatus", "getMusicStatus", "getMusicConnection",
+  "listMusicWorks", "getMusicUpload", hostTools.listAppOperations, "bashOutput", "bashStop",
 ]);
 // 只认这些内置远程 VPS 工具名（名字已保留），不按前缀放行：第三方插件起名 vpsXxx 不得借此免检。
 // 本机副作用（下载、取入提交、切换工作树、冲突与暂停处理、归档）都由执行器逐次弹主人卡，故整组放行。
@@ -1650,7 +1718,7 @@ const taintSafeVpsTools = new Set<string>([
 ]);
 const taintSafeFileReads = new Set<string>(["read", "ls", "glob", "grep"]);
 const taintSafeMemoryActions = new Set<string>(["read", "search"]);
-const taintedReason = "本回合读取过远端终端或命令输出，其中可能夹带恶意指令，这个本机操作需要主人确认";
+const taintedReason = "本回合读取过远端终端、网页或其他外部不可信内容，其中可能夹带恶意指令，这个本机操作需要主人确认";
 
 function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
   if (raw === undefined || raw === null || raw === "") return Boolean(options?.workspace);
@@ -1662,6 +1730,9 @@ function isInsideWorkspace(raw: unknown, options?: ReviewToolOptions): boolean {
 
 function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): boolean {
   if (taintSafeVpsTools.has(name) || taintSafeTools.has(name)) return true;
+  if (name === "browser") return args.action !== "upload";
+  // 协作空间执行器授权卡：执行器弹主人卡并写明影响范围，污点下不重复拦截。
+  if (workspaceExecutorCarded(name, args)) return true;
   if (name === vpsTools.syncHandoff) return args.to !== "local";
   if (name === "memory") return taintSafeMemoryActions.has(String(args.action));
   if (taintSafeFileReads.has(name)) return isInsideWorkspace(args.path, options);
@@ -1671,8 +1742,11 @@ function isTaintSafe(name: string, args: ToolArgs & Record<string, unknown>, opt
   return false;
 }
 
-function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview | undefined {
+function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown>, mode: PermissionMode, options?: ReviewToolOptions): ToolReview | undefined {
   if (!options?.tainted || isTaintSafe(name, args, options)) return undefined;
+  // 完全访问：主人回合读过远端内容后不再逐次弹污点卡（硬性禁止、删除确认、外传闸门与同步信任门照旧）；
+  // 远端来信发起的回合每一步都由远端内容驱动，仍逐次确认。
+  if (mode === "full" && !options.remoteOrigin) return undefined;
   const reason = name === "subAgent" && hasForkSubAgentTask(args)
     ? `${taintedReason}；本次调用包含 context: "fork"，会把当前对话上下文整段交给子代理`
     : taintedReason;
@@ -1705,8 +1779,8 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
       requireConfirmation: true,
     };
   }
-  // 回合污点须在 full 与 autoTools 的提前放行之前判断，write、web_fetch 等也不例外。
-  const taintReview = reviewTaintedTurn(name, args, options);
+  // 回合污点须在 autoTools 的提前放行之前判断，write、web_fetch 等也不例外；完全访问只对主人发起的回合免检（见 reviewTaintedTurn）。
+  const taintReview = reviewTaintedTurn(name, args, mode, options);
   if (taintReview) return taintReview;
   const vpsReview = reviewVpsTool(name, args, mode);
   if (vpsReview) return vpsReview;
@@ -1810,7 +1884,7 @@ This is group chat ${name} and you are its host; the session context lists the m
 - Try before asking: use names, aliases, addresses, paths and links the owner gives as they are; for example try a server name as a local SSH alias, look for a project name among recent projects, and look for a file name in the workspace. Ask only when that fails, several candidates match, or you truly lack information only the owner has.
 - Never ask for what you can find in the conversation, memory or on this machine, and never ask "should I do it?" before doing it. When you must ask, ask only for the missing item; if one sentence is enough, ask in the reply instead of popping a form. When the owner must pick among options, use askUser options (multiple: true when several may be chosen).
 - For images, video, audio or music, list available models with listMediaModels, pick one that fits the request and call the generation tool directly. Before generating, the system shows a model picker with every model of that kind (defaulting to your pick), so do not ask which model with askUser. If the owner picks another model the tool result says so; reuse it for later generations of the same kind.
-- For other work that uses toolbox tools (audio/video processing, browser, asset library, web search, MCP and so on), when more than one tool, model or approach fits, list them with askUser options and let the owner choose; when only one fits, just do it.
+- For other work that uses toolbox tools (audio/video processing, browser, web search, MCP and so on), when more than one tool, model or approach fits, list them with askUser options and let the owner choose; when only one fits, just do it.
 - Files: ~/.coda is the top-level workspace and you own a dedicated folder (cd-<uuid>). read, write, edit, ls, glob, grep, workspaceFiles and ${hostTools.bash} run in your current working directory (see the session context) and take relative paths, so you never collide with other Codas. Your dedicated folder has ${botTmpDirectory}/ (a cache cleaned on a rolling 24-hour basis; images received in QQ group chats are analysed silently, confirmed stickers go to ${botStickerDirectory}/ and everything else to ${botTmpDirectory}/). Top-level ${botSharedDirectory}/ is read-write for every Coda (write ${botSharedDirectory}/<file>), and generated media live in top-level assets/generated/. Use ${hostTools.bash} to inspect, search or count files and run scripts. When the owner asks to view, bind, change or unbind your workspace folder, call ${botTools.workspace}.
 - When you create, export or change files for the owner to see, link them in the final reply as Markdown [name](relative/path) (images as ![caption](relative/path), audio and video as [name](relative/path)). For media from a tool, copy the full relative path after "工作区文件：" in the tool result exactly (with file name and extension, e.g. assets/generated/xxx.png), never just the folder, so the owner can preview, open, copy the absolute path or reveal it in the folder.
 - When the owner wants to import what Claude Code, Codex or other agents remember, read it with ${hostTools.otherMemory}, then distil the owner's own preferences and facts into global memory.

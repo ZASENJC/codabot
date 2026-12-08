@@ -30,6 +30,17 @@
           <icon-plus :size="14" aria-hidden="true" />
           <span>新建</span>
         </actionButton>
+
+        <button
+          v-if="activeSurvey && canDelete"
+          type="button"
+          class="miniIconBtn danger headerIconBtn"
+          title="删除此问卷"
+          aria-label="删除此问卷"
+          :disabled="deletingSurvey"
+          @click="confirmDeleteSurvey">
+          <icon-trash :size="16" aria-hidden="true" />
+        </button>
       </div>
 
       <div class="headerEnd">
@@ -86,6 +97,46 @@
     <div v-else-if="activeTab === 'design'" class="designWorkspace">
       <div class="designMain">
         <section class="designCard">
+          <div class="fieldGroup">
+            <span class="fieldLabel">头图（显示在公网表单最上方，可选）</span>
+            <div v-if="draft.coverDataUrl" class="coverPreview">
+              <img :src="draft.coverDataUrl" alt="调研头图预览" />
+              <div v-if="canWrite" class="coverActions">
+                <button
+                  type="button"
+                  class="coverActionBtn"
+                  title="更换头图"
+                  aria-label="更换头图"
+                  :disabled="processingCover"
+                  @click="pickCover">
+                  <icon-photo-edit :size="15" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="coverActionBtn danger"
+                  title="移除头图"
+                  aria-label="移除头图"
+                  :disabled="processingCover"
+                  @click="removeCover">
+                  <icon-trash :size="15" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <button v-else type="button" class="coverEmpty" :disabled="!canWrite || processingCover" @click="pickCover">
+              <icon-photo-plus :size="18" aria-hidden="true" />
+              <span class="coverEmptyTitle">{{ processingCover ? "正在处理图片…" : "上传头图" }}</span>
+              <span class="coverEmptyHint">横幅图效果最好；PNG / JPEG / WebP / GIF，大图会自动压缩到 512 KiB 内</span>
+            </button>
+            <input
+              ref="coverInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              class="hiddenFileInput"
+              tabindex="-1"
+              aria-hidden="true"
+              @change="onCoverFileChange" />
+          </div>
+
           <div class="twoCol">
             <div class="fieldGroup">
               <label class="fieldLabel">调研标题</label>
@@ -524,6 +575,8 @@ import {
   IconFileText,
   IconFileUpload,
   IconForms,
+  IconPhotoEdit,
+  IconPhotoPlus,
   IconPlus,
   IconSearch,
   IconSparkles,
@@ -534,6 +587,7 @@ import { useHost } from "../host";
 import collabModal from "./collabModal.vue";
 import {
   createDoc,
+  deleteSurvey,
   exportSurveyCsv,
   formatWorkspaceError,
   getSurveySummary,
@@ -553,6 +607,7 @@ import {
   type WorkspaceSpace,
   type WorkspaceSurvey,
 } from "./api";
+import { prepareSurveyCover, surveyCoverDataUrl } from "./surveyCover";
 
 const props = defineProps<{
   workspaceId: string;
@@ -566,7 +621,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ openDoc: [docId: string] }>();
 
-const { ai, effectiveCloudSite, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
+const { ai, confirmDialog, modelChoices, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
 
 const surveys = ref<WorkspaceSurvey[]>([]);
 const selectedSurveyId = ref("");
@@ -574,6 +629,11 @@ const activeTab = ref<"design" | "responses" | "report">("design");
 
 const activeSurvey = computed(() => surveys.value.find(s => s.id === selectedSurveyId.value) ?? null);
 const canWrite = computed(() => !props.readOnly && props.role !== "viewer");
+// 删除会连同回复样本与附件永久删除：在线空间只给 owner / admin（Worker 端同样校验），本地空间本人即主人。
+const canDelete = computed(() => canWrite.value && (props.workspaceMode !== "online" || props.role === "owner" || props.role === "admin"));
+const deletingSurvey = ref(false);
+const processingCover = ref(false);
+const coverInput = ref<HTMLInputElement | null>(null);
 
 function onSelectSurvey(cmd: unknown) { if (typeof cmd === "string") selectedSurveyId.value = cmd; }
 function onSelectDraftSpace(cmd: unknown) { if (typeof cmd === "string") draft.spaceId = cmd; }
@@ -606,6 +666,9 @@ const draft = reactive<{
   spaceId: string;
   title: string;
   introMd: string;
+  /** introJson 里除头图以外的键，保存时原样带回。 */
+  introJsonRest: Record<string, unknown>;
+  coverDataUrl: string;
   fields: SurveyFieldSchema[];
   publicSlug: string;
   isOpen: boolean;
@@ -622,6 +685,8 @@ const draft = reactive<{
   spaceId: "",
   title: "",
   introMd: "",
+  introJsonRest: {},
+  coverDataUrl: "",
   fields: [],
   publicSlug: "",
   isOpen: false,
@@ -688,6 +753,9 @@ function syncDraftFromSurvey(sv: WorkspaceSurvey) {
   draft.spaceId = sv.spaceId;
   draft.title = sv.title;
   draft.introMd = sv.introMd || "";
+  const { cover: _cover, ...introJsonRest } = sv.introJson ?? {};
+  draft.introJsonRest = introJsonRest;
+  draft.coverDataUrl = surveyCoverDataUrl(sv);
   draft.fields = JSON.parse(JSON.stringify(sv.fields ?? [])) as SurveyFieldSchema[];
   draft.publicSlug = sv.publicSlug || sv.id;
   draft.isOpen = Boolean(sv.isOpen);
@@ -808,6 +876,7 @@ async function saveSurveyDesign() {
       spaceId: draft.spaceId,
       title: draft.title.trim(),
       introMd: draft.introMd,
+      introJson: { ...draft.introJsonRest, cover: draft.coverDataUrl ? { dataUrl: draft.coverDataUrl } : null },
       fields: draft.fields,
       publicSlug: draft.publicSlug.trim() || null,
       isOpen: draft.isOpen,
@@ -833,6 +902,64 @@ async function saveSurveyDesign() {
     }
   } finally {
     savingSurvey.value = false;
+  }
+}
+
+function pickCover() {
+  if (!canWrite.value || processingCover.value) return;
+  coverInput.value?.click();
+}
+
+async function onCoverFileChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  processingCover.value = true;
+  try {
+    draft.coverDataUrl = await prepareSurveyCover(file);
+    toast.success("头图已就绪，保存问卷设计后生效");
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : "处理头图失败");
+  } finally {
+    processingCover.value = false;
+  }
+}
+
+function removeCover() {
+  draft.coverDataUrl = "";
+}
+
+async function confirmDeleteSurvey() {
+  const target = activeSurvey.value;
+  if (!target || !canDelete.value || deletingSurvey.value) return;
+  const openHint = target.isOpen ? "问卷正在收集中，删除后公开链接立即失效。" : "";
+  const ok = await confirmDialog.confirm(
+    `确定删除调研问卷「${target.title}」吗？${openHint}全部回复样本（含提交 IP）与受访者上传的附件会一起永久删除，无法恢复；已保存的洞察报告文档会保留。`,
+    "删除调研问卷",
+    { confirmButtonText: "确认删除", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (!ok) return;
+  deletingSurvey.value = true;
+  try {
+    if (aiBusy.value) stopAiReport();
+    const res = await deleteSurvey({ workspaceId: props.workspaceId, surveyId: target.id, expectedRevision: target.revision });
+    surveys.value = surveys.value.filter(s => s.id !== target.id);
+    selectedSurveyId.value = surveys.value[0]?.id ?? "";
+    responses.value = [];
+    summaryData.value = null;
+    reportMd.value = "";
+    activeTab.value = "design";
+    toast.success(res.responsesDeleted ? `已删除问卷及 ${res.responsesDeleted} 条回复样本` : "已删除问卷");
+  } catch (err) {
+    if (isCasConflictError(err)) {
+      toast.warning("问卷已在其他端更新，已重新载入，请核对后再删除");
+      void loadSurveys();
+    } else {
+      toast.error(formatWorkspaceError(err, "删除调研问卷失败"));
+    }
+  } finally {
+    deletingSurvey.value = false;
   }
 }
 
@@ -980,6 +1107,7 @@ async function generateAiReport() {
       "```",
     ].join("\n");
 
+    // 协作空间没有本地工程：不带工程目标，按不在工程内的纯文本生成调用（只给主人页面）。
     const result = await ai.run(
       {
         model: {
@@ -989,7 +1117,6 @@ async function generateAiReport() {
           protocol: "openai-completions",
           streaming: model.streaming,
         },
-        target: { directory: "", projectId: props.workspaceId, siteId: effectiveCloudSite() },
         systemPrompt: "你是资深用户研究与数据分析师，只依据提供的匿名统计样本生成客观、可落地的中文调研洞察报告。",
         prompt,
         onEvent(event) {
@@ -1437,6 +1564,88 @@ onBeforeUnmount(() => {
 .fieldOrderBtns {
   display: flex;
   gap: var(--uiSpace4);
+}
+
+.headerIconBtn {
+  width: 32px;
+  height: 32px;
+}
+
+.hiddenFileInput {
+  display: none;
+}
+
+.coverEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace4);
+  min-height: 112px;
+  padding: var(--uiSpace16);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+  &:disabled { opacity: 0.5; cursor: not-allowed; }
+}
+
+.coverEmptyTitle {
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+}
+
+.coverEmptyHint {
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  text-align: center;
+}
+
+.coverPreview {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+
+  img {
+    display: block;
+    width: 100%;
+    max-height: 200px;
+    object-fit: cover;
+  }
+}
+
+.coverActions {
+  position: absolute;
+  top: var(--uiSpace8);
+  right: var(--uiSpace8);
+  display: flex;
+  gap: var(--uiSpace4);
+}
+
+.coverActionBtn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: color-mix(in srgb, var(--uiBgElevated) 88%, transparent);
+  color: var(--uiTextPrimary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(:disabled) { background: var(--uiBgElevated); }
+  &.danger:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerIcon); }
+  &:focus-visible { outline: none; background: var(--uiFocusPlate); }
+  &:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 
 .miniIconBtn {

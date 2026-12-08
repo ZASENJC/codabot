@@ -3,9 +3,11 @@
 //! 仅在 `harness` feature 下编译；路由只做守卫、正文解析与错误映射，业务全在 `coda_harness::remote::RemoteHub`。
 //! 每个路由（含 GET 与事件流）都先过 `devicePolicy`，再过严格本机守卫 `guard::strictLocal`。
 mod helperFetch;
+mod link;
 mod secrets;
 mod toolkit;
 
+pub(super) use link::RuntimeLinkHost;
 pub(super) use secrets::VaultSecrets;
 
 use super::{Caller, Control, Fail, Out, guard};
@@ -23,6 +25,7 @@ use coda_harness::remote::{
         CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest, HostInput,
         HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
     },
+    convApi::{CcAttach, CcCreate, CcHistoryRequest, CcPatch, ComposeRequest},
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
@@ -75,6 +78,17 @@ pub(super) enum Op {
     TerminalHistory,
     TerminalFiles,
     TerminalReclaim,
+    Conversation,
+    ConversationItem,
+    ConversationSubagent,
+    Compose,
+    CcSessions,
+    CcCreate,
+    CcPatch,
+    CcDelete,
+    CcAttach,
+    CcHistory,
+    CcConversation,
     FileList,
     FilePreview,
     FileStat,
@@ -116,6 +130,18 @@ pub(super) enum Op {
     ToolkitGrants,
     ToolkitGrantCreate,
     ToolkitGrantRevoke,
+    SelfCheck,
+    Links,
+    LinkConfig,
+    LinkConfigSet,
+    LinkStatus,
+    LinkAudit,
+    LinkEnable,
+    LinkUpdate,
+    LinkDisable,
+    LinkResume,
+    LinkStopRun,
+    LinkDeleteMessage,
 }
 
 /// 路径已被 `Route::lookup` 转成小写，主机、终端与事件流标识只含小写字母、数字、`-` 与 `_`。
@@ -156,9 +182,21 @@ impl Op {
             ("GET", ["terminals", id, "history"]) if validId(id) => Self::TerminalHistory,
             ("POST", ["terminals", id, "files"]) if validId(id) => Self::TerminalFiles,
             ("POST", ["terminals", id, "reclaim"]) if validId(id) => Self::TerminalReclaim,
+            ("GET", ["terminals", id, "conversation"]) if validId(id) => Self::Conversation,
+            ("GET", ["terminals", id, "conversation", "item"]) if validId(id) => Self::ConversationItem,
+            ("GET", ["terminals", id, "conversation", "subagent"]) if validId(id) => Self::ConversationSubagent,
+            ("POST", ["terminals", id, "compose"]) if validId(id) => Self::Compose,
+            ("GET", ["cc", "sessions"]) => Self::CcSessions,
+            ("POST", ["cc", "sessions"]) => Self::CcCreate,
+            ("PATCH", ["cc", "sessions", id]) if validId(id) => Self::CcPatch,
+            ("DELETE", ["cc", "sessions", id]) if validId(id) => Self::CcDelete,
+            ("POST", ["cc", "attach"]) => Self::CcAttach,
+            ("POST", ["hosts", id, "cc", "history"]) if validId(id) => Self::CcHistory,
+            ("GET", ["cc", "sessions", id, "conversation"]) if validId(id) => Self::CcConversation,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
+            ("GET", ["hosts", id, "selfcheck"]) if validId(id) => Self::SelfCheck,
             ("DELETE", ["hosts", id, "footprint"]) if validId(id) => Self::FootprintClear,
             ("GET", ["hosts", id, "helper"]) if validId(id) => Self::Helper,
             ("POST", ["hosts", id, "helper"]) if validId(id) => Self::HelperSet,
@@ -176,6 +214,11 @@ impl Op {
             ("GET", ["sync", "bindings", id]) if validId(id) => Self::BindingStatus,
             ("PATCH", ["sync", "bindings", id]) if validId(id) => Self::BindingUpdate,
             ("DELETE", ["sync", "bindings", id]) if validId(id) => Self::BindingDelete,
+            ("GET", ["link"]) => Self::Links,
+            ("GET", ["link", "config"]) => Self::LinkConfig,
+            ("POST", ["link", "config"]) => Self::LinkConfigSet,
+            ("PATCH", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkUpdate,
+            ("DELETE", ["sync", "bindings", id, "link"]) if validId(id) => Self::LinkDisable,
             ("GET", ["sync", "bindings", id, view]) if validId(id) => Self::bindingView(view)?,
             ("POST", ["sync", "bindings", id, action]) if validId(id) => {
                 Self::bindingAction(action)?
@@ -220,6 +263,8 @@ impl Op {
             "trash" => Self::BindingTrash,
             "pending" => Self::BindingPending,
             "worktrees" => Self::BindingWorktrees,
+            "link" => Self::LinkStatus,
+            "linkaudit" => Self::LinkAudit,
             _ => return None,
         })
     }
@@ -241,6 +286,10 @@ impl Op {
             "dismissworktrees" => Self::BindingDismissWorktrees,
             "worktreeproject" => Self::BindingWorktreeProject,
             "archive" => Self::BindingArchive,
+            "link" => Self::LinkEnable,
+            "linkresume" => Self::LinkResume,
+            "linkstoprun" => Self::LinkStopRun,
+            "linkdeletemessage" => Self::LinkDeleteMessage,
             _ => return None,
         })
     }
@@ -252,7 +301,7 @@ impl Op {
 
     fn bodyLimit(self) -> usize {
         match self {
-            Self::TerminalInput => maxInputBytes,
+            Self::TerminalInput | Self::Compose => maxInputBytes,
             Self::TerminalFiles => maxUploadBytes,
             _ => maxBodyBytes,
         }
@@ -362,6 +411,14 @@ fn queryParam<'a>(parts: &'a Parts, key: &str) -> Option<&'a str> {
     })
 }
 
+/// 可选的非负整数查询参数；给了却不是数字时按参数错误处理。
+fn numParam(parts: &Parts, key: &str) -> Result<Option<u64>, Fail> {
+    match queryParam(parts, key) {
+        None | Some("") => Ok(None),
+        Some(text) => text.parse::<u64>().map(Some).map_err(|_| invalidBody()),
+    }
+}
+
 fn closeMode(parts: &Parts) -> Result<Option<CloseMode>, Fail> {
     match queryParam(parts, "mode") {
         None => Ok(None),
@@ -447,12 +504,59 @@ pub(super) async fn handle(
         }
         Op::TerminalHistory => data(&hub.history(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::TerminalReclaim => data(&hub.reclaim(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::Conversation => {
+            let before = numParam(parts, "before")?;
+            let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
+            data(&hub.conversationPage(&idAt(parts, 1)?, before, limit).await.map_err(remoteFail)?)
+        }
+        Op::Compose => {
+            let request: ComposeRequest = required(op, parts, body).await?;
+            let terminalId = idAt(parts, 1)?;
+            data(&hub.compose(&terminalId, request).await.map_err(remoteFail)?)
+        }
+        Op::CcSessions => data(&hub.ccSessions().map_err(remoteFail)?),
+        Op::CcCreate => {
+            let request: CcCreate = required(op, parts, body).await?;
+            data(&hub.ccCreate(request).await.map_err(remoteFail)?)
+        }
+        Op::CcPatch => {
+            let patch: CcPatch = required(op, parts, body).await?;
+            data(&hub.ccPatch(&idAt(parts, 2)?, patch).map_err(remoteFail)?)
+        }
+        Op::CcDelete => {
+            let mode = closeMode(parts)?;
+            hub.ccDelete(&idAt(parts, 2)?, mode).await.map_err(remoteFail)?;
+            ok()
+        }
+        Op::CcAttach => {
+            let request: CcAttach = required(op, parts, body).await?;
+            data(&hub.ccAttach(request).await.map_err(remoteFail)?)
+        }
+        Op::CcHistory => {
+            let request: CcHistoryRequest = required(op, parts, body).await?;
+            data(&hub.ccHistory(&idAt(parts, 1)?, &request.cwd).await.map_err(remoteFail)?)
+        }
+        Op::CcConversation => {
+            let before = numParam(parts, "before")?;
+            let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
+            data(&hub.ccConversationPage(&idAt(parts, 2)?, before, limit).await.map_err(remoteFail)?)
+        }
+        Op::ConversationItem => {
+            let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;
+            let index = numParam(parts, "index")?.unwrap_or(0).min(1024) as usize;
+            data(&hub.conversationItem(&idAt(parts, 1)?, offset, index).await.map_err(remoteFail)?)
+        }
+        Op::ConversationSubagent => {
+            let agentId = queryParam(parts, "agentId").unwrap_or_default();
+            data(&hub.conversationSubagent(&idAt(parts, 1)?, agentId).await.map_err(remoteFail)?)
+        }
         Op::TerminalFiles => {
             let request: UploadRequest = required(op, parts, body).await?;
             let terminalId = idAt(parts, 1)?;
             data(&hub.upload(&terminalId, request).await.map_err(remoteFail)?)
         }
         Op::HostProbe => data(&hub.probe(&idAt(parts, 1)?).await.map_err(remoteFail)?),
+        Op::SelfCheck => data(&hub.selfHostCheck(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::SessionKill => {
             hub.killSession(&idAt(parts, 1)?, &idAt(parts, 3)?).await.map_err(remoteFail)?;
             ok()
@@ -473,6 +577,12 @@ pub(super) async fn handle(
                 helperFetch::fetchInBackground(control, &hub.harnessDir());
             }
             data(&status)
+        }
+        Op::Links => link::list(&hub),
+        Op::LinkConfig => data(&hub.linkConfig().await.map_err(remoteFail)?),
+        Op::LinkConfigSet => {
+            let config: coda_harness::remote::linkApi::LinkConfig = required(op, parts, body).await?;
+            data(&hub.linkSetConfig(config).await.map_err(remoteFail)?)
         }
         Op::ToolkitApprovals => data(&hub.toolkitApprovals().list()),
         Op::ToolkitApprove => {
@@ -680,6 +790,14 @@ async fn handleBinding(
             let request: SyncArchiveRequest = required(op, parts, body).await?;
             data(&hub.archiveWorktreeProject(id, request, SyncWorktreeProjectSource::Ui).await.map_err(fail)?)
         }
+        Op::LinkStatus
+        | Op::LinkAudit
+        | Op::LinkEnable
+        | Op::LinkUpdate
+        | Op::LinkDisable
+        | Op::LinkResume
+        | Op::LinkStopRun
+        | Op::LinkDeleteMessage => link::handle(op, hub, id, parts, body).await,
         _ => Err(invalidBody()),
     }
 }

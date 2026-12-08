@@ -244,6 +244,8 @@ impl TemporaryDriver for DesktopHost {
             source: context.source.clone(),
             lease: context.lease.clone(),
             initialGuard: Default::default(),
+            goal: None,
+            services: None,
         };
         let clients = s
             .declarations

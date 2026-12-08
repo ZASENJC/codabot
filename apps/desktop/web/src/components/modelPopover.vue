@@ -35,8 +35,8 @@
       </button>
       <teleport to="body">
         <transition name="mobileModelSheetFade">
-          <div v-if="mobileSheetOpen" class="mobileModelSplitOverlay" @click.self="closeMobileSheet">
-            <section class="mobileModelSplitPanel" role="dialog" aria-modal="true" aria-label="选择模型与思考强度">
+          <div v-if="mobileSheetOpen" class="mobileModelSplitOverlay" :style="{ zIndex: mobileSheetZIndex }" @click.self="closeMobileSheet">
+            <section class="mobileModelSplitPanel" :class="{ isEmpty: !modelGroups.length }" role="dialog" aria-modal="true" aria-label="选择模型与思考强度">
               <div class="mobileModelListPane" role="listbox" aria-label="模型列表">
                 <div v-if="modelChoices.length" class="mobileModelSearchBar">
                   <icon-search :size="15" aria-hidden="true" />
@@ -57,7 +57,7 @@
                     <icon-x :size="14" aria-hidden="true" />
                   </button>
                 </div>
-                <div v-if="!modelGroups.length" class="mobileModelEmpty">当前没有可用模型</div>
+                <div v-if="!modelGroups.length" class="mobileModelEmpty">当前没有可用模型，可在「设置 → 账号」登录或在「模型供应商」添加</div>
                 <template v-else-if="isMobileSearching">
                   <div v-if="!mobileRankedModels.length" class="mobileModelEmpty">没有匹配的模型</div>
                   <button
@@ -104,7 +104,7 @@
                   </div>
                 </template>
               </div>
-              <aside class="mobileModelSidePane" aria-label="思考强度与上下文配置">
+              <aside v-if="modelGroups.length" class="mobileModelSidePane" aria-label="思考强度与上下文配置">
                 <modelDetails v-if="hoveredDetail" :detail="hoveredDetail" :limits="limits" @reasoning="pickReasoning" @limit="pickLimit" />
                 <div v-else class="mobileModelEmpty">在左侧点选模型</div>
               </aside>
@@ -241,6 +241,7 @@ import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
+import { acquireOverlayZIndex, registerEscDismiss } from "@/lib/floating";
 import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
 import { reasoningLabels, resolveThinkingBadge, supportsThinkingAdjustment } from "@/lib/thinkingLevel";
@@ -295,6 +296,9 @@ function levelOptions(levels: readonly ThinkingLevel[]) {
 const hoveredModel = ref<ResolvedAiModel>();
 const detailVisible = ref(false);
 const mobileSheetOpen = ref(false);
+const mobileSheetZIndex = ref(2050);
+let releaseMobileOverlay: (() => void) | undefined;
+let releaseMobileEsc: (() => void) | undefined;
 const activeRowEl = shallowRef<HTMLElement>();
 let detailPinned = false;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -510,14 +514,27 @@ function showDetail(model: ResolvedAiModel, event: MouseEvent) {
   detailVisible.value = true;
 }
 
+function releaseMobileSheetLayer() {
+  releaseMobileEsc?.();
+  releaseMobileEsc = undefined;
+  releaseMobileOverlay?.();
+  releaseMobileOverlay = undefined;
+}
+
 function openMobileSheet() {
   if (props.disabled) return;
   if (mobileSheetOpen.value) {
     closeMobileSheet();
     return;
   }
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   ensureAiModelsLoaded();
   hoveredModel.value = selectedModelChoice.value ?? modelChoices.value[0];
+  releaseMobileSheetLayer();
+  const acquired = acquireOverlayZIndex();
+  mobileSheetZIndex.value = acquired.zIndex;
+  releaseMobileOverlay = acquired.release;
+  releaseMobileEsc = registerEscDismiss(closeMobileSheet);
   mobileSheetOpen.value = true;
   void nextTick(() => {
     document.querySelector<HTMLElement>(".mobileModelListPane .mobileModelItem.isSelected")?.scrollIntoView({ block: "nearest" });
@@ -528,6 +545,7 @@ function closeMobileSheet() {
   flushPendingPick();
   mobileSheetOpen.value = false;
   mobileSearchQuery.value = "";
+  releaseMobileSheetLayer();
 }
 
 function pickMobileModel(model: ResolvedAiModel) {
@@ -667,6 +685,7 @@ watch(detailVisible, visible => {
 });
 
 onBeforeUnmount(() => {
+  releaseMobileSheetLayer();
   flushPendingPick();
   cancelHideDetail();
   cancelAnimationFrame(initialDetailFrame);
@@ -985,6 +1004,11 @@ onBeforeUnmount(() => {
 }
 
 .modelPopover.isMobilePopover {
+  &:not(.circle):not(.compact) {
+    display: flex;
+    width: 100%;
+  }
+
   &.circle,
   &.compact {
     position: relative;
@@ -1087,6 +1111,12 @@ onBeforeUnmount(() => {
   background: var(--uiBgElevated);
   box-shadow: var(--uiShadowModal);
   overflow: hidden;
+
+  &.isEmpty {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 176px;
+  }
 
   &::before {
     content: "";

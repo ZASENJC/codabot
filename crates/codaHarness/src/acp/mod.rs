@@ -18,7 +18,7 @@ pub mod process;
 pub mod protocol;
 
 pub use hub::AcpHub;
-pub use inject::{InjectedServer, McpInjector};
+pub use inject::{InjectOptions, InjectedServer, McpInjector};
 
 /// ACP 中枢错误，映射到原生路由 `{ code, data: { code }, message }` 信封。
 #[derive(Debug, Clone)]

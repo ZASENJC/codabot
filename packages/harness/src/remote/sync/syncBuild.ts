@@ -38,28 +38,28 @@ export async function syncAndBuild(status: HarnessSyncStatus, preset: HarnessSyn
   const { toast } = useHost();
   const id = status.binding.bindingId;
   const progress = (phase: "syncing" | "sending" | "failed" | "done", message: string) => store.setRecord(store.buildProgress, id, { phase, message });
-  progress("syncing", "正在拉齐远端最新改动并核对一致…");
+  progress("syncing", "正在拉齐远端改动并核对…");
   try {
     const result = await handoff(id, { to: "local" });
     store.setRecord(store.lastHandoff, id, result);
     if (result.conflicts.length) {
-      progress("failed", `有 ${result.conflicts.length} 个冲突尚未处理，已停止构建。`);
+      progress("failed", `有 ${result.conflicts.length} 个冲突未处理`);
       store.openDetail(id, "conflict");
       return;
     }
     if (!result.verified) {
-      progress("failed", "两端未能核对一致，已停止构建；请稍后重试。");
+      progress("failed", "两端未能核对一致，请稍后重试");
       return;
     }
   } catch (error) {
     progress("failed", `同步失败：${syncErrorText(error, "未能拉齐远端改动")}`);
     return;
   }
-  progress("sending", "已同步，正在发送给左侧 Harness 对话…");
+  progress("sending", "已同步，正在发给 Harness 对话…");
   if (await deliver(status, preset)) {
-    progress("done", `已发送构建预设「${preset.name}」，请在左侧对话查看执行与输出。`);
+    progress("done", `已发送「${preset.name}」，在对话中查看输出`);
     toast.success("已发送给左侧 Harness 对话");
   } else {
-    progress("failed", "左侧对话正忙、输入框里有未发送的内容或对话不可用，请稍后在对话中手动发送构建请求。");
+    progress("failed", "对话正忙、输入框有未发内容或对话不可用，请稍后手动发送");
   }
 }

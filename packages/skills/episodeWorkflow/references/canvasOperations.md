@@ -51,7 +51,7 @@
 1. 切到资产工作台，读取已确认资产节点的实际 `outputs`，取得采用图片的工作区路径（通常在 `outputs.image.value.url`）及 MIME。记录来源工作台路径/ID、资产节点 ID、版本、使用集数；工作流资产编号只是文字索引，不能冒充真实节点 ID。
 2. 切回目标集，查找已有相同来源/版本引用。需要新建时增加图片素材节点，再按实际 schema 调用 `node:setImage({ path, mimeType })`，引用同一文件，不重新生成或复制正式设定。
 3. 回读本集引用节点的图片输出，确认路径对应所选版本。在本集的文本索引记录「规范资产名 → 资产工作台/源节点 → 本集引用节点 → 文件路径」。
-4. 外部素材先使用宿主公开导入能力。若通过 `assetOperator` 从全局库 `import`，使用返回的 **`workspacePath`** 作为节点输入；返回的 `path` 是全局库来源，不能混用。用户没要求全局共享时不额外创建全局库副本。
+4. 外部素材先使用宿主公开导入能力放进当前工程，再以工作区路径作为节点输入。
 
 剧本同理：正式文本只在剧本总工作台维护；单集工作快照须标来源节点、版本和范围。局部改剧情应回正式剧本确认，再更新受影响的工作快照。
 
@@ -80,5 +80,4 @@
 - `crates/codaRuntime/src/builtinTools/files.rs`：内置工作区文件工具范围。
 - `crates/codaRuntime/src/builtinTools/mediaGeneration.rs`：生成节点创建前可用的只读模型能力查询。
 - `packages/nodes/textNode/src/index.vue`、`imageNode/src/index.vue`、`imageGenerationNode/src/index.vue`、`videoGenerationNode/src/index.vue`：节点公开函数和输出。
-- `crates/codaRuntime/src/builtinTools/assetOperator.rs`：全局资产导入与工作区路径。
 - `crates/codaRuntime/src/builtinTools/skillOperator.rs`：技能读取、新建及编辑契约。

@@ -144,10 +144,10 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间；原全局素材库已于 2026-12-08 移除，由按工程的「库」取代）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除；工作区顶部的「Harness」覆盖层曾经宿主 `embeddedHarness` 转接 `@coda/harness`，2026-12-08 起移除，画布工作台内只保留 Coda Bot 浮窗一个 Agent 入口（`workbenchHostVersion = 7`）。线上 Web 打包与冗余中继已随 M7 移除。
 - **目标**：
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
-  - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条 `/api/workspace/*` 原生路由与 `"workspace"` 12 工具组）。
+  - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生路由与 `"workspace"` 35 工具组；工具包开放给 codacli、ACP 内核与本机 / 远端 MCP，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）。
   - 独立 App：Coda for Work 共用构建档与 `coda-work` 底座已在 M6 就绪，产品本身待后续单独立项开发（7.6）。
 
 ### 4.4 Coda Harness
@@ -234,6 +234,7 @@ flowchart TB
 | A1 | 外部 ACP 内核：Rust ACP v1 客户端、`agy` 合规启动器与 `/api/harness/acp/*` 严格本机路由 | A0 设计合入 `dev` | **已合入 `dev` 并通过 macOS 真机 E2E**：`crates/codaHarness/src/acp/*` 与 `crates/codaRuntime/src/routes/harnessAcp/*`（13 条路由）完成，已实测真实 `agy 1.5.0` 握手、权限放行、回放与零残留退出 |
 | A2 | 外部 ACP 内核：会话面板顶栏切换 UI、左栏双内核合流与工具卡片映射 | A1 合入 `dev` | **已合入 `dev` 并默认开放**：`packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏滑块胶囊、引导/登录卡与右栏 Diff 刷新通过类型检查与构建，已移除本机预览开关 |
 | A3 | 外部 ACP 内核：Steering、图片/文件上下文、Slash Commands、`--sandbox` 与双平台开放 | A2 合入 `dev` | **已合入 `dev` 并默认开放**：Steering、附件、斜线命令与 `--sandbox` 已实现；2026-12-07 追加的 `A-D12`（权限菜单补齐会话模式、终端沙盒与主人亲手开启的「完全访问」）与会话显示统一已在 `dev` 实现，预览开关已移除；macOS 界面点测与 Windows x64 专项待实机复验 |
+| WT0 | Coda for Work 协作空间工具包（52 条路由逐条归入 35 个原生 Rust 工具或「只给真人」，开放给内嵌 codacli、外部 ACP 内核与本机 / 远端 MCP） | W1 完成 | **WT1–WT4 已在 `dev` 工作树完成编码与本机静态验证**（2026-12-07，决策 `WT-D1`～`WT-D10`，详见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）；实机验收（该设计 §11）待做 |
 | T0 | Coda Harness 远程工具包开放立项（侧栏 VPS 功能补齐为工具并开放给内嵌 codacli、外部 ACP 内核与对外 MCP） | 用户拍板 `T-D1`～`T-D10` | **已合入 `dev`**（2026-12-06，详见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)），**T1–T4 已合入 `dev`**（T1 工具补齐、T2 外部授权收件箱与作用域授权及 agy 注入、T3 对外授权签发界面、T4 文档与实机验收清单）；2026-12-07 完成 macOS / Windows 首轮实机验收，发现的 7 项缺陷已在 `dev` 修复、待实机复验（详见该设计 §11）；界面入口已随远程侧边栏默认开放 |
 
 ### 7.1 M1：入口与命名（已完成）

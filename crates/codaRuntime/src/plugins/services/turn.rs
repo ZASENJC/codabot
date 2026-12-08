@@ -1,9 +1,8 @@
-//! 依赖当前回合的服务：`question`、`canvas`、`skills`、`assets`。
+//! 依赖当前回合的服务：`question`、`canvas`、`skills`、`pluginBuilder`。
 //! 每次已授权的工具调用单独构造，权限只来自本回合实际打开的通道与工作区；
 //! 其余服务交给进程级实现。后台调用没有 `CallScope`，这四个服务对它们不可用。
 use super::{
-    assets::{self, WorkspaceAccess},
-    builder, canvas,
+    WorkspaceAccess, builder, canvas,
     common::{arguments, badRequest, forbidden, upstream},
     question,
     schema::{Shape, optional, parse, required, text, trimmed},
@@ -43,7 +42,6 @@ pub(crate) struct CallScope {
 
 pub(crate) struct TurnService {
     pub scope: CallScope,
-    pub dataRoot: PathBuf,
     pub skills: Arc<SkillService>,
     pub fallback: Arc<dyn ServiceBridge>,
 }
@@ -174,27 +172,6 @@ impl TurnService {
         .map_err(|_| upstream("技能服务被中断"))?
     }
 
-    async fn assets(
-        &self,
-        action: &str,
-        args: Map<String, Value>,
-        cancel: CancellationToken,
-    ) -> Result<Value, HostFailure> {
-        if self.scope.restricted {
-            return Err(forbidden("受限回合未开放全局资产服务"));
-        }
-        let Some(workspace) = self.scope.workspaceAccess.clone() else {
-            return Err(forbidden("当前宿主回合未开放全局资产服务"));
-        };
-        let dataRoot = self.dataRoot.clone();
-        let action = action.to_owned();
-        tokio::task::spawn_blocking(move || {
-            assets::execute(&dataRoot, &workspace, &action, args, &cancel)
-        })
-        .await
-        .map_err(|_| upstream("全局资产服务被中断"))?
-    }
-
     pub(crate) async fn callWithCancel(
         &self,
         context: &ServiceContext,
@@ -210,10 +187,6 @@ impl TurnService {
             HostServiceInputService::Skills => {
                 let action = input.action.as_str().to_owned();
                 self.skills(&action, arguments(input), cancel).await
-            }
-            HostServiceInputService::Assets => {
-                let action = input.action.as_str().to_owned();
-                self.assets(&action, arguments(input), cancel).await
             }
             HostServiceInputService::PluginBuilder => {
                 let action = input.action.as_str().to_owned();

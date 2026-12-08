@@ -15,9 +15,18 @@
               <p v-else class="status">{{ item.message || stateText[item.state] }}</p>
             </template>
             <template v-else>
-              <p v-if="!item.assets.length" class="status">{{ item.message || stateText[item.state] }}</p>
+              <imageGenCard
+                v-if="!item.assets.length && item.mediaType === 'image' && (item.state === 'queued' || item.state === 'running')"
+                :status="item.state === 'queued' ? '排队中，准备生成图片' : '正在生成图片'"
+                maxWidth="360px" />
+              <p v-else-if="!item.assets.length" class="status">{{ item.message || stateText[item.state] }}</p>
               <figure v-for="asset in item.assets" :key="asset.path" class="asset">
-                <img v-if="asset.mediaType === 'image'" :src="assetUrl(asset.path)" alt="生成的图片" loading="lazy" />
+                <chatImage
+                  v-if="asset.mediaType === 'image'"
+                  class="cloudAssetImage"
+                  :src="assetUrl(asset.path)"
+                  alt="生成的图片"
+                  :allowAiEdit="false" />
                 <video v-else-if="asset.mediaType === 'video'" :src="assetUrl(asset.path)" controls preload="metadata" />
                 <audio v-else :src="assetUrl(asset.path)" controls preload="metadata" />
                 <a :href="assetUrl(asset.path, true)" download>下载</a>
@@ -64,6 +73,7 @@ import axios from "axios";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
 import { resolveMusicVersionTier } from "@coda/music";
 import actionButton from "@/components/ui/actionButton.vue";
+import imageGenCard from "@/components/ui/imageGenCard.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
@@ -71,17 +81,18 @@ import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
 import botAvatar from "./botAvatar.vue";
+import chatImage from "./chatImage.vue";
 
 // 线上 Web 的 Coda Cloud：跑在服务器上，只用登录账号有权益的模型；文本对话走 /api/cloud/chat，图片、视频、音乐走异步任务 /api/cloud/tasks。
 // 每个账号只有一个会话（服务端固定工程），不读写本地文件夹，也没有 Agent 工具。
 type Mode = "chat" | "image" | "video" | "music";
 type State = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
-type Item = { kind: "chat" | "task"; requestId: string; prompt: string; state: State; createdAt: number; reply?: string; message?: string; assets: GeneratedMedia[] };
+type Item = { kind: "chat" | "task"; requestId: string; prompt: string; state: State; createdAt: number; mediaType?: "image" | "video" | "audio"; reply?: string; message?: string; assets: GeneratedMedia[] };
 type TextModel = { modelId: string; label: string };
 // 只取用到的字段；完整结构见 @coda/media/types（前端未依赖该包）。
 type GeneratedMedia = { path: string; mimeType: string; mediaType: "image" | "video" | "audio" };
 type MediaModel = TextModel & { type: "image" | "video" | "audio"; protocol?: string; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean; sources?: { max?: number } } };
-type TaskView = { requestId: string; state: State; prompt?: string; createdAt: number; result?: { code: number; data: unknown; message: string } };
+type TaskView = { requestId: string; state: State; mediaType?: "image" | "video" | "audio"; prompt?: string; createdAt: number; result?: { code: number; data: unknown; message: string } };
 type ChatView = { requestId: string; state: State; prompt: string; reply?: string; message?: string; createdAt: number };
 
 const stateText: Record<State, string> = { queued: "排队中…", running: "生成中…", succeeded: "已完成", failed: "生成失败", cancelled: "已取消", unknown: "结果待确认，请勿重复提交" };
@@ -143,7 +154,7 @@ function taskAssets(result: TaskView["result"]): GeneratedMedia[] {
   return Array.isArray(data) ? data : data?.kind === "media" ? data.assets ?? [] : [];
 }
 function fromTask(task: TaskView): Item {
-  return { kind: "task", requestId: task.requestId, prompt: task.prompt ?? "音乐生成", state: task.state, createdAt: task.createdAt, assets: taskAssets(task.result),
+  return { kind: "task", requestId: task.requestId, prompt: task.prompt ?? "音乐生成", state: task.state, createdAt: task.createdAt, mediaType: task.mediaType, assets: taskAssets(task.result),
     message: task.result && task.result.code !== 200 ? task.result.message : undefined };
 }
 function fromChat(turn: ChatView): Item {
@@ -262,7 +273,7 @@ async function send() {
         ? { projectId: projectId.value, requestId, mediaType: "audio", kind: "music", modelId: model.modelId, input: musicInput(model, text) }
         : { projectId: projectId.value, requestId, mediaType: mode.value, modelId: model.modelId, input: { prompt: text } };
       const { data } = await axios.post<{ data: TaskView }>("/api/cloud/tasks/generate", body);
-      upsert({ ...fromTask(data.data), prompt: text });
+      upsert({ ...fromTask(data.data), mediaType: data.data.mediaType ?? (mode.value === "music" ? "audio" : mode.value), prompt: text });
     }
     prompt.value = "";
     await nextTick();
@@ -365,7 +376,7 @@ void load();
         gap: var(--uiSpace4);
         margin: 0;
 
-        img, video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
+        img, :deep(.cloudAssetImage), video { max-width: min(480px, 100%); border-radius: var(--uiRadiusMd); }
         audio { width: min(480px, 100%); }
         a {
           color: var(--uiTextPrimary);

@@ -1,9 +1,9 @@
 //! 进程级业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
-//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`assets`、`pluginBuilder`
-//! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这五个服务一律 403。
+//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`pluginBuilder`
+//! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这四个服务一律 403。
 //!
-//! 60 个动作的落点：
-//! - 已原生（44）：`question`(1)、`canvas`(18)、`skills`(4)、`assets`(8，复用 `routes::files::assets`)、
+//! 52 个动作的落点：
+//! - 已原生（36）：`question`(1)、`canvas`(18)、`skills`(4)、
 //!   `pluginBuilder`(3，原生 v2 编译、安装与工作区源码同步)、`search`(1)、`modelCatalog`(1)、
 //!   `companionWindow`(6，按插件实例隔离，互动三项见 `companion.rs` 的 ACT)、
 //!   `media` 只读两项（`listModels`、`musicConnectionStatus`）；
@@ -50,8 +50,9 @@ pub struct NativeServices {
     model: Option<ModelAuthority>,
     companion: Companion,
     routes: Arc<LoopbackRouteManager>,
+    // 类型擦除断开 `DesktopHost → PluginRuntime → PluginServices → NativeServices → DesktopHost` 环。
     #[cfg(feature = "bot")]
-    desktopHost: parking_lot::RwLock<Option<Arc<DesktopHost>>>,
+    desktopHost: parking_lot::RwLock<Option<Arc<dyn std::any::Any + Send + Sync>>>,
     media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
 }
 
@@ -77,7 +78,8 @@ impl NativeServices {
     /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
     #[cfg(feature = "bot")]
     pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
-        *self.desktopHost.write() = Some(host);
+        let erased: Arc<dyn std::any::Any + Send + Sync> = host;
+        *self.desktopHost.write() = Some(erased);
     }
 
     /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
@@ -130,7 +132,11 @@ impl NativeServices {
             HostServiceInputService::MailboxDelivery => {
                 #[cfg(feature = "bot")]
                 {
-                    let host = self.desktopHost.read().clone();
+                    let host = self
+                        .desktopHost
+                        .read()
+                        .as_ref()
+                        .and_then(|h| h.clone().downcast::<DesktopHost>().ok());
                     mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
                 }
                 #[cfg(not(feature = "bot"))]
@@ -142,7 +148,6 @@ impl NativeServices {
             HostServiceInputService::Question
             | HostServiceInputService::Canvas
             | HostServiceInputService::Skills
-            | HostServiceInputService::Assets
             | HostServiceInputService::PluginBuilder => Err(forbidden("当前调用没有回合通道")),
         }
     }

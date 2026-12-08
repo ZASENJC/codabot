@@ -267,7 +267,13 @@
             <!-- 工具调用状态行与内联授权卡片 -->
             <div v-if="msg.tools?.length" class="toolCallsList">
               <div v-for="tool in msg.tools" :key="tool.id" class="toolRowGroup">
-                <details class="toolStatusRow" :data-status="tool.status">
+                <component
+                  :is="imageGenCard"
+                  v-if="tool.name === 'generateImage' && isActiveScienceImageGen(tool) && imageGenCard"
+                  class="scienceImageGenCard"
+                  :status="scienceImageGenStatus(tool)"
+                  :aspectRatio="scienceImageGenAspectRatio(tool)" />
+                <details v-else class="toolStatusRow" :data-status="tool.status">
                   <summary class="toolSummary">
                     <component :is="spinnerIcon" v-if="tool.status === 'running'" :size="13" class="spin" />
                     <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
@@ -281,6 +287,12 @@
                     <pre v-if="tool.result !== undefined" class="toolPre">{{ formatToolPayload(tool.result) }}</pre>
                   </div>
                 </details>
+                <component
+                  :is="imageGenCard"
+                  v-if="tool.name === 'runScienceFigure' && isActiveScienceImageGen(tool) && imageGenCard"
+                  class="scienceImageGenCard"
+                  :status="scienceImageGenStatus(tool)"
+                  :aspectRatio="scienceImageGenAspectRatio(tool)" />
 
                 <div
                   v-if="tool.status === 'awaitingApproval' && tool.approval"
@@ -511,7 +523,7 @@ const {
   isStandaloneApp,
   openInHarness,
   toast,
-  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb },
+  components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput, thinkingOrb, imageGenCard },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -1447,6 +1459,45 @@ function toolStateLabel(status: ScienceToolCall["status"]): string {
   return "失败";
 }
 
+function readScienceToolString(args: unknown, key: string): string {
+  if (!args || typeof args !== "object") return "";
+  const value = (args as Record<string, unknown>)[key];
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function isActiveScienceImageGen(tool: ScienceToolCall): boolean {
+  if (tool.status !== "running") return false;
+  if (tool.name === "generateImage") return true;
+  if (tool.name === "runScienceFigure") {
+    const action = readScienceToolString(tool.args, "action");
+    return action !== "inspect" && action !== "list";
+  }
+  return false;
+}
+
+function scienceImageGenStatus(tool: ScienceToolCall): string {
+  if (tool.name === "runScienceFigure") {
+    const action = readScienceToolString(tool.args, "action");
+    const hint = readScienceToolString(tool.args, "title") || readScienceToolString(tool.args, "figId");
+    const base = action === "rollback" ? "正在回滚重绘科研图表" : "正在绘制科研图表";
+    if (!hint) return base;
+    const short = hint.length > 24 ? `${hint.slice(0, 24)}…` : hint;
+    return `${base} · ${short}`;
+  }
+  const prompt = readScienceToolString(tool.args, "prompt");
+  if (!prompt) return "正在生成图片";
+  const short = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
+  return `正在生成图片 · ${short}`;
+}
+
+function scienceImageGenAspectRatio(tool: ScienceToolCall): string | number {
+  for (const key of ["ratio", "aspectRatio", "aspect_ratio", "size"]) {
+    const raw = readScienceToolString(tool.args, key);
+    if (raw) return raw;
+  }
+  return tool.name === "runScienceFigure" ? 4 / 3 : 1;
+}
+
 function formatToolPayload(value: unknown): string {
   if (typeof value === "string") return value;
   try {
@@ -2126,6 +2177,10 @@ defineExpose({
             display: flex;
             flex-direction: column;
             gap: var(--uiSpace6);
+          }
+
+          .scienceImageGenCard {
+            margin: var(--uiSpace2) 0;
           }
 
           .toolStatusRow {

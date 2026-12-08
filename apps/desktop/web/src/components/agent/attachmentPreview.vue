@@ -7,22 +7,17 @@
       </button>
       <actionButton v-if="restorable" class="restoreAttachment" compactTouch :disabled="disabled" @click="emit('restore')">还原到输入框</actionButton>
     </template>
-    <imagePreview
+    <button
       v-else-if="attachment.mimeType.startsWith('image/')"
-      ref="imageRef"
       class="thumbnailImage"
-      :src="thumbnailUrl"
-      :previewSrcList="thumbnailUrl ? [thumbnailUrl] : []"
-      fit="cover"
-      :alt="attachment.name"
+      type="button"
       :title="attachment.name"
-      tabindex="0"
-      role="button"
-      :aria-label="`预览 ${attachment.name}`"
-      @keydown.enter.prevent="imageRef?.openPreview()"
-      @keydown.space.prevent="imageRef?.openPreview()">
-      <template #error><icon-photo :size="20" /></template>
-    </imagePreview>
+      :aria-label="`打开并编辑 ${attachment.name}`"
+      :disabled="!thumbnailUrl"
+      @click="imageEditorOpen = true">
+      <img v-if="thumbnailUrl && !imageError" class="attachmentThumbImg" :src="thumbnailUrl" :alt="attachment.name" @error="imageError = true" />
+      <icon-photo v-else :size="20" aria-hidden="true" />
+    </button>
     <button v-else-if="attachment.mimeType.startsWith('video/')" class="thumbnailButton" type="button" :title="attachment.name" :aria-label="`预览 ${attachment.name}`" :disabled="!thumbnailUrl" @click="videoPreviewVisible = true">
       <video v-if="thumbnailUrl" :src="thumbnailUrl" preload="metadata" muted playsinline aria-hidden="true" />
       <icon-video class="videoIcon" :size="16" />
@@ -54,6 +49,15 @@
       <p v-if="textLoading || textError" class="dialogMessage" :role="textError ? 'alert' : 'status'">{{ textLoading ? '正在读取…' : textError }}</p>
       <pre v-else class="textPreview">{{ textContent }}</pre>
     </modalDialog>
+    <imageEditor
+      v-if="attachment.mimeType.startsWith('image/') && thumbnailUrl"
+      v-model:open="imageEditorOpen"
+      :src="thumbnailUrl"
+      :alt="attachment.name"
+      :title="attachment.name"
+      :directory="effectiveDirectory"
+      :sourcePath="attachment.file ? undefined : attachment.path"
+      :mimeType="attachment.mimeType" />
   </div>
 </template>
 
@@ -62,8 +66,9 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { IconFileText, IconMusic, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
-import imagePreview from "@/components/ui/imagePreview.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
@@ -71,6 +76,8 @@ import { readTextAttachment } from "./textAttachments";
 
 const props = defineProps<{ attachment: AgentAttachment; directory?: string; removable?: boolean; restorable?: boolean; disabled?: boolean }>();
 const emit = defineEmits<{ remove: []; restore: [] }>();
+const scope = useAgentScope();
+const effectiveDirectory = computed(() => props.directory ?? scope.directory());
 const attachmentFile = computed<ResolvedDialogFile | undefined>(() =>
   !props.attachment.file && props.directory && props.attachment.path
     ? {
@@ -86,19 +93,22 @@ const textPreviewVisible = ref(false);
 const textContent = ref("");
 const textLoading = ref(false);
 const textError = ref("");
-const imageRef = ref<InstanceType<typeof imagePreview>>();
+const imageEditorOpen = ref(false);
+const imageError = ref(false);
 const videoPreviewVisible = ref(false);
 const audioPreviewVisible = ref(false);
 const thumbnailUrl = ref("");
 const route = useRoute();
 watch(() => route.fullPath, () => {
-  imageRef.value?.closePreview();
+  imageEditorOpen.value = false;
   videoPreviewVisible.value = false;
   audioPreviewVisible.value = false;
   textPreviewVisible.value = false;
 });
 
 watch(() => [props.directory, props.attachment.file, props.attachment.path, props.attachment.mimeType] as const, async ([directory, file, path, mimeType], _previous, onCleanup) => {
+  imageEditorOpen.value = false;
+  imageError.value = false;
   videoPreviewVisible.value = false;
   audioPreviewVisible.value = false;
   thumbnailUrl.value = "";
@@ -207,6 +217,7 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       background: var(--uiFocusPlate);
     }
 
+    .attachmentThumbImg,
     video {
       width: 100%;
       height: 100%;

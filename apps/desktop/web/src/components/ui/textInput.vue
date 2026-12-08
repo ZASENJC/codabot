@@ -28,6 +28,8 @@
       :placeholder="placeholder"
       :readonly="readonly"
       :disabled="disabled"
+      :autocapitalize="resolvedAutocapitalize"
+      :spellcheck="resolvedSpellcheck"
       :aria-invalid="hasError || undefined"
       :aria-describedby="describedBy"
       :style="{ resize: resolvedResize }"
@@ -49,6 +51,8 @@
       :placeholder="placeholder"
       :readonly="readonly"
       :disabled="disabled"
+      :autocapitalize="resolvedAutocapitalize"
+      :spellcheck="resolvedSpellcheck"
       :aria-invalid="hasError || undefined"
       :aria-describedby="describedBy"
       @input="onInput"
@@ -191,6 +195,16 @@ const resolvedResize = computed<TextInputResize>(() => (
 
 const nativeInputType = computed(() => (
   props.type === "password" && passwordVisible.value ? "text" : props.type
+));
+
+const isLiteralInputType = computed(() => (
+  props.type === "url" || props.type === "email" || props.type === "password"
+));
+const resolvedAutocapitalize = computed(() => (
+  (attrs.autocapitalize as string | undefined) ?? (isLiteralInputType.value ? "off" : undefined)
+));
+const resolvedSpellcheck = computed(() => (
+  (attrs.spellcheck as boolean | "true" | "false" | undefined) ?? (isLiteralInputType.value ? false : undefined)
 ));
 
 const canClear = computed(() => (

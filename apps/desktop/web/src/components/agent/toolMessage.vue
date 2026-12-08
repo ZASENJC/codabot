@@ -1,8 +1,9 @@
 <template>
   <permissionCard v-if="tool.question?.permission" :key="tool.question.callId" :tool="tool" />
-  <component v-if="renderer" :is="renderer" :key="resultTool.question?.callId ?? tool.id" :tool="resultTool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <component v-if="renderer && !suppressRendererForImageGen" :is="renderer" :key="resultTool.question?.callId ?? tool.id" :tool="resultTool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
+  <imageGenCard v-if="activeImageGen" class="toolImageGen" :status="imageGenStatus" :aspectRatio="imageGenAspectRatio" />
   <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
-  <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)">
+  <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name) && !activeImageGen">
     <div v-if="harnessDiff" class="harnessDiffCard" :data-status="tool.status">
       <div class="diffHeader">
         <button
@@ -47,8 +48,9 @@
           <span class="terminalCommand" :title="harnessTerminal.command">{{ harnessTerminal.command || tool.name }}</span>
         </button>
         <div class="terminalMeta">
+          <span v-if="harnessTerminal.background && tool.status === 'success'" class="terminalExitCode success">后台运行</span>
           <span
-            v-if="harnessTerminal.exitCode !== undefined"
+            v-else-if="harnessTerminal.exitCode !== undefined"
             class="terminalExitCode"
             :class="harnessTerminal.exitCode === 0 ? 'success' : 'error'">
             exit {{ harnessTerminal.exitCode }}
@@ -130,6 +132,8 @@ import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, work
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import imageGenCard from "@/components/ui/imageGenCard.vue";
+import { extractImageAspectRatio, formatImageGenStatus, isActiveImageGenTool } from "@/components/ui/imageGenMeta";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
 import scienceTaskCard from "@/components/bot/scienceTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
@@ -172,6 +176,10 @@ const hasValidTodoPlan = computed(() =>
   tool.name === botTools.plan && Boolean(todoPlan ?? readToolTodoPlan(tool)),
 );
 const waitingPermission = computed(() => Boolean(tool.question?.permission && !tool.question.answered && tool.status === "running"));
+const activeImageGen = computed(() => isActiveImageGenTool(tool));
+const suppressRendererForImageGen = computed(() => activeImageGen.value && !tool.question?.modelChoice);
+const imageGenAspectRatio = computed(() => extractImageAspectRatio(tool.question?.toolArgs ?? tool.args));
+const imageGenStatus = computed(() => formatImageGenStatus(tool));
 const resultTool = computed(() => tool.question?.permission ? { ...tool, question: undefined } : tool);
 watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(tool.question?.botChoice && tool.question.answered && !tool.question.skipped), hasValidTodoPlan.value] as const, async ([name], _previous, onCleanup) => {
   let active = true;
@@ -264,6 +272,10 @@ function formatToolData(value: unknown) {
 .toolMedia {
   min-width: 0;
   margin-top: var(--uiSpace4);
+}
+
+.toolImageGen {
+  margin: var(--uiSpace6) 0;
 }
 
 .harnessDiffCard {

@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.io.File
@@ -39,7 +40,8 @@ class mobileService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processLock = Any()
 
-    private var serviceInstance: mobileService? = null
+    @Volatile private var serviceInstance: mobileService? = null
+    private var appContext: Context? = null
     private var currentListener: listener? = null
     private var activityAttached = false
     private var activityResumed = false
@@ -88,6 +90,27 @@ class mobileService : Service() {
     external fun nativeSetLifecycle(revision: Long, attached: Boolean)
 
     @JvmStatic
+    private external fun nativeOnActivityCreated(activityId: Int)
+
+    @JvmStatic
+    private external fun nativeOnActivityWebViewReady(activityId: Int)
+
+    @JvmStatic
+    private external fun nativeOnActivityDestroyed(activityId: Int, changingConfigurations: Boolean)
+
+    fun notifyActivityCreated(activityId: Int) {
+      nativeOnActivityCreated(activityId)
+    }
+
+    fun notifyActivityWebViewReady(activityId: Int) {
+      nativeOnActivityWebViewReady(activityId)
+    }
+
+    fun notifyActivityDestroyed(activityId: Int, changingConfigurations: Boolean) {
+      nativeOnActivityDestroyed(activityId, changingConfigurations)
+    }
+
+    @JvmStatic
     fun onHostReady(targetRunId: Long, rawUrl: String) {
       val url = Uri.parse(rawUrl)
       if (!isValidBootstrapUrl(url)) {
@@ -116,6 +139,16 @@ class mobileService : Service() {
       failRun(targetRunId, message, null)
     }
 
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun waitProcessLock(timeoutMs: Long) {
+      (processLock as Object).wait(timeoutMs)
+    }
+
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun notifyProcessLock() {
+      (processLock as Object).notifyAll()
+    }
+
     @JvmStatic
     fun prepareForeground(targetRunId: Long): Boolean {
       val listenerToNotify: listener?
@@ -123,6 +156,35 @@ class mobileService : Service() {
       val ready: Boolean
       synchronized(processLock) {
         if (targetRunId != runId || activeRunId != targetRunId || restarting) return false
+        if (
+          serviceInstance == null &&
+          activityAttached &&
+          activityResumed &&
+          Looper.myLooper() != Looper.getMainLooper()
+        ) {
+          val contextToStart = appContext
+          if (contextToStart != null) {
+            mainHandler.post { ensureService(contextToStart) }
+          }
+          val deadline = SystemClock.uptimeMillis() + 1500L
+          while (
+            serviceInstance == null &&
+            activityAttached &&
+            activityResumed &&
+            !restarting &&
+            targetRunId == runId &&
+            activeRunId == targetRunId
+          ) {
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0L) break
+            try {
+              waitProcessLock(remaining)
+            } catch (_: InterruptedException) {
+              Thread.currentThread().interrupt()
+              break
+            }
+          }
+        }
         val service = serviceInstance
         // 已在前台的任务可以继续；没有前台资格时明确拒绝新任务，不能先调用模型再尝试保活。
         ready = activityAttached && service != null &&
@@ -174,13 +236,14 @@ class mobileService : Service() {
     }
 
     internal fun attachActivity(context: Context, listener: listener) {
-      val appContext = context.applicationContext
-      mobileVault.initRuntime(appContext)
+      val resolvedApp = context.applicationContext
+      mobileVault.initRuntime(resolvedApp)
       val origin: Uri?
       val error: String?
       val count: Int
       val rev: Long
       synchronized(processLock) {
+        appContext = resolvedApp
         activityAttached = true
         lifecycleRevision++
         rev = lifecycleRevision
@@ -189,7 +252,7 @@ class mobileService : Service() {
         error = lastError
         count = activityCount
         if (origin == null && error == null && !starting && !restarting && activeRunId == null) {
-          startHostLocked(appContext)
+          startHostLocked(resolvedApp)
         }
       }
       nativeSetLifecycle(rev, true)
@@ -202,7 +265,10 @@ class mobileService : Service() {
     }
 
     internal fun resumeActivity(context: Context) {
-      synchronized(processLock) { activityResumed = true }
+      synchronized(processLock) {
+        appContext = context.applicationContext
+        activityResumed = true
+      }
       ensureService(context)
     }
 
@@ -217,7 +283,10 @@ class mobileService : Service() {
     }
 
     internal fun pauseActivity() {
-      synchronized(processLock) { activityResumed = false }
+      synchronized(processLock) {
+        activityResumed = false
+        notifyProcessLock()
+      }
     }
 
     internal fun detachActivity(listener: listener, finishingForReal: Boolean) {
@@ -230,10 +299,12 @@ class mobileService : Service() {
           activityResumed = false
           lifecycleRevision++
           revToPush = lifecycleRevision
+          notifyProcessLock()
         }
       }
-      if (revToPush != null) {
-        nativeSetLifecycle(revToPush!!, false)
+      val rev = revToPush
+      if (rev != null) {
+        nativeSetLifecycle(rev, false)
       }
       stopServiceWithoutHost()
     }
@@ -480,21 +551,28 @@ class mobileService : Service() {
       mainHandler.removeCallbacks(startupTimeout)
       val prev = activeRunId
       activeRunId = null
+      notifyProcessLock()
       return prev
     }
   }
 
-  private var isForeground = false
+  @Volatile private var isForeground = false
 
   override fun onCreate() {
     super.onCreate()
     mobileVault.initRuntime(applicationContext)
-    serviceInstance = this
+    synchronized(processLock) {
+      serviceInstance = this
+      notifyProcessLock()
+    }
     syncServiceState()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    serviceInstance = this
+    synchronized(processLock) {
+      serviceInstance = this
+      notifyProcessLock()
+    }
     syncServiceState()
     return START_NOT_STICKY
   }
@@ -512,16 +590,21 @@ class mobileService : Service() {
       currentListener = null
       lifecycleRevision++
       revToPush = lifecycleRevision
+      notifyProcessLock()
     }
-    if (revToPush != null) {
-      nativeSetLifecycle(revToPush!!, false)
+    val rev = revToPush
+    if (rev != null) {
+      nativeSetLifecycle(rev, false)
     }
     stopServiceWithoutHost()
   }
 
   override fun onDestroy() {
-    if (serviceInstance === this) {
-      serviceInstance = null
+    synchronized(processLock) {
+      if (serviceInstance === this) {
+        serviceInstance = null
+      }
+      notifyProcessLock()
     }
     isForeground = false
     // 系统停止普通 Service 不代表宿主空闲；返回 Activity 后在 onResume 重建服务。
@@ -542,8 +625,9 @@ class mobileService : Service() {
         shouldStop = true
       }
     }
-    if (revToPush != null) {
-      nativeSetLifecycle(revToPush!!, true)
+    val rev = revToPush
+    if (rev != null) {
+      nativeSetLifecycle(rev, true)
     }
     if (count > 0 && activityResumed) {
       startForegroundNow()

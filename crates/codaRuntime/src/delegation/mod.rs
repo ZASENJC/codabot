@@ -29,7 +29,6 @@ pub struct Delegation {
     child: Option<WorkChild>,
     member: Option<MemberRoute>,
     history: Option<HistoryReader>,
-    forkPreview: bool,
     workTopLevel: bool,
 }
 pub struct ChildTurn {
@@ -94,12 +93,6 @@ impl Delegation {
             ..self.clone()
         }
     }
-    pub fn withForkPreview(&self, enabled: bool) -> Self {
-        Self {
-            forkPreview: enabled,
-            ..self.clone()
-        }
-    }
     pub fn withWorkTopLevel(&self, topLevel: bool) -> Self {
         Self {
             workTopLevel: topLevel,
@@ -128,7 +121,6 @@ impl Delegation {
             child: None,
             member: None,
             history: None,
-            forkPreview: false,
             workTopLevel: false,
         }
     }
@@ -137,7 +129,6 @@ impl Delegation {
         Ok(Self {
             child: Some(child),
             history: None,
-            forkPreview: false,
             workTopLevel: false,
             ..self
         })
@@ -215,7 +206,6 @@ impl Delegation {
             child: Some(child.clone()),
             file: child.file().into(),
             history: None,
-            forkPreview: false,
             workTopLevel: false,
             ..self.clone()
         };

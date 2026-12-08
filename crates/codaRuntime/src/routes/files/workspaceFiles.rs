@@ -1,10 +1,8 @@
 //! `/api/workspaces/files/{list,read,write,mkdir,remove,rename,copy}`。
 use super::{
     super::{Control, Fail, text},
-    Op, Out, Scope,
-    assets::compareNames,
-    audio, blocking, choice, flag,
-    fsPath::{self, badRequest, coded, forbidden, ioFail},
+    Op, Out, Scope, audio, blocking, choice, flag,
+    fsPath::{self, badRequest, coded, compareNames, forbidden, ioFail},
     optional, rawBody, sendFile, textSnapshot,
 };
 use axum::{

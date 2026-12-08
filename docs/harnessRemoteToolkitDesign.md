@@ -109,7 +109,7 @@
 
 - **后端**：登记表 `ToolkitApprovals` 在 `crates/codaHarness/src/remote/toolkit.rs`（随 `RemoteHub`，与事件流同处）；外部来源的卡片由 `RemoteCaller::askOwner` 直接送进登记表，调用取消即撤卡，登记表的拒绝（`OWNER_UNAVAILABLE`、`TOO_MANY_APPROVALS`）原样带回错误码。外部来源需要主人授权时登记一条待批（来源标签、标题、问题、选项、`toolArgs`，超过 16 KiB 时只给截断文字），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；作答、调用方超时或取消、会话结束与授权吊销时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。同时待批超过 20 张时直接拒绝（`TOO_MANY_APPROVALS`），避免外部来源刷卡。
 - **路由**：`GET /api/harness/remote/toolkit/approvals`、`POST /api/harness/remote/toolkit/approvals/:approvalId`（`{ choice }`），挂在 `/api/harness/remote` 下，沿用严格本机守卫。
-- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`），按到达顺序显示，最多同时展开 3 张；卡片栈挂到 `body`，Work 收起 Harness 覆盖层或整个 Work 退到后台时，只要嵌入页仍挂载（事件流仍在、后端照常交卡），卡片照样显示在窗口右下角；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
+- **前端**：Harness 页面右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`；Work 覆盖层已于 2026-12-08 移除），按到达顺序显示，最多同时展开 3 张；卡片栈挂到 `body`，Harness 页面退到后台时，只要页面仍挂载（事件流仍在、后端照常交卡），卡片照样显示在窗口右下角；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
 - **没有页面时**：登记时没有任何打开中的 Harness 事件流，直接返回 `OWNER_UNAVAILABLE`（「请在 Coda 打开 Harness 后重试」），不挂起等待；页面打开后待批随调用自身的超时与取消结束。
 - **不接受外部确认**：外部来源的工具调用不读取、也不转发 MCP elicitation；ACP 客户端的自动批准设置对这些卡片无效。
 
@@ -148,8 +148,9 @@
 
 ## 6. ACP 注入（`T-D9`）
 
-- `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭时通知吊销。
+- `AcpHub` 新增注入接口（由 `crates/codaRuntime` 提供实现，`coda-harness` 不反向依赖 `coda-runtime`）：建会话或载入会话前取一条 MCP 服务器条目，会话关闭或 `agy` 断开/重启时通知吊销；**同一 `agy` 进程内已经创建或载入过的同目录会话直接复用内存态与既有注入，不再重复发带新令牌的 `session/load`**（避免 `agy` 按新 `env` 哈希追加第二份 `coda-remote_*` 并保留已吊销旧服务）。
 - 条目：`{ "name": "coda-remote", "command": "<Coda 可执行文件>", "args": ["--coda-mcp-stdio", "--url", "http://127.0.0.1:<网关端口>/mcp", "--token-env", "CODA_HARNESS_REMOTE_TOKEN"], "env": [{ "name": "CODA_HARNESS_REMOTE_TOKEN", "value": "<会话令牌>" }] }`。
+- **工具 Schema 体积控制**：`agy` 对注入的 Eager MCP 工具 Schema 总量有约 ~45 KiB 的预算上限，超限时按单工具体积从大到小静默裁剪（且不进 Lazy 列表）；24 个 `vps*` 工具的描述与参数说明已保持紧凑，共性规则统一放进 MCP `instructions`，为跨重启重载或后续同注其他工具包留出充足余量。
 - 只在 Harness 模块启用且 ACP 设置 `remoteToolkit` 未关闭（默认开启）时注入；本机路径范围为会话 `cwd`。
 - **合规**：`mcpServers` 是 ACP v1 公开字段，所有 ACP Agent 都须支持 stdio MCP；不改 `agy` 启动参数、不读其凭据、不把 `agy` 暴露给别处，`C-1`～`C-6` 不受影响。§11 首轮实机验收已确认 `agy 1.5.0` 加载注入的服务器，会话里能列出并调用全部 24 个 `vps*`（第 1 项）。
 - **污点联动**（`T-D10`）：ACP 会话的授权在调用污点源工具后置位 `tainted`；之后该会话的 `session/request_permission` 授权卡标出提示，并隐藏 `allow_always` 类选项。

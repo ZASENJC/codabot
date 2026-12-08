@@ -1,12 +1,15 @@
 import type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
-  HarnessFileDropEvent,
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
+  HarnessServicesBridge,
+  HarnessSessionService,
+  HarnessSessionServiceOutput,
 } from "@coda/harness";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
+import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
@@ -17,8 +20,11 @@ import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
 import workspacePicker from "@/components/workspacePicker.vue";
 import memoryPanel from "@/components/memory/memoryPanel.vue";
+import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
+import imageGenCard from "@/components/ui/imageGenCard.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
@@ -31,6 +37,7 @@ import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import useWorkspaceFiles, { isMediaFile } from "@/lib/workspaceFiles";
+import { writeClipboardText } from "@/lib/clipboard";
 import { clientId } from "@/lib/projectLease";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
@@ -39,12 +46,13 @@ import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
+import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadHarnessModule } from "@/lib/harnessSource";
 import { locale } from "@coda/i18n/vue";
 import { defineAsyncComponent } from "vue";
 
-// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
+// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由只经 loadHarness() 取用其公开入口。
 const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
 
 function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {
@@ -106,18 +114,12 @@ async function openExternal(url: string) {
   if (opened) opened.opener = null;
 }
 
-// 桌面外壳把系统拖放事件以 `coda:file-drop` 自定义事件注入页面（页面是外部 URL，没有 Tauri JS API）。
-function onFileDrop(handler: (event: HarnessFileDropEvent) => void) {
-  const listener = (event: Event) => handler((event as CustomEvent<HarnessFileDropEvent>).detail);
-  window.addEventListener("coda:file-drop", listener);
-  return () => window.removeEventListener("coda:file-drop", listener);
-}
-
 const remote: HarnessRemoteBridge = {
   request: remoteRequest,
   stream: remoteStream,
   revealInFileManager: path => useWorkspaceFiles().reveal(path),
   openExternal,
+  writeClipboard: writeClipboardText,
   onFileDrop,
   // 经本机运行时让桌面外壳发起系统拖拽；请求在拖拽会话结束（放下或取消）后才返回，失败会 reject。
   startFileDrag: async paths => { await remoteRequest("POST", "/stages/drag", { paths }); },
@@ -168,10 +170,40 @@ const acp: HarnessAcpBridge = {
   },
 };
 
+// 会话后台服务走工作台历史管理面（`/api/agent/services*`）：带工作区与租约头，由运行时按目录、会话与本机主人核验。
+async function servicesRequest<T>(method: "GET" | "POST", path: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = { "x-coda-workspace": "1", "x-coda-lease": clientId(), "Accept-Language": locale.value };
+  const query = method === "GET" ? `?${new URLSearchParams(params)}` : "";
+  if (method === "POST") headers["Content-Type"] = "application/json";
+  const response = await fetch(`/api/agent/services${path}${query}`, {
+    method, headers, body: method === "POST" ? JSON.stringify(params) : undefined, signal,
+  });
+  const result = await response.json().catch(() => null) as { data?: T; message?: unknown } | null;
+  if (!response.ok) throw new Error(typeof result?.message === "string" && result.message ? result.message : `后台服务请求失败（${response.status}）`);
+  return result?.data as T;
+}
+
+const services: HarnessServicesBridge = {
+  async list(directory, sessionFile, signal) {
+    const data = await servicesRequest<{ services: HarnessSessionService[] }>("GET", "", { directory, sessionFile }, signal);
+    return data?.services ?? [];
+  },
+  output: (directory, sessionFile, id, signal) =>
+    servicesRequest<HarnessSessionServiceOutput>("GET", "/output", { directory, sessionFile, id }, signal),
+  async stop(directory, sessionFile, id) {
+    await servicesRequest("POST", "/stop", { directory, sessionFile, id });
+  },
+  async sessions(directory, signal) {
+    const data = await servicesRequest<{ sessions: string[] }>("GET", "/sessions", { directory }, signal);
+    return data?.sessions ?? [];
+  },
+};
+
 function createHarnessHost(): HarnessHost {
   return {
     remote,
     acp,
+    services,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
     useWorkspaceFiles,
@@ -187,6 +219,9 @@ function createHarnessHost(): HarnessHost {
     toast,
     confirmDialog,
     exitHarness: () => router.push("/coda"),
+    // 切到其他一级入口时 Harness 页面留在后台；关闭或删除 Harness 时先清掉保留的路由，照常走离开确认。
+    staysInBackground: () => Boolean(keptHarnessRoute.value),
+    registerLeaveGuard: registerHarnessLeaveGuard,
     components: {
       agent,
       settings: settingsPanel,
@@ -205,8 +240,11 @@ function createHarnessHost(): HarnessHost {
       thinkingSlider,
       modelIcon,
       glowField,
+      imageGenCard,
+      imageEditor,
       spinnerIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
+      messageMarkdown,
     },
   };
 }

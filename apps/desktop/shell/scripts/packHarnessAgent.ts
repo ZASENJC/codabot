@@ -24,7 +24,8 @@ if (process.argv.length !== 3) throw new Error("用法：bun apps/desktop/shell/
 const outputDirectory = resolve(process.argv[2]!);
 const privateKey = loadSigningKey();
 const version = desktopConfig.app.version;
-const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(projectDir, "target");
+// 默认隔离到独立 Cargo 目标目录，避免与 selfBuild.ts 并行跑的桌面构建争抢同一把 target/.cargo-lock。
+const targetDir = process.env.CARGO_TARGET_DIR?.trim() || join(projectDir, "target/harnessAgent");
 mkdirSync(outputDirectory, { recursive: true });
 // 发布机（macOS）缺少 musl 目标时整次发布会在已构建完各平台后中止，所以构建前先补装；rustup 对已装目标是空操作。
 execFileSync("rustup", ["target", "add", ...harnessAgentArches.map(arch => targets[arch].triple)], { cwd: projectDir, stdio: "inherit", env: buildEnvironment() });
@@ -33,7 +34,7 @@ const files: harnessAgentReleasePayload["files"] = {};
 for (const arch of harnessAgentArches) {
   const { triple, linkerVariable } = targets[arch];
   execFileSync("cargo", ["build", "--locked", "--profile", "agent", "-p", "coda-harness-agent", "--target", triple], {
-    cwd: projectDir, stdio: "inherit", env: { ...buildEnvironment(), [linkerVariable]: "rust-lld" },
+    cwd: projectDir, stdio: "inherit", env: { ...buildEnvironment(), CARGO_TARGET_DIR: targetDir, [linkerVariable]: "rust-lld" },
   });
   const content = readFileSync(join(targetDir, triple, "agent", binaryName));
   if (!content.byteLength || content.byteLength > harnessAgentSizeLimit) throw new Error(`${arch} 助手大小超出限制：${content.byteLength} 字节`);

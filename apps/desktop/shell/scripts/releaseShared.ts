@@ -7,12 +7,23 @@ import { join, resolve } from "node:path";
 import { desktopProductProfiles, productUpdatePrefix, resolveDesktopProduct, type DesktopAppProduct } from "./desktopConfig";
 
 export const projectDir = resolve(import.meta.dirname, "../../../..");
+const macDeploymentTarget = (() => {
+  const config = JSON.parse(readFileSync(join(projectDir, "apps/desktop/shell/tauri.conf.json"), "utf8")) as {
+    bundle?: { macOS?: { minimumSystemVersion?: string } };
+  };
+  return config.bundle?.macOS?.minimumSystemVersion?.trim() || "13.0";
+})();
 // Bun shell 合併父環境；不能靠「從 env 物件刪除」來阻止私鑰傳給編譯器、smoke 或被啟動的應用。
 export function buildEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of ["CODA_UPDATE_SIGNING_KEY", "CODA_UPDATE_SIGNING_KEY_FILE", "CODA_UPDATE_S3_ACCESS_KEY_ID",
     "CODA_UPDATE_S3_SECRET_ACCESS_KEY", "CODA_UPDATE_GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN", "DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"]) env[name] = "";
+  // 与 tauri build（tauri.conf.json 的 minimumSystemVersion）保持同一 MACOSX_DEPLOYMENT_TARGET，
+  // 避免 codaUpdate / pack / packCli 与 tauri build 之间反复失效 ring / zstd-sys 缓存。
+  if (process.platform === "darwin" && !env.MACOSX_DEPLOYMENT_TARGET?.trim()) {
+    env.MACOSX_DEPLOYMENT_TARGET = macDeploymentTarget;
+  }
   return env;
 }
 export function desktopTarget() {
@@ -44,6 +55,8 @@ export function productReleaseDir(target: TargetName, version: string, product: 
 export function publishStagingDir(version: string, product: DesktopAppProduct = resolveDesktopProduct()) {
   return join(projectDir, "build/desktop/publish", product === "bot" ? version : `${product}-${version}`);
 }
+// selfBuild.ts 提前构建成功后在各模块子目录记下所用提交，publishRelease.ts 只复用同一提交打出的包。
+export const prebuiltCommitFile = "prebuiltCommit.txt";
 
 // 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
 export const bunLayout = 1 as const;

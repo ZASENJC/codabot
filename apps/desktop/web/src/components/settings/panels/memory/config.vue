@@ -18,6 +18,31 @@
 
     <div class="settingRow">
       <div class="settingRowText">
+        <div class="settingRowTitle">日常记忆提取模型</div>
+        <div class="settingRowDesc">{{ extractorHint }}</div>
+      </div>
+      <div class="settingRowControl">
+        <selectBox
+          :modelValue="extractorSelection"
+          class="modelSelect"
+          placeholder="不启用旁路提取（默认，沿用主模型工具 + 压缩提取）"
+          :loading="statusLoading"
+          :disabled="!!savingKey || !memoryEnabled"
+          aria-label="日常记忆提取模型"
+          @visibleChange="(open: boolean) => open && loadStatus()"
+          @change="value => updateMemoryPref({ extractorModelId: String(value) }, 'extractorModel')">
+          <selectOption label="不启用旁路提取（默认，沿用主模型工具 + 压缩提取）" value="" />
+          <selectOption
+            v-for="model in extractorOptions"
+            :key="model.modelId"
+            :label="`${model.label} · ${model.providerLabel}`"
+            :value="model.modelId" />
+        </selectBox>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
         <div class="settingRowTitle">专用记忆整理模型</div>
         <div class="settingRowDesc">用于周期性去重合并高熵记忆、生成会话 L0 摘要与沉淀流程技能。</div>
       </div>
@@ -182,6 +207,7 @@ type ModelItem = { modelId: string; label: string; providerLabel: string };
 type MemoryStatusPayload = {
   config: {
     enabled: boolean;
+    extractorModelId: string | null;
     embeddingModelId: string | null;
     consolidationModelId: string | null;
     consolidationInterval: string;
@@ -197,6 +223,11 @@ type MemoryStatusPayload = {
     lastPromotedCount: number;
     lastPrunedCount: number;
     lastError: string | null;
+  };
+  sidecar?: {
+    lastIssue: string | null;
+    lastIssueAt: string | null;
+    lastSuccessAt: string | null;
   };
   embeddingStats?: {
     indexed: number;
@@ -228,6 +259,7 @@ const consolidatingNow = ref(false);
 const statusData = reactive<MemoryStatusPayload>({
   config: {
     enabled: true,
+    extractorModelId: null,
     embeddingModelId: null,
     consolidationModelId: null,
     consolidationInterval: "weekly",
@@ -243,6 +275,11 @@ const statusData = reactive<MemoryStatusPayload>({
     lastPromotedCount: 0,
     lastPrunedCount: 0,
     lastError: null,
+  },
+  sidecar: {
+    lastIssue: null,
+    lastIssueAt: null,
+    lastSuccessAt: null,
   },
 });
 
@@ -270,6 +307,10 @@ const memoryEnabled = computed(() => {
   if (typeof memoryRecord.value.enabled === "boolean") return memoryRecord.value.enabled;
   return legacyRecord.value.memoryEnabled !== false;
 });
+const extractorSelection = computed(() => {
+  const id = memoryRecord.value.extractorModelId;
+  return typeof id === "string" ? id : "";
+});
 const consolidationSelection = computed(() => {
   const id = memoryRecord.value.consolidationModelId;
   return typeof id === "string" ? id : "";
@@ -287,6 +328,13 @@ const retentionSelection = computed(() => {
   return raw === 14 || raw === 90 ? raw : 30;
 });
 
+const extractorOptions = computed(() => {
+  const list = statusData.consolidationModels;
+  const selected = extractorSelection.value;
+  return !selected || list.some(m => m.modelId === selected)
+    ? list
+    : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+});
 const consolidationOptions = computed(() => {
   const list = statusData.consolidationModels;
   const selected = consolidationSelection.value;
@@ -300,6 +348,16 @@ const embeddingOptions = computed(() => {
   return !selected || list.some(m => m.modelId === selected)
     ? list
     : [...list, { modelId: selected, label: displayModelId(selected), providerLabel: "已不可用" }];
+});
+
+const extractorHint = computed(() => {
+  const base = "选定后压缩提取也改用此模型，且不再产生 S 级记忆；离线模型会话不做旁路提取。";
+  const issue = statusData.sidecar?.lastIssue?.trim();
+  if (!extractorSelection.value || !issue) return base;
+  const issueAt = statusData.sidecar?.lastIssueAt?.trim();
+  return issueAt
+    ? `${base} · 最近旁路提示（${formatTimestamp(issueAt)}）：${issue}`
+    : `${base} · 最近旁路提示：${issue}`;
 });
 
 const embeddingHint = computed(() => {
@@ -366,6 +424,13 @@ async function loadStatus() {
     Object.assign(statusData, data.data);
     if (!data.data.embeddingStats) delete statusData.embeddingStats;
     if (!data.data.gatewayError) delete statusData.gatewayError;
+    statusData.sidecar = data.data.sidecar
+      ? {
+          lastIssue: data.data.sidecar.lastIssue ?? null,
+          lastIssueAt: data.data.sidecar.lastIssueAt ?? null,
+          lastSuccessAt: data.data.sidecar.lastSuccessAt ?? null,
+        }
+      : { lastIssue: null, lastIssueAt: null, lastSuccessAt: null };
   } catch {
     // 离线或加载失败保留已有选项，不阻塞表单操作。
   } finally {
@@ -381,12 +446,15 @@ async function updateMemoryPref(patch: Record<string, unknown>, key: string) {
       enabled: memoryEnabled.value,
       consolidationInterval: intervalSelection.value,
       ephemeralRetentionDays: retentionSelection.value,
+      ...(extractorSelection.value ? { extractorModelId: extractorSelection.value } : {}),
       ...(consolidationSelection.value ? { consolidationModelId: consolidationSelection.value } : {}),
       ...(embeddingSelection.value ? { embeddingModelId: embeddingSelection.value } : {}),
       ...patch,
     };
+    const clearExtractorModel = !String(nextMemory.extractorModelId ?? "").trim();
     const clearConsolidationModel = !String(nextMemory.consolidationModelId ?? "").trim();
     const clearEmbeddingModel = !String(nextMemory.embeddingModelId ?? "").trim();
+    if (clearExtractorModel) delete nextMemory.extractorModelId;
     if (clearConsolidationModel) delete nextMemory.consolidationModelId;
     if (clearEmbeddingModel) delete nextMemory.embeddingModelId;
 
@@ -406,6 +474,7 @@ async function updateMemoryPref(patch: Record<string, unknown>, key: string) {
         ? (current.personalization as Record<string, unknown>)
         : {};
       const mergedMem: Record<string, unknown> = { ...curMem, ...nextMemory };
+      if (clearExtractorModel) delete mergedMem.extractorModelId;
       if (clearConsolidationModel) delete mergedMem.consolidationModelId;
       if (clearEmbeddingModel) delete mergedMem.embeddingModelId;
       const mergedPers: Record<string, unknown> = { ...curPers, ...nextPersonalization };

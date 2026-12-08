@@ -28,10 +28,11 @@ export const hostCapabilities = {
   ffmpeg: local && (!isMobile || isRemoteConnection),
   // Agent 的读写文件、执行程序等本机工具；web 只保留经网关推理的纯对话。
   agentTools: toolHost,
-  // ACT: web 的纯对话 Agent 与用户级素材库尚未接入，先隐藏入口；接入后改为 true。
+  // ACT: web 的纯对话 Agent 尚未接入，先隐藏入口；接入后改为 true。
   agent: local,
-  assetLibrary: toolHost,
   deviceConnection: local && !isCloudRelay,
+  // 协作空间外部授权收件箱：外部 Agent 的主人授权卡只在本机桌面弹出（workWorkspaceToolkitDesign §4）。
+  workspaceApprovals: ownDevice,
   // ACT: Tauri 外壳尚未接入系统混音抓取（native.rs subscribeMusicPulse 返回 None），先隐藏开关并跳过订阅；接入后改回 ownDevice。
   musicPulse: false,
 } as const;

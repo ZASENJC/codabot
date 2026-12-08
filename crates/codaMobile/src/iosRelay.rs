@@ -557,7 +557,7 @@ impl OidcRelayTransport {
                     handle.disconnect(false);
                 }
 
-                // Best-effort prefetch of SSO `/api/sso/account/relay`; failures defer to first request.
+                // Best-effort prefetch of SSO `/api/meta` relay origin; failures defer to first request.
                 let _ = self.resolveRelayTarget(activeEpoch, &sessionCancel).await;
             }
             Err(err) => {
@@ -605,7 +605,7 @@ impl OidcRelayTransport {
 
         let request = WorkbenchRequest {
             method: WorkbenchMethod::Get,
-            pathAndQuery: "/api/sso/account/relay".to_owned(),
+            pathAndQuery: "/api/meta".to_owned(),
             headers: vec![("accept".to_owned(), "application/json".to_owned())],
             body: None,
         };
@@ -642,12 +642,15 @@ impl OidcRelayTransport {
             body.extend_from_slice(&chunk);
         }
 
-        let parsed: SsoRelayRouteResponse =
+        let parsed: SsoMetaResponse =
             serde_json::from_slice(&body).map_err(|_| RelayError::Unavailable)?;
-        if parsed.code != 200 {
+        let Some(relay) = parsed.relay else {
+            return Err(RelayError::Unavailable);
+        };
+        if relay.mode != "worker" {
             return Err(RelayError::Unavailable);
         }
-        let workerOrigin = parsed.data.workerOrigin.trim().trim_end_matches('/');
+        let workerOrigin = relay.workerOrigin.trim().trim_end_matches('/');
         if workerOrigin.is_empty() {
             return Err(RelayError::Unavailable);
         }
@@ -908,14 +911,15 @@ impl RelayAuthHandler for Arc<OidcRelayTransport> {
 }
 
 #[derive(Deserialize)]
-struct SsoRelayRouteResponse {
-    code: u16,
-    data: SsoRelayRouteData,
+struct SsoMetaResponse {
+    #[serde(default)]
+    relay: Option<SsoMetaRelay>,
 }
 
 #[derive(Deserialize)]
-struct SsoRelayRouteData {
-    #[serde(rename = "workerOrigin")]
+struct SsoMetaRelay {
+    mode: String,
+    #[serde(default, rename = "workerOrigin")]
     workerOrigin: String,
 }
 

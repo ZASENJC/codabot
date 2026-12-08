@@ -46,24 +46,56 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("來源 tar 頂層目錄與 version.json 應用識別碼不符".into());
     }
     input.rewind()?;
-    let mut encoder = zstd::stream::write::Encoder::new(File::create_new(&args[1])?, 8)?;
-    if io::copy(&mut (&mut input).take(archiveLimit + 1), &mut encoder)? != size {
-        return Err("來源 tar 在封裝期間改變".into());
-    }
-    let compressed = encoder.finish()?;
-    if compressed.metadata()?.len() > archiveLimit {
-        return Err("完整壓縮包超過客戶端下載上限".into());
-    }
-    compressed.sync_all()?;
-    if let [_, _, base, version, hash, patch] = args.as_slice() {
-        let previous = Feed::checkForApp(base, "stable", version, Some(archive.layout), &app)?;
-        if previous.target().version() != version
-            || previous.target().hash() != hash
-            || previous.target().identifier() != app.identifier()
-        {
-            return Err("建置中基線已改變，未產生補丁".into());
-        }
-        let baseline = previous.fullArchive(tar.parent().ok_or("缺少暫存目錄")?)?;
+    let deltaArgs = match args.as_slice() {
+        [_, _, base, version, hash, patch] => Some((
+            base.as_str(),
+            version.as_str(),
+            hash.as_str(),
+            patch.as_str(),
+            tar.parent().ok_or("缺少暫存目錄")?,
+        )),
+        _ => None,
+    };
+    // 下載並驗簽上一版基線主要是網路耗時，與本機 zstd 壓縮完整包並行重疊執行。
+    let (compressResult, fetchedBaseline) = std::thread::scope(|scope| {
+        let fetch = deltaArgs.map(|(base, version, hash, _, scratchDir)| {
+            let layout = archive.layout;
+            let appRef = &app;
+            scope.spawn(move || {
+                let previous = Feed::checkForApp(base, "stable", version, Some(layout), appRef)
+                    .map_err(|e| e.to_string())?;
+                if previous.target().version() != version
+                    || previous.target().hash() != hash
+                    || previous.target().identifier() != appRef.identifier()
+                {
+                    return Err("建置中基線已改變，未產生補丁".to_owned());
+                }
+                previous.fullArchive(scratchDir).map_err(|e| e.to_string())
+            })
+        });
+        let compressResult: Result<(), Box<dyn Error>> = (|| {
+            let mut encoder = zstd::stream::write::Encoder::new(File::create_new(&args[1])?, 8)?;
+            if io::copy(&mut (&mut input).take(archiveLimit + 1), &mut encoder)? != size {
+                return Err("來源 tar 在封裝期間改變".into());
+            }
+            let compressed = encoder.finish()?;
+            if compressed.metadata()?.len() > archiveLimit {
+                return Err("完整壓縮包超過客戶端下載上限".into());
+            }
+            compressed.sync_all()?;
+            Ok(())
+        })();
+        let fetched = fetch.map(|handle| {
+            handle
+                .join()
+                .map_err(|_| "下載基線執行緒異常結束".to_owned())
+                .and_then(|res| res)
+        });
+        (compressResult, fetched)
+    });
+    compressResult?;
+    if let (Some((_, _, _, patch, _)), Some(baseline)) = (deltaArgs, fetchedBaseline) {
+        let baseline = baseline?;
         let output = File::create_new(patch)?;
         writePatch(baseline.path(), tar, &output)?;
         output.sync_all()?;

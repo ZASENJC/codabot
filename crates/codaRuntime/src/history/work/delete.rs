@@ -225,7 +225,7 @@ pub fn deleteMessages(
             "custom" => match r.name.as_deref() {
                 Some(
                     "codaAttachments" | "codaUserMessage" | "codaRelay" | "codaDirectTalk"
-                    | "codaRequestReceipt",
+                    | "codaLinkMessage" | "codaRequestReceipt" | "codaGoalRound",
                 ) => r
                     .link("messageId")
                     .is_some_and(|v| removed.contains(v.as_str())),

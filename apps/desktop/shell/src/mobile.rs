@@ -18,7 +18,7 @@ mod androidShell {
         collections::HashMap,
         sync::{
             Arc, Condvar, Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU64, Ordering},
         },
     };
     use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -57,6 +57,36 @@ mod androidShell {
         runs: Mutex<HashMap<i64, ActiveRun>>,
         lifecycle: Mutex<(i64, bool)>,
         transitionLock: Mutex<()>,
+        appHandle: Mutex<Option<AppHandle>>,
+        unboundActivityId: Mutex<Option<i32>>,
+        windowBuildLock: Mutex<()>,
+        windowLabel: Mutex<Option<String>>,
+        navGeneration: AtomicU64,
+        probedNavTarget: Mutex<Option<(u64, u16)>>,
+    }
+
+    struct StartRunGuard<'a> {
+        runs: &'a Mutex<HashMap<i64, ActiveRun>>,
+        runId: i64,
+        done: Arc<(Mutex<bool>, Condvar)>,
+        committed: bool,
+    }
+
+    impl Drop for StartRunGuard<'_> {
+        fn drop(&mut self) {
+            if self.committed {
+                return;
+            }
+            let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+            if runs
+                .get(&self.runId)
+                .is_some_and(|entry| entry.host.is_none())
+            {
+                runs.remove(&self.runId);
+            }
+            drop(runs);
+            markRunDone(&self.done);
+        }
     }
 
     impl AndroidHostController {
@@ -71,7 +101,127 @@ mod androidShell {
                 runs: Mutex::new(HashMap::new()),
                 lifecycle: Mutex::new((0, false)),
                 transitionLock: Mutex::new(()),
+                appHandle: Mutex::new(None),
+                unboundActivityId: Mutex::new(None),
+                windowBuildLock: Mutex::new(()),
+                windowLabel: Mutex::new(None),
+                navGeneration: AtomicU64::new(0),
+                probedNavTarget: Mutex::new(None),
             })
+        }
+
+        fn currentMainWindow(&self, app: &AppHandle) -> Option<tauri::WebviewWindow> {
+            let label = self
+                .windowLabel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()?;
+            app.get_webview_window(&label)
+        }
+
+        fn matchesMainLabel(&self, label: &str) -> bool {
+            self.windowLabel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref()
+                == Some(label)
+        }
+
+        fn resetProbeDedupe(&self) {
+            *self
+                .probedNavTarget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+
+        fn claimProbeNavigation(&self, port: u16) -> bool {
+            let generation = self.navGeneration.load(Ordering::Acquire);
+            let mut target = self
+                .probedNavTarget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *target == Some((generation, port)) {
+                return false;
+            }
+            *target = Some((generation, port));
+            true
+        }
+
+        fn setAppHandle(&self, app: AppHandle) {
+            *self.appHandle.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+        }
+
+        fn hasUnboundActivity(&self) -> bool {
+            self.unboundActivityId
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+        }
+
+        fn spawnEnsureMainWindow(self: &Arc<Self>, app: AppHandle) {
+            let controller = self.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = controller.ensureMainWindow(&app);
+            });
+        }
+
+        fn ensureMainWindow(&self, app: &AppHandle) -> tauri::Result<()> {
+            let _guard = self
+                .windowBuildLock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if self.currentMainWindow(app).is_some() {
+                return Ok(());
+            }
+            // Wry Android 以 WebView label 为全局键保存 on_navigation / custom-protocol / IPC 处理器，
+            // 且旧 Activity.onDestroy 通过 MainPipe 异步移除旧键；同进程重建窗口必须分配递增新 label，
+            // 避免旧窗口延迟到达的 OnDestroy 误删新窗口的导航安全门禁与协议处理器。
+            let nextGen = self.navGeneration.fetch_add(1, Ordering::AcqRel) + 1;
+            let label = if nextGen == 1 {
+                "main".to_owned()
+            } else {
+                format!("main-{nextGen}")
+            };
+            let navApp = app.clone();
+            let _main =
+                WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+                    .on_page_load(|window, payload| {
+                        if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                            window.state::<NavigationPolicy>().mark_loading();
+                        }
+                    })
+                    .on_navigation(move |url| {
+                        if let Some(action) = parseCodaNavAction(url) {
+                            spawnCodaAction(&navApp, action);
+                            return false;
+                        }
+                        if navApp.state::<NavigationPolicy>().allows_navigation(url) {
+                            return true;
+                        }
+                        if NavigationPolicy::is_external_openable(url) {
+                            let openApp = navApp.clone();
+                            let target = url.as_str().to_owned();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = openApp.opener().open_url(target, None::<&str>);
+                            });
+                        }
+                        false
+                    })
+                    .build()?;
+            *self.windowLabel.lock().unwrap_or_else(|e| e.into_inner()) = Some(label);
+            self.resetProbeDedupe();
+
+            let initApp = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let mobile = initApp.state::<MobileHandle<tauri::Wry>>();
+                let _ = mobile.ensureService();
+                if let Ok(snapshot) = mobile.snapshot()
+                    && snapshot.phase == HostPhase::Ready
+                {
+                    spawnNavigateToReadyProbe(&initApp);
+                }
+            });
+            Ok(())
         }
 
         fn runFuture<F, T>(&self, fut: F) -> T
@@ -112,6 +262,12 @@ mod androidShell {
                     },
                 );
             }
+            let mut runGuard = StartRunGuard {
+                runs: &self.runs,
+                runId,
+                done: done.clone(),
+                committed: false,
+            };
 
             let transition = self.transitionLock.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -159,10 +315,12 @@ mod androidShell {
                         }
                     };
                     if stillActive {
+                        runGuard.committed = true;
                         drop(transition);
                         let _ = notifyHostReady(runId, host.bootstrapUrl());
                     } else {
                         self.runFuture(host.shutdown());
+                        runGuard.committed = true;
                         markRunDone(&done);
                         drop(transition);
                     }
@@ -175,6 +333,7 @@ mod androidShell {
                             .is_some_and(|entry| entry.cancelled.load(Ordering::Acquire));
                         !wasCancelled
                     };
+                    runGuard.committed = true;
                     markRunDone(&done);
                     drop(transition);
                     if shouldReport {
@@ -235,28 +394,90 @@ mod androidShell {
                 host.setLifecycle(revision, attached);
             }
         }
+
+        fn onActivityCreated(&self, activityId: i32) {
+            *self
+                .unboundActivityId
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(activityId);
+            let app = self
+                .appHandle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(appHandle) = app {
+                if self.currentMainWindow(&appHandle).is_some() {
+                    self.navGeneration.fetch_add(1, Ordering::AcqRel);
+                    self.resetProbeDedupe();
+                }
+                if let Some(controller) = appHandle.try_state::<Arc<AndroidHostController>>() {
+                    controller.spawnEnsureMainWindow(appHandle.clone());
+                }
+            }
+        }
+
+        fn onActivityWebViewReady(&self, activityId: i32) {
+            let mut unbound = self
+                .unboundActivityId
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *unbound == Some(activityId) {
+                *unbound = None;
+            }
+        }
+
+        fn onActivityDestroyed(&self, activityId: i32, changingConfigurations: bool) {
+            if changingConfigurations {
+                return;
+            }
+            let mut unbound = self
+                .unboundActivityId
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *unbound == Some(activityId) {
+                *unbound = None;
+            }
+        }
     }
 
-    fn navigateToReadyProbe(app: &AppHandle) {
-        let handle = app.state::<MobileHandle<tauri::Wry>>();
-        let Ok(Some(probeUrl)) = handle.probeUrl() else {
-            return;
-        };
-        let Some(port) = probeUrl.port() else {
-            return;
-        };
-        let policy = app.state::<NavigationPolicy>();
-        if policy.approve_loopback(port).is_err() {
-            return;
-        }
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.navigate(probeUrl);
-        }
+    fn activeMainWindow(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+        app.try_state::<Arc<AndroidHostController>>()
+            .and_then(|ctrl| ctrl.currentMainWindow(app))
+    }
+
+    // `listenHostState` 与 `on_navigation` 均在 Android UI 主线程回调；任何调用 `run_mobile_plugin` 或
+    // `win.url()`（经 `MainPipe` 等待 UI 主线程应答）的操作都必须投递到后台异步运行时，绝不能阻塞主线程。
+    fn spawnNavigateToReadyProbe(app: &AppHandle) {
+        let appHandle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let handle = appHandle.state::<MobileHandle<tauri::Wry>>();
+            let Ok(Some(probeUrl)) = handle.probeUrlAsync().await else {
+                return;
+            };
+            let Some(port) = probeUrl.port() else {
+                return;
+            };
+            if let Some(controller) = appHandle.try_state::<Arc<AndroidHostController>>()
+                && !controller.claimProbeNavigation(port)
+            {
+                return;
+            }
+            let policy = appHandle.state::<NavigationPolicy>();
+            if policy.approve_loopback(port).is_err() {
+                return;
+            }
+            if let Some(window) = activeMainWindow(&appHandle) {
+                let _ = window.navigate(probeUrl);
+            }
+        });
     }
 
     fn navigateToError(app: &AppHandle, message: Option<&str>) {
+        if let Some(controller) = app.try_state::<Arc<AndroidHostController>>() {
+            controller.resetProbeDedupe();
+        }
         app.state::<NavigationPolicy>().revoke();
-        let Some(window) = app.get_webview_window("main") else {
+        let Some(window) = activeMainWindow(app) else {
             return;
         };
         let text = message
@@ -287,94 +508,106 @@ mod androidShell {
         }
     }
 
-    fn handleCodaAction(app: &AppHandle, action: CodaNavAction) {
-        let policy = app.state::<NavigationPolicy>();
-        let currentAllowed = app
-            .get_webview_window("main")
-            .and_then(|win| win.url().ok())
-            .is_some_and(|current| policy.allows_navigation(&current));
-        if !currentAllowed {
-            return;
-        }
+    fn spawnCodaAction(app: &AppHandle, action: CodaNavAction) {
+        let appHandle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let checkApp = appHandle.clone();
+            let currentAllowed = tauri::async_runtime::spawn_blocking(move || {
+                let policy = checkApp.state::<NavigationPolicy>();
+                activeMainWindow(&checkApp)
+                    .and_then(|win| win.url().ok())
+                    .is_some_and(|current| policy.allows_navigation(&current))
+            })
+            .await
+            .unwrap_or(false);
+            if !currentAllowed {
+                return;
+            }
 
-        match action {
-            CodaNavAction::Restart => {
-                policy.revoke();
-                let _ = app.state::<MobileHandle<tauri::Wry>>().restart();
+            let mobile = appHandle.state::<MobileHandle<tauri::Wry>>();
+            match action {
+                CodaNavAction::Restart => {
+                    if let Some(controller) =
+                        appHandle.try_state::<Arc<AndroidHostController>>()
+                    {
+                        controller.resetProbeDedupe();
+                    }
+                    appHandle.state::<NavigationPolicy>().revoke();
+                    let _ = mobile.restartAsync().await;
+                }
+                CodaNavAction::Exit => {
+                    let _ = mobile.exitAsync().await;
+                }
+                CodaNavAction::SystemBars { dark } => {
+                    let _ = mobile.systemBarsAsync(dark).await;
+                }
+                CodaNavAction::Haptic(kind) => {
+                    let _ = mobile.hapticAsync(kind).await;
+                }
+                CodaNavAction::SaveExport(request) => {
+                    let _ = mobile.saveExport(&request).await;
+                }
             }
-            CodaNavAction::Exit => {
-                let _ = app.state::<MobileHandle<tauri::Wry>>().exit();
-            }
-            CodaNavAction::SystemBars { dark } => {
-                let _ = app.state::<MobileHandle<tauri::Wry>>().systemBars(dark);
-            }
-            CodaNavAction::Haptic(kind) => {
-                let _ = app.state::<MobileHandle<tauri::Wry>>().haptic(kind);
-            }
-            CodaNavAction::SaveExport(request) => {
-                let appHandle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = appHandle
-                        .state::<MobileHandle<tauri::Wry>>()
-                        .saveExport(&request)
-                        .await;
-                });
-            }
-        }
+        });
     }
 
     pub(super) fn run() {
-        registerHostHandler(AndroidHostController::new());
-        tauri::Builder::default()
+        let controller = AndroidHostController::new();
+        registerHostHandler(controller.clone());
+        let setupController = controller.clone();
+        let app = tauri::Builder::default()
             .manage(NavigationPolicy::new(true))
+            .manage(controller.clone())
             .plugin(coda_mobile::android::init())
             .plugin(
                 tauri_plugin_opener::Builder::new()
                     .open_js_links_on_click(false)
                     .build(),
             )
-            .setup(|app| {
-                let navApp = app.handle().clone();
-                let _main =
-                    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                        .on_page_load(|window, payload| {
-                            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                                window.state::<NavigationPolicy>().mark_loading();
+            .setup(move |app| {
+                let handle = app.handle().clone();
+                let listenerApp = handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let eventApp = listenerApp.clone();
+                    let mobile = listenerApp.state::<MobileHandle<tauri::Wry>>();
+                    let _ = mobile.listenHostState(move |event| match event.phase {
+                        HostPhase::Ready => spawnNavigateToReadyProbe(&eventApp),
+                        HostPhase::Restarting => {
+                            if let Some(ctrl) =
+                                eventApp.try_state::<Arc<AndroidHostController>>()
+                            {
+                                ctrl.resetProbeDedupe();
                             }
-                        })
-                        .on_navigation(move |url| {
-                            if let Some(action) = parseCodaNavAction(url) {
-                                handleCodaAction(&navApp, action);
-                                return false;
-                            }
-                            if navApp.state::<NavigationPolicy>().allows_navigation(url) {
-                                return true;
-                            }
-                            if NavigationPolicy::is_external_openable(url) {
-                                let _ = navApp.opener().open_url(url.as_str(), None::<&str>);
-                            }
-                            false
-                        })
-                        .build()?;
-
-                let eventApp = app.handle().clone();
-                let mobile = app.state::<MobileHandle<tauri::Wry>>();
-                let _ = mobile.listenHostState(move |event| match event.phase {
-                    HostPhase::Ready => navigateToReadyProbe(&eventApp),
-                    HostPhase::Restarting => eventApp.state::<NavigationPolicy>().revoke(),
-                    HostPhase::Error => navigateToError(&eventApp, event.error.as_deref()),
-                    HostPhase::Starting => {}
+                            eventApp.state::<NavigationPolicy>().revoke();
+                        }
+                        HostPhase::Error => navigateToError(&eventApp, event.error.as_deref()),
+                        HostPhase::Starting => {}
+                    });
                 });
-                let _ = mobile.ensureService();
-                if let Ok(snapshot) = mobile.snapshot()
-                    && snapshot.phase == HostPhase::Ready
-                {
-                    navigateToReadyProbe(app.handle());
-                }
+                setupController.ensureMainWindow(&handle)?;
+                setupController.setAppHandle(handle);
                 Ok(())
             })
-            .run(tauri::generate_context!())
+            .build(tauri::generate_context!())
             .expect("無法初始化 Coda Bot Android 行動端");
+
+        // Android 进程生命周期由系统与 mobileService 管理：Activity 销毁时不得让 tao 调用
+        // std::process::exit(0)（会在 Chromium WebView 线程仍存活时运行 C++ 静态析构触发
+        // FORTIFY destroyed mutex 崩溃，且会中断后台前台服务）；同进程新建 MainActivity 时由
+        // onActivityCreated（及旧窗口刚完成销毁的兜底分支）按需重建主窗口。
+        let _ = app.run_return(move |appHandle, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                api.prevent_exit();
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if controller.matchesMainLabel(&label) && controller.hasUnboundActivity() => {
+                controller.spawnEnsureMainWindow(appHandle.clone());
+            }
+            _ => {}
+        });
     }
 }
 

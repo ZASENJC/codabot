@@ -150,7 +150,6 @@ impl coda_runtime::executors::RootResolver for PluginRootResolver {
             coda_contracts::FileRoot::PluginData => {
                 Some(self.dataRoot.join("toolData").join(caller.pluginId))
             }
-            coda_contracts::FileRoot::Assets => Some(self.dataRoot.join("assets")),
             coda_contracts::FileRoot::Skills => Some(self.dataRoot.join("skills")),
             _ => None,
         }
@@ -397,6 +396,8 @@ struct NativeShell {
     app: AppHandle,
     relay: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
     plugins: Option<Arc<PluginRuntime>>,
+    #[cfg(feature = "product-bot")]
+    backgroundPlugins: Arc<parking_lot::Mutex<Option<Arc<BackgroundPlugins>>>>,
     updateInfo: LocalUpdateInfo,
     workbenchSource: WorkbenchSource,
     harnessSource: WorkbenchSource,
@@ -415,6 +416,13 @@ impl Shell for NativeShell {
         }
         if let Some(plugins) = &self.plugins {
             plugins.unloadAllAccountInstances().await;
+        }
+        #[cfg(feature = "product-bot")]
+        {
+            let bg = self.backgroundPlugins.lock().clone();
+            if let Some(bg) = bg {
+                bg.onAccountChanged().await;
+            }
         }
     }
     async fn pageReady(&self, failed: bool) -> Result<(), String> {
@@ -813,6 +821,8 @@ impl Native {
         }
         let device = Arc::new(parking_lot::RwLock::new(ExecutionDevice::Local));
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
+        #[cfg(feature = "product-bot")]
+        let backgroundSlot = Arc::new(parking_lot::Mutex::new(None));
         // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
         let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
             .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
@@ -844,6 +854,8 @@ impl Native {
             app: app.clone(),
             relay: relayAgent.clone(),
             plugins: plugins.clone(),
+            #[cfg(feature = "product-bot")]
+            backgroundPlugins: backgroundSlot.clone(),
             updateInfo,
             workbenchSource,
             harnessSource,
@@ -927,6 +939,7 @@ impl Native {
         );
         let a2aControl = controlCore.clone();
         remoteClient.setA2aShutdown(Arc::new(move || a2aControl.shutdownA2a()));
+        controlCore.setTurns(routes.turns().clone());
         controlCore.setRemoteClient(remoteClient.clone());
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()
@@ -1016,6 +1029,7 @@ impl Native {
                         Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
                     );
                     control.control().setBackgroundPlugins(bg.clone());
+                    *backgroundSlot.lock() = Some(bg.clone());
                     bg
                 })
             })

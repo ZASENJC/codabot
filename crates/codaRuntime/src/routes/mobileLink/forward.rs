@@ -29,7 +29,8 @@ use std::{
 };
 
 pub(crate) struct InboundRouter {
-    controlRoutes: OnceLock<Weak<ControlRoutes>>,
+    // 类型擦除断开 `ControlRoutes → Control → NativeLink/RemoteClient → InboundRouter → ControlRoutes` 环。
+    controlRoutes: OnceLock<Weak<dyn std::any::Any + Send + Sync>>,
     device: Arc<RwLock<ExecutionDevice>>,
     staticRoot: PathBuf,
     locale: Language,
@@ -46,7 +47,8 @@ impl InboundRouter {
     }
 
     pub(crate) fn attachControlRoutes(&self, routes: &Arc<ControlRoutes>) {
-        let _ = self.controlRoutes.set(Arc::downgrade(routes));
+        let erased: Arc<dyn std::any::Any + Send + Sync> = routes.clone();
+        let _ = self.controlRoutes.set(Arc::downgrade(&erased));
     }
 
     pub(crate) fn jsonError(&self, status: StatusCode, message: &str, acceptLang: Option<&str>) -> Response {
@@ -123,7 +125,12 @@ impl InboundRouter {
             );
         }
 
-        let Some(controlRoutes) = self.controlRoutes.get().and_then(Weak::upgrade) else {
+        let Some(controlRoutes) = self
+            .controlRoutes
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|r| r.downcast::<ControlRoutes>().ok())
+        else {
             return self.jsonError(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "服务暂时不可用，请稍后再试",
@@ -146,12 +153,7 @@ impl InboundRouter {
         }
 
         // 统一设备限权守卫：命中原生路由或静态资源之前，先在此处拦截。
-        if let Err(err) = guard::devicePolicy(
-            &source,
-            req.method(),
-            req.uri().path(),
-            req.uri().query(),
-        ) {
+        if let Err(err) = guard::devicePolicy(&source, req.method(), req.uri().path()) {
             return self.jsonError(err.status, &err.message, acceptLang.as_deref());
         }
 

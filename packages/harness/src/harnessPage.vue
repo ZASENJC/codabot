@@ -1,6 +1,6 @@
 <template>
-  <main ref="pageRef" class="harnessPage" :class="{ embedded, standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+  <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
+    <div v-if="hasInsetTitlebar && appMode === 'harness'" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -8,7 +8,6 @@
       ref="workspaceRef"
       class="harnessWorkspace"
       :class="{
-        embedded,
         narrow: effectiveNarrow,
         standalone: isStandaloneApp,
         swapped: centerRightSwapped,
@@ -27,7 +26,6 @@
           :aria-hidden="leftDockHidden || undefined">
           <div class="dockInner">
             <harnessLeftRail
-              :embedded="embedded"
               :isGuidePreview="isGuidePreview && !currentDirectory"
               :currentDirectory="displayDirectory"
               :projects="displayProjects"
@@ -63,9 +61,7 @@
               @refreshSessions="onRefreshSessions"
               @selectSession="onSelectSession"
               @selectProjectSession="onSelectProjectSession"
-              @renameSession="onRenameSession"
               @renameProjectSession="onRenameProjectSession"
-              @removeSession="onRemoveSession"
               @removeProjectSession="onRemoveProjectSession" />
           </div>
         </div>
@@ -98,7 +94,6 @@
             @click.self="leftDrawerOpen = false">
             <div class="drawerSheet left" role="dialog" aria-label="工程与会话导航抽屉">
               <harnessLeftRail
-                :embedded="embedded"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 :currentDirectory="displayDirectory"
                 :projects="displayProjects"
@@ -115,7 +110,7 @@
                 :activeSessionName="displaySessionName"
                 :parentFile="agentState.parentFile"
                 :subAgents="agentState.subAgents"
-                :runningFiles="agentState.runningFiles"
+                :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
                 @exitPage="exitPage"
@@ -134,9 +129,7 @@
                 @refreshSessions="onRefreshSessions"
                 @selectSession="onSelectSessionFromDrawer"
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
-                @renameSession="onRenameSession"
                 @renameProjectSession="onRenameProjectSession"
-                @removeSession="onRemoveSession"
                 @removeProjectSession="onRemoveProjectSession" />
             </div>
           </div>
@@ -152,7 +145,7 @@
         :inert="centerDockHidden || undefined"
         :aria-hidden="centerDockHidden || undefined">
         <div class="centerDockInner">
-          <header class="stageTopBar" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+          <header class="stageTopBar electrobun-webkit-app-region-drag">
             <div class="barLeft">
               <button
                 v-if="showStageExpandLeft"
@@ -179,20 +172,21 @@
                 <icon-folder :size="13" aria-hidden="true" />
                 <span>{{ displayProjectName }}</span>
               </span>
+              <!-- 镜像标签只留云图标与状态点，主机、远端路径、写入方与同步状态在悬停提示里 -->
               <span
                 v-if="currentMirror"
-                class="mirrorTag"
-                :title="`镜像自 ${currentMirror.hostAlias}：${currentMirror.binding.remotePath}`">
-                <icon-cloud :size="12" aria-hidden="true" />
-                <span class="mirrorHost">{{ currentMirror.hostAlias }}</span>
-                <span
-                  v-if="writerOf(currentDirectory)"
-                  class="writerTag"
-                  :title="`实时双向同步，当前${writerOf(currentDirectory)}`">
-                  {{ writerOf(currentDirectory) }}
-                </span>
-                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" :title="toneText(currentDirectory)" aria-hidden="true" />
+                class="mirrorTag compact"
+                role="img"
+                :aria-label="currentMirrorTitle"
+                :title="currentMirrorTitle">
+                <icon-cloud :size="13" aria-hidden="true" />
+                <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
+              <sessionServices
+                v-if="activeKernel === 'codacli' && !isGuidePreview && currentDirectory"
+                :directory="currentDirectory"
+                :sessionFile="agentState.parentFile || agentState.sessionFile"
+                :busy="Boolean(agentState.sessionFile && agentState.runningFiles.includes(agentState.sessionFile))" />
               <textInput
                 v-if="editingTitle && !agentState.parentFile"
                 ref="titleInputRef"
@@ -271,9 +265,10 @@
                 <span>连接并恢复同步</span>
               </button>
 
-              <!-- 会话面板顶栏双内核滑块切换（仅检测到本机安装 agy 时显示，常驻滑块，置于分支选择旁并保持同等胶囊尺度） -->
+              <!-- 会话面板顶栏内核滑块切换（Coda 文字，其余内核只显示标志；agy 段仅检测到本机安装时显示，远程 Claude Code 段常驻），
+                   置于分支选择旁并保持同等胶囊尺度（harnessTermViewDesign §6.1） -->
               <div
-                v-if="acpKernelAvailable && !isGuidePreview && currentDirectory && !agentState.parentFile"
+                v-if="!isGuidePreview && currentDirectory && !agentState.parentFile"
                 ref="kernelSwitchRef"
                 class="kernelSwitcher"
                 :class="{ ready: kernelThumbReady }"
@@ -295,19 +290,32 @@
                   Coda
                 </button>
                 <button
+                  v-if="acpKernelAvailable"
                   ref="agySwitchBtnRef"
                   type="button"
-                  class="kernelSwitchBtn"
+                  class="kernelSwitchBtn logo"
                   :class="{ active: activeKernel === 'acp:agy' }"
                   :aria-pressed="activeKernel === 'acp:agy'"
+                  aria-label="Antigravity"
                   :title="kernelSwitchTitle('acp:agy')"
                   @click="selectKernel('acp:agy')">
-                  <span>Antigravity</span>
+                  <img :src="antigravityLogo" class="kernelLogo" alt="" aria-hidden="true" />
                   <span
                     v-if="acpAuthRequired"
                     class="kernelWarnDot"
                     title="尚未登录官方 Antigravity 账号"
                     aria-hidden="true" />
+                </button>
+                <button
+                  ref="ccSwitchBtnRef"
+                  type="button"
+                  class="kernelSwitchBtn logo"
+                  :class="{ active: activeKernel === 'tui:claudeCode' }"
+                  :aria-pressed="activeKernel === 'tui:claudeCode'"
+                  aria-label="Claude Code"
+                  :title="kernelSwitchTitle('tui:claudeCode')"
+                  @click="selectKernel('tui:claudeCode')">
+                  <img :src="claudeCodeLogo" class="kernelLogo" alt="" aria-hidden="true" />
                 </button>
               </div>
 
@@ -369,6 +377,13 @@
                 :store="acpStore"
                 :mirrorPendingCount="mirrorPendingCount"
                 @switchToCoda="selectKernel('codacli')" />
+              <ccConversation
+                v-if="activeKernel === 'tui:claudeCode'"
+                ref="ccViewRef"
+                :directory="currentDirectory"
+                :store="ccStore"
+                @openTerminal="openCcTerminal"
+                @openRemote="openRemoteForCc" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -455,7 +470,7 @@
               :streaming="isAnySessionRunning"
               :showExpandLeft="centerRightSwapped && leftCollapsed"
               :isGuidePreview="isGuidePreview && !currentDirectory"
-              :windowDrag="!embedded"
+              windowDrag
               @toggleSwap="toggleCenterRightSwap"
               @toggleMaximize="toggleInspectorMaximize"
               @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
@@ -490,17 +505,17 @@
     <!-- 空态：尚未打开任何工程文件夹。左侧是顶栏 + 居中引导，右侧是与工作区右栏同形制的远程侧边栏卡片（同一套外边距） -->
     <div v-else class="piEmptyShell">
       <div class="emptyMain">
-        <header class="emptyHeader" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+        <header class="emptyHeader electrobun-webkit-app-region-drag">
           <div class="emptyHeaderLeft">
             <button
-              v-if="embedded || !isStandaloneApp"
+              v-if="!isStandaloneApp"
               class="exitHomeButton"
               type="button"
-              :aria-label="exitLabel"
-              :title="exitLabel"
+              aria-label="退出 Coda Harness"
+              title="退出 Coda Harness"
               @click="exitPage">
               <icon-arrow-left :size="14" aria-hidden="true" />
-              <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
+              <span>退出 Harness</span>
             </button>
             <div v-else class="standaloneBrand">
               <component :is="harnessMark" v-if="harnessMark" :size="20" />
@@ -526,25 +541,23 @@
               <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
               <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
             </button>
-            <template v-if="!embedded">
-              <button
-                class="iconActionButton"
-                type="button"
-                :disabled="pickingDirectory"
-                aria-label="打开项目文件夹"
-                title="打开项目文件夹"
-                @click="pickProjectDirectory">
-                <icon-folder-plus :size="16" aria-hidden="true" />
-              </button>
-              <button
-                class="iconActionButton"
-                type="button"
-                aria-label="设置"
-                title="设置"
-                @click="settingsVisible = true">
-                <icon-settings :size="16" aria-hidden="true" />
-              </button>
-            </template>
+            <button
+              class="iconActionButton"
+              type="button"
+              :disabled="pickingDirectory"
+              aria-label="打开项目文件夹"
+              title="打开项目文件夹"
+              @click="pickProjectDirectory">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+            </button>
+            <button
+              class="iconActionButton"
+              type="button"
+              aria-label="设置"
+              title="设置"
+              @click="settingsVisible = true">
+              <icon-settings :size="16" aria-hidden="true" />
+            </button>
           </div>
         </header>
 
@@ -618,7 +631,7 @@
       <rightSidebar
         v-if="emptyRemoteOpen && !effectiveNarrow"
         v-model:view="emptyRemoteTab"
-        :windowDrag="!embedded"
+        windowDrag
         @close="emptyRemoteOpen = false" />
     </div>
 
@@ -640,10 +653,9 @@
     </component>
 
     <workspacePicker ref="directoryPickerRef" hideTrigger />
-    <archiveDialog v-if="!embedded" @archived="onWorktreeArchived" />
+    <archiveDialog @archived="onWorktreeArchived" />
     <approvalStack v-if="!isGuidePreview" />
     <harnessSearchModal
-      v-if="!embedded"
       v-model="searchModalVisible"
       :projects="displayProjects"
       :currentDirectory="displayDirectory"
@@ -660,13 +672,13 @@
       @selectProject="selectProjectDirectory"
       @openFile="onOpenFileFromSearch"
       @runCommand="onSearchCommand" />
-    <settings v-if="!embedded && appMode === 'harness'" v-model="settingsVisible" />
+    <settings v-if="appMode === 'harness'" v-model="settingsVisible" />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
-import { useRoute } from "vue-router";
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from "vue";
+import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
   IconArrowLeft,
@@ -695,8 +707,13 @@ import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
 import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
+import antigravityLogo from "./acp/antigravityLogo.svg";
+import ccConversation from "./cc/ccConversation.vue";
+import { ccFileKey, createCcStore, parseCcFileKey } from "./cc/ccSession";
+import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
+import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
 import archiveDialog from "./remote/sync/archiveDialog.vue";
@@ -705,6 +722,7 @@ import { listToolkitGrants } from "./remote/toolkit/toolkitApi";
 import { normalizePath, samePath, syncTone, toneTexts, writerText, type SyncTone } from "./remote/sync/syncFormat";
 import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
+import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
@@ -723,14 +741,15 @@ const {
   toast,
   confirmDialog,
   exitHarness,
+  staysInBackground,
+  registerLeaveGuard,
   components: { agent, settings, actionButton, modalDialog, popoverPanel, textInput, workspacePicker, harnessMark },
 } = useHost();
 
-// ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
-const props = defineProps<{ embedded?: boolean; projectDirectory?: string }>();
-const emit = defineEmits<{ exit: [] }>();
-const route = useRoute();
-const isGuidePreview = computed(() => !props.embedded && route.query.guidePreview === "1");
+// ACT: 复用宿主的内置 Agent 组件；同一会话被其他页面同时打开时，由服务端会话锁保证不并发写入。
+const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router);
+const route = hasRouter ? useRoute() : undefined;
+const isGuidePreview = computed(() => route?.query.guidePreview === "1");
 
 const previewProjects = [
   { name: "coda-runtime", directory: "~/Code/coda/crates/codaRuntime" },
@@ -806,18 +825,14 @@ type PendingProjectAction =
 const pendingProjectAction = ref<PendingProjectAction | null>(null);
 
 function consumePendingDirectory(): string {
-  if (props.embedded || !pendingDirectory?.value) return "";
+  if (!pendingDirectory?.value) return "";
   const dir = pendingDirectory.value;
   pendingDirectory.value = undefined;
   return dir;
 }
 
 const initialPendingDirectory = consumePendingDirectory();
-const currentDirectory = ref(
-  props.embedded
-    ? (props.projectDirectory ?? "")
-    : (initialPendingDirectory || workspaceStore.project?.directory || projectList.value[0]?.directory || ""),
-);
+const currentDirectory = ref(initialPendingDirectory || workspaceStore.project?.directory || projectList.value[0]?.directory || "");
 
 watch(
   [projectList, currentDirectory],
@@ -900,9 +915,11 @@ const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.val
 
 const activeKernel = ref<HarnessKernelId>("codacli");
 const acpViewRef = ref<{ focusInput?: () => void }>();
+const ccViewRef = ref<{ focusInput?: () => void }>();
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
+const ccSwitchBtnRef = ref<HTMLButtonElement>();
 const kernelThumbLeft = ref(0);
 const kernelThumbWidth = ref(0);
 const kernelThumbReady = ref(false);
@@ -913,7 +930,9 @@ const kernelThumbStyle = computed(() => ({
 let kernelSwitchObserver: ResizeObserver | undefined;
 
 function updateKernelThumb() {
-  const btn = activeKernel.value === "acp:agy" ? agySwitchBtnRef.value : codaSwitchBtnRef.value;
+  const btn = activeKernel.value === "acp:agy"
+    ? agySwitchBtnRef.value
+    : activeKernel.value === "tui:claudeCode" ? ccSwitchBtnRef.value : codaSwitchBtnRef.value;
   if (!btn || btn.offsetWidth <= 0) {
     kernelThumbReady.value = false;
     return;
@@ -955,7 +974,7 @@ watch(acpKernelAvailable, available => {
 });
 
 watch(
-  [activeKernel, acpAuthRequired, codaSwitchBtnRef, agySwitchBtnRef],
+  [activeKernel, acpAuthRequired, codaSwitchBtnRef, agySwitchBtnRef, ccSwitchBtnRef],
   () => {
     void nextTick(updateKernelThumb);
   },
@@ -964,8 +983,9 @@ watch(
 
 function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
   const acpList = acpStore.historyItemsForDirectory(directory);
-  if (!acpList.length) return [...codacliList];
-  return [...codacliList, ...acpList].sort((a, b) => {
+  const ccList = ccStore.historyItemsForProject(directory);
+  if (!acpList.length && !ccList.length) return [...codacliList];
+  return [...codacliList, ...acpList, ...ccList].sort((a, b) => {
     const ta = a.modified ? Date.parse(a.modified) : 0;
     const tb = b.modified ? Date.parse(b.modified) : 0;
     return tb - ta;
@@ -980,6 +1000,7 @@ const displaySessionsByDirectory = computed<Readonly<Record<string, readonly Har
   const dirs = new Set<string>([
     ...Object.keys(sessionsByDirectory),
     ...Object.keys(acpStore.sessionsByDirectory),
+    ...ccStore.sessions.value.flatMap(item => (item.project ? [item.project] : [])),
   ]);
   for (const dir of dirs) {
     merged[dir] = mergeDirectoryHistory(dir, sessionsByDirectory[dir] ?? []);
@@ -1011,7 +1032,6 @@ const displayProjectName = computed(() => {
   if (!dir) return "";
   return displayProjects.value.find(item => item.directory === dir)?.name || projectBaseName(dir);
 });
-const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
 
 const agentState = reactive<HarnessAgentState>({
   name: "新对话",
@@ -1041,30 +1061,46 @@ const displayHistory = computed<readonly HarnessAgentHistory[]>(() =>
 const displaySessionFile = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? previewHistory[0]?.file : undefined;
   if (activeKernel.value === "acp:agy") {
+    // 选中的会话还在载入时也按它显示（左栏高亮、标题），不退回新对话。
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return active && (!acpStore.isDraft(active.sessionId) || active.messages.length > 0)
-      ? acpFileKey(active.sessionId)
-      : undefined;
+    if (!sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length)) return undefined;
+    return acpFileKey(sessionId);
+  }
+  if (activeKernel.value === "tui:claudeCode") {
+    const sessionId = ccStore.activeSessionId.value;
+    return sessionId ? ccFileKey(sessionId) : undefined;
   }
   return agentState.sessionFile;
 });
 const displaySessionName = computed(() => {
   if (!currentDirectory.value) return isGuidePreview.value ? (previewHistory[0]?.name ?? "示例对话") : "";
   if (activeKernel.value === "acp:agy") {
-    return acpStore.activeSession.value?.title || "新对话";
+    const sessionId = acpStore.activeSessionId.value;
+    const loadingTitle = sessionId && !acpStore.activeSession.value
+      ? acpStore.sessionsByDirectory[currentDirectory.value]?.find(item => item.sessionId === sessionId)?.title
+      : "";
+    return acpStore.activeSession.value?.title || loadingTitle || "新对话";
+  }
+  if (activeKernel.value === "tui:claudeCode") {
+    const session = ccStore.activeSession.value;
+    return session ? ccStore.title(session) : "新对话";
   }
   return agentState.name;
 });
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...acpStore.runningFileKeys.value,
+  ...ccStore.sessions.value.filter(item => ccStore.terminalOf(item)?.agent.state === "working").map(item => ccFileKey(item.sessionId)),
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
   if (activeKernel.value === "acp:agy") {
+    const sessionId = acpStore.activeSessionId.value;
     const active = acpStore.activeSession.value;
-    return !active || (acpStore.isDraft(active.sessionId) && active.messages.length === 0);
+    return !sessionId || (acpStore.isDraft(sessionId) && !active?.messages.length);
   }
+  if (activeKernel.value === "tui:claudeCode") return !ccStore.activeSessionId.value;
   return !agentState.sessionFile;
 });
 
@@ -1104,9 +1140,9 @@ const containerWidth = ref(0);
 const resizingSide = ref<ResizeSide | null>(null);
 const mediaNarrow = ref(false);
 
-// 嵌入 Work 覆盖层默认收起右栏以保持宽裕对话区，独立 /harness 默认三栏全开。
+// 默认三栏全开。
 const leftCollapsed = ref(false);
-const rightCollapsed = ref(Boolean(props.embedded));
+const rightCollapsed = ref(false);
 const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
 const inspectorMaximized = ref(false);
@@ -1177,6 +1213,8 @@ const leftWidth = ref(initialColumnWidths.left);
 const rightWidth = ref(initialColumnWidths.right);
 const remoteSession = createRemoteSession();
 const syncStore = useSyncStore();
+// 中栏远程 Claude Code 内核（harnessTermViewDesign §6）：会话索引与当前会话的会话记录，经远程事件流推送。
+const ccStore = createCcStore(remoteSession);
 const emptyRemoteOpen = ref(false);
 const emptyRemoteTab = ref<RemotePanelView>("terminal");
 
@@ -1429,7 +1467,6 @@ function openGitInspector() {
 }
 
 function openSearchModal() {
-  if (props.embedded) return;
   searchModalVisible.value = true;
 }
 
@@ -1551,6 +1588,16 @@ const writerOf = (directory: string) => {
   const mirror = mirrorOf(directory);
   return mirror ? writerText(mirror) : "";
 };
+const currentMirrorTitle = computed(() => {
+  const mirror = currentMirror.value;
+  if (!mirror) return "";
+  const writer = writerOf(currentDirectory.value);
+  return [
+    `镜像自 ${mirror.hostAlias}：${mirror.binding.remotePath}`,
+    writer ? `实时双向同步，当前${writer}` : "",
+    toneText(currentDirectory.value),
+  ].filter(Boolean).join("\n");
+});
 const overallTone = computed<SyncTone | "">(() => {
   const tones = syncStore.list.value.map(item => syncTone(item));
   for (const tone of ["error", "paused", "attention", "transferring"] as const) if (tones.includes(tone)) return tone;
@@ -1581,6 +1628,56 @@ function focusMirrorTerminal(directory: string) {
   if (!mirror || remoteSession.hostStates.value[mirror.binding.hostId]?.status !== "connected") return;
   remoteSession.selectHost(mirror.binding.hostId);
 }
+
+// 中栏 CC 会话的「去终端」：打开右栏远程面并切到该会话的主机与终端（harnessTermViewDesign §6.3、§6.5）。
+function openCcTerminal(hostId: string, terminalId: string) {
+  inspectorTab.value = "remote";
+  expandRight();
+  remoteSession.start();
+  remoteSession.selectHost(hostId);
+  remoteSession.activeTerminalId.value = terminalId;
+}
+
+// CC 草稿态还没有主机：打开右栏远程面添加主机。
+function openRemoteForCc() {
+  inspectorTab.value = "remote";
+  expandRight();
+  remoteSession.start();
+  remoteSession.pendingAddHost.value = true;
+}
+
+// 从左栏删除中栏 CC 会话（§6.2）：终端还开着时一并结束远端的 Claude Code。终端自己结束（在右栏关掉、CC 退出）不走这里，
+// 会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从「此目录的历史会话」续接。
+async function closeCcSession(sessionId: string): Promise<boolean> {
+  const item = ccStore.sessions.value.find(session => session.sessionId === sessionId);
+  const running = Boolean(item && ccStore.isOpen(item));
+  const message = running
+    ? "删除后左栏不再列出这个会话，远端终端里的 Claude Code 会一并结束。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。"
+    : "删除后左栏不再列出这个会话。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。";
+  try {
+    await confirmDialog.confirm(message, "删除 Claude Code 会话", { type: "warning", confirmButtonText: "删除" });
+  } catch {
+    return false;
+  }
+  try {
+    await ccStore.remove(sessionId, running);
+    return true;
+  } catch (error) {
+    toast.error(error instanceof Error && error.message ? error.message : "删除会话失败");
+    return false;
+  }
+}
+
+// 右栏跟随（§6.3）：中栏切到某个 CC 会话时，右栏远程面正开着终端视图就切到该会话的终端；收起、在看文件或检视面时不动。
+watch(
+  () => (activeKernel.value === "tui:claudeCode" ? ccStore.activeSession.value?.terminalId : undefined),
+  terminalId => {
+    const session = ccStore.activeSession.value;
+    if (!terminalId || !session || !remoteFaceOpen.value || inspectorTab.value !== "remote") return;
+    remoteSession.selectHost(session.hostId);
+    remoteSession.activeTerminalId.value = terminalId;
+  },
+);
 
 // 收起右栏：放大态一并还原，免得收起后仍铺满。
 function collapseRight() {
@@ -1642,14 +1739,14 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
 
 // 左侧对话经工具归档的工作树工程：与归档对话框同样移出工程列表（当前在它上面时先切回主工程）。
 watch(() => syncStore.toolArchived.value, async event => {
-  if (!event || props.embedded) return;
+  if (!event) return;
   syncStore.toolArchived.value = null;
   await onWorktreeArchived(event, event.parentDirectory);
 });
 
 // 左侧对话经工具新建的工作树工程：加入工程列表（不切换当前工程），并提示可切过去。
 watch(() => syncStore.toolProject.value, async event => {
-  if (!event || props.embedded) return;
+  if (!event) return;
   syncStore.toolProject.value = null;
   const keep = currentDirectory.value;
   try {
@@ -1667,13 +1764,37 @@ watch(() => syncStore.toolProject.value, async event => {
   });
 });
 
-// 同步界面经这里切换左侧工作区、向左侧对话发消息。
-syncStore.hooks.openWorkspace = async directory => {
-  if (props.embedded || switchingDirectory.value) return false;
+// 同步界面经这里切换左侧工作区、打开某个工程的会话（远程终端标签跳到联调会话）、向左侧对话发消息。
+const openWorkspaceHook = async (directory: string) => {
+  if (switchingDirectory.value) return false;
   await activateDirectory(directory);
   return currentDirectory.value === directory;
 };
-syncStore.hooks.send = text => agentView.value?.send?.(text) ?? false;
+const openSessionHook = async (directory: string, file: string) => {
+  if (switchingDirectory.value) return false;
+  await selectProjectSession(directory, file);
+  return currentDirectory.value === directory;
+};
+const sendHook = (text: string) => agentView.value?.send?.(text) ?? false;
+syncStore.hooks.openWorkspace = openWorkspaceHook;
+syncStore.hooks.openSession = openSessionHook;
+syncStore.hooks.send = sendHook;
+
+// 远程联调（设计 harnessRemoteLinkDesign §9.2）：远端来信由本页代办投递到联调会话；开启弹窗读当前会话作默认联调会话。
+const linkStore = useLinkStore();
+const linkHooks: Parameters<typeof linkStore.registerHooks>[0] = {
+  sendLink: link => (activeKernel.value === "codacli" ? agentView.value?.sendLink?.(link) ?? false : false),
+  currentSession: () => (currentDirectory.value && activeKernel.value === "codacli" && !agentState.parentFile
+    ? { directory: currentDirectory.value, file: agentState.sessionFile, title: agentState.name }
+    : null),
+  // 与左栏点选同一条路：跨工程时等新工程的历史载完再选中，停在 agy 会话时切回 codacli
+  openSession: async (directory, file) => {
+    if (switchingDirectory.value) return false;
+    await selectProjectSession(directory, file);
+    return currentDirectory.value === directory;
+  },
+};
+const unregisterLinkHooks = linkStore.registerHooks(linkHooks);
 
 watch(currentDirectory, directory => {
   syncStore.workspaceDirectory.value = directory;
@@ -1681,6 +1802,10 @@ watch(currentDirectory, directory => {
   if (directory && activeKernel.value === "acp:agy" && !pendingProjectAction.value) {
     void prepareAcpDraft(directory);
   }
+}, { immediate: true });
+// 远程面板点终端标签时据此找到绑定所属的工程（绑定可落在工程子目录里）。
+watch(() => displayProjects.value.map(item => item.directory), directories => {
+  syncStore.projectDirectories.value = directories;
 }, { immediate: true });
 
 // 空态远程侧边栏开着时打开本地工程（如先连上 VPS 再打开工程），切入三栏右栏对应远程页保持衔接。
@@ -1692,12 +1817,8 @@ watch(hasWorkspace, (opened, prev) => {
   }
 });
 
-defineExpose({
-  isBusy: () => Boolean(agentView.value?.isBusy()) || acpStore.runningIds.value.size > 0,
-});
-
 async function loadProjectSessions(directory: string) {
-  if (!directory || props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+  if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
   const seq = (sessionLoadSeq.get(directory) ?? 0) + 1;
   sessionLoadSeq.set(directory, seq);
   loadingDirectories[directory] = true;
@@ -1723,7 +1844,7 @@ async function loadProjectSessions(directory: string) {
 }
 
 function refreshAllProjectSessions() {
-  if (props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+  if (isGuidePreview.value && !currentDirectory.value) return;
   for (const project of displayProjects.value) {
     void loadProjectSessions(project.directory);
   }
@@ -1746,6 +1867,7 @@ function onAgentStateChange(state: HarnessAgentState) {
 }
 
 function onAgentTurnSettled() {
+  linkStore.pump();
   rightInspectorRef.value?.refreshAfterTurn();
   if (currentDirectory.value) void loadProjectSessions(currentDirectory.value);
 }
@@ -1792,7 +1914,7 @@ async function prepareAcpDraft(directory: string) {
       && !item.running,
   );
   if (reusable) {
-    acpStore.activeSessionId.value = reusable.sessionId;
+    acpStore.selectSession(reusable.sessionId);
     return;
   }
   acpStore.clearActiveDraft();
@@ -1808,7 +1930,7 @@ function kernelSwitchTitle(target: HarnessKernelId): string {
   if (target === "acp:agy" && acpAuthRequired.value) {
     return "本机已检测到 agy，尚未登录官方 Antigravity 账号（点击查看登录引导）";
   }
-  const label = target === "acp:agy" ? "官方 Antigravity (ACP)" : "Coda (codacli)";
+  const label = target === "acp:agy" ? "官方 Antigravity (ACP)" : target === "tui:claudeCode" ? "远程 Claude Code" : "Coda (codacli)";
   if (activeKernel.value === target) return `当前会话使用 ${label} 内核`;
   return isCurrentSessionDraft.value ? `切换到 ${label} 内核` : `切换到 ${label} 内核并新建对话`;
 }
@@ -1821,6 +1943,11 @@ function selectKernel(target: HarnessKernelId) {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
     return;
   }
+  if (target === "tui:claudeCode") {
+    ccStore.clearActive();
+    remoteSession.start();
+    return;
+  }
   if (!wasDraft || agentState.sessionFile) {
     void agentView.value?.newConversation?.();
   }
@@ -1829,6 +1956,10 @@ function selectKernel(target: HarnessKernelId) {
 function onNewChat() {
   if (activeKernel.value === "acp:agy") {
     if (currentDirectory.value) void prepareAcpDraft(currentDirectory.value);
+    return;
+  }
+  if (activeKernel.value === "tui:claudeCode") {
+    ccStore.clearActive();
     return;
   }
   void agentView.value?.newConversation?.();
@@ -1864,6 +1995,13 @@ function onRefreshSessions() {
 }
 
 function onSelectSession(file: string) {
+  const ccId = parseCcFileKey(file);
+  if (ccId) {
+    activeKernel.value = "tui:claudeCode";
+    ccStore.select(ccId);
+    remoteSession.start();
+    return;
+  }
   const acpId = parseAcpFileKey(file);
   if (acpId && currentDirectory.value) {
     activeKernel.value = "acp:agy";
@@ -1880,6 +2018,10 @@ function onSelectSessionFromDrawer(file: string) {
 }
 
 function onSelectProjectSession(directory: string, file: string) {
+  void selectProjectSession(directory, file);
+}
+
+async function selectProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   if (directory === currentDirectory.value) {
     pendingProjectAction.value = null;
@@ -1887,7 +2029,10 @@ function onSelectProjectSession(directory: string, file: string) {
     return;
   }
   pendingProjectAction.value = { kind: "select", directory, file };
-  void activateDirectory(directory);
+  // agy 会话趁切换工程的同时先向后端载入，切过去后直接合并到这次请求。
+  const acpId = parseAcpFileKey(file);
+  if (acpId) acpStore.prefetchSession(directory, acpId);
+  await activateDirectory(directory);
 }
 
 function onSelectProjectSessionFromDrawer(directory: string, file: string) {
@@ -1978,38 +2123,56 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
   saveStringArray(projectOrderStorageKey, filtered);
 }
 
-function onRemoveSession(file: string) {
-  const acpId = parseAcpFileKey(file);
-  if (acpId) {
-    void acpStore.closeSession(acpId);
-    if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
+// 删除失败或被拒绝时由删除方提示原因，置顶记录只在删掉后清理。
+async function onRemoveSession(file: string) {
+  const directory = currentDirectory.value;
+  const ccId = parseCcFileKey(file);
+  if (ccId) {
+    if (await closeCcSession(ccId) && directory) prunePinnedSession(directory, file);
     return;
   }
-  void agentView.value?.removeConversation?.(file);
-  if (currentDirectory.value) prunePinnedSession(currentDirectory.value, file);
+  const acpId = parseAcpFileKey(file);
+  let removed: boolean | void;
+  if (acpId) {
+    removed = await acpStore.closeSession(acpId);
+  } else {
+    const view = agentView.value;
+    if (!view?.removeConversation) {
+      toast.warning("对话视图还没准备好，请稍后再删除");
+      return;
+    }
+    removed = await view.removeConversation(file);
+    // 左栏列表另行刷新，可能有对话视图历史里没有的会话：删掉后本页列表也去掉它。
+    const list = directory ? sessionsByDirectory[directory] : undefined;
+    if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+  }
+  if (removed !== false && directory) prunePinnedSession(directory, file);
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
+  const ccId = parseCcFileKey(file);
+  if (ccId) {
+    if (await closeCcSession(ccId)) prunePinnedSession(directory, file);
+    return;
+  }
   const acpId = parseAcpFileKey(file);
   if (acpId) {
-    await acpStore.closeSession(acpId);
-    prunePinnedSession(directory, file);
+    if (await acpStore.closeSession(acpId)) prunePinnedSession(directory, file);
     return;
   }
   if (directory === currentDirectory.value) {
-    onRemoveSession(file);
+    await onRemoveSession(file);
     return;
   }
-  const list = sessionsByDirectory[directory] ?? [];
-  if (list.length <= 1 || !list.some(item => item.file === file)) return;
   if (!/^[\w-]+\.jsonl$/.test(file)) {
     toast.error("对话文件名无效");
     return;
   }
   try {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
-    sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+    const list = sessionsByDirectory[directory];
+    if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
     prunePinnedSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)
@@ -2023,30 +2186,42 @@ function clearActiveRecent(directory: string) {
 }
 
 function exitPage() {
-  if (props.embedded) {
-    emit("exit");
-    return;
-  }
   if (isStandaloneApp) return;
   void exitHarness();
 }
 
-async function confirmSwitchWithUnsaved(): Promise<boolean> {
-  if (!rightInspectorRef.value?.isDirty()) return true;
+async function confirmProjectSwitch(): Promise<boolean> {
+  const dirty = Boolean(rightInspectorRef.value?.isDirty());
+  const busy = Boolean(agentView.value?.isBusy());
+  if (!dirty && !busy) return true;
+  const message = dirty && busy
+    ? "右侧文件编辑器存在未保存修改，且当前工程仍有对话或会话目标正在推进中，切换工程将放弃未保存修改并立即暂停当前运行，是否继续？"
+    : dirty
+      ? "右侧文件编辑器存在未保存修改，切换工程将放弃这些修改，是否继续？"
+      : "当前工程仍有对话或会话目标正在推进中，切换工程后将立即暂停当前运行，是否继续？";
+  const confirmButtonText = dirty && busy
+    ? "放弃修改并暂停切换"
+    : dirty
+      ? "放弃修改并切换"
+      : "暂停并切换";
   const confirmed = await confirmDialog
-    .confirm("右侧文件编辑器存在未保存修改，切换工程将放弃这些修改，是否继续？", "切换工程", {
+    .confirm(message, "切换工程", {
       type: "warning",
-      confirmButtonText: "放弃修改并切换",
+      confirmButtonText,
       cancelButtonText: "取消",
     })
     .catch(() => null);
   return Boolean(confirmed);
 }
 
+let pendingSwitchConfirm: Promise<boolean> | null = null;
 async function activateDirectory(path: string, silent = false) {
-  if (!path || switchingDirectory.value) return;
+  if (!path || switchingDirectory.value || pendingSwitchConfirm) return;
   if (!silent && path !== currentDirectory.value) {
-    const ok = await confirmSwitchWithUnsaved();
+    pendingSwitchConfirm = confirmProjectSwitch().finally(() => {
+      pendingSwitchConfirm = null;
+    });
+    const ok = await pendingSwitchConfirm;
     if (!ok) {
       pendingProjectAction.value = null;
       return;
@@ -2055,17 +2230,52 @@ async function activateDirectory(path: string, silent = false) {
   switchingDirectory.value = true;
   try {
     const opened = await workspaceStore.addProject(path);
+    if (opened.project.directory !== currentDirectory.value && agentView.value?.isBusy()) {
+      agentView.value.stopAll?.();
+    }
     currentDirectory.value = opened.project.directory;
     if (pendingProjectAction.value && pendingProjectAction.value.directory === path) {
       pendingProjectAction.value = { ...pendingProjectAction.value, directory: opened.project.directory };
     }
   } catch (error) {
     pendingProjectAction.value = null;
-    if (silent) currentDirectory.value = "";
-    else toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
+    if (silent) {
+      if (currentDirectory.value && agentView.value?.isBusy()) agentView.value.stopAll?.();
+      currentDirectory.value = "";
+    } else {
+      toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
+    }
   } finally {
     switchingDirectory.value = false;
   }
+}
+
+let pendingLeaveConfirm: Promise<boolean> | null = null;
+// 页面要卸载（离开 /harness 不留在后台，或留在后台时关闭、删除 Harness 与更新重启）前：仍有对话推进时确认后暂停。
+async function confirmLeave(): Promise<boolean> {
+  if (!agentView.value?.isBusy()) return true;
+  if (!pendingLeaveConfirm) {
+    pendingLeaveConfirm = confirmDialog
+      .confirm("当前仍有对话或会话目标正在推进中，离开 Harness 页面后将立即暂停，是否继续？", "离开页面", {
+        type: "warning",
+        confirmButtonText: "暂停并离开",
+        cancelButtonText: "留在当前页",
+      })
+      .then(() => true, () => false)
+      .finally(() => {
+        pendingLeaveConfirm = null;
+      });
+  }
+  const confirmed = await pendingLeaveConfirm;
+  if (!confirmed) return false;
+  agentView.value?.stopAll?.();
+  return true;
+}
+if (hasRouter) {
+  // 切到其他一级入口时页面留在后台，对话与会话目标照常推进，不必暂停。
+  onBeforeRouteLeave(async () => staysInBackground?.() || confirmLeave());
+  registerLeaveGuard?.(confirmLeave);
+  onBeforeUnmount(() => registerLeaveGuard?.(null));
 }
 
 function selectProjectDirectory(value: string) {
@@ -2110,7 +2320,7 @@ function syncNarrowMedia() {
 function isPageActive(): boolean {
   const el = pageRef.value;
   if (!el || el.closest("[inert]") || el.getClientRects().length === 0) return false;
-  return props.embedded ? appMode.value === "work" : appMode.value === "harness";
+  return appMode.value === "harness";
 }
 
 const spaceEditableSelector =
@@ -2139,7 +2349,7 @@ function shouldIgnoreSpaceActivation(event: KeyboardEvent): boolean {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (!hasWorkspace.value || !isPageActive()) return;
-  if (!props.embedded && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
     event.preventDefault();
     searchModalVisible.value = !searchModalVisible.value;
     return;
@@ -2170,6 +2380,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     event.preventDefault();
     const focusActiveInput = () => {
       if (activeKernel.value === "acp:agy") acpViewRef.value?.focusInput?.();
+      else if (activeKernel.value === "tui:claudeCode") ccViewRef.value?.focusInput?.();
       else agentView.value?.focusInput?.();
     };
     if (!effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value) {
@@ -2197,16 +2408,13 @@ function onWindowKeydown(event: KeyboardEvent) {
 watch(agentVisible, visible => {
   if (!visible) {
     agentVisible.value = true;
-    if (props.embedded || !isStandaloneApp) exitPage();
+    if (!isStandaloneApp) exitPage();
   }
 });
 
-watch(() => props.projectDirectory, directory => {
-  if (props.embedded) currentDirectory.value = directory ?? "";
-});
-
+// 留在后台时不提前切换工程：等真正切到 Harness（导航可能被别的页面取消）再处理。
 watch(
-  () => (props.embedded ? undefined : pendingDirectory?.value),
+  () => (appMode.value !== "harness" ? undefined : pendingDirectory?.value),
   dir => {
     if (!dir) return;
     if (pendingDirectory) pendingDirectory.value = undefined;
@@ -2235,11 +2443,20 @@ watch(
   () => [currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
   ([dir, initialized, loading, historyLoading]) => {
     const action = pendingProjectAction.value;
-    if (!action || dir !== action.directory || !initialized || loading || historyLoading) return;
+    if (!action || dir !== action.directory) return;
+    // agy 会话与 agy 新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
+    const acpAction = action.kind === "select"
+      ? Boolean(parseAcpFileKey(action.file) || parseCcFileKey(action.file))
+      : activeKernel.value === "acp:agy" || activeKernel.value === "tui:claudeCode";
+    if (!acpAction && (!initialized || loading || historyLoading)) return;
     pendingProjectAction.value = null;
     if (action.kind === "select") {
       const acpId = parseAcpFileKey(action.file);
-      if (acpId) {
+      const ccId = parseCcFileKey(action.file);
+      if (ccId) {
+        activeKernel.value = "tui:claudeCode";
+        ccStore.select(ccId);
+      } else if (acpId) {
         activeKernel.value = "acp:agy";
         void acpStore.openSession(dir, acpId);
       } else {
@@ -2250,6 +2467,8 @@ watch(
       }
     } else if (activeKernel.value === "acp:agy") {
       void prepareAcpDraft(dir);
+    } else if (activeKernel.value === "tui:claudeCode") {
+      ccStore.clearActive();
     } else if (agentState.sessionFile || agentState.history.length > 0) {
       void agentView.value?.newConversation?.();
     }
@@ -2259,7 +2478,7 @@ watch(
 watch(
   () => displayProjects.value.map(item => item.directory).join("\n"),
   () => {
-    if (props.embedded || (isGuidePreview.value && !currentDirectory.value)) return;
+    if (isGuidePreview.value && !currentDirectory.value) return;
     const activeDirs = new Set(displayProjects.value.map(item => item.directory));
     for (const dir of Object.keys(sessionsByDirectory)) {
       if (!activeDirs.has(dir)) {
@@ -2291,14 +2510,14 @@ watch(workspaceRef, el => {
 });
 
 useMenuCommand("settings", () => {
-  if (!props.embedded && isPageActive()) settingsVisible.value = true;
+  if (isPageActive()) settingsVisible.value = true;
 });
 
 useMenuCommand("new", () => {
   if (!isPageActive()) return;
   if (currentDirectory.value) {
     onNewChat();
-  } else if (!props.embedded) {
+  } else {
     void pickProjectDirectory();
   }
 });
@@ -2311,9 +2530,9 @@ onMounted(() => {
   }
   window.addEventListener("keydown", onWindowKeydown);
   if (!isGuidePreview.value) {
-    void Promise.all([remoteSession.refresh(), syncStore.load()]).then(() => {
+    void Promise.all([remoteSession.refresh(), syncStore.load(), ccStore.load()]).then(() => {
       // 已有连接、终端或同步绑定时常驻事件流，使顶栏连接数与同步状态实时更新；否则等用户打开远程标签再连。
-      if (remoteSession.connectedCount.value || remoteSession.terminals.value.length || syncStore.list.value.length) {
+      if (remoteSession.connectedCount.value || remoteSession.terminals.value.length || syncStore.list.value.length || ccStore.sessions.value.length) {
         remoteSession.start();
       }
     });
@@ -2329,7 +2548,7 @@ onMounted(() => {
       }
     });
   }
-  if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
+  if (currentDirectory.value) void activateDirectory(currentDirectory.value, true);
   // 启动轻量本机探测：仅当本机已安装官方 agy 时在顶栏显示双内核切换滑块，不提前拉起常驻子进程。
   if (!isGuidePreview.value) {
     void acpStore.refreshStatus(false);
@@ -2337,8 +2556,12 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  syncStore.hooks.openWorkspace = undefined;
-  syncStore.hooks.send = undefined;
+  agentView.value?.stopAll?.();
+  // 只清本页登记的钩子，不清之后挂载的页面登记的。
+  if (syncStore.hooks.openWorkspace === openWorkspaceHook) syncStore.hooks.openWorkspace = undefined;
+  if (syncStore.hooks.openSession === openSessionHook) syncStore.hooks.openSession = undefined;
+  if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
+  unregisterLinkHooks();
   remoteSession.stop();
   acpStore.stop();
   if (resizeRafId !== null) {
@@ -2382,13 +2605,8 @@ onBeforeUnmount(() => {
     --harnessTopGutter: max(var(--uiSpace12), var(--windowControlsTop, 0px), var(--windowInsetTop, 0px));
   }
 
-  &.embedded {
-    --harnessTopGutter: calc(var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop, 0px))) + var(--uiSpace8));
-    background: var(--uiBgAppNested);
-  }
-
   // 拖动带只占顶边外边距那一条（不压住卡片）；卡片顶栏的空白处另由各顶栏自身承担拖动。
-  &:not(.embedded) > .windowDragRegion {
+  > .windowDragRegion {
     height: var(--harnessTopGutter);
   }
 
@@ -2592,19 +2810,6 @@ onBeforeUnmount(() => {
         user-select: none;
         container-type: inline-size;
 
-        // 顶栏很窄时镜像标签只留云图标与状态点（主机名在悬停提示里），给工程名与对话名让出位置
-        @container (max-width: 480px) {
-          .mirrorTag {
-            flex-shrink: 0;
-            min-width: 0;
-
-            .mirrorHost,
-            .writerTag {
-              display: none;
-            }
-          }
-        }
-
         .barLeft,
         .barRight {
           display: flex;
@@ -2747,6 +2952,30 @@ onBeforeUnmount(() => {
             &.active {
               color: var(--uiTextPrimary);
               font-weight: 600;
+            }
+
+            // 外部内核段只显示标志（16px），提示点挂在标志右上角。
+            &.logo {
+              padding: 0 var(--uiSpace6);
+
+              .kernelLogo {
+                width: 16px;
+                height: 16px;
+                opacity: 0.72;
+                transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+              }
+
+              .kernelWarnDot {
+                position: absolute;
+                top: 2px;
+                right: 2px;
+              }
+
+              &.active .kernelLogo,
+              &:hover .kernelLogo,
+              &:focus-visible .kernelLogo {
+                opacity: 1;
+              }
             }
           }
 
@@ -3312,6 +3541,15 @@ onBeforeUnmount(() => {
       min-width: 0;
       text-overflow: ellipsis;
     }
+
+    // 顶栏里的镜像标签：只有云图标与状态点
+    &.compact {
+      flex-shrink: 0;
+      min-width: 0;
+      max-width: none;
+      padding: 0 var(--uiSpace6);
+      cursor: default;
+    }
   }
 
   .writerTag {
@@ -3366,8 +3604,9 @@ onBeforeUnmount(() => {
 }
 
 // 宿主在页面之上另挂了一条全局拖动带（高 --windowInsetTop，macOS 40、Windows 36，z-index 1），它会压在顶边只留 12 的卡片顶栏上，
-// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。独立窗口里的 Harness 在时让它退场，只用页面自带、高度等于顶边外边距的那条。
-:global(html:has(.harnessPage:not(.embedded)) .windowDragRegion:not(.harnessDragRegion)) {
+// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。Harness 在前台时让它退场，只用页面自带、高度等于顶边外边距的那条；
+// 切到其他一级入口后 Harness 留在后台（页面记忆），.harnessDragRegion 随 v-if 卸载，全局拖动带立即恢复，避免 Work / Science 无法拖动窗口。
+:global(html:has(.harnessDragRegion) .windowDragRegion:not(.harnessDragRegion)) {
   display: none;
 }
 

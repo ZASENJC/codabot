@@ -37,8 +37,7 @@
           <el-dropdown-item command="rename" :icon="IconPencil">重命名节点</el-dropdown-item>
           <el-dropdown-item command="refresh" :icon="IconRefresh" :disabled="loading || reloading || !reloadRemoteNode">刷新节点</el-dropdown-item>
           <el-dropdown-item v-if="!documentTarget && fullscreenVisible && downloadUrl" command="preview" :icon="IconMaximize">全屏预览</el-dropdown-item>
-          <el-dropdown-item v-if="assetOutputs.length && saveNodeToAssets" command="saveAsset" :icon="IconFolderPlus">保存到素材库</el-dropdown-item>
-          <el-dropdown-item :divided="!!(assetOutputs.length && saveNodeToAssets)" command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
+          <el-dropdown-item command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
           <el-dropdown-item command="duplicate" :icon="IconCopyPlus">创建副本</el-dropdown-item>
           <el-dropdown-item command="clipboard" :icon="IconCopy" :disabled="!copyNodeToClipboard || copyingToClipboard">
             复制到剪贴板
@@ -105,13 +104,6 @@
       @contextmenu.stop>
       <slot name="top">
         <el-card class="mediaToolbar" shadow="never" :bodyStyle="{ padding: '4px' }">
-          <el-button
-            :icon="IconFolderPlus"
-            :disabled="!assetOutputs.length || !saveNodeToAssets"
-            text
-            title="添加到素材库"
-            aria-label="添加到素材库"
-            @click.stop="handleCommand('saveAsset')">添加到素材库</el-button>
           <slot name="topActions" />
           <slot name="topRightActions" />
           <el-button
@@ -260,7 +252,6 @@ import {
   IconTrash,
   IconCopy,
   IconCopyPlus,
-  IconFolderPlus,
   IconDownload,
   IconMaximize,
   IconPalette,
@@ -274,7 +265,6 @@ import type { DropdownInstance } from "element-plus";
 import { getCardScale, validateConnection } from "./connection";
 import { useNodeEvent } from "./nodeEvent";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
-import type { NodeOutput } from "./values";
 import type { NodeDocumentContext } from "./nodeDocument";
 
 defineOptions({ inheritAttrs: false });
@@ -697,17 +687,6 @@ async function deleteNode() {
 
 const copyNodeToClipboard = inject<((node: { type?: string; data: NodeData }) => Promise<void>) | undefined>("copyNodeToClipboard", undefined);
 const copyingToClipboard = ref(false);
-const saveNodeToAssets = inject<((label: string, outputs: { label: string; output: NodeOutput }[]) => void) | undefined>(
-  "saveNodeToAssets",
-  undefined
-);
-const assetOutputs = computed(() =>
-  props.handles.flatMap((handle) => {
-    const output = props.outputs[handle.id];
-    if (handle.type !== "source" || !output || (output.dataType === "STRING" && !output.value.trim())) return [];
-    return [{ label: handle.label ?? handle.id, output }];
-  })
-);
 
 async function handleCommand(command: string) {
   if (props.readOnly) return;
@@ -718,7 +697,6 @@ async function handleCommand(command: string) {
     colorMenuVisible.value = !colorMenuVisible.value;
     return;
   }
-  if (command === "saveAsset") saveNodeToAssets?.(props.label, assetOutputs.value);
   if (command === "clipboard" && copyNodeToClipboard && !copyingToClipboard.value) {
     copyingToClipboard.value = true;
     try {

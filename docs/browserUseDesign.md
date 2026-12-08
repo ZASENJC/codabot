@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-07）：**B0 立项设计（规划中 · 设计已确认）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），尚未进入源码实现、构建验证或实机验收；已按源码对照评审修订（见文末「评审意见处理记录」），§8 各项维护者已于 2026-12-07 确认，均采用推荐项：B1、B2 按本文实施，B3 推迟。
+> 状态（2026-12-08）：**B1 + B2 已在立项分支 `plan/browserUse` 实现并通过两轮独立代码审查签收，已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启（B3 按 §8 第 8 项推迟）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，尚未在 Windows 上重新编译复验。**macOS 编译检查、macOS 与 Linux 实机验证、桌面 UI 交互实测仍待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），这些验证改在 `dev` 上补做。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---
@@ -49,7 +49,7 @@
 | 编号 | 议题 | 决定 |
 | --- | --- | --- |
 | `B-D1` | 网页内容即污点 | `browser` 整体并入 `taintSources`：每个动作的结果都带网页可控的标题与地址，按动作拆分没有收益。污点回合内本机高风险操作沿用 `reviewTaintedTurn` 逐次确认，`taintedReason` 改为同时说明远端终端与网页内容。同时把 `browser` 除 `upload` 外的动作列入 `isTaintSafe`（§8 第 1 项），其出网内容由 `B-D3` 闸门兜底；`B-D1` 与 `B-D3` 必须同一阶段落地，否则读过网页后的每个浏览器动作都会弹卡 |
-| `B-D3` | 外传闸门覆盖浏览器 | `type` 的文本与 `navigate` / `open` / `newTab` 的网址在执行前经 `TurnGuard::localContentHits` 比对本回合本机内容指纹；命中则弹主人授权卡（自动与完全访问模式也不免），只显示来源标签不显示内容。精度分两档（§8 第 3 项）：`type` 文本用现行整行与片段指纹，与 `vpsTerminalSend` 同一套；网址先做百分号解码（`+` 视为空格）再只用高精度凭据子集比对，避免 UUID、Git SHA 等常见网址片段误报。授权卡复用 `harnessRemoteCards::exfilCard`，抽到 `builtinTools` 公共位置由两处共用 |
+| `B-D3` | 外传闸门覆盖浏览器 | `type` 的文本与 `navigate` / `open` / `newTab` 的网址在执行前经 `TurnGuard::localContentHits` 比对本回合本机内容指纹；命中则弹主人授权卡（自动与完全访问模式也不免），只显示来源标签不显示内容。精度分两档（§8 第 3 项）：`type` 文本用现行整行与片段指纹，与 `vpsTerminalSend` 同一套；网址先做百分号解码（`+` 视为空格）再只用高精度凭据子集比对，避免 UUID、Git SHA 等常见网址片段误报；每个网址片段除整段比对外，原文与各解码结果的每一行还从行首及任一非字母数字字符之后按已登记凭据的长度截取子串比对（先以前缀滚动哈希查预筛位图、命中再精确比对，开销与「起点数 × 长度种类数」成正比），凭据被拼上前后缀、放进子域名、路径或文件名（如 `x_<凭据>`、`~<凭据>`、`<凭据>.png`、`<凭据>.example.com`）时同样命中；规范化后与原文不同的路径另行扫描。授权卡复用 `harnessRemoteCards::exfilCard`，抽到 `builtinTools` 公共位置由两处共用 |
 | `B-D6` | 敏感输入交还主人 | 目标元素为密码框或支付卡号、验证码类输入（按 `type=password` 与 `autocomplete` 的 `current-password`、`new-password`、`one-time-code`、`cc-*` 判定，不按网址关键词猜测）时，`type` 一律拒绝并返回 `SENSITIVE_INPUT`，提示主人在画面里亲自输入。`pressKey` 发往当前聚焦元素前做同一判定，防止逐键代填。验证码页面同样交还主人，不做识别或绕过 |
 | `B-D7` | 人机控制权 | 与 `H-D18` 及 `plan/remoteDesktop` `RD-D14`「人类输入即刻抢占」一致：会话增加 `control: agent \| human`，缺省 `agent`（与终端缺省「我控制」不同，理由是临时 profile 与自动模式免授权，见 §6）。① 主人在画面里任一人工输入（点击、按键、滚动，不含悬停移动与画面订阅）即切到 `human`；触发切换的那一下是否送达页面见 §8 第 7 项。② 切换时正在执行的 Agent 动作结束后返回 `CONTROL_RECLAIMED`，之后的 `click`、`hover`、`type`、`pressKey`、`scroll`、`navigate`、`newTab`、`selectTab`、`closeTab`、`upload` 均返回 `CONTROL_RECLAIMED`；`snapshot`、`read`、`screenshot`、`tabs` 仍可用。③ 只有主人点「交还」才回到 `agent`，Agent 不能自行恢复；交还时清空全部 `ref`，Agent 必须重新 `snapshot`。④ 交还提示写明：若主人在此会话中登录过，Agent 将以该身份继续操作，会话关闭即随临时 profile 删除；交还本身即主人对此的授权。⑤ 接管与交还经 `/api/browser/*` 现有准入：配对设备拒绝，同账号接力按本机主人放行 |
 
@@ -99,7 +99,7 @@
 | **B2：连接面收紧** | `B-D4`、`B-D5` | 浏览器存活期间没有 CDP 调试端口；重绑定到回环的域名、`localhost`、WebSocket、Worker 与 WebRTC 均不能连到私网；系统代理环境下按 §8 第 5 项的选择行为正确；三平台启动正常 |
 | **B3：上传与下载**（已推迟，有明确需求时再立项） | `B-D8`、`B-D9` | 工作区外路径上传被拒；完全访问模式下 `upload` 仍弹卡；MCP 调用 `upload` 被拒；下载超限被拒；读取下载目录文件后回合带污点 |
 
-- B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。只有新增界面入口（控制权标识与「交还」按钮、下载列表）在 `localStorage.codaBrowserHardeningPreview` 后先行验收。
+- B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。新增界面入口（控制权标识与「交还」按钮、下载列表）同样默认显示（原 `localStorage.codaBrowserHardeningPreview` 预览开关已于 2026-12-08 按维护者要求移除）。
 - B1 后自动模式下读过网页的回合里，本机高风险操作会多弹授权卡；没有提问通道的后台与例行任务回合里，这些操作直接拒绝。合入说明须写明这一体验变化。
 
 ## 6. 与其他立项的交叉
@@ -112,10 +112,14 @@
 
 ## 7. 已知限制
 
-1. `type` 文本被拆成短于指纹最小长度（24 字符）的多段、或经编码改写后发送，闸门比对不出；与 `vpsTerminalSend` 的现有限制相同。
+1. `type` 文本被拆成短于指纹最小长度（24 字符）的多段、或经编码改写后发送，闸门比对不出；与 `vpsTerminalSend` 的现有限制相同。网址闸门同样比对不出经编码、改写大小写（如写进主机名后整体转小写）或前面直接粘连字母数字（如 `abc<凭据>`）的凭据；以 `_`、`-` 等非字母数字字符开头的凭据，前面紧贴字母数字时（如 `x_<以下划线开头的凭据>`）同样比对不出。反过来，敏感来源文件中形似高熵词的接口地址片段（如 `.env` 里较长的「主机名/路径」）也会收入高精度子集，访问该地址及其子路径都会弹卡。网址比对耗时随网址长度与本回合登记的凭据数上升，期间持有回合护栏状态锁：实测（release）登记 1 万条凭据时，64 KiB 对抗网址最坏约 30 ms，截断上限 1 MiB 最坏约 0.5 s。
 2. 普通相邻回合之间污点与指纹不继承（见 §6）。
 3. 对外 MCP 与 v2 插件桥不受 `B-D1`、`B-D3` 保护（见 §3.5）。
 4. 主人经接力在画面里输入的密码会经过中继连接；界面在敏感输入提示中注明，建议在电脑本机输入。
+5. 系统代理检测只识别标准代理环境变量、Windows WinHTTP 设置与 WPAD、macOS `scutil --proxy`、Linux GNOME（`gsettings`）与 KDE（`kioslaverc`）设置，浏览器策略文件等其他途径配置的代理识别不到；Linux 两种桌面设置都查、不按当前桌面区分。检测总时限 3 秒，超时（如 Windows WPAD 探测过慢）或无法确认时按已配置处理（§8 第 5 项：不让依赖系统代理上网的用户断网），该会话退回 `Fetch` + DNS 预检、失去过滤代理的加固，每次打开会话重新检测。
+6. 会话以浏览器主进程退出为结束信号（每 0.5 秒轮询），关闭时进行中的 CDP 调用立即失败。Windows 上并发启动的其他子进程若在句柄继承窗口内拿到管道写端副本，会话仍能按时结束，但管道读线程与事件分发任务要等那个子进程退出才结束。`executablePath` 须指向浏览器主程序本身，启动后自行退出、另起浏览器进程的包装程序会被当作浏览器已退出。
+7. 本机运行 TUN 模式代理并启用 fake-ip（域名解析结果落在 `198.18.0.0/15`）时，过滤代理只能看到假地址：为不让这类用户断网，DNS 结果中的 fake-ip 地址照常放行连接（字面 fake-ip 地址仍拦截），真实解析与出网发生在 TUN 代理侧，可能解析到私网或回环。这类环境不属于系统代理、也检测不出来，`B-D5`「按实际连接的 IP 判定」在此退化为依赖 TUN 代理自身的规则，残余窗口与系统代理环境相同。
+8. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
 
 ## 8. 维护者决定（2026-12-07 确认，均采用推荐项）
 

@@ -25,9 +25,10 @@ impl ShellChild {
         {
             use std::{os::unix::process::CommandExt, process::Stdio};
             // 私有管道的唯一写端在宿主，正常收尾或宿主被 SIGKILL 都会触发 EOF。
-            // 固定脚本只向自己的进程组发信号，既不解析用户命令，也不依赖 PID 文件。
+            // 固定脚本只向自己的进程组发信号，既不解析用户命令，也不依赖 PID 文件；
+            // 忽略 SIGTERM，整组优雅退出（interrupt）期间宿主若异常退出，仍由它收尾。
             let mut guard = Command::new("/bin/sh")
-                .args(["-c", "IFS= read -r line; kill -KILL 0"])
+                .args(["-c", "trap '' TERM; IFS= read -r line; kill -KILL 0"])
                 .env_clear()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -65,6 +66,22 @@ impl ShellChild {
 
     pub fn exited(&mut self) -> io::Result<bool> {
         Ok(self.child.try_wait()?.is_some())
+    }
+
+    /// 请整组自行退出但不等待：Unix 向进程组发 SIGTERM（守护群长忽略它）。
+    /// Windows 没有对应信号，直接返回，由随后的 `finish` 终止 Job。
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        if !self.reaped {
+            // Darwin 对仅剩僵尸的组回 EPERM，等同已无需通知。
+            match signalGroup(self.guard.id() as i32, libc::SIGTERM) {
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => {}
+                other => {
+                    other?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stop(&mut self) -> io::Result<std::process::ExitStatus> {
@@ -145,20 +162,14 @@ fn signalGroup(id: i32, signal: i32) -> io::Result<bool> {
 
 #[cfg(windows)]
 impl Group {
-    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
-        Self::spawnInJob(command, 0)
-    }
-
-    fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
+    /// 创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object。
+    pub fn create() -> io::Result<Self> {
         use std::{
             mem::{size_of_val, zeroed},
-            os::windows::{
-                io::{AsRawHandle, FromRawHandle, OwnedHandle},
-                process::CommandExt,
-            },
+            os::windows::io::{FromRawHandle, OwnedHandle},
             ptr,
         };
-        use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
+        use windows_sys::Win32::System::JobObjects::*;
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if raw == 0 {
             return Err(io::Error::last_os_error());
@@ -177,15 +188,36 @@ impl Group {
         {
             return Err(io::Error::last_os_error());
         }
+        Ok(Self(job))
+    }
+
+    /// 将已有进程句柄加入本 Job Object。
+    pub fn assignHandle(&self, processHandle: std::os::windows::io::RawHandle) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle() as _, processHandle as _) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        Self::spawnInJob(command, 0)
+    }
+
+    fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        let group = Self::create()?;
         // 原生 shell 以挂起状态加入 Job，随后才运行用户命令。
         let mut child = command.creation_flags(CREATE_NO_WINDOW | flags).spawn()?;
-        if unsafe { AssignProcessToJobObject(raw, child.as_raw_handle() as _) } == 0 {
-            let error = io::Error::last_os_error();
-            child.kill()?;
-            child.wait()?;
+        if let Err(error) = group.assignHandle(child.as_raw_handle()) {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(error);
         }
-        Ok((child, Self(job)))
+        Ok((child, group))
     }
 
     pub fn active(&self) -> io::Result<bool> {

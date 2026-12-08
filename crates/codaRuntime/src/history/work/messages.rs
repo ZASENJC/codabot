@@ -49,6 +49,8 @@ struct Relations<'a> {
     results: HashMap<&'a str, &'a Value>,
     relays: HashMap<&'a str, &'a Value>,
     directs: HashMap<&'a str, &'a Value>,
+    links: HashMap<&'a str, &'a Value>,
+    goalRounds: HashMap<String, Value>,
     extracted: HashSet<&'a str>,
 }
 impl<'a> Relations<'a> {
@@ -94,6 +96,24 @@ impl<'a> Relations<'a> {
                 }
                 "codaDirectTalk" if strings(d, &["messageId", "name", "file"], &[]) => {
                     links.directs.insert(text(d, "messageId"), d);
+                }
+                // 远程联调来信（harnessRemoteLinkDesign §9.2）：界面显示原文与来源
+                "codaLinkMessage"
+                    if strings(d, &["messageId", "content", "source", "kind"], &["hostId", "bindingId", "linkMessageId"]) =>
+                {
+                    links.links.insert(text(d, "messageId"), d);
+                }
+                crate::goal::goalRoundCustomType => {
+                    if let Some(data) = crate::goal::decodeGoalRoundRow(row) {
+                        links.goalRounds.insert(
+                            data.messageId,
+                            json!({
+                                "goalId": data.goalId,
+                                "roundIndex": data.roundIndex,
+                                "maxGoalRounds": data.maxGoalRounds,
+                            }),
+                        );
+                    }
                 }
                 "codaStatusReplySource" | "codaStatusReply"
                     if (row["customType"] == "codaStatusReplySource" || validStatus(d))
@@ -151,8 +171,9 @@ impl<'a> Relations<'a> {
         }
         let user = self.users.get(id);
         let relay = self.relays.get(id);
+        let link = self.links.get(id);
         item["content"] = json!(
-            relay
+            link.or(relay)
                 .map(|d| text(d, "content").to_owned())
                 .or_else(|| user.map(|d| text(d, "content").to_owned()))
                 .unwrap_or_else(|| blocksText(&message["content"], ""))
@@ -169,6 +190,14 @@ impl<'a> Relations<'a> {
         }
         if let Some(v) = self.directs.get(id) {
             item["directTo"] = json!({"file":v["file"],"name":v["name"]});
+        }
+        if let Some(v) = link {
+            let mut info = json!({"kind":v["kind"],"source":v["source"]});
+            copyField(&mut info, "hostId", v, "hostId");
+            item["link"] = info;
+        }
+        if let Some(meta) = self.goalRounds.get(id) {
+            item["goalRound"] = meta.clone();
         }
         Some(item)
     }

@@ -86,5 +86,10 @@ tokio = { version = "1", features = ["io-std", "signal"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"
 
+# rquickjs-sys 没有为 aarch64-linux-android 预生成绑定，Android 构建改用 bindgen 现场生成
+# （apps/desktop/mobile/scripts/build.ts 让它用 NDK 自带的 libclang 与 sysroot）；其他平台仍用预生成绑定。
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "0.12", features = ["bindgen"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }

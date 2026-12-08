@@ -1,5 +1,8 @@
 //! 原生 Rust Workspace 协作空间内置工具插件（`id = "workspace"`，受 `#[cfg(feature = "work")]` 门控）：
-//! - 对接 `crates/codaWork` 12 个小驼峰工具与 `WorkspaceHub`；
+//! - 对接 `crates/codaWork` 工具目录（`toolCatalog.rs`，设计 workWorkspaceToolkitDesign §2）与 `WorkspaceHub`；
+//! - 电脑本机主人的 Coda 回合调用方为 `WorkspaceCaller::turn`（授权卡走本回合提问通道），配对、接力、群成员与受限回合
+//!   没有授权通道与本机目录（强制授权卡一律拒绝）；本机 MCP 全局令牌会话为 `WorkspaceCaller::globalMcp`
+//!   （授权卡走 Coda 桌面外部授权收件箱）；强制授权卡由执行器统一弹；
 //! - 对 `workspaceCfPreflight` / `workspaceCfDeploy` 强制执行本机主人会话校验（`isLocalDevice && isOwner && !restricted`），
 //!   受限、配对、接力及远端 MCP 一律返回 `403 FORBIDDEN`；
 //! - `openInWorkspace` 仅在 Work 模块 `Enabled` 态且主人会话下可用。
@@ -11,12 +14,15 @@ use super::{
 use crate::{
     driver::toolResult,
     profile::Workbench,
+    approval::Asker,
     workspaceCollab::{HostCfDeployCardBridge, HostWorkspaceOpener},
+    workspaceToolkit::{WorkspaceCaller, toolPayload},
 };
 use coda_contracts::HostFailure;
 use coda_host::BoxFuture;
 use coda_work::{
-    WorkspaceToolCatalogMode, WorkspaceToolContext, executeWorkspaceTool, workspaceToolDescriptors,
+    WorkspaceToolCatalogMode, WorkspaceToolContext, WorkspaceToolRisk, executeWorkspaceTool,
+    workspaceToolDescriptors,
 };
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -26,14 +32,37 @@ pub struct WorkspaceBuiltinToolPlugin;
 fn workspaceToolLabel(name: &str) -> &'static str {
     match name {
         "workspaceList" => "查看协作空间列表",
+        "workspaceOverview" => "查看协作空间概览",
         "workspaceSearch" => "检索协作空间内容",
+        "workspaceDocList" => "列出协作空间文档",
         "workspaceDocRead" => "读取协作空间文档",
+        "workspaceDocRevisions" => "查看文档历史版本",
         "workspaceKbSearch" => "检索运维知识库",
-        "workspaceKbPropose" => "提交运维知识库提案",
+        "workspaceKbProposals" => "查看知识库待审提案",
         "workspaceTodoList" => "查看协作空间待办",
-        "workspaceTodoUpsert" => "保存协作空间待办",
+        "workspaceSurveyList" => "列出调研",
+        "workspaceSurveyRead" => "读取调研表单",
         "workspaceSurveySummary" => "查看调研统计摘要",
+        "workspaceSurveyResponses" => "查看调研样本",
+        "workspaceSurveyExportCsv" => "导出去标识调研样本",
+        "workspaceAttachmentRead" => "读取协作空间附件",
+        "workspaceMemberList" => "查看协作空间成员",
+        "workspaceCacheSync" => "刷新离线只读缓存",
         "workspaceDocDraft" => "创建协作空间文档草稿",
+        "workspaceDocSave" => "保存协作空间文档",
+        "workspaceDocLock" => "设置文档编辑软锁",
+        "workspaceDocVerify" => "标记文档已核验",
+        "workspaceSpaceUpsert" => "保存协作空间分区",
+        "workspaceKbPropose" => "提交运维知识库提案",
+        "workspaceTodoUpsert" => "保存协作空间待办",
+        "workspaceSurveyUpsert" => "保存调研表单",
+        "workspaceSurveyValidity" => "标记调研样本有效性",
+        "workspaceDocDelete" => "删除协作空间文档",
+        "workspaceDocRestore" => "恢复文档历史版本",
+        "workspaceDocShare" => "设置文档公开分享",
+        "workspaceTodoDelete" => "删除协作空间待办",
+        "workspaceSurveyImportCsv" => "导入调研样本 CSV",
+        "workspaceAttachmentUpload" => "上传本机文件为附件",
         "workspaceCfPreflight" => "预检 Cloudflare 部署环境",
         "workspaceCfDeploy" => "部署协作空间 Worker",
         "openInWorkspace" => "打开协作空间",
@@ -51,7 +80,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
     }
 
     fn description(&self) -> &'static str {
-        "连接并检索 Coda for Work 协作空间文档、运维知识库提案、TODO 便签、调研统计及安全部署 Cloudflare Worker"
+        "检索与编辑 Coda for Work 协作空间文档、运维知识库提案、TODO 便签、调研全流程与附件，高风险操作强制主人授权卡，并安全部署 Cloudflare Worker"
     }
 
     fn components(&self) -> &'static [&'static str] {
@@ -59,7 +88,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
     }
 
     fn prompt(&self) -> &'static str {
-        "向运维知识库提交提案（workspaceKbPropose）前必须先调用 workspaceKbSearch 查重并阅读或遵循 `coda://workspace/ops-kb-skill` 规范；绝不在对话消息中收集或输出 Cloudflare API Token、ADMIN_SECRET 或成员令牌。"
+        "向运维知识库提交提案（workspaceKbPropose）前必须先调用 workspaceKbSearch 查重并阅读或遵循 `coda://workspace/ops-kb-skill` 规范；删除、历史覆盖恢复、公开分享、开启调研、CSV 导入与本机文件上传会弹主人授权卡，被拒绝时不要换方式重试；审稿发布、成员与邀请、Agent Token、原始 IP、空间增删与归档只给真人；绝不在对话消息中收集或输出 Cloudflare API Token、ADMIN_SECRET 或成员令牌。"
     }
 
     fn validateConfig(&self, merged: Map<String, Value>) -> Result<Map<String, Value>, String> {
@@ -110,9 +139,11 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
     }
 
     fn executionTimeout(&self, toolName: &str) -> Duration {
-        match toolName {
-            "workspaceCfPreflight" => Duration::from_secs(930),
-            "workspaceCfDeploy" => Duration::from_secs(240),
+        match (toolName, coda_work::workspaceToolSpec(toolName).map(|spec| spec.risk)) {
+            ("workspaceCfPreflight", _) => Duration::from_secs(930),
+            ("workspaceCfDeploy", _) => Duration::from_secs(240),
+            // 等主人授权卡（最长 15 分钟）再加执行余量。
+            (_, Some(WorkspaceToolRisk::OwnerCard | WorkspaceToolRisk::Guarded)) => Duration::from_secs(960),
             _ => Duration::from_secs(120),
         }
     }
@@ -187,14 +218,30 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
             } else {
                 WorkspaceToolCatalogMode::BotGroup
             };
+            let localOwner = !isMcpCall
+                && ctx.trusted.isLocalDevice
+                && ctx.trusted.isOwner
+                && !ctx.trusted.restricted;
+            // 调用方：本机 MCP 全局令牌会话的授权卡进 Coda 桌面收件箱；电脑本机主人的 Coda 回合走本回合提问通道。
+            // 配对设备、接力、群成员与受限回合的页面不代表本机主人：没有授权通道（强制授权卡一律拒绝），也不能读本机文件。
+            let caller = if isMcpCall {
+                WorkspaceCaller::globalMcp(hub.approvals().clone())
+            } else if localOwner {
+                let asker: Option<Arc<dyn Asker>> = ctx.pages.and_then(|pages| {
+                    pages
+                        .singleQuestion
+                        .clone()
+                        .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
+                });
+                WorkspaceCaller::turn(asker, ctx.toolCallId, ctx.trusted.workspace.clone())
+            } else {
+                WorkspaceCaller::turn(None, ctx.toolCallId, None)
+            };
             let workCtx = WorkspaceToolContext {
                 adapter: hub.adapter().clone(),
                 deployer: hub.deployer().clone(),
                 defaultWorkspaceId: None,
-                allowLocalOwnerActions: !isMcpCall
-                    && ctx.trusted.isLocalDevice
-                    && ctx.trusted.isOwner
-                    && !ctx.trusted.restricted,
+                allowLocalOwnerActions: localOwner,
                 allowOwnerNavigation: !isMcpCall
                     && ctx.trusted.isOwner
                     && !ctx.trusted.restricted,
@@ -208,6 +255,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                     cfCards: hub.cfCards().clone(),
                     update: ctx.update.cloned(),
                 })),
+                caller: Some(Arc::new(caller)),
             };
 
             let argsVal = Value::Object(args);
@@ -224,13 +272,8 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 obj.insert("mode".into(), json!(overview.workspace.mode));
             }
 
-            let text = serde_json::to_string(&val)
+            let result = toolResult(toolPayload(val))
                 .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
-            let result = toolResult(json!({
-                "content": [{ "type": "text", "text": text }],
-                "details": val,
-            }))
-            .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
             Ok(BuiltinToolOutput::fromResult(result))
         })
     }

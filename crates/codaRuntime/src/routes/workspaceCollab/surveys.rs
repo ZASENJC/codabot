@@ -88,6 +88,15 @@ pub(super) async fn handle(
                 .map_err(mapWorkError)?;
             ok(json!({ "survey": survey }))
         }
+        Op::SurveysDelete => {
+            let surveyId = reqStr(input, "surveyId", 128)?;
+            let expectedRevision = optI64(input, "expectedRevision")?;
+            let result = adapter
+                .deleteSurvey(&wsId, surveyId, expectedRevision, cancel)
+                .await
+                .map_err(mapWorkError)?;
+            ok(result)
+        }
         Op::SurveysResponses => {
             let surveyId = reqStr(input, "surveyId", 128)?;
             let limit = optI64(input, "limit")?.unwrap_or(200).clamp(1, 5000) as usize;

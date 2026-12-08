@@ -13,19 +13,19 @@ mod session;
 pub(crate) use delta::{tryPulls, tryPushes};
 pub(crate) use engine::{hashViaHelper, scanViaHelper, statViaHelper, watchViaHelper};
 pub use artifact::storeDir;
-pub(crate) use session::{HelperError, HelperEvent};
+pub(crate) use artifact::validVersion;
+pub(crate) use session::{HelperError, HelperEvent, HelperSession};
 
 use super::api::{HelperArtifactInfo, HelperConsent, HelperConsentRequest, HelperState, HelperStatus};
 use super::{RemoteError, RemoteHub};
 use artifact::Arch;
 use parking_lot::Mutex;
-use session::HelperSession;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 助手协议版本（与助手包 `main.rs` 的 `protocol` 一致）。
-pub const protocolVersion: u32 = 1;
+pub const protocolVersion: u32 = 2;
 /// 失败后在同一连接代次内不再重试的时长。
 const retryAfter: Duration = Duration::from_secs(600);
 /// 远端部署位置的固定写法（展示用，不含本机或服务器上的具体路径）。
@@ -144,6 +144,12 @@ impl RemoteHub {
         let slot = slots.entry(hostId.to_owned()).or_default();
         *slot = Slot { epoch, session: Some(session.clone()), failure: None, arch: Some(arch), deployed: Some(artifact.version) };
         Ok(session)
+    }
+
+    /// 当前连接代次里已部署并在用的助手版本（远程联调写 `coda-local` 包装脚本时用）。
+    pub(crate) fn helperDeployed(&self, hostId: &str) -> Option<String> {
+        let epoch = self.connections.epoch(hostId)?;
+        self.helper.slots.lock().get(hostId).filter(|s| s.epoch == epoch && s.session.is_some()).and_then(|s| s.deployed.clone())
     }
 
     /// 本模块的数据目录（`<data>/harness/`），供路由层推算助手包目录。

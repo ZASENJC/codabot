@@ -10,10 +10,20 @@ import {
   type SurveyFieldDefinition,
   type SurveyRow,
 } from "./domainOps";
-import { ApiError, htmlResponse, jsonError, jsonOk, maxPublicSubmitBytes, readLimitedBytes, safeJsonParse } from "./http";
+import {
+  ApiError,
+  baseSecurityHeaders,
+  htmlResponse,
+  jsonError,
+  jsonOk,
+  maxPublicSubmitBytes,
+  readLimitedBytes,
+  safeJsonParse,
+} from "./http";
 import { escapeHtml, renderMarkdownToSafeHtml } from "./markdown";
 import { checkRateLimit, extractClientIp } from "./rateLimit";
 import { deleteAttachments, isR2Enabled, uploadAttachment } from "./storage";
+import { decodeCoverBytes, readSurveyCover } from "./surveyCover";
 import type { D1Database, Env } from "./workerTypes";
 
 export interface PublicDocConfig {
@@ -77,14 +87,53 @@ const pageStyles = `
     border-radius: 16px;
     padding: 28px 28px 32px;
   }
-  .metaBar {
+  /* 公开页顶栏：左上角品牌，右上角两行说明（右对齐、次要色），与标题分开。 */
+  .pageHead {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .brandMark {
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
-    margin-bottom: 14px;
-    font-size: 13px;
+    flex-shrink: 0;
+    margin: -4px -6px;
+    padding: 4px 6px;
+    border-radius: 10px;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-decoration: none;
+    transition: background-color 120ms ease;
+  }
+  .brandMark:hover, .brandMark:focus-visible { outline: none; background: var(--surface); }
+  .brandMark img { display: block; width: 28px; height: 28px; border-radius: 0; }
+  /* 调研头图：贴卡片顶边铺满，最高 320px，超出部分居中裁切。 */
+  .surveyCover {
+    display: block;
+    width: calc(100% + 56px);
+    max-width: none;
+    height: auto;
+    max-height: 320px;
+    margin: -28px -28px 24px;
+    object-fit: cover;
+    border-radius: 16px 16px 0 0;
+  }
+  .pageMeta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 0;
+    max-width: 60%;
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--muted);
+    text-align: right;
+    overflow-wrap: anywhere;
   }
   h1 { margin: 0 0 18px; font-size: 26px; line-height: 1.3; letter-spacing: -0.01em; }
   h2 { margin: 24px 0 10px; font-size: 20px; }
@@ -144,6 +193,7 @@ const pageStyles = `
   }
   .field { margin-bottom: 18px; }
   .fieldLabel { display: block; font-weight: 600; margin-bottom: 6px; font-size: 15px; }
+  .fieldHint { margin: -2px 0 8px; font-size: 13px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
   .required { color: var(--danger); margin-left: 4px; }
   input[type="text"],
   input[type="number"],
@@ -196,6 +246,7 @@ const pageStyles = `
   @media (max-width: 600px) {
     body { padding: 16px 10px 40px; }
     .card { padding: 20px 16px 24px; }
+    .surveyCover { width: calc(100% + 32px); margin: -20px -16px 20px; max-height: 220px; }
   }
 `;
 
@@ -214,6 +265,18 @@ function renderPageShell(title: string, bodyHtml: string, noindex = false): stri
   <main class="wrap">${bodyHtml}</main>
 </body>
 </html>`;
+}
+
+// 公开页（文档 / 调研）顶栏：左上角 Coda 标志与「Coda for Work」（点击在新页面打开官网），右上角逐行放说明。说明只出现在页面里，
+// 浏览器标签标题（<title>）只用文档或调研标题。
+function renderPageHead(metaLines: string[] = []): string {
+  const metaHtml = metaLines.length
+    ? `<div class="pageMeta">${metaLines.map(line => `<span>${escapeHtml(line)}</span>`).join("")}</div>`
+    : "";
+  return `<header class="pageHead">
+      <a class="brandMark" href="https://codabot.app/" target="_blank" rel="noopener noreferrer" title="访问 Coda 官网"><img src="/brand/codaMark.svg" width="28" height="28" alt="" /><span>Coda for Work</span></a>
+      ${metaHtml}
+    </header>`;
 }
 
 function parseCookies(headerValue: string | null): Map<string, string> {
@@ -272,7 +335,7 @@ function renderPasswordGateHtml(title: string, slug: string, errorMessage?: stri
   return renderPageShell(
     title,
     `<section class="card">
-      <div class="metaBar"><span>公开只读文档</span><span>需要访问密码</span></div>
+      ${renderPageHead(["公开只读文档", "需要访问密码"])}
       <h1>${escapeHtml(title)}</h1>
       ${errHtml}
       <form method="POST" action="/p/${encodeURIComponent(slug)}">
@@ -297,7 +360,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (!doc) {
     return htmlResponse(
-      renderPageShell("文档不存在", `<section class="card"><h1>文档不存在或已取消公开</h1></section>`, true),
+      renderPageShell("文档不存在", `<section class="card">${renderPageHead()}<h1>文档不存在或已取消公开</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -308,7 +371,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (!config.enabled) {
     return htmlResponse(
-      renderPageShell("文档未公开", `<section class="card"><h1>该文档当前未对外公开</h1></section>`, true),
+      renderPageShell("文档未公开", `<section class="card">${renderPageHead()}<h1>该文档当前未对外公开</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -316,7 +379,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (typeof config.expiresAt === "number" && config.expiresAt > 0 && Date.now() > config.expiresAt) {
     return htmlResponse(
-      renderPageShell("分享已过期", `<section class="card"><h1>该公开分享链接已过期</h1></section>`, noindex),
+      renderPageShell("分享已过期", `<section class="card">${renderPageHead()}<h1>该公开分享链接已过期</h1></section>`, noindex),
       410,
       { noindex },
     );
@@ -327,7 +390,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
     const signingKey = meta.get("publicSigningKey")?.trim() || env.ADMIN_SECRET?.trim() || "";
     if (!signingKey) {
       return htmlResponse(
-        renderPageShell("服务尚未就绪", `<section class="card"><h1>公开分享签名密钥未配置</h1><p>请联系空间管理员完成初始化后再访问。</p></section>`, true),
+        renderPageShell("服务尚未就绪", `<section class="card">${renderPageHead()}<h1>公开分享签名密钥未配置</h1><p>请联系空间管理员完成初始化后再访问。</p></section>`, true),
         503,
         { noindex: true },
       );
@@ -376,7 +439,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
   }
 
   if (request.method !== "GET" && request.method !== "POST") {
-    return htmlResponse(renderPageShell("Method Not Allowed", `<section class="card"><h1>方法不支持</h1></section>`, noindex), 405, {
+    return htmlResponse(renderPageShell("Method Not Allowed", `<section class="card">${renderPageHead()}<h1>方法不支持</h1></section>`, noindex), 405, {
       noindex,
     });
   }
@@ -388,7 +451,7 @@ function renderPublicDocBody(doc: { title: string; contentMd: string; updatedAt:
   const updatedText = new Date(doc.updatedAt).toISOString().slice(0, 16).replace("T", " ");
   const contentHtml = renderMarkdownToSafeHtml(doc.contentMd);
   return `<article class="card">
-    <div class="metaBar"><span>公开只读文档</span><span>更新时间: ${escapeHtml(updatedText)} UTC</span></div>
+    ${renderPageHead(["公开只读文档", `更新于 ${updatedText} UTC`])}
     <h1>${escapeHtml(doc.title)}</h1>
     <div class="docBody">${contentHtml}</div>
   </article>`;
@@ -417,18 +480,24 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
   const idAttr = `field_${escapeHtml(field.id)}`;
   const nameAttr = `ans_${escapeHtml(field.id)}`;
   const placeholderAttr = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : "";
+  // 字段说明：渲染在标签下方，并以 aria-describedby 关联到输入控件（选项组关联到分组容器）。
+  const description = typeof field.description === "string" ? field.description.trim() : "";
+  const descriptionId = `${idAttr}_desc`;
+  const describedByAttr = description ? ` aria-describedby="${descriptionId}"` : "";
+  const acceptAttr = field.acceptedMimes?.length ? ` accept="${escapeHtml(field.acceptedMimes.join(","))}"` : "";
+  const descriptionHtml = description ? `<p class="fieldHint" id="${descriptionId}">${escapeHtml(description)}</p>` : "";
 
   let control = "";
   switch (fieldType) {
     case "singleText":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${placeholderAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${describedByAttr}${placeholderAttr} />`;
       break;
     case "multiText":
-      control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${placeholderAttr}></textarea>`;
+      control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${describedByAttr}${placeholderAttr}></textarea>`;
       break;
     case "singleSelect": {
       const options = normalizeSurveyOptions(field.options);
-      control = `<div class="optionList">${options
+      control = `<div class="optionList" role="radiogroup"${describedByAttr}>${options
         .map(
           opt =>
             `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${escapeHtml(opt.value)}"${requiredAttr} /><span>${escapeHtml(opt.label)}</span></label>`,
@@ -438,7 +507,7 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
     }
     case "multiSelect": {
       const options = normalizeSurveyOptions(field.options);
-      control = `<div class="optionList">${options
+      control = `<div class="optionList" role="group"${describedByAttr}>${options
         .map(
           opt =>
             `<label class="optionItem"><input type="checkbox" name="${nameAttr}" value="${escapeHtml(opt.value)}" /><span>${escapeHtml(opt.label)}</span></label>`,
@@ -455,28 +524,32 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
           `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${v}"${requiredAttr} /><span>${v}</span></label>`,
         );
       }
-      control = `<div class="ratingRow">${buttons.join("")}</div>`;
+      control = `<div class="ratingRow" role="radiogroup"${describedByAttr}>${buttons.join("")}</div>`;
       break;
     }
     case "number": {
       const minAttr = typeof field.min === "number" ? ` min="${field.min}"` : "";
       const maxAttr = typeof field.max === "number" ? ` max="${field.max}"` : "";
-      control = `<input id="${idAttr}" name="${nameAttr}" type="number" step="any"${minAttr}${maxAttr}${requiredAttr}${placeholderAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="number" step="any"${minAttr}${maxAttr}${requiredAttr}${describedByAttr}${placeholderAttr} />`;
       break;
     }
     case "date":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="date"${requiredAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="date"${requiredAttr}${describedByAttr} />`;
       break;
-    case "contact":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr} placeholder="${escapeHtml(field.placeholder || "邮箱或手机号")}" />`;
+    case "contact": {
+      const contactType = field.contactKind === "email" ? "email" : field.contactKind === "phone" ? "tel" : "text";
+      const contactHint = field.contactKind === "email" ? "邮箱" : field.contactKind === "phone" ? "手机号" : "邮箱或手机号";
+      control = `<input id="${idAttr}" name="${nameAttr}" type="${contactType}"${requiredAttr}${describedByAttr} placeholder="${escapeHtml(field.placeholder || contactHint)}" />`;
       break;
+    }
     case "attachment":
-      control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr} />`;
+      control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr}${describedByAttr}${acceptAttr} />`;
       break;
   }
 
   return `<div class="field">
     <label class="fieldLabel" for="${idAttr}">${escapeHtml(field.label)}${requiredMark}</label>
+    ${descriptionHtml}
     ${control}
   </div>`;
 }
@@ -485,7 +558,7 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
   if (!survey) {
     return htmlResponse(
-      renderPageShell("调研不存在", `<section class="card"><h1>调研表单不存在</h1></section>`, true),
+      renderPageShell("调研不存在", `<section class="card">${renderPageHead()}<h1>调研表单不存在</h1></section>`, true),
       404,
       { noindex: true },
     );
@@ -494,7 +567,7 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   const openCheck = isSurveyOpenNow(survey);
   if (!openCheck.ok) {
     return htmlResponse(
-      renderPageShell(survey.title, `<section class="card"><h1>${escapeHtml(survey.title)}</h1><p>${escapeHtml(openCheck.reason ?? "调研未开放")}</p></section>`, true),
+      renderPageShell(survey.title, `<section class="card">${renderPageHead()}<h1>${escapeHtml(survey.title)}</h1><p>${escapeHtml(openCheck.reason ?? "调研未开放")}</p></section>`, true),
       403,
       { noindex: true },
     );
@@ -514,10 +587,16 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
     : "";
 
+  const limitText = survey.limitPerIp > 0 ? `单 IP 上限 ${survey.limitPerIp} 次` : "单 IP 不限次数";
+  // 头图走单独的 /f/:slug/cover，带上版本号让改图后浏览器换新缓存。
+  const coverHtml = readSurveyCover(survey.introJson)
+    ? `<img class="surveyCover" src="/f/${encodeURIComponent(slug)}/cover?v=${survey.revision}" alt="" />`
+    : "";
   const html = renderPageShell(
     survey.title,
     `<section class="card">
-      <div class="metaBar"><span>匿名调研问卷</span><span>单 IP 上限 ${survey.limitPerIp > 0 ? survey.limitPerIp : "不限"} 次</span></div>
+      ${coverHtml}
+      ${renderPageHead(["匿名调研问卷", limitText])}
       <h1>${escapeHtml(survey.title)}</h1>
       ${introHtml}
       <div class="notice">${escapeHtml(survey.privacyNotice)}</div>
@@ -533,17 +612,55 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   return htmlResponse(html, 200, { allowTurnstile: turnstileEnabled, noindex: true });
 }
 
+// 公开调研头图：只在问卷当前可填写时给出，内容类型取自白名单并禁止嗅探；改图会换 ?v= 版本号，所以可以缓存一天。
+export async function handlePublicSurveyCover(env: Env, slug: string): Promise<Response> {
+  const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
+  const cover = survey && isSurveyOpenNow(survey).ok ? readSurveyCover(survey.introJson) : null;
+  if (!cover) {
+    return new Response("Not Found", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...baseSecurityHeaders },
+    });
+  }
+  return new Response(decodeCoverBytes(cover), {
+    status: 200,
+    headers: {
+      "Content-Type": cover.mime,
+      "Content-Length": String(cover.bytes),
+      "Cache-Control": "public, max-age=86400",
+      "Content-Security-Policy": "default-src 'none'",
+      ...baseSecurityHeaders,
+    },
+  });
+}
+
 function wantsJsonResponse(request: Request): boolean {
   const accept = request.headers.get("Accept") ?? "";
   const contentType = request.headers.get("Content-Type") ?? "";
   return contentType.includes("application/json") || accept.includes("application/json");
 }
 
-function isValidContactValue(value: string): boolean {
+function isValidContactValue(value: string, kind?: "email" | "phone" | "any"): boolean {
   const trimmed = value.trim();
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  const phonePattern = /^[+\d][\d\s-]{5,20}$/;
-  return emailPattern.test(trimmed) || phonePattern.test(trimmed);
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+  const phone = /^[+\d][\d\s-]{5,20}$/.test(trimmed);
+  return kind === "email" ? email : kind === "phone" ? phone : email || phone;
+}
+
+// 与 <input accept> 同样的写法：`.pdf` 按扩展名、`image/*` 按大类、其余按完整 MIME 比对。
+function fileAccepted(file: File, accepted: string[]): boolean {
+  const name = file.name.toLowerCase();
+  const mime = file.type.toLowerCase();
+  return accepted.some(entry => {
+    const rule = entry.trim().toLowerCase();
+    if (rule.startsWith(".")) return name.endsWith(rule);
+    if (rule.endsWith("/*")) return mime.startsWith(rule.slice(0, -1));
+    return rule !== "" && mime === rule;
+  });
+}
+
+async function surveyStillExists(env: Env, surveyId: string): Promise<boolean> {
+  return Boolean(await env.DB.prepare("SELECT 1 AS ok FROM surveys WHERE id = ? LIMIT 1").bind(surveyId).first());
 }
 
 async function verifyTurnstile(secretKey: string, token: string, ip: string): Promise<boolean> {
@@ -592,7 +709,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       return jsonError(status, message);
     }
     return htmlResponse(
-      renderPageShell("提交失败", `<section class="card"><h1>无法提交</h1><div class="errorBox">${escapeHtml(message)}</div></section>`, true),
+      renderPageShell("提交失败", `<section class="card">${renderPageHead()}<h1>无法提交</h1><div class="errorBox">${escapeHtml(message)}</div></section>`, true),
       status,
       { noindex: true },
     );
@@ -751,6 +868,13 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         if (!allowAttachment) {
           return respondFailure(400, "当前调研未开启附件上传");
         }
+        // 字段级大小与类型限制（表单上的 accept 只是提示，直接提交可以绕过）；全局上限由 uploadAttachment 再核一次。
+        if (typeof field.maxFileBytes === "number" && file.size > field.maxFileBytes) {
+          return respondFailure(400, `附件超过大小限制: ${field.label}`);
+        }
+        if (field.acceptedMimes?.length && !fileAccepted(file, field.acceptedMimes)) {
+          return respondFailure(400, `附件类型不符合要求: ${field.label}`);
+        }
         pendingAttachments.push({ fieldId: field.id, file });
         continue;
       }
@@ -826,7 +950,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         }
         case "contact": {
           const contactText = String(rawVal).trim();
-          if (!isValidContactValue(contactText)) {
+          if (!isValidContactValue(contactText, field.contactKind)) {
             return respondFailure(400, `联系方式格式无效: ${field.label}`);
           }
           validatedAnswers[field.id] = contactText;
@@ -859,7 +983,8 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
             submitterCountry, userAgent, submittedAt
           )
           SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?
-          WHERE (
+          WHERE EXISTS (SELECT 1 FROM surveys WHERE id = ?)
+          AND (
             SELECT COUNT(*) FROM surveyResponses
             WHERE surveyId = ? AND submitterIpHash = ? AND isInvalid = 0
           ) < ?`,
@@ -874,21 +999,26 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
           userAgent,
           now,
           survey.id,
+          survey.id,
           submitterIpHash,
           survey.limitPerIp,
         )
         .run();
       if ((insertRes.meta?.changes ?? 0) === 0) {
         await deleteAttachments(env.DB, env, uploadedAttachments);
+        if (!(await surveyStillExists(env, survey.id))) return respondFailure(404, "调研表单不存在");
         return respondFailure(429, "当前 IP 已达到此问卷的最大提交次数限制");
       }
     } else {
-      await env.DB
+      // 只在调研仍在时写入：提交途中调研被删除时，不留下带原始 IP 的孤儿回复。
+      const insertRes = await env.DB
         .prepare(
           `INSERT INTO surveyResponses (
             id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
             submitterCountry, userAgent, submittedAt
-          ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+          )
+          SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM surveys WHERE id = ?)`,
         )
         .bind(
           responseId,
@@ -899,8 +1029,13 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
           country,
           userAgent,
           now,
+          survey.id,
         )
         .run();
+      if ((insertRes.meta?.changes ?? 0) === 0) {
+        await deleteAttachments(env.DB, env, uploadedAttachments);
+        return respondFailure(404, "调研表单不存在");
+      }
     }
 
     if (asJson) {
@@ -911,9 +1046,9 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       renderPageShell(
         "提交成功",
         `<section class="card">
-          <div class="metaBar"><span>${escapeHtml(survey.title)}</span><span>已接收</span></div>
+          ${renderPageHead(["匿名调研问卷", "已接收"])}
           <h1>感谢参与调研</h1>
-          <p>您的回复已成功记录，可以关闭本页面。</p>
+          <p>您对「${escapeHtml(survey.title)}」的回复已成功记录，可以关闭本页面。</p>
         </section>`,
         true,
       ),

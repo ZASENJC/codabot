@@ -916,7 +916,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         .and_then(|v| v.as_object().cloned())
                         .unwrap_or_default();
                     let bgSnap = background::forDataRoot(ctx.dataRoot)
-                        .map(|bg| bg.qqOfficial().statusSnapshot());
+                        .map(|bg| bg.qqOfficial().statusSnapshot(ctx.trusted.accountScope.as_deref()));
                     let connected = bgSnap
                         .as_ref()
                         .and_then(|s| s["connected"].as_bool())
@@ -978,11 +978,18 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         .and_then(|cfg| cfg.get("readOnly").and_then(Value::as_bool))
                         .unwrap_or(readOnly);
 
+                    let lastError = bgSnap
+                        .as_ref()
+                        .and_then(|s| s["lastError"].as_str())
+                        .or_else(|| bgSnap.as_ref().and_then(|s| s["message"].as_str()))
+                        .map(str::to_owned);
+
                     json!({
                         "authMode": liveSettings.as_ref().and_then(|cfg| cfg.get("authMode").and_then(Value::as_str)).or_else(|| ctx.config.get("authMode").and_then(Value::as_str)).unwrap_or("qr"),
                         "sandbox": bgSnap.as_ref().and_then(|s| s["sandbox"].as_bool()).unwrap_or_else(|| liveSettings.as_ref().and_then(|cfg| cfg.get("sandbox").and_then(Value::as_bool)).or_else(|| ctx.config.get("sandbox").and_then(Value::as_bool)).unwrap_or(false)),
                         "connected": connected,
                         "phase": phase,
+                        "lastError": lastError,
                         "appId": appId,
                         "selfId": selfId,
                         "selfNickname": selfNickname,
@@ -1043,6 +1050,8 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     json!({
                         "connected": res["connected"],
                         "phase": res["phase"],
+                        "lastError": res["lastError"],
+                        "message": res["message"],
                         "appId": res["appId"],
                         "sandbox": res["sandbox"],
                         "selfId": res["selfId"],
@@ -2081,6 +2090,8 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                             });
                             if let Some(ref replyId) = explicitReplyId {
                                 mediaReq["msg_id"] = json!(replyId);
+                                let seq = bg.nextReplyMsgSeq(&chatKey, replyId).await;
+                                mediaReq["msg_seq"] = json!(seq);
                             }
                             let mediaBody = serde_json::to_vec(&mediaReq)
                                 .map_err(|_| fail(500, "INTERNAL", "构造富媒体消息失败"))?;
@@ -2130,6 +2141,10 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         };
                         if let Some(ref replyId) = explicitReplyId {
                             reqObj["msg_id"] = json!(replyId);
+                            if chatType == "group" || chatType == "c2c" {
+                                let seq = bg.nextReplyMsgSeq(&chatKey, replyId).await;
+                                reqObj["msg_seq"] = json!(seq);
+                            }
                         }
                         let bodyBytes = serde_json::to_vec(&reqObj)
                             .map_err(|_| fail(500, "INTERNAL", "无法构造 QQ 消息请求"))?;
@@ -2154,6 +2169,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         lastResp = sendJson;
                         recordOutboundSignature(&chatKey, &cleanText);
                     }
+                    bg.markToolSentToChat(chatType, &targetId);
 
                     json!({
                         "ok": true,

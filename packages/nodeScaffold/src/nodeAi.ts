@@ -82,7 +82,8 @@ export type NodeMusicUpload = { name?: string; requestId: string; uploadId?: str
 export type NodeMusicConnection = { configured: boolean; connected: boolean; expiresAt?: number };
 export type NodeMusicWork = { taskId: string; clip: number; title: string; createdAt: number; expiresAt: number; duration?: number };
 export type NodeAiRunInput = Pick<NodeAiRequest, "prompt" | "systemPrompt" | "references" | "tools" | "onEvent"> & {
-  target: NodeAiTarget;
+  // 省略时为不在工程内的纯文本生成（如协作空间调研洞察报告）：只给主人页面，不能带 references。
+  target?: NodeAiTarget;
   model: NodeAiModel;
 };
 export type NodeAiHost = {

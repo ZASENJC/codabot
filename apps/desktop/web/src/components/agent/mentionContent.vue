@@ -8,7 +8,14 @@
     </template>
     <div v-if="selected" class="mentionPreview">
       <p v-if="loading || error" class="dialogMessage" :role="error ? 'alert' : 'status'">{{ loading ? '正在读取…' : error }}</p>
-      <img v-else-if="previewUrl && ['IMAGE', 'MASK'].includes(selected.dataType)" :src="previewUrl" :alt="selected.label" @error="error = '无法预览该图片'" />
+      <chatImage
+        v-else-if="previewUrl && ['IMAGE', 'MASK'].includes(selected.dataType)"
+        :src="previewUrl"
+        :alt="selected.label"
+        :title="selected.label"
+        :directory="directory"
+        :sourcePath="(selected.value as { url?: string } | null)?.url"
+        @error="error = '无法预览该图片'" />
       <video v-else-if="previewUrl && selected.dataType === 'VIDEO'" :src="previewUrl" controls playsinline preload="metadata" @error="error = '无法预览该视频'" />
       <audio v-else-if="previewUrl && selected.dataType === 'AUDIO'" :src="previewUrl" controls preload="metadata" @error="error = '无法预览该音频'" />
       <p v-else-if="selected.dataType === 'FILE'" class="fileName"><icon-file :size="20" />{{ selected.label }}</p>
@@ -32,6 +39,7 @@ import axios from "axios";
 import { IconAt, IconFile, IconTrash } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
+import chatImage from "@/components/bot/chatImage.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -53,7 +61,7 @@ const textValue = computed(() => {
 });
 
 function sourceLabel(mention: AgentMention) {
-  return mention.source.kind === "asset" ? `全局素材 / ${mention.source.path}`
+  return mention.source.kind === "asset" ? mention.label
     : `${mention.source.canvasName} / ${mention.source.nodeName} / ${mention.source.outputName}（${mention.source.nodeId}）`;
 }
 
@@ -78,13 +86,7 @@ watch([previewVisible, selected, () => props.directory], async ([visible, mentio
   onCleanup(() => { controller.abort(); release(); });
   loading.value = true;
   try {
-    if (mention.source.kind === "asset" && mentionThumbnailProps(mention).globalAsset) {
-      const { data } = await axios.get<Blob>("/api/assets/read", { params: { path: mention.source.path }, responseType: "blob", signal: controller.signal });
-      controller.signal.throwIfAborted();
-      previewUrl.value = URL.createObjectURL(data);
-      const url = previewUrl.value;
-      release = () => URL.revokeObjectURL(url);
-    } else if (directory && value?.url) {
+    if (directory && value?.url) {
       const preview = useWorkspaceFiles(directory).acquireUrl(value.url, value.mimeType);
       release = preview.release;
       const url = await preview.url;
@@ -136,7 +138,7 @@ defineExpose({ preview });
 }
 
 .mentionPreview {
-  img, video { display: block; max-width: 100%; max-height: 60vh; margin: auto; border-radius: var(--uiRadiusMd); }
+  img, :deep(.chatImage), video { display: block; max-width: 100%; max-height: 60vh; margin: auto; border-radius: var(--uiRadiusMd); }
   audio { width: 100%; }
   pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .truncateNotice { margin: var(--uiSpace8) 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }

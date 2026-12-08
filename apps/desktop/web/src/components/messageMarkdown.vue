@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
+      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale, touchInput]"
       class="markdownChunk"
       :class="{ isStreamingChunk: streaming && index === chunks.length - 1 }"
       :content="chunk"
@@ -12,6 +12,7 @@
       :shikiOptions="shikiOptions"
       :codeOptions="codeOptions"
       :controls="markdownControls"
+      :uiOptions="{ hideTooltip: touchInput }"
       :linkOptions="{ safetyCheck: false }"
       :cdnOptions="cdnOptions"
       :components="markdownComponents"
@@ -40,10 +41,11 @@ import chatImage from "./bot/chatImage.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import { markdownLocale } from "@/lib/i18n";
+import { touchInput } from "@/lib/viewport";
 import { isMediaFile } from "@/lib/workspaceFiles";
 import { createMarkdownBlocks } from "./markdownBlocks";
 
-const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage } = defineProps<{
+const { content, streaming = false, codeOptions, directory, workspace, storeId, generatedImage, remoteImages = true } = defineProps<{
   content: string;
   streaming?: boolean;
   codeOptions?: CodeOptions;
@@ -51,23 +53,41 @@ const { content, streaming = false, codeOptions, directory, workspace, storeId, 
   workspace?: string;
   storeId?: string;
   generatedImage?: string;
+  /** 为 false 时远程图片只显示为链接：不自动下载、不写进工程目录，也不预览图片后缀的网址（用于外部 ACP 内核等不可信来源的正文）。 */
+  remoteImages?: boolean;
 }>();
 const scope = useAgentScope();
-const markdownComponents = scope.kind === "bot" ? { ...markdownOverlays, Image: chatImage } : markdownOverlays;
+const markdownComponents = { ...markdownOverlays, Image: chatImage };
 const effectiveDirectory = computed(() => directory ?? scope.directory());
 const effectiveWorkspace = computed(() => workspace ?? scope.workspace?.());
 const effectiveStoreId = computed(() => storeId ?? scope.storeId?.());
-const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, {
-  image,
-  directory: effectiveDirectory.value!,
-  workspace: effectiveWorkspace.value,
-  storeId: effectiveStoreId.value,
-  streaming,
-  generatedImage,
-});
+const isRemoteUrl = (url: string) => /^(?:https?:)?\/\//i.test(url);
+const renderImage = (image: ImageNodeRendererProps) => {
+  const url = image.node.url ?? "";
+  if (!remoteImages && (isRemoteUrl(url) || !effectiveDirectory.value)) {
+    const label = image.node.alt || url;
+    if (!isRemoteUrl(url)) return h("span", { class: "markdownLinkPlain" }, label);
+    return h("a", {
+      href: url.startsWith("//") ? `https:${url}` : url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      class: "markdownExternalLink",
+      title: url,
+    }, label);
+  }
+  return h(markdownImage, {
+    image,
+    directory: effectiveDirectory.value!,
+    workspace: effectiveWorkspace.value,
+    storeId: effectiveStoreId.value,
+    streaming,
+    generatedImage,
+  });
+};
+// 关掉远程图片时始终接管图片渲染，没有工程目录也不落到默认的 <img> 直接加载。
 const nodeRenderers = computed(() => ({
   link: renderLink,
-  ...(effectiveDirectory.value ? { image: renderImage } : {}),
+  ...(effectiveDirectory.value || !remoteImages ? { image: renderImage } : {}),
 }));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false, katex: false } as const;
@@ -224,7 +244,8 @@ function renderLink(link: LinkNodeRendererProps) {
     catch { return anchor; }
     // ACT: 只预览带图片后缀的纯文字链接；普通网页和已含缩略图的链接保持原样。
     if (
-      !effectiveDirectory.value
+      !remoteImages
+      || !effectiveDirectory.value
       || !/^https?:$/.test(url.protocol)
       || !/\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(url.pathname)
       || !link.node.children.every(node => node.type === "text")
@@ -295,7 +316,7 @@ const chunks = computed(() => {
     top: auto;
   }
 
-  // 会话内表格：不压成超窄竖条，保持自然列宽并允许左右滑动；右上角功能按钮在表格范围内始终粘性保持在右上角。
+  // 会话内表格：不压成超窄竖条，保持自然列宽并允许左右滑动；虚拟消息行经 transform 定位，工具栏与代码块一致固定在表格上方右上角，避免随滚动滑入单元格。
   :deep([data-stream-markdown="table-wrapper"]) {
     position: relative;
     display: flex;
@@ -307,8 +328,8 @@ const chunks = computed(() => {
   }
 
   :deep([data-stream-markdown="table-wrapper"] > [data-stream-markdown="table-controls"]) {
-    position: sticky;
-    top: var(--uiSpace8);
+    position: relative;
+    top: auto;
     z-index: 3;
     align-self: flex-end;
     width: auto;
@@ -423,7 +444,10 @@ const chunks = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: max(var(--uiSpace24), var(--windowInsetTop, 0px)) var(--uiSpace24) var(--uiSpace24);
+  padding:
+    max(var(--uiSpace24), var(--windowInsetTop, 0px), calc(env(safe-area-inset-top, 0px) + var(--uiSpace12)))
+    var(--uiSpace24)
+    max(var(--uiSpace24), calc(env(safe-area-inset-bottom, 0px) + var(--uiSpace12)));
   background: var(--uiScrim);
   box-sizing: border-box;
 

@@ -7,7 +7,7 @@
     :bottomWidth="660"
     topWidth="max-content"
     :downloadUrl="previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="outputDownloadName"
     :fullscreenVisible="false"
     :style="{ width: `${360 * cardScale}px` }">
     <template #topActions>
@@ -24,7 +24,7 @@
     </template>
     <div v-loading="generating || uploading || analyzingVision || musicStarting" class="audioContent nopan" :aria-busy="generating || uploading || analyzingVision || musicStarting">
       <div v-if="showMusicAssets" ref="musicContainer" class="musicAssets">
-        <musicResults v-for="(asset, index) in audioAssets" :key="asset.path" :result="data.musicResult" :asset="asset" :cover="findCoverAsset(asset)" :index="index" :selected="data.musicSelected ?? 0" :files="files" @select="selectMusicResult" @play="pauseOtherPlayers" @loadedmetadata="updateNodeInternals" />
+        <musicResults v-for="(asset, index) in audioAssets" :key="asset.path" :result="data.musicResult" :asset="asset" :cover="findCoverAsset(asset)" :index="index" :selected="data.musicSelected ?? 0" :files="files" :downloadStem="musicDownloadStems[index]" @select="selectMusicResult" @play="pauseOtherPlayers" @loadedmetadata="updateNodeInternals" />
       </div>
       <audioPlayer v-else-if="previewUrl" ref="player" class="audioPreview" :src="previewUrl" @loadedmetadata="updateNodeInternals" />
       <div v-else class="audioEmpty" role="img" aria-label="暂无生成音频"><icon-music-bolt :size="48" stroke="1.25" aria-hidden="true" /></div>
@@ -138,6 +138,7 @@ import musicSources from "@coda/node-shared/musicSources";
 import type { MusicTaskPayload } from "@coda/media/types";
 import musicComposer from "./components/musicComposer.vue";
 import musicResults from "./components/musicResults.vue";
+import { downloadStem, fileExtension, uniqueStems } from "./downloadName";
 import musicTemplates from "./components/musicTemplates.vue";
 import neteaseDialog from "@coda/node-shared/neteaseDialog";
 import { createSifengDraftState, disableSifeng, editSifengLyrics, type SifengDraftState } from "@coda/music/sifengDraft";
@@ -267,6 +268,14 @@ function findCoverAsset(audioAsset: (typeof audioAssets.value)[number]) {
   if (music?.upstreamTaskId && music.clip !== undefined) return imageAssets.value.find(img => img.music?.upstreamTaskId === music.upstreamTaskId && img.music?.clip === music.clip);
   return undefined;
 }
+// 下载名优先用歌名（含分轨名），没有时用节点名；两首同名时带卡片序号。
+const musicDownloadStems = computed(() => uniqueStems(audioAssets.value.map(asset => downloadStem([asset.music?.title, asset.music?.stemName], nodeProps.value.label || "音频生成"))));
+const outputDownloadName = computed(() => {
+  const file = outputFile.value;
+  if (!file) return undefined;
+  const index = audioAssets.value.findIndex(asset => asset.path === file.url);
+  return `${index >= 0 ? musicDownloadStems.value[index] : downloadStem([nodeProps.value.label], "音频生成")}${fileExtension(file.url, file.mimeType)}`;
+});
 const showMusicAssets = computed(() => audioAssets.value.length > 0 && audioAssets.value.some(asset => asset.path === outputFile.value?.url));
 const actionableTask = computed(() => data.value.musicHistory.find(task => task.requestId === data.value.musicTaskId && task.state !== "succeeded") ?? (["待查询", "提交中", "failed", "cancelled", "已停止跟踪"].includes(data.value.musicHistory[0]?.state ?? "") ? data.value.musicHistory[0] : undefined));
 const musicContainer = ref<HTMLElement>();

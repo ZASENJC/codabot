@@ -1,5 +1,5 @@
 <template>
-  <section class="docEditorView" aria-label="在线文档编辑器">
+  <section ref="viewRef" class="docEditorView" aria-label="在线文档编辑器">
     <!-- 无选中文档时的统一顶栏 + 空态卡片 -->
     <template v-if="!doc && !loading">
       <header class="moduleHeader">
@@ -1121,7 +1121,10 @@ function formatRelative(ts: number): string {
   return `${Math.floor(diffSec / 3600)} 小时前`;
 }
 
+// 协作空间切到其他一级入口时留在后台（宿主标 inert），这时不接管 ⌘S / Ctrl+S。
+const viewRef = ref<HTMLElement>();
 function onEditorKeydown(event: KeyboardEvent) {
+  if (viewRef.value?.closest("[inert]")) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && isEditing.value) {
     event.preventDefault();
     void saveCurrent();

@@ -76,9 +76,12 @@ const { active = true } = defineProps<{ active?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
 const shown = computed(() => visible.value && active && appMode.value === "work");
 const emit = defineEmits<{ resize: [width: number] }>();
-const agentView = ref<{ isBusy(): boolean }>();
+const agentView = ref<{ isBusy(): boolean; stopAll?(): void }>();
 const panelElement = ref<HTMLElement>();
-defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
+defineExpose({
+  isBusy: () => agentView.value?.isBusy() ?? false,
+  stopAll: () => agentView.value?.stopAll?.(),
+});
 const docked = ref(savedLayout.docked === true);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
 const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));

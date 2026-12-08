@@ -1,6 +1,6 @@
-//! N4-H2：浏览器画面流（`GET /api/browser/stream`）与人工输入（`POST /api/browser/input`）原生路由。
+//! N4-H2：浏览器画面流（`GET /api/browser/stream`）、人工输入（`POST /api/browser/input`）与交还控制权（`POST /api/browser/handback`）原生路由。
 //!
-//! 桌面目标下复用 N2-C `executors::browser::NativeBrowserBridge` 的 `subscribe` / `input` 与 `BrowserViewer`；
+//! 桌面目标下复用 N2-C `executors::browser::NativeBrowserBridge` 的 `subscribe` / `input` / `handback` 与 `BrowserViewer`；
 //! 非桌面目标（如 Android）固定返回 404，与旧路由行为一致。
 use super::{Caller, Control, Fail, Out, guard};
 use crate::{dispatch::NativeDispatch, turn::TurnError};
@@ -45,6 +45,7 @@ use std::{
 pub(super) enum Op {
     Stream,
     Input,
+    Handback,
 }
 
 impl Op {
@@ -54,13 +55,14 @@ impl Op {
         Some(match path {
             "/api/browser/stream" if get => Self::Stream,
             "/api/browser/input" if post => Self::Input,
+            "/api/browser/handback" if post => Self::Handback,
             _ => return None,
         })
     }
 
     pub(super) fn noStore(self) -> bool {
         // Stream 自行携带 `Cache-Control: no-store, no-transform`，避免被外层覆盖掉 `no-transform`。
-        matches!(self, Self::Input)
+        matches!(self, Self::Input | Self::Handback)
     }
 }
 
@@ -327,10 +329,10 @@ async fn resolveViewer(
             })
         }
         BrowserScope::Workspace(dir) => {
-            let cwd = super::resolveWorkspace(&control.data, &control.bots, caller, &dir)?;
             if restricted {
                 return Err(TurnError::forbidden("当前环境不允许调用本地浏览器").into());
             }
+            let cwd = super::resolveWorkspace(&control.data, &control.bots, caller, &dir)?;
             let Some(owner) = bridge.ownerOf(browserSessionId).await else {
                 return Err(TurnError::new(StatusCode::NOT_FOUND, "浏览器会话不存在或已关闭").into());
             };
@@ -393,7 +395,7 @@ pub(super) async fn handle(
         let _ = (control, dispatch, parts, body);
         let message = match op {
             Op::Stream => "浏览器画面仅在桌面客户端中可用",
-            Op::Input => "浏览器操作仅在桌面客户端中可用",
+            Op::Input | Op::Handback => "浏览器操作仅在桌面客户端中可用",
         };
         return Err(TurnError::new(StatusCode::NOT_FOUND, message).into());
     }
@@ -555,6 +557,29 @@ pub(super) async fn handle(
             .await?;
             let state = bridge
                 .input(&viewer, &sessionId, &tabId, validatedInput)
+                .await
+                .map_err(hostFail)?;
+            let value = serde_json::to_value(state).map_err(|_| unavailable())?;
+            Ok(Out::Data(value))
+        }
+        Op::Handback => {
+            let payload = readInput(parts, body).await?;
+            strictObject(&payload, &["directory", "toolSessionId", "sessionId"])?;
+            let scope = parseScope(&payload)?;
+            let sessionId = parseRequiredUuid(&payload, "sessionId")?.to_string();
+            let bridge = requireBridge(control)?;
+            let viewer = resolveViewer(
+                control,
+                dispatch,
+                &bridge,
+                caller,
+                parts,
+                scope,
+                &sessionId,
+            )
+            .await?;
+            let state = bridge
+                .handback(&viewer, &sessionId)
                 .await
                 .map_err(hostFail)?;
             let value = serde_json::to_value(state).map_err(|_| unavailable())?;

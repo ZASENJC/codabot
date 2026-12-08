@@ -53,7 +53,7 @@ export type desktopReleasePayload = {
 // 模块签名声明 `<kind>-<版本>.sig.json`：与桌面更新同格式、同一把密钥签名；payload 带 kind，
 // 桌面更新与各前端模块包的声明不能互相冒用。文件按 `<kind>-<版本>.js` / `.css` 发布在同一更新源目录。
 // workbenchHostVersion 是工作台宿主注入接口（packages/workbench/src/host.ts 的 WorkbenchHost）的版本，接口变化时加一。
-export const workbenchHostVersion = 6;
+export const workbenchHostVersion = 7;
 export const workbenchFileNames = ["workbench.js", "workbench.css"] as const;
 export type workbenchFileName = typeof workbenchFileNames[number];
 export const workbenchFileLimits: Record<workbenchFileName, number> = { "workbench.js": 32 * 1024 * 1024, "workbench.css": 8 * 1024 * 1024 };
@@ -116,7 +116,7 @@ export function parseScienceReleasePayload(text: string): scienceReleasePayload 
 
 // 可选远端助手（crates/codaHarness/agent）：Linux 静态 musl 二进制，随版本单独签名发布（kind: "harnessAgent"，与 cli、模块包隔离）。
 // 签名载荷覆盖版本、协议号与每个架构的大小和 SHA-256；协议号与助手包 main.rs 的 `protocol` 一致。
-export const harnessAgentProtocol = 1;
+export const harnessAgentProtocol = 2;
 export const harnessAgentArches = ["linuxX64", "linuxArm64"] as const;
 export type harnessAgentArch = typeof harnessAgentArches[number];
 export const harnessAgentSizeLimit = 16 * 1024 * 1024;
@@ -156,7 +156,8 @@ export type updateSnapshot = {
   canUpdate: boolean;
   manualUpdate?: boolean;
   downloadUrl?: string;
-  updateProgress?: { phase: "downloading" | "preparing"; received: number; total?: number };
+  // `modules`：安装包已就绪，正在预取新版本的模块包（工作台、Harness、Science），重启后不必再下载。
+  updateProgress?: { phase: "downloading" | "preparing" | "modules"; received: number; total?: number };
   // 可更新目标的说明（Markdown，已按界面语言取英文或中文段）；发布未附说明或读取失败时省略。
   releaseNotes?: string;
   installFailure?: {

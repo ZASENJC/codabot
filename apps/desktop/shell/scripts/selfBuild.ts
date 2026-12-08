@@ -1,23 +1,28 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
 // 默认在部分平台构建或启动检查失败时跳过失败平台、自动发布已通过的平台（传入 --strictAll 可恢复任一失败即中止）。
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
-//   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
-//   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO。
+//   macOS ARM64 与 Android ARM64 在本机同时构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
+//   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO；
+//   Windows 签名证书须事先导入 Windows 构建机证书库，指纹写在 CODA_WINDOWS_SIGNING_THUMBPRINT。
+//   远端两台以后台作业构建（remoteJob.ts）：本机断网、休眠或中断都不影响远端，重跑同一命令即接上同一作业；
+//   连不上构建机时默认最多等 30 分钟（CODA_SELF_BUILD_OFFLINE_MINUTES）。
 //   Android 发布构建默认关闭（即使平台列表里写了 androidArm64），设置 CODA_SELF_BUILD_ANDROID=1 才构建。
 // 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
 //   本机与 Windows 构建机的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
-import { tmpdir } from "node:os";
-import { join, posix, resolve } from "node:path";
+import { availableParallelism, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import desktopConfig, { productEnv } from "./desktopConfig";
+import { runRemoteJob } from "./remoteJob";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, prebuiltCommitFile, productReleaseDir, projectDir, publishConfig, publishStagingDir, remoteFileExists, targetsForProduct,
   versionPattern, type TargetName,
 } from "./releaseShared";
+import { findSigningCertificate } from "./windowsSigning";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -29,8 +34,9 @@ const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
 const requested = parseTargets(positionals[1], product);
-// Android 发布构建尚未在具备 NDK 的环境里跑通（v0.1.2、v0.1.4–v0.1.6 均失败），又排在 macOS 之后在本机串行构建，每次都拖住整次发布：
-// 默认跳过，构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再纳入。
+// Android 发布构建从 v0.1.2 起一直失败。AGP 9 依赖准备的变体歧义、QuickJS 缺 Android 绑定与桌面专用模块的条件编译已修，
+// Android 目标能编译并打出 debug APK（卡牌舞台 MVP 真机验收中），但发布构建还没在发布机上跑通。现与 macOS 在本机同时构建、
+// 不再排在其后；仍默认跳过，发布构建跑通后设置 CODA_SELF_BUILD_ANDROID=1 纳入。
 const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
 const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
 if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");
@@ -75,17 +81,14 @@ function prepareAndroidSigningEnv() {
   return androidSigningEnv;
 }
 
-// Windows 发布包必须签名：证书与口令经 ssh 标准输入交给 Windows 构建机，不写入远端文件。
-// 两项都编成单行 Base64（口令先转 UTF-8），远端按 UTF-8 解码，不受远端输入代码页与换行影响。
-function prepareWindowsSigningInput() {
-  const pfxPath = process.env.CODA_WINDOWS_SIGNING_PFX?.trim();
-  const password = process.env.CODA_WINDOWS_SIGNING_PASSWORD ?? "";
-  if ((!pfxPath && !process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.trim()) || !password) {
-    throw new Error("缺少 Windows 签名配置（CODA_WINDOWS_SIGNING_PFX 或 CODA_WINDOWS_SIGNING_PFX_BASE64、CODA_WINDOWS_SIGNING_PASSWORD）。");
+// Windows 发布包必须签名：签名证书事先导入 Windows 构建机的证书库（私钥不可导出），构建时按指纹取用，
+// 本机不再向远端传证书与口令，远端后台作业也就不经手任何密钥材料。
+function windowsSigningThumbprint() {
+  const thumbprint = process.env.CODA_WINDOWS_SIGNING_THUMBPRINT?.replace(/\s+/g, "").toUpperCase() ?? "";
+  if (!/^[0-9A-F]{40}$/.test(thumbprint)) {
+    throw new Error("缺少或无效的 CODA_WINDOWS_SIGNING_THUMBPRINT：先把签名证书导入 Windows 构建机的证书库，再把证书指纹（40 位十六进制）写进本机发布环境文件。");
   }
-  if (pfxPath && !existsSync(resolve(projectDir, pfxPath))) throw new Error(`找不到 CODA_WINDOWS_SIGNING_PFX 指定的证书：${resolve(projectDir, pfxPath)}`);
-  const pfxBase64 = process.env.CODA_WINDOWS_SIGNING_PFX_BASE64?.replace(/\s+/g, "") || readFileSync(resolve(projectDir, pfxPath!)).toString("base64");
-  return `${pfxBase64}\n${Buffer.from(password, "utf8").toString("base64")}\n`;
+  return thumbprint;
 }
 
 // 本机同一时间只跑一次自构建：两次并行会互相覆盖构建机上的检出与容器。锁放在各工作树共用的 Git 目录；
@@ -159,31 +162,8 @@ for (const target of selected) {
 // 先挡住回退：线上清单已是更高版本时不必花时间构建。
 if (!values.skipPublish) await assertRemoteNotNewer(version, selected.flatMap(name => productTargets[name].manifest ?? []));
 
-const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
-// 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
-const keepAlive = ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=20"];
-async function run(command: string[], label: string, capture = false, input?: string) {
-  const child = Bun.spawn(command, {
-    ...(input === undefined ? {} : { stdin: new TextEncoder().encode(input) }),
-    stdout: capture ? "pipe" : "inherit", stderr: "pipe",
-  });
-  const [stdout, stderr] = await Promise.all([
-    child.stdout instanceof ReadableStream ? new Response(child.stdout).text() : "",
-    new Response(child.stderr).text(),
-  ]);
-  const message = stderr.split("\n").filter(line => line && !sshNoise.test(line)).join("\n");
-  if (message) console.error(message);
-  if (await child.exited !== 0) throw new Error(`${label} 执行失败（退出码 ${child.exitCode}）`);
-  return stdout.trim();
-}
-const ssh = (host: string, command: string, input?: string) => run(["ssh", ...keepAlive, host, command], host, false, input);
-const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
-
-// 远端前置检查（连通性、bun 版本、剩余空间）由各平台 builder 独立执行，单机异常不阻断其余健康平台。
+// 远端前置检查（bun 版本、剩余空间、签名证书）写在各平台的远端构建脚本开头，失败即作业失败，不阻断其余平台。
 const minFreeGb = 5;
-const assertFree = (host: string, freeGb: number) => {
-  if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
-};
 
 const workDir = join(tmpdir(), `codaSelfBuild-${product}-${version}`);
 rmSync(workDir, { recursive: true, force: true });
@@ -202,10 +182,13 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  if (!isStandalone) {
-    await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env);
-  }
-  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env);
+  // 一项失败也要等另一项结束再抛出：失败后会清理产物目录，仍在运行的 packCli 结束时会把它重建出来，挡住重试。
+  const results = await Promise.allSettled([
+    ...(isStandalone ? [] : [$`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env)]),
+    $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env),
+  ]);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function buildAndroid() {
@@ -214,6 +197,10 @@ async function buildAndroid() {
     ...buildEnvironment(), ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
     ANDROID_HOME: process.env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools",
     JAVA_HOME: process.env.JAVA_HOME_17 || "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    // 与同时进行的 macOS 构建分开 Cargo 目标目录（不争 target 锁，即使发布环境设了 CARGO_TARGET_DIR），编译并发取本机一半的核
+    // （mobile/scripts/build.ts 自己默认只用 4 个）；前端输出到 build/mobile/web，不碰 macOS 构建的 build/web。
+    CARGO_TARGET_DIR: join(projectDir, "build/mobile/cargoTarget"),
+    CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || String(Math.max(4, Math.floor(availableParallelism() / 2))),
   };
   await $`bun run --cwd apps/desktop/mobile setup`.cwd(projectDir).env(env);
   await $`bun run --cwd apps/desktop/mobile build`.cwd(projectDir).env(env);
@@ -222,207 +209,141 @@ async function buildAndroid() {
   copyFileSync(join(projectDir, "build/mobile/codaMobile.apk"), join(directory, productTargets.androidArm64.installers(version)[0]!));
 }
 
-// Windows：PowerShell 脚本里设好环境，检出同一提交，构建并启动检查，产物取回本机。
+// Windows 与 Linux 在远端构建机以后台作业构建（见 remoteJob.ts）：本机只上传 bundle 与构建脚本、短连接查进度、
+// 按清单断点续传取回产物。作业名含产品、版本与提交，重跑同一命令时接上同名作业，不重复构建。
+const jobName = `${product}-${version}-${commit.slice(0, 12)}`;
+const incomingRoot = join(projectDir, "build/desktop/selfBuildIncoming");
+const quotePs = (value: string) => `'${value.replaceAll("'", "''")}'`;
+const quoteSh = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+// Windows：构建、签名与启动检查都在构建机的桌面会话里跑（WebView2 窗口要交互会话）。
 async function buildWindows() {
   const winHost = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOST");
   const winHome = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOME");
   const winRepo = remoteSetting("CODA_SELF_BUILD_WINDOWS_REPO");
-  const windowsSigningInput = prepareWindowsSigningInput();
-  // 远端 OpenSSH 默认壳可能是 cmd 也可能是 PowerShell，用 -EncodedCommand 规避双引号内变量提前展开。
-  const probeScript = `$ProgressPreference = 'SilentlyContinue'; ${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)`;
-  const encodedProbe = Buffer.from(probeScript, "utf16le").toString("base64");
-  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, winHost,
-    `powershell -NoProfile -OutputFormat Text -EncodedCommand ${encodedProbe}`], winHost, true)).split(/\r?\n/);
-  if (remoteBun?.trim() !== bunVersion) throw new Error(`${winHost} 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
-  assertFree(winHost, Number(freeGb));
-
+  const thumbprint = windowsSigningThumbprint();
   const winOutRel = isStandalone ? `build\\desktop\\releases\\${product}\\windowsX64\\${version}` : `build\\desktop\\releases\\windowsX64\\${version}`;
-  const remoteRel = winOutRel.replace(/\\/g, "/");
-  const smokeRunId = crypto.randomUUID().replaceAll("-", "");
-  const envLines = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `$env:${key} = '${value.replace(/'/g, "''")}'`);
+  const envLines = Object.entries({ ...origins, appVersion: version, CODA_WINDOWS_SIGNING_THUMBPRINT: thumbprint })
+    .map(([key, value]) => `$env:${key} = ${quotePs(value)}`);
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    // 签名证书与口令先从标准输入读进脚本变量，等 bun install 之后才放进环境变量，依赖的安装脚本读不到。
-    "$signingPfx = [Console]::In.ReadLine()",
-    "$signingPassword = [Console]::In.ReadLine()",
-    "if (-not $signingPfx -or -not $signingPassword) { throw '未收到 Windows 签名证书。' }",
+    "$ProgressPreference = 'SilentlyContinue'",
+    // 日志经 cmd 重定向进文件：PowerShell 自己的输出也按 UTF-8 写，与原生程序的输出一致。
+    "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}",
+    "$job = $PSScriptRoot",
+    "function step([string]$text) { Write-Output \"== $((Get-Date).ToUniversalTime().ToString('HH:mm:ss'))Z $text\" }",
+    "function Run { param([string]$cmd, [string[]]$rest) & $cmd @rest; if ($LASTEXITCODE -ne 0) { throw \"$cmd $rest 失败（$LASTEXITCODE）\" } }",
     winPath,
     ...envLines,
-    "function Run { param([string]$cmd, [string[]]$rest) & $cmd @rest; if ($LASTEXITCODE -ne 0) { throw \"$cmd $rest 失败（$LASTEXITCODE）\" } }",
-    // 全局互斥量随进程退出自动释放，不会留下陈旧锁；被占用说明上次中断的构建仍在跑。
+    // 全局互斥量随进程退出自动释放；被占用说明还有别的自构建在用这个工作树。
     "$lock = New-Object System.Threading.Mutex($false, 'Global\\codaSelfBuild')",
     "try { $owned = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }",
-    "if (-not $owned) { throw 'Windows 构建机上已有自构建在运行（可能是上次中断的构建）；等它结束后再发布。' }",
-    "$taskName = 'CodaSelfBuildSmoke'",
-    "function getSmokeTasks { try { return @(Get-ScheduledTask -TaskPath '\\' -TaskName $taskName -ErrorAction Stop) } catch { if ($_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-ScheduledTask') { return @() }; throw } }",
-    // 上次 SSH 构建异常退出会释放互斥量，但交互桌面里的计划任务可能仍在读取远端工作树或发布目录；首次改动远端目录前先拦截。
-    "if (@(getSmokeTasks | Where-Object { $_.State.ToString() -notin @('Ready', 'Disabled') }).Count -gt 0) { throw \"交互式启动检查计划任务 $taskName 处于活动或未知状态，请先结束残留任务后再发布\" }",
-    `New-Item -ItemType Directory -Force -Path ${winRepo} | Out-Null`,
-    `Set-Location ${winRepo}`,
+    "if (-not $owned) { throw 'Windows 构建机上已有自构建在运行；等它结束后再发布。' }",
+    "if ((Get-Process -Id $PID).SessionId -eq 0) { throw '构建作业没有进入桌面会话，启动检查无法创建窗口。' }",
+    "step '检查构建环境'",
+    `$bun = (& bun --version | Out-String).Trim(); if ($bun -ne '${bunVersion}') { throw "bun 为 $bun，与 packageManager 指定的 ${bunVersion} 不一致。" }`,
+    `$free = [Math]::Floor((New-Object IO.DriveInfo([IO.Path]::GetPathRoot(${quotePs(winRepo)}))).AvailableFreeSpace / 1GB)`,
+    `if ($free -lt ${minFreeGb}) { throw "剩余空间 $free GB，少于 ${minFreeGb} GB；先清理再发布。" }`,
+    // 签名证书须已导入证书库且带私钥；开工前查，不让构建几十分钟后才在签名时失败。
+    `$cert = ${findSigningCertificate}`,
+    "if (-not $cert) { throw \"证书库里没有指纹为 $env:CODA_WINDOWS_SIGNING_THUMBPRINT 且带私钥的签名证书；先在构建机导入签名证书。\" }",
+    `step '检出 ${commit.slice(0, 12)}'`,
+    `New-Item -ItemType Directory -Force -Path ${quotePs(winRepo)} | Out-Null`,
+    `Set-Location ${quotePs(winRepo)}`,
     "Run git @('init', '-q')",
-    `Run git @('fetch', '${winHome}\\coda.bundle', 'refs/tags/${gitTag}:refs/tags/${gitTag}', '--force')`,
+    `Run git @('fetch', "$job\\coda.bundle", 'refs/tags/${gitTag}:refs/tags/${gitTag}', '--force')`,
     `Run git @('checkout', '--force', '--detach', '${commit}')`,
     "Run git @('clean', '-fdq', '-e', 'node_modules', '-e', 'build/desktop/releases')",
     // 远端产物只作中转：开工前清空，既不累积，也让同一版本在上次失败后能重跑。
     "if (Test-Path build\\desktop\\releases) { Remove-Item build\\desktop\\releases -Recurse -Force }",
+    "step '安装依赖'",
     "Run bun @('install', '--frozen-lockfile')",
-    "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
-    "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
+    "step '构建'",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
-    ...(isStandalone ? [] : [`Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', '${winOutRel}')`]),
-    "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
-    // SSH 处于非交互 Session 0 时无法创建 WebView2 窗口（0x80070578），自动通过交互式一次性计划任务在当前活动桌面会话运行 smokeLaunch。
-    "if ((Get-Process -Id $PID).SessionId -eq 0) {",
-    `  $smokeLog = '${winHome}\\codaSmoke-${smokeRunId}.log'`,
-    `  $smokeCode = '${winHome}\\codaSmoke-${smokeRunId}.code'`,
-    `  $smokeCodeTmp = '${winHome}\\codaSmoke-${smokeRunId}.code.tmp'`,
-    `  $smokeRunner = '${winHome}\\codaSmokeRunner-${smokeRunId}.ps1'`,
-    "  $taskCmd = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$smokeRunner`\"\"",
-    "  function invokeSchtasks { param([string[]]$rest) $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & schtasks @rest 2>&1 | Out-Null; return $LASTEXITCODE } finally { $ErrorActionPreference = $prev } }",
-    "  $taskCreated = $false",
-    "  $smokeErr = $null",
-    "  $cleanupErr = $null",
-    "  try {",
-    "    foreach ($p in @($smokeLog, $smokeCode, $smokeCodeTmp, $smokeRunner)) {",
-    "      if (Test-Path -LiteralPath $p) {",
-    "        Remove-Item -LiteralPath $p -Force -ErrorAction Stop",
-    "      }",
-    "      if (Test-Path -LiteralPath $p) {",
-    "        throw \"清理旧启动检查临时文件失败：$p\"",
-    "      }",
-    "    }",
-    "    $runnerBody = @'",
-    "$ErrorActionPreference = 'Continue'",
-    winPath,
-    ...envLines,
-    `Set-Location '${winRepo}'`,
-    "try {",
-    `  & bun apps/desktop/shell/scripts/smokeLaunch.ts '${winOutRel}' *>&1 | Tee-Object -FilePath '${winHome}\\codaSmoke-${smokeRunId}.log'`,
-    "  $code = $LASTEXITCODE",
-    "} catch {",
-    `  $_ | Out-File -FilePath '${winHome}\\codaSmoke-${smokeRunId}.log' -Append -Encoding utf8`,
-    "  $code = 1",
-    "}",
-    "if ($null -eq $code) { $code = 1 }",
-    "$ErrorActionPreference = 'Stop'",
-    `Set-Content -Path '${winHome}\\codaSmoke-${smokeRunId}.code.tmp' -Value $code -Encoding ascii -ErrorAction Stop`,
-    `Move-Item -LiteralPath '${winHome}\\codaSmoke-${smokeRunId}.code.tmp' -Destination '${winHome}\\codaSmoke-${smokeRunId}.code' -Force -ErrorAction Stop`,
-    "'@",
-    "    [IO.File]::WriteAllText($smokeRunner, $runnerBody + \"`r`n\", (New-Object System.Text.UTF8Encoding($true)))",
-    "    $existingActive = @(getSmokeTasks | Where-Object { $_.State.ToString() -notin @('Ready', 'Disabled') })",
-    "    if ($existingActive.Count -gt 0) { throw \"交互式启动检查计划任务 $taskName 处于活动或未知状态，请先结束残留任务后再发布\" }",
-    "    $null = invokeSchtasks @('/Delete', '/TN', $taskName, '/F')",
-    "    if ((invokeSchtasks @('/Create', '/TN', $taskName, '/SC', 'ONCE', '/ST', '00:00', '/RL', 'HIGHEST', '/IT', '/F', '/TR', $taskCmd)) -ne 0) { throw '创建交互式启动检查计划任务失败（请确认 Windows 构建机存在已登录的桌面会话）' }",
-    "    $taskCreated = $true",
-    "    if ((invokeSchtasks @('/Run', '/TN', $taskName)) -ne 0) { throw '触发交互式启动检查计划任务失败' }",
-    "    $deadline = (Get-Date).AddSeconds(240)",
-    "    while (-not (Test-Path $smokeCode)) {",
-    "      if ((Get-Date) -gt $deadline) { throw '交互式桌面启动检查超时（240 秒），请确认 Windows 构建机已登录交互会话' }",
-    "      Start-Sleep -Seconds 2",
-    "    }",
-    "    if (Test-Path $smokeLog) { Get-Content $smokeLog -Encoding utf8 | Write-Output }",
-    "    $rawCode = Get-Content -LiteralPath $smokeCode -Raw -ErrorAction Stop",
-    "    if ($null -eq $rawCode) { throw 'Windows 交互桌面启动检查结果文件为空' }",
-    "    $trimmedCode = $rawCode.Trim()",
-    "    $rc = 0",
-    "    if ($trimmedCode -notmatch '^-?\\d+$' -or -not [int]::TryParse($trimmedCode, [ref]$rc)) { throw \"Windows 交互桌面启动检查退出码格式无效：$trimmedCode\" }",
-    "    if ($rc -ne 0) { throw \"Windows 交互桌面启动检查失败（退出码 $rc）\" }",
-    "  } catch {",
-    "    $smokeErr = $_",
-    "  } finally {",
-    "    $canDeleteArtifacts = $true",
-    "    if ($taskCreated) {",
-    "      $null = invokeSchtasks @('/End', '/TN', $taskName)",
-    "      $taskStillActive = $true",
-    "      $taskQueryFailed = $false",
-    "      $endDeadline = (Get-Date).AddSeconds(10)",
-    "      do {",
-    "        try {",
-    "          $activeTasks = @(getSmokeTasks | Where-Object { $_.State.ToString() -notin @('Ready', 'Disabled') })",
-    "          $taskStillActive = $activeTasks.Count -gt 0",
-    "        } catch {",
-    "          $taskQueryFailed = $true",
-    "          $taskStillActive = $false",
-    "          break",
-    "        }",
-    "        if ($taskStillActive -and (Get-Date) -lt $endDeadline) { Start-Sleep -Milliseconds 500 }",
-    "      } while ($taskStillActive -and (Get-Date) -lt $endDeadline)",
-    "      if ($taskStillActive -or $taskQueryFailed) {",
-    "        $canDeleteArtifacts = $false",
-    `        $cleanupErr = "交互式启动检查计划任务未能确认退出，已保留任务定义与临时文件待排查（任务：$taskName，运行标识：${smokeRunId}，未确认退出：$taskStillActive，无法核验：$taskQueryFailed）"`,
-    "      } else {",
-    "        $deleteExit = invokeSchtasks @('/Delete', '/TN', $taskName, '/F')",
-    "        $taskStillExists = $false",
-    "        try {",
-    "          $matchedTasks = @(getSmokeTasks)",
-    "          $taskStillExists = $matchedTasks.Count -gt 0",
-    "        } catch {",
-    "          $taskQueryFailed = $true",
-    "        }",
-    "        if ($deleteExit -ne 0 -or $taskStillExists -or $taskQueryFailed) {",
-    "          $canDeleteArtifacts = $false",
-    `          $cleanupErr = "清理交互式启动检查计划任务失败，已保留任务定义与临时文件待排查（任务：$taskName，运行标识：${smokeRunId}，删除退出码 $deleteExit，仍存在：$taskStillExists，无法核验：$taskQueryFailed）"`,
-    "        }",
-    "      }",
-    "    }",
-    "    if ($canDeleteArtifacts) {",
-    "      Remove-Item $smokeLog, $smokeCode, $smokeCodeTmp, $smokeRunner -Force -ErrorAction SilentlyContinue",
-    "      $remainingFiles = @($smokeLog, $smokeCode, $smokeCodeTmp, $smokeRunner | Where-Object { Test-Path -LiteralPath $_ })",
-    "      if ($remainingFiles.Count -gt 0) {",
-    `        $fileErr = "清理启动检查临时文件失败（运行标识：${smokeRunId}）：$($remainingFiles -join ', ')"`,
-    "        $cleanupErr = if ($cleanupErr) { \"$cleanupErr；$fileErr\" } else { $fileErr }",
-    "      }",
-    "    }",
-    "  }",
-    "  if ($smokeErr -and $cleanupErr) { throw \"$($smokeErr.Exception.Message)；$cleanupErr\" }",
-    "  if ($smokeErr) { throw $smokeErr }",
-    "  if ($cleanupErr) { throw $cleanupErr }",
-    "} else {",
-    `  Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', '${winOutRel}')`,
-    "}",
+    ...(isStandalone ? [] : [
+      "step '构建 CLI'",
+      `Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', '${winOutRel}')`,
+    ]),
+    "step '启动检查'",
+    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', '${winOutRel}')`,
+    "step '生成产物清单'",
+    `$out = (Resolve-Path -LiteralPath '${winOutRel}').Path`,
+    "$lines = foreach ($file in Get-ChildItem -LiteralPath $out -Recurse -File) { '{0} {1} {2}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLower(), $file.Length, $file.FullName.Substring($out.Length + 1).Replace('\\', '/') }",
+    "[IO.File]::WriteAllText(\"$job\\manifest.txt.tmp\", (($lines -join \"`n\") + \"`n\"))",
+    "Move-Item -LiteralPath \"$job\\manifest.txt.tmp\" -Destination \"$job\\manifest.txt\" -Force",
+    "step '完成'",
   ].join("\r\n");
-  const scriptPath = join(workDir, "winBuild.ps1");
+  const scriptPath = join(workDir, "build.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
-  writeAtomicSync(scriptPath, `\uFEFF${script}\r\n`);
-  await scp(bundle, `${winHost}:${winHome.replace(/\\/g, "/")}/coda.bundle`);
-  await scp(scriptPath, `${winHost}:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
-  await ssh(winHost, `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
-  const directory = productReleaseDir("windowsX64", version, product);
-  mkdirSync(directory, { recursive: true });
-  await scp("-r", `${winHost}:${winRepo.replace(/\\/g, "/")}/${remoteRel}/*`, directory);
+  writeAtomicSync(scriptPath, `﻿${script}\r\n`);
+  await runRemoteJob({
+    label: "windowsX64", host: winHost, os: "windows", root: `${winHome}\\codaSelfBuild`, name: jobName,
+    uploads: [{ local: bundle, name: "coda.bundle" }, { local: scriptPath, name: "build.ps1" }],
+    outputDir: `${winRepo}\\${winOutRel}`, localDir: productReleaseDir("windowsX64", version, product), incomingRoot, workDir,
+  });
 }
 
 // Linux：在 Linux 构建机用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
+// 容器以构建机账号的 UID 运行（root 账号即 0）：工作树、target 与产物都归这个账号，下次检出与清理不会碰到 root 属主的文件；
+// 缓存卷首次创建时属 root，开工前把卷的根目录交给这个 UID（卷里的内容本来就是它写的）。
+// 构建与启动检查容器都设内存上限：构建机可能还跑着别的服务，没有 Swap 时整机 OOM 会误杀它们，超限只让本次构建失败。
+// 实测（8 vCPU 构建机）：冷编译峰值约 7.6 GB，增量发布约 6.2 GB（coda-runtime 代码生成）。
+const linuxMemory = "9g";
+const smokeMemory = "3g";
 async function buildLinux() {
   const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST");
   const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO");
-  assertFree(linuxHost, Number(await run(["ssh", ...keepAlive, linuxHost,
-    `mkdir -p ${posix.dirname(linuxRepo)} && docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
-
-  const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}='${value.replace(/'/g, "'\\''")}'`).join(" ");
+  const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}=${quoteSh(value)}`).join(" ");
   const output = isStandalone ? `build/desktop/releases/${product}/linuxX64/${version}` : `build/desktop/releases/linuxX64/${version}`;
-  await scp(bundle, `${linuxHost}:/tmp/coda.bundle`);
-  await ssh(linuxHost, [
+  const image = `coda-linux-build:${bunVersion}`;
+  const volumes = [["coda-linux-cargo", "/opt/cargo"], ["coda-linux-rustup", "/opt/rustup"], ["coda-linux-nm", "/app/node_modules"]] as const;
+  const script = [
     "set -euo pipefail",
-    // flock 随进程退出释放；构建容器可能比 ssh 会话活得久，仍在时不强删，停下交给人确认。
-    `exec 9>${linuxRepo}.lock`,
+    "job=$PWD",
+    `repo=${quoteSh(linuxRepo)}`,
+    'step() { echo "== $(date -u +%H:%M:%S)Z $*"; }',
+    // flock 随进程退出释放；被占用说明还有别的自构建在用这个工作树。
+    'exec 9>"$repo.lock"',
     "flock -n 9 || { echo 'Linux 构建机上已有自构建在运行；等它结束后再发布。' >&2; exit 1; }",
-    `for name in coda-linux coda-linux-smoke; do if docker container inspect $name >/dev/null 2>&1; then echo "${linuxHost} 上容器 $name 仍在（可能是上次中断的构建）；确认无人使用后运行 ssh ${linuxHost} docker rm -f $name。" >&2; exit 1; fi; done`,
-    `mkdir -p ${linuxRepo}`,
-    `cd ${linuxRepo}`,
+    "step 检查构建环境",
+    'test "$(uname -m)" = x86_64',
+    "docker info > /dev/null",
+    'mkdir -p "$repo"',
+    // 启动检查容器里以 bun 用户（UID 1000）只读挂载 $repo；预先按 0750 建目录时补齐可读遍历位。
+    'chmod a+rX "$repo"',
+    'free=$(df --output=avail -BG "$repo" | tail -1 | tr -dc 0-9)',
+    `[ "$free" -ge ${minFreeGb} ] || { echo "剩余空间 $free GB，少于 ${minFreeGb} GB；先清理再发布。" >&2; exit 1; }`,
+    // 构建容器可能比上次中断的作业活得久，仍在时不强删，停下交给人确认。
+    `for name in coda-linux coda-linux-smoke; do if docker container inspect "$name" > /dev/null 2>&1; then echo "容器 $name 仍在（可能是上次中断的构建）；确认无人使用后在 ${linuxHost} 上运行 docker rm -f $name。" >&2; exit 1; fi; done`,
+    'uid=$(id -u) gid=$(id -g)',
+    `step 检出 ${commit.slice(0, 12)}`,
+    'cd "$repo"',
     "git init -q",
-    `git fetch /tmp/coda.bundle 'refs/tags/${gitTag}:refs/tags/${gitTag}' --force`,
+    `git fetch "$job/coda.bundle" 'refs/tags/${gitTag}:refs/tags/${gitTag}' --force`,
     `git checkout --force --detach ${commit}`,
     "git clean -fdq -e node_modules -e build/desktop/releases",
     "rm -rf build/desktop/releases",
-    `test "$(uname -m)" = x86_64`,
-    `docker build --build-arg BUN_VERSION=${bunVersion} -t coda-linux-build:${bunVersion} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
-    `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app coda-linux-build:${bunVersion} ${version} ${releaseMode}`,
-    `docker run --rm --name coda-linux-smoke ${env} -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
-  ].join("\n"));
-  const directory = productReleaseDir("linuxX64", version, product);
-  mkdirSync(directory, { recursive: true });
-  await scp("-r", `${linuxHost}:${linuxRepo}/${output}/*`, directory);
+    "step 构建镜像",
+    `docker build --build-arg BUN_VERSION=${bunVersion} -t ${image} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
+    `docker run --rm --user 0 ${volumes.map(([name, path]) => `-v ${name}:${path}`).join(" ")} --entrypoint chown ${image} "$uid:$gid" ${volumes.map(([, path]) => path).join(" ")}`,
+    "step 构建",
+    `docker run --rm --name coda-linux --user "$uid:$gid" -e HOME=/tmp/home --memory ${linuxMemory} --memory-swap ${linuxMemory} ${env} -v "$repo":/app ${volumes.map(([name, path]) => `-v ${name}:${path}`).join(" ")} -w /app ${image} ${version} ${releaseMode}`,
+    // 启动检查的容器每次都是干净的（只按 deb 的依赖声明安装）；下载过的 deb 与软件源索引留在缓存卷里，不必每次重新下载。
+    "step 启动检查",
+    `docker run --rm --name coda-linux-smoke --memory ${smokeMemory} --memory-swap ${smokeMemory} ${env} -v "$repo":/app:ro -v coda-linux-nm:/app/node_modules:ro -v coda-linux-smoke-apt:/var/cache/apt/archives -v coda-linux-smoke-lists:/var/lib/apt/lists -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
+    "step 生成产物清单",
+    `cd ${quoteSh(output)}`,
+    `find . -type f -printf '%P\\n' | LC_ALL=C sort | while IFS= read -r file; do printf '%s %s %s\\n' "$(sha256sum -- "$file" | cut -d' ' -f1)" "$(stat -c %s -- "$file")" "$file"; done > "$job/manifest.txt.tmp"`,
+    'mv "$job/manifest.txt.tmp" "$job/manifest.txt"',
+    "step 完成",
+  ].join("\n");
+  const scriptPath = join(workDir, "run.sh");
+  writeAtomicSync(scriptPath, `${script}\n`);
+  await runRemoteJob({
+    label: "linuxX64", host: linuxHost, os: "linux", root: `${linuxRepo}.jobs`, name: jobName,
+    uploads: [{ local: bundle, name: "coda.bundle" }, { local: scriptPath, name: "run.sh" }],
+    outputDir: `${linuxRepo}/${output}`, localDir: productReleaseDir("linuxX64", version, product), incomingRoot, workDir,
+  });
 }
 
 const builders: Record<TargetName, () => Promise<void>> = {
@@ -476,12 +397,16 @@ async function prebuildPublishModules() {
   for (const { kind, script } of modules) {
     try {
       if (await remoteFileExists(`${kind}-${version}.sig.json`)) continue;
+      // 先清掉上次（可能是同版本的别的提交）留下的包：这次失败时发布会现场重建，不会误用旧包。
+      const dir = join(staging, kind);
+      rmSync(dir, { recursive: true, force: true });
       // 输出先收起来，免得与各平台构建日志交错；失败时只打印末尾几行。
-      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${join(staging, kind)}`.cwd(projectDir).env(env).nothrow().quiet();
+      const result = await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", script)} ${dir}`.cwd(projectDir).env(env).nothrow().quiet();
       if (result.exitCode !== 0) {
         const tail = `${result.stdout.toString()}\n${result.stderr.toString()}`.trim().split("\n").slice(-20).join("\n");
         throw new Error(`退出码 ${result.exitCode}\n${tail}`);
       }
+      writeAtomicSync(join(dir, prebuiltCommitFile), commit);
       built.push(kind);
     } catch (error) {
       console.warn(`提前构建 ${kind} 失败，发布时将现场重建：${error instanceof Error ? error.message : String(error)}`);
@@ -489,13 +414,9 @@ async function prebuildPublishModules() {
   }
   if (built.length) console.log(`已提前构建 ${built.join(", ")}，用时 ${minutes(since)}`);
 }
-// 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建，单个失败不阻断另一个。
-const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
-const jobs = [
-  ...selected.filter(name => !local.includes(name)).map(name => () => runTarget(name)),
-  ...(local.length ? [async () => { for (const name of local) await runTarget(name); }] : []),
-];
-await Promise.all([...jobs.map(job => job()), prebuildPublishModules()]);
+// 各平台并行：本机的 macOS 与 Android 共用工作树但输出与 Cargo 目标目录互不重叠（见 buildAndroid），远端两台是后台作业；
+// 单个平台失败不阻断其他平台。
+await Promise.all([...selected.map(name => runTarget(name)), prebuildPublishModules()]);
 const passedList = selected.filter(name => passed.has(name));
 const failedList = selected.filter(name => !passed.has(name));
 const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);

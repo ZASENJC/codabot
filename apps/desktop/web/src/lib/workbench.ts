@@ -1,4 +1,3 @@
-import { defineAsyncComponent, defineComponent, h, ref } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import type { WorkbenchHost } from "@coda/workbench";
 import router from "@/router";
@@ -11,6 +10,7 @@ import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
 import bg from "@/pages/hello/bg.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
@@ -25,42 +25,19 @@ import { appProduct } from "@/lib/appProduct";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, harnessAvailable, pendingCfDeployPrompt, pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
+import { appMode, pendingCfDeployPrompt, pendingWorkspaceId } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
 import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
+import { onFileDrop } from "@/lib/fileDrop";
 import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
-import { leaveWorkspace, registerCollabLeaveGuard } from "@/lib/modeRoute";
+import { leaveWorkspace, registerCollabLeaveGuard, workPageStaysInBackground } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
-
-// 经宿主转接的嵌入 Harness 组件：工作台不直接导入 @coda/harness，仅在切换打开覆盖层时经 loadHarness() 按需加载。
-const embeddedHarness = defineComponent({
-  name: "embeddedHarness",
-  props: {
-    projectDirectory: { type: String, default: "" },
-  },
-  emits: ["exit"],
-  setup(props, { emit, expose }) {
-    const pageRef = ref<{ isBusy?(): boolean }>();
-    expose({ isBusy: () => pageRef.value?.isBusy?.() ?? false });
-    const inner = defineAsyncComponent(() =>
-      import("@/lib/harness")
-        .then(({ loadHarness }) => loadHarness())
-        .then(harness => harness.loadHarnessPage()),
-    );
-    return () => h(inner, {
-      ref: pageRef,
-      embedded: true,
-      projectDirectory: props.projectDirectory,
-      onExit: () => emit("exit"),
-    });
-  },
-});
 
 async function startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent"> {
   if (appProduct === "work") return "floatingAgent";
@@ -82,21 +59,21 @@ function createWorkbenchHost(): WorkbenchHost {
     ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection,
     isStandaloneWorkApp: appProduct === "work",
-    narrowScreen, touchInput, appMode, harnessAvailable, useMenuCommand, anonymousData,
+    narrowScreen, touchInput, appMode, useMenuCommand, anonymousData,
     requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
-    readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
+    readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile, onFileDrop,
     acquireLease, releaseLease, registerWorkspaceControl, waitForControlValue,
-    // 切到 Coda 或 Harness 时保留后台工作台；关闭工作台或画布显示时照常保存并释放占用。
-    staysInBackground: to => (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible,
+    // 切到其他一级入口时 Work 页面留在后台（画布只在 Coda 或 Harness）；关闭工作台或画布、协作空间显示时照常走离开守卫。
+    staysInBackground: workPageStaysInBackground,
     leaveWorkspace,
     exitProject: () => router.push("/work"),
     pendingWorkspaceId,
     startCfDeployGuide,
     registerCollabLeaveGuard,
     components: {
-      qrCode, userMenu, settings: settingsPanel, agent, embeddedHarness, mentionThumbnail, workspacePicker, workMark, bg,
-      actionButton, dropdownMenu, dropdownItem, spinnerIcon,
+      qrCode, userMenu, settings: settingsPanel, agent, mentionThumbnail, workspacePicker, workMark, bg,
+      actionButton, dropdownMenu, dropdownItem, imageEditor, spinnerIcon,
     },
   };
 }

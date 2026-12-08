@@ -14,6 +14,9 @@ pub struct AcpSettings {
     /// 是否向会话注入 Harness 远程工具包（`A-D11`，默认开启）。
     #[serde(default = "enabledByDefault")]
     pub remoteToolkit: bool,
+    /// 是否向会话注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启；Work 模块未下载时不注入）。
+    #[serde(default = "enabledByDefault")]
+    pub workspaceToolkit: bool,
     /// 完全放行（`A-D12`）：主人在权限菜单里明确开启并确认后，才给 `agy acp` 附 `--dangerously-skip-permissions`；默认关闭。
     #[serde(default)]
     pub fullAccess: bool,
@@ -29,7 +32,7 @@ fn enabledByDefault() -> bool {
 
 impl Default for AcpSettings {
     fn default() -> Self {
-        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true, fullAccess: false, mode: String::new() }
+        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true, workspaceToolkit: true, fullAccess: false, mode: String::new() }
     }
 }
 
@@ -119,6 +122,8 @@ pub struct AcpStatusResponse {
     pub sandbox: bool,
     /// 新建与载入的会话是否注入远程工具包。
     pub remoteToolkit: bool,
+    /// 新建与载入的会话是否注入协作空间工具包。
+    pub workspaceToolkit: bool,
     /// 是否已开启完全放行（`--dangerously-skip-permissions`）。
     pub fullAccess: bool,
     pub configuredPath: String,
@@ -134,6 +139,8 @@ pub struct AcpSettingsUpdateRequest {
     pub sandbox: Option<bool>,
     #[serde(default)]
     pub remoteToolkit: Option<bool>,
+    #[serde(default)]
+    pub workspaceToolkit: Option<bool>,
     #[serde(default)]
     pub fullAccess: Option<bool>,
 }
@@ -165,6 +172,9 @@ pub struct AcpSessionSummary {
     pub title: String,
     pub updatedAt: String,
     pub running: bool,
+    /// 没有进行中的回合，但 agy 还有后台命令在跑或自己在接着输出。
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -304,6 +314,9 @@ pub struct AcpPermissionReplyRequest {
 pub struct AcpElicitRequest {
     pub requestId: String,
     pub sessionId: String,
+    /// 提问所属的工具调用（`agy` 的 ask_question）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolCallId: Option<String>,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
@@ -368,6 +381,8 @@ pub struct AcpSessionDetail {
     pub directory: String,
     pub title: String,
     pub running: bool,
+    /// 同 `AcpSessionSummary::background`。
+    pub background: bool,
     pub configOptions: Vec<AcpConfigOption>,
     pub commands: Vec<AcpSlashCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -400,6 +415,8 @@ pub enum AcpStreamEvent {
         running: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<AcpUsage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {

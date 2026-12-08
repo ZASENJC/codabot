@@ -1,4 +1,5 @@
 use super::*;
+use coda_core::storage::UncSqliteShare;
 use rusqlite::{OpenFlags, OptionalExtension, Row, params};
 use serde::Serialize;
 use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, time::Duration};
@@ -64,7 +65,14 @@ create table if not exists skillIndex (
   embedding blob,
   embeddingModel text
 );
-create index if not exists skillIndexBot on skillIndex (botFile);";
+create index if not exists skillIndexBot on skillIndex (botFile);
+create table if not exists extractionCursors (
+  sessionKey text primary key,
+  scopeKey text not null,
+  leafId text not null,
+  updatedAt text not null
+);
+create index if not exists extractionCursorsScope on extractionCursors (scopeKey);";
 
 pub(super) fn rejectLink(path: &Path) -> MemoryResult<()> {
     match fs::symlink_metadata(path) {
@@ -87,7 +95,63 @@ pub(super) fn rejectLink(path: &Path) -> MemoryResult<()> {
     }
 }
 
-pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, ScopedFiles, PathBuf)> {
+pub(super) struct Opened {
+    pub db: Connection,
+    pub ephDb: Connection,
+    pub documents: ScopedFiles,
+    pub memoryDir: PathBuf,
+    pub share: Option<UncSqliteShare>,
+}
+
+/// 网络共享（含 WSL 的 `\\wsl.localhost\...`）上的库：Windows 文件锁与 WAL 共享内存都不可用，
+/// 改用 `UncSqliteShare` 的 VFS 与 DELETE 日志，跨进程互斥由每次 `lock()` 时进入的共享锁承担。
+#[cfg(windows)]
+fn uncShare(root: &Path, dbPath: &Path) -> MemoryResult<Option<UncSqliteShare>> {
+    if !coda_core::path::isUncPath(root) {
+        return Ok(None);
+    }
+    UncSqliteShare::probe(dbPath).map(Some).map_err(shareError)
+}
+
+#[cfg(not(windows))]
+fn uncShare(_root: &Path, _dbPath: &Path) -> MemoryResult<Option<UncSqliteShare>> {
+    Ok(None)
+}
+
+pub(super) fn openConnection(
+    path: &Path,
+    share: Option<&UncSqliteShare>,
+) -> MemoryResult<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = match share {
+        Some(share) => Connection::open_with_flags_and_vfs(path, flags, share.vfs())?,
+        None => Connection::open_with_flags(path, flags)?,
+    };
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// 本机磁盘用 WAL；网络共享上 WAL 的共享内存不可用，改用 DELETE。
+pub(super) fn setJournalMode(
+    db: &Connection,
+    share: Option<&UncSqliteShare>,
+    label: &str,
+) -> MemoryResult<()> {
+    let wanted = if share.is_some() { "delete" } else { "wal" };
+    let mode: String =
+        db.query_row(&format!("pragma journal_mode = {wanted}"), [], |r| r.get(0))?;
+    if mode.eq_ignore_ascii_case(wanted) {
+        Ok(())
+    } else if share.is_some() {
+        Err(MemoryError::new(500, format!("{label}无法切换到网络共享可用的日志模式")))
+    } else {
+        Err(MemoryError::new(500, format!("{label}无法启用 WAL")))
+    }
+}
+
+pub(super) fn open(dataRoot: &Path) -> MemoryResult<Opened> {
     if !dataRoot.is_absolute() {
         return Err(MemoryError::new(400, "记忆数据目录必须是绝对路径"));
     }
@@ -106,15 +170,15 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, Sco
     ] {
         rejectLink(&directory.join(file))?;
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut db = Connection::open_with_flags(directory.join("memory.db"), flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let mode: String = db.query_row("pragma journal_mode = wal", [], |r| r.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(MemoryError::new(500, "记忆库无法启用 WAL"));
-    }
+    let dbPath = directory.join("memory.db");
+    let share = uncShare(&root, &dbPath)?;
+    let _access = share
+        .as_ref()
+        .map(UncSqliteShare::enter)
+        .transpose()
+        .map_err(shareError)?;
+    let mut db = openConnection(&dbPath, share.as_ref())?;
+    setJournalMode(&db, share.as_ref(), "记忆库")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let hadIndex: bool = tx.query_row(
         "select exists(select 1 from sqlite_master where name = 'memoriesFts')",
@@ -175,8 +239,14 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<(Connection, Connection, Sco
         )?;
     }
     tx.commit()?;
-    let ephDb = super::ephemeral::open(&directory)?;
-    Ok((db, ephDb, ScopedFiles::openUnleased(&root)?, directory))
+    let ephDb = super::ephemeral::open(&directory, share.as_ref())?;
+    Ok(Opened {
+        db,
+        ephDb,
+        documents: ScopedFiles::openUnleased(&root)?,
+        memoryDir: directory,
+        share,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -505,7 +575,118 @@ pub(super) fn recordHits(db: &Connection, ids: &[String]) -> MemoryResult<()> {
     Ok(())
 }
 
+/// 规范化会话文件绝对路径作为 `extractionCursors.sessionKey`（统一使用 `coda_core::path::canonicalizePath` / `simplifyPath`）。
+/// `relFile` 是相对 `.agent/sessions/` 的路径（如 `"bot-xxx.jsonl"` 或子目录路径）。
+pub fn normalizeSessionKey(workspace: &Path, relFile: &str) -> String {
+    let mut path = coda_core::path::canonicalizePath(workspace)
+        .unwrap_or_else(|_| coda_core::path::simplifyPath(workspace));
+    path.push(".agent");
+    path.push("sessions");
+    for segment in relFile.split(['/', '\\']) {
+        if !segment.is_empty() && segment != "." && segment != ".." {
+            path.push(segment);
+        }
+    }
+    coda_core::path::simplifyPath(&path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 写入或推进一条旁路提取游标；旁路批次落盘时与记忆写入在同一主库事务内调用。
+pub(super) fn upsertExtractionCursor(
+    db: &Connection,
+    sessionKey: &str,
+    scopeKey: &str,
+    leafId: &str,
+) -> MemoryResult<()> {
+    db.execute(
+        "insert into extractionCursors (sessionKey, scopeKey, leafId, updatedAt) values (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')) on conflict(sessionKey) do update set scopeKey = excluded.scopeKey, leafId = excluded.leafId, updatedAt = excluded.updatedAt",
+        params![sessionKey, scopeKey, leafId],
+    )?;
+    Ok(())
+}
+
 impl MemoryStore {
+    pub fn getExtractionCursor(&self, sessionKey: &str) -> MemoryResult<Option<String>> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        let leaf: Option<String> = db
+            .query_row(
+                "select leafId from extractionCursors where sessionKey = ?",
+                [sessionKey],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(leaf)
+    }
+
+    pub fn setExtractionCursor(
+        &self,
+        sessionKey: &str,
+        scopeKey: &str,
+        leafId: &str,
+    ) -> MemoryResult<()> {
+        let _ = self.setExtractionCursorGuarded(sessionKey, scopeKey, leafId, || true)?;
+        Ok(())
+    }
+
+    /// 在持有 `MemoryStore` 状态锁时校验条件再写入游标，保证与删会话/清库的 `invalidate*` 严格线性化、无竞态复活。
+    pub(crate) fn setExtractionCursorGuarded(
+        &self,
+        sessionKey: &str,
+        scopeKey: &str,
+        leafId: &str,
+        allow: impl FnOnce() -> bool,
+    ) -> MemoryResult<bool> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        if !allow() {
+            return Ok(false);
+        }
+        upsertExtractionCursor(db, sessionKey, scopeKey, leafId)?;
+        Ok(true)
+    }
+
+    /// 清理会话文件已在磁盘上不存在（`ErrorKind::NotFound`）的孤儿游标行；磁盘 `symlink_metadata` 在锁外执行，不因临时 I/O 错误误删。
+    pub fn pruneOrphanExtractionCursors(&self) -> MemoryResult<usize> {
+        let rows: Vec<(String, String)> = {
+            let state = self.lock()?;
+            let db = state.db()?;
+            let mut stmt = db.prepare("select sessionKey, updatedAt from extractionCursors")?;
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let orphans: Vec<(String, String)> = rows
+            .into_iter()
+            .filter(|(key, _)| {
+                matches!(
+                    fs::symlink_metadata(Path::new(key)),
+                    Err(e) if e.kind() == ErrorKind::NotFound
+                )
+            })
+            .collect();
+        if orphans.is_empty() {
+            return Ok(0);
+        }
+        let mut state = self.lock()?;
+        let db = state.db.as_mut().ok_or_else(closed)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "delete from extractionCursors where sessionKey = ? and updatedAt = ?",
+            )?;
+            for (key, updatedAt) in &orphans {
+                removed += stmt.execute(params![key, updatedAt])?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn pinnedMemories(&self, scope: &str) -> MemoryResult<Vec<String>> {
         let state = self.lock()?;
         state.settings.requireEnabled()?;
@@ -655,7 +836,7 @@ impl MemoryStore {
         }
     }
 
-    /// 彻底清理指定 Bot 会话的私有与临时记忆、摘要与技能索引。
+    /// 彻底清理指定 Bot 会话的私有与临时记忆、摘要、技能索引与旁路提取游标。
     pub fn removeBotScopesOnly(&self, botFile: &str) -> MemoryResult<usize> {
         let mut state = self.lock()?;
         let agentScope = format!("agent:{botFile}");
@@ -670,14 +851,20 @@ impl MemoryStore {
             )?;
             tx.execute("delete from sessionDigests where botFile = ?", [botFile])?;
             tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
+            tx.execute(
+                "delete from extractionCursors where scopeKey in (select value from json_each(?))",
+                [&scopesJson],
+            )?;
             tx.commit()?;
             removed
         };
+        let scopeList = [agentScope, roomScope];
         let removedEph = {
             let ephDb = state.ephDb.as_mut().ok_or_else(closed)?;
-            super::ephemeral::removeScopes(ephDb, &[agentScope, roomScope])?
+            super::ephemeral::removeScopes(ephDb, &scopeList)?
         };
         state.settings.generation += 1;
+        self.sidecar.invalidateScopes(&scopeList);
         Ok(removedMain + removedEph)
     }
 
@@ -730,9 +917,14 @@ impl MemoryStore {
                             tx.execute("delete from skillIndex where botFile = ?", [botFile])?;
                         }
                     }
+                    let scopesJson = serde_json::json!(scopes).to_string();
+                    tx.execute(
+                        "delete from extractionCursors where scopeKey in (select value from json_each(?))",
+                        [&scopesJson],
+                    )?;
                     let count = tx.execute(
                         "delete from memories where scope in (select value from json_each(?))",
-                        [serde_json::json!(scopes).to_string()],
+                        [&scopesJson],
                     )?;
                     (count, readClearEpoch(&tx)?)
                 }
@@ -780,6 +972,7 @@ impl MemoryStore {
 
                     tx.execute("delete from sessionDigests", [])?;
                     tx.execute("delete from skillIndex", [])?;
+                    tx.execute("delete from extractionCursors", [])?;
                     let count = tx.execute("delete from memories", [])?;
                     let nextEpoch = bumpClearEpoch(&tx)?;
                     let epochI64 = i64::try_from(nextEpoch).unwrap_or(i64::MAX);
@@ -805,6 +998,10 @@ impl MemoryStore {
         state.settings.generation += 1;
         if isFullClear {
             state.settings.disableOrClearGeneration += 1;
+            self.sidecar.invalidateAll();
+            self.sidecar.clearIssue();
+        } else if let Some(scopes) = scopes {
+            self.sidecar.invalidateScopes(scopes);
         }
         Ok((removedMain + removedEph, clearEpoch))
     }
