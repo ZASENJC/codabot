@@ -63,7 +63,8 @@ const preparation = Bun.spawn([
   `-PtauriStagingDir=${join(buildRoot, "staging")}`,
   `-PtauriGradleRootDir=${join(buildRoot, "gradleBuild")}`,
   `-PtauriGradleBuildDir=${join(buildRoot, "gradleApp")}`,
-  ":app:prepareDependencies",
+  // 不带项目前缀：app 与各库子项目（tauri-android、tauri-plugin-opener、coda-mobile-plugin）的依赖都预取。
+  "prepareDependencies",
 ], { cwd: androidProjectRoot, env: process.env, stdout: "inherit", stderr: "inherit" });
 if (await preparation.exited !== 0) throw new Error("准备 Android 构建依赖失败");
 console.log("已准备 Android 构建依赖");

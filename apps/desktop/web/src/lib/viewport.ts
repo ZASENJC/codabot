@@ -160,13 +160,19 @@ export function handleMobileBack(): boolean {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     return true;
   }
-  const dialogs = Array.from(document.querySelectorAll<HTMLElement>(".modalDialogOverlay")).filter(isVisible);
+  const dialogs = Array.from(
+    document.querySelectorAll<HTMLElement>(".modalDialogOverlay, .markdownModalOverlay, [data-stream-markdown='alert-backdrop']"),
+  ).filter(isVisible);
   if (dialogs.length) {
     const resolveZIndex = (element: HTMLElement) => {
       const value = Number.parseInt(window.getComputedStyle(element).zIndex, 10);
       return Number.isNaN(value) ? 0 : value;
     };
     const topDialog = dialogs.reduce((best, item) => (resolveZIndex(item) >= resolveZIndex(best) ? item : best));
+    if (topDialog.classList.contains("markdownModalOverlay") || topDialog.dataset.streamMarkdown === "alert-backdrop") {
+      topDialog.click();
+      return true;
+    }
     const closeBtn = topDialog.querySelector<HTMLElement>(".modalDialogClose");
     if (closeBtn) { closeBtn.click(); return true; }
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));

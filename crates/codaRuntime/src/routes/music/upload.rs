@@ -11,10 +11,9 @@ use super::{
         ProjectOrigin, accountFail, conflict, isValidUuid, parseTenant, readManifestAllowOffline,
     },
 };
-use crate::{
-    executors::ffmpeg::FfmpegPrograms,
-    routes::SettingsStore,
-};
+use crate::routes::SettingsStore;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::executors::ffmpeg::FfmpegPrograms;
 use axum::http::StatusCode;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot, GatewayMediaResponse},
@@ -408,6 +407,7 @@ fn digestFile(path: &Path) -> Result<String, Fail> {
     Ok(hexLower(&hasher.finalize()))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// 用一次完整解码测量立体声差分声道（L−R）的最高电平（volumedetect），
 /// 供伪立体声（声道数为 2 但左右完全一致）判定；ffmpeg 失败或输出无法解析时返回 `None`。
 async fn measureSideMaxVolumeDb(programs: &FfmpegPrograms, input: &Path) -> Option<f64> {
@@ -450,6 +450,7 @@ async fn measureSideMaxVolumeDb(programs: &FfmpegPrograms, input: &Path) -> Opti
     maxVolume
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// 「司凤化」翻唱模板上传预处理（对照原翻唱工作室 `src/media.js` 的 `preprocessForCover`）：
 /// 把原曲立体声差信号以反相写入左右声道，并在同相中置叠加干净和弦载波；单声道和中原曲指纹严格
 /// 抵消为 0 且非静音，立体声差声道完整保留原曲伴奏。输出 44.1 kHz 立体声 192 kbps MP3。
@@ -1073,6 +1074,10 @@ pub(crate) async fn createInDirectory(
         op.as_deref(),
         Some("vocal_separation" | "stem_separation" | "stem_extract")
     );
+    // 手机本机没有 FFmpeg，按原始字节上传。
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = (exemptFromPreprocess, ffmpegTools);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let prepared = {
         let mut prepared = prepared;
         let programs = if exemptFromPreprocess {

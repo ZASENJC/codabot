@@ -490,7 +490,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 |---|---|---|---|
 | **G0 静** | 无光 | — | 默认状态：所有卡片、菜单、列表、文字、静态图标 |
 | **G1 微光** | 点火按钮下方一层淡蓝柔光 | `--uiGlowG1`；按下收紧为 `--uiGlowG1Pressed`；进出走效果弹簧 | `brand` 按钮的悬停与键盘聚焦，底色不变 |
-| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起 | Harness 收起式浮岛常驻；Coda Bot 与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
+| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起 | Harness 收起式浮岛与 Android 辉光输入浮岛常驻（Android 在 AI 回复与长按语音时流动，语音胶囊随音量鼓起，§13.2）；Coda Bot 桌面与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
 | **G3 绽放** | 从触发点放射的一团淡蓝光 | 径向渐变 `--uiGlowCometCore` → `--uiGlowMid` → `--uiGlowSoft` → 透明，`scale(0.2 → 2.4)` + 淡出，`--uiGlowBloom` 900ms，播放一次 | 一次性时刻：任务完成、模块首次启用 |
 | **思考光点** | `8px` Coda Blue 实心点（`--uiBrand`）+ `32px` 光云 | 与 G2 同一呼吸（5s，随机抖动，吸气时放大到 1.06）；文字扫光 `--uiDurationShimmer` | AI 思考中，取代 v2.0 的 6px 油墨红微脉冲 |
 
@@ -745,9 +745,17 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 沿用 v1.2 §13.1 全部规则：桌面是业务主线，窄屏由 CSS 断点与 `lib/viewport.ts` 驱动；Coda 输入区窄屏重排并保持软键盘贴底、会话不卸载；模型参数共用底部弹层；文件与编辑器使用 Dockview 最大化组切换；字符潮汐在触屏背景限 30fps / 1.5 DPR，后台停绘。
 
-### 13.2 Android 首版 Coda
+### 13.2 Android 卡牌舞台（MVP，2026-12-07）
 
-沿用 v1.2 §13.2 全部规则：独立移动导航（会话列表 / 昨日用量 / 聊天 / 详情 / 创作 / 设置），页面右滑进出配合下层左移 24%（Slow + OutExpo），浮窗从底进出，图片预览磨砂暗层，`-webkit-backdrop-filter` 前置书写，`codaNative.haptic` 系统触感反馈，桌面专属组件按需加载；色彩与字体自动继承 v3.0 冷中性 / 石墨 / Coda Blue 体系（聊天用户气泡用 `--uiInkFill` + `--uiTextOnInk`，或 `--uiBrandFill` + `--uiTextOnBrand`）。
+Android 不再有独立的列表 / 详情 / 创作多页导航，改为一屏卡牌舞台（`components/mobile/mobileStage.vue`，决策见 `docs/mobileCodaDesign.md`）：
+
+- **顶栏**：左设置圆钮（登录后为品牌实底 + 账号首字）、中间会话名 + 运行位置胶囊（`24px` 高、`fillSubtle` 底，前置 `7px` 状态点：接力品牌色、本地直连墨色、离线 `uiDangerIcon`、本机空心描点）、右新建圆钮；圆钮 `44×44`、`uiBgElevated`，无阴影。
+- **当前会话**：占满顶栏与卡牌带之间，消息列表与桌面共用；已打开的会话保持挂载。
+- **辉光输入浮岛**：`56px` 单行高、`--uiRadiusXl` 圆角、`uiBgElevated` 实体层盖在 G2 光云之上（光云常驻，§9.4）；左侧模型圆钮，右侧附件、上下文用量与发送，没有麦克风按钮，占位文字提示「按住说话」并单行省略。
+- **语音胶囊**：长按输入框 450ms，浮岛以 Slow + OutExpo 收窄到 `184px` 胶囊，实体层叠一层 `uiBrandTint`，15 根 `3×26` 品牌色声纹条随音量伸缩，整个胶囊 `scale(1 + 音量 × 0.06)`、光云 `scale(1 + 音量 × 0.2, 1 + 音量 × 0.6)`（以底边为原点）。上方 `uiBgElevated` 气泡显示提示与实时文字（超长时保留末尾）；两侧是 `44px` 的取消 / 转文字圆形目标，拖过 72px 时目标转为墨色实底（`uiInkFill`）并震动一次。减弱动效时胶囊不缩放、声纹不动画。
+- **卡牌带**：复用桌面卡牌（≤ 760px 档 `62×80`），横向滚动吸附到中央，首尾留半屏空白，两侧 18% 渐隐；当前牌抬起并带底部指示条，触屏不因残留悬停抬起；分组展开后成员底下铺组内头像色淡渐变（55%），首尾圆角。软键盘打开时卡牌带以 Slow + OutExpo 收起；语音胶囊进行中淡到 30%。
+- **浮窗**：设置从底部滑到状态栏下方（上沿 `uiRadiusLg`、顶部 `4×36` 拖拽条），卡牌操作、新建、移到分组等用共用底部弹层（D13）。
+- 沿用：图片预览磨砂暗层、`-webkit-backdrop-filter` 前置书写、`codaNative.haptic` 系统触感（换牌经过中央 `tap`、长按与进入语音 `long`）、桌面专属组件按需加载；色彩与字体继承 v3.0 冷中性 / 石墨 / Coda Blue 体系（聊天用户气泡用 `--uiInkFill` + `--uiTextOnInk`，或 `--uiBrandFill` + `--uiTextOnBrand`）。
 
 ## 14. 无障碍与 RTL
 
@@ -911,3 +919,4 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
 | v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（深色光云强度、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让；另需在构建安装的桌面 App 中看各模块左轨避让 |
+| Android 卡牌舞台实机走查 | Android ARM64 真机（浅深双模式） | §13.2 只在无头 Chromium 手机视口（模拟原生语音桥）里截图核对过；需在真机上看卡牌带吸附与换牌触感、软键盘收起卡牌带、语音胶囊的缩放与声纹跟手程度、拖向取消 / 转文字时是否被系统手势打断，以及光云在 OLED 深色下的强度 |

@@ -34,6 +34,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import com.coda.mobile.tauri.mobilePlugin
+import com.coda.mobile.tauri.mobileService
 import java.io.IOException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -86,7 +87,7 @@ class MainActivity : TauriActivity() {
       }
     })
 
-    mobilePlugin.setHostStateObserver { phase, _ ->
+    mobilePlugin.setHostStateObserver(this) { phase, _ ->
       mainHandler.post {
         when (phase) {
           "ready" -> {
@@ -110,11 +111,13 @@ class MainActivity : TauriActivity() {
         }
       }
     }
+    mobileService.notifyActivityCreated(id)
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     codaWebView = webView
+    mobileService.notifyActivityWebViewReady(id)
     webView.overScrollMode = View.OVER_SCROLL_NEVER
     webView.isVerticalScrollBarEnabled = false
     webView.isHorizontalScrollBarEnabled = false
@@ -131,10 +134,28 @@ class MainActivity : TauriActivity() {
       setSupportMultipleWindows(false)
     }
 
-    val delegateClient = webView.webViewClient
-    val delegateChrome = webView.webChromeClient
-    webView.webViewClient = codaWebViewClient(delegateClient)
-    webView.webChromeClient = codaWebChromeClient(delegateChrome)
+    // Wry 在 setWebView（触发 onWebViewCreate）返回后才同步调用 setWebViewClient(RustWebViewClient)、
+    // setWebChromeClient(RustWebChromeClient)、setContentView 与 PluginManager.onWebViewCreated；
+    // 切到主线程下一拍再包一层委托，并幂等绑定 mobilePlugin（同进程重建 Activity 时 Tauri 不会再调 load）。
+    mainHandler.post {
+      if (codaWebView !== webView || isDestroyed) return@post
+      mobilePlugin.onActivityWebViewCreated(this, webView)
+      val delegateClient = webView.webViewClient
+      val delegateChrome = webView.webChromeClient
+      if (delegateClient !is codaWebViewClient) {
+        webView.webViewClient = codaWebViewClient(delegateClient)
+      }
+      if (delegateChrome !is codaWebChromeClient) {
+        webView.webChromeClient = codaWebChromeClient(delegateChrome)
+      }
+      val currentUrl = webView.url
+      if (currentUrl != null) {
+        handlePageStarted(currentUrl)
+        if (webView.progress == 100) {
+          handlePageFinished(webView, currentUrl)
+        }
+      }
+    }
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -144,7 +165,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
-    mobilePlugin.setHostStateObserver(null)
+    mobilePlugin.clearHostStateObserver(this)
+    mobileService.notifyActivityDestroyed(id, isChangingConfigurations)
     finishMedia(false)
     mediaPermissionPending = false
     cancelFileChooser()
@@ -186,10 +208,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun backgroundOrFinish() {
+    if (!moveTaskToBack(true)) {
+      finish()
+    }
+  }
+
   private fun handleBackNavigation() {
     val view = codaWebView
     if (!isLocalPage() || browserStage != "ready" || view == null) {
-      finish()
+      backgroundOrFinish()
       return
     }
     view.evaluateJavascript("Boolean(typeof window.codaHandleBack==='function'&&window.codaHandleBack())") { value ->
@@ -201,7 +229,7 @@ class MainActivity : TauriActivity() {
         mobilePlugin.performHaptic("back")
         view.goBack()
       } else {
-        finish()
+        backgroundOrFinish()
       }
     }
   }
@@ -210,7 +238,7 @@ class MainActivity : TauriActivity() {
     if (isDestroyed || isFinishing || url == null || browserStage == "error" || browserStage == "restarting") return
     val page = Uri.parse(url)
     if (!mobilePlugin.isLocalOrigin(page)) return
-    if (page.getQueryParameter("probe") == "1" && browserStage != "systemProbe") {
+    if (page.getQueryParameter("probe") == "1" && browserStage != "systemProbe" && browserStage != "probing") {
       browserStage = "systemProbe"
       scheduleBrowserTimeout()
     }
@@ -230,8 +258,9 @@ class MainActivity : TauriActivity() {
     }
 
     if (browserStage != "systemProbe" || page.getQueryParameter("probe") != "1" || page.getQueryParameter("token") != null) return
+    browserStage = "probing"
     view.evaluateJavascript("JSON.stringify(window.codaBrowserProbe)") { value ->
-      if (isDestroyed || isFinishing || browserStage != "systemProbe") return@evaluateJavascript
+      if (isDestroyed || isFinishing || browserStage != "probing") return@evaluateJavascript
       try {
         val decoded = JSONTokener(value ?: "null").nextValue()
         if (decoded !is String) throw IOException("Missing browser probe result.")
@@ -244,7 +273,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun browserProbed(view: WebView, result: JSONObject) {
-    if (isDestroyed || isFinishing || browserStage != "systemProbe") return
+    if (isDestroyed || isFinishing || browserStage != "probing") return
     val origin = mobilePlugin.currentLocalOrigin() ?: throw IOException("Missing local origin.")
     val missing = result.getJSONArray("missing")
     val userAgent = result.opt("userAgent")

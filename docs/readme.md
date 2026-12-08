@@ -40,6 +40,7 @@
 - [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：F1 分叉核心已合入 `dev` 并默认开放（预览开关已按维护者要求移除，待双平台实机验收），F2–F3 待做，为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
 - [Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计](./sessionGoalDesign.md)：G1（Coda Bot 单聊）与 G2（Work / Harness / Science 顶层会话）均已合入 `dev`（Windows 本机静态检查与实机验收已完成），入口默认开放（预览开关已按维护者要求移除），待维护者验证与跨平台复验，G3（跨平台验收与收口）待做；定义零 `codacli` 内核改动的宿主有限续跑架构（`G-D1`～`G-D13`）：建目标只经主人界面确认、续跑只由显式触发拉起、模型只能经 `updateGoal` 报告完成或阻断、C3 `codaSessionGoal`/`codaGoalRound` 分支持久化、每段轮数与请求预算、Work 显式停止与租约零孤儿写入协同、`GET`/`POST /api/agent/goal` 控制面及 G1–G3 分期路线。
 - [受控浏览器（Browser Use）安全与能力加固立项设计](./browserUseDesign.md)：B0 立项设计（规划中 · 设计已确认），把网页内容纳入回合污点、外传闸门覆盖浏览器输入与网址、敏感输入交还主人、人工输入即刻抢占的人机控制权、CDP 改走管道与出网经本机过滤代理，受控上传下载推迟，B1–B2 分期。
+- [Coda Bot Android 重构立项设计（卡牌舞台 MVP）](./mobileCodaDesign.md)：MA1 卡牌舞台 MVP 与 MA2 本机真机修复已合入 `dev`（Android 16 真机已完成冷启动、生命周期重开、全量舞台与设置交互、长按语音三态及流式保活实测，线上账号主力机自动接力待联机验收）。按当前单 Rust 宿主架构重做 Android：MVP 只做 Coda 对话，一屏卡牌舞台取代页面栈（底部卡牌带滑到中央即选中会话、常驻辉光输入浮岛），长按输入框进入跟随声波的辉光语音胶囊（松开发送、左取消、右转文字，Android 原生语音识别），登录后自动接力主力机、未接力用本机宿主，以及 Android 目标的桌面专用模块条件编译。
 
 ## 主目录、应用、Crate 与包说明
 

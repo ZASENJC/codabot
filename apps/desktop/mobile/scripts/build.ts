@@ -158,11 +158,13 @@ const cargoEnv: Record<string, string | undefined> = {
   WRY_ANDROID_KOTLIN_FILES_OUT_DIR: kotlinGenDir,
   TAURI_ANDROID_PROJECT_PATH: androidProjectRoot,
   TAURI_ANDROID_PACKAGE_UNESCAPED: "com.coda.mobile",
+  TAURI_ENV_TARGET_TRIPLE: rustTarget,
 };
-// coda-desktop 的 Cargo.toml 只声明 rlib（桌面编译可流水线），Android 在这里改产出 cdylib。
+// coda-desktop 的 Cargo.toml 只声明 rlib（桌面编译可流水线），Android 在这里改产出 cdylib；
+// 启用 custom-protocol 让 Tauri 直接内嵌并提供 tauri.android.conf.json 的 mobileAssets 启动/错误页，不走 dev 代理。
 const cargoArgs = [cargo, "rustc", "--locked"];
 if (release) cargoArgs.push("--release");
-cargoArgs.push("-p", "coda-desktop", "--lib", "--crate-type", "cdylib", "--target", rustTarget);
+cargoArgs.push("-p", "coda-desktop", "--features", "custom-protocol", "--lib", "--crate-type", "cdylib", "--target", rustTarget);
 await run(cargoArgs, projectRoot, cargoEnv);
 
 // Cargo 命中 build.rs 缓存时不会重写被清理后的 staging/kotlinGen，按模板补齐缺失的 Kotlin 桥接文件。
@@ -235,9 +237,9 @@ const gradleBaseArgs = [
   `-PmobileVersionCode=${versionCode}`,
   release ? ":app:assembleRelease" : ":app:assembleDebug",
 ];
-const gradleCmd = gradleBin
-  ? [gradleBin, ...gradleBaseArgs]
-  : [java, "-cp", requireFile(gradleLauncherPath, "请安装 gradle 或先执行 bun run --cwd apps/desktop/mobile setup。"), "org.gradle.launcher.GradleMain", ...gradleBaseArgs];
+const gradleCmd = existsSync(gradleLauncherPath) || !gradleBin
+  ? [java, "-cp", requireFile(gradleLauncherPath, "请安装 gradle 或先执行 bun run --cwd apps/desktop/mobile setup。"), "org.gradle.launcher.GradleMain", ...gradleBaseArgs]
+  : [gradleBin, ...gradleBaseArgs];
 
 let temporarySigningDirectory: string | undefined;
 const gradleEnv: Record<string, string | undefined> = {

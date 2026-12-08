@@ -739,7 +739,11 @@ impl Execution {
             None => vec![],
         });
         let isBot = opts.entry == Entry::Bot;
-        let collab = (isBot && resource.profile.ownerContext() && child.is_none()).then(|| {
+        let collab = (isBot
+            && resource.profile.ownerContext()
+            && !resource.profile.chatOnly()
+            && child.is_none())
+        .then(|| {
             let background = opts.request.and_then(|r| r.background.as_ref());
             let mut value =
                 json!({"file":botFile,"depth":background.and_then(|b|b.depth).unwrap_or(0)});

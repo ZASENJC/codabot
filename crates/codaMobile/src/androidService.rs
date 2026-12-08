@@ -7,7 +7,7 @@ use jni::{
     errors::{Error as JniError, ThrowRuntimeExAndDefault},
     jni_sig, jni_str,
     objects::{JClass, JString, JValue},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong},
 };
 use std::{
     path::PathBuf,
@@ -31,6 +31,9 @@ pub trait AndroidHostHandler: Send + Sync + 'static {
     fn startHost(&self, config: AndroidHostStartConfig);
     fn stopHost(&self, runId: i64);
     fn setLifecycle(&self, revision: i64, attached: bool);
+    fn onActivityCreated(&self, _activityId: i32) {}
+    fn onActivityWebViewReady(&self, _activityId: i32) {}
+    fn onActivityDestroyed(&self, _activityId: i32, _changingConfigurations: bool) {}
 }
 
 static hostSlot: Mutex<Option<Arc<dyn AndroidHostHandler>>> = Mutex::new(None);
@@ -157,7 +160,12 @@ pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeStartHost<
     match parsed {
         Some(config) => {
             if let Some(handler) = waitForHostHandler() {
-                handler.startHost(config);
+                let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler.startHost(config);
+                }));
+                if started.is_err() {
+                    let _ = notifyHostError(runId, "本地服务启动异常");
+                }
             } else {
                 let _ = notifyHostError(runId, "原生宿主尚未就绪");
             }
@@ -174,10 +182,12 @@ pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeStopHost<'
     _class: JClass<'caller>,
     runId: jlong,
 ) {
-    let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(handler) = handler {
-        handler.stopHost(runId);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler.stopHost(runId);
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -187,8 +197,57 @@ pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeSetLifecyc
     revision: jlong,
     attached: jboolean,
 ) {
-    let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(handler) = handler {
-        handler.setLifecycle(revision, attached != JNI_FALSE);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler.setLifecycle(revision, attached != JNI_FALSE);
+        }
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeOnActivityCreated<'caller>(
+    _unownedEnv: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    activityId: jint,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler.onActivityCreated(activityId);
+        }
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeOnActivityWebViewReady<
+    'caller,
+>(
+    _unownedEnv: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    activityId: jint,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler.onActivityWebViewReady(activityId);
+        }
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_coda_mobile_tauri_mobileService_nativeOnActivityDestroyed<
+    'caller,
+>(
+    _unownedEnv: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    activityId: jint,
+    changingConfigurations: jboolean,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handler = hostSlot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler.onActivityDestroyed(activityId, changingConfigurations != JNI_FALSE);
+        }
+    }));
 }

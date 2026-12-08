@@ -1,5 +1,5 @@
 <template>
-  <mobileCoda v-if="isMobile" />
+  <mobileStage v-if="isMobile" />
   <template v-else>
     <!-- 画布工作台单独保活：切到 /coda 或 /harness 时隐藏并保留已打开的工作台，切回 /workbench 时不重建实例；切入 Coda 动画期间暂留以免首帧闪空。 -->
     <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding }" :inert="!onWorkbench || setupGuidePending">
@@ -91,7 +91,7 @@ import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
 
-const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
+const mobileStage = defineAsyncComponent(() => import("@/components/mobile/mobileStage.vue"));
 const botMode = defineAsyncComponent({
   loader: async () => {
     try {

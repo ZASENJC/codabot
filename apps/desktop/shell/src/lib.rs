@@ -28,6 +28,8 @@ mod mobile;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(not(target_os = "ios"))]
+    coda_runtime::ensureCryptoProvider();
     #[cfg(desktop)]
     desktop::run();
     #[cfg(mobile)]

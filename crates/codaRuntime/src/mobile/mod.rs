@@ -273,6 +273,7 @@ pub struct MobileHost {
 
 impl MobileHost {
     pub async fn start(config: MobileHostConfig) -> io::Result<Arc<Self>> {
+        crate::ensureCryptoProvider();
         fs::create_dir_all(&config.dataDir)?;
         fs::create_dir_all(&config.botHome)?;
 

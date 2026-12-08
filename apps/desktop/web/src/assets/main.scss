@@ -679,18 +679,18 @@ textarea {
 @media (max-width: 640px) {
   .mobileStudioModelPopper, .modelChoicePopper { overflow: hidden; }
 
-  .modalDialogOverlay {
+  .modalDialogOverlay[data-modal-overlay] {
     align-items: flex-end !important;
     justify-content: stretch !important;
     padding: 0 !important;
-    top: var(--appTop);
-    bottom: auto;
-    height: var(--appHeight);
+    top: var(--appTop) !important;
+    bottom: auto !important;
+    height: var(--appHeight) !important;
     overflow: hidden;
   }
 
-  // 选择器多一层，压过上面卡片规则的 margin: auto。
-  .modalDialogOverlay .modalDialogPanel:not(.is-fullscreen) {
+  // 选择器权重须高于上方轻量竖卡规则（0,6,0），确保所有移动端底部弹层统一贴底并跟随软键盘高度。
+  .modalDialogOverlay[data-modal-overlay] > .modalDialogPanel.modalDialogPanel.modalDialogPanel.modalDialogPanel:not(.is-fullscreen) {
     position: relative;
     width: 100% !important;
     max-width: 100vw !important;
@@ -714,12 +714,18 @@ textarea {
       background: var(--uiFillStrong);
       pointer-events: none;
     }
-  }
 
-  .modalDialogOverlay .modalDialogPanel.settingsDialog,
-  .modalDialogOverlay .modalDialogPanel.dualPaneDialog {
-    height: min(88dvh, calc(var(--appHeight) - max(12px, env(safe-area-inset-top))));
-    padding: 20px 0 calc(var(--uiSpace12) + env(safe-area-inset-bottom)) !important;
+    &.settingsDialog,
+    &.dualPaneDialog {
+      height: min(88dvh, calc(var(--appHeight) - max(12px, env(safe-area-inset-top))));
+      padding: 20px 0 calc(var(--uiSpace12) + env(safe-area-inset-bottom)) !important;
+    }
+
+    // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
+    &.isSending {
+      border-radius: var(--uiRadiusLg) !important;
+      &::before { display: none; }
+    }
   }
 
   .modalDialogOverlay .modalDialogPanel.workDialog {
@@ -742,12 +748,6 @@ textarea {
         margin-right: 0;
       }
     }
-  }
-
-  // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
-  .modalDialogOverlay .modalDialogPanel.isSending:not(.is-fullscreen) {
-    border-radius: var(--uiRadiusLg) !important;
-    &::before { display: none; }
   }
 
   .modalDialogFade-enter-active {

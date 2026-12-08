@@ -51,26 +51,21 @@
         @lostpointercapture="stopSenderResize"
         @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
         @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
-      <div v-if="mobileChat" class="mobileModelBar">
-        <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
-        <thinkingSlider
-          v-if="showThinkingSlider"
-          v-model="reasoningEffort"
-          :levels="thinkingLevelsForModel"
-          :active="active"
-          :disabled="thinkingDisabled"
-          variant="mobile"
-          @commit="commitThinkingEffort" />
-      </div>
       <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
-      <div class="senderBody">
-        <actionButton v-if="mobileChat" class="mobileAddButton" iconOnly compactTouch aria-label="添加附件" :disabled="attachmentLocked" @pointerdown.prevent @click="attachmentInput?.click()">
-          <icon-plus :size="23" aria-hidden="true" />
-        </actionButton>
+      <div class="senderBody" :style="mobileChat ? { '--voiceLevel': voiceLevel.toFixed(3) } : undefined">
+        <!-- 手机辉光浮岛（docs/mobileCodaDesign.md M-D4、M-D5）：光云常驻在浮岛实体层下方；长按语音时浮岛缩成胶囊，光随音量起伏。 -->
+        <template v-if="mobileChat">
+          <glowField class="islandGlow" :on="true" :live="running || voiceActive" />
+          <span class="islandSurface" aria-hidden="true" />
+          <div v-if="voiceActive" class="voiceCapsule" aria-hidden="true">
+            <span v-for="(level, index) in capsuleWave" :key="index" :style="{ transform: `scaleY(${level})` }" />
+          </div>
+          <div class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
+        </template>
         <div v-else-if="compact" class="modelSlot"><modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" compact limits hideEffortBadge :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" /></div>
         <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
           <div ref="senderElement" class="senderEditor" @keydown.capture="handleSenderKeydown" @focusin="handleEditorFocus" @click="handleEditorClick"></div>
-          <div v-if="voiceActive" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
+          <div v-if="voiceActive && !mobileChat" class="voiceOverlay" :class="{ hasTranscript: !!voiceText }" role="status" aria-live="polite">
             <div class="voiceFeedback">
               <span class="voiceWave" aria-hidden="true"><span v-for="(level, index) in voiceWave" :key="index" :style="{ transform: `scaleY(${level})` }" /></span>
               <span class="voiceHint">{{ voiceState === 'starting' ? '正在启动语音识别…' : voiceState === 'listening' ? '开始说话，松开结束' : '正在识别…' }}</span>
@@ -152,7 +147,7 @@
                 <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
               </template>
               <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
-              <actionButton v-if="!harnessSurface && !mobileChat && (!compact || touchInput || narrowScreen)" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" aria-hidden="true" /></actionButton>
+              <actionButton v-if="!harnessSurface && (mobileChat || !compact || touchInput || narrowScreen)" class="attachButton" iconOnly compactTouch :disabled="attachmentLocked" aria-label="添加附件" title="添加附件" @pointerdown="mobileChat && $event.preventDefault()" @click="attachmentInput?.click()"><icon-paperclip :size="mobileChat ? 20 : 16" aria-hidden="true" /></actionButton>
               <mentionMenu v-if="!harnessSurface && scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
               <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
               <skillMenu v-if="!harnessSurface && scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
@@ -163,7 +158,7 @@
                 :active="active"
                 :disabled="thinkingDisabled"
                 @commit="commitThinkingEffort" />
-              <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
+              <contextUsagePopover v-if="!mobileChat || hasMobileContextUsage" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
               <permissionMode v-if="(compact || harnessSurface) && !mobileChat" :disabled="inputDisabled || voiceActive" />
               <tooltipHint
                 v-if="showGoalToggle && !mobileChat"
@@ -205,6 +200,14 @@
           </actionButton>
         </div>
       </div>
+      <div v-if="mobileChat && voiceActive" class="voiceStage" :class="`intent-${voiceIntent}`">
+        <div class="voiceBubble" role="status" aria-live="polite">
+          <small>{{ voiceHint }}</small>
+          <p v-if="voiceText"><span>{{ voiceText }}</span></p>
+        </div>
+        <span class="voiceTarget cancelTarget" :class="{ isArmed: voiceIntent === 'cancel' }" aria-hidden="true"><icon-x :size="20" /><small>取消</small></span>
+        <span class="voiceTarget textTarget" :class="{ isArmed: voiceIntent === 'text' }" aria-hidden="true"><icon-letter-case :size="20" /><small>转文字</small></span>
+      </div>
     </div>
     <teleport v-for="target in draftMentionTargets" :key="target.key" :to="target.element"><mentionThumbnail v-bind="mentionThumbnailProps(target.mention)" :directory="directory"><icon-photo :size="14" /></mentionThumbnail></teleport>
     <mentionContent ref="draftMentionPreview" :mentions="draftMentions" :directory="directory" removable @remove="removeDraftMention" />
@@ -230,7 +233,7 @@ moduleWatch(appMode, (mode, prev) => {
 <script setup lang="ts">
 import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { IconArrowUp, IconAt, IconBook, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget } from "@tabler/icons-vue";
+import { IconArrowUp, IconAt, IconBook, IconLetterCase, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget, IconX } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
@@ -291,7 +294,6 @@ const thinkingLevelsForModel = computed(() => selectedModelChoice.value?.reasoni
 const showThinkingSlider = computed(() =>
   Boolean(selectedModelChoice.value && supportsThinkingAdjustment(thinkingLevelsForModel.value)),
 );
-const mobileActionsVisible = ref(false);
 const draftAttachments = ref<AgentAttachment[]>([]);
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
@@ -352,6 +354,10 @@ const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
 const contextMenuVisible = ref(false);
+const hasMobileContextUsage = computed(() => (
+  (props.contextUsage?.tokens ?? 0) > 0
+  || ((props.stats?.tokens.input ?? 0) + (props.stats?.tokens.output ?? 0) + (props.stats?.tokens.cacheRead ?? 0) + (props.stats?.tokens.cacheWrite ?? 0)) > 0
+));
 const running = computed(() => props.busy || props.remoteRunning);
 // 保存模型配置期间只锁输入与发送；模型与思考强度控件保持可用，否则刚点选一档就因保存变成禁用而把弹层关掉。
 // 保存本身按快照串行排队，连续点选不会被先发后到的旧请求覆盖。
@@ -376,7 +382,7 @@ const hasDraft = ref(false);
 const appendReady = computed(() => running.value && !!props.appendable && hasDraft.value);
 const sendLabel = computed(() => running.value ? appendReady.value ? translate("追加消息") : translate("停止生成")
   : editingId.value ? translate("重发消息") : goalMode.value && props.showGoalToggle ? "设为目标并发送" : translate("发送消息"));
-const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
+const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, voiceIntent, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
   active: () => props.active,
   disabled: () => inputDisabled.value,
@@ -386,7 +392,21 @@ const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, vo
     skillQuery.value = undefined;
     contextMenuVisible.value = false;
   },
+  capsule: mobileChat,
+  onSend: () => trySubmit(),
 });
+const voiceHint = computed(() => {
+  if (voiceState.value === "starting") return translate("正在启动语音识别…");
+  if (voiceState.value === "stopping") return translate("正在识别…");
+  if (voiceIntent.value === "cancel") return translate("松开取消");
+  if (voiceIntent.value === "text") return translate("松开转为文字");
+  return voiceText.value ? translate("松开发送") : translate("正在听，松开发送");
+});
+// 页面其他部分（卡牌带）在手机语音模式下让位：根元素挂一个类，避免把状态一路往上传。
+if (mobileChat) {
+  watch(voiceActive, active => document.documentElement.classList.toggle("codaVoiceCapsule", active));
+  onBeforeUnmount(() => { if (voiceActive.value) document.documentElement.classList.remove("codaVoiceCapsule"); });
+}
 const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined || props.directName));
 watch(goalToggleLocked, disabled => {
   if (disabled && goalMode.value) goalMode.value = false;
@@ -608,6 +628,11 @@ const voiceWave = computed(() => voiceHistory.value.map((level, index) => {
   const taper = 0.55 + 0.45 * Math.sin(Math.PI * (index + 0.5) / voiceWaveSize);
   return Math.max(0.12, Math.min(1, level * taper * 1.15));
 }));
+// 胶囊里的声纹：取最近 15 个音量，中间高两侧低，跟着音量实时起伏。
+const capsuleWave = computed(() => voiceHistory.value.slice(-15).map((level, index, list) => {
+  const taper = 0.45 + 0.55 * Math.sin(Math.PI * (index + 0.5) / list.length);
+  return Math.max(0.16, Math.min(1, level * taper * 1.3));
+}));
 let voiceWaveTimer: ReturnType<typeof setInterval> | undefined;
 watch(voiceActive, active => {
   clearInterval(voiceWaveTimer);
@@ -662,7 +687,6 @@ watch(() => props.active, active => {
   if (!active) {
     harnessEngaged.value = false;
     contextMenuVisible.value = false;
-    mobileActionsVisible.value = false;
     mentionQuery.value = undefined;
     mentionPosition = undefined;
   }
@@ -1864,21 +1888,17 @@ defineExpose({
         .senderActions { grid-column: 2; grid-row: 2; margin: 0; }
       }
     }
+    // 手机辉光浮岛（docs/mobileCodaDesign.md §3、设计规范 §9.4）：光云常驻在实体层下方，浮岛由光托起、不加阴影；
+    // 长按语音时整条收成居中的胶囊，光云与胶囊随音量（--voiceLevel，0–1）起伏。
     &.mobileChat.compact {
+      --islandHeight: 56px;
+      --capsuleWidth: 184px;
       margin: 0 var(--uiSpace16) var(--uiSpace12);
       border-radius: 0;
       background: transparent;
       box-shadow: none;
 
-      .mobileModelBar {
-        display: flex;
-        align-items: center;
-        gap: var(--uiSpace8);
-        padding: 0 var(--uiSpace6) var(--uiSpace8);
-        pointer-events: none;
-
-        > * { pointer-events: auto; }
-      }
+      .composerPassThrough { position: relative; }
 
       .draftAttachments {
         margin-bottom: var(--uiSpace8);
@@ -1889,64 +1909,187 @@ defineExpose({
       }
 
       .senderBody {
+        position: relative;
+        isolation: isolate;
         display: flex;
         align-items: flex-end;
         gap: var(--uiSpace4);
-        padding: var(--uiSpace6);
-        border-radius: var(--uiRadiusLg);
-        background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowFloat);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+        width: 100%;
+        min-height: var(--islandHeight);
+        box-sizing: border-box;
+        margin-inline: auto;
+        padding: var(--uiSpace8);
+        border-radius: var(--uiRadiusXl);
+        background: transparent;
+        box-shadow: none;
+        transition:
+          width var(--uiDurationSlow) var(--uiEaseOutExpo),
+          transform 90ms linear;
 
-        &:focus-within {
-          box-shadow: var(--uiShadowFloat);
+        > .islandGlow {
+          z-index: -2;
+          transform-origin: 50% 100%;
+          transition: transform 90ms linear, opacity var(--uiDurationBase) var(--uiEaseStandard);
+        }
+
+        > .islandSurface {
+          position: absolute;
+          inset: 0;
+          z-index: -1;
+          border-radius: inherit;
+          background: var(--uiBgElevated);
+          transition: background-color var(--uiDurationBase) var(--uiEaseStandard);
+        }
+
+        > .modelSlot, > .senderInput, > .senderActionsShell {
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+        }
+
+        > .modelSlot {
+          display: flex;
+          flex-shrink: 0;
+          align-items: center;
+          justify-content: center;
+          width: 40px;
+          height: 40px;
+          margin: 0;
+        }
+
+        // 浮岛只有一行高：占位提示不换行，放不下时省略。
+        .senderEditor .chat-placeholder-wrap {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          word-break: normal;
         }
       }
 
-      &.voiceActive .senderBody {
-        background: var(--uiBrandTint);
+      // 语音胶囊：浮岛收窄到固定宽度、单行高度，输入与按钮淡出，声纹淡入；音量越大胶囊越鼓、光越亮越高。
+      &.voiceActive {
+        .senderBody {
+          width: var(--capsuleWidth);
+          height: var(--islandHeight);
+          min-height: 0;
+          overflow: visible;
+          transform: scale(calc(1 + var(--voiceLevel, 0) * 0.06));
+
+          // 品牌淡色叠在浮岛底色上（不做色彩空间混合，免得半透明品牌色混出偏色）。
+          > .islandSurface { background: linear-gradient(var(--uiBrandTint), var(--uiBrandTint)), var(--uiBgElevated); }
+          > .islandGlow { transform: scale(calc(1 + var(--voiceLevel, 0) * 0.2), calc(1 + var(--voiceLevel, 0) * 0.6)); }
+          > .modelSlot, > .senderInput, > .senderActionsShell {
+            opacity: 0;
+            pointer-events: none;
+          }
+          // 按压起点在编辑器上（触屏的隐式捕获仍指向它），只淡出不隐藏，免得打断这次按压。
+          > .modelSlot, > .senderActionsShell { visibility: hidden; }
+          > .senderInput { position: absolute; inset: 0; overflow: hidden; }
+          > .modelSlot, > .senderActionsShell { position: absolute; }
+        }
       }
 
-      // 语音模式与输入框同高：编辑器保持原高度只隐藏文字，声纹与识别文字单行叠在上面，最新文字靠右可见。
-      &.voiceActive .senderInput { min-height: 0; }
-      .senderInput .voiceOverlay {
+      .voiceCapsule {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
         display: flex;
         align-items: center;
-        gap: var(--uiSpace8);
-        overflow: hidden;
-        padding: 0 var(--uiSpace8);
-        border-radius: var(--uiRadiusMd);
-        background: transparent;
-        white-space: nowrap;
+        justify-content: center;
+        gap: 3px;
+        pointer-events: none;
+        animation: capsuleIn var(--uiDurationBase) var(--uiEaseStandard) both;
 
-        .voiceFeedback { flex-shrink: 0; min-height: 0; }
-        // 还没有识别文字时提示可收窄：声纹保持完整，放不下的提示以省略号结尾。
-        &:not(.hasTranscript) .voiceFeedback { flex-shrink: 1; min-width: 0; }
-        .voiceHint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-        &.hasTranscript .voiceHint { display: none; }
-        .voiceTranscript {
-          display: flex;
-          flex: 1;
-          justify-content: flex-end;
-          min-width: 0;
-          overflow: hidden;
-          > span { flex-shrink: 0; }
+        > span {
+          width: 3px;
+          height: 26px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrand);
+          transform-origin: 50% 50%;
+          transition: transform 80ms linear;
         }
       }
 
-      .mobileAddButton {
-        flex-shrink: 0;
-        width: 44px;
-        height: 44px;
-        margin: 0;
-        padding: 0;
-        background: var(--uiFillDefault);
-        color: var(--uiTextPrimary);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-        &:focus-visible { background: var(--uiFocusPlate); }
+      // 胶囊上方的识别文字与提示，左右两侧是取消 / 转文字目标区。
+      .voiceStage {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        height: var(--islandHeight);
+        pointer-events: none;
+
+        .voiceBubble {
+          position: absolute;
+          right: 0;
+          bottom: calc(100% + var(--uiSpace16));
+          left: 0;
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace12) var(--uiSpace16);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiBgElevated);
+          animation: capsuleIn var(--uiDurationBase) var(--uiEaseStandard) both;
+
+          small {
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+          }
+
+          p {
+            display: flex;
+            justify-content: flex-end;
+            margin: 0;
+            overflow: hidden;
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontBody);
+            line-height: var(--uiLineBody);
+            white-space: nowrap;
+
+            > span { flex-shrink: 0; }
+          }
+        }
+
+        .voiceTarget {
+          position: absolute;
+          top: 50%;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: var(--uiSpace4);
+          color: var(--uiTextSecondary);
+          translate: 0 -22px;
+          transition: color var(--uiDurationFast) var(--uiEaseStandard);
+          animation: capsuleIn var(--uiDurationBase) var(--uiEaseStandard) both;
+
+          svg {
+            box-sizing: content-box;
+            padding: 12px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiFillDefault);
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+          }
+
+          small { font-size: var(--uiFontCaption); line-height: 16px; }
+
+          &.isArmed {
+            color: var(--uiTextPrimary);
+
+            svg {
+              background: var(--uiInkFill);
+              color: var(--uiTextOnInk);
+              transform: scale(1.15);
+            }
+          }
+        }
+
+        .cancelTarget { left: var(--uiSpace4); }
+        .textTarget { right: var(--uiSpace4); }
+
+        &.intent-cancel .voiceBubble p { color: var(--uiTextTertiary); }
       }
 
-      .senderInput { flex: 1; min-width: 0; }
+      .senderInput { flex: 1; min-width: 0; align-self: center; }
       .senderActions {
         flex-wrap: nowrap;
         align-items: center;
@@ -1960,17 +2103,24 @@ defineExpose({
         }
       }
       .senderActions > .actionButton {
-        width: 44px;
-        height: 44px;
+        width: 40px;
+        height: 40px;
         margin: 0;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
       }
       // 只缩放图标；紧凑输入栏的按钮在按住时仍有完整的触控区。
-      .mobileAddButton, .senderActions > .actionButton {
+      .senderActions > .actionButton {
         > svg { transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
         &:active:not(:disabled) > svg { transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
       }
       .senderEditor .chat-placeholder-wrap { font-size: 16px; }
+      // 按住说话时编辑器不选字、不弹系统菜单。
+      &.voiceActive .senderEditor { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .senderBody, .senderBody > .islandGlow, .voiceCapsule > span { transition: none; }
+        .voiceCapsule, .voiceStage .voiceBubble, .voiceStage .voiceTarget { animation: none; }
+      }
     }
   }
 }
@@ -2009,5 +2159,10 @@ defineExpose({
       transform: none;
     }
   }
+}
+
+@keyframes capsuleIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 </style>
