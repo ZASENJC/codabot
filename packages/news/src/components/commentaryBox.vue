@@ -66,7 +66,8 @@
             :is="messageMarkdown"
             :content="currentEntry.content"
             :streaming="isStreaming"
-            :remoteImages="false" />
+            :remoteImages="false"
+            :localFiles="false" />
           <div class="commentaryFoot">
             <span>{{ currentEntry.cached ? "已从本地缓存读取" : (currentEntry.modelId ? "实时伴读生成" : "离线结构化速览") }}</span>
           </div>

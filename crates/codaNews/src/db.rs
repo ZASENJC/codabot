@@ -1387,7 +1387,7 @@ impl NewsDb {
         &self,
         id: String,
         name: Option<String>,
-        groupName: Option<String>,
+        groupName: Option<Option<String>>,
         enabled: Option<bool>,
     ) -> NewsResult<NewsSource> {
         self.withConn(move |conn| {
@@ -1403,7 +1403,12 @@ impl NewsDb {
                 .ok_or_else(|| NewsError::notFound("SOURCE_NOT_FOUND", "找不到指定的订阅源"))?;
 
             let nextName = name.unwrap_or(existing.name);
-            let nextGroup = groupName.or(existing.groupName);
+            let nextGroup = match groupName {
+                Some(next) => next
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty()),
+                None => existing.groupName,
+            };
             let nextEnabled = enabled.unwrap_or(existing.enabled);
 
             conn.execute(

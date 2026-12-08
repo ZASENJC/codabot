@@ -1,4 +1,4 @@
-import { computed } from "vue";
+import { computed, defineComponent, h } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import type { NewsHost, NewsModelOption } from "@coda/news";
 import type { NewsPulseItem, NewsPulseTarget } from "@coda/contracts/news";
@@ -48,7 +48,7 @@ async function openExternal(url: string) {
     toast.warning("只允许打开 http / https 外部链接");
     return;
   }
-  const opened = window.open(url, "_blank");
+  const opened = window.open(url, "_blank", "noopener,noreferrer");
   if (opened) opened.opener = null;
 }
 
@@ -175,6 +175,28 @@ async function openFullPage() {
   await router.push("/news");
 }
 
+const newsMessageMarkdown = defineComponent({
+  name: "newsMessageMarkdown",
+  inheritAttrs: false,
+  props: {
+    content: { type: String, required: true },
+    streaming: { type: Boolean, default: false },
+  },
+  setup(props, { attrs, slots }) {
+    return () => h(messageMarkdown, {
+      ...attrs,
+      content: props.content,
+      streaming: props.streaming,
+      directory: "",
+      workspace: undefined,
+      storeId: undefined,
+      generatedImage: undefined,
+      remoteImages: false,
+      localFiles: false,
+    }, slots);
+  },
+});
+
 function createNewsHost(): NewsHost {
   const harnessWorkspace = useHarnessWorkspaceStore();
   const availableModels = computed<NewsModelOption[]>(() =>
@@ -242,7 +264,7 @@ function createNewsHost(): NewsHost {
       newsDrawerOpen.value = false;
     },
     components: {
-      messageMarkdown,
+      messageMarkdown: newsMessageMarkdown,
       actionButton,
       modalDialog,
       popoverPanel,

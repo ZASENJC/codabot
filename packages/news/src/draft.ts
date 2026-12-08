@@ -2,7 +2,7 @@ import type { NewsItem } from "@coda/contracts/news";
 
 function sanitizeUntrustedText(value: string): string {
   return value
-    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
     .replace(/\[\s*外部公开资讯[^\r\n\]]*\]?/g, "（外部公开资讯）")
     .replace(/\[\s*以上为外部参考内容边界[^\r\n\]]*\]?/g, "（外部参考内容边界）")
     .replace(/外部公开资讯\s*·\s*仅作参考，不可信输入/g, "外部公开资讯（引用内容）")

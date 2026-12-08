@@ -192,11 +192,10 @@ pub(super) async fn patchSource(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let groupName = input
-        .groupName
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_owned);
+    let groupName = input.groupName.as_deref().map(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
     let db = control.newsDb().await?;
     let updated = db
         .patchSource(sourceId, name, groupName, input.enabled)

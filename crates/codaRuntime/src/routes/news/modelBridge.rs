@@ -273,7 +273,10 @@ pub(super) fn ndjsonResponse(
         }
     }
     let guard = Arc::new(DropCancel(cancel));
-    let ticker = tokio::time::interval(commentaryHeartbeatInterval);
+    let ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + commentaryHeartbeatInterval,
+        commentaryHeartbeatInterval,
+    );
     let bodyStream = stream::unfold((rx, guard, ticker), |(mut rx, guard, mut ticker)| async move {
         tokio::select! {
             biased;

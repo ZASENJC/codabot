@@ -292,12 +292,17 @@ fn extractSegmentId(rawPath: &str, prefix: &str, suffix: Option<&str>) -> Result
         .ok_or_else(|| TurnError::bad("路由参数缺失"))?;
     let idRaw = match suffix {
         Some(suf) => {
-            if rest.len() <= suf.len()
-                || !rest[rest.len() - suf.len()..].eq_ignore_ascii_case(suf)
-            {
+            let Some(splitAt) = rest.len().checked_sub(suf.len()).filter(|&n| n > 0) else {
+                return Err(TurnError::bad("路由参数缺失").into());
+            };
+            let Some(tail) = rest.get(splitAt..) else {
+                return Err(TurnError::bad("路由参数缺失").into());
+            };
+            if !tail.eq_ignore_ascii_case(suf) {
                 return Err(TurnError::bad("路由参数缺失").into());
             }
-            &rest[..rest.len() - suf.len()]
+            rest.get(..splitAt)
+                .ok_or_else(|| TurnError::bad("路由参数缺失"))?
         }
         None => rest,
     };

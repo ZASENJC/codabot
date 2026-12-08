@@ -174,6 +174,7 @@ onMounted(() => {
       })
         .then(res => (res.ok ? res.json() : null))
         .then((payload: { data?: { edition?: { itemCount?: number; readCount?: number } } } | null) => {
+          if (drawerMounted.value || onNews.value) return;
           const edition = payload?.data?.edition;
           if (edition && typeof edition.itemCount === "number" && typeof edition.readCount === "number") {
             newsHasUnread.value = edition.readCount < edition.itemCount;

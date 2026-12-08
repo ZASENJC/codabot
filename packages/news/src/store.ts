@@ -460,6 +460,9 @@ async function setReadState(itemId: string, patch: NewsReadStateRequest): Promis
 }
 
 async function selectItem(item: NewsItem, options?: { openDrawerDetail?: boolean }): Promise<void> {
+  if (state.selectedItemId !== item.id) {
+    state.articleMode = "original";
+  }
   state.selectedItemId = item.id;
   state.selectedItemSnapshot = { ...item };
   if (options?.openDrawerDetail) {
@@ -507,6 +510,7 @@ async function requestCommentary(
         forceRefresh: options.forceRefresh,
       },
       event => {
+        if (controller.signal.aborted || commentaryAborts.get(key) !== controller) return;
         const entry = state.commentaryByKey[key];
         if (!entry) return;
         if (event.type === "start") {
@@ -538,13 +542,14 @@ async function requestCommentary(
       },
       controller.signal,
     );
+    if (controller.signal.aborted || commentaryAborts.get(key) !== controller) return;
     const finalEntry = state.commentaryByKey[key];
     if (finalEntry && finalEntry.status === "streaming") {
       finalEntry.status = finalEntry.content ? "done" : "error";
       if (!finalEntry.content) finalEntry.error = "生成未返回内容";
     }
   } catch (error) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || commentaryAborts.get(key) !== controller) return;
     state.commentaryByKey[key] = {
       status: "error",
       content: state.commentaryByKey[key]?.content ?? "",

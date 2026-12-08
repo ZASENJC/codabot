@@ -95,7 +95,7 @@
           </div>
 
           <div v-else-if="article?.extractStatus === 'ok' && article.cleanMarkdown" class="proseBody">
-            <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" />
+            <component :is="messageMarkdown" :content="article.cleanMarkdown" :remoteImages="false" :localFiles="false" />
           </div>
 
           <div v-else class="fallbackBox">
@@ -137,7 +137,8 @@
               :is="messageMarkdown"
               :content="translationContent"
               :streaming="translationStreaming"
-              :remoteImages="false" />
+              :remoteImages="false"
+              :localFiles="false" />
           </div>
 
           <div v-else class="fallbackBox">
@@ -258,6 +259,9 @@ const translationStreaming = computed(() => translationEntry.value?.status === "
 const translationError = computed(() => translationEntry.value?.error ?? "");
 const translationContent = computed(() => {
   if (activeMode.value === "bilingual") {
+    if (translationStreaming.value) {
+      return translationEntry.value?.content || "";
+    }
     return translationEntry.value?.content || article.value?.bilingualMarkdown || "";
   }
   return translationEntry.value?.content || "";
