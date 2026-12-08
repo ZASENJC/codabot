@@ -59,6 +59,7 @@
       </template>
     </modalDialog>
   </template>
+  <browserStatusDock v-if="canMonitorBrowser" />
   <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
   <feedbackNotice />
   <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
@@ -72,6 +73,7 @@ import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
 import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { mobileConnection } from "@/lib/mobile";
 import { isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
@@ -113,6 +115,10 @@ const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desk
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
 const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 const workspaceApprovalStack = defineAsyncComponent(() => import("@/components/builtinTools/workspace/workspaceApprovalStack.vue"));
+const browserStatusDock = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserStatusDock.vue"));
+const canMonitorBrowser = computed(() => (
+  !isWeb && (!isMobile || (mobileConnection.value.mode === "remote" && mobileConnection.value.kind === "relay" && mobileConnection.value.online !== false))
+));
 if (hostCapabilities.mcp) useMcpControl();
 
 const route = useRoute();

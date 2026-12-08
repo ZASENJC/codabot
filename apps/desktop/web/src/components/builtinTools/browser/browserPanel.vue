@@ -3,6 +3,7 @@
     <header class="browserHeader">
       <icon-browser :size="14" aria-hidden="true" />
       <span class="browserTitle" :title="session?.url || session?.title">{{ browserAddress || session?.title || "网页浏览器" }}</span>
+      <el-button v-if="session?.browserSessionId && status !== 'ended' && live !== false" text size="small" aria-label="在常驻面板打开" title="在常驻面板打开" @click="openDockPanel"><icon-layout-navbar-expand :size="12" aria-hidden="true" /><span>面板</span></el-button>
       <el-button text size="small" :disabled="!frame" @click="expanded = true"><icon-maximize :size="12" aria-hidden="true" /><span>放大</span></el-button>
     </header>
     <teleport :to="dialogScreenTarget || 'body'" :disabled="!expanded || !dialogScreenTarget">
@@ -108,51 +109,70 @@
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElInput } from "element-plus";
-import { IconAlertCircle, IconArrowBackUp, IconArrowLeft, IconArrowRight, IconBrowser, IconHandStop, IconLock, IconMaximize, IconRefresh, IconRobot, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowBackUp, IconArrowLeft, IconArrowRight, IconBrowser, IconHandStop, IconLayoutNavbarExpand, IconLock, IconMaximize, IconRefresh, IconRobot, IconX } from "@tabler/icons-vue";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
-import type { BrowserControl, BrowserInput, BrowserSessionState, BrowserStreamEvent } from "./browserTypes";
+import { createBrowserViewer, parseBrowserControl } from "./browserClient";
+import { notifyBrowserActivity, openBrowserModal } from "./browserState";
+import type { BrowserInput, BrowserSessionState } from "./browserTypes";
 
 type PanelSession = Pick<BrowserSessionState, "browserSessionId"> & Partial<Omit<BrowserSessionState, "browserSessionId">>;
 const props = withDefaults(defineProps<{ tools: ToolCall[]; fallbackSessionId?: string; directory?: string; toolSessionId?: string; active: boolean; live?: boolean; interactive?: boolean }>(), { interactive: true });
 type BrowserScope = { directory: string } | { toolSessionId: string };
 const browserScope = computed<BrowserScope | undefined>(() => props.toolSessionId ? { toolSessionId: props.toolSessionId } : props.directory ? { directory: props.directory } : undefined);
 const latestTool = computed(() => props.tools.at(-1));
-const session = shallowRef<PanelSession>();
-const frame = ref("");
+const toolSession = shallowRef<PanelSession>();
 const expanded = ref(false);
 const dialogScreenTarget = ref<HTMLElement>();
-const frameImage = ref<HTMLImageElement>();
-const keyboardInput = ref<HTMLTextAreaElement>();
-const frameViewport = ref({ width: 0, height: 0 });
-const inputError = ref("");
 const addressDraft = ref("");
 const addressInput = ref<InstanceType<typeof ElInput>>();
-const navigationPending = ref(false);
-const handbackConfirming = ref(false);
-const handbackPending = ref(false);
-const controlHint = ref("");
-let handbackController: AbortController | undefined;
-const canInteract = computed(() => props.interactive && props.active && props.live !== false && status.value === "live");
-const canNavigate = computed(() => canInteract.value && session.value?.status === "running" && !!session.value.tabId && !!browserScope.value && !navigationPending.value);
+
+const viewer = createBrowserViewer({
+  getSessionId: () => toolSession.value?.browserSessionId,
+  getScope: () => browserScope.value,
+  isActive: () => props.active && props.live !== false,
+  isInteractive: () => props.interactive,
+});
+
+const {
+  liveSession,
+  streamSynced,
+  frame,
+  frameImage,
+  keyboardInput,
+  inputError,
+  navigationPending,
+  handbackConfirming,
+  handbackPending,
+  controlHint,
+  composing,
+  status,
+  connectionMessage,
+  canInteract,
+  isHumanControl,
+  canHandback,
+  resetInput,
+  endSession,
+  openHandbackConfirm,
+  cancelHandbackConfirm,
+  confirmHandback,
+  frameError,
+  capturePointer,
+  downScreen,
+  moveScreen,
+  upScreen,
+  lostPointer,
+  leaveScreen,
+  wheelScreen,
+  keyScreen,
+  textScreen,
+  commitComposition,
+} = viewer;
+
+const session = computed<PanelSession | undefined>(() => (
+  liveSession.value ? { ...toolSession.value, ...liveSession.value } : toolSession.value
+));
+const canNavigate = computed(() => viewer.canNavigate.value && Boolean(browserScope.value));
 const showControlBar = computed(() => props.live !== false && session.value?.status === "running" && status.value !== "ended");
-const isHumanControl = computed(() => session.value?.control === "human");
-const canHandback = computed(() => isHumanControl.value && canInteract.value && !!session.value?.browserSessionId && !!browserScope.value);
-const composing = ref(false);
-type InputTarget = BrowserScope & { sessionId: string; tabId: string };
-let inputTarget: InputTarget | undefined;
-let inputController = new AbortController();
-let releasePending = Promise.resolve();
-const inputQueue: { input: BrowserInput; target: InputTarget; controller: AbortController }[] = [];
-let sendingInput = false;
-const pressedKeys = new Map<string, string>();
-const pressedButtons = new Map<number, 1 | 2>();
-let capturedPointer: { element: HTMLElement; id: number } | undefined;
-let moveTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingMove: BrowserInput | undefined;
-let wheelTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingWheel: Extract<BrowserInput, { type: "wheel" }> | undefined;
-const status = ref<"waiting" | "connecting" | "live" | "paused" | "ended" | "error">("waiting");
-const connectionMessage = ref("");
 const browserAddress = computed(() => {
   const url = session.value?.url || "";
   try { return new URL(url).host || url; } catch { return url; }
@@ -187,7 +207,17 @@ const sensitiveInputBlocked = computed(() => {
   } catch { /* 工具失败也可能返回普通文本。 */ }
   return raw.includes("SENSITIVE_INPUT") || /敏感输入|(密码|支付卡|验证码).*(输入框|亲自输入|代填)/.test(raw);
 });
-const showSensitivePrompt = computed(() => sensitiveInputBlocked.value);
+const liveClearedAttention = computed(() => (
+  props.live !== false
+  && status.value !== "ended"
+  && streamSynced.value
+  && liveSession.value?.status === "running"
+  && liveSession.value.attention === undefined
+));
+const showSensitivePrompt = computed(() => (
+  liveSession.value?.attention === "sensitiveInput"
+  || (sensitiveInputBlocked.value && !liveClearedAttention.value)
+));
 const displayError = computed(() => inputError.value || (showSensitivePrompt.value ? "" : toolError.value));
 const operationLabel = computed(() => {
   const tool = latestTool.value;
@@ -196,13 +226,6 @@ const operationLabel = computed(() => {
   const label = typeof tool.args?.action === "string" ? labels[tool.args.action] : undefined;
   return label ? `${label}${tool.status === "running" ? "…" : "完成"}` : "";
 });
-let streamController: AbortController | undefined;
-let sessionIdentity = "";
-let sessionEnded = false;
-
-function parseControl(value: unknown): BrowserControl | undefined {
-  return value === "agent" || value === "human" ? value : undefined;
-}
 
 function readSession(tool: ToolCall): PanelSession | undefined {
   try {
@@ -217,7 +240,8 @@ function readSession(tool: ToolCall): PanelSession | undefined {
     if (typeof data.url === "string") parsed.url = data.url;
     if (typeof data.canGoBack === "boolean") parsed.canGoBack = data.canGoBack;
     if (typeof data.canGoForward === "boolean") parsed.canGoForward = data.canGoForward;
-    const control = parseControl(data.control);
+    if (data.attention === "sensitiveInput") parsed.attention = "sensitiveInput";
+    const control = parseBrowserControl(data.control);
     if (control) parsed.control = control;
     return parsed;
   } catch { return; }
@@ -225,12 +249,13 @@ function readSession(tool: ToolCall): PanelSession | undefined {
 
 watch(() => [latestTool.value?.id, latestTool.value?.result, latestTool.value?.status, latestTool.value?.args?.browserSessionId, props.tools.length, props.fallbackSessionId] as const, (current, previous) => {
   const tool = latestTool.value;
-  if (!tool) { session.value = undefined; return; }
+  if (!tool) { toolSession.value = undefined; return; }
+  if (props.live !== false) notifyBrowserActivity();
   const direct = readSession(tool);
   let next = direct;
   const requestedId = tool.args?.browserSessionId;
   if (!next && typeof requestedId === "string" && requestedId.trim()) {
-    next = session.value?.browserSessionId === requestedId ? session.value : { browserSessionId: requestedId };
+    next = toolSession.value?.browserSessionId === requestedId ? toolSession.value : { browserSessionId: requestedId };
     for (let index = props.tools.length - 2; index >= 0; index--) {
       const candidate = readSession(props.tools[index]!);
       if (candidate?.browserSessionId === requestedId) { next = candidate; break; }
@@ -243,14 +268,14 @@ watch(() => [latestTool.value?.id, latestTool.value?.result, latestTool.value?.s
     }
   }
   if (!next && props.fallbackSessionId) {
-    next = session.value?.browserSessionId === props.fallbackSessionId ? session.value : { browserSessionId: props.fallbackSessionId };
+    next = toolSession.value?.browserSessionId === props.fallbackSessionId ? toolSession.value : { browserSessionId: props.fallbackSessionId };
   }
   if (next) {
-    const currentSession = session.value;
+    const currentSession = toolSession.value;
     if (currentSession && next.browserSessionId === currentSession.browserSessionId) {
-      session.value = direct ? { ...currentSession, ...direct } : { ...next, ...currentSession };
+      toolSession.value = direct ? { ...currentSession, ...direct } : { ...next, ...currentSession };
     } else {
-      session.value = next;
+      toolSession.value = next;
     }
   }
 }, { immediate: true });
@@ -277,93 +302,12 @@ function navigateAddress(event: Event | KeyboardEvent) {
 
 function navigateBrowser(input: Extract<BrowserInput, { type: "navigate" | "back" | "forward" | "reload" }>) {
   if (!canNavigate.value) return;
-  resetInput();
-  inputError.value = "";
-  navigationPending.value = true;
-  sendInput(input);
+  viewer.navigateBrowser(input);
 }
 
-function resetInput() {
-  navigationPending.value = false;
-  const target = inputTarget;
-  inputTarget = undefined;
-  inputController.abort();
-  inputController = new AbortController();
-  inputQueue.length = 0;
-  clearTimeout(moveTimer);
-  moveTimer = undefined;
-  pendingMove = undefined;
-  clearTimeout(wheelTimer);
-  wheelTimer = undefined;
-  pendingWheel = undefined;
-  pressedKeys.clear();
-  pressedButtons.clear();
-  const pointer = capturedPointer;
-  capturedPointer = undefined;
-  if (pointer?.element.hasPointerCapture(pointer.id)) pointer.element.releasePointerCapture(pointer.id);
-  composing.value = false;
-  if (keyboardInput.value) keyboardInput.value.value = "";
-  keyboardInput.value?.blur();
-  // ACT: 释放必须排在已开始的输入之后，不能随观看流一起取消，否则远端会留下按住的键或鼠标。
-  if (target) releasePending = releasePending.then(() => fetch("/api/browser/input", { method: "POST", headers: { "Content-Type": "application/json", "x-coda-workspace": "1" }, body: JSON.stringify({ ...target, input: { type: "release" } }), keepalive: true, signal: AbortSignal.timeout(5000) })).then(() => {}, () => {});
-}
-
-function abortHandback() {
-  handbackController?.abort();
-  handbackController = undefined;
-  handbackPending.value = false;
-}
-
-function openHandbackConfirm() {
-  if (!canHandback.value || handbackPending.value) return;
-  inputError.value = "";
-  handbackConfirming.value = true;
-}
-
-function cancelHandbackConfirm() {
-  if (handbackPending.value) return;
-  handbackConfirming.value = false;
-}
-
-async function confirmHandback() {
-  const scope = browserScope.value;
-  const sessionId = session.value?.browserSessionId;
-  if (!canHandback.value || handbackPending.value || !scope || !sessionId) return;
-  resetInput();
-  handbackPending.value = true;
-  inputError.value = "";
-  const controller = new AbortController();
-  handbackController = controller;
-  try {
-    await releasePending;
-    controller.signal.throwIfAborted();
-    const response = await fetch("/api/browser/handback", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-coda-workspace": "1" },
-      body: JSON.stringify({ ...scope, sessionId }),
-      signal: controller.signal,
-    });
-    const result = await response.json().catch(() => null);
-    if (controller.signal.aborted || session.value?.browserSessionId !== sessionId) return;
-    if (response.status === 404) { endSession(result?.message); return; }
-    if (!response.ok || !result || result.code !== 200) throw new Error(result?.message || "交还控制权失败");
-    const currentSession = session.value;
-    if (result.data && typeof result.data === "object") {
-      receiveEvent({ type: "state", session: result.data }, sessionId);
-    } else if (currentSession && currentSession.browserSessionId === sessionId) {
-      session.value = { ...currentSession, control: "agent" };
-    }
-    handbackConfirming.value = false;
-    controlHint.value = "";
-    inputError.value = "";
-  } catch (error) {
-    if (!controller.signal.aborted) {
-      inputError.value = error instanceof Error ? error.message : "交还控制权失败";
-    }
-  } finally {
-    if (handbackController === controller) handbackController = undefined;
-    handbackPending.value = false;
-  }
+function openDockPanel() {
+  expanded.value = false;
+  openBrowserModal(session.value?.browserSessionId);
 }
 
 watch(expanded, () => {
@@ -380,322 +324,19 @@ watch(() => [session.value?.browserSessionId, session.value?.status, session.val
   }
 });
 
-function stopStream() {
-  resetInput();
-  streamController?.abort();
-  streamController = undefined;
-}
-
-function endSession(message = "该浏览器会话已结束，无法继续观看") {
-  abortHandback();
-  resetInput();
-  handbackConfirming.value = false;
-  controlHint.value = "";
-  sessionEnded = true;
-  status.value = "ended";
-  connectionMessage.value = message;
-}
-
-watch([() => props.active, browserScope, () => session.value?.browserSessionId, () => session.value?.status === "closed", () => props.live] as const, ([active, scope, sessionId, closed, live]) => {
-  stopStream();
-  const identity = scope && sessionId ? JSON.stringify([scope, sessionId]) : "";
-  if (identity !== sessionIdentity) {
-    abortHandback();
-    handbackConfirming.value = false;
-    controlHint.value = "";
-    sessionIdentity = identity;
-    sessionEnded = false;
-    frame.value = "";
-    connectionMessage.value = "";
-  }
-  if (!active) { expanded.value = false; status.value = "paused"; return; }
-  // ACT: 同一浏览器可跨轮复用；旧轮只保留已收到的末帧，不重连获取后续轮次的画面。
-  if (live === false) { expanded.value = false; status.value = "paused"; connectionMessage.value = ""; return; }
-  if (closed || sessionEnded) { endSession(); return; }
-  if (!scope || !sessionId) { status.value = "waiting"; return; }
-  status.value = "connecting";
-  connectionMessage.value = "";
-  const controller = new AbortController();
-  streamController = controller;
-  void connect(scope, sessionId, controller);
-}, { immediate: true });
-
-function receiveEvent(event: BrowserStreamEvent, sessionId: string) {
-  if (event.type === "state") {
-    const state = event.session;
-    if (!state || state.browserSessionId !== sessionId || typeof state.tabId !== "string" || typeof state.url !== "string" || typeof state.title !== "string" || !["running", "closed"].includes(state.status) || (state.control !== undefined && !parseControl(state.control))) throw new Error("浏览器状态无效");
-    if (state.tabId !== session.value?.tabId) { frame.value = ""; resetInput(); }
-    session.value = state;
-    if (state.control !== "human") {
-      handbackConfirming.value = false;
-      controlHint.value = "";
-    }
-    if (state.status === "closed") { endSession(); return false; }
-    status.value = frame.value ? "live" : "waiting";
-  }
-  if (event.type === "frame") {
-    if (event.sessionId !== sessionId || event.tabId !== session.value?.tabId) return true;
-    if (event.mimeType !== "image/jpeg" || typeof event.data !== "string" || !event.data) throw new Error("浏览器画面无效");
-    frameViewport.value = { width: event.width, height: event.height };
-    frame.value = `data:image/jpeg;base64,${event.data}`;
-    connectionMessage.value = "";
-    status.value = "live";
-  }
-  if (event.type === "closed" && event.sessionId === sessionId) { endSession(); return false; }
-  if (event.type === "error") throw new Error(typeof event.message === "string" ? event.message : "浏览器画面连接失败");
-  return true;
-}
-
-async function connect(scope: BrowserScope, sessionId: string, controller: AbortController) {
-  let reader: ReadableStreamDefaultReader<string> | undefined;
-  try {
-    const query = new URLSearchParams({ ...scope, sessionId });
-    const response = await fetch(`/api/browser/stream?${query}`, { headers: { "x-coda-workspace": "1" }, signal: controller.signal });
-    controller.signal.throwIfAborted();
-    if (streamController !== controller) return;
-    if (response.status === 404) { endSession(); return; }
-    if (!response.ok) {
-      const result = await response.json().catch(() => null);
-      throw new Error(result?.message || `浏览器画面请求失败（${response.status}）`);
-    }
-    if (!response.body || !response.headers.get("content-type")?.includes("application/x-ndjson")) throw new Error("未收到浏览器画面流");
-    reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let pending = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      controller.signal.throwIfAborted();
-      pending += value ?? "";
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      if (done) lines.push(pending);
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const event: unknown = JSON.parse(line);
-        if (!event || typeof event !== "object" || !("type" in event)) throw new Error("浏览器画面事件无效");
-        if (!receiveEvent(event as BrowserStreamEvent, sessionId)) return;
-      }
-      if (done) throw new Error("浏览器画面连接已中断");
-    }
-  } catch (error) {
-    if (controller.signal.aborted || streamController !== controller) return;
-    resetInput();
-    status.value = "error";
-    connectionMessage.value = error instanceof Error ? error.message : "浏览器画面连接失败";
-  } finally {
-    await reader?.cancel().catch(() => {});
-    reader?.releaseLock();
-    if (streamController === controller) streamController = undefined;
-  }
-}
-
-function frameError() {
-  resetInput();
-  status.value = "error";
-  connectionMessage.value = "浏览器画面读取失败";
-}
-
-function focusInput() {
-  if (canInteract.value) keyboardInput.value?.focus({ preventScroll: true });
-}
-
-function screenPoint(event: MouseEvent, outside = false) {
-  const image = frameImage.value;
-  if (!canInteract.value || !image?.naturalWidth || !image.naturalHeight || !frameViewport.value.width || !frameViewport.value.height) return;
-  const rect = image.getBoundingClientRect();
-  const scale = Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
-  const width = image.naturalWidth * scale;
-  const height = image.naturalHeight * scale;
-  const x = event.clientX - rect.left - (rect.width - width) / 2;
-  const y = event.clientY - rect.top - (rect.height - height) / 2;
-  if (!outside && (x < 0 || y < 0 || x >= width || y >= height)) return;
-  return { x: x / width * frameViewport.value.width, y: y / height * frameViewport.value.height };
-}
-
-function isUserActionInput(input: BrowserInput): boolean {
-  if (input.type === "release") return false;
-  if (input.type === "mouse") return input.event === "down";
-  if (input.type === "key") return input.event !== "up";
-  return true;
-}
-
-function sendInput(input: BrowserInput) {
-  const current = session.value;
-  const scope = browserScope.value;
-  if (!canInteract.value || handbackPending.value || !current?.tabId || !scope || !streamController) return;
-  if (navigationPending.value && !["navigate", "back", "forward", "reload"].includes(input.type)) return;
-  const target = { ...scope, sessionId: current.browserSessionId, tabId: current.tabId };
-  inputTarget = target;
-  const queued = { input, target, controller: inputController };
-  // ACT: HTTP 慢于指针移动时只保留尚未发送的最新位置；按下、抬起和键盘事件仍严格排序。
-  const previous = inputQueue.at(-1);
-  if (input.type === "mouse" && input.event === "move" && previous?.input.type === "mouse" && previous.input.event === "move") inputQueue[inputQueue.length - 1] = queued;
-  else inputQueue.push(queued);
-  void drainInput();
-}
-
-async function drainInput() {
-  if (sendingInput) return;
-  sendingInput = true;
-  while (inputQueue.length) {
-    const { input, target, controller } = inputQueue.shift()!;
-    await releasePending;
-    if (controller.signal.aborted) continue;
-    const wasHuman = session.value?.control === "human";
-    if (wasHuman && isUserActionInput(input)) controlHint.value = "";
-    try {
-      const response = await fetch("/api/browser/input", { method: "POST", headers: { "Content-Type": "application/json", "x-coda-workspace": "1" }, body: JSON.stringify({ ...target, input }), signal: controller.signal });
-      const result = await response.json().catch(() => null);
-      if (controller.signal.aborted) continue;
-      if (response.status === 404) { endSession(result?.message); continue; }
-      if (!response.ok || !result || result.code !== 200) throw new Error(result?.message || "网页操作失败");
-      const data = result.data && typeof result.data === "object" ? result.data as Partial<BrowserSessionState> : undefined;
-      const nextControl = parseControl(data?.control);
-      const currentSession = session.value;
-      if (["navigate", "back", "forward", "reload"].includes(input.type)) {
-        receiveEvent({ type: "state", session: result.data }, target.sessionId);
-      } else if (nextControl && currentSession && currentSession.browserSessionId === target.sessionId) {
-        session.value = { ...currentSession, control: nextControl };
-        if (nextControl !== "human") handbackConfirming.value = false;
-      }
-      if (!wasHuman && nextControl === "human") controlHint.value = "已切为我控制，请继续操作";
-      inputError.value = "";
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        inputError.value = error instanceof Error ? error.message : "网页操作失败";
-        resetInput();
-      }
-    } finally {
-      if (controller === inputController && ["navigate", "back", "forward", "reload"].includes(input.type)) navigationPending.value = false;
-    }
-  }
-  sendingInput = false;
-}
-
-function inputModifiers(event: MouseEvent | KeyboardEvent): ("Alt" | "Control" | "Meta" | "Shift")[] {
-  return [event.altKey ? "Alt" : "", event.ctrlKey ? "Control" : "", event.metaKey ? "Meta" : "", event.shiftKey ? "Shift" : ""].filter(Boolean) as ("Alt" | "Control" | "Meta" | "Shift")[];
-}
-
-function mouseButton(button: number) {
-  return button === 2 ? "right" : button === 1 ? "middle" : "left";
-}
-
-function capturePointer(event: PointerEvent) {
-  if (event.pointerType === "touch" || event.button > 2 || !screenPoint(event)) return;
-  const element = event.currentTarget as HTMLElement;
-  capturedPointer = { element, id: event.pointerId };
-  element.setPointerCapture(event.pointerId);
-}
-
-function downScreen(event: MouseEvent) {
-  if (event.button > 2) return;
-  const point = screenPoint(event);
-  if (!point) return;
-  focusInput();
-  flushMove();
-  flushWheel();
-  const clickCount = event.detail > 1 ? 2 : 1;
-  pressedButtons.set(event.button, clickCount);
-  sendInput({ type: "mouse", event: "down", ...point, button: mouseButton(event.button), clickCount, modifiers: inputModifiers(event) });
-}
-
-function moveScreen(event: PointerEvent) {
-  if (!canInteract.value || event.pointerType === "touch") return;
-  const point = screenPoint(event, pressedButtons.size > 0);
-  pendingMove = { type: "mouse", event: "move", ...(point || { x: -1, y: -1 }), modifiers: inputModifiers(event) };
-  if (!moveTimer) moveTimer = setTimeout(flushMove, 32);
-}
-
-function flushMove() {
-  clearTimeout(moveTimer);
-  moveTimer = undefined;
-  if (pendingMove) sendInput(pendingMove);
-  pendingMove = undefined;
-}
-
-function upScreen(event: MouseEvent) {
-  const clickCount = pressedButtons.get(event.button);
-  if (!clickCount) return;
-  flushMove();
-  const point = screenPoint(event, true);
-  if (point) sendInput({ type: "mouse", event: "up", ...point, button: mouseButton(event.button), clickCount, modifiers: inputModifiers(event) });
-  pressedButtons.delete(event.button);
-  if (!pressedButtons.size) capturedPointer = undefined;
-}
-
-function lostPointer(event: PointerEvent) {
-  if (capturedPointer?.id === event.pointerId) resetInput();
-}
-
-function leaveScreen(event: PointerEvent) {
-  if (pressedButtons.size) return;
-  flushMove();
-  sendInput({ type: "mouse", event: "move", x: -1, y: -1, modifiers: inputModifiers(event) });
-}
-
-function wheelScreen(event: WheelEvent) {
-  const point = screenPoint(event);
-  if (!point) return;
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? frameViewport.value.height : 1;
-  pendingWheel = { type: "wheel", ...point, modifiers: inputModifiers(event), deltaX: (pendingWheel?.deltaX || 0) + event.deltaX * unit, deltaY: (pendingWheel?.deltaY || 0) + event.deltaY * unit };
-  if (wheelTimer) return;
-  wheelTimer = setTimeout(flushWheel, 80);
-}
-
-function flushWheel() {
-  clearTimeout(wheelTimer);
-  wheelTimer = undefined;
-  if (pendingWheel) sendInput({ ...pendingWheel, deltaX: Math.max(-10000, Math.min(10000, pendingWheel.deltaX)), deltaY: Math.max(-10000, Math.min(10000, pendingWheel.deltaY)) });
-  pendingWheel = undefined;
-}
-
-function keyScreen(event: KeyboardEvent) {
-  if (!canInteract.value) return;
-  const code = event.code || event.key;
-  if (event.type === "keyup") {
-    const key = pressedKeys.get(code);
-    if (!key) return;
-    pressedKeys.delete(code);
-    sendInput({ type: "key", event: "up", key, modifiers: inputModifiers(event) });
+watch([() => props.active, browserScope, () => toolSession.value?.browserSessionId, () => toolSession.value?.status === "closed", () => props.live] as const, ([active, scope, sessionId, closed, live]) => {
+  if (!active || live === false) expanded.value = false;
+  if (!scope) {
+    viewer.syncStream(false, sessionId, undefined, closed, false);
+    if (active && live !== false) status.value = "waiting";
     return;
   }
-  if (event.isComposing || composing.value || event.keyCode === 229 || ["Process", "Dead", "Unidentified", "AltGraph"].includes(event.key) || event.getModifierState("AltGraph")) return;
-  if (((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v") || (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Insert")) return;
-  const clipboard = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ["c", "v", "x"].includes(event.key.toLowerCase());
-  // 非拉丁键盘及 IME 由原生 textarea 的新增文本输入，避免按 US 键位猜测字符。
-  if (event.key.length === 1 && event.key.charCodeAt(0) > 126 && !event.ctrlKey && !event.metaKey && !event.altKey) return;
-  if (!clipboard) event.preventDefault();
-  const key = pressedKeys.get(code) || (event.key === " " ? "Space" : event.key);
-  pressedKeys.set(code, key);
-  sendInput({ type: "key", event: "down", key, modifiers: inputModifiers(event) });
-}
+  // ACT: 同一浏览器可跨轮复用；旧轮只保留已收到的末帧，不重连获取后续轮次的画面。
+  viewer.syncStream(active, sessionId, scope, closed, live === false);
+}, { immediate: true });
 
-function textScreen(event?: Event) {
-  if (!canInteract.value || composing.value || (event instanceof InputEvent && event.isComposing) || !keyboardInput.value || document.activeElement !== keyboardInput.value) return;
-  const text = keyboardInput.value.value;
-  keyboardInput.value.value = "";
-  for (let offset = 0; offset < text.length; offset += 20000) sendInput({ type: "text", text: text.slice(offset, offset + 20000) });
-}
-
-function commitComposition() {
-  if (!composing.value) return;
-  composing.value = false;
-  textScreen();
-}
-
-function visibilityChanged() {
-  if (document.hidden) resetInput();
-}
-
-onMounted(() => {
-  window.addEventListener("blur", resetInput);
-  document.addEventListener("visibilitychange", visibilityChanged);
-});
-onBeforeUnmount(() => {
-  abortHandback();
-  stopStream();
-  window.removeEventListener("blur", resetInput);
-  document.removeEventListener("visibilitychange", visibilityChanged);
-});
+onMounted(() => viewer.bindLifecycle());
+onBeforeUnmount(() => viewer.disposeLifecycle());
 </script>
 
 <style lang="scss">

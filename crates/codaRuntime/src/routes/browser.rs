@@ -1,6 +1,7 @@
-//! N4-H2：浏览器画面流（`GET /api/browser/stream`）、人工输入（`POST /api/browser/input`）与交还控制权（`POST /api/browser/handback`）原生路由。
+//! N4-H2：受控浏览器会话列表（`GET /api/browser/sessions`）、画面流（`GET /api/browser/stream`）、
+//! 人工输入（`POST /api/browser/input`）、交还控制权（`POST /api/browser/handback`）与关闭会话（`POST /api/browser/close`）原生路由。
 //!
-//! 桌面目标下复用 N2-C `executors::browser::NativeBrowserBridge` 的 `subscribe` / `input` / `handback` 与 `BrowserViewer`；
+//! 桌面目标下复用 N2-C `executors::browser::NativeBrowserBridge`；
 //! 非桌面目标（如 Android）固定返回 404，与旧路由行为一致。
 use super::{Caller, Control, Fail, Out, guard};
 use crate::{dispatch::NativeDispatch, turn::TurnError};
@@ -14,9 +15,11 @@ use super::{input as readInput, invalidField, queryMap, strictObject, unavailabl
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::{
     dispatch::RequestSource,
-    executors::browser::{BrowserOwner, BrowserViewer, Frame, NativeBrowserBridge},
+    executors::browser::{BrowserOwner, BrowserSessionState, BrowserViewer, Frame, NativeBrowserBridge},
     registry::control::sameDirectory,
 };
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use coda_core::path::{canonicalizePath, isSameOrWithinPath};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use serde_json::{Map, Value};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -35,17 +38,20 @@ use futures_util::stream;
 use serde_json::json;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     convert::Infallible,
+    path::Path,
     sync::Arc,
     time::Duration,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
+    Sessions,
     Stream,
     Input,
     Handback,
+    Close,
 }
 
 impl Op {
@@ -53,16 +59,21 @@ impl Op {
         let get = matches!(*method, Method::GET | Method::HEAD);
         let post = *method == Method::POST;
         Some(match path {
+            "/api/browser/sessions" if get => Self::Sessions,
             "/api/browser/stream" if get => Self::Stream,
             "/api/browser/input" if post => Self::Input,
             "/api/browser/handback" if post => Self::Handback,
+            "/api/browser/close" if post => Self::Close,
             _ => return None,
         })
     }
 
     pub(super) fn noStore(self) -> bool {
         // Stream 自行携带 `Cache-Control: no-store, no-transform`，避免被外层覆盖掉 `no-transform`。
-        matches!(self, Self::Input | Self::Handback)
+        matches!(
+            self,
+            Self::Sessions | Self::Input | Self::Handback | Self::Close
+        )
     }
 }
 
@@ -240,7 +251,11 @@ fn validateBrowserInput(raw: &Value) -> Result<Value, Fail> {
             strictObject(map, &["type", "url"])?;
             checkWebUrl(map.get("url"))?;
         }
-        "release" | "back" | "forward" | "reload" => {
+        "selectTab" | "closeTab" => {
+            strictObject(map, &["type", "tabId"])?;
+            parseTabId(map)?;
+        }
+        "release" | "back" | "forward" | "reload" | "newTab" => {
             strictObject(map, &["type"])?;
         }
         _ => return Err(invalidField("input.type")),
@@ -272,9 +287,29 @@ fn requireBridge(control: &Control) -> Result<Arc<NativeBrowserBridge>, Fail> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn requireOwner(caller: &Caller, denyMessage: &str) -> Result<bool, Fail> {
+    let restricted = matches!(caller.source, RequestSource::Paired(_));
+    if restricted || !caller.localOwner {
+        return Err(TurnError::forbidden(denyMessage).into());
+    }
+    Ok(restricted)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn viewerStateValue(state: &BrowserSessionState) -> Value {
+    let mut value = serde_json::to_value(state).unwrap_or_else(|_| json!({}));
+    let tabs = serde_json::to_value(&state.tabs).unwrap_or_else(|_| json!([]));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("tabs".into(), tabs);
+    }
+    value
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 enum BrowserScope {
     Workspace(String),
     Temporary(Uuid),
+    Owner,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -284,7 +319,10 @@ fn parseScope(map: &Map<String, Value>) -> Result<BrowserScope, Fail> {
     match (directory, toolSessionId) {
         (Some(dir), None) => Ok(BrowserScope::Workspace(dir)),
         (None, Some(id)) => Ok(BrowserScope::Temporary(id)),
-        _ => Err(TurnError::bad("请提供工作目录或临时对话身份，不能同时提供").into()),
+        (None, None) => Ok(BrowserScope::Owner),
+        (Some(_), Some(_)) => {
+            Err(TurnError::bad("请提供工作目录或临时对话身份，不能同时提供").into())
+        }
     }
 }
 
@@ -301,6 +339,19 @@ async fn resolveViewer(
     let restricted = matches!(caller.source, RequestSource::Paired(_));
     let mobile = false;
     match scope {
+        BrowserScope::Owner => {
+            let restricted = requireOwner(caller, "当前环境不允许调用本地浏览器")?;
+            let Some(owner) = bridge.ownerOf(browserSessionId).await else {
+                return Err(
+                    TurnError::new(StatusCode::NOT_FOUND, "浏览器会话不存在或已关闭").into(),
+                );
+            };
+            Ok(BrowserViewer {
+                owner,
+                restricted,
+                mobile,
+            })
+        }
         BrowserScope::Temporary(toolId) => {
             if restricted {
                 return Err(TurnError::forbidden("共享连接不能访问本机管理接口").into());
@@ -394,14 +445,89 @@ pub(super) async fn handle(
     {
         let _ = (control, dispatch, parts, body);
         let message = match op {
-            Op::Stream => "浏览器画面仅在桌面客户端中可用",
-            Op::Input | Op::Handback => "浏览器操作仅在桌面客户端中可用",
+            Op::Sessions | Op::Stream => "浏览器画面仅在桌面客户端中可用",
+            Op::Input | Op::Handback | Op::Close => "浏览器操作仅在桌面客户端中可用",
         };
         return Err(TurnError::new(StatusCode::NOT_FOUND, message).into());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     match op {
+        Op::Sessions => {
+            requireOwner(caller, "当前环境不允许查看宿主机浏览器")?;
+            let Some(bridge) = control.browser.get() else {
+                return Ok(Out::Data(json!({ "sessions": [] })));
+            };
+            let records = bridge.listSessions().await;
+            if records.is_empty() {
+                return Ok(Out::Data(json!({ "sessions": [] })));
+            }
+            let botsCanon = canonicalizePath(&control.bots).ok();
+            let mut knownBots: Option<HashSet<String>> = None;
+            let mut sessions = Vec::with_capacity(records.len());
+            for record in records {
+                let wsPath = record.owner.workspaceId.as_deref();
+                let ownerSession = &record.owner.ownerSessionId;
+                let fileCandidate = (!ownerSession.contains(['/', '\\'])
+                    && ownerSession.ends_with(".jsonl"))
+                .then_some(ownerSession.as_str());
+                let inBots = wsPath.is_some_and(|ws| {
+                    let path = Path::new(ws);
+                    isSameOrWithinPath(&control.bots, path)
+                        || botsCanon
+                            .as_ref()
+                            .zip(canonicalizePath(path).ok())
+                            .is_some_and(|(root, target)| isSameOrWithinPath(root, &target))
+                });
+                let isBot = if inBots {
+                    true
+                } else if let Some(candidate) = fileCandidate {
+                    let set = knownBots.get_or_insert_with(|| {
+                        control
+                            .botRegistry
+                            .read()
+                            .map(|reg| reg.bots.into_keys().collect())
+                            .unwrap_or_default()
+                    });
+                    set.contains(candidate)
+                } else {
+                    false
+                };
+                let isTemporary = !isBot
+                    && dispatch
+                        .singleSessions()
+                        .isTemporaryBrowserOwner(wsPath, ownerSession);
+                let sourceKind = if isBot {
+                    "bot"
+                } else if isTemporary {
+                    "temporary"
+                } else {
+                    "workspace"
+                };
+                let mut item = match viewerStateValue(&record.state) {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+                item.insert("sourceKind".into(), Value::String(sourceKind.into()));
+                if isBot
+                    && let Some(file) = fileCandidate
+                {
+                    item.insert("botFile".into(), Value::String(file.into()));
+                }
+                if sourceKind == "workspace"
+                    && let Some(name) = wsPath
+                        .and_then(|ws| Path::new(ws).file_name())
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                {
+                    item.insert("workspaceName".into(), Value::String(name.into()));
+                }
+                item.insert("startedAt".into(), json!(record.startedAt));
+                item.insert("updatedAt".into(), json!(record.updatedAt));
+                sessions.push(Value::Object(item));
+            }
+            Ok(Out::Data(json!({ "sessions": sessions })))
+        }
         Op::Stream => {
             let query = queryMap(parts);
             let scope = parseScope(&query)?;
@@ -432,7 +558,7 @@ pub(super) async fn handle(
             } else {
                 queued.push_back(Bytes::from(format!(
                     "{}\n",
-                    json!({ "type": "state", "session": initialState })
+                    json!({ "type": "state", "session": viewerStateValue(&initialState) })
                 )));
                 if let Some(frame) = subscription.frames.borrow_and_update().clone()
                     && frame.tabId == currentTabId
@@ -482,7 +608,10 @@ pub(super) async fn handle(
                                         return Some((Ok(Bytes::from(closedLine(&st.sessionId))), st));
                                     }
                                     st.currentTabId = next.tabId.clone();
-                                    let line = format!("{}\n", json!({ "type": "state", "session": next }));
+                                    let line = format!(
+                                        "{}\n",
+                                        json!({ "type": "state", "session": viewerStateValue(&next) })
+                                    );
                                     return Some((Ok(Bytes::from(line)), st));
                                 }
                                 Err(_) => {
@@ -539,11 +668,19 @@ pub(super) async fn handle(
             )?;
             let scope = parseScope(&payload)?;
             let sessionId = parseRequiredUuid(&payload, "sessionId")?.to_string();
-            let tabId = parseTabId(&payload)?;
             let rawInput = payload
                 .get("input")
                 .ok_or_else(|| invalidField("input"))?;
             let validatedInput = validateBrowserInput(rawInput)?;
+            let tabOptional = matches!(
+                validatedInput["type"].as_str(),
+                Some("selectTab" | "newTab" | "closeTab")
+            );
+            let tabId = if tabOptional && !payload.contains_key("tabId") {
+                String::new()
+            } else {
+                parseTabId(&payload)?
+            };
             let bridge = requireBridge(control)?;
             let viewer = resolveViewer(
                 control,
@@ -559,8 +696,7 @@ pub(super) async fn handle(
                 .input(&viewer, &sessionId, &tabId, validatedInput)
                 .await
                 .map_err(hostFail)?;
-            let value = serde_json::to_value(state).map_err(|_| unavailable())?;
-            Ok(Out::Data(value))
+            Ok(Out::Data(viewerStateValue(&state)))
         }
         Op::Handback => {
             let payload = readInput(parts, body).await?;
@@ -582,8 +718,29 @@ pub(super) async fn handle(
                 .handback(&viewer, &sessionId)
                 .await
                 .map_err(hostFail)?;
-            let value = serde_json::to_value(state).map_err(|_| unavailable())?;
-            Ok(Out::Data(value))
+            Ok(Out::Data(viewerStateValue(&state)))
+        }
+        Op::Close => {
+            let payload = readInput(parts, body).await?;
+            strictObject(&payload, &["directory", "toolSessionId", "sessionId"])?;
+            let scope = parseScope(&payload)?;
+            let sessionId = parseRequiredUuid(&payload, "sessionId")?.to_string();
+            let bridge = requireBridge(control)?;
+            let viewer = resolveViewer(
+                control,
+                dispatch,
+                &bridge,
+                caller,
+                parts,
+                scope,
+                &sessionId,
+            )
+            .await?;
+            let state = bridge
+                .closeSession(&viewer, &sessionId)
+                .await
+                .map_err(hostFail)?;
+            Ok(Out::Data(viewerStateValue(&state)))
         }
     }
 }

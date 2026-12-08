@@ -624,7 +624,27 @@ async fn tabs(session: &Session, offset: usize) -> Result<Value, HostFailure> {
     Ok(json!({"tabs": result, "total": all.len(), "nextOffset": next}))
 }
 
-async fn closeTab(session: &Session, id: &str) -> Result<(), HostFailure> {
+pub(super) async fn openNewTab(session: &Session) -> Result<(), HostFailure> {
+    if session.lock().tabs.len() >= super::session::maxTabs {
+        return Err(invalid("当前浏览器会话打开的标签页数量已达上限"));
+    }
+    let created = session
+        .cdp
+        .call(None, "Target.createTarget", json!({"url": "about:blank"}))
+        .await?;
+    let id = created["targetId"]
+        .as_str()
+        .ok_or_else(|| internal("无法打开新标签页"))?
+        .to_owned();
+    session
+        .waitFor(Duration::from_secs(10), |state| {
+            state.tabs.iter().any(|t| t.id == id && t.ready)
+        })
+        .await?;
+    session.activate(&id).await
+}
+
+pub(super) async fn closeTab(session: &Session, id: &str) -> Result<(), HostFailure> {
     if session.lock().tab(id).is_none() {
         return Err(failure(404, "NOT_FOUND", "标签页不属于当前浏览器会话"));
     }
@@ -722,20 +742,7 @@ pub(super) async fn perform(
         match action {
             Action::Open | Action::Navigate | Action::NewTab => {
                 if action == Action::NewTab {
-                    let created = session
-                        .cdp
-                        .call(None, "Target.createTarget", json!({"url": "about:blank"}))
-                        .await?;
-                    let id = created["targetId"]
-                        .as_str()
-                        .ok_or_else(|| internal("无法打开新标签页"))?
-                        .to_owned();
-                    session
-                        .waitFor(Duration::from_secs(10), |state| {
-                            state.tabs.iter().any(|t| t.id == id && t.ready)
-                        })
-                        .await?;
-                    session.activate(&id).await?;
+                    openNewTab(session).await?;
                 }
                 match url {
                     Some(url) => navigate(session, policy, url).await?,
@@ -810,6 +817,27 @@ pub(super) async fn perform(
         Ok(())
     }
     .await;
+    match &outcome {
+        Ok(())
+            if matches!(
+                action,
+                Action::Open
+                    | Action::Navigate
+                    | Action::NewTab
+                    | Action::Type
+                    | Action::PressKey
+                    | Action::SelectTab
+                    | Action::CloseTab
+                    | Action::Close
+            ) =>
+        {
+            session.setAttention(None);
+        }
+        Err(error) if error.code.as_str() == "SENSITIVE_INPUT" => {
+            session.setAttention(Some("sensitiveInput"));
+        }
+        _ => {}
+    }
     session.refresh().await;
     if needsControl && (session.isHumanControlled() || session.controlEpoch() != epochBefore) {
         return Err(controlReclaimed());
@@ -995,5 +1023,36 @@ pub(super) async fn manual(
         }
         _ => return Err(invalid("不支持的浏览器输入")),
     }
+    if matches!(kind, "text" | "navigate" | "back" | "forward" | "reload")
+        || (kind == "key" && event != "up")
+    {
+        session.setAttention(None);
+    }
+    Ok(())
+}
+
+/// 人工标签页切换、新建与关闭操作；调用方已持有会话动作队列。
+pub(super) async fn manualTab(session: &Session, input: &Value) -> Result<(), HostFailure> {
+    match input["type"].as_str().unwrap_or_default() {
+        "selectTab" => {
+            let tabId = input["tabId"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| invalid("tabId 缺失"))?;
+            session.activate(tabId).await?;
+        }
+        "newTab" => {
+            openNewTab(session).await?;
+        }
+        "closeTab" => {
+            let tabId = input["tabId"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| invalid("tabId 缺失"))?;
+            closeTab(session, tabId).await?;
+        }
+        _ => return Err(invalid("不支持的标签页操作")),
+    }
+    session.setAttention(None);
     Ok(())
 }
