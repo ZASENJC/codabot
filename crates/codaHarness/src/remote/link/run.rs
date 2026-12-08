@@ -82,7 +82,10 @@ fn describe(command: &str) -> (String, Vec<&'static str>) {
             | '\u{2060}'..='\u{2064}'
             | '\u{FEFF}'
             | '\u{00AD}'
-            | '\u{180E}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{034F}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{115F}'
             | '\u{1160}'
             | '\u{3164}'
@@ -359,7 +362,7 @@ pub(super) async fn run(ctx: &Ctx, args: &Value) -> Result<i32, LinkFail> {
         LinkRunView { reqId: ctx.reqId.to_string(), command: command.clone(), cwd: cwdRel.clone(), terminal: ctx.source.clone(), state: LinkRunState::Approval, startedAt: nowMs() },
     );
     let _entry = RunEntry(ctx);
-    loop {
+    let _permit = loop {
         updateRun(ctx, Some(LinkRunState::Approval));
         let grant = approve(ctx, &command, &cwdRel, &local, timeout).await?;
         *ctx.grant.lock() = Some(grant);
@@ -369,24 +372,25 @@ pub(super) async fn run(ctx: &Ctx, args: &Value) -> Result<i32, LinkFail> {
             r = barrier(ctx, arrived) => r?,
             () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
         }
-        // 屏障拉回的远端改动可能落成待审项（改过的 `package.json` 脚本、Agent 指令文件等）：放行时还没有，执行前再查一次，
-        // 有就回到审批，主人处理完再判（§7.1）。智能允许与「本次联调都允许」的记录照旧，但都要等待审项清空
-        let pending = ctx.hub.sync.runtime(&ctx.binding.bindingId).is_some_and(|rt| !rt.reviews.lock().is_empty());
-        if !pending {
-            break;
-        }
-        *ctx.grant.lock() = None;
-        ctx.reply.note("同步屏障拉回了待审项，重新审批").await;
-    }
-    let _permit = match ctx.hostLink.runs.clone().try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            ctx.reply.note("这台主机已有 4 条联调命令在运行，排队中").await;
-            tokio::select! {
-                p = ctx.hostLink.runs.clone().acquire_owned() => p.map_err(|_| LinkFail::unavailable("联调已停止"))?,
-                () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+        let permit = match ctx.hostLink.runs.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                ctx.reply.note("这台主机已有 4 条联调命令在运行，排队中").await;
+                tokio::select! {
+                    p = ctx.hostLink.runs.clone().acquire_owned() => p.map_err(|_| LinkFail::unavailable("联调已停止"))?,
+                    () = ctx.cancel.cancelled() => return Err(LinkFail::denied("请求已取消")),
+                }
             }
+        };
+        // 屏障拉回的远端改动、排队等名额期间后台同步落地的改动，都可能成为待审项（改过的 `package.json` 脚本、Agent 指令文件等）：
+        // 拿到名额、马上要执行时再查一次，有就让出名额回到审批，主人处理完再判（§7.1）。智能允许与「本次联调都允许」的记录照旧
+        let pending = ctx.hub.sync.runtime(&ctx.binding.bindingId).is_none_or(|rt| !rt.reviews.lock().is_empty());
+        if !pending {
+            break permit;
         }
+        drop(permit);
+        *ctx.grant.lock() = None;
+        ctx.reply.note("执行前又有待审项，重新审批").await;
     };
     updateRun(ctx, Some(LinkRunState::Running));
     let cancelled = Arc::new(AtomicBool::new(false));
