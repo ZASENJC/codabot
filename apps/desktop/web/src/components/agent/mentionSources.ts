@@ -1,9 +1,9 @@
 import axios from "axios";
 import { inject } from "vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
-import type { MentionAsset, MentionCanvasSource, MentionNode, MentionOutput, MentionPage, MentionQuery } from "@coda/contracts/agent/mentionSources";
+import type { MentionCanvasSource, MentionNode, MentionOutput, MentionPage, MentionQuery } from "@coda/contracts/agent/mentionSources";
 
-export type { MentionAsset, MentionNode, MentionOutput, MentionPage } from "@coda/contracts/agent/mentionSources";
+export type { MentionNode, MentionOutput, MentionPage } from "@coda/contracts/agent/mentionSources";
 
 export function useMentionSources(getDirectory: () => string | undefined) {
   const getCanvasSource = inject<(() => MentionCanvasSource | undefined) | undefined>("mentionCanvas", undefined);
@@ -50,9 +50,6 @@ export function useMentionSources(getDirectory: () => string | undefined) {
       signal?.throwIfAborted();
       return getCanvasSource?.()?.outputs(canvasId, nodeId) ?? request<MentionOutput[]>("outputs", { canvasId, nodeId }, signal);
     },
-    assets({ signal, ...options }: MentionQuery & { path?: string } = {}) {
-      return request<MentionPage<MentionAsset>>("assets", options, signal);
-    },
     async selectCanvas({ canvasId, nodeId, outputId, signal }: { canvasId: string; nodeId: string; outputId: string; signal?: AbortSignal }) {
       signal?.throwIfAborted();
       const directory = getDirectory();
@@ -61,9 +58,6 @@ export function useMentionSources(getDirectory: () => string | undefined) {
       signal?.throwIfAborted();
       if (directory !== getDirectory()) throw new Error("工作区已切换，请重新选择");
       return selected;
-    },
-    selectAsset({ path, signal }: { path: string; signal?: AbortSignal }) {
-      return request<AgentMention>("selectAsset", { path }, signal);
     },
   };
 }

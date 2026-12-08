@@ -48,7 +48,6 @@ const localSources: &[&str] = &[
     "ffprobe",
     "skillOperator",
     "teamResources",
-    "assetOperator",
 ];
 
 /// 结果里只有含远端可控名字时才带污点的工具（结果详情 `untrusted` 为 true 时）：

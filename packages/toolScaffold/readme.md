@@ -2,7 +2,7 @@
 
 `packages/toolScaffold` 提供 v2 工具插件（`ToolPluginV2`）的类型声明、过渡期构建入口与自定义插件浏览器组件回退加载器（`@coda/tools-scaffold/client`）。
 
-> **职责边界（R1–R3 已完成）**：客户端 17 个**内置工具**组均在 `crates/codaRuntime/src/builtinTools/` 原生 Rust 实现、11 个专属 `.vue` 卡片与配置面板放在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，原 `packages/tools/*` 与 `build/toolsV2` 随包构建已退役移除（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**）。本包专用于用户自定义/第三方 v2 工具插件类型声明、独立 `.tool.js` 构建与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+> **职责边界（R1–R3 已完成）**：客户端 16 个**内置工具**组均在 `crates/codaRuntime/src/builtinTools/` 原生 Rust 实现、11 个专属 `.vue` 卡片与配置面板放在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，原 `packages/tools/*` 与 `build/toolsV2` 随包构建已退役移除（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**）。本包专用于用户自定义/第三方 v2 工具插件类型声明、独立 `.tool.js` 构建与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 每个自定义工具插件包包含：
 
@@ -174,10 +174,9 @@ await createToolConfig({
 
 工具包的静态提示词在 `buildV2.ts` 的 `createToolConfig({ ..., prompt: "工具操作规则", configRules: [...] }, import.meta.url)` 中声明。`prompt` 为可选字符串，最多 20000 个字符，支持多行文本；未声明时默认为空字符串 `""`。宿主把包级 `prompt` 与工具描述合并后在回合中注入。
 
-现有 17 个原生内置工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，工具名清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
+现有 16 个原生内置工具组（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`，工具名清单以 `packages/bot/src/index.ts` 的 `builtinToolPlugins` 为准）：
 
 - `askUser`：提问器，通过 `services: ["question"]` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
-- `assetOperator`：全局资产管理，通过 `list`/`read`/`create`/`update`/`mkdir`/`move`/`delete`/`import` 查询、读取和维护全局素材库，或将素材复制到当前工作区，支持只读模式。
 - `biliEyes`：B 站冲浪，支持扫码登录管理、个性化推荐流、全站热门、分区排行榜、WBI 搜索、视频详情、弹幕热力分析、CC/AI 字幕文稿提取、评论读取、UP 主投稿查询与关键帧截取。
 - `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互。
 - `canvas`：工作台操作，通过 `services: ["canvas"]` 提供 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`、`getNodeTools`、`addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 与 `nodeTools`。

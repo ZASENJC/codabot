@@ -132,7 +132,6 @@ impl coda_runtime::executors::RootResolver for PluginRootResolver {
             coda_contracts::FileRoot::PluginData => {
                 Some(self.dataRoot.join("toolData").join(caller.pluginId))
             }
-            coda_contracts::FileRoot::Assets => Some(self.dataRoot.join("assets")),
             coda_contracts::FileRoot::Skills => Some(self.dataRoot.join("skills")),
             _ => None,
         }

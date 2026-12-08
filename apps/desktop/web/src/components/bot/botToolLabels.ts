@@ -115,7 +115,6 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   loadTools: ["加载", "工具"],
   skillOperator: ["管理", "技能"],
   pluginBuilder: ["构建", "插件"],
-  assetOperator: ["管理", "素材库"],
   ffmpeg: ["处理", "音视频"],
   ffprobe: ["查看", "媒体信息"],
   transcribeAudio: ["转写", "音频"],

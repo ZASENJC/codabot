@@ -581,13 +581,7 @@ impl Execution {
             } else {
                 vec![]
             };
-            inputs::content(
-                &self.host.data,
-                &files,
-                &r.input,
-                &saved,
-                matches!(ctx.source, RequestSource::Paired(_)),
-            )?
+            inputs::content(&files, &r.input, &saved)?
         } else {
             inputs::Content {
                 model: text.clone(),

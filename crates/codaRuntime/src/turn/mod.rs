@@ -610,15 +610,6 @@ impl Turns {
         if paired && input.goal.is_some() {
             return context.error(TurnError::forbidden("共享连接不支持会话目标"));
         }
-        if paired
-            && input
-                .mentions
-                .iter()
-                .flatten()
-                .any(|item| item["source"]["kind"] == "asset")
-        {
-            return context.error(TurnError::forbidden("共享连接不能引用未共享的全局素材库"));
-        }
         let botThread = (entry == Entry::Bot)
             .then_some(input.sessionFile.as_ref())
             .flatten()

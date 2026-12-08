@@ -628,7 +628,7 @@ function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
   if (harnessSurface) return translate(voiceSupported ? "描述开发需求，@ 引用上下文，/ 调用技能…" : "描述开发需求，@ 引用上下文，/ 调用技能…");
-  return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出或全局素材…" : "输入消息，@ 提及节点输出或全局素材…");
+  return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出…" : "输入消息，@ 提及节点输出…");
 }
 watch(voiceActive, value => { recording.value = value; }, { flush: "sync" });
 watch(() => props.placeholder, () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
@@ -779,7 +779,7 @@ async function insertMentions(mentions: AgentMention[]) {
   const instance = sender;
   if (!instance || locked.value || !props.active) return;
   const currentIds = new Set(instance.getTagData().mention.map(item => item.id));
-  if (currentIds.size + mentions.length > 20) return toast.warning("每条消息最多提及 20 个输出或素材");
+  if (currentIds.size + mentions.length > 20) return toast.warning("每条消息最多提及 20 个输出");
   insertingMentions = true;
   try {
     if (mentionPosition?.node.instance.$el.isConnected) mentionPosition.node.instance.focus(mentionPosition.node.offset);

@@ -11,6 +11,7 @@ export type AgentMention = {
   label: string;
   source:
     | { kind: "canvas"; canvasId: string; canvasName: string; nodeId: string; nodeName: string; outputId: string; outputName: string }
+    // 全局素材库已于 2026-12-08 移除：新消息不再产生 asset 来源，只在旧会话记录里出现。
     | { kind: "asset"; path: string };
   dataType: string;
   value: unknown;

@@ -13,6 +13,23 @@ import type { CanvasShortcuts } from "./canvasShortcuts";
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 
+// 工作台「库」里的一项：工程 assets 下生成或导入的图片、视频、音频，就是画布上用的那份文件，不另存副本。
+// name 依次取用户起的名字、导入时的原始文件名、生成歌曲的歌名、磁盘文件名；prompt 等只对生成的文件有值。
+export type WorkbenchLibraryItem = {
+  path: string;
+  name: string;
+  fileName: string;
+  kind: "image" | "video" | "audio";
+  source: "generated" | "imported";
+  size: number;
+  modifiedAt: number;
+  renamed: boolean;
+  originalName?: string;
+  prompt?: string;
+  model?: string;
+  createdAt?: number;
+};
+
 // 工作区文件接口（宿主 lib/workspaceFiles.ts）：不传目录时读取当前工程，传入 ref 或 getter 时每次取最新值。
 export type WorkspaceFiles = {
   list(path?: string, signal?: AbortSignal): Promise<{ directory: string; empty: boolean; entries: WorkspaceEntry[] }>;
@@ -36,6 +53,13 @@ export type WorkspaceFiles = {
   openFile(path: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
+  // 库：列出工程里的媒体文件；改名只改库里的显示名（空字符串恢复默认），不动磁盘文件。
+  listLibrary(signal?: AbortSignal): Promise<{ items: WorkbenchLibraryItem[]; truncated: boolean }>;
+  renameLibraryItem(path: string, name: string): Promise<{ path: string; name: string }>;
+  // 导入画布的文件记下原始文件名并标为导入。
+  recordLibraryImports(items: { path: string; originalName: string }[]): Promise<void>;
+  // 由本机服务把库里的文件复制到 target（本机绝对目录），同名不覆盖、自动编号；只在本机桌面页面可用。
+  exportLibraryItems(paths: string[], target: string): Promise<{ folder: string; exported: { path: string; file: string }[]; failed: { path: string; message: string }[] }>;
 };
 
 // 桌面外壳转发的系统拖放事件：x、y 为窗口内容区的物理像素坐标（用 devicePixelRatio 换算为 CSS 像素）。
@@ -155,7 +179,6 @@ export type WorkbenchHost = {
   // 运行环境
   hostCapabilities: {
     readonly agent: boolean;
-    readonly assetLibrary: boolean;
     readonly revealFile: boolean;
   };
   isWeb: boolean;

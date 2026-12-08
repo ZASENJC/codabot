@@ -68,9 +68,6 @@ pub(super) fn validate(input: &TurnInput) -> Result<(), TurnError> {
                     text(source, k, if k == "canvasId" { 4096 } else { 256 })?;
                 }
             }
-            Some("asset") if keys(source, &["kind", "path"]) => {
-                text(source, "path", 4096)?;
-            }
             _ => return Err(TurnError::bad("引用来源无效")),
         }
         let value = &m["value"];
@@ -158,13 +155,7 @@ impl Content {
         text.into_iter().chain(self.media.iter().cloned()).collect()
     }
 }
-pub(super) fn content(
-    data: &Path,
-    files: &ScopedFiles,
-    input: &TurnInput,
-    saved: &[Value],
-    paired: bool,
-) -> Result<Content> {
+pub(super) fn content(files: &ScopedFiles, input: &TurnInput, saved: &[Value]) -> Result<Content> {
     let attachments = input.attachments.clone().unwrap_or_default();
     let mut mentions = input.mentions.clone().unwrap_or_default();
     crate::context::projection::checkMediaTypes(&attachments, &mentions)?;
@@ -204,41 +195,26 @@ pub(super) fn content(
             &format!("{{{{mention:{}}}}}", m["id"].as_str().unwrap_or_default()),
             &format!("@{}", m["label"].as_str().unwrap_or_default()),
         );
-        let global = m["source"]["kind"] == "asset" && !saved.contains(m);
-        if global {
-            ensure!(!paired, "共享连接不能引用全局素材库");
-        }
-        let media = m["value"]["url"].as_str().filter(|_| {
+        let Some(source) = m["value"]["url"].as_str().filter(|_| {
             matches!(
                 m["dataType"].as_str(),
                 Some("IMAGE" | "MASK" | "VIDEO" | "AUDIO" | "FILE")
             )
-        });
-        if media.is_none() && !global {
+        }) else {
             continue;
-        }
-        let root = global
-            .then(|| ScopedFiles::openUnleased(&data.join("assets")))
-            .transpose()?;
-        let source = if global {
-            m["source"]["path"].as_str()
-        } else {
-            media
-        }
-        .context("引用缺少路径")?;
-        let store = root.as_ref().unwrap_or(files);
-        let meta = store.stat(source)?;
+        };
+        let meta = files.stat(source)?;
         ensure!(
             meta.kind == FileKind::File && (1..=100 * 1024 * 1024).contains(&meta.size),
             "引用文件大小无效"
         );
-        if media.is_some() && !saved.contains(m) {
+        if !saved.contains(m) {
             let ext = Path::new(source)
                 .extension()
                 .and_then(|s| s.to_str())
                 .filter(|s| s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
                 .map_or(String::new(), |s| format!(".{}", s.to_ascii_lowercase()));
-            let bytes = store.read(source, 100 * 1024 * 1024)?;
+            let bytes = files.read(source, 100 * 1024 * 1024)?;
             let copy = format!("assets/chat/{}{ext}", Uuid::new_v4());
             files.mkdir("assets/chat", true)?;
             files.write(&copy, &bytes, WriteMode::Exclusive, None)?;

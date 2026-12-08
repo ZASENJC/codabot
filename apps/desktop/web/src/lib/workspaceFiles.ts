@@ -6,6 +6,7 @@ import { toValue, type MaybeRefOrGetter } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
 import { clientId, confirmLeaseAfterRejection } from "@/lib/projectLease";
+import type { WorkbenchLibraryItem } from "@coda/workbench";
 
 // 按扩展名判断能否用 workspaceMedia 预览。
 export function isMediaFile(path: string) {
@@ -214,6 +215,28 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     await client.post("/mkdir", { directory: getDirectory(), path, ...(recursive ? { recursive: true } : {}) });
   }
 
+  // 工作台「库」：工程 assets 下的媒体文件就是库本身，显示名与导入原名记在工程的 .coda/library.json。
+  async function listLibrary(signal?: AbortSignal) {
+    const { data } = await client.get<{ data: { items: WorkbenchLibraryItem[]; truncated: boolean } }>("/library/list", { params: { directory: getDirectory() }, signal });
+    return data.data;
+  }
+
+  async function renameLibraryItem(path: string, name: string) {
+    const { data } = await client.post<{ data: { path: string; name: string } }>("/library/rename", { directory: getDirectory(), path, name });
+    return data.data;
+  }
+
+  async function recordLibraryImports(items: { path: string; originalName: string }[]) {
+    if (!items.length) return;
+    await client.post("/library/record", { directory: getDirectory(), items });
+  }
+
+  async function exportLibraryItems(paths: string[], target: string) {
+    if (isWeb || isRemoteConnection || isMobile) throw new Error("只能在本机桌面端导出到文件夹，请改用下载保存。");
+    const { data } = await client.post<{ data: { folder: string; exported: { path: string; file: string }[]; failed: { path: string; message: string }[] } }>("/library/export", { directory: getDirectory(), paths, target });
+    return data.data;
+  }
+
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, stat, read, importImage, importLocal, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, openFile, remove, mkdir };
+  return { list, stat, read, importImage, importLocal, cloneProject, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeAudioResult, writeJson, rename, copy, reveal, openFile, remove, mkdir, listLibrary, renameLibraryItem, recordLibraryImports, exportLibraryItems };
 }

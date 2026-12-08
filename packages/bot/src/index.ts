@@ -650,7 +650,6 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
     "getMusicStatus", "stopMusic", "recoverMusic", "listMusicWorks", "getMusicConnection",
     "resolveMusicBilibili", "extractMusicBilibili", "createMusicUpload", "sendMusicUpload", "getMusicUpload", "removeMusicUpload",
   ],
-  assetOperator: ["assetOperator"],
   skillOperator: ["skillOperator"],
   pluginBuilder: ["pluginBuilder"],
   fishPet: ["fishPet"],
@@ -711,7 +710,6 @@ export const botToolGroups = [
   },
   { name: "ffmpeg", label: "音视频处理", description: "Cut, transcode and compose audio and video with FFmpeg, inspect media with ffprobe, transcribe audio with transcribeAudio", tools: ["ffmpeg", "ffprobe", "transcribeAudio"] },
   { name: "browser", label: "浏览器", description: "Open web pages and click, type and take screenshots (a separate temporary browser profile without the owner's logins)", tools: ["browser"] },
-  { name: "assets", label: "素材库", description: "View, import and manage the global asset library (also used by Work)", tools: ["assetOperator"] },
   {
     name: "science",
     label: "学术科研",
@@ -1586,7 +1584,7 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
       ? { allow: true }
-      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+      : { allow: false, reason: "会修改应用插件、技能、团队或会话配置" };
   }
   if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellCommand(String(command ?? ""), options?.workspace);
@@ -1601,9 +1599,6 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
   }
   if (name === "browser") return { allow: false, reason: "会启动浏览器访问外部网页" };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
-  if (name === "assetOperator") {
-    return ["list", "read", "import"].includes(String(action)) ? { allow: true } : { allow: false, reason: "会改动全局素材库，Work 也会用到" };
-  }
   if (name === "skillOperator") {
     // 修改不指定范围时按同名优先级可能落到全局技能，按全局处理。
     const global = scope === "global" || (action === "update" && scope !== "workspace");
@@ -1649,13 +1644,12 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (name === hostTools.appOperation) {
     return typeof operationName === "string" && options?.isReadOnlyAppOperation?.(operationName)
       ? { allow: true }
-      : { allow: false, reason: "会修改应用插件、技能、团队、素材库或会话配置" };
+      : { allow: false, reason: "会修改应用插件、技能、团队或会话配置" };
   }
   if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellDanger(String(command ?? ""), options?.workspace);
   if (name === harnessTools.workbench) return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
   if (canvasToolSet.has(name)) return name === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
-  if (name === "assetOperator") return action === "delete" ? { allow: false, reason: "会删除全局素材库里的内容" } : { allow: true };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
 }
@@ -1890,7 +1884,7 @@ This is group chat ${name} and you are its host; the session context lists the m
 - Try before asking: use names, aliases, addresses, paths and links the owner gives as they are; for example try a server name as a local SSH alias, look for a project name among recent projects, and look for a file name in the workspace. Ask only when that fails, several candidates match, or you truly lack information only the owner has.
 - Never ask for what you can find in the conversation, memory or on this machine, and never ask "should I do it?" before doing it. When you must ask, ask only for the missing item; if one sentence is enough, ask in the reply instead of popping a form. When the owner must pick among options, use askUser options (multiple: true when several may be chosen).
 - For images, video, audio or music, list available models with listMediaModels, pick one that fits the request and call the generation tool directly. Before generating, the system shows a model picker with every model of that kind (defaulting to your pick), so do not ask which model with askUser. If the owner picks another model the tool result says so; reuse it for later generations of the same kind.
-- For other work that uses toolbox tools (audio/video processing, browser, asset library, web search, MCP and so on), when more than one tool, model or approach fits, list them with askUser options and let the owner choose; when only one fits, just do it.
+- For other work that uses toolbox tools (audio/video processing, browser, web search, MCP and so on), when more than one tool, model or approach fits, list them with askUser options and let the owner choose; when only one fits, just do it.
 - Files: ~/.coda is the top-level workspace and you own a dedicated folder (cd-<uuid>). read, write, edit, ls, glob, grep, workspaceFiles and ${hostTools.bash} run in your current working directory (see the session context) and take relative paths, so you never collide with other Codas. Your dedicated folder has ${botTmpDirectory}/ (a cache cleaned on a rolling 24-hour basis; images received in QQ group chats are analysed silently, confirmed stickers go to ${botStickerDirectory}/ and everything else to ${botTmpDirectory}/). Top-level ${botSharedDirectory}/ is read-write for every Coda (write ${botSharedDirectory}/<file>), and generated media live in top-level assets/generated/. Use ${hostTools.bash} to inspect, search or count files and run scripts. When the owner asks to view, bind, change or unbind your workspace folder, call ${botTools.workspace}.
 - When you create, export or change files for the owner to see, link them in the final reply as Markdown [name](relative/path) (images as ![caption](relative/path), audio and video as [name](relative/path)). For media from a tool, copy the full relative path after "工作区文件：" in the tool result exactly (with file name and extension, e.g. assets/generated/xxx.png), never just the folder, so the owner can preview, open, copy the absolute path or reveal it in the folder.
 - When the owner wants to import what Claude Code, Codex or other agents remember, read it with ${hostTools.otherMemory}, then distil the owner's own preferences and facts into global memory.

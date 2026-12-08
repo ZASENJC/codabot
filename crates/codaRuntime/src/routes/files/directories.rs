@@ -4,8 +4,7 @@ use super::super::{Caller, Control, invalidField};
 use super::{
     super::{guard, text},
     Fail, Op, Out, Scope,
-    assets::compareNames,
-    fsPath::{self, fail, forbidden, ioFail},
+    fsPath::{self, compareNames, fail, forbidden, ioFail},
     optional,
 };
 #[cfg(feature = "work")]

@@ -176,12 +176,6 @@ pub(in crate::routes) fn checkMusic(
     if !matches!(caller.source, RequestSource::Paired(_)) {
         return Ok(());
     }
-    if input.get("mentions").and_then(Value::as_array).is_some_and(|list| {
-        list.iter()
-            .any(|item| item["source"]["kind"].as_str() == Some("asset"))
-    }) {
-        return Err(forbidden("共享连接不能引用未共享的全局素材库"));
-    }
     let Some(Value::String(requested)) = input.get("directory") else {
         return Ok(());
     };

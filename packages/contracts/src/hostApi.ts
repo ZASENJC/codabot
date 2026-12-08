@@ -7,7 +7,7 @@ const id = z.string().min(1).max(256).meta({ id: "HostId" });
 const json = wireJsonSchema;
 const fields = z.record(z.string(), json);
 const strings = z.record(z.string(), z.string());
-const root = z.enum(["workspace", "bot", "shared", "assets", "skills", "pluginData", "temporary"]).meta({ id: "FileRoot" });
+const root = z.enum(["workspace", "bot", "shared", "skills", "pluginData", "temporary"]).meta({ id: "FileRoot" });
 const path = obj({ root, relative: z.string().max(4096).regex(/^(?!\/)(?!.*[\\:\x00])(?!.*(?:^|\/)\.\.(?:\/|$)).*$/) }).meta({ id: "ScopedPath" });
 const bytes = z.base64().meta({ id: "WireBytes" });
 const fsEntry = obj({ name: z.string(), kind: z.enum(["file", "directory", "symlink"]), size: z.int().nonnegative(), modifiedMs: z.number() }).meta({ id: "FileEntry" });
@@ -16,7 +16,7 @@ const origin = z.string().regex(/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::
   .refine(value => URL.canParse(value) && new URL(value).origin === value).meta({ id: "HttpsOrigin" });
 const routePath = z.string().regex(/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]*$/);
 const route = obj({ method: httpMethod, path: routePath });
-const service = z.enum(["assets", "skills", "canvas", "question", "media", "pluginBuilder", "modelCatalog", "mailboxDelivery", "companionWindow", "search"]);
+const service = z.enum(["skills", "canvas", "question", "media", "pluginBuilder", "modelCatalog", "mailboxDelivery", "companionWindow", "search"]);
 const program = z.enum(["dsh"]);
 const browserAction = z.enum(["open", "navigate", "snapshot", "read", "click", "hover", "type", "pressKey", "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close"]);
 const fsAccess = z.enum(["read", "write", "remove"]);

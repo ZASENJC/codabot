@@ -49,7 +49,7 @@ fn checkSource(source: &Path, target: &str, limit: u64) -> Result<u64, Fail> {
     if info.len() > limit {
         return Err(fail(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "单个文件超过 4 GiB，请用文件管理器放进工程后再从素材库添加",
+            "单个文件超过 4 GiB，请用文件管理器直接放进工程目录",
         ));
     }
     Ok(info.len())

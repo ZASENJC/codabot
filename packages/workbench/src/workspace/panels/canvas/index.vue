@@ -73,7 +73,7 @@
       <canvasMenu
         ref="canvasMenuRef"
         v-model:canvasId="canvasId"
-        v-model:assetsVisible="assetsVisible"
+        v-model:libraryVisible="libraryVisible"
         :active="active"
         :directory="project?.directory"
         :initialCanvasId="initialCanvasId"
@@ -81,7 +81,7 @@
         :flushSave="flushCanvases ?? flushCanvasSave"
         :refreshing="refreshing"
         @refresh="$emit('refresh')">
-        <assetLibrary v-if="hostCapabilities.assetLibrary" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
+        <libraryPanel v-model="libraryVisible" :directory="project?.directory" />
       </canvasMenu>
       <canvasControls
         ref="canvasControlsRef"
@@ -171,7 +171,7 @@ import remoteNode from "./components/remoteNode.vue";
 import canvasMenu from "./components/canvasMenu.vue";
 import canvasControls from "./components/canvasControls.vue";
 import canvasEmpty from "./components/canvasEmpty.vue";
-import assetLibrary from "./components/assetLibrary.vue";
+import libraryPanel from "./components/libraryPanel.vue";
 import groupNode from "./components/groupNode.vue";
 import selectionToolbar from "./components/selectionToolbar.vue";
 import nodeSearch from "./components/nodeSearch.vue";
@@ -190,7 +190,7 @@ import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 import { useHost, type TextSnapshot, type WorkbenchFileDropEvent } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop } = useHost();
+const { isMobile, isDesktop, touchInput, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -240,8 +240,7 @@ let gestureScale: number | undefined;
 let spaceTap = false;
 let copyingNodes = false;
 const showEdges = ref(true);
-const assetsVisible = ref(false);
-const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
+const libraryVisible = ref(false);
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
 const flow = useVueFlow(props.runtimeKey);
 const nodeDocument: NodeDocumentContext = { targets: shallowReactive(new Map()), mounts: new Map(), states: shallowReactive(new Map()) };
@@ -298,7 +297,6 @@ provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboar
 });
 provide("retainNodeFiles", true);
 provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
-provide("saveNodeToAssets", (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave(label, outputs));
 let canvasController = new AbortController();
 let workspaceController = new AbortController();
 const createCanvasContext = useCanvasTools({
@@ -822,7 +820,7 @@ watch(
 
 // ACT: 切换显示面板不会卸载工作台；仅清理交互，不中断本轮工具调用。
 watch(() => props.active, (active) => {
-  if (!active) assetsVisible.value = false;
+  if (!active) libraryVisible.value = false;
   edgeDisconnect.value = undefined;
   dragCopy = undefined;
   pointerPosition = undefined;

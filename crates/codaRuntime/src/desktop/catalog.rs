@@ -493,7 +493,6 @@ async fn assemble(
                     agentDirectory: cwd.to_string_lossy().into_owned(),
                     source: input.source.clone(),
                     localClient: input.profile.localClient(),
-                    restricted: input.profile.restricted(),
                     lease: input.lease.clone(),
                 }),
                 &mut executors,

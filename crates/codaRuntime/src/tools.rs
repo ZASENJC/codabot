@@ -130,7 +130,6 @@ fn restrictedPlugin(name: &str) -> bool {
         name,
         "qqOfficial"
             | "mailbox"
-            | "assetOperator"
             | "pluginBuilder"
             | "ffmpeg"
             | "browser"
