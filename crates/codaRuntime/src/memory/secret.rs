@@ -24,9 +24,9 @@ const highEntropyMinLower: usize = 3;
 const highEntropyMinDigit: usize = 3;
 const highEntropyMinDistinct: usize = 16;
 const highEntropyMinBits: f64 = 4.2;
-/// 含至少两个大写字母、且成词片段（大写后接至少两个小写，或至少三个连续小写）覆盖的字母占比
-/// 达到此值的 token 视为驼峰标识符（如 `K8sClusterProdEuWest1Node3`），随机 base62 通常远低于此值。
-const identifierMinWordCover: f64 = 0.75;
+/// 含至少两个大写字母、且成词片段（见 `looksLikeIdentifier`）覆盖的字母占比达到此值的 token
+/// 视为驼峰标识符（如 `K8sClusterProdEuWest1Node3`），随机 base62 通常远低于此值。
+const identifierMinWordCover: f64 = 0.7;
 
 const jwtMinHeaderLen: usize = 10;
 const jwtMinPayloadLen: usize = 10;
@@ -65,6 +65,26 @@ const strongKeyQualifiers: &[&str] = &[
     "encryption",
     "master",
     "client",
+    "hmac",
+    "webhook",
+];
+/// 定档前先去掉键名末尾的环境限定词与纯数字（`API_KEY_PROD`、`GITHUB_TOKEN_RO`、`SECRET_KEY_BASE`、`token 2`）。
+const trailingKeyQualifiers: &[&str] = &[
+    "prod",
+    "production",
+    "test",
+    "dev",
+    "stage",
+    "staging",
+    "live",
+    "ro",
+    "rw",
+    "local",
+    "ci",
+    "qa",
+    "uat",
+    "sandbox",
+    "base",
 ];
 /// 弱键名：词义宽泛（`bundle key`、`CI pass`），只按随机串判定，不拦十六进制，并排除驼峰标识符。
 const weakKeyWords: &[&str] = &["key", "keys", "pass", "auth", "authorization", "cookie"];
@@ -243,9 +263,15 @@ fn assignedKeyClass(head: &str) -> Option<KeyClass> {
         .last()
         .map_or(head.len(), |(idx, _)| idx);
     let mut words = keyWords(&head[keyStart..]);
-    words.retain(|word| !word.bytes().all(|b| b.is_ascii_digit()));
-    let words = &words[words.len().saturating_sub(3)..];
     let isIn = |list: &[&str], word: &str| list.iter().any(|kw| word.eq_ignore_ascii_case(kw));
+    words.retain(|word| !word.bytes().all(|b| b.is_ascii_digit()));
+    while words
+        .last()
+        .is_some_and(|word| isIn(trailingKeyQualifiers, word))
+    {
+        words.pop();
+    }
+    let words = &words[words.len().saturating_sub(3)..];
     if words.iter().any(|word| isIn(nonSecretKeyWords, word)) {
         return None;
     }
@@ -301,17 +327,19 @@ fn isAssignedValueByte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-' | b'~')
 }
 
-/// 口令类键名后的值：长度 ≥ 8、无空白的可见 ASCII，含大写、小写、数字、符号（`-` `_` `.` 不计）中至少两类，
-/// 且不是占位、模板变量、环境变量引用、路径与网址（`pwd: /home/...`）或代码表达式（`body.password`、`getPassword()`）；
-/// 只有大小写两类时，成词的写法（`Read-Host`）也不算。
+/// 口令类键名后的值：长度 ≥ 8、无空白的可见 ASCII，含大写、小写、数字、符号（`-` `_` `.` 不计）中至少三类，
+/// 且不是占位、模板变量、环境变量引用、路径（含 `C:\` 盘符）与网址，也不是代码写法
+/// （`body.password`、`getPassword()`、`Option<String>`、`Optional[str]`、`Self::Password`、`string|null`）。
 fn isAssignedPassword(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() < assignedPasswordMinLen
         || !bytes.iter().all(u8::is_ascii_graphic)
         || matches!(bytes[0], b'<' | b'$' | b'{' | b'%' | b'[' | b'/' | b'~')
+        || (bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
         || value.contains("://")
         || value.contains('(')
         || isMemberAccess(bytes)
+        || hasTypeOrPathSyntax(bytes)
         || bytes
             .iter()
             .all(|b| matches!(b, b'*' | b'x' | b'X' | b'.' | b'-' | b'_'))
@@ -325,18 +353,34 @@ fn isAssignedPassword(value: &str) -> bool {
     {
         return false;
     }
-    let stats = tokenStats(bytes);
     let hasSymbol = bytes
         .iter()
         .any(|b| b.is_ascii_punctuation() && !matches!(b, b'-' | b'_' | b'.'));
-    if stats.digit == 0 && !hasSymbol {
-        return stats.upper > 0 && stats.lower > 0 && !looksLikeIdentifier(bytes, &stats);
-    }
-    [stats.upper > 0, stats.lower > 0, stats.digit > 0, hasSymbol]
-        .iter()
-        .filter(|&&present| present)
-        .count()
-        >= 2
+    [
+        bytes.iter().any(u8::is_ascii_uppercase),
+        bytes.iter().any(u8::is_ascii_lowercase),
+        bytes.iter().any(u8::is_ascii_digit),
+        hasSymbol,
+    ]
+    .iter()
+    .filter(|&&present| present)
+    .count()
+        >= 3
+}
+
+/// 类型或路径写法：字母起头的标识符后紧跟 `<`、`[`、`|` 或 `::`（`Option<String>`、`Mapped[str]`、
+/// `ArrayBuffer|null`、`std::env::var`）；口令里 `&`、`@`、`#` 等符号不在此列。
+fn hasTypeOrPathSyntax(bytes: &[u8]) -> bool {
+    (1..bytes.len()).any(|i| {
+        if !matches!(bytes[i], b'<' | b'[' | b'|') && !bytes[i..].starts_with(b"::") {
+            return false;
+        }
+        let identStart = bytes[..i]
+            .iter()
+            .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+            .map_or(0, |pos| pos + 1);
+        identStart < i && bytes[identStart].is_ascii_alphabetic()
+    })
 }
 
 /// 形如 `body.password`、`config.db.pass` 的成员访问：开头是字母起头的标识符，紧跟 `.` 与字母。
@@ -441,7 +485,8 @@ fn tokenStats(bytes: &[u8]) -> TokenStats {
 }
 
 /// 驼峰标识符（如 `applyExtractionWithVectors2024Version3`、`K8sClusterProdEuWest1Node3`）的字母大多落在
-/// 成词片段里：大写后接至少两个小写，或至少三个连续小写；随机 token 的小写段很短，成词片段覆盖很少。
+/// 成词片段里：含元音的「大写（连写缩写整段计入，如 `HTTPResponse`、`OAuth`）后接至少两个小写」或「至少三个连续小写」，
+/// 以及两侧都是 `_` `-` 或边界的全大写缩写（`_JSON_`）；随机 token 的小写段短且常无元音，成词片段覆盖很少。
 fn looksLikeIdentifier(bytes: &[u8], stats: &TokenStats) -> bool {
     if stats.upper < 2 {
         return false;
@@ -450,7 +495,7 @@ fn looksLikeIdentifier(bytes: &[u8], stats: &TokenStats) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
-        if bytes[i].is_ascii_uppercase() {
+        while i < bytes.len() && bytes[i].is_ascii_uppercase() {
             i += 1;
         }
         let lowerStart = i;
@@ -458,11 +503,15 @@ fn looksLikeIdentifier(bytes: &[u8], stats: &TokenStats) -> bool {
             i += 1;
         }
         let lowerLen = i - lowerStart;
-        let isWord = if lowerStart > start {
-            lowerLen >= 2
-        } else {
-            lowerLen >= 3
-        };
+        let upperLen = lowerStart - start;
+        let wordStart = lowerStart - usize::from(upperLen > 0);
+        let voweled = bytes[wordStart..i]
+            .iter()
+            .any(|b| b"aeiouy".contains(&b.to_ascii_lowercase()));
+        let bounded = (start == 0 || matches!(bytes[start - 1], b'_' | b'-'))
+            && (i == bytes.len() || matches!(bytes[i], b'_' | b'-'));
+        let isWord = (voweled && lowerLen >= if upperLen > 0 { 2 } else { 3 })
+            || (upperLen >= 2 && lowerLen == 0 && bounded);
         if isWord {
             covered += i - start;
         }
