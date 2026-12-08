@@ -55,7 +55,7 @@
 | [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android ARM64 客户端（Kotlin 前台服务 + 进程内单 Rust 宿主） |
 | [apps/desktop/updateServer](../apps/desktop/updateServer/readme.md) | 独立本地更新静态服务 |
 | [apps/lite/server](../apps/lite/server/readme.md) | 线上 Web 工作台后端，OIDC 机密客户端（BFF） |
-| [apps/relay](../apps/relay/readme.md) · [apps/site](../apps/site/readme.md) · [apps/workspace](../apps/workspace/readme.md) · [apps/telemetry](../apps/telemetry/readme.md) · [apps/feedback](../apps/feedback/readme.md) | Cloudflare Workers：跨端接力中继、官网与下载、用户自建协作空间模板（D1 / R2）、匿名统计、问题反馈 |
+| [apps/relay](../apps/relay/readme.md) · [apps/site](../apps/site/readme.md) · [apps/workspace](../apps/workspace/readme.md) · [apps/telemetry](../apps/telemetry/readme.md) · [apps/feedback](../apps/feedback/readme.md) · [apps/news](../apps/news/readme.md) | Cloudflare Workers：跨端接力中继、官网与下载、用户自建协作空间模板（D1 / R2）、匿名统计、问题反馈、Coda News 科技/AI 资讯聚合 |
 
 ### 客户端 Rust 核心（`crates/`）
 
