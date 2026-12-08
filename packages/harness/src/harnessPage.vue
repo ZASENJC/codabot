@@ -1,6 +1,6 @@
 <template>
   <main ref="pageRef" class="harnessPage" :class="{ standalone: isStandaloneApp }" data-density="dense">
-    <div v-if="hasInsetTitlebar" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
+    <div v-if="hasInsetTitlebar && appMode === 'harness'" class="windowDragRegion harnessDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
 
     <!-- 三栏工作区（已打开工程或新手引导预览） -->
     <div
@@ -3598,8 +3598,9 @@ onBeforeUnmount(() => {
 }
 
 // 宿主在页面之上另挂了一条全局拖动带（高 --windowInsetTop，macOS 40、Windows 36，z-index 1），它会压在顶边只留 12 的卡片顶栏上，
-// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。独立窗口里的 Harness 在时让它退场，只用页面自带、高度等于顶边外边距的那条。
-:global(html:has(.harnessPage) .windowDragRegion:not(.harnessDragRegion)) {
+// 按下落在它身上就成了拖动窗口，顶栏按钮的上半截点不到。Harness 在前台时让它退场，只用页面自带、高度等于顶边外边距的那条；
+// 切到其他一级入口后 Harness 留在后台（页面记忆），.harnessDragRegion 随 v-if 卸载，全局拖动带立即恢复，避免 Work / Science 无法拖动窗口。
+:global(html:has(.harnessDragRegion) .windowDragRegion:not(.harnessDragRegion)) {
   display: none;
 }
 
