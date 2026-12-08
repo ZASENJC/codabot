@@ -138,6 +138,11 @@ impl Cdp {
         )
     }
 
+    /// 会话结束：丢弃全部等待者，进行中与之后的调用立即以「连接已断开」失败，不必等到协议超时。
+    pub fn shutdown(&self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     /// 首次轮询时即发出命令，按序组合多个调用即按序发送。
     pub async fn call(
         &self,

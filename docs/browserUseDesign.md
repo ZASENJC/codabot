@@ -117,7 +117,8 @@
 3. 对外 MCP 与 v2 插件桥不受 `B-D1`、`B-D3` 保护（见 §3.5）。
 4. 主人经接力在画面里输入的密码会经过中继连接；界面在敏感输入提示中注明，建议在电脑本机输入。
 5. 系统代理检测只识别标准代理环境变量、Windows WinHTTP 设置与 WPAD、macOS `scutil --proxy`、Linux GNOME（`gsettings`）与 KDE（`kioslaverc`）设置，浏览器策略文件等其他途径配置的代理识别不到；Linux 两种桌面设置都查、不按当前桌面区分。检测总时限 3 秒，超时（如 Windows WPAD 探测过慢）或无法确认时按已配置处理（§8 第 5 项：不让依赖系统代理上网的用户断网），该会话退回 `Fetch` + DNS 预检、失去过滤代理的加固，每次打开会话重新检测。
-6. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
+6. 会话以浏览器主进程退出为结束信号（每 0.5 秒轮询），关闭时进行中的 CDP 调用立即失败。Windows 上并发启动的其他子进程若在句柄继承窗口内拿到管道写端副本，会话仍能按时结束，但管道读线程与事件分发任务要等那个子进程退出才结束。`executablePath` 须指向浏览器主程序本身，启动后自行退出、另起浏览器进程的包装程序会被当作浏览器已退出。
+7. Closed Shadow DOM（`attachShadow({ mode: "closed" })`）下，`type` 可经 AXTree 节点解析拦截，但 `pressKey` 的页面焦点脚本无法穿透 `el.shadowRoot === null`；跨源 OOPIF 由已附加的 iframe CDP 会话核验并按 fail-closed 拒绝未核实焦点。
 
 ## 8. 维护者决定（2026-12-07 确认，均采用推荐项）
 

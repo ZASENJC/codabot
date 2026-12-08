@@ -12,6 +12,13 @@ use tokio::{runtime::Handle, task::JoinHandle};
 pub(super) struct Process(Option<(Owned, tempfile::TempDir)>);
 
 impl Process {
+    /// 浏览器主进程是否已退出（已回收或查询失败也算退出）；不阻塞。
+    pub fn exited(&mut self) -> bool {
+        self.0
+            .as_mut()
+            .is_none_or(|(owned, _)| owned.exited().unwrap_or(true))
+    }
+
     /// 等待子进程与删除 profile 都会阻塞，交给阻塞线程；返回值可用来等回收完成。
     pub fn reap(&mut self) -> Option<JoinHandle<()>> {
         let parts = self.0.take()?;

@@ -22,6 +22,8 @@ const errorPage: &str = "chrome-error://chromewebdata/";
 const maxTabs: usize = 32;
 const controlAgent: u8 = 0;
 const controlHuman: u8 = 1;
+/// 轮询浏览器主进程是否退出的间隔。
+const processPollInterval: Duration = Duration::from_millis(500);
 
 fn viewport() -> Value {
     json!({"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false})
@@ -206,6 +208,7 @@ impl Session {
             userAgent,
         });
         tokio::spawn(dispatch(Arc::downgrade(&session), events));
+        tokio::spawn(watchProcess(Arc::downgrade(&session)));
         session
             .cdp
             .call(
@@ -297,6 +300,7 @@ impl Session {
             return None;
         }
         self.published.send_modify(|state| state.status = "closed");
+        self.cdp.shutdown();
         self.lock().clearRefs();
         self.frames.send_replace(None);
         self.notify();
@@ -709,6 +713,29 @@ impl Session {
                     }));
             }
             _ => {}
+        }
+    }
+}
+
+/// 浏览器主进程退出即结束会话，不只依赖管道 EOF：Windows 上并发启动的其他子进程可能在继承窗口内
+/// 拿到管道写端副本，浏览器崩溃后读端迟迟收不到 EOF。只持弱引用，会话关闭或被丢弃即停止轮询。
+async fn watchProcess(session: Weak<Session>) {
+    let mut ticks = tokio::time::interval(processPollInterval);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let exited = session
+            .process
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .is_none_or(launch::Process::exited);
+        if exited {
+            session.close();
+            return;
         }
     }
 }
