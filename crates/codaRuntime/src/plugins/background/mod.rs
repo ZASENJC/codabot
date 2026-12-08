@@ -261,7 +261,16 @@ impl BackgroundPlugins {
             return;
         }
         self.reconcileDisabled().await;
+        self.qqOfficial.reconcileAccountScope().await;
         self.mailbox.pollIfDue().await;
+    }
+
+    /// 桌面账号登录、退出或切换后立即同步受账号作用域隔离的后台连接（如 QQ 官方机器人）。
+    pub async fn onAccountChanged(self: &Arc<Self>) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        self.qqOfficial.onAccountChanged().await;
     }
 
     async fn reconcileDisabled(&self) {

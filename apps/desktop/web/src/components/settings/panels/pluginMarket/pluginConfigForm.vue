@@ -55,9 +55,16 @@ watch(() => plugin, async (_, __, onCleanup) => {
   boundCallAction.value = (action: string, input?: Record<string, unknown>) => {
     if (!canManage || plugin.installed === false) return Promise.reject(new Error("无法管理工具"));
     return enqueuePluginTask(targetKey, async () => {
-      const { data } = await axios.post("/api/tools/action", { name: targetName, action, input }, { headers: { "x-coda-workspace": "1" } });
-      if (data.code !== 200) throw new Error(data.message || "工具管理操作失败");
-      return data.data;
+      try {
+        const { data } = await axios.post("/api/tools/action", { name: targetName, action, input }, { headers: { "x-coda-workspace": "1" } });
+        if (data.code !== 200) throw new Error(data.message || "工具管理操作失败");
+        return data.data;
+      } catch (error) {
+        if (axios.isAxiosError<{ message?: string }>(error)) {
+          throw new Error(error.response?.data?.message || error.message || "工具管理操作失败");
+        }
+        throw error;
+      }
     });
   };
   formApi.value = undefined;
