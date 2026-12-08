@@ -370,6 +370,11 @@ impl Execution {
         } else {
             dir.take(file, Selection::Last).map_err(turnError)?
         };
+        // 全新 Work/Harness 会话建档后先发幂等 session 帧（早于下面的身份校验与 goalEvent），
+        // 校验或 Round 0 初始化失败、提前停止时前端已有 sessionFile，重试沿用该会话而不是再建一个空会话。
+        output
+            .emit(json!({"type": "session", "file": self.file.rsplit('/').next()}))
+            .await?;
         let workView = history.work().map_err(turnError)?;
         if workView.parentSession().is_some() {
             return Err(TurnError::forbidden("子会话不支持会话目标"));
@@ -427,10 +432,6 @@ impl Execution {
             key,
         };
 
-        // 全新 Work/Harness 会话建档后先发幂等 session 帧再发 goalEvent，避免 Round 0 初始化失败或提前停止时前端缺少 sessionFile。
-        output
-            .emit(json!({"type": "session", "file": self.file.rsplit('/').next()}))
-            .await?;
         output
             .emit(goalEventFrame(
                 initialEvent,

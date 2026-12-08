@@ -1149,6 +1149,13 @@ impl TurnExecution for Execution {
         {
             return Ok(());
         }
+        // 全新会话建档后立即告诉页面档名（之后 drive 里还会再发一次，页面按档名幂等处理）：
+        // 绑定模型等步骤失败时页面已记住这个会话，重发沿用它，不会每失败一次就在会话列表里多留一个空会话。
+        if request.input.sessionFile.is_none() {
+            output
+                .emit(json!({"type":"session","file":self.file.rsplit('/').next()}))
+                .await?;
+        }
         let modelId = request
             .input
             .modelId
