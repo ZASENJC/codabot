@@ -217,12 +217,9 @@ impl<'a, 'conn> ExtractionTx<'a, 'conn> {
         let rawKind = text(op, "kind", 20);
         let why = text(op, "why", 200);
         if self.sidecar
-            && (op["content"]
-                .as_str()
-                .is_some_and(super::secret::isSecretLike)
-                || op["why"]
-                    .as_str()
-                    .is_some_and(super::secret::isSecretLike))
+            && ["content", "why", "reason"]
+                .iter()
+                .any(|field| op[*field].as_str().is_some_and(super::secret::isSecretLike))
         {
             return Ok(false);
         }
