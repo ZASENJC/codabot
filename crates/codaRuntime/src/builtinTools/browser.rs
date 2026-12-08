@@ -82,7 +82,7 @@ const browserReadme: &str = r#"# 网页浏览器（`browser`）
 - **连接面与出网过滤（B2）**：
   - CDP 连接改走 `--remote-debugging-pipe` 匿名管道，浏览器存活期间不再开放回环调试端口。
   - 出网默认经宿主进程内回环过滤代理（配合 `--proxy-bypass-list=<-loopback>`、`--disable-quic` 与 WebRTC 仅走代理策略），由代理自行解析并按实际连接 IP 拒绝回环、私网、保留网段与云元数据地址（消除 DNS 重绑定窗口并覆盖 WebSocket 与 Worker；开启 `allowPrivateNetwork` 时仅放行局域网，回环地址始终拦截），同时保留 `Fetch` 拦截提供导航可读报错。
-  - 系统代理与 PAC 环境残余窗口：若检测到本机配置了系统代理或 PAC，则不启用内置过滤代理以保持联网可用，沿用 `Fetch` 拦截与 DNS 预检；此时实际域名解析与出网发生在上游代理侧，存在 DNS 重绑定与部分非 `Fetch` 连接的残余窗口。
+  - 系统代理与 PAC 环境残余窗口：若检测到本机配置了系统代理或 PAC（或检测超时无法确认），则不启用内置过滤代理以保持联网可用，沿用 `Fetch` 拦截与 DNS 预检；此时实际域名解析与出网发生在上游代理侧，存在 DNS 重绑定与部分非 `Fetch` 连接的残余窗口。
 "#;
 
 static uuidRegex: LazyLock<Regex> = LazyLock::new(|| {
