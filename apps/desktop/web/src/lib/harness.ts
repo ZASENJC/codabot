@@ -44,7 +44,7 @@ import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
-import { appMode, pendingHarnessDirectory } from "@/lib/appMode";
+import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -206,6 +206,8 @@ function createHarnessHost(): HarnessHost {
     services,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
+    pendingPulseTarget: pendingHarnessPulseTarget,
+    pendingNewsDraft: pendingHarnessNewsDraft,
     useWorkspaceFiles,
     isMediaFile,
     leaseClientId: clientId,

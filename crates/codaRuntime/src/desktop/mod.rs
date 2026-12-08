@@ -50,6 +50,15 @@ use uuid::Uuid;
 type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
 type Runs = Arc<Mutex<HashMap<(PathBuf, String), AnyWeak>>>;
 
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "news"), allow(dead_code))]
+pub(crate) struct ActiveRunSnapshot {
+    pub workspace: PathBuf,
+    pub file: String,
+    pub startedAtMs: i64,
+    pub isBot: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct OperationRouter {
     control: Arc<dyn std::any::Any + Send + Sync>,
@@ -578,6 +587,32 @@ impl DesktopHost {
     }
     pub fn botRegistry(&self) -> &Arc<crate::routes::bot::BotRegistryStore> {
         &self.botRegistry
+    }
+    #[cfg_attr(not(feature = "news"), allow(dead_code))]
+    pub(crate) fn interactions(&self) -> &Arc<Interactions> {
+        &self.interactions
+    }
+    #[cfg_attr(not(feature = "news"), allow(dead_code))]
+    pub(crate) fn isBotHomeDir(&self, dir: &Path) -> bool {
+        self.isBotHome(dir)
+    }
+    #[cfg_attr(not(feature = "news"), allow(dead_code))]
+    pub(crate) fn activeRunsSnapshot(&self) -> Vec<ActiveRunSnapshot> {
+        let runs = self.runs.lock();
+        let mut out = Vec::new();
+        for ((workspace, file), weak) in runs.iter() {
+            if let Some(exec) = Self::upgradeRun(weak)
+                && !exec.childFile.load(std::sync::atomic::Ordering::Acquire)
+            {
+                out.push(ActiveRunSnapshot {
+                    workspace: workspace.clone(),
+                    file: file.clone(),
+                    startedAtMs: exec.startedAtMs,
+                    isBot: exec.isBot.load(std::sync::atomic::Ordering::Acquire),
+                });
+            }
+        }
+        out
     }
     pub(crate) fn internalClient(&self) -> &str {
         &self.sessionClient

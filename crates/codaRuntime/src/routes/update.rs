@@ -274,7 +274,24 @@ fn notesUrl(base: &str, local: &LocalUpdateInfo, version: &str) -> Option<Url> {
 /// 说明只用于展示，读不到不影响检查结果：不跟随跳转、限时限长。
 async fn fetchReleaseNotes(url: Url) -> Option<String> {
     use futures_util::StreamExt;
+    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     let client = super::workbench::httpClient(false).ok()?;
+    #[cfg(not(any(feature = "work", feature = "harness", feature = "science")))]
+    let client = {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .ok()?
+        .with_no_client_auth();
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?
+    };
     let response = client.get(url).timeout(notesTimeout).send().await.ok()?;
     if !response.status().is_success()
         || response

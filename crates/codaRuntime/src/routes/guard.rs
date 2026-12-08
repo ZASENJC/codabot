@@ -19,6 +19,8 @@ const relayLocalOnly: &[&str] = &[
     "/api/remotedesktop/settings",
     "/api/harness/acp",
     "/api/harness/remote",
+    "/api/news/pulse",
+    "/api/news/sources",
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
@@ -52,6 +54,8 @@ const pairedLocalOnly: &[&str] = &[
     "/api/remotedesktop",
     "/api/harness/acp",
     "/api/harness/remote",
+    "/api/news/pulse",
+    "/api/news/sources",
     "/api/settings/personalization",
     "/api/settings/memory",
     "/api/settings/systemprompt",
@@ -172,6 +176,12 @@ pub fn normalizedPath(path: &str) -> Option<String> {
     Some(format!("/{}", parts.join("/")).to_lowercase())
 }
 
+fn isNewsRememberPath(path: &str) -> bool {
+    path.strip_prefix("/api/news/items/")
+        .and_then(|rest| rest.strip_suffix("/remember"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 /// 设备限权：配对设备与同账号接力能走哪些路径。本机来源不受限。
 pub fn devicePolicy(source: &RequestSource, method: &Method, path: &str) -> Result<(), TurnError> {
     if matches!(source, RequestSource::Local) {
@@ -185,7 +195,7 @@ pub fn devicePolicy(source: &RequestSource, method: &Method, path: &str) -> Resu
         return Ok(());
     }
     if matches!(source, RequestSource::Relay(_)) {
-        return if relayLocalOnly.iter().any(|p| matches(&path, p)) {
+        return if relayLocalOnly.iter().any(|p| matches(&path, p)) || isNewsRememberPath(&path) {
             Err(denied(relayDenied))
         } else {
             Ok(())
@@ -194,6 +204,7 @@ pub fn devicePolicy(source: &RequestSource, method: &Method, path: &str) -> Resu
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         && pluginPrefixes.iter().any(|p| matches(&path, p));
     if write
+        || isNewsRememberPath(&path)
         || botConfig.iter().any(|p| matches(&path, p))
         || pairedLocalOnly.iter().any(|p| matches(&path, p))
     {
@@ -221,7 +232,7 @@ pub fn desktopPost(caller: &Caller) -> Result<(), TurnError> {
     Ok(())
 }
 
-/// 仅允许本机桌面客户端页面里的本机主人访问；不复用对非本机来源放行的 `localClient`。
+/// 远程 VPS、本地资讯写操作与远控管理接口只给本机桌面客户端页面里的本机主人；不复用对非本机来源放行的 `localClient`。
 #[allow(dead_code)]
 pub fn strictLocalWith(caller: &Caller, message: &str) -> Result<(), TurnError> {
     let local = matches!(caller.source, RequestSource::Local)
@@ -236,7 +247,7 @@ pub fn strictLocalWith(caller: &Caller, message: &str) -> Result<(), TurnError> 
     }
 }
 
-/// 远程 VPS 接口（含 GET 与事件流）只给本机桌面客户端页面里的本机主人；不复用对非本机来源放行的 `localClient`。
+/// 远程 VPS 专用严格本机守卫。
 #[allow(dead_code)]
 pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
     strictLocalWith(caller, "仅允许本机桌面客户端访问远程主机。")

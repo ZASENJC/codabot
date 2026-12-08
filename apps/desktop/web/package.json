@@ -17,6 +17,7 @@
     "@coda/contracts": "workspace:*",
     "@coda/bot": "workspace:*",
     "@coda/harness": "workspace:*",
+    "@coda/news": "workspace:*",
     "@coda/science": "workspace:*",
     "@coda/tokens": "workspace:*",
     "@form-create/element-ui": "^3",

@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>装在你自己设备上的开源个人 Agent 家族，MIT 许可。</strong><br />
-  单 Rust 宿主、本地数据主权、全链路权限审查；以 <strong>Coda Bot</strong> 为主体，按需装入 <strong>Work</strong>、<strong>Harness</strong> 与 <strong>Science</strong> 模块，在一个应用里完成对话、多模态创作、编程与科研。
+  单 Rust 宿主、本地数据主权、全链路权限审查；以 <strong>Coda Bot</strong> 为主体，按需装入 <strong>Work</strong>、<strong>Harness</strong>、<strong>Science</strong> 与 <strong>News</strong> 模块，在一个应用里完成对话、多模态创作、编程、科研与间隙资讯伴读。
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ### 一个应用，四种工作方式
 
-Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **「设置 → 模块」** 按需下载、开关或删除 Work、Harness 与 Science 模块，共用自研 `codacli` 内核并支持组装为独立桌面 App。
+Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **「设置 → 模块」** 按需下载、开关或删除 Work、Harness 与 Science 模块（并支持开关桌面内置的 Coda News 模块），共用自研 `codacli` 内核并支持组装为独立桌面 App。
 
 <p align="center">
   <picture>
@@ -45,6 +45,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 | **Coda for Work** | 节点画布工作台与团队协作空间，串联文本/图片/视频/配音/音乐创作、TODO、在线文档、运维知识库（含审稿箱与 MCP）及调研表。 | 桌面模块（`/work`、`/workbench`、`/workspace`），支持离线 SQLite 与自建 Cloudflare Worker（`apps/workspace`）；公网 CF 一键部署待进一步验收 |
 | **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，支持独立全屏、Work 内嵌与终端 CLI（`coda`）。 | 桌面模块（`/harness`）与 Release CLI 归档；独立桌面 App 构建底座已就绪；远程 VPS 侧边栏与外部 ACP 内核（`agy`）已默认开放（部分平台专项待实机复验） |
 | **Coda for Science** | 科研论文独立工作区：聚合公开学术信源与本地 Zotero 只读桥接、OCR 审校、多模型圆桌讨论及可溯源科研绘图。 | 桌面模块（`/science`）与 macOS arm64 独立 App 已落地；付费多模态生成与 Win / Linux 独立安装包验收中 |
+| **Coda News** | 面向 AI 编程间隙的科技/AI 资讯、早晚报刊物、三口吻按需 AI 锐评、双语对照阅读器与 Harness 脉搏守望联动。 | 桌面内置模块（`/news` 与全局右侧伴随抽屉 `Cmd/Ctrl+Shift+N`），由 `apps/news` 公开只读聚合 + 本地 SQLite/RSS 混合驱动；`askCoda` / `sendToHarness` 严格只预填不发送 |
 
 > **模块说明**：关闭模块仅隐藏入口（已下载的 Work / Science 后台能力仍可供 Coda 调用）；删除模块只移除前端包，本地工程、会话与配置完整保留。详见 [产品系列与模块架构](./docs/productFamily.md)。
 
@@ -74,7 +75,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。桌面端可在 **�
 | **Windows** | 64 位（x64）安装包 | 发布链路内置启动检查，尚未完成全量验收 |
 | **Linux** | 64 位（x64）DEB / RPM / Flatpak | 尚未完成全量验收 |
 | **Android** | ARM64，Android 8 及以上 | 支持本机对话与媒体创作，亦可连接电脑使用，见 [Android 说明](./apps/desktop/mobile/readme.md) |
-| **线上 Web** | 桌面或手机浏览器 | 提供 Coda Cloud 轻量会话与跨端接力入口（不含 Work / Harness / Science） |
+| **线上 Web** | 桌面或手机浏览器 | 提供 Coda Cloud 轻量会话与跨端接力入口（不含 Work / Harness / Science / News） |
 
 <details>
 <summary>首次打开拦截放行与旧版升级说明</summary>
@@ -234,12 +235,12 @@ bun run --cwd packages/ext/myViewer build
 | --- | --- |
 | **Tauri 2 桌面外壳** | [`apps/desktop/shell`](./apps/desktop/shell/readme.md)（组合根、窗口、更新交接与独立 App 组装） |
 | **客户端统一前端** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Vue 3 前端、自有 UI 原语、内置工具懒加载组件） |
-| **三大产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science） |
+| **产品前端模块** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science）· [`packages/news`](./packages/news/readme.md)（News） |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) · [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内 Rust 宿主） |
-| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（12 个 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务、桌面远控媒体进程与 433 条前端登记路由） |
+| **客户端 Rust 核心** | [`crates/`](./crates/readme.md)（13 个顶层 crate 与远端助手 `coda-harness-agent`，含内核嵌入、插件沙箱、门禁、核心业务、新闻引擎、桌面远控媒体进程与 477 条前端登记路由） |
 | **策略、契约与 Token** | [`packages/bot`](./packages/bot/readme.md) · [`packages/contracts`](./packages/contracts/readme.md) · [`packages/tokens`](./packages/tokens/readme.md) |
 | **插件脚手架与内置集合** | [`toolScaffold`](./packages/toolScaffold/readme.md) · [`host`](./packages/host/readme.md) · [`nodes`](./packages/nodes/readme.md) · [`ext`](./packages/ext/readme.md) · [`teams`](./packages/teams/readme.md) · [`skills`](./packages/skills/readme.md) |
-| **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md) · [`apps/relay`](./apps/relay/readme.md) · [`apps/workspace`](./apps/workspace/readme.md) · [`apps/site`](./apps/site/readme.md) · [`apps/feedback`](./apps/feedback/readme.md) · [`apps/telemetry`](./apps/telemetry/readme.md) |
+| **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md) · [`apps/relay`](./apps/relay/readme.md) · [`apps/workspace`](./apps/workspace/readme.md) · [`apps/news`](./apps/news/readme.md) · [`apps/site`](./apps/site/readme.md) · [`apps/feedback`](./apps/feedback/readme.md) · [`apps/telemetry`](./apps/telemetry/readme.md) |
 
 ### 本地开发快速开始
 

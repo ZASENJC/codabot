@@ -305,6 +305,7 @@ const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
 let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; attachments: AgentAttachment[] } | undefined;
 // 编辑器还没建好时要填回的草稿（对话视图刚挂载就恢复），建好后填入。
 let pendingDraft: DraftSnapshot | undefined;
+let restorePromise: Promise<void> | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
@@ -864,16 +865,60 @@ async function selectSkill(name: string) {
   });
 }
 
-async function fillPrompt(prompt: string, attachments?: AgentAttachment[]) {
+type FillPromptOptions = {
+  append?: boolean;
+  attachments?: AgentAttachment[];
+};
+
+function promptToLines(prompt: string): AnyTagProps[][] {
+  return prompt.split("\n").map(line => [{ type: "Write", text: line }]);
+}
+
+function mergePromptLines(base: AnyTagProps[][] | undefined, next: AnyTagProps[][]): AnyTagProps[][] {
+  if (!base || !modelHasContent(base)) return next;
+  return [...base, [{ type: "Write", text: "" }], ...next];
+}
+
+async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptions | AgentAttachment[]): Promise<boolean> {
+  if (restorePromise) await restorePromise;
+  if (locked.value) return false;
+  const options: FillPromptOptions = Array.isArray(optionsOrAttachments)
+    ? { attachments: optionsOrAttachments }
+    : (optionsOrAttachments ?? {});
+  const append = Boolean(options.append);
   const instance = sender;
-  if (!instance || locked.value) return;
+  if (!instance && !append) return false;
+  const promptLines = promptToLines(prompt);
   historyIndex = -1;
-  draftMentions.value = [];
-  if (attachments) draftAttachments.value = [...attachments];
-  await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: [[{ type: "Write", text: prompt }]] }, () => {
-    hasDraft.value = !!prompt.trim();
-    if (sender === instance) instance.focus("last");
+  if (options.attachments) {
+    draftAttachments.value = append
+      ? [...draftAttachments.value, ...options.attachments]
+      : [...options.attachments];
+  } else if (!append) {
+    draftMentions.value = [];
+  }
+  if (!instance) {
+    pendingDraft = {
+      model: mergePromptLines(pendingDraft?.model, promptLines),
+      mentions: pendingDraft?.mentions ?? [...draftMentions.value],
+      attachments: pendingDraft?.attachments ?? [...draftAttachments.value],
+    };
+    hasDraft.value = Boolean(modelHasContent(pendingDraft.model));
+    if (harnessSurface) harnessEngaged.value = true;
+    return true;
+  }
+  const nextModel = append && hasUserDraft()
+    ? mergePromptLines(instance.getModel(), promptLines)
+    : promptLines;
+  if (harnessSurface) harnessEngaged.value = true;
+  await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: nextModel }, () => {
+    hasDraft.value = Boolean(getDraftContent().trim() || prompt.trim());
+    if (sender === instance) {
+      setEditorEnabled(instance, props.active && !locked.value);
+      instance.focus("last");
+    }
   });
+  return true;
 }
 
 async function editMessage(item: AgentMessage) {
@@ -1201,17 +1246,37 @@ function hasUserDraft(): boolean {
 
 async function restoreDraft(draft: DraftSnapshot, options: { focus?: boolean } = {}) {
   historyIndex = -1;
-  draftMentions.value = draft.mentions.map(item => ({ ...item }));
-  draftAttachments.value = draft.attachments.map(item => ({ ...item }));
+  const queued = pendingDraft;
   if (!sender) {
-    pendingDraft = draft;
+    if (queued) {
+      draftMentions.value = [...draft.mentions.map(item => ({ ...item })), ...queued.mentions];
+      draftAttachments.value = [...draft.attachments.map(item => ({ ...item })), ...queued.attachments];
+      pendingDraft = {
+        model: mergePromptLines(draft.model, queued.model ?? []),
+        mentions: [...draftMentions.value],
+        attachments: [...draftAttachments.value],
+      };
+      hasDraft.value = Boolean(modelHasContent(pendingDraft.model));
+    } else {
+      draftMentions.value = draft.mentions.map(item => ({ ...item }));
+      draftAttachments.value = draft.attachments.map(item => ({ ...item }));
+      pendingDraft = draft;
+    }
     return;
   }
+  draftMentions.value = draft.mentions.map(item => ({ ...item }));
+  draftAttachments.value = draft.attachments.map(item => ({ ...item }));
   const instance = sender;
-  await resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
+  const task = resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
     hasDraft.value = Boolean(getDraftContent().trim());
     if (options.focus !== false && sender === instance) instance.focus("last");
   });
+  restorePromise = task;
+  try {
+    await task;
+  } finally {
+    if (restorePromise === task) restorePromise = undefined;
+  }
 }
 
 function modelHasContent(model: AnyTagProps[][] | undefined) {

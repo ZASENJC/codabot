@@ -40,6 +40,8 @@ mod harnessAcp;
 mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
+#[cfg(feature = "news")]
+mod news;
 #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
 mod remoteDesktop;
 mod settings;
@@ -250,6 +252,12 @@ pub struct Control {
     scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(feature = "science")]
     botPolicy: parking_lot::Mutex<Option<Arc<crate::policy::BotPolicy>>>,
+    #[cfg(feature = "news")]
+    newsDb: tokio::sync::OnceCell<Arc<coda_news::NewsDb>>,
+    #[cfg(feature = "news")]
+    newsOutbound: std::sync::OnceLock<Arc<coda_news::NewsOutbound>>,
+    #[cfg(feature = "news")]
+    newsRefreshGate: tokio::sync::Mutex<Option<std::time::Instant>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -336,6 +344,12 @@ impl Control {
             scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             botPolicy: parking_lot::Mutex::new(None),
+            #[cfg(feature = "news")]
+            newsDb: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "news")]
+            newsOutbound: std::sync::OnceLock::new(),
+            #[cfg(feature = "news")]
+            newsRefreshGate: tokio::sync::Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -529,6 +543,39 @@ impl Control {
             .get()
             .cloned()
             .unwrap_or(created))
+    }
+
+    #[cfg(feature = "news")]
+    pub(crate) async fn newsDb(&self) -> Result<Arc<coda_news::NewsDb>, Fail> {
+        self.newsDb
+            .get_or_try_init(|| async {
+                let data = self.data.clone();
+                let db = tokio::task::spawn_blocking(move || coda_news::NewsDb::open(&data))
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|err| Fail {
+                        error: TurnError {
+                            status: StatusCode::from_u16(err.status)
+                                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                            message: err.message,
+                            code: Some(err.code.to_owned()),
+                        },
+                        data: None,
+                    })?;
+                Ok::<_, Fail>(Arc::new(db))
+            })
+            .await
+            .cloned()
+    }
+
+    #[cfg(feature = "news")]
+    pub(crate) fn newsOutbound(&self) -> Result<Arc<coda_news::NewsOutbound>, Fail> {
+        if let Some(existing) = self.newsOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(coda_news::NewsOutbound::new().map_err(|_| unavailable())?);
+        let _ = self.newsOutbound.set(created.clone());
+        Ok(self.newsOutbound.get().cloned().unwrap_or(created))
     }
 
     #[cfg(feature = "science")]
@@ -731,6 +778,9 @@ enum Route {
     /// Coda for Science 科研工作区原生路由（37 条）。
     #[cfg(feature = "science")]
     Science(science::Op),
+    /// Coda News 原生资讯与脉搏路由（17 条）。
+    #[cfg(feature = "news")]
+    News(news::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
@@ -853,6 +903,10 @@ impl Route {
                     if let Some(op) = science::Op::lookup(method, other) {
                         return Some(Self::Science(op));
                     }
+                    #[cfg(feature = "news")]
+                    if let Some(op) = news::Op::lookup(method, other) {
+                        return Some(Self::News(op));
+                    }
                     #[cfg(feature = "bot")]
                     if let Some(op) = bot::Op::lookup(method, other) {
                         return Some(Self::Bot(op));
@@ -931,6 +985,10 @@ impl Route {
         if matches!(self, Self::Science(_)) {
             return false;
         }
+        #[cfg(feature = "news")]
+        if matches!(self, Self::News(_)) {
+            return false;
+        }
         #[cfg(feature = "work")]
         if matches!(self, Self::Teams(_) | Self::A2aServer | Self::WorkspaceCollab(_)) {
             return false;
@@ -981,6 +1039,8 @@ impl Route {
             Self::WorkspaceCollab(op) => op.noStore(),
             #[cfg(feature = "science")]
             Self::Science(op) => op.noStore(),
+            #[cfg(feature = "news")]
+            Self::News(op) => op.noStore(),
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1166,6 +1226,11 @@ impl ControlRoutes {
             #[cfg(feature = "science")]
             Route::Science(op) => self
                 .scienceRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "news")]
+            Route::News(op) => self
+                .newsRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1367,6 +1432,18 @@ impl ControlRoutes {
         science::handle(op, &self.control, caller, parts, body).await
     }
 
+    #[cfg(feature = "news")]
+    async fn newsRoute(
+        &self,
+        op: news::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
+        news::handle(op, &self.control, caller, parts, body).await
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn ffmpegRoute(
         &self,
@@ -1501,12 +1578,7 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        devicePolicy(
-            &caller.source,
-            &parts.method,
-            parts.uri.path(),
-            parts.uri.query(),
-        )?;
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         remoteDesktop::handle(op, &self.control, caller, parts, body).await
     }
 
@@ -1559,6 +1631,8 @@ impl ControlRoutes {
             Route::HarnessGit(_) => Err(unavailable()),
             #[cfg(feature = "science")]
             Route::Science(_) => Err(unavailable()),
+            #[cfg(feature = "news")]
+            Route::News(_) => Err(unavailable()),
             #[cfg(feature = "bot")]
             Route::Bot(_) => Err(unavailable()),
             #[cfg(feature = "work")]

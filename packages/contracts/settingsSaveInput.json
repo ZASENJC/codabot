@@ -73,6 +73,37 @@
                 }
               }
             },
+            "news": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "useOfficialFeed": {
+                  "type": "boolean"
+                },
+                "disabledChannels": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "defaultTone": {
+                  "type": "string",
+                  "enum": [
+                    "gossip",
+                    "roast",
+                    "deep"
+                  ]
+                },
+                "cloudBaseUrl": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
+              }
+            },
             "agent": {
               "type": "object",
               "properties": {

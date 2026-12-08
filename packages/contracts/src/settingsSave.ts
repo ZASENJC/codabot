@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { newsTones } from "./news";
 
 // `PUT /api/settings/save` 的请求结构。桌面 Rust 宿主（coda-runtime 的 settings 路由）与 Android 上的 Bun 路由共用同一份定义；
 // 前者读取 `settingsSaveInput.json`（由 exportContracts 导出的 input JSON Schema）先做结构校验，再补做 Zod 的不可导出检查，
@@ -35,6 +36,13 @@ export function settingsSaveShape(messages: SettingsSaveMessages) {
       workbench: z.object({ enabled: z.boolean().optional() }).optional(),
       harness: z.object({ enabled: z.boolean().optional() }).optional(),
       science: z.object({ enabled: z.boolean().optional() }).optional(),
+      news: z.object({
+        enabled: z.boolean().optional(),
+        useOfficialFeed: z.boolean().optional(),
+        disabledChannels: z.array(z.string().max(64)).max(32).optional(),
+        defaultTone: z.enum(newsTones).optional(),
+        cloudBaseUrl: z.string().max(maxUpdateUrlLength).refine(value => !value || isValidUpdateUrl(value), updateUrlRequirement).optional(),
+      }).optional(),
       agent: z.object({ kernel: z.enum(kernelValues).optional() }).optional(),
       deviceLink: z.object({ autoStart: z.boolean().optional(), startHidden: z.boolean().optional() }).optional(),
     })).refine(value => value.desktopUpdateSource !== "custom" || !!value.desktopUpdateCustomUrl, {

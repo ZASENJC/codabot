@@ -1273,6 +1273,15 @@ function focusInput() {
   expandComposer(true);
 }
 
+function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
+  if (inputDisabled.value) return false;
+  text.value = options?.append && text.value.trim()
+    ? `${text.value.trimEnd()}\n\n${prompt}`
+    : prompt;
+  expandComposer(true);
+  return true;
+}
+
 onMounted(() => {
   // 切内核回来：还原这个会话离开时的草稿
   const key = props.store.activeSessionId.value;
@@ -1293,7 +1302,7 @@ onBeforeUnmount(() => {
   if (leaving) drafts.set(props.store.activeSessionId.value, leaving);
 });
 
-defineExpose({ focusInput });
+defineExpose({ focusInput, fillPrompt });
 </script>
 
 <style lang="scss" scoped>

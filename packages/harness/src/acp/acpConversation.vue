@@ -1315,7 +1315,16 @@ function focusInput() {
   expandComposer(true);
 }
 
-defineExpose({ focusInput });
+function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
+  if (!isReady.value || props.store.loadingSession.value) return false;
+  inputText.value = options?.append && inputText.value.trim()
+    ? `${inputText.value.trimEnd()}\n\n${prompt}`
+    : prompt;
+  expandComposer(true);
+  return true;
+}
+
+defineExpose({ focusInput, fillPrompt });
 </script>
 
 <style lang="scss" scoped>

@@ -19,7 +19,7 @@ required-features = ["forwarder"]
 
 [features]
 default = ["product-bot"]
-product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science", "coda-runtime/remoteDesktop", "dep:coda-remote-desktop"]
+product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness", "coda-runtime/science", "coda-runtime/news", "coda-runtime/remoteDesktop", "dep:coda-remote-desktop"]
 product-work = ["coda-runtime/work"]
 product-harness = ["coda-runtime/harness"]
 product-science = ["coda-runtime/science"]

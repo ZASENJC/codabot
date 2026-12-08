@@ -1,7 +1,7 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { appProduct } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
-import { appMode, harnessAvailable, harnessRoute, lastModule, scienceAvailable, scienceRoute, workbenchAvailable, workRoute } from "@/lib/appMode";
+import { appMode, harnessAvailable, harnessRoute, lastModule, newsAvailable, newsRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { generalSettings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
@@ -20,6 +20,7 @@ const router = createRouter({
         if (appMode.value === "work" && workbenchAvailable.value) return "/work";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
         if (appMode.value === "science" && scienceAvailable.value) return "/science";
+        if (appMode.value === "news" && newsAvailable.value) return "/news";
         return "/coda";
       },
     },
@@ -55,6 +56,11 @@ const router = createRouter({
       path: "/science",
       component: () => import("@/lib/science").then(({ loadScience }) => loadScience()).then(science => science.loadSciencePage()),
     },
+    // Coda News 独立包（@coda/news）只经 loadNews() 加载；仅桌面 Coda Bot 可用，不可用时回到 /coda。
+    {
+      path: "/news",
+      component: () => import("@/lib/news").then(({ loadNews }) => loadNews()).then(news => news.loadNewsPage()),
+    },
     {
       path: "/canvas",
       redirect: "/workbench",
@@ -76,7 +82,7 @@ const isCollabPath = (path: string) => path === "/workspace" || path.startsWith(
 router.beforeEach(to => {
   if (to.path === "/") return;
   if (appProduct === "work") {
-    if (to.path === "/coda" || to.path === "/harness" || to.path === "/science" || to.path.startsWith("/module/")) {
+    if (to.path === "/coda" || to.path === "/harness" || to.path === "/science" || to.path === "/news" || to.path.startsWith("/module/")) {
       return { path: "/work", replace: true };
     }
     if (to.path === "/workbench" && !generalSettings.value.workCanvasVisible) {
@@ -109,6 +115,11 @@ router.beforeEach(to => {
     useWorkspaceStore().setEditing(false);
     return;
   }
+  if (to.path === "/news") {
+    if (!newsAvailable.value) return { path: "/coda", replace: true };
+    useWorkspaceStore().setEditing(false);
+    return;
+  }
   if (to.path !== "/coda") {
     if (!workbenchAvailable.value) return { path: "/coda", replace: true };
     if (to.path === "/workbench" && !generalSettings.value.workCanvasVisible) {
@@ -137,6 +148,12 @@ router.afterEach((to, _from, failure) => {
     appMode.value = "science";
     lastModule.value = "science";
     scienceRoute.value = to as RouteLocationNormalizedLoaded;
+    return;
+  }
+  if (to.path === "/news") {
+    appMode.value = "news";
+    lastModule.value = "news";
+    newsRoute.value = to as RouteLocationNormalizedLoaded;
     return;
   }
   appMode.value = "work";

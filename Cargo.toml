@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop/shell", "crates/codaBundler", "crates/codaContracts", "crates/codaCore", "crates/codaHarness", "crates/codaHarness/agent", "crates/codaHost", "crates/codaKernel", "crates/codaMobile", "crates/codaPluginHost", "crates/codaRemoteDesktop", "crates/codaRuntime", "crates/codaScience", "crates/codaWork"]
+members = ["apps/desktop/shell", "crates/codaBundler", "crates/codaContracts", "crates/codaCore", "crates/codaHarness", "crates/codaHarness/agent", "crates/codaHost", "crates/codaKernel", "crates/codaMobile", "crates/codaNews", "crates/codaPluginHost", "crates/codaRemoteDesktop", "crates/codaRuntime", "crates/codaScience", "crates/codaWork"]
 
 [workspace.package]
 edition = "2024"

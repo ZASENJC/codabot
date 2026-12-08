@@ -70,7 +70,13 @@ export const scienceFileNames = ["science.js", "science.css"] as const;
 export type scienceFileName = typeof scienceFileNames[number];
 export const scienceFileLimits: Record<scienceFileName, number> = { "science.js": 32 * 1024 * 1024, "science.css": 8 * 1024 * 1024 };
 
-export type moduleReleasePayload<Kind extends string = "workbench" | "harness" | "science", FileName extends string = string> = {
+// newsHostVersion 是 Coda News 宿主注入接口（packages/news/src/host.ts 的 NewsHost）的版本，接口变化时加一。
+export const newsHostVersion = 1;
+export const newsFileNames = ["news.js", "news.css"] as const;
+export type newsFileName = typeof newsFileNames[number];
+export const newsFileLimits: Record<newsFileName, number> = { "news.js": 32 * 1024 * 1024, "news.css": 8 * 1024 * 1024 };
+
+export type moduleReleasePayload<Kind extends string = "workbench" | "harness" | "science" | "news", FileName extends string = string> = {
   kind: Kind;
   version: string;
   hostVersion: number;
@@ -79,6 +85,7 @@ export type moduleReleasePayload<Kind extends string = "workbench" | "harness" |
 export type workbenchReleasePayload = moduleReleasePayload<"workbench", workbenchFileName>;
 export type harnessReleasePayload = moduleReleasePayload<"harness", harnessFileName>;
 export type scienceReleasePayload = moduleReleasePayload<"science", scienceFileName>;
+export type newsReleasePayload = moduleReleasePayload<"news", newsFileName>;
 
 function parseModuleReleasePayload<Kind extends string, FileName extends string>(
   text: string,
@@ -112,6 +119,10 @@ export function parseHarnessReleasePayload(text: string): harnessReleasePayload 
 
 export function parseScienceReleasePayload(text: string): scienceReleasePayload {
   return parseModuleReleasePayload(text, "science", scienceFileNames, scienceFileLimits, "Science");
+}
+
+export function parseNewsReleasePayload(text: string): newsReleasePayload {
+  return parseModuleReleasePayload(text, "news", newsFileNames, newsFileLimits, "News");
 }
 
 // 可选远端助手（crates/codaHarness/agent）：Linux 静态 musl 二进制，随版本单独签名发布（kind: "harnessAgent"，与 cli、模块包隔离）。

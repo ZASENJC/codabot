@@ -5,7 +5,7 @@
     <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding }" :inert="!onWorkbench || setupGuidePending">
       <router-view :route="workspaceLayerRoute" />
     </div>
-    <!-- 其余模块页面各占一层（Work 首页与协作空间、Harness、Science）：切到其他一级入口时最后停留的页面隐藏保留（页面记忆），切回时原样继续；切入 Coda 动画期间暂留在前。 -->
+    <!-- 其余模块页面各占一层（Work 首页与协作空间、Harness、Science、News）：切到其他一级入口时最后停留的页面隐藏保留（页面记忆），切回时原样继续；切入 Coda 动画期间暂留在前。 -->
     <div v-for="layer in moduleLayers" :key="layer.id" class="harnessLayer" :class="{ background: layer.background }" :inert="!layer.active || setupGuidePending">
       <router-view v-slot="{ Component: currentComponent }" :route="layer.route">
         <transition name="routeFade" mode="out-in">
@@ -18,6 +18,7 @@
       <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
     <modeSwitch v-if="!isStandaloneApp && modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
+    <newsDrawerHost v-if="!isStandaloneApp && modeReady && newsAvailable" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
@@ -96,9 +97,9 @@ import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
-import { hasAvailableModules, workRoute } from "@/lib/appMode";
+import { hasAvailableModules, newsAvailable, workRoute } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
-import { canAutoUpdateLeave, keptHarnessRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { dispatchMenuCommand } from "@/lib/menuCommand";
@@ -132,6 +133,7 @@ const botMode = defineAsyncComponent({
   },
 });
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
+const newsDrawerHost = defineAsyncComponent(() => import("@/components/news/newsDrawerHost.vue"));
 const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
@@ -181,6 +183,7 @@ const moduleLayers = computed(() => [
   moduleLayer("work", isWorkPagePath, keptWorkPageRoute.value),
   moduleLayer("harness", path => path === "/harness", keptHarnessRoute.value),
   moduleLayer("science", path => path === "/science", keptScienceRoute.value),
+  moduleLayer("news", path => path === "/news", keptNewsRoute.value),
 ].filter(layer => layer !== undefined));
 let initialBotEnter = !isStandaloneApp && !isMobile && onCoda.value;
 let botVisible = false;

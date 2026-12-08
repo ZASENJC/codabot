@@ -455,6 +455,35 @@ impl MemoryStore {
         ephemeral::pruneExpired(state.ephDb()?, days)
     }
 
+    pub fn addNewsMemory(
+        &self,
+        content: &str,
+        sourceUrl: Option<&str>,
+        why: Option<&str>,
+        pinned: bool,
+    ) -> MemoryResult<MemoryEntry> {
+        let state = self.lock()?;
+        state.settings.requireEnabled()?;
+        let db = state.db()?;
+        store::addWithMeta(
+            db,
+            "owner",
+            pinned,
+            HighTierMeta {
+                tier: if pinned { "S" } else { "A" },
+                kind: "fact",
+                why,
+            },
+            MemoryWrite {
+                writer: "Coda News",
+                speaker: Some("主人"),
+                source: sourceUrl,
+                content,
+            },
+            None,
+        )
+    }
+
     /// 拒绝新操作并等待已经发出的后台请求结束。返回后可安全打开下一任写者。
     pub async fn closeForHandoff(&self) -> MemoryResult<()> {
         let (db, ephDb, task) = {

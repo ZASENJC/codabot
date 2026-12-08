@@ -1314,6 +1314,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-news"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "coda-core",
+ "encoding_rs",
+ "futures-util",
+ "hex",
+ "quick-xml 0.42.0",
+ "regex",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "coda-plugin-host"
 version = "0.1.0"
 dependencies = [
@@ -1369,6 +1394,7 @@ dependencies = [
  "coda-harness",
  "coda-host",
  "coda-kernel",
+ "coda-news",
  "coda-plugin-host",
  "coda-science",
  "coda-work",
