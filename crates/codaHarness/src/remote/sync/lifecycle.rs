@@ -151,10 +151,21 @@ impl RemoteHub {
                 Ok(())
             }
             Err(SyncBindingLockError::Held { holder }) => {
-                rt.setPause(SyncPause { kind: SyncPauseKind::Lock, message: "本机目录正被另一个 Coda App 的同步绑定占用".to_owned(), burst: None, head: None });
+                rt.setPause(lockPause("本机目录正被另一个 Coda App 的同步绑定占用".to_owned()));
                 Err(locked(holder))
             }
-            Err(SyncBindingLockError::Unavailable) => Err(RemoteError::new(500, None, "无法取得同步绑定锁")),
+            // 目录不见了或暂时访问不到（重启后外接盘未挂载、目录被移走、系统未授权）属于环境问题：
+            // 停在可见的暂停卡上说明原因，用户处理后点「继续同步」重试，不当作内部错误。
+            Err(SyncBindingLockError::DirectoryMissing) => {
+                let message = format!("本机目录不存在：{}。恢复该目录后点「继续同步」，或删除这条同步绑定", rt.root().display());
+                rt.setPause(lockPause(message.clone()));
+                Err(RemoteError::conflict("LOCAL_MISSING", message))
+            }
+            Err(SyncBindingLockError::Unavailable { detail }) => {
+                let message = format!("无法取得同步绑定锁（{detail}），处理后点「继续同步」重试");
+                rt.setPause(lockPause(message.clone()));
+                Err(RemoteError::conflict("BINDING_LOCK_UNAVAILABLE", message))
+            }
         }
     }
 
@@ -202,9 +213,13 @@ impl RemoteHub {
                 rollback(None);
                 return Err(locked(holder));
             }
-            Err(SyncBindingLockError::Unavailable) => {
+            Err(SyncBindingLockError::DirectoryMissing) => {
                 rollback(None);
-                return Err(RemoteError::new(500, None, "无法取得同步绑定锁"));
+                return Err(pathInvalid("本机目录不存在"));
+            }
+            Err(SyncBindingLockError::Unavailable { detail }) => {
+                rollback(None);
+                return Err(RemoteError::conflict("BINDING_LOCK_UNAVAILABLE", format!("无法取得同步绑定锁：{detail}")));
             }
         };
         let check = self.initialChoice(&input).await;
@@ -397,6 +412,10 @@ impl RemoteHub {
         self.activate(&rt).await?;
         Ok(rt.snapshot())
     }
+}
+
+fn lockPause(message: String) -> SyncPause {
+    SyncPause { kind: SyncPauseKind::Lock, message, burst: None, head: None }
 }
 
 fn userPause(message: &str) -> SyncPause {
