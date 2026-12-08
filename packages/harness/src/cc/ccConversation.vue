@@ -468,7 +468,14 @@ const modelPopOpen = ref(false);
 const modePopOpen = ref(false);
 const sending = ref(false);
 const pickerOpen = ref(false);
-const conflict = ref<{ text: string; files: File[] } | null>(null);
+/** 一次中栏发送：`terminalId` 在发起时定下，`uploaded` 是已传到远端的附件（冲突后重发不再上传）。 */
+interface CcOutgoing {
+  text: string;
+  files: File[];
+  terminalId?: string;
+  uploaded?: string[];
+}
+const conflict = ref<CcOutgoing | null>(null);
 const stickToBottom = ref(true);
 
 const session = computed(() => props.store.activeSession.value);
@@ -955,7 +962,7 @@ function readBase64(file: File) {
   });
 }
 
-async function submit(clearPrompt = false, pending?: { text: string; files: File[] }) {
+async function submit(clearPrompt = false, pending?: CcOutgoing) {
   const message = pending?.text ?? text.value;
   const files = pending?.files ?? [...attachments.value];
   if (!message.trim() && !files.length) return;
@@ -969,29 +976,49 @@ async function submit(clearPrompt = false, pending?: { text: string; files: File
       await resumeNow(message, files);
       return;
     }
-    const terminalId = terminal.value?.terminalId;
+    // 发送目标在发起时定下：上传附件期间左栏切到别的会话，仍发给这个会话的终端
+    const sessionKey = props.store.activeSessionId.value;
+    const terminalId = pending?.terminalId ?? terminal.value?.terminalId;
     if (!terminalId) return;
-    let uploaded: string[] = [];
-    try {
-      uploaded = await uploadAll(terminalId, files);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "上传附件失败");
-      return;
-    }
     if (!pending) {
       text.value = "";
       attachments.value = [];
-      void nextTick(autoGrow);
+    }
+    let uploaded = pending?.uploaded;
+    if (!uploaded) {
+      try {
+        uploaded = await uploadAll(terminalId, files);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "上传附件失败");
+        restoreDraft(sessionKey, { text: message, files });
+        return;
+      }
     }
     stickToBottom.value = true;
-    handleResult(await props.store.send(message, { uploaded, clearPrompt }), { text: message, files });
+    const outgoing: CcOutgoing = { text: message, files, terminalId, uploaded };
+    handleResult(sessionKey, await props.store.send(message, { terminalId, uploaded, clearPrompt }), outgoing);
   } finally {
     sending.value = false;
   }
 }
 
+// 草稿按会话分开（§6.4）：切会话时存下输入框里的文字与附件，切回来还原；新建草稿的键为空串
+const drafts = new Map<string, { text: string; files: File[] }>();
+
+/** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
+function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }) {
+  if (props.store.activeSessionId.value !== sessionKey) {
+    const saved = drafts.get(sessionKey);
+    if (!saved?.text && !saved?.files.length) drafts.set(sessionKey, { text: draft.text, files: [...draft.files] });
+    return;
+  }
+  if (!text.value) text.value = draft.text;
+  if (!attachments.value.length) attachments.value = [...draft.files];
+}
+
 async function createAndSend(message: string, files: File[]) {
   if (!draftReady.value) return;
+  const sessionKey = props.store.activeSessionId.value;
   rememberLocation();
   text.value = "";
   attachments.value = [];
@@ -1005,14 +1032,15 @@ async function createAndSend(message: string, files: File[]) {
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
   });
   if (sessionId) emit("sessionCreated", sessionId);
-  else text.value = message;
+  else restoreDraft(sessionKey, { text: message, files });
 }
 
 /** 续接已结束的会话（§6.2）：在原主机与目录 `--resume`，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
 async function resumeNow(message = "", files: File[] = []) {
   const current = session.value;
   if (!current || !hostConnected(current.hostId)) return;
-  if (message) {
+  const sessionKey = props.store.activeSessionId.value;
+  if (message || files.length) {
     text.value = "";
     attachments.value = [];
   }
@@ -1023,17 +1051,19 @@ async function resumeNow(message = "", files: File[] = []) {
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
   });
   if (sessionId) emit("sessionCreated", sessionId);
-  else if (message && !text.value) text.value = message;
+  else if (message || files.length) restoreDraft(sessionKey, { text: message, files });
 }
 
-function handleResult(result: CcSendResult, original: { text: string; files: File[] }) {
+function handleResult(sessionKey: string, result: CcSendResult, original: CcOutgoing) {
+  const here = props.store.activeSessionId.value === sessionKey;
   if (result.ok) {
-    conflict.value = null;
+    if (here) conflict.value = null;
     if (result.outcome.tookControl) toast.info("已从 Harness 收回这个终端的控制权");
     return;
   }
-  if (result.code === "PROMPT_NOT_EMPTY") {
-    conflict.value = { text: original.text, files: [] };
+  if (result.code === "PROMPT_NOT_EMPTY" && here) {
+    // 附件已传到远端：选「清空终端输入框后发送」时带着原附件重发，不再上传
+    conflict.value = original;
     return;
   }
   if (result.code === "AWAITING_HUMAN") {
@@ -1041,7 +1071,7 @@ function handleResult(result: CcSendResult, original: { text: string; files: Fil
   } else {
     toast.error(result.message);
   }
-  if (!text.value) text.value = original.text;
+  restoreDraft(sessionKey, original);
 }
 
 function resolveConflict(action: "clear" | "terminal" | "cancel") {
@@ -1050,7 +1080,7 @@ function resolveConflict(action: "clear" | "terminal" | "cancel") {
   if (!pending) return;
   if (action === "clear") void submit(true, pending);
   else {
-    if (!text.value) text.value = pending.text;
+    restoreDraft(props.store.activeSessionId.value, pending);
     if (action === "terminal") openTerminal();
   }
 }
@@ -1212,9 +1242,19 @@ watch(
   },
 );
 
-watch(() => props.store.activeSessionId.value, () => {
+watch(() => props.store.activeSessionId.value, (next, previous) => {
   stickToBottom.value = true;
+  const pending = conflict.value;
   conflict.value = null;
+  const leaving = { text: text.value, files: [...attachments.value] };
+  // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
+  if (pending && !leaving.text && !leaving.files.length) Object.assign(leaving, { text: pending.text, files: [...pending.files] });
+  if (leaving.text || leaving.files.length) drafts.set(previous ?? "", leaving);
+  else drafts.delete(previous ?? "");
+  const saved = drafts.get(next ?? "");
+  drafts.delete(next ?? "");
+  text.value = saved?.text ?? "";
+  attachments.value = saved?.files ?? [];
 });
 
 function focusInput() {

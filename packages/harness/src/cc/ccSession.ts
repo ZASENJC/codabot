@@ -168,7 +168,10 @@ export function createCcStore(remote: RemoteSession) {
   const loaded = ref(false);
   const activeSessionId = ref("");
   const conversations = reactive<Record<string, CcConversation>>({});
-  const startPhase = ref<CcStartPhase>("");
+  // 新建与续接的启动阶段按会话分开记：启动要等 CC 就绪（最长 `startWaitMs`），期间左栏可以切到别的会话，
+  // 别的会话不显示这次的启动提示、也不因此禁用输入。会话建档前以发起时的 `activeSessionId` 为键（新建时为空串）。
+  const startPhases = reactive<Record<string, CcStartPhase>>({});
+  const startPhase = computed<CcStartPhase>(() => startPhases[activeSessionId.value] ?? "");
   const startError = ref("");
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
@@ -460,9 +463,17 @@ export function createCcStore(remote: RemoteSession) {
     }
   }
 
-  /** 中栏发送：工作中按 CC 原生排队发出；斜杠命令原样作为命令发送。 */
-  function send(text: string, options: { uploaded?: string[]; files?: string[]; clearPrompt?: boolean } = {}): Promise<CcSendResult> {
-    const terminal = activeTerminal.value;
+  function setStartPhase(key: string, phase: CcStartPhase) {
+    if (phase) startPhases[key] = phase;
+    else delete startPhases[key];
+  }
+
+  /**
+   * 中栏发送：工作中按 CC 原生排队发出；斜杠命令原样作为命令发送。
+   * `terminalId` 为发起发送时所在会话的终端：上传附件或等 CC 启动期间左栏可能已切到别的会话，不能发给届时选中的会话。
+   */
+  function send(text: string, options: { terminalId: string; uploaded?: string[]; files?: string[]; clearPrompt?: boolean }): Promise<CcSendResult> {
+    const terminal = terminalsById.value.get(options.terminalId);
     if (!terminal) return Promise.resolve({ ok: false, code: "TERMINAL_NOT_FOUND", message: "这个会话的终端已经关闭" });
     const command = !options.uploaded?.length && !options.files?.length ? slashCommand(text) : undefined;
     const body: HarnessConvCompose = command
@@ -615,8 +626,8 @@ export function createCcStore(remote: RemoteSession) {
           if (!terminal) return;
           if (terminal.status === "ended" || terminal.agent.state === "ended") finish("gone");
           else if (terminal.agent.state === "idle") finish("idle");
-          else if (terminal.agent.state === "awaitingHuman") startPhase.value = "blocked";
-          else if (startPhase.value === "blocked") startPhase.value = "waiting";
+          else if (terminal.agent.state === "awaitingHuman") setStartPhase(sessionId, "blocked");
+          else if (startPhases[sessionId] === "blocked") setStartPhase(sessionId, "waiting");
         },
         { immediate: true },
       );
@@ -645,7 +656,8 @@ export function createCcStore(remote: RemoteSession) {
     upload?: (terminalId: string) => Promise<string[]>;
   }): Promise<string | undefined> {
     startError.value = "";
-    startPhase.value = "opening";
+    const openingKey = activeSessionId.value;
+    setStartPhase(openingKey, "opening");
     let session: HarnessCcSession;
     try {
       session = await api.createCcSession({
@@ -657,42 +669,42 @@ export function createCcStore(remote: RemoteSession) {
         effort: input.launch?.effort,
       });
     } catch (error) {
-      startPhase.value = "";
+      setStartPhase(openingKey, "");
       startError.value = api.errorMessage(error, "在远端启动 Claude Code 失败");
       return undefined;
     }
+    setStartPhase(openingKey, "");
+    const key = session.sessionId;
     if (input.replaces && input.replaces !== session.sessionId) delete conversations[input.replaces];
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
     activeSessionId.value = session.sessionId;
     void remote.refresh();
-    if (!input.text.trim() && !input.upload) {
-      startPhase.value = "";
-      return session.sessionId;
-    }
-    pendingFirst.value = { sessionId: session.sessionId, text: input.text };
-    startPhase.value = "waiting";
-    const started = await waitForStart(session.sessionId);
-    if (started !== "idle") {
-      startPhase.value = "";
+    if (!input.text.trim() && !input.upload) return session.sessionId;
+    pendingFirst.value = { sessionId: key, text: input.text };
+    setStartPhase(key, "waiting");
+    const started = await waitForStart(key);
+    const terminalId = sessions.value.find(item => item.sessionId === key)?.terminalId ?? session.terminalId;
+    if (started !== "idle" || !terminalId) {
+      setStartPhase(key, "");
       pendingFirst.value = null;
       startError.value = started === "gone" ? "远端的 Claude Code 已退出，请在终端里查看原因" : "等待 Claude Code 启动超时，请在终端里查看";
-      return session.sessionId;
+      return key;
     }
-    startPhase.value = "sending";
+    setStartPhase(key, "sending");
     let uploaded: string[] = [];
     try {
-      uploaded = input.upload && session.terminalId ? await input.upload(session.terminalId) : [];
+      uploaded = input.upload ? await input.upload(terminalId) : [];
     } catch (error) {
-      startPhase.value = "";
+      setStartPhase(key, "");
       pendingFirst.value = null;
       startError.value = api.errorMessage(error, "上传附件失败");
-      return session.sessionId;
+      return key;
     }
-    const result = await send(input.text, { uploaded });
-    startPhase.value = "";
+    const result = await send(input.text, { terminalId, uploaded });
+    setStartPhase(key, "");
     pendingFirst.value = null;
     if (!result.ok) startError.value = result.message;
-    return session.sessionId;
+    return key;
   }
 
   /** 续接已结束的会话：在原主机与目录以 `--resume`（`/clear` 后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
