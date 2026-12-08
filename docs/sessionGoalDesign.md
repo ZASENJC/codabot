@@ -161,13 +161,13 @@ flowchart TB
 
 ### 3.3 状态与迁移
 
-磁盘状态 `status`：`active`、`paused`、`completed`、`blocked`、`cancelled`。`active` 只在一段续跑开始时写入，表示「正被某个执行器推进」；读取时若没有对应的活动执行器，一律投影为 `paused`（`pauseReason: "interrupted"`，不落盘）。
+磁盘状态 `status`：`active`、`paused`、`completed`、`blocked`、`cancelled`。`active` 只在一段续跑开始时写入，表示「正被某个执行器推进」；读取时若该会话没有正在运行的目标续跑循环（没有活动执行器，或活动执行器只是普通回合，如崩溃后残留 `active` 时又发了一条普通消息），一律投影为 `paused`（`pauseReason: "interrupted"`，不落盘）；`running: true` 只在续跑循环本身运行（含轮间）时给出。
 
 ```mermaid
 stateDiagram-v2
   [*] --> active : 主人发送 goal.start（确认后）
   active --> paused : 循环退出（预算用尽 / 空转 / 停止 / 断页 / 出错 / 拒权）
-  active --> paused : 读取时无活动执行器（投影，不落盘）
+  active --> paused : 读取时无目标续跑循环（投影，不落盘）
   paused --> active : 主人发送 goal.resume
   active --> completed : updateGoal(complete)
   active --> blocked : updateGoal(blocked)
@@ -421,7 +421,7 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 
 | 方法与路径 | 说明 | 入参 | 返回 |
 | --- | --- | --- | --- |
-| `GET /api/agent/goal` | 当前分支目标快照，叠加 `running` 与 `interrupted` 投影 | `directory`、`sessionFile`、可选 `leafId` | `200 { goal \| null }` / `403` / `404` |
+| `GET /api/agent/goal` | 当前分支目标快照，叠加 `running`（仅续跑循环运行时）与 `interrupted` 投影 | `directory`、`sessionFile`、可选 `leafId` | `200 { goal \| null }` / `403` / `404` |
 | `POST /api/agent/goal` | 终止目标 | `directory`、`sessionFile`、`goalId`、`revision`、`action: "cancel"` | `200 { goal }` / `409 GOAL_RUNNING` / `409 GOAL_CONFLICT` |
 
 既有接口的增量（向后兼容）：

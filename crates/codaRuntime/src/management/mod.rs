@@ -93,6 +93,8 @@ pub struct ActiveHistory {
     pub work: WorkHistory,
     pub leaf: Option<String>,
     pub messages: Vec<Value>,
+    /// 活动执行器是会话目标续跑循环；普通回合运行时目标不投影为运行中。
+    pub goalRunning: bool,
 }
 #[async_trait]
 pub trait ManagementHost: Send + Sync + 'static {
@@ -230,6 +232,7 @@ fn execute(
             file,
             history.leaf(),
             false,
+            false,
             &children,
         );
     }
@@ -242,7 +245,14 @@ fn execute(
             if let Some(active) = host.activeHistory(target, file)? {
                 let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
                 let running = leaf == active.leaf.as_deref();
-                let mut value = detail(&active.work, file, leaf, running, &children)?;
+                let mut value = detail(
+                    &active.work,
+                    file,
+                    leaf,
+                    running,
+                    active.goalRunning,
+                    &children,
+                )?;
                 if running && let Some(messages) = value["messages"].as_array_mut() {
                     messages.extend(active.messages);
                 }
@@ -254,6 +264,7 @@ fn execute(
                 file,
                 request.leaf.as_deref().or_else(|| stored.work.lastLeaf()),
                 false,
+                false,
                 &children,
             )
         }
@@ -263,7 +274,7 @@ fn execute(
                     return Err(TurnError::forbidden("子会话不支持会话目标"));
                 }
                 let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
-                let running = leaf == active.leaf.as_deref();
+                let running = active.goalRunning && leaf == active.leaf.as_deref();
                 let goal = active
                     .work
                     .sessionGoal(leaf)
@@ -368,6 +379,7 @@ fn execute(
                 file,
                 history.leaf(),
                 false,
+                false,
                 &children,
             )
         }
@@ -406,10 +418,11 @@ fn detail(
     file: &str,
     leaf: Option<&str>,
     running: bool,
+    goalRunning: bool,
     children: &HashSet<String>,
 ) -> Result<Value, TurnError> {
     let mut value = work
-        .detailWithActivity(file, leaf, running, children)
+        .detailWithActivity(file, leaf, running, goalRunning, children)
         .map_err(historyError)?;
     let branch = work
         .branch(leaf)

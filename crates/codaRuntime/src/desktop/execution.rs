@@ -146,6 +146,8 @@ pub(super) struct Execution {
     relay: AtomicBool,
     childFile: AtomicBool,
     accepted: AtomicBool,
+    /// 会话目标续跑循环正在运行（含轮间）；普通回合为 false，目标快照只在此时投影为运行中。
+    goalRunning: AtomicBool,
 }
 impl Execution {
     pub(super) fn new(host: DesktopHost, workspace: PathBuf, file: String) -> Arc<Self> {
@@ -166,7 +168,11 @@ impl Execution {
             relay: AtomicBool::new(false),
             childFile: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
+            goalRunning: AtomicBool::new(false),
         })
+    }
+    pub(super) fn goalRunning(&self) -> bool {
+        self.goalRunning.load(Ordering::Acquire)
     }
     pub(super) fn setSink(&self, tx: mpsc::Sender<Value>) {
         *self.sink.lock() = Some(tx);

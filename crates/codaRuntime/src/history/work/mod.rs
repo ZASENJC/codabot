@@ -175,15 +175,17 @@ impl WorkHistory {
     }
 
     pub fn detail(&self, file: &str, leaf: Option<&str>) -> Result<Value> {
-        self.detailWithActivity(file, leaf, false, &HashSet::new())
+        self.detailWithActivity(file, leaf, false, false, &HashSet::new())
     }
 
-    /// running 表示当前所选叶的运行状态；子会话活动集合限同一目录。流式块和队列由运行宿主叠加。
+    /// running 表示当前所选叶的运行状态，goalRunning 表示其中运行的是会话目标续跑循环（目标只在此时投影为运行中）；
+    /// 子会话活动集合限同一目录。流式块和队列由运行宿主叠加。
     pub fn detailWithActivity(
         &self,
         file: &str,
         leaf: Option<&str>,
         running: bool,
+        goalRunning: bool,
         activeChildren: &HashSet<String>,
     ) -> Result<Value> {
         let branch = self.branch(leaf)?;
@@ -214,7 +216,7 @@ impl WorkHistory {
             .filter_map(|r| r["data"]["requestId"].as_str())
             .collect();
         let goal = crate::goal::reduceGoal(&branch, &self.rows)
-            .map(|record| crate::goal::projectGoal(&record, running));
+            .map(|record| crate::goal::projectGoal(&record, running && goalRunning));
         let mut result = json!({"file":file, "name":self.name().unwrap_or(if fallback.is_empty() {"新对话"} else {&fallback}), "historyId":self.rows[0]["id"], "messages":messages, "leafId":leaf, "branches":branches, "requestReceipts":receipts, "stats":stats(&branch), "subAgents":children(&branch,running,activeChildren), "running":running, "archived":self.archived(), "goal":goal});
         if let Some(parent) = self
             .parentSession()

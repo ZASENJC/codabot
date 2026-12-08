@@ -109,6 +109,7 @@ impl ManagementHost for DesktopHost {
                 work,
                 leaf,
                 messages,
+                goalRunning: exec.goalRunning(),
             }))
     }
     fn renameActive(

@@ -14,6 +14,7 @@ struct GoalRunGuard<'a> {
 impl Drop for GoalRunGuard<'_> {
     fn drop(&mut self) {
         self.execution.host.runs.lock().remove(&self.key);
+        self.execution.goalRunning.store(false, Ordering::Release);
         self.execution.pages.lock().take();
         self.execution.handles.lock().take();
         let mut dh = self.execution.directHistory.lock();
@@ -424,6 +425,7 @@ impl Execution {
             .map_err(turnError)?;
         *self.directHistory.lock() = Some(Arc::new(Mutex::new(history)));
         let key = (self.workspace.clone(), self.file.clone());
+        self.goalRunning.store(true, Ordering::Release);
         if let Some(arc) = self.own.upgrade() {
             self.host.registerRun(key.clone(), arc);
         }
