@@ -233,6 +233,8 @@ export type HarnessHost = {
     glowField?: Component;
     // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
     imageGenCard?: Component;
+    // 沉浸式图片编辑浮层（描述修改、局部重绘、标记、打光、多角度、裁切与切分）。
+    imageEditor?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址

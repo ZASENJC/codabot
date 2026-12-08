@@ -130,6 +130,19 @@
         <icon-unlink :size="16" />
       </el-button>
     </teleport>
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && canvasImageEditor"
+      v-model:open="canvasImageEditor.open"
+      :src="canvasImageEditor.src"
+      :title="canvasImageEditor.title"
+      :directory="project?.directory"
+      :sourcePath="canvasImageEditor.sourcePath"
+      saveLabel="生成图片节点"
+      gridSplitLabel="切分为图片节点"
+      :onSave="saveCanvasEditorResult"
+      :onGridSplit="splitCanvasEditorResult"
+      @close="canvasImageEditor = undefined" />
   </div>
 </template>
 
@@ -190,7 +203,7 @@ import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 import { useHost, type TextSnapshot, type WorkbenchFileDropEvent } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop } = useHost();
+const { isMobile, isDesktop, touchInput, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, onFileDrop, components: { imageEditor } } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -297,6 +310,120 @@ provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboar
 });
 provide("retainNodeFiles", true);
 provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
+
+type CanvasImageEditorRequest = {
+  src: string;
+  title?: string;
+  sourcePath?: string;
+  nodeId?: string;
+  label?: string;
+};
+const canvasImageEditor = ref<(CanvasImageEditorRequest & { open: boolean }) | undefined>();
+
+function openCanvasImageEditor(request: CanvasImageEditorRequest) {
+  if (!request.src) return;
+  canvasImageEditor.value = { ...request, open: true };
+}
+
+async function saveCanvasEditorResult(payload: { blob: Blob; mimeType: string; summary: string }) {
+  const directory = project.value?.directory;
+  const current = canvasImageEditor.value;
+  if (!directory || !current) return;
+  const files = useWorkspaceFiles(directory);
+  const sourceNode = current.nodeId ? findNode(current.nodeId) : undefined;
+  if (sourceNode && nodeTypes.value["remote-imageNode"]) {
+    const newId = crypto.randomUUID();
+    const folder = `assets/${newId}`;
+    const filePath = `${folder}/${crypto.randomUUID()}.png`;
+    await files.mkdir(folder, true);
+    await files.write(filePath, payload.blob, false);
+    const width = sourceNode.dimensions.width || 280;
+    const height = sourceNode.dimensions.height || 240;
+    const x = sourceNode.computedPosition.x + width + 80;
+    let y = sourceNode.computedPosition.y;
+    for (const other of [...flow.getNodes.value].sort((left, right) => left.computedPosition.y - right.computedPosition.y)) {
+      if (other.computedPosition.x < x + width && other.computedPosition.x + (other.dimensions.width || 240) > x && other.computedPosition.y < y + height && other.computedPosition.y + (other.dimensions.height || 200) > y) {
+        y = other.computedPosition.y + (other.dimensions.height || 200) + 40;
+      }
+    }
+    const baseLabel = current.label || current.title || "图片";
+    const suffix = payload.summary && payload.summary !== "原图" ? ` - ${payload.summary}` : " - 编辑";
+    await canvasHistory.batch(async () => {
+      addNodes([{
+        id: newId,
+        type: "remote-imageNode",
+        position: { x, y },
+        data: {
+          label: `${baseLabel}${suffix}`,
+          outputs: { image: { dataType: "IMAGE", value: { url: filePath, mimeType: payload.mimeType || "image/png" } } },
+        },
+      }]);
+      addEdges([{
+        id: crypto.randomUUID(),
+        source: sourceNode.id,
+        sourceHandle: "image",
+        target: newId,
+        targetHandle: "in",
+      }]);
+    });
+    return;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  await files.mkdir("assets/edited", true);
+  await files.write(`assets/edited/edited-${stamp}-${crypto.randomUUID().slice(0, 6)}.png`, payload.blob, false);
+}
+
+async function splitCanvasEditorResult(payload: { rows: number; columns: number; tiles: { row: number; column: number; blob: Blob }[] }) {
+  const directory = project.value?.directory;
+  const current = canvasImageEditor.value;
+  if (!directory || !current) return;
+  const files = useWorkspaceFiles(directory);
+  const sourceNode = current.nodeId ? findNode(current.nodeId) : undefined;
+  if (sourceNode && nodeTypes.value["remote-imageNode"]) {
+    const baseX = sourceNode.computedPosition.x + (sourceNode.dimensions.width || 280) + 80;
+    const baseY = sourceNode.computedPosition.y;
+    const stepX = 320;
+    const stepY = 300;
+    const baseLabel = current.label || current.title || "图片";
+    const createdNodes: Node[] = [];
+    const createdEdges: Edge[] = [];
+    for (const tile of payload.tiles) {
+      const tileId = crypto.randomUUID();
+      const folder = `assets/${tileId}`;
+      const filePath = `${folder}/${crypto.randomUUID()}.png`;
+      await files.mkdir(folder, true);
+      await files.write(filePath, tile.blob, false);
+      createdNodes.push({
+        id: tileId,
+        type: "remote-imageNode",
+        position: { x: baseX + (tile.column - 1) * stepX, y: baseY + (tile.row - 1) * stepY },
+        data: {
+          label: `${baseLabel} (${tile.row}-${tile.column})`,
+          outputs: { image: { dataType: "IMAGE", value: { url: filePath, mimeType: "image/png" } } },
+        },
+      });
+      createdEdges.push({
+        id: crypto.randomUUID(),
+        source: sourceNode.id,
+        sourceHandle: "image",
+        target: tileId,
+        targetHandle: "in",
+      });
+    }
+    await canvasHistory.batch(async () => {
+      addNodes(createdNodes);
+      addEdges(createdEdges);
+    });
+    return;
+  }
+  await files.mkdir("assets/edited", true);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  for (const tile of payload.tiles) {
+    await files.write(`assets/edited/grid-${stamp}-r${tile.row}c${tile.column}.png`, tile.blob, false);
+  }
+}
+
+if (imageEditor) provide("openImageEditor", openCanvasImageEditor);
 let canvasController = new AbortController();
 let workspaceController = new AbortController();
 const createCanvasContext = useCanvasTools({

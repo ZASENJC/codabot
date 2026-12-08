@@ -23,6 +23,7 @@ import memoryPanel from "@/components/memory/memoryPanel.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import glowField from "@/components/ui/glowField.vue";
+import imageEditor from "@/components/ui/imageEditor/index.vue";
 import imageGenCard from "@/components/ui/imageGenCard.vue";
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
@@ -240,6 +241,7 @@ function createHarnessHost(): HarnessHost {
       modelIcon,
       glowField,
       imageGenCard,
+      imageEditor,
       spinnerIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
       messageMarkdown,

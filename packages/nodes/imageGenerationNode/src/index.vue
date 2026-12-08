@@ -7,7 +7,7 @@
     topWidth="max-content"
     :downloadUrl="previewUrl"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
-    @fullscreen="previewVisible = true"
+    @fullscreen="openFullscreenEditor"
     :bottomWidth="660"
     :style="{ width: (previewUrl || inpaintGuideUrl) && imageWidth ? `${imageWidth}px` : undefined }">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
@@ -103,7 +103,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
+import { computed, inject, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
 import { ElButton, ElCard, ElLoading, ElImageViewer } from "element-plus";
 import { IconCheck, IconPhotoAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@coda/nodes-scaffold/runtime";
@@ -167,6 +167,22 @@ const deleting = ref(false);
 const previewVisible = ref(false);
 const inpaintPreviewVisible = ref(false);
 const imageWidth = ref(0);
+const openImageEditor = inject<((request: { src: string; title?: string; sourcePath?: string; nodeId?: string; label?: string }) => void) | undefined>("openImageEditor", undefined);
+
+function openFullscreenEditor() {
+  if (!previewUrl.value) return;
+  if (openImageEditor) {
+    openImageEditor({
+      src: previewUrl.value,
+      title: String(node.data.label || "图片生成"),
+      sourcePath: outputFile.value?.url,
+      nodeId: node.id,
+      label: String(node.data.label || "图片生成"),
+    });
+    return;
+  }
+  previewVisible.value = true;
+}
 let generationController: AbortController | undefined;
 const pendingTask = usePendingMediaTask("image", () => data.value, ai);
 const generationState = useNodeGeneration(outputs, stopGeneration);
