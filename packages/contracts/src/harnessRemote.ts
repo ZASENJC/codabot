@@ -234,6 +234,10 @@ export interface HarnessRemoteOpenTerminal {
   attachSession?: string;
   /** `launch: "claudeCode"` 时续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。 */
   resumeSession?: string;
+  /** `launch: "claudeCode"`：本会话的模型（别名如 `opus` 或模型全名，`--model`）。 */
+  model?: string;
+  /** `launch: "claudeCode"`：本会话的思考强度（`--effort`）。 */
+  effort?: HarnessCcEffort;
 }
 
 /** `DELETE /terminals/:terminalId?mode=`：`detach` 断开侧边栏、远端会话继续（tmux 默认）；`kill` 彻底结束远端会话并清理上传目录（普通终端只有此方式）。 */
@@ -1418,7 +1422,7 @@ export interface HarnessConvMeta {
   gitBranch?: string;
 }
 
-/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页。 */
+/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页；终端已结束的中栏会话用 `GET /cc/sessions/:sessionId/conversation`（同样的参数与结果）。 */
 export interface HarnessConvPage {
   path: string;
   sessionId: string;
@@ -1476,7 +1480,13 @@ export interface HarnessConvCompose {
   mode?: string;
   /** 在已打开的模型选择器里选第几项（从 0 起，须带 `dialogFingerprint`）。 */
   modelPick?: number;
+  /** 直接切换模型与（或）思考强度：后端自己打开 `/model`、移到目标、调强度、按 `s` 只改本会话。 */
+  switchModel?: { model?: string; effort?: HarnessCcEffort };
 }
+
+/** Claude Code 的思考强度（`--effort`，选择器里 `←` / `→` 调节）。 */
+export type HarnessCcEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export const harnessCcEfforts: readonly HarnessCcEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 /** `compose` 的结果。 */
 export interface HarnessConvComposeOutcome {
@@ -1486,6 +1496,12 @@ export interface HarnessConvComposeOutcome {
   agent: HarnessRemoteTerminal["agent"];
   /** 切权限模式后页脚显示的模式。 */
   mode?: string;
+  /** `switchModel` 之后选择器里选中的模型名称（如 `Sonnet 5.5`）。 */
+  model?: string;
+  /** `switchModel` 之后的思考强度；模型不支持调节时缺省。 */
+  effort?: string;
+  /** `switchModel` 时选择器里的模型选项行（原样，名称与说明以两个以上空格分隔）。 */
+  models?: string[];
 }
 
 /** 中栏 CC 会话索引的一项（本机只存元数据）。 */
@@ -1497,6 +1513,11 @@ export interface HarnessCcSession {
   terminalId?: string;
   title: string;
   project?: string;
+  /** 最近一次新建或续接时选的模型与思考强度。 */
+  model?: string;
+  effort?: string;
+  /** `/clear` 换文件后最新的 CC 会话 id（续接与读历史用它）。 */
+  lastSessionId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -1513,6 +1534,19 @@ export interface HarnessCcCreate {
   cols?: number;
   rows?: number;
   resume?: string;
+  /** 启动参数 `--model`（别名或模型全名）。 */
+  model?: string;
+  /** 启动参数 `--effort`。 */
+  effort?: HarnessCcEffort;
+}
+
+/** `PATCH /cc/sessions/:sessionId`。 */
+export interface HarnessCcPatch {
+  title?: string;
+  /** `/clear` 换文件后的最新 CC 会话 id。 */
+  lastSessionId?: string;
+  /** 受管 tmux 会话已不在远端：清掉会话名，之后不再自动接回（会话仍留在历史里）。 */
+  ended?: boolean;
 }
 
 /** `POST /cc/attach`：把已打开的终端认作中栏会话。 */

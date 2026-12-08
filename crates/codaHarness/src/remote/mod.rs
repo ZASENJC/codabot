@@ -138,6 +138,8 @@ pub struct RemoteHub {
     pub(crate) convTails: transcriptTail::ConvTails,
     /// 中栏 CC 会话索引（`<data>/harness/ccSessions.json`）。
     pub(crate) ccIndex: ccSessions::CcIndex,
+    /// 接入已有受管 tmux 会话时串行：先查本机是否已有终端接着它，避免并发接入出两个相同的标签。
+    pub(crate) attachLock: tokio::sync::Mutex<()>,
 }
 
 impl RemoteHub {
@@ -166,6 +168,7 @@ impl RemoteHub {
             link: link::LinkHub::default(),
             convTails: transcriptTail::ConvTails::default(),
             ccIndex,
+            attachLock: tokio::sync::Mutex::new(()),
         });
         hub.startSync();
         housekeeping::start(&hub);

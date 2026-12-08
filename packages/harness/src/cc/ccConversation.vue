@@ -70,8 +70,8 @@
           <span>正在读取会话记录…</span>
         </div>
         <p v-else-if="conv?.error" class="ccCenter">{{ conv.error }}</p>
-        <p v-else-if="!view.messages.length && !startPhaseText" class="ccCenter">
-          {{ ended ? "终端已结束。" : `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
+        <p v-else-if="!view.messages.length && !startPhaseText && !ended" class="ccCenter">
+          {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
         <messageRows :messages="rows" :busy="working" :directory="session.cwd" />
@@ -124,10 +124,22 @@
             <button type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
           </div>
         </div>
-        <div v-else-if="awaiting" class="ccAwait" role="alert">
+        <div v-else-if="awaiting && !store.switchingModel.value" class="ccAwait" role="alert">
           <icon-alert-triangle :size="15" aria-hidden="true" />
           <span>需要在终端作答：{{ dialogLabel }}</span>
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
+        </div>
+
+        <!-- 终端已结束：会话留在历史里，记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
+        <div v-if="ended && !startPhaseText" class="ccEnded" role="status">
+          <icon-history :size="15" aria-hidden="true" />
+          <span v-if="hostConnected(session.hostId)">终端已结束。发消息即在原目录续接这个会话。</span>
+          <span v-else>终端已结束，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
+          <span class="ccSpacer" />
+          <button v-if="hostConnected(session.hostId)" type="button" class="ccLinkBtn" :disabled="sending" @click="resumeNow()">继续会话</button>
+          <button v-else type="button" class="ccLinkBtn" :disabled="connector.busy.value" @click="connector.connect(session.hostId)">
+            {{ connector.busy.value ? "连接中…" : "连接" }}
+          </button>
         </div>
 
         <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
@@ -142,85 +154,219 @@
       <button type="button" class="ccLinkBtn muted" @click="resolveConflict('cancel')">取消</button>
     </div>
 
-    <!-- 输入浮岛 -->
+    <!-- 底部输入浮岛：与 agy 及 Coda Harness messageInput.harnessSurface 同一结构、展开收起与样式（rows/composerStyle.scss） -->
     <div
-      class="ccComposer"
-      :class="{ expanded: composerExpanded, dragging: draggingFiles }"
-      @dragover.prevent="draggingFiles = true"
-      @dragleave="draggingFiles = false"
-      @drop.prevent="onDrop">
-      <component :is="glowField" v-if="glowField" class="ccGlow" :on="true" :live="working" />
-      <div class="ccCard">
-        <div v-if="attachments.length" class="ccChips">
-          <span v-for="(file, index) in attachments" :key="index" class="ccChip">
+      ref="composerRef"
+      class="ccComposer harnessSurface"
+      :class="{
+        harnessExpanded: composerExpanded,
+        harnessCollapsed: !composerExpanded,
+        harnessOverflowVisible: composerOverflowVisible,
+        draggingAttachments,
+      }"
+      @pointerdown="onComposerPointerDown"
+      @focusin="onComposerFocusIn"
+      @focusout="onComposerFocusOut"
+      @dragenter.capture="onDragEnter"
+      @dragover.capture="onDragOver"
+      @dragleave.capture="onDragLeave"
+      @drop.capture="onDropFiles">
+      <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="working" />
+
+      <div class="harnessCardShell">
+        <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
+          <icon-paperclip :size="20" aria-hidden="true" />
+          <span>松开添加图片</span>
+          <small>支持常见图片格式</small>
+        </div>
+
+        <div v-if="attachments.length" class="ccDraftAttachments">
+          <span v-for="(file, index) in attachments" :key="index" class="ccDraftChip">
             <icon-photo :size="12" aria-hidden="true" />
             <span>{{ file.name || "图片" }}</span>
             <button type="button" class="ccChipRemove" aria-label="移除附件" @click="attachments.splice(index, 1)">×</button>
           </span>
         </div>
-        <textarea
-          ref="textareaRef"
-          v-model="text"
-          class="ccTextarea"
-          rows="1"
-          :placeholder="placeholder"
-          :disabled="inputDisabled"
-          aria-label="发给 Claude Code"
-          @focus="composerExpanded = true"
-          @blur="composerExpanded = Boolean(text)"
-          @keydown="onKeydown"
-          @paste="onPaste"
-          @input="autoGrow" />
-        <div class="ccBar">
-          <button type="button" class="ccIconBtn" title="附加图片" aria-label="附加图片" :disabled="inputDisabled" @click="imageInputRef?.click()">
-            <icon-photo :size="16" aria-hidden="true" />
-          </button>
-          <input ref="imageInputRef" type="file" accept="image/*" multiple hidden @change="onPickImages" />
-          <!-- 状态条：模型、思考强度、权限模式与上下文用量（§6.6）；模型点开选择器（只改本会话），权限模式按页脚切换（TV5） -->
-          <div v-if="session" class="ccMeta">
-            <button
-              type="button"
-              class="ccMetaChip"
-              :disabled="!idle || switching"
-              :title="meta.model ? `模型 ${meta.model}，点击切换（只改本会话）` : '切换模型（只改本会话）'"
-              @click="onOpenModelPicker">
-              <img :src="claudeCodeLogo" class="ccMetaLogo" alt="" aria-hidden="true" />
-              <span>{{ meta.model ? shortModel(meta.model) : "模型" }}</span>
-            </button>
-            <span v-if="meta.effort" class="ccMetaChip plain" :title="`思考强度 ${meta.effort}`">{{ meta.effort }}</span>
-            <component :is="dropdownMenu" v-if="currentMode" trigger="click" placement="top-start" :offset="6" menuLabel="切换权限模式" @command="onModeCommand">
-              <button type="button" class="ccMetaChip" :disabled="ended || awaiting || switching" :title="`权限模式：${modeLabel(currentMode)}（与终端里按 Shift+Tab 等效）`">
-                {{ modeLabel(currentMode) }}
-              </button>
-              <template #dropdown>
-                <component :is="dropdownItem" v-for="mode in modeChoices" :key="mode" :command="mode" :selected="mode === currentMode">
-                  {{ modeLabel(mode) }}
-                </component>
-              </template>
-            </component>
-            <span v-if="meta.contextTokens" class="ccMetaChip plain" title="最近一次请求的上下文用量">{{ formatTokens(meta.contextTokens) }}</span>
+
+        <div class="senderBody">
+          <div class="senderInput">
+            <textarea
+              ref="textareaRef"
+              v-model="text"
+              class="ccTextarea"
+              rows="1"
+              :placeholder="placeholder"
+              :disabled="inputDisabled"
+              aria-label="发给 Claude Code"
+              @keydown="onKeydown"
+              @paste="onPaste" />
           </div>
-          <span class="ccSpacer" />
-          <button
-            v-if="working && !text.trim() && !attachments.length"
-            type="button"
-            class="ccSendBtn stop"
-            title="停止（Esc）"
-            aria-label="停止"
-            @click="onStop">
-            <icon-player-stop-filled :size="14" aria-hidden="true" />
-          </button>
-          <button
-            v-else
-            type="button"
-            class="ccSendBtn"
-            :disabled="!canSend"
-            :title="working ? '排队发送（回车）' : '发送（回车）'"
-            :aria-label="working ? '排队发送' : '发送'"
-            @click="submit()">
-            <icon-arrow-up :size="16" aria-hidden="true" />
-          </button>
+
+          <div
+            class="senderActionsShell harnessActionsDrawer"
+            :inert="!composerExpanded ? true : undefined"
+            :aria-hidden="!composerExpanded ? 'true' : undefined">
+            <div class="senderActionsInner">
+              <div class="senderActions">
+                <!-- 左侧：+ 功能菜单与模型（新建 / 续接时是启动参数，会话中直接切换，只改本会话） -->
+                <div class="harnessLeadingControls">
+                  <dropdownMenu
+                    trigger="click"
+                    placement="top-start"
+                    :offset="8"
+                    :disabled="inputDisabled"
+                    menuClass="harnessPlusMenu"
+                    menuLabel="添加附件与功能"
+                    @command="onPlusCommand">
+                    <actionButton class="harnessPlusButton" iconOnly compactTouch :disabled="inputDisabled" aria-label="更多功能" title="添加图片、去终端">
+                      <icon-plus :size="16" aria-hidden="true" />
+                    </actionButton>
+                    <template #dropdown>
+                      <dropdownItem command="image" :icon="IconPhoto">
+                        <span class="harnessPlusItemLabel">添加图片</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="session && !ended" command="terminal" :icon="IconTerminal2">
+                        <span class="harnessPlusItemLabel">去终端</span>
+                      </dropdownItem>
+                      <dropdownItem v-if="session && ended" command="resume" :icon="IconPlayerPlay">
+                        <span class="harnessPlusItemLabel">继续会话</span>
+                      </dropdownItem>
+                    </template>
+                  </dropdownMenu>
+
+                  <div class="ccModelSlot">
+                    <popoverPanel
+                      v-model:visible="modelPopOpen"
+                      trigger="click"
+                      placement="top-start"
+                      :offset="10"
+                      :width="268"
+                      :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                      panelLabel="选择 Claude Code 模型">
+                      <template #reference>
+                        <button
+                          type="button"
+                          class="ccModelTrigger"
+                          :class="{ isOpen: modelPopOpen }"
+                          :disabled="!modelSwitchable"
+                          :title="modelTitle"
+                          :aria-label="`当前模型：${modelName}`">
+                          <modelIcon v-if="modelIcon" model="claude" :size="15" class="ccModelIcon" />
+                          <img v-else :src="claudeCodeLogo" class="ccModelIcon ccModelLogo" alt="" aria-hidden="true" />
+                          <span class="ccModelName">{{ modelName }}</span>
+                          <component :is="spinnerIcon" v-if="store.switchingModel.value" :size="12" class="ccModelChevron" />
+                          <icon-chevron-down v-else :size="13" class="ccModelChevron" aria-hidden="true" />
+                        </button>
+                      </template>
+                      <div class="ccOptionMenu" role="radiogroup" aria-label="Claude Code 模型列表">
+                        <button
+                          v-for="choice in models"
+                          :key="choice.value"
+                          type="button"
+                          role="radio"
+                          class="ccOptionRow"
+                          :aria-checked="choice.value === currentModel"
+                          @click="pickModelChoice(choice.value)">
+                          <modelIcon v-if="modelIcon" model="claude" :size="15" class="ccOptionLeadIcon" />
+                          <span class="ccOptionText">
+                            <strong>{{ choice.label }}</strong>
+                            <span v-if="choice.description">{{ choice.description }}</span>
+                          </span>
+                          <icon-check v-if="choice.value === currentModel" class="ccOptionCheck" :size="15" aria-hidden="true" />
+                        </button>
+                        <p class="ccOptionFoot">{{ modelFoot }}</p>
+                      </div>
+                    </popoverPanel>
+                  </div>
+                </div>
+
+                <!-- 右侧：思考强度（Coda 同款滑块）、上下文用量、权限模式 -->
+                <thinkingSlider
+                  v-if="thinkingSlider"
+                  :modelValue="effortValue"
+                  :levels="effortLevels"
+                  :allowDefault="effortAllowDefault"
+                  :active="true"
+                  :disabled="!effortSwitchable"
+                  @commit="onCommitEffort" />
+                <span v-if="session && meta.contextTokens" class="ccUsageChip tabularNums" title="最近一次请求的上下文用量">
+                  {{ formatTokens(meta.contextTokens) }}
+                </span>
+                <popoverPanel
+                  v-if="session && !ended && currentMode"
+                  v-model:visible="modePopOpen"
+                  trigger="click"
+                  placement="top-end"
+                  :offset="10"
+                  :width="288"
+                  :popperStyle="{ padding: 'var(--uiSpace6)' }"
+                  panelLabel="Claude Code 权限模式">
+                  <template #reference>
+                    <actionButton
+                      class="ccActionIconBtn"
+                      :class="{ isWarn: currentMode === 'bypassPermissions' }"
+                      iconOnly
+                      compactTouch
+                      :disabled="awaiting || switching"
+                      :title="`权限：${modeLabel(currentMode)}`"
+                      :aria-label="`权限：${modeLabel(currentMode)}`">
+                      <component :is="modeIcon(currentMode)" :size="18" aria-hidden="true" />
+                    </actionButton>
+                  </template>
+                  <div class="ccOptionMenu ccPermissionMenu" role="radiogroup" aria-label="Claude Code 权限模式">
+                    <button
+                      v-for="mode in modeChoices"
+                      :key="mode"
+                      type="button"
+                      role="radio"
+                      class="ccOptionRow"
+                      :class="{ ccOptionWarn: mode === 'bypassPermissions' }"
+                      :aria-checked="mode === currentMode"
+                      :disabled="switching"
+                      @click="onModeCommand(mode)">
+                      <component :is="modeIcon(mode)" class="ccOptionLeadIcon" :size="16" aria-hidden="true" />
+                      <span class="ccOptionText">
+                        <strong>{{ modeLabel(mode) }}</strong>
+                        <span>{{ modeHint(mode) }}</span>
+                      </span>
+                      <icon-check v-if="mode === currentMode" class="ccOptionCheck" :size="15" aria-hidden="true" />
+                    </button>
+                    <p class="ccOptionFoot">与在终端里按 Shift+Tab 切换等效</p>
+                  </div>
+                </popoverPanel>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右下角发送 / 停止按钮簇（与 Coda Harness harnessSendCluster 一致）：工作中回车即排队 -->
+          <div class="harnessSendCluster">
+            <actionButton
+              v-if="working && hasDraftContent"
+              class="sendButton stopButton"
+              variant="brand"
+              iconOnly
+              compactTouch
+              aria-label="停止"
+              title="停止（Esc）"
+              @click="onStop">
+              <icon-player-stop-filled :size="14" aria-hidden="true" />
+            </actionButton>
+            <actionButton
+              class="sendButton"
+              :variant="working && !hasDraftContent ? 'brand' : 'ink'"
+              iconOnly
+              compactTouch
+              :disabled="sending"
+              :aria-label="sendLabel"
+              :title="sendLabel"
+              @click="onSendClusterClick">
+              <icon-player-stop-filled v-if="working && !hasDraftContent" :size="14" aria-hidden="true" />
+              <icon-arrow-up v-else :size="16" aria-hidden="true" />
+            </actionButton>
+          </div>
         </div>
+
+        <input ref="imageInputRef" type="file" accept="image/*" multiple class="ccHiddenInput" @change="onPickImages" />
       </div>
     </div>
 
@@ -246,9 +392,29 @@
 <script setup lang="ts">
 // 中栏 Claude Code 内核视图（设计 harnessTermViewDesign §6）：会话来自远端终端里原版 CC 的会话记录（结构层）与屏幕（实时层），
 // 输入按真人输入经 `compose` 写进终端；工作中回车即走 CC 原生排队，停止发 `Escape`，对话框到终端作答。
+// 输入浮岛与 agy 同一套结构与样式：新建与续接时选模型与思考强度作启动参数，会话中直接切换（只改本会话）。
 import { computed, defineComponent, h, nextTick, onMounted, provide, reactive, ref, watch } from "vue";
-import { IconAlertTriangle, IconArrowUp, IconCpu, IconMessageQuestion, IconPhoto, IconPlayerStopFilled, IconShieldCheck } from "@tabler/icons-vue";
-import type { HarnessCcHistory } from "@coda/contracts/harnessRemote";
+import {
+  IconAlertTriangle,
+  IconArrowUp,
+  IconCheck,
+  IconChevronDown,
+  IconCpu,
+  IconHistory,
+  IconListCheck,
+  IconMessageQuestion,
+  IconPaperclip,
+  IconPhoto,
+  IconPlayerPlay,
+  IconPlayerStopFilled,
+  IconPlus,
+  IconShieldBolt,
+  IconShieldCheck,
+  IconShieldOff,
+  IconShieldQuestion,
+  IconTerminal2,
+} from "@tabler/icons-vue";
+import { harnessCcEfforts, type HarnessCcEffort, type HarnessCcHistory } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
@@ -258,13 +424,14 @@ import { uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
+import { useComposerExpand } from "../rows/composerExpand";
 import messageRows from "../rows/messageRows.vue";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
 import { buildCcMessages, normalizeText } from "./ccMessages";
-import type { CcSendResult, CcStore } from "./ccSession";
+import { modelChoices, modelLabel, rememberModels, type CcLaunchChoice, type CcSendResult, type CcStore } from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
 
 const props = defineProps<{
@@ -281,18 +448,24 @@ const emit = defineEmits<{
   sessionCreated: [sessionId: string];
 }>();
 
-const { toast, components: { spinnerIcon, glowField, dropdownMenu, dropdownItem } } = useHost();
+const {
+  toast,
+  components: { spinnerIcon, glowField, dropdownMenu, dropdownItem, actionButton, popoverPanel, thinkingSlider, modelIcon },
+} = useHost();
 const remote = useRemoteSession();
 const syncStore = useSyncStore();
 const connector = useConnectFlow(remote);
 
 const scrollRef = ref<HTMLElement>();
+const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
 const text = ref("");
 const attachments = ref<File[]>([]);
-const composerExpanded = ref(false);
-const draggingFiles = ref(false);
+const draggingAttachments = ref(false);
+let attachmentDragDepth = 0;
+const modelPopOpen = ref(false);
+const modePopOpen = ref(false);
 const sending = ref(false);
 const pickerOpen = ref(false);
 const conflict = ref<{ text: string; files: File[] } | null>(null);
@@ -382,7 +555,15 @@ const answering = ref(false);
 const dialogCard = computed(() => {
   if (!awaiting.value) return null;
   const dialog = conv.value?.live?.dialog;
+  // 自己在直接切换模型时，选择器是后端开的、马上会关，不弹卡片
+  if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && dialog.options.length ? dialog : null;
+});
+
+// 终端里打开过的模型选择器：记下这台主机的模型列表，供模型弹层使用
+watch(dialogCard, dialog => {
+  const hostId = session.value?.hostId;
+  if (dialog?.picker === "model" && hostId) rememberModels(hostId, dialog.options);
 });
 
 const dialogCardLabel = computed(() => {
@@ -453,6 +634,7 @@ const modeChoices = computed(() => {
 });
 
 async function onModeCommand(mode: string) {
+  modePopOpen.value = false;
   if (mode === currentMode.value || switching.value) return;
   switching.value = true;
   try {
@@ -463,16 +645,126 @@ async function onModeCommand(mode: string) {
   }
 }
 
-async function onOpenModelPicker() {
-  if (switching.value) return;
-  switching.value = true;
-  try {
-    stickToBottom.value = true;
-    const result = await props.store.openModelPicker();
-    if (!result.ok) handleResult(result, { text: "", files: [] });
-  } finally {
-    switching.value = false;
+// —— 模型与思考强度：新建与续接时是启动参数（`--model` / `--effort`），会话中直接切换（§6.6） ——
+
+/** 新建或续接时用的启动参数：新建按本工程上次的选择，续接按该会话上次的选择。 */
+const launchKey = (directory: string) => `coda.harness.cc.launch:${directory}`;
+const launch = reactive<CcLaunchChoice>({});
+
+function restoreLaunch() {
+  const current = session.value;
+  let saved: CcLaunchChoice = {};
+  if (current) saved = { model: current.model, effort: harnessCcEfforts.find(e => e === current.effort) };
+  else {
+    try {
+      saved = JSON.parse(localStorage.getItem(launchKey(props.directory)) ?? "{}") as CcLaunchChoice;
+    } catch {
+      saved = {};
+    }
   }
+  launch.model = typeof saved.model === "string" && saved.model ? saved.model : undefined;
+  launch.effort = harnessCcEfforts.find(e => e === saved.effort);
+}
+
+watch(() => [props.directory, props.store.activeSessionId.value] as const, restoreLaunch, { immediate: true });
+
+function rememberLaunch() {
+  if (!session.value) localStorage.setItem(launchKey(props.directory), JSON.stringify({ model: launch.model, effort: launch.effort }));
+}
+
+/** 会话中（终端开着）：模型与强度直接切换；否则是启动参数。 */
+const liveSession = computed(() => Boolean(session.value) && !ended.value);
+const models = computed(() => modelChoices(session.value?.hostId ?? draftHostId.value));
+const isDefaultModel = (value: string | undefined) => !value || /^(default|默认)\b/i.test(value);
+const modelKey = (value: string) => value.toLowerCase().replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/[^a-z0-9]/g, "");
+
+/** 列表里与 `target`（别名、模型全名或选择器名称）对应的一项：名称一致优先，其次按开头。 */
+function findModel(target: string | undefined) {
+  if (isDefaultModel(target)) return models.value.find(choice => isDefaultModel(choice.value));
+  const want = modelKey(target!);
+  return models.value.find(choice => modelKey(choice.value) === want) ?? models.value.find(choice => modelKey(choice.value).startsWith(want) || want.startsWith(modelKey(choice.value)));
+}
+
+const currentModel = computed(() => (liveSession.value ? findModel(meta.value.model) : findModel(launch.model))?.value ?? "");
+const modelName = computed(() => {
+  if (liveSession.value) return modelLabel(meta.value.model) || modelLabel(session.value?.model) || "模型";
+  const choice = findModel(launch.model);
+  if (!launch.model || (choice && isDefaultModel(choice.value))) return "默认模型";
+  return choice?.label ?? launch.model;
+});
+const modelSwitchable = computed(() =>
+  liveSession.value ? idle.value && !switching.value && !props.store.switchingModel.value && !inputDisabled.value : !inputDisabled.value,
+);
+const modelTitle = computed(() => {
+  if (!liveSession.value) return session.value ? "续接时用的模型" : "新会话用的模型";
+  return idle.value ? "切换模型（只改本会话）" : "Claude Code 空闲时才能切换模型";
+});
+const modelFoot = computed(() => {
+  if (liveSession.value) return "直接切换，只改本会话，不改新会话的默认模型";
+  return session.value ? "续接时以所选模型启动；默认即 Claude Code 自己的默认模型" : "新会话以所选模型启动；默认即 Claude Code 自己的默认模型";
+});
+
+async function pickModelChoice(value: string) {
+  modelPopOpen.value = false;
+  if (!liveSession.value) {
+    launch.model = isDefaultModel(value) ? undefined : value;
+    rememberLaunch();
+    return;
+  }
+  if (value === currentModel.value) return;
+  await switchTo({ model: value });
+}
+
+const effortLevels = harnessCcEfforts;
+/** 会话中的强度未知（新会话第一条回复之前）时，滑块先停在「默认」。 */
+const liveEffort = computed(() => harnessCcEfforts.find(e => e === meta.value.effort?.toLowerCase()));
+const effortValue = computed(() => (liveSession.value ? liveEffort.value ?? "" : launch.effort ?? ""));
+const effortAllowDefault = computed(() => !liveSession.value || !liveEffort.value);
+const effortSwitchable = computed(() => modelSwitchable.value);
+
+async function onCommitEffort(value: string) {
+  const effort = harnessCcEfforts.find(e => e === value);
+  if (!liveSession.value) {
+    launch.effort = effort;
+    rememberLaunch();
+    return;
+  }
+  if (!effort || effort === liveEffort.value) return;
+  await switchTo({ effort });
+}
+
+async function switchTo(target: { model?: string; effort?: HarnessCcEffort }) {
+  stickToBottom.value = true;
+  const result = await props.store.switchModel(target);
+  if (result.ok) return;
+  switch (result.code) {
+    case "AGENT_BUSY": toast.warning("Claude Code 正在工作，回合结束后再切换"); break;
+    case "EFFORT_UNAVAILABLE": toast.warning(result.message || "所选模型不支持这个思考强度"); break;
+    case "PROMPT_NOT_EMPTY": toast.warning("终端输入框里有未发送的文字，先清空或发出后再切换"); break;
+    default: toast.error(result.message);
+  }
+}
+
+// —— 权限模式 ——
+
+const modeHints: Record<string, string> = {
+  default: "编辑文件与执行命令前都先问你",
+  acceptEdits: "文件编辑自动接受，命令仍会询问",
+  plan: "只读分析并给出计划，不改文件",
+  auto: "由 Claude Code 判断，安全的操作自动放行",
+  bypassPermissions: "不再询问，所有操作直接放行",
+};
+
+function modeHint(mode: string) {
+  return modeHints[mode] ?? "";
+}
+
+function modeIcon(mode: string) {
+  if (mode === "bypassPermissions") return IconShieldOff;
+  if (mode === "plan") return IconListCheck;
+  if (mode === "auto") return IconShieldBolt;
+  if (mode === "acceptEdits") return IconShieldCheck;
+  return IconShieldQuestion;
 }
 
 // —— 子代理（TV5）：工具行展开时显示子代理自己的会话记录 ——
@@ -500,12 +792,24 @@ const startPhaseText = computed(() => {
   }
 });
 
-const inputDisabled = computed(() => Boolean(session.value) && (ended.value || Boolean(props.store.startPhase.value)));
-const canSend = computed(() => !sending.value && !inputDisabled.value && Boolean(text.value.trim() || attachments.value.length) && (Boolean(session.value) || draftReady.value));
+const inputDisabled = computed(() => Boolean(session.value) && Boolean(props.store.startPhase.value));
+const hasDraftContent = computed(() => Boolean(text.value.trim() || attachments.value.length));
+/** 能发出：新建要选好执行位置，续接要主机连着。 */
+const sendReady = computed(() => {
+  const current = session.value;
+  if (!current) return draftReady.value;
+  return ended.value ? hostConnected(current.hostId) : true;
+});
+const canSend = computed(() => !sending.value && !inputDisabled.value && hasDraftContent.value && sendReady.value);
 const placeholder = computed(() => {
   if (!session.value) return "在所选主机与目录启动 Claude Code 并发送…";
-  if (ended.value) return "终端已结束";
+  if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
   return working.value ? "回车排队，CC 本回合结束后送达…" : "发给 Claude Code（/ 开头为斜杠命令）";
+});
+const sendLabel = computed(() => {
+  if (working.value && !hasDraftContent.value) return "停止";
+  if (working.value) return "排队发送";
+  return session.value && ended.value ? "续接并发送" : "发送";
 });
 
 // —— 草稿：执行位置 ——
@@ -620,7 +924,7 @@ async function resumeHistory(sessionId: string) {
   try {
     rememberLocation();
     stickToBottom.value = true;
-    const created = await props.store.create({ hostId: draftHostId.value, cwd: draftCwd.value, project: props.directory, text: "", resume: sessionId });
+    const created = await props.store.create({ hostId: draftHostId.value, cwd: draftCwd.value, project: props.directory, text: "", resume: sessionId, launch: { ...launch } });
     if (created) emit("sessionCreated", created);
   } finally {
     busyResume.value = false;
@@ -661,6 +965,10 @@ async function submit(clearPrompt = false, pending?: { text: string; files: File
       await createAndSend(message, files);
       return;
     }
+    if (ended.value) {
+      await resumeNow(message, files);
+      return;
+    }
     const terminalId = terminal.value?.terminalId;
     if (!terminalId) return;
     let uploaded: string[] = [];
@@ -693,10 +1001,29 @@ async function createAndSend(message: string, files: File[]) {
     cwd: draftCwd.value,
     project: props.directory,
     text: message,
+    launch: { ...launch },
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
   });
   if (sessionId) emit("sessionCreated", sessionId);
   else text.value = message;
+}
+
+/** 续接已结束的会话（§6.2）：在原主机与目录 `--resume`，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
+async function resumeNow(message = "", files: File[] = []) {
+  const current = session.value;
+  if (!current || !hostConnected(current.hostId)) return;
+  if (message) {
+    text.value = "";
+    attachments.value = [];
+  }
+  stickToBottom.value = true;
+  const sessionId = await props.store.resume(current.sessionId, {
+    text: message,
+    launch: { ...launch },
+    upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
+  });
+  if (sessionId) emit("sessionCreated", sessionId);
+  else if (message && !text.value) text.value = message;
 }
 
 function handleResult(result: CcSendResult, original: { text: string; files: File[] }) {
@@ -757,10 +1084,75 @@ function onPaste(event: ClipboardEvent) {
   addFiles(files);
 }
 
-function onDrop(event: DragEvent) {
-  draggingFiles.value = false;
-  addFiles([...(event.dataTransfer?.files ?? [])]);
+function resetDrag() {
+  attachmentDragDepth = 0;
+  draggingAttachments.value = false;
 }
+
+function onDragEnter(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  attachmentDragDepth += 1;
+  onDragOver(event);
+}
+
+function onDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  draggingAttachments.value = true;
+  event.dataTransfer.dropEffect = "copy";
+}
+
+function onDragLeave(event: DragEvent) {
+  if (!attachmentDragDepth) return;
+  event.stopPropagation();
+  if (--attachmentDragDepth === 0) resetDrag();
+}
+
+function onDropFiles(event: DragEvent) {
+  resetDrag();
+  const files = [...(event.dataTransfer?.files ?? [])];
+  if (!files.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  addFiles(files);
+  expandComposer(true);
+}
+
+function onPlusCommand(command: string | number) {
+  expandComposer(false);
+  if (command === "image") imageInputRef.value?.click();
+  else if (command === "terminal") openTerminal();
+  else if (command === "resume") void resumeNow();
+}
+
+function onSendClusterClick() {
+  if (working.value && !hasDraftContent.value) {
+    void onStop();
+    return;
+  }
+  if (!composerExpanded.value) {
+    expandComposer(true);
+    return;
+  }
+  if (canSend.value) void submit();
+  else textareaRef.value?.focus();
+}
+
+const {
+  expanded: composerExpanded,
+  overflowVisible: composerOverflowVisible,
+  expand: expandComposer,
+  onPointerDown: onComposerPointerDown,
+  onFocusIn: onComposerFocusIn,
+  onFocusOut: onComposerFocusOut,
+} = useComposerExpand({
+  composerRef,
+  textareaRef,
+  keepOpen: () => hasDraftContent.value || modelPopOpen.value || modePopOpen.value || draggingAttachments.value,
+  popoverOpen: () => modelPopOpen.value || modePopOpen.value,
+  disabled: () => inputDisabled.value,
+});
 
 function onPickImages(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -772,8 +1164,10 @@ function autoGrow() {
   const el = textareaRef.value;
   if (!el) return;
   el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  el.style.height = `${Math.min(164, el.scrollHeight)}px`;
 }
+
+watch(text, () => void nextTick(autoGrow));
 
 function openTerminal() {
   const current = session.value;
@@ -781,10 +1175,6 @@ function openTerminal() {
 }
 
 // —— 状态条文字 ——
-
-function shortModel(model: string) {
-  return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
-}
 
 const modeLabels: Record<string, string> = {
   default: "逐项确认",
@@ -799,7 +1189,7 @@ function modeLabel(mode: string) {
 }
 
 function formatTokens(value: number) {
-  return value >= 1000 ? `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}k 上下文` : `${value} 上下文`;
+  return value >= 1000 ? `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}k` : String(value);
 }
 
 // —— 贴底跟随 ——
@@ -828,7 +1218,7 @@ watch(() => props.store.activeSessionId.value, () => {
 });
 
 function focusInput() {
-  textareaRef.value?.focus();
+  expandComposer(true);
 }
 
 onMounted(autoGrow);
@@ -837,6 +1227,8 @@ defineExpose({ focusInput });
 </script>
 
 <style lang="scss" scoped>
+@use "../rows/composerStyle" as composer;
+
 .ccConversation {
   position: relative;
   display: flex;
@@ -1237,148 +1629,37 @@ defineExpose({ focusInput });
   font-size: var(--uiFontBodySm);
 }
 
-// 输入浮岛：与 ACP 输入浮岛同一种观感（淡底板卡片 + 光云，展开时变宽变方）。
-.ccComposer {
-  position: relative;
-  isolation: isolate;
-  flex-shrink: 0;
-  width: calc(100% - 48px);
-  max-width: 560px;
-  margin: var(--uiSpace8) auto 28px;
-  border-radius: 21px;
-  transition: max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1);
-
-  &.expanded {
-    max-width: 660px;
-    border-radius: 14px;
-  }
-
-  &.dragging .ccCard { background: var(--uiFillDefault); }
-}
-
-.ccGlow { z-index: 1; }
-
-.ccCard {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  border-radius: inherit;
-  background: var(--uiBgSurface);
-
-  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-    box-shadow: var(--uiShadowFloat);
-  }
-}
-
-.ccChips {
+.ccEnded {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--uiSpace6);
-  padding: 10px 12px 0;
-}
-
-.ccChip {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: var(--uiRadiusFull);
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
-  color: var(--uiTextPrimary);
-  font-size: 11.5px;
-}
-
-.ccChipRemove {
-  border: none;
-  background: transparent;
-  color: var(--uiTextTertiary);
-  cursor: pointer;
-}
-
-.ccTextarea {
-  width: 100%;
-  min-height: 40px;
-  max-height: 240px;
-  padding: 10px 14px 4px;
-  border: none;
-  outline: none;
-  resize: none;
-  background: transparent;
-  color: var(--uiTextPrimary);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  line-height: var(--uiLineBodySm);
-
-  &::placeholder { color: var(--uiTextTertiary); }
-}
-
-.ccBar {
-  display: flex;
-  align-items: center;
-  gap: var(--uiSpace4);
-  min-width: 0;
-  padding: 4px 8px 8px;
-}
-
-.ccMeta {
-  display: flex;
-  align-items: center;
-  gap: var(--uiSpace2);
-  min-width: 0;
-  overflow: hidden;
-}
-
-.ccMetaChip {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 var(--uiSpace6);
-  border: none;
-  border-radius: var(--uiRadiusSm);
-  background: transparent;
   color: var(--uiTextSecondary);
-  font: inherit;
-  font-size: var(--uiFontLabel);
-  white-space: nowrap;
-  cursor: pointer;
+  font-size: var(--uiFontBodySm);
 
-  &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
-  &.plain { cursor: default; &:hover { background: transparent; color: var(--uiTextSecondary); } }
-  &:disabled { opacity: 0.55; cursor: default; &:hover { background: transparent; color: var(--uiTextSecondary); } }
-}
-
-.ccMetaLogo {
-  width: 14px;
-  height: 14px;
+  > svg { flex-shrink: 0; color: var(--uiTextTertiary); }
 }
 
 .ccSpacer { flex: 1; }
 
-.ccIconBtn,
-.ccSendBtn {
-  display: inline-grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--uiRadiusFull);
-  background: transparent;
-  color: var(--uiTextSecondary);
-  cursor: pointer;
+// 底部输入浮岛：与 agy 及 Coda Harness messageInput.harnessSurface 同一套样式（rows/composerStyle.scss）。
+.ccConversation .ccComposer.harnessSurface {
+  @include composer.surface("cc");
 
-  &:disabled { opacity: 0.45; cursor: default; }
+  .ccModelLogo {
+    width: 15px;
+    height: 15px;
+  }
 }
 
-.ccIconBtn:hover:not(:disabled) { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+@include composer.optionMenu("cc");
 
-.ccSendBtn {
-  background: var(--uiBrand);
-  color: var(--uiOnBrand, #fff);
-
-  &.stop { background: var(--uiTextPrimary); color: var(--uiBgSurface); }
+@media (prefers-reduced-motion: reduce) {
+  .ccConversation .ccComposer.harnessSurface {
+    @include composer.surfaceStill;
+  }
 }
 </style>

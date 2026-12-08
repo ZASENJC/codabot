@@ -3,9 +3,10 @@
 
 use super::adapter::{Observation, observe};
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
-use super::convApi::{ComposeOutcome, ComposeRequest};
+use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
-use super::liveRegion::{dialogView, footerMode};
+use super::liveRegion::{dialogView, footerMode, pickerEffort};
+use super::ptyChannel::claudeEfforts;
 use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
 use super::tracker::transcriptFor;
@@ -175,6 +176,10 @@ const modes: &[&str] = &["default", "acceptEdits", "plan", "auto", "bypassPermis
 const pickMovesMax: usize = 16;
 const pickWait: Duration = Duration::from_millis(1000);
 const pickCloseWait: Duration = Duration::from_secs(3);
+/// 直接切换模型：发 `/model` 后等选择器出现的上限。
+const pickerOpenWait: Duration = Duration::from_secs(6);
+/// 调思考强度时 `←` / `→` 至多按几次。
+const effortPressMax: usize = 8;
 
 /// 中栏一次发送的动作：恰好一种。
 enum ComposeAct {
@@ -184,13 +189,28 @@ enum ComposeAct {
     Digit(char),
     Mode(String),
     ModelPick(usize),
+    SwitchModel(ModelSwitch),
 }
 
 fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
     let hasMessage = req.message.as_deref().is_some_and(|m| !m.trim().is_empty()) || !req.files.is_empty() || !req.uploaded.is_empty();
-    let given = [hasMessage, req.command.is_some(), req.key.is_some(), req.mode.is_some(), req.modelPick.is_some()].iter().filter(|b| **b).count();
+    let given = [hasMessage, req.command.is_some(), req.key.is_some(), req.mode.is_some(), req.modelPick.is_some(), req.switchModel.is_some()].iter().filter(|b| **b).count();
     if given != 1 {
-        return Err(invalid("须恰好指定消息（可带附件）、command、key、mode、modelPick 之一"));
+        return Err(invalid("须恰好指定消息（可带附件）、command、key、mode、modelPick、switchModel 之一"));
+    }
+    if let Some(switch) = &req.switchModel {
+        let model = switch.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let effort = switch.effort.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        if model.is_none() && effort.is_none() {
+            return Err(invalid("switchModel 须给出模型或思考强度"));
+        }
+        if model.is_some_and(|m| m.chars().count() > 80 || m.chars().any(char::is_control)) {
+            return Err(invalid("模型名无效"));
+        }
+        if effort.is_some_and(|e| !claudeEfforts.contains(&e)) {
+            return Err(invalid("未知的思考强度"));
+        }
+        return Ok(ComposeAct::SwitchModel(ModelSwitch { model: model.map(str::to_owned), effort: effort.map(str::to_owned) }));
     }
     if let Some(mode) = &req.mode {
         if !modes.contains(&mode.as_str()) {
@@ -229,6 +249,38 @@ fn parseCompose(req: &ComposeRequest) -> Result<ComposeAct, RemoteError> {
     Ok(ComposeAct::Message { text: req.message.clone().unwrap_or_default(), files: req.files.clone(), uploaded: req.uploaded.clone() })
 }
 
+/// 直接切换后的选择器状态。
+struct ModelSwitched {
+    model: String,
+    effort: Option<String>,
+    models: Vec<String>,
+}
+
+/// 选项行的名称部分：`Sonnet 5.5   Most efficient…` → `Sonnet 5.5`（两个以上空格分隔说明，去掉当前项的 `✔`）。
+fn optionLabel(line: &str) -> String {
+    let name = line.split("  ").next().unwrap_or(line);
+    name.trim().trim_end_matches('✔').trim().to_owned()
+}
+
+/// 比较用：只留字母数字、小写。
+fn modelKey(text: &str) -> String {
+    text.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
+}
+
+/// 在选择器的选项里找目标模型：名称完全一致优先，其次按名称开头匹配（别名 `opus` 对 `Opus 5.5`、`default` 对 `Default (recommended)`），
+/// 最后按名称里含有它。
+/// 模型全名（`claude-opus-5-5`）先去掉 `claude-` 前缀与日期后缀再比。
+fn matchModel(options: &[String], target: &str) -> Option<usize> {
+    let trimmed = target.trim().trim_start_matches("claude-");
+    let trimmed = trimmed.rsplit_once('-').filter(|(_, tail)| tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit())).map_or(trimmed, |(head, _)| head);
+    let want = modelKey(trimmed);
+    if want.is_empty() {
+        return None;
+    }
+    let labels: Vec<String> = options.iter().map(|o| modelKey(&optionLabel(o))).collect();
+    labels.iter().position(|l| *l == want).or_else(|| labels.iter().position(|l| l.starts_with(&want))).or_else(|| labels.iter().position(|l| l.contains(&want)))
+}
+
 impl RemoteHub {
     /// `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端（设计 harnessTermViewDesign §6.4）。
     /// Harness 接管中先收回；工作中发送消息按 CC 自己的排队（回车即排队）；终端输入框已有半句时返回 `PROMPT_NOT_EMPTY`，
@@ -245,6 +297,7 @@ impl RemoteHub {
         term.leaveScrollbackAsHarness(&lease).await?;
         let mut queued = false;
         let mut mode = None;
+        let mut switched = None;
         match &act {
             ComposeAct::Message { text, files, uploaded } => {
                 queued = flow.composeMessage(text, files, uploaded, req.queue, req.clearPrompt).await?;
@@ -274,9 +327,11 @@ impl RemoteHub {
             }
             ComposeAct::Mode(target) => mode = Some(flow.switchMode(target).await?),
             ComposeAct::ModelPick(index) => flow.pickModel(*index, req.dialogFingerprint.as_deref().unwrap_or_default()).await?,
+            ComposeAct::SwitchModel(target) => switched = Some(flow.switchModel(target, req.clearPrompt).await?),
         }
         let agent = freshObs(&term).view;
-        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode })
+        let (model, effort, models) = switched.map_or((None, None, Vec::new()), |s| (Some(s.model), s.effort, s.models));
+        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models })
     }
 }
 
@@ -549,6 +604,115 @@ impl Flow<'_> {
         Err(RemoteError::conflict("PICK_NOT_APPLIED", "没能把高亮移到所选模型上，未切换"))
     }
 
+    /// 直接切换模型与思考强度（§6.6）：空闲时发 `/model`，等选择器出现；按名称找到目标、方向键移过去，再按 `←` / `→`
+    /// 把思考强度调到目标，核对后按 `s`（只改本会话，绝不回车——回车会存成新会话的默认值）。中途出错按 `Esc` 关掉选择器。
+    async fn switchModel(&self, target: &ModelSwitch, clear: bool) -> Result<ModelSwitched, RemoteError> {
+        if self.adapter() != Adapter::ClaudeCode {
+            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 终端能切换模型"));
+        }
+        let term = self.term;
+        let known = || Some(freshObs(term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
+        match self.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(term).view.state) {
+            AgentState::Idle => {}
+            AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "终端上有对话框，先作答再切换模型")),
+            _ => return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在工作，回合结束后再切换模型")),
+        }
+        if clear {
+            self.clearPrompt().await?;
+        }
+        self.command("/model").await?;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let Some(opened) = self.waitFor(pickerOpenWait, picker).await? else {
+            return Err(RemoteError::conflict("PICKER_NOT_SHOWN", "发出 /model 后没有等到模型选择器，请在终端里查看"));
+        };
+        match self.adjustPicker(opened.options, target).await {
+            Ok(done) => Ok(done),
+            Err(error) => {
+                self.closePicker().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn adjustPicker(&self, models: Vec<String>, target: &ModelSwitch) -> Result<ModelSwitched, RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
+        self.settleDialog().await?;
+        if let Some(name) = target.model.as_deref() {
+            let index = matchModel(&models, name).ok_or_else(|| RemoteError::conflict("MODEL_NOT_FOUND", format!("模型选择器里没有「{name}」")))?;
+            self.movePicker(index).await?;
+        }
+        if let Some(effort) = target.effort.as_deref() {
+            self.adjustEffort(effort).await?;
+        }
+        let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
+        let model = now.selected.and_then(|i| now.options.get(i)).map(|line| optionLabel(line)).unwrap_or_default();
+        let effort = pickerEffort(&term.screenNow().contents);
+        self.write(b"s").await?;
+        match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
+            Some(()) => Ok(ModelSwitched { model, effort, models }),
+            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+        }
+    }
+
+    /// 把选择器的高亮移到第 `index` 项（每按一次方向键等高亮变化）。
+    async fn movePicker(&self, index: usize) -> Result<(), RemoteError> {
+        let term = self.term;
+        let adapter = self.adapter();
+        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
+        for _ in 0..pickMovesMax {
+            let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
+            let selected = now.selected.ok_or_else(gone)?;
+            if selected == index {
+                return Ok(());
+            }
+            let key = if selected < index { "Down" } else { "Up" };
+            self.write(keyBytes(key, term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?).await?;
+            let _ = self.waitFor(pickWait, || picker().and_then(|d| d.selected).filter(|s| *s != selected)).await?;
+        }
+        Err(RemoteError::conflict("PICK_NOT_APPLIED", "没能把高亮移到所选模型上，未切换"))
+    }
+
+    /// 按 `←` / `→` 把选择器里的思考强度调到 `target`；所选模型不支持调节或调不到时返回 `EFFORT_UNAVAILABLE`。
+    async fn adjustEffort(&self, target: &str) -> Result<(), RemoteError> {
+        let term = self.term;
+        let unavailable = || RemoteError::conflict("EFFORT_UNAVAILABLE", format!("所选模型不支持「{target}」思考强度"));
+        let want = claudeEfforts.iter().position(|e| *e == target).ok_or_else(|| invalid("未知的思考强度"))?;
+        let current = || pickerEffort(&term.screenNow().contents);
+        for _ in 0..effortPressMax {
+            let now = self.waitFor(pickWait, current).await?.ok_or_else(unavailable)?;
+            if now == target {
+                return Ok(());
+            }
+            let key = match claudeEfforts.iter().position(|e| *e == now) {
+                Some(at) if at > want => "Left",
+                _ => "Right",
+            };
+            self.write(keyBytes(key, term.applicationCursor()).ok_or_else(|| invalid("未知的语义按键"))?).await?;
+            if self.waitFor(pickWait, || current().filter(|e| *e != now)).await?.is_none() {
+                return Err(unavailable());
+            }
+        }
+        Err(unavailable())
+    }
+
+    /// 出错后关掉自己打开的模型选择器（`Esc` 保留原模型）；关不掉也不再报错，终端里照常可见。
+    async fn closePicker(&self) {
+        let term = self.term;
+        let adapter = self.adapter();
+        let open = || dialogView(adapter, &term.screenNow().contents).is_some_and(|d| d.picker.as_deref() == Some("model"));
+        if !open() || !self.lease.valid() {
+            return;
+        }
+        if self.write(b"\x1b").await.is_ok() {
+            let _ = self.waitFor(pickCloseWait, || (!open()).then_some(())).await;
+        }
+    }
+
     /// 输入框里有内容时清空：每轮 `Ctrl+U` 加退格，直到输入框为空；清不掉返回 `PROMPT_NOT_EMPTY`。
     async fn clearPrompt(&self) -> Result<(), RemoteError> {
         let term = self.term;
@@ -788,4 +952,29 @@ struct SubmitWatch {
     from: u64,
     /// 提交后输入框已清空（会话记录始终无法定位时的兜底依据）。
     emptied: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modelMatching() {
+        let options: Vec<String> = [
+            "Default (recommended)  Opus 5.5 · Best for everyday tasks",
+            "Opus 5.5 ✔             For complex work",
+            "Opus 5.5 (1M context)  For long sessions",
+            "Haiku 5.5              Fastest for quick answers",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(optionLabel(&options[1]), "Opus 5.5");
+        assert_eq!(matchModel(&options, "default"), Some(0));
+        assert_eq!(matchModel(&options, "opus"), Some(1));
+        assert_eq!(matchModel(&options, "Opus 5.5 (1M context)"), Some(2));
+        assert_eq!(matchModel(&options, "claude-haiku-5-5-20261001"), Some(3));
+        assert_eq!(matchModel(&options, "haiku"), Some(3));
+        assert_eq!(matchModel(&options, "sonnet"), None);
+        assert_eq!(matchModel(&["Fake Opus  For complex work".to_owned()], "opus"), Some(0));
+    }
 }

@@ -2,6 +2,7 @@ import type {
   HarnessCcAttach,
   HarnessCcCreate,
   HarnessCcHistory,
+  HarnessCcPatch,
   HarnessCcSession,
   HarnessCcSessionList,
   HarnessConvCompose,
@@ -86,7 +87,12 @@ export const composeInput = (terminalId: string, body: HarnessConvCompose) => br
 // 中栏 CC 会话索引（§6.2）：本机只存元数据。
 export const listCcSessions = () => bridge().request<HarnessCcSessionList>("GET", "/cc/sessions");
 export const createCcSession = (body: HarnessCcCreate) => bridge().request<HarnessCcSession>("POST", "/cc/sessions", body);
-export const renameCcSession = (sessionId: string, title: string) => bridge().request<HarnessCcSession>("PATCH", `/cc/sessions/${sessionId}`, { title });
+export const patchCcSession = (sessionId: string, patch: HarnessCcPatch) => bridge().request<HarnessCcSession>("PATCH", `/cc/sessions/${sessionId}`, patch);
+// 终端已结束的会话：按索引在远端定位会话记录，只读（主机须已连接）。
+export const ccConversationPage = (sessionId: string, before?: number, limit?: number) => {
+  const query = [before === undefined ? "" : `before=${before}`, limit === undefined ? "" : `limit=${limit}`].filter(Boolean).join("&");
+  return bridge().request<HarnessConvPage>("GET", `/cc/sessions/${sessionId}/conversation${query ? `?${query}` : ""}`);
+};
 export const deleteCcSession = (sessionId: string, mode?: HarnessRemoteCloseMode) => bridge().request<unknown>("DELETE", `/cc/sessions/${sessionId}${mode ? `?mode=${mode}` : ""}`);
 export const attachCcSession = (body: HarnessCcAttach) => bridge().request<HarnessCcSession>("POST", "/cc/attach", body);
 export const ccHistory = (hostId: string, cwd: string) => bridge().request<HarnessCcHistory>("POST", `/hosts/${hostId}/cc/history`, { cwd });

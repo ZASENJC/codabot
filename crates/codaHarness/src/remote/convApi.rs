@@ -214,6 +214,20 @@ pub struct ComposeRequest {
     /// 在已打开的模型选择器里选第几项（从 0 起，须带 `dialogFingerprint`）：方向键移过去再按 `s`，只改本会话（TV5）。
     #[serde(default)]
     pub modelPick: Option<usize>,
+    /// 直接切换模型与（或）思考强度：后端自己打开 `/model`、移到目标、用 `←` / `→` 调强度、按 `s` 只改本会话（§6.6）。
+    #[serde(default)]
+    pub switchModel: Option<ModelSwitch>,
+}
+
+/// `compose` 的 `switchModel`：至少给一项；`model` 为选择器里的名称或别名（`opus`、`Sonnet 5.5`、`default`），
+/// `effort` 为 `low` / `medium` / `high` / `xhigh` / `max`。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelSwitch {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// `compose` 的结果。
@@ -231,6 +245,15 @@ pub struct ComposeOutcome {
     /// 切换权限模式后页脚显示的模式。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// `switchModel` 之后选择器里选中的模型名称（如 `Sonnet 5.5`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `switchModel` 之后选择器里的思考强度（小写，如 `xhigh`）；模型不支持调节时为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// `switchModel` 时选择器里列出的模型（原样的选项行，前端缓存后用作模型菜单）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5）。
@@ -263,6 +286,14 @@ pub struct CcSession {
     /// 本机工程目录（左栏归属）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// 最近一次新建或续接时选的模型与思考强度（会话记录里还没有回复时状态条先显示它们）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 会话里 `/clear` 换过文件后最新的 CC 会话 id（续接与读历史用它；缺省即 `sessionId`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lastSessionId: Option<String>,
     pub createdAt: u64,
     pub updatedAt: u64,
 }
@@ -286,9 +317,15 @@ pub struct CcCreate {
     pub cols: Option<u16>,
     #[serde(default)]
     pub rows: Option<u16>,
-    /// 续接远端已有的 CC 会话（`claude --resume <id>`，TV5）。
+    /// 续接远端已有的 CC 会话（`claude --resume <id>`，TV5）；索引里已有这个会话（或它 `/clear` 后的最新 id）时沿用原条目的标题与归属。
     #[serde(default)]
     pub resume: Option<String>,
+    /// 启动参数 `--model`（别名或模型全名），缺省按 CLI 的默认模型。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 启动参数 `--effort`（`low` / `medium` / `high` / `xhigh` / `max`），缺省按 CLI 的默认强度。
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// `PATCH /cc/sessions/:sessionId`。
@@ -297,6 +334,12 @@ pub struct CcCreate {
 pub struct CcPatch {
     #[serde(default)]
     pub title: Option<String>,
+    /// `/clear` 换文件后的最新 CC 会话 id。
+    #[serde(default)]
+    pub lastSessionId: Option<String>,
+    /// 受管 tmux 会话已不在远端（接回时 `SESSION_NOT_FOUND`）：清掉会话名，之后不再尝试接回，会话照常留在历史里。
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// `POST /cc/attach`：把已打开的终端（手动启动的 CC）认作中栏会话（TV5）。

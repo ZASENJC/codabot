@@ -36,6 +36,8 @@ pub struct PtySpec {
     pub sessionId: Option<String>,
     /// `sessionId` 是要续接的已有会话（`claude --resume`），不是新建。
     pub resume: bool,
+    /// `claudeCode` 追加的启动参数（`--model` / `--effort`，已校验，见 [`super::ptyChannel::claudeFlags`]）。
+    pub claudeFlags: String,
     /// 远程联调的终端环境（新开普通终端时导出；附着已有会话时缺省）。
     pub link: Option<super::ptyChannel::LinkEnv>,
 }

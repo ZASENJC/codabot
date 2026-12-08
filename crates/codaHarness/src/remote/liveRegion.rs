@@ -70,6 +70,11 @@ fn hookOf(row: &str) -> Option<&str> {
     row.strip_prefix("  ")?.trim_start().strip_prefix('⎿').map(str::trim)
 }
 
+/// CLI 的使用提示（`⎿  Tip: …`）。
+fn isTip(rest: &str) -> bool {
+    rest.starts_with("Tip:") || rest.starts_with("Tip：")
+}
+
 fn isQueuedMark(row: &str) -> bool {
     hookOf(row).is_some_and(|rest| rest.starts_with("Queued"))
 }
@@ -175,11 +180,18 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
 
     let turn: Vec<(usize, &str)> = region.iter().enumerate().skip(start).filter(|(row, _)| !inQueued(*row)).map(|(row, line)| (row, *line)).collect();
 
+    // 转圈行之下是它自己的附注（`⎿  Tip: …` 提示、待办摘要），不是会话内容：从转圈行起到输入框之间一概不取
     let mut spinner = None;
     let mut body: Vec<(usize, &str)> = Vec::new();
     for (row, line) in turn {
+        if spinner.is_some() {
+            continue;
+        }
         if let Some(found) = spinnerOf(line) {
             spinner = Some(found);
+            continue;
+        }
+        if hookOf(line).is_some_and(isTip) {
             continue;
         }
         body.push((row, line));
@@ -274,6 +286,19 @@ pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static st
     let footer = rows[start..].iter().take(3).map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
     let marks = [("accept edits on", "acceptEdits"), ("plan mode on", "plan"), ("auto mode on", "auto"), ("manual mode on", "default"), ("bypass permissions on", "bypassPermissions")];
     marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
+}
+
+/// 模型选择器里的思考强度（`◉ xHigh effort ←/→ to adjust` → `xhigh`）；没有这一行（模型不支持调节）返回 `None`。
+pub(crate) fn pickerEffort(contents: &str) -> Option<String> {
+    contents.split('\n').find_map(|row| {
+        let lower = row.to_lowercase();
+        let at = lower.find(" effort")?;
+        if !(lower.contains('←') || lower.contains("adjust")) || lower.contains("not supported") {
+            return None;
+        }
+        let word = lower[..at].split_whitespace().last()?.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        super::ptyChannel::claudeEfforts.contains(&word).then(|| word.to_owned())
+    })
 }
 
 /// 等待主人时屏幕上的编号菜单（TV5）：选项与指纹来自适配器的对话框识别，说明取选项之上的文字（去掉框线）。
@@ -423,6 +448,41 @@ mod tests {
         assert_eq!(dialog.selected, Some(1));
         assert!(!dialog.kind.needsOwner());
         assert!(dialogView(Adapter::ClaudeCode, &screen("permission")).unwrap().picker.is_none());
+    }
+
+    #[test]
+    fn pickerEffortLine() {
+        let picker = screen("modelPicker");
+        assert_eq!(pickerEffort(&picker).as_deref(), Some("xhigh"));
+        assert_eq!(pickerEffort("  ◑ Medium effort ←/→ to adjust").as_deref(), Some("medium"));
+        assert_eq!(pickerEffort(&screen("idle")), None);
+        // 强度行变了（调强度、移到不支持调节的模型）不改对话框指纹
+        let base = dialogView(Adapter::ClaudeCode, &picker).unwrap().fingerprint;
+        let line = picker.lines().find(|l| l.contains("effort ←")).unwrap().to_owned();
+        for other in ["  ◑ Medium effort ←/→ to adjust", "  Effort not supported for Haiku 5.5"] {
+            let changed = picker.replace(&line, other);
+            assert_eq!(dialogView(Adapter::ClaudeCode, &changed).unwrap().fingerprint, base, "{other}");
+            assert_ne!(pickerEffort(&changed).as_deref(), Some("xhigh"));
+        }
+    }
+
+    #[test]
+    fn tipsUnderSpinnerAreSkipped() {
+        let rows = screen("toolRunning");
+        let lines: Vec<&str> = rows.split('\n').collect();
+        let at = lines.iter().position(|l| l.starts_with("· Schlepping")).unwrap();
+        let mut patched: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        patched.insert(at + 1, "  ⎿  Tip: Use /statusline to set up a custom status line".to_owned());
+        patched.insert(at + 2, "     that shows below the prompt".to_owned());
+        let view = extract(Adapter::ClaudeCode, &patched.join("\n"), 110).unwrap();
+        let tool = view.tool.expect("running tool");
+        assert!(tool.lines.iter().all(|l| !l.contains("Tip")), "{:?}", tool.lines);
+        assert!(tool.title.starts_with("Printing lines"), "{}", tool.title);
+        // 没有运行中工具时，转圈行下的提示也不会被当成工具
+        let idleTurn = "❯ hello\n\n✢ Thinking… (2s)\n  ⎿  Tip: Press shift+tab to switch modes\n\n".to_owned() + &lines[lines.len() - 4..].join("\n");
+        let view = extract(Adapter::ClaudeCode, &idleTurn, 110).unwrap();
+        assert!(view.tool.is_none() && view.text.is_none(), "{view:?}");
+        assert_eq!(view.spinner.unwrap().verb, "Thinking");
     }
 
     #[test]

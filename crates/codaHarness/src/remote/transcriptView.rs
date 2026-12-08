@@ -103,7 +103,22 @@ pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
                 }
             }
         }
-        Some("user") if !flag(rec, "isSidechain") => set(&mut meta.permissionMode, str(rec, "permissionMode")),
+        Some("user") if !flag(rec, "isSidechain") => {
+            set(&mut meta.permissionMode, str(rec, "permissionMode"));
+            // 中栏不显示切换模型 / 思考强度的命令输出，改由状态条立即反映（下一条回复之前会话记录里还没有新模型）
+            if let Some(stdout) = rec.pointer("/message/content").and_then(Value::as_str).and_then(|c| tagged(c, "local-command-stdout")) {
+                let (model, effort) = switchNote(stdout);
+                set(&mut meta.model, model.as_deref());
+                set(&mut meta.effort, effort.as_deref());
+            }
+        }
+        Some("system") if str(rec, "subtype") == Some("local_command") => {
+            if let Some(stdout) = str(rec, "content").and_then(|c| tagged(c, "local-command-stdout")) {
+                let (model, effort) = switchNote(stdout);
+                set(&mut meta.model, model.as_deref());
+                set(&mut meta.effort, effort.as_deref());
+            }
+        }
         _ => {}
     }
     if matches!(str(rec, "type"), Some("user" | "assistant")) && !flag(rec, "isSidechain") {
@@ -111,6 +126,32 @@ pub(crate) fn foldMeta(rec: &Value, meta: &mut ConvMeta) -> bool {
         set(&mut meta.gitBranch, str(rec, "gitBranch").filter(|b| *b != "HEAD"));
     }
     *meta != before
+}
+
+/// `/model`、`/effort` 的输出里的新模型与思考强度：`Set model to \`Haiku 5.5\` for this session only with \`low\` effort`、
+/// `Set effort level to high (saved …)`。认不出的返回 `(None, None)`。
+pub(crate) fn switchNote(text: &str) -> (Option<String>, Option<String>) {
+    let text = stripAnsi(text);
+    let word = |rest: &str| -> Option<String> {
+        let rest = rest.trim_start();
+        let value = match rest.strip_prefix('`') {
+            Some(quoted) => quoted.split('`').next().unwrap_or_default(),
+            None => rest.split(|c: char| c.is_whitespace() || c == ':' || c == '(').next().unwrap_or_default(),
+        };
+        let value = value.trim();
+        (!value.is_empty() && value.len() < 80).then(|| value.to_owned())
+    };
+    if let Some(rest) = text.trim().strip_prefix("Set effort level to ") {
+        return (None, word(rest).map(|e| e.to_lowercase()));
+    }
+    let Some(rest) = text.trim().strip_prefix("Set model to ") else { return (None, None) };
+    let model = match rest.strip_prefix('`') {
+        Some(quoted) => quoted.split('`').next().map(str::to_owned),
+        None => rest.split(" for ").next().and_then(|m| m.split(" with ").next()).map(|m| m.trim().to_owned()),
+    }
+    .filter(|m| !m.is_empty() && m.len() < 80);
+    let effort = rest.rfind(" with ").map(|at| &rest[at + 6..]).filter(|tail| tail.trim_end().ends_with("effort")).and_then(word).map(|e| e.to_lowercase());
+    (model, effort)
 }
 
 /// 一行记录 → 条目（`offset` 为该行起始偏移）。
@@ -330,7 +371,8 @@ fn systemBodies(rec: &Value) -> Vec<ConvBody> {
             let text = stripAnsi(text);
             if text.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: text.trim_end().to_owned() }] }
         }
-        Some("api_error" | "informational" | "warning") => {
+        // `informational` 是 CLI 自己的提示与公告（用法提示、插件已装好、空闲时已压缩等），不是会话内容，中栏不显示
+        Some("api_error" | "warning") => {
             let text = str(rec, "content").map(stripAnsi).unwrap_or_default();
             if text.trim().is_empty() || flag(rec, "isMeta") {
                 return Vec::new();
@@ -417,6 +459,19 @@ mod tests {
     }
 
     #[test]
+    fn switchNotesFoldIntoMeta() {
+        assert_eq!(switchNote("Set model to `Haiku 5.5` for this session only with `low` effort"), (Some("Haiku 5.5".into()), Some("low".into())));
+        assert_eq!(switchNote("Set model to Sonnet 5.5 for this session only"), (Some("Sonnet 5.5".into()), None));
+        assert_eq!(switchNote("Set effort level to xhigh (saved as your default for new sessions)"), (None, Some("xhigh".into())));
+        assert_eq!(switchNote("Kept model as Opus 5.5"), (None, None));
+        // 命令输出之后、下一条回复之前，状态条已是新模型与新强度
+        let mut meta = ConvMeta::default();
+        let line = r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to `Haiku 5.5` for this session only with `low` effort</local-command-stdout>"}}"#;
+        foldMeta(&serde_json::from_str(line).unwrap(), &mut meta);
+        assert_eq!((meta.model.as_deref(), meta.effort.as_deref()), (Some("Haiku 5.5"), Some("low")));
+    }
+
+    #[test]
     fn idsAreStableAndOrdered() {
         let mut meta = ConvMeta::default();
         let (entries, _) = mapChunk(fixtureA.as_bytes(), 1000, Limits::view, &mut meta);
@@ -491,5 +546,9 @@ mod tests {
         assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Notice { text, .. } if text == "Build done"));
         let line = json!({"type":"system","subtype":"compact_boundary"}).to_string();
         assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Divider { reason } if reason == "compact"));
+        let line = json!({"type":"system","subtype":"informational","content":"Auto mode lets Claude handle permission prompts"}).to_string();
+        assert!(mapLine(&line, 0, Limits::view).is_empty());
+        let line = json!({"type":"system","subtype":"warning","level":"warning","content":"Rate limited"}).to_string();
+        assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Notice { level, .. } if level == "warning"));
     }
 }

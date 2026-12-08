@@ -90,6 +90,10 @@ function commandText(entry: EntryOf<"command">): string {
   return `${entry.name} ${entry.args}`.trimEnd();
 }
 
+// 只改设置的命令（切模型、思考强度、快速模式等）连同它的输出不进会话：新的模型与强度直接显示在输入框的状态里（§6.6）。
+const settingCommands = new Set(["/model", "/effort", "/fast", "/output-style", "/theme", "/config", "/statusline", "/vim", "/color"]);
+const settingOutput = /^(Set model to |Kept model as |Set effort level to |Effort level |Fast mode |Set output style to |Theme set to )/;
+
 const dividerText: Record<string, string> = {
   compact: "上下文已压缩",
   clear: "已清空，开始新的会话记录",
@@ -126,8 +130,13 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
   const settle = (status: "completed" | "failed") => {
     for (const tool of tools.values()) if (tool.status === "in_progress") tool.status = status;
   };
+  // 上一条是被隐藏的设置命令：紧跟的命令输出一并隐藏
+  let hidingOutput = false;
 
   for (const entry of entries) {
+    const hideThis = hidingOutput && entry.kind === "commandOutput";
+    hidingOutput = false;
+    if (hideThis) continue;
     switch (entry.kind) {
       case "user": {
         assistant = undefined;
@@ -140,10 +149,16 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         break;
       }
       case "command":
+        if (settingCommands.has(entry.name)) {
+          hidingOutput = true;
+          break;
+        }
         assistant = undefined;
         messages.push({ id: entry.id, role: "user", text: commandText(entry), createdAt: at(entry), command: true });
         break;
       case "commandOutput": {
+        // 上一页末尾的设置命令不在本页时，按输出本身认出来
+        if (settingOutput.test(entry.text.trim())) break;
         const target = assistantFor(entry);
         target.parts!.push({ type: "text", text: `\`\`\`text\n${entry.text.replace(/```/g, "``​`")}\n\`\`\`` });
         break;

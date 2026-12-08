@@ -3,7 +3,7 @@
 
 use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
 use super::transcript::{self, transcriptUnavailable};
-use super::transcriptTail::conversationRef;
+use super::transcriptTail::{conversationRef, safePath};
 use super::transcriptView::{Limits, mapChunk, mapLine, mapSubagentLine};
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
@@ -75,8 +75,20 @@ impl RemoteHub {
     pub async fn conversationPage(self: &Arc<Self>, terminalId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
-        let hostId = term.hostId();
-        let size = transcript::fileSize(self, hostId, &tr.path).await.ok_or_else(transcriptUnavailable)?;
+        self.pageAt(term.hostId(), tr.path, before, limit).await
+    }
+
+    /// `GET /cc/sessions/:sessionId/conversation[?before=&limit=]`：终端已结束的中栏会话按索引里的主机与会话 id
+    /// （`/clear` 后取最新的）在远端定位会话记录，读法同 [`Self::conversationPage`]；只读，不开终端。
+    pub async fn ccConversationPage(self: &Arc<Self>, sessionId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let session = self.ccSession(sessionId)?;
+        let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
+        let tr = transcript::locateClaudeBySession(self, &session.hostId, id).await.filter(|tr| safePath(&tr.path)).ok_or_else(transcriptUnavailable)?;
+        self.pageAt(&session.hostId, tr.path, before, limit).await
+    }
+
+    async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let size = transcript::fileSize(self, hostId, &path).await.ok_or_else(transcriptUnavailable)?;
         let limit = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
         let mut end = before.map_or(size, |b| b.min(size));
         let mut endOffset: Option<u64> = None;
@@ -84,7 +96,7 @@ impl RemoteHub {
         let (mut chunk, mut total) = (backFirst, 0u64);
         while end > 0 && entries.len() < limit && total < backTotalMax {
             let from = end.saturating_sub(chunk);
-            let (_, data) = transcript::readRaw(self, hostId, &tr.path, from, (end - from) as usize).await?;
+            let (_, data) = transcript::readRaw(self, hostId, &path, from, (end - from) as usize).await?;
             total += data.len() as u64;
             // 第一行可能从中间截断：不从文件开头读时跳到第一个换行之后
             let skip = if from == 0 {
@@ -114,8 +126,8 @@ impl RemoteHub {
         // 截掉了更早的条目时从保留的第一条接着翻；否则从读到的最早行首接着翻
         let startOffset = if trimmed { entries[0].offset } else { end };
         Ok(ConvPage {
-            sessionId: sessionIdOf(&tr.path),
-            path: tr.path,
+            sessionId: sessionIdOf(&path),
+            path,
             startOffset,
             endOffset: endOffset.unwrap_or(end),
             hasMore: startOffset > 0,

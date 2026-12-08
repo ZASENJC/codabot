@@ -1,9 +1,10 @@
 #!/bin/bash
 # 模拟 Claude Code TUI（仅供 harnessTermView 端到端测试）：按 TV0 实测格式写会话记录、画输入框与转圈行。
 # 另模拟 TV5 用到的：`Shift+Tab` 循环权限模式（页脚）、`perm:<命令>` 弹权限菜单、`/model` 选择器（`s` 只改本会话，
-# 回车会改默认值——留下 `~/.claude/fakeDefaultSaved` 供测试核对从未按过）、`sub:<文字>` 写子代理记录。
-sid=""; mode=new
-while [ $# -gt 0 ]; do case "$1" in --session-id) sid="$2"; shift;; --resume) sid="$2"; mode=resume; shift;; esac; shift; done
+# 回车会改默认值——留下 `~/.claude/fakeDefaultSaved` 供测试核对从未按过；`←` / `→` 调思考强度，Fake Haiku 不支持）、
+# `sub:<文字>` 写子代理记录；启动参数 `--model` / `--effort` 记进 `~/.claude/fakeLaunch`；转圈行下画一行 `Tip:` 提示。
+sid=""; mode=new; launchModel=""; launchEffort=""
+while [ $# -gt 0 ]; do case "$1" in --session-id) sid="$2"; shift;; --resume) sid="$2"; mode=resume; shift;; --model) launchModel="$2"; shift;; --effort) launchEffort="$2"; shift;; esac; shift; done
 [ -n "$sid" ] || sid=$(cat /proc/sys/kernel/random/uuid)
 H="$HOME/.claude"; proj="$H/projects/$(pwd | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$proj" "$H/sessions"
 file="$proj/$sid.jsonl"
@@ -18,6 +19,11 @@ rec() { printf '%s\n' "$1" >> "$file"; }
 modeNames=(auto default acceptEdits plan); modeLabels=("⏵⏵ auto mode on" "⏸ manual mode on" "⏵⏵ accept edits on" "⏸ plan mode on"); modeIdx=1
 modelNames=("Default (recommended)" "Fake Opus" "Fake Haiku"); modelDesc=("Fake Opus · Best for everyday tasks" "For complex work" "Fastest for quick answers")
 modelIds=(claude-fake-1 claude-fake-1 claude-fake-haiku); modelIdx=1; pickSel=1
+effortNames=(low medium high xhigh max); effortLabels=(Low Medium High xHigh Max); effortIdx=2; pickEffort=2
+case "$launchModel" in default) modelIdx=0;; haiku*) modelIdx=2;; "") ;; *) modelIdx=1;; esac
+for i in 0 1 2 3 4; do [ "${effortNames[$i]}" = "$launchEffort" ] && effortIdx=$i; done
+printf 'model=%s effort=%s\n' "$launchModel" "$launchEffort" > "$H/fakeLaunch"
+hasEffort() { [ "$1" != 2 ]; }
 userRec() { rec "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$(esc "$1")\"},\"uuid\":\"$(uuid)\",\"timestamp\":\"$(now)\",\"cwd\":\"$(pwd)\",\"sessionId\":\"$sid\",\"permissionMode\":\"${modeNames[$modeIdx]}\"}"; }
 # 助手记录：$1 为 content 数组的 JSON
 assistantRec() { rec "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_$(hex 24)\",\"role\":\"assistant\",\"model\":\"${modelIds[$modelIdx]}\",\"content\":$1,\"stop_reason\":\"${2:-tool_use}\",\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":1000,\"output_tokens\":5}},\"uuid\":\"$(uuid)\",\"timestamp\":\"$(now)\",\"cwd\":\"$(pwd)\",\"sessionId\":\"$sid\"}"; }
@@ -48,12 +54,13 @@ drawFrame() {
       local name="${modelNames[$i]}"; [ $i = $modelIdx ] && name+=" ✔"
       printf '%s%d.  %-22s %s\r\n' "$mark" $(( i + 1 )) "$name" "${modelDesc[$i]}"
     done
+    if hasEffort $pickSel; then printf '\r\n  ◉ %s effort ←/→ to adjust\r\n' "${effortLabels[$pickEffort]}"; else printf '\r\n  Effort not supported for %s\r\n' "${modelNames[$pickSel]}"; fi
     printf '\r\n  ↑/↓ to navigate · s to use this session only · Enter to save · Esc to cancel\r\n'
     return
   fi
   local q; for q in "${queue[@]}"; do printf '❯ %s\r\n  ⎿  Queued · ctrl+x ctrl+s to send now\r\n' "$q"; done
   if [ $busy = 1 ]; then
-    if [ $(( turnEnd - $(ms) )) -gt 1200 ]; then printf '\r\n✻ %s… (%ss · ↓ %s tokens)\r\n' "$verb" "$(( $(date +%s) - started ))" "42";
+    if [ $(( turnEnd - $(ms) )) -gt 1200 ]; then printf '\r\n✻ %s… (%ss · ↓ %s tokens)\r\n  ⎿  Tip: Use /fake to see fake tips\r\n' "$verb" "$(( $(date +%s) - started ))" "42";
     else printf '● Echo: %s\r\n' "$turnText"; fi
   fi
   printf '\r\n%s\r\n' "$bar"
@@ -104,7 +111,10 @@ finishTurn() {
 closePicker() {
   dialog=""; pushLine "❯ /model"
   case "$1" in
-    session) modelIdx=$pickSel; commandRec /model "Set model to ${modelNames[$modelIdx]} for this session only"; pushLine "  ⎿  Set model to ${modelNames[$modelIdx]} for this session only";;
+    session)
+      modelIdx=$pickSel; local note="Set model to ${modelNames[$modelIdx]} for this session only"
+      if hasEffort $modelIdx; then effortIdx=$pickEffort; note+=" with ${effortNames[$effortIdx]} effort"; fi
+      commandRec /model "$note"; pushLine "  ⎿  $note";;
     save) modelIdx=$pickSel; date > "$H/fakeDefaultSaved"; commandRec /model "Set model to ${modelNames[$modelIdx]}"; pushLine "  ⎿  Set model to ${modelNames[$modelIdx]}";;
     *) commandRec /model "Kept model as ${modelNames[$modelIdx]}"; pushLine "  ⎿  Kept model as ${modelNames[$modelIdx]}";;
   esac
@@ -120,7 +130,7 @@ submit() {
             <command-args></command-args>"
     return
   fi
-  if [ "$text" = "/model" ] && [ $busy = 0 ]; then dialog=picker; pickSel=$modelIdx; return; fi
+  if [ "$text" = "/model" ] && [ $busy = 0 ]; then dialog=picker; pickSel=$modelIdx; pickEffort=$effortIdx; return; fi
   if [ $busy = 1 ]; then
     queue+=("$text"); rec "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"$(now)\",\"sessionId\":\"$sid\",\"content\":\"$(esc "$text")\"}"; return
   fi
@@ -139,6 +149,8 @@ while true; do
         picker:) closePicker keep;;
         picker:'[A'|picker:'OA') [ $pickSel -gt 0 ] && pickSel=$(( pickSel - 1 ));;
         picker:'[B'|picker:'OB') [ $pickSel -lt 2 ] && pickSel=$(( pickSel + 1 ));;
+        picker:'[C'|picker:'OC') hasEffort $pickSel && [ $pickEffort -lt 4 ] && pickEffort=$(( pickEffort + 1 ));;
+        picker:'[D'|picker:'OD') hasEffort $pickSel && [ $pickEffort -gt 0 ] && pickEffort=$(( pickEffort - 1 ));;
         :'[Z') modeIdx=$(( (modeIdx + 1) % 4 ));;
         :) if [ $busy = 1 ]; then busy=0; queue=(); userRec "[Request interrupted by user]"; pushLine "∷ Interrupted · What should Claude do instead?"; fi;;
       esac

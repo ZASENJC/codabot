@@ -88,6 +88,7 @@ pub(super) enum Op {
     CcDelete,
     CcAttach,
     CcHistory,
+    CcConversation,
     FileList,
     FilePreview,
     FileStat,
@@ -191,6 +192,7 @@ impl Op {
             ("DELETE", ["cc", "sessions", id]) if validId(id) => Self::CcDelete,
             ("POST", ["cc", "attach"]) => Self::CcAttach,
             ("POST", ["hosts", id, "cc", "history"]) if validId(id) => Self::CcHistory,
+            ("GET", ["cc", "sessions", id, "conversation"]) if validId(id) => Self::CcConversation,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
             ("GET", ["hosts", id, "footprint"]) if validId(id) => Self::Footprint,
@@ -533,6 +535,11 @@ pub(super) async fn handle(
         Op::CcHistory => {
             let request: CcHistoryRequest = required(op, parts, body).await?;
             data(&hub.ccHistory(&idAt(parts, 1)?, &request.cwd).await.map_err(remoteFail)?)
+        }
+        Op::CcConversation => {
+            let before = numParam(parts, "before")?;
+            let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
+            data(&hub.ccConversationPage(&idAt(parts, 2)?, before, limit).await.map_err(remoteFail)?)
         }
         Op::ConversationItem => {
             let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;

@@ -363,7 +363,7 @@
             :icon="IconTrash"
             divided
             danger>
-            {{ menuTarget.session.kernel === "acp:agy" || menuTarget.session.kernel === "tui:claudeCode" ? "关闭会话" : "删除" }}
+            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>

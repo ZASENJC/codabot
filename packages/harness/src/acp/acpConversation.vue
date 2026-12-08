@@ -651,6 +651,7 @@ import { useHost } from "../host";
 import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpQuestionCard from "./acpQuestionCard.vue";
+import { useComposerExpand } from "../rows/composerExpand";
 import messageRows from "../rows/messageRows.vue";
 import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/toolMeta";
 
@@ -691,14 +692,8 @@ const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
 
-const composerEngaged = ref(false);
-const composerOverflowVisible = ref(false);
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
-let composerBlurRaf: number | undefined;
-let overflowTimer: ReturnType<typeof setTimeout> | undefined;
-const composerOverlaySelector =
-  ".popoverSurface, .dropdownMenuSurface, .thinkingSliderPopper, .selectPopper, .modalDialogOverlay, .modalDialogPanel, [data-coda-floating-surface]";
 
 type DraftAttachment = { label: string; payload: AcpPromptAttachment };
 const draftAttachments = ref<DraftAttachment[]>([]);
@@ -797,13 +792,24 @@ const hasAnyOpenPopover = computed(() =>
   || modePopOpen.value
   || Object.values(extraPopOpen).some(Boolean),
 );
-const composerExpanded = computed(() =>
-  composerEngaged.value
-  || hasDraftContent.value
-  || hasAnyOpenPopover.value
-  || matchingCommands.value.length > 0
-  || draggingAttachments.value,
-);
+const {
+  expanded: composerExpanded,
+  overflowVisible: composerOverflowVisible,
+  expand: expandComposer,
+  onPointerDown: onComposerPointerDown,
+  onFocusIn: onComposerFocusIn,
+  onFocusOut: onComposerFocusOut,
+} = useComposerExpand({
+  composerRef,
+  textareaRef,
+  keepOpen: () => hasDraftContent.value || hasAnyOpenPopover.value || matchingCommands.value.length > 0 || draggingAttachments.value,
+  popoverOpen: () => hasAnyOpenPopover.value || matchingCommands.value.length > 0,
+  disabled: () => props.store.loadingSession.value,
+  onOutside: () => {
+    filePickerOpen.value = false;
+  },
+});
+
 // 回合结束后仍在后台执行：停止会让 agy 结束它的后台命令。
 const stopLabel = computed(() => (session.value?.running ? "停止生成" : "停止后台任务"));
 const sendButtonLabel = computed(() => {
@@ -811,89 +817,6 @@ const sendButtonLabel = computed(() => {
   if (session.value?.running) return "发送插话引导";
   return "发送消息";
 });
-
-watch(composerExpanded, expanded => {
-  if (overflowTimer !== undefined) {
-    clearTimeout(overflowTimer);
-    overflowTimer = undefined;
-  }
-  if (!expanded) {
-    composerOverflowVisible.value = false;
-    return;
-  }
-  overflowTimer = setTimeout(() => {
-    overflowTimer = undefined;
-    if (composerExpanded.value) composerOverflowVisible.value = true;
-  }, 240);
-});
-
-watch(composerEngaged, engaged => {
-  if (typeof window === "undefined") return;
-  if (engaged) window.addEventListener("pointerdown", handleOutsidePointerDown, true);
-  else window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
-});
-
-function hasDomExpandedPopover(): boolean {
-  if (hasAnyOpenPopover.value || matchingCommands.value.length > 0) return true;
-  return Boolean(composerRef.value?.querySelector('[aria-expanded="true"]'));
-}
-
-function expandComposer(focusEditor = false) {
-  composerEngaged.value = true;
-  if (focusEditor && !props.store.loadingSession.value) {
-    void nextTick(() => textareaRef.value?.focus());
-  }
-}
-
-function onComposerPointerDown(event: PointerEvent) {
-  const target = event.target as HTMLElement | null;
-  if (target?.closest(".harnessSendCluster")) return;
-  if (composerBlurRaf !== undefined) {
-    cancelAnimationFrame(composerBlurRaf);
-    composerBlurRaf = undefined;
-  }
-  if (!composerEngaged.value) {
-    composerEngaged.value = true;
-    if (!props.store.loadingSession.value && !target?.closest("textarea, button, input, [role='button']")) {
-      requestAnimationFrame(() => {
-        if (composerEngaged.value && !props.store.loadingSession.value) textareaRef.value?.focus();
-      });
-    }
-  }
-}
-
-function onComposerFocusIn() {
-  if (composerBlurRaf !== undefined) {
-    cancelAnimationFrame(composerBlurRaf);
-    composerBlurRaf = undefined;
-  }
-  composerEngaged.value = true;
-}
-
-function onComposerFocusOut(event: FocusEvent) {
-  if (!composerEngaged.value) return;
-  const nextTarget = event.relatedTarget as HTMLElement | null;
-  if (nextTarget && (composerRef.value?.contains(nextTarget) || nextTarget.closest(composerOverlaySelector))) return;
-  if (composerBlurRaf !== undefined) cancelAnimationFrame(composerBlurRaf);
-  composerBlurRaf = requestAnimationFrame(() => {
-    composerBlurRaf = undefined;
-    const activeEl = document.activeElement as HTMLElement | null;
-    if (!activeEl || activeEl === document.body || activeEl === document.documentElement) return;
-    if (composerRef.value?.contains(activeEl) || activeEl.closest(composerOverlaySelector)) return;
-    if (hasDomExpandedPopover()) return;
-    composerEngaged.value = false;
-  });
-}
-
-function handleOutsidePointerDown(event: PointerEvent) {
-  const target = event.target as HTMLElement | null;
-  if (!target) return;
-  if (composerRef.value?.contains(target) || target.closest(composerOverlaySelector)) return;
-  filePickerOpen.value = false;
-  composerEngaged.value = false;
-  const activeEl = document.activeElement as HTMLElement | null;
-  if (activeEl && composerRef.value?.contains(activeEl)) activeEl.blur();
-}
 
 function adjustTextareaHeight() {
   const el = textareaRef.value;
@@ -1127,11 +1050,6 @@ function onSendClusterClick() {
 onBeforeUnmount(() => {
   keepInputDraft(draftTarget.value);
   followObserver.disconnect();
-  if (typeof window !== "undefined") {
-    window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
-  }
-  if (composerBlurRaf !== undefined) cancelAnimationFrame(composerBlurRaf);
-  if (overflowTimer !== undefined) clearTimeout(overflowTimer);
 });
 
 watch(
@@ -1349,6 +1267,7 @@ defineExpose({ focusInput });
 
 <style lang="scss" scoped>
 @use "../rows/rowStyle" as *;
+@use "../rows/composerStyle" as composer;
 
 .acpConversation {
   display: flex;
@@ -1855,376 +1774,8 @@ defineExpose({ focusInput });
 
   // 底部浮岛输入区：与 Coda Harness messageInput.harnessSurface 保持一致的展开/收起、底部呼吸辉光与工具栏密度。
   .acpComposer.harnessSurface {
-    --harnessRadius: 21px;
-    position: relative;
-    z-index: 3;
-    isolation: isolate;
-    flex-shrink: 0;
-    width: calc(100% - 48px);
-    max-width: 440px;
-    margin: 14px auto 28px;
-    border-radius: var(--harnessRadius);
-    background: transparent;
-    box-shadow: none;
-    overflow: visible;
-    transition:
-      max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    @include composer.surface("acp");
 
-    > .inputGlowField {
-      z-index: 1;
-    }
-
-    > .harnessCardShell {
-      position: relative;
-      z-index: 2;
-      border-radius: inherit;
-      background: var(--uiBgSurface);
-      box-shadow: none;
-      transition:
-        background-color var(--uiDurationFast) var(--uiEaseStandard),
-        box-shadow var(--uiDurationFast) var(--uiEaseStandard);
-
-      // 光云关闭（减弱透明度、强制配色）时回到 Float 阴影。
-      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-        box-shadow: var(--uiShadowFloat);
-      }
-    }
-
-    &.harnessCollapsed {
-      cursor: text;
-
-      .acpTextarea {
-        padding: 10px 44px 10px 14px;
-        min-height: 42px;
-      }
-    }
-
-    &.harnessExpanded {
-      --harnessRadius: 14px;
-      max-width: 660px;
-      border-radius: var(--harnessRadius);
-      transition:
-        max-width 250ms cubic-bezier(0.22, 1, 0.36, 1),
-        border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1);
-
-      .acpTextarea {
-        padding: 10px 14px 4px 14px;
-        min-height: 36px;
-      }
-
-      .harnessActionsDrawer {
-        grid-template-rows: 1fr;
-        transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
-
-        .senderActions {
-          opacity: 1;
-          transform: translate3d(0, 0, 0);
-          pointer-events: auto;
-          transition:
-            opacity 170ms cubic-bezier(0.22, 1, 0.36, 1) 25ms,
-            transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 20ms;
-        }
-      }
-    }
-
-    &.harnessOverflowVisible .harnessActionsDrawer > .senderActionsInner {
-      overflow: visible;
-    }
-
-    .attachmentDropHint {
-      position: absolute;
-      inset: 0;
-      z-index: 13;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: var(--uiSpace4);
-      border-radius: inherit;
-      background: var(--uiFillDefault);
-      color: var(--uiTextPrimary);
-      font-size: var(--uiFontBody);
-      font-weight: 500;
-      pointer-events: none;
-
-      > svg { color: var(--uiTextSecondary); }
-      small { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); font-weight: 400; }
-    }
-
-    .acpDraftAttachments {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--uiSpace6);
-      padding: 10px 12px 0;
-    }
-
-    .acpDraftChip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      border: 1px solid var(--uiBorderDefault);
-      font-size: 11.5px;
-      color: var(--uiTextPrimary);
-
-      .acpChipRemove {
-        border: none;
-        background: transparent;
-        color: var(--uiTextTertiary);
-        cursor: pointer;
-        padding: 0 2px;
-
-        &:hover { color: var(--uiTextPrimary); }
-      }
-    }
-
-    .senderBody {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .senderInput {
-      position: relative;
-      display: flex;
-    }
-
-    .acpTextarea {
-      display: block;
-      width: 100%;
-      box-sizing: border-box;
-      resize: none;
-      border: 0;
-      outline: none;
-      background: transparent;
-      color: var(--uiTextPrimary);
-      font-family: inherit;
-      font-size: 14px;
-      line-height: 22px;
-      max-height: 164px;
-      overflow-y: auto;
-
-      &::placeholder {
-        color: var(--uiTextTertiary);
-      }
-
-      &::-webkit-scrollbar { width: 5px; }
-      &::-webkit-scrollbar-track { background: transparent; }
-      &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
-    }
-
-    .harnessActionsDrawer {
-      display: grid;
-      grid-template-rows: 0fr;
-      transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
-
-      > .senderActionsInner {
-        min-height: 0;
-        overflow: hidden;
-      }
-
-      .senderActions {
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        flex-wrap: nowrap;
-        gap: 4px;
-        padding: 4px 44px 7px 10px;
-        opacity: 0;
-        transform: translate3d(0, -4px, 0);
-        pointer-events: none;
-        transition:
-          opacity 110ms var(--uiEaseExit),
-          transform 140ms var(--uiEaseExit);
-        will-change: transform, opacity;
-
-        > :not(.harnessLeadingControls) {
-          flex-shrink: 0;
-        }
-
-        .harnessLeadingControls {
-          display: flex;
-          flex: 1 1 0;
-          flex-wrap: nowrap;
-          align-items: center;
-          gap: var(--uiSpace4);
-          min-width: 0;
-          margin-right: auto;
-
-          .harnessPlusButton {
-            width: 28px;
-            height: 28px;
-            flex-shrink: 0;
-            margin: 0;
-            padding: 0;
-            border-radius: var(--uiRadiusFull);
-            color: var(--uiTextSecondary);
-
-            &[aria-expanded="true"] {
-              background: var(--uiFillDefault);
-              color: var(--uiTextPrimary);
-            }
-          }
-
-          .acpModelSlot {
-            flex: 1 1 0;
-            min-width: 0;
-            max-width: 220px;
-
-            .acpModelTrigger {
-              display: inline-flex;
-              align-items: center;
-              gap: 6px;
-              max-width: 100%;
-              min-height: 28px;
-              padding: 0 8px;
-              border: 0;
-              border-radius: var(--uiRadiusFull);
-              background: transparent;
-              color: var(--uiTextPrimary);
-              font-family: inherit;
-              font-size: var(--uiFontCaption);
-              font-weight: 500;
-              cursor: pointer;
-              transition:
-                background-color var(--uiDurationFast) var(--uiEaseStandard),
-                box-shadow var(--uiDurationFast) var(--uiEaseStandard);
-
-              &:hover:not(:disabled):not(.isOpen) {
-                background: var(--uiFillSubtle);
-              }
-
-              &.isOpen:not(:disabled),
-              &:focus-visible {
-                outline: none;
-                background: var(--uiBgElevated);
-                box-shadow: none;
-              }
-
-              &:disabled {
-                opacity: 0.45;
-                cursor: not-allowed;
-              }
-
-              .acpModelIcon {
-                flex-shrink: 0;
-                color: var(--uiTextSecondary);
-              }
-
-              .acpModelName {
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-
-              .acpModelChevron {
-                flex-shrink: 0;
-                color: var(--uiTextTertiary);
-              }
-            }
-          }
-        }
-
-        .acpThinkingTrigger {
-          position: relative;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          flex-shrink: 0;
-          height: 24px;
-          padding: 0 var(--uiSpace8);
-          border: 0;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiFillDefault);
-          color: var(--uiTextSecondary);
-          font-family: inherit;
-          font-size: var(--uiFontCaption);
-          line-height: 1;
-          font-weight: 500;
-          white-space: nowrap;
-          cursor: pointer;
-          transition:
-            background-color var(--uiDurationFast) var(--uiEaseStandard),
-            color var(--uiDurationFast) var(--uiEaseStandard);
-
-          &:hover:not(:disabled) {
-            background: var(--uiFillStrong);
-            color: var(--uiTextPrimary);
-          }
-
-          &:focus-visible {
-            outline: none;
-            background: var(--uiFocusPlate);
-            color: var(--uiTextPrimary);
-          }
-
-          &.isExplicit {
-            background: var(--uiBrandTint);
-            color: var(--uiBrandText);
-
-            &:hover:not(:disabled),
-            &.isOpen:not(:disabled) {
-              background: var(--uiBrandContainer);
-              color: var(--uiBrandText);
-            }
-          }
-
-          &:disabled {
-            opacity: 0.45;
-            cursor: not-allowed;
-          }
-        }
-
-        .acpUsageChip {
-          font-size: var(--uiFontCaption);
-          color: var(--uiTextTertiary);
-          padding: 0 4px;
-        }
-
-        .acpActionIconBtn {
-          width: 28px;
-          height: 28px;
-          flex-shrink: 0;
-          margin: 0;
-          padding: 0;
-          border-radius: var(--uiRadiusFull);
-          color: var(--uiTextSecondary);
-
-          &.isWarn { color: var(--uiWarningIcon); }
-          &.isActive { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        }
-      }
-    }
-
-    .harnessSendCluster {
-      position: absolute;
-      right: 6px;
-      bottom: 6px;
-      z-index: 12;
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-
-      .sendButton {
-        width: 30px;
-        height: 30px;
-        margin-left: 0;
-        transition:
-          background-color var(--uiDurationFast) var(--uiEaseStandard),
-          transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
-
-        &:active:not(:disabled) {
-          transform: scale(0.92);
-        }
-      }
-    }
-
-    .acpHiddenInput {
-      display: none;
-    }
 
     .acpFloatingPopup {
       position: absolute;
@@ -2330,118 +1881,7 @@ defineExpose({ focusInput });
   }
 }
 
-:global(.acpOptionMenu) {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-  max-height: min(50vh, 320px);
-  overflow-y: auto;
-}
-
-:global(.acpOptionMenu .acpOptionRow) {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--uiSpace8);
-  width: 100%;
-  padding: var(--uiSpace8);
-  border: 0;
-  border-radius: var(--uiRadiusMd);
-  background: transparent;
-  color: var(--uiTextPrimary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-}
-
-:global(.acpOptionMenu .acpOptionRow[aria-checked="true"]) {
-  background: var(--uiFillSubtle);
-}
-
-:global(.acpOptionMenu .acpOptionRow:hover) {
-  background: var(--uiFillDefault);
-}
-
-:global(.acpOptionMenu .acpOptionLeadIcon) {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--uiTextSecondary);
-}
-
-:global(.acpOptionMenu .acpOptionText) {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-:global(.acpOptionMenu .acpOptionText strong) {
-  font-size: var(--uiFontCaption);
-  font-weight: 600;
-  color: var(--uiTextPrimary);
-}
-
-:global(.acpOptionMenu .acpOptionText span) {
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--uiTextSecondary);
-}
-
-:global(.acpOptionMenu .acpOptionCheck) {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--uiBrand);
-}
-
-:global(.acpOptionMenu.acpPermissionMenu) {
-  max-height: min(72vh, 520px);
-}
-
-:global(.acpOptionMenu .acpOptionFlag) {
-  font-family: var(--uiFontMono);
-  font-size: var(--uiFontCaption);
-  color: var(--uiTextTertiary);
-  white-space: nowrap;
-}
-
-:global(.acpOptionMenu .acpOptionGroup) {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace2);
-}
-
-:global(.acpOptionMenu .acpOptionGroup + .acpOptionGroup),
-:global(.acpOptionMenu .acpOptionFoot + .acpOptionGroup) {
-  margin-top: var(--uiSpace6);
-}
-
-:global(.acpOptionMenu .acpOptionCaption) {
-  padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace2);
-  font-size: var(--uiFontCaption);
-  line-height: var(--uiLineCaption);
-  color: var(--uiTextTertiary);
-  user-select: none;
-}
-
-// 完全访问：与 Coda 内置权限菜单的「完全访问」同色（warningIcon），开着时整行文字也带上。
-:global(.acpOptionMenu .acpOptionWarn .acpOptionLeadIcon),
-:global(.acpOptionMenu .acpOptionWarn[aria-checked="true"] .acpOptionText strong) {
-  color: var(--uiWarningIcon);
-}
-
-:global(.acpOptionMenu .acpOptionRow:disabled) {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-:global(.acpOptionMenu .acpOptionFoot) {
-  margin: var(--uiSpace4) 0 0;
-  padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace2);
-  border-top: 1px solid var(--uiBorderSubtle);
-  font-size: 11px;
-  color: var(--uiTextTertiary);
-}
+@include composer.optionMenu("acp");
 
 :global(.acpPathDialogBody) {
   display: flex;
@@ -2474,13 +1914,7 @@ defineExpose({ focusInput });
 
 @media (prefers-reduced-motion: reduce) {
   .acpConversation .acpComposer.harnessSurface {
-    transition: none;
-
-    .harnessActionsDrawer,
-    .harnessActionsDrawer .senderActions {
-      animation: none;
-      transition: none;
-    }
+    @include composer.surfaceStill;
   }
 }
 </style>

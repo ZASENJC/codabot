@@ -1646,18 +1646,24 @@ function openRemoteForCc() {
   remoteSession.pendingAddHost.value = true;
 }
 
-// 关闭中栏 CC 会话：结束远端终端（会话记录仍在远端，可在历史里续接）。
+// 从左栏删除中栏 CC 会话（§6.2）：终端还开着时一并结束远端的 Claude Code。终端自己结束（在右栏关掉、CC 退出）不走这里，
+// 会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从「此目录的历史会话」续接。
 async function closeCcSession(sessionId: string): Promise<boolean> {
+  const item = ccStore.sessions.value.find(session => session.sessionId === sessionId);
+  const running = Boolean(item && ccStore.isOpen(item));
+  const message = running
+    ? "删除后左栏不再列出这个会话，远端终端里的 Claude Code 会一并结束。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。"
+    : "删除后左栏不再列出这个会话。远端的会话记录保留，新建会话时可从「此目录的历史会话」续接。";
   try {
-    await confirmDialog.confirm("关闭后远端终端里的 Claude Code 会结束；会话记录仍留在远端，可稍后从历史续接。", "关闭 Claude Code 会话", { type: "warning", confirmButtonText: "关闭" });
+    await confirmDialog.confirm(message, "删除 Claude Code 会话", { type: "warning", confirmButtonText: "删除" });
   } catch {
     return false;
   }
   try {
-    await ccStore.remove(sessionId, true);
+    await ccStore.remove(sessionId, running);
     return true;
   } catch (error) {
-    toast.error(error instanceof Error && error.message ? error.message : "关闭会话失败");
+    toast.error(error instanceof Error && error.message ? error.message : "删除会话失败");
     return false;
   }
 }

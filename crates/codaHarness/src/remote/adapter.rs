@@ -374,12 +374,19 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     if title.iter().all(|r| r.trim().is_empty()) {
         return None;
     }
-    let around = clipText(&title.iter().copied().chain(below.iter().copied()).collect::<Vec<_>>());
+    // 模型选择器的思考强度行随高亮的模型和 `←` / `→` 变化：不入摘要，移动高亮、调强度不算画面变了
+    let around = clipText(&title.iter().copied().chain(below.iter().copied().filter(|r| !isEffortLine(r))).collect::<Vec<_>>());
     let region: Vec<&str> = title.into_iter().chain(rows[block.first..].iter().copied()).collect();
     let text = clipText(&region);
     let kind = classify(&text, p);
     // 摘要只含标题、页脚与选项文字：光标箭头的位置不入摘要，导航键不改变它
     Some(DialogInfo { kind, fingerprint: fingerprintOf(kind, &around, &block.options), text, options: block.options, selected: Some(block.selected) })
+}
+
+/// 模型选择器的思考强度行（`◉ xHigh effort ←/→ to adjust`、`Effort not supported for …`）。
+fn isEffortLine(row: &str) -> bool {
+    let lower = row.to_lowercase();
+    lower.contains("effort") && (lower.contains('←') || lower.contains("adjust") || lower.contains("not supported"))
 }
 
 fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {

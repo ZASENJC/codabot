@@ -100,7 +100,18 @@ impl RemoteHub {
         Ok(CcSessionList { sessions })
     }
 
-    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id`，`resume` 时 `--resume`），登记索引。
+    /// 索引里的一项（带上当前接入的终端）。
+    pub(crate) fn ccSession(&self, sessionId: &str) -> Result<CcSession, RemoteError> {
+        self.ccIndex
+            .with(|list| {
+                self.claimTerminals(list);
+                list.iter().find(|s| s.sessionId == sessionId).cloned()
+            })?
+            .ok_or_else(notFound)
+    }
+
+    /// `POST /cc/sessions`：在远端新开受管 tmux 终端运行 CC（`--session-id`，`resume` 时 `--resume`；可带 `--model` / `--effort`），登记索引。
+    /// 续接索引里已有的会话（含它 `/clear` 后的最新 id）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
     pub async fn ccCreate(self: &Arc<Self>, request: CcCreate) -> Result<CcSession, RemoteError> {
         let cwd = request.cwd.trim().to_owned();
         if !validCwd(&cwd) {
@@ -120,12 +131,14 @@ impl RemoteHub {
             title: Some("Claude Code".to_owned()),
             attachSession: None,
             resumeSession: request.resume.clone(),
+            model: request.model.clone(),
+            effort: request.effort.clone(),
         };
         let view = self.openTerminalAs(open, OpenedBy::Human).await?;
         let term = self.terminals.get(&view.terminalId)?;
         let sessionId = term.ctx().sessionId.clone().ok_or_else(|| RemoteError::new(500, None, "新终端没有会话标识"))?;
         let now = nowMs();
-        let session = CcSession {
+        let mut session = CcSession {
             sessionId,
             hostId: request.hostId,
             cwd,
@@ -133,13 +146,25 @@ impl RemoteHub {
             terminalId: Some(view.terminalId),
             title: String::new(),
             project: request.project.filter(|p| !p.trim().is_empty()),
+            model: request.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
+            effort: request.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()),
+            lastSessionId: None,
             createdAt: now,
             updatedAt: now,
         };
-        let saved = session.clone();
-        self.ccIndex.with(move |list| {
-            list.retain(|s| s.sessionId != saved.sessionId);
-            list.push(saved);
+        let id = session.sessionId.clone();
+        session = self.ccIndex.with(move |list| {
+            let resumed = |s: &CcSession| s.sessionId == id || s.lastSessionId.as_deref() == Some(id.as_str());
+            if let Some(previous) = list.iter().find(|s| resumed(s)) {
+                session.title = previous.title.clone();
+                session.createdAt = previous.createdAt;
+                if session.project.is_none() {
+                    session.project = previous.project.clone();
+                }
+            }
+            list.retain(|s| !resumed(s));
+            list.push(session.clone());
+            session
         })?;
         Ok(session)
     }
@@ -154,12 +179,19 @@ impl RemoteHub {
                     item.title = title;
                     item.updatedAt = nowMs();
                 }
+                if let Some(id) = patch.lastSessionId.as_deref().filter(|id| validSessionId(id)) {
+                    item.lastSessionId = (id != item.sessionId).then(|| id.to_owned());
+                }
+                if patch.ended && item.terminalId.is_none() {
+                    item.tmuxSession = None;
+                }
                 Some(item.clone())
             })?
             .ok_or_else(notFound)
     }
 
-    /// `DELETE /cc/sessions/:sessionId[?mode=kill|detach]`：移出索引；`kill` 同时结束远端会话，缺省只断开终端（tmux 会话保留）。
+    /// `DELETE /cc/sessions/:sessionId[?mode=kill|detach]`：从历史里删掉；`kill` 同时结束远端会话，缺省只断开终端（tmux 会话保留）。
+    /// 终端里的 CC 自己退出不会走这里：会话留在索引里，左栏照常列为历史，可读记录、可续接。
     pub async fn ccDelete(&self, sessionId: &str, mode: Option<CloseMode>) -> Result<(), RemoteError> {
         let removed = self.ccIndex.with(|list| {
             self.claimTerminals(list);
@@ -196,6 +228,9 @@ impl RemoteHub {
             terminalId: Some(term.terminalId().to_owned()),
             title: String::new(),
             project: request.project.filter(|p| !p.trim().is_empty()),
+            model: None,
+            effort: None,
+            lastSessionId: None,
             createdAt: now,
             updatedAt: now,
         };

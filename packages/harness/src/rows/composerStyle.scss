@@ -1,0 +1,503 @@
+// 中栏底部输入浮岛（与 Coda Harness `messageInput.harnessSurface` 一致的展开 / 收起、光云、工具栏密度与发送按钮簇）：
+// `agy`（acp）与 Claude Code（cc）两个内核共用，类名前缀由参数给出，模板结构见 `acpConversation.vue` / `ccConversation.vue`。
+
+// 浮岛本体，挂在 `.<前缀>Composer.harnessSurface` 里。
+@mixin surface($p) {
+  --harnessRadius: 21px;
+  position: relative;
+  z-index: 3;
+  isolation: isolate;
+  flex-shrink: 0;
+  width: calc(100% - 48px);
+  max-width: 440px;
+  margin: 14px auto 28px;
+  border-radius: var(--harnessRadius);
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  transition:
+    max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  > .inputGlowField {
+    z-index: 1;
+  }
+
+  > .harnessCardShell {
+    position: relative;
+    z-index: 2;
+    border-radius: inherit;
+    background: var(--uiBgSurface);
+    box-shadow: none;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+    // 光云关闭（减弱透明度、强制配色）时回到 Float 阴影。
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      box-shadow: var(--uiShadowFloat);
+    }
+  }
+
+  &.harnessCollapsed {
+    cursor: text;
+
+    .#{$p}Textarea {
+      padding: 10px 44px 10px 14px;
+      min-height: 42px;
+    }
+  }
+
+  &.harnessExpanded {
+    --harnessRadius: 14px;
+    max-width: 660px;
+    border-radius: var(--harnessRadius);
+    transition:
+      max-width 250ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    .#{$p}Textarea {
+      padding: 10px 14px 4px 14px;
+      min-height: 36px;
+    }
+
+    .harnessActionsDrawer {
+      grid-template-rows: 1fr;
+      transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+
+      .senderActions {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+        pointer-events: auto;
+        transition:
+          opacity 170ms cubic-bezier(0.22, 1, 0.36, 1) 25ms,
+          transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 20ms;
+      }
+    }
+  }
+
+  &.harnessOverflowVisible .harnessActionsDrawer > .senderActionsInner {
+    overflow: visible;
+  }
+
+  .attachmentDropHint {
+    position: absolute;
+    inset: 0;
+    z-index: 13;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--uiSpace4);
+    border-radius: inherit;
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBody);
+    font-weight: 500;
+    pointer-events: none;
+
+    > svg { color: var(--uiTextSecondary); }
+    small { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); font-weight: 400; }
+  }
+
+  .#{$p}DraftAttachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+    padding: 10px 12px 0;
+  }
+
+  .#{$p}DraftChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    border: 1px solid var(--uiBorderDefault);
+    font-size: 11.5px;
+    color: var(--uiTextPrimary);
+
+    .#{$p}ChipRemove {
+      border: none;
+      background: transparent;
+      color: var(--uiTextTertiary);
+      cursor: pointer;
+      padding: 0 2px;
+
+      &:hover { color: var(--uiTextPrimary); }
+    }
+  }
+
+  .senderBody {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .senderInput {
+    position: relative;
+    display: flex;
+  }
+
+  .#{$p}Textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    resize: none;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 22px;
+    max-height: 164px;
+    overflow-y: auto;
+
+    &::placeholder {
+      color: var(--uiTextTertiary);
+    }
+
+    &::-webkit-scrollbar { width: 5px; }
+    &::-webkit-scrollbar-track { background: transparent; }
+    &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
+  }
+
+  .harnessActionsDrawer {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    > .senderActionsInner {
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .senderActions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: nowrap;
+      gap: 4px;
+      padding: 4px 44px 7px 10px;
+      opacity: 0;
+      transform: translate3d(0, -4px, 0);
+      pointer-events: none;
+      transition:
+        opacity 110ms var(--uiEaseExit),
+        transform 140ms var(--uiEaseExit);
+      will-change: transform, opacity;
+
+      > :not(.harnessLeadingControls) {
+        flex-shrink: 0;
+      }
+
+      .harnessLeadingControls {
+        display: flex;
+        flex: 1 1 0;
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: var(--uiSpace4);
+        min-width: 0;
+        margin-right: auto;
+
+        .harnessPlusButton {
+          width: 28px;
+          height: 28px;
+          flex-shrink: 0;
+          margin: 0;
+          padding: 0;
+          border-radius: var(--uiRadiusFull);
+          color: var(--uiTextSecondary);
+
+          &[aria-expanded="true"] {
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+          }
+        }
+
+        .#{$p}ModelSlot {
+          flex: 1 1 0;
+          min-width: 0;
+          max-width: 220px;
+
+          .#{$p}ModelTrigger {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            max-width: 100%;
+            min-height: 28px;
+            padding: 0 8px;
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextPrimary);
+            font-family: inherit;
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+            cursor: pointer;
+            transition:
+              background-color var(--uiDurationFast) var(--uiEaseStandard),
+              box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover:not(:disabled):not(.isOpen) {
+              background: var(--uiFillSubtle);
+            }
+
+            &.isOpen:not(:disabled),
+            &:focus-visible {
+              outline: none;
+              background: var(--uiBgElevated);
+              box-shadow: none;
+            }
+
+            &:disabled {
+              opacity: 0.45;
+              cursor: not-allowed;
+            }
+
+            .#{$p}ModelIcon {
+              flex-shrink: 0;
+              color: var(--uiTextSecondary);
+            }
+
+            .#{$p}ModelName {
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+
+            .#{$p}ModelChevron {
+              flex-shrink: 0;
+              color: var(--uiTextTertiary);
+            }
+          }
+        }
+      }
+
+      .#{$p}ThinkingTrigger {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        height: 24px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        line-height: 1;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &.isExplicit {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+
+          &:hover:not(:disabled),
+          &.isOpen:not(:disabled) {
+            background: var(--uiBrandContainer);
+            color: var(--uiBrandText);
+          }
+        }
+
+        &:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+      }
+
+      .#{$p}UsageChip {
+        font-size: var(--uiFontCaption);
+        color: var(--uiTextTertiary);
+        padding: 0 4px;
+      }
+
+      .#{$p}ActionIconBtn {
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        margin: 0;
+        padding: 0;
+        border-radius: var(--uiRadiusFull);
+        color: var(--uiTextSecondary);
+
+        &.isWarn { color: var(--uiWarningIcon); }
+        &.isActive { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+      }
+    }
+  }
+
+  .harnessSendCluster {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    z-index: 12;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+
+    .sendButton {
+      width: 30px;
+      height: 30px;
+      margin-left: 0;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+
+      &:active:not(:disabled) {
+        transform: scale(0.92);
+      }
+    }
+  }
+
+  .#{$p}HiddenInput {
+    display: none;
+  }
+}
+
+// 浮岛里弹出的选项菜单（模型、思考强度、权限），弹层挂在 body 下，故为全局样式。
+@mixin optionMenu($p) {
+  :global(.#{$p}OptionMenu) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    max-height: min(50vh, 320px);
+    overflow-y: auto;
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionRow) {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--uiSpace8);
+    width: 100%;
+    padding: var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusMd);
+    background: transparent;
+    color: var(--uiTextPrimary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionRow[aria-checked="true"]) {
+    background: var(--uiFillSubtle);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionRow:hover) {
+    background: var(--uiFillDefault);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionLeadIcon) {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--uiTextSecondary);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionText) {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionText strong) {
+    font-size: var(--uiFontCaption);
+    font-weight: 600;
+    color: var(--uiTextPrimary);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionText span) {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--uiTextSecondary);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionCheck) {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--uiBrand);
+  }
+
+  :global(.#{$p}OptionMenu.#{$p}PermissionMenu) {
+    max-height: min(72vh, 520px);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionFlag) {
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    color: var(--uiTextTertiary);
+    white-space: nowrap;
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionGroup) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionGroup + .#{$p}OptionGroup),
+  :global(.#{$p}OptionMenu .#{$p}OptionFoot + .#{$p}OptionGroup) {
+    margin-top: var(--uiSpace6);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionCaption) {
+    padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace2);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    color: var(--uiTextTertiary);
+    user-select: none;
+  }
+
+  // 完全访问：与 Coda 内置权限菜单的「完全访问」同色（warningIcon），开着时整行文字也带上。
+  :global(.#{$p}OptionMenu .#{$p}OptionWarn .#{$p}OptionLeadIcon),
+  :global(.#{$p}OptionMenu .#{$p}OptionWarn[aria-checked="true"] .#{$p}OptionText strong) {
+    color: var(--uiWarningIcon);
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionRow:disabled) {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  :global(.#{$p}OptionMenu .#{$p}OptionFoot) {
+    margin: var(--uiSpace4) 0 0;
+    padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace2);
+    border-top: 1px solid var(--uiBorderSubtle);
+    font-size: 11px;
+    color: var(--uiTextTertiary);
+  }
+}
+
+// 减弱动效时，浮岛与抽屉不做过渡。
+@mixin surfaceStill {
+  transition: none;
+
+  .harnessActionsDrawer,
+  .harnessActionsDrawer .senderActions {
+    animation: none;
+    transition: none;
+  }
+}

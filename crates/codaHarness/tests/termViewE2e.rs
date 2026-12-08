@@ -1,7 +1,8 @@
 //! 中栏 CC 内核的端到端验证（设计 harnessTermViewDesign §11 TV2–TV5）：经真实 SSH 连到测试 sshd，在受管 tmux 里运行
 //! 模拟 Claude Code TUI 的脚本（`tests/fixtures/fakeClaude.sh`，按 TV0 实测格式写会话记录、画输入框与转圈行），
 //! 走一遍新建会话、中栏发送、工作中原生排队、清空半句输入框、`tail -F` 增量推送、分页与 `/clear` 换文件、实时层、
-//! 重启接回，以及 TV5 的权限卡、权限模式、模型选择器、子代理记录、接入已有终端与远端历史续接。不动用真实 CC。
+//! 重启接回（并发接回同一个会话只开一个终端），TV5 的权限卡、权限模式、模型选择器、子代理记录、接入已有终端与远端历史续接，
+//! 以及直接切换模型与思考强度、新建时的启动参数、终端结束后按索引读记录并续接。不动用真实 CC。
 //!
 //! 默认忽略。运行前把脚本装进测试机（`~/.local/bin/claude` 以 `exec -a claude` 调用它），再：
 //! `CODA_HARNESS_E2E_SSH=127.0.0.1:22922 CODA_HARNESS_E2E_USER=coda CODA_HARNESS_E2E_KEY=<私钥路径> cargo test -p coda-harness --test termViewE2e -- --ignored --nocapture`
@@ -120,7 +121,7 @@ async fn ccConversationEndToEnd() {
     let _ = hub
         .remoteExec(ExecRequest {
             hostId: hostId.clone(),
-            command: "tmux -L coda-harness list-panes -a -F '#{session_name} #{pane_current_path}' 2>/dev/null | awk '$2 == \"/home/coda/proj\" {print $1}' | xargs -r -n1 tmux -L coda-harness kill-session -t; rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved".into(),
+            command: "tmux -L coda-harness list-panes -a -F '#{session_name} #{pane_current_path}' 2>/dev/null | awk '$2 == \"/home/coda/proj\" {print $1}' | xargs -r -n1 tmux -L coda-harness kill-session -t; rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved ~/.claude/fakeLaunch".into(),
             cwd: None,
             timeoutMs: None,
         })
@@ -185,6 +186,7 @@ async fn ccConversationEndToEnd() {
     let lives: Vec<Value> = events.lock().iter().filter(|e| e["type"] == "term.live").cloned().collect();
     assert!(lives.iter().any(|e| e["live"]["text"] == "Echo: busy turn"), "实时层没有正在生成的正文");
     assert!(lives.iter().any(|e| e["live"]["queued"].as_array().is_some_and(|q| q.iter().any(|t| t == "queued one"))), "实时层没有排队消息");
+    assert!(lives.iter().all(|e| !e["live"].to_string().contains("Tip:")), "转圈行下的提示进了实时层");
     // 空闲后实时层只剩页脚模式：最后一个带转圈行或正文的事件之后，要有一个两者都没有的
     let lastBusy = events.lock().iter().rposition(|e| e["type"] == "term.live" && (!e["live"]["spinner"].is_null() || !e["live"]["text"].is_null())).unwrap();
     let idleLive = waitEventFrom(&events, lastBusy + 1, Duration::from_secs(5), "空闲后清掉实时块", |e| e["type"] == "term.live").await;
@@ -283,6 +285,31 @@ async fn ccConversationEndToEnd() {
     assert_eq!(hub.conversationPage(&terminalId, None, None).await.unwrap().meta.model.as_deref(), Some("claude-fake-haiku"));
     waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
 
+    // 直接切换模型与思考强度（§6.6）：后端自己开 `/model`、按名称移到目标、`←` / `→` 调强度、按 `s`，从不回车
+    step("switchModel");
+    let switched = hub.compose(&terminalId, compose(json!({"switchModel": {"model": "opus", "effort": "max"}}))).await.unwrap();
+    assert_eq!((switched.model.as_deref(), switched.effort.as_deref()), (Some("Fake Opus"), Some("max")), "{:?}", switched.models);
+    assert_eq!(switched.models.len(), 3, "{:?}", switched.models);
+    waitEvent(&events, Duration::from_secs(10), "直接切换的命令输出", |_| hasEntry(&events, &terminalId, "commandOutput", "Set model to Fake Opus for this session only with max effort")).await;
+    let meta = hub.conversationPage(&terminalId, None, None).await.unwrap().meta;
+    assert_eq!((meta.model.as_deref(), meta.effort.as_deref()), (Some("Fake Opus"), Some("max")), "命令输出应折进状态");
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    let lowered = hub.compose(&terminalId, compose(json!({"switchModel": {"effort": "low"}}))).await.unwrap();
+    assert_eq!((lowered.model.as_deref(), lowered.effort.as_deref()), (Some("Fake Opus"), Some("low")));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    // 选择器里没有的模型、所选模型不支持调强度：按 Esc 关掉选择器，原样保留
+    let missing = hub.compose(&terminalId, compose(json!({"switchModel": {"model": "nope"}}))).await.unwrap_err();
+    assert_eq!(missing.code, Some("MODEL_NOT_FOUND"));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    let unsupported = hub.compose(&terminalId, compose(json!({"switchModel": {"model": "haiku", "effort": "high"}}))).await.unwrap_err();
+    assert_eq!(unsupported.code, Some("EFFORT_UNAVAILABLE"));
+    waitState(&hub, &terminalId, "idle", Duration::from_secs(10)).await;
+    waitEvent(&events, Duration::from_secs(10), "关掉选择器后保留原模型", |_| hasEntry(&events, &terminalId, "commandOutput", "Kept model as Fake Opus")).await;
+    let bad = hub.compose(&terminalId, compose(json!({"switchModel": {"effort": "turbo"}}))).await.unwrap_err();
+    assert_eq!(bad.status, 400);
+    let saved = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "test -e ~/.claude/fakeDefaultSaved && echo SAVED || echo CLEAN".into(), cwd: None, timeoutMs: None }).await.unwrap();
+    assert_eq!(saved.stdout.trim(), "CLEAN", "直接切换时在选择器里按过回车（改了默认模型）");
+
     // TV5 子代理：工具结果带 agentId，按它读子代理自己的会话记录
     step("subagent");
     hub.compose(&terminalId, compose(json!({"message": "sub: go"}))).await.unwrap();
@@ -310,10 +337,12 @@ async fn ccConversationEndToEnd() {
     assert!(matches!(reconnected, ConnectResult::Connected { .. }), "指纹已信任，应直接连上");
     let before = hub2.ccSessions().unwrap();
     assert!(before.sessions.iter().all(|s| s.terminalId.is_none()), "重启后终端编号不应沿用");
-    let attached = hub2
-        .openTerminal(serde_json::from_value(json!({"hostId": hostId, "launch": "claudeCode", "persistence": "tmux", "cols": 120, "rows": 36, "attachSession": tmuxName})).unwrap())
-        .await
-        .unwrap();
+    // 同时接回同一个会话两次（前端监听重入）：只开一个终端
+    let attachRequest = || serde_json::from_value(json!({"hostId": hostId, "launch": "claudeCode", "persistence": "tmux", "cols": 120, "rows": 36, "attachSession": tmuxName})).unwrap();
+    let (first, second) = tokio::join!(hub2.openTerminal(attachRequest()), hub2.openTerminal(attachRequest()));
+    let attached = first.unwrap();
+    assert_eq!(second.unwrap().terminalId, attached.terminalId, "同一个 tmux 会话接回成了两个终端");
+    assert_eq!(hub2.listTerminals().await.terminals.len(), 1);
     let claimed = hub2.ccSessions().unwrap();
     assert!(claimed.sessions.iter().any(|s| s.sessionId == created.sessionId && s.terminalId.as_deref() == Some(attached.terminalId.as_str())), "接回后没有认领");
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -377,9 +406,37 @@ async fn ccConversationEndToEnd() {
         assert!(Instant::now() < deadline, "续接后读不到原来的会话记录");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    hub.ccDelete(&resumed.sessionId, Some(CloseMode::Kill)).await.unwrap();
+
+    // 终端结束后会话留在索引里（§6.2）：按索引只读会话记录；再续接同一个会话时换掉原条目，沿用创建时间
+    step("ended");
+    hub.closeTerminal(&resumedTerminal, Some(CloseMode::Kill)).await.unwrap();
+    let kept = hub.ccSessions().unwrap();
+    let entry = kept.sessions.iter().find(|s| s.sessionId == newId).expect("终端结束后会话仍在索引里");
+    assert!(entry.terminalId.is_none());
+    let page = hub.ccConversationPage(&newId, None, None).await.unwrap();
+    assert_eq!(page.path, newPath);
+    assert!(page.entries.iter().any(|e| serde_json::to_value(e).unwrap()["text"] == "Echo: after clear"));
+    assert_eq!(hub.ccConversationPage("nope", None, None).await.unwrap_err().status, 404);
+    let again = hub.ccCreate(serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "resume": newId})).unwrap()).await.unwrap();
+    assert_eq!(again.createdAt, resumed.createdAt);
+    assert_eq!(again.project.as_deref(), Some("/tmp/e2eProject"), "续接时沿用原条目的工程");
+    assert_eq!(hub.ccSessions().unwrap().sessions.iter().filter(|s| s.sessionId == newId).count(), 1);
+    hub.ccDelete(&again.sessionId, Some(CloseMode::Kill)).await.unwrap();
+
+    // 新建时选的模型与思考强度：作为启动参数（`--model` / `--effort`）交给 CC，并记进索引
+    step("launch");
+    let launched = hub.ccCreate(serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "project": "/tmp/e2eProject", "model": "haiku", "effort": "low"})).unwrap()).await.unwrap();
+    assert_eq!((launched.model.as_deref(), launched.effort.as_deref()), (Some("haiku"), Some("low")));
+    waitState(&hub, launched.terminalId.as_deref().unwrap(), "idle", Duration::from_secs(20)).await;
+    let flags = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "cat ~/.claude/fakeLaunch".into(), cwd: None, timeoutMs: None }).await.unwrap();
+    assert_eq!(flags.stdout.trim(), "model=haiku effort=low");
+    hub.ccDelete(&launched.sessionId, Some(CloseMode::Kill)).await.unwrap();
+    let refused = hub.ccCreate(serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "effort": "turbo"})).unwrap()).await.unwrap_err();
+    assert_eq!(refused.status, 400);
+    let refused = hub.ccCreate(serde_json::from_value::<CcCreate>(json!({"hostId": hostId, "cwd": "/home/coda/proj", "model": "opus; rm -rf ~"})).unwrap()).await.unwrap_err();
+    assert_eq!(refused.status, 400);
 
     // 清掉测试机上这次留下的会话记录与标记
-    let _ = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved".into(), cwd: None, timeoutMs: None }).await;
+    let _ = hub.remoteExec(ExecRequest { hostId: hostId.clone(), command: "rm -rf ~/.claude/projects/-home-coda-proj ~/.claude/fakeDefaultSaved ~/.claude/fakeLaunch".into(), cwd: None, timeoutMs: None }).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

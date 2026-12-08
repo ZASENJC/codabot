@@ -402,6 +402,12 @@ pub struct OpenTerminal {
     /// `claudeCode`：续接远端已有的会话（`claude --resume <id>`），缺省新建（`--session-id`）。
     #[serde(default)]
     pub resumeSession: Option<String>,
+    /// `claudeCode`：本会话用的模型（别名如 `opus` 或模型全名，`--model`），缺省按 CLI 自己的默认值。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `claudeCode`：本会话的思考强度（`low` / `medium` / `high` / `xhigh` / `max`，`--effort`）。
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// 关闭终端的方式（`DELETE /terminals/:terminalId?mode=`）。
