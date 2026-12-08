@@ -24,8 +24,9 @@ const highEntropyMinLower: usize = 3;
 const highEntropyMinDigit: usize = 3;
 const highEntropyMinDistinct: usize = 16;
 const highEntropyMinBits: f64 = 4.2;
-/// 含至少两个大写字母、且小写连续段平均长度达到此值的 token 视为驼峰标识符（随机 base62 约 1.7）。
-const identifierMinLowerRun: f64 = 3.5;
+/// 含至少两个大写字母、且成词片段（大写后接至少两个小写，或至少三个连续小写）覆盖的字母占比
+/// 达到此值的 token 视为驼峰标识符（如 `K8sClusterProdEuWest1Node3`），随机 base62 通常远低于此值。
+const identifierMinWordCover: f64 = 0.75;
 
 const jwtMinHeaderLen: usize = 10;
 const jwtMinPayloadLen: usize = 10;
@@ -37,35 +38,38 @@ const assignedMinDistinct: usize = 12;
 const assignedMinBits: f64 = 3.6;
 const assignedSlashMinBits: f64 = 4.0;
 const assignedLowerCoreMinLen: usize = 16;
-/// 赋值语境的键名按词切分（`_` `-` `.`、大小写与字母数字边界）后，任一词命中即视为凭据键。
-const assignedKeyWords: &[&str] = &[
-    "key",
-    "keys",
+const assignedPasswordMinLen: usize = 8;
+/// 赋值语境的键名按词切分（`_` `-` `.`、空格、大小写与字母数字边界）后，只看末词（及其前一词）定档。
+/// 口令类：值按口令形态判定，含符号或好记词组的口令也拦。
+const passwordKeyWords: &[&str] = &["password", "passwd", "passphrase", "pwd"];
+/// 强凭据类：值为随机串或长十六进制时拦截。
+const strongKeyWords: &[&str] = &[
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
     "apikey",
     "accesskey",
     "secretkey",
     "privatekey",
-    "token",
-    "tokens",
-    "apitoken",
-    "accesstoken",
-    "authtoken",
-    "refreshtoken",
-    "secret",
-    "secrets",
-    "password",
-    "passwd",
-    "passphrase",
-    "pass",
-    "pwd",
-    "auth",
-    "authorization",
     "credential",
     "credentials",
-    "cookie",
 ];
-/// 键名含这些词时值是公开指纹或标识（如 `publicKeySha256`、`keyId`），不按凭据判定。
-const assignedNonSecretKeyWords: &[&str] = &[
+/// 与末词 `key` 组成强凭据键名的前一词（`api key`、`ACCESS_KEY`、`privateKey`）。
+const strongKeyQualifiers: &[&str] = &[
+    "api",
+    "access",
+    "secret",
+    "private",
+    "signing",
+    "encryption",
+    "master",
+    "client",
+];
+/// 弱键名：词义宽泛（`bundle key`、`CI pass`），只按随机串判定，不拦十六进制，并排除驼峰标识符。
+const weakKeyWords: &[&str] = &["key", "keys", "pass", "auth", "authorization", "cookie"];
+/// 键名含这些词时值是公开指纹、哈希或标识（如 `publicKeySha256`、`keyId`、`GPG key`），不按凭据判定。
+const nonSecretKeyWords: &[&str] = &[
     "public",
     "pub",
     "id",
@@ -75,8 +79,25 @@ const assignedNonSecretKeyWords: &[&str] = &[
     "digest",
     "fingerprint",
     "checksum",
+    "gpg",
+    "pgp",
+    "commit",
 ];
-const assignedKeyWordsCjk: &[&str] = &["密钥", "秘钥", "密码", "口令", "令牌", "凭据", "凭证"];
+const passwordKeyWordsCjk: &[&str] = &["密码", "口令"];
+const strongKeyWordsCjk: &[&str] = &["密钥", "秘钥", "令牌", "凭据", "凭证"];
+/// 口令值里出现这些片段（不区分大小写）时视为占位或引用，不当作真实口令。
+const passwordPlaceholderFragments: &[&str] = &[
+    "your",
+    "example",
+    "placeholder",
+    "changeme",
+    "redacted",
+    "xxx",
+    "***",
+    "env.",
+    "${",
+    "{{",
+];
 const urlPasswordPlaceholders: &[&str] = &["password", "passwd", "pass", "pwd", "secret"];
 
 /// 判定自由文本（记忆 `content` / `why` / 作废 `reason`）中是否包含疑似真实密钥或凭据。
@@ -184,36 +205,68 @@ fn isRealUrlPassword(password: &[u8]) -> bool {
         .any(|word| password.eq_ignore_ascii_case(word.as_bytes()))
 }
 
-/// 赋值语境：凭据类键名（`API_KEY=`、`token:`、`密码：` 等）后紧跟的值按凭据形态判定，
-/// 覆盖高熵通用判定放过的长十六进制、纯小写加数字与含 `/` 的 base64 值。
+/// 赋值语境键名的档位，决定其后的值按哪套规则判定。
+enum KeyClass {
+    Password,
+    Strong,
+    Weak,
+}
+
+/// 赋值语境：凭据类键名（`API_KEY=`、`token:`、`密码：` 等）后紧跟的值按键名档位判定，
+/// 覆盖高熵通用判定放过的长十六进制、纯小写加数字、含 `/` 的 base64 与含符号的口令。
 fn hasAssignedSecret(text: &str) -> bool {
     text.char_indices().any(|(idx, ch)| {
         matches!(ch, '=' | ':' | '：')
-            && isSecretKeyBefore(&text[..idx])
-            && isAssignedSecretValue(assignedValueAfter(&text[idx + ch.len_utf8()..]))
+            && assignedKeyClass(&text[..idx]).is_some_and(|class| {
+                let value = assignedValueAfter(&text[idx + ch.len_utf8()..]);
+                match class {
+                    KeyClass::Password => isAssignedPassword(value),
+                    KeyClass::Strong => isAssignedSecretValue(value, true),
+                    KeyClass::Weak => isAssignedSecretValue(value, false),
+                }
+            })
     })
 }
 
-fn isSecretKeyBefore(head: &str) -> bool {
+fn assignedKeyClass(head: &str) -> Option<KeyClass> {
     let head = head.trim_end_matches([' ', '\t', '"', '\'']);
-    if assignedKeyWordsCjk.iter().any(|word| head.ends_with(word)) {
-        return true;
+    if passwordKeyWordsCjk.iter().any(|word| head.ends_with(word)) {
+        return Some(KeyClass::Password);
+    }
+    if strongKeyWordsCjk.iter().any(|word| head.ends_with(word)) {
+        return Some(KeyClass::Strong);
     }
     let keyStart = head
         .char_indices()
         .rev()
-        .take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
         .last()
         .map_or(head.len(), |(idx, _)| idx);
-    let matches = |words: &[&str], word: &str| words.iter().any(|kw| word.eq_ignore_ascii_case(kw));
-    let words = keyWords(&head[keyStart..]);
-    words.iter().any(|word| matches(assignedKeyWords, word))
-        && !words
-            .iter()
-            .any(|word| matches(assignedNonSecretKeyWords, word))
+    let mut words = keyWords(&head[keyStart..]);
+    words.retain(|word| !word.bytes().all(|b| b.is_ascii_digit()));
+    let words = &words[words.len().saturating_sub(3)..];
+    let isIn = |list: &[&str], word: &str| list.iter().any(|kw| word.eq_ignore_ascii_case(kw));
+    if words.iter().any(|word| isIn(nonSecretKeyWords, word)) {
+        return None;
+    }
+    let (&last, rest) = words.split_last()?;
+    if isIn(passwordKeyWords, last) {
+        Some(KeyClass::Password)
+    } else if isIn(strongKeyWords, last)
+        || (isIn(&["key", "keys"], last)
+            && rest
+                .last()
+                .is_some_and(|prev| isIn(strongKeyQualifiers, prev)))
+    {
+        Some(KeyClass::Strong)
+    } else if isIn(weakKeyWords, last) {
+        Some(KeyClass::Weak)
+    } else {
+        None
+    }
 }
 
-/// 把 ASCII 键名按分隔符、小写到大写与字母数字边界切成词（`AWS_SECRET_ACCESS_KEY`、`apiKey`、`token2`）。
+/// 把 ASCII 键名按分隔符、空格、小写到大写与字母数字边界切成词（`AWS_SECRET_ACCESS_KEY`、`apiKey`、`api key`、`token2`）。
 fn keyWords(key: &str) -> Vec<&str> {
     let bytes = key.as_bytes();
     let mut cuts = vec![0usize];
@@ -248,7 +301,57 @@ fn isAssignedValueByte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-' | b'~')
 }
 
-fn isAssignedSecretValue(value: &str) -> bool {
+/// 口令类键名后的值：长度 ≥ 8、无空白的可见 ASCII，含大写、小写、数字、符号（`-` `_` `.` 不计）中至少两类，
+/// 且不是占位、模板变量、环境变量引用、路径与网址（`pwd: /home/...`）或代码表达式（`body.password`、`getPassword()`）；
+/// 只有大小写两类时，成词的写法（`Read-Host`）也不算。
+fn isAssignedPassword(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < assignedPasswordMinLen
+        || !bytes.iter().all(u8::is_ascii_graphic)
+        || matches!(bytes[0], b'<' | b'$' | b'{' | b'%' | b'[' | b'/' | b'~')
+        || value.contains("://")
+        || value.contains('(')
+        || isMemberAccess(bytes)
+        || bytes
+            .iter()
+            .all(|b| matches!(b, b'*' | b'x' | b'X' | b'.' | b'-' | b'_'))
+    {
+        return false;
+    }
+    let lowered = value.to_ascii_lowercase();
+    if passwordPlaceholderFragments
+        .iter()
+        .any(|fragment| lowered.contains(fragment))
+    {
+        return false;
+    }
+    let stats = tokenStats(bytes);
+    let hasSymbol = bytes
+        .iter()
+        .any(|b| b.is_ascii_punctuation() && !matches!(b, b'-' | b'_' | b'.'));
+    if stats.digit == 0 && !hasSymbol {
+        return stats.upper > 0 && stats.lower > 0 && !looksLikeIdentifier(bytes, &stats);
+    }
+    [stats.upper > 0, stats.lower > 0, stats.digit > 0, hasSymbol]
+        .iter()
+        .filter(|&&present| present)
+        .count()
+        >= 2
+}
+
+/// 形如 `body.password`、`config.db.pass` 的成员访问：开头是字母起头的标识符，紧跟 `.` 与字母。
+fn isMemberAccess(bytes: &[u8]) -> bool {
+    let identLen = bytes
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
+    bytes[0].is_ascii_alphabetic()
+        && bytes.get(identLen) == Some(&b'.')
+        && bytes.get(identLen + 1).is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// 强、弱凭据键名后的值：随机串判定；只有强键名下才拦长十六进制（`0x` 前缀视为公开哈希或地址）。
+fn isAssignedSecretValue(value: &str, allowHex: bool) -> bool {
     let bytes = value.as_bytes();
     if !bytes.iter().all(|&b| isAssignedValueByte(b))
         || containsStandardUuid(bytes)
@@ -257,7 +360,10 @@ fn isAssignedSecretValue(value: &str) -> bool {
         return false;
     }
     if isPureHexHash(bytes) {
-        return bytes.len() >= assignedHexMinLen;
+        return allowHex
+            && !bytes.starts_with(b"0x")
+            && !bytes.starts_with(b"0X")
+            && bytes.len() >= assignedHexMinLen;
     }
     if bytes.len() < assignedMinLen {
         return false;
@@ -334,16 +440,38 @@ fn tokenStats(bytes: &[u8]) -> TokenStats {
     stats
 }
 
-/// 驼峰标识符（如 `applyExtractionWithVectors2024Version3`）由成词的小写段组成，随机 token 的小写段很短。
+/// 驼峰标识符（如 `applyExtractionWithVectors2024Version3`、`K8sClusterProdEuWest1Node3`）的字母大多落在
+/// 成词片段里：大写后接至少两个小写，或至少三个连续小写；随机 token 的小写段很短，成词片段覆盖很少。
 fn looksLikeIdentifier(bytes: &[u8], stats: &TokenStats) -> bool {
     if stats.upper < 2 {
         return false;
     }
-    let runs = bytes
-        .split(|b| !b.is_ascii_lowercase())
-        .filter(|run| !run.is_empty())
-        .count();
-    runs > 0 && stats.lower as f64 / runs as f64 >= identifierMinLowerRun
+    let mut covered = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        if bytes[i].is_ascii_uppercase() {
+            i += 1;
+        }
+        let lowerStart = i;
+        while i < bytes.len() && bytes[i].is_ascii_lowercase() {
+            i += 1;
+        }
+        let lowerLen = i - lowerStart;
+        let isWord = if lowerStart > start {
+            lowerLen >= 2
+        } else {
+            lowerLen >= 3
+        };
+        if isWord {
+            covered += i - start;
+        }
+        if i == start {
+            i += 1;
+        }
+    }
+    let letters = stats.upper + stats.lower;
+    letters > 0 && covered as f64 >= letters as f64 * identifierMinWordCover
 }
 
 fn hasPemPrivateKeyHeader(text: &str) -> bool {
