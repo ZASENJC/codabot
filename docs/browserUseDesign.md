@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-08）：**B1 + B2 已在立项分支 `plan/browserUse` 实现并通过两轮独立代码审查签收，已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启（B3 按 §8 第 8 项推迟）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，尚未在 Windows 上重新编译复验。**macOS 编译检查、macOS 与 Linux 实机验证、桌面 UI 交互实测仍待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），这些验证改在 `dev` 上补做。
+> 状态（2026-12-09）：**B1 + B2 已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启（B3 按 §8 第 8 项推迟）；当前 `plan/browserUse` 推进 B4（常驻远程状态与接管面板，`B-D12`）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，按 `docs/remoteDesktopDesign.md` §10「第四批」排期先在本分支落地 B4（经现有账号接力即可跨网使用，不依赖 WebRTC 与 TURN）。**macOS 编译检查、macOS 与 Linux 实机验证、桌面与接力 UI 交互实测待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），跨平台实机核实在 `dev` / 本轮一并补做。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---
@@ -78,6 +78,12 @@
 - MCP 每次调用新建 `TurnApproval`，调用之间没有污点与指纹，`B-D1`、`B-D3` 在 MCP 下不起作用：外部 Agent 自己持有上下文，这一侧只由 `reviewToolCall()` 的权限模式与 Bearer 鉴权约束，不写成已受护栏保护。`upload` 在 MCP 下没有提问通道，直接拒绝。
 - v2 插件经 `BrowserBridge` 调用浏览器时，结果记在插件工具名下，`B-D1` 按名登记覆盖不到。本立项不扩到插件，列为已知限制，与 §8 第 2 项一并由维护者决定。
 
+### 3.6 常驻远程状态与接管面板（B4）
+
+| 编号 | 议题 | 决定 |
+| --- | --- | --- |
+| `B-D12` | 跨模式常驻状态胶囊、标签页接管与远程关闭 | ① 宿主新增 `GET /api/browser/sessions`（按启动时间列出运行中的受控浏览器、脱敏来源、当前状态、待输入标记 `attention` 与实时标签页列表 `tabs`；仅允许本机主人与同账号接力，未初始化桥接器时直接返回空列表不拉起浏览器）与 `POST /api/browser/close`（主人确认后立即关闭浏览器进程树并释放槽位）。② `/api/browser/{stream,input,handback,close}` 在保留既有 `directory` / `toolSessionId` 作用域校验的基础上，允许已核验的本机主人与同账号接力（`localOwner && !restricted`）省略作用域仅凭 `sessionId` 从全局常驻面板接入；本地配对受限设备（`RequestSource::Paired`）与非主人来源一律 `403`，非桌面目标保持 `404`。③ 会话状态增加 `attention: "sensitiveInput"`（模型 `type`/`pressKey` 命中 `SENSITIVE_INPUT` 时置位；人工按键/输入、导航、标签页切换、交还或关闭时清除，只读动作不清除）与 `tabs`（经 `#[serde(skip)]` 不污染模型 `toolResult` 上下文，仅向人工视图接口与 NDJSON `state` 帧输出）；`POST /api/browser/input` 扩充 `selectTab`、`newTab`、`closeTab` 标签页动作（均按工具栏抢占语义切至 `human`）。④ 前端新增全局常驻胶囊与接管弹窗（`browserStatusDock.vue` + `browserState.ts`），挂载于桌面全模式、Web 云端接力（`?relay=1`）与手机同账号接力：仅按需轮询 JSON 接口，绝不在后台常驻订阅画面流以免耗尽 HTTP/1.1 连接池，展开弹窗时才连接单条 `/api/browser/stream`，收起立即断流并发送 `release`；完整支持触屏轻点聚焦与拖动滚屏 |
+
 ## 4. 落点
 
 | 层 | 文件 | 改动 |
@@ -85,11 +91,11 @@
 | 污点与闸门 | `crates/codaRuntime/src/approval/guard.rs`、`approval/mod.rs`、`builtinTools/browser.rs`、`builtinTools/harnessRemoteCards.rs` | `B-D1` 登记 `browser`；`B-D3` 网址解码与高精度子集比对，`exfilCard` 抽到公共位置 |
 | 启动与连接 | `executors/browser/launch.rs`、`cdp.rs`、`executors/process.rs` | `B-D4` 管道连接与 Windows 句柄继承 |
 | 网络 | `executors/browser/policy.rs`、新增 `executors/browser/proxy.rs` | `B-D5` 过滤代理与启动标志 |
-| 动作 | `executors/browser/actions.rs`、`builtinTools/browser.rs` | `B-D6` 敏感输入判定（`type` 与 `pressKey`）；`B-D8` 上传、`B-D9` 下载（如实施） |
-| 会话与路由 | `executors/browser/{mod,session}.rs`、`routes/browser.rs` | `B-D7` 控制权状态、人工输入即抢占、交还清 `ref`、交还路由 |
-| 审查 | `packages/bot/src/index.ts` | `isTaintSafe` 加入 `browser`（`upload` 除外）、`taintedReason` 改写；`upload` 登记为「对外发送或上传」并在提前放行前判定；重编 `crates/codaPluginHost` 内嵌策略 |
-| 前端 | `apps/desktop/web/src/components/builtinTools/browser/`（`browserPanel.vue`、`browserClient.ts`、`browserTypes.ts`） | 控制权标识与「交还」按钮、敏感输入提示、下载列表（如实施） |
-| 文档 | `crates/codaRuntime/readme.md`、`docs/botMode.md`、`builtinTools/browser.rs` 内嵌 readme 与提示词 | 同步 |
+| 动作 | `executors/browser/actions.rs`、`builtinTools/browser.rs` | `B-D6` 敏感输入判定（`type` 与 `pressKey`）；`B-D12` 敏感标记维护与人工标签页动作；`B-D8` 上传、`B-D9` 下载（如实施） |
+| 会话与路由 | `executors/browser/{mod,session}.rs`、`routes/browser.rs` | `B-D7` 控制权状态、人工输入即抢占、交还清 `ref`、交还路由；`B-D12` `GET /api/browser/sessions`、`POST /api/browser/close`、`tabs` / `attention` 同步与主人免作用域接入 |
+| 审查与契约 | `packages/bot/src/index.ts`、`packages/contracts/frontendApi.json` | `isTaintSafe` 加入 `browser`（`upload` 除外）、`taintedReason` 改写；`upload` 登记为「对外发送或上传」并在提前放行前判定；重编 `crates/codaPluginHost` 内嵌策略；登记 `/api/browser/{sessions,close}` |
+| 前端 | `apps/desktop/web/src/components/builtinTools/browser/`（`browserPanel.vue`、`browserStatusDock.vue`、`browserState.ts`、`browserClient.ts`、`browserTypes.ts`）、`apps/desktop/web/src/App.vue` | 控制权标识与「交还」按钮、敏感输入提示、触屏交互、全局常驻状态胶囊与多会话多标签远程接管弹窗 |
+| 文档 | `crates/codaRuntime/readme.md`、`docs/botMode.md`、`docs/docMap.md`、`builtinTools/browser.rs` 内嵌 readme 与提示词 | 同步 |
 
 ## 5. 分期
 
@@ -98,6 +104,7 @@
 | **B1：护栏对齐** | `B-D1`、`B-D3`、`B-D6`、`B-D7` | 读过网页的回合里 `bash` 逐次确认，浏览器自身动作不额外弹卡；把本机文件内容 `type` 进网页或拼进网址时弹卡，网址里的普通 UUID 不误报；密码框经 `type` 与 `pressKey` 均拒绝代填；人工输入立即挡住 Agent、Agent 不能自行恢复、交还后旧 `ref` 失效；配对设备不能接管或交还 |
 | **B2：连接面收紧** | `B-D4`、`B-D5` | 浏览器存活期间没有 CDP 调试端口；重绑定到回环的域名、`localhost`、WebSocket、Worker 与 WebRTC 均不能连到私网；系统代理环境下按 §8 第 5 项的选择行为正确；三平台启动正常 |
 | **B3：上传与下载**（已推迟，有明确需求时再立项） | `B-D8`、`B-D9` | 工作区外路径上传被拒；完全访问模式下 `upload` 仍弹卡；MCP 调用 `upload` 被拒；下载超限被拒；读取下载目录文件后回合带污点 |
+| **B4：常驻远程状态与接管面板** | `B-D12` | 空闲零干扰；打开受控浏览器后跨页面/接力自动浮现常驻胶囊；命中 `SENSITIVE_INPUT` 时高亮「需你输入」；点开弹窗可按需拉流、查看并切换/新建/关闭标签页、人工接管输入并清除提醒、二次确认交还与一键关闭浏览器进程；收起立即断流不耗尽 HTTP/1.1 连接池；配对设备访问 `/api/browser/{sessions,close}` 一律 403 |
 
 - B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。新增界面入口（控制权标识与「交还」按钮、下载列表）同样默认显示（原 `localStorage.codaBrowserHardeningPreview` 预览开关已于 2026-12-08 按维护者要求移除）。
 - B1 后自动模式下读过网页的回合里，本机高风险操作会多弹授权卡；没有提问通道的后台与例行任务回合里，这些操作直接拒绝。合入说明须写明这一体验变化。

@@ -36,6 +36,7 @@ declare module 'vue' {
     BotToolLine: typeof import('./../components/bot/botToolLine.vue')['default']
     BrandLogo: typeof import('./../components/brandLogo.vue')['default']
     BrowserPanel: typeof import('./../components/builtinTools/browser/browserPanel.vue')['default']
+    BrowserStatusDock: typeof import('./../components/builtinTools/browser/browserStatusDock.vue')['default']
     CanvasShortcuts: typeof import('./../components/settings/panels/general/canvasShortcuts.vue')['default']
     CardRail: typeof import('./../components/mobile/cardRail.vue')['default']
     CfDeployCard: typeof import('./../components/builtinTools/workspace/cfDeployCard.vue')['default']
