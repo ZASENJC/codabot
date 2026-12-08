@@ -235,6 +235,13 @@ pub fn parseCommands(value: &Value) -> Vec<AcpSlashCommand> {
                 .to_owned();
             Some(AcpSlashCommand {
                 name: name.to_owned(),
+                hint: obj
+                    .get("input")
+                    .and_then(|input| input.get("hint"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|hint| !hint.is_empty())
+                    .map(str::to_owned),
                 description,
             })
         })

@@ -30,6 +30,7 @@ export type AcpConfigOption = {
 
 export type AcpSlashCommand = {
   name: string;
+  hint?: string;
   description?: string;
 };
 

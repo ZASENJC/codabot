@@ -140,46 +140,28 @@ import {
   IconArrowsExchange,
   IconArrowsMaximize,
   IconArrowsMinimize,
-  IconBrain,
   IconChevronDown,
   IconCloud,
   IconFileCode,
   IconFilter,
   IconFolder,
   IconFolderPlus,
-  IconGitCompare,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
   IconLayoutSidebarRightExpand,
   IconMessageCircle,
-  IconMessagePlus,
   IconPhoto,
   IconPinned,
   IconRefresh,
-  IconServer,
-  IconSettings,
   IconX,
 } from "@tabler/icons-vue";
 import { formatShortPath, formatShortTime, mediaKindForPath, projectBaseName, splitFilePath } from "./format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "./host";
 
-export type SearchCategory = "commands" | "files" | "conversations" | "projects";
+import type { availableSlashActions, HarnessCommandId } from "./slashActions";
 
-export type HarnessCommandId =
-  | "newChat"
-  | "pickDirectory"
-  | "refreshSessions"
-  | "tabGit"
-  | "tabFiles"
-  | "tabMemory"
-  | "tabRemote"
-  | "tabRemoteFiles"
-  | "toggleLeft"
-  | "toggleRight"
-  | "toggleSwap"
-  | "toggleMaximize"
-  | "openSettings";
+export type SearchCategory = "commands" | "files" | "conversations" | "projects";
 
 type CategoryMeta = {
   id: SearchCategory;
@@ -230,6 +212,7 @@ const {
 const open = defineModel<boolean>({ default: false });
 
 const props = defineProps<{
+  actions: ReturnType<typeof availableSlashActions>;
   projects: readonly HarnessProject[];
   currentDirectory: string;
   sessionsByDirectory: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
@@ -300,13 +283,9 @@ function matchesTokens(haystack: string, needle: string): boolean {
 
 const commandItems = computed<PaletteResultItem[]>(() => {
   const list: { id: HarnessCommandId; title: string; subtitle: string; keywords: string; icon: Component; shortcut?: string; hidden?: boolean }[] = [
-    { id: "newChat", title: "新建对话", subtitle: "在当前工程开始新对话", keywords: "new chat session", icon: IconMessagePlus },
+    ...props.actions.map(action => ({ ...action, subtitle: action.description })),
     { id: "pickDirectory", title: "打开项目文件夹…", subtitle: "添加或切换本地代码目录", keywords: "open folder project add", icon: IconFolderPlus },
     { id: "refreshSessions", title: "刷新工程与会话列表", subtitle: "重新读取所有工程的历史对话", keywords: "refresh reload sync", icon: IconRefresh },
-    { id: "tabGit", title: "查看 Git 变更与 Diff", subtitle: "切换右侧检视栏至「变更」页", keywords: "git diff status review", icon: IconGitCompare },
-    { id: "tabFiles", title: "浏览与编辑工程文件", subtitle: "切换右侧检视栏至「文件」页", keywords: "files code editor", icon: IconFileCode },
-    { id: "tabMemory", title: "查看工程记忆", subtitle: "切换右侧检视栏至「记忆」页", keywords: "memory markdown", icon: IconBrain },
-    { id: "tabRemote", title: "打开远程终端（VPS）", subtitle: "切换右侧检视栏至「远程」终端页", keywords: "remote vps ssh terminal", icon: IconServer, hidden: props.isGuidePreview },
     { id: "tabRemoteFiles", title: "浏览远端文件（VPS）", subtitle: "切换右侧检视栏至「远端文件」页", keywords: "remote files sftp sync vps", icon: IconCloud, hidden: props.isGuidePreview },
     {
       id: "toggleLeft",
@@ -339,7 +318,6 @@ const commandItems = computed<PaletteResultItem[]>(() => {
       shortcut: "⌘⇧M",
       hidden: Boolean(props.effectiveNarrow),
     },
-    { id: "openSettings", title: "打开设置", subtitle: "模型、工具与偏好设置", keywords: "settings preferences config", icon: IconSettings },
   ];
 
   const q = normalizedQuery.value;
@@ -531,6 +509,14 @@ function onSelectCategory(next: unknown) {
     focusInput();
   }
 }
+
+function openConversations() {
+  category.value = "conversations";
+  query.value = "";
+  open.value = true;
+  focusInput();
+}
+defineExpose({ openConversations });
 
 function activateItem(item: PaletteResultItem) {
   open.value = false;
