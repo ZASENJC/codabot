@@ -100,6 +100,8 @@ pub struct TurnSignals {
     pub detached: CancellationToken,
     /// 工作区租约被其他客户端强制接管触发的失租信号（独立于 cancelled）。
     pub leaseLost: CancellationToken,
+    /// 宿主停服信号（cancelled 的父令牌）；会话目标据此区分应用退出与主人停止。
+    pub shutdown: CancellationToken,
 }
 impl TurnSignals {
     fn detach(&self, entry: Entry) {
@@ -403,6 +405,7 @@ impl Turns {
             cancelled,
             detached: CancellationToken::new(),
             leaseLost: CancellationToken::new(),
+            shutdown: self.shutdown.stopped.clone(),
         }
     }
     pub(crate) async fn detachWorkspace(&self, workspace: &std::path::Path, client: &str) {

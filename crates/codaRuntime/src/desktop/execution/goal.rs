@@ -514,17 +514,22 @@ impl Execution {
                 RoundDecision::Pause { reason, summary } => {
                     let paused = runner.goal().pause(reason, summary, nowIso());
                     let row = encodeGoalRow(GoalEventKind::Paused, GoalActor::Host, &paused);
-                    let persisted = match self.appendGoalRow(&request.context, &dir, file, row) {
-                        Ok(()) => true,
-                        Err(err) => {
-                            if !matches!(
-                                reason,
-                                PauseReason::TurnError | PauseReason::PageDetached
-                            ) {
-                                return Err(turnError(err));
+                    // 应用退出（宿主停服）不写额外状态（G-D10）：磁盘保留 active，读取时投影为「已中断」。
+                    let persisted = if signals.shutdown.is_cancelled() {
+                        false
+                    } else {
+                        match self.appendGoalRow(&request.context, &dir, file, row) {
+                            Ok(()) => true,
+                            Err(err) => {
+                                if !matches!(
+                                    reason,
+                                    PauseReason::TurnError | PauseReason::PageDetached
+                                ) {
+                                    return Err(turnError(err));
+                                }
+                                eprintln!("写入目标暂停状态失败：{err}");
+                                false
                             }
-                            eprintln!("写入目标暂停状态失败：{err}");
-                            false
                         }
                     };
                     let emittedGoal = if persisted {
@@ -532,7 +537,7 @@ impl Execution {
                         *goalState.lock() = paused.clone();
                         projectGoal(&paused, false)
                     } else {
-                        // 失租等写盘失败时不虚增 revision，按磁盘实际记录投影为非运行暂停态。
+                        // 停服未写盘或失租等写盘失败时不虚增 revision，按磁盘实际记录投影为非运行暂停态。
                         projectGoal(runner.goal(), false)
                     };
                     output

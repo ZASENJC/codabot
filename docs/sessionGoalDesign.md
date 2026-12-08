@@ -304,7 +304,7 @@ sequenceDiagram
 | **空转熔断** | 连续 `3` 轮 | 一轮内没有任何**非只读**工具成功执行，且目标未进入终态；只读判定见下方「只读白名单」 | `paused`（`noProgress`） |
 | **回合出错** | 立即 | 当轮以错误结束（含 401、402、`MODEL_GRANT_CHANGED`、`leaseLost`、上游错误） | `paused`（`turnError`，记录脱敏摘要），不自动重试 |
 | **主人拒绝授权** | 立即 | 当轮主人在授权卡上拒绝过 | 本轮照常收尾，`paused`（`ownerDenied`） |
-| **停止 / 断页** | 立即 | `signals.cancelled` | `paused`（`userStopped`；Work 断页为 `pageDetached`） |
+| **停止 / 断页** | 立即 | `signals.cancelled`（宿主停服除外，见 §4.5） | `paused`（`userStopped`；Work 断页为 `pageDetached`） |
 
 - 每段续跑的最坏成本是 `maxGoalRequests` 次模型请求（加上 Round 0 自身的单轮上限），与轮数上限无乘积关系；多段续跑需要主人每次显式点「继续」。
 - 本段请求数按每轮新增的 `assistant` 消息条数累计；G1 实现时核对该计数与内核实际请求次数一致，不一致时改用内核提供的计数。
@@ -345,7 +345,7 @@ Work / Harness / Science 主线程本来就不能插话（`turn/mod.rs:785-787`�
 | --- | --- | --- |
 | **切页、关闭标签或切工程** | 沿用现行规则在后台继续；授权卡与提问卡照常等待主人回到页面作答（答卡通道断页后仍存活） | `TurnSignals::detach`（独立 `detached` 令牌）立即中止，写 `paused`（`pageDetached`）；租约释放（`Op::Release`）前先经 `Turns::detachWorkspace` 等活动回合落盘收尾；他端抢占或过期重领租约（`Op::Claim` 任一 `Granted`）经 `Turns::revokeWorkspace` 触发独立 `leaseLost` 令牌立即中止并报错 `leaseLost`、不写孤儿行 |
 | **主人停止** | 经 `POST /api/bot { stop: true }` 写 `paused`（`userStopped`） | 经 `POST /api/agent { directory, sessionFile, stop: true }`（校验 `source` / `localOwner` / `lease`）写 `paused`（`userStopped`），与断页 `pageDetached` 区分 |
-| **应用退出或崩溃** | 不写额外状态；重启后读取到的 `active` 投影为「已中断」，只能由主人点「继续」或「终止」 | 同左 |
+| **应用退出或崩溃** | 不写额外状态：宿主停服会连带取消回合，续跑循环经 `TurnSignals::shutdown` 识别为退出，不写 `paused`；重启后读取到的 `active` 投影为「已中断」，只能由主人点「继续」或「终止」 | 同左 |
 
 ---
 
