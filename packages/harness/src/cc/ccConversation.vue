@@ -1063,7 +1063,7 @@ async function resumeNow(message = "", files: File[] = []) {
 }
 
 function handleResult(sessionKey: string, result: CcSendResult, original: CcOutgoing) {
-  const here = props.store.activeSessionId.value === sessionKey;
+  const here = !unmounted && props.store.activeSessionId.value === sessionKey;
   if (result.ok) {
     if (here) conflict.value = null;
     if (result.outcome.tookControl) toast.info("已从 Harness 收回这个终端的控制权");
