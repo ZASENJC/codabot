@@ -566,10 +566,11 @@ function stopMessage(reason: "user" | "detach" = "user") {
         activeController?.abort();
       }
       // 服务端等本段续跑停稳（目标已写 paused、运行已注销）才返回，此时快照即最终状态；兜底中止可能已丢掉最终 goalEvent，
-      // 这里重读一次，停止被拒时按原有上限等待。已开始新回合则不再重读。
+      // 这里重读快照。停止落在预检阶段（回合尚未登记运行）时服务端不等待即返回，快照可能仍是运行中，
+      // 因此一律按原有上限等到非运行态；已停稳时首次读取即结束。已开始新回合则不再重读。
       if (stoppingGoal && (!controller || controller === activeController)) {
         abortGoalSync();
-        void syncSessionGoal(!response.ok);
+        void syncSessionGoal(true);
       }
     }).catch(() => {
       if (controller === activeController) {
