@@ -179,6 +179,8 @@ export function createCcStore(remote: RemoteSession) {
   const sendingKeys = reactive(new Set<string>());
   // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
   const drafts = new Map<string, { text: string; files: File[] }>();
+  // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
+  const replacements = new Map<string, string>();
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
 
@@ -694,7 +696,10 @@ export function createCcStore(remote: RemoteSession) {
     }
     setStartPhase(openingKey, "");
     const key = session.sessionId;
-    if (input.replaces && input.replaces !== session.sessionId) delete conversations[input.replaces];
+    if (input.replaces && input.replaces !== session.sessionId) {
+      delete conversations[input.replaces];
+      replacements.set(input.replaces, session.sessionId);
+    }
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
     activeSessionId.value = session.sessionId;
     void remote.refresh();
@@ -768,7 +773,7 @@ export function createCcStore(remote: RemoteSession) {
 
   return {
     sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, startError, clearStartError, sendingKeys, drafts, pendingFirst,
+    startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
     load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
     agentIds, subagentOf, loadSubagent, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
     terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,

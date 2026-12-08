@@ -1008,9 +1008,12 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
 // 草稿按会话分开（§6.4）：切会话时存下输入框里的文字与附件，切回来还原；新建草稿的键为空串。存在 store 里，切内核卸掉本组件也不丢
 const drafts = props.store.drafts;
 
+// 组件已卸掉（左栏选了 Coda 或 agy 会话，CC 的当前会话不变）：之后到达的失败回调只能存进 store 里的草稿
+let unmounted = false;
+
 /** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
 function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }) {
-  if (props.store.activeSessionId.value !== sessionKey) {
+  if (unmounted || props.store.activeSessionId.value !== sessionKey) {
     const saved = drafts.get(sessionKey);
     if (!saved?.text && !saved?.files.length) drafts.set(sessionKey, { text: draft.text, files: [...draft.files] });
     return;
@@ -1252,11 +1255,13 @@ watch(() => props.store.activeSessionId.value, (next, previous) => {
   const pending = conflict.value;
   conflict.value = null;
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
-  if (previous && !props.store.sessions.value.some(item => item.sessionId === previous)) return;
+  if (previous && props.store.replacements.get(previous) === next) return;
   const leaving = { text: text.value, files: [...attachments.value] };
   // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
   if (pending && !leaving.text && !leaving.files.length) Object.assign(leaving, { text: pending.text, files: [...pending.files] });
-  if (leaving.text || leaving.files.length) drafts.set(previous ?? "", leaving);
+  // 离开的会话已被删除：它的草稿不再保留
+  const gone = Boolean(previous) && !props.store.sessions.value.some(item => item.sessionId === previous);
+  if ((leaving.text || leaving.files.length) && !gone) drafts.set(previous ?? "", leaving);
   else drafts.delete(previous ?? "");
   const saved = drafts.get(next ?? "");
   drafts.delete(next ?? "");
@@ -1281,7 +1286,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (text.value || attachments.value.length) drafts.set(props.store.activeSessionId.value, { text: text.value, files: [...attachments.value] });
+  unmounted = true;
+  // 输入框为空而冲突卡还开着：那条没发出去的消息存为草稿
+  const pending = conflict.value;
+  const leaving = text.value || attachments.value.length ? { text: text.value, files: [...attachments.value] } : pending ? { text: pending.text, files: [...pending.files] } : null;
+  if (leaving) drafts.set(props.store.activeSessionId.value, leaving);
 });
 
 defineExpose({ focusInput });
