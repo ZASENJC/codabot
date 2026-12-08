@@ -125,6 +125,8 @@ let feedAbort: AbortController | undefined;
 let articleAbort: AbortController | undefined;
 const commentaryAborts = new Map<string, AbortController>();
 let pulseConsumers = 0;
+let pulseSessionSeq = 0;
+let pulseStreamDelivered = false;
 let pulseAbort: AbortController | undefined;
 let pulseRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let pulseRetryResolve: (() => void) | undefined;
@@ -674,6 +676,7 @@ async function runPulseLoop() {
             state.pulseError = "";
           } else if (event.type === "pulse.snapshot") {
             backoffMs = 2000;
+            pulseStreamDelivered = true;
             state.pulse = event.snapshot;
             state.pulseError = "";
           } else if (event.type === "error") {
@@ -721,9 +724,13 @@ async function runPulseLoop() {
 function retainPulse() {
   pulseConsumers += 1;
   if (pulseConsumers === 1) {
+    const sessionSeq = ++pulseSessionSeq;
+    pulseStreamDelivered = false;
     void fetchPulse()
       .then(snapshot => {
-        if (pulseConsumers > 0) state.pulse = snapshot;
+        if (pulseConsumers > 0 && pulseSessionSeq === sessionSeq && !pulseStreamDelivered) {
+          state.pulse = snapshot;
+        }
       })
       .catch(() => {});
     void runPulseLoop();

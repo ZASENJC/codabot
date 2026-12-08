@@ -1,10 +1,11 @@
 import { computed } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import type { NewsHost, NewsModelOption } from "@coda/news";
-import type { NewsPulseTarget } from "@coda/contracts/news";
+import type { NewsPulseItem, NewsPulseTarget } from "@coda/contracts/news";
 import { locale } from "@coda/i18n/vue";
 import router from "@/router";
 import newsMark from "@/components/bot/newsMark.vue";
+import { openHarness } from "@/components/bot/openHarness";
 import { botLastModel } from "@/components/bot/botState";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -30,12 +31,14 @@ import {
   appMode,
   harnessAvailable,
   newsDrawerOpen,
+  pendingBotFile,
   pendingBotNewsDraft,
-  pendingHarnessDirectory,
   pendingHarnessNewsDraft,
+  pendingHarnessPulseTarget,
   workbenchAvailable,
+  type PendingHarnessPulseTarget,
 } from "@/lib/appMode";
-import { onHarness } from "@/lib/modeRoute";
+import { enterMode, onHarness } from "@/lib/modeRoute";
 import { newsHasUnread } from "@/lib/newsState";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadNewsModule } from "@/lib/newsSource";
@@ -50,19 +53,20 @@ async function openExternal(url: string) {
 }
 
 async function askCoda(draft: { prompt: string; botFile?: string }) {
-  pendingBotNewsDraft.value = draft;
+  const pending = { ...draft, requestId: crypto.randomUUID() };
+  pendingBotNewsDraft.value = pending;
   newsDrawerOpen.value = false;
   try {
     const failure = await router.push("/coda");
     if (
       isNavigationFailure(failure)
       && !isNavigationFailure(failure, NavigationFailureType.duplicated)
-      && pendingBotNewsDraft.value === draft
+      && pendingBotNewsDraft.value === pending
     ) {
       pendingBotNewsDraft.value = undefined;
     }
   } catch (error) {
-    if (pendingBotNewsDraft.value === draft) pendingBotNewsDraft.value = undefined;
+    if (pendingBotNewsDraft.value === pending) pendingBotNewsDraft.value = undefined;
     toast.error(error instanceof Error ? error.message : "无法切换到 Coda");
   }
 }
@@ -72,23 +76,25 @@ async function sendToHarness(draft: { directory?: string; prompt: string }) {
     toast.warning("Coda Harness 已关闭或不可用，可在「设置 → 模块」中开启");
     return;
   }
-  pendingHarnessNewsDraft.value = draft;
-  if (draft.directory) pendingHarnessDirectory.value = draft.directory;
+  const pending = { ...draft, requestId: crypto.randomUUID() };
+  pendingHarnessNewsDraft.value = pending;
   newsDrawerOpen.value = false;
   try {
     const failure = await router.push("/harness");
-    if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
-      if (pendingHarnessNewsDraft.value === draft) pendingHarnessNewsDraft.value = undefined;
-      if (draft.directory && pendingHarnessDirectory.value === draft.directory) pendingHarnessDirectory.value = undefined;
+    if (
+      isNavigationFailure(failure)
+      && !isNavigationFailure(failure, NavigationFailureType.duplicated)
+      && pendingHarnessNewsDraft.value === pending
+    ) {
+      pendingHarnessNewsDraft.value = undefined;
     }
   } catch (error) {
-    if (pendingHarnessNewsDraft.value === draft) pendingHarnessNewsDraft.value = undefined;
-    if (draft.directory && pendingHarnessDirectory.value === draft.directory) pendingHarnessDirectory.value = undefined;
+    if (pendingHarnessNewsDraft.value === pending) pendingHarnessNewsDraft.value = undefined;
     toast.error(error instanceof Error ? error.message : "无法切换到 Coda Harness");
   }
 }
 
-async function jumpToAgentTarget(target: NewsPulseTarget) {
+async function jumpToAgentTarget(target: NewsPulseTarget, item?: NewsPulseItem) {
   if (target.route === "/harness" && !harnessAvailable.value) {
     toast.warning("Coda Harness 已关闭或不可用");
     return;
@@ -98,22 +104,69 @@ async function jumpToAgentTarget(target: NewsPulseTarget) {
     return;
   }
   newsDrawerOpen.value = false;
-  const targetDir = target.route === "/harness" ? target.directory : undefined;
-  if (targetDir) {
-    pendingHarnessDirectory.value = targetDir;
-  }
-  try {
-    const failure = await router.push(target.route);
-    if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
-      if (targetDir && pendingHarnessDirectory.value === targetDir) {
-        pendingHarnessDirectory.value = undefined;
+  if (target.route === "/coda") {
+    const botFile = target.botId || target.sessionId;
+    if (botFile) pendingBotFile.value = botFile;
+    try {
+      const failure = await router.push("/coda");
+      if (
+        isNavigationFailure(failure)
+        && !isNavigationFailure(failure, NavigationFailureType.duplicated)
+        && botFile
+        && pendingBotFile.value === botFile
+      ) {
+        pendingBotFile.value = undefined;
       }
+    } catch (error) {
+      if (botFile && pendingBotFile.value === botFile) pendingBotFile.value = undefined;
+      toast.error(error instanceof Error ? error.message : "跳转目标页面失败");
     }
-  } catch (error) {
-    if (targetDir && pendingHarnessDirectory.value === targetDir) {
-      pendingHarnessDirectory.value = undefined;
+    return;
+  }
+  if (target.route === "/workbench") {
+    try {
+      if (target.directory) {
+        await openHarness({ directory: target.directory, sessionFile: target.sessionId });
+      } else {
+        await enterMode("work");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "跳转目标页面失败");
     }
-    toast.error(error instanceof Error ? error.message : "跳转目标页面失败");
+    return;
+  }
+  if (target.route === "/harness") {
+    const source: NonNullable<PendingHarnessPulseTarget["source"]> =
+      item?.source === "acp" || item?.source === "remote" || item?.source === "codacli"
+        ? item.source
+        : (target.terminalId || target.hostId || (target.approvalId && !target.runId && !target.sessionId))
+          ? "remote"
+          : (target.requestId || (target.sessionId && !target.sessionId.endsWith(".jsonl")))
+            ? "acp"
+            : "codacli";
+    const payload: PendingHarnessPulseTarget = {
+      source,
+      directory: target.directory,
+      sessionId: target.sessionId,
+      hostId: target.hostId,
+      terminalId: target.terminalId,
+      approvalId: target.approvalId,
+      requestId: target.requestId,
+    };
+    pendingHarnessPulseTarget.value = payload;
+    try {
+      const failure = await router.push("/harness");
+      if (
+        isNavigationFailure(failure)
+        && !isNavigationFailure(failure, NavigationFailureType.duplicated)
+        && pendingHarnessPulseTarget.value === payload
+      ) {
+        pendingHarnessPulseTarget.value = undefined;
+      }
+    } catch (error) {
+      if (pendingHarnessPulseTarget.value === payload) pendingHarnessPulseTarget.value = undefined;
+      toast.error(error instanceof Error ? error.message : "跳转目标页面失败");
+    }
   }
 }
 
@@ -141,7 +194,16 @@ function createNewsHost(): NewsHost {
     }
     return modelChoices.value[0]?.modelId ?? "";
   });
-  const harnessProjects = computed(() => harnessWorkspace.projectList);
+  const harnessProjects = computed(() => {
+    const activeDir = harnessWorkspace.project?.directory;
+    return [...harnessWorkspace.projectList].sort((left, right) => {
+      if (activeDir) {
+        if (left.directory === activeDir && right.directory !== activeDir) return -1;
+        if (right.directory === activeDir && left.directory !== activeDir) return 1;
+      }
+      return (right.lastOpenedAt ?? 0) - (left.lastOpenedAt ?? 0);
+    });
+  });
   const activeHarnessDirectory = computed(() => (onHarness.value ? harnessWorkspace.project?.directory : undefined));
 
   return {

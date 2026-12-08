@@ -37,7 +37,7 @@
 - C1–C4 跨语言契约入口：`./hostApi`（C1，面向自定义 v2 工具插件）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）、`./canvas`（画布上下文与操作 Schema）。修改契约后须按[白皮书第 3.4 节](../../docs/developerWhitepaper.md#34-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
 - C3 v2 的 `./kernelEvent` 提供严格 schema、`prepareKernelWriteText` 与 `prepareKernelToolResult`；后两者只供新正文的可信生产端，不可用于读取或迁移。`./sessionFile` 严格验证 v2，旧文件先识别版本。详见[写入边界](../agentKernel/readme.md)。
 - 运行时只依赖 `@coda/identity` 与 Zod，不依赖 `@coda/tools-scaffold` 或任何插件实现包；四个插件脚手架和 [`@coda/server-kit`](../serverKit) 反向依赖本包。
-- [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/host`](../host)、[`@coda/agent-kernel`](../agentKernel)、Work / Harness / Science 模块包（[`@coda/workbench`](../workbench)、[`@coda/harness`](../harness)、[`@coda/science`](../science)）、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
+- [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/host`](../host)、[`@coda/agent-kernel`](../agentKernel)、Work / Harness / Science / News 模块包（[`@coda/workbench`](../workbench)、[`@coda/harness`](../harness)、[`@coda/science`](../science)、[`@coda/news`](../news)）、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
 - 工程清单入口只定义结构、解析和路径规则；清单文件的读写由宿主负责。清单中的站点和用户标识只用于提示，不是授权依据。
 - 本包不提供 Agent 运行时或桌面宿主的具体实现；宿主按契约装配相应能力。
 

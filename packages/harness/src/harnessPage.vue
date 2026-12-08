@@ -690,6 +690,7 @@ import {
   type HarnessAgentHistory,
   type HarnessAgentState,
   type HarnessProject,
+  type HarnessPulseTarget,
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
@@ -714,6 +715,8 @@ import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 const {
   workspace: workspaceStore,
   pendingDirectory,
+  pendingPulseTarget,
+  pendingNewsDraft,
   useWorkspaceFiles,
   leaseClientId,
   hasInsetTitlebar,
@@ -901,7 +904,7 @@ const displayProjects = computed<readonly HarnessProject[]>(() => {
 const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.value));
 
 const activeKernel = ref<HarnessKernelId>("codacli");
-const acpViewRef = ref<{ focusInput?: () => void }>();
+const acpViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean }>();
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();
@@ -2089,7 +2092,7 @@ async function activateDirectory(path: string, silent = false) {
   try {
     const opened = await workspaceStore.addProject(path);
     currentDirectory.value = opened.project.directory;
-    if (pendingProjectAction.value && pendingProjectAction.value.directory === path) {
+    if (pendingProjectAction.value && samePath(pendingProjectAction.value.directory, path)) {
       pendingProjectAction.value = { ...pendingProjectAction.value, directory: opened.project.directory };
     }
   } catch (error) {
@@ -2238,6 +2241,102 @@ watch(() => props.projectDirectory, directory => {
   if (props.embedded) currentDirectory.value = directory ?? "";
 });
 
+const mountedReady = ref(false);
+const pendingRemoteFocus = ref<{ hostId?: string; terminalId?: string } | null>(null);
+
+function applyRemoteFocus(focus: { hostId?: string; terminalId?: string }): boolean {
+  const hosts = remoteSession.hosts.value;
+  const terminals = remoteSession.terminals.value;
+  const terminal = focus.terminalId
+    ? terminals.find(item => item.terminalId === focus.terminalId)
+    : undefined;
+  const resolvedHostId = terminal?.hostId ?? focus.hostId;
+  if (resolvedHostId && hosts.some(item => item.hostId === resolvedHostId) && remoteSession.selectedHostId.value !== resolvedHostId) {
+    remoteSession.selectHost(resolvedHostId);
+  }
+  if (terminal) {
+    remoteSession.activeTerminalId.value = terminal.terminalId;
+    return true;
+  }
+  if (!focus.terminalId && resolvedHostId && hosts.some(item => item.hostId === resolvedHostId)) {
+    return true;
+  }
+  return false;
+}
+
+watch(
+  () => [remoteSession.hosts.value, remoteSession.terminals.value, pendingRemoteFocus.value] as const,
+  ([_hosts, _terminals, focus]) => {
+    if (!focus) return;
+    if (applyRemoteFocus(focus)) {
+      pendingRemoteFocus.value = null;
+    }
+  },
+  { immediate: true },
+);
+
+function applyPulseTarget(target: HarnessPulseTarget) {
+  if (target.source === "remote" && target.approvalId && !target.terminalId && !target.hostId) {
+    remoteSession.start();
+    return;
+  }
+  if (target.source === "remote" || target.terminalId || target.hostId) {
+    if (hasWorkspace.value) {
+      inspectorTab.value = "remote";
+      expandRight();
+    } else {
+      emptyRemoteTab.value = "terminal";
+      emptyRemoteOpen.value = true;
+    }
+    pendingRemoteFocus.value = { hostId: target.hostId, terminalId: target.terminalId };
+    remoteSession.start();
+    void remoteSession.refresh().then(() => {
+      if (pendingRemoteFocus.value && !applyRemoteFocus(pendingRemoteFocus.value)) {
+        pendingRemoteFocus.value = null;
+      }
+    });
+    return;
+  }
+  if (target.source === "acp" || target.requestId) {
+    if (target.directory && !samePath(target.directory, currentDirectory.value)) {
+      pendingProjectAction.value = target.sessionId
+        ? { kind: "select", directory: target.directory, file: acpFileKey(target.sessionId) }
+        : null;
+      if (target.sessionId) void acpStore.prefetchSession(target.directory, target.sessionId);
+      void activateDirectory(target.directory);
+      return;
+    }
+    activeKernel.value = "acp:agy";
+    if (target.sessionId && currentDirectory.value) {
+      void acpStore.openSession(currentDirectory.value, target.sessionId);
+    }
+    if (inspectorMaximized.value && !maximizedChatOpen.value) {
+      maximizedChatOpen.value = true;
+    }
+    return;
+  }
+  if (target.directory && !samePath(target.directory, currentDirectory.value)) {
+    pendingProjectAction.value = target.sessionId
+      ? { kind: "select", directory: target.directory, file: target.sessionId }
+      : null;
+    void activateDirectory(target.directory);
+    return;
+  }
+  activeKernel.value = "codacli";
+  if (target.sessionId && currentDirectory.value) {
+    if (agentState.initialized && !agentState.loading && !agentState.historyLoading) {
+      if (agentState.sessionFile !== target.sessionId) {
+        void agentView.value?.selectConversation?.(target.sessionId);
+      }
+    } else {
+      pendingProjectAction.value = { kind: "select", directory: currentDirectory.value, file: target.sessionId };
+    }
+  }
+  if (inspectorMaximized.value && !maximizedChatOpen.value) {
+    maximizedChatOpen.value = true;
+  }
+}
+
 watch(
   () => (props.embedded ? undefined : pendingDirectory?.value),
   dir => {
@@ -2248,10 +2347,136 @@ watch(
   },
 );
 
-watch(appMode, mode => {
+watch(
+  () => (props.embedded || !mountedReady.value ? undefined : pendingPulseTarget?.value),
+  target => {
+    if (!target) return;
+    if (pendingPulseTarget) pendingPulseTarget.value = undefined;
+    applyPulseTarget(target);
+  },
+  { immediate: true },
+);
+
+let applyingNewsDraftKey = "";
+let failedNewsDraftDirKey = "";
+let warnedEmptyNewsDraftKey = "";
+let retriedNewsDraftConvKey = "";
+let warnedLockedNewsDraftKey = "";
+
+watch(
+  () => [
+    props.embedded ? false : mountedReady.value,
+    pendingNewsDraft?.value,
+    currentDirectory.value,
+    switchingDirectory.value,
+    activeKernel.value,
+    agentState.initialized,
+    agentState.loading,
+    agentState.historyLoading,
+    acpStore.status.value?.available,
+    acpStore.status.value?.authState,
+    acpStore.loadingSession.value,
+    agentView.value,
+    acpViewRef.value,
+  ] as const,
+  async ([
+    ready,
+    draft,
+    dir,
+    switching,
+    kernel,
+    codacliInit,
+    codacliLoading,
+    codacliHistoryLoading,
+    acpAvail,
+    acpAuth,
+    acpLoading,
+    codacliView,
+    acpView,
+  ]) => {
+    if (!ready || !draft) return;
+    const draftKey = draft.requestId ?? draft.prompt;
+    if (draft.directory && !samePath(dir, draft.directory)) {
+      if (switching) return;
+      const failKey = `${draftKey}:${draft.directory}`;
+      if (failedNewsDraftDirKey === failKey) {
+        if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
+        return;
+      }
+      await activateDirectory(draft.directory);
+      if (!samePath(currentDirectory.value, draft.directory)) {
+        failedNewsDraftDirKey = failKey;
+        if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
+      }
+      return;
+    }
+    if (!dir) {
+      if (warnedEmptyNewsDraftKey !== draftKey) {
+        warnedEmptyNewsDraftKey = draftKey;
+        toast.info("请先打开一个工程目录，资讯草稿将自动填入输入框");
+      }
+      return;
+    }
+    if (inspectorMaximized.value && !maximizedChatOpen.value) {
+      maximizedChatOpen.value = true;
+    }
+    if (kernel === "acp:agy") {
+      if (!acpAvail || acpAuth === "authRequired" || acpLoading || !acpView?.fillPrompt) return;
+      if (applyingNewsDraftKey === draftKey) return;
+      applyingNewsDraftKey = draftKey;
+      try {
+        await nextTick();
+        if (pendingNewsDraft?.value !== draft || activeKernel.value !== "acp:agy") return;
+        if (acpViewRef.value?.fillPrompt?.(draft.prompt, { append: true })) {
+          if (pendingNewsDraft?.value === draft) pendingNewsDraft.value = undefined;
+        }
+      } finally {
+        if (applyingNewsDraftKey === draftKey) applyingNewsDraftKey = "";
+      }
+      return;
+    }
+    if (!codacliInit || codacliLoading || codacliHistoryLoading || !codacliView?.fillPrompt) return;
+    if (applyingNewsDraftKey === draftKey) return;
+    applyingNewsDraftKey = draftKey;
+    try {
+      let openedNew = false;
+      if (codacliView.isBusy()) {
+        openedNew = true;
+        retriedNewsDraftConvKey = draftKey;
+        await codacliView.newConversation?.();
+        await nextTick();
+      }
+      await nextTick();
+      if (pendingNewsDraft?.value !== draft || activeKernel.value !== "codacli") return;
+      let applied = Boolean(await agentView.value?.fillPrompt?.(draft.prompt, { append: true }));
+      if (!applied && !openedNew && retriedNewsDraftConvKey !== draftKey) {
+        openedNew = true;
+        retriedNewsDraftConvKey = draftKey;
+        await codacliView.newConversation?.();
+        await nextTick();
+        if (pendingNewsDraft?.value !== draft || activeKernel.value !== "codacli") return;
+        applied = Boolean(await agentView.value?.fillPrompt?.(draft.prompt, { append: true }));
+      }
+      if (applied && pendingNewsDraft?.value === draft) {
+        pendingNewsDraft.value = undefined;
+      } else if (!applied && warnedLockedNewsDraftKey !== draftKey) {
+        warnedLockedNewsDraftKey = draftKey;
+        toast.warning("当前输入框暂时锁定，请完成当前操作后重试");
+      }
+    } finally {
+      if (applyingNewsDraftKey === draftKey) applyingNewsDraftKey = "";
+    }
+  },
+  { immediate: true },
+);
+
+watch(appMode, (mode, prev) => {
   if (mode !== "harness") {
     searchModalVisible.value = false;
     settingsVisible.value = false;
+    if (!props.embedded && prev === "harness" && pendingNewsDraft?.value) {
+      pendingNewsDraft.value = undefined;
+    }
   }
 });
 
@@ -2265,10 +2490,9 @@ watch(() => [agentState.sessionFile, agentState.parentFile], () => {
 });
 
 watch(
-  () => [currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
-  ([dir, initialized, loading, historyLoading]) => {
-    const action = pendingProjectAction.value;
-    if (!action || dir !== action.directory) return;
+  () => [pendingProjectAction.value, currentDirectory.value, agentState.initialized, agentState.loading, agentState.historyLoading] as const,
+  ([action, dir, initialized, loading, historyLoading]) => {
+    if (!action || !samePath(dir, action.directory)) return;
     // agy 会话与 agy 新对话不依赖 Coda 内核：工程一切过去就打开，不等 Coda 读完该工程的历史与最新对话。
     const acpAction = action.kind === "select" ? Boolean(parseAcpFileKey(action.file)) : activeKernel.value === "acp:agy";
     if (!acpAction && (!initialized || loading || historyLoading)) return;
@@ -2365,7 +2589,24 @@ onMounted(() => {
       }
     });
   }
-  if (!props.embedded && currentDirectory.value) void activateDirectory(currentDirectory.value, true);
+  const initialPulse = !props.embedded ? pendingPulseTarget?.value : undefined;
+  const initialPulseHasOtherLocalDir = Boolean(
+    initialPulse
+    && initialPulse.source !== "remote"
+    && !initialPulse.terminalId
+    && !initialPulse.hostId
+    && initialPulse.directory
+    && !samePath(initialPulse.directory, currentDirectory.value),
+  );
+  const initialDraftHasOtherDir = Boolean(
+    !props.embedded
+    && pendingNewsDraft?.value?.directory
+    && !samePath(pendingNewsDraft.value.directory, currentDirectory.value),
+  );
+  if (!props.embedded && currentDirectory.value && !initialPulseHasOtherLocalDir && !initialDraftHasOtherDir) {
+    void activateDirectory(currentDirectory.value, true);
+  }
+  mountedReady.value = true;
   // 启动轻量本机探测：仅当本机已安装官方 agy 时在顶栏显示双内核切换滑块，不提前拉起常驻子进程。
   if (!isGuidePreview.value) {
     void acpStore.refreshStatus(false);
@@ -2373,6 +2614,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (!props.embedded && pendingNewsDraft?.value) {
+    pendingNewsDraft.value = undefined;
+  }
   syncStore.hooks.openWorkspace = undefined;
   syncStore.hooks.send = undefined;
   remoteSession.stop();

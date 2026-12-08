@@ -1,5 +1,5 @@
 import type { Component, Ref, VNode } from "vue";
-import type { NewsPulseTarget } from "@coda/contracts/news";
+import type { NewsPulseItem, NewsPulseTarget } from "@coda/contracts/news";
 
 export { newsHostVersion } from "@coda/contracts/desktop";
 
@@ -101,7 +101,7 @@ export type NewsHost = {
   openExternal(url: string): Promise<void> | void;
   askCoda(draft: { prompt: string; botFile?: string }): Promise<void> | void;
   sendToHarness(draft: { directory?: string; prompt: string }): Promise<void> | void;
-  jumpToAgentTarget(target: NewsPulseTarget): Promise<void> | void;
+  jumpToAgentTarget(target: NewsPulseTarget, item?: NewsPulseItem): Promise<void> | void;
   openFullPage(): Promise<void> | void;
   closeDrawer(): void;
   components: NewsHostComponents;

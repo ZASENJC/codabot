@@ -10,13 +10,13 @@
 
 - [开发规范总纲](../AGENTS.md)：文档先行与唯一性、小驼峰命名、模块边界、权限审查、桌面落地与代码审查轮次。
 - [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（原生内置工具 + 自定义 v2 `toolsV2` QuickJS + 节点/扩展/团队/技能）与宿主登记唯一规范。
-- [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
+- [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 与 Coda News 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
 - [Coda 设计规范 v3.0「辉光」](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android 与官网共用的唯一前端视觉与交互规范。
 
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、417 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、444 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
@@ -38,7 +38,7 @@
 - [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：F1 分叉核心已合入 `dev`（藏于本机预览开关 `localStorage.codaSubagentForkPreview`，待双平台实机验收），F2–F3 待做，为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
 - [Coda Bot / Harness 持久化会话目标（Session Goal）与自动续跑立项设计](./sessionGoalDesign.md)：G0 立项设计（规划中 · 已按两轮评审修订，待拍板项已拍板），定义零 `codacli` 内核改动的宿主有限续跑架构（`G-D1`～`G-D13`）：建目标只经主人界面确认、续跑只由显式触发拉起、模型只能经 `updateGoal` 报告完成或阻断、C3 `codaSessionGoal`/`codaGoalRound` 分支持久化、每段轮数与请求预算、`GET`/`POST /api/agent/goal` 控制面及 G1–G3 分期路线。
 - [受控浏览器（Browser Use）安全与能力加固立项设计](./browserUseDesign.md)：B0 立项设计（规划中 · 设计已确认），把网页内容纳入回合污点、外传闸门覆盖浏览器输入与网址、敏感输入交还主人、人工输入即刻抢占的人机控制权、CDP 改走管道与出网经本机过滤代理，受控上传下载推迟，B1–B2 分期。
-- [Coda News 立项与架构设计](./newsDesign.md)：N0 立项定稿（`N-D1`～`N-D12`，本分支推进 N1 MVP），面向 vibe coding / AI 编程间隙的科技与 AI 情报伴侣模块，涵盖 `/news` 一级入口与全局右侧伴随抽屉双形态、`apps/news` 公开只读边缘聚合与 `crates/codaNews` 本地 SQLite/RSS 混合架构、X 仅走云端合规供源、早晚报刊物感与三口吻按需 AI 锐评、Harness Agent 脉搏条与双向预填联动及 N1–N3 路线。
+- [Coda News 立项与架构设计](./newsDesign.md)：N0 立项定稿（`N-D1`～`N-D12`）及 N1 桌面内置模块 MVP（N1a–N1d 已在 `plan/codaNews` 完成编码与静态校验，本地运行时冒烟与实机验收待做），面向 vibe coding / AI 编程间隙的科技与 AI 情报伴侣模块，涵盖 `/news` 一级入口与全局右侧伴随抽屉双形态、`apps/news` 公开只读边缘聚合与 `crates/codaNews` 本地 SQLite/RSS 混合架构、X 仅走云端合规供源、早晚报刊物感与三口吻按需 AI 锐评、Harness Agent 脉搏条与只预填不发送联动及 N1–N3 路线。
 
 ## 主目录、应用、Crate 与包说明
 
@@ -70,8 +70,9 @@
 | [codaWork](../crates/codaWork/readme.md) | Coda for Work 专属后端（工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 工具） |
 | [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢 `remote/`、外部 ACP 内核 `acp/`；远端助手 `agent/` 为独立 crate `coda-harness-agent`） |
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
+| [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、17 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 417 条前端登记路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、17 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 444 条前端登记路由 |
 
 ### 共享包（`packages/`）
 

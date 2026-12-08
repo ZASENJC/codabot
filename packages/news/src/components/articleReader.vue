@@ -376,7 +376,7 @@ function onSelectionChange() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return;
-  if (event.key === "Escape" && selectionState.value) {
+  if (event.key === "Escape" && selectionState.value && Boolean(selectionZoneRef.value?.getClientRects().length)) {
     event.preventDefault();
     event.stopPropagation();
     hideSelectionMenu();
@@ -416,17 +416,29 @@ watch(
   },
 );
 
+let zoneObserver: ResizeObserver | undefined;
+
 onMounted(() => {
   document.addEventListener("selectionchange", onSelectionChange);
+  document.addEventListener("keydown", onKeydown, true);
   window.addEventListener("resize", scheduleSelectionPlace);
-  window.addEventListener("keydown", onKeydown);
+  if (typeof ResizeObserver !== "undefined" && selectionZoneRef.value) {
+    zoneObserver = new ResizeObserver(() => {
+      if (selectionState.value && !selectionZoneRef.value?.getClientRects().length) {
+        hideSelectionMenu();
+      }
+    });
+    zoneObserver.observe(selectionZoneRef.value);
+  }
 });
 
 onBeforeUnmount(() => {
   hideSelectionMenu();
+  zoneObserver?.disconnect();
+  zoneObserver = undefined;
   document.removeEventListener("selectionchange", onSelectionChange);
+  document.removeEventListener("keydown", onKeydown, true);
   window.removeEventListener("resize", scheduleSelectionPlace);
-  window.removeEventListener("keydown", onKeydown);
 });
 </script>
 

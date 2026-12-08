@@ -3,7 +3,7 @@
     <button
       type="button"
       class="pulseChip"
-      :class="primaryItem.status"
+      :class="[primaryItem.status, { fading: isFading(primaryItem) }]"
       :title="primaryTitle"
       @click="jump(primaryItem)">
       <span class="pulseIndicator" aria-hidden="true">
@@ -37,7 +37,7 @@
           :key="item.id"
           type="button"
           class="pulseListRow"
-          :class="item.status"
+          :class="[item.status, { fading: isFading(item) }]"
           @click="jumpFromList(item)">
           <span class="pulseRowIcon" aria-hidden="true">
             <icon-alert-triangle v-if="item.status === 'waitingApproval'" :size="14" />
@@ -78,6 +78,9 @@ const moreOpen = ref(false);
 const nowMs = ref(Date.now());
 let tickTimer: ReturnType<typeof setInterval> | undefined;
 
+const settledFadeMs = 15_000;
+const settledSoftFadeMs = 12_000;
+
 const statusPriority: Record<NewsPulseStatus, number> = {
   waitingApproval: 0,
   running: 1,
@@ -85,17 +88,21 @@ const statusPriority: Record<NewsPulseStatus, number> = {
 };
 
 function normalizeDir(dir?: string): string {
-  return dir ? dir.replace(/[\\/]+$/, "").toLowerCase() : "";
+  return dir ? dir.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "";
 }
 
 const visibleItems = computed<NewsPulseItem[]>(() => {
   const items = store.state.pulse?.items ?? [];
   const inHarness = host.appMode.value === "harness";
   const activeDir = normalizeDir(host.activeHarnessDirectory?.value);
+  const currentNow = nowMs.value;
 
   return items
     .filter(item => {
       if (inHarness && activeDir && item.status === "running" && normalizeDir(item.directory) === activeDir) {
+        return false;
+      }
+      if (item.status === "settled" && currentNow - item.updatedAt >= settledFadeMs) {
         return false;
       }
       return true;
@@ -110,7 +117,11 @@ const visibleItems = computed<NewsPulseItem[]>(() => {
 
 const primaryItem = computed(() => visibleItems.value[0]);
 const extraCount = computed(() => Math.max(0, visibleItems.value.length - 1));
-const hasRunning = computed(() => visibleItems.value.some(item => item.status === "running"));
+const hasClockItems = computed(() => visibleItems.value.some(item => item.status === "running" || item.status === "settled"));
+
+function isFading(item: NewsPulseItem): boolean {
+  return item.status === "settled" && nowMs.value - item.updatedAt >= settledSoftFadeMs;
+}
 
 const primaryTitle = computed(() => {
   const item = primaryItem.value;
@@ -142,7 +153,7 @@ function elapsedText(item: NewsPulseItem): string {
 }
 
 function jump(item: NewsPulseItem) {
-  void host.jumpToAgentTarget(item.target);
+  void host.jumpToAgentTarget(item.target, item);
 }
 
 function jumpFromList(item: NewsPulseItem) {
@@ -150,7 +161,11 @@ function jumpFromList(item: NewsPulseItem) {
   jump(item);
 }
 
-watch(hasRunning, active => {
+watch(() => store.state.pulse?.updatedAt, () => {
+  nowMs.value = Date.now();
+});
+
+watch(hasClockItems, active => {
   if (active && !tickTimer) {
     nowMs.value = Date.now();
     tickTimer = setInterval(() => { nowMs.value = Date.now(); }, 1000);
@@ -225,6 +240,10 @@ onBeforeUnmount(() => {
 
       .pulseIndicator {
         color: var(--uiSuccessIcon);
+      }
+
+      &.fading {
+        opacity: 0.45;
       }
     }
 
@@ -316,6 +335,11 @@ onBeforeUnmount(() => {
   color: var(--uiTextPrimary);
   text-align: left;
   cursor: pointer;
+  transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &.settled.fading {
+    opacity: 0.5;
+  }
 
   &:hover {
     background: var(--uiFillSubtle);
@@ -373,7 +397,8 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agentPulseBar .pulseChip {
+  .agentPulseBar .pulseChip,
+  .pulseListRow {
     transition: none;
   }
 }

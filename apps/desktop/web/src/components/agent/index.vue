@@ -505,9 +505,15 @@ function send(text: string) {
   void view.sendPrompt(text);
   return true;
 }
+async function fillPrompt(prompt: string, options?: { append?: boolean }): Promise<boolean> {
+  const view = conversationRefs.get(conversationKey.value);
+  if (!view || loading.value || historyLoading.value || !initialized.value) return false;
+  return Boolean(await view.fillPrompt?.(prompt, options));
+}
 defineExpose({
   isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()),
   send,
+  fillPrompt,
   newConversation,
   selectConversation,
   renameConversation,

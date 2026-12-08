@@ -1,6 +1,6 @@
 # Coda News 立项与架构设计
 
-> 状态（2026-12-08）：N0 立项定稿（`N-D1`～`N-D12` 已拍板），N1 桌面内置模块 MVP 开发中（本分支 `plan/codaNews`）。
+> 状态（2026-12-08）：N0 立项定稿（`N-D1`～`N-D12` 已拍板），N1 桌面内置模块 MVP（N1a–N1d）已完成编码与静态/本地构建校验（本分支 `plan/codaNews`；实机联调与双平台界面验收边界见第 6 节）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉语义 Token 服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda News**（产品 ID `news`）立项范围、混合聚合架构、双形态界面、Harness 间隙联动与分期路线的唯一设计文档。
 
 ---
@@ -98,11 +98,11 @@ flowchart TB
 
 ### 3.2 Harness 间隙守望与双向转接
 
-- **Agent 脉搏条**：后端路由 `GET /api/news/pulse` 与 `GET /api/news/pulse/stream`（20 秒心跳）只读汇总本机 `codacli` 活跃回合、`interactions` 待审批卡、`AcpHub` 活跃/待审批会话、`RemoteHub` 活跃终端/待批卡与运行中 Coda Bot。按优先级展示 `waitingApproval`（琥珀脉冲）> `running`（呼吸光点 + 耗时）> `settled`（短暂完成提醒）。点击一键跳至目标工程与会话；在 `/harness` 拉出抽屉时隐藏当前工程自身的 `running` 态以避免冗余。
+- **Agent 脉搏条**：后端路由 `GET /api/news/pulse` 与 `GET /api/news/pulse/stream`（2 秒轮询快照、`StreamKind::Persistent` 20 秒心跳、后端保留 25 秒 `settled` 状态）只读汇总本机 `codacli` 活跃回合、`interactions` 待审批卡、`AcpHub` 活跃/待审批会话、`RemoteHub` 活跃终端/待批卡与运行中 Coda Bot。前端 `agentPulseBar.vue` 按优先级排序 `waitingApproval`（琥珀脉冲）> `running`（呼吸光点 + 耗时）> `settled`（短暂完成提醒，12–15 秒渐隐退场），在 `/harness` 拉出抽屉时隐藏当前工程自身的 `running` 态以避免冗余；点击一键跳至目标 Coda 会话、Harness 工程会话（`codacli` / `acp:agy`）或远程终端/外部审批面板并收起伴随抽屉。
 - **反向生产力转接**：
-  - **发给 Coda 聊聊**：将新闻摘要或划词片段写入宿主中转草稿 `pendingBotNewsDraft`，路由切至 `/coda` 并预填进输入框（不自动发送）；
-  - **发给 Harness 调研/试玩**：选择目标工程（默认最近 Harness 工程），路由切至 `/harness` 并将带不可信引用边界的结构化草稿预填进输入框（不自动发送）；
-  - **沉淀到记忆**：调用 `POST /api/news/items/:id/remember` 写入 `MemoryStore` 并附带来源 URL 溯源。
+  - **发给 Coda 聊聊**：将新闻摘要或划词片段写入宿主中转草稿 `pendingBotNewsDraft`，路由切至 `/coda`、选中目标 Coda 并调用 `fillPrompt(..., { append: true })` 追加预填进输入框（不覆盖既有草稿、不自动发送）；
+  - **发给 Harness 调研/试玩**：选择目标工程（在 `/harness` 外默认最近打开的 Harness 工程），写入 `pendingHarnessNewsDraft`，路由切至 `/harness` 并经 `HarnessHost.pendingNewsDraft` 将带不可信引用边界的结构化草稿追加预填进当前内核输入框（`codacli` 若正忙则新建空白草稿会话再预填，不自动发送）；
+  - **沉淀到记忆**：调用 `POST /api/news/items/:id/remember` 写入 `MemoryStore`（`"owner"` 作用域）并附带来源 URL 溯源，按后端 `created` 标志提示新写入或命中已存在条目。
 
 ---
 
@@ -128,7 +128,7 @@ flowchart TB
 
 - 数据落地：`<data>/news/news.db`（`rusqlite` bundled + WAL），存储云端离线镜像、用户自定义源、本地抓取条目、已读/收藏/笔记、正文清洗缓存与 AI 锐评/译文缓存。
 - 安全出站（`NewsOutbound`）：复用 `coda_core::origin::resolvePublicAddresses` 锁定公网 IP 防 SSRF，强制 `https://`，禁凭据 URL，手工处理最多 5 跳重定向（每跳重验），单响应封顶 4 MiB，全程支持 `CancellationToken`。
-- 路由守卫（`crates/codaRuntime/src/routes/guard.rs`）：采用精确前缀与路径段匹配，将 `/api/news/pulse`（覆盖 `/pulse` 与 `/pulse/stream`）、`/api/news/sources`（覆盖源增删改与 OPML 导入导出）、`/api/news/items/:id/remember`（路径段精确判定 `isNewsRememberPath`）与 N2 的 `/api/news/install` / `/api/news/remove` 纳入 `pairedLocalOnly` / `relayLocalOnly` 限权策略，并经 `guard::strictLocal` 限制为电脑本机主人操作。
+- 路由守卫（`crates/codaRuntime/src/routes/guard.rs`）：采用精确前缀与路径段匹配，将 `/api/news/pulse`（覆盖 `/pulse` 与 `/pulse/stream`）、`/api/news/sources`（覆盖源增删改与 OPML 导入导出）、`/api/news/items/:id/remember`（路径段精确判定 `isNewsRememberPath`）纳入 `pairedLocalOnly` / `relayLocalOnly` 限权策略（`/api/news/install` / `/api/news/remove` 将在 N2 时一并纳入），并经 `guard::strictLocalWith` 限制为电脑本机主人操作（其余读取、正文抽取、已读收藏与伴读流路由通过 `guard::appRequest` 且禁止移动端访问）。
 
 ---
 
@@ -158,7 +158,7 @@ flowchart TB
 
 ### 5.2 宿主契约 `NewsHost`（`newsHostVersion = 1`）
 
-由 `apps/desktop/web/src/lib/news.ts` 注入 `@coda/news`：包含设置与模型列表、深浅主题、模块可用状态（`harnessAvailable`）、`openExternal`、跨模块动作（`askCoda`、`sendToHarness`、`jumpToAgentTarget`、`openFullPage`、`closeDrawer`）、提示组件与共享 UI 原语（`messageMarkdown`、`actionButton`、`modalDialog`、`popoverPanel`、`selectBox`、`textInput`、`spinnerIcon`、`glowField`、`newsMark`）。
+由 `apps/desktop/web/src/lib/news.ts` 注入 `@coda/news`：包含设置与模型列表、深浅主题、窗口状态与断点（`hasInsetTitlebar`、`isStandaloneApp`、`narrowScreen`、`appMode`、`locale`）、模块可用状态与工程列表（`harnessAvailable`、`harnessProjects`、`activeHarnessDirectory`）、`setHasUnread`、`openExternal`、跨模块动作（`askCoda`、`sendToHarness`、`jumpToAgentTarget`、`openFullPage`、`closeDrawer`）、提示与确认对话（`toast`、`confirmDialog`）和共享 UI 原语（`messageMarkdown`、`actionButton`、`modalDialog`、`popoverPanel`、`dropdownMenu`、`dropdownItem`、`selectBox`、`selectOption`、`textInput`、`toggleSwitch`、`spinnerIcon`、`glowField`、`thinkingOrb`、`newsMark`）。
 
 ---
 
@@ -167,9 +167,9 @@ flowchart TB
 | 阶段 | 内容 | 完成标准 |
 | --- | --- | --- |
 | **N0** | 立项定稿：本文档与文档索引同步（`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md`） | 决策 `N-D1`～`N-D12` 固化并独立提交 |
-| **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | `cargo check --workspace --locked`、`cargo clippy --workspace --locked`（及 `-p coda-news -p coda-runtime --locked`）、`validate:inventory` 通过 |
-| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | TypeScript 校验通过，本地开发与离线回退链路完备 |
-| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | `@coda/news` 与桌面前端 `typecheck` / `build`（含 `--mode web` 隔离验证）全部通过 |
-| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | 静态检查与构建全绿，已知限制与实机待测项记入文档与提交说明 |
+| **N1a** | 契约（`@coda/contracts/news`、`productModules`、`settingsSave`、`frontendApi.json`）+ `crates/codaNews` + `/api/news/*` 原生路由与 `agentPulse` | **已完成编码与本机编译检查**：`cargo check --workspace --locked`、`cargo clippy --workspace --locked`（及 `-p coda-news -p coda-runtime --locked`）、`validate:inventory` 通过 |
+| **N1b** | 云端轻量聚合服务 `apps/news`（CF Worker + D1 + Cron + 首批公开源 + 合规 X 入库 + AI 预加工与早晚报编排） | **已完成编码与本机静态检查**：TypeScript 校验通过，离线种子/回退链路完备（不部署线上生产） |
+| **N1c** | `@coda/news` 前端双形态（`/news` 三栏刊物台 + 全局右侧抽屉 + 早晚报/快讯/双语阅读器/三口吻锐评/信源管理）与桌面宿主接线 | **已完成编码与本机构建检查**：`@coda/news` 与桌面前端 `typecheck` / `build`（含 `--mode web` 隔离验证）全部通过 |
+| **N1d** | Harness 间隙联动（脉搏条、`askCoda`、`sendToHarness`、`remember`）、安全边界核验与文档同步 | **已完成编码与静态构建校验**：前端类型检查、`validate:inventory` 与包/宿主构建通过；真实本地运行时联调（`wrangler dev` + 桌面端 `/api/news/*` 端到端冒烟）与双平台 GUI 点测待后续验证 |
 | **N2** | Ed25519 按需下载签名包（`packNews.ts`、`BundleKind::News`、`lib/newsInstalled.ts`）、设置页三态下载删除、`@coda/bot` `"news"` 折叠工具组与 `routine` 每日早晚报 | 模块可按需下载/关闭/删除，Coda Bot 与对外 MCP 可安全调用 `"news"` 工具 |
 | **N3** | 跨设备同步、Android 轻量阅读、更多频道扩展与独立 App 必要性评估 | 待 N2 稳定后单独立项评估 |

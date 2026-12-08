@@ -477,10 +477,16 @@ function canEvict(): boolean {
 }
 
 const queuedStarterPrompt = ref<string>();
+const queuedDraftPrompt = ref<string>();
 
 function queueStarterPrompt(prompt: string) {
   const clean = prompt.trim();
   if (clean) queuedStarterPrompt.value = clean;
+}
+
+function queueDraftPrompt(prompt: string) {
+  const clean = prompt.trim();
+  if (clean) queuedDraftPrompt.value = clean;
 }
 
 watch(() => [active, session.value, view.value, modelId.value, queuedStarterPrompt.value] as const, async ([isActive, currentSession, conversationView, _model, prompt]) => {
@@ -491,7 +497,18 @@ watch(() => [active, session.value, view.value, modelId.value, queuedStarterProm
   await conversationView.sendPrompt(prompt);
 }, { immediate: true });
 
-defineExpose({ canEvict, queueStarterPrompt });
+watch(() => [active, session.value, view.value, queuedDraftPrompt.value] as const, async ([isActive, currentSession, conversationView, prompt]) => {
+  if (!isActive || !currentSession || !conversationView || !prompt) return;
+  await nextTick();
+  if (!active || queuedDraftPrompt.value !== prompt) return;
+  queuedDraftPrompt.value = undefined;
+  const applied = await conversationView.fillPrompt(prompt, { append: true });
+  if (!applied) {
+    toast.warning("当前输入框暂时锁定，未能填入资讯草稿，请完成当前操作后再试");
+  }
+}, { immediate: true });
+
+defineExpose({ canEvict, queueStarterPrompt, queueDraftPrompt });
 </script>
 
 <style scoped lang="scss">
