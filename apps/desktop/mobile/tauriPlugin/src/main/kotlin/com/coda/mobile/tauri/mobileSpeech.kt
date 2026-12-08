@@ -21,12 +21,18 @@ import org.json.JSONObject
 // 按住期间系统识别器遇到停顿会自行结束：没有收到停止指令时把已确认的文字累计下来并重新开始收音，
 // 松开（speechStop）后才交出最终文字。
 internal class mobileSpeech(
-  private val activity: Activity,
+  private val activityProvider: () -> Activity,
   private val mainHandler: Handler,
   private val webView: () -> WebView?,
   private val isLocalPage: () -> Boolean,
 ) {
+  private val activity: Activity
+    get() = activityProvider()
+
   private var recognizer: SpeechRecognizer? = null
+  private var usingOnDevice = false
+  private val onDeviceUnsupportedLangs = HashSet<String>()
+  private var listenTurn = 0L
   private var session: String? = null
   private var lang = "zh-CN"
   private var committed = ""
@@ -109,20 +115,44 @@ internal class mobileSpeech(
     listen()
   }
 
+  private fun canUseOnDevice(language: String): Boolean {
+    return Build.VERSION.SDK_INT >= 31 &&
+      language !in onDeviceUnsupportedLangs &&
+      SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
+  }
+
   private fun listen() {
-    val created = try {
-      recognizer ?: if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)) {
-        SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+    val created = recognizer ?: run {
+      if (canUseOnDevice(lang)) {
+        try {
+          usingOnDevice = true
+          SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+        } catch (error: RuntimeException) {
+          Log.w("CODAMobile", "Unable to create on-device speech recognizer, falling back", error)
+          onDeviceUnsupportedLangs.add(lang)
+          usingOnDevice = false
+          null
+        }
       } else {
-        SpeechRecognizer.createSpeechRecognizer(activity)
+        usingOnDevice = false
+        null
+      } ?: if (SpeechRecognizer.isRecognitionAvailable(activity)) {
+        try {
+          usingOnDevice = false
+          SpeechRecognizer.createSpeechRecognizer(activity)
+        } catch (error: RuntimeException) {
+          Log.w("CODAMobile", "Unable to create speech recognizer", error)
+          fail("unavailable", "这台设备没有可用的语音识别服务")
+          return
+        }
+      } else {
+        fail("unavailable", "这台设备没有可用的语音识别服务")
+        return
       }
-    } catch (error: RuntimeException) {
-      Log.w("CODAMobile", "Unable to create speech recognizer", error)
-      fail("unavailable", "这台设备没有可用的语音识别服务")
-      return
     }
     recognizer = created
-    created.setRecognitionListener(listener)
+    val turn = ++listenTurn
+    created.setRecognitionListener(createListener(created, turn))
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
@@ -138,15 +168,17 @@ internal class mobileSpeech(
     }
   }
 
-  private val listener = object : RecognitionListener {
+  private fun createListener(owner: SpeechRecognizer, turn: Long) = object : RecognitionListener {
+    private fun isCurrent(): Boolean = session != null && recognizer === owner && listenTurn == turn
+
     override fun onReadyForSpeech(params: Bundle?) {
-      if (session != null && !stopping) emit(JSONObject().put("type", "state").put("state", "listening"))
+      if (isCurrent() && !stopping) emit(JSONObject().put("type", "state").put("state", "listening"))
     }
 
     override fun onBeginningOfSpeech() {}
 
     override fun onRmsChanged(rmsdB: Float) {
-      if (session == null) return
+      if (!isCurrent()) return
       val now = SystemClock.elapsedRealtime()
       if (now - lastLevelAt < 33) return
       lastLevelAt = now
@@ -159,7 +191,7 @@ internal class mobileSpeech(
     override fun onEndOfSpeech() {}
 
     override fun onError(error: Int) {
-      if (session == null) return
+      if (!isCurrent()) return
       listening = false
       // 按住期间的停顿与空结果不算失败，接着收音；松开后的空结果按已累计的文字结束。
       val silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
@@ -169,6 +201,25 @@ internal class mobileSpeech(
       }
       if (silent || stopping && error == SpeechRecognizer.ERROR_CLIENT) {
         finish()
+        return
+      }
+      // 端侧识别器未下载当前语言的离线语音包时会报 12 / 13，自动切回系统默认识别服务继续收音。
+      val langMissing = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+      if (usingOnDevice && langMissing && SpeechRecognizer.isRecognitionAvailable(activity)) {
+        onDeviceUnsupportedLangs.add(lang)
+        usingOnDevice = false
+        ++listenTurn
+        val stale = recognizer
+        recognizer = null
+        if (stale != null) {
+          try {
+            stale.cancel()
+            stale.destroy()
+          } catch (e: RuntimeException) {
+            Log.w("CODAMobile", "Unable to release on-device speech recognizer", e)
+          }
+        }
+        if (stopping) finish() else listen()
         return
       }
       val (code, message) = when (error) {
@@ -183,7 +234,7 @@ internal class mobileSpeech(
     }
 
     override fun onResults(results: Bundle?) {
-      if (session == null) return
+      if (!isCurrent()) return
       listening = false
       committed = join(committed, best(results))
       partial = ""
@@ -194,7 +245,7 @@ internal class mobileSpeech(
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
-      if (session == null) return
+      if (!isCurrent()) return
       partial = best(partialResults)
       emitText(false)
     }
@@ -204,6 +255,7 @@ internal class mobileSpeech(
 
   private fun restart() {
     listening = false
+    ++listenTurn
     val id = session
     try {
       recognizer?.cancel()
@@ -231,8 +283,10 @@ internal class mobileSpeech(
   }
 
   private fun teardown(notify: Boolean) {
+    ++listenTurn
     val active = recognizer
     recognizer = null
+    usingOnDevice = false
     if (active != null) {
       try {
         active.cancel()

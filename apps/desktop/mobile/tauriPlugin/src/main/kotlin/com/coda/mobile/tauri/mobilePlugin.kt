@@ -25,6 +25,7 @@ import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -32,6 +33,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,19 +64,33 @@ private data class pendingExport(
 )
 
 @TauriPlugin
-class mobilePlugin(private val activity: Activity) : Plugin(activity) {
+class mobilePlugin(initialActivity: Activity) : Plugin(initialActivity) {
   companion object {
     private val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val exportPathRegex = Regex("^/api/mobile/exports/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val invalidNameRegex = Regex("[\\\\/\\x00-\\x1f\\x7f]")
     private var notificationPermissionRequested = false
 
+    @Volatile private var registeredInstance: mobilePlugin? = null
     @Volatile private var activePlugin: mobilePlugin? = null
+    @Volatile private var hostStateObserverOwner: Activity? = null
     @Volatile private var hostStateObserver: ((phase: String, origin: Uri?) -> Unit)? = null
     @Volatile private var fileChooserActive = false
 
-    fun setHostStateObserver(observer: ((phase: String, origin: Uri?) -> Unit)?) {
+    fun setHostStateObserver(owner: Activity, observer: (phase: String, origin: Uri?) -> Unit) {
+      hostStateObserverOwner = owner
       hostStateObserver = observer
+    }
+
+    fun clearHostStateObserver(owner: Activity) {
+      if (hostStateObserverOwner === owner) {
+        hostStateObserverOwner = null
+        hostStateObserver = null
+      }
+    }
+
+    fun onActivityWebViewCreated(activity: Activity, webView: WebView) {
+      registeredInstance?.bindToWebView(activity, webView)
     }
 
     fun setFileChooserActive(active: Boolean) {
@@ -106,9 +122,19 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       activePlugin?.performHapticInternal(kind)
     }
 
+    private fun isActivityResumed(activity: Activity): Boolean {
+      if (activity.isFinishing || activity.isDestroyed) return false
+      val state = (activity as? AppCompatActivity)?.lifecycle?.currentState
+      return state?.isAtLeast(Lifecycle.State.RESUMED) ?: activity.hasWindowFocus()
+    }
+
     @Suppress("DEPRECATION")
     fun onWindowFocusGained(activity: Activity) {
-      mobileService.ensureService(activity)
+      if (isActivityResumed(activity)) {
+        mobileService.resumeActivity(activity)
+      } else if (!activity.isFinishing && !activity.isDestroyed) {
+        mobileService.ensureService(activity)
+      }
       val dark = activePlugin?.darkSystemBars ?: false
       if (Build.VERSION.SDK_INT >= 30) {
         activity.window?.setDecorFitsSystemWindows(false)
@@ -124,12 +150,17 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
 
   private val mainHandler = Handler(Looper.getMainLooper())
 
+  @Volatile private var currentActivity: Activity = initialActivity
   @Volatile private var localOrigin: Uri? = null
   private var webView: WebView? = null
   private var pendingSave: pendingExport? = null
   private var darkSystemBars = false
   private var lastHapticAt = 0L
-  private val speech = mobileSpeech(activity, mainHandler, { webView }, { isLocalPage() })
+  private val speech = mobileSpeech({ currentActivity }, mainHandler, { webView }, { isLocalPage() })
+
+  init {
+    registeredInstance = this
+  }
 
   private val hostListener = object : mobileService.listener {
     override fun onHostReady(origin: Uri) {
@@ -148,11 +179,12 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onActivityCountChanged(count: Int) {
-      if (count <= 0 || Build.VERSION.SDK_INT < 33 || notificationPermissionRequested || activity.isDestroyed || activity.isFinishing) return
+      val host = currentActivity
+      if (count <= 0 || Build.VERSION.SDK_INT < 33 || notificationPermissionRequested || host.isDestroyed || host.isFinishing) return
       notificationPermissionRequested = true
-      if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+      if (host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
       try {
-        ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4)
+        ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4)
       } catch (error: RuntimeException) {
         Log.w("CODAMobile", "Unable to request notification permission", error)
       }
@@ -160,15 +192,29 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun load(webView: WebView) {
-    mobileVault.initRuntime(activity.applicationContext)
+    bindToWebView(PluginManager.activity ?: currentActivity, webView)
+  }
+
+  // Tauri PluginManager 在同进程重建 Activity/WebView 时因 plugin.loaded 已为 true 不会再调 load()；
+  // 由 load() 与 MainActivity.onWebViewCreate 共用幂等绑定入口，刷新当前 Activity 与 WebView 引用。
+  internal fun bindToWebView(hostActivity: Activity, targetWebView: WebView) {
+    if (currentActivity === hostActivity && this.webView === targetWebView && activePlugin === this) {
+      return
+    }
+    if (this.webView != null && this.webView !== targetWebView) {
+      speech.release()
+    }
+    mobileVault.initRuntime(hostActivity.applicationContext)
+    currentActivity = hostActivity
     activePlugin = this
-    this.webView = webView
+    this.webView = targetWebView
     mainHandler.post {
+      if (currentActivity !== hostActivity || this.webView !== targetWebView || hostActivity.isDestroyed) return@post
       applyEdgeToEdge()
       applySystemBars(darkSystemBars)
       // 保留页面既有 window.codaNative.haptic(kind) 白名单入口，仅触发系统触感并限频，不返回任何信息。
       // 长按语音（docs/mobileCodaDesign.md M-D6）：speech* 只在本机宿主页面生效，结果经 codaSpeech 页面事件回传。
-      webView.addJavascriptInterface(object {
+      targetWebView.addJavascriptInterface(object {
         @JavascriptInterface
         fun haptic(kind: String) {
           mainHandler.post { performHapticInternal(kind) }
@@ -187,21 +233,30 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         fun speechCancel() = speech.cancel()
       }, "codaNative")
     }
-    mobileService.attachActivity(activity, hostListener)
-    mobileService.ensureService(activity)
+    mobileService.attachActivity(hostActivity, hostListener)
+    // 冷启动时 MainActivity.onResume 早于 Tauri PluginManager.load 执行，绑定时按生命周期同步当前前台状态。
+    if (isActivityResumed(hostActivity)) {
+      mobileService.resumeActivity(hostActivity)
+    } else {
+      mobileService.ensureService(hostActivity)
+    }
   }
 
   override fun onResume(activity: AppCompatActivity) {
+    currentActivity = activity
+    activePlugin = this
     mobileService.resumeActivity(activity)
     mainHandler.post { applySystemBars(darkSystemBars) }
   }
 
   override fun onPause(activity: AppCompatActivity) {
+    if (currentActivity !== activity) return
     speech.cancel()
     mobileService.pauseActivity()
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
+    if (currentActivity !== activity) return
     speech.release()
     if (activePlugin === this) activePlugin = null
     val activeSave = pendingSave
@@ -229,7 +284,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun ensureService(invoke: Invoke) {
     mainHandler.post {
-      mobileService.ensureService(activity)
+      mobileService.ensureService(currentActivity)
       applySystemBars(darkSystemBars)
       invoke.resolve()
     }
@@ -261,7 +316,8 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun restart(invoke: Invoke) {
     mainHandler.post {
-      if (activity.isFinishing || activity.isDestroyed) {
+      val host = currentActivity
+      if (host.isFinishing || host.isDestroyed) {
         invoke.reject("应用正在退出")
         return@post
       }
@@ -274,7 +330,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       trigger("hostState", JSObject().put("phase", "restarting"))
       val settled = AtomicBoolean(false)
       mobileService.restartHost(
-        activity,
+        host,
         onRestarted = {
           if (settled.compareAndSet(false, true)) invoke.resolve()
         },
@@ -292,7 +348,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("当前页面无权关闭应用")
         return@post
       }
-      activity.finish()
+      currentActivity.finish()
       invoke.resolve()
     }
   }
@@ -374,6 +430,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     resolveInvoke: Boolean,
   ) {
     val cookie = "codaMobile=${export.token}"
+    val resolver = currentActivity.applicationContext.contentResolver
     Thread({
       var saved = false
       var errorMessage = failure
@@ -384,7 +441,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
           try {
             if (connection.responseCode != 200) throw IOException("读取导出文件失败（HTTP ${connection.responseCode}）")
             connection.inputStream.use { input ->
-              val output = activity.contentResolver.openOutputStream(destination, "w") ?: throw IOException("无法打开保存位置")
+              val output = resolver.openOutputStream(destination, "w") ?: throw IOException("无法打开保存位置")
               output.use { outputStream -> mobilePayload.copyStream(input, outputStream) }
             }
             saved = true
@@ -436,7 +493,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Suppress("DEPRECATION")
   private fun applyEdgeToEdge() {
-    val window = activity.window ?: return
+    val window = currentActivity.window ?: return
     if (Build.VERSION.SDK_INT >= 30) {
       window.setDecorFitsSystemWindows(false)
       window.statusBarColor = Color.TRANSPARENT
@@ -471,7 +528,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     darkSystemBars = dark
     if (Build.VERSION.SDK_INT < 30) return
     val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-    activity.window?.decorView?.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+    currentActivity.window?.decorView?.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
   }
 
   private fun performHapticInternal(kind: String) {
@@ -499,13 +556,13 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun isLocalPage(): Boolean {
-    if (activity.isDestroyed) return false
+    if (currentActivity.isDestroyed) return false
     val url = webView?.url ?: return false
     return isLocalOrigin(Uri.parse(url))
   }
 
   private fun isBuiltInLoadingPage(): Boolean {
-    if (activity.isDestroyed) return false
+    if (currentActivity.isDestroyed) return false
     val raw = webView?.url ?: return false
     val uri = Uri.parse(raw)
     return uri.host == "tauri.localhost" && (uri.scheme == "http" || uri.scheme == "https" || uri.scheme == "tauri")

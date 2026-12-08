@@ -30,7 +30,7 @@ MVP 只提供 Coda 会话（单聊、群聊与分组）与设置，是一屏卡�
 Android 系统 WebView 没有 Web Speech 识别，长按语音走原生桥（`tauriPlugin/.../mobileSpeech.kt`，前端入口 `apps/desktop/web/src/lib/speechInput.ts`）：
 
 - 页面调用 `window.codaNative.speechStart(lang)` 取得会话号，`speechStop()` 结束并交出文字，`speechCancel()` 丢弃；`speechAvailable()` 查询系统是否有识别服务。结果经页面事件 `codaSpeech` 回传：`state`（starting / listening / stopping / idle）、`level`（0–1 音量，约 30 次/秒）、`result`（累计文字、已确认部分、是否最终）与 `error`（`permission`、`unavailable`、`audio-capture`、`network`、`busy`、`language-not-supported` 等）。
-- 只对本机宿主页面开放，同一时刻只有一个会话；Activity 暂停时取消，销毁时释放。Android 12 起优先用设备端识别（`createOnDeviceSpeechRecognizer`），否则用系统默认识别服务。
+- 只对本机宿主页面开放，同一时刻只有一个会话；Activity 暂停时取消，销毁时释放。Android 12 起优先用设备端识别（`createOnDeviceSpeechRecognizer`），端侧未安装当前语言的离线语音包或不可用时自动回退系统默认识别服务。
 - 首次使用时按需申请 `RECORD_AUDIO`，拒绝后提示「需要麦克风权限」，允许后再长按即可。
 - 按住期间系统识别器遇到停顿会自行结束，桥会累计已确认的文字并接着收音，松开后才交出最终文字；识别服务 5 秒内不回最终结果时按已有文字结束。中文直接相接，其他语言按词加空格。
 - 音量由识别器回传，前端不另开麦克风（Android 上另开会和识别器抢麦克风）。没有系统识别服务的设备（部分国产系统未内置）提示「这台设备没有可用的语音识别服务」。
@@ -123,7 +123,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 `setup` 下载固定版本 Gradle 9.6.0 并校验 SHA256 后缓存到 `build/mobile/gradle`，执行 `cargo fetch --locked` 并通过 AGP `prepareDependencies`（app 与 tauri-android、tauri-plugin-opener、coda-mobile-plugin 各库子项目）准备 Android 构建与 Kotlin/rustls 依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可；全部模块统一按 SDK Platform 37.1 编译（tauri 自带库写死的 36 在根 `build.gradle.kts` 里改掉），不需要另装 Platform 36。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK、NDK 或缓存时先重新执行 `setup` 并安装对应 NDK。
 
-`build` 先构建统一前端页面（输出到 `build/mobile/web`，不覆盖桌面构建的 `build/web`；设 `CODA_SKIP_SERVER_BUILD=1` 时跳过并沿用已有的 `build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`，Cargo 目标目录默认 `build/mobile/cargoTarget`，编译并发默认 4，可用 `CARGO_TARGET_DIR`、`CARGO_BUILD_JOBS` 覆盖）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 先构建统一前端页面（输出到 `build/mobile/web`，不覆盖桌面构建的 `build/web`；设 `CODA_SKIP_SERVER_BUILD=1` 时跳过并沿用已有的 `build/web`），再以 `--features custom-protocol` 与 `TAURI_ENV_TARGET_TRIPLE=aarch64-linux-android` 交叉编译 `libcoda_desktop_lib.so`（Cargo 目标目录默认 `build/mobile/cargoTarget`，编译并发默认 4，可用 `CARGO_TARGET_DIR`、`CARGO_BUILD_JOBS` 覆盖）并生成 Wry/Tauri Kotlin 桥接，随后优先调用 `setup` 锁定的 Gradle 9.6.0 离线组装 APK。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 

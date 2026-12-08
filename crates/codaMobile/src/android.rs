@@ -79,9 +79,28 @@ impl<R: Runtime> MobileHandle<R> {
         }
     }
 
+    pub async fn probeUrlAsync(&self) -> Result<Option<Url>, MobileError> {
+        let snapshot = self.snapshotAsync().await?;
+        match snapshot.origin {
+            Some(raw) => {
+                let origin = validateLoopbackOrigin(&raw)?;
+                Ok(Some(probeUrl(&origin)?))
+            }
+            None => Ok(None),
+        }
+    }
+
     pub fn restart(&self) -> Result<(), MobileError> {
         self.0
             .run_mobile_plugin::<serde_json::Value>("restart", ())
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub async fn restartAsync(&self) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin_async::<serde_json::Value>("restart", ())
+            .await
             .map(|_| ())
             .map_err(|error| MobileError::Plugin(error.to_string()))
     }
@@ -100,6 +119,14 @@ impl<R: Runtime> MobileHandle<R> {
             .map_err(|error| MobileError::Plugin(error.to_string()))
     }
 
+    pub async fn hapticAsync(&self, kind: HapticKind) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin_async::<serde_json::Value>("haptic", HapticArgs { kind })
+            .await
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
     pub fn systemBars(&self, dark: bool) -> Result<(), MobileError> {
         self.0
             .run_mobile_plugin::<serde_json::Value>("systemBars", SystemBarsArgs { dark })
@@ -107,9 +134,25 @@ impl<R: Runtime> MobileHandle<R> {
             .map_err(|error| MobileError::Plugin(error.to_string()))
     }
 
+    pub async fn systemBarsAsync(&self, dark: bool) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin_async::<serde_json::Value>("systemBars", SystemBarsArgs { dark })
+            .await
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
     pub fn exit(&self) -> Result<(), MobileError> {
         self.0
             .run_mobile_plugin::<serde_json::Value>("exit", ())
+            .map(|_| ())
+            .map_err(|error| MobileError::Plugin(error.to_string()))
+    }
+
+    pub async fn exitAsync(&self) -> Result<(), MobileError> {
+        self.0
+            .run_mobile_plugin_async::<serde_json::Value>("exit", ())
+            .await
             .map(|_| ())
             .map_err(|error| MobileError::Plugin(error.to_string()))
     }

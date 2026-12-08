@@ -82,7 +82,7 @@
 ## 5. 语音桥（Android）
 
 - **入口**：`mobilePlugin.kt` 在既有 `window.codaNative`（`haptic`）上增加 `speechAvailable()`、`speechStart(lang)`、`speechStop()`、`speechCancel()`；调用前核对 WebView 当前地址是本机宿主 origin，否则拒绝。
-- **识别器**：主线程创建；API 31+ 且 `isOnDeviceRecognitionAvailable` 时用端侧识别器，否则用系统默认识别服务；`EXTRA_PARTIAL_RESULTS`、`LANGUAGE_MODEL_FREE_FORM`、语言默认 `zh-CN`。同一时刻只有一个会话，新的 `speechStart` 先取消旧会话。
+- **识别器**：主线程创建；API 31+ 且 `isOnDeviceRecognitionAvailable` 时优先用端侧识别器，端侧未下载当前语言的离线语音包（`ERROR_LANGUAGE_NOT_SUPPORTED` / `ERROR_LANGUAGE_UNAVAILABLE`）或不可用时自动回退系统默认识别服务；`EXTRA_PARTIAL_RESULTS`、`LANGUAGE_MODEL_FREE_FORM`、语言默认 `zh-CN`。同一时刻只有一个会话，新的 `speechStart` 先取消旧会话。
 - **回传**：`window.dispatchEvent(new CustomEvent("codaSpeech", { detail }))`，每条都带 `session`（`speechStart` 返回的会话号，前端只认当前会话），`detail.type` 为 `state`（`starting` / `listening` / `stopping` / `idle`）、`level`（0–1，`onRmsChanged` 归一并限频 30Hz）、`result`（累计 `text`、已确认 `finalText`、`final`）、`error`（`code`、`message`）。按住期间识别器因停顿自行结束时累计已确认文字并重新收音，松开后才交出最终文字；松开后 5 秒内没有最终结果按已有文字结束。
 - **权限**：未授予 `RECORD_AUDIO` 时申请一次并回传 `error: permission`；主人授予后再次长按即可。
 - **生命周期**：Activity 暂停或销毁时取消识别；页面不可见时前端也取消。
