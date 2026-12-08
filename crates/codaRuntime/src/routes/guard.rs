@@ -23,6 +23,8 @@ const relayLocalOnly: &[&str] = &[
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
+    "/api/workspaces/files/importlocal",
+    "/api/workspaces/files/library/export",
     "/api/science/zotero/collections",
     "/api/science/zotero/items",
     "/api/science/zotero/sync",
@@ -42,7 +44,9 @@ const pairedLocalOnly: &[&str] = &[
     "/mcp",
     "/a2a",
     "/api/agent/services",
+    "/api/browser",
     "/api/mcp",
+    "/api/agent/goal",
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
@@ -55,7 +59,6 @@ const pairedLocalOnly: &[&str] = &[
     "/api/settings/systemprompt",
     "/api/singleagent",
     "/api/plugins",
-    "/api/assets",
     "/api/skills",
     "/api/agents/a2a",
     "/api/audiotranscription/config",
@@ -66,6 +69,8 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspaces/projects/save",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
+    "/api/workspaces/files/importlocal",
+    "/api/workspaces/files/library",
     "/api/usage",
     "/api/harness/git",
     "/api/science/install",
@@ -176,12 +181,7 @@ fn isNewsRememberPath(path: &str) -> bool {
 }
 
 /// 设备限权：配对设备与同账号接力能走哪些路径。本机来源不受限。
-pub fn devicePolicy(
-    source: &RequestSource,
-    method: &Method,
-    path: &str,
-    query: Option<&str>,
-) -> Result<(), TurnError> {
+pub fn devicePolicy(source: &RequestSource, method: &Method, path: &str) -> Result<(), TurnError> {
     if matches!(source, RequestSource::Local) {
         return Ok(());
     }
@@ -201,12 +201,7 @@ pub fn devicePolicy(
     }
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         && pluginPrefixes.iter().any(|p| matches(&path, p));
-    let globalAsset = path == "/api/agent/mentionsource"
-        && url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).any(|(k, v)| {
-            matches!(&*k, "operation" | "operation[]") && matches!(&*v, "assets" | "selectAsset")
-        });
     if write
-        || globalAsset
         || isNewsRememberPath(&path)
         || botConfig.iter().any(|p| matches(&path, p))
         || pairedLocalOnly.iter().any(|p| matches(&path, p))
@@ -256,7 +251,7 @@ pub fn strictLocal(caller: &Caller) -> Result<(), TurnError> {
     strictLocalWith(caller, "仅允许本机桌面客户端访问远程主机。")
 }
 
-/// 全局素材接口只核对页面来源（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。
+/// 只核对页面来源的接口（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。
 pub fn pageRequest(caller: &Caller) -> Result<(), TurnError> {
     if matches!(caller.source, RequestSource::Local) && !caller.appPage {
         return Err(TurnError::forbidden("只允许 Coda Bot 页面访问控制连接"));

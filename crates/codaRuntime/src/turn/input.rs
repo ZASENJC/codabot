@@ -23,11 +23,14 @@ pub struct TurnInput {
     #[serde(default)]
     pub stop: bool,
     pub directTo: Option<String>,
-    #[serde(default)]
-    pub subagentForkPreview: bool,
+    #[serde(skip)]
+    pub goal: Option<crate::goal::GoalTurnInput>,
     /// Work 回合来自 Harness 页面；是否开放本机终端仍由 `Profile::hasHarnessShell` 按来源判定。
     #[serde(default)]
     pub harness: bool,
+    /// 远程联调来信编号（harnessRemoteLinkDesign §9.2）：页面代办投递，宿主按编号取出原文作为本回合的输入，
+    /// 不信任页面传来的正文；回合从第一步起带污点。
+    pub linkMessageId: Option<String>,
 }
 
 fn validFile(name: &str) -> bool {
@@ -43,10 +46,10 @@ impl TurnInput {
     pub(crate) fn parse(entry: Entry, mut value: Value) -> Result<Self, TurnError> {
         let invalid = || TurnError::bad("参数错误");
         let fields = value.as_object_mut().ok_or_else(invalid)?;
-        // 与原端点的字段选择一致，Work 不能借用 Coda 的停止、追加或群传话语义。
+        // Work 保持独立端点语义：只额外开放显式停止（写 userStopped 区别于断页）与会话目标，不开放追加或群传话。
         let allowed = match entry {
-            Entry::Bot => &["clientRequestId", "append", "stop", "directTo"][..],
-            Entry::Work => &["directory", "canvas", "subagentForkPreview", "harness"][..],
+            Entry::Bot => &["clientRequestId", "append", "stop", "directTo", "goal"][..],
+            Entry::Work => &["directory", "canvas", "harness", "linkMessageId", "goal", "stop"][..],
         };
         fields.retain(|name, _| {
             matches!(
@@ -65,12 +68,27 @@ impl TurnInput {
         if fields.values().any(Value::is_null) {
             return Err(invalid());
         }
+        let goal = match fields.remove("goal") {
+            Some(goalValue) => Some(
+                crate::goal::parseGoalTurnInput(&goalValue)
+                    .map_err(|message| TurnError::bad(&message))?,
+            ),
+            None => None,
+        };
         let mut input: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        input.goal = goal;
         if input.sessionFile.as_deref().is_some_and(|s| !validFile(s))
             || input.directTo.as_deref().is_some_and(|s| !validFile(s))
             || (entry == Entry::Bot && input.sessionFile.is_none())
             || (entry == Entry::Work
-                && (input.directory.as_deref().is_none_or(str::is_empty) || input.prompt.is_none()))
+                && (input.directory.as_deref().is_none_or(str::is_empty)
+                    || (input.stop && input.sessionFile.is_none())
+                    || (!input.stop
+                        && input.prompt.is_none()
+                        && !matches!(
+                            input.goal,
+                            Some(crate::goal::GoalTurnInput::Resume { .. })
+                        ))))
             || input.modelId.as_deref() == Some("")
             || input
                 .contextWindow
@@ -90,13 +108,46 @@ impl TurnInput {
                 .is_some_and(|s| s.is_empty() || s.encode_utf16().count() > 128)
             || input.attachments.as_ref().is_some_and(|v| v.len() > 20)
             || input.mentions.as_ref().is_some_and(|v| v.len() > 20)
+            || input.linkMessageId.as_deref().is_some_and(|id| {
+                !input.harness
+                    || input.sessionFile.is_none()
+                    || input.hasReferences()
+                    || input.resendFrom.is_some()
+                    || input.canvas.is_some()
+                    || !(1..=32).contains(&id.len())
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
         {
             return Err(invalid());
+        }
+        let trimmedPrompt = input.prompt.as_deref().unwrap_or("").trim().to_owned();
+        if let Some(goalInput) = &input.goal {
+            if input.stop
+                || input.append
+                || input.resendFrom.is_some()
+                || input.directTo.is_some()
+            {
+                return Err(TurnError::bad(
+                    "会话目标请求不能与停止、追加、重发或单独传话同时使用",
+                ));
+            }
+            if matches!(goalInput, crate::goal::GoalTurnInput::Start { .. }) {
+                let goalPrompt = crate::goal::trimText(input.prompt.as_deref().unwrap_or(""));
+                let len = crate::goal::utf16Len(goalPrompt);
+                if !(crate::goal::minObjectiveChars..=crate::goal::maxObjectiveChars).contains(&len)
+                {
+                    return Err(TurnError::bad(&format!(
+                        "目标描述长度须为 {} 至 {} 个字符",
+                        crate::goal::minObjectiveChars,
+                        crate::goal::maxObjectiveChars
+                    )));
+                }
+            }
         }
         if !input.stop && input.modelId.is_none() {
             return Err(TurnError::bad("请先选择模型"));
         }
-        input.prompt = Some(input.prompt.as_deref().unwrap_or("").trim().to_owned());
+        input.prompt = Some(trimmedPrompt);
         Ok(input)
     }
     pub fn text(&self) -> &str {

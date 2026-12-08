@@ -153,17 +153,33 @@ fn online(result: GatewayModelsResult) -> Result<Vec<Value>, TurnError> {
             continue;
         }
         let defaults = official(meta["upstreamModelId"].as_str().unwrap_or(&id));
-        let preferred = meta["preferredProtocol"]
-            .as_str()
-            .filter(|s| matches!(*s, "openai-responses" | "openai-completions"))
-            .unwrap_or(protocol(defaults.preferred));
         let supported = meta["supportedProtocols"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|s| matches!(*s, "openai-responses" | "openai-completions"))
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "openai-responses" | "openai-completions" | "anthropic-messages"
+                )
+            })
             .collect::<Vec<_>>();
+        let preferred = meta["preferredProtocol"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "openai-responses" | "openai-completions" | "anthropic-messages"
+                )
+            })
+            .unwrap_or_else(|| {
+                if !supported.is_empty() && !supported.contains(&protocol(defaults.preferred)) {
+                    supported[0]
+                } else {
+                    protocol(defaults.preferred)
+                }
+            });
         let wire = if supported.is_empty() || supported.contains(&preferred) {
             preferred
         } else {

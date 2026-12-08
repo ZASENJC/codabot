@@ -172,6 +172,9 @@ pub struct AcpSessionSummary {
     pub title: String,
     pub updatedAt: String,
     pub running: bool,
+    /// 没有进行中的回合，但 agy 还有后台命令在跑或自己在接着输出。
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -378,6 +381,8 @@ pub struct AcpSessionDetail {
     pub directory: String,
     pub title: String,
     pub running: bool,
+    /// 同 `AcpSessionSummary::background`。
+    pub background: bool,
     pub configOptions: Vec<AcpConfigOption>,
     pub commands: Vec<AcpSlashCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,6 +415,8 @@ pub enum AcpStreamEvent {
         running: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<AcpUsage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
     TurnStart {

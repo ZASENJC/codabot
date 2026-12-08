@@ -56,9 +56,23 @@
             :data-live-message="item.streaming || item.id === browserMessages.liveMessageId || undefined"
             class="messageRow"
             :style="{ transform: `translateY(${row.start}px)` }"
-            :class="{ userMessage: item.role === 'user' && !item.relay, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
+            :class="{ userMessage: item.role === 'user' && !item.relay && !item.link && !item.goalRound, editingMessage: editingId === item.id, enteringMessage: enteringIds.has(item.id), flyingMessage: flyingIds.has(item.id), streamingMessage: scope.kind === 'bot' && item.streaming }">
             <div v-if="timeLabels.has(item.id)" class="messageTime">{{ timeLabels.get(item.id) }}</div>
-            <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div
+              v-if="item.goalRound"
+              class="goalRoundDivider"
+              role="separator"
+              :aria-label="`自动续跑，第 ${item.goalRound.roundIndex}/${item.goalRound.maxGoalRounds} 轮`"
+              @vue:updated="measureMessage($event.el?.parentElement ?? null)"
+              @animationend.self="settle">
+              <span class="goalRoundLine" aria-hidden="true" />
+              <span class="goalRoundBadge">
+                <icon-repeat :size="14" aria-hidden="true" />
+                <span>自动续跑 · 第 {{ item.goalRound.roundIndex }}/{{ item.goalRound.maxGoalRounds }} 轮</span>
+              </span>
+              <span class="goalRoundLine" aria-hidden="true" />
+            </div>
+            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
                   <thinkingOrb />
@@ -71,6 +85,10 @@
                     <span>{{ relayLabel(item.relay) }}</span>
                   </div>
                   <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
+                  <div v-if="item.link" class="relayHeader">
+                    <icon-plug-connected :size="14" aria-hidden="true" />
+                    <span>来自远端 · {{ item.link.source }}{{ item.link.kind === "ask" ? " · 等回复" : "" }}</span>
+                  </div>
                   <div v-if="item.memberSpeaker" class="memberStatusMessage">
                     <button
                       type="button"
@@ -217,21 +235,21 @@
                 </div>
               </div>
             </div>
-            <div v-if="!item.streaming" class="messageActions">
+            <div v-if="!item.streaming && !item.goalRound" class="messageActions">
               <template v-if="editingId === item.id">
                 <actionButton :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" aria-hidden="true" />取消</actionButton>
                 <span class="editingHint">正在下方编辑</span>
               </template>
               <template v-else>
                 <actionButton v-if="copyText(item)" iconOnly aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(copyText(item), item.mentions))"><icon-copy :size="14" aria-hidden="true" /></actionButton>
-                <actionButton v-if="item.role === 'user' && !item.relay && !item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
-                <template v-if="item.role === 'user' && !item.relay && !item.directTo">
+                <actionButton v-if="item.role === 'user' && !item.relay && !item.link && !item.entryId && item.error" iconOnly :disabled="locked || remoteRunning" aria-label="重新发送" title="重新发送" @click="emit('resend', item)"><icon-refresh :size="14" aria-hidden="true" /></actionButton>
+                <template v-if="item.role === 'user' && !item.relay && !item.link && !item.directTo">
                   <actionButton iconOnly :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" aria-hidden="true" /></actionButton>
                 </template>
                 <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
-            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
+            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
           </div>
         </div>
       </div>
@@ -263,7 +281,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconRefresh, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -271,6 +289,7 @@ import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import { isActiveImageGenTool } from "@/components/ui/imageGenMeta";
 import thinkingOrb from "@/components/ui/thinkingOrb.vue";
 import { isMobile } from "@/lib/platform";
 import attachmentList from "../attachmentList.vue";
@@ -296,10 +315,25 @@ const browserPanel = defineAsyncComponent(async () => {
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
+function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
+  try {
+    const firstLine = (tool.result ?? "").trimStart().split("\n", 1)[0];
+    if (firstLine?.startsWith("{")) {
+      const parsed: unknown = JSON.parse(firstLine);
+      if (parsed && typeof parsed === "object" && "browserSessionId" in parsed && typeof parsed.browserSessionId === "string" && parsed.browserSessionId.trim()) {
+        const status = "status" in parsed ? parsed.status : undefined;
+        return { id: parsed.browserSessionId.trim(), closed: status === "closed" };
+      }
+    }
+  } catch { /* 工具失败可能返回纯文本。 */ }
+  const argId = tool.args?.browserSessionId;
+  return typeof argId === "string" && argId.trim() ? { id: argId.trim() } : {};
+}
 const browserMessages = computed(() => {
-  const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
+  const groups = new Map<string, { id: string; tools: AgentToolCall[]; fallbackSessionId?: string }>();
   let turnId: string | undefined;
   let liveMessageId: string | undefined;
+  let lastSessionId: string | undefined;
   for (const message of props.messages) {
     if (message.role === "user") {
       turnId = message.entryId ?? message.id;
@@ -314,11 +348,20 @@ const browserMessages = computed(() => {
     if (!tools?.length) continue;
     const replyId = turnId ?? message.id;
     let group = groups.get(replyId);
-    if (!group) { group = { id: message.id, tools: [] }; groups.set(replyId, group); }
+    if (!group) { group = { id: message.id, tools: [], fallbackSessionId: lastSessionId }; groups.set(replyId, group); }
+    for (const tool of tools) {
+      const hint = readBrowserSessionHint(tool);
+      if (hint.closed) lastSessionId = undefined;
+      else if (hint.id) lastSessionId = hint.id;
+    }
     group.tools.push(...tools);
     liveMessageId = group.id;
   }
-  return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), liveMessageId };
+  const fallbackSessionIds = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.fallbackSessionId) fallbackSessionIds.set(group.id, group.fallbackSessionId);
+  }
+  return { tools: new Map([...groups.values()].map(group => [group.id, group.tools])), fallbackSessionIds, liveMessageId };
 });
 function isNoticeMessage(message: AgentMessage) {
   return Boolean(message.parts?.length && message.parts.every(part => part.type === "tool" && part.tool.name === "codaNotice"));
@@ -516,7 +559,7 @@ function isCenteredNoticePart(part: AgentMessagePart, todoAnchorPartId?: string)
   const { tool } = part;
   if (tool.name === botTools.plan && part.id === todoAnchorPartId) return false;
   const hasCardQuestion = Boolean(tool.question && !(tool.question.botChoice && tool.question.answered && !tool.question.skipped));
-  if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion) return false;
+  if (tool.name === "subAgent" || isBrowserTool(tool) || hasCardQuestion || isActiveImageGenTool(tool)) return false;
   if (!isMobile && (tool.name === harnessTools.open || customCardTools.value.has(tool.name))) return false;
   if (isGroupMemberReplyTool(tool)) return false;
   return true;
@@ -551,7 +594,7 @@ function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
 function isHarnessTimelinePart(part: ToolPart): boolean {
   if (scope.kind === "bot" || scope.surface !== "harness") return false;
   if (part.tool.question && !part.tool.question.answered) return false;
-  if (isBrowserTool(part.tool)) return false;
+  if (isBrowserTool(part.tool) || isActiveImageGenTool(part.tool)) return false;
   return true;
 }
 
@@ -919,7 +962,7 @@ const locatorItems = computed(() => {
   if (scope.kind !== "bot") return [];
   const result: LocatorItem[] = [];
   for (const item of displayedMessages.value) {
-    if (item.role === "user" && !item.relay && !item.report) {
+    if (item.role === "user" && !item.relay && !item.report && !item.goalRound) {
       result.push({ id: item.id, text: mentionPlainText(item.content, item.mentions).trim() || item.attachments?.[0]?.name || "附件" });
       continue;
     }
@@ -933,7 +976,7 @@ const locatorItems = computed(() => {
 const plainReply = (text: string) => text.replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[#>*_`~|]+/g, "").replace(/\s+/g, " ").trim();
 // 你和 Coda 的对话合计超过四句时显示（Coda 的回复只算带最终文字的那几条，提醒与纯工具卡不算）。
 const dialogueCount = computed(() => displayedMessages.value.filter(item => item.role === "user"
-  ? !item.relay && !item.report
+  ? !item.relay && !item.report && !item.goalRound
   : item.role === "assistant" && !isNoticeMessage(item) && (item.parts?.length ? finalTexts(item).length > 0 : Boolean(item.content.trim()))).length);
 const showLocator = computed(() => dialogueCount.value > 4 && locatorItems.value.length > 0 && !narrowScreen.value && !touchInput.value);
 // Coda 页把定位条挂到满宽的对话页根节点上，贴近窗口右缘；没有挂载点时留在消息列表内。
@@ -1398,6 +1441,41 @@ const welcomeSuggestions = [
       font-variant-numeric: tabular-nums;
     }
 
+    .goalRoundDivider {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--uiSpace10);
+      width: 100%;
+      padding: var(--uiSpace4) 0;
+
+      .goalRoundLine {
+        flex: 1;
+        height: 1px;
+        background: var(--uiBorderSubtle);
+      }
+
+      .goalRoundBadge {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: var(--uiSpace6);
+        padding: var(--uiSpace4) var(--uiSpace10);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        font-weight: 500;
+        line-height: var(--uiLineLabel);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+
+        > svg {
+          flex-shrink: 0;
+        }
+      }
+    }
+
     .messageRow {
       position: absolute;
       top: 0;
@@ -1425,7 +1503,8 @@ const welcomeSuggestions = [
             bubblePopOpacity var(--uiDurationBase) var(--uiEaseOutExpo) calc(var(--bubbleIndex, 0) * 55ms) both,
             bubblePopTransform var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--bubbleIndex, 0) * 55ms) both;
         }
-        .messageTime { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
+        .messageTime,
+        .goalRoundDivider { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
         .messageActions { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) 160ms both; }
       }
 
@@ -2034,6 +2113,7 @@ const welcomeSuggestions = [
   &.harnessSurface {
     .messageViewport {
       .messageRow > .chatEntry,
+      .messageRow > .goalRoundDivider,
       .messageRow > .messageActions,
       .messageRow > .browserPreview,
       .messageRow > .messageTime {

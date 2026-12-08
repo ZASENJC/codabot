@@ -204,7 +204,8 @@ function extractBinaryFromArchive(archivePath: string, target: CliTargetName): B
   const unpackDir = mkdtempSync(join(tmpdir(), "codaCliUnpack-"));
   try {
     const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
-    execFileSync(tar, ["-xzf", archivePath, "-C", unpackDir, spec.binaryName], { stdio: "inherit" });
+    const tarFlags = process.platform === "linux" ? ["--warning=no-unknown-keyword"] : [];
+    execFileSync(tar, [...tarFlags, "-xzf", archivePath, "-C", unpackDir, spec.binaryName], { stdio: "inherit" });
     const extractedPath = join(unpackDir, spec.binaryName);
     if (!existsSync(extractedPath) || !lstatSync(extractedPath).isFile()) {
       throw new Error(`归档 ${basename(archivePath)} 中缺少有效二进制 ${spec.binaryName}`);

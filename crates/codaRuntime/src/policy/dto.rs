@@ -51,6 +51,8 @@ pub struct MemoryCandidate {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readonly: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -101,6 +103,51 @@ pub struct IntentCall {
 pub struct OwnerIntentInput {
     pub owner: Vec<String>,
     pub call: IntentCall,
+}
+
+/// 远程联调本机命令的授权模式（harnessRemoteLinkDesign §16）。
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkCommandMode {
+    Ask,
+    Smart,
+    Full,
+}
+
+/// 远程联调命令审查的输入：路径与受保护目录由宿主装配，命令来自远端。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkReviewInput {
+    pub command: String,
+    /// 本机执行目录（绝对路径）。
+    pub cwd: String,
+    /// 相对本机工作区的执行目录（根为空）。
+    pub cwdRel: String,
+    /// 本机工作区根（绝对路径）。
+    pub workspace: String,
+    pub home: String,
+    pub protectedPluginPaths: Vec<String>,
+    /// `macos`、`windows` 或 `linux`。
+    pub platform: String,
+    pub mode: LinkCommandMode,
+}
+
+/// 规则判定：拒绝、请主人确认、直接执行，或交给判断模型（附提示词）。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "decision", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LinkReview {
+    Blocked { reason: String },
+    Confirm { reason: String },
+    Allow,
+    Model { systemPrompt: String, prompt: String },
+}
+
+/// 判断模型的回答：只有明确放行才为 true；否则带上给主人看的原因。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkJudgement {
+    pub allow: bool,
+    pub reason: String,
 }
 
 /// 二进制是标准带填充 Base64；文本输入保留原导出的字符串语义。
@@ -209,6 +256,10 @@ pub enum PolicyInput {
         summary: String,
         scopes: Vec<ScopeMeaning>,
         existing: Vec<MemoryCandidate>,
+        #[serde(default)]
+        restricted: bool,
+        #[serde(default)]
+        slice: bool,
     },
     BuildQqGroupMemoryExtraction {
         summary: String,
@@ -221,6 +272,10 @@ pub enum PolicyInput {
     NamedByOwner(OwnerIntentInput),
     BuildIntentReview(OwnerIntentInput),
     ParseIntentReview {
+        text: String,
+    },
+    BuildLinkReview(LinkReviewInput),
+    ParseLinkReview {
         text: String,
     },
     ParseCharacterCard(CharacterCardInput),
@@ -284,6 +339,8 @@ pub enum PolicyOutput {
     NamedByOwner(bool),
     BuildIntentReview(PromptPair),
     ParseIntentReview(bool),
+    BuildLinkReview(LinkReview),
+    ParseLinkReview(LinkJudgement),
     ParseCharacterCard(ParsedCharacterCard),
     ReplaceCardMacros(String),
     FormatRelayMessage(String),

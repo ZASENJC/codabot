@@ -37,6 +37,10 @@ const moduleSettingsRegistry: Partial<Record<ManagedModuleId, ModuleSettingsEntr
     subtitle: "管理功能视图、画布与连线、节点菜单与快捷键。",
     component: defineAsyncComponent(() => import("./general/index.vue")),
   },
+  harness: {
+    subtitle: "管理远程联调「智能允许」用的判断模型。",
+    component: defineAsyncComponent(() => import("./harness.vue")),
+  },
   science: {
     subtitle: "管理 OCR 识别引擎、中文基础审校与三审三校模型配置。",
     component: defineAsyncComponent(() => import("./ocr.vue")),

@@ -5,6 +5,7 @@ mod cdp;
 mod keys;
 mod launch;
 mod policy;
+mod proxy;
 mod session;
 
 use super::{failure, forbidden, invalid};
@@ -39,7 +40,7 @@ pub trait BrowserSettingsProvider: Send + Sync {
     fn settings(&self, pluginId: &str) -> BrowserSettings;
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserSessionState {
     pub browserSessionId: String,
@@ -49,9 +50,26 @@ pub struct BrowserSessionState {
     pub canGoBack: bool,
     pub canGoForward: bool,
     pub status: &'static str,
+    pub control: &'static str,
     /// 最近一次被拦截的原因，供画面订阅方提示。
     #[serde(skip)]
     pub error: Option<String>,
+}
+
+impl Default for BrowserSessionState {
+    fn default() -> Self {
+        Self {
+            browserSessionId: String::new(),
+            tabId: String::new(),
+            url: String::new(),
+            title: String::new(),
+            canGoBack: false,
+            canGoForward: false,
+            status: "",
+            control: "agent",
+            error: None,
+        }
+    }
 }
 
 /// 一帧 JPEG（base64）。
@@ -84,6 +102,25 @@ pub struct BrowserViewer {
     pub owner: BrowserOwner,
     pub restricted: bool,
     pub mobile: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputClaim {
+    None,
+    Canvas,
+    Toolbar,
+}
+
+fn classifyInputClaim(input: &Value) -> InputClaim {
+    let kind = input["type"].as_str().unwrap_or_default();
+    let event = input["event"].as_str();
+    match kind {
+        "mouse" if event == Some("down") => InputClaim::Canvas,
+        "click" | "wheel" | "text" => InputClaim::Canvas,
+        "key" if event != Some("up") => InputClaim::Canvas,
+        "navigate" | "back" | "forward" | "reload" => InputClaim::Toolbar,
+        _ => InputClaim::None,
+    }
 }
 
 /// 工具调用、画面订阅与人工输入共用的准入检查。
@@ -345,6 +382,17 @@ impl NativeBrowserBridge {
         let owner = &viewer.owner;
         admit(viewer.restricted, viewer.mobile, &owner.ownerSessionId)?;
         let session = self.existing(owner, browserSessionId).await?;
+        match classifyInputClaim(&input) {
+            InputClaim::Canvas => {
+                if session.claimHuman() {
+                    return Ok(session.published.borrow().clone());
+                }
+            }
+            InputClaim::Toolbar => {
+                session.claimHuman();
+            }
+            InputClaim::None => {}
+        }
         let release = input["type"] == "release";
         let before = {
             let mut state = session.lock();
@@ -387,6 +435,34 @@ impl NativeBrowserBridge {
             return Err(error);
         }
         Ok(session.refresh().await)
+    }
+
+    /// 主人显式将控制权交还给 Agent；释放按住的输入并清空全部元素引用。
+    pub async fn handback(
+        &self,
+        viewer: &BrowserViewer,
+        browserSessionId: &str,
+    ) -> Result<BrowserSessionState, HostFailure> {
+        admit(viewer.restricted, viewer.mobile, &viewer.owner.ownerSessionId)?;
+        let session = self.existing(&viewer.owner, browserSessionId).await?;
+        let _turn = session.actions.lock().await;
+        if session.isClosed() {
+            return Err(failure(
+                409,
+                "BROWSER_CLOSED",
+                "浏览器会话已关闭，请重新 open",
+            ));
+        }
+        let tabs: Vec<String> = session
+            .lock()
+            .tabs
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        for tab in tabs {
+            session.releaseInput(&tab).await;
+        }
+        Ok(session.handbackToAgent())
     }
 
     async fn closeSlot(slot: Slot) {

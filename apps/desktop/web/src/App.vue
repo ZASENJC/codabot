@@ -1,13 +1,13 @@
 <template>
-  <mobileCoda v-if="isMobile" />
+  <mobileStage v-if="isMobile" />
   <template v-else>
     <!-- 画布工作台单独保活：切到 /coda 或 /harness 时隐藏并保留已打开的工作台，切回 /workbench 时不重建实例；切入 Coda 动画期间暂留以免首帧闪空。 -->
     <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding }" :inert="!onWorkbench || setupGuidePending">
       <router-view :route="workspaceLayerRoute" />
     </div>
-    <!-- 其余模块页面（/work、/workspace、/harness、/science、/news）：切入 Coda 动画期间暂留上一非画布工作台页面，动画完成后卸载。 -->
-    <div v-if="otherMounted" class="harnessLayer" :class="{ background: onCoda && !otherHolding }" :inert="onCoda || setupGuidePending">
-      <router-view v-slot="{ Component: currentComponent }" :route="otherRoute">
+    <!-- 其余模块页面各占一层（Work 首页与协作空间、Harness、Science、News）：切到其他一级入口时最后停留的页面隐藏保留（页面记忆），切回时原样继续；切入 Coda 动画期间暂留在前。 -->
+    <div v-for="layer in moduleLayers" :key="layer.id" class="harnessLayer" :class="{ background: layer.background }" :inert="!layer.active || setupGuidePending">
+      <router-view v-slot="{ Component: currentComponent }" :route="layer.route">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
         </transition>
@@ -80,7 +80,7 @@ import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObs
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, newsAvailable, workRoute } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
-import { canAutoUpdateLeave, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { dispatchMenuCommand } from "@/lib/menuCommand";
@@ -92,7 +92,7 @@ import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
 
-const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
+const mobileStage = defineAsyncComponent(() => import("@/components/mobile/mobileStage.vue"));
 const botMode = defineAsyncComponent({
   loader: async () => {
     try {
@@ -136,10 +136,21 @@ const workspaceLayerRoute = computed(() => {
   return undefined;
 });
 const workspaceLayerMounted = computed(() => Boolean(workspaceLayerRoute.value));
-const otherActive = computed(() => !onCoda.value && !onWorkbench.value && route.path !== "/");
-const otherHolding = computed(() => harnessHolding.value && lastNonCodaRoute.value?.path !== "/workbench");
-const otherRoute = computed(() => (otherActive.value ? undefined : (otherHolding.value ? lastNonCodaRoute.value : undefined)));
-const otherMounted = computed(() => otherActive.value || (otherHolding.value && Boolean(lastNonCodaRoute.value)));
+// 模块页面层：在本模块时显示当前页面（route 留空即跟随当前路由）；切入 Coda 动画期间暂留上一页面；之后最后停留的页面留在后台，没有可保留的页面时卸载。
+type ModuleLayer = { id: string; route?: RouteLocationNormalizedLoaded; active: boolean; background: boolean };
+function moduleLayer(id: string, owns: (path: string) => boolean, kept: RouteLocationNormalizedLoaded | undefined): ModuleLayer | undefined {
+  if (owns(route.path)) return { id, active: true, background: false };
+  const held = lastNonCodaRoute.value;
+  if (harnessHolding.value && held && owns(held.path)) return { id, route: held, active: false, background: false };
+  return kept && { id, route: kept, active: false, background: true };
+}
+const isWorkPagePath = (path: string) => path === "/work" || path === "/workspace" || path.startsWith("/workspace/");
+const moduleLayers = computed(() => [
+  moduleLayer("work", isWorkPagePath, keptWorkPageRoute.value),
+  moduleLayer("harness", path => path === "/harness", keptHarnessRoute.value),
+  moduleLayer("science", path => path === "/science", keptScienceRoute.value),
+  moduleLayer("news", path => path === "/news", keptNewsRoute.value),
+].filter(layer => layer !== undefined));
 let initialBotEnter = !isStandaloneApp && !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();

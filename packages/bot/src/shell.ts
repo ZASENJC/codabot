@@ -206,6 +206,10 @@ const dangerous: [RegExp, string][] = [
   [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],
 ];
 
+// 远程联调「智能允许」的底线（harnessRemoteLinkDesign §16.3）：命中这几类时判断模型也不能放行，一律请主人确认。
+// 与上面清单里的原因文字逐字对应，改原因时同步这里。
+export const linkFloorReasons: ReadonlySet<string> = new Set(["会提权运行", "会接触凭据或密钥", "会运行下载或解码出来的代码", "会操作磁盘"]);
+
 // ssh 带参数的选项；-o 的值里出现 *Command（ProxyCommand、LocalCommand 等）会在本机执行命令，不算单纯连接。
 const sshArgOptions = new Set("BbcDEeFIiJLlmOopQRSWw");
 
@@ -545,15 +549,20 @@ export function reviewShellDeletion(command: string, home?: string, workspace?: 
     : { allow: true };
 }
 
-// 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
-export function reviewShellDanger(command: string, workspace?: string): ShellReview {
+// 危险清单命中的全部原因（去重，按清单顺序）。
+export function shellDangerReasons(command: string, workspace?: string): string[] {
   const texts = readings(command);
   const maskedTexts = workspace ? texts.map(text => maskBoundWorkspacePaths(text, workspace)) : texts;
-  const reasons = [...new Set(dangerous.filter(rule => {
+  return [...new Set(dangerous.filter(rule => {
     const [pattern] = rule;
     const candidates = rule === outsideWriteRule ? maskedTexts : texts;
     return candidates.some(text => pattern.test(text));
   }).map(([, reason]) => reason))];
+}
+
+// 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
+export function reviewShellDanger(command: string, workspace?: string): ShellReview {
+  const reasons = shellDangerReasons(command, workspace);
   return reasons.length ? { allow: false, reason: reasons.slice(0, 2).join("，") } : { allow: true };
 }
 

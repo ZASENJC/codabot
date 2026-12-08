@@ -75,6 +75,10 @@ impl BuiltinToolPlugin for HarnessRemotePlugin {
     ) -> BoxFuture<'a, Result<BuiltinToolOutput, HostFailure>> {
         Box::pin(async move {
             let caller = RemoteCaller::fromTurn(&ctx)?;
+            // 远端联调来信回合只能操作来信所在的主机（harnessRemoteLinkDesign §9.2）：按终端、绑定定位的工具也要核对
+            if caller.isLinkTurn() {
+                checkHostScope(&caller, &args).await?;
+            }
             run(&caller, toolName, args).await
         })
     }
@@ -122,20 +126,7 @@ async fn admitExternal(caller: &RemoteCaller, toolName: &str, args: &Map<String,
     if !grant.allows(toolName) {
         return Err(forbidden(format!("本次授权不含工具 {toolName}")));
     }
-    // 主机范围：带主机、终端或绑定的调用都要落在范围内。
-    if let Some(hostId) = stringField(args, "hostId") {
-        caller.checkHost(hostId)?;
-    }
-    if let Some(terminalId) = stringField(args, "terminalId") {
-        let terminal = caller.raced(caller.hub.terminalSummary(terminalId)).await?;
-        caller.checkHost(&terminal.hostId)?;
-    }
-    let (bindingId, directory) = (stringField(args, "bindingId"), stringField(args, "directory"));
-    if bindingId.is_some() || directory.is_some() {
-        let id = caller.raced(caller.hub.resolveSyncBinding(bindingId, directory)).await?;
-        let status = caller.raced(caller.hub.bindingStatus(&id)).await?;
-        caller.checkHost(&status.binding.hostId)?;
-    }
+    checkHostScope(caller, args).await?;
     // 本机路径范围：上传与附加的本机文件、下载落点。
     if toolName == "vpsFilesTransfer" {
         for path in args.get("localPaths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
@@ -150,6 +141,24 @@ async fn admitExternal(caller: &RemoteCaller, toolName: &str, args: &Map<String,
         for path in actions.filter_map(|a| a.get("files")).filter_map(Value::as_array).flatten().filter_map(Value::as_str) {
             caller.checkLocalPath(path)?;
         }
+    }
+    Ok(())
+}
+
+/// 主机范围（外部授权的主机子集、联调来信回合的来信主机）：带主机、终端或绑定的调用都要落在范围内。
+async fn checkHostScope(caller: &RemoteCaller, args: &Map<String, Value>) -> Result<(), HostFailure> {
+    if let Some(hostId) = stringField(args, "hostId") {
+        caller.checkHost(hostId)?;
+    }
+    if let Some(terminalId) = stringField(args, "terminalId") {
+        let terminal = caller.raced(caller.hub.terminalSummary(terminalId)).await?;
+        caller.checkHost(&terminal.hostId)?;
+    }
+    let (bindingId, directory) = (stringField(args, "bindingId"), stringField(args, "directory"));
+    if bindingId.is_some() || directory.is_some() {
+        let id = caller.raced(caller.hub.resolveSyncBinding(bindingId, directory)).await?;
+        let status = caller.raced(caller.hub.bindingStatus(&id)).await?;
+        caller.checkHost(&status.binding.hostId)?;
     }
     Ok(())
 }

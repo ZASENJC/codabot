@@ -28,6 +28,7 @@
   - 入场光彗原先贴着轮廓外侧绕行，长条光在转角处随切线转向，过于显眼。先后试过两种方案，实机仍觉得生硬：一是卡片下沿内侧绕行的圆形柔光，二是卡片背后的同形灯板沿小椭圆晃一圈。
   - 最终取消入场动画，切入时光云整层渐显（`--uiGlowFade` 900ms），`--uiGlowComet` / `--uiGlowCometEase` 随之删除。
   - `--uiGlowCometMid` / `--uiGlowCometSoft` 不再有使用方，已删除。
+- **三产品共用会话图片生成色散点阵占位动效（2026-12-09）**：新增 `apps/desktop/web/src/components/ui/imageGenCard.vue`（与工具解析辅助 `imageGenMeta.ts`），服务 Coda Bot（含 Coda Cloud `liteCoda.vue` 与移动端）、Coda Harness（`codacli`、`agy` ACP 与远程 CC，经 `HarnessHost.components.imageGenCard` 注入）及 Coda for Science（`generateImage` 与 `runScienceFigure` 绘图态，经 `ScienceHost.components.imageGenCard` 注入）。采用 WebGL2 渲染 5.0 秒无缝循环的三段斜向折射光带与六边形 RGB 三色色散圆点阵（预乘透明羽化边缘，自动按目标画幅保持正圆点阵与等距圆角；深色模式为 `#1A1B20` 深石墨底 + 珠光银灰波带 + RGB 色散点阵，浅色模式切换为 `#E7ECF2` 冷银瓷雾底 + 亮白珠光波带 + 棱镜减色微色散点阵），顶部附三点波浪↔旋转三角加载图标与左向右渐变擦除状态文案；完整遵循 `prefers-reduced-motion`（定格单帧静图、零 rAF）、离屏 / 后台 / `macLiveResizing` 自动停帧，WebGL2 不可用时降级为 CSS 点阵波纹材质。
 
 ### v2.0（2026-12-02，定稿）
 
@@ -431,7 +432,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiZDrag` | 50 | 拖拽预览 |
 | `--uiZModeLayer` | 1000 | 主模式层容器 |
 | `--uiZModeSwitch` | 1001 | 左侧垂直居中竖向一级入口胶囊与全局悬浮按钮 |
-| `--uiZModeOverlay` | 1500 | Work 内嵌 Harness 覆盖层、设置引导遮罩层 |
+| `--uiZModeOverlay` | 1500 | 模块页内的浮窗与抽屉（Work 浮窗 Agent、Science 收件箱等）、设置引导遮罩层 |
 | 托管弹层基底 | 2000 | `modalDialog` / 遗留 Element Plus 弹窗基底（`ElConfigProvider zIndex=2000`） |
 | `--uiZPopover` | 2050 | 压过对话框的弹出层与下拉选择器（D24） |
 | `--uiZNotification` | 2100 | 通知、Toast、报错与昨日用量胶囊（D24） |
@@ -490,7 +491,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 |---|---|---|---|
 | **G0 静** | 无光 | — | 默认状态：所有卡片、菜单、列表、文字、静态图标 |
 | **G1 微光** | 点火按钮下方一层淡蓝柔光 | `--uiGlowG1`；按下收紧为 `--uiGlowG1Pressed`；进出走效果弹簧 | `brand` 按钮的悬停与键盘聚焦，底色不变 |
-| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起 | Harness 收起式浮岛常驻；Coda Bot 与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
+| **G2 光云** | 五团淡蓝径向光，藏在浮岛卡片下方 | 满档 `--uiGlowCore / Mid / Soft`，静息整层 × `--uiGlowRest`；AI 回复中再外扩 `--uiGlowLiveSpread`；三轴独立漂移；`--uiGlowBreath` 呼吸并随吸气鼓起 | Harness 收起式浮岛与 Android 辉光输入浮岛常驻（Android 在 AI 回复与长按语音时流动，语音胶囊随音量鼓起，§13.2）；Coda Bot 桌面与 Science 输入浮岛在 AI 回复中亮起。每个视口最多一处 |
 | **G3 绽放** | 从触发点放射的一团淡蓝光 | 径向渐变 `--uiGlowCometCore` → `--uiGlowMid` → `--uiGlowSoft` → 透明，`scale(0.2 → 2.4)` + 淡出，`--uiGlowBloom` 900ms，播放一次 | 一次性时刻：任务完成、模块首次启用 |
 | **思考光点** | `8px` Coda Blue 实心点（`--uiBrand`）+ `32px` 光云 | 与 G2 同一呼吸（5s，随机抖动，吸气时放大到 1.06）；文字扫光 `--uiDurationShimmer` | AI 思考中，取代 v2.0 的 6px 油墨红微脉冲 |
 
@@ -599,7 +600,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | 子菜单 / 下拉面板 / 键盘 | 子菜单水平重叠 `-6`、悬停 `120ms` 展开；下拉最大高 `320` 内部滚动；方向键移动、Enter 执行、Esc 逐级关闭、首字母跳转 |
 | 轻量对话框与确认框（保留竖卡，D26） | 宽 `300–360`，`bgElevated` + `--uiShadowModal`，圆角 `xl 28`，四边内边距 `24`，最高 `85vh`；顶部居中 `48` 圆形徽章（图标 24，按语义用对应 Tint + Icon）+ 居中标题 `--uiFontTitle`（ROND 30）+ 标题到正文 `12` + 正文到按钮 `20`；按钮竖排全宽高 `44`，主操作在上（普通确认 `ink`、危险确认淡底 `danger`、核心启用 `brand`） |
 | 中等表单 / 编辑 / 详情工作弹窗（`.workDialog`） | 宽 `420–640`，`bgElevated` + `--uiShadowModal`，圆角 `xl 28`，四边内边距 `24`，最高 `85vh`；顶部左对齐紧凑头（可选 `32×32` 语义圆形徽章 + 标题 `--uiFontTitle` + 可选副标题，右上 `32px` 关闭钮，头部与正文无分隔线、留白 `16px`）；正文独立滚动；桌面底栏横排右对齐 `36px` 按钮（可经 `.workDialogFooterStart` 左置导出 / 卸载 / 测试连接 / 恢复默认等辅助或危险操作） |
-| 复杂工作窗（桌面双栏，D53） | 设置中心、协作空间设置、素材库、Zotero / 信源导入、全文检索等高信息密度窗口，桌面采用 `720–860px`（`min(860px, 100vw - 48px)`）× `min(640px, 85vh)` 非对称双栏，圆角 `xl 28`：左 `188px` 轻底导览（`fillSubtle` + 右隔 `1px borderSubtle`，导览行高 `36`、圆角 `full`、行间 `gap: 2px`，**选中态只切换 `fillDefault` 底板 + `textPrimary 600`，左侧严禁加竖条**），右 `bgElevated` 独立滚动 |
+| 复杂工作窗（桌面双栏，D53） | 设置中心、协作空间设置、Zotero / 信源导入、全文检索等高信息密度窗口，桌面采用 `720–860px`（`min(860px, 100vw - 48px)`）× `min(640px, 85vh)` 非对称双栏，圆角 `xl 28`：左 `188px` 轻底导览（`fillSubtle` + 右隔 `1px borderSubtle`，导览行高 `36`、圆角 `full`、行间 `gap: 2px`，**选中态只切换 `fillDefault` 底板 + `textPrimary 600`，左侧严禁加竖条**），右 `bgElevated` 独立滚动 |
 | Toast（D67） | 反色面 `--uiInverseSurface` + `--uiInverseText` + `--uiShadowFloat`，最小高 `48`，圆角 `lg 24`，内边距 `12 16`，文字 `14/20`，状态图标随文字色，可点击正文与关闭钮的状态层也取文字色，操作文字 `--uiInverseBrand`；**错误与警告保留各自淡底**（`dangerTint` / `warningTint`），不进反色面，红色只出现在危险里；弹入走 Playful，位置沿用现有通知位；归档通知（`archiveToast`）是独立动效组件，不套用本行 |
 | Tooltip（D67） | 反色面，无阴影，圆角 `sm 8`，`12/16 500`，内边距 `6 10`，默认延迟 400ms 出现（`showAfter` 可覆盖） |
 | 宽幅例外 | 浏览器面板、3D 场景编辑器、全景查看器、全屏预览与全屏编辑保留 `wideDialog` / `fullscreen` |
@@ -682,7 +683,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 | 部位 | 规格 |
 |---|---|
-| 密度档与间距 | 页面根启用 `data-density="dense"`（控件 `28px`、输入圆角 `sm 8px`、顶栏高 `44px`）。**标题栏与下方内容/卡片之间不加分隔细线，统一留白 `16px`；同级卡片间距 `12px`；所有卡片圆角统一 `16px`**。**页面外边距四边统一 `12px`（D70）**：顶边只在窗口按钮会压到卡片时让出标题带（Windows `--windowControlsTop 36`；macOS 没有一级入口导航轨时 `--windowInsetTop`，导航轨在时红黄绿按钮落在导航轨一列上方，不占卡片）；三栏顶栏一律 `44px`、无上内边距，首行同一条线；顶栏空白处兼作窗口拖动区（Windows 仍只用顶部标题带，Work 嵌入覆盖层与窄屏抽屉不用）；宿主挂在页面之上的全局拖动带（高 `--windowInsetTop`）会压住卡片顶栏、吞掉点击，独立窗口的 Harness 页在时让它退场，只用页面自带、高度等于顶边外边距的那条 |
+| 密度档与间距 | 页面根启用 `data-density="dense"`（控件 `28px`、输入圆角 `sm 8px`、顶栏高 `44px`）。**标题栏与下方内容/卡片之间不加分隔细线，统一留白 `16px`；同级卡片间距 `12px`；所有卡片圆角统一 `16px`**。**页面外边距四边统一 `12px`（D70）**：顶边只在窗口按钮会压到卡片时让出标题带（Windows `--windowControlsTop 36`；macOS 没有一级入口导航轨时 `--windowInsetTop`，导航轨在时红黄绿按钮落在导航轨一列上方，不占卡片）；三栏顶栏一律 `44px`、无上内边距，首行同一条线；顶栏空白处兼作窗口拖动区（Windows 仍只用顶部标题带，窄屏抽屉不用）；宿主挂在页面之上的全局拖动带（高 `--windowInsetTop`）会压住卡片顶栏、吞掉点击，Harness 处在前台时由 `.harnessDragRegion` 让全局拖动带退场并改用页面自带、高度等于顶边外边距的那条，切往其他一级入口留在后台时随 `.harnessDragRegion` 卸载立即恢复全局拖动带 |
 | 三栏编程工作区与空态 | 整屏继承 `--uiBgApp`（`macGlass` 下直接透出原生液态玻璃，Work 嵌入覆盖层保留 `--uiBgAppNested`），内容按 `--modeSwitchRailOffset` 避让；空态居中展示 `harnessMark (48px)` + 定位短句 + `ink` 主按钮「打开项目文件夹」+ 最近工程单列快捷行（高 `36`、等宽缩短路径），与工作区同一套外边距：左侧 `44` 顶栏 + 居中引导，右侧远程侧边栏为同形制悬浮卡。打开工程后呈现对齐 Science 的三栏悬浮停靠工作台：<br>• **左栏（工程与会话，默认 `248px`，可拖拽 `200–400px`）**：`md 16` `bgSurface` 悬浮卡（零阴影），承载返回/品牌头、搜索筛选、新建对话（与工程行同网格的行按钮，不用整条墨色胶囊）、多工程分组（活跃工程置顶展开历史会话与子 Agent，运行中会话显示 §9.4 Coda Blue 思考光点，不做本地文件树；还没发过消息的新对话不加占位条目，由所在工程行以 `--uiFillDefault` 底色显示为选中，发出第一条后才出现会话条目），底部设置不加分隔线；<br>• **中栏（编程对话，最小宽 `≥ 360px`）**：通透阅读舞台与无底线 `44px` 单行顶栏（展开左栏、对话标题双击重命名、子 Agent 弹层、内核切换、可点击 Git 分支/变更胶囊，最右是右栏两个面的开关「远程 / 检视」（检视贴最右），点亮着的那个收起右栏），居中列宽 `min(100%, 880px)` 挂载宿主 `agent`，空对话欢迎语在消息区垂直居中；<br>• **右栏（代码与变更检视，默认 `440px`，可拖拽 `320–780px`）**：`md 16` `bgSurface` 悬浮卡，分两个面、各用各的 `44` 顶栏、互不混排（D70）：检视面的下划线 Tab 栏承载「文件」（目录浏览 + 多标签带行号 CAS 文本编辑与媒体预览）、「变更」（Git 状态筛选 + 行/词级高亮 Diff）与「记忆」（`memoryPanel`），宽幅 `≥ 620px` 或放大态自动切为左右分栏；远程面（远程预览开启后）顶栏左为「终端 / 文件」切换，右为主机选择（连接状态点在选择框内）、延迟、端口转发与「⋯」，下方会话横条与终端，同步状态条贴底。两面顶栏最右是同一组面板动作（放大态「唤出对话」、放大 / 还原、中右互换），桌面停靠不放收起按钮（由中栏面板开关收起），窄屏抽屉另有关闭；<br>• 三栏间 `12px` 隐形拖拽手柄（悬停 `3×36px` 胶囊、双击复位、键盘微调与 `localStorage` 记忆），支持中右互换、右栏一键放大（`Cmd/Ctrl+Shift+M`）并滑出保活对话抽屉；`≤ 1100px` 退化为带 `--uiScrim` 的左右侧滑抽屉（Work 嵌入覆盖层默认收起右栏，可随时展开） |
 | 对话与执行时间线 | 居中阅读列宽 `min(100%, 880px)`；连续工具调用收束为可展开执行时间线，左侧 `1.5px borderDefault` 竖轨串联步骤，尾部 `tabular-nums` 展示耗时与增删行数。**思考、单个工具调用、时间线标题与步骤共用一种行（内置内核与 Antigravity 内核一致）**：高 `30`、无底板，悬停 `fillSubtle`、键盘聚焦 `focusPlate`；左侧 14px 图标位（`textTertiary`，运行中换成 §9.4 品牌色 6px 光点，失败用 `dangerIcon`），工具名 `500` 字重不超过行宽 40%，目标摘要等宽 `12px`、`textTertiary`、单行省略（完整内容放悬停提示），尾部依次为增删行数、耗时、状态与旋转 90° 的展开箭头且整组不换行；成功不写「已完成」，只有等待确认、失败与中断才标出。展开内容挂在图标中线的竖轨上；思考正文用正文字体 `13/20`、`textSecondary`，正在输出时标题扫光 |
 | 代码 Diff 块 | 容器 `bgNode`（零阴影），圆角 `md 16`，头部无多余横线仅用 `fillSubtle` 底板区隔，正文使用 §2.4 双模式 `--uiDiffAdd*` / `--uiDiffDel*` 与 `--uiFontMono`（`tabular-nums slashed-zero`） |
@@ -745,9 +746,17 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 
 沿用 v1.2 §13.1 全部规则：桌面是业务主线，窄屏由 CSS 断点与 `lib/viewport.ts` 驱动；Coda 输入区窄屏重排并保持软键盘贴底、会话不卸载；模型参数共用底部弹层；文件与编辑器使用 Dockview 最大化组切换；字符潮汐在触屏背景限 30fps / 1.5 DPR，后台停绘。
 
-### 13.2 Android 首版 Coda
+### 13.2 Android 卡牌舞台（MVP，2026-12-07）
 
-沿用 v1.2 §13.2 全部规则：独立移动导航（会话列表 / 昨日用量 / 聊天 / 详情 / 创作 / 设置），页面右滑进出配合下层左移 24%（Slow + OutExpo），浮窗从底进出，图片预览磨砂暗层，`-webkit-backdrop-filter` 前置书写，`codaNative.haptic` 系统触感反馈，桌面专属组件按需加载；色彩与字体自动继承 v3.0 冷中性 / 石墨 / Coda Blue 体系（聊天用户气泡用 `--uiInkFill` + `--uiTextOnInk`，或 `--uiBrandFill` + `--uiTextOnBrand`）。
+Android 不再有独立的列表 / 详情 / 创作多页导航，改为一屏卡牌舞台（`components/mobile/mobileStage.vue`，决策见 `docs/mobileCodaDesign.md`）：
+
+- **顶栏**：左设置圆钮（登录后为品牌实底 + 账号首字）、中间会话名 + 运行位置胶囊（`24px` 高、`fillSubtle` 底，前置 `7px` 状态点：接力品牌色、本地直连墨色、离线 `uiDangerIcon`、本机空心描点）、右新建圆钮；圆钮 `44×44`、`uiBgElevated`，无阴影。
+- **当前会话**：占满顶栏与卡牌带之间，消息列表与桌面共用；已打开的会话保持挂载。
+- **辉光输入浮岛**：`56px` 单行高、`--uiRadiusXl` 圆角、`uiBgElevated` 实体层盖在 G2 光云之上（光云常驻，§9.4）；左侧模型圆钮，右侧附件、上下文用量与发送，没有麦克风按钮，占位文字提示「按住说话」并单行省略。
+- **语音胶囊**：长按输入框 450ms，浮岛以 Slow + OutExpo 收窄到 `184px` 胶囊，实体层叠一层 `uiBrandTint`，15 根 `3×26` 品牌色声纹条随音量伸缩，整个胶囊 `scale(1 + 音量 × 0.06)`、光云 `scale(1 + 音量 × 0.2, 1 + 音量 × 0.6)`（以底边为原点）。上方 `uiBgElevated` 气泡显示提示与实时文字（超长时保留末尾）；两侧是 `44px` 的取消 / 转文字圆形目标，拖过 72px 时目标转为墨色实底（`uiInkFill`）并震动一次。减弱动效时胶囊不缩放、声纹不动画。
+- **卡牌带**：复用桌面卡牌（≤ 760px 档 `62×80`），横向滚动吸附到中央，首尾留半屏空白，两侧 18% 渐隐；当前牌抬起并带底部指示条，触屏不因残留悬停抬起；分组展开后成员底下铺组内头像色淡渐变（55%），首尾圆角。软键盘打开时卡牌带以 Slow + OutExpo 收起；语音胶囊进行中淡到 30%。
+- **浮窗**：设置从底部滑到状态栏下方（上沿 `uiRadiusLg`、顶部 `4×36` 拖拽条），卡牌操作、新建、移到分组等用共用底部弹层（D13）。
+- 沿用：图片预览磨砂暗层、`-webkit-backdrop-filter` 前置书写、`codaNative.haptic` 系统触感（换牌经过中央 `tap`、长按与进入语音 `long`）、桌面专属组件按需加载；色彩与字体继承 v3.0 冷中性 / 石墨 / Coda Blue 体系（聊天用户气泡用 `--uiInkFill` + `--uiTextOnInk`，或 `--uiBrandFill` + `--uiTextOnBrand`）。
 
 ## 14. 无障碍与 RTL
 
@@ -911,3 +920,4 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `16px` 卡片
 | Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
 | Google Sans Code 字形文件 | `packages/tokens/` | 等宽栈已改为 Google Sans Code 起，当前依赖本机已装字体并回退 JetBrains Mono / 系统等宽；与 Google Sans / MiSans 一并待引入未修改的官方原版 WOFF2 |
 | v3.0 W1–W4 实机视觉走查 | 全端（macOS `macGlass` / Windows / Android，浅深双模式） | W1–W4 只通过类型检查、样式编译与前端完整构建，尚未在浏览器与桌面 App 中目视验收新色值、控件尺寸、按下质感、反色 Toast、Harness 紧凑档，以及光云（深色光云强度、Coda 输入条下方透出的光是否压到卡牌栏、Science 浮岛亮起时的底色切换）、思考光点与 G3 绽放；W4 另需看 Token 活跃度热力图新色阶、选中态改中性后的辨识度（选中与悬停同为 `fillStrong` 的 Chip）、焦点底板在深色下的可见度、8 辐条转圈对齐、iOS 远程控制页与 Coda Workspace 公开页（含深色模式），以及修正后才生效的像素状态图示深色色板、软键盘弹出隐藏卡牌栏、Science 抽屉 Windows 避让；另需在构建安装的桌面 App 中看各模块左轨避让 |
+| Android 卡牌舞台实机走查 | Android ARM64 真机（浅深双模式） | §13.2 只在无头 Chromium 手机视口（模拟原生语音桥）里截图核对过；需在真机上看卡牌带吸附与换牌触感、软键盘收起卡牌带、语音胶囊的缩放与声纹跟手程度、拖向取消 / 转文字时是否被系统手势打断，以及光云在 OLED 深色下的强度 |

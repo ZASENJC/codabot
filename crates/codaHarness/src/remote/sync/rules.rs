@@ -53,8 +53,11 @@ pub(crate) struct TrustGate {
     agent: Gitignore,
 }
 
+/// 信任门清单不区分大小写：macOS、Windows 默认的文件系统上 `PACKAGE.JSON` 就是 `package.json`，GNU make 也读 `makefile`
+///（多拦只会多弹一次确认）。
 fn buildMatcher(patterns: &[&str]) -> Gitignore {
     let mut builder = GitignoreBuilder::new("/");
+    let _ = builder.case_insensitive(true);
     for line in patterns {
         let _ = builder.add_line(None, line);
     }

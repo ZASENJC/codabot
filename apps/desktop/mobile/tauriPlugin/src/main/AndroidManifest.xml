@@ -10,6 +10,12 @@
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
   <uses-feature android:name="android.hardware.microphone" android:required="false" />
+  <!-- Android 11 起须声明要查询的识别服务，否则 SpeechRecognizer.isRecognitionAvailable 恒为 false。 -->
+  <queries>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+  </queries>
   <application>
     <service
       android:name=".mobileService"

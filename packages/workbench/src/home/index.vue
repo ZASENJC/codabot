@@ -175,8 +175,6 @@
     </section>
 
     <userMenu />
-    <homeRail :items="railItems" @select="selectRailItem" />
-    <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
     <collabSetupDialog
       v-model="setupVisible"
       :initialTab="setupInitialTab"
@@ -200,7 +198,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   IconAlertTriangle,
@@ -212,7 +210,6 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconLayoutBoard,
-  IconLibraryPhoto,
   IconLink,
   IconPlus,
   IconRefresh,
@@ -224,12 +221,10 @@ import {
 } from "@tabler/icons-vue";
 import { useHost, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
 import homeHero from "./homeHero.vue";
-import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
 import collabSetupDialog, { type SetupTab } from "./collabSetupDialog.vue";
 import floatingAgent from "../workspace/components/floatingAgent.vue";
-import { drawDialogFrom } from "./dockMotion";
 import {
   formatWorkspaceError,
   listWorkspaces,
@@ -264,15 +259,6 @@ const showCanvas = computed(() => rawCanvasVisible.value || !rawCollabVisible.va
 const showCollab = computed(() => rawCollabVisible.value);
 const showTrackSwitch = computed(() => showCanvas.value && showCollab.value);
 
-// 素材库首次打开时才加载。
-const assetLibraryDialog = defineAsyncComponent(() => import("../assetLibraryDialog.vue"));
-const assetsVisible = ref(false);
-const assetsMounted = ref(false);
-watch(assetsVisible, open => { if (open) assetsMounted.value = true; });
-// 素材库从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
-const railItems = computed<RailItem[]>(() => [
-  ...(showCanvas.value && hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
-]);
 const router = useRouter();
 const pageLifetime = new AbortController();
 const creating = ref(false);
@@ -466,12 +452,6 @@ const displayCollabWorkspaces = computed(() =>
   collabWorkspaces.value.length ? collabWorkspaces.value : isGuidePreview.value ? previewCollabWorkspaces : [],
 );
 
-function selectRailItem(id: string, origin: HTMLElement) {
-  if (id !== "assets") return;
-  drawDialogFrom(origin);
-  assetsVisible.value = true;
-}
-
 onMounted(() => {
   // 接力页面或远端连接显示主机登记的项目。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
@@ -484,9 +464,6 @@ watch(showCollab, visible => {
   } else {
     setupVisible.value = false;
   }
-});
-watch(showCanvas, visible => {
-  if (!visible) assetsVisible.value = false;
 });
 
 onUnmounted(() => {
@@ -525,13 +502,16 @@ function handleProjectCommand(command: unknown) {
   else if (command === "remove") removeProject(project);
 }
 
+// 首页切到其他一级入口时留在后台：期间完成的打开或新建不再把主人拉回 Work，与页面卸载时一致。
+const onHomePage = () => !pageLifetime.signal.aborted && route.path === "/work";
+
 async function enterWorkbench() {
-  if (pageLifetime.signal.aborted) return;
+  if (!onHomePage()) return;
   await router.push("/workbench");
 }
 
 async function enterCollabWorkspace(workspaceId?: string) {
-  if (pageLifetime.signal.aborted) return;
+  if (!onHomePage()) return;
   const target = workspaceId?.trim();
   await router.push(target ? `/workspace/${encodeURIComponent(target)}` : "/workspace");
 }

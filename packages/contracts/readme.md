@@ -12,7 +12,7 @@
 | `@coda/contracts/sessionFile` | [src/sessionFile.ts](./src/sessionFile.ts) | C3 v2 JSONL 会话头与条目 Schema |
 | `@coda/contracts/apiInventory` | [src/apiInventory.ts](./src/apiInventory.ts) | C4 前后端路由清单 `frontendApi.json` 校验 Schema |
 | `@coda/contracts/agent/types` | [src/agent/types.ts](./src/agent/types.ts) | Agent 事件、引用、上下文和子 Agent 类型 |
-| `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布与素材引用的数据类型、查询和构造 |
+| `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布节点输出引用的数据类型、查询和构造（全局素材引用已于 2026-12-08 随素材库移除），以及按文件名判断媒体类型的 `mentionAssetType` |
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求、更新信息以及工作台 / Harness / Science / News 模块签名包契约类型 |
 | `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`、`News`）、固定一级入口顺序与包/设置键元数据 |
@@ -48,7 +48,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（2026-12-08 共 444 条前端登记路由）。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（2026-12-09 共 459 条前端登记路由）。 |
 
 ## 相关规范
 

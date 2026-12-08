@@ -455,7 +455,15 @@ async function removeConversation(file: string) {
   }
 }
 
+function stopAll() {
+  for (const view of conversationRefs.values()) {
+    if (view.isBusy()) view.stop();
+  }
+}
+
 watch(() => scope.directory(), directory => {
+  // 切换工程前先中止旧工程仍在进行中的对话流，避免释放租约或卸载前产生孤儿写入。
+  stopAll();
   requestId++;
   history.value = [];
   conversations.value = [];
@@ -510,10 +518,21 @@ async function fillPrompt(prompt: string, options?: { append?: boolean }): Promi
   if (!view || loading.value || historyLoading.value || !initialized.value) return false;
   return Boolean(await view.fillPrompt?.(prompt, options));
 }
+// 宿主扩展点（Harness 远程联调）：把远端来信投到已打开的那个会话（可以不在前台，回复照常在后台接收）；
+// 会话没打开、加载中或正忙时返回 false，由 Harness 页面稍后再投。
+function sendLink(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
+  const item = conversations.value.find(conversation => conversation.file === link.sessionFile);
+  const view = item && conversationRefs.get(item.key);
+  if (!view || loading.value || !initialized.value) return false;
+  const { sessionFile: _file, ...message } = link;
+  return view.sendLink(message);
+}
 defineExpose({
   isBusy: () => [...conversationRefs.values()].some(view => view.isBusy()),
+  stopAll,
   send,
   fillPrompt,
+  sendLink,
   newConversation,
   selectConversation,
   renameConversation,

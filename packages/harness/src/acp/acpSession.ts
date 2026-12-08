@@ -49,19 +49,23 @@ function endThinking(msg: AcpMessage | undefined) {
 }
 
 function upsertMessageTool(session: AcpSessionDetail, incoming: AcpToolCall) {
+  // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
+  for (let m = session.messages.length - 1; m >= 0; m--) {
+    const parts = session.messages[m]?.parts ?? [];
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i];
+      if (part?.type === "tool" && part.tool.toolCallId === incoming.toolCallId) {
+        part.tool = { ...part.tool, ...incoming };
+        return;
+      }
+    }
+  }
   let msg = session.messages[session.messages.length - 1];
   if (!msg || msg.role !== "assistant") {
     msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
     session.messages.push(msg);
   }
   if (!msg.parts) msg.parts = [];
-  for (let i = msg.parts.length - 1; i >= 0; i--) {
-    const part = msg.parts[i];
-    if (part?.type === "tool" && part.tool.toolCallId === incoming.toolCallId) {
-      part.tool = { ...part.tool, ...incoming };
-      return;
-    }
-  }
   endThinking(msg);
   msg.parts.push({ type: "tool", tool: incoming });
 }
@@ -98,6 +102,8 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
+  // 回合已结束，但 agy 还有后台命令在跑或自己在接着输出的会话。
+  const backgroundIds = ref<Set<string>>(new Set());
   const draftIds = ref<Set<string>>(new Set());
 
   let controller: AbortController | undefined;
@@ -122,9 +128,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     activeSessionId.value ? (openSessions[activeSessionId.value] ?? null) : null,
   );
 
-  const runningFileKeys = computed<string[]>(() =>
-    Array.from(runningIds.value).map(id => acpFileKey(id)),
-  );
+  // 回合进行中或后台仍在运行：左栏照样标出运行中，离开与重启 agy 前照样提醒。
+  const busyIds = computed<string[]>(() => Array.from(new Set([...runningIds.value, ...backgroundIds.value])));
+  const runningFileKeys = computed<string[]>(() => busyIds.value.map(id => acpFileKey(id)));
 
   function markDraft(sessionId: string, draft: boolean) {
     if (draftIds.value.has(sessionId) === draft) return;
@@ -151,6 +157,26 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  // 后台运行结束（命令跑完、agy 说完或被停止）：像回合结束一样收起思考并刷新右栏 Git 状态。
+  function markBackground(sessionId: string, active: boolean) {
+    const was = backgroundIds.value.has(sessionId);
+    const detail = openSessions[sessionId];
+    if (detail) detail.background = active;
+    for (const list of Object.values(sessionsByDirectory)) {
+      const target = list.find(item => item.sessionId === sessionId);
+      if (target) target.background = active;
+    }
+    if (was === active) return;
+    const next = new Set(backgroundIds.value);
+    if (active) next.add(sessionId);
+    else next.delete(sessionId);
+    backgroundIds.value = next;
+    if (!active) {
+      if (detail) endThinking(detail.messages.at(-1));
+      options.onTurnSettled?.(sessionId);
+    }
+  }
+
   function watchLoad(event: AcpStreamEvent) {
     const sessionId = "sessionId" in event ? event.sessionId : undefined;
     const watch = sessionId ? loadWatches.get(sessionId) : undefined;
@@ -169,7 +195,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   // 事件流断开又连上：断开期间的事件都没收到，正在运行的会话可能早已结束（停在运行中）或缺了几段回复，立即与后端对齐；
   // 其余缓存的同步标记已过期，打开时再对齐。
   function resyncAfterReconnect() {
-    for (const sessionId of runningIds.value) {
+    for (const sessionId of busyIds.value) {
       const detail = openSessions[sessionId];
       if (!detail?.directory) continue;
       if (sessionId === activeSessionId.value) void openSession(detail.directory, sessionId, { force: true, quiet: true });
@@ -211,6 +237,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         if (event.running !== undefined) {
           markRunning(event.sessionId, event.running);
         }
+        if (event.background !== undefined) {
+          markBackground(event.sessionId, event.background);
+        }
         return;
       }
       case "acp.turn.start": {
@@ -229,6 +258,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
                   title: detail.title || event.userMessage.text.slice(0, 48) || "Antigravity 对话",
                   updatedAt: new Date().toISOString(),
                   running: true,
+                  background: false,
                 },
                 ...list,
               ];
@@ -464,6 +494,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       resyncAfterTurn.add(sessionId);
     }
     markRunning(sessionId, running);
+    markBackground(sessionId, Boolean(detail.background));
     return { detail, resync };
   }
 
@@ -561,6 +592,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     resyncAfterTurn.delete(sessionId);
     markDraft(sessionId, false);
     markRunning(sessionId, false);
+    markBackground(sessionId, false);
     // 左栏条目来自会话列表，没在本页打开过的会话也要移掉。
     for (const [directory, list] of Object.entries(sessionsByDirectory)) {
       if (list.some(item => item.sessionId === sessionId)) {
@@ -673,6 +705,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     sessionsByDirectory,
     openSessions,
     runningIds,
+    busyIds,
     runningFileKeys,
     start,
     stop,

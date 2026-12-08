@@ -5,6 +5,7 @@ pub use catalog::protectedPaths;
 mod children;
 mod direct;
 mod execution;
+mod goal;
 mod history;
 mod inputs;
 mod locale;
@@ -44,7 +45,10 @@ use std::{
 };
 use uuid::Uuid;
 
-type Runs = Arc<Mutex<HashMap<(PathBuf, String), Weak<Execution>>>>;
+// `runs`、`dispatch` 与 `OperationRouter` 经类型擦除断开 `DesktopHost ↔ Execution / NativeDispatch / ControlRoutes` 的具体类型环，
+// 避免 rustc 在检查含 `&DesktopHost` 的 `async fn` 时于多路自反图上反复展开 `Send`/`Sync` 自动 trait 证明。
+type AnyWeak = Weak<dyn std::any::Any + Send + Sync>;
+type Runs = Arc<Mutex<HashMap<(PathBuf, String), AnyWeak>>>;
 
 #[derive(Clone, Debug)]
 #[cfg_attr(not(feature = "news"), allow(dead_code))]
@@ -57,7 +61,19 @@ pub(crate) struct ActiveRunSnapshot {
 
 #[derive(Clone)]
 pub(crate) struct OperationRouter {
-    pub control: Arc<crate::routes::ControlRoutes>,
+    control: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl OperationRouter {
+    pub(crate) fn new(control: Arc<crate::routes::ControlRoutes>) -> Self {
+        Self { control }
+    }
+
+    pub(crate) fn control(&self) -> &crate::routes::ControlRoutes {
+        self.control
+            .downcast_ref::<crate::routes::ControlRoutes>()
+            .expect("OperationRouter 仅存放 ControlRoutes")
+    }
 }
 
 #[derive(Clone)]
@@ -78,7 +94,7 @@ pub struct DesktopHost {
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
     groupBus: Arc<crate::registry::groupBus::GroupBus>,
-    dispatch: Arc<std::sync::OnceLock<Weak<NativeDispatch>>>,
+    dispatch: Arc<std::sync::OnceLock<AnyWeak>>,
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
@@ -146,7 +162,7 @@ impl DesktopHost {
 
     /// 注入控制路由，供原生 `appOperation` 进程内零 HTTP 直调全部 40 项应用操作。
     pub fn setOperationRouter(&self, control: Arc<crate::routes::ControlRoutes>) {
-        let _ = self.operationRouter.set(OperationRouter { control });
+        let _ = self.operationRouter.set(OperationRouter::new(control));
     }
 
     pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {
@@ -156,7 +172,7 @@ impl DesktopHost {
     /// 信任门用的 Harness 中枢：未启用或没有任何同步绑定时返回 `None`，不会为此创建中枢。
     #[cfg(feature = "harness")]
     pub(crate) fn harnessHubForGate(&self) -> Option<Arc<coda_harness::remote::RemoteHub>> {
-        self.operationRouter()?.control.control().harnessHubForGate()
+        self.operationRouter()?.control().control().harnessHubForGate()
     }
 
     pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
@@ -164,14 +180,18 @@ impl DesktopHost {
     }
 
     pub(crate) fn weakDispatch(&self) -> Weak<NativeDispatch> {
-        self.dispatch
-            .get()
-            .cloned()
+        self.dispatch()
+            .as_ref()
+            .map(Arc::downgrade)
             .unwrap_or_default()
     }
 
     pub(crate) fn dispatch(&self) -> Option<Arc<NativeDispatch>> {
-        self.dispatch.get().and_then(Weak::upgrade)
+        self.dispatch
+            .get()?
+            .upgrade()?
+            .downcast::<NativeDispatch>()
+            .ok()
     }
 
     pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
@@ -347,7 +367,8 @@ pub fn routesWithRegistry(
             .withManagement(host.clone())
             .withReads(host.clone()),
     );
-    let _ = host.dispatch.set(Arc::downgrade(&dispatch));
+    let erasedDispatch: Arc<dyn std::any::Any + Send + Sync> = dispatch.clone();
+    let _ = host.dispatch.set(Arc::downgrade(&erasedDispatch));
     Ok((dispatch, host))
 }
 
@@ -377,6 +398,8 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             | "EBUSY"
             | "LEASE_HELD"
             | "LEASE_LOST"
+            | "leaseHeld"
+            | "leaseLost"
             | "HISTORY_READONLY"
             | "MODEL_GRANT_CHANGED",
         ) => 409,
@@ -405,19 +428,46 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             .or_else(|| proxy.map(|(s, _)| s.as_u16()))
             .unwrap_or(503),
     };
-    let message = match code {
+    let proxyDetail = coda_kernel::transport::proxyFailureDetail(&error);
+    let resolvedCode = code.or_else(|| proxyDetail.and_then(|d| d.code));
+    let message = match resolvedCode {
         Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
             "模型返回了无效的工具调用，请重试或切换模型".into()
         }
+        Some("insufficient_points") => "积分不足，请充值后再试".into(),
+        Some("session_revoked") => "登录会话已失效，请重新登录".into(),
+        Some("site_session_expired") => "合作站点登录状态已失效，请重新用该站点登录".into(),
+        Some("user_disabled") => "账号已停用".into(),
+        Some("model_not_found") => "模型不存在或已下线，请刷新模型列表".into(),
+        Some("endpoint_not_supported") => "该模型不支持当前协议".into(),
+        Some("too_many_concurrent_requests") => "并发请求数已达上限，请稍后再试".into(),
+        Some("rate_limited") => "请求过于频繁，请稍后再试".into(),
+        Some("upstream_rate_limited") => match proxyDetail.and_then(|d| d.retryAfterSecs) {
+            Some(secs) => format!("模型上游请求限流，请在 {secs} 秒后重试"),
+            None => "模型上游请求限流，请稍后再试".into(),
+        },
+        Some("upstream_invalid_request") => proxyDetail
+            .and_then(|d| d.message)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "请求内容被模型上游拒绝，请调整后重试".into()),
+        Some("upstream_error") => {
+            if status == 502 {
+                "服务暂时不可用，请稍后再试".into()
+            } else {
+                proxyDetail
+                    .and_then(|d| d.message)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "模型上游暂时异常，请稍后再试".into())
+            }
+        }
+        Some("site_unavailable") => "合作站点暂不可用，请稍后再试".into(),
         _ if status >= 500 => "服务暂时不可用，请稍后再试".into(),
         _ => error.to_string(),
     };
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
         message,
-        code: code
-            .or_else(|| proxy.and_then(|(_, c)| c))
-            .map(str::to_owned),
+        code: resolvedCode.map(str::to_owned),
     }
 }
 fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8>>> {
@@ -463,11 +513,18 @@ impl DesktopHost {
     pub(crate) fn settings(&self) -> Result<Value> {
         readJson(&self.data, "settings.json")
     }
+    fn upgradeRun(weak: &AnyWeak) -> Option<Arc<Execution>> {
+        weak.upgrade()?.downcast::<Execution>().ok()
+    }
+    fn registerRun(&self, key: (PathBuf, String), exec: Arc<Execution>) {
+        let erased: Arc<dyn std::any::Any + Send + Sync> = exec;
+        self.runs.lock().insert(key, Arc::downgrade(&erased));
+    }
     fn active(&self, workspace: &Path, file: &str) -> Option<Arc<Execution>> {
         self.runs
             .lock()
             .get(&(workspace.to_owned(), file.into()))
-            .and_then(Weak::upgrade)
+            .and_then(Self::upgradeRun)
     }
     fn shared(&self) -> Result<Vec<PathBuf>, TurnError> {
         let conf = self.settings().map_err(turnError)?;
@@ -544,7 +601,7 @@ impl DesktopHost {
         let runs = self.runs.lock();
         let mut out = Vec::new();
         for ((workspace, file), weak) in runs.iter() {
-            if let Some(exec) = weak.upgrade()
+            if let Some(exec) = Self::upgradeRun(weak)
                 && !exec.childFile.load(std::sync::atomic::Ordering::Acquire)
             {
                 out.push(ActiveRunSnapshot {
@@ -762,6 +819,13 @@ impl TurnHost for DesktopHost {
             shared: self.shared()?,
         })
     }
+    fn resolveWorkDirectory(
+        &self,
+        context: &RequestContext,
+        directory: &str,
+    ) -> Result<PathBuf, TurnError> {
+        self.resolveWorkspace(context, directory)
+    }
     async fn preflight(
         &self,
         request: &TurnRequest,
@@ -785,6 +849,9 @@ impl TurnHost for DesktopHost {
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
         Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
             .map_err(turnError)?;
+        if let Some(goalInput) = &request.input.goal {
+            self.preflightGoal(request, &workspace, &file, goalInput)?;
+        }
         let execution = Execution::new(self.clone(), workspace.clone(), file.clone());
         execution.setRelay(request.background.is_some());
         Ok(PreparedTurn {

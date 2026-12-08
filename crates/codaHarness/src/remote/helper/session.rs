@@ -2,6 +2,7 @@
 //! 请求按编号多路复用，监听事件走独立队列；任何通道故障都使会话失效，调用方据此回退无代理方案。
 
 use super::super::RemoteError;
+use super::super::link::{LinkInbound, parseInbound};
 use super::super::execStream::{ExecStream, StreamInput, StreamItem};
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -64,6 +65,8 @@ struct Shared {
     watchers: Mutex<HashMap<u64, mpsc::UnboundedSender<HelperEvent>>>,
     /// 监听根 → 编号（同一根重复监听复用助手侧已有的监听）。
     rootIds: Mutex<HashMap<String, u64>>,
+    /// 远程联调的请求接收方（协议 2，`link` / `linkCancel` 事件）；会话失效时丢弃，接收方随之结束。
+    link: Mutex<Option<mpsc::UnboundedSender<LinkInbound>>>,
 }
 
 pub(crate) struct HelperSession {
@@ -89,6 +92,8 @@ struct Parser {
 enum Parsed {
     Reply(u64, Result<Reply, HelperError>),
     Event(u64, HelperEvent),
+    Link(LinkInbound),
+    Ignored,
 }
 
 impl Parser {
@@ -118,6 +123,9 @@ impl Parser {
 
 fn classify(value: Value, payload: Vec<u8>) -> Result<Parsed, String> {
     if let Some(kind) = value.get("event").and_then(Value::as_str) {
+        if matches!(kind, "link" | "linkCancel") {
+            return Ok(parseInbound(&value, payload).map_or(Parsed::Ignored, Parsed::Link));
+        }
         let watchId = value.get("watchId").and_then(Value::as_u64).unwrap_or(0);
         return Ok(Parsed::Event(watchId, match kind {
             "watch" => {
@@ -139,6 +147,7 @@ impl Shared {
     fn failAll(&self, reason: &str) {
         self.alive.store(false, Ordering::SeqCst);
         self.watchers.lock().clear();
+        self.link.lock().take();
         for (_, waiter) in self.pending.lock().drain() {
             let _ = waiter.send(Err(HelperError::Broken(reason.to_owned())));
         }
@@ -179,13 +188,19 @@ fn dispatch(shared: &Shared, parsed: Vec<Parsed>) {
                     let _ = waiter.send(result);
                 }
             }
+            Parsed::Link(inbound) => {
+                if let Some(sender) = shared.link.lock().as_ref() {
+                    let _ = sender.send(inbound);
+                }
+            }
+            Parsed::Ignored => {}
         }
     }
 }
 
 impl HelperSession {
     pub(crate) fn start(stream: ExecStream) -> Self {
-        let shared = Arc::new(Shared { pending: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), next: AtomicU64::new(1), bytesIn: AtomicU64::new(0), bytesOut: AtomicU64::new(0), exit: Mutex::new(None), watchers: Mutex::new(HashMap::new()), rootIds: Mutex::new(HashMap::new()) });
+        let shared = Arc::new(Shared { pending: Mutex::new(HashMap::new()), alive: AtomicBool::new(true), next: AtomicU64::new(1), bytesIn: AtomicU64::new(0), bytesOut: AtomicU64::new(0), exit: Mutex::new(None), watchers: Mutex::new(HashMap::new()), rootIds: Mutex::new(HashMap::new()), link: Mutex::new(None) });
         let input = stream.input();
         let task = tokio::spawn(readerLoop(stream, shared.clone()));
         Self { input, shared, writeLock: tokio::sync::Mutex::new(()), task }
@@ -212,6 +227,12 @@ impl HelperSession {
         let (tx, rx) = mpsc::unbounded_channel();
         self.shared.watchers.lock().insert(id, tx);
         (id, rx)
+    }
+
+    /// 登记（或撤下）联调请求的接收方；会话已失效时登记无效（接收方立即结束）。
+    pub(crate) fn setLinkSink(&self, sink: Option<mpsc::UnboundedSender<LinkInbound>>) {
+        let mut slot = self.shared.link.lock();
+        *slot = if self.alive() { sink } else { None };
     }
 
     /// 发送一个请求并等待响应；超时视为通道故障（会话作废）。

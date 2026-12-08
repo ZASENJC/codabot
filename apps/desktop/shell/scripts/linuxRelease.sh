@@ -13,6 +13,8 @@ export CODA_DESKTOP_WORKBENCH_ORIGIN="${CODA_DESKTOP_WORKBENCH_ORIGIN:-https://w
 export CODA_DESKTOP_UPDATE_URL="${CODA_DESKTOP_UPDATE_URL:-https://dl.codabot.app/desktop}"
 if [[ "$(uname -m)" != x86_64 ]]; then echo "Linux 发布构建需要原生 x64 机器" >&2; exit 1; fi
 export CARGO_HOME=/opt/cargo RUSTUP_HOME=/opt/rustup PATH="/opt/cargo/bin:$PATH"
+# 非 root 构建时 selfBuild.ts 把 HOME 设为镜像里没有的 /tmp/home：先建好，缓存卷为空时首次安装 rustup 才写得了 shell 配置
+[[ -n "${HOME:-}" ]] && mkdir -p "$HOME"
 command -v rustup > /dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable -q
 cd /app
 bun install --frozen-lockfile

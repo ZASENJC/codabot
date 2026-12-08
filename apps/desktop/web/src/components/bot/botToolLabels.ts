@@ -88,6 +88,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [botTools.workspace]: ["绑定", "工作区"],
   [botTools.groupMembers]: ["管理", "群聊成员"],
   [botTools.plan]: ["更新", "任务规划"],
+  updateGoal: ["更新", "会话目标"],
   [hostTools.bash]: ["运行", "命令"],
   [hostTools.otherMemory]: ["读取", "其他 Agent 的记忆"],
   [hostTools.listAppOperations]: ["查看", "应用操作"],
@@ -114,7 +115,6 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   loadTools: ["加载", "工具"],
   skillOperator: ["管理", "技能"],
   pluginBuilder: ["构建", "插件"],
-  assetOperator: ["管理", "素材库"],
   ffmpeg: ["处理", "音视频"],
   ffprobe: ["查看", "媒体信息"],
   transcribeAudio: ["转写", "音频"],
@@ -151,6 +151,7 @@ const scienceActionLabels: Record<string, Record<string, [string, string]>> = {
   [scienceTools.scienceKnowledge]: {
     search: ["检索", "文献知识库"],
     read: ["精读", "文献笔记"],
+    list: ["浏览", "工作区目录"],
     saveCard: ["保存", "研究知识卡"],
     importPaper: ["导入", "学术文献"],
   },

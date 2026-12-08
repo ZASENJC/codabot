@@ -14,9 +14,9 @@ use coda_contracts::HostFailure;
 use coda_harness::remote::{
     agentApi::{
         AgentSnapshot, ExecRequest, HarnessOpen, SendAction, SendGrant, SnapshotRequest,
-        TranscriptRequest, WaitFor, WaitRequest, semanticKeys,
+        TerminalSummary, TranscriptRequest, WaitFor, WaitRequest, semanticKeys,
     },
-    api::{ConnectRequest, ConnectResult},
+    api::{Adapter, ConnectRequest, ConnectResult},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -466,7 +466,23 @@ async fn terminalSend(
         _ => return Err(badRequest("需要 terminalId 与 actions，且不接受其他字段")),
     };
     validateActions(&actions)?;
-    let plan = c.raced(c.hub.planSend(&terminalId, runId, &actions)).await?;
+    c.checkNotAwaiting(&terminalId)?;
+    let summary = c.raced(c.hub.terminalSummary(&terminalId)).await?;
+    c.checkHost(&summary.hostId)?;
+    let mut actions = actions;
+    let linked = c.hub.linkActiveOnHost(&summary.hostId);
+    if linked && summary.agent.adapter != Adapter::Generic {
+        // 远程联调期间让远端 Agent 分清这不是真人说的（harnessRemoteLinkDesign §9.4）；普通 shell 的消息是粘贴加回车直接执行，不加前缀
+        for action in &mut actions {
+            if let Some(message) = &mut action.message {
+                *message = format!("[来自本机主会话] {message}");
+            }
+        }
+    }
+    let plan = match c.raced(c.hub.planSend(&terminalId, runId, &actions)).await {
+        Ok(plan) => plan,
+        Err(failure) => return inboxFallback(c, &summary, &actions, linked, false, failure).await,
+    };
     let terminal = &plan.terminal;
     let toolArgs = json!({ "terminalId": terminalId, "actions": actionsToolArgs(&actions) });
 
@@ -501,12 +517,50 @@ async fn terminalSend(
         }
     }
     let total = actions.len();
-    let outcome = c.raced(c.hub.agentSend(&terminalId, runId, actions, grant)).await?;
+    let kept = actions.clone();
+    let outcome = match c.raced(c.hub.agentSend(&terminalId, runId, actions, grant)).await {
+        Ok(outcome) => outcome,
+        Err(failure) => return inboxFallback(c, terminal, &kept, linked, true, failure).await,
+    };
     if outcome.reclaimed {
         return reclaimedOutput(outcome.applied, total, &terminal.hostAlias);
     }
     let (text, details) = jsonText(&outcome)?;
     output(domain(&terminal.hostAlias, &format!("已向终端「{}」发送", terminal.title)), text, details)
+}
+
+/// 远程联调期间消息送不进（输入框有真人草稿、终端已结束）时放进该终端的收件箱，远端用 `coda-local inbox` 读取（harnessRemoteLinkDesign §9.4）。
+async fn inboxFallback(
+    c: &RemoteCaller,
+    terminal: &TerminalSummary,
+    actions: &[SendAction],
+    linked: bool,
+    gated: bool,
+    failure: HostFailure,
+) -> Result<BuiltinToolOutput, HostFailure> {
+    let undeliverable = matches!(failure.code.as_str(), "PROMPT_NOT_EMPTY" | "TERMINAL_ENDED");
+    let messages: Vec<&str> = actions.iter().filter_map(|a| a.message.as_deref()).collect();
+    if !linked || !undeliverable || messages.is_empty() || messages.len() != actions.len() {
+        return Err(failure);
+    }
+    // 收件箱同样会被远端读走：与直接发送一样先过外传闸门（`gated` 为真表示这批内容已在发送前过过）
+    let hits = if gated { Vec::new() } else { c.exfilHits(messages.iter().copied()) };
+    if !hits.is_empty() {
+        let toolArgs = json!({ "terminalId": terminal.terminalId, "actions": actionsToolArgs(actions) });
+        if !cards::exfilCard(c, &terminal.hostAlias, "这次发送的内容", &hits, toolArgs).await? {
+            return ownerDenied("发送疑似含本机内容的消息");
+        }
+    }
+    if !c.hub.linkInboxPut(&terminal.hostId, &terminal.terminalId, &messages.join("\n\n")) {
+        return Err(failure);
+    }
+    let reason = if failure.code.as_str() == "PROMPT_NOT_EMPTY" { "输入框里有真人的草稿" } else { "终端已结束" };
+    let (text, details) = jsonText(&json!({ "terminalId": terminal.terminalId, "delivered": false, "inbox": true, "reason": reason }))?;
+    output(
+        domain(&terminal.hostAlias, &format!("{reason}，已放进终端「{}」的联调收件箱，未直接送达（远端可用 coda-local inbox 读取）", terminal.title)),
+        text,
+        details,
+    )
 }
 
 /// 授权卡 `toolArgs` 中的完整动作（原样回显，不据此扩展授权）。

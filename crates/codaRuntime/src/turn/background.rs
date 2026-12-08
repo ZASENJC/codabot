@@ -124,6 +124,8 @@ impl Turns {
                 Pending {
                     key: Key::bot(&turn.thread),
                     source: context.source.clone(),
+                    localOwner: context.localOwner,
+                    lease: None,
                     signals: signals.clone(),
                 },
             );

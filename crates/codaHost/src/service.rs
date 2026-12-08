@@ -47,7 +47,6 @@ pub trait ServiceBridge: Send + Sync {
 
 pub(crate) fn serviceFromCapability(item: HostCapabilitiesServicesItem) -> HostServiceInputService {
     match item {
-        HostCapabilitiesServicesItem::Assets => HostServiceInputService::Assets,
         HostCapabilitiesServicesItem::Skills => HostServiceInputService::Skills,
         HostCapabilitiesServicesItem::Canvas => HostServiceInputService::Canvas,
         HostCapabilitiesServicesItem::Question => HostServiceInputService::Question,
@@ -77,9 +76,6 @@ pub(crate) fn intersectServices(
 /// Unlisted actions are rejected with 403 before reaching the bridge.
 pub fn isAllowedServiceAction(service: HostServiceInputService, action: &str) -> bool {
     let allowed: &[&str] = match service {
-        HostServiceInputService::Assets => &[
-            "list", "read", "create", "update", "mkdir", "move", "delete", "import",
-        ],
         HostServiceInputService::Skills => &["list", "read", "create", "update"],
         HostServiceInputService::Canvas => &[
             "getCanvas",

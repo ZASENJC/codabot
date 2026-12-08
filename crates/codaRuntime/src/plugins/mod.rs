@@ -1033,7 +1033,6 @@ impl PluginRuntime {
             let target = match scope {
                 Some(scope) => LimitedTarget::Turn(Box::new(TurnService {
                     scope,
-                    dataRoot: self.config.dataRoot.clone(),
                     skills: self.skills.clone(),
                     fallback: self.services.service.clone(),
                 })),
@@ -1184,7 +1183,7 @@ impl PluginRuntime {
         Ok(mounts)
     }
 
-    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待后续按业务接入，
+    /// ACT: 已挂 workspace、pluginData、skills；bot、shared、temporary 根待后续按业务接入，
     /// 缺失的根对插件表现为不可用。所有写/删/改名/ffmpeg 输出经同一份保护清单守卫拦截。
     fn mounts(
         &self,
@@ -1203,12 +1202,6 @@ impl PluginRuntime {
             std::fs::create_dir_all(&dir)
                 .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "插件数据目录不可用"))?;
             mounts.insertUnleased(FileRoot::PluginData, &dir)?;
-        }
-        if wants(FileRoot::Assets) {
-            let dir = self.config.dataRoot.join("assets");
-            std::fs::create_dir_all(&dir)
-                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "全局素材目录不可用"))?;
-            mounts.insertUnleased(FileRoot::Assets, &dir)?;
         }
         if wants(FileRoot::Skills) {
             let dir = self.config.dataRoot.join("skills");

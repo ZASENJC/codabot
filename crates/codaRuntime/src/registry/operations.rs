@@ -1,6 +1,6 @@
-//! N3-D：`listAppOperations` 与 `appOperation`（40 项应用操作）原生注册与执行器。
+//! N3-D：`listAppOperations` 与 `appOperation`（34 项应用操作）原生注册与执行器。
 //!
-//! - 40 项元数据、描述、只读标记与 JSON Schema 编自 `apps/desktop/server/src/utils/mcp/operations.ts`；
+//! - 34 项元数据、描述、只读标记与 JSON Schema 编自 `apps/desktop/server/src/utils/mcp/operations.ts`；
 //! - 全部路由进程内零 HTTP 直调 `ControlRoutes::handleVerified`；
 //! - 保留受限设备、本机客户端、接力禁自定义模型、脱敏与 `PageControl::refreshResources` 广播。
 #![allow(non_snake_case, non_upper_case_globals)]
@@ -18,7 +18,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderName, HeaderValue, Method, Request, StatusCode, header},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_contracts::KernelToolResult;
 use coda_kernel::embedded::CancellationToken;
 use serde::Deserialize;
@@ -28,7 +27,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const maxAssetBytes: usize = 20 * 1024 * 1024;
 const maxResponseBytes: usize = 24 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
@@ -74,7 +72,7 @@ pub fn listAppOperationsDescriptor() -> Value {
     json!({
         "name": "listAppOperations",
         "label": "查询应用操作",
-        "description": "Look up app operations and their parameters for nodes, tools, skills, teams, the asset library, Agent history and daily model usage. Query the schema before calling appOperation.",
+        "description": "Look up app operations and their parameters for nodes, tools, skills, teams, Agent history and daily model usage. Query the schema before calling appOperation.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -219,8 +217,6 @@ fn buildUriWithQuery(path: &str, params: &Map<String, Value>) -> String {
 
 struct DispatchResponse {
     status: StatusCode,
-    contentType: Option<String>,
-    contentLength: Option<usize>,
     bytes: Vec<u8>,
 }
 
@@ -253,27 +249,13 @@ async fn dispatchNative(
     let req = builder
         .body(Body::from(body))
         .context("构造原生应用操作请求失败")?;
-    let resp = router.control.handleVerified(req, source, true).await;
+    let resp = router.control().handleVerified(req, source, true).await;
     let status = resp.status();
-    let contentType = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let contentLength = resp
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     let bytes = to_bytes(resp.into_body(), maxResponseBytes)
         .await
         .map_err(|_| anyhow!("应用操作响应超过大小上限"))?
         .to_vec();
-    Ok(DispatchResponse {
-        status,
-        contentType,
-        contentLength,
-        bytes,
-    })
+    Ok(DispatchResponse { status, bytes })
 }
 
 /// 供 Coda/Work 原生回合与对外 `/mcp` 共用的应用操作执行入口。
@@ -286,7 +268,6 @@ pub(crate) async fn executeAppOperation(
     agentDirectory: Option<String>,
     source: RequestSource,
     localClient: bool,
-    restricted: bool,
     lease: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<Value> {
@@ -297,9 +278,6 @@ pub(crate) async fn executeAppOperation(
         .iter()
         .find(|item| item.name == name)
         .context("应用操作不存在，请查询 listAppOperations")?;
-    if restricted && op.path.starts_with("/api/assets/") {
-        bail!("共享连接不能访问全局素材库");
-    }
     if !localClient && !op.readOnly && !op.path.starts_with("/api/agent/") {
         bail!("请在桌面端或服务器本机执行此应用管理操作");
     }
@@ -330,25 +308,7 @@ pub(crate) async fn executeAppOperation(
     }
 
     let method = Method::from_bytes(op.method.as_bytes()).context("无效的操作方法")?;
-    let (uri, contentType, body) = if op.name == "saveAsset" {
-        let assetPath = params
-            .get("path")
-            .and_then(Value::as_str)
-            .context("缺少 path")?;
-        let b64 = params
-            .get("base64")
-            .and_then(Value::as_str)
-            .context("缺少 base64")?;
-        let decoded = STANDARD.decode(b64).context("base64 内容无效")?;
-        ensure!(decoded.len() <= maxAssetBytes, "素材文件不能超过 20 MB");
-        let mut q = Map::new();
-        q.insert("path".into(), json!(assetPath));
-        (
-            buildUriWithQuery(&op.path, &q),
-            Some("application/octet-stream"),
-            decoded,
-        )
-    } else if method == Method::GET {
+    let (uri, contentType, body) = if method == Method::GET {
         (buildUriWithQuery(&op.path, &params), None, Vec::new())
     } else {
         ensure!(
@@ -371,37 +331,24 @@ pub(crate) async fn executeAppOperation(
     )
     .await?;
 
-    let rawResult = if op.name == "readAsset" && resp.status.is_success() {
-        ensure!(
-            resp.contentLength.is_none_or(|n| n <= maxAssetBytes)
-                && resp.bytes.len() <= maxAssetBytes,
-            "素材文件不能超过 20 MB"
-        );
-        json!({
-            "path": params.get("path").cloned().unwrap_or(Value::Null),
-            "mimeType": resp.contentType,
-            "base64": STANDARD.encode(&resp.bytes),
-        })
-    } else {
-        let parsed = serde_json::from_slice::<Value>(&resp.bytes).ok();
-        let okCode = parsed
+    let parsed = serde_json::from_slice::<Value>(&resp.bytes).ok();
+    let okCode = parsed
+        .as_ref()
+        .and_then(|v| v.get("code"))
+        .and_then(Value::as_i64)
+        == Some(200);
+    if !resp.status.is_success() || !okCode {
+        let msg = parsed
             .as_ref()
-            .and_then(|v| v.get("code"))
-            .and_then(Value::as_i64)
-            == Some(200);
-        if !resp.status.is_success() || !okCode {
-            let msg = parsed
-                .as_ref()
-                .and_then(|v| v.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("应用操作失败（{}）", resp.status.as_u16()));
-            bail!("{msg}");
-        }
-        parsed
-            .and_then(|mut v| v.get_mut("data").map(Value::take))
-            .unwrap_or(Value::Null)
-    };
+            .and_then(|v| v.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("应用操作失败（{}）", resp.status.as_u16()));
+        bail!("{msg}");
+    }
+    let rawResult = parsed
+        .and_then(|mut v| v.get_mut("data").map(Value::take))
+        .unwrap_or(Value::Null);
 
     let mut refreshErrors = Vec::new();
     if let Some(refresh) = &op.refresh {
@@ -433,7 +380,6 @@ pub(crate) struct AppOperationsExecutor {
     pub agentDirectory: String,
     pub source: RequestSource,
     pub localClient: bool,
-    pub restricted: bool,
     pub lease: Option<String>,
 }
 
@@ -477,7 +423,6 @@ impl ApprovedExecutor for AppOperationsExecutor {
                     Some(self.agentDirectory.clone()),
                     self.source.clone(),
                     self.localClient,
-                    self.restricted,
                     self.lease.as_deref(),
                     &cancel,
                 )

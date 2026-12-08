@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale, remoteImages, localFiles]"
+      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale, remoteImages, localFiles, touchInput]"
       class="markdownChunk"
       :class="{ isStreamingChunk: streaming && index === chunks.length - 1 }"
       :content="chunk"
@@ -13,6 +13,7 @@
       :codeOptions="codeOptions"
       :controls="markdownControls"
       :previewers="localFiles && remoteImages ? undefined : false"
+      :uiOptions="{ hideTooltip: touchInput }"
       :linkOptions="{ safetyCheck: false }"
       :cdnOptions="cdnOptions"
       :components="markdownComponents"
@@ -41,6 +42,7 @@ import chatImage from "./bot/chatImage.vue";
 import { useAgentScope } from "@/components/agent/scope";
 import { fileDataset, openDialogFile, parseMarkdownLink, resolveDialogFile, type ResolvedDialogFile } from "@/lib/codaFiles";
 import { markdownLocale } from "@/lib/i18n";
+import { touchInput } from "@/lib/viewport";
 import { isMediaFile } from "@/lib/workspaceFiles";
 import { createMarkdownBlocks } from "./markdownBlocks";
 
@@ -322,7 +324,7 @@ const chunks = computed(() => {
     top: auto;
   }
 
-  // 会话内表格：不压成超窄竖条，保持自然列宽并允许左右滑动；右上角功能按钮在表格范围内始终粘性保持在右上角。
+  // 会话内表格：不压成超窄竖条，保持自然列宽并允许左右滑动；虚拟消息行经 transform 定位，工具栏与代码块一致固定在表格上方右上角，避免随滚动滑入单元格。
   :deep([data-stream-markdown="table-wrapper"]) {
     position: relative;
     display: flex;
@@ -334,8 +336,8 @@ const chunks = computed(() => {
   }
 
   :deep([data-stream-markdown="table-wrapper"] > [data-stream-markdown="table-controls"]) {
-    position: sticky;
-    top: var(--uiSpace8);
+    position: relative;
+    top: auto;
     z-index: 3;
     align-self: flex-end;
     width: auto;
@@ -450,7 +452,10 @@ const chunks = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: max(var(--uiSpace24), var(--windowInsetTop, 0px)) var(--uiSpace24) var(--uiSpace24);
+  padding:
+    max(var(--uiSpace24), var(--windowInsetTop, 0px), calc(env(safe-area-inset-top, 0px) + var(--uiSpace12)))
+    var(--uiSpace24)
+    max(var(--uiSpace24), calc(env(safe-area-inset-bottom, 0px) + var(--uiSpace12)));
   background: var(--uiScrim);
   box-sizing: border-box;
 

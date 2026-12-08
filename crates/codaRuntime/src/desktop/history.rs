@@ -14,7 +14,7 @@ impl ManagementHost for DesktopHost {
         self.runs
             .lock()
             .values()
-            .filter_map(Weak::upgrade)
+            .filter_map(DesktopHost::upgradeRun)
             .filter_map(|e| e.page(context, kind))
             .collect()
     }
@@ -41,6 +41,10 @@ impl ManagementHost for DesktopHost {
         {
             return Err(TurnError::forbidden("共享连接不能访问 Coda 内部目录"));
         }
+        if matches!(action, WorkAction::GoalGet | WorkAction::GoalCancel) {
+            let sessionFile = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
+            self.ensureGoalEligible(context, &workspace, sessionFile, false, true)?;
+        }
         if isHome && !matches!(context.source, RequestSource::Local) {
             if matches!(action, WorkAction::Get) {
                 let file = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
@@ -64,11 +68,13 @@ impl ManagementHost for DesktopHost {
         let dir = if matches!(
             action,
             WorkAction::Get
+                | WorkAction::GoalGet
                 | WorkAction::List
                 | WorkAction::Answer
                 | WorkAction::CanvasResult
                 | WorkAction::Services
                 | WorkAction::ServiceOutput
+                | WorkAction::ServiceSessions
         ) {
             HistoryDirectory::open(
                 workspace
@@ -97,12 +103,13 @@ impl ManagementHost for DesktopHost {
             return Ok(None);
         };
         Ok(exec
-            .view()
+            .activeSnapshot()
             .map_err(turnError)?
-            .map(|(work, leaf)| ActiveHistory {
+            .map(|(work, leaf, messages)| ActiveHistory {
                 work,
                 leaf,
-                messages: exec.liveMessages(),
+                messages,
+                goalRunning: exec.goalRunning(),
             }))
     }
     fn renameActive(

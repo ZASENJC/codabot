@@ -48,6 +48,7 @@ export interface QqOfficialConnectionStatus {
   qrDataUrl?: string;
   authUrl?: string;
   message?: string;
+  lastError?: string | null;
   account?: { id: string; nickname: string };
   boundCredentials?: {
     appId: string;

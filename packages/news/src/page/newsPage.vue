@@ -704,6 +704,7 @@ function syncViewport() {
 
 const isMac = /mac|iphone|ipad/i.test(navigator.platform);
 function onGlobalKeydown(event: KeyboardEvent) {
+  if (host.appMode.value !== "news") return;
   if (event.defaultPrevented || event.isComposing || event.altKey) return;
   const modMatch = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
   if (modMatch && event.shiftKey && event.code === "KeyM" && !isNarrow.value) {

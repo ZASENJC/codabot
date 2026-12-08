@@ -3,7 +3,8 @@
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-export type HarnessKernelId = "codacli" | "acp:agy";
+/** 中栏内核：内置 Coda、外部 ACP（`agy`）、远程 Claude Code 原版 TUI（`tui:claudeCode`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode";
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 
@@ -85,6 +86,8 @@ export type AcpSessionSummary = {
   title: string;
   updatedAt: string;
   running: boolean;
+  /** 没有进行中的回合，但 agy 还有后台命令在跑或自己在接着输出。 */
+  background: boolean;
 };
 
 export type AcpListSessionsResponse = {
@@ -175,6 +178,8 @@ export type AcpSessionDetail = {
   directory: string;
   title: string;
   running: boolean;
+  /** 同 `AcpSessionSummary.background`。 */
+  background: boolean;
   configOptions: AcpConfigOption[];
   commands: AcpSlashCommand[];
   tier?: AcpTierInfo;
@@ -208,6 +213,7 @@ export type AcpStreamEvent =
       commands?: AcpSlashCommand[];
       running?: boolean;
       usage?: AcpUsage;
+      background?: boolean;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }

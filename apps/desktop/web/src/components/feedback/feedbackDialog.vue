@@ -82,6 +82,7 @@
               <span>添加图片</span>
             </button>
             <button
+              v-if="!isMobile"
               type="button"
               class="imageActionBtn"
               :disabled="sending || processingImages"
@@ -128,6 +129,7 @@ import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
+import { isMobile } from "@/lib/platform";
 import {
   buildFeedbackReport,
   closeFeedback,

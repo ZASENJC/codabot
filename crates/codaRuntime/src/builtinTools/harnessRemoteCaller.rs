@@ -47,6 +47,8 @@ pub(crate) struct RemoteCaller {
     workspace: Option<PathBuf>,
     /// 外部来源的授权；Coda 回合为 `None`。
     external: Option<Arc<Grant>>,
+    /// 远端联调来信回合的来源主机：回合里的工具只能作用于它（harnessRemoteLinkDesign §9.2）。
+    linkHost: Option<String>,
 }
 
 impl RemoteCaller {
@@ -76,8 +78,11 @@ impl RemoteCaller {
                 .clone()
                 .or_else(|| pages.question.clone().map(|channel| channel as Arc<dyn Asker>))
         });
+        let hub = router.control().control().harnessHub();
+        let linkHost = hub.linkRunHost(ctx.runId);
         Ok(Self {
-            hub: router.control.control().harnessHub(),
+            hub,
+            linkHost,
             leaseKey: ctx.runId.to_owned(),
             ended: ctx.runEnd.clone(),
             cancel: ctx.cancel.clone(),
@@ -108,11 +113,17 @@ impl RemoteCaller {
             turnGuard: None,
             workspace: Some(grant.localRoot.clone()),
             external: Some(grant),
+            linkHost: None,
         }
     }
 
     pub fn grant(&self) -> Option<&Arc<Grant>> {
         self.external.as_ref()
+    }
+
+    /// 是否远端联调来信回合（工具只能作用于来信所在的主机）。
+    pub fn isLinkTurn(&self) -> bool {
+        self.linkHost.is_some()
     }
 
     /// 是否外部来源（ACP 会话、对外 MCP 授权）：Coda 回合的开新终端、申请接管与远端命令由 `reviewToolCall` 先审，
@@ -160,15 +171,25 @@ impl RemoteCaller {
 
     /// 主机是否在调用方的范围内（Coda 回合为全部主机）。
     pub fn hostVisible(&self, hostId: &str) -> bool {
-        self.external.as_ref().is_none_or(|g| g.hostAllowed(hostId))
+        self.external.as_ref().is_none_or(|g| g.hostAllowed(hostId)) && self.linkHost.as_deref().is_none_or(|h| h == hostId)
     }
 
     pub fn checkHost(&self, hostId: &str) -> Result<(), HostFailure> {
         if self.hostVisible(hostId) {
             Ok(())
+        } else if self.linkHost.is_some() {
+            Err(forbidden("远端联调来信的回合只能操作来信所在的主机"))
         } else {
             Err(forbidden("这台主机不在本次授权的主机范围内"))
         }
+    }
+
+    /// 远端联调来信回合不向正在等这条 `ask` 回复的终端发送：回复在回合结束时经联调通道回传。
+    pub fn checkNotAwaiting(&self, terminalId: &str) -> Result<(), HostFailure> {
+        if self.hub.linkTerminalAwaiting(&self.leaseKey, terminalId) {
+            return Err(forbidden("这个终端正在等这条来信的回复：回复会在本回合结束时经联调通道回传，不要向它发送输入"));
+        }
+        Ok(())
     }
 
     /// 外部来源的本机路径（上传、附加文件、下载落点）须在授权的工程目录内；比较前解析符号链接。

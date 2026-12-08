@@ -86,8 +86,8 @@ export type HarnessAgentHistory = {
   modified: string;
   messageCount: number;
   archived?: boolean;
-  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`。 */
-  kernel?: "codacli" | "acp:agy";
+  /** 所属内核标识；缺省为 `codacli`，外部 ACP 会话为 `"acp:agy"`，远程 Claude Code 会话为 `"tui:claudeCode"`。 */
+  kernel?: "codacli" | "acp:agy" | "tui:claudeCode";
 };
 
 export type HarnessAgentState = {
@@ -105,10 +105,14 @@ export type HarnessAgentState = {
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
+  /** 立即停止当前组件内所有运行中的会话流。 */
+  stopAll?(): void;
   /** 向当前对话发送一条消息；对话正忙、不可用或输入框里有未发送的草稿时返回 `false`（不覆盖草稿）。 */
   send?(text: string): boolean;
   /** 仅将外部参考草稿预填进输入框，不自动发送；不可用时返回 `false`。 */
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => Promise<boolean> | boolean;
+  /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
+  sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;
   selectConversation?: (file: string) => Promise<void> | void;
   renameConversation?: (file: string, value: string) => Promise<void> | void;
@@ -171,6 +175,8 @@ export type HarnessServicesBridge = {
   output(directory: string, sessionFile: string, id: string, signal?: AbortSignal): Promise<HarnessSessionServiceOutput>;
   /** 停止并移出列表；已退出的服务同样移除。 */
   stop(directory: string, sessionFile: string, id: string): Promise<void>;
+  /** 工程内挂着运行中服务的会话文件名（左栏标记用）；旧宿主不提供。 */
+  sessions?(directory: string, signal?: AbortSignal): Promise<string[]>;
 };
 
 /** 外部 ACP 内核请求失败：携带 HTTP 状态与路由错误码。 */
@@ -222,6 +228,10 @@ export type HarnessHost = {
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;
   exitHarness(): Promise<unknown> | unknown;
+  /** 离开 /harness 时页面是否留在后台（切到其他一级入口，对话照常进行、不必暂停）；不提供时按离开即卸载处理。 */
+  staysInBackground?(): boolean;
+  /** 页面留在后台时关闭、删除 Harness 或更新重启前由宿主调用的离开确认（仍有对话推进时确认后暂停）；返回 false 表示主人取消。 */
+  registerLeaveGuard?(guard: (() => Promise<boolean>) | null): void;
   components: {
     agent: Component;
     settings: Component;
@@ -241,6 +251,8 @@ export type HarnessHost = {
     modelIcon?: Component;
     // 设计规范 §9.4：输入浮岛下的光云。
     glowField?: Component;
+    // 会话图片生成占位动效（六边形色散点阵波纹卡片）。
+    imageGenCard?: Component;
     // 设计规范 §11.4：8 辐条加载转圈。
     spinnerIcon: Component;
     // 远端 Markdown 文档的只读渲染（预览框与「文件」视图）：props `content`，可选 `resolveImage(src)` 把文档里的图片地址

@@ -1,7 +1,7 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
 // 默认在部分平台构建或启动检查失败时跳过失败平台、自动发布已通过的平台（传入 --strictAll 可恢复任一失败即中止）。
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish] [--strictAll]
-//   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
+//   macOS ARM64 与 Android ARM64 在本机同时构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
 //   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO；
 //   Windows 签名证书须事先导入 Windows 构建机证书库，指纹写在 CODA_WINDOWS_SIGNING_THUMBPRINT。
 //   远端两台以后台作业构建（remoteJob.ts）：本机断网、休眠或中断都不影响远端，重跑同一命令即接上同一作业；
@@ -12,7 +12,7 @@
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
@@ -34,8 +34,9 @@ const isStandalone = product !== "bot";
 const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
 const requested = parseTargets(positionals[1], product);
-// Android 发布构建尚未在具备 NDK 的环境里跑通（v0.1.2、v0.1.4–v0.1.6 均失败），又排在 macOS 之后在本机串行构建，每次都拖住整次发布：
-// 默认跳过，构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再纳入。
+// Android 发布构建从 v0.1.2 起一直失败。AGP 9 依赖准备的变体歧义、QuickJS 缺 Android 绑定与桌面专用模块的条件编译已修，
+// Android 目标能编译并打出 debug APK（卡牌舞台 MVP 真机验收中），但发布构建还没在发布机上跑通。现与 macOS 在本机同时构建、
+// 不再排在其后；仍默认跳过，发布构建跑通后设置 CODA_SELF_BUILD_ANDROID=1 纳入。
 const androidEnabled = process.env.CODA_SELF_BUILD_ANDROID?.trim() === "1";
 const selected = androidEnabled ? requested : requested.filter(name => name !== "androidArm64");
 if (!selected.length) throw new Error("Android 发布构建默认关闭，本次没有可构建的平台；确认构建环境就绪后设置 CODA_SELF_BUILD_ANDROID=1 再运行。");
@@ -181,10 +182,13 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  if (!isStandalone) {
-    await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env);
-  }
-  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env);
+  // 一项失败也要等另一项结束再抛出：失败后会清理产物目录，仍在运行的 packCli 结束时会把它重建出来，挡住重试。
+  const results = await Promise.allSettled([
+    ...(isStandalone ? [] : [$`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env)]),
+    $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env),
+  ]);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function buildAndroid() {
@@ -193,6 +197,10 @@ async function buildAndroid() {
     ...buildEnvironment(), ...origins, ...androidSigningEnv, appVersion: version, androidRelease: "1",
     ANDROID_HOME: process.env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools",
     JAVA_HOME: process.env.JAVA_HOME_17 || "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    // 与同时进行的 macOS 构建分开 Cargo 目标目录（不争 target 锁，即使发布环境设了 CARGO_TARGET_DIR），编译并发取本机一半的核
+    // （mobile/scripts/build.ts 自己默认只用 4 个）；前端输出到 build/mobile/web，不碰 macOS 构建的 build/web。
+    CARGO_TARGET_DIR: join(projectDir, "build/mobile/cargoTarget"),
+    CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || String(Math.max(4, Math.floor(availableParallelism() / 2))),
   };
   await $`bun run --cwd apps/desktop/mobile setup`.cwd(projectDir).env(env);
   await $`bun run --cwd apps/desktop/mobile build`.cwd(projectDir).env(env);
@@ -276,11 +284,19 @@ async function buildWindows() {
 }
 
 // Linux：在 Linux 构建机用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
+// 容器以构建机账号的 UID 运行（root 账号即 0）：工作树、target 与产物都归这个账号，下次检出与清理不会碰到 root 属主的文件；
+// 缓存卷首次创建时属 root，开工前把卷的根目录交给这个 UID（卷里的内容本来就是它写的）。
+// 构建与启动检查容器都设内存上限：构建机可能还跑着别的服务，没有 Swap 时整机 OOM 会误杀它们，超限只让本次构建失败。
+// 实测（8 vCPU 构建机）：冷编译峰值约 7.6 GB，增量发布约 6.2 GB（coda-runtime 代码生成）。
+const linuxMemory = "9g";
+const smokeMemory = "3g";
 async function buildLinux() {
   const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST");
   const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO");
   const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}=${quoteSh(value)}`).join(" ");
   const output = isStandalone ? `build/desktop/releases/${product}/linuxX64/${version}` : `build/desktop/releases/linuxX64/${version}`;
+  const image = `coda-linux-build:${bunVersion}`;
+  const volumes = [["coda-linux-cargo", "/opt/cargo"], ["coda-linux-rustup", "/opt/rustup"], ["coda-linux-nm", "/app/node_modules"]] as const;
   const script = [
     "set -euo pipefail",
     "job=$PWD",
@@ -293,10 +309,13 @@ async function buildLinux() {
     'test "$(uname -m)" = x86_64',
     "docker info > /dev/null",
     'mkdir -p "$repo"',
+    // 启动检查容器里以 bun 用户（UID 1000）只读挂载 $repo；预先按 0750 建目录时补齐可读遍历位。
+    'chmod a+rX "$repo"',
     'free=$(df --output=avail -BG "$repo" | tail -1 | tr -dc 0-9)',
     `[ "$free" -ge ${minFreeGb} ] || { echo "剩余空间 $free GB，少于 ${minFreeGb} GB；先清理再发布。" >&2; exit 1; }`,
     // 构建容器可能比上次中断的作业活得久，仍在时不强删，停下交给人确认。
     `for name in coda-linux coda-linux-smoke; do if docker container inspect "$name" > /dev/null 2>&1; then echo "容器 $name 仍在（可能是上次中断的构建）；确认无人使用后在 ${linuxHost} 上运行 docker rm -f $name。" >&2; exit 1; fi; done`,
+    'uid=$(id -u) gid=$(id -g)',
     `step 检出 ${commit.slice(0, 12)}`,
     'cd "$repo"',
     "git init -q",
@@ -305,11 +324,13 @@ async function buildLinux() {
     "git clean -fdq -e node_modules -e build/desktop/releases",
     "rm -rf build/desktop/releases",
     "step 构建镜像",
-    `docker build --build-arg BUN_VERSION=${bunVersion} -t coda-linux-build:${bunVersion} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
+    `docker build --build-arg BUN_VERSION=${bunVersion} -t ${image} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
+    `docker run --rm --user 0 ${volumes.map(([name, path]) => `-v ${name}:${path}`).join(" ")} --entrypoint chown ${image} "$uid:$gid" ${volumes.map(([, path]) => path).join(" ")}`,
     "step 构建",
-    `docker run --rm --name coda-linux ${env} -v "$repo":/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app coda-linux-build:${bunVersion} ${version} ${releaseMode}`,
+    `docker run --rm --name coda-linux --user "$uid:$gid" -e HOME=/tmp/home --memory ${linuxMemory} --memory-swap ${linuxMemory} ${env} -v "$repo":/app ${volumes.map(([name, path]) => `-v ${name}:${path}`).join(" ")} -w /app ${image} ${version} ${releaseMode}`,
+    // 启动检查的容器每次都是干净的（只按 deb 的依赖声明安装）；下载过的 deb 与软件源索引留在缓存卷里，不必每次重新下载。
     "step 启动检查",
-    `docker run --rm --name coda-linux-smoke ${env} -v "$repo":/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
+    `docker run --rm --name coda-linux-smoke --memory ${smokeMemory} --memory-swap ${smokeMemory} ${env} -v "$repo":/app:ro -v coda-linux-nm:/app/node_modules:ro -v coda-linux-smoke-apt:/var/cache/apt/archives -v coda-linux-smoke-lists:/var/lib/apt/lists -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
     "step 生成产物清单",
     `cd ${quoteSh(output)}`,
     `find . -type f -printf '%P\\n' | LC_ALL=C sort | while IFS= read -r file; do printf '%s %s %s\\n' "$(sha256sum -- "$file" | cut -d' ' -f1)" "$(stat -c %s -- "$file")" "$file"; done > "$job/manifest.txt.tmp"`,
@@ -393,13 +414,9 @@ async function prebuildPublishModules() {
   }
   if (built.length) console.log(`已提前构建 ${built.join(", ")}，用时 ${minutes(since)}`);
 }
-// 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建，单个失败不阻断另一个。
-const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
-const jobs = [
-  ...selected.filter(name => !local.includes(name)).map(name => () => runTarget(name)),
-  ...(local.length ? [async () => { for (const name of local) await runTarget(name); }] : []),
-];
-await Promise.all([...jobs.map(job => job()), prebuildPublishModules()]);
+// 各平台并行：本机的 macOS 与 Android 共用工作树但输出与 Cargo 目标目录互不重叠（见 buildAndroid），远端两台是后台作业；
+// 单个平台失败不阻断其他平台。
+await Promise.all([...selected.map(name => runTarget(name)), prebuildPublishModules()]);
 const passedList = selected.filter(name => passed.has(name));
 const failedList = selected.filter(name => !passed.has(name));
 const failedLines = failedList.map(name => `${name}：${errors.get(name) ?? "未知错误"}`);

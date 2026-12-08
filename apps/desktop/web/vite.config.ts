@@ -104,7 +104,8 @@ export default defineConfig(({ mode }) => {
       ],
     },
     build: {
-      outDir: isWebBuild ? "../../../build/webWorkbench" : "../../../build/web",
+      // CODA_WEB_OUT_DIR：Android 构建输出到 build/mobile/web，与同时进行的桌面构建（build/web）互不覆盖。
+      outDir: process.env.CODA_WEB_OUT_DIR?.trim() || (isWebBuild ? "../../../build/webWorkbench" : "../../../build/web"),
       emptyOutDir: true,
     },
     plugins: [

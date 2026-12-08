@@ -1204,6 +1204,8 @@ async fn runConsolidationWithCancel(
     }
 
     let prunedCount = store.pruneExpiredEphemeral()?;
+    let pruneStore = store.clone();
+    let _ = tokio::task::spawn_blocking(move || pruneStore.pruneOrphanExtractionCursors()).await;
 
     if let Some(authority) = host.model() {
         authority.spawnIndexMemories(store.clone(), localOwner);

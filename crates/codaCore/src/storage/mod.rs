@@ -10,7 +10,7 @@ mod winHandleOps;
 pub use queue::{
     LockKind, PathKey, WriteGuard, WriteQueue, defaultWaitTimeout, maxConcurrentReaders,
 };
-pub use uncLock::UncSqliteGuard;
+pub use uncLock::{UncSqliteAccess, UncSqliteGuard, UncSqliteShare};
 #[cfg(windows)]
 pub use uncLock::acquireUncSqliteLock;
 

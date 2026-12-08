@@ -112,7 +112,7 @@ impl Delegation {
             "taskId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A task awaiting input"},
             "contextId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A conversation"}
         });
-        if self.forkPreview {
+        if self.workTopLevel {
             subTaskProps["context"] = json!({
                 "type": "string",
                 "enum": ["fresh", "fork"],
@@ -148,7 +148,7 @@ impl Delegation {
         if !hostNames.iter().any(|n| n == "subAgent") {
             hostNames.push("subAgent".into());
         }
-        let subAgentDescription = if self.forkPreview {
+        let subAgentDescription = if self.workTopLevel {
             format!(
                 "Run delegated independent tasks in parallel. Omit team to create a sub-agent that inherits the host tools: context 'fresh' (default) starts a fresh sub-agent that can continue the conversation, ask questions, delegate further and use report; context 'fork' inherits a snapshot of the parent conversation branch, outputs its final conclusion directly without report, and cannot delegate any sub-agents (top-level Work turn only). Set team to call an installed team or external A2A. Host tools: {}. Teams: {}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.",
                 hostNames.join(", "),
@@ -245,7 +245,7 @@ impl Delegation {
             field(task, "task", 24000)?;
             if let Some(ctxVal) = task.get("context") {
                 ensure!(name == "subAgent", "仅 subAgent 支持 context 参数");
-                ensure!(self.forkPreview, "分叉子代理预览开关未开启");
+                ensure!(self.workTopLevel, "仅顶层 Work 回合支持 context 参数");
                 let mode = ctxVal
                     .as_str()
                     .filter(|s| matches!(*s, "fresh" | "fork"))

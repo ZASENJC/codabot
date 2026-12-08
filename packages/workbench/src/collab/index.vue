@@ -406,6 +406,7 @@ const {
   narrowScreen,
   pendingWorkspaceId,
   registerCollabLeaveGuard,
+  staysInBackground,
   confirmDialog,
   toast,
   components: { actionButton, bg, dropdownItem, dropdownMenu, userMenu },
@@ -569,6 +570,7 @@ function onSelectNewDocSpace(command: unknown) {
 
 let unmounted = false;
 let loadSeq = 0;
+let shownWorkspaceId: string | undefined;
 
 function isOnCollabRoute() {
   return route.path === "/workspace" || route.path.startsWith("/workspace/");
@@ -593,15 +595,18 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
   ).then(() => true, () => false);
 }
 
+// 页面留在后台时 Coda 发来的请求等回到协作空间再处理；明确要求打开的正是当前空间时重放地址里的深链。
 watch(
-  () => pendingWorkspaceId.value,
-  targetId => {
-    if (unmounted || !isOnCollabRoute()) return;
+  [() => pendingWorkspaceId.value, isOnCollabRoute],
+  ([targetId, onCollab]) => {
+    if (unmounted || !onCollab) return;
     const id = targetId?.trim();
     if (!id) return;
     pendingWorkspaceId.value = undefined;
     if (routeWorkspaceId.value !== id) {
       void router.replace({ path: `/workspace/${encodeURIComponent(id)}`, query: route.query });
+    } else if (!loading.value) {
+      applyRouteQueryDeepLink(docs.value);
     }
   },
   { immediate: true },
@@ -610,6 +615,7 @@ watch(
 async function loadWorkspacesAndOverview() {
   if (unmounted || !isOnCollabRoute()) return;
   const seq = ++loadSeq;
+  shownWorkspaceId = undefined;
   loading.value = true;
   try {
     const listRes = await listWorkspaces();
@@ -789,6 +795,7 @@ async function loadWorkspacesAndOverview() {
       activeDocId.value = firstNormalDoc?.id;
     }
     applyRouteQueryDeepLink(docsRes.docs);
+    shownWorkspaceId = targetId;
   } catch (err) {
     if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     toast.error(formatWorkspaceError(err, "加载协作空间失败"));
@@ -816,14 +823,20 @@ function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
   }
 }
 
+// 切到其他一级入口时页面留在后台，useRoute() 指向别处，相关监听一律跳过；切回原地址时深链与空间都没变，原样继续，不重放深链；
+// 空间已完整加载（shownWorkspaceId）时也不重新加载，离开时被打断的加载在切回后重来。
+const deepLinkKey = () => JSON.stringify([route.query.section, route.query.docId]);
+let shownDeepLink = isOnCollabRoute() ? deepLinkKey() : "";
+
 watch(() => [route.query.section, route.query.docId] as const, () => {
-  if (unmounted || !isOnCollabRoute() || loading.value) return;
+  if (unmounted || !isOnCollabRoute() || deepLinkKey() === shownDeepLink) return;
+  shownDeepLink = deepLinkKey();
+  if (loading.value) return;
   applyRouteQueryDeepLink(docs.value);
 });
 
-watch(routeWorkspaceId, () => {
-  // 切往 Coda Bot 或其他模块期间（App.vue 动画保活期），useRoute() 已指向新路由，必须跳过以免触发 /workspace 重定向把页面拉回。
-  if (unmounted || !isOnCollabRoute()) return;
+watch(routeWorkspaceId, id => {
+  if (unmounted || !isOnCollabRoute() || (id && id === shownWorkspaceId)) return;
   activeDocId.value = undefined;
   focusTodoId.value = undefined;
   focusRunbookId.value = undefined;
@@ -862,7 +875,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
 });
 
-onBeforeRouteLeave(async () => confirmDiscardIfDirty());
+onBeforeRouteLeave(async to => staysInBackground(to) || confirmDiscardIfDirty());
 
 async function leaveToWorkHome() {
   if (!await confirmDiscardIfDirty()) return;

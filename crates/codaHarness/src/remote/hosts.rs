@@ -305,12 +305,12 @@ impl HostStore {
         }
     }
 
-    async fn read<T: DeserializeOwned + Default + Send + 'static>(&self, name: &'static str) -> Result<T, RemoteError> {
+    pub(crate) async fn read<T: DeserializeOwned + Default + Send + 'static>(&self, name: &'static str) -> Result<T, RemoteError> {
         let dir = self.inner.dir.clone();
         blocking(move || readJson(&dir, name)).await
     }
 
-    async fn write<T: Serialize + Send + Sync>(&self, name: &'static str, value: &T) -> Result<(), RemoteError> {
+    pub(crate) async fn write<T: Serialize + Send + Sync>(&self, name: &'static str, value: &T) -> Result<(), RemoteError> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|_| storageFailure())?;
         let dir = self.inner.dir.clone();
         blocking(move || writeBytes(&dir, name, &bytes)).await
@@ -333,7 +333,7 @@ fn vaultError(e: RemoteError) -> RemoteError {
     RemoteError::unavailable("VAULT_UNAVAILABLE", "系统钥匙串不可用，凭据未保存或无法读取")
 }
 
-fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, RemoteError> {
+pub(crate) fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, RemoteError> {
     let files = match ScopedFiles::openUnleased(dir) {
         Ok(f) => f,
         Err(e) if e.code() == "ENOENT" => return Ok(T::default()),
@@ -346,7 +346,7 @@ fn readJson<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> Result<T, 
     }
 }
 
-fn writeBytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+pub(crate) fn writeBytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RemoteError> {
     std::fs::create_dir_all(dir).map_err(|_| storageFailure())?;
     let files = ScopedFiles::openUnleased(dir).map_err(|_| storageFailure())?;
     files.write(name, bytes, WriteMode::Atomic, None).map_err(|_| storageFailure())

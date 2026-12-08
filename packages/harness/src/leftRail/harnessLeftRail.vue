@@ -1,18 +1,18 @@
 <template>
   <aside class="leftRail" :class="{ isDraggingProject: Boolean(draggingDirectory) }" aria-label="工程与会话导航">
-    <header class="railHeader" :class="{ 'electrobun-webkit-app-region-drag': !embedded }">
+    <header class="railHeader electrobun-webkit-app-region-drag">
       <button
-        v-if="embedded || !isStandaloneApp"
+        v-if="!isStandaloneApp"
         type="button"
         class="railIconBtn"
-        :aria-label="exitLabel"
-        :title="exitLabel"
+        aria-label="退出 Coda Harness"
+        title="退出 Coda Harness"
         @click="emit('exitPage')">
         <icon-arrow-left :size="16" aria-hidden="true" />
       </button>
-      <div ref="brandRef" class="railBrand" :title="embedded ? (currentProjectName || 'Coda Harness') : 'Coda Harness'">
-        <component :is="harnessMark" v-if="harnessMark && !embedded" :size="18" />
-        <svg v-else-if="!embedded" class="harnessMarkFallback" viewBox="0 0 24 24" aria-hidden="true">
+      <div ref="brandRef" class="railBrand" title="Coda Harness">
+        <component :is="harnessMark" v-if="harnessMark" :size="18" />
+        <svg v-else class="harnessMarkFallback" viewBox="0 0 24 24" aria-hidden="true">
           <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
           <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
           <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
@@ -20,15 +20,14 @@
         </svg>
         <span
           ref="titleRef"
-          class="railTitle"
-          :class="{ embeddedTitle: embedded, brandTitle: !embedded, iconOnlyHidden: !embedded && titleCollapsed }"
-          :aria-hidden="(!embedded && titleCollapsed) || undefined">
-          {{ embedded ? (currentProjectName || "Harness") : "Harness" }}
+          class="railTitle brandTitle"
+          :class="{ iconOnlyHidden: titleCollapsed }"
+          :aria-hidden="titleCollapsed || undefined">
+          Harness
         </span>
       </div>
       <div class="headerBtns">
         <button
-          v-if="!embedded"
           type="button"
           class="railIconBtn"
           aria-label="全局快速搜索"
@@ -67,7 +66,6 @@
         <span>新建对话</span>
       </button>
       <button
-        v-if="!embedded"
         type="button"
         class="openFolderIconBtn"
         :disabled="pickingDirectory"
@@ -79,282 +77,234 @@
     </div>
 
     <div ref="railScrollRef" class="railScroll projectSelect" :aria-busy="loadingSessions || switchingDirectory">
-      <!-- 嵌入 Work 模式：锁定当前工程，只展示本工程历史会话 -->
-      <template v-if="embedded">
-        <section class="treeGroup" aria-label="当前工程会话">
-          <div class="groupHeader">
-            <span class="groupTitle">
-              <span>历史会话</span>
-              <span v-if="sortedEmbeddedHistory.length" class="groupCount tabularNums">{{ sortedEmbeddedHistory.length }}</span>
-            </span>
-          </div>
+      <!-- 多工程置顶与拖拽排序 + 各工程独立折叠展开历史会话 -->
+      <section class="treeGroup" aria-label="工程与会话">
+        <p v-if="!projects.length" class="groupEmpty">
+          暂无工程，点击上方打开项目文件夹图标选择本地目录。
+        </p>
 
-          <ul v-if="showDraftRow || sortedEmbeddedHistory.length" class="sessionList embeddedList">
-            <li v-if="showDraftRow" class="sessionItem active">
-              <div class="sessionMain">
-                <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
-                <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
-              </div>
-              <div class="sessionTrailing">
-                <span class="sessionMeta">
-                  <span class="sessionTime tabularNums">now</span>
-                </span>
-              </div>
-            </li>
-            <li
-              v-for="sess in sortedEmbeddedHistory"
-              :key="sess.file"
-              class="sessionItem"
-              :class="{
-                active: sess.file === activeSessionFile && !parentFile,
-                hasMenu: !isGuidePreview,
-                menuOpen: openMenuKey === sessionMenuKey(currentDirectory, sess.file),
-              }"
-              @contextmenu="openSessionContextMenu(currentDirectory, sess, true, $event)">
-              <button
-                type="button"
-                class="sessionMain"
-                :aria-current="sess.file === activeSessionFile && !parentFile ? 'true' : undefined"
-                :title="sess.name || '未命名对话'"
-                @click="emit('selectSession', sess.file)">
-                <span v-if="isSessionRunning(sess.file)" class="livePulseDot" aria-label="运行中" />
-                <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
-                <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
-              </button>
-              <div class="sessionTrailing" @click.stop>
-                <span class="sessionMeta">
-                  <icon-pinned
-                    v-if="isSessionPinned(currentDirectory, sess.file)"
-                    :size="11"
-                    class="sessionPinMark"
-                    aria-label="已置顶" />
-                  <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
-                    {{ formatShortTime(sess.modified) }}
-                  </span>
-                </span>
-                <span v-if="!isGuidePreview" class="sessionMenuWrap">
-                  <button
-                    type="button"
-                    class="miniIconBtn sessionMenuBtn"
-                    aria-haspopup="menu"
-                    :aria-expanded="openMenuKey === sessionMenuKey(currentDirectory, sess.file) ? 'true' : 'false'"
-                    :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
-                    title="更多操作"
-                    @click="openSessionButtonMenu(currentDirectory, sess, true, $event)">
-                    <icon-dots :size="14" aria-hidden="true" />
-                  </button>
-                </span>
-              </div>
-            </li>
-          </ul>
-          <p v-else class="groupEmpty">{{ loadingSessions ? "正在加载会话…" : "点击上方「新建对话」开始编程。" }}</p>
-        </section>
-      </template>
-
-      <!-- 独立 Harness 模式：多工程置顶与拖拽排序 + 各工程独立折叠展开历史会话 -->
-      <template v-else>
-        <section class="treeGroup" aria-label="工程与会话">
-          <p v-if="!projects.length" class="groupEmpty">
-            暂无工程，点击上方打开项目文件夹图标选择本地目录。
-          </p>
-
-          <ul v-else ref="projectListRef" class="projectList">
-            <li
-              v-for="project in projects"
-              :key="project.directory"
-              :data-project-dir="project.directory"
-              class="projectGroup"
+        <ul v-else ref="projectListRef" class="projectList">
+          <li
+            v-for="project in projects"
+            :key="project.directory"
+            :data-project-dir="project.directory"
+            class="projectGroup"
+            :class="{
+              current: project.directory === currentDirectory,
+              worktreeChild: worktreeProjects?.[project.directory]?.nested,
+              pinnedBoundary: project.directory === lastPinnedDirectory,
+              isDragging: draggingDirectory === project.directory,
+              dropBefore: dropIndicator?.directory === project.directory && dropIndicator.position === 'before',
+              dropAfter: dropIndicator?.directory === project.directory && dropIndicator.position === 'after',
+            }">
+            <div
+              class="projectRow"
               :class="{
                 current: project.directory === currentDirectory,
-                worktreeChild: worktreeProjects?.[project.directory]?.nested,
-                pinnedBoundary: project.directory === lastPinnedDirectory,
-                isDragging: draggingDirectory === project.directory,
-                dropBefore: dropIndicator?.directory === project.directory && dropIndicator.position === 'before',
-                dropAfter: dropIndicator?.directory === project.directory && dropIndicator.position === 'after',
-              }">
-              <div
-                class="projectRow"
-                :class="{
-                  current: project.directory === currentDirectory,
-                  draftOpen: project.directory === currentDirectory && isDraftOpen,
-                  pinned: isProjectPinned(project.directory),
-                  menuOpen: openMenuKey === projectMenuKey(project.directory),
-                }"
-                @contextmenu="openProjectContextMenu(project, $event)">
-                <button
-                  type="button"
-                  class="projectMainBtn"
-                  :disabled="switchingDirectory"
-                  :aria-current="project.directory === currentDirectory && isDraftOpen ? 'true' : undefined"
-                  :aria-expanded="isProjectExpanded(project.directory)"
-                  :title="projectTitle(project)"
-                  @pointerdown="onProjectPointerDown(project.directory, $event)"
-                  @click="onClickProject(project.directory)">
-                  <icon-git-branch
-                    v-if="worktreeProjects?.[project.directory]"
-                    :size="15"
-                    class="projectIcon"
-                    :class="{ current: project.directory === currentDirectory }"
-                    aria-label="工作树工程" />
-                  <icon-folder-open
-                    v-else-if="isProjectExpanded(project.directory)"
-                    :size="15"
-                    class="projectIcon"
-                    :class="{ current: project.directory === currentDirectory }"
-                    aria-hidden="true" />
-                  <icon-folder
-                    v-else
-                    :size="15"
-                    class="projectIcon"
-                    :class="{ current: project.directory === currentDirectory }"
-                    aria-hidden="true" />
-                  <span class="projectName">{{ project.name }}</span>
-                </button>
-                <div class="projectTrailing" @click.stop>
-                  <span v-if="isProjectPinned(project.directory)" class="projectPinWrap">
-                    <icon-pinned :size="12" class="projectPinMark" aria-label="已置顶" />
-                  </span>
-                  <div class="rowTrailingActions">
-                    <button
-                      type="button"
-                      class="miniIconBtn"
-                      :aria-label="`在 ${project.name} 新建对话`"
-                      title="新建对话"
-                      @click="onNewChatInProject(project.directory)">
-                      <icon-plus :size="13" aria-hidden="true" />
-                    </button>
-                    <button
-                      v-if="!isGuidePreview"
-                      type="button"
-                      class="miniIconBtn projectMenuBtn"
-                      aria-haspopup="menu"
-                      :aria-expanded="openMenuKey === projectMenuKey(project.directory) ? 'true' : 'false'"
-                      :aria-label="`更多操作 ${project.name}`"
-                      title="更多操作"
-                      @click="openProjectButtonMenu(project, $event)">
-                      <icon-dots :size="14" aria-hidden="true" />
-                    </button>
-                  </div>
+                draftOpen: project.directory === currentDirectory && isDraftOpen,
+                pinned: isProjectPinned(project.directory),
+                menuOpen: openMenuKey === projectMenuKey(project.directory),
+              }"
+              @contextmenu="openProjectContextMenu(project, $event)">
+              <button
+                type="button"
+                class="projectMainBtn"
+                :disabled="switchingDirectory"
+                :aria-current="project.directory === currentDirectory && isDraftOpen ? 'true' : undefined"
+                :aria-expanded="isProjectExpanded(project.directory)"
+                :title="projectTitle(project)"
+                @pointerdown="onProjectPointerDown(project.directory, $event)"
+                @click="onClickProject(project.directory)">
+                <icon-git-branch
+                  v-if="worktreeProjects?.[project.directory]"
+                  :size="15"
+                  class="projectIcon"
+                  :class="{ current: project.directory === currentDirectory }"
+                  aria-label="工作树工程" />
+                <icon-folder-open
+                  v-else-if="isProjectExpanded(project.directory)"
+                  :size="15"
+                  class="projectIcon"
+                  :class="{ current: project.directory === currentDirectory }"
+                  aria-hidden="true" />
+                <icon-folder
+                  v-else
+                  :size="15"
+                  class="projectIcon"
+                  :class="{ current: project.directory === currentDirectory }"
+                  aria-hidden="true" />
+                <span class="projectName">{{ project.name }}</span>
+              </button>
+              <div class="projectTrailing" @click.stop>
+                <span v-if="isProjectPinned(project.directory)" class="projectPinWrap">
+                  <icon-pinned :size="12" class="projectPinMark" aria-label="已置顶" />
+                </span>
+                <div class="rowTrailingActions">
+                  <button
+                    type="button"
+                    class="miniIconBtn"
+                    :aria-label="`在 ${project.name} 新建对话`"
+                    title="新建对话"
+                    @click="onNewChatInProject(project.directory)">
+                    <icon-plus :size="13" aria-hidden="true" />
+                  </button>
+                  <button
+                    v-if="!isGuidePreview"
+                    type="button"
+                    class="miniIconBtn projectMenuBtn"
+                    aria-haspopup="menu"
+                    :aria-expanded="openMenuKey === projectMenuKey(project.directory) ? 'true' : 'false'"
+                    :aria-label="`更多操作 ${project.name}`"
+                    title="更多操作"
+                    @click="openProjectButtonMenu(project, $event)">
+                    <icon-dots :size="14" aria-hidden="true" />
+                  </button>
                 </div>
               </div>
+            </div>
 
-              <!-- 每个工程下均可独立折叠展开会话；若当前激活会话在此工程中，折叠时固定保留当前会话 -->
-              <div class="projectSessions">
-                <ul v-if="showProjectDraft(project.directory) || sessionsForProject(project.directory).length" class="sessionList">
-                  <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
-                    <div class="sessionItem active">
-                      <div class="sessionMain">
-                        <span v-if="isDraftRunning" class="livePulseDot" aria-label="运行中" />
-                        <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
-                      </div>
-                      <div class="sessionTrailing">
-                        <span class="sessionMeta">
-                          <span class="sessionTime tabularNums">now</span>
-                        </span>
-                      </div>
+            <!-- 每个工程下均可独立折叠展开会话；若当前激活会话在此工程中，折叠时固定保留当前会话 -->
+            <div class="projectSessions">
+              <ul v-if="showProjectDraft(project.directory) || sessionsForProject(project.directory).length" class="sessionList">
+                <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
+                  <div class="sessionItem active">
+                    <div class="sessionMain">
+                      <span class="sessionTitle">{{ activeSessionName || "新对话" }}</span>
                     </div>
-                  </li>
-                  <li
-                    v-for="sess in sessionsForProject(project.directory)"
-                    :key="`${project.directory}::${sess.file}`"
-                    class="sessionFold"
-                    :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
-                    :aria-hidden="(!isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
-                    <div class="sessionFoldInner">
-                      <div class="sessionBlock">
-                        <div
-                          class="sessionItem"
-                          :class="{
-                            active: isProjectSessionActive(project.directory, sess.file),
-                            hasMenu: !isGuidePreview,
-                            menuOpen: openMenuKey === sessionMenuKey(project.directory, sess.file),
-                          }"
-                          @contextmenu="openSessionContextMenu(project.directory, sess, false, $event)">
-                          <button
-                            type="button"
-                            class="sessionMain"
-                            :aria-current="isProjectSessionActive(project.directory, sess.file) ? 'true' : undefined"
-                            :title="sess.name || '未命名对话'"
-                            @click="emit('selectProjectSession', project.directory, sess.file)">
+                    <div class="sessionTrailing">
+                      <span class="sessionMeta">
+                        <span class="sessionLive" role="img" aria-label="进行中">
+                          <component :is="spinnerIcon" :size="12" />
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </li>
+                <li
+                  v-for="sess in sessionsForProject(project.directory)"
+                  :key="`${project.directory}::${sess.file}`"
+                  class="sessionFold"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
+                  :aria-hidden="(!isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
+                  <div class="sessionFoldInner">
+                    <div class="sessionBlock">
+                      <div
+                        class="sessionItem"
+                        :class="{
+                          active: isProjectSessionActive(project.directory, sess.file),
+                          hasMenu: !isGuidePreview,
+                          menuOpen: openMenuKey === sessionMenuKey(project.directory, sess.file),
+                        }"
+                        @contextmenu="openSessionContextMenu(project.directory, sess, $event)">
+                        <button
+                          type="button"
+                          class="sessionMain"
+                          :aria-current="isProjectSessionActive(project.directory, sess.file) ? 'true' : undefined"
+                          :title="sess.name || '未命名对话'"
+                          @click="emit('selectProjectSession', project.directory, sess.file)">
+                          <img
+                            v-if="sess.kernel === 'acp:agy'"
+                            class="kernelLogo"
+                            :src="antigravityLogo"
+                            width="14"
+                            height="14"
+                            alt="Antigravity"
+                            title="Antigravity (ACP)">
+                          <img
+                            v-else-if="sess.kernel === 'tui:claudeCode'"
+                            class="kernelLogo"
+                            :src="claudeCodeLogo"
+                            width="14"
+                            height="14"
+                            alt="Claude Code"
+                            title="远程 Claude Code">
+                          <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
+                        </button>
+                        <div class="sessionTrailing" @click.stop>
+                          <span class="sessionMeta">
+                            <icon-pinned
+                              v-if="isSessionPinned(project.directory, sess.file)"
+                              :size="11"
+                              class="sessionPinMark"
+                              aria-label="已置顶" />
                             <span
-                              v-if="isProjectSessionRunning(project.directory, sess.file)"
-                              class="livePulseDot"
-                              aria-label="运行中" />
-                            <span v-if="sess.kernel === 'acp:agy'" class="kernelMiniTag" title="Antigravity (ACP)">AGY</span>
-                            <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
-                          </button>
-                          <div class="sessionTrailing" @click.stop>
-                            <span class="sessionMeta">
-                              <icon-pinned
-                                v-if="isSessionPinned(project.directory, sess.file)"
-                                :size="11"
-                                class="sessionPinMark"
-                                aria-label="已置顶" />
-                              <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
-                                {{ formatShortTime(sess.modified) }}
-                              </span>
+                              v-if="hasSessionServices(project.directory, sess.file)"
+                              class="sessionLive"
+                              role="img"
+                              aria-label="有后台进程在运行">
+                              <terminalLiveIcon />
                             </span>
-                            <span v-if="!isGuidePreview" class="sessionMenuWrap">
-                              <button
-                                type="button"
-                                class="miniIconBtn sessionMenuBtn"
-                                aria-haspopup="menu"
-                                :aria-expanded="openMenuKey === sessionMenuKey(project.directory, sess.file) ? 'true' : 'false'"
-                                :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
-                                title="更多操作"
-                                @click="openSessionButtonMenu(project.directory, sess, false, $event)">
-                                <icon-dots :size="14" aria-hidden="true" />
-                              </button>
+                            <span
+                              v-else-if="isProjectSessionRunning(project.directory, sess.file)"
+                              class="sessionLive"
+                              role="img"
+                              aria-label="进行中">
+                              <component :is="spinnerIcon" :size="12" />
                             </span>
-                          </div>
-                        </div>
-
-                        <!-- 若当前激活会话或父会话有子 Agent，直接内嵌展示 -->
-                        <ul
-                          v-if="project.directory === currentDirectory && subAgents.length && (sess.file === activeSessionFile || sess.file === parentFile)"
-                          class="subAgentList"
-                          aria-label="子 Agent 列表">
-                          <li v-for="sub in subAgents" :key="sub.file">
+                            <span v-else-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                              {{ formatShortTime(sess.modified) }}
+                            </span>
+                          </span>
+                          <span v-if="!isGuidePreview" class="sessionMenuWrap">
                             <button
                               type="button"
-                              class="subAgentBtn"
-                              :class="{ active: sub.file === activeSessionFile }"
-                              :title="subAgentTitle(sub)"
-                              @click="emit('selectSession', sub.file)">
-                              <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
-                              <span class="subAgentName">{{ sub.name }}</span>
-                              <span v-if="sub.context === 'fork'" class="subForkTag">分叉</span>
+                              class="miniIconBtn sessionMenuBtn"
+                              aria-haspopup="menu"
+                              :aria-expanded="openMenuKey === sessionMenuKey(project.directory, sess.file) ? 'true' : 'false'"
+                              :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
+                              title="更多操作"
+                              @click="openSessionButtonMenu(project.directory, sess, $event)">
+                              <icon-dots :size="14" aria-hidden="true" />
                             </button>
-                          </li>
-                        </ul>
+                          </span>
+                        </div>
                       </div>
+
+                      <!-- 若当前激活会话或父会话有子 Agent，直接内嵌展示 -->
+                      <ul
+                        v-if="project.directory === currentDirectory && subAgents.length && (sess.file === activeSessionFile || sess.file === parentFile)"
+                        class="subAgentList"
+                        aria-label="子 Agent 列表">
+                        <li v-for="sub in subAgents" :key="sub.file">
+                          <button
+                            type="button"
+                            class="subAgentBtn"
+                            :class="{ active: sub.file === activeSessionFile }"
+                            :title="subAgentTitle(sub)"
+                            @click="emit('selectSession', sub.file)">
+                            <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
+                            <span class="subAgentName">{{ sub.name }}</span>
+                            <span v-if="sub.context === 'fork'" class="subForkTag">分叉</span>
+                          </button>
+                        </li>
+                      </ul>
                     </div>
-                  </li>
-                </ul>
-                <div
-                  v-else
-                  class="sessionFold"
-                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
-                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
-                  <div class="sessionFoldInner">
-                    <p v-if="isProjectLoading(project.directory)" class="sessionEmpty">
-                      正在加载会话…
-                    </p>
-                    <button
-                      v-else
-                      type="button"
-                      class="emptyNewChatBtn"
-                      @click="onNewChatInProject(project.directory)">
-                      <icon-plus :size="12" aria-hidden="true" />
-                      <span>新建对话</span>
-                    </button>
                   </div>
+                </li>
+              </ul>
+              <div
+                v-else
+                class="sessionFold"
+                :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                <div class="sessionFoldInner">
+                  <p v-if="isProjectLoading(project.directory)" class="sessionEmpty">
+                    正在加载会话…
+                  </p>
+                  <button
+                    v-else
+                    type="button"
+                    class="emptyNewChatBtn"
+                    @click="onNewChatInProject(project.directory)">
+                    <icon-plus :size="12" aria-hidden="true" />
+                    <span>新建对话</span>
+                  </button>
                 </div>
               </div>
-            </li>
-          </ul>
-        </section>
-      </template>
+            </div>
+          </li>
+        </ul>
+      </section>
     </div>
 
     <dropdownMenu
@@ -402,7 +352,7 @@
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy'"
+            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode'"
             command="rename"
             :icon="IconPencil">
             重命名
@@ -419,7 +369,7 @@
       </template>
     </dropdownMenu>
 
-    <footer v-if="!embedded" class="railFooter">
+    <footer class="railFooter">
       <button
         type="button"
         class="railFooterBtn"
@@ -455,17 +405,20 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
-import { formatShortTime, projectBaseName } from "../format";
+import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
+import antigravityLogo from "../acp/antigravityLogo.svg";
+import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
+import terminalLiveIcon from "./terminalLiveIcon.vue";
 
 const {
   isStandaloneApp = false,
   confirmDialog,
-  components: { dropdownMenu, dropdownItem, harnessMark },
+  services,
+  components: { dropdownMenu, dropdownItem, harnessMark, spinnerIcon },
 } = useHost();
 
 const props = defineProps<{
-  embedded?: boolean;
   isGuidePreview?: boolean;
   currentDirectory: string;
   projects: readonly HarnessProject[];
@@ -505,9 +458,7 @@ const emit = defineEmits<{
   refreshSessions: [];
   selectSession: [file: string];
   selectProjectSession: [directory: string, file: string];
-  renameSession: [file: string, name: string];
   renameProjectSession: [directory: string, file: string, name: string];
-  removeSession: [file: string];
   removeProjectSession: [directory: string, file: string];
 }>();
 
@@ -518,7 +469,7 @@ type DropdownMenuHandle = {
 type MenuAnchor = HTMLElement | { getBoundingClientRect: () => DOMRect };
 type ItemMenuTarget =
   | { kind: "project"; project: HarnessProject; key: string }
-  | { kind: "session"; directory: string; session: HarnessAgentHistory; embedded: boolean; key: string };
+  | { kind: "session"; directory: string; session: HarnessAgentHistory; key: string };
 type ProjectDropIndicator = {
   directory: string;
   position: "before" | "after";
@@ -555,7 +506,7 @@ let suppressClickUntil = 0;
 let prevBodyCursor = "";
 
 function updateTitleCollapsed() {
-  if (props.embedded || !brandRef.value || !titleRef.value) {
+  if (!brandRef.value || !titleRef.value) {
     titleCollapsed.value = false;
     return;
   }
@@ -575,15 +526,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(serviceTimer);
+  serviceController?.abort();
   brandObserver?.disconnect();
   cleanupProjectDrag();
-});
-
-const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
-const currentProjectName = computed(() => {
-  const dir = props.currentDirectory;
-  if (!dir) return "";
-  return props.projects.find(item => item.directory === dir)?.name || projectBaseName(dir);
 });
 
 const pinnedProjectSet = computed(() => new Set(props.pinnedProjects ?? []));
@@ -626,8 +572,6 @@ function sortSessionsByPinned(directory: string, list: readonly HarnessAgentHist
   pinnedItems.sort((a, b) => (order.get(a.file) ?? 0) - (order.get(b.file) ?? 0));
   return [...pinnedItems, ...rest];
 }
-
-const sortedEmbeddedHistory = computed(() => sortSessionsByPinned(props.currentDirectory, props.history));
 
 function rawSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
   const cached = props.sessionsByDirectory?.[directory];
@@ -674,6 +618,48 @@ function isSessionRunning(file: string): boolean {
 function isProjectSessionRunning(directory: string, file: string): boolean {
   return directory === props.currentDirectory && isSessionRunning(file);
 }
+
+// 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
+const serviceSessions = ref<Readonly<Record<string, readonly string[]>>>({});
+const serviceDirectories = computed(() => {
+  if (props.isGuidePreview) return [];
+  return props.projects.map(project => project.directory);
+});
+let serviceTimer: ReturnType<typeof setTimeout> | undefined;
+let serviceController: AbortController | undefined;
+
+async function refreshServiceSessions() {
+  clearTimeout(serviceTimer);
+  serviceController?.abort();
+  const fetchSessions = services?.sessions?.bind(services);
+  const directories = serviceDirectories.value;
+  if (!fetchSessions || !directories.length) {
+    serviceSessions.value = {};
+    return;
+  }
+  const controller = new AbortController();
+  serviceController = controller;
+  const previous = serviceSessions.value;
+  const results = await Promise.all(directories.map(directory =>
+    fetchSessions(directory, controller.signal).then(
+      files => [directory, files] as const,
+      // 本机服务暂时不可用时保留该工程上次的结果，下一轮再取。
+      () => [directory, previous[directory] ?? []] as const,
+    )));
+  if (controller.signal.aborted) return;
+  serviceSessions.value = Object.fromEntries(results.filter(([, files]) => files.length));
+  serviceTimer = setTimeout(() => void refreshServiceSessions(), props.runningFiles.length ? 3000 : 10000);
+}
+
+function hasSessionServices(directory: string, file: string): boolean {
+  return Boolean(serviceSessions.value[directory]?.includes(file));
+}
+
+watch(
+  [() => serviceDirectories.value.join("\n"), () => props.runningFiles.join("\n")],
+  () => void refreshServiceSessions(),
+  { immediate: true },
+);
 
 function isProjectSessionActive(directory: string, file: string): boolean {
   return directory === props.currentDirectory && file === props.activeSessionFile && !props.parentFile;
@@ -791,16 +777,16 @@ function openProjectContextMenu(project: HarnessProject, event: MouseEvent) {
   openMenuFromContext({ kind: "project", project, key: projectMenuKey(project.directory) }, event);
 }
 
-function openSessionButtonMenu(directory: string, session: HarnessAgentHistory, embedded: boolean, event: MouseEvent) {
+function openSessionButtonMenu(directory: string, session: HarnessAgentHistory, event: MouseEvent) {
   openMenuFromButton(
-    { kind: "session", directory, session, embedded, key: sessionMenuKey(directory, session.file) },
+    { kind: "session", directory, session, key: sessionMenuKey(directory, session.file) },
     event,
   );
 }
 
-function openSessionContextMenu(directory: string, session: HarnessAgentHistory, embedded: boolean, event: MouseEvent) {
+function openSessionContextMenu(directory: string, session: HarnessAgentHistory, event: MouseEvent) {
   openMenuFromContext(
-    { kind: "session", directory, session, embedded, key: sessionMenuKey(directory, session.file) },
+    { kind: "session", directory, session, key: sessionMenuKey(directory, session.file) },
     event,
   );
 }
@@ -852,14 +838,14 @@ function onItemMenuCommand(command: unknown) {
   if (command === "togglePin") {
     emit("togglePinSession", target.directory, target.session.file);
   } else if (command === "rename") {
-    void promptRename(target.session, target.embedded ? undefined : target.directory);
+    void promptRename(target.session, target.directory);
   } else if (command === "remove") {
-    void confirmRemoveSession(target.session, target.embedded ? undefined : target.directory);
+    void confirmRemoveSession(target.session, target.directory);
   }
 }
 
 function onProjectPointerDown(directory: string, event: PointerEvent) {
-  if (props.embedded || props.isGuidePreview || props.switchingDirectory) return;
+  if (props.isGuidePreview || props.switchingDirectory) return;
   if (event.button !== 0 || event.ctrlKey || event.pointerType === "touch") return;
   const pinned = isProjectPinned(directory);
   const samePartitionCount = props.projects.filter(item => isProjectPinned(item.directory) === pinned).length;
@@ -983,7 +969,7 @@ function cleanupProjectDrag() {
   window.removeEventListener("keydown", onProjectDragKeydown, true);
 }
 
-async function promptRename(item: HarnessAgentHistory, directory?: string) {
+async function promptRename(item: HarnessAgentHistory, directory: string) {
   const result = await confirmDialog
     .prompt("请输入新的对话名称", "重命名对话", {
       inputValue: item.name,
@@ -994,12 +980,11 @@ async function promptRename(item: HarnessAgentHistory, directory?: string) {
     .catch(() => null);
   if (result) {
     const trimmed = result.value.trim();
-    if (directory) emit("renameProjectSession", directory, item.file, trimmed);
-    else emit("renameSession", item.file, trimmed);
+    emit("renameProjectSession", directory, item.file, trimmed);
   }
 }
 
-async function confirmRemoveSession(item: HarnessAgentHistory, directory?: string) {
+async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
   const confirmed = await confirmDialog
     .confirm(`确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`, "移除历史对话", {
       type: "warning",
@@ -1008,8 +993,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
     })
     .catch(() => null);
   if (confirmed) {
-    if (directory) emit("removeProjectSession", directory, item.file);
-    else emit("removeSession", item.file);
+    emit("removeProjectSession", directory, item.file);
   }
 }
 </script>
@@ -1066,13 +1050,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
         font-weight: 600;
         letter-spacing: -0.006em;
         white-space: nowrap;
-
-        &.embeddedTitle {
-          flex-shrink: 1;
-          min-width: 0;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
 
         &.brandTitle {
           position: absolute;
@@ -1243,29 +1220,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace6);
-
-    .groupHeader {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--uiSpace6);
-      padding: 0 var(--uiSpace6);
-
-      .groupTitle {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-        font-weight: 600;
-
-        .groupCount {
-          font-size: var(--uiFontCaption);
-          font-weight: 500;
-        }
-      }
-    }
 
     .groupEmpty {
       margin: 0;
@@ -1537,19 +1491,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       &.active {
         background: var(--uiFillDefault);
 
-        .kernelMiniTag {
-          flex-shrink: 0;
-          padding: 0 4px;
-          height: 15px;
-          line-height: 15px;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-size: 9.5px;
-          font-weight: 600;
-          letter-spacing: 0.02em;
-        }
-
         .sessionTitle {
           color: var(--uiTextPrimary);
           font-weight: 600;
@@ -1577,32 +1518,11 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           background: var(--uiFillStrong);
         }
 
-        .livePulseDot {
-          position: absolute;
-          top: 0;
-          bottom: 0;
-          left: -10.5px;
-          margin: auto 0;
+        .kernelLogo {
           flex-shrink: 0;
-          width: 6px;
-          height: 6px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiBrand);
-          box-shadow: 0 0 0 3px var(--uiBrandTint);
-          animation: harnessPulse var(--uiDurationPulse, 1.6s) var(--uiEaseStandard) infinite;
-        }
-
-        .kernelMiniTag {
-          flex-shrink: 0;
-          padding: 0 4px;
-          height: 15px;
-          line-height: 15px;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-size: 9.5px;
-          font-weight: 600;
-          letter-spacing: 0.02em;
+          width: 14px;
+          height: 14px;
+          margin-right: var(--uiSpace6);
         }
 
         .sessionTitle {
@@ -1650,6 +1570,13 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
             line-height: 1;
             white-space: nowrap;
           }
+
+          // 进行中的转圈与挂着后台进程的终端标志，占时间的位置。
+          .sessionLive {
+            display: inline-flex;
+            align-items: center;
+            color: var(--uiTextSecondary);
+          }
         }
 
         .sessionMenuWrap {
@@ -1657,20 +1584,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
           align-items: center;
           opacity: 0;
           pointer-events: none;
-        }
-      }
-    }
-
-    &.embeddedList {
-      gap: var(--uiSpace2);
-
-      .sessionItem .sessionMain {
-        gap: var(--uiSpace6);
-        padding: 0 var(--uiSpace2) 0 var(--uiSpace8);
-
-        .livePulseDot {
-          position: static;
-          margin: 0;
         }
       }
     }
@@ -1869,11 +1782,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
   }
 }
 
-@keyframes harnessPulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.18); opacity: 0.72; }
-}
-
 @keyframes harnessSpin {
   to { transform: rotate(360deg); }
 }
@@ -1890,7 +1798,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory?: strin
       transition: none;
     }
 
-    .sessionList .sessionItem .sessionMain .livePulseDot,
     .spin {
       animation: none;
     }

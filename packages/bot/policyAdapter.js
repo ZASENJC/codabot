@@ -1,10 +1,10 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
-  buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview,
+  buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
   buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
   exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
-  maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview,
-  parseMemoryExtraction, pickBotAvatar, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
+  maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
+  parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
@@ -34,6 +34,7 @@ function review(input) {
     protectedPluginPaths: input.protectedPluginPaths,
     isBuiltinTeamContext: input.isBuiltinTeamContext,
     tainted: input.tainted === true,
+    remoteOrigin: input.remoteOrigin === true,
     isReadOnlyAppOperation: name => operations.has(name),
     // 原审查已检查静态内置名；此处补上本次调用时宿主登记的同类名字。
     isBuiltinPlugin: (kind, name) => byKind.get(kind)?.has(name.trim().toLowerCase()) === true,
@@ -74,12 +75,19 @@ export function callBot(op, input) {
     case "senderTools":
       return toolsForSender(input.tools, input.sender).map(tool => tool.name);
     case "botToolPolicy":
-      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins };
+      return { botToolGroups, builtinToolPlugins, coreBotToolPlugins, exclusiveBotToolPlugins, readOnlyTools };
     case "memoryAccess":
       return memoryAccess(input);
     case "buildMemoryExtraction":
       // 首个作用域出现在提示词示例中，保留宿主给出的可写作用域顺序。
-      return buildMemoryExtraction(input.summary, Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])), input.existing);
+      return buildMemoryExtraction(
+        input.summary,
+        Object.fromEntries(input.scopes.map(item => [item.scope, item.meaning])),
+        input.existing,
+        input.restricted || input.slice
+          ? { restricted: input.restricted === true, slice: input.slice === true }
+          : undefined,
+      );
     case "buildQqGroupMemoryExtraction":
       return buildQqGroupMemoryExtraction(input.summary, input.group, input.existing);
     case "parseMemoryExtraction":
@@ -90,6 +98,10 @@ export function callBot(op, input) {
       return buildIntentReview(input.owner, input.call);
     case "parseIntentReview":
       return parseIntentReview(input.text);
+    case "buildLinkReview":
+      return buildLinkReview(input);
+    case "parseLinkReview":
+      return parseLinkReview(stripThinkingChain(input.text));
     case "parseCharacterCard":
       return characterCard(input);
     case "replaceCardMacros":

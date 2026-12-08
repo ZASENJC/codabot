@@ -162,7 +162,7 @@ flowchart LR
       sci-<sessionId>.json        # 经 WriteQueue 与 Leases::assertWrite 原子落盘单模型与异构多模型圆桌混合历史
     science/
       index.db                    # rusqlite 派生索引库（删除后可从 literature/ 与 knowledge/ 及可编辑 manuscript/ 完整重建）
-      memories/                   # 本论文工作区垂直隔离的分层记忆：memory.db（L0 摘要、S/A 条目与向量）+ ephemeral.db（低熵临时库）、MEMORY.md 档案与 skill/（与 Harness .memory/、个人库及其他课题物理隔离；Git 仓库自动写入公共 $GIT_COMMON_DIR/info/exclude）
+      memories/                   # 本论文工作区垂直隔离的分层记忆：memory.db（L0 摘要、S/A 条目与向量）+ ephemeral.db（低熵临时库）、MEMORY.md 档案与 skill/（与 Harness .memory/、个人库及其他课题物理隔离；Git 仓库自动写入公共 $GIT_COMMON_DIR/info/exclude；工作区在 Windows 网络共享 / WSL 上时两库用 DELETE 日志并按次进入跨进程锁，见 crates/codaRuntime/readme.md）
       suggestions/                # scienceManuscript 待审修改建议账本（§5.5）
       ocrWorkflows/               # 三阶段 OCR 审校工作流记录
       backups/                    # 首次覆盖非纯文本文稿前自动写入的只读原件原子备份（<sha256[..16]>-<name>.orig）
@@ -264,8 +264,8 @@ flowchart LR
 | `zoteroLibrary` | 只读列出本机 Zotero 分类、搜索本地题录与关联 PDF 状态 | 可用（`!= Missing`） | 常驻可用 | 可用 | 本机外部应用数据读取（自动/完全访问放行，每次询问弹卡，受限设备禁用） |
 | `listScienceProjects` | 列出本机可访问的论文独立工作区摘要 | 可用（`!= Missing`） | — | 可用 | 只读工作区列表（同 `listProjects`） |
 | `createScienceProject` | 在指定本地路径初始化标准论文工作区目录与 `.coda.json` | 可用（`!= Missing`） | — | 可用 | 新建本地工程目录（改工作区外路径，需主人明确意图或授权） |
-| `scienceKnowledge` | 在目标论文工作区内执行：`search`（混合检索文献与笔记）、`read`（按页/锚点精读）、`saveCard`（沉淀结论卡）、`importPaper`（下载 OA / 同步 Zotero PDF 并执行网关多模态 OCR 入库） | 可用（显式传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `search`/`read` 只读；`saveCard` 为写工作区；`importPaper` 在 `ocrMode !== "none"` 时可能触发多模态模型计费，归入消耗模型额度与授权规则 |
-| `scienceManuscript` | 读写工作区 `manuscript/` 与 `knowledge/` 文档：`read`（切片读取）、`listSuggestions`、`proposeEdit`（写入 `.coda/science/suggestions/` 待审阅建议而不覆写原文）、`create`（新建文稿，已存在则拒绝覆盖） | 可用（`!= Missing`，需传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `read`/`listSuggestions` 只读自动放行；`proposeEdit`/`create` 按「改工作区」规则审查（自动模式下当前工作区放行，严格/每次询问与跨工作区弹授权卡） |
+| `scienceKnowledge` | 在目标论文工作区内执行：`search`（混合检索文献与笔记）、`read`（按页精读文献，或按 `relPath` 读工作区内任意 UTF-8 文本文件）、`list`（浏览工作区目录，隐藏 `.` 开头条目，最多 300 条）、`saveCard`（沉淀结论卡）、`importPaper`（下载 OA / 同步 Zotero PDF 并执行网关多模态 OCR 入库）；`relPath` 相对工作区根目录，落在当前工作区内的绝对路径（含 WSL 的 UNC 与发行版内 Linux 写法）自动换成相对路径 | 可用（显式传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `search`/`read`/`list` 只读；`saveCard` 为写工作区；`importPaper` 在 `ocrMode !== "none"` 时可能触发多模态模型计费，归入消耗模型额度与授权规则 |
+| `scienceManuscript` | 读写工作区 `manuscript/` 与 `knowledge/` 文档（`path` 同样接受工作区内绝对路径；其他目录的文件报错并指向 `scienceKnowledge` 的 `read`/`list`）：`read`（切片读取）、`listSuggestions`、`proposeEdit`（写入 `.coda/science/suggestions/` 待审阅建议而不覆写原文）、`create`（新建文稿，已存在则拒绝覆盖） | 可用（`!= Missing`，需传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `read`/`listSuggestions` 只读自动放行；`proposeEdit`/`create` 按「改工作区」规则审查（自动模式下当前工作区放行，严格/每次询问与跨工作区弹授权卡） |
 | `runScienceFigure` | 执行工作区绘图脚本并写入 `figures/<figId>/` 四元组留痕版本，或回滚激活版本 | —（仅在论文工作区内使用） | 常驻可用 | 可用 | 等同本机脚本执行（严格走进程审查与授权卡，受限设备硬性禁用） |
 | `scienceOcrWorkflow` | 执行或查看可编排三阶段系统 OCR / 多模态标黄标红校对 / 三审三校工作流（`status` / `list` / `read` / `run` / `export`） | 可用（`!= Missing`） | 常驻可用 | 可用 | `status`/`list`/`read` 只读；`run` 启用视觉审校或三审三校时按消耗模型额度审查，纯系统 OCR 与 `export` 按写工作区规则审查 |
 | `openInScience` | 在对话流展示跳转卡片并让前端切入 `/science` 打开目标论文工作区 | 可用（仅 `Enabled` 且有页面时） | — | 对应 `openScienceProject` | 界面导航操作（仅对本机/同账号接力主人开放） |

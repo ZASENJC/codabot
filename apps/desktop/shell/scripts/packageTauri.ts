@@ -94,7 +94,20 @@ if (!env.CODA_DESKTOP_UPDATE_HELPER) {
   await $`cargo build --locked --release -p coda-core --bin codaUpdate`.cwd(repo).env(env);
   env.CODA_DESKTOP_UPDATE_HELPER = join(target, "release", win ? "codaUpdate.exe" : "codaUpdate");
 }
-await $`${process.execPath} run stage:tauri`.cwd(shell).env(env);
+// Windows / Linux 直接用 cargo 编译外壳，编译不读 build/ 下的前端产物（tauri.conf.json 没有 frontendDist，资源在运行时从 Resources/app 读），
+// 所以与前端 stage 同时进行：发布构建大半时间是 coda-runtime 等大 crate 的单线程前端，前端构建正好用上空闲的核。
+// Windows 的 coda-forward 只由空的 forwarder 特性开关，与主程序同一次调用编译，免得特性集变化把 coda-desktop 整个 lib 再编一遍。
+const compileShell = mac ? Promise.resolve() : (async () => {
+  const features = win
+    ? profile.product === "bot" ? ["--features", "forwarder"] : ["--no-default-features", "--features", `${profile.cargoFeature},forwarder`]
+    : cargoFeatureArgs;
+  const bins = win ? ["--bin", "coda-desktop", "--bin", "coda-forward"] : ["--bin", "coda-desktop"];
+  await $`cargo build --release --locked -p coda-desktop ${bins} ${features}`.cwd(repo)
+    .env({ ...env, TAURI_CONFIG: JSON.stringify({ productName: profile.name, identifier: profile.identifier, version }) });
+})();
+// 任一边失败都等另一边结束再抛出，不留下仍在写 target 或 build 的子进程。
+const [staged, compiled] = await Promise.allSettled([$`${process.execPath} run stage:tauri`.cwd(shell).env(env), compileShell]);
+for (const result of [staged, compiled]) if (result.status === "rejected") throw result.reason;
 await mkdir(resolve(output, ".."), { recursive: true });
 const work = await mkdtemp(`${output}.`);
 try {
@@ -140,8 +153,6 @@ try {
       await $`xcrun stapler validate ${dmg}`;
     }
   } else {
-    env.TAURI_CONFIG = JSON.stringify({ productName: profile.name, identifier: profile.identifier, version });
-    await $`cargo build --release --locked -p coda-desktop --bin coda-desktop ${cargoFeatureArgs}`.cwd(repo).env(env);
     const app = join(work, profile.topDirOther);
     const resources = join(app, "Resources");
     await mkdir(join(app, "bin"), { recursive: true });
@@ -149,10 +160,6 @@ try {
     await cp(join(stage, "version.json"), join(resources, "version.json"));
     await cp(join(target, "release", win ? "coda-desktop.exe" : "coda-desktop"), join(app, "bin", win ? "launcher.exe" : "launcher"));
     if (win) {
-      const forwarderFeatureArgs = profile.product === "bot"
-        ? ["--features", "forwarder"]
-        : ["--no-default-features", "--features", `${profile.cargoFeature},forwarder`];
-      await $`cargo build --release --locked -p coda-desktop ${forwarderFeatureArgs} --bin coda-forward`.cwd(repo).env(env);
       for (const name of ["startupLauncher", "protocolLauncher"]) {
         await cp(join(target, "release/coda-forward.exe"), join(resources, `app/${name}.exe`));
       }

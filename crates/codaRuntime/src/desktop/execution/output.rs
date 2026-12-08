@@ -4,6 +4,9 @@ pub(super) struct Original {
     pub(super) recorded: Arc<Mutex<Option<Uuid>>>,
     pub(super) public: Option<Value>,
     pub(super) background: Option<crate::delegation::background::BackgroundTurn>,
+    /// 远程联调来信（harnessRemoteLinkDesign §9.2）：记为 `codaLinkMessage`，界面显示原文与来源，模型看到带来源说明的正文。
+    pub(super) link: Option<Value>,
+    pub(super) goalRound: Option<crate::goal::GoalRoundMeta>,
 }
 pub(super) struct OutputHost {
     files: ScopedFiles,
@@ -42,6 +45,18 @@ impl OutputHost {
             extraction: None,
         }
     }
+
+    pub(super) fn extractionTuple(
+        &self,
+    ) -> Option<(
+        Arc<crate::memory::MemoryStore>,
+        crate::memory::MemoryContext,
+        Arc<crate::model::BoundModel>,
+    )> {
+        self.extraction
+            .as_ref()
+            .map(|(store, ctx, model)| (store.clone(), ctx.clone(), model.clone()))
+    }
 }
 #[async_trait]
 impl DriverHost for OutputHost {
@@ -50,13 +65,24 @@ impl DriverHost for OutputHost {
             && let Some(original) = self.original.lock().take()
         {
             let h = self.history.get().context("未打开原生历史")?;
-            let id = v["id"].as_str().context("用户消息缺少标识")?;
+            let id = v["id"].as_str().context("用户消息缺少标识")?.to_owned();
+            let id = id.as_str();
             if let Some(receipt) = original.receipt {
                 h.append(json!({"type":"custom","customType":"codaRequestReceipt","data":{"requestId":receipt,"messageId":id}}))?;
                 *original.recorded.lock() = Some(receipt);
             }
             if let Some(bg) = original.background {
                 h.append(bg.sourceRow(id))?;
+            }
+            if let Some(meta) = original.goalRound {
+                h.append(crate::goal::encodeGoalRoundRow(id, &meta))?;
+                v["goalRound"] = json!(meta);
+            }
+            if let Some(mut data) = original.link {
+                data["messageId"] = json!(id);
+                h.append(json!({"type":"custom","customType":"codaLinkMessage","data":data}))?;
+                v["content"] = data["content"].clone();
+                v["link"] = json!({"kind":data["kind"],"source":data["source"],"hostId":data["hostId"]});
             }
             if let Some(mut data) = original.public {
                 data["messageId"] = json!(id);

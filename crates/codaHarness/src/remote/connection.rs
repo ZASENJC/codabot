@@ -41,6 +41,8 @@ const auxMax: u32 = 2;
 /// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
 const watchStreamsMax: usize = 2;
 const bulkStreamsMax: usize = 2;
+/// 中栏会话记录跟读的流式通道配额（每主机）。
+const tailStreamsMax: usize = 4;
 
 /// 连接池对内事件：终端层据此接回 tmux 会话或标记重连中，上传与转发层据此清扫、重建状态。
 #[derive(Clone, Debug)]
@@ -99,6 +101,7 @@ struct HostConn {
     /// 同步引擎的流式通道配额：常驻改动监听与批量传输各自独立。
     watchSlots: Arc<Semaphore>,
     bulkSlots: Arc<Semaphore>,
+    tailSlots: Arc<Semaphore>,
 }
 
 struct ConnData {
@@ -191,7 +194,7 @@ impl ConnectionPool {
 
     fn conn(&self, hostId: &str) -> Arc<HostConn> {
         let mut conns = self.inner.conns.lock();
-        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)) })).clone()
+        conns.entry(hostId.to_owned()).or_insert_with(|| Arc::new(HostConn { hostId: hostId.to_owned(), data: Mutex::new(ConnData::new()), shortCommands: Arc::new(Semaphore::new(shortCommandsMax)), watchSlots: Arc::new(Semaphore::new(watchStreamsMax)), bulkSlots: Arc::new(Semaphore::new(bulkStreamsMax)), tailSlots: Arc::new(Semaphore::new(tailStreamsMax)) })).clone()
     }
 
     fn existing(&self, hostId: &str) -> Option<Arc<HostConn>> {
@@ -830,7 +833,11 @@ impl ConnectionPool {
     /// 批量类最多等待 `wait`（配额被占满时），监听类不等待。
     pub(crate) async fn openStream(&self, hostId: &str, script: &str, class: StreamClass, wait: Duration) -> Result<ExecStream, RemoteError> {
         let conn = self.existing(hostId).ok_or_else(notConnected)?;
-        let slots = if class == StreamClass::Watch { conn.watchSlots.clone() } else { conn.bulkSlots.clone() };
+        let slots = match class {
+            StreamClass::Watch => conn.watchSlots.clone(),
+            StreamClass::Bulk => conn.bulkSlots.clone(),
+            StreamClass::Tail => conn.tailSlots.clone(),
+        };
         let permit = match tokio::time::timeout(wait, slots.acquire_owned()).await {
             Ok(Ok(permit)) => permit,
             _ => return Err(RemoteError::conflict("SESSION_LIMIT", "同步通道已用尽，稍后重试")),

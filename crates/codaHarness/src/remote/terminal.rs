@@ -384,6 +384,17 @@ impl Terminal {
         held.then(|| ControlLease { term: self.clone(), epoch })
     }
 
+    /// 接管换个持有键（目标与起始时间不变）：仅当由 `from` 接管（非借用）时生效；真人收回后不生效。
+    pub(crate) fn rekeyControl(&self, from: &str, to: &str) -> bool {
+        self.changeHolder(|holder| match holder {
+            Holder::Harness { runId, goal, since, borrowed: false } if runId == from => {
+                Some(Holder::Harness { runId: to.to_owned(), goal: goal.clone(), since: *since, borrowed: false })
+            }
+            _ => None,
+        })
+        .0
+    }
+
     /// 交还控制权：仅当由该回合持有时生效。
     pub fn releaseControl(&self, runId: &str) -> bool {
         self.changeHolder(|holder| matches!(holder, Holder::Harness { runId: held, .. } if held == runId).then_some(Holder::Human)).0
@@ -395,6 +406,14 @@ impl Terminal {
             return;
         }
         self.changeHolder(|holder| matches!(holder, Holder::Harness { borrowed: true, .. }).then_some(Holder::Human));
+    }
+
+    /// 中栏以真人身份发送时的凭据（设计 harnessTermViewDesign §6.4）：Harness 接管中先收回（其当前工具调用收到
+    /// `CONTROL_RECLAIMED`），再按当前代次给出凭据；之后控制权再变化（Harness 重新接管）即失效。返回（凭据，是否收回了）。
+    pub(crate) fn humanLease(self: &Arc<Self>) -> (ControlLease, bool) {
+        let reclaimed = self.reclaim();
+        let epoch = *self.controlEpoch.borrow();
+        (ControlLease { term: self.clone(), epoch }, reclaimed)
     }
 
     /// 真人收回控制权（点「收回」或在接管期间按键）：Harness 尚未执行的动作随凭据失效而取消。
@@ -874,6 +893,22 @@ impl TerminalRegistry {
         }
     }
 
+    /// 把 `from` 持有的接管（非借用）改由 `to` 持有（远程联调的接管随联调会话延续，设计 harnessRemoteLinkDesign §9.4）。
+    pub(crate) fn rekeyRun(&self, from: &str, to: &str) {
+        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().cloned().collect();
+        for term in terms {
+            term.rekeyControl(from, to);
+        }
+    }
+
+    /// 同上，只限一台主机上的终端。
+    pub(crate) fn rekeyRunOnHost(&self, from: &str, to: &str, hostId: &str) {
+        let terms: Vec<Arc<Terminal>> = self.terminals.lock().values().filter(|t| t.hostId() == hostId).cloned().collect();
+        for term in terms {
+            term.rekeyControl(from, to);
+        }
+    }
+
     pub fn list(&self) -> Vec<TerminalView> {
         let mut views: Vec<TerminalView> = self.terminals.lock().values().map(|t| t.view()).collect();
         views.sort_by(|a, b| a.createdAt.cmp(&b.createdAt).then_with(|| a.terminalId.cmp(&b.terminalId)));
@@ -895,6 +930,7 @@ impl TerminalRegistry {
     /// 替换某条流的终端订阅集；新增的终端先发 `term.snapshot`，之后只发其后的 `term.output`。
     pub fn subscribe(&self, streamId: &str, request: Subscribe) -> Result<(), RemoteError> {
         let added = self.streams.setTerminals(streamId, &request.terminals, request.sync)?;
+        self.streams.setConversation(streamId, &request.conversation)?;
         for id in added {
             match self.find(&id) {
                 Some(term) => term.attachStream(streamId),

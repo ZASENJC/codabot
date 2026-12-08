@@ -13,12 +13,31 @@ import type { CanvasShortcuts } from "./canvasShortcuts";
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 
+// 工作台「库」里的一项：工程 assets 下生成或导入的图片、视频、音频，就是画布上用的那份文件，不另存副本。
+// name 依次取用户起的名字、导入时的原始文件名、生成歌曲的歌名、磁盘文件名；prompt 等只对生成的文件有值。
+export type WorkbenchLibraryItem = {
+  path: string;
+  name: string;
+  fileName: string;
+  kind: "image" | "video" | "audio";
+  source: "generated" | "imported";
+  size: number;
+  modifiedAt: number;
+  renamed: boolean;
+  originalName?: string;
+  prompt?: string;
+  model?: string;
+  createdAt?: number;
+};
+
 // 工作区文件接口（宿主 lib/workspaceFiles.ts）：不传目录时读取当前工程，传入 ref 或 getter 时每次取最新值。
 export type WorkspaceFiles = {
   list(path?: string, signal?: AbortSignal): Promise<{ directory: string; empty: boolean; entries: WorkspaceEntry[] }>;
   stat(path: string, signal?: AbortSignal): Promise<{ size: number }>;
   read(path: string): Promise<ArrayBuffer>;
   importImage(url: string): Promise<{ path: string; mimeType: string }>;
+  // 把系统拖放进来的本机文件（绝对路径）由本机服务直接复制到工程内 target（同扩展名、不存在、父目录已建），只在本机桌面页面可用。
+  importLocal(source: string, target: string): Promise<{ path: string; size: number }>;
   cloneProject(project: { url: string; name: string }, signal?: AbortSignal): Promise<{ directory: string }>;
   acquireUrl(path: string, mimeType?: string): { url: Promise<string>; release(): void };
   readText(path: string, maxBytes?: number, signal?: AbortSignal): Promise<string>;
@@ -34,7 +53,17 @@ export type WorkspaceFiles = {
   openFile(path: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
+  // 库：列出工程里的媒体文件；改名只改库里的显示名（空字符串恢复默认），不动磁盘文件。
+  listLibrary(signal?: AbortSignal): Promise<{ items: WorkbenchLibraryItem[]; truncated: boolean }>;
+  renameLibraryItem(path: string, name: string): Promise<{ path: string; name: string }>;
+  // 导入画布的文件记下原始文件名并标为导入。
+  recordLibraryImports(items: { path: string; originalName: string }[]): Promise<void>;
+  // 由本机服务把库里的文件复制到 target（本机绝对目录），同名不覆盖、自动编号；只在本机桌面页面可用。
+  exportLibraryItems(paths: string[], target: string): Promise<{ folder: string; exported: { path: string; file: string }[]; failed: { path: string; message: string }[] }>;
 };
+
+// 桌面外壳转发的系统拖放事件：x、y 为窗口内容区的物理像素坐标（用 devicePixelRatio 换算为 CSS 像素）。
+export type WorkbenchFileDropEvent = { phase: "enter" | "over" | "drop" | "leave"; paths: string[]; x: number; y: number };
 
 // 最近工程列表里的一项（宿主 stores/workspace.ts 的 Project）。
 export type WorkbenchProject = {
@@ -107,6 +136,7 @@ export type WorkbenchControl = {
   getState(): { directory: string | null; canvasId: string | null; panel: string; tools: NodeToolInfo[]; document?: unknown };
   call(request: WorkbenchControlCall, signal: AbortSignal): Promise<unknown>;
   flushSave(): Promise<void>;
+  stopAgents?(): void;
 };
 
 export type WorkbenchGeneralSettings = {
@@ -149,7 +179,6 @@ export type WorkbenchHost = {
   // 运行环境
   hostCapabilities: {
     readonly agent: boolean;
-    readonly assetLibrary: boolean;
     readonly revealFile: boolean;
   };
   isWeb: boolean;
@@ -162,7 +191,6 @@ export type WorkbenchHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  harnessAvailable: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings" | "new", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 登录状态
@@ -178,12 +206,15 @@ export type WorkbenchHost = {
   writeClipboardImage(image: Blob): Promise<void>;
   writeClipboardText(text: string): Promise<void>;
   saveFile(content: Blob | (() => Promise<Blob>), fileName: string): Promise<boolean>;
+  // 系统文件拖放（桌面外壳接管后页面收不到 HTML5 文件放置）；返回取消函数，浏览器与远程页面不会触发。
+  onFileDrop(handler: (event: WorkbenchFileDropEvent) => void): () => void;
   // 单端占用、页面控制与进出工作台
   acquireLease(directory: string, ask?: boolean): Promise<boolean>;
   releaseLease(): Promise<void>;
   registerWorkspaceControl(control: WorkbenchControl): void;
   waitForControlValue<T>(read: WatchSource<T | undefined>, signal: AbortSignal): Promise<T>;
-  // 切到 Coda 或 Harness 时工作台是否留在后台继续运行（不保存、不释放占用）。
+  // 离开当前 Work 页面去 to 时页面是否留在后台（不保存、不释放占用、不确认放弃）：画布工作台在切到 Coda 或 Harness 时，
+  // 首页与协作空间在切到任何其他一级入口时留在后台，切回时原样继续。
   staysInBackground(to: RouteLocationNormalized): boolean;
   // 失去占用等情况下关闭工作台；在后台保活模式时只关闭后台工作台。
   leaveWorkspace(): unknown;
@@ -195,13 +226,12 @@ export type WorkbenchHost = {
   startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent">;
   // 关闭或卸载 Work 模块前触发协作空间未保存检查，与 Science 离开守卫对称。
   registerCollabLeaveGuard(guard: (() => Promise<boolean>) | null): void;
-  // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件及经宿主转接的嵌入 Harness 由宿主提供。
+  // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件由宿主提供。
   components: {
     qrCode: Component;
     userMenu: Component;
     settings: Component;
     agent: Component;
-    embeddedHarness: Component;
     mentionThumbnail: Component;
     workspacePicker: Component;
     workMark: Component;

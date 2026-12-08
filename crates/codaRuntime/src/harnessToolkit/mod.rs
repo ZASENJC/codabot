@@ -64,12 +64,12 @@ impl Toolkit {
         if !crate::routes::workbench::isHarnessEnabled(&self.data) {
             return None;
         }
-        Some(self.desktop.operationRouter()?.control.control().harnessHub())
+        Some(self.desktop.operationRouter()?.control().control().harnessHub())
     }
 
     fn gatewayPort(&self) -> Option<u16> {
         let router = self.desktop.operationRouter()?;
-        let port = router.control.control().remoteClient()?.localGatewayPort();
+        let port = router.control().control().remoteClient()?.localGatewayPort();
         (port != 0).then_some(port)
     }
 

@@ -50,10 +50,12 @@ async function tarSha256(path: string, manifest: Omit<desktopReleasePayload, "ta
     }), createWriteStream(tar, { flags: "wx", mode: 0o600 }));
     const top = manifest.platform === "macos" ? profile.topDirMac : profile.topDirOther;
     const tool = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
-    const built = JSON.parse(execFileSync(tool, ["-xOf", "app.tar", `${top}/${manifest.platform === "macos" ? "Contents/" : ""}Resources/version.json`], { cwd: scratch, encoding: "utf8", maxBuffer: 65536 }));
+    // Linux 的 GNU tar 读 macOS 打包的 tar 会对每个文件打印 LIBARCHIVE.xattr.* 未知扩展头警告，stderr 很快顶穿 maxBuffer。
+    const tarFlags = process.platform === "linux" ? ["--warning=no-unknown-keyword"] : [];
+    const built = JSON.parse(execFileSync(tool, [...tarFlags, "-xOf", "app.tar", `${top}/${manifest.platform === "macos" ? "Contents/" : ""}Resources/version.json`], { cwd: scratch, encoding: "utf8", maxBuffer: 65536 }));
     const builtLayout = parseLayoutVersion(built.layoutVersion);
     if (builtLayout !== expectedLayout) throw new Error(`归档内布局版本（${builtLayout}）与更新清单（${expectedLayout}）不一致`);
-    execFileSync(tool, ["-tf", "app.tar", ...layoutFiles(builtLayout, manifest.platform).map(path => `${top}/${path}`)], { cwd: scratch });
+    execFileSync(tool, [...tarFlags, "-tf", "app.tar", ...layoutFiles(builtLayout, manifest.platform).map(path => `${top}/${path}`)], { cwd: scratch });
     if (built.updateTrack !== "tauri" || built.identifier !== manifest.identifier || built.channel !== manifest.channel ||
         built.version !== manifest.version || built.hash !== manifest.hash) throw new Error("归档内 Tauri 版本信息与发布清单不一致");
     return digest.digest("hex");
