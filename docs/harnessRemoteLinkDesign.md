@@ -546,7 +546,7 @@
 - 对测试 sshd 端到端：三种模式各自的放行、弹卡与拒绝；待审项与隐藏字符在完全访问下仍弹卡；判断模型放行、要确认、出错与超时；联调中改模式；完全访问到期降级；联调结束清空。
 - macOS 实机：弹窗、状态签与设置面板在浅色和深色模式下的观感，以及真实判断模型的放行效果。
 
-2026-12-08 在 pveFR 上的实测结果：
+2026-12-08 在 Linux 开发机上的实测结果：
 
 - 通过：`cargo clippy -p coda-runtime -p coda-harness -p coda-plugin-host -p coda-bundler` 没有新告警。唯一的错误是 `workspaceCollab/toolkit.rs:179` 的 never_loop，来自 3fbb548e，与本节无关。三个包的 `bun run typecheck`（`contracts`、`bot`、`harness`）都通过。`validate:inventory` 也通过，共 443 条路由。
 - 通过：策略规则用仓库外的 bun 脚本验证了 22 例，覆盖硬性禁止、删除不确定、底线类别、长命令、提示词内容，以及回答解析的各种情况（有效、无效、带思考链）。另外从 Rust 经内置 QuickJS 策略调用 `buildLinkReview`、`parseLinkReview` 各一轮，结果正确。
