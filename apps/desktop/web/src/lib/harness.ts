@@ -50,7 +50,7 @@ import { loadHarnessModule } from "@/lib/harnessSource";
 import { locale } from "@coda/i18n/vue";
 import { defineAsyncComponent } from "vue";
 
-// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由与工作区覆盖层只经 loadHarness() 取用其公开入口。
+// Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由只经 loadHarness() 取用其公开入口。
 const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
 
 function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {

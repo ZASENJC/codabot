@@ -1,4 +1,3 @@
-import { defineAsyncComponent, defineComponent, h, ref } from "vue";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import type { WorkbenchHost } from "@coda/workbench";
 import router from "@/router";
@@ -25,7 +24,7 @@ import { appProduct } from "@/lib/appProduct";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, harnessAvailable, pendingCfDeployPrompt, pendingWorkspaceId } from "@/lib/appMode";
+import { appMode, pendingCfDeployPrompt, pendingWorkspaceId } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
@@ -38,33 +37,6 @@ import { leaveWorkspace, registerCollabLeaveGuard, workPageStaysInBackground } f
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
-
-// 经宿主转接的嵌入 Harness 组件：工作台不直接导入 @coda/harness，仅在切换打开覆盖层时经 loadHarness() 按需加载。
-const embeddedHarness = defineComponent({
-  name: "embeddedHarness",
-  props: {
-    projectDirectory: { type: String, default: "" },
-  },
-  emits: ["exit"],
-  setup(props, { emit, expose }) {
-    const pageRef = ref<{ isBusy?(): boolean; stopAll?(): void }>();
-    expose({
-      isBusy: () => pageRef.value?.isBusy?.() ?? false,
-      stopAll: () => pageRef.value?.stopAll?.(),
-    });
-    const inner = defineAsyncComponent(() =>
-      import("@/lib/harness")
-        .then(({ loadHarness }) => loadHarness())
-        .then(harness => harness.loadHarnessPage()),
-    );
-    return () => h(inner, {
-      ref: pageRef,
-      embedded: true,
-      projectDirectory: props.projectDirectory,
-      onExit: () => emit("exit"),
-    });
-  },
-});
 
 async function startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent"> {
   if (appProduct === "work") return "floatingAgent";
@@ -86,7 +58,7 @@ function createWorkbenchHost(): WorkbenchHost {
     ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection,
     isStandaloneWorkApp: appProduct === "work",
-    narrowScreen, touchInput, appMode, harnessAvailable, useMenuCommand, anonymousData,
+    narrowScreen, touchInput, appMode, useMenuCommand, anonymousData,
     requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile, onFileDrop,
@@ -99,7 +71,7 @@ function createWorkbenchHost(): WorkbenchHost {
     startCfDeployGuide,
     registerCollabLeaveGuard,
     components: {
-      qrCode, userMenu, settings: settingsPanel, agent, embeddedHarness, mentionThumbnail, workspacePicker, workMark, bg,
+      qrCode, userMenu, settings: settingsPanel, agent, mentionThumbnail, workspacePicker, workMark, bg,
       actionButton, dropdownMenu, dropdownItem, spinnerIcon,
     },
   };

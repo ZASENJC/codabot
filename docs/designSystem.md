@@ -431,7 +431,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiZDrag` | 50 | 拖拽预览 |
 | `--uiZModeLayer` | 1000 | 主模式层容器 |
 | `--uiZModeSwitch` | 1001 | 左侧垂直居中竖向一级入口胶囊与全局悬浮按钮 |
-| `--uiZModeOverlay` | 1500 | Work 内嵌 Harness 覆盖层、设置引导遮罩层 |
+| `--uiZModeOverlay` | 1500 | 模块页内的浮窗与抽屉（Work 浮窗 Agent、Science 收件箱等）、设置引导遮罩层 |
 | 托管弹层基底 | 2000 | `modalDialog` / 遗留 Element Plus 弹窗基底（`ElConfigProvider zIndex=2000`） |
 | `--uiZPopover` | 2050 | 压过对话框的弹出层与下拉选择器（D24） |
 | `--uiZNotification` | 2100 | 通知、Toast、报错与昨日用量胶囊（D24） |

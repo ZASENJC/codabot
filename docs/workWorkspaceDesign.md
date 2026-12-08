@@ -43,7 +43,7 @@ W1 已对 Work 路由完成一次性破坏性更新，使产品概念、前端�
 | 入口与界面 | W1 前旧路由 | 现行路由 | 职责边界 |
 | --- | --- | --- | --- |
 | Work 首页 | `/home` | **`/work`** | 并列展示「画布工程」与「Workspace 协作空间」入口卡片及新建/部署入口 |
-| 画布工作台 | `/workspace` | **`/workbench`** | 原有本地媒体与节点画布工程（`.coda.json` + 单端独占租约 `Leases` + 文件面板 + 嵌入 Harness 覆盖层） |
+| 画布工作台 | `/workspace` | **`/workbench`** | 原有本地媒体与节点画布工程（`.coda.json` + 单端独占租约 `Leases` + 文件面板 + Coda Bot 浮窗） |
 | 协作空间 | （新增） | **`/workspace` 及 `/workspace/:id?`** | 新增团队协作空间（TODO 文档便签、在线文档、运维知识库与审稿箱、用户调研文档/表格） |
 
 迁移时 `@coda/contracts/desktop` 的 `workbenchHostVersion` 由 `5` 升至 `6`，阻止旧签名包错配加载；`@coda/workbench` 不导入 `apps/*` 或其他模块包（见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)），`/work` 首页唤起 Coda Bot 部署引导经 `WorkbenchHost` v6 的 `startCfDeployGuide` 由宿主转接。

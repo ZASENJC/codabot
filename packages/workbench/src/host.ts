@@ -168,7 +168,6 @@ export type WorkbenchHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  harnessAvailable: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings" | "new", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 登录状态
@@ -204,13 +203,12 @@ export type WorkbenchHost = {
   startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent">;
   // 关闭或卸载 Work 模块前触发协作空间未保存检查，与 Science 离开守卫对称。
   registerCollabLeaveGuard(guard: (() => Promise<boolean>) | null): void;
-  // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件及经宿主转接的嵌入 Harness 由宿主提供。
+  // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件由宿主提供。
   components: {
     qrCode: Component;
     userMenu: Component;
     settings: Component;
     agent: Component;
-    embeddedHarness: Component;
     mentionThumbnail: Component;
     workspacePicker: Component;
     workMark: Component;

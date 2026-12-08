@@ -109,7 +109,7 @@
 
 - **后端**：登记表 `ToolkitApprovals` 在 `crates/codaHarness/src/remote/toolkit.rs`（随 `RemoteHub`，与事件流同处）；外部来源的卡片由 `RemoteCaller::askOwner` 直接送进登记表，调用取消即撤卡，登记表的拒绝（`OWNER_UNAVAILABLE`、`TOO_MANY_APPROVALS`）原样带回错误码。外部来源需要主人授权时登记一条待批（来源标签、标题、问题、选项、`toolArgs`，超过 16 KiB 时只给截断文字），经 Harness 远程事件流（`GET /api/harness/remote/events`）推送 `toolkit.approval`；作答、调用方超时或取消、会话结束与授权吊销时推送 `toolkit.approvalResolved`。新开的事件流在 `hello` 后补发当前全部待批。同时待批超过 20 张时直接拒绝（`TOO_MANY_APPROVALS`），避免外部来源刷卡。
 - **路由**：`GET /api/harness/remote/toolkit/approvals`、`POST /api/harness/remote/toolkit/approvals/:approvalId`（`{ choice }`），挂在 `/api/harness/remote` 下，沿用严格本机守卫。
-- **前端**：Harness 页面（主路由与 Work 覆盖层）右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`），按到达顺序显示，最多同时展开 3 张；卡片栈挂到 `body`，Work 收起 Harness 覆盖层或整个 Work 退到后台时，只要嵌入页仍挂载（事件流仍在、后端照常交卡），卡片照样显示在窗口右下角；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
+- **前端**：Harness 页面右下角卡片栈（`packages/harness/src/remote/toolkit/approvalStack.vue`；Work 覆盖层已于 2026-12-08 移除），按到达顺序显示，最多同时展开 3 张；卡片栈挂到 `body`，Harness 页面退到后台时，只要页面仍挂载（事件流仍在、后端照常交卡），卡片照样显示在窗口右下角；agy 在线且开启注入、或已有对外授权时页面常驻远程事件流；卡片写明来源（「Antigravity 会话」「外部 Agent · <名称>」）、执行域（远端主机）、问题原文与选项（允许 / 本会话都允许 / 拒绝，删除与外传类只有允许 / 拒绝）。
 - **没有页面时**：登记时没有任何打开中的 Harness 事件流，直接返回 `OWNER_UNAVAILABLE`（「请在 Coda 打开 Harness 后重试」），不挂起等待；页面打开后待批随调用自身的超时与取消结束。
 - **不接受外部确认**：外部来源的工具调用不读取、也不转发 MCP elicitation；ACP 客户端的自动批准设置对这些卡片无效。
 

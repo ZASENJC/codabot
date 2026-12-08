@@ -1,12 +1,12 @@
 <template>
   <main class="workspacePage" :inert="workspaceStore.projectLoadingVisible || refreshing" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px`, '--workspaceHeaderHeight': `calc(${headerHeight + 24}px + var(--windowInsetTop))` }">
-    <div class="workspaceTools" :class="{ harnessActive: harnessOpen }">
+    <div class="workspaceTools">
       <header ref="workspaceHeader" class="workspaceHeader">
         <div class="headerStart">
           <workspaceMenu />
-          <div v-show="!harnessOpen" class="canvasProjectSelector" />
+          <div class="canvasProjectSelector" />
         </div>
-        <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Harness" @change="switchTop">
+        <el-segmented :modelValue="activePanel" class="panelSwitcher" :options="panelOptions" size="small" aria-label="切换工作台与文件" @change="switchPanel">
           <template #default="{ item }">
             <span class="panelOption">
               <component :is="item.icon" :size="15" aria-hidden="true" />
@@ -15,7 +15,7 @@
           </template>
         </el-segmented>
         <div class="headerEnd">
-          <el-tooltip v-if="hostCapabilities.agent && (!agentVisible || isNarrowViewport) && !harnessOpen" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
+          <el-tooltip v-if="hostCapabilities.agent && (!agentVisible || isNarrowViewport)" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
             <el-button
               class="agentButton"
               type="primary"
@@ -28,7 +28,7 @@
           </el-tooltip>
         </div>
       </header>
-      <div v-show="!harnessOpen" class="bottomTools">
+      <div class="bottomTools">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="工作台工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -144,17 +144,16 @@
       v-model:selectedTool="selectedTool"
       ref="canvasPanelRef"
       class="canvasPanel"
-      :class="{ backgroundPanel: activePanel !== 'canvas' || harnessOpen }"
-      :inert="activePanel !== 'canvas' || harnessOpen"
-      :aria-hidden="activePanel !== 'canvas' || harnessOpen"
-      :active="activePanel === 'canvas' && !harnessOpen"
-      :settingsVisible="settingsVisible || harnessOpen"
+      :class="{ backgroundPanel: activePanel !== 'canvas' }"
+      :inert="activePanel !== 'canvas'"
+      :aria-hidden="activePanel !== 'canvas'"
+      :active="activePanel === 'canvas'"
+      :settingsVisible="settingsVisible"
       :refreshing="refreshing"
       @refresh="refreshWorkspace" />
     <keep-alive :key="workspaceStore.project?.directory" :max="1">
       <documentPanel
         v-if="activePanel === 'document'"
-        v-show="!harnessOpen"
         :key="workspaceStore.project?.directory"
         :ref="setDocumentPanel"
         :readNode="readDocumentNode"
@@ -167,14 +166,7 @@
         :fileAction="performFileAction"
         :saveNode="saveDocumentNode" />
     </keep-alive>
-    <embeddedHarness
-      v-if="canUseHarness && (harnessOpen || harnessOpened)"
-      v-show="harnessOpen"
-      ref="harnessRef"
-      class="harnessOverlay"
-      :projectDirectory="workspaceStore.project?.directory ?? ''"
-      @exit="harnessOpen = false" />
-    <floatingAgent v-if="hostCapabilities.agent && !isGuidePreview" ref="agentPanel" :active="!harnessOpen" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
+    <floatingAgent v-if="hostCapabilities.agent && !isGuidePreview" ref="agentPanel" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <!-- 与首页一致的用户/设置入口：自身固定锚定在视口左下角；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
@@ -206,7 +198,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
-import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconBook, IconBug, IconBrandWechat, IconBriefcase, IconSparkles, IconTerminal2 } from "@tabler/icons-vue";
+import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconBook, IconBug, IconBrandWechat, IconBriefcase, IconSparkles } from "@tabler/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import { useHost } from "../host";
@@ -216,9 +208,9 @@ import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 
 const {
-  appMode, harnessAvailable, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
+  appMode, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
   hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
-  components: { qrCode, userMenu, settings, embeddedHarness },
+  components: { qrCode, userMenu, settings },
 } = useHost();
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
@@ -264,38 +256,15 @@ onMounted(() => {
   });
 });
 onScopeDispose(() => window.removeEventListener("coda:lease-lost", onLeaseLost));
-// 工作台 / Harness：Harness 覆盖在工作区之上，经宿主转接 `@coda/harness` 并复用当前工程目录。
-const harnessOpen = ref(false);
-const harnessOpened = ref(false);
-const canUseHarness = computed(() => hostCapabilities.agent && harnessAvailable.value);
-watch(canUseHarness, available => {
-  if (!available) {
-    harnessRef.value?.stopAll?.();
-    harnessOpen.value = false;
-    harnessOpened.value = false;
-  }
-});
+// 顶部唯一切换：工作台与文件面板；Agent 入口只有右上角的 Coda Bot 浮窗。
 const panelOptions = [
   { label: "工作台", value: "canvas", icon: IconVector },
   { label: "文件", value: "document", icon: IconFileText },
 ];
-// 顶部唯一切换：工作台、文件面板与 Harness 覆盖层；离开 Harness 时回到所选面板。
-const topOptions = computed(() => [...panelOptions, ...(canUseHarness.value ? [{ label: "Harness", value: "harness", icon: IconTerminal2 }] : [])]);
-const topMode = computed(() => harnessOpen.value ? "harness" : activePanel.value);
-async function switchTop(value: string | number | boolean) {
-  if (value === "harness") {
-    if (!canUseHarness.value) return;
-    harnessOpened.value = true;
-    harnessOpen.value = true;
-    return;
-  }
-  if (harnessOpen.value) harnessOpen.value = false;
-  await switchPanel(value);
-}
 const isNarrowViewport = narrowScreen;
 const agentVisible = ref(true);
 const agentWidth = ref(0);
-// 三种模式共用一条顶栏；按其实际高度（含窄屏换行）写入 --workspaceHeaderHeight，文件、Work 与工作台工具让出相同空间。
+// 工作台与文件共用一条顶栏；按其实际高度（含窄屏换行）写入 --workspaceHeaderHeight，文件面板与工作台工具让出相同空间。
 const workspaceHeader = ref<HTMLElement>();
 const headerHeight = ref(40);
 const headerObserver = new ResizeObserver(([entry]) => { if (entry) headerHeight.value = Math.ceil(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height); });
@@ -313,7 +282,7 @@ useMenuCommand("settings", () => {
   if (appMode.value === "work" && route.path === "/workbench") openSettingsPanel();
 });
 useMenuCommand("new", () => {
-  if (appMode.value !== "work" || route.path !== "/workbench" || harnessOpen.value) return;
+  if (appMode.value !== "work" || route.path !== "/workbench") return;
   if (activePanel.value === "canvas") void canvasPanelRef.value?.addCanvas?.();
 });
 const helpVisible = ref(false);
@@ -444,11 +413,9 @@ async function refreshWorkspace() {
 
 const { tasks: canvasTasks } = useCanvasTasks();
 const agentPanel = ref<InstanceType<typeof floatingAgent>>();
-const harnessRef = ref<{ isBusy(): boolean; stopAll?(): void }>();
 
 function stopActiveAgents() {
   agentPanel.value?.stopAll?.();
-  harnessRef.value?.stopAll?.();
 }
 
 // 还有任务在运行时提醒一次，主人仍可退出。带 requestId 的媒体与音乐任务在服务端运行，退出只停止跟踪，重新打开节点后续查原任务；
@@ -458,7 +425,7 @@ async function confirmLeaveWithTasks() {
   const running = canvasTasks.value.filter(task => task.directory === directory && (task.state === "queued" || task.state === "running"));
   const detached = running.filter(task => task.requestId).length;
   const attached = running.length - detached;
-  const agentBusy = (agentPanel.value?.isBusy() ?? false) || (harnessRef.value?.isBusy() ?? false);
+  const agentBusy = agentPanel.value?.isBusy() ?? false;
   if (!running.length && !agentBusy) return true;
   const stopped = [attached ? `${attached} 个文本或局部重绘任务` : "", agentBusy ? "Agent 的回复" : ""].filter(Boolean).join("和");
   const message = [
@@ -594,12 +561,6 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     }
   }
 
-  .harnessOverlay {
-    position: absolute;
-    inset: 0;
-    z-index: var(--uiZFloatingPanel);
-  }
-
   .workspaceTools {
     position: absolute;
     inset: 0;
@@ -607,12 +568,6 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     width: calc(100% - var(--agentWidth, 0px));
     container: workspaceTools / inline-size;
     pointer-events: none;
-
-    // Harness 覆盖层只保留顶栏，并位于覆盖层之上。
-    &.harnessActive {
-      z-index: var(--uiZSticky);
-      width: 100%;
-    }
 
     // 左侧菜单与项目/工作台选择、居中模式切换、右侧 Agent 按钮；空白处不拦截画布操作。
     .workspaceHeader {
