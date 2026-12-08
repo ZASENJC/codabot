@@ -25,7 +25,7 @@
             <icon-terminal-2 :size="24" />
           </span>
           <h3>Coda Harness</h3>
-          <p>直接在当前项目目录中阅读代码、编辑文件并运行终端命令。输入需求开始，或使用 @ 引用上下文、/ 调用技能。</p>
+          <p>直接在当前项目目录中阅读代码、编辑文件并运行终端命令。输入需求开始，或使用 @ 引用上下文、/ 选择操作或技能。</p>
         </section>
         <section v-else class="welcomeMessage" aria-label="开始新对话">
           <div class="welcomeHeader">

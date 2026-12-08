@@ -78,6 +78,8 @@ pub struct AcpConfigOption {
 #[serde(rename_all = "camelCase")]
 pub struct AcpSlashCommand {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }

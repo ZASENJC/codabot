@@ -1,6 +1,15 @@
 import type { CanvasToolCall, QuestionRequest, ToolCall } from "./toolCalls";
 import type { ThinkingLevel } from "../modelReasoning";
 
+// 宿主提供给会话输入框的本地动作，仅在当前页面执行。
+export type SlashActionItem = {
+  name: string;
+  title: string;
+  description: string;
+  keywords: string;
+  run(): void;
+};
+
 // answered：提问已提交回答或已结束等待（如选人/授权后工具仍在执行）；skipped：页面本次取消了选择。
 // permissionAnswer 保存服务端接受的权限选项，null 表示等待被中止。
 export type AgentQuestion = QuestionRequest & { callId: string; answered?: boolean; skipped?: boolean; permissionAnswer?: string | null };

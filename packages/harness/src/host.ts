@@ -1,6 +1,6 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
-import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
 // 包内只经 useHost() 取用，不导入宿主或工作台源码。
@@ -123,7 +123,12 @@ export type AgentHandle = {
   backToParent?: () => void;
   focusInput?: () => void;
 };
-export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
+export type HarnessAgentScope = {
+  kind: "project";
+  surface?: "harness" | "work";
+  directory(): string | undefined;
+  slashActions?(): readonly SlashActionItem[];
+};
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
 export type HarnessRemoteRequestError = Error & { status: number; code: string };

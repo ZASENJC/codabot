@@ -375,6 +375,7 @@
                 ref="acpViewRef"
                 :directory="currentDirectory"
                 :store="acpStore"
+                :slashActions="sessionSlashActions"
                 :mirrorPendingCount="mirrorPendingCount"
                 @switchToCoda="selectKernel('codacli')" />
               <ccConversation
@@ -656,6 +657,7 @@
     <archiveDialog @archived="onWorktreeArchived" />
     <approvalStack v-if="!isGuidePreview" />
     <harnessSearchModal
+      ref="searchModalRef"
       v-model="searchModalVisible"
       :projects="displayProjects"
       :currentDirectory="displayDirectory"
@@ -663,6 +665,7 @@
       :pinnedSessions="pinnedSessions"
       :activeSessionFile="displaySessionFile"
       :isGuidePreview="isGuidePreview && !currentDirectory"
+      :actions="availableActions"
       :leftCollapsed="effectiveLeftCollapsed"
       :rightCollapsed="effectiveRightCollapsed"
       :inspectorMaximized="!effectiveNarrow && inspectorMaximized"
@@ -713,7 +716,8 @@ import ccConversation from "./cc/ccConversation.vue";
 import { ccFileKey, createCcStore, parseCcFileKey } from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
-import harnessSearchModal, { type HarnessCommandId } from "./harnessSearchModal.vue";
+import harnessSearchModal from "./harnessSearchModal.vue";
+import { availableSlashActions, type HarnessCommandId } from "./slashActions";
 import sessionServices from "./sessionServices.vue";
 import rightSidebar from "./remote/rightSidebar.vue";
 import { createRemoteSession, remoteSessionKey, type RemotePanelView } from "./remote/remoteSession";
@@ -1019,6 +1023,7 @@ const switchingDirectory = ref(false);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 const searchModalVisible = ref(false);
+const searchModalRef = ref<InstanceType<typeof harnessSearchModal>>();
 const settingsVisible = ref(false);
 const activeRecentDirectory = ref<string | null>(null);
 const subAgentsVisible = ref(false);
@@ -1486,6 +1491,9 @@ function onSearchCommand(command: HarnessCommandId) {
     case "newChat":
       onNewChat();
       break;
+    case "resumeChat":
+      searchModalRef.value?.openConversations();
+      break;
     case "pickDirectory":
       void pickProjectDirectory();
       break;
@@ -1569,9 +1577,14 @@ watch(
   },
   { immediate: true },
 );
+const availableActions = computed(() => availableSlashActions(isGuidePreview.value));
+const sessionSlashActions = computed(() => availableActions.value.map(({ id, name, title, description, keywords }) => ({
+  name, title, description, keywords, run: () => onSearchCommand(id),
+})));
 provide(agentScopeKey, {
   kind: "project",
   surface: "harness",
+  slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
 });
 
