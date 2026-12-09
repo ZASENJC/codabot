@@ -1775,7 +1775,8 @@ async function getCurrentImageElement(): Promise<HTMLImageElement> {
 }
 
 async function getCurrentPngBlob(): Promise<Blob> {
-  if (currentVersion.value.blob) return currentVersion.value.blob;
+  // AI 版本的字节格式由服务端决定（可能是 JPEG / WebP），非 PNG 时统一转码，保存与覆盖写回的 .png 才名实相符。
+  if (currentVersion.value.blob?.type === "image/png") return currentVersion.value.blob;
   return srcToPngBlob(currentVersion.value.url);
 }
 

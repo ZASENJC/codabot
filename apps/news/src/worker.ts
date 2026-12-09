@@ -64,7 +64,7 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     const now = Date.now();
-    await ensureSeeded(env.DB);
+    await ensureSeeded(env);
 
     let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
     if (controller.cron === "15 0 * * *" || controller.cron === "15 10 * * *") {

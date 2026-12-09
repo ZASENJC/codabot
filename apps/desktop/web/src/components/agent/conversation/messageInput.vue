@@ -94,6 +94,8 @@
           :active="active"
           :disabled="locked || !directory"
           :query="skillQuery"
+          :actions="scope.slashActions?.()"
+          @action="runSlashAction"
           :editor="senderElement"
           @select="selectSkill"
           @dismiss="skillQuery = undefined" />
@@ -119,7 +121,7 @@
                     compactTouch
                     :disabled="harnessPlusDisabled"
                     aria-label="更多功能"
-                    title="添加附件、引用上下文或调用技能">
+                    title="添加附件、引用上下文或选择操作与技能">
                     <icon-plus :size="16" aria-hidden="true" />
                   </actionButton>
                   <template #dropdown>
@@ -131,7 +133,7 @@
                       <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
                     </dropdownItem>
                     <dropdownItem v-if="scope.kind === 'project'" command="skill" :icon="IconBook" :disabled="locked || !directory">
-                      <span class="harnessPlusItemLabel">调用技能</span>
+                      <span class="harnessPlusItemLabel">操作与技能</span>
                       <kbd class="harnessPlusShortcut" aria-hidden="true">/</kbd>
                     </dropdownItem>
                   </template>
@@ -236,7 +238,7 @@ import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconAt, IconBook, IconLetterCase, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconTarget, IconX } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
-import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
+import type { SlashActionItem, AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { modelChoices } from "@/stores/settings";
@@ -653,7 +655,7 @@ onBeforeUnmount(() => {
 function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
-  if (harnessSurface) return translate(voiceSupported ? "描述开发需求，@ 引用上下文，/ 调用技能…" : "描述开发需求，@ 引用上下文，/ 调用技能…");
+  if (harnessSurface) return translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
   return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出…" : "输入消息，@ 提及节点输出…");
 }
 watch(voiceActive, value => { recording.value = value; }, { flush: "sync" });
@@ -847,6 +849,16 @@ async function insertGroupMention(_member: GroupMentionMember, insertText: strin
 
 async function removeDraftMention(id: string) {
   if (!locked.value) await sender?.removeMention([id]);
+}
+
+async function runSlashAction(action: SlashActionItem) {
+  const instance = sender;
+  if (!instance || locked.value) return;
+  if (/^\/[^\s/]*$/.test(instance.getText())) {
+    skillQuery.value = undefined;
+    await resetWithoutMentionTrigger(instance, { clearHistory: false }, () => { hasDraft.value = false; });
+  }
+  if (sender === instance) action.run();
 }
 
 async function selectSkill(name: string) {

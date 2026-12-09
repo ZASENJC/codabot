@@ -193,16 +193,11 @@ struct ProxyFailure {
     status: StatusCode,
     code: Option<String>,
     message: Option<String>,
-    noCharge: bool,
-    retryAfterSecs: Option<u64>,
 }
 impl std::fmt::Display for ProxyFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(msg) = &self.message
-            && (self.status.is_client_error()
-                || (self.status.is_server_error()
-                    && self.status != StatusCode::BAD_GATEWAY
-                    && self.code.as_deref() == Some("upstream_error")))
+        if self.status.is_client_error()
+            && let Some(msg) = &self.message
         {
             return f.write_str(msg);
         }
@@ -211,33 +206,11 @@ impl std::fmt::Display for ProxyFailure {
 }
 impl std::error::Error for ProxyFailure {}
 
-#[derive(Clone, Copy, Debug)]
-pub struct ProxyFailureDetail<'a> {
-    pub status: StatusCode,
-    pub code: Option<&'a str>,
-    pub message: Option<&'a str>,
-    pub noCharge: bool,
-    pub retryAfterSecs: Option<u64>,
-}
-
 /// 读取由受信 B4 代理返回的 HTTP 状态码与错误码，供宿主映射非 5xx 业务提示。
 pub fn proxyFailureStatus(error: &anyhow::Error) -> Option<(StatusCode, Option<&str>)> {
     error
         .downcast_ref::<ProxyFailure>()
         .map(|failure| (failure.status, failure.code.as_deref()))
-}
-
-/// 读取由受信 B4 代理返回的完整错误详情（含状态码、错误码、脱敏说明、noCharge 与 Retry-After）。
-pub fn proxyFailureDetail(error: &anyhow::Error) -> Option<ProxyFailureDetail<'_>> {
-    error
-        .downcast_ref::<ProxyFailure>()
-        .map(|failure| ProxyFailureDetail {
-            status: failure.status,
-            code: failure.code.as_deref(),
-            message: failure.message.as_deref(),
-            noCharge: failure.noCharge,
-            retryAfterSecs: failure.retryAfterSecs,
-        })
 }
 
 /// 对受信代理响应仅暴露状态和固定错误码。
@@ -272,76 +245,21 @@ async fn checkedResponse(response: Response) -> Result<Response> {
     if status.is_success() {
         return Ok(response);
     }
-    let headerCode = response
-        .headers()
-        .get("x-coda-model-error-code")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(128).collect::<String>());
-    let mut noCharge = ["x-coda-no-charge", "x-coda-model-no-charge", "x-partner-no-charge"]
-        .iter()
-        .any(|name| {
-            response
-                .headers()
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    let t = v.trim();
-                    t == "1" || t.eq_ignore_ascii_case("true")
-                })
-        });
-    let retryAfterSecs = response
-        .headers()
-        .get(header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|&secs| secs > 0);
     let mut code = None;
     let mut message = None;
     if let Ok(bytes) = to_bytes(response.into_body(), 8192).await
         && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
     {
-        let errObj = parsed.get("error").and_then(Value::as_object);
-        code = errObj
+        code = parsed
+            .get("error")
             .and_then(|e| e.get("code"))
             .or_else(|| parsed.get("code"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(128).collect());
-        if let Some(details) = errObj.and_then(|e| e.get("details")).and_then(Value::as_array) {
-            for item in details {
-                if code.is_none()
-                    && let Some(reason) = item.get("reason").and_then(Value::as_str)
-                    && !reason.trim().is_empty()
-                {
-                    code = Some(reason.trim().chars().take(128).collect());
-                }
-                if item
-                    .get("metadata")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get("no_charge"))
-                    .is_some_and(|v| {
-                        v.as_bool() == Some(true)
-                            || v.as_str()
-                                .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
-                    })
-                {
-                    noCharge = true;
-                }
-            }
-        }
-        if errObj
-            .and_then(|e| e.get("no_charge"))
-            .and_then(Value::as_bool)
-            == Some(true)
-            || parsed.get("no_charge").and_then(Value::as_bool) == Some(true)
-        {
-            noCharge = true;
-        }
-        message = errObj
+        message = parsed
+            .get("error")
             .and_then(|e| e.get("message"))
             .or_else(|| parsed.get("message"))
             .and_then(Value::as_str)
@@ -351,10 +269,8 @@ async fn checkedResponse(response: Response) -> Result<Response> {
     }
     Err(ProxyFailure {
         status,
-        code: code.or(headerCode),
+        code,
         message,
-        noCharge,
-        retryAfterSecs,
     }
     .into())
 }

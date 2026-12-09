@@ -800,7 +800,8 @@ async function refreshQuietly() {
   if (!dir || props.isGuidePreview) return;
   await loadDirectory(currentDirPath.value);
   const current = activeTab.value;
-  if (current && !isTabDirty(current) && !current.loading) {
+  // 图片编辑器开着时不重载当前标签：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
+  if (current && !isTabDirty(current) && !current.loading && !imageEditorOpen.value) {
     await loadTabContent(current, dir);
   }
 }

@@ -13,10 +13,10 @@ use super::{
     files::{fsPath, pairedGuard, sendFile},
     invalidField, text,
 };
-use crate::{dispatch::RequestSource, turn::TurnError};
+use crate::dispatch::RequestSource;
 use axum::{
     body::Body,
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderValue, Method, header, request::Parts},
     response::Response,
 };
 use coda_core::{desktopAccount::WorkbenchCloudAction, oidc::Tenant};
@@ -212,23 +212,21 @@ pub(super) async fn handle(
             let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
             json!({ "configured": false, "connected": false })
         }
-        Op::ConnectionStart => {
+        Op::ConnectionStart | Op::ConnectionDisconnect => {
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
             let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            return Err(TurnError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "音乐伙伴连接暂未开放",
-            )
-            .into());
-        }
-        Op::ConnectionDisconnect => {
-            let directory = text(&input, "directory", 1, 4096)?;
-            let siteId = optionalTenant(&input)?;
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            json!({ "configured": false, "connected": false })
+            let (_manifest, effectiveSite) =
+                readProject(&dir, siteId, control.account.as_ref()).await?;
+            let action = if op == Op::ConnectionStart {
+                WorkbenchCloudAction::MusicConnectionStart
+            } else {
+                WorkbenchCloudAction::MusicConnectionDisconnect
+            };
+            authority(control)?
+                .workbenchCloudJson(effectiveSite, action, json!({}))
+                .await
+                .map_err(accountFail)?
         }
         Op::Works => {
             let directory = text(&input, "directory", 1, 4096)?;

@@ -207,7 +207,6 @@ async fn saveSettings(
                     restricted::protectDeviceSettings(&incoming, &currentStored)?
                 }
                 RequestSource::Relay(_) => {
-                    restricted::protectRelayLocalSettings(&incoming, &currentStored)?;
                     let restored = restricted::keepDeviceSecrets(&incoming, &currentStored)?;
                     for (section, field) in [
                         ("memory", "embeddingModelId"),
@@ -267,7 +266,8 @@ async fn saveSettings(
                 .cloned()
                 .unwrap_or(Value::Null);
 
-            // 后台常驻与自启设置只经本机 `POST /api/desktop/startup` 写入，避免经通用保存覆盖或绕过。
+            // 后台常驻与自启设置只经本机 `POST /api/desktop/startup` 写入：通用保存（含配对与接力）一律忽略传入值、保留磁盘原值，
+            // 不按传入值报 403，免得远端页面带着加载时的旧快照保存其他设置时被拒。
             match currentStored.get("deviceLink") {
                 Some(existing) => {
                     next.insert("deviceLink".into(), existing.clone());

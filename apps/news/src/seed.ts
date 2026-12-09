@@ -1,4 +1,4 @@
-import type { D1Database, D1PreparedStatement, NewsChannelId } from "./bindings";
+import type { D1Database, D1PreparedStatement, Env, NewsChannelId } from "./bindings";
 import { composeAndSaveEdition } from "./edition";
 import { getMeta, initialSources, makeItemId, setMeta, sha256Hex } from "./sources";
 
@@ -217,7 +217,10 @@ const seedItems: readonly SeedItemSpec[] = [
   },
 ];
 
-export async function ensureSeeded(db: D1Database): Promise<boolean> {
+// 示例条目与首期早报是编造的演示内容，只在本地开发显式开启 `NEWS_DEV_SEED=1` 时写入；线上只写初始信源。
+export async function ensureSeeded(env: Pick<Env, "DB" | "NEWS_DEV_SEED">): Promise<boolean> {
+  const db = env.DB;
+  const devSamples = env.NEWS_DEV_SEED === "1";
   const already = await getMeta(db, "seededAt");
   if (already) return false;
 
@@ -236,8 +239,8 @@ export async function ensureSeeded(db: D1Database): Promise<boolean> {
     await db.batch(statements);
   }
 
-  const itemCount = await db.prepare("SELECT count(*) AS c FROM items").first<{ c: number }>();
-  if ((itemCount?.c ?? 0) === 0) {
+  const itemCount = devSamples ? await db.prepare("SELECT count(*) AS c FROM items").first<{ c: number }>() : null;
+  if (devSamples && (itemCount?.c ?? 0) === 0) {
     const clusterGroups = new Map<string, Array<{ id: string; spec: SeedItemSpec; publishedAt: number }>>();
     const prepared: Array<{ id: string; spec: SeedItemSpec; publishedAt: number }> = [];
 
@@ -348,8 +351,8 @@ export async function ensureSeeded(db: D1Database): Promise<boolean> {
     await db.batch(statements);
   }
 
-  const edCount = await db.prepare("SELECT count(*) AS c FROM editions").first<{ c: number }>();
-  if ((edCount?.c ?? 0) === 0) {
+  const edCount = devSamples ? await db.prepare("SELECT count(*) AS c FROM editions").first<{ c: number }>() : null;
+  if (devSamples && (edCount?.c ?? 0) === 0) {
     await composeAndSaveEdition(db, "am", now, true, true);
   }
 

@@ -31,6 +31,7 @@ export interface Env {
   NEWS_LLM_DAILY_CAP?: string;
   NEWS_LLM_BATCH_LIMIT?: string;
   NEWS_USER_AGENT?: string;
+  NEWS_DEV_SEED?: string;
   ADMIN_TOKEN?: string;
   LLM_API_KEY?: string;
   LLM_BASE_URL?: string;

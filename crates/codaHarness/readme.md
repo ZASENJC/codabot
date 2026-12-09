@@ -51,7 +51,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `helper/`（H2b，可选会话级远端助手）：`artifact.rs`（本机助手包定位与验签，包目录 `<data>/harnessAgent/`）、`deploy.rs`（启动前校验远端 SHA-256、缺失或不符时经 SFTP 上传到 `<缓存根>/agent/<版本>/`）、`session.rs`（JSON 行协议会话）、`engine.rs`（把助手的列举、状态、哈希、监听转为引擎数据结构，失败即回退无代理方案并暂停重试 10 分钟）、`delta.rs`（大文件按块差分拉取与推回）。主机级同意按主机保存，缺省不使用。
   - 多跳 `ProxyJump`（H3）落在 `hosts.rs` / `connection.rs` / `sshConfig.rs`：`jumpHostId` 指向直接前驱，沿链上溯最多 4 跳，成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝，逐跳校验主机公钥与逐跳重连检查。
 - `src/acp/`（外部 ACP 内核中枢，首期官方 `agy acp`，详见 [`docs/harnessAcpDesign.md`](../../docs/harnessAcpDesign.md)）：`AcpHub` 为应用级常驻入口，供 `crates/codaRuntime` 的 `/api/harness/acp/*` 13 条严格本机路由调用。严守合规红线 `C-1`～`C-6`：
-  - `mod.rs` / `api.rs`：`AcpHub`、`AcpError` 与前后端共享序列化类型（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。
+  - `mod.rs` / `api.rs`：`AcpHub`、`AcpError` 与前后端共享序列化类型（与 `packages/contracts/src/harnessAcp.ts` 逐字段对应）。在 `available_commands_update` 中，命令名称、描述和可选的 `input.hint` 经映射传给输入框。
   - `agy.rs`：探测本机已安装的官方 `agy` 可执行文件、校验 `agy --version` / `agy acp --help`；公开参数白名单构造（`acp` 与可选 `--sandbox`；默认绝不附 `--dangerously-skip-permissions`，只在主人开启「完全访问」并确认后附加，`A-D12`；禁传内部旗标）；固定如实申报 `clientInfo.name = "Coda Harness"`。
   - `process.rs`：复用 `coda_core::supervisor::processGroup`（Unix 守护进程组 / Windows Job Object）托管子进程与有界 `stderr` 环形缓冲，停服无残留。
   - `protocol.rs`：ACP v1 双向异步 JSON-RPC 2.0 传输（支持并发 `session/prompt` Steering、通知流与反向 RPC `session/request_permission` / 提问答复）。`initialize` 只声明表单提问能力 `clientCapabilities.elicitation.form`，`agy` 据此把 ask_question 发成 `elicitation/create` 表单（带 `sessionId`、`toolCallId` 与 `requestedSchema`）；其他提问模式回 `-32602`，没有 `sessionId` 的请求级提问直接回 `cancel`。回复与通知走同一条入站通道按到达顺序交付，等待方拿到回复时之前的通知都已处理完。
