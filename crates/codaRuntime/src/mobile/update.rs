@@ -108,7 +108,7 @@ pub(super) async fn handleUpdate(currentVersion: &str, acceptLang: Option<&str>)
     let client = match buildHttpClient() {
         Ok(c) => c,
         Err(err) => {
-            eprintln!("检查安卓更新失败：{err}");
+            tracing::warn!("检查安卓更新失败：{err}");
             let locale = Language.resolve(acceptLang);
             let msg = Language.translate(&locale, "暂时无法检查更新，请稍后再试");
             return jsonResponse(StatusCode::SERVICE_UNAVAILABLE, json!({ "message": msg }));
@@ -117,7 +117,7 @@ pub(super) async fn handleUpdate(currentVersion: &str, acceptLang: Option<&str>)
     let latestRaw = match readPublicText(&client, latestReleaseUrl).await {
         Ok(text) => text.unwrap_or_else(|| "{}".to_owned()),
         Err(err) => {
-            eprintln!("检查安卓更新失败：{err}");
+            tracing::warn!("检查安卓更新失败：{err}");
             let locale = Language.resolve(acceptLang);
             let msg = Language.translate(&locale, "暂时无法检查更新，请稍后再试");
             return jsonResponse(StatusCode::SERVICE_UNAVAILABLE, json!({ "message": msg }));
@@ -126,7 +126,7 @@ pub(super) async fn handleUpdate(currentVersion: &str, acceptLang: Option<&str>)
     let parsed: Value = match serde_json::from_str(&latestRaw) {
         Ok(val) => val,
         Err(err) => {
-            eprintln!("检查安卓更新失败：{err}");
+            tracing::warn!("检查安卓更新失败：{err}");
             let locale = Language.resolve(acceptLang);
             let msg = Language.translate(&locale, "暂时无法检查更新，请稍后再试");
             return jsonResponse(StatusCode::SERVICE_UNAVAILABLE, json!({ "message": msg }));

@@ -61,10 +61,10 @@ pub fn afterCompaction(
         .await
         {
             Ok(Ok(())) => (),
-            Ok(Err(error)) => eprintln!("压缩时整理记忆失败：{error}"),
+            Ok(Err(error)) => tracing::warn!("压缩时整理记忆失败：{error}"),
             Err(_) => {
                 cancel.cancel();
-                eprintln!("压缩时整理记忆超时");
+                tracing::warn!("压缩时整理记忆超时");
             }
         }
     });
@@ -152,7 +152,7 @@ async fn extract(
     };
     match store.applyExtraction(snapshot, &serde_json::to_value(ops)?, embedder)? {
         ExtractionOutcome::Applied(_) => (),
-        ExtractionOutcome::Skipped(reason) => eprintln!("压缩时整理记忆已跳过：{reason}"),
+        ExtractionOutcome::Skipped(reason) => tracing::warn!("压缩时整理记忆已跳过：{reason}"),
     }
     Ok(())
 }

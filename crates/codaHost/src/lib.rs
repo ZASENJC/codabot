@@ -663,7 +663,7 @@ impl Invocation {
                 version: 1, input, ..
             } if self.log => {
                 // Free-form text and fields may both contain credentials. Only log the typed level.
-                eprintln!("[codaHost] {} [redacted]", input.level);
+                tracing::debug!(level = %input.level, "[codaHost] 插件写了一条日志（内容可能含凭据，不记录）");
                 Value::Null
             }
             HostCall::EventsPublish {

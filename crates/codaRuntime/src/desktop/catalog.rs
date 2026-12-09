@@ -499,7 +499,7 @@ async fn assemble(
                 &mut metadata,
             )?;
         } else {
-            eprintln!(
+            tracing::error!(
                 "原生应用操作工具未装配：缺少 operationRouter 或 pageControl（host={}, router={}, pageControl={}）",
                 input.host.is_some(),
                 input

@@ -59,7 +59,7 @@ pub fn attach(main: &WebviewWindow) -> tauri::Result<()> {
                     _ => return Ok(()),
                 };
                 if let Err(error) = result {
-                    eprintln!("Windows 視窗操作失敗：{error}");
+                    tracing::warn!("Windows 視窗操作失敗：{error}");
                 }
                 Ok(())
             }));

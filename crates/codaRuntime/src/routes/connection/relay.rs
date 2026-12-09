@@ -842,9 +842,17 @@ impl RemoteClient {
             return Err(ConnectFail::bad("不能连接当前设备自己"));
         }
         let (myGen, _guard) = self.beginManualChange()?;
-        match self.connectToRelayDevice(&deviceId, myGen).await? {
-            Some(payload) => Ok(payload),
-            None => Err(ConnectFail::conflict("正在切换连接，请稍候")),
+        let device = &deviceId[..8];
+        match self.connectToRelayDevice(&deviceId, myGen).await {
+            Ok(Some(payload)) => {
+                tracing::info!(device, "已连接其他设备（接力）");
+                Ok(payload)
+            }
+            Ok(None) => Err(ConnectFail::conflict("正在切换连接，请稍候")),
+            Err(fail) => {
+                tracing::warn!(device, status = fail.status.as_u16(), "连接其他设备失败：{}", fail.message);
+                Err(fail)
+            }
         }
     }
 }
