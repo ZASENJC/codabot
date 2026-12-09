@@ -7,6 +7,7 @@
 
 use super::api::{Adapter, AgentState, ControlView, TerminalStatus};
 use super::remoteExec::ExecOptions;
+use super::remoteShell::shellQuote;
 use super::tmux::shWrap;
 use super::{RemoteError, RemoteHub};
 use crate::quota::{
@@ -19,22 +20,35 @@ use std::time::Duration;
 const usageCacheTtlMs: i64 = 30_000;
 const agyExecTimeout: Duration = Duration::from_secs(18);
 const claudeAuthTimeout: Duration = Duration::from_secs(10);
+const beginMarker: &str = "__CODA_USAGE_BEGIN__";
 const notFoundMarker: &str = "__CODA_CLI_NOT_FOUND__";
 
+/// 与 `ptyChannel` 保持一致，先经用户登录且交互式 shell 载入 rc（nvm / fnm / volta / 代理 / 自定义环境变量），
+/// 再切回 POSIX `/bin/sh` 执行固定片段，并用标记行剥离 rc 输出或无作业控制告警。
 fn binExecScript(binary: &str, args: &str) -> String {
+    let inner = format!(
+        "PATH=\"$PATH:$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:/usr/local/bin:/opt/homebrew/bin\"; \
+export PATH; \
+if ! command -v {binary} >/dev/null 2>&1; then printf '{notFoundMarker}\\n' >&2; exit 127; fi; \
+printf '\\n{beginMarker}\\n'; \
+printf '\\n{beginMarker}\\n' >&2; \
+exec {binary} {args}"
+    );
     format!(
-        r#"PATH="$HOME/.local/bin:$HOME/.antigravity/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
-export PATH
-if command -v {binary} >/dev/null 2>&1; then
-  exec {binary} {args}
-fi
-p=$("${{SHELL:-/bin/sh}}" -lc 'command -v {binary}' 2>/dev/null | tail -n 1)
-if [ -n "$p" ] && [ -x "$p" ]; then
-  exec "$p" {args}
-fi
-printf '{notFoundMarker}\n' >&2
-exit 127"#
+        "export CODA_USAGE_INNER={inner}\n\
+sh=\"${{SHELL:-/bin/sh}}\"\n\
+case \"${{sh##*/}}\" in\n\
+  csh|tcsh) exec /bin/sh -c \"$CODA_USAGE_INNER\" ;;\n\
+  sh|dash|ash) exec /bin/sh -l -c \"$CODA_USAGE_INNER\" ;;\n\
+esac\n\
+exec \"$sh\" -l -i -c '/bin/sh -c \"$CODA_USAGE_INNER\"' </dev/null",
+        inner = shellQuote(&inner),
     )
+}
+
+fn afterBeginMarker(text: &str) -> &str {
+    text.rsplit_once(beginMarker)
+        .map_or(text, |(_, tail)| tail.trim_start_matches(['\r', '\n']))
 }
 
 impl RemoteHub {
@@ -93,16 +107,20 @@ impl RemoteHub {
             stdin: None,
         };
         let out = self.connections.exec(hostId, &cmd, opts).await?;
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let stdout = out.stdoutText();
-        if out.exitStatus == Some(127) || stderr.contains(notFoundMarker) {
+        let rawStderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let rawStdout = out.stdoutText();
+        if out.exitStatus == Some(127) || rawStderr.contains(notFoundMarker) {
+            tracing::warn!(host = hostId, "远端主机未检测到 agy CLI");
             return Err(RemoteError::unavailable(
                 "AGY_NOT_FOUND",
                 "远端主机未检测到 Antigravity CLI（agy）",
             ));
         }
+        let stderr = afterBeginMarker(&rawStderr);
+        let stdout = afterBeginMarker(&rawStdout);
         if !out.success() {
-            let (code, message) = classifyAgyUsageError(&stderr, &stdout);
+            let (code, message) = classifyAgyUsageError(stderr, stdout);
+            tracing::warn!(host = hostId, exit = ?out.exitStatus, code, "远端 agy usage 返回失败");
             if code == "ACP_AUTH_REQUIRED" {
                 self.usageCache.lock().remove(cacheKey);
                 return Err(RemoteError::new(401, Some(code), message));
@@ -110,8 +128,9 @@ impl RemoteHub {
             let status = if code == "AGY_USAGE_UNSUPPORTED" { 503 } else { 502 };
             return Err(RemoteError::new(status, Some(code), message));
         }
-        let quota = parseAgyUsageJson(&stdout, "tui:agy", None).map_err(|msg| {
-            let (code, fallback) = classifyAgyUsageError(&stderr, &stdout);
+        let quota = parseAgyUsageJson(stdout, "tui:agy", None).map_err(|msg| {
+            let (code, fallback) = classifyAgyUsageError(stderr, stdout);
+            tracing::warn!(host = hostId, code, "远端 agy usage 输出解析失败");
             if code == "ACP_AUTH_REQUIRED" {
                 RemoteError::new(401, Some(code), fallback)
             } else {
@@ -132,14 +151,16 @@ impl RemoteHub {
             stdin: None,
         };
         let out = self.connections.exec(hostId, &cmd, opts).await?;
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if out.exitStatus == Some(127) || stderr.contains(notFoundMarker) {
+        let rawStderr = String::from_utf8_lossy(&out.stderr);
+        if out.exitStatus == Some(127) || rawStderr.contains(notFoundMarker) {
+            tracing::warn!(host = hostId, "远端主机未检测到 claude CLI");
             return Err(RemoteError::unavailable(
                 "CLAUDE_NOT_FOUND",
                 "远端主机未检测到 Claude Code（claude）",
             ));
         }
-        Ok(parseClaudeAuthStatus(&out.stdoutText()))
+        let rawStdout = out.stdoutText();
+        Ok(parseClaudeAuthStatus(afterBeginMarker(&rawStdout)))
     }
 
     fn isIdleEmptyHuman(term: &super::terminal::Terminal) -> bool {

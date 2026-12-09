@@ -198,6 +198,7 @@ pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota
     })?;
     if !out.success {
         let (code, message) = classifyAgyUsageError(&out.stderr, &out.stdout);
+        tracing::warn!(code, "本机 agy usage 返回非零状态");
         return Err(match code {
             "ACP_AUTH_REQUIRED" => AcpError::authRequired(message),
             "AGY_USAGE_UNSUPPORTED" => AcpError::unavailable(code, message),
@@ -206,6 +207,7 @@ pub fn fetchAgyUsage(binary: &Path, tier: Option<String>) -> Result<AccountQuota
     }
     parseAgyUsageJson(&out.stdout, "acp:agy", tier).map_err(|msg| {
         let (code, fallback) = classifyAgyUsageError(&out.stderr, &out.stdout);
+        tracing::warn!(code, "本机 agy usage 输出解析失败");
         if code == "ACP_AUTH_REQUIRED" {
             AcpError::authRequired(fallback)
         } else {
