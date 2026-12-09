@@ -75,6 +75,8 @@ pub enum BotChannel {
     Routine {
         localClient: bool,
         restricted: Option<bool>,
+        /// 例行任务 ID；旧调用方没有时为 None，权限连接器不匹配任务卡授权。
+        routineId: Option<String>,
     },
     /// 转达、主持派发或 directTo。来源权限来自父回合，不能由被委派者指定。
     Relay {
@@ -199,6 +201,7 @@ impl Profile {
             Some(BotChannel::Routine {
                 restricted,
                 localClient,
+                ..
             }) => restricted.unwrap_or(!localClient),
             Some(BotChannel::Relay { restricted, .. }) => *restricted,
             _ => self.device() == Some(Device::Paired),
@@ -338,6 +341,18 @@ impl Profile {
                 channel: BotChannel::Page { device: Device::Local, localClient: true, bridges },
                 seat: BotSeat::Default
             } if bridges.question)
+    }
+
+    /// 权限连接器的会话内授予（docs/imConnectorDesign.md §6.4）：App 页面上主人的单聊回合，
+    /// 有提问通道、不受限；QQ、例行任务、转达、群聊主持、Work 与对外 MCP 都没有。
+    pub fn grantControl(&self) -> bool {
+        matches!(&self.entry, Entry::Bot {
+            channel: BotChannel::Page { bridges, .. },
+            seat: BotSeat::Default | BotSeat::Solo,
+        } if bridges.question)
+            && self.ownerContext()
+            && !self.restricted()
+            && !self.chatOnly()
     }
 
     pub fn hasWorkspace(&self) -> bool {

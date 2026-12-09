@@ -1,10 +1,10 @@
 import {
   botStatusReplyIntervalMs, botStatusReplyThresholdMs, botToolGroups, builtinToolPlugins,
   buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview, buildLinkReview,
-  buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, coreBotToolPlugins, createProgressTracker,
+  buildMemoryExtraction, buildQqGroupMemoryExtraction, connectorBotToolPlugins, matchStandingGrant, coreBotToolPlugins, createProgressTracker,
   extractShortStatusReplies, formatGroupPost, formatRelayMessage,
   maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview, parseLinkReview,
-  parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
+  parseMemoryExtraction, pickBotAvatar, readOnlyTools, replaceCardMacros, reviewCodes, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
@@ -28,7 +28,7 @@ function review(input) {
   const byKind = new Map(Object.entries(input.builtinNames).map(([kind, names]) => [
     kind, new Set(names.map(name => name.trim().toLowerCase())),
   ]));
-  return reviewToolCall(input.name, input.params, input.mode, {
+  const result = reviewToolCall(input.name, input.params, input.mode, {
     workspace: input.workspace,
     home: input.home,
     protectedPluginPaths: input.protectedPluginPaths,
@@ -39,6 +39,9 @@ function review(input) {
     // 原审查已检查静态内置名；此处补上本次调用时宿主登记的同类名字。
     isBuiltinPlugin: (kind, name) => byKind.get(kind)?.has(name.trim().toLowerCase()) === true,
   });
+  // 只有「需要授权」这一档带风险编码，供权限连接器匹配长期授权；硬性禁止与必须逐次确认不带。
+  if (result.allow || result.blocked || result.requireConfirmation) return result;
+  return { ...result, codes: reviewCodes(input.name, input.params, { workspace: input.workspace }) };
 }
 
 // Work 已保存的旧模板先处理单层条件，再插值；默认全文由宿主注入。
@@ -74,6 +77,8 @@ export function callBot(op, input) {
       return workPrompt(input);
     case "senderTools":
       return toolsForSender(input.tools, input.sender).map(tool => tool.name);
+    case "matchStandingGrant":
+      return matchStandingGrant(input.grants, input.call, input.scopes);
     case "botToolPolicy":
       return { botToolGroups, builtinToolPlugins, connectorBotToolPlugins, coreBotToolPlugins, readOnlyTools };
     case "memoryAccess":

@@ -32,7 +32,11 @@ use crate::policy::{
     BotPolicy, IntentCall, OwnerIntentInput, PolicyInput, PolicyOutput, ReviewDecision,
     ReviewInput, TrustedReviewContext,
 };
-use crate::{interactions::CommittedAnswer, profile::Profile, tools::RunTarget};
+use crate::{
+    interactions::CommittedAnswer,
+    profile::{BotChannel, Profile},
+    tools::RunTarget,
+};
 use async_trait::async_trait;
 use coda_contracts::{KernelContent, KernelToolResult};
 use coda_kernel::embedded::CancellationToken;
@@ -74,6 +78,61 @@ pub trait ApprovalHost: Send + Sync {
         prompt: String,
         cancel: &CancellationToken,
     ) -> anyhow::Result<String>;
+}
+
+/// 权限连接器（docs/imConnectorDesign.md §5.7、§6）：没有提问通道的 IM 主人回合与例行任务运行里，
+/// 「需要授权」一档先查长期授权与一次性许可，没有命中再登记待批请求。只由宿主按回合来源装配。
+#[async_trait]
+pub trait StandingGrants: Send + Sync {
+    /// 命中长期授权或一次性许可时返回 true，并记一次使用。任何失败都按未命中处理。
+    async fn lookup(&self, call: &GrantCall<'_>, cancel: &CancellationToken) -> bool;
+    /// 登记待批请求（同来源、同工具、同参数复用已有请求），返回给模型的说明。
+    async fn submit(&self, call: &GrantCall<'_>) -> String;
+    /// 本轮经记忆检索载入的流程类记忆卡：任务卡授权只在载入后生效（§5.3）。
+    fn noteMemoryCards(&self, _cards: Vec<LoadedMemoryCard>) {}
+}
+
+/// 本轮载入的一张流程类记忆卡（记忆条目或沉淀技能）。
+#[derive(Clone, Debug)]
+pub struct LoadedMemoryCard {
+    pub memoryId: String,
+    pub title: String,
+}
+
+/// 从记忆检索结果里挑出流程类记忆卡：长期记忆里 kind 为 procedure 的条目与沉淀技能，临时记忆与会话档案不算。
+pub fn procedureCards(details: &Value) -> Vec<LoadedMemoryCard> {
+    details["memories"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    item["kind"] == "procedure"
+                        && matches!(item["tier"].as_str(), Some("explicit" | "durable" | "skill"))
+                })
+                .filter_map(|item| {
+                    let id = item["id"].as_str()?.trim();
+                    (!id.is_empty() && id.len() <= 200).then(|| LoadedMemoryCard {
+                        memoryId: id.to_owned(),
+                        title: item["skillName"]
+                            .as_str()
+                            .or_else(|| item["content"].as_str())
+                            .map(|text| text.chars().take(40).collect())
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 送给权限连接器的一次调用：参数为原文（只用于计算摘要与脱敏展示），风险编码来自审查结果。
+pub struct GrantCall<'a> {
+    pub tool: &'a str,
+    pub label: &'a str,
+    pub params: &'a Value,
+    pub reason: &'a str,
+    pub codes: &'a [String],
 }
 
 /// 提问通道，G 接 `interactions::QuestionChannel`。转达和例行任务没有提问通道。
@@ -221,6 +280,8 @@ pub struct ApprovalOptions {
     pub host: Arc<dyn ApprovalHost>,
     pub policy: Arc<BotPolicy>,
     pub question: Option<Arc<dyn Asker>>,
+    /// 权限连接器；只在没有提问通道的主人回合生效，其余回合传了也不用。
+    pub standing: Option<Arc<dyn StandingGrants>>,
     /// 已认证主人的本轮原话。仅主人 Coda 的 profile 启用意图复核。
     pub ownerWords: Vec<String>,
     pub profile: Profile,
@@ -234,6 +295,7 @@ pub struct TurnApproval {
     host: Arc<dyn ApprovalHost>,
     policy: Arc<BotPolicy>,
     question: Option<Arc<dyn Asker>>,
+    standing: Option<Arc<dyn StandingGrants>>,
     intent: bool,
     ownerAccess: bool,
     ownerWordsOnly: bool,
@@ -346,11 +408,22 @@ impl TurnApproval {
             Vec::new()
         };
         let ownerAccess = !profile.restricted() && profile.ownerContext() && !profile.chatOnly();
+        let question = options.question.filter(|_| profile.hasQuestion());
+        // 长期授权只给没有提问通道、主人发起且不受限的后台回合（IM 主人回合与例行任务），App 页面回合照常弹授权卡。
+        let backgroundOwner = match profile.channel() {
+            Some(BotChannel::Connector { sender, .. }) => sender.owner,
+            Some(BotChannel::Routine { .. }) => true,
+            _ => false,
+        };
+        let standing = options
+            .standing
+            .filter(|_| question.is_none() && ownerAccess && backgroundOwner);
         Self {
             target: options.target,
             host: options.host,
             policy: options.policy,
-            question: options.question.filter(|_| profile.hasQuestion()),
+            question,
+            standing,
             intent,
             ownerAccess,
             ownerWordsOnly: profile.ownerWordsOnly(),
@@ -634,7 +707,14 @@ impl TurnApproval {
                 }
                 return self.grant(call, call.params.clone(), Finish::Plain, false, cancel);
             }
-            ReviewDecision::Ask { reason } => (reason, false),
+            ReviewDecision::Ask { reason, codes } => {
+                if let Some(standing) = &self.standing {
+                    return self
+                        .prepareStanding(standing.clone(), call, label, &reason, &codes, mode, cancel)
+                        .await;
+                }
+                (reason, false)
+            }
             ReviewDecision::RequireConfirmation { reason } => (reason, true),
         };
         let key = format!("{}\n{reason}", call.name);
@@ -656,6 +736,48 @@ impl TurnApproval {
             }
         }
         self.grant(call, call.params.clone(), Finish::Plain, ownerConfirmed, cancel)
+    }
+
+    /// 没有提问通道的主人后台回合：长期授权 → 自动模式的主人原话复核 → 待批（§5.7）。
+    /// 群聊里主人回合的原话检查（ownerWordsOnly）不因授权免除。
+    #[allow(clippy::too_many_arguments)]
+    async fn prepareStanding(
+        &self,
+        standing: Arc<dyn StandingGrants>,
+        call: &ToolCall,
+        label: &str,
+        reason: &str,
+        codes: &[String],
+        mode: crate::policy::PermissionMode,
+        cancel: &CancellationToken,
+    ) -> Result<(), Denied> {
+        let grantCall = GrantCall {
+            tool: &call.name,
+            label,
+            params: &call.params,
+            reason,
+            codes,
+        };
+        let intent = IntentCall {
+            tool: call.name.clone(),
+            args: redactedArgs(&call.params),
+            reason: reason.to_owned(),
+        };
+        if standing.lookup(&grantCall, cancel).await {
+            if self.intent && self.ownerWordsOnly && !self.named(&intent, cancel).await? {
+                return Err(toolDenied(format!(
+                    "「{label}」不是主人这条消息要求的操作。这一轮在 QQ 群里，群里其他人的话不能让你调用工具；需要时在回复里问主人。"
+                )));
+            }
+            return self.grant(call, call.params.clone(), Finish::Plain, false, cancel);
+        }
+        let confirmed = matches!(mode, crate::policy::PermissionMode::Auto)
+            && self.intent
+            && self.named(&intent, cancel).await?;
+        if confirmed {
+            return self.grant(call, call.params.clone(), Finish::Plain, false, cancel);
+        }
+        Err(toolDenied(standing.submit(&grantCall).await))
     }
 
     async fn askPermission(

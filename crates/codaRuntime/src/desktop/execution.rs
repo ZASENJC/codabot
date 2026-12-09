@@ -563,6 +563,59 @@ impl Execution {
             outcome.result,
         ))
     }
+    /// 权限连接器：IM 主人回合与例行任务运行（后台、无提问通道）按来源装配长期授权查询与待批。
+    #[cfg(feature = "bot")]
+    fn standingGrants(
+        &self,
+        request: Option<&crate::turn::TurnRequest>,
+        file: Option<&str>,
+        policy: &Arc<BotPolicy>,
+    ) -> Option<Arc<dyn crate::approval::StandingGrants>> {
+        use crate::{delegation::background::RelayKind, permissionConnector::GrantSource};
+        let bg = request?.background.as_ref()?;
+        if bg.restricted {
+            return None;
+        }
+        let source = match (&bg.connector, &bg.routineId) {
+            (Some(chat), _) => {
+                let sender = bg.sender.as_ref().filter(|s| s.owner)?;
+                let prefix = format!("{}:", chat.plugin);
+                GrantSource::Connector {
+                    connector: chat.plugin.clone(),
+                    chatType: chat.chatType.clone(),
+                    targetId: chat.targetId.clone(),
+                    senderId: sender.id.strip_prefix(&prefix).unwrap_or(&sender.id).to_owned(),
+                    senderName: sender.name.clone(),
+                    messageId: chat.messageId.clone(),
+                    text: bg.intent.clone().unwrap_or_default(),
+                }
+            }
+            (None, Some(routineId)) if bg.relay.kind == RelayKind::Timer => GrantSource::Routine {
+                routineId: routineId.clone(),
+                title: bg.relay.name.clone(),
+            },
+            _ => return None,
+        };
+        crate::permissionConnector::DesktopStandingGrants::new(
+            self.host.data.clone(),
+            policy.clone(),
+            self.host.clone(),
+            file?,
+            source,
+        )
+        .map(|grants| grants as Arc<dyn crate::approval::StandingGrants>)
+    }
+
+    #[cfg(not(feature = "bot"))]
+    fn standingGrants(
+        &self,
+        _request: Option<&crate::turn::TurnRequest>,
+        _file: Option<&str>,
+        _policy: &Arc<BotPolicy>,
+    ) -> Option<Arc<dyn crate::approval::StandingGrants>> {
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn driveWith(
         &self,
@@ -809,8 +862,14 @@ impl Execution {
         } else {
             None
         };
+        let standing = if child.is_none() {
+            self.standingGrants(opts.request, botFile.as_deref(), &policy)
+        } else {
+            None
+        };
         let catalog = catalog::open(
             catalog::CatalogInput {
+                standing,
                 data: self.host.data.clone(),
                 bots: self.host.bots.clone(),
                 file: botFile,

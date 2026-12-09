@@ -155,6 +155,7 @@ where
         localClient: opts.localClient,
         restricted: opts.restricted,
         connector: None,
+        routineId: None,
         sender: None,
         cloudRelay: opts.cloudRelay.map(|c| CloudRelay {
             userId: c.userId,

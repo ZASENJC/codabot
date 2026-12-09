@@ -1527,9 +1527,18 @@ pub(super) async fn timerRemove(
     let id = reqWordId(input, "id")?;
     let host = control.desktopHost.clone();
     let store = control.botRegistry.clone();
+    let data = control.data.clone();
     tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
         let _ = host.ensureBotHome()?;
         let timers = store.removeTimer(&file, &id)?;
+        #[cfg(feature = "bot")]
+        crate::permissionConnector::forgetRoutine(
+            &data,
+            &crate::desktop::reads::storeId(&file),
+            &id,
+        );
+        #[cfg(not(feature = "bot"))]
+        let _ = data;
         Ok(serde_json::to_value(timers).unwrap_or_else(|_| json!([])))
     })
     .await

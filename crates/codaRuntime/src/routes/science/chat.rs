@@ -637,6 +637,7 @@ pub(super) async fn stream(
             },
             host: approvalHost,
             policy,
+            standing: None,
             question: isOwner.then(|| {
                 Arc::new(ScienceChatAsker {
                     tx: tx.clone(),

@@ -7,7 +7,7 @@
 | 项 | 值 |
 | --- | --- |
 | 分支 | `dev` |
-| 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、16 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
+| 提交 | 2026-12-09（已含纯 Rust + Tauri 单宿主、17 个原生内置工具组、Coda for Work 协作空间与工程「库」、Coda for Science、分层记忆 M1–M4b、受控浏览器 B1/B2/B4 常驻远程状态面板、宿主机桌面远控 RD1a/RD1b、四产品共用空间图片编辑器、Harness 远程 VPS 侧边栏与远程工具包/远程联调/远程 CC 终端视图、外部 ACP 内核 `agy`、Coda News N1 桌面内置模块 MVP、Android 卡牌舞台 MVP、设计规范 v3.0「辉光」与桌面静默更新） |
 | 版本 | `0.2.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 客户端去 Bun（N0–N5）已完成：桌面与 Android 均为进程内单 Rust 宿主，安装包不含 Bun；Android 卡牌舞台 MVP（MA1/MA2）已在 Android 16 真机完成本机实测验收（线上主力机自动接力待联机验收，发布构建仍默认跳过）。产品线进度见第 11 节 |
 
@@ -177,7 +177,7 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；双库分层记忆 `MemoryStore`（`memory.db` + `ephemeral.db`、`.memory/MEMORY.md` 双向同步与睡眠整理器 `MemoryConsolidator`） |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
-| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；16 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；17 个原生内置工具组（含 `files.rs`、`workspace.rs` 与仅 `harness` feature 的 `harnessRemote*.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer`、`harnessToolkit`（仅 `harness` feature） | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp）；`harnessToolkit` 把远程 VPS 工具包经 `/mcp` 开放给 agy 会话（ACP 注入）与主人签发的对外 MCP 授权（`coda_hrt_` 令牌、作用域、外部授权卡、外传密钥扫描） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
@@ -342,7 +342,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
-### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 16 个原生内置工具组，已退役 `packages/tools/*`）
+### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 17 个原生内置工具组，已退役 `packages/tools/*`）
 
 | 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） / 实现位置 |
 | --- | --- | --- |
@@ -357,6 +357,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | skillOperator / pluginBuilder | 同名 | — |
 | biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
+| permissionConnector（权限连接器：IM 与例行任务的长期授权、群聊主人身份与待批请求） | permissionConnector（仅 App 页面主人单聊回合可见；propose 逐次确认） | `permissionConnector/{configPanel,grantCard,pendingItem}.vue`；数据与判定 `codaRuntime::permissionConnector` |
 | mailbox | mailbox | `mailbox/mailboxPanel.vue` |
 | fishPet | fishPet | `fishPet/fishPetCard.vue` |
 | harnessRemote（仅 `harness` feature；全局 MCP 令牌不可见，经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端） | vpsListSessions、vpsHostConnect、vpsTerminalOpen、vpsTerminalTakeover、vpsTerminalSnapshot、vpsTerminalSend、vpsTerminalWait、vpsAgentTranscript、vpsExec、vpsFilesList、vpsFileRead、vpsFilesTransfer、vpsFilesMkdir、vpsFilesDelete、vpsPortsList、vpsPortForward、vpsGitReview、vpsSyncStatus、vpsSyncDetail、vpsSyncHandoff、vpsSyncControl、vpsSyncResolve、vpsWorktreeOpen、vpsWorktreeArchive | `codaRuntime::builtinTools::harnessRemote`（插件外壳；调用方抽象 `RemoteCaller` 在 `harnessRemoteCaller.rs`，工具按 `harnessRemoteTerminal.rs`、`harnessRemoteFiles.rs`、`harnessRemoteSync.rs` 分模块；授权卡在 `harnessRemoteCards.rs`；同步信任门与写者申请挂钩在 `harnessRemoteGate.rs` 与 `approval/syncGate.rs`） |

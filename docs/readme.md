@@ -45,7 +45,7 @@
 - [Coda News 立项与架构设计](./newsDesign.md)：N0 立项定稿（`N-D1`～`N-D12`）及 N1 桌面内置模块 MVP 随 `v0.2.1` 合入 `dev`，面向 vibe coding / AI 编程间隙的科技与 AI 情报伴侣模块，涵盖 `/news` 一级入口与全局右侧伴随抽屉双形态、`apps/news` 公开只读边缘聚合与 `crates/codaNews` 本地 SQLite/RSS 混合架构、X 仅走云端合规供源、早晚报刊物感与三口吻按需 AI 锐评、Harness Agent 脉搏条与只预填不发送联动及 N1–N3 路线。
 - [Coda Bot Android 重构立项设计（卡牌舞台 MVP）](./mobileCodaDesign.md)：MA1 卡牌舞台 MVP 与 MA2 本机真机修复已合入 `dev`（Android 16 真机已完成冷启动、生命周期重开、全量舞台与设置交互、长按语音三态及流式保活实测，线上账号主力机自动接力待联机验收）。按当前单 Rust 宿主架构重做 Android：MVP 只做 Coda 对话，一屏卡牌舞台取代页面栈（底部卡牌带滑到中央即选中会话、常驻辉光输入浮岛），长按输入框进入跟随声波的辉光语音胶囊（松开发送、左取消、右转文字，Android 原生语音识别），登录后自动接力主力机、未接力用本机宿主，以及 Android 目标的桌面专用模块条件编译。
 - [客户端诊断日志立项设计（LG1–LG4）](./diagnosticLogDesign.md)：LG1–LG4 已合入 `dev`，待实机验收。后端统一用 `tracing` 写入数据目录 `logs/`（按天切分、7 天 / 50 MB 封顶、写盘前脱敏、只存本机），worker 与更新助手日志并入，5xx 带请求编号，反馈附带后端问题，设置「隐私 → 诊断日志」可导出、清空与临时开详细日志。
-- [IM 连接改造立项设计（首期 QQ，IC1–IC5）](./imConnectorDesign.md)：设计已确认，分两条立项分支开发。去掉 QQ 单会话独占绑定，任意 Coda 都能调用 QQ，收到的消息只交给 QQ 插件设置里指定的 Coda（缺省主 Coda）；新增独立的「权限连接器」插件统一管理所有 IM 平台上的授权（群聊认出主人、工具授权、例行任务与记忆卡的任务卡授权、被拒待批与批准后自动继续）；QQ 会话记忆白名单制，每个群聊与私聊有独立记忆，放在主 Coda 文件夹里，接上全套记忆功能并可逐项开关，群聊记忆所有人可见。
+- [IM 连接改造立项设计（首期 QQ，IC1–IC5）](./imConnectorDesign.md)：设计已确认，分两条立项分支开发，IC1–IC3、IC5 代码已在 `plan/permissionConnector` 完成、待实机验收。去掉 QQ 单会话独占绑定，任意 Coda 都能调用 QQ，收到的消息只交给 QQ 插件设置里指定的 Coda（缺省主 Coda）；新增独立的「权限连接器」插件统一管理所有 IM 平台上的授权（群聊认出主人、工具授权、例行任务与记忆卡的任务卡授权、被拒待批与批准后自动继续）；QQ 会话记忆白名单制，每个群聊与私聊有独立记忆，放在主 Coda 文件夹里，接上全套记忆功能并可逐项开关，群聊记忆所有人可见。
 
 ## 主目录、应用、Crate 与包说明
 
@@ -80,7 +80,7 @@
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
 | [codaRemoteDesktop](../crates/codaRemoteDesktop/readme.md) | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI、MF H.264 编解码、`str0m` WebRTC，仅桌面 `product-bot` 可选链接） |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与 477 条前端登记路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与双库分层记忆、17 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务、宿主机远控控制面与 477 条前端登记路由 |
 
 ### 共享包（`packages/`）
 

@@ -1,9 +1,9 @@
 // Bot 本体的宿主无关逻辑：人设、系统提示词与工具权限。不读写磁盘、不依赖任何宿主或平台；
 // 模型轮次、存储和工具实现由宿主注入（桌面与安卓经 @coda/server/app，云端宿主后补）。
-import { blockedShellCommand, reviewShellCommand, reviewShellDanger, reviewShellDeletion } from "./shell.ts";
+import { blockedShellCommand, reviewShellCommand, reviewShellDanger, reviewShellDeletion, shellDangerCodes, shellRiskCodeLabels } from "./shell.ts";
 import { replaceCardMacros } from "./characterCard.ts";
 
-export { blockedShellCommand, reviewShellCommand, reviewShellDanger } from "./shell.ts";
+export { blockedShellCommand, reviewShellCommand, reviewShellDanger, shellRiskCodeLabels } from "./shell.ts";
 export { buildIntentReview, namedByOwner, parseIntentReview, type IntentCall } from "./intent.ts";
 export { buildLinkReview, parseLinkReview, type LinkCommandMode, type LinkReview, type LinkReviewInput } from "./linkReview.ts";
 export { botIntroFormat, parseBotIntro } from "./intro.ts";
@@ -656,6 +656,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   biliEyes: ["biliEyes"],
   mailbox: ["mailbox"],
   qqOfficial: ["qqOfficial"],
+  permissionConnector: ["permissionConnector"],
   workspace: Object.values(workspaceTools),
   harnessRemote: Object.values(vpsTools),
 };
@@ -1753,8 +1754,80 @@ function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown
   return { allow: false, reason, requireConfirmation: true };
 }
 
+// 权限连接器（docs/imConnectorDesign.md §5）：长期授权只替代「需要授权」这一档，硬性禁止与必须逐次确认不受影响。
+// 风险编码描述这次调用属于哪一类，任务卡授权按「工具相同且编码是批准时的子集」匹配；编码只增不改，改原因文字不影响已批准的授权。
+// - bash：shell.run 加上危险清单命中的编码（shell.delete、shell.git 等）；远端命令 vpsExec 同理用 vps.exec。
+// - 外部 MCP 按工具名、appOperation 按操作名、其余带 action 的工具按「工具.动作」。
+// - 改 IM 连接器自身的连接、凭据或主人账号（含经 appOperation 改这些插件的配置与启停）记为 connector.change，
+//   永不进入长期授权（只能「只允许这一次」）。
+export const ungrantableRiskCodes: ReadonlySet<string> = new Set(["connector.change"]);
+const maxRiskCodeLength = 120;
+function riskCode(text: string) {
+  return text.replace(/[^\w.:-]/g, "_").slice(0, maxRiskCodeLength);
+}
+
+export function reviewCodes(name: string, params: unknown, options?: Pick<ReviewToolOptions, "workspace">): string[] {
+  const args = (params && typeof params === "object" ? params : {}) as ToolArgs & Record<string, unknown>;
+  const action = typeof args.action === "string" && args.action.trim() ? args.action.trim() : undefined;
+  if (name === hostTools.bash) return ["shell.run", ...shellDangerCodes(String(args.command ?? ""), options?.workspace)];
+  if (name === vpsTools.exec) return ["vps.exec", ...shellDangerCodes(String(args.command ?? ""))];
+  if (Object.hasOwn(qqConnectionFields, name) && changesQqConnection(name, args)) return ["connector.change"];
+  if (name.startsWith("mcp_")) return [riskCode(`mcp.${name.slice(4)}`)];
+  if (name === hostTools.appOperation) {
+    const operation = typeof args.name === "string" ? args.name : "unknown";
+    if (changesConnectorPlugin(operation, args.parameters)) return ["connector.change"];
+    return [riskCode(`appOperation.${operation}`)];
+  }
+  return [riskCode(action ? `${name}.${action}` : name)];
+}
+
+// 经 appOperation 改 IM 连接器或权限连接器本身的配置、启停与安装（如换接收 Coda、重新启用权限连接器）同样记为 connector.change。
+const pluginManageOperations = new Set<string>(["saveToolConfig", "setToolEnabled", "installTool", "uninstallTool"]);
+function changesConnectorPlugin(operation: string, parameters: unknown) {
+  if (!pluginManageOperations.has(operation)) return false;
+  const target = parameters && typeof parameters === "object" ? (parameters as Record<string, unknown>).name : undefined;
+  return typeof target === "string" && (connectorBotToolPlugins as readonly string[]).includes(target.trim());
+}
+
+export type StandingGrantScope =
+  | { kind: "connector"; connector: string }
+  | { kind: "routine"; coda: string; routineId: string }
+  | { kind: "memory"; store: string; memoryId: string };
+export type StandingGrant = { id: string; scope: StandingGrantScope; tool: string; codes: string[] };
+
+export function standingGrantScopeKey(scope: StandingGrantScope): string {
+  switch (scope.kind) {
+    case "connector": return `connector:${scope.connector}`;
+    case "routine": return `routine:${scope.coda}:${scope.routineId}`;
+    case "memory": return `memory:${scope.store}:${scope.memoryId}`;
+  }
+}
+
+// ACT: 确定性匹配，不调用模型。scopes 是宿主按本回合来源给出的可用范围（IM 平台、本条例行任务、本轮已载入的流程类记忆卡）。
+// 工具授权（IM 平台范围）用 codes ["*"] 放行该工具所有需要授权的类别；任务卡授权要求本次编码是批准时编码的子集。
+// 含不可长期授权编码的调用一律不命中。
+export function matchStandingGrant(grants: readonly StandingGrant[], call: { tool: string; codes: readonly string[] }, scopes: readonly string[]): string | null {
+  if (!call.codes.length || call.codes.some(code => ungrantableRiskCodes.has(code))) return null;
+  const available = new Set(scopes);
+  return grants.find(grant => {
+    if (grant.tool !== call.tool || !available.has(standingGrantScopeKey(grant.scope))) return false;
+    if (grant.codes.includes("*")) return grant.scope.kind === "connector";
+    return call.codes.every(code => grant.codes.includes(code));
+  })?.id ?? null;
+}
+
 // 自动审查：bot 的每次工具调用先经过这里，宿主按结果直接执行、在对话里请主人授权，或直接拒绝（blocked）。
 // ACT: 规则判定，不额外调用模型；需要更细时再加 Hermes smart 模式那样的模型审查。
+function permissionProposalReason(args: Record<string, unknown>) {
+  const tool = typeof args.tool === "string" ? args.tool : "工具";
+  if (args.kind === "routine") {
+    const codes = Array.isArray(args.codes) ? args.codes.filter((code): code is string => typeof code === "string") : [];
+    const labels = codes.map(code => shellRiskCodeLabels[code] ?? code).join("、");
+    return `会长期允许例行任务（${typeof args.routineId === "string" ? args.routineId : "未指定"}）使用 ${tool}${labels ? `：${labels}` : ""}`;
+  }
+  return `会长期允许主人在 ${args.connector === "qqOfficial" ? "QQ" : String(args.connector ?? "IM")} 里让 Coda 使用 ${tool}`;
+}
+
 export function reviewToolCall(name: string, params: unknown, mode: PermissionMode = defaultPermissionMode, options?: ReviewToolOptions): ToolReview {
   const args = (params && typeof params === "object" ? params : {}) as ToolArgs & Record<string, unknown>;
   const builtinBlock = blockedBuiltinPluginMutation(name, args, options);
@@ -1778,6 +1851,12 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
       reason: "将在 Cloudflare 账号创建 D1 数据库（以及可选 R2 存储桶）并部署在线协作空间 Worker",
       requireConfirmation: true,
     };
+  }
+  // 权限连接器的会话内授予：长期放开 IM 或例行任务里的操作，任何模式都由主人在卡片上逐次确认；查看与撤销只会收窄权限。
+  if (name === "permissionConnector") {
+    return args.action === "propose"
+      ? { allow: false, reason: permissionProposalReason(args), requireConfirmation: true }
+      : { allow: true };
   }
   // 回合污点须在 autoTools 的提前放行之前判断，write、web_fetch 等也不例外；完全访问只对主人发起的回合免检（见 reviewTaintedTurn）。
   const taintReview = reviewTaintedTurn(name, args, mode, options);

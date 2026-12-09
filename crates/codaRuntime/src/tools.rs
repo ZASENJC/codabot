@@ -128,6 +128,7 @@ fn restrictedPlugin(name: &str) -> bool {
     matches!(
         name,
         "qqOfficial"
+            | "permissionConnector"
             | "mailbox"
             | "pluginBuilder"
             | "ffmpeg"
@@ -221,6 +222,8 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
         "canvas" => profile.hasCanvas(),
         "askUser" => profile.hasQuestion(),
         "mailbox" => profile.mainMailbox(),
+        // 会话内授予只在 App 页面上主人的单聊回合（本机与同账号接力）：后台回合不能给自己授权。
+        "permissionConnector" => profile.grantControl(),
         "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
         "files" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
         "harnessRemote" => {

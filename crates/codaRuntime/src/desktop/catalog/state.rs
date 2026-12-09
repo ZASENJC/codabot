@@ -254,6 +254,8 @@ pub(crate) fn collectProtectedPaths(
             }
             let v2Dir = dataRoot.join("toolsV2");
             paths.insert(v2Dir.join("grants.json"));
+            // 权限连接器的授权、主人身份与待批（docs/imConnectorDesign.md §4.3）：只经宿主写入。
+            paths.insert(dataRoot.join("toolData").join("permissionConnector"));
             paths.insert(v2Dir.join("bundled.json"));
             paths.insert(v2Dir.join(".staging"));
             for name in &entries {

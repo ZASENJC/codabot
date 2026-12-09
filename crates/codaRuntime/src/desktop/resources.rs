@@ -245,6 +245,7 @@ impl DesktopHost {
                     BotChannel::Routine {
                         localClient: bg.localClient,
                         restricted: Some(bg.restricted),
+                        routineId: bg.routineId.clone(),
                     }
                 } else {
                     BotChannel::Relay {

@@ -330,10 +330,22 @@ pub(super) async fn execRoutine(ctx: &CollabContext, args: &Value) -> Result<Val
         }
         "remove" => {
             let id = reqTrimmedString(args, "id", 64).context("删除例行任务需要 id，请先 list")?;
-            let timers = tokio::task::spawn_blocking(move || store.removeTimer(&selfFile, &id))
-                .await
-                .context("删除例行任务失败")?
-                .map_err(|e| anyhow!("{}", e.message))?;
+            let data = ctx.data.clone();
+            let timers = tokio::task::spawn_blocking(move || {
+                let timers = store.removeTimer(&selfFile, &id)?;
+                #[cfg(feature = "bot")]
+                crate::permissionConnector::forgetRoutine(
+                    &data,
+                    &crate::desktop::reads::storeId(&selfFile),
+                    &id,
+                );
+                #[cfg(not(feature = "bot"))]
+                let _ = data;
+                Ok::<_, crate::turn::TurnError>(timers)
+            })
+            .await
+            .context("删除例行任务失败")?
+            .map_err(|e| anyhow!("{}", e.message))?;
             Ok(json!({ "action": "remove", "timers": timers }))
         }
         "save" => {

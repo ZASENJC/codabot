@@ -630,6 +630,13 @@ pub(super) async fn handleAction(
     requireLocal(caller, "请在桌面端或服务器本机管理工具")?;
 
     let mut forceNoStore = false;
+    if name == "permissionConnector" {
+        // 授权只由主人在设置面板或待批卡上操作：Coda 经 appOperation 发来的请求一律拒绝（§4.3）。
+        if caller.agentOperation {
+            return Err(forbidden("权限连接器只能在 Coda App 的设置或授权卡上由主人操作"));
+        }
+        forceNoStore = true;
+    }
     if name == "mailbox" {
         if !matches!(caller.source, RequestSource::Local) {
             return Err(forbidden("请在本机桌面插件设置中管理邮箱"));
@@ -755,7 +762,7 @@ fn actionOut(result: Value, forceNoStore: bool) -> Out {
 /// N2-B2 原生后台实例托管的插件：开关打开时管理、保存与启停都交给 `BackgroundPlugins`，保证单一 owner。
 #[cfg(feature = "bot")]
 fn backgroundPlugin<'a>(control: &'a Control, name: &str) -> Option<&'a Arc<BackgroundPlugins>> {
-    if matches!(name, "mailbox" | "qqOfficial" | "fishPet") {
+    if matches!(name, "mailbox" | "qqOfficial" | "fishPet" | "permissionConnector") {
         control.backgroundPlugins()
     } else {
         None

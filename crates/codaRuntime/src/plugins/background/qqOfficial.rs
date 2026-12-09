@@ -239,6 +239,27 @@ struct RunningGateway {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// 一个要跑的 QQ 入站回合（新消息或批准后的续跑）。
+struct InboundTurn<'a> {
+    accountScope: Option<&'a str>,
+    chatType: &'a str,
+    targetId: &'a str,
+    messageId: &'a str,
+    senderId: &'a str,
+    senderName: &'a str,
+    text: &'a str,
+    trigger: &'a str,
+    recentLines: Vec<String>,
+    isOwner: bool,
+    /// 批准后续跑：待批编号与批准说明。
+    resume: Option<(&'a str, &'a str)>,
+}
+
+fn isClaimCodeShape(text: &str) -> bool {
+    let code = text.trim();
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(crate) struct QqOfficialBackground {
     dataRoot: PathBuf,
     profile: String,
@@ -4493,6 +4514,36 @@ impl QqOfficialBackground {
                 )
                 .await;
             }
+            // 权限连接器群认领（docs/imConnectorDesign.md §4.2）：在群里 @ 机器人发出设置里显示的 6 位认领码。
+            if chatType == "group"
+                && classification == MentionClassification::Mention
+                && !isSelf
+                && isClaimCodeShape(&text)
+            {
+                let data = self.dataRoot.clone();
+                let (group, member, code) =
+                    (targetId.to_owned(), senderId.to_owned(), text.clone());
+                let claimed = tokio::task::spawn_blocking(move || {
+                    crate::permissionConnector::tryClaim(&data, "qqOfficial", &group, &member, &code)
+                })
+                .await
+                .unwrap_or(false);
+                if claimed {
+                    if !cfg.readOnly {
+                        let _ = self
+                            .sendQqReply(
+                                accountScope,
+                                chatType,
+                                targetId,
+                                messageId,
+                                "已认出你是主人，以后在这个群里按主人对待。",
+                                false,
+                            )
+                            .await;
+                    }
+                    return;
+                }
+            }
             let Some(trigger) = chosenTrigger else {
                 return;
             };
@@ -4509,8 +4560,14 @@ impl QqOfficialBackground {
         } else {
             fallbackOwnerOpenid
         };
-        // 是否为主人只看已绑定的 ownerOpenid，绝不信任消息文本或昵称。
-        let isOwner = !effectiveOwner.is_empty() && senderId == effectiveOwner;
+        let unionId = d["author"]["union_openid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let isOwner = self
+            .senderIsOwner(effectiveOwner, chatType, targetId, senderId, unionId)
+            .await;
 
         let Some((botFile, threadFile, resolvedModel)) =
             self.prepareInboundTarget(&cfg, chatType, targetId, !isOwner).await
@@ -4518,7 +4575,161 @@ impl QqOfficialBackground {
             tracing::warn!("QQ 官方机器人收到触发消息，但未解析到目标 Coda 会话或可用文本模型");
             return;
         };
+        let _ = self
+            .runInboundTurn(
+                &cfg,
+                InboundTurn {
+                    accountScope,
+                    chatType,
+                    targetId,
+                    messageId,
+                    senderId,
+                    senderName: &senderName,
+                    text: &text,
+                    trigger,
+                    recentLines,
+                    isOwner,
+                    resume: None,
+                },
+                botFile,
+                threadFile,
+                resolvedModel,
+            )
+            .await;
+    }
 
+    /// 是否为主人只看已绑定的身份，绝不信任消息文本或昵称：私聊看绑定的 ownerOpenid（同时记下平台给的统一 ID），
+    /// 群聊看权限连接器里的统一 ID 或该群认领记录（插件停用时群里一律不是主人）。
+    async fn senderIsOwner(
+        &self,
+        effectiveOwner: &str,
+        chatType: &str,
+        targetId: &str,
+        senderId: &str,
+        unionId: Option<String>,
+    ) -> bool {
+        if !effectiveOwner.is_empty() && senderId == effectiveOwner {
+            if chatType == "c2c"
+                && let Some(union) = unionId
+            {
+                let data = self.dataRoot.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::permissionConnector::recordOwnerUnion(&data, "qqOfficial", &union);
+                })
+                .await;
+            }
+            return true;
+        }
+        if chatType != "group" || senderId.is_empty() {
+            return false;
+        }
+        let data = self.dataRoot.clone();
+        let (group, member) = (targetId.to_owned(), senderId.to_owned());
+        tokio::task::spawn_blocking(move || {
+            crate::permissionConnector::isGroupOwner(
+                &data,
+                "qqOfficial",
+                &group,
+                &member,
+                unionId.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// 权限连接器批准后回到原 QQ 会话续跑（§6.3）：重新确认发送者仍是主人，按原话与批准说明再跑一回合，
+    /// 回复先按原消息被动回复，超出被动回复时限时改为主动消息。
+    pub(crate) async fn continueAfterGrant(
+        self: &Arc<Self>,
+        pending: &crate::permissionConnector::Pending,
+        note: &str,
+    ) -> Result<String, String> {
+        let crate::permissionConnector::PendingSource::Connector {
+            chatType,
+            targetId,
+            senderId,
+            senderName,
+            messageId,
+            text,
+            ..
+        } = &pending.source
+        else {
+            return Err("不是 QQ 来的请求".into());
+        };
+        let cfg = self.readConfig();
+        if cfg.readOnly {
+            return Err("QQ 官方机器人处于只读模式".into());
+        }
+        let accountScope = currentAccountScope(self.account.as_deref()).await;
+        let metaOwner = self
+            .readMetaForScope(accountScope.as_deref())
+            .map(|m| m.ownerOpenid)
+            .unwrap_or_default();
+        let effectiveOwner = if !cfg.ownerOpenid.is_empty() {
+            cfg.ownerOpenid.clone()
+        } else {
+            metaOwner
+        };
+        let chatKey = format!("{chatType}:{targetId}");
+        let (_, replyLock) = self.chatLockPair(&chatKey);
+        let _replyGuard = replyLock.lock().await;
+        if !self
+            .senderIsOwner(&effectiveOwner, chatType, targetId, senderId, None)
+            .await
+        {
+            return Err("发起人已不再被认作主人，没有继续".into());
+        }
+        let Some((botFile, threadFile, resolvedModel)) =
+            self.prepareInboundTarget(&cfg, chatType, targetId, false).await
+        else {
+            return Err("没有可用的接收 Coda 或文本模型".into());
+        };
+        self.runInboundTurn(
+            &cfg,
+            InboundTurn {
+                accountScope: accountScope.as_deref(),
+                chatType,
+                targetId,
+                messageId,
+                senderId,
+                senderName,
+                text,
+                trigger: "grant",
+                recentLines: Vec::new(),
+                isOwner: true,
+                resume: Some((pending.id.as_str(), note)),
+            },
+            botFile,
+            threadFile,
+            resolvedModel,
+        )
+        .await
+    }
+
+    /// 跑一个 QQ 入站回合并把最终文本发回 QQ。返回发出的情况（续跑时写在待批卡上）。
+    async fn runInboundTurn(
+        &self,
+        cfg: &QqRuntimeConfig,
+        turn: InboundTurn<'_>,
+        botFile: String,
+        threadFile: String,
+        resolvedModel: ResolvedInboundModel,
+    ) -> Result<String, String> {
+        let InboundTurn {
+            accountScope,
+            chatType,
+            targetId,
+            messageId,
+            senderId,
+            senderName,
+            text,
+            trigger,
+            recentLines,
+            isOwner,
+            resume,
+        } = turn;
+        let chatKey = format!("{chatType}:{targetId}");
         let chatLabel = match chatType {
             "c2c" => "QQ私聊",
             "group" => "QQ群聊",
@@ -4534,10 +4745,14 @@ impl QqOfficialBackground {
             },
             owner: isOwner,
         };
-        let replyInstruction = if trigger == "proactive" {
-            "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
+        let replyInstruction = if let Some((_, note)) = resume {
+            format!(
+                "{note}。这是批准后的续跑：请从刚才被拒的那一步继续完成主人这条消息的要求，已经做过的步骤不要重复；最后用你自己的语气写出要发给对方的回复正文（系统会自动发送到该 QQ 会话）。"
+            )
+        } else if trigger == "proactive" {
+            "这是白名单群里未 @ 你的发言，本次已命中主动回复概率。请像在群里自然插一句嘴那样简短接话（你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。".to_owned()
         } else {
-            "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。"
+            "请直接用你自己的语气写出要回复给对方的消息正文（简短自然，你的最终文本回复会由系统自动发送到该 QQ 会话，无需手动调用 sendMessage 工具）。".to_owned()
         };
         let mut promptSections = vec![format!(
             "【收到来自{chatLabel}（QQ 官方机器人）的消息（chatType={chatType}, targetId={targetId}, messageId={messageId}, trigger={trigger}）】"
@@ -4557,12 +4772,19 @@ impl QqOfficialBackground {
         ));
         promptSections.push(format!("内容：{text}"));
         promptSections.push(String::new());
-        promptSections.push(replyInstruction.to_owned());
+        promptSections.push(replyInstruction);
         let prompt = promptSections.join("\n");
 
-        let requestId = deterministicUuid(&["connector", &botFile, &threadFile, messageId]);
-        let fallbackRequestId =
-            deterministicUuid(&["connector", &botFile, &threadFile, messageId, "noThinking"]);
+        let (requestId, fallbackRequestId) = match resume {
+            Some((pendingId, _)) => (
+                deterministicUuid(&["grant", &botFile, &threadFile, pendingId]),
+                deterministicUuid(&["grant", &botFile, &threadFile, pendingId, "noThinking"]),
+            ),
+            None => (
+                deterministicUuid(&["connector", &botFile, &threadFile, messageId]),
+                deterministicUuid(&["connector", &botFile, &threadFile, messageId, "noThinking"]),
+            ),
+        };
         let mut activeRequestId = requestId;
         let turnStartMs = nowMs();
         let mut activeThinkingLevel = resolvedModel.thinkingLevel;
@@ -4595,12 +4817,14 @@ impl QqOfficialBackground {
                     plugin: "qqOfficial".to_owned(),
                     chatType: chatType.to_owned(),
                     targetId: targetId.to_owned(),
+                    messageId: messageId.to_owned(),
                 }),
                 sender: Some(senderObj.clone()),
                 cloudRelay: None,
                 depth: None,
-                intent: isOwner.then(|| text.clone()),
-                queryText: Some(text.clone()),
+                intent: isOwner.then(|| text.to_owned()),
+                queryText: Some(text.to_owned()),
+                routineId: None,
             };
 
             let response = self
@@ -4638,7 +4862,7 @@ impl QqOfficialBackground {
                     resolvedModel.modelId,
                     errMsg
                 );
-                return;
+                return Err(format!("回合没能开始：{errMsg}"));
             }
 
             let mut body = response.into_body();
@@ -4786,10 +5010,10 @@ impl QqOfficialBackground {
                     "QQ 官方机器人回复生成失败（model={}，code={}）：{}",
                     resolvedModel.modelId, errCode, errMsg
                 );
-                return;
+                return Err(format!("回复生成失败：{errMsg}"));
             }
             if cancelled {
-                return;
+                return Err("回合已取消".into());
             }
 
             let primary: Vec<String> = finalBlocks
@@ -4827,18 +5051,34 @@ impl QqOfficialBackground {
                 .unwrap_or(0)
                 >= turnStartMs
         {
-            return;
+            return Ok("已继续，回复已在回合里发出".into());
         }
         let outboundText = if cfg.redactSecrets {
             redactOutbound(&finalText)
         } else {
             finalText
         };
-        if let Err(err) = self
+        let sent = self
             .sendQqReply(accountScope, chatType, targetId, messageId, &outboundText, false)
-            .await
-        {
-            tracing::warn!("QQ 官方机器人自动回复发送失败（{}）：{}", err.code.as_str(), err.message);
+            .await;
+        let sent = match sent {
+            // 批准可能已超出被动回复时限：续跑时改发主动消息再试一次。
+            Err(_) if resume.is_some() => {
+                self.sendQqReply(accountScope, chatType, targetId, "", &outboundText, false)
+                    .await
+            }
+            other => other,
+        };
+        match sent {
+            Ok(()) => Ok("已继续并回复到 QQ".into()),
+            Err(err) => {
+                tracing::warn!(
+                    "QQ 官方机器人自动回复发送失败（{}）：{}",
+                    err.code.as_str(),
+                    err.message
+                );
+                Err("已继续，但回复没能发到 QQ（结果在 Coda 的 QQ 会话里）".into())
+            }
         }
     }
 

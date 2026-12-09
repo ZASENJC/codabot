@@ -171,39 +171,41 @@ const hardline: [RegExp, string][] = [
 // 工作区以外的位置：绝对路径、盘符路径、~、..（共享目录除外），以及指向主目录或系统目录的环境变量。
 const outsideTarget = String.raw`(?:\/(?!dev\/null)|[a-z]:\/|~|\.\.(?!\/shared(?:\/|\s|$))|\$\{?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|PROGRAMFILES|PROGRAMDATA|SYSTEMROOT|WINDIR)\b|\$env:|%\w+%)`;
 
-const outsideWriteRule: [RegExp, string] = [
+const outsideWriteRule: [RegExp, string, string] = [
   new RegExp(String.raw`(>{1,2}|\btee\s+(-a\s+)?)\s*${outsideTarget}|\b(mv|cp|ln|touch|mkdir|install|copy|move|xcopy|robocopy|mklink)\b[^|;&]*\s${outsideTarget}`, "i"),
   "会写入当前工作区或共享目录以外的位置",
+  "shell.outsideWrite",
 ];
 
 // 自动模式下仍要授权的危险命令：参照 Hermes 的危险命令清单与 Grok Bot 的建议，只拦删除覆盖、提权、改系统、对外发送与安装软件。
 // ACT: 正则判断的是意图，不是沙箱；去掉引号和反斜杠后再匹配，挡住 r''m、\rm 这类简单变形。需要更准时再加模型审查（Hermes 的 smart 模式）。
 // 内联代码要问，但先写成脚本文件再运行仍按“在工作区里运行脚本”直接执行；要严格把关用「每次询问」。
-const dangerous: [RegExp, string][] = [
-  [/\b(rm|rmdir|unlink|shred|srm|trash)\b|\bfind\b[^|;&]*\s-delete\b|\bgit\s+clean\b/, "会删除文件"],
+// 第三项是稳定的风险编码，权限连接器的任务卡授权按它匹配（docs/imConnectorDesign.md §5.3）：改原因文字不影响已批准的授权，编码只增不改。
+const dangerous: [RegExp, string, string][] = [
+  [/\b(rm|rmdir|unlink|shred|srm|trash)\b|\bfind\b[^|;&]*\s-delete\b|\bgit\s+clean\b/, "会删除文件", "shell.delete"],
   // rd、del 只在命令位置算删除，避开 ls -rd 这类选项。
-  [/(^\s*|[;&|(]\s*|\/[ck]\s+)(rd|del|erase)\b|\b(remove-item|clear-content|clear-recyclebin)\b/im, "会删除文件"],
-  [/\bgit\s+(reset\s+--hard|checkout\s+--|restore|stash\s+(drop|clear)|branch\s+-D|push|rebase|filter-branch)\b/, "会丢弃或推送 Git 改动"],
-  [/\b(sudo|su|doas|pkexec)\b/, "会提权运行"],
-  [/\b(runas|gsudo)\b|-verb\s+runas\b/i, "会提权运行"],
-  [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限"],
-  [/\b(icacls|cacls|takeown|attrib|set-acl)\b/i, "会修改文件权限"],
-  [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程"],
-  [/\b(taskkill|tskill|schtasks|bcdedit|wmic|netsh|setx|regedit|stop-process|stop-service|restart-computer|stop-computer|set-executionpolicy)\b|\breg(\.exe)?\s+(add|delete|import|restore|load|unload|copy)\b|\bsc(\.exe)?\s+(stop|start|delete|config|create)\b|\bnet1?\s+(stop|start|user|localgroup|share|use)\b/i, "会改动系统或其他进程"],
-  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码"],
+  [/(^\s*|[;&|(]\s*|\/[ck]\s+)(rd|del|erase)\b|\b(remove-item|clear-content|clear-recyclebin)\b/im, "会删除文件", "shell.delete"],
+  [/\bgit\s+(reset\s+--hard|checkout\s+--|restore|stash\s+(drop|clear)|branch\s+-D|push|rebase|filter-branch)\b/, "会丢弃或推送 Git 改动", "shell.git"],
+  [/\b(sudo|su|doas|pkexec)\b/, "会提权运行", "shell.elevate"],
+  [/\b(runas|gsudo)\b|-verb\s+runas\b/i, "会提权运行", "shell.elevate"],
+  [/\b(chmod|chown|chgrp|chflags|xattr)\b/, "会修改文件权限", "shell.permission"],
+  [/\b(icacls|cacls|takeown|attrib|set-acl)\b/i, "会修改文件权限", "shell.permission"],
+  [/\b(kill|killall|pkill|shutdown|reboot|halt|launchctl|systemctl|crontab|defaults\s+write|osascript|networksetup|scutil)\b/, "会改动系统或其他进程", "shell.system"],
+  [/\b(taskkill|tskill|schtasks|bcdedit|wmic|netsh|setx|regedit|stop-process|stop-service|restart-computer|stop-computer|set-executionpolicy)\b|\breg(\.exe)?\s+(add|delete|import|restore|load|unload|copy)\b|\bsc(\.exe)?\s+(stop|start|delete|config|create)\b|\bnet1?\s+(stop|start|user|localgroup|share|use)\b/i, "会改动系统或其他进程", "shell.system"],
+  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\|\s*(python3?|node|bun|perl|ruby)\b|\beval\b|\bbase64\s+(-d|--decode)/, "会运行下载或解码出来的代码", "shell.remoteCode"],
   // 内联代码不是 shell 写法，上面的清单看不懂：python -c、node -e、perl -e、heredoc 喂给解释器，以及不带 -File 的 PowerShell。
-  [/\bpython[\d.]*(\.exe)?\s+(-[WX]\s+\S+\s+|-\S+\s+)*-\w*c\b|(^|[\s;|&(])py(\.exe)?\s+(-\S+\s+)*-\w*c\b|\b(node|nodejs|bun|deno)(\.exe)?\s+(-r\s+\S+\s+|-\S+\s+)*(-[ep]{1,2}\b|--eval\b|--print\b|eval\s)/i, "会运行命令里内联的代码"],
-  [/\b(perl|ruby)\s+(-\S+\s+)*-\w*e\b|\bphp\s+(-\S+\s+)*-r\b|\b(lua[\d.]*|rscript)\s+(-\S+\s+)*-e\b|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)\b[^|;&\n]*<</i, "会运行命令里内联的代码"],
-  [/\b(powershell|pwsh)(\.exe)?(?![\w-])(?![^|;&\n]*\s-file\b)/i, "会运行命令里内联的代码"],
+  [/\bpython[\d.]*(\.exe)?\s+(-[WX]\s+\S+\s+|-\S+\s+)*-\w*c\b|(^|[\s;|&(])py(\.exe)?\s+(-\S+\s+)*-\w*c\b|\b(node|nodejs|bun|deno)(\.exe)?\s+(-r\s+\S+\s+|-\S+\s+)*(-[ep]{1,2}\b|--eval\b|--print\b|eval\s)/i, "会运行命令里内联的代码", "shell.inlineCode"],
+  [/\b(perl|ruby)\s+(-\S+\s+)*-\w*e\b|\bphp\s+(-\S+\s+)*-r\b|\b(lua[\d.]*|rscript)\s+(-\S+\s+)*-e\b|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)\b[^|;&\n]*<</i, "会运行命令里内联的代码", "shell.inlineCode"],
+  [/\b(powershell|pwsh)(\.exe)?(?![\w-])(?![^|;&\n]*\s-file\b)/i, "会运行命令里内联的代码", "shell.inlineCode"],
   // ssh-work 等带连字符的普通目录不是 ssh 命令。保留远程工具和 OpenSSH 辅助程序的审查。
-  [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器"],
-  [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据"],
-  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件"],
-  [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥"],
+  [/\b(?:ssh(?:-add|-agent|-copy-id|-keygen|-keyscan|-keysign|-pkcs11-helper|-sk-helper)?|scp|sftp|rsync(?:-ssl)?)(?![\w-])/i, "会连接远程服务器", "shell.remote"],
+  [/\b(nc|ncat|netcat|telnet|ftp)\b|\bcurl\b[^|;&]*\s(-d|-F|-T|--data\S*|--form|--upload-file|-X\s*(POST|PUT|DELETE|PATCH))\b/, "会向外发送数据", "shell.send"],
+  [/\b(brew|apt|apt-get|yum|dnf|port|winget|choco|scoop)\s+(install|uninstall|remove|upgrade)|\b(npm|pnpm|yarn|bun)\s+[^|;&]*(-g|--global)\b|\bpip3?\s+install\b(?![^|;&]*--target)|\bmsiexec\b/, "会在系统里安装或卸载软件", "shell.install"],
+  [/(^|[\s/~])\.(ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials)\b|\bKeychains?\b|\bid_(rsa|ed25519|ecdsa)\b|(^|[\s/])\.env(\.\w+)?(\s|$)|Login Data|Cookies/i, "会接触凭据或密钥", "shell.secret"],
   outsideWriteRule,
-  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘"],
-  [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器"],
-  [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库"],
+  [/(^|[\s;|&])(dd|mount|umount|fdisk|diskutil|diskpart)\b/, "会操作磁盘", "shell.disk"],
+  [/\bdocker(-compose|\s+compose)?\s+(rm|rmi|kill|stop|restart|down|prune|system\s+prune|volume\s+rm|network\s+rm)\b/, "会停止或删除容器", "shell.container"],
+  [/\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|alter\s+table)\b/i, "会删改数据库", "shell.database"],
 ];
 
 // 远程联调「智能允许」的底线（harnessRemoteLinkDesign §16.3）：命中这几类时判断模型也不能放行，一律请主人确认。
@@ -549,16 +551,30 @@ export function reviewShellDeletion(command: string, home?: string, workspace?: 
     : { allow: true };
 }
 
-// 危险清单命中的全部原因（去重，按清单顺序）。
-export function shellDangerReasons(command: string, workspace?: string): string[] {
+function matchedDangerRules(command: string, workspace?: string) {
   const texts = readings(command);
   const maskedTexts = workspace ? texts.map(text => maskBoundWorkspacePaths(text, workspace)) : texts;
-  return [...new Set(dangerous.filter(rule => {
+  return dangerous.filter(rule => {
     const [pattern] = rule;
     const candidates = rule === outsideWriteRule ? maskedTexts : texts;
     return candidates.some(text => pattern.test(text));
-  }).map(([, reason]) => reason))];
+  });
 }
+
+// 危险清单命中的全部原因（去重，按清单顺序）。
+export function shellDangerReasons(command: string, workspace?: string): string[] {
+  return [...new Set(matchedDangerRules(command, workspace).map(([, reason]) => reason))];
+}
+
+// 危险清单命中的全部风险编码（去重，按清单顺序）。
+export function shellDangerCodes(command: string, workspace?: string): string[] {
+  return [...new Set(matchedDangerRules(command, workspace).map(([, , code]) => code))];
+}
+
+// 风险编码的中文名，供授权卡与权限连接器设置显示。
+export const shellRiskCodeLabels: Readonly<Record<string, string>> = Object.fromEntries(
+  [...dangerous.map(([, reason, code]) => [code, reason.replace(/^会/, "")]), ["shell.run", "运行命令"]],
+);
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。
 export function reviewShellDanger(command: string, workspace?: string): ShellReview {
