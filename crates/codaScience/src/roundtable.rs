@@ -928,9 +928,13 @@ fn evaluateIterationConsensus(
     if handle.hasUnconsumedSteerings() {
         return false;
     }
-    critiques
-        .iter()
-        .all(|c| !c.votes.is_empty() && c.votes.iter().all(|v| v.stance == VoteStance::Approve))
+    // 每份评议须对其余每个方案都投赞成且无保留 / 反对；投给自己或不存在方案的票不计入。
+    critiques.iter().all(|c| {
+        proposals.iter().filter(|p| p.seatId != c.seatId).all(|p| {
+            let mut toTarget = c.votes.iter().filter(|v| v.targetSeatId.as_deref() == Some(p.seatId.as_str())).peekable();
+            toTarget.peek().is_some() && toTarget.all(|v| v.stance == VoteStance::Approve)
+        })
+    })
 }
 
 pub struct RoundtableCoordinator {
