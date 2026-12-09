@@ -1247,8 +1247,8 @@ defineExpose({
 <style scoped lang="scss">
 .scienceWorkspace {
   // 对齐 Harness 三栏底板重排（D71）：左栏无底色透明，中栏与右栏共用一张 16px bgSurface 圆角底板，
-  // 右栏内嵌 6px 边距的 12px 圆角分割底板并以轻微明度区分（浅色叠 --uiFillSubtle，深色叠 70% --uiFillSubtle）。
-  --scienceRightPlateBg: var(--uiFillSubtle);
+  // 右栏内嵌 6px 边距的 12px 圆角分割底板并以轻微明度区分（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
+  --scienceRightPlateBg: var(--uiBgSplitPlate);
   --scienceRightPlateInset: var(--uiSpace6);
 
   display: flex;
@@ -1737,10 +1737,6 @@ defineExpose({
       }
     }
   }
-}
-
-html.dark .scienceWorkspace {
-  --scienceRightPlateBg: color-mix(in srgb, var(--uiFillSubtle) 70%, transparent);
 }
 
 html.macLiveResizing .scienceWorkspace {

@@ -53,6 +53,7 @@ html {
     --uiBgAppNested: transparent;
     --uiBgSurface: rgba(255, 255, 255, 0.78);
     --uiBgNode: rgba(255, 255, 255, 0.88);
+    --uiBgSplitPlate: rgba(20, 23, 29, 0.045);
     --uiMaterialGlass: rgba(255, 255, 255, 0.74);
     --uiGlassSurface: rgba(255, 255, 255, 0.82);
     --uiGlassMenu: rgba(255, 255, 255, 0.92);
@@ -75,6 +76,7 @@ html {
       --uiBgAppNested: transparent;
       --uiBgSurface: rgba(23, 24, 28, 0.8);
       --uiBgNode: rgba(23, 24, 28, 0.88);
+      --uiBgSplitPlate: rgba(231, 233, 238, 0.0455);
       --uiMaterialGlass: rgba(23, 24, 28, 0.78);
       --uiGlassSurface: rgba(31, 33, 37, 0.84);
       --uiGlassMenu: rgba(31, 33, 37, 0.92);
@@ -85,6 +87,37 @@ html {
       --uiBorderSubtle: rgba(231, 233, 238, 0.075);
       --uiChatBubbleAssistant: rgba(231, 233, 238, 0.07);
       --uiChatBubbleUser: rgba(231, 233, 238, 0.11);
+    }
+
+    // 10-bit / 广色域半透底板（OKLCH 264°，与 macChrome.rs Display P3 / RGBA16Float 原生色膜对齐，D72）
+    @supports (color: oklch(0.5 0 0)) {
+      @media (min-color: 10), (color-gamut: p3), (dynamic-range: high) {
+        --uiBgSurface: oklch(1 0 264 / 0.78);
+        --uiBgNode: oklch(1 0 264 / 0.88);
+        --uiBgSplitPlate: oklch(0.2042 0.0129 264 / 0.045);
+        --uiMaterialGlass: oklch(1 0 264 / 0.74);
+        --uiGlassSurface: oklch(1 0 264 / 0.82);
+        --uiGlassMenu: oklch(1 0 264 / 0.92);
+        --uiFillSubtle: oklch(0.2042 0.0129 264 / 0.045);
+        --uiFillDefault: oklch(0.2042 0.0129 264 / 0.075);
+        --uiFillStrong: oklch(0.2042 0.0129 264 / 0.11);
+        --uiChatBubbleAssistant: oklch(1 0 264 / 0.72);
+        --uiChatBubbleUser: oklch(0.2042 0.0129 264 / 0.07);
+
+        &.dark {
+          --uiBgSurface: oklch(0.2105 0.0076 264 / 0.8);
+          --uiBgNode: oklch(0.2105 0.0076 264 / 0.88);
+          --uiBgSplitPlate: oklch(0.9339 0.0071 264 / 0.0455);
+          --uiMaterialGlass: oklch(0.2105 0.0076 264 / 0.78);
+          --uiGlassSurface: oklch(0.2473 0.0081 264 / 0.84);
+          --uiGlassMenu: oklch(0.2473 0.0081 264 / 0.92);
+          --uiFillSubtle: oklch(0.9339 0.0071 264 / 0.065);
+          --uiFillDefault: oklch(0.9339 0.0071 264 / 0.1);
+          --uiFillStrong: oklch(0.9339 0.0071 264 / 0.14);
+          --uiChatBubbleAssistant: oklch(0.9339 0.0071 264 / 0.07);
+          --uiChatBubbleUser: oklch(0.9339 0.0071 264 / 0.11);
+        }
+      }
     }
 
     // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
@@ -221,6 +254,7 @@ html {
       --uiBgAppNested: var(--uiBgCanvas);
       --uiBgSurface: #FFFFFF;
       --uiBgNode: #FFFFFF;
+      --uiBgSplitPlate: rgba(20, 23, 29, 0.04);
       --uiMaterialGlass: #FFFFFF;
       --uiGlassSurface: var(--uiBgElevated);
       --uiGlassMenu: var(--uiBgElevated);
@@ -246,6 +280,7 @@ html {
         --uiBgAppNested: var(--uiBgCanvas);
         --uiBgSurface: #17181C;
         --uiBgNode: #17181C;
+        --uiBgSplitPlate: rgba(231, 233, 238, 0.035);
         --uiMaterialGlass: #1F2125;
         --uiGlassSurface: var(--uiBgElevated);
         --uiGlassMenu: var(--uiBgElevated);
@@ -256,6 +291,28 @@ html {
         --uiBorderSubtle: #27292D;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
+      }
+
+      @supports (color: oklch(0.5 0 0)) {
+        @media (min-color: 10), (color-gamut: p3), (dynamic-range: high) {
+          --uiBgSurface: oklch(1 0 264);
+          --uiBgNode: oklch(1 0 264);
+          --uiBgSplitPlate: oklch(0.2042 0.0129 264 / 0.04);
+          --uiMaterialGlass: oklch(1 0 264);
+          --uiFillSubtle: oklch(0.2042 0.0129 264 / 0.04);
+          --uiFillDefault: oklch(0.2042 0.0129 264 / 0.065);
+          --uiFillStrong: oklch(0.2042 0.0129 264 / 0.1);
+
+          &.dark {
+            --uiBgSurface: oklch(0.2105 0.0076 264);
+            --uiBgNode: oklch(0.2105 0.0076 264);
+            --uiBgSplitPlate: oklch(0.9339 0.0071 264 / 0.035);
+            --uiMaterialGlass: oklch(0.2473 0.0081 264);
+            --uiFillSubtle: oklch(0.9339 0.0071 264 / 0.05);
+            --uiFillDefault: oklch(0.9339 0.0071 264 / 0.08);
+            --uiFillStrong: oklch(0.9339 0.0071 264 / 0.12);
+          }
+        }
       }
 
       .agentConversation:has(> .composerDock.covering) {

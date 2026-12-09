@@ -2933,9 +2933,8 @@ onBeforeUnmount(() => {
   }
 
   .harnessWorkspace {
-    // 中栏与右栏共用一个底板（bgSurface），右栏内嵌圆角分割底板并带轻微明度区隔：
-    // 浅色在纯白底板上叠 --uiFillSubtle（4% → #F6F6F6），深色在石墨底板上叠 70% --uiFillSubtle（3.5% → #1E1F23，亮度比与浅色对称且低于 bgElevated）。
-    --harnessRightPlateBg: var(--uiFillSubtle);
+    // 中栏与右栏共用一个底板（bgSurface），右栏内嵌圆角分割底板并带轻微明度区隔（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
+    --harnessRightPlateBg: var(--uiBgSplitPlate);
     --harnessRightPlateInset: var(--uiSpace6);
 
     display: flex;
@@ -4139,10 +4138,6 @@ onBeforeUnmount(() => {
   opacity: 0;
 
   .drawerSheet { transform: translateX(24px); }
-}
-
-html.dark .harnessPage .harnessWorkspace {
-  --harnessRightPlateBg: color-mix(in srgb, var(--uiFillSubtle) 70%, transparent);
 }
 
 html.macLiveResizing .harnessPage .harnessWorkspace {
