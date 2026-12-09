@@ -1,16 +1,18 @@
 //! Science 异构多模型圆桌流式编排、中途插话（Steering）、定向席位追问与中止路由。
+//! 盲答、互评与 `@席位` 续答经 `RoundtableChatClient` 让席位只读查阅当前论文工作区（见 `roundtableLookup.rs`）。
 //! 严格对齐 `packages/science/src/api.ts` 中 `RoundtableStreamEvent` 与 `ScienceChatMessage.roundtable` 结构。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
     deriveSessionTitle, isDesktopLocalOwner, mapScienceError, ndjsonResponse, parseAttachedQuotes,
     parsePinnedRefs, parseThinkingLevelOpt, relayIdentityFor, requireAuthorizedWriteLease,
-    requireDirectoryField, requireModelAuthority, resolveAuthorizedDir, sendNdjsonEvent,
+    requireDirectoryField, requireModelAuthority, resolveAuthorizedDir,
+    roundtableLookup::{RoundtableChatClient, RoundtableLookupEnv},
+    sendNdjsonEvent,
     sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
 };
 use crate::{
     routes::{Caller, Control, Fail, Out, invalidField, trimmed, unavailable},
-    science::modelBridge::AuthorityScienceChatClient,
     turn::TurnError,
 };
 use axum::http::StatusCode;
@@ -371,7 +373,8 @@ fn roundRecordToMessage(
                 "targetSeatName": fu.label,
                 "modelId": fu.modelId,
                 "thinkingLevel": fu.thinkingLevel.unwrap_or(RunOptionsThinkingLevel::Off),
-                "status": "done",
+                "status": if fu.error.is_some() { "error" } else { "done" },
+                "error": fu.error,
                 "thinking": fu.thinking.clone().unwrap_or_default(),
                 "thinkingCollapsed": true,
                 "content": fu.content,
@@ -543,6 +546,42 @@ impl PartialTurnTrack {
     }
 }
 
+/// 圆桌席位只读查阅工作区所需的审查与工具环境（盲答、互评与 `@席位` 续答共用）。
+fn roundtableLookupEnv(
+    control: &Control,
+    caller: &Caller,
+    authority: &crate::model::ModelAuthority,
+    dir: &std::path::Path,
+    lease: &Option<String>,
+    sessionId: &str,
+    prompt: &str,
+) -> RoundtableLookupEnv {
+    let isLocal = isDesktopLocalOwner(caller);
+    let relayIdentity = relayIdentityFor(caller);
+    let isOwner = isLocal || relayIdentity.is_some();
+    RoundtableLookupEnv {
+        authority: authority.clone(),
+        workspace: dir.to_path_buf(),
+        lease: lease.clone(),
+        sessionId: sessionId.to_owned(),
+        isLocal,
+        relayIdentity,
+        ownerWords: if isOwner {
+            vec![prompt.to_owned()]
+        } else {
+            Vec::new()
+        },
+        dataRoot: control.data.clone(),
+        botsRoot: control.bots.clone(),
+        bundleTools: control.bundleTools().map(std::path::Path::to_path_buf),
+        protectedRoots: control.protectedRoots().to_vec(),
+        settings: control.settings().clone(),
+        policy: control.botPolicy().ok(),
+        scienceState: control.scienceState(),
+        memory: control.memory.clone(),
+    }
+}
+
 pub(super) async fn start(
     control: &Control,
     caller: &Caller,
@@ -582,6 +621,8 @@ pub(super) async fn start(
     let relayId = relayIdentityFor(caller);
     let isOwner = isLocal || relayId.is_some();
     let hostForSciMem = control.desktopHost.clone();
+    let lookupEnv =
+        roundtableLookupEnv(control, caller, &authority, &dir, &leaseOwned, &sessionId, &prompt);
 
     let existingStored = tokio::task::spawn_blocking({
         let dir = dir.clone();
@@ -593,12 +634,7 @@ pub(super) async fn start(
     .map_err(|_| unavailable())?
     .map_err(mapScienceError)?;
 
-    let chatClient = Arc::new(AuthorityScienceChatClient::new(
-        authority,
-        dir.clone(),
-        isLocal,
-        relayId,
-    ));
+    let chatClient = Arc::new(RoundtableChatClient::new(lookupEnv));
     let coordinator = RoundtableCoordinator::new(&dir, leaseOwned.clone(), chatClient)
         .map_err(mapScienceError)?;
     let (eventTx, mut eventRx) = mpsc::unbounded_channel();
@@ -1078,15 +1114,16 @@ pub(super) async fn followUp(
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let authority = requireModelAuthority(control)?.clone();
-    let isLocal = isDesktopLocalOwner(caller);
-    let relayId = relayIdentityFor(caller);
 
-    let chatClient = Arc::new(AuthorityScienceChatClient::new(
-        authority,
-        dir.clone(),
-        isLocal,
-        relayId,
-    ));
+    let chatClient = Arc::new(RoundtableChatClient::new(roundtableLookupEnv(
+        control,
+        caller,
+        &authority,
+        &dir,
+        &leaseOwned,
+        &sessionId,
+        &prompt,
+    )));
     let coordinator = RoundtableCoordinator::new(&dir, leaseOwned.clone(), chatClient)
         .map_err(mapScienceError)?;
 
@@ -1143,6 +1180,25 @@ pub(super) async fn followUp(
 
         match res {
             Ok(record) => {
+                // 席位查阅过程只进思考链，界面上流式拼出的正文以最终回答为准。
+                sendNdjsonEvent(
+                    &tx,
+                    &json!({
+                        "type": "followUpThinking",
+                        "followUpId": followUpId,
+                        "seatId": record.seatId,
+                        "content": record.thinking.clone().unwrap_or_default(),
+                    }),
+                );
+                sendNdjsonEvent(
+                    &tx,
+                    &json!({
+                        "type": "followUpText",
+                        "followUpId": followUpId,
+                        "seatId": record.seatId,
+                        "content": record.content,
+                    }),
+                );
                 let entryId = record.entryId.clone();
                 let fuJson = json!({
                     "id": record.entryId,

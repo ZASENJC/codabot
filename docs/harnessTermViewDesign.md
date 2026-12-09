@@ -234,7 +234,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - **只读定位到的文件**：跟读与按需读取只接受 `tracker.rs` 定位到、且在 CC 会话目录下的路径（§4.3）。
 - **不落本机**：会话内容只在内存里按会话有界缓存（默认最多 2000 个条目，超出丢最旧的），关掉中栏即释放；不写本机磁盘，不进日志；本机只存 §6.2 的元数据索引。
 - **渲染安全**：经宿主 `messageMarkdown`（`remote-images=false`），HTML 不执行；网址走现有 `openRemoteUrl` 确认；图片只在点开时经路由取并限制大小。
-- **路由守卫**：新路由与现有 68 条一样登记 `relayLocalOnly` / `pairedLocalOnly` 并过严格本机守卫，远程中继与配对设备不可用。
+- **路由守卫**：新增 11 条路由与既有 80 条一样登记 `relayLocalOnly` / `pairedLocalOnly` 并过严格本机守卫（`/api/harness/remote/*` 现共 91 条已实现，其中该 11 条待补登 `frontendApi.json`），远程中继与配对设备不可用。
 - **污点不变**：中栏内容不进本机模型上下文；Harness 读远端会话仍只经 `vpsAgentTranscript` 并按原规则带污点。
 - **控制权**：中栏发送与真人按键同权，不能绕过 Harness 接管的收回语义，也不会替 Harness 免授权卡。
 
@@ -243,7 +243,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 - **契约**：`packages/contracts/src/harnessRemote.ts` 与 `crates/codaHarness/src/remote/api.rs` 逐字段新增条目类型、`term.transcript`、`term.live`、`compose` 请求与 CC 会话索引类型；订阅请求增加 `conversation` 选项；`packages/contracts/src/harnessAcp.ts` 的 `HarnessKernelId` 加 `tui:claudeCode`。
 - **后端**：`remote/transcriptView.rs`（展示级映射）、`transcriptTail.rs`（跟读与订阅）、`liveRegion.rs`（实时区提取）、`ccSessions.rs`（会话索引与接回认领）、`hubConversation.rs`（分页、按需取、compose），`connection.rs` 新增 `Tail` 流类别；`crates/codaRuntime/src/routes/harnessRemote/` 新增路由（会话列表、分页、按需取、compose；新建复用现有开终端路由并加 CC 会话标记）并登记守卫。
 - **前端**：`src/cc/`（会话存储与合成、中栏视图、草稿态位置选择、状态条）、`src/rows/`（从 `acp/` 抽出的公共行），`harnessPage.vue` 切换条图标化与 CC 段、右栏跟随，`leftRail/harnessLeftRail.vue` 列出 CC 会话，`remote/terminalView.vue` 与 `terminalTheme.ts` 观感。
-- **宿主契约**：预计不升 `harnessHostVersion`（只用现有 `remote` 桥与可选 `modelIcon`）；实施时若需要宿主参与左栏合流再评估。
+- **宿主契约**：未升 `harnessHostVersion`（仍为 `6`，复用现有 `remote` 桥与可选 `modelIcon`）。
 - **文档**：实施时同步 `crates/codaHarness/readme.md`、`packages/harness/readme.md`、[`harnessRemoteDesign.md`](./harnessRemoteDesign.md) §5 与 [`harnessAcpDesign.md`](./harnessAcpDesign.md)（切换条）的指引，以及 `docs/docMap.md` 状态。
 
 ## 10. 拍板记录（2026-12-08）

@@ -658,7 +658,7 @@ impl ScienceChatClient for AuthorityScienceChatClient {
     }
 }
 
-fn toKernelMessages(items: &[ChatMessage]) -> ScienceResult<Vec<Message>> {
+pub(crate) fn toKernelMessages(items: &[ChatMessage]) -> ScienceResult<Vec<Message>> {
     if items.is_empty() {
         return Err(ScienceError::bad("对话消息列表不能为空"));
     }

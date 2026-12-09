@@ -13,7 +13,7 @@
 ### 1.2 目标
 
 - **读写本机工作区**：远端 Agent 能直接读本机同步工作区里的文件（含被同步过滤掉的测试日志与构建产物），能写同步范围外的文件。
-- **请求本机命令**：远端 Agent 能请求执行本机命令，每条由主人批准，输出实时回传。
+- **请求本机命令**：远端 Agent 能请求执行本机命令，默认逐条由主人批准（可按绑定切换「智能允许 / 完全访问」，见 `L-D13`），输出实时回传。
 - **与主会话双向联动**：远端能向本机主会话提问或通知并拿到回复；主会话照旧经原生 TUI 操控远端终端。
 - **不降安全**：远端仍然不能主动打开通往本机的通道；它能做什么完全由本机按规则决定；默认关闭，由主人按同步绑定开启。
 
@@ -145,7 +145,7 @@
 | `coda-local read <路径> [--offset N --limit N]` | `localRead` | 读文件，文本按上限分段 | 自动放行，过密钥扫描 |
 | `coda-local tail <路径> [-n 行数] [-f]` | `localTail` | 读末尾，`-f` 持续跟随 | 自动放行，过密钥扫描 |
 | `coda-local write <路径> [--base <摘要>]`（内容从标准输入读） | `localWrite` | 写同步范围外的文件 | 自动放行，落盘经信任门 |
-| `coda-local run [--timeout 秒] -- <命令>` | `localRun` | 在本机执行命令，流式回传输出与退出码 | **每条弹卡** |
+| `coda-local run [--timeout 秒] -- <命令>` | `localRun` | 在本机执行命令，流式回传输出与退出码 | **默认逐条弹卡（可按 `L-D13` 切换智能允许 / 完全访问）** |
 | `coda-local ask "<消息>" [--wait 秒]` | `askMain` | 向联调会话提问并等待回复 | 自动投递（回合带污点） |
 | `coda-local tell "<消息>"` | `tellMain` | 通知联调会话，不等回复 | 自动投递（回合带污点） |
 | `coda-local wait <编号> [--wait 秒]` | `waitReply` | 继续等待 `ask` 的回复 | — |
@@ -275,7 +275,7 @@
   2. 经远程事件流推送 `link.message`。
   3. 联调会话所在的 Harness 页面带上 `linkMessageId` 发起回合（Work 回合，`harness: true`）。
   4. 宿主按编号取出原文：不信任页面传来的正文，一个编号只能消费一次。
-  5. 宿主以 `InitialTurnGuard::fromTainted(true)` 开回合。
+  5. 宿主以 `InitialTurnGuard::remoteOrigin()` 开回合。
 
   多个页面同时挂载时，只有一个能消费成功。
 - **排队**：联调会话正在跑回合时，来信排队，回合结束后按到达顺序投递。页面上显示「排队中的远端来信」，主人可以逐条删除。
@@ -376,7 +376,7 @@
 | `crates/codaHarness/src/remote/toolkit.rs` | 外部授权收件箱接收联调来源的卡片（来源标签「远端联调 · <主机> · <终端>」） | L2 |
 | `crates/codaHarness/src/remote/{hosts,hubHosts}.rs` | 本机主机警告（`L-D11`） | L1 |
 | `crates/codaHarness/src/remote/api.rs`（`Event`） | `link.state`、`link.audit`、`link.message`（排队位置并入 `link.message`，不另设 `link.queue`） | L1 / L3 |
-| `crates/codaRuntime/src/`（`LinkHost` 实现） | 本机命令（复用 §8.5 执行与进程组）、来信回合（`InitialTurnGuard::fromTainted(true)`、`codaLinkMessage`、回复与执行记录取回、外传闸门）、同主机限制与连续轮数暂停 | L2 / L3 |
+| `crates/codaRuntime/src/`（`LinkHost` 实现） | 本机命令（复用 §8.5 执行与进程组）、来信回合（`InitialTurnGuard::remoteOrigin()`、`codaLinkMessage`、回复与执行记录取回、外传闸门）、同主机限制与连续轮数暂停 | L2 / L3 |
 | `crates/codaRuntime/src/builtinTools/harnessRemote*.rs` | 远端来信回合的主机范围限制；联调接管（不随回合交还）；`vpsTerminalSend` 送不进时转收件箱 | L3 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 联调开关、设置与审计路由；来信认领路由（`linkMessageId`）；均挂在 `/api/harness/remote` 下，沿用严格本机守卫 | L1 / L3 |
 | `packages/contracts/src/{harnessRemote,sessionFile}.ts` | 联调类型与事件；`codaLinkMessage` 条目 | L1 / L3 |

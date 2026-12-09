@@ -1,6 +1,6 @@
 # Coda for Work 协作空间（Workspace）立项与架构设计
 
-> 状态（2026-12-07）：W1a、W1b 与 W2 的便携归档（`.codaWorkspace.zip`）、在线空间只读离线缓存与调研表 Turnstile 防刷开关已落地，离线本地 SQLite、本地 `wrangler dev` Worker、双通道 MCP 与宿主/前端全链路已完成本地实测（含匿名附件扩展名与 MIME 安全白名单、自动随机持久化 `ipHashSalt` 与 `limitPerIp` 单条 SQL 原子防超额加固）；**连接真实公网 Cloudflare 账号的一键部署待实测验收**；W2 的运维词条过期巡检联动 Coda Bot `routine` 提醒未落地（界面仅对超过 30 天未核验的词条标黄）；W3 按需演进待后续立项。决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约。协作空间工具包（35 个工具、三个出口、只给真人的操作与防漂移核对）2026-12-07 在 `dev` 工作树完成编码与本机静态验证，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)，实机验收待做。
+> 状态（2026-12-07）：W1a、W1b 与 W2 的便携归档（`.codaWorkspace.zip`）、在线空间只读离线缓存与调研表 Turnstile 防刷开关已落地，离线本地 SQLite、本地 `wrangler dev` Worker、双通道 MCP 与宿主/前端全链路已完成本地实测（含匿名附件扩展名与 MIME 安全白名单、自动随机持久化 `ipHashSalt` 与 `limitPerIp` 单条 SQL 原子防超额加固）；**连接真实公网 Cloudflare 账号的一键部署待实测验收**；W2 的运维词条过期巡检联动 Coda Bot `routine` 提醒未落地（界面仅对超过 30 天未核验的词条标黄）；W3 按需演进待后续立项。决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约。协作空间工具包（35 个工具、三个出口、只给真人的操作与防漂移核对）已合入 `dev` 并通过本机静态验证，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)，实机验收待做。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、原生内置工具与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，内置工具原生化与客户端构建链去 Bun 路线服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，三租户在线身份隔离红线服从 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda for Work 协作空间（Workspace）** 立项范围、路由重构、离线/自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、统一数据模型、MCP 体系与 W1–W3 分期路线的唯一设计文档。
 
 ---
@@ -121,7 +121,7 @@ flowchart TB
   - `crates/codaWork` 运行时依赖严格保持单向，仅允许依赖下层 `coda-contracts` 与 `coda-core`（构建期 `[build-dependencies]` 可依赖 `coda-bundler`），**严禁反向依赖 `coda-runtime`、`coda-host` 或 `coda-plugin-host`**；全部原生 HTTP 路由与 `ToolCatalog` 装配在 `crates/codaRuntime` 的 `work` Cargo feature 下组合挂载。
   - `crates/codaWork/build.rs` 及所有客户端 crate **严禁调用 `Command::new("bun")` 或任何外部 JS 运行时**。
   - 桌面端一键部署所需的**预编译单文件 `apps/workspace` Worker Bundle**，在构建期由纯 Rust **`crates/codaBundler`（基于 `oxc`）** 在内存直接转译打包 `apps/workspace/src/*.ts` 与内联静态公开页资源，保证在无 Bun、无 Node 环境下执行纯 Rust `cargo check / clippy / build --workspace --locked` 一次通过。
-  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 6`）与 C4 路由清单校验当前由 `apps/desktop/shell/scripts/packWorkbench.ts`（共用 `packModule.ts`）与 `packages/contracts/scripts/validateApiInventory.ts` 执行，R4 后收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
+  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 7`）与 C4 路由清单校验当前由 `apps/desktop/shell/scripts/packWorkbench.ts`（共用 `packModule.ts`）与 `packages/contracts/scripts/validateApiInventory.ts` 执行，R4 后收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
 
 ### 3.3 离线本地模式磁盘布局（`W-D1`、`W-D6`）
 
@@ -357,7 +357,7 @@ sequenceDiagram
 | `crates/codaRuntime/src/workspaceToolkit/` 与 `apps/desktop/web/src/components/builtinTools/workspace/workspaceApprovalStack.vue` | **必须** | 调用方抽象、外部授权收件箱、`coda_wst_` 授权与 ACP 组合注入；桌面根部的外部授权卡（见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §3–§6） |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | **必须** | 以动态 `import()` 按需懒加载登记 `workspace/cfDeployCard.vue` 与 `workspace/openWorkspaceCard.vue` |
 | `crates/codaRuntime/src/routes/workspaceCollab/`（经 `routes/mod.rs` 挂载）、`crates/codaWork/src/lib.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 登记全部 `/api/workspace/*`（单数，与既有本机目录路由 `/api/workspaces/*` 复数严格区分不混用）原生路由至 C4 清单与 `isWorkRoutePath`（确保非 Work 独立 App 按 `--no-default-features` 完整裁剪）；复用 `guard::devicePolicy`、`guard::localClient`（CF 部署与凭据管理路由仅限本机，同步纳入非本机 `403` 守卫）、`guard::appRequest` 与 `{ code, data, message }` 响应信封；Android `mobileLocalApiAllowlist` 一期不开放 |
-| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 52 条业务 + 6 条工具包管理 `/api/workspace/*` 路由已登记进 C4 `frontendApi.json`（全仓共 423 条，2026-12-07），每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
+| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 53 条业务 + 6 条工具包管理 `/api/workspace/*` 路由（共 59 条）已登记进 C4 `frontendApi.json`（全仓共 477 条，2026-12-09），每条路由在 `Op::binding()` 归入工具或「只给真人」，`validate:inventory` 交叉核对（[`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md) §8）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
 | `crates/codaRuntime/readme.md` 与 `crates/codaWork/readme.md` | **必须** | 同步原生内置工具与协作空间模块目录说明 |
 
 ### 7.4 MCP 接入文档与资源规范

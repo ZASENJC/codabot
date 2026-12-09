@@ -68,7 +68,8 @@
 
             <div class="seatModelMeta">
               <modelIcon :model="seat.modelId" :size="13" />
-              <span class="modelName" :title="seat.modelId">{{ seat.modelLabel || displayModelId(seat.modelId) }}</span>
+              <span class="modelName" :title="modelLabelFor(seat.modelId)">{{ modelNameFor(seat.modelId, seat.modelLabel) }}</span>
+              <span v-if="modelGroupFor(seat.modelId)" class="modelGroup" :title="modelGroupFor(seat.modelId)">{{ modelGroupFor(seat.modelId) }}</span>
               <span class="thinkingBadge">{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
             </div>
 
@@ -250,7 +251,8 @@
           <div class="modIdentity">
             <span class="stageIndex brand">阶段 3 · 主持收束</span>
             <modelIcon :model="turn.moderator.modelId" :size="14" />
-            <span class="modName">{{ turn.moderator.modelLabel || displayModelId(turn.moderator.modelId) }}</span>
+            <span class="modName" :title="modelLabelFor(turn.moderator.modelId)">{{ modelNameFor(turn.moderator.modelId, turn.moderator.modelLabel) }}</span>
+            <span v-if="modelGroupFor(turn.moderator.modelId)" class="modelGroup" :title="modelGroupFor(turn.moderator.modelId)">{{ modelGroupFor(turn.moderator.modelId) }}</span>
             <span class="thinkingBadge">{{ thinkingLevelLabels[turn.moderator.thinkingLevel] }}</span>
           </div>
           <h4 class="synthesisTitle">主持结构化收束</h4>
@@ -320,7 +322,8 @@
         <div class="followUpHead">
           <span class="followUpTag" :style="seatBadgeStyleById(fu.targetSeatId)">@{{ fu.targetSeatName }} 定向续答</span>
           <modelIcon :model="fu.modelId" :size="13" />
-          <span class="modelName">{{ displayModelId(fu.modelId) }}</span>
+          <span class="modelName" :title="modelLabelFor(fu.modelId)">{{ modelNameFor(fu.modelId) }}</span>
+          <span v-if="modelGroupFor(fu.modelId)" class="modelGroup" :title="modelGroupFor(fu.modelId)">{{ modelGroupFor(fu.modelId) }}</span>
           <span class="thinkingBadge">{{ thinkingLevelLabels[fu.thinkingLevel] }}</span>
           <actionButton
             v-if="fu.content && fu.status === 'done'"
@@ -635,9 +638,9 @@ import {
   IconMessageForward,
   IconX,
 } from "@tabler/icons-vue";
-import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { RoundtableSeatMeta, RoundtableSeatState, RoundtableTurnData, RoundtableVote } from "../../api";
+import { createModelLabeler } from "../../format";
 import { useScienceHost } from "../../host";
 import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
 import {
@@ -649,6 +652,7 @@ import {
 } from "../../quote";
 
 const {
+  availableModels,
   toast,
   components: { spinnerIcon, actionButton, messageMarkdown, modalDialog, thinkingOrb },
 } = useScienceHost();
@@ -658,6 +662,19 @@ const props = defineProps<{
   turn: RoundtableTurnData;
   quotes?: readonly ScienceQuote[];
 }>();
+
+// 历史轮次没有保存模型显示名，按当前模型列表补；同一模型在不同分组时另显示分组标签，名称过长截断时分组仍可见。
+const modelLabeler = computed(() => createModelLabeler(availableModels.value));
+function modelLabelFor(modelId: string) {
+  return modelLabeler.value.labelOf(modelId);
+}
+function modelNameFor(modelId: string, savedLabel?: string) {
+  const info = modelLabeler.value.describe(modelId);
+  return info.known ? info.name : savedLabel || info.name;
+}
+function modelGroupFor(modelId: string) {
+  return modelLabeler.value.describe(modelId).group;
+}
 
 const emit = defineEmits<{
   mentionSeat: [seat: RoundtableSeatState];
@@ -721,15 +738,15 @@ const modalModelId = computed(() => {
 const modalMetaLabel = computed(() => {
   if (!modalTarget.value) return "";
   if ((modalTarget.value.kind === "seat" || modalTarget.value.kind === "review") && activeModalSeat.value) {
-    const label = activeModalSeat.value.modelLabel || displayModelId(activeModalSeat.value.modelId);
+    const label = activeModalSeat.value.modelLabel || modelLabelFor(activeModalSeat.value.modelId);
     return `${label} · 思考:${thinkingLevelLabels[activeModalSeat.value.thinkingLevel]}`;
   }
   if (modalTarget.value.kind === "synthesis") {
-    const label = props.turn.moderator.modelLabel || displayModelId(props.turn.moderator.modelId);
+    const label = props.turn.moderator.modelLabel || modelLabelFor(props.turn.moderator.modelId);
     return `${label} · 思考:${thinkingLevelLabels[props.turn.moderator.thinkingLevel]}`;
   }
   if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value) {
-    return `${displayModelId(activeModalFollowUp.value.modelId)} · 思考:${thinkingLevelLabels[activeModalFollowUp.value.thinkingLevel]}`;
+    return `${modelLabelFor(activeModalFollowUp.value.modelId)} · 思考:${thinkingLevelLabels[activeModalFollowUp.value.thinkingLevel]}`;
   }
   return "";
 });
@@ -1272,6 +1289,17 @@ function saveSynthesisCard() {
 
     &:hover { opacity: 0.88; }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+  }
+
+  .modelGroup {
+    flex-shrink: 0;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
   }
 
   .seatModelMeta,

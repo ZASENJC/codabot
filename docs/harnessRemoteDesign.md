@@ -1,6 +1,6 @@
 # Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计
 
-> 状态（2026-12-07）：**H0.3 修订定稿，H1a-1 至 H3 已合入 `dev`，前端预览开关已移除并默认开放**（H0 立项后经源码对照评审（H0.1）、愿景对齐讨论（H0.2）与传输性能核对（H0.3）修订，实施中追加工作树跟随、工作树工程与按 git 对齐，决策 `H-D1`～`H-D23` 已拍板；H1a-1、H1a-2、H1b、H2a、H2b 与 H3 均已实现并合入；其后合入的远程工具包 T1–T4（`vps*` 工具补齐到 24 个并经作用域授权开放，见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)）、D70 三栏排版、终端路径与网址点开、`BROWSER` 转交与滚轮修正仍待实机复验；原 `localStorage.codaHarnessRemotePreview` 预览开关已移除，正式构建默认显示远程入口；M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真机，详见第 10 节各阶段「进度」与 §10.3 已知限制）。
+> 状态（2026-12-09）：**H0.3 修订定稿，H1a-1 至 H3、远程工具包 T1–T4、远程联调 L1–L4（含 `L-D13`）与远程终端会话视图 TV0–TV5（含 `TV-D14`～`TV-D17`）均已合入 `dev`，前端预览开关已移除并默认开放**（H0 立项后经源码对照评审（H0.1）、愿景对齐讨论（H0.2）与传输性能核对（H0.3）修订，实施中追加工作树跟随、工作树工程与按 git 对齐，决策 `H-D1`～`H-D23` 已拍板；远程工具包详见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)，远程联调详见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)，远程终端会话视图详见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)；部分双平台实机项仍待复验；M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真机，详见第 10 节各阶段「进度」与 §10.3 已知限制）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)（其「工具化与 MCP」已登记本能力的例外：全局 MCP 令牌看不到，对外只经作用域授权开放），客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，客户端构建链去 Bun 与原生内置工具规范服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Harness 远程 VPS 工作区、真实 SSH TUI 侧边栏、原生 TUI 操控、本地工作树镜像同步与单向隔离架构** 的唯一立项与架构设计文档。
 
 ---
@@ -31,7 +31,7 @@
 | `H-D7` | 三层解耦配置与跨 App 绑定锁 | 「VPS 主机档案」「同步映射与基准索引」「本地工作区目录」三层拆开：前两者存本机 `<data>/harness/`（私钥、密码、口令只进 `codaCore` 系统钥匙串），绝不向项目目录写同步配置；同一本地目录同一时刻只允许一个同步绑定生效，由扩展 `coda_core::lease` 的跨 App 绑定锁保证 | §3.1 |
 | `H-D8` | 落点与防覆写 | 同步按工程配置：本机端限定在左侧当前已打开的工程之内（工程根目录或其子目录，子目录可在工程目录树中选择或新建），不再新建工程之外的独立本地目录（早期方式 A 建立的绑定照常运行）；上下级目录不能各自绑定（禁止嵌套）；双边非空且有差异时强制三选一初始化方向，绝不静默覆盖；双边均为 git 仓库时先比 `HEAD` 与工作区改动，只比对差异集合 | §3.2 |
 | `H-D9` | 工作区切换与连接保活 | 镜像目录统一纳入左上角现有工程下拉框（带 `☁ <hostAlias>`、写者端与同步态指示）；右侧 SSH 连接池应用级常驻，切换左侧工作区或暂离 Harness 均不断线；首页空态提供 `[连接远程 VPS]`，同步栏提供 `[在左侧 Harness 打开]` | §3.3、§7.1 |
-| `H-D10` | 单向隔离与信任门 | 协议、终端、凭据三层硬隔离：不实现 `-A`/`-R`/X11 且显式拒绝服务端发起的此类通道；OSC 52 读永久禁用、写默认禁用；凭据不出 Rust。同步内容一律视为不可信输入：远端改动命中可执行配置或 Agent 指令文件时进入「待审」，本地构建、执行类工具与指令加载前必须经主人确认；回合污点护栏默认开启；外传闸门阻止本地 Agent 被诱导把镜像目录以外的本机内容发往远端。**例外**：主人按同步绑定开启的远程联调（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)），远端可经本机发起的助手通道读写该绑定的本机工作区、请求本机命令（逐条弹卡）并与联调会话往来；协议层约束不变 | §4.5、§6.8、§9 |
+| `H-D10` | 单向隔离与信任门 | 协议、终端、凭据三层硬隔离：不实现 `-A`/`-R`/X11 且显式拒绝服务端发起的此类通道；OSC 52 读永久禁用、写默认禁用；凭据不出 Rust。同步内容一律视为不可信输入：远端改动命中可执行配置或 Agent 指令文件时进入「待审」，本地构建、执行类工具与指令加载前必须经主人确认；回合污点护栏默认开启；外传闸门阻止本地 Agent 被诱导把镜像目录以外的本机内容发往远端。**例外**：主人按同步绑定开启的远程联调（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)），远端可经本机发起的助手通道读写该绑定的本机工作区、请求本机命令（默认逐条弹卡，可按绑定切换「智能允许 / 完全访问」，见 `L-D13`）并与联调会话往来；协议层约束不变 | §4.5、§6.8、§9 |
 | `H-D11` | 回环流式通道 | 保持 `crates/codaCore/src/gateway/guard.rs` 拒绝 HTTP Upgrade 的边界：每个页面只开**一条多路复用流**（`GET /api/harness/remote/events`），按订阅推送全部终端与同步事件，规避回环网关 HTTP/1.1 下 WebView 同主机 6 连接上限；输入走 `POST .../input`，前端单飞队列合并按键并附 `inputSeq`，服务端按序去重 | §4.2 |
 | `H-D12` | 工具暴露与路由守卫 | 原生工具（H0.2 定 10 个，远程工具包 T1 补齐到 24 个，§8.2）由 `crates/codaHarness` 实现、经 `crates/codaRuntime` 注册进 `ToolCatalog`，以 `botToolGroups` 折叠组 `"harnessRemote"` 按需展开；只对本机桌面主人的 Harness 与 Coda 对话回合开放（接力、配对设备、例行任务、群聊协作与连接器回合不展开），全局 MCP 令牌看不到；2026-12-06 起另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D7`）；`/api/harness/remote` 登记进 `relayLocalOnly` 与 `pairedLocalOnly`，全部路由（含 GET 与事件流）要求本机来源的严格守卫 | §2.3、§8 |
 | `H-D13` | 原生 TUI 操控 | 本地 Harness 只经远端 CLI Agent 的**原生交互 TUI** 操控它，不使用 `claude -p`、`codex exec --json` 等无头结构化委派；参照 Magpie（`yetone/magpie`）`internal/tuidrive` 与 `internal/claudetui` 的做法，以 Rust 原生重写 CLI 适配器（就绪/忙碌/空闲/对话框判定、清洗后分段粘贴、回显确认、回车重试至会话记录出现、从会话记录读回答）；信任、登录、权限类对话框只由真人或主人授权卡作答 | §5.1–§5.4、§5.6 |
@@ -175,7 +175,7 @@ flowchart TB
 - **凭据密封（白皮书 §2.3）**：前端表单只把凭据提交给本机受控路由写入钥匙串，不回传明文，不入 `settings.json`、会话 JSONL 与日志；钥匙串不可用时直接返回 `503`/`403`，绝不降级为磁盘明文。
 - **复用 `~/.ssh` 生态**：可从 `~/.ssh/config` 导入非机密字段（`Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump`），按 OpenSSH 规则求值：同一指令先出现者生效，第一个 `Host` 之前的全局指令对所有主机生效，`Host` 块内的 `Include` 只在该块命中时生效且其后的指令仍属该块，`Match all` 视同全局，其余 `Match` 块逐条列出、不支持的指令按名字汇总列出（导入列表里默认收起；Harness 已有等效内置行为的保活、`IdentitiesOnly`、连接复用、日志与 `known_hosts` 维护类指令不列）；配置未写 `User` 时用本机登录名（`USER` / `USERNAME`），读不到则该条目标为「缺少用户名」不可导入，不猜测 `root`。导入只是复制，不回写该文件，之后改动配置不会自动生效：导入对话框把已存在的同名主机与配置当前的导入结果逐项比对（地址、端口、用户名、ssh-agent / 本机私钥文件认证、可映射的跳板链；钥匙串私钥与密码认证不比对），列为「可更新」并展示差异，由用户勾选后按差异更新（已连接的主机会断开，下次按新设置连接；跳板链补不齐时只跳过跳板一项并说明原因），默认不勾选，不自动同步。首次连接时只读参考 `~/.ssh/known_hosts`（含哈希主机名）：指纹一致时确认弹窗标明「与本机 known_hosts 一致」，不一致时按指纹变更红色阻断；Coda 永不写入该文件。
 - **指纹变更恢复**：指纹变更硬阻断连接；主人可在主机设置显式「移除旧指纹并重新确认」（如 VPS 重装）。
-- **跨 App 绑定锁**：`coda_core::lease` 扩展同步绑定锁，以本地目录的 `DirectoryId` 为键，放在各产品数据目录之外的用户级共享锁位置 `coda-shared/syncBindingLocks/`（Linux 在 `$XDG_STATE_HOME`，缺省 `~/.local/state`；macOS 在 `~/Library/Application Support`；Windows 在 `%LOCALAPPDATA%`，由 `coda_core::lease::syncBindingLockRoot` 给出，`acquireSyncBindingLock` / `probeSyncBindingLock` 获取与探测，进程退出即释放）；锁不写入项目目录。绑定生效期间持锁，暂停或删除绑定时释放。
+- **跨 App 绑定锁**：`coda_core::lease` 扩展同步绑定锁，以本地目录的 `DirectoryId` 为键，放在各产品数据目录之外的用户级共享锁位置 `coda-shared/syncBindingLocks/`（Linux 在 `$XDG_STATE_HOME`，缺省 `~/.local/state`；macOS 在 `~/Library/Application Support`；Windows 在 `%LOCALAPPDATA%`，由 `coda_core::lease::syncBindingLockRoot` 给出，`acquireSyncBindingLock` / `probeSyncBindingLock` 获取与探测，进程退出即释放）；锁不写入项目目录。绑定生效期间持锁，暂停或删除绑定时释放；本机目录缺失或锁不可用时返回 `409`（`LOCAL_MISSING` / `BINDING_LOCK_UNAVAILABLE`）并在同步卡片上停为暂停态说明原因，不再报 500。
 
 ### 3.2 开启同步到本地的落点与首次初始化护栏（`H-D8`）
 
@@ -661,8 +661,10 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **远端 Git 审阅**：`POST .../hosts/:hostId/git/{status,diff}`（只读，H3）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`GET/PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 - **远程工具包**：`GET .../toolkit/approvals`、`POST .../toolkit/approvals/:approvalId`（外部授权收件箱）、`GET/POST .../toolkit/grants`、`DELETE .../toolkit/grants/:grantId`（对外 MCP 授权管理），见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §4、§5
+- **远程联调与自检（12 条，已登记 `frontendApi.json`）**：`POST .../selfCheck` 及 11 条 `/link*` 路由（含 `L-D13` 的 `GET/POST .../link/config`），见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)
+- **远程终端会话视图（11 条，已实现）**：`GET .../terminals/:id/conversation{,/item,/subagent}`、`POST .../terminals/:id/compose`、`GET/POST .../cc/sessions`、`PATCH/DELETE .../cc/sessions/:id`、`GET .../cc/sessions/:id/conversation`、`POST .../cc/attach`、`POST .../hosts/:id/cc/history`，见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)
 
-合计 68 条，与 `packages/contracts/frontendApi.json` 一致。
+合计 91 条已实现路由（其中 80 条已登记 `packages/contracts/frontendApi.json`，上述 11 条远程终端会话视图路由待补登清单）。
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）
 

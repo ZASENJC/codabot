@@ -1,6 +1,6 @@
 # 内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计
 
-> 状态（2026-12-07）：R1–R3 已完成落地（2026-12-02，15 个内置工具全量原生 Rust 化、9 个 `.vue` 组件按需懒加载及 `packages/tools/*` / `build/toolsV2` 退役删除已完成；之后新增协作空间 `workspace` 与仅 `harness` feature 的 `harnessRemote`，现共 16 个原生内置工具组（`assetOperator` 已随全局素材库于 2026-12-08 移除）、11 个 `.vue` 卡片与面板）。R4–R5 尚未开工：`crates/codaTask` 未创建，`apps/desktop/{shell,mobile}/scripts/` 仍由 Bun 运行。
+> 状态（2026-12-09）：R1–R3 已完成落地（2026-12-02，15 个内置工具全量原生 Rust 化、9 个 `.vue` 组件按需懒加载及 `packages/tools/*` / `build/toolsV2` 退役删除已完成；之后新增协作空间 `workspace` 与仅 `harness` feature 的 `harnessRemote`，现共 16 个原生内置工具组（`assetOperator` 已随全局素材库于 2026-12-08 移除）、13 个 `.vue` 卡片、浮窗与面板）。R4–R5 尚未开工：`crates/codaTask` 未创建，`apps/desktop/{shell,mobile}/scripts/` 仍由 Bun 运行。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，现行客户端单 Rust 宿主、C1–C4 契约与插件体系服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)。本文档是**内置工具全量迁入原生 Rust、内置工具 `.vue` 视图按需懒加载及客户端编译/构建/打包/发布全链路去 Bun 化**的唯一立项与实施设计文档；每合入一批，须实时同步更新 [`AGENTS.md`](../AGENTS.md)、[`docs/developerWhitepaper.md`](./developerWhitepaper.md) 及相关目录 `readme.md`。
 
 ---
@@ -143,7 +143,7 @@ flowchart LR
 
 | 原调用位置 | 原构建产物 | 去 Bun 改造方式 |
 | --- | --- | --- |
-| `packages/bot/buildPolicy.rs`（`coda-plugin-host`） | `botPolicy.js` | `build.rs` 直接调用 `coda-bundler` 将 `packages/bot/src/*.ts`（6 个零外部依赖白名单文件）加 `policyAdapter.js` 在内存转译打包为单文件 ESM |
+| `packages/bot/buildPolicy.rs`（`coda-plugin-host`） | `botPolicy.js` | `build.rs` 直接调用 `coda-bundler` 将 `packages/bot/src/*.ts`（7 个零外部依赖白名单文件，含 `linkReview.ts`）加 `policyAdapter.js` 在内存转译打包为单文件 ESM |
 | `crates/codaRuntime/build.rs` #1 | `models.json` | 将 `packages/contracts/src/modelData.ts` 的纯数据表提取为 `packages/contracts/data/models.json`，TS 侧 `import` 该 JSON，Rust 侧直接 `include_str!` 读取 |
 | `crates/codaRuntime/build.rs` #2 | `workPrompt.json` | 将默认 Work 系统提示词提取为 `packages/bot/data/workPrompt.md`（或 `.json`），TS 与 Rust 双端直接读取同一份静态文件 |
 | `crates/codaRuntime/build.rs` #3 | `botCards.json` | 将预设角色卡、开场白模板、头像 ID 列表与专属插件表收敛至 `packages/bot/data/botCards.json`，TS 与 Rust 双端共读 |

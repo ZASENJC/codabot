@@ -12,8 +12,8 @@
    - 各主文件夹（`apps/`、`crates/`、`packages/`、`compat/`、`brand/`）及各子包/crate 的 `readme.md` 只说明本目录职责、公开入口与常用命令，并链接至本文，不再重复维护独立规则。
 2. **变更闭环铁律**：进行任何功能新增、重构或契约/路由修改前，必须先按 [`docs/docMap.md`](./docMap.md) 阅读本白皮书与目标目录 `readme.md`；修改完成后必须在同一次改动中实时同步对应文档并清理过期描述。
 3. **当前多端运行形态**：
-   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与 16 个**原生内置工具组**（含原 `packages/tools/*` 15 个内置子包经 R1–R3 全量迁入并将工作区文件工具改名为 `"files"`、Coda for Work 协作空间 35 工具组 `"workspace"`（唯一目录 `crates/codaWork/src/toolCatalog.rs`，另经作用域授权 `coda_wst_` 与 ACP 注入开放，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)），以及仅 `harness` feature 编入的远程 VPS 工具组 `harnessRemote`（24 个 `vps*` 工具））由 `crates/codaRuntime/src/builtinTools/` 原生承载、11 个专属 `.vue` 卡片与配置面板在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（原 `packages/tools/*` 与 `build/toolsV2` 随包构建已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 全量退役删除，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役，不得恢复**。
-   - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），未连接电脑时运行本机 `Platform::Phone` 纯聊天回合与媒体创作，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
+   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与 16 个**原生内置工具组**（原 `packages/tools/*` 15 个内置子包经 R1–R3 全量迁入并将工作区文件工具改名为 `"files"`、后于 2026-12-08 移除 `assetOperator` 余 14 个，另加 Coda for Work 协作空间 35 工具组 `"workspace"`（唯一目录 `crates/codaWork/src/toolCatalog.rs`，另经作用域授权 `coda_wst_` 与 ACP 注入开放，见 [`workWorkspaceToolkitDesign.md`](./workWorkspaceToolkitDesign.md)）及仅 `harness` feature 编入的远程 VPS 工具组 `harnessRemote`（24 个 `vps*` 工具））由 `crates/codaRuntime/src/builtinTools/` 原生承载、13 个专属 `.vue` 卡片、浮窗与配置面板在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（原 `packages/tools/*` 与 `build/toolsV2` 随包构建已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 全量退役删除，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役，不得恢复**。
+   - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），卡牌舞台 MVP 未连接电脑时运行本机 `Platform::Phone` 纯聊天回合，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅提供 Coda Cloud 与跨端接力入口，不运行桌面工具或团队插件。
 
 ---
@@ -22,7 +22,7 @@
 
 ### 2.1 Cargo Workspace 与命名约定
 
-- **统一锁文件**：所有客户端 Rust 包（当前共 13 个成员：`apps/desktop/shell`、`crates/` 下 11 个 crate（含 R1 新增的 `codaBundler`）与 H2b 新增的远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）；R4 规划的 `codaTask` 尚未创建）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。
+- **统一锁文件**：所有客户端 Rust 包（当前共 15 个成员：`apps/desktop/shell`、`crates/` 下 13 个顶层 crate（含 R1 新增的 `codaBundler`、N1 新增的 `codaNews` 与 RD1b 新增的 `codaRemoteDesktop`）与 H2b 新增的远端助手 `crates/codaHarness/agent`（`coda-harness-agent`，刻意不依赖 `coda-harness`，根 `Cargo.toml` 另有仅供它使用的 `[profile.agent]` 体积优先构建档）；R4 规划的 `codaTask` 尚未创建）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。
 - **命名规则**：
   - 目录名使用**小驼峰**（如 `crates/codaCore`、`crates/codaPluginHost`）。
   - Cargo 包名使用 Cargo 惯例短横线小写（如 `coda-core`、`coda-plugin-host`）。
@@ -31,7 +31,7 @@
 
 ### 2.2 模块划分与单向依赖边界
 
-客户端 Rust 按职责拆分为 10 个核心 crate、1 个编译期辅助 crate（`coda-bundler`）、1 个远端助手（`coda-harness-agent`）与 1 个桌面外壳（R4 规划的任务编排 crate `coda-task` 尚未创建，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
+客户端 Rust 按职责拆分为 12 个顶层业务/基础 crate、1 个编译期辅助 crate（`coda-bundler`）、1 个远端助手（`coda-harness-agent`）与 1 个桌面外壳（共 15 个 workspace 成员；R4 规划的任务编排 crate `coda-task` 尚未创建，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
 
 | Crate（目录） | 依赖下层 | 核心职责与边界 |
 | --- | --- | --- |
@@ -42,10 +42,12 @@
 | [`coda-kernel`](../crates/codaKernel/readme.md)（`crates/codaKernel`） | `coda-contracts`、`coda-core`、`NoHumanCode` | 进程内链接 `codacli` 的 `EmbeddedEngine`，适配 C3 v2 会话树（`SessionFile`、`SessionStore` SHA-256 CAS）、`codaKernel/1.1` 媒体引用块与 `DesktopModelTransport` |
 | [`coda-plugin-host`](../crates/codaPluginHost/readme.md)（`crates/codaPluginHost`） | `coda-contracts`、`coda-host` | 基于 `rquickjs` 的自定义 v2 ESM 工具插件沙箱（`PluginHost`、`PluginSession`），以及编译期内嵌执行 `@coda/bot` 纯策略的 `PolicyWorker` |
 | [`coda-work`](../crates/codaWork/readme.md)（`crates/codaWork`） | `coda-contracts`、`coda-core`（构建期 `coda-bundler`） | Coda for Work 专属后端（`workbench` 模块规格、最近工程列表、离线协作空间 SQLite FTS5、CF 一键部署器、Secret Scanner 与 35 个协作空间工具的唯一目录与执行器，由 `coda-runtime` `work` feature 可选链接） |
-| [`coda-harness`](../crates/codaHarness/readme.md)（`crates/codaHarness`） | `coda-core` | Coda Harness 专属后端（`harness` 模块规格、编程工作区目录校验与路由判定；`remote/` 远程 VPS 中枢，依赖 `russh`（仅 `ring`，`cargo tree -i aws-lc-sys` 须为空）、`russh-sftp`、`vt100`；同步引擎依赖 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并），跨 App 同步绑定锁在 `coda_core::lease`（`acquireSyncBindingLock` / `probeSyncBindingLock`，锁文件位于用户级共享状态目录的 `coda-shared/syncBindingLocks/`，不在各产品数据目录与项目目录内）；可选远端助手由 `coda-harness-agent` 构建、经 `coda_core::update::verifyHarnessAgent` 验签；`/api/harness/remote/*` 共 68 条路由在 `coda-runtime` `routes/harnessRemote/`；`acp/` 外部 ACP 内核中枢，`/api/harness/acp/*` 共 13 条路由在 `routes/harnessAcp/`；均仅 `harness` feature 编入并经 `strictLocal` 守卫），由 `coda-runtime` `harness` feature 可选链接 |
+| [`coda-harness`](../crates/codaHarness/readme.md)（`crates/codaHarness`） | `coda-core` | Coda Harness 专属后端（`harness` 模块规格、编程工作区目录校验与路由判定；`remote/` 远程 VPS 中枢，依赖 `russh`（仅 `ring`，`cargo tree -i aws-lc-sys` 须为空）、`russh-sftp`、`vt100`；同步引擎依赖 `ignore`、`notify`、`rusqlite`（bundled）、`tar`、`flate2`、`zstd`、`filetime`、`unicode-normalization` 与 `similar`（三方合并），跨 App 同步绑定锁在 `coda_core::lease`（`acquireSyncBindingLock` / `probeSyncBindingLock`，锁文件位于用户级共享状态目录的 `coda-shared/syncBindingLocks/`，不在各产品数据目录与项目目录内）；可选远端助手由 `coda-harness-agent` 构建、经 `coda_core::update::verifyHarnessAgent` 验签；`/api/harness/remote/*` 路由在 `coda-runtime` `routes/harnessRemote/`（91 条已实现，80 条登记于 `frontendApi.json`）；`acp/` 外部 ACP 内核中枢（按工程目录隔离 `ConnPool`），`/api/harness/acp/*` 共 13 条路由在 `routes/harnessAcp/`；均仅 `harness` feature 编入并经 `strictLocal` 守卫），由 `coda-runtime` `harness` feature 可选链接 |
 | `coda-harness-agent`（`crates/codaHarness/agent`） | — | Harness 可选远端助手：`[profile.agent]` 静态 musl 二进制，经 `packHarnessAgent.ts` 签名发布，只在主人按主机同意后经 SSH `exec` 运行 |
 | [`coda-science`](../crates/codaScience/readme.md)（`crates/codaScience`） | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、分页多模态 OCR、异构圆桌与绘图留痕） |
+| [`coda-news`](../crates/codaNews/readme.md)（`crates/codaNews`） | `coda-core` | Coda News 原生本地资讯与伴读引擎（`<data>/news/news.db` SQLite 离线镜像、RSS/Atom/JSON Feed 与 OPML、`NewsOutbound` SSRF 校验、HTML 转 Clean Markdown 及三口吻/双语缓存，由 `coda-runtime` `news` feature 可选链接） |
 | [`coda-mobile`](../crates/codaMobile/readme.md)（`crates/codaMobile`） | `coda-core`（可选 `relay`） | 移动端协议校验、Android Kotlin 前台服务桥（`MobileHandle`）、iOS 登录与回环接力适配 |
+| [`coda-remote-desktop`](../crates/codaRemoteDesktop/readme.md)（`crates/codaRemoteDesktop`） | — | 宿主机桌面远程控制独立媒体工作进程（Windows DXGI/GDI 采集、Media Foundation H.264 硬编、`str0m` WebRTC 推流及 `control` 数据通道，仅桌面 `product-bot` 档链接，Android/iOS 与独立 App 档零链接） |
 | [`coda-runtime`](../crates/codaRuntime/readme.md)（`crates/codaRuntime`） | `contracts`、`core`、`host`、`kernel`、`plugin-host` 及可选产品 crate | 桌面与 Android 全部业务实现：对话回合与历史、审查与授权卡、模型上下文投影与 `rusqlite` 记忆库、原生内置工具（`builtinTools`）与 CDP/FFmpeg/ASR 执行器、自定义 v2 插件编译安装（`oxc`）、内外部 MCP、媒体任务引擎及全部原生 HTTP 路由 |
 | [`coda-desktop`](../apps/desktop/shell/readme.md)（`apps/desktop/shell`） | 桌面连 `coda-runtime`/`coda-core`/`coda-contracts`；移动连 `coda-mobile` | Tauri 2 外壳与**唯一组合根**（`src/native.rs`）：装配全部权威实例、注入静态页与原生路由启动回环网关，管理窗口、菜单、剪贴板、更新交接与幂等停机排空 |
 
@@ -77,7 +79,7 @@
 
 | 源位置 | Rust 消费位置与构建方式 | 维护约束 |
 | --- | --- | --- |
-| `packages/bot`（`policyAdapter.js` + 6 个白名单 `src/*.ts`） | `crates/codaPluginHost`（`buildPolicy.rs` → `coda-bundler` 内存打包 `botPolicy.js`） | 纯函数、零外部依赖，QuickJS 内运行 `reviewToolCall` 等策略 |
+| `packages/bot`（`policyAdapter.js` + 7 个白名单 `src/*.ts`） | `crates/codaPluginHost`（`buildPolicy.rs` → `coda-bundler` 内存打包 `botPolicy.js`） | 纯函数、零外部依赖，QuickJS 内运行 `reviewToolCall`、`linkReview` 等策略 |
 | `packages/bot/data/botCards.json`（同步自 `packages/bot/src/index.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
 | `crates/codaRuntime/data/canvasOperations.json`（与 `@coda/contracts/canvas` 对齐） | `crates/codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
 | `crates/codaRuntime/data/mediaSchemas.json`（供原生 `mediaGeneration` 消费） | `crates/codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` | 媒体与音乐工具参数 Schema |

@@ -590,7 +590,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     try {
       await api.closeAcpSession(sessionId);
     } catch (error) {
-      toast.error(error instanceof Error && error.message ? error.message : "关闭会话失败");
+      toast.error(error instanceof Error && error.message ? error.message : "移除会话失败");
       return false;
     }
     delete openSessions[sessionId];

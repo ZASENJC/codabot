@@ -582,6 +582,52 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
     }
 }
 
+/// 只读查阅论文工作区时开放的工具与动作（圆桌席位用）：知识库检索、读取与列目录，文稿读取与列出待审修改建议。
+const workspaceLookupActions: [(&str, &[&str], &[&str]); 2] = [
+    (
+        "scienceKnowledge",
+        &["search", "read", "list"],
+        &[
+            "action", "query", "sourceKinds", "paperSlugs", "limit", "paperSlug", "relPath",
+            "startPage", "endPage", "startLine", "endLine", "maxChars",
+        ],
+    ),
+    (
+        "scienceManuscript",
+        &["read", "listSuggestions"],
+        &["action", "path", "startLine", "endLine", "heading", "includeResolved"],
+    ),
+];
+
+/// 只读查阅当前论文工作区的工具描述：在工作区模式描述上收窄 `action` 并去掉写入参数。
+/// 执行仍走 `ToolCatalogMode::ScienceWorkspace`，宿主须先用 [`isWorkspaceLookupCall`] 拒绝其余工具与动作。
+pub fn scienceWorkspaceLookupDescriptors() -> Vec<ToolDescriptor> {
+    let full = scienceToolDescriptorsForMode(ToolCatalogMode::ScienceWorkspace);
+    workspaceLookupActions
+        .iter()
+        .filter_map(|(name, actions, keep)| {
+            let desc = full.iter().find(|d| d.name.as_str() == *name)?;
+            let mut params = serde_json::to_value(&desc.parameters).ok()?;
+            let props = params.get_mut("properties")?.as_object_mut()?;
+            props.retain(|key, _| keep.contains(&key.as_str()));
+            props.insert("action".to_owned(), json!({ "type": "string", "enum": actions }));
+            let description = match *name {
+                "scienceKnowledge" => "Read-only lookup in the current paper workspace: hybrid search over literature/knowledge/manuscript (`search`), read a paper by page (`read` + `paperSlug`) or any UTF-8 text file in the workspace by line (`read` + `relPath`, e.g. AGENTS.md or reference/notes.md), or list a workspace directory to find files (`list`, optional `relPath`). Files outside the workspace cannot be read.",
+                _ => "Read-only: read a manuscript or knowledge card under manuscript/ or knowledge/ (`read`, optional line range or heading), or list its pending edit suggestions (`listSuggestions`). Editing is not available here.",
+            };
+            Some(buildDescriptor(name, description, params))
+        })
+        .collect()
+}
+
+/// 调用是否落在只读查阅集合内（工具名与 `action` 都要匹配）。
+pub fn isWorkspaceLookupCall(name: &str, args: &Value) -> bool {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
+    workspaceLookupActions
+        .iter()
+        .any(|(tool, actions, _)| *tool == name && actions.contains(&action))
+}
+
 pub fn scienceBotToolGroupEntry() -> Value {
     json!({
         "name": "science",
