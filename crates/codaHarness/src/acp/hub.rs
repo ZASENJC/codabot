@@ -1354,6 +1354,26 @@ impl AcpHub {
                     self.recordHistoryProbe(sessionId, updatedAt, saw);
                     saw
                 }
+                // 回放超过时限（长会话、慢盘）：探测守卫还在，先关掉这次只读加载，迟到的回放通知仍只被探测吞掉，不会建出幽灵会话。
+                // 读到过内容就记为可读；什么都没读到也先列出、不缓存，下次列表再探测（隐藏有历史的会话比多列一条空会话更糟）。
+                Err(err) if err.code == -32098 && !conn.isClosed() => {
+                    let saw = self
+                        .probingSessions
+                        .lock()
+                        .get(sessionId)
+                        .is_some_and(|entry| entry.sawHistory);
+                    let _ = conn
+                        .request(
+                            "session/close",
+                            json!({ "sessionId": sessionId }),
+                            Some(probeCloseTimeout),
+                        )
+                        .await;
+                    if saw {
+                        self.recordHistoryProbe(sessionId, updatedAt, true);
+                    }
+                    true
+                }
                 Err(err) => {
                     if !conn.isClosed() && !isAuthRequiredError(&err) {
                         self.recordHistoryProbe(sessionId, updatedAt, false);
