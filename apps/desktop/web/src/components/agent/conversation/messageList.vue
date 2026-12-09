@@ -934,6 +934,7 @@ let messageScrollOffset = 0;
 // 定位条高亮需要响应滚动，单独保留一份响应式偏移。
 const locatorOffset = ref(0);
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
+let syncViewportHeightScroll: (() => boolean) | undefined;
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
 const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));
@@ -961,8 +962,10 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
       if (!messageListInitialized.value && atLatestMessage.value) {
         instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
         instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
-      } else if (props.active && atLatestMessage.value) {
-        syncBottomScroll?.(rect.height);
+      } else if (props.active) {
+        if (!syncViewportHeightScroll?.() && atLatestMessage.value) {
+          syncBottomScroll?.(rect.height);
+        }
       }
       onChange(rect);
     }),
@@ -1005,11 +1008,12 @@ onBeforeUnmount(() => {
   if (bottomFrame) cancelAnimationFrame(bottomFrame);
 });
 // 本页发出的消息两种对话都滚到底；动效只在 bot 对话就绪后播放，避免首次打开历史消息时触发推移动画。
-const { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle } = useMessageMotion({
+const { enteringIds, flyingIds, adaptBubble, syncBottom, syncViewportHeight, restoreOffset, scrollToBottom, settle } = useMessageMotion({
   list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages, atLatestMessage,
   active: () => props.active, animated: () => motionReady && scope.kind === "bot" && !reducedMotion.matches,
 });
 syncBottomScroll = syncBottom;
+syncViewportHeightScroll = syncViewportHeight;
 function scrollToLatest() {
   scrollToBottom();
   if (bottomFrame) cancelAnimationFrame(bottomFrame);

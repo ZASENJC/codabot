@@ -1,7 +1,7 @@
 <template>
-  <div ref="dockRef" class="ccTaskDock" role="region" aria-label="子代理与后台任务">
-    <!-- 展开的任务清单浮层：点击底部摘要条或「全部」时向上浮出，点击任一项打开详情弹窗 -->
-    <div v-if="trayOpen" class="ccTaskTray" role="region" aria-label="子代理与后台任务列表">
+  <div ref="dockRef" class="ccTaskDock" :class="{ isWide: Boolean(composerExpanded) }" role="region" aria-label="子代理与后台任务">
+    <!-- 展开的任务清单浮层：点击底部摘要条或「全部」时向上浮出，按上方剩余空间自适应高度与位置，点击任一项打开详情弹窗 -->
+    <div v-if="trayOpen" class="ccTaskTray" :style="trayStyle" role="region" aria-label="子代理与后台任务列表">
       <div class="ccTaskTrayHead">
         <span class="ccTaskTrayTitle">子代理与后台任务</span>
         <span class="ccTaskTrayMeta tabularNums">{{ trayMetaText }}</span>
@@ -44,7 +44,7 @@
     </div>
 
     <!-- 运行中实时状态槽（对齐 agy CLI 底部子代理面板）：有活跃项且未手动收起时直接就地呈现每一项的实时动作与耗时 -->
-    <div v-if="showInlineLive" class="ccTaskLiveCard" role="list" aria-label="运行中的子代理与后台任务">
+    <div v-if="showInlineLive" class="ccTaskLiveCard" :style="liveCardStyle" role="list" aria-label="运行中的子代理与后台任务">
       <div v-if="showInlineHeader" class="ccTaskLiveHead">
         <span class="ccTaskLiveHeadTitle tabularNums">{{ barSummary }}</span>
         <span class="ccTaskSpacer" />
@@ -287,7 +287,7 @@
 // 输入框上方的固定子代理与后台任务状态槽：
 // 1. 有运行中 / 等待中的子代理或后台任务时，就地展示简洁的实时状态槽（类型、角色、当前动作与耗时，对齐 agy CLI），点击任一项直达详情弹窗；
 // 2. 全部结束或手动折叠时收敛为紧凑单行摘要条，不挤占阅读区；点击展开清单浮层或详情弹窗（含子代理实时同步的完整执行过程与按需全文加载）。
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   IconCheck,
   IconChevronDown,
@@ -302,6 +302,7 @@ import type { HarnessConvLiveTask } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import { formatSeconds } from "../rows/toolMeta";
 import { mergeLiveTasks, type CcTaskItem } from "./ccMessages";
+import { computeTaskDockLayout } from "./ccTaskLayout";
 import { modelLabel, sessionAdapter, type CcStore } from "./ccSession";
 import ccSubagent from "./ccSubagent.vue";
 
@@ -314,6 +315,8 @@ const props = defineProps<{
   ended: boolean;
   store: CcStore;
   directory?: string;
+  /** 下方输入浮岛是否处于展开态（同步宽度对齐，收起 440px / 展开 660px）。 */
+  composerExpanded?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -330,6 +333,10 @@ const inlineActiveMax = 3;
 const dockRef = ref<HTMLElement>();
 const trayOpen = ref(false);
 const liveCollapsed = ref(false);
+const autoCompact = ref(false);
+const liveMaxHeight = ref<number | null>(null);
+const trayStyle = ref<Record<string, string>>({});
+let layoutObserver: ResizeObserver | undefined;
 const selectedTaskKey = ref<string | null>(null);
 const selectedTaskId = ref<string | undefined>(undefined);
 const selectedTaskTitle = ref<string | undefined>(undefined);
@@ -369,7 +376,10 @@ const unmatchedFooterText = computed(() => {
 });
 
 const hasRunning = computed(() => runningTasks.value.length > 0 || Boolean(unmatchedFooterText.value));
-const showInlineLive = computed(() => !trayOpen.value && !liveCollapsed.value && activeTasks.value.length > 0);
+const showInlineLive = computed(() => !trayOpen.value && !liveCollapsed.value && !autoCompact.value && activeTasks.value.length > 0);
+const liveCardStyle = computed<Record<string, string> | undefined>(() =>
+  liveMaxHeight.value !== null ? { maxHeight: `${liveMaxHeight.value}px` } : undefined,
+);
 const inlineActiveTasks = computed(() => activeTasks.value.slice(0, inlineActiveMax));
 const overflowActiveCount = computed(() => Math.max(0, activeTasks.value.length - inlineActiveMax));
 const hasHiddenItems = computed(() => displayTasks.value.length > inlineActiveTasks.value.length);
@@ -515,7 +525,7 @@ function rowMeta(item: CcTaskItem): string {
 }
 
 function onBarClick() {
-  if (liveCollapsed.value && activeTasks.value.length > 0 && !trayOpen.value) {
+  if (liveCollapsed.value && !autoCompact.value && activeTasks.value.length > 0 && !trayOpen.value) {
     liveCollapsed.value = false;
     return;
   }
@@ -613,7 +623,79 @@ function onKeydown(event: KeyboardEvent) {
   trayOpen.value = false;
 }
 
+function updateDockLayout() {
+  const dock = dockRef.value;
+  const container = dock?.parentElement;
+  if (!dock || !container) return;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.height <= 0) return;
+  const dockRect = dock.getBoundingClientRect();
+  const layout = computeTaskDockLayout({
+    containerTop: containerRect.top,
+    containerBottom: containerRect.bottom,
+    containerHeight: containerRect.height,
+    dockTop: dockRect.top,
+    dockBottom: dockRect.bottom,
+    hasActiveTasks: activeTasks.value.length > 0,
+    trayOpen: trayOpen.value,
+    liveCollapsed: liveCollapsed.value,
+    wasAutoCompact: autoCompact.value,
+  });
+  autoCompact.value = layout.autoCompact;
+  liveMaxHeight.value = layout.liveMaxHeight;
+  if (trayOpen.value) {
+    trayStyle.value = {
+      bottom: layout.trayBottom,
+      maxHeight: `${layout.trayMaxHeight}px`,
+    };
+  }
+}
+
+watch(
+  dockRef,
+  (dock, _prev, onCleanup) => {
+    layoutObserver?.disconnect();
+    if (!dock) return;
+    const container = dock.parentElement;
+    if (typeof ResizeObserver !== "undefined") {
+      layoutObserver ??= new ResizeObserver(() => {
+        updateDockLayout();
+      });
+      layoutObserver.observe(dock);
+      if (container) {
+        layoutObserver.observe(container);
+        const scrollEl = container.querySelector<HTMLElement>(":scope > .ccScroll");
+        const composerEl = container.querySelector<HTMLElement>(":scope > .ccComposer");
+        if (scrollEl) layoutObserver.observe(scrollEl);
+        if (composerEl) layoutObserver.observe(composerEl);
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", updateDockLayout);
+    }
+    updateDockLayout();
+    onCleanup(() => {
+      layoutObserver?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", updateDockLayout);
+      }
+    });
+  },
+  { immediate: true },
+);
+
+watch(
+  () => [props.composerExpanded, activeTasks.value.length, liveCollapsed.value] as const,
+  () => {
+    void nextTick(updateDockLayout);
+  },
+);
+
 watch(trayOpen, open => {
+  if (open) {
+    updateDockLayout();
+    void nextTick(updateDockLayout);
+  }
   if (typeof window === "undefined") return;
   if (open) {
     window.addEventListener("pointerdown", onOutsidePointerDown, true);
@@ -628,13 +710,16 @@ watch(trayOpen, open => {
 watch(() => props.store.activeSessionId.value, () => {
   trayOpen.value = false;
   liveCollapsed.value = false;
+  autoCompact.value = false;
   closeDetail();
   for (const key of Object.keys(fullResults)) delete fullResults[key];
 });
 
 onBeforeUnmount(() => {
   clearTimeout(copiedTimer);
+  layoutObserver?.disconnect();
   if (typeof window !== "undefined") {
+    window.removeEventListener("resize", updateDockLayout);
     window.removeEventListener("pointerdown", onOutsidePointerDown, true);
     window.removeEventListener("keydown", onKeydown, true);
   }
@@ -646,9 +731,16 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 4;
   flex-shrink: 0;
+  box-sizing: border-box;
   width: calc(100% - 48px);
-  max-width: 660px;
+  max-width: 440px;
   margin: var(--uiSpace6) auto 0;
+  transition: max-width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.isWide {
+    max-width: 660px;
+    transition: max-width 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
 .ccTaskBar {
@@ -685,6 +777,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--uiSpace4) var(--uiSpace6);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
@@ -829,6 +924,9 @@ onBeforeUnmount(() => {
   left: 0;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  max-height: min(46vh, 316px);
+  overflow: hidden;
   padding: var(--uiSpace8);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
@@ -837,6 +935,7 @@ onBeforeUnmount(() => {
 
 .ccTaskTrayHead {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--uiSpace8);
   padding: 2px var(--uiSpace6) var(--uiSpace6);
@@ -857,9 +956,10 @@ onBeforeUnmount(() => {
 
 .ccTaskTrayList {
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   flex-direction: column;
   gap: 2px;
-  max-height: min(40vh, 260px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -923,9 +1023,12 @@ onBeforeUnmount(() => {
 
 .ccTaskRowMeta {
   flex-shrink: 0;
+  max-width: 42%;
+  overflow: hidden;
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
   line-height: var(--uiLineCaption);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1357,6 +1460,7 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .ccTaskPulse::before { animation: none; }
+  .ccTaskDock,
   .ccTaskBar,
   .ccTaskBarChevron,
   .ccTaskRow,

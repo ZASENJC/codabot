@@ -7,6 +7,88 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
 export const composerOverlaySelector =
   ".popoverSurface, .dropdownMenuSurface, .thinkingSliderPopper, .selectPopper, .modalDialogOverlay, .modalDialogPanel, [data-coda-floating-surface]";
 
+/**
+ * 同步多行 textarea 高度，并在测量期间锁定父容器最小高度：
+ * 避免重设高度触发同步回流时短暂拉高上方消息区、导致浏览器压低 scrollTop 并破坏贴底跟随。
+ */
+export function syncTextareaHeight(el: HTMLTextAreaElement | undefined, maxHeight = 164) {
+  if (!el) return;
+  if (!el.value) {
+    el.style.height = "";
+    return;
+  }
+  if (el.clientWidth <= 0) return;
+  const currentHeight = el.offsetHeight;
+  if (currentHeight >= maxHeight && el.scrollHeight > currentHeight) {
+    if (el.style.height !== `${maxHeight}px`) el.style.height = `${maxHeight}px`;
+    return;
+  }
+  const parent = el.parentElement;
+  const lockedHeight = parent ? parent.offsetHeight : 0;
+  const prevScrollTop = el.scrollTop;
+  const prevMinHeight = parent ? parent.style.minHeight : "";
+  if (parent && lockedHeight > 0) {
+    parent.style.minHeight = `${lockedHeight}px`;
+  }
+  try {
+    el.style.height = "0px";
+    const nextHeight = Math.min(maxHeight, Math.max(0, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+    el.scrollTop = prevScrollTop;
+  } finally {
+    if (parent) parent.style.minHeight = prevMinHeight;
+  }
+}
+
+/**
+ * 监听草稿文本与输入区宽度变化，自动同步 textarea 高度（不触发父容器瞬时塌陷）。
+ */
+export function useAutoGrowTextarea(
+  textareaRef: Ref<HTMLTextAreaElement | undefined>,
+  value: Ref<string>,
+  maxHeight = 164,
+) {
+  let lastWidth = 0;
+  const sync = () => syncTextareaHeight(textareaRef.value, maxHeight);
+  const observer = typeof ResizeObserver !== "undefined"
+    ? new ResizeObserver(() => {
+        const el = textareaRef.value;
+        if (!el) return;
+        const width = el.clientWidth;
+        if (width <= 0) {
+          lastWidth = 0;
+          return;
+        }
+        if (Math.abs(width - lastWidth) < 0.5) return;
+        lastWidth = width;
+        if (el.value) sync();
+      })
+    : undefined;
+
+  watch(
+    textareaRef,
+    el => {
+      observer?.disconnect();
+      lastWidth = el ? el.clientWidth : 0;
+      if (el) {
+        observer?.observe(el);
+        if (el.value) sync();
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(value, () => {
+    void nextTick(sync);
+  });
+
+  onBeforeUnmount(() => {
+    observer?.disconnect();
+  });
+
+  return sync;
+}
+
 export function useComposerExpand(options: {
   composerRef: Ref<HTMLElement | undefined>;
   textareaRef: Ref<HTMLTextAreaElement | undefined>;

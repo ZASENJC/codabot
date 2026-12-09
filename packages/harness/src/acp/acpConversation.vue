@@ -701,7 +701,7 @@ import { useHost, type HarnessQuoteItem } from "../host";
 import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpQuestionCard from "./acpQuestionCard.vue";
-import { useComposerExpand } from "../rows/composerExpand";
+import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
@@ -930,16 +930,7 @@ const sendButtonLabel = computed(() => {
   return "发送消息";
 });
 
-function adjustTextareaHeight() {
-  const el = textareaRef.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.min(164, el.scrollHeight)}px`;
-}
-
-watch(inputText, () => {
-  void nextTick(adjustTextareaHeight);
-});
+const adjustTextareaHeight = useAutoGrowTextarea(textareaRef, inputText);
 
 // 输入框草稿跟着会话走（见 acpDrafts.ts）：本组件只有一个输入框，换会话时存下旧会话的、换上新会话的。
 // 按选中的会话 id 记：选中的会话还在载入（本页尚无内容）时也算它的，不把输入框当成新对话。

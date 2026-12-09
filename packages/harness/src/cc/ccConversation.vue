@@ -169,10 +169,11 @@
       :ended="ended"
       :store="store"
       :directory="session.cwd"
+      :composerExpanded="composerExpanded"
       @openTerminal="openTerminal" />
 
     <!-- 终端输入框里已有半句（PROMPT_NOT_EMPTY） -->
-    <div v-if="conflict" class="ccConflict" role="alertdialog" aria-label="终端输入框里有未发送的文字">
+    <div v-if="conflict" class="ccConflict" :class="{ isWide: composerExpanded }" role="alertdialog" aria-label="终端输入框里有未发送的文字">
       <span>终端输入框里已有未发送的文字。</span>
       <button type="button" class="ccLinkBtn" :disabled="sending" @click="resolveConflict('clear')">清空终端输入框后发送</button>
       <button type="button" class="ccLinkBtn" @click="resolveConflict('terminal')">去终端</button>
@@ -225,6 +226,7 @@
               :placeholder="ghostDisplay ? '' : placeholder"
               :disabled="inputDisabled"
               :aria-label="`发给 ${brandName}`"
+              @input="autoGrow"
               @compositionstart="composing = true"
               @compositionend="composing = false"
               @keydown="onKeydown"
@@ -462,7 +464,7 @@ import { uploadFiles } from "../remote/remoteApi";
 import { useRemoteSession } from "../remote/remoteSession";
 import { useSyncStore } from "../remote/sync/syncStore";
 import { blobUploadLimitBytes } from "../remote/terminalUpload";
-import { useComposerExpand } from "../rows/composerExpand";
+import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
 import quoteTray from "../rows/quoteTray.vue";
@@ -1472,18 +1474,7 @@ function onPickImages(event: Event) {
   input.value = "";
 }
 
-function autoGrow() {
-  const el = textareaRef.value;
-  if (!el) return;
-  if (!text.value) {
-    el.style.height = "";
-    return;
-  }
-  el.style.height = "auto";
-  el.style.height = `${Math.min(164, el.scrollHeight)}px`;
-}
-
-watch(text, () => void nextTick(autoGrow));
+const autoGrow = useAutoGrowTextarea(textareaRef, text);
 
 function openTerminal() {
   const current = session.value;
@@ -1894,9 +1885,17 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 }
 
 .ccConflict {
+  box-sizing: border-box;
+  flex-shrink: 0;
   width: calc(100% - 48px);
-  max-width: 660px;
-  margin: 0 auto var(--uiSpace8);
+  max-width: 440px;
+  margin: var(--uiSpace8) auto 0;
+  transition: max-width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.isWide {
+    max-width: 660px;
+    transition: max-width 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
 .ccDialog {
@@ -2189,6 +2188,10 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 @include composer.optionMenu("cc");
 
 @media (prefers-reduced-motion: reduce) {
+  .ccConflict {
+    transition: none;
+  }
+
   .ccConversation .ccComposer.harnessSurface {
     @include composer.surfaceStill;
   }
