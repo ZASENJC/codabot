@@ -11,16 +11,38 @@ use std::{
     io,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
+    time::Instant,
 };
 use tauri::AppHandle;
+
+const stopSteps: &[&str] = &[
+    "idle",
+    "gateway",
+    "nativeLock",
+    "botScheduler",
+    "a2a",
+    "harness",
+    "remoteDesktop",
+    "routesDrain",
+    "mcpClients",
+    "browser",
+    "backgroundPlugins",
+    "plugins",
+    "remoteClient",
+    "mobileLink",
+    "dropNative",
+    "leases",
+    "done",
+];
 
 pub struct Backend {
     native: Mutex<Option<Native>>,
     gateway: Mutex<GatewayHost>,
     running: AtomicBool,
     generationId: AtomicU64,
+    stopStep: AtomicU8,
 }
 
 impl Backend {
@@ -30,6 +52,7 @@ impl Backend {
             gateway: Mutex::new(GatewayHost::new()),
             running: AtomicBool::new(false),
             generationId: AtomicU64::new(0),
+            stopStep: AtomicU8::new(0),
         }
     }
 
@@ -39,6 +62,12 @@ impl Backend {
 
     pub fn generation(&self) -> u64 {
         self.generationId.load(Ordering::Acquire)
+    }
+
+    /// 返回最近一次 `stop()` 正在执行或停驻的步骤名称，供退出超时日志定位。
+    pub fn currentStopStep(&self) -> &'static str {
+        let index = usize::from(self.stopStep.load(Ordering::Acquire));
+        stopSteps.get(index).copied().unwrap_or("unknown")
     }
 
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {
@@ -82,42 +111,56 @@ impl Backend {
 
     /// 幂等排空并释放全部原生宿主资源；返回 `Ok(true)` 表示已安全排空，可授权更新换包。
     pub fn stop(&self) -> io::Result<bool> {
+        let started = Instant::now();
         let rtHandle = tauri::async_runtime::handle();
         let runtime = rtHandle.inner();
 
         // 1. 先停公开回环网关，阻止新请求并断开既有长连接/SSE。
+        self.stopStep.store(1, Ordering::Release);
         self.gateway.lock().unwrap().shutdown(runtime);
 
         // 2. 先借用并按依赖逆序排空全部原生后台服务与子进程监管对象，全部停妥后再 take/drop；
         //    routes.shutdown() 报错时仅先记下错误，不得提前返回，确保后续全部子系统与租约都完成回收。
         let mut shutdownErr: Option<io::Error> = None;
         {
+            self.stopStep.store(2, Ordering::Release);
             let mut slot = self.native.lock().unwrap();
             if let Some(native) = slot.as_ref() {
+                self.stopStep.store(3, Ordering::Release);
                 if let Some(scheduler) = &native.botScheduler {
                     scheduler.stop();
                 }
+                self.stopStep.store(4, Ordering::Release);
                 native.control.control().shutdownA2a();
+                self.stopStep.store(5, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownHarness());
+                self.stopStep.store(6, Ordering::Release);
                 runtime.block_on(native.control.control().shutdownRemoteDesktop());
+                self.stopStep.store(7, Ordering::Release);
                 if let Err(err) = runtime.block_on(native.routes.shutdown()) {
                     shutdownErr = Some(io::Error::other(err.message));
                 }
+                self.stopStep.store(8, Ordering::Release);
                 if let Some(mcp) = &native.mcpClients {
                     runtime.block_on(mcp.shutdown());
                 }
+                self.stopStep.store(9, Ordering::Release);
                 if let Some(browser) = &native.browser {
                     runtime.block_on(browser.closeAll());
                 }
+                self.stopStep.store(10, Ordering::Release);
                 #[cfg(feature = "product-bot")]
                 if let Some(bg) = &native.backgroundPlugins {
                     runtime.block_on(bg.shutdown());
                 }
+                self.stopStep.store(11, Ordering::Release);
                 if let Some(plugins) = &native.plugins {
                     // 撤销全部插件实例并等待 QuickJS worker 回收。
                     runtime.block_on(plugins.shutdown());
                 }
+                self.stopStep.store(12, Ordering::Release);
                 native.remoteClient.shutdown();
+                self.stopStep.store(13, Ordering::Release);
                 if let Some(link) = &native.mobileLink {
                     // 内部依次停止 LanTlsManager::shutdownAll 与 RelayAgent::stop。
                     runtime.block_on(link.shutdown());
@@ -125,15 +168,21 @@ impl Backend {
             }
             // drop(taken) 同步触发 McpHost::drop（删运行信息文件、停独立监听），
             // 并释放 DesktopAccountAuthority、OfflineProviderStore 与 MemoryStore。
+            self.stopStep.store(14, Ordering::Release);
             drop(slot.take());
         }
 
         // 3. 释放本进程持有的全部工作区租约并复位运行状态。
+        self.stopStep.store(15, Ordering::Release);
         Leases::releaseAll();
         self.running.store(false, Ordering::Release);
+        self.stopStep.store(16, Ordering::Release);
+        let elapsedMs = started.elapsed().as_millis() as u64;
         if let Some(err) = shutdownErr {
+            tracing::warn!(elapsedMs, "桌面宿主排空返回错误：{err}");
             return Err(err);
         }
+        tracing::info!(elapsedMs, "桌面宿主排空完成");
         Ok(true)
     }
 }
