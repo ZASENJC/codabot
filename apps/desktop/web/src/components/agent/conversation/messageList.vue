@@ -1296,6 +1296,7 @@ const welcomeSuggestions = [
       align-items: center;
       justify-content: center;
       gap: var(--uiSpace12);
+      box-sizing: border-box;
       width: min(100%, 480px);
       margin: 0 auto;
       padding: var(--uiSpace24) var(--uiSpace16);
@@ -2251,6 +2252,10 @@ const welcomeSuggestions = [
 
   &.harnessSurface {
     .messageViewport {
+      .messageRow {
+        padding-inline: var(--uiSpace24);
+      }
+
       .messageRow > .chatEntry,
       .messageRow > .goalRoundDivider,
       .messageRow > .messageActions,

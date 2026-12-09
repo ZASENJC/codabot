@@ -3624,15 +3624,14 @@ onBeforeUnmount(() => {
         flex: 1;
         justify-content: center;
         min-height: 0;
-        padding: var(--uiSpace4) var(--uiSpace12) 0;
+        padding: var(--uiSpace4) 0 0;
         overflow: hidden;
 
         .piStage {
           display: flex;
           flex: 1 1 auto;
           flex-direction: column;
-          width: min(100%, 880px);
-          max-width: 880px;
+          width: 100%;
           min-width: 0;
           min-height: 0;
           overflow: hidden;
@@ -3776,9 +3775,11 @@ onBeforeUnmount(() => {
     flex-direction: column;
     justify-content: space-between;
     gap: var(--uiSpace16);
-    width: min(100%, 880px);
+    box-sizing: border-box;
+    width: min(100%, calc(880px + var(--uiSpace24)));
+    max-width: calc(880px + var(--uiSpace24));
     min-height: 0;
-    padding: var(--uiSpace12) 0 var(--uiSpace16);
+    padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace16);
     pointer-events: none;
 
     .previewTimelineRail {

@@ -1159,9 +1159,16 @@ onBeforeUnmount(() => {
     overflow: clip visible;
   }
 
-  // Harness 中栏输入条居中限宽 660px，目标状态条同步居中对齐，避免跨满宽中栏。
+  // Harness 中栏满宽承载滚动区，输入条居中限宽 660px，压缩提示与目标状态条同步居中对齐。
   &.harnessSurface {
     .composerDock {
+      .compactionStatus {
+        box-sizing: border-box;
+        width: calc(100% - var(--uiSpace48));
+        max-width: 660px;
+        margin: 0 auto var(--uiSpace8);
+      }
+
       .goalStatusBar {
         width: calc(100% - var(--uiSpace48));
         max-width: 660px;

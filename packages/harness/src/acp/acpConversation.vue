@@ -1487,7 +1487,9 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     display: flex;
     align-items: flex-start;
     gap: var(--uiSpace8);
-    margin: var(--uiSpace6) var(--uiSpace12) 0;
+    box-sizing: border-box;
+    width: min(calc(100% - var(--uiSpace48)), 880px);
+    margin: var(--uiSpace6) auto 0;
     padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     border: 1px solid var(--uiWarningIcon);
@@ -1512,7 +1514,8 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace16) var(--uiSpace20);
+    box-sizing: border-box;
+    padding: var(--uiSpace16) var(--uiSpace24);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace14);
@@ -1520,6 +1523,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 
   .acpCenterCard {
     margin: auto;
+    box-sizing: border-box;
     max-width: 480px;
     width: 100%;
     padding: var(--uiSpace20);
@@ -1533,6 +1537,7 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 
   .acpAuthStage {
     margin: auto;
+    box-sizing: border-box;
     width: 100%;
     max-width: 432px;
     padding: var(--uiSpace12);
