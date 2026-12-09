@@ -17,6 +17,9 @@ pub struct AcpSettings {
     /// 是否向会话注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启；Work 模块未下载时不注入）。
     #[serde(default = "enabledByDefault")]
     pub workspaceToolkit: bool,
+    /// 是否向会话注入 Coda 受控浏览器工具包（`coda-browser`，默认开启；浏览器工具被禁用或不可用时不注入）。
+    #[serde(default = "enabledByDefault")]
+    pub browserToolkit: bool,
     /// 完全放行（`A-D12`）：主人在权限菜单里明确开启并确认后，才给 `agy acp` 附 `--dangerously-skip-permissions`；默认关闭。
     #[serde(default)]
     pub fullAccess: bool,
@@ -32,7 +35,15 @@ fn enabledByDefault() -> bool {
 
 impl Default for AcpSettings {
     fn default() -> Self {
-        Self { agyPath: String::new(), sandbox: false, remoteToolkit: true, workspaceToolkit: true, fullAccess: false, mode: String::new() }
+        Self {
+            agyPath: String::new(),
+            sandbox: false,
+            remoteToolkit: true,
+            workspaceToolkit: true,
+            browserToolkit: true,
+            fullAccess: false,
+            mode: String::new(),
+        }
     }
 }
 
@@ -192,6 +203,8 @@ pub struct AcpStatusResponse {
     pub remoteToolkit: bool,
     /// 新建与载入的会话是否注入协作空间工具包。
     pub workspaceToolkit: bool,
+    /// 新建与载入的会话是否注入受控浏览器工具包。
+    pub browserToolkit: bool,
     /// 是否已开启完全放行（`--dangerously-skip-permissions`）。
     pub fullAccess: bool,
     pub configuredPath: String,
@@ -211,6 +224,8 @@ pub struct AcpSettingsUpdateRequest {
     pub remoteToolkit: Option<bool>,
     #[serde(default)]
     pub workspaceToolkit: Option<bool>,
+    #[serde(default)]
+    pub browserToolkit: Option<bool>,
     #[serde(default)]
     pub fullAccess: Option<bool>,
 }

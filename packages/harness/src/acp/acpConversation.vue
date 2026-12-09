@@ -155,7 +155,7 @@
           <div v-if="perm.title && perm.title !== perm.toolName" class="acpPermTitle">{{ perm.title }}</div>
           <p v-if="perm.tainted" class="acpCardDesc acpTaintNote">
             <icon-alert-triangle :size="14" aria-hidden="true" />
-            <span>本会话读过远端 VPS 的内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
+            <span>本会话读过外部网页或远端主机的不可信内容，其中可能夹带指令；请核对参数后只批准这一次。</span>
           </p>
           <pre v-if="hasArgs(perm.args) && !perm.diffs?.length" class="acpToolPre">{{ formatJson(perm.args) }}</pre>
           <div v-for="(diff, dIdx) in permissionDiffs(perm)" :key="dIdx" class="acpDiffItem">
@@ -390,6 +390,10 @@
                       <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
                         <span class="harnessPlusItemLabel">协作空间工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
+                      <dropdownItem command="browserToolkit" :icon="IconBrowser">
+                        <span class="harnessPlusItemLabel">受控浏览器工具包</span>
+                        <span class="harnessPlusShortcut acpToolkitState">{{ (status?.browserToolkit ?? true) ? "开" : "关" }}</span>
                       </dropdownItem>
                       <dropdownItem
                         v-if="status?.capabilities?.logout && status?.authState === 'authenticated'"
@@ -782,6 +786,7 @@ import {
   IconAt,
   IconBook,
   IconBox,
+  IconBrowser,
   IconCheck,
   IconChevronDown,
   IconGitFork,
@@ -1278,6 +1283,13 @@ function onPlusCommand(command: string | number) {
   }
   if (command === "remoteToolkit") void toggleRemoteToolkit();
   if (command === "workspaceToolkit") void toggleWorkspaceToolkit();
+  if (command === "browserToolkit") void toggleBrowserToolkit();
+}
+
+// 受控浏览器工具包注入（`coda-browser`）：只影响之后新建或载入的会话；调用后自动触发会话污点护栏，
+// 会话内嵌小窗展示实时画面、点击可在右侧边栏打开「浏览器」栏。
+function toggleBrowserToolkit() {
+  return props.store.saveSettings({ browserToolkit: !(status.value?.browserToolkit ?? true) });
 }
 
 // Coda for Work 协作空间工具包注入（workWorkspaceToolkitDesign §6）：同样只影响之后新建或载入的会话；

@@ -104,6 +104,8 @@ export type AcpStatusResponse = {
   remoteToolkit: boolean;
   /** 新建与载入的会话是否注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启）。 */
   workspaceToolkit: boolean;
+  /** 新建与载入的会话是否注入 Coda 受控浏览器工具包（`coda-browser`，默认开启）。 */
+  browserToolkit?: boolean;
   /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
   fullAccess: boolean;
   configuredPath: string;
@@ -116,6 +118,7 @@ export type AcpSettingsUpdateRequest = {
   sandbox?: boolean;
   remoteToolkit?: boolean;
   workspaceToolkit?: boolean;
+  browserToolkit?: boolean;
   fullAccess?: boolean;
 };
 

@@ -146,6 +146,7 @@
           class="convBrowserPreview"
           data-quote-skip="1"
           :tools="browserToolsOf(msg)"
+          :fallbackSessionId="browserFallbackSessionId(msg)"
           :directory="directory"
           :active="true"
           :live="msg.id === liveBrowserMessageId" />
@@ -171,7 +172,7 @@ import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconExter
 import type { AcpResourceLink } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, isBrowserToolCall, toolState, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, isCodaBrowserToolCall, toolState, type RowMessage } from "./toolMeta";
 import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const props = defineProps<{
@@ -203,21 +204,42 @@ function openResourceLink(link: AcpResourceLink) {
   }
 }
 
-function toBrowserPreviewTools(msg: RowMessage) {
-  const result: Array<{ id: string; name: string; status: string; args?: Record<string, unknown>; result?: string }> = [];
+type BrowserPreviewTool = { id: string; name: string; status: string; args?: Record<string, unknown>; result?: string };
+
+function readBrowserSessionHint(tool: BrowserPreviewTool): { id?: string; closed?: boolean } {
+  const raw = tool.result?.trim() ?? "";
+  if (raw) {
+    const candidates = [raw.split("\n", 1)[0]!, raw];
+    for (const candidate of candidates) {
+      try {
+        const parsed: unknown = JSON.parse(candidate);
+        const rec = parsed && typeof parsed === "object"
+          ? ((parsed as Record<string, unknown>).details && typeof (parsed as Record<string, unknown>).details === "object"
+            ? (parsed as Record<string, unknown>).details as Record<string, unknown>
+            : parsed as Record<string, unknown>)
+          : undefined;
+        if (rec && typeof rec.browserSessionId === "string" && rec.browserSessionId.trim()) {
+          return { id: rec.browserSessionId.trim(), closed: rec.status === "closed" };
+        }
+      } catch { /* 尝试下一候选 */ }
+    }
+  }
+  const argId = tool.args?.browserSessionId;
+  if (typeof argId === "string" && argId.trim()) {
+    return { id: argId.trim(), closed: tool.args?.action === "close" && tool.status === "done" };
+  }
+  return {};
+}
+
+function toBrowserPreviewTools(msg: RowMessage): BrowserPreviewTool[] {
+  const result: BrowserPreviewTool[] = [];
   for (const part of msg.parts ?? []) {
-    if (part.type !== "tool" || !isBrowserToolCall(part.tool)) continue;
+    if (part.type !== "tool" || !isCodaBrowserToolCall(part.tool)) continue;
     const tool = part.tool;
     const st = toolState(tool.status);
     const args = tool.args && typeof tool.args === "object" && !Array.isArray(tool.args)
       ? tool.args as Record<string, unknown>
       : undefined;
-    // 只在结果或参数带有 Coda `browserSessionId`（受控浏览器流会话）时嵌套实时画面窗。
-    const hasSession = Boolean(
-      (typeof args?.browserSessionId === "string" && args.browserSessionId.trim())
-      || (tool.output && tool.output.includes("browserSessionId")),
-    );
-    if (!hasSession) continue;
     result.push({
       id: tool.toolCallId,
       name: "browser",
@@ -229,26 +251,37 @@ function toBrowserPreviewTools(msg: RowMessage) {
   return result;
 }
 
-const browserToolsByMsg = computed(() => {
-  const map = new Map<string, ReturnType<typeof toBrowserPreviewTools>>();
+const browserPreviews = computed(() => {
+  const toolsByMsg = new Map<string, BrowserPreviewTool[]>();
+  const toolIdsByMsg = new Map<string, Set<string>>();
+  const fallbackByMsg = new Map<string, string>();
+  let lastSessionId: string | undefined;
+  let latestMsgId: string | undefined;
   for (const msg of props.messages) {
     if (msg.role !== "assistant" || msg.note) continue;
     const tools = toBrowserPreviewTools(msg);
-    if (tools.length) map.set(msg.id, tools);
+    if (!tools.length) continue;
+    if (lastSessionId) fallbackByMsg.set(msg.id, lastSessionId);
+    for (const tool of tools) {
+      const hint = readBrowserSessionHint(tool);
+      if (hint.closed) lastSessionId = undefined;
+      else if (hint.id) lastSessionId = hint.id;
+    }
+    toolsByMsg.set(msg.id, tools);
+    toolIdsByMsg.set(msg.id, new Set(tools.map(t => t.id)));
+    latestMsgId = msg.id;
   }
-  return map;
+  return { toolsByMsg, toolIdsByMsg, fallbackByMsg, latestMsgId };
 });
 
-const liveBrowserMessageId = computed(() => {
-  let latest: string | undefined;
-  for (const msg of props.messages) {
-    if (browserToolsByMsg.value.has(msg.id)) latest = msg.id;
-  }
-  return latest;
-});
+const liveBrowserMessageId = computed(() => browserPreviews.value.latestMsgId);
 
 function browserToolsOf(msg: RowMessage) {
-  return browserToolsByMsg.value.get(msg.id) ?? [];
+  return browserPreviews.value.toolsByMsg.get(msg.id) ?? [];
+}
+
+function browserFallbackSessionId(msg: RowMessage) {
+  return browserPreviews.value.fallbackByMsg.get(msg.id);
 }
 
 function userQuoteParts(msg: RowMessage) {
@@ -264,7 +297,8 @@ function toggleQuote(key: string) {
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
 function assistantBlocks(msg: RowMessage) {
   const live = props.busy && props.messages.at(-1)?.id === msg.id;
-  return buildAcpBlocks(msg, live, props.directory);
+  const hiddenBrowserTools = browserPreview ? browserPreviews.value.toolIdsByMsg.get(msg.id) : undefined;
+  return buildAcpBlocks(msg, live, props.directory, hiddenBrowserTools);
 }
 
 function isBlockOpen(key: string): boolean {

@@ -242,6 +242,9 @@ pub struct Control {
     /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "harness")]
     harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
+    /// 受控浏览器工具包（`coda_brt_` 随会话签发、`/mcp` 授权与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    browserToolkit: std::sync::OnceLock<Arc<crate::browserToolkit::BrowserToolkit>>,
     /// 协作空间工具包对外开放（`coda_wst_` 授权登记、`/mcp` 授权会话与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "work")]
     workspaceToolkit: std::sync::OnceLock<Arc<crate::workspaceToolkit::WorkspaceToolkit>>,
@@ -363,6 +366,8 @@ impl Control {
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
             harnessToolkit: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+            browserToolkit: std::sync::OnceLock::new(),
             #[cfg(feature = "work")]
             workspaceToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -405,6 +410,10 @@ impl Control {
         if let Some(toolkit) = self.harnessToolkit.get() {
             toolkit.shutdown();
         }
+        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+        if let Some(toolkit) = self.browserToolkit.get() {
+            toolkit.shutdown();
+        }
         #[cfg(feature = "work")]
         if let Some(toolkit) = self.workspaceToolkit.get() {
             toolkit.shutdown();
@@ -441,11 +450,14 @@ impl Control {
                     self.data.join("harness"),
                     env!("CARGO_PKG_VERSION"),
                 );
-                // 远程工具包与协作空间工具包经 `mcpServers` 注入 agy 会话（`A-D11`、workWorkspaceToolkitDesign §6）。
-                #[cfg(feature = "work")]
-                hub.setMcpInjector(crate::workspaceToolkit::CombinedInjector::new(self.harnessToolkit(), self.workspaceToolkit()));
-                #[cfg(not(feature = "work"))]
-                hub.setMcpInjector(self.harnessToolkit());
+                // 远程工具包、协作空间工具包与受控浏览器工具包经 `mcpServers` 注入 agy 会话（`A-D11`、workWorkspaceToolkitDesign §6）。
+                hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
+                    self.harnessToolkit(),
+                    #[cfg(feature = "work")]
+                    self.workspaceToolkit(),
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    self.browserToolkit(),
+                ));
                 hub
             })
             .clone()
@@ -455,6 +467,13 @@ impl Control {
     pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
         self.harnessToolkit
             .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .clone()
+    }
+
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn browserToolkit(&self) -> Arc<crate::browserToolkit::BrowserToolkit> {
+        self.browserToolkit
+            .get_or_init(|| crate::browserToolkit::BrowserToolkit::new(self.data.clone(), self.desktopHost.clone()))
             .clone()
     }
 
@@ -646,6 +665,11 @@ impl Control {
         let _ = self.browser.set(browser);
     }
 
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn browserBridge(&self) -> Option<Arc<crate::executors::browser::NativeBrowserBridge>> {
+        self.browser.get().cloned()
+    }
+
     /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
     #[cfg(feature = "bot")]
     pub fn setBackgroundPlugins(&self, bg: Arc<crate::plugins::BackgroundPlugins>) {
@@ -669,9 +693,11 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
-        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）与协作空间工具包（workWorkspaceToolkitDesign §5）。
+        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）、受控浏览器工具包与协作空间工具包（workWorkspaceToolkitDesign §5）。
         #[cfg(feature = "harness")]
         access.addGrantAuthority(crate::harnessToolkit::tokenPrefix, self.harnessToolkit());
+        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+        access.addGrantAuthority(crate::browserToolkit::tokenPrefix, self.browserToolkit());
         #[cfg(feature = "work")]
         access.addGrantAuthority(crate::workspaceToolkit::grants::tokenPrefix, self.workspaceToolkit());
         let _ = self.pageControl.set(pageControl);

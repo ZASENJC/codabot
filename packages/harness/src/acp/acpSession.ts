@@ -11,6 +11,7 @@ import type {
   AcpToolCall,
 } from "@coda/contracts/harnessAcp";
 import { useHost, type HarnessAgentHistory } from "../host";
+import { focusFromTool, planEntriesFromTool } from "../rows/toolMeta";
 import * as api from "./acpApi";
 
 export const acpSessionPrefix = "acp:agy:";
@@ -338,7 +339,13 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       }
       case "acp.turn.tool": {
         const detail = openSessions[event.sessionId];
-        if (detail) upsertMessageTool(detail, event.tool);
+        if (detail) {
+          upsertMessageTool(detail, event.tool);
+          const steps = planEntriesFromTool(event.tool);
+          if (steps.length) detail.plan = steps;
+          const focus = focusFromTool(event.tool);
+          if (focus) detail.focus = focus;
+        }
         return;
       }
       case "acp.turn.done": {
@@ -573,6 +580,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (streamOnline.value) syncedEpoch.set(detail.sessionId, streamEpoch);
       markDraft(detail.sessionId, true);
       if (mine === selection) activeSessionId.value = detail.sessionId;
+      if (!status.value?.connected) void refreshStatus(false);
       return detail;
     } catch (error) {
       const err = error as { code?: string; message?: string };
@@ -608,10 +616,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (detail.configOptions.length) cached.configOptions = detail.configOptions;
       if (detail.commands.length) cached.commands = detail.commands;
       if (detail.tier) cached.tier = detail.tier;
-      if (detail.usage && !cached.usage) cached.usage = detail.usage;
-      if (detail.contextUsage && !cached.contextUsage) cached.contextUsage = detail.contextUsage;
-      if (detail.plan?.length && !cached.plan?.length) cached.plan = detail.plan;
-      if (detail.focus && !cached.focus) cached.focus = detail.focus;
+      if (detail.usage) cached.usage = detail.usage;
+      if (detail.contextUsage) cached.contextUsage = detail.contextUsage;
+      if (detail.plan?.length) cached.plan = detail.plan;
+      if (detail.focus) cached.focus = detail.focus;
       if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
@@ -663,7 +671,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         const detail = await api.openAcpSession(directory, sessionId, "load");
         const applied = applySnapshot(detail, epoch, Boolean(opts.force), watch);
         resync = applied.resync;
-        if (!status.value) void refreshStatus(false);
+        if (!status.value || !status.value.connected) void refreshStatus(false);
         return applied.detail;
       } catch (error) {
         const err = error as { code?: string; message?: string };

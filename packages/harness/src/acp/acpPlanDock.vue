@@ -30,7 +30,7 @@
 
       <ul v-if="planOpen" class="acpPlanList">
         <li
-          v-for="(item, index) in plan"
+          v-for="(item, index) in effectivePlan"
           :key="`${index}:${item.title}`"
           class="acpPlanRow"
           :data-status="item.status">
@@ -186,7 +186,7 @@ import {
 } from "@tabler/icons-vue";
 import type { AcpMessage, AcpPlanEntry, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
-import { subagentInfoFromTool, terminalCommand, toolState } from "../rows/toolMeta";
+import { planEntriesFromTool, subagentInfoFromTool, terminalCommand, toolState } from "../rows/toolMeta";
 
 const props = defineProps<{
   plan: readonly AcpPlanEntry[];
@@ -220,34 +220,51 @@ const selectedTaskId = ref<string | null>(null);
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
-const hasPlan = computed(() => props.plan.length > 0);
-const activePlanItems = computed(() => props.plan.filter(item => item.status !== "skipped"));
-const totalCount = computed(() => activePlanItems.value.length || props.plan.length);
+const effectivePlan = computed<readonly AcpPlanEntry[]>(() => {
+  if (props.plan.length > 0) return props.plan;
+  // 兜底从消息流里的最新 `update_steps` / `TodoWrite` / `update_plan` 工具调用还原清单，避免快照或事件顺序差异导致遗漏。
+  for (let m = props.messages.length - 1; m >= 0; m -= 1) {
+    const msg = props.messages[m];
+    if (!msg || msg.role !== "assistant") continue;
+    const parts = msg.parts ?? [];
+    for (let p = parts.length - 1; p >= 0; p -= 1) {
+      const part = parts[p];
+      if (part?.type !== "tool") continue;
+      const entries = planEntriesFromTool(part.tool);
+      if (entries.length > 0) return entries;
+    }
+  }
+  return [];
+});
+
+const hasPlan = computed(() => effectivePlan.value.length > 0);
+const activePlanItems = computed(() => effectivePlan.value.filter(item => item.status !== "skipped"));
+const totalCount = computed(() => activePlanItems.value.length || effectivePlan.value.length);
 const completedCount = computed(() =>
   activePlanItems.value.filter(item => item.status === "done" || item.status === "completed").length,
 );
 const allDone = computed(() =>
-  props.plan.length > 0
+  effectivePlan.value.length > 0
   && completedCount.value >= totalCount.value
-  && !props.plan.some(item => item.status === "pending" || item.status === "in_progress"),
+  && !effectivePlan.value.some(item => item.status === "pending" || item.status === "in_progress"),
 );
 const progressRatio = computed(() =>
   totalCount.value > 0 ? Math.min(1, Math.max(0, completedCount.value / totalCount.value)) : 0,
 );
-const inProgressStep = computed(() => props.plan.find(item => item.status === "in_progress"));
+const inProgressStep = computed(() => effectivePlan.value.find(item => item.status === "in_progress"));
 const collapsedSummary = computed(() => {
   if (inProgressStep.value) return inProgressStep.value.title;
   if (allDone.value) return "全部完成";
-  const next = props.plan.find(item => item.status === "pending");
+  const next = effectivePlan.value.find(item => item.status === "pending");
   return next?.title ?? "";
 });
 const planOpen = computed(() => {
   if (userPlanOpen.value !== null) return userPlanOpen.value;
-  return !allDone.value && (props.busy || props.plan.some(item => item.status === "in_progress" || item.status === "pending"));
+  return props.busy || !allDone.value || effectivePlan.value.length <= 8;
 });
 
 watch(
-  () => props.plan.length,
+  () => effectivePlan.value.length,
   (len, prev) => {
     if (len === 0) userPlanOpen.value = null;
     else if (prev === 0) userPlanOpen.value = null;
@@ -388,6 +405,7 @@ async function copyOutput(text: string) {
 .acpPlanDock {
   position: relative;
   z-index: 3;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace6);
@@ -406,9 +424,11 @@ async function copyOutput(text: string) {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace6);
-  padding: var(--uiSpace8) var(--uiSpace10);
+  padding: var(--uiSpace10) var(--uiSpace12);
+  border: 1px solid var(--uiBorderSubtle);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowCard);
   color: var(--uiTextPrimary);
 
   &.isCollapsed {

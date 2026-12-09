@@ -359,13 +359,42 @@ pub fn parsePlanUpdate(update: &serde_json::Map<String, Value>) -> Option<Vec<Ac
     Some(parsePlanEntriesArray(arr))
 }
 
+fn canonicalToolLeaf(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("Run ")
+        .or_else(|| trimmed.strip_prefix("run "))
+        .unwrap_or(trimmed)
+        .trim();
+    let afterDunder = stripped.rsplit("__").next().unwrap_or(stripped);
+    afterDunder
+        .rsplit([':', '/', '.'])
+        .next()
+        .unwrap_or(afterDunder)
+}
+
+fn toolArgsObject(args: &Value) -> Option<std::borrow::Cow<'_, serde_json::Map<String, Value>>> {
+    if let Some(obj) = args.as_object() {
+        return Some(std::borrow::Cow::Borrowed(obj));
+    }
+    if let Some(raw) = args.as_str()
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw)
+    {
+        return Some(std::borrow::Cow::Owned(obj));
+    }
+    None
+}
+
 /// 从 `agy` 原生 `update_steps`（以及同类 `TodoWrite` / `update_plan`）工具调用入参提取任务清单。
 pub fn extractStepsFromTool(tool: &AcpToolCall) -> Option<Vec<AcpPlanEntry>> {
-    let leaf = tool.name.rsplit("__").next().unwrap_or(&tool.name);
-    if !matches!(leaf, "update_steps" | "TodoWrite" | "todo_write" | "update_plan") {
+    let isPlan = [tool.name.as_str(), tool.title.as_str()]
+        .into_iter()
+        .map(canonicalToolLeaf)
+        .any(|leaf| matches!(leaf, "update_steps" | "TodoWrite" | "todo_write" | "update_plan"));
+    if !isPlan {
         return None;
     }
-    let obj = tool.args.as_object()?;
+    let obj = toolArgsObject(&tool.args)?;
     let arr = obj
         .get("steps")
         .or_else(|| obj.get("todos"))
@@ -377,11 +406,15 @@ pub fn extractStepsFromTool(tool: &AcpToolCall) -> Option<Vec<AcpPlanEntry>> {
 
 /// 从 `agy` 原生 `update_focus` 工具调用入参提取当前活动焦点短语。
 pub fn extractFocusFromTool(tool: &AcpToolCall) -> Option<String> {
-    let leaf = tool.name.rsplit("__").next().unwrap_or(&tool.name);
-    if leaf != "update_focus" {
+    let isFocus = [tool.name.as_str(), tool.title.as_str()]
+        .into_iter()
+        .map(canonicalToolLeaf)
+        .any(|leaf| leaf == "update_focus");
+    if !isFocus {
         return None;
     }
-    let focus = tool.args.get("focus").and_then(Value::as_str)?.trim();
+    let obj = toolArgsObject(&tool.args)?;
+    let focus = obj.get("focus").and_then(Value::as_str)?.trim();
     (!focus.is_empty()).then(|| focus.to_owned())
 }
 

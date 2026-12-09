@@ -614,9 +614,13 @@ impl AcpHub {
     fn injectFor(&self, cwd: &str) -> (Vec<Value>, Option<String>) {
         let options = {
             let settings = self.settings.lock();
-            InjectOptions { remoteToolkit: settings.remoteToolkit, workspaceToolkit: settings.workspaceToolkit }
+            InjectOptions {
+                remoteToolkit: settings.remoteToolkit,
+                workspaceToolkit: settings.workspaceToolkit,
+                browserToolkit: settings.browserToolkit,
+            }
         };
-        if !options.remoteToolkit && !options.workspaceToolkit {
+        if !options.remoteToolkit && !options.workspaceToolkit && !options.browserToolkit {
             return (Vec::new(), None);
         }
         let injector = self.injector.lock().clone();
@@ -647,6 +651,16 @@ impl AcpHub {
             streamId: streamId.clone(),
         }) {
             let _ = tx.try_send(hello);
+        }
+        // 新建事件流订阅时同步推送当前已知状态（含 initialize 返回的 promptCapabilities / capabilities），
+        // 避免页面在轻量探测 `status(false)` 之后、建连完成之前错失能力刷新。
+        let connected = self.conns.lock().hasAlive();
+        if (connected || self.meta.lock().probe.is_some())
+            && let Some(statusLine) = encodeEvent(&AcpStreamEvent::Status {
+                status: self.buildStatus(connected),
+            })
+        {
+            let _ = tx.try_send(statusLine);
         }
         self.streams.lock().insert(streamId.clone(), tx);
         AcpEventStream {
@@ -708,6 +722,7 @@ impl AcpHub {
             sandbox: settings.sandbox,
             remoteToolkit: settings.remoteToolkit,
             workspaceToolkit: settings.workspaceToolkit,
+            browserToolkit: settings.browserToolkit,
             fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
@@ -765,7 +780,7 @@ impl AcpHub {
         self.buildStatus(connected)
     }
 
-    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` / `workspaceToolkit`
+    /// 更新非机密配置：`agyPath` / `sandbox` / `fullAccess` 变更时重启托管进程；`remoteToolkit` / `workspaceToolkit` / `browserToolkit`
     /// 只影响之后新建或载入的会话（不断开 agy）：已载入的会话标记为待重新载入，下次打开时按新开关注入并吊销旧授权。
     pub async fn updateSettings(
         self: &Arc<Self>,
@@ -786,6 +801,9 @@ impl AcpHub {
             if let Some(workspaceToolkit) = patch.workspaceToolkit {
                 cur.workspaceToolkit = workspaceToolkit;
             }
+            if let Some(browserToolkit) = patch.browserToolkit {
+                cur.browserToolkit = browserToolkit;
+            }
             if let Some(fullAccess) = patch.fullAccess {
                 cur.fullAccess = fullAccess;
             }
@@ -794,8 +812,9 @@ impl AcpHub {
                 self.meta.lock().launchArgs = buildPublicArgs(&cur);
             }
             let restart = cur.agyPath != before.agyPath || cur.sandbox != before.sandbox || cur.fullAccess != before.fullAccess;
-            let toolkitChanged =
-                cur.remoteToolkit != before.remoteToolkit || cur.workspaceToolkit != before.workspaceToolkit;
+            let toolkitChanged = cur.remoteToolkit != before.remoteToolkit
+                || cur.workspaceToolkit != before.workspaceToolkit
+                || cur.browserToolkit != before.browserToolkit;
             (restart, toolkitChanged)
         };
 
@@ -1045,6 +1064,12 @@ impl AcpHub {
             spawnShutdown(ctrl);
         }
 
+        // 广播建连与 initialize 握手后的最新能力（promptCapabilities / capabilities / connected），
+        // 让前端 `+` 菜单与状态条实时显示完整能力。
+        self.broadcast(AcpStreamEvent::Status {
+            status: self.buildStatus(true),
+        });
+
         Ok(conn)
     }
 
@@ -1112,6 +1137,9 @@ impl AcpHub {
                 if dropSpawned {
                     spawnShutdown(conn);
                 }
+                self.broadcast(AcpStreamEvent::Status {
+                    status: self.buildStatus(true),
+                });
                 Ok((chosen, ctrlGuard))
             }
             None => {
@@ -1188,6 +1216,9 @@ impl AcpHub {
                 if dropSpawned {
                     spawnShutdown(conn);
                 }
+                self.broadcast(AcpStreamEvent::Status {
+                    status: self.buildStatus(true),
+                });
                 Ok((chosen, ctrlGuard))
             }
             None => {
@@ -1646,15 +1677,31 @@ impl AcpHub {
                 }
             })?;
 
-        self.meta.lock().authState = AcpAuthState::Authenticated;
+        let metaChanged = {
+            let mut meta = self.meta.lock();
+            let changed = meta.authState != AcpAuthState::Authenticated;
+            meta.authState = AcpAuthState::Authenticated;
+            changed
+        };
         let Some(sessionId) = res.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
             self.revokeGrant(grant);
             return Err(AcpError::badGateway("ACP_BAD_RESPONSE", "agy 未返回 sessionId"));
         };
         let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
-        if tier.is_some() {
-            self.meta.lock().tier = tier.clone();
+        let tierChanged = if tier.is_some() {
+            let mut meta = self.meta.lock();
+            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
+                != tier.as_ref().map(|t| (&t.id, &t.name));
+            meta.tier = tier.clone();
+            changed
+        } else {
+            false
+        };
+        if metaChanged || tierChanged {
+            self.broadcast(AcpStreamEvent::Status {
+                status: self.buildStatus(true),
+            });
         }
 
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
@@ -1667,7 +1714,20 @@ impl AcpHub {
         let replaced = {
             let mut guard = self.sessions.lock();
             let replaced = guard.get_mut(&sessionId).and_then(|existing| {
+                // `session/new` 返回前 agy 会先推送 `available_commands_update` 与 `usage_update` 等初始化通知，必须保留。
                 state.commands = existing.commands.clone();
+                if state.contextUsage.is_none() {
+                    state.contextUsage = existing.contextUsage.clone();
+                }
+                if state.plan.is_empty() && !existing.plan.is_empty() {
+                    state.plan = existing.plan.clone();
+                }
+                if state.focus.is_none() {
+                    state.focus = existing.focus.clone();
+                }
+                if state.title.is_empty() && !existing.title.is_empty() {
+                    state.title = existing.title.clone();
+                }
                 existing.toolkitGrant.take()
             });
             guard.insert(sessionId.clone(), state.clone());
@@ -1778,11 +1838,27 @@ impl AcpHub {
             }
         };
 
-        self.meta.lock().authState = AcpAuthState::Authenticated;
+        let metaChanged = {
+            let mut meta = self.meta.lock();
+            let changed = meta.authState != AcpAuthState::Authenticated;
+            meta.authState = AcpAuthState::Authenticated;
+            changed
+        };
         let (configOptions, legacyModes) = parseSessionOptions(&res);
         let tier = parseTierInfo(&res);
-        if tier.is_some() {
-            self.meta.lock().tier = tier.clone();
+        let tierChanged = if tier.is_some() {
+            let mut meta = self.meta.lock();
+            let changed = meta.tier.as_ref().map(|t| (&t.id, &t.name))
+                != tier.as_ref().map(|t| (&t.id, &t.name));
+            meta.tier = tier.clone();
+            changed
+        } else {
+            false
+        };
+        if metaChanged || tierChanged {
+            self.broadcast(AcpStreamEvent::Status {
+                status: self.buildStatus(true),
+            });
         }
 
         let (snapshot, replaced) = {

@@ -8,6 +8,11 @@
 mod askUser;
 mod biliEyes;
 mod browser;
+#[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) use browser::{
+    browserParameters, browserPrompt, browserToolDescription, normalizeHostResult as normalizeBrowserHostResult,
+    parseBrowserArgs,
+};
 mod canvas;
 mod exfilCard;
 pub mod ffmpeg;

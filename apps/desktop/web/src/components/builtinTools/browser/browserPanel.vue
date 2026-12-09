@@ -16,7 +16,7 @@
         :title="inSidebar ? '已在右侧边栏显示，点击定位' : '在右侧边栏打开浏览器'"
         @click="openInSidebar">
         <icon-layout-sidebar-right-expand :size="12" aria-hidden="true" />
-        <span>{{ inSidebar ? "侧栏中" : "侧边栏" }}</span>
+        <span>{{ inSidebar ? "已在侧栏" : "在侧边栏打开" }}</span>
       </button>
       <template v-else-if="!hasSidebarHost">
         <el-button v-if="session?.browserSessionId && effectiveStatus !== 'ended' && live !== false" text size="small" aria-label="在常驻面板打开" title="在常驻面板打开" @click="openDockPanel"><icon-layout-navbar-expand :size="12" aria-hidden="true" /><span>面板</span></el-button>
@@ -249,9 +249,11 @@ const effectiveStatus = computed<BrowserViewerStatus>(() => {
 });
 const canOpenInSidebar = computed(() => Boolean(
   hasSidebarHost.value
-  && session.value?.browserSessionId
   && effectiveStatus.value !== "ended"
-  && (props.live !== false || sharedSession.value?.status === "running"),
+  && (
+    (session.value?.browserSessionId && (props.live !== false || sharedSession.value?.status === "running"))
+    || (props.live !== false && latestTool.value?.status === "running")
+  ),
 ));
 const canNavigate = computed(() => viewer.canNavigate.value && Boolean(browserScope.value));
 const showControlBar = computed(() => props.live !== false && session.value?.status === "running" && effectiveStatus.value !== "ended");
@@ -317,24 +319,44 @@ const operationLabel = computed(() => {
   return label ? `${label}${tool.status === "running" ? "…" : "完成"}` : "";
 });
 
+function parseSessionObject(raw: unknown): PanelSession | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const record = raw as Record<string, unknown>;
+  const data = (
+    typeof record.browserSessionId === "string"
+      ? record
+      : record.details && typeof record.details === "object"
+        ? record.details as Record<string, unknown>
+        : record.result && typeof record.result === "object"
+          ? record.result as Record<string, unknown>
+          : undefined
+  );
+  if (!data || typeof data.browserSessionId !== "string" || !data.browserSessionId.trim()) return;
+  if (data.status !== "running" && data.status !== "closed") return;
+  const parsed: PanelSession = { browserSessionId: data.browserSessionId.trim(), status: data.status };
+  if (typeof data.tabId === "string") parsed.tabId = data.tabId;
+  if (typeof data.title === "string") parsed.title = data.title;
+  if (typeof data.url === "string") parsed.url = data.url;
+  if (typeof data.canGoBack === "boolean") parsed.canGoBack = data.canGoBack;
+  if (typeof data.canGoForward === "boolean") parsed.canGoForward = data.canGoForward;
+  if (data.attention === "sensitiveInput") parsed.attention = "sensitiveInput";
+  const control = parseBrowserControl(data.control);
+  if (control) parsed.control = control;
+  return parsed;
+}
+
 function readSession(tool: ToolCall): PanelSession | undefined {
-  try {
-    // 截图结果的图片块会追加为 [image]，会话信息始终位于首行 JSON。
-    const value: unknown = JSON.parse((tool.result ?? "null").trimStart().split("\n", 1)[0]!);
-    if (!value || typeof value !== "object" || !("browserSessionId" in value) || typeof value.browserSessionId !== "string" || !value.browserSessionId.trim()) return;
-    const data = value as Record<string, unknown>;
-    if (data.status !== "running" && data.status !== "closed") return;
-    const parsed: PanelSession = { browserSessionId: value.browserSessionId, status: data.status };
-    if (typeof data.tabId === "string") parsed.tabId = data.tabId;
-    if (typeof data.title === "string") parsed.title = data.title;
-    if (typeof data.url === "string") parsed.url = data.url;
-    if (typeof data.canGoBack === "boolean") parsed.canGoBack = data.canGoBack;
-    if (typeof data.canGoForward === "boolean") parsed.canGoForward = data.canGoForward;
-    if (data.attention === "sensitiveInput") parsed.attention = "sensitiveInput";
-    const control = parseBrowserControl(data.control);
-    if (control) parsed.control = control;
-    return parsed;
-  } catch { return; }
+  const raw = (tool.result ?? "").trim();
+  if (!raw) return;
+  // 截图结果的图片块会追加为 [image]，会话信息优先位于首行 JSON；外部 ACP / MCP 返回多行格式化 JSON 时退回全文解析。
+  const firstLine = raw.split("\n", 1)[0]!;
+  for (const candidate of firstLine === raw ? [raw] : [firstLine, raw]) {
+    try {
+      const parsed = parseSessionObject(JSON.parse(candidate));
+      if (parsed) return parsed;
+    } catch { /* 尝试下一候选 */ }
+  }
+  return;
 }
 
 watch(() => [latestTool.value?.id, latestTool.value?.result, latestTool.value?.status, latestTool.value?.args?.browserSessionId, props.tools.length, props.fallbackSessionId] as const, (current, previous) => {
@@ -448,7 +470,7 @@ watch([() => props.active, browserScope, () => toolSession.value?.browserSession
     viewer.syncStream(false, sessionId, scope, closed, true);
     return;
   }
-  if (!scope) {
+  if (!scope && !hasSidebarHost.value) {
     viewer.syncStream(false, sessionId, undefined, closed, false);
     if (active && live !== false) status.value = "waiting";
     return;
@@ -703,14 +725,17 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
 
   &.nestedSidebarCard {
     width: min(100%, 340px);
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+    border: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiShadowCard);
+    transition: border-color var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
-      background: var(--uiFillDefault);
+      border-color: var(--uiBorderDefault);
     }
 
     &.syncedInSidebar {
-      background: var(--uiFillDefault);
+      border-color: color-mix(in oklch, var(--uiBrand) 38%, var(--uiBorderDefault));
     }
 
     .browserPanelScreen {
@@ -732,8 +757,8 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
       padding: 0 var(--uiSpace8);
       border: 0;
       border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextSecondary);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
       font: inherit;
       font-size: var(--uiFontCaption);
       font-weight: 500;
@@ -841,8 +866,8 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
       font-size: var(--uiFontCaption);
       font-weight: 500;
       box-shadow: var(--uiShadowCard);
-      opacity: 0;
-      transform: translateY(3px);
+      opacity: 0.9;
+      transform: translateY(0);
       pointer-events: none;
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
     }
@@ -850,7 +875,7 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
     &:hover .sidebarOpenHint,
     &:focus-visible .sidebarOpenHint {
       opacity: 1;
-      transform: translateY(0);
+      transform: translateY(-1px);
     }
 
     &:focus-visible {

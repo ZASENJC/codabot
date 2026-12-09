@@ -127,18 +127,68 @@ const exactToolLabels: Record<string, string> = {
   browser: "浏览器",
 };
 
+function canonicalToolLeaf(raw: string): string {
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(/^run\s+/i, "").trim();
+  const afterDunder = stripped.includes("__") ? stripped.slice(stripped.lastIndexOf("__") + 2) : stripped;
+  const parts = afterDunder.split(/[:/.]/);
+  return parts[parts.length - 1] ?? afterDunder;
+}
+
 function toolLeaf(name: string): string {
-  const idx = name.lastIndexOf("__");
-  return idx >= 0 ? name.slice(idx + 2) : name;
+  return canonicalToolLeaf(name);
+}
+
+function parseToolArgsObject(args: unknown): Record<string, unknown> | null {
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    return args as Record<string, unknown>;
+  }
+  if (typeof args === "string") {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch { /* 非 JSON 字符串参数忽略 */ }
+  }
+  return null;
 }
 
 export function isPlanTool(tool: AcpToolCall): boolean {
-  const leaf = toolLeaf(tool.name);
-  return leaf === "update_steps" || leaf === "TodoWrite" || leaf === "todo_write" || leaf === "update_plan";
+  for (const raw of [tool.name, tool.title]) {
+    if (!raw) continue;
+    const leaf = canonicalToolLeaf(raw);
+    if (leaf === "update_steps" || leaf === "TodoWrite" || leaf === "todo_write" || leaf === "update_plan") {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isBrowserToolCall(tool: AcpToolCall): boolean {
-  return toolLeaf(tool.name) === "browser";
+  for (const raw of [tool.name, tool.title]) {
+    if (!raw) continue;
+    const stripped = raw.trim().replace(/^run\s+/i, "").trim();
+    const leaf = canonicalToolLeaf(stripped);
+    if (leaf === "browser" || /(?:^|[_:/.-])browser$/i.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
+  if (!isBrowserToolCall(tool)) return false;
+  const names = `${tool.name} ${tool.title}`.toLowerCase();
+  if (names.includes("coda-browser") || names.includes("coda_browser")) return true;
+  if (tool.output && tool.output.includes("browserSessionId")) return true;
+  const args = parseToolArgsObject(tool.args);
+  if (typeof args?.browserSessionId === "string" && args.browserSessionId.trim()) return true;
+  const action = typeof args?.action === "string" ? args.action : "";
+  return [
+    "open", "navigate", "snapshot", "read", "click", "hover", "type", "pressKey",
+    "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close",
+  ].includes(action);
 }
 
 function normalizeStepStatus(raw: unknown): AcpPlanEntry["status"] {
@@ -152,8 +202,9 @@ function normalizeStepStatus(raw: unknown): AcpPlanEntry["status"] {
 
 /** 提取 `update_steps` / `TodoWrite` 工具参数里的结构化步骤清单。 */
 export function planEntriesFromTool(tool: AcpToolCall): AcpPlanEntry[] {
-  if (!isPlanTool(tool) || !tool.args || typeof tool.args !== "object") return [];
-  const rec = tool.args as Record<string, unknown>;
+  if (!isPlanTool(tool)) return [];
+  const rec = parseToolArgsObject(tool.args);
+  if (!rec) return [];
   const rawList = rec.steps ?? rec.todos ?? rec.entries ?? rec.items;
   if (!Array.isArray(rawList)) return [];
   return rawList.flatMap(item => {
@@ -168,6 +219,14 @@ export function planEntriesFromTool(tool: AcpToolCall): AcpPlanEntry[] {
       priority: priority === "high" || priority === "medium" || priority === "low" ? priority : undefined,
     }];
   });
+}
+
+/** 提取 `update_focus` 工具参数里的活动焦点短语。 */
+export function focusFromTool(tool: AcpToolCall): string {
+  const isFocus = [tool.name, tool.title].some(raw => raw && canonicalToolLeaf(raw) === "update_focus");
+  if (!isFocus) return "";
+  const rec = parseToolArgsObject(tool.args);
+  return readString(rec, ["focus"]);
 }
 
 export type AcpSubagentInfo = {
@@ -206,7 +265,7 @@ export function toolIcon(tool: AcpToolCall): Component {
   if (leaf === "send_message") return IconMessageForward;
   if (leaf === "schedule") return IconClock;
   if (leaf === "run_workflow") return IconGitBranch;
-  if (leaf === "browser") return IconBrowser;
+  if (isBrowserToolCall(tool)) return IconBrowser;
   if (leaf === "search_web") return IconWorld;
   if (leaf === "search_marketplace") return IconSearch;
   if (isTerminalTool(tool)) return IconTerminal2;
@@ -217,6 +276,7 @@ export function toolIcon(tool: AcpToolCall): Component {
 /** 行首名称：识别 `agy` 原生工具为简洁中文名，其余有独立工具名就用它，否则用工具类型的中文名。 */
 export function toolLabel(tool: AcpToolCall): string {
   if (questionItems(tool).length) return "提问";
+  if (isBrowserToolCall(tool)) return "浏览器";
   const leaf = toolLeaf(tool.name);
   if (exactToolLabels[leaf]) return exactToolLabels[leaf]!;
   if (tool.name && tool.name !== tool.title) return tool.name;
@@ -435,7 +495,12 @@ export type AcpBlock =
  * 把一条助手消息拆成显示块。`live`：这条消息仍在生成（会话运行中的最后一条），它的最后一段思考算作「正在思考」，
  * 最后一段正文按流式渲染（未闭合的 Markdown 语法先不展开）。
  */
-export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: string): AcpBlock[] {
+export function buildAcpBlocks(
+  message: AcpMessage,
+  live: boolean,
+  directory?: string,
+  hiddenToolIds?: ReadonlySet<string>,
+): AcpBlock[] {
   const parts = message.parts?.length ? message.parts : message.text ? [{ type: "text" as const, text: message.text }] : [];
   const blocks: AcpBlock[] = [];
   let tools: AcpToolCall[] = [];
@@ -461,6 +526,7 @@ export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: s
 
   parts.forEach((part, index) => {
     if (part.type === "tool") {
+      if (hiddenToolIds?.has(part.tool.toolCallId)) return;
       if (isActiveImageGenTool(part.tool)) {
         flush();
         blocks.push({ kind: "tool", key: part.tool.toolCallId, tool: part.tool });
