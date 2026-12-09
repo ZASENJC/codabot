@@ -268,6 +268,12 @@ export function createCcStore(remote: RemoteSession) {
     return Boolean(terminal && (terminal.status === "running" || terminal.status === "reconnecting"));
   }
 
+  /** 远程会话是否在线已连接：所属主机已连接，且该会话的远端终端处于运行态。 */
+  function isConnected(session: HarnessCcSession): boolean {
+    if (remote.hostStates.value[session.hostId]?.status !== "connected") return false;
+    return terminalOf(session)?.status === "running";
+  }
+
   async function load() {
     try {
       sessions.value = (await api.listCcSessions()).sessions;
@@ -339,6 +345,7 @@ export function createCcStore(remote: RemoteSession) {
         modified: new Date(item.updatedAt).toISOString(),
         messageCount: 1,
         kernel: adapter === "agy" ? "tui:agy" : "tui:claudeCode",
+        remoteConnected: isConnected(item),
       };
     });
   }
@@ -952,7 +959,7 @@ export function createCcStore(remote: RemoteSession) {
     startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
     load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
-    terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,
+    terminalOf, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }
 

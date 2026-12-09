@@ -213,13 +213,26 @@
                           <span
                             v-else-if="sess.kernel === 'tui:agy'"
                             class="kernelLogoWrap remote"
-                            title="远程 Antigravity">
+                            :class="{ connected: sess.remoteConnected }"
+                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
                             <img
                               class="kernelLogo"
                               :src="antigravityLogo"
                               width="14"
                               height="14"
-                              alt="远程 Antigravity">
+                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <svg
+                              class="remoteCloudBadge"
+                              viewBox="-1 2 26 19"
+                              fill="none"
+                              aria-hidden="true">
+                              <path
+                                class="remoteCloudPath"
+                                d="M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round" />
+                            </svg>
                           </span>
                           <img
                             v-else-if="sess.kernel === 'tui:claudeCode'"
@@ -1547,6 +1560,8 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         }
 
         .kernelLogoWrap {
+          $remoteCloudMask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='19' viewBox='-1 2 26 19'><path d='M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z' fill='black' stroke='black' stroke-width='5.2' stroke-linejoin='round'/></svg>");
+
           position: relative;
           display: inline-flex;
           flex-shrink: 0;
@@ -1558,16 +1573,41 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
             margin-right: 0;
           }
 
-          &.remote::after {
-            content: "";
-            position: absolute;
-            right: -2px;
-            bottom: -1px;
-            width: 5px;
-            height: 5px;
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiBrand);
-            box-shadow: 0 0 0 1.5px var(--uiBgSurface);
+          &.remote {
+            // 透明镂空右下角小云区域，确保浅深底色、悬停选中态与 macGlass 玻璃材质下均无实色补丁
+            > .kernelLogo {
+              -webkit-mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              -webkit-mask-position: 0 0, 6px 8px;
+              -webkit-mask-size: 100% 100%, 11px 8px;
+              -webkit-mask-repeat: no-repeat, no-repeat;
+              -webkit-mask-composite: xor;
+              mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              mask-position: 0 0, 6px 8px;
+              mask-size: 100% 100%, 11px 8px;
+              mask-repeat: no-repeat, no-repeat;
+              mask-composite: exclude;
+            }
+
+            .remoteCloudBadge {
+              position: absolute;
+              right: -3px;
+              bottom: -2px;
+              width: 11px;
+              height: 8px;
+              overflow: visible;
+              pointer-events: none;
+
+              .remoteCloudPath {
+                stroke: var(--uiTextTertiary);
+                stroke-dasharray: 3.5 4.8;
+                transition: stroke var(--uiDurationFast) var(--uiEaseStandard);
+              }
+            }
+
+            &.connected .remoteCloudBadge .remoteCloudPath {
+              stroke: var(--uiBrand);
+              stroke-dasharray: none;
+            }
           }
         }
 
