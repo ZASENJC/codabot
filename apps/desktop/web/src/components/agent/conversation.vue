@@ -47,7 +47,8 @@
         :messages="messages"
         :retryAttempt="retryAttempt"
         :running="busy || remoteRunning"
-        :compacting="compacting" />
+        :compacting="compacting"
+        :tps="liveTps" />
       <messageInput
         ref="input"
         v-model:selectedModel="selectedModel"
@@ -115,6 +116,7 @@ import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import { draftKey, keepDraft, takeDraft } from "./conversation/draftMemory";
+import { createLiveTpsMeter } from "./conversation/liveTps";
 import { stripLeadingQuotes, type QuoteReplyItem } from "./conversation/quoteReply";
 import botProgress from "@/components/bot/botProgress.vue";
 import goalStartDialog from "@/components/bot/goalStartDialog.vue";
@@ -151,7 +153,22 @@ function activeSessionFile(): string | undefined {
 }
 
 const busy = ref(false);
-watch(() => busy.value || remoteRunning.value, active => emit("busy", active), { immediate: true });
+const liveTps = ref<number | null>(null);
+const tpsMeter = scope.surface === "harness"
+  ? createLiveTpsMeter({ onChange: value => { liveTps.value = value; } })
+  : null;
+let lastStatsOutput = props.initialSession?.stats?.tokens.output ?? 0;
+watch(() => busy.value || remoteRunning.value, active => {
+  emit("busy", active);
+  if (!tpsMeter) return;
+  if (active) {
+    lastStatsOutput = stats.value?.tokens.output ?? lastStatsOutput;
+    tpsMeter.reset();
+    tpsMeter.noteStepStart();
+  } else {
+    tpsMeter.reset();
+  }
+}, { immediate: true });
 const compacting = ref(false);
 const retryAttempt = ref(props.initialSession?.modelRetry);
 function reconcileSend(id: string, optimistic: AgentMessage) {
@@ -233,16 +250,45 @@ function applyEvent(event: AgentEvent) {
       break;
     case "modelRetry":
       retryAttempt.value = event.attempt || undefined;
-      if (event.attempt) console.warn("模型请求重连", props.sessionFile, event.code, event.attempt);
+      if (event.attempt) {
+        tpsMeter?.pause();
+        console.warn("模型请求重连", props.sessionFile, event.code, event.attempt);
+      }
       break;
-    case "compaction": compacting.value = event.active; break;
+    case "compaction":
+      compacting.value = event.active;
+      if (event.active) tpsMeter?.pause();
+      else tpsMeter?.noteStepStart();
+      break;
     case "goalEvent": updateSessionGoal(event.goal, isGoalTerminal(event.goal)); break;
     case "session":
       latestSessionFile = event.file;
       emit("session", event.file);
       break;
-    case "stats": stats.value = event.stats; contextUsage.value = event.contextUsage; break;
-    default: stream.receive(event);
+    case "stats": {
+      const nextOutput = event.stats?.tokens?.output ?? 0;
+      if (tpsMeter && (busy.value || remoteRunning.value)) {
+        tpsMeter.recordStepFallback(Math.max(0, nextOutput - lastStatsOutput));
+      }
+      if (nextOutput > 0) lastStatsOutput = nextOutput;
+      stats.value = event.stats;
+      contextUsage.value = event.contextUsage;
+      break;
+    }
+    default:
+      if (tpsMeter) {
+        if ((event.type === "text" || event.type === "thinking") && event.delta) {
+          tpsMeter.pushText(event.delta);
+        } else if (event.type === "question") {
+          tpsMeter.pause();
+        } else if (event.type === "tool") {
+          if (event.tool.status === "running") tpsMeter.pause(true);
+          else tpsMeter.noteNextStepStart();
+        } else if (event.type === "userMessage") {
+          tpsMeter.noteStepStart();
+        }
+      }
+      stream.receive(event);
   }
 }
 
@@ -363,6 +409,7 @@ function refresh(session: AgentConversation) {
   remoteRunning.value = session.running ?? false;
   retryAttempt.value = session.modelRetry;
   stats.value = session.stats;
+  lastStatsOutput = session.stats?.tokens.output ?? lastStatsOutput;
   contextUsage.value = session.contextUsage;
   applyRefreshGoal(session.goal ?? null);
   return true;
@@ -870,6 +917,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend, goalReq
                 messages.value.push(userMessage, reply);
               }
               stats.value = undefined;
+              lastStatsOutput = 0;
               contextUsage.value = undefined;
             }
             if (editing) await instance.restoreEditingDraft();

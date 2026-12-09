@@ -217,6 +217,7 @@
       :sessionKey="session?.sessionId ?? ''"
       :toolCount="turnProgress.toolCount"
       :turnStartedAt="turnProgress.turnStartedAt"
+      :tps="liveTps"
       :expanded="composerExpanded" />
 
     <!-- 底部输入浮岛（视觉与展开/收起交互与 Coda Harness messageInput.harnessSurface 保持一致） -->
@@ -903,6 +904,7 @@ const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
 const busy = computed(() => Boolean(session.value?.running || session.value?.background));
+const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
 const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
 const turnProgress = computed(() => {
   const current = session.value;

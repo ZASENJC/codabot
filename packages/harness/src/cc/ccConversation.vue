@@ -191,7 +191,7 @@
       :sessionKey="session?.sessionId ?? ''"
       :toolCount="turnProgress.toolCount"
       :turnStartedAt="turnProgress.turnStartedAt"
-      :detail="progressDetail"
+      :tps="liveTps"
       :expanded="composerExpanded" />
 
     <!-- 底部输入浮岛：与 agy 及 Coda Harness messageInput.harnessSurface 同一结构、展开收起与样式（rows/composerStyle.scss） -->
@@ -701,7 +701,11 @@ const rows = computed<RowMessage[]>(() => {
 
 const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : liveQueued.value) : []));
 const spinnerVerb = computed(() => (working.value ? live.value?.spinner?.verb ?? "" : ""));
-const progressDetail = computed(() => (working.value ? live.value?.spinner?.detail?.trim() ?? "" : ""));
+const liveTps = computed(() => {
+  if (props.store.startPhase.value || props.store.switchingModel.value) return null;
+  if (!working.value && !awaiting.value) return null;
+  return props.store.liveTps(session.value?.sessionId);
+});
 const turnProgress = computed(() => {
   if (!working.value) return { toolCount: 0, runningTool: undefined, lastPart: undefined, turnStartedAt: undefined };
   return inspectCurrentTurn(rows.value);
