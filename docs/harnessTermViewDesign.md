@@ -130,14 +130,14 @@ flowchart LR
 
 ### 4.3 增量推送
 
-- **跟读通道**：每个被订阅的会话记录开一条长时 `exec` 流 `tail -c +<偏移> -F <路径>`（GNU、BusyBox 与 BSD `tail` 均支持；GNU 用 inotify，延迟在毫秒级）。`connection.rs` 新增流类别 `Tail`，每主机最多 4 条，不挤占终端、同步与短命令。超出配额或远端 `tail` 不可用时，退回经现有 `exec` 按偏移轮询：工作中 500 ms、空闲 3 s。
+- **跟读通道与内存热缓存**：每个被订阅的会话记录开一条长时 `exec` 流 `tail -c +<偏移> -F <路径>`（GNU、BusyBox 与 BSD `tail` 均支持；GNU 用 inotify，延迟在毫秒级），无人订阅后保留 20 秒宽限期（与实时层共用，宽限期内切回立即复用不重建通道）。`connection.rs` 新增流类别 `Tail`，每主机最多 4 条，不挤占终端、同步与短命令。超出配额或远端 `tail` 不可用时，退回经现有 `exec` 按偏移轮询：工作中 500 ms、空闲 2 s。后端同时为活跃跟读终端维护有界纯内存热缓存（至多 16 个终端、每终端最近 300 条，绝不落本机磁盘，遵循 `TV-D7`），仅当活跃 `tail -F` 无缺口紧跟时允许首屏或 `?after=` 零 SSH 命中。
 - **路径只认定位结果**：只跟读 `tracker.rs` 定位到的会话记录，且路径必须落在 `~/.claude/projects/` 下，不能借此读远端任意文件。
 - **换文件**：`/clear`、`/resume` 或重启 CLI 后定位到新文件时，停旧流开新流，事件带 `reset` 与新路径，中栏插入分界线。
 - **事件**：`term.transcript { terminalId, path, entries, fromOffset, nextOffset, reset? }`，只发给订阅了该终端会话的流；与现有 `term.snapshot` 一样带序号，缺口时重新拉取当前页。
 
 ### 4.4 分页与按需展开
 
-- 打开时只读末尾一页（首屏默认最近 60 个条目，向上翻页按 150 条，`GET /terminals/:terminalId/conversation`；首次拉末页一次往返合并 `wc -c` + 末尾 512 KiB 读取 + `gzip -1` 压缩传输，续读按块长加倍倒扫）；向上滚动加载更早的（`?before=<offset>`）。
+- 打开时只读末尾一页（首屏默认最近 60 个条目，向上翻页按 150 条，`GET /terminals/:terminalId/conversation`；首次拉末页一次往返合并 `wc -c` + 末尾 512 KiB 读取 + `gzip -1` 压缩传输，续读按块长加倍倒扫）；向上滚动加载更早的（`?before=<offset>`）；切回已载入会话、事件流重连或推送出现偏移缺口时，前端保留现有列表不闪加载态，改为通过 `?after=<offset>` 增量追平（后端命中内存热缓存时零 SSH 直接返回，未命中时单次压缩正向读取增量，文件变短或增量超过 2 MiB 时自动回退返回最新末页）。
 - 工具结果全文、图片、长正文按偏移按需取（`GET /terminals/:terminalId/conversation/item?offset=`），读出那一行再取对应部分。几十 MB 的会话记录也只读需要的部分。
 
 ## 5. 实时层：屏幕

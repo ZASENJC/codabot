@@ -14,8 +14,6 @@ use std::time::{Duration, Instant};
 const throttle: Duration = Duration::from_millis(60);
 /// 没有画面变化时也隔这么久核对一次（状态从工作中回到空闲时清掉实时块）。
 const idleCheck: Duration = Duration::from_secs(1);
-/// 没人订阅后再保留多久。
-const unwantedGrace: Duration = Duration::from_secs(5);
 /// 运行中工具最多带几行输出。
 const toolLinesMax: usize = 8;
 /// 正文最多带多少字符（超出只留末尾）。
@@ -386,9 +384,16 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             return;
         }
         if hub.streams.wantsConversation(terminalId) {
-            unwantedSince = None;
-        } else if unwantedSince.get_or_insert_with(Instant::now).elapsed() >= unwantedGrace {
-            return;
+            // 宽限期内重新切回订阅：清掉去重标志，立刻补发一次当前实时画面
+            if unwantedSince.take().is_some() {
+                sent = false;
+            }
+        } else {
+            if unwantedSince.get_or_insert_with(Instant::now).elapsed() >= super::transcriptTail::unwantedGrace {
+                return;
+            }
+            // 宽限期无人订阅时跳过屏幕解析与推送，避免空耗 CPU
+            continue;
         }
         // tmux 回滚模式里画面不是程序当前的输出：保持上一次的结果
         if term.inTmuxScrollback() {

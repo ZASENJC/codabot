@@ -72,9 +72,13 @@ export const sendInput = (terminalId: string, body: HarnessRemoteInput) => bridg
 export const reclaimTerminal = (terminalId: string) => bridge().request<HarnessRemoteTerminal>("POST", `/terminals/${terminalId}/reclaim`, {});
 export const resizeTerminal = (terminalId: string, body: HarnessRemoteResize) => bridge().request<unknown>("POST", `/terminals/${terminalId}/resize`, body);
 export const subscribeEvents = (streamId: string, body: HarnessRemoteSubscribe) => bridge().request<unknown>("POST", `/events/${streamId}/subscribe`, body);
-// 中栏 CC 会话（设计 harnessTermViewDesign §4.4）：末尾一页 / `before` 之前一页、按偏移取单条全文。
-export const conversationPage = (terminalId: string, before?: number, limit?: number) => {
-  const query = [before === undefined ? "" : `before=${before}`, limit === undefined ? "" : `limit=${limit}`].filter(Boolean).join("&");
+// 中栏 CC 会话（设计 harnessTermViewDesign §4.4）：末尾一页 / `before` 之前一页 / `after` 之后增量追平、按偏移取单条全文。
+export const conversationPage = (terminalId: string, before?: number, limit?: number, after?: number) => {
+  const query = [
+    before === undefined ? "" : `before=${before}`,
+    after === undefined ? "" : `after=${after}`,
+    limit === undefined ? "" : `limit=${limit}`,
+  ].filter(Boolean).join("&");
   return bridge().request<HarnessConvPage>("GET", `/terminals/${terminalId}/conversation${query ? `?${query}` : ""}`);
 };
 export const conversationItem = (terminalId: string, offset: number, index: number) =>
@@ -89,8 +93,12 @@ export const listCcSessions = () => bridge().request<HarnessCcSessionList>("GET"
 export const createCcSession = (body: HarnessCcCreate) => bridge().request<HarnessCcSession>("POST", "/cc/sessions", body);
 export const patchCcSession = (sessionId: string, patch: HarnessCcPatch) => bridge().request<HarnessCcSession>("PATCH", `/cc/sessions/${sessionId}`, patch);
 // 终端已结束的会话：按索引在远端定位会话记录，只读（主机须已连接）。
-export const ccConversationPage = (sessionId: string, before?: number, limit?: number) => {
-  const query = [before === undefined ? "" : `before=${before}`, limit === undefined ? "" : `limit=${limit}`].filter(Boolean).join("&");
+export const ccConversationPage = (sessionId: string, before?: number, limit?: number, after?: number) => {
+  const query = [
+    before === undefined ? "" : `before=${before}`,
+    after === undefined ? "" : `after=${after}`,
+    limit === undefined ? "" : `limit=${limit}`,
+  ].filter(Boolean).join("&");
   return bridge().request<HarnessConvPage>("GET", `/cc/sessions/${sessionId}/conversation${query ? `?${query}` : ""}`);
 };
 export const deleteCcSession = (sessionId: string, mode?: HarnessRemoteCloseMode) => bridge().request<unknown>("DELETE", `/cc/sessions/${sessionId}${mode ? `?mode=${mode}` : ""}`);

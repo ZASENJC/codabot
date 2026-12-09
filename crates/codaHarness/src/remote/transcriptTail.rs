@@ -4,8 +4,9 @@
 //! `/clear`、`/resume` 之后 CLI 换文件：按进程登记的会话（`sessions/<pid>.json`）重新定位，从新文件开头读起并带 `reset`。
 
 use super::api::{Adapter, AgentState, Event, TerminalStatus};
-use super::convApi::{ConvBody, ConvMeta};
+use super::convApi::{ConvBody, ConvEntry, ConvMeta, ConvPage};
 use super::execStream::{ExecStream, StreamClass, StreamItem};
+use super::hubConversation::{keepLast, sessionIdOf};
 use super::procTree;
 use super::remoteShell::shellQuote;
 use super::terminal::Terminal;
@@ -14,12 +15,15 @@ use super::transcript::{self, Format, TranscriptRef};
 use super::transcriptView::{Limits, mapChunk};
 use super::RemoteHub;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 没人订阅后再保留多久（页面切换、重订阅的空窗）。
-const unwantedGrace: Duration = Duration::from_secs(5);
+/// 没人订阅后再保留多久（页面切换、会话来回切换、重订阅的空窗；`liveRegion` 共用此时长）。
+pub(super) const unwantedGrace: Duration = Duration::from_secs(20);
+/// 内存热缓存上界（只在进程内存里保留、绝不落本机磁盘，遵循 TV-D7）。
+const cacheTerminalsMax: usize = 16;
+const cacheEntriesMax: usize = 300;
 const tick: Duration = Duration::from_millis(250);
 const pollWorking: Duration = Duration::from_millis(500);
 const pollIdle: Duration = Duration::from_secs(2);
@@ -50,9 +54,54 @@ pub(crate) async fn conversationRef(hub: &RemoteHub, term: &Terminal) -> Option<
     tracker::transcriptFor(hub, term).await.filter(|tr| tr.format == Format::Claude && safePath(&tr.path))
 }
 
+struct CachedConv {
+    path: String,
+    startOffset: u64,
+    endOffset: u64,
+    hasMore: bool,
+    entries: Vec<ConvEntry>,
+    meta: ConvMeta,
+    /// 仅当当前有活跃 `tail -F` 实时跟读同一文件且无偏移缺口时为真。
+    live: bool,
+    lastUsed: Instant,
+}
+
+struct FollowMark {
+    path: String,
+    startedAt: u64,
+}
+
+#[derive(Default)]
+struct CacheState {
+    cache: HashMap<String, CachedConv>,
+    follows: HashMap<String, FollowMark>,
+}
+
 #[derive(Default)]
 pub(crate) struct ConvTails {
     active: Mutex<HashSet<String>>,
+    state: Mutex<CacheState>,
+}
+
+fn mergeNewerMeta(base: &ConvMeta, newer: &ConvMeta) -> ConvMeta {
+    let mut merged = newer.clone();
+    merged.fillFrom(base.clone());
+    merged
+}
+
+fn trimCache(cache: &mut HashMap<String, CachedConv>) {
+    while cache.len() > cacheTerminalsMax {
+        let victim = cache
+            .iter()
+            .min_by_key(|(_, entry)| (entry.live, entry.lastUsed))
+            .map(|(id, _)| id.clone());
+        match victim {
+            Some(id) => {
+                cache.remove(&id);
+            }
+            None => break,
+        }
+    }
 }
 
 impl ConvTails {
@@ -76,6 +125,239 @@ impl ConvTails {
                 break;
             }
         });
+    }
+
+    /// 终端结束或被移除时立刻释放该终端的内存热缓存。
+    pub(crate) fn forget(&self, terminalId: &str) {
+        let mut st = self.state.lock();
+        st.follows.remove(terminalId);
+        st.cache.remove(terminalId);
+    }
+
+    /// 若 `tail -F` 正紧跟该终端的同一文件且缓存覆盖 `limit`（或已到文件开头），直接从内存返回末页（0 次 SSH）。
+    pub(crate) fn cachedPage(&self, terminalId: &str, path: &str, limit: usize) -> Option<ConvPage> {
+        let mut st = self.state.lock();
+        let entry = st.cache.get_mut(terminalId)?;
+        if !entry.live || entry.path != path || (entry.entries.len() < limit && entry.hasMore) {
+            return None;
+        }
+        entry.lastUsed = Instant::now();
+        let trimmed = entry.entries.len() > limit;
+        let entries = keepLast(entry.entries.clone(), limit);
+        let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
+        Some(ConvPage {
+            sessionId: sessionIdOf(path),
+            path: path.to_owned(),
+            startOffset,
+            endOffset: entry.endOffset,
+            hasMore: startOffset > 0,
+            entries,
+            meta: entry.meta.clone(),
+        })
+    }
+
+    /// 若 `tail -F` 正紧跟该文件：
+    /// - `after` 落在缓存 `[startOffset, endOffset]` 内：直接从内存切片返回增量（0 次 SSH）；
+    /// - `after < startOffset`（离开期间更新超过缓存上限）：直接返回缓存末页（`startOffset > after`），免去 SSH 往返。
+    pub(crate) fn cachedAfter(&self, terminalId: &str, path: &str, after: u64, limit: usize) -> Option<ConvPage> {
+        let mut st = self.state.lock();
+        let entry = st.cache.get_mut(terminalId)?;
+        if !entry.live || entry.path != path {
+            return None;
+        }
+        entry.lastUsed = Instant::now();
+        if after >= entry.startOffset && after <= entry.endOffset {
+            let entries: Vec<ConvEntry> = entry.entries.iter().filter(|e| e.offset >= after).cloned().collect();
+            return Some(ConvPage {
+                sessionId: sessionIdOf(path),
+                path: path.to_owned(),
+                startOffset: after,
+                endOffset: entry.endOffset,
+                hasMore: after > 0,
+                entries,
+                meta: entry.meta.clone(),
+            });
+        }
+        if after < entry.startOffset && (entry.entries.len() >= limit || !entry.hasMore) {
+            let trimmed = entry.entries.len() > limit;
+            let entries = keepLast(entry.entries.clone(), limit);
+            let startOffset = if trimmed { entries[0].offset } else { entry.startOffset };
+            return Some(ConvPage {
+                sessionId: sessionIdOf(path),
+                path: path.to_owned(),
+                startOffset,
+                endOffset: entry.endOffset,
+                hasMore: startOffset > 0,
+                entries,
+                meta: entry.meta.clone(),
+            });
+        }
+        None
+    }
+
+    /// 首次拉末页完成后填充内存热缓存；若已有活跃 `tail -F` 覆盖到该偏移且已先推了新条目，保留新条目并标为 `live`。
+    pub(crate) fn seedPage(&self, terminalId: &str, page: &ConvPage) {
+        let mut st = self.state.lock();
+        let followCovers = st
+            .follows
+            .get(terminalId)
+            .is_some_and(|mark| mark.path == page.path && mark.startedAt <= page.endOffset);
+        let now = Instant::now();
+        let merged = match st.cache.get(terminalId) {
+            Some(existing) if existing.path == page.path && existing.endOffset >= page.endOffset && existing.startOffset <= page.endOffset => {
+                let mut combined = page.entries.clone();
+                combined.extend(existing.entries.iter().filter(|e| e.offset >= page.endOffset).cloned());
+                let trimmed = combined.len() > cacheEntriesMax;
+                let kept = keepLast(combined, cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset.min(existing.startOffset) };
+                CachedConv {
+                    path: page.path.clone(),
+                    startOffset,
+                    endOffset: existing.endOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: mergeNewerMeta(&page.meta, &existing.meta),
+                    live: existing.live || followCovers,
+                    lastUsed: now,
+                }
+            }
+            _ => {
+                let trimmed = page.entries.len() > cacheEntriesMax;
+                let kept = keepLast(page.entries.clone(), cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { page.startOffset };
+                CachedConv {
+                    path: page.path.clone(),
+                    startOffset,
+                    endOffset: page.endOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: page.meta.clone(),
+                    live: followCovers,
+                    lastUsed: now,
+                }
+            }
+        };
+        st.cache.insert(terminalId.to_owned(), merged);
+        trimCache(&mut st.cache);
+    }
+
+    /// `tail -F`、轮询或远端 `?after=` 拿到增量后推进内存热缓存；偏移有缺口时清掉缓存避免提供断裂视图。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn appendDelta(
+        &self,
+        terminalId: &str,
+        path: &str,
+        fromOffset: u64,
+        nextOffset: u64,
+        entries: &[ConvEntry],
+        meta: Option<&ConvMeta>,
+        reset: bool,
+        liveStream: bool,
+    ) {
+        let mut st = self.state.lock();
+        let now = Instant::now();
+        if reset {
+            let trimmed = entries.len() > cacheEntriesMax;
+            let kept = keepLast(entries.to_vec(), cacheEntriesMax);
+            let startOffset = if trimmed { kept[0].offset } else { 0 };
+            st.cache.insert(
+                terminalId.to_owned(),
+                CachedConv {
+                    path: path.to_owned(),
+                    startOffset,
+                    endOffset: nextOffset,
+                    hasMore: startOffset > 0,
+                    entries: kept,
+                    meta: meta.cloned().unwrap_or_default(),
+                    live: liveStream,
+                    lastUsed: now,
+                },
+            );
+            trimCache(&mut st.cache);
+            return;
+        }
+        match st.cache.get_mut(terminalId) {
+            Some(existing) if existing.path == path => {
+                if fromOffset > existing.endOffset {
+                    st.cache.remove(terminalId);
+                    return;
+                }
+                for entry in entries {
+                    if entry.offset >= existing.endOffset {
+                        existing.entries.push(entry.clone());
+                    }
+                }
+                existing.endOffset = existing.endOffset.max(nextOffset);
+                if let Some(newer) = meta {
+                    existing.meta = mergeNewerMeta(&existing.meta, newer);
+                }
+                if existing.entries.len() > cacheEntriesMax {
+                    existing.entries = keepLast(std::mem::take(&mut existing.entries), cacheEntriesMax);
+                    existing.startOffset = existing.entries[0].offset;
+                    existing.hasMore = existing.startOffset > 0;
+                }
+                if liveStream {
+                    existing.live = true;
+                }
+                existing.lastUsed = now;
+            }
+            _ if fromOffset == 0 => {
+                let trimmed = entries.len() > cacheEntriesMax;
+                let kept = keepLast(entries.to_vec(), cacheEntriesMax);
+                let startOffset = if trimmed { kept[0].offset } else { 0 };
+                st.cache.insert(
+                    terminalId.to_owned(),
+                    CachedConv {
+                        path: path.to_owned(),
+                        startOffset,
+                        endOffset: nextOffset,
+                        hasMore: startOffset > 0,
+                        entries: kept,
+                        meta: meta.cloned().unwrap_or_default(),
+                        live: liveStream,
+                        lastUsed: now,
+                    },
+                );
+                trimCache(&mut st.cache);
+            }
+            _ => {}
+        }
+    }
+
+    /// 活跃 `tail -F` 流已成功打开并从 `startOffset` 开始跟读：若已有同文件且偏移对齐的缓存，立刻标为 `live`。
+    fn markStreamLive(&self, terminalId: &str, path: &str, startOffset: u64) {
+        let mut st = self.state.lock();
+        st.follows.insert(terminalId.to_owned(), FollowMark { path: path.to_owned(), startedAt: startOffset });
+        match st.cache.get_mut(terminalId) {
+            Some(c) if c.path == path && c.endOffset == startOffset => {
+                c.live = true;
+                c.lastUsed = Instant::now();
+            }
+            Some(c) if c.path != path || c.endOffset < startOffset => {
+                st.cache.remove(terminalId);
+            }
+            _ => {}
+        }
+    }
+
+    /// `tail -F` 流断开或跟读任务退出：取消 `live` 标记（缓存条目保留供增量核对）。
+    fn endFollow(&self, terminalId: &str) {
+        let mut st = self.state.lock();
+        st.follows.remove(terminalId);
+        if let Some(c) = st.cache.get_mut(terminalId) {
+            c.live = false;
+        }
+    }
+}
+
+struct FollowGuard<'a> {
+    hub: &'a RemoteHub,
+    terminalId: String,
+}
+
+impl Drop for FollowGuard<'_> {
+    fn drop(&mut self) {
+        self.hub.convTails.endFollow(&self.terminalId);
     }
 }
 
@@ -141,10 +423,15 @@ enum Next {
 
 impl Follow<'_> {
     async fn run(mut self, reset: bool, wanted: &mut Wanted) {
-        if reset {
-            self.emit(self.offset, Vec::new(), None, true);
-        }
+        let _guard = FollowGuard { hub: self.hub, terminalId: self.term.terminalId().to_owned() };
         let mut stream = self.openTail().await;
+        let mut liveStream = stream.is_some();
+        if liveStream {
+            self.hub.convTails.markStreamLive(self.term.terminalId(), &self.tr.path, self.offset);
+        }
+        if reset {
+            self.emit(self.offset, Vec::new(), None, true, liveStream);
+        }
         let mut lastPoll = Instant::now() - pollIdle;
         let mut lastRelocate = Instant::now();
         let mut lastInputSeen = self.term.lastHumanInput();
@@ -167,10 +454,14 @@ impl Follow<'_> {
             match next {
                 Next::Stdout(bytes) => {
                     self.buf.extend_from_slice(&bytes);
-                    self.drain();
+                    self.drain(liveStream);
                     continue;
                 }
-                Next::Ended => stream = None,
+                Next::Ended => {
+                    stream = None;
+                    liveStream = false;
+                    self.hub.convTails.endFollow(self.term.terminalId());
+                }
                 Next::Tick => {}
             }
             if !wanted.check(self.hub, self.term.terminalId()) || self.hub.terminals.find(self.term.terminalId()).is_none() {
@@ -239,7 +530,7 @@ impl Follow<'_> {
             Ok((size, _)) if size < at => false,
             Ok((_, data)) => {
                 self.buf.extend_from_slice(&data);
-                self.drain();
+                self.drain(false);
                 true
             }
             Err(_) => true,
@@ -247,7 +538,7 @@ impl Follow<'_> {
     }
 
     /// 把缓冲里的完整行映射并推送；超长的无换行积压整段跳过。
-    fn drain(&mut self) {
+    fn drain(&mut self, liveStream: bool) {
         let mut meta = ConvMeta::default();
         let (entries, consumed) = mapChunk(&self.buf, self.offset, Limits::view, &mut meta);
         if consumed > 0 {
@@ -257,16 +548,17 @@ impl Follow<'_> {
             let from = self.offset;
             self.buf.drain(..consumed);
             self.offset += consumed as u64;
-            self.emit(from, entries, (!meta.isEmpty()).then_some(meta), false);
+            self.emit(from, entries, (!meta.isEmpty()).then_some(meta), false, liveStream);
         } else if self.buf.len() > lineMax {
             let from = self.offset;
             self.offset += self.buf.len() as u64;
             self.buf.clear();
-            self.emit(from, Vec::new(), None, false);
+            self.emit(from, Vec::new(), None, false, liveStream);
         }
     }
 
-    fn emit(&self, fromOffset: u64, entries: Vec<super::convApi::ConvEntry>, meta: Option<ConvMeta>, reset: bool) {
+    fn emit(&self, fromOffset: u64, entries: Vec<ConvEntry>, meta: Option<ConvMeta>, reset: bool, liveStream: bool) {
+        self.hub.convTails.appendDelta(self.term.terminalId(), &self.tr.path, fromOffset, self.offset, &entries, meta.as_ref(), reset, liveStream);
         let event = Event::TermTranscript {
             terminalId: self.term.terminalId().to_owned(),
             path: self.tr.path.clone(),

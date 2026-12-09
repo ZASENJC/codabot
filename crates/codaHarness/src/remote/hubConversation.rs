@@ -16,6 +16,8 @@ const pageMax: usize = 1000;
 const backFirst: u64 = 512 * 1024;
 const backChunkMax: u64 = 8 * 1024 * 1024;
 const backTotalMax: u64 = 16 * 1024 * 1024;
+/// 增量追平（`?after=`）单次正向读取上限：超出则自动回退返回最新末页，避免阻塞解析数 MB 缺口。
+const deltaReadMax: usize = 2 * 1024 * 1024;
 /// 单条全文的读取上限。
 const itemMax: usize = 32 * 1024 * 1024;
 /// 子代理会话记录只读末尾这么多字节。
@@ -81,7 +83,7 @@ fn subagentPath(transcript: &str, agentId: &str) -> Option<String> {
 
 impl ConvMeta {
     /// 用更早的记录补上还没有的字段（倒读时新的优先）。
-    fn fillFrom(&mut self, older: ConvMeta) {
+    pub(super) fn fillFrom(&mut self, older: ConvMeta) {
         let fill = |slot: &mut Option<String>, value: Option<String>| {
             if slot.is_none() {
                 *slot = value;
@@ -100,7 +102,7 @@ impl ConvMeta {
 }
 
 /// 截到最后 `limit` 条，切点对齐到行首（同一行的条目不拆开）。
-fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
+pub(super) fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
     if entries.len() <= limit {
         return entries;
     }
@@ -112,7 +114,7 @@ fn keepLast(mut entries: Vec<ConvEntry>, limit: usize) -> Vec<ConvEntry> {
     entries.split_off(cut)
 }
 
-fn sessionIdOf(path: &str) -> String {
+pub(super) fn sessionIdOf(path: &str) -> String {
     path.rsplit('/').next().and_then(|name| name.strip_suffix(".jsonl")).unwrap_or_default().to_owned()
 }
 
@@ -121,7 +123,36 @@ impl RemoteHub {
     pub async fn conversationPage(self: &Arc<Self>, terminalId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
-        self.pageAt(term.hostId(), tr.path, before, limit).await
+        let clamped = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
+        if before.is_none()
+            && let Some(cached) = self.convTails.cachedPage(terminalId, &tr.path, clamped)
+        {
+            return Ok(cached);
+        }
+        let page = self.pageAt(term.hostId(), tr.path, before, Some(clamped)).await?;
+        if before.is_none() {
+            self.convTails.seedPage(terminalId, &page);
+        }
+        Ok(page)
+    }
+
+    /// `GET /terminals/:terminalId/conversation?after=<offset>[&limit=]`：增量追平 `after` 之后的新条目；
+    /// 活跃跟读流命中内存热缓存时 0 次 SSH 直接返回；文件变短或增量过大时自动回退返回最新末页。
+    pub async fn conversationAfter(self: &Arc<Self>, terminalId: &str, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
+        let clamped = limit.unwrap_or(pageDefault).clamp(pageMin, pageMax);
+        if let Some(cached) = self.convTails.cachedAfter(terminalId, &tr.path, after, clamped) {
+            return Ok(cached);
+        }
+        let page = self.deltaAt(term.hostId(), tr.path, after, Some(clamped)).await?;
+        if page.startOffset == after && page.endOffset >= after {
+            let meta = (!page.meta.isEmpty()).then_some(&page.meta);
+            self.convTails.appendDelta(terminalId, &page.path, after, page.endOffset, &page.entries, meta, false, false);
+        } else {
+            self.convTails.seedPage(terminalId, &page);
+        }
+        Ok(page)
     }
 
     /// `GET /cc/sessions/:sessionId/conversation[?before=&limit=]`：终端已结束的中栏会话按索引里的主机与会话 id
@@ -147,6 +178,59 @@ impl RemoteHub {
             }
             other => other,
         }
+    }
+
+    /// `GET /cc/sessions/:sessionId/conversation?after=<offset>[&limit=]`：已结束会话的增量追平。
+    pub async fn ccConversationAfter(self: &Arc<Self>, sessionId: &str, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let session = self.ccSession(sessionId)?;
+        let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
+        let cwd = Some(session.cwd.as_str());
+        let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
+        let tr = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+            .await
+            .filter(|tr| safePath(&tr.path))
+            .ok_or_else(transcriptUnavailable)?;
+        match self.deltaAt(&session.hostId, tr.path, after, limit).await {
+            Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
+                self.forgetTranscriptPath(&session.hostId, id);
+                let fresh = transcript::locateClaudeBySessionHint(self, &session.hostId, id, cwd)
+                    .await
+                    .filter(|tr| safePath(&tr.path))
+                    .ok_or_else(transcriptUnavailable)?;
+                self.deltaAt(&session.hostId, fresh.path, after, limit).await
+            }
+            other => other,
+        }
+    }
+
+    /// 从 `after` 正向压缩读取增量；文件变短或积压超出上限时自动回退到末尾分页。
+    async fn deltaAt(self: &Arc<Self>, hostId: &str, path: String, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
+        let (size, data) = transcript::readRaw(self, hostId, &path, after, deltaReadMax).await?;
+        if size < after || after.saturating_add(data.len() as u64) < size {
+            return self.pageAt(hostId, path, None, limit).await;
+        }
+        if data.is_empty() {
+            return Ok(ConvPage {
+                sessionId: sessionIdOf(&path),
+                path,
+                startOffset: after,
+                endOffset: after,
+                hasMore: after > 0,
+                entries: Vec::new(),
+                meta: ConvMeta::default(),
+            });
+        }
+        let mut meta = ConvMeta::default();
+        let (entries, consumed) = mapChunk(&data, after, Limits::view, &mut meta);
+        Ok(ConvPage {
+            sessionId: sessionIdOf(&path),
+            path,
+            startOffset: after,
+            endOffset: after + consumed as u64,
+            hasMore: after > 0,
+            entries,
+            meta,
+        })
     }
 
     async fn pageAt(self: &Arc<Self>, hostId: &str, path: String, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {

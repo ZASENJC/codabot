@@ -506,8 +506,13 @@ pub(super) async fn handle(
         Op::TerminalReclaim => data(&hub.reclaim(&idAt(parts, 1)?).await.map_err(remoteFail)?),
         Op::Conversation => {
             let before = numParam(parts, "before")?;
+            let after = numParam(parts, "after")?;
             let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
-            data(&hub.conversationPage(&idAt(parts, 1)?, before, limit).await.map_err(remoteFail)?)
+            let page = match after {
+                Some(offset) if before.is_none() => hub.conversationAfter(&idAt(parts, 1)?, offset, limit).await.map_err(remoteFail)?,
+                _ => hub.conversationPage(&idAt(parts, 1)?, before, limit).await.map_err(remoteFail)?,
+            };
+            data(&page)
         }
         Op::Compose => {
             let request: ComposeRequest = required(op, parts, body).await?;
@@ -538,8 +543,13 @@ pub(super) async fn handle(
         }
         Op::CcConversation => {
             let before = numParam(parts, "before")?;
+            let after = numParam(parts, "after")?;
             let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
-            data(&hub.ccConversationPage(&idAt(parts, 2)?, before, limit).await.map_err(remoteFail)?)
+            let page = match after {
+                Some(offset) if before.is_none() => hub.ccConversationAfter(&idAt(parts, 2)?, offset, limit).await.map_err(remoteFail)?,
+                _ => hub.ccConversationPage(&idAt(parts, 2)?, before, limit).await.map_err(remoteFail)?,
+            };
+            data(&page)
         }
         Op::ConversationItem => {
             let offset = numParam(parts, "offset")?.ok_or_else(invalidBody)?;

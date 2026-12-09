@@ -284,8 +284,68 @@ export function createCcStore(remote: RemoteSession) {
   const loadingPages = new Map<string, Promise<void>>();
 
   /** 一页会话记录：终端开着读终端的，已结束的按索引读。 */
-  function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit) {
-    return state.ended ? api.ccConversationPage(sessionId, before, limit) : api.conversationPage(state.terminalId, before, limit);
+  function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit, after?: number) {
+    return state.ended
+      ? api.ccConversationPage(sessionId, before, limit, after)
+      : api.conversationPage(state.terminalId, before, limit, after);
+  }
+
+  /** 增量追平已有缓存：保留当前画面不闪加载态，仅拉取 `endOffset` 之后的新条目（后端命中内存热缓存时 0 次 SSH）。 */
+  function syncDelta(sessionId: string) {
+    const state = conversations[sessionId];
+    if (!state || !state.path) return loadPage(sessionId);
+    const terminalId = state.terminalId;
+    const ended = state.ended;
+    const key = `${sessionId}|${terminalId}|${ended ? "ended" : "live"}`;
+    const inflight = loadingPages.get(key);
+    if (inflight) return inflight;
+    const after = state.endOffset;
+    const prevPath = state.path;
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        const page = await fetchPage(sessionId, state, undefined, initialPageLimit, after);
+        if (conversations[sessionId] !== state || state.terminalId !== terminalId || state.ended !== ended) return;
+        if (page.path !== prevPath || page.endOffset < after) {
+          // 离开期间换了文件（`/clear`、`/resume`）或文件被截断重写：替换成最新末页并递增值代次
+          const generation = state.generation + 1;
+          Object.assign(state, {
+            path: page.path,
+            entries: tagged(page.entries, generation),
+            startOffset: page.startOffset,
+            endOffset: page.endOffset,
+            hasMore: page.hasMore,
+            meta: mergeMeta({}, page.meta),
+            error: "",
+            generation,
+          });
+          return;
+        }
+        if (page.startOffset !== after && page.startOffset > state.endOffset) {
+          // 增量过大或后端热缓存已滑过：后端已回退返回最新末页，整体替换
+          Object.assign(state, {
+            entries: tagged(page.entries, state.generation),
+            startOffset: page.startOffset,
+            endOffset: page.endOffset,
+            hasMore: page.hasMore,
+            meta: mergeMeta(state.meta, page.meta),
+            error: "",
+          });
+          return;
+        }
+        const fresh = page.entries.filter(entry => entry.offset >= state.endOffset);
+        if (fresh.length) state.entries = [...state.entries, ...tagged(fresh, state.generation)];
+        state.endOffset = Math.max(state.endOffset, page.endOffset);
+        state.meta = mergeMeta(state.meta, page.meta);
+        state.error = "";
+      } catch {
+        // 增量追平失败不影响已有缓存展示；后续推送若出现缺口会自动再追平
+      } finally {
+        if (loadingPages.get(key) === job) loadingPages.delete(key);
+      }
+    })();
+    loadingPages.set(key, job);
+    return job;
   }
 
   function loadPage(sessionId: string) {
@@ -349,7 +409,7 @@ export function createCcStore(remote: RemoteSession) {
     const state = conversations[sessionId];
     if (!state) return;
     if (event.type === "resync") {
-      void loadPage(sessionId);
+      void (state.path ? syncDelta(sessionId) : loadPage(sessionId));
       return;
     }
     if (event.type === "term.live") {
@@ -387,7 +447,7 @@ export function createCcStore(remote: RemoteSession) {
       return;
     }
     if (event.fromOffset > state.endOffset) {
-      void loadPage(sessionId);
+      void syncDelta(sessionId);
       return;
     }
     const fresh = event.entries.filter(entry => entry.offset >= state.endOffset);
@@ -401,6 +461,19 @@ export function createCcStore(remote: RemoteSession) {
     detach?.();
     attachedTerminal = terminalId;
     const existing = conversations[sessionId];
+    if (existing && existing.path) {
+      // 命中前端内存缓存：立即沿用现有列表不闪加载态，后台只按偏移增量追平
+      const changedTerminal = existing.terminalId !== terminalId;
+      existing.terminalId = terminalId;
+      existing.ended = false;
+      if (changedTerminal) {
+        existing.live = null;
+        existing.liveSeq = 0;
+      }
+      detach = remote.attachConversation(terminalId, event => onFeed(sessionId, event));
+      void syncDelta(sessionId);
+      return;
+    }
     if (!existing || existing.terminalId !== terminalId) conversations[sessionId] = emptyConversation(terminalId);
     detach = remote.attachConversation(terminalId, event => onFeed(sessionId, event));
     void loadPage(sessionId);
@@ -412,10 +485,17 @@ export function createCcStore(remote: RemoteSession) {
     attachedTerminal = "";
   }
 
-  /** 终端已结束的会话：主机连着就按索引读末页（不推送）；没连上时先空着，连上后再读。 */
+  /** 终端已结束的会话：主机连着就按索引读末页（不推送）；已有缓存时保留列表仅补齐末尾增量。 */
   function openEnded(sessionId: string) {
     const existing = conversations[sessionId];
     if (existing?.ended && (existing.loading || existing.path)) return;
+    if (existing && existing.path && existing.entries.length) {
+      existing.ended = true;
+      existing.terminalId = "";
+      existing.live = null;
+      void syncDelta(sessionId);
+      return;
+    }
     const state = emptyConversation("");
     state.ended = true;
     conversations[sessionId] = state;

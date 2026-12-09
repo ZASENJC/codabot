@@ -60,6 +60,7 @@ async fn run(hub: Weak<RemoteHub>, term: Arc<Terminal>) {
         retry = step(&hub, &term).await;
     }
     if let Some(hub) = hub.upgrade() {
+        hub.convTails.forget(term.terminalId());
         hub.noteTerminalGone(&term);
     }
 }

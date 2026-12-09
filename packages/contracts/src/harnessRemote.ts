@@ -1440,7 +1440,7 @@ export interface HarnessConvMeta {
   gitBranch?: string;
 }
 
-/** `GET /terminals/:terminalId/conversation[?before=&limit=]`：会话记录末尾（或 `before` 之前）的一页；终端已结束的中栏会话用 `GET /cc/sessions/:sessionId/conversation`（同样的参数与结果）。 */
+/** `GET /terminals/:terminalId/conversation[?before=&after=&limit=]`：会话记录末尾（`before` 之前）分页，或 `after` 之后的增量追平；终端已结束的中栏会话用 `GET /cc/sessions/:sessionId/conversation`（同样的参数与结果）。 */
 export interface HarnessConvPage {
   path: string;
   sessionId: string;
