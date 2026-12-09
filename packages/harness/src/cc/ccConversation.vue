@@ -424,7 +424,7 @@ import {
   IconShieldQuestion,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { harnessCcEfforts, type HarnessCcEffort, type HarnessCcHistory } from "@coda/contracts/harnessRemote";
+import { harnessCcEfforts, type HarnessCcEffort, type HarnessCcHistory, type HarnessConvLive } from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
@@ -503,7 +503,25 @@ const ended = computed(() => Boolean(session.value) && (!terminal.value || termi
 // —— 实时层（§5.3）：屏幕上会话记录里还没有的进行中内容，合进消息列表末尾；会话记录到达后按规范化文本去掉 ——
 
 const live = computed(() => (working.value ? conv.value?.live ?? null : null));
-const liveBackground = computed(() => (ended.value ? [] : conv.value?.live?.background ?? []));
+const liveBackground = computed<string[]>(previous => {
+  const next = ended.value ? [] : conv.value?.live?.background ?? [];
+  if (previous && previous.length === next.length && previous.every((item, index) => item === next[index])) return previous;
+  return next;
+});
+// 将运行中工具与排队消息从 `live` 整体对象拆出并按值稳定引用，避免转圈耗时 60ms 跳动时触发 `rows` 与列表整页重算。
+const liveTool = computed<HarnessConvLive["tool"] | null>(previous => {
+  const next = live.value?.tool ?? null;
+  if (!next) return null;
+  if (previous && previous.title === next.title && previous.lines.length === next.lines.length && previous.lines.every((line, index) => line === next.lines[index])) {
+    return previous;
+  }
+  return next;
+});
+const liveQueued = computed<string[]>(previous => {
+  const next = live.value?.queued ?? [];
+  if (previous && previous.length === next.length && previous.every((item, index) => item === next[index])) return previous;
+  return next;
+});
 
 /** 当前回合（最后一条用户消息之后）会话记录里的正文，规范化后用于比对。 */
 const turnTexts = computed(() => {
@@ -530,26 +548,27 @@ function lastRunningTool(messages: RowMessage[]): AcpToolCall | undefined {
 /** 消息列表 + 实时内容：运行中工具的输出尾部填进会话记录里那个还没结果的调用，正在生成的正文接在末尾。 */
 const rows = computed<RowMessage[]>(() => {
   const messages = view.value.messages;
-  const current = live.value;
-  if (!current || (!current.tool && !liveText.value)) return messages;
+  const tool = liveTool.value;
+  const streamText = liveText.value;
+  if (!tool && !streamText) return messages;
   const extra: AcpMessagePart[] = [];
   let out = messages;
-  const running = current.tool ? lastRunningTool(messages) : undefined;
-  if (current.tool && running) {
+  const running = tool ? lastRunningTool(messages) : undefined;
+  if (tool && running) {
     const last = messages.at(-1)!;
-    const parts = (last.parts ?? []).map(part => (part.type === "tool" && part.tool === running ? { type: "tool" as const, tool: { ...running, output: current.tool!.lines.join("\n") } } : part));
+    const parts = (last.parts ?? []).map(part => (part.type === "tool" && part.tool === running ? { type: "tool" as const, tool: { ...running, output: tool.lines.join("\n") } } : part));
     out = [...messages.slice(0, -1), { ...last, parts }];
-  } else if (current.tool) {
-    extra.push({ type: "tool", tool: { toolCallId: "live:tool", name: current.tool.title || "运行中", title: current.tool.title, kind: "execute", status: "in_progress", args: {}, output: current.tool.lines.join("\n") } });
+  } else if (tool) {
+    extra.push({ type: "tool", tool: { toolCallId: "live:tool", name: tool.title || "运行中", title: tool.title, kind: "execute", status: "in_progress", args: {}, output: tool.lines.join("\n") } });
   }
-  if (liveText.value) extra.push({ type: "text", text: liveText.value });
+  if (streamText) extra.push({ type: "text", text: streamText });
   if (!extra.length) return out;
   const last = out.at(-1);
   if (last && last.role === "assistant" && !last.note) return [...out.slice(0, -1), { ...last, parts: [...(last.parts ?? []), ...extra] }];
   return [...out, { id: "live", role: "assistant", text: "", parts: extra, createdAt: Date.now() }];
 });
 
-const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : live.value?.queued ?? []) : []));
+const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : liveQueued.value) : []));
 
 const spinnerText = computed(() => {
   const spinner = live.value?.spinner;
@@ -1252,7 +1271,7 @@ function onScroll() {
 }
 
 watch(
-  () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
+  () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, liveTool.value?.lines.length],
   () => {
     if (!stickToBottom.value) return;
     void nextTick(() => {
@@ -1264,6 +1283,10 @@ watch(
 
 watch(() => props.store.activeSessionId.value, (next, previous) => {
   stickToBottom.value = true;
+  void nextTick(() => {
+    const el = scrollRef.value;
+    if (el && stickToBottom.value) el.scrollTop = el.scrollHeight;
+  });
   const pending = conflict.value;
   conflict.value = null;
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去

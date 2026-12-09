@@ -136,6 +136,11 @@ function defaultToolOpen(tool: AcpToolCall): boolean {
 <style lang="scss" scoped>
 @use "./rowStyle" as *;
 
+.convMsg {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
 .convMsg.user {
   display: flex;
   justify-content: flex-end;
