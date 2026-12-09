@@ -41,7 +41,7 @@
             @mouseenter="mentionHighlightIndex = idx"
             @mousedown.prevent="applyMentionCandidate(seat.roleName)">
             <span class="mentionRole">@{{ seat.roleName }}</span>
-            <span class="mentionModel">{{ displayModelId(seat.modelId) }}</span>
+            <span class="mentionModel">{{ modelLabeler.labelOf(seat.modelId) }}</span>
           </button>
         </div>
       </transition>
@@ -226,7 +226,6 @@ import {
   IconQuote,
   IconX,
 } from "@tabler/icons-vue";
-import { displayModelId } from "@coda/contracts/customModel";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
 import {
@@ -237,6 +236,7 @@ import {
   quoteSourceLabel,
   type ScienceQuote,
 } from "../../quote";
+import { createModelLabeler } from "../../format";
 import { useScienceHost } from "../../host";
 import {
   pickDistinctModelsForPreset,
@@ -314,6 +314,7 @@ const mentionQuery = ref("");
 const mentionHighlightIndex = ref(0);
 
 const selectedSingleModel = computed(() => availableModels.value.find(item => item.id === singleModelId.value));
+const modelLabeler = computed(() => createModelLabeler(availableModels.value));
 const activeModelThinkingLevels = computed(() => resolveModelThinkingLevels(selectedSingleModel.value));
 const showSingleThinkingSlider = computed(() => {
   const levels = activeModelThinkingLevels.value;

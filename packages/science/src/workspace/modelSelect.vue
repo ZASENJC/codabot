@@ -33,7 +33,8 @@
         :value="model.id">
         <div class="scienceModelOptionRow">
           <modelIcon :model="model.id" :size="15" />
-          <span class="scienceModelOptionName">{{ formatOptionLabel(model) }}</span>
+          <span class="scienceModelOptionName">{{ formatOptionName(model) }}</span>
+          <span v-if="labeler.groupOf(model)" class="scienceModelGroup" :title="labeler.groupOf(model)">{{ labeler.groupOf(model) }}</span>
           <span
             v-if="ratioLabels.get(model.id)"
             class="scienceModelRatio"
@@ -50,6 +51,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { modelIcon } from "@coda/model-icons";
+import { createModelLabeler } from "../format";
 import { useScienceHost, type ScienceModelOption } from "../host";
 
 const {
@@ -172,8 +174,20 @@ const ratioLabels = computed(() => new Map(availableModels.value.flatMap(model =
   return label ? [[model.id, label] as const] : [];
 })));
 
+// 同一模型在不同分组各列一条时名称相同，选项行另起分组标签，选中后的输入框文字带上分组。
+const labeler = computed(() => createModelLabeler(availableModels.value));
+
+function withVisionTag(model: ScienceModelOption, label: string) {
+  return props.showVisionTag && model.supportsVision ? `${label}（视觉）` : label;
+}
+
+function formatOptionName(model: ScienceModelOption) {
+  return withVisionTag(model, model.label);
+}
+
 function formatOptionLabel(model: ScienceModelOption) {
-  return props.showVisionTag && model.supportsVision ? `${model.label}（视觉）` : model.label;
+  const group = labeler.value.groupOf(model);
+  return group ? `${formatOptionName(model)} · ${group}` : formatOptionName(model);
 }
 
 function handleFilter(query: string) {
@@ -216,6 +230,17 @@ function handleVisibleChange(visible: boolean) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .scienceModelGroup {
+    flex-shrink: 0;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
   }
 
   .scienceModelRatio {

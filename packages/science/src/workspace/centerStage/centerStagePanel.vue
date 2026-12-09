@@ -177,7 +177,7 @@
             <div class="assistantHead">
               <div class="modelIdentity">
                 <modelIcon v-if="msg.modelId" :model="msg.modelId" :size="15" />
-                <span class="modelLabel">{{ msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : "学术助手") }}</span>
+                <span class="modelLabel">{{ msg.modelLabel || (msg.modelId ? modelLabelFor(msg.modelId) : "学术助手") }}</span>
                 <span v-if="msg.thinkingLevel" class="thinkingBadge">思考:{{ thinkingLevelLabels[msg.thinkingLevel] }}</span>
               </div>
 
@@ -334,7 +334,7 @@
               class="assistantBody"
               :data-quote-kind="msg.streaming ? undefined : 'reply'"
               :data-quote-message-id="msg.id"
-              :data-quote-title="msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : '学术助手')">
+              :data-quote-title="msg.modelLabel || (msg.modelId ? modelLabelFor(msg.modelId) : '学术助手')">
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
             <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
@@ -478,7 +478,6 @@ import {
   IconTerminal2,
   IconTool,
 } from "@tabler/icons-vue";
-import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
@@ -498,6 +497,7 @@ import {
   type ScienceSessionSummary,
   type ScienceToolCall,
 } from "../../api";
+import { createModelLabeler } from "../../format";
 import { useScienceHost } from "../../host";
 import { thinkingLevelLabels } from "../../presets";
 import {
@@ -748,8 +748,10 @@ function scrollToBottom() {
   });
 }
 
+const modelLabeler = computed(() => createModelLabeler(availableModels.value));
+
 function modelLabelFor(modelId: string): string {
-  return availableModels.value.find(m => m.id === modelId)?.label || displayModelId(modelId);
+  return modelLabeler.value.labelOf(modelId);
 }
 
 async function loadSessions() {
@@ -1518,7 +1520,7 @@ function extractQuotedPaperSlugs(quotes?: readonly ScienceQuote[]): string[] | u
 function quoteAssistantReply(msg: ScienceChatMessage) {
   const { text, truncated } = normalizeQuoteText(msg.content);
   if (!text) return;
-  const title = msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : "学术助手");
+  const title = msg.modelLabel || (msg.modelId ? modelLabelFor(msg.modelId) : "学术助手");
   composerRef.value?.attachQuote({
     text,
     kind: "reply",
