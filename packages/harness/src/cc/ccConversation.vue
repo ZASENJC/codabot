@@ -550,6 +550,9 @@ const modePopOpen = ref(false);
 // 发送中按会话记（上传附件、等新会话启动最长约 90 秒）：切到别的会话照常可发
 const sending = computed(() => props.store.sendingKeys.has(props.store.activeSessionId.value));
 const pickerOpen = ref(false);
+// 草稿的执行位置（主机与远端目录）。模型与思考强度的 computed 会在 setup 中被 watch 立即求值并读到它，必须先于这些声明
+const draftHostId = ref("");
+const draftCwd = ref("");
 /** 一次中栏发送：`terminalId` 在发起时定下，`uploaded` 是已传到远端的附件（冲突后重发不再上传）。 */
 interface CcOutgoing {
   text: string;
@@ -1105,8 +1108,6 @@ const sendLabel = computed(() => {
 // —— 草稿：执行位置 ——
 
 const locationKey = (directory: string) => `coda.harness.cc.location:${directory}`;
-const draftHostId = ref("");
-const draftCwd = ref("");
 
 function hostConnected(hostId: string) {
   return remote.hostStates.value[hostId]?.status === "connected";
