@@ -130,9 +130,14 @@ const focusableSelector = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
+// 覆盖桌面（140ms）与移动端（280ms）离场过渡；WebView 切后台或动画中断导致 transitionend 丢失时兜底收尾。
+const leaveFallbackMs = 340;
+
 let openActive = false;
 let scrollLocked = false;
 let overlayPointerDown = false;
+let leaveFinished = false;
+let leaveFallbackTimer: ReturnType<typeof setTimeout> | undefined;
 let releaseZIndex: (() => void) | undefined;
 let unregisterEsc: (() => void) | undefined;
 let previousActiveElement: HTMLElement | null = null;
@@ -159,7 +164,34 @@ function releaseOverlayZIndex() {
   releaseZIndex = undefined;
 }
 
+function clearLeaveFallback() {
+  if (leaveFallbackTimer !== undefined) {
+    clearTimeout(leaveFallbackTimer);
+    leaveFallbackTimer = undefined;
+  }
+}
+
+function finishLeave() {
+  clearLeaveFallback();
+  if (props.modelValue || leaveFinished) return;
+  leaveFinished = true;
+  releaseOverlayZIndex();
+  if (props.destroyOnClose) rendered.value = false;
+  emit("closed");
+}
+
+function scheduleLeaveFallback() {
+  clearLeaveFallback();
+  if (leaveFinished) return;
+  leaveFallbackTimer = setTimeout(() => {
+    leaveFallbackTimer = undefined;
+    finishLeave();
+  }, leaveFallbackMs);
+}
+
 function activate() {
+  clearLeaveFallback();
+  leaveFinished = false;
   if (openActive) return;
   openActive = true;
   rendered.value = true;
@@ -260,15 +292,16 @@ function onAfterEnter() {
 }
 
 function onAfterLeave() {
-  if (props.modelValue) return;
-  releaseOverlayZIndex();
-  if (props.destroyOnClose) rendered.value = false;
-  emit("closed");
+  finishLeave();
 }
 
-watch(() => props.modelValue, visible => {
-  if (visible) activate();
-  else deactivate(true);
+watch(() => props.modelValue, (visible, previous) => {
+  if (visible) {
+    activate();
+    return;
+  }
+  deactivate(true);
+  if (previous) scheduleLeaveFallback();
 });
 
 onMounted(() => {
@@ -276,6 +309,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearLeaveFallback();
+  leaveFinished = true;
   deactivate(true);
   releaseOverlayZIndex();
 });
@@ -383,6 +418,7 @@ defineExpose({ close: requestClose });
 
 .modalDialogFade-leave-active {
   transition: opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
+  pointer-events: none;
 }
 
 .modalDialogFade-enter-from {

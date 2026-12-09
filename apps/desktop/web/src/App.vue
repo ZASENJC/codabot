@@ -80,7 +80,7 @@
   <remoteDesktopViewer v-if="!isStandaloneApp && remoteDesktopViewerOpen" />
   <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
   <feedbackNotice />
-  <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
+  <feedbackDialog v-if="activeFeedback" :key="activeFeedback.id" :sessionId="activeFeedback.id" :error="activeFeedback.error" />
 </template>
 
 <script setup lang="ts">
@@ -110,6 +110,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { toast, type ToastHandle } from "@/components/ui/toast";
+import feedbackDialog from "@/components/feedback/feedbackDialog.vue";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import {
@@ -141,7 +142,6 @@ const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
-const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 const hostActiveBanner = defineAsyncComponent(() => import("@/components/remoteDesktop/hostActiveBanner.vue"));
 const hostConfirmModal = defineAsyncComponent(() => import("@/components/remoteDesktop/hostConfirmModal.vue"));
 const remoteDesktopViewer = defineAsyncComponent(() => import("@/components/remoteDesktop/remoteDesktopViewer.vue"));
