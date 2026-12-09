@@ -65,6 +65,7 @@
               @selectProjectSession="onSelectProjectSession"
               @expandProjectMore="onExpandProjectMore"
               @renameProjectSession="onRenameProjectSession"
+              @archiveProjectSession="onArchiveProjectSession"
               @removeProjectSession="onRemoveProjectSession" />
           </div>
         </div>
@@ -136,6 +137,7 @@
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
                 @expandProjectMore="onExpandProjectMore"
                 @renameProjectSession="onRenameProjectSession"
+                @archiveProjectSession="onArchiveProjectSession"
                 @removeProjectSession="onRemoveProjectSession" />
             </div>
           </div>
@@ -871,6 +873,7 @@ const previewHistory: HarnessAgentHistory[] = [
 const projectOrderStorageKey = "coda.harness.projectOrder";
 const pinnedProjectsStorageKey = "coda.harness.pinnedProjects";
 const pinnedSessionsStorageKey = "coda.harness.pinnedSessions";
+const archivedSessionsStorageKey = "coda.harness.archivedSessions";
 
 function loadSavedStringArray(key: string): string[] {
   if (typeof localStorage === "undefined") return [];
@@ -891,10 +894,10 @@ function saveStringArray(key: string, values: readonly string[]) {
   } catch { /* 忽略存储异常 */ }
 }
 
-function loadSavedPinnedSessions(): Record<string, string[]> {
+function loadSavedStringMap(key: string): Record<string, string[]> {
   if (typeof localStorage === "undefined") return {};
   try {
-    const raw = localStorage.getItem(pinnedSessionsStorageKey);
+    const raw = localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -911,17 +914,19 @@ function loadSavedPinnedSessions(): Record<string, string[]> {
   }
 }
 
-function savePinnedSessions(map: Record<string, string[]>) {
+function saveStringMap(key: string, map: Record<string, string[]>) {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(pinnedSessionsStorageKey, JSON.stringify(map));
+    localStorage.setItem(key, JSON.stringify(map));
   } catch { /* 忽略存储异常 */ }
 }
 
 const projectList = toRef(workspaceStore, "projectList");
 const stableProjectOrder = ref<string[]>(loadSavedStringArray(projectOrderStorageKey));
 const pinnedProjects = ref<string[]>(loadSavedStringArray(pinnedProjectsStorageKey));
-const pinnedSessions = ref<Record<string, string[]>>(loadSavedPinnedSessions());
+const pinnedSessions = ref<Record<string, string[]>>(loadSavedStringMap(pinnedSessionsStorageKey));
+const archivedExternalSessions = ref<Record<string, string[]>>(loadSavedStringMap(archivedSessionsStorageKey));
+const archiveToasts = new Map<string, { close(): void }>();
 const sessionsByDirectory = reactive<Record<string, HarnessAgentHistory[]>>({});
 const loadingDirectories = reactive<Record<string, boolean>>({});
 const sessionLoadSeq = new Map<string, number>();
@@ -1172,8 +1177,13 @@ function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessA
   const filteredCodacli = codacliList.filter(
     item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
   );
-  const acpList = acpStore.historyItemsForDirectory(directory);
-  const ccList = ccStore.historyItemsForProject(directory);
+  const archivedExternal = new Set(archivedExternalSessions.value[directory] ?? []);
+  const acpList = acpStore.historyItemsForDirectory(directory).map(item =>
+    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
+  );
+  const ccList = ccStore.historyItemsForProject(directory).map(item =>
+    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
+  );
   if (!acpList.length && !ccList.length) return filteredCodacli;
   return [...filteredCodacli, ...acpList, ...ccList].sort((a, b) => {
     const ta = a.modified ? Date.parse(a.modified) : 0;
@@ -2049,7 +2059,7 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
   const archived = displayProjects.value.find(item => samePath(item.directory, result.localDirectory))?.directory ?? result.localDirectory;
   const parent = displayProjects.value.find(item => samePath(item.directory, parentDirectory))?.directory ?? parentDirectory;
   if (currentDirectory.value === archived) await activateDirectory(parent);
-  if (currentDirectory.value !== archived) onRemoveProject(archived);
+  if (currentDirectory.value !== archived) removeProjectRecord(archived);
   refreshAllProjectSessions();
 }
 
@@ -2531,7 +2541,166 @@ function prunePinnedSession(directory: string, file: string) {
   if (nextList.length) nextMap[directory] = nextList;
   else delete nextMap[directory];
   pinnedSessions.value = nextMap;
-  savePinnedSessions(nextMap);
+  saveStringMap(pinnedSessionsStorageKey, nextMap);
+}
+
+function setArchivedExternalSession(directory: string, file: string, archived: boolean) {
+  const current = archivedExternalSessions.value[directory] ?? [];
+  const exists = current.includes(file);
+  if (exists === archived) return;
+  const nextList = archived ? [file, ...current] : current.filter(item => item !== file);
+  const nextMap = { ...archivedExternalSessions.value };
+  if (nextList.length) nextMap[directory] = nextList;
+  else delete nextMap[directory];
+  archivedExternalSessions.value = nextMap;
+  saveStringMap(archivedSessionsStorageKey, nextMap);
+}
+
+function pruneArchivedExternalSession(directory: string, file: string) {
+  setArchivedExternalSession(directory, file, false);
+}
+
+function archiveToastKey(directory: string, file: string): string {
+  return `${directory}\0${file}`;
+}
+
+function dismissArchiveToast(directory?: string, file?: string) {
+  if (directory && file) {
+    const key = archiveToastKey(directory, file);
+    const handle = archiveToasts.get(key);
+    if (handle) {
+      archiveToasts.delete(key);
+      handle.close();
+    }
+    return;
+  }
+  if (directory) {
+    const prefix = `${directory}\0`;
+    for (const [key, handle] of archiveToasts.entries()) {
+      if (key.startsWith(prefix)) {
+        archiveToasts.delete(key);
+        handle.close();
+      }
+    }
+    return;
+  }
+  for (const handle of archiveToasts.values()) {
+    handle.close();
+  }
+  archiveToasts.clear();
+}
+
+function showArchiveUndoToast(directory: string, file: string, onUndo: () => Promise<void> | void) {
+  const key = archiveToastKey(directory, file);
+  dismissArchiveToast(directory, file);
+  if (!toast.archive) {
+    toast.success("已归档对话");
+    return;
+  }
+  const handle = toast.archive({
+    onUndo: async () => {
+      archiveToasts.delete(key);
+      await onUndo();
+    },
+    onComplete: () => {
+      archiveToasts.delete(key);
+    },
+  });
+  archiveToasts.set(key, handle);
+}
+
+function updateCachedCodacliArchive(directory: string, file: string, archived: boolean) {
+  const list = sessionsByDirectory[directory];
+  if (!list || !list.some(item => item.file === file)) return;
+  sessionsByDirectory[directory] = list.map(item => (item.file === file ? { ...item, archived } : item));
+}
+
+async function patchCodacliArchive(directory: string, file: string, archived: boolean) {
+  const headers: Record<string, string> = { "x-coda-workspace": "1" };
+  const lease = leaseClientId?.();
+  if (lease) headers["x-coda-lease"] = lease;
+  const { data } = await axios.patch<{ code: number; data?: { file: string; archived: boolean }; message?: string }>(
+    "/api/agent/archive",
+    { directory, sessionFile: file, archived },
+    { headers },
+  );
+  if (data.code !== 200) throw new Error(data.message || (archived ? "归档对话失败" : "取消归档失败"));
+  return { file: data.data?.file ?? file, archived: data.data?.archived ?? archived };
+}
+
+async function onArchiveProjectSession(directory: string, file: string, archived: boolean) {
+  if (!directory || !file || (isGuidePreview.value && !currentDirectory.value)) return;
+  const isExternal = Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
+  const running = displayRunningFiles.value.includes(file)
+    && (directory === currentDirectory.value || isExternal);
+  if (archived && running) {
+    toast.warning("对话正在进行中，请等待结束后再归档");
+    return;
+  }
+
+  if (isExternal) {
+    const wasCurrent = directory === currentDirectory.value && file === displaySessionFile.value;
+    setArchivedExternalSession(directory, file, archived);
+    dismissArchiveToast(directory, file);
+    if (archived) {
+      if (wasCurrent) {
+        if (parseAcpFileKey(file)) acpStore.clearActiveDraft();
+        else ccStore.clearActive();
+      }
+      showArchiveUndoToast(directory, file, () => {
+        setArchivedExternalSession(directory, file, false);
+        if (wasCurrent && currentDirectory.value === directory && isCurrentSessionDraft.value) {
+          onSelectSession(file);
+        }
+      });
+    } else {
+      toast.success("已恢复对话");
+    }
+    return;
+  }
+
+  const knownToAgent = directory === currentDirectory.value
+    && (agentState.history.some(item => item.file === file)
+      || agentState.sessionFile === file
+      || agentState.parentFile === file);
+  if (knownToAgent && agentView.value?.archiveConversation) {
+    dismissArchiveToast(directory, file);
+    const ok = await agentView.value.archiveConversation(file, archived);
+    if (ok !== false) updateCachedCodacliArchive(directory, file, archived);
+    return;
+  }
+
+  if (!/^[\w-]+\.jsonl$/.test(file)) {
+    toast.error("对话文件名无效");
+    return;
+  }
+  try {
+    const result = await patchCodacliArchive(directory, file, archived);
+    updateCachedCodacliArchive(directory, file, result.archived);
+    dismissArchiveToast(directory, file);
+    if (result.archived) {
+      showArchiveUndoToast(directory, file, async () => {
+        try {
+          const restored = await patchCodacliArchive(directory, file, false);
+          updateCachedCodacliArchive(directory, file, restored.archived);
+          if (directory === currentDirectory.value) {
+            void agentView.value?.loadHistory?.(false);
+          }
+        } catch (error) {
+          toast.error(axios.isAxiosError(error)
+            ? error.response?.data?.message || "取消归档失败"
+            : error instanceof Error ? error.message : "取消归档失败");
+          throw error;
+        }
+      });
+    } else {
+      toast.success("已恢复对话");
+    }
+  } catch (error) {
+    toast.error(axios.isAxiosError(error)
+      ? error.response?.data?.message || (archived ? "归档对话失败" : "取消归档失败")
+      : error instanceof Error ? error.message : (archived ? "归档对话失败" : "取消归档失败"));
+  }
 }
 
 function onTogglePinProject(directory: string) {
@@ -2555,7 +2724,7 @@ function onTogglePinSession(directory: string, file: string) {
   if (nextList.length) nextMap[directory] = nextList;
   else delete nextMap[directory];
   pinnedSessions.value = nextMap;
-  savePinnedSessions(nextMap);
+  saveStringMap(pinnedSessionsStorageKey, nextMap);
 }
 
 function onReorderProject(dragDirectory: string, targetDirectory: string, position: "before" | "after") {
@@ -2572,12 +2741,16 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
   saveStringArray(projectOrderStorageKey, filtered);
 }
 
-// 删除失败或被拒绝时由删除方提示原因，置顶记录只在删掉后清理。
+// 删除失败或被拒绝时由删除方提示原因，置顶与归档记录只在删掉后清理。
 async function onRemoveSession(file: string) {
   const directory = currentDirectory.value;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId) && directory) prunePinnedSession(directory, file);
+    if (await closeCcSession(tui.sessionId) && directory) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   const acpId = parseAcpFileKey(file);
@@ -2595,19 +2768,31 @@ async function onRemoveSession(file: string) {
     const list = directory ? sessionsByDirectory[directory] : undefined;
     if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
   }
-  if (removed !== false && directory) prunePinnedSession(directory, file);
+  if (removed !== false && directory) {
+    dismissArchiveToast(directory, file);
+    prunePinnedSession(directory, file);
+    pruneArchivedExternalSession(directory, file);
+  }
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId)) prunePinnedSession(directory, file);
+    if (await closeCcSession(tui.sessionId)) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   const acpId = parseAcpFileKey(file);
   if (acpId) {
-    if (await acpStore.closeSession(acpId)) prunePinnedSession(directory, file);
+    if (await acpStore.closeSession(acpId)) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   if (directory === currentDirectory.value) {
@@ -2622,6 +2807,7 @@ async function onRemoveProjectSession(directory: string, file: string) {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
     const list = sessionsByDirectory[directory];
     if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+    dismissArchiveToast(directory, file);
     prunePinnedSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)
@@ -2739,12 +2925,12 @@ function onSelectProjectFromDrawer(value: string) {
   selectProjectDirectory(value);
 }
 
-function onRemoveProject(directory: string) {
-  if (directory === currentDirectory.value) return;
+function removeProjectRecord(directory: string) {
   workspaceStore.removeProject?.(directory);
   delete sessionsByDirectory[directory];
   delete loadingDirectories[directory];
   sessionLoadSeq.delete(directory);
+  clearActiveRecent(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);
     saveStringArray(pinnedProjectsStorageKey, pinnedProjects.value);
@@ -2753,8 +2939,77 @@ function onRemoveProject(directory: string) {
     const nextMap = { ...pinnedSessions.value };
     delete nextMap[directory];
     pinnedSessions.value = nextMap;
-    savePinnedSessions(nextMap);
+    saveStringMap(pinnedSessionsStorageKey, nextMap);
   }
+  if (directory in archivedExternalSessions.value) {
+    const nextMap = { ...archivedExternalSessions.value };
+    delete nextMap[directory];
+    archivedExternalSessions.value = nextMap;
+    saveStringMap(archivedSessionsStorageKey, nextMap);
+  }
+  dismissArchiveToast(directory);
+}
+
+let pendingRemoveProject: Promise<void> | null = null;
+// 仅从 Coda Harness 工程列表移除记录，绝不删除本机磁盘上的任何项目文件。
+async function onRemoveProject(directory: string) {
+  if (!directory || !workspaceStore.removeProject || switchingDirectory.value || pendingRemoveProject) return;
+  const job = (async () => {
+    const name = displayProjects.value.find(item => item.directory === directory)?.name || projectBaseName(directory);
+    const isCurrent = directory === currentDirectory.value;
+    const dirty = isCurrent && Boolean(rightInspectorRef.value?.isDirty());
+    const busy = isCurrent && Boolean(agentView.value?.isBusy());
+    const warnings: string[] = [];
+    if (dirty && busy) {
+      warnings.push("当前工程的右侧文件编辑器有未保存修改，且有对话或会话目标正在推进中，移除将放弃未保存修改并立即暂停当前运行。");
+    } else if (dirty) {
+      warnings.push("当前工程的右侧文件编辑器有未保存修改，移除将放弃这些修改。");
+    } else if (busy) {
+      warnings.push("当前工程仍有对话或会话目标正在推进中，移除将立即暂停当前运行。");
+    }
+    const message = [
+      `确定将项目「${name}」从 Coda 移除吗？仅移除其在 Coda 中的项目记录，不会删除电脑上的本地文件。`,
+      ...warnings,
+    ].join("\n\n");
+    const confirmed = await confirmDialog
+      .confirm(message, "移除项目", {
+        type: "warning",
+        confirmButtonText: "移除项目",
+        cancelButtonText: "取消",
+      })
+      .catch(() => null);
+    if (!confirmed) return;
+
+    if (directory !== currentDirectory.value) {
+      removeProjectRecord(directory);
+      return;
+    }
+
+    pendingProjectAction.value = null;
+    const nextProject = displayProjects.value.find(item => item.directory !== directory);
+    if (nextProject) {
+      if (activeKernel.value === "acp:agy") acpStore.clearActiveDraft();
+      else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
+      await activateDirectory(nextProject.directory, true);
+      if (currentDirectory.value === directory) {
+        if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+        currentDirectory.value = "";
+      }
+      removeProjectRecord(directory);
+      return;
+    }
+
+    if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+    acpStore.clearActiveDraft();
+    ccStore.clearActive();
+    currentDirectory.value = "";
+    leftDrawerOpen.value = false;
+    removeProjectRecord(directory);
+  })();
+  pendingRemoveProject = job.finally(() => {
+    if (pendingRemoveProject === job) pendingRemoveProject = null;
+  });
+  await pendingRemoveProject;
 }
 
 async function pickProjectDirectory() {
@@ -3225,7 +3480,8 @@ function stepSession(offset: 1 | -1) {
   const directory = currentDirectory.value;
   if (!directory) return;
   const pinned = pinnedSessions.value[directory] ?? [];
-  const list = [...(displaySessionsByDirectory.value[directory] ?? displayHistory.value)]
+  const list = (displaySessionsByDirectory.value[directory] ?? displayHistory.value)
+    .filter(item => !item.archived)
     .sort((a, b) => (pinned.includes(a.file) ? pinned.indexOf(a.file) : pinned.length) - (pinned.includes(b.file) ? pinned.indexOf(b.file) : pinned.length));
   if (!list.length) return;
   const activeFile = (activeKernel.value === "codacli" ? agentState.parentFile : undefined) || displaySessionFile.value;
@@ -3291,6 +3547,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  dismissArchiveToast();
   if (remoteHistoryTimer) {
     clearTimeout(remoteHistoryTimer);
     remoteHistoryTimer = undefined;

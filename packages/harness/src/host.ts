@@ -59,7 +59,22 @@ type ToastInput = string | {
   onClick?: () => void;
 };
 type ShowToast = (options: ToastInput) => { close(): void };
-export type HarnessToast = ShowToast & { success: ShowToast; error: ShowToast; warning: ShowToast; info: ShowToast };
+export type HarnessArchiveToastOptions = {
+  archivingLabel?: string;
+  archivedLabel?: string;
+  undoLabel?: string;
+  undoneLabel?: string;
+  countdownMs?: number;
+  onUndo: () => void | Promise<void>;
+  onComplete?: () => void;
+};
+export type HarnessToast = ShowToast & {
+  success: ShowToast;
+  error: ShowToast;
+  warning: ShowToast;
+  info: ShowToast;
+  archive?: (options: HarnessArchiveToastOptions) => { close(): void };
+};
 
 type ConfirmOptions = {
   confirmButtonText?: string;
@@ -130,7 +145,8 @@ export type AgentHandle = {
   renameConversation?: (file: string, value: string) => Promise<void> | void;
   /** 返回 `false` 表示没有删除（已提示原因）；旧宿主不返回值。 */
   removeConversation?: (file: string) => Promise<boolean | void> | boolean | void;
-  archiveConversation?: (file: string, archived: boolean) => Promise<void> | void;
+  /** 返回 `false` 表示未完成归档状态切换（已提示原因）；旧宿主不返回值。 */
+  archiveConversation?: (file: string, archived: boolean) => Promise<boolean | void> | boolean | void;
   loadHistory?: (openLatest?: boolean) => Promise<void> | void;
   backToParent?: () => void;
   focusInput?: () => void;
