@@ -12,7 +12,7 @@
           <span class="editionDate">{{ formatEditionTime(edition.publishedAt) }}</span>
           <span v-if="offlineNotice" class="offlineBadge">
             <icon-wifi-off :size="13" aria-hidden="true" />
-            <span>离线精选示例</span>
+            <span>未连接云端</span>
           </span>
         </div>
         <h2 class="editionTitle">{{ edition.title }}</h2>
@@ -110,7 +110,7 @@ const host = useNewsHost();
 const actionButton = host.components.actionButton;
 const spinnerIcon = host.components.spinnerIcon;
 
-const offlineNotice = computed(() => Boolean(props.offlineFallback || props.edition?.degraded));
+const offlineNotice = computed(() => Boolean(props.offlineFallback));
 const nonEmptySections = computed(() =>
   (props.edition?.sections ?? []).filter(section => section.items.length > 0),
 );
