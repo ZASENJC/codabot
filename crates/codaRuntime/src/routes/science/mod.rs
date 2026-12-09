@@ -10,6 +10,7 @@ mod manuscript;
 mod ocrWorkflow;
 mod projects;
 mod roundtable;
+mod roundtableLookup;
 mod sessions;
 mod zotero;
 

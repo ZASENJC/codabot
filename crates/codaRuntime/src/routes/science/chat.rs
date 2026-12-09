@@ -54,17 +54,49 @@ const maxChatRequests: usize = 64;
 const historyToolDigestItems: usize = 30;
 const historyToolDigestArgChars: usize = 160;
 
-struct ScienceChatApprovalHost {
-    toolNames: HashSet<String>,
-    isOwner: bool,
-    dataRoot: PathBuf,
-    botsRoot: PathBuf,
-    bundleTools: Option<PathBuf>,
-    protectedRoots: Vec<PathBuf>,
-    settings: Arc<SettingsStore>,
-    workspace: PathBuf,
-    chatClient: AuthorityScienceChatClient,
-    bound: Arc<BoundModel>,
+/// Science 单聊与圆桌席位查阅共用的审查宿主：主人按设置里的权限模式，非主人强制严格模式。
+pub(super) struct ScienceChatApprovalHost {
+    pub(super) toolNames: HashSet<String>,
+    pub(super) isOwner: bool,
+    pub(super) dataRoot: PathBuf,
+    pub(super) botsRoot: PathBuf,
+    pub(super) bundleTools: Option<PathBuf>,
+    pub(super) protectedRoots: Vec<PathBuf>,
+    pub(super) settings: Arc<SettingsStore>,
+    pub(super) workspace: PathBuf,
+    pub(super) chatClient: AuthorityScienceChatClient,
+    pub(super) bound: Arc<BoundModel>,
+}
+
+/// 审查用的入口画像：主人（本机或账号接力）按 Coda 页面独聊，配对设备按受限工作入口。
+/// `question` 表示本轮能否向主人弹授权卡。
+pub(super) fn scienceProfileEntry(isOwner: bool, isLocal: bool, question: bool) -> ProfileEntry {
+    if isOwner {
+        ProfileEntry::Bot {
+            channel: BotChannel::Page {
+                device: if isLocal {
+                    Device::Local
+                } else {
+                    Device::AccountRelay
+                },
+                localClient: isLocal,
+                bridges: PageBridges {
+                    question,
+                    canvas: false,
+                    workbench: false,
+                    harness: false,
+                },
+            },
+            seat: BotSeat::Solo,
+        }
+    } else {
+        ProfileEntry::Work {
+            device: Device::Paired,
+            localClient: false,
+            child: false,
+            bridges: PageBridges::default(),
+        }
+    }
 }
 
 #[async_trait]
@@ -282,7 +314,7 @@ fn pushConversationMessage(out: &mut Vec<Message>, msg: Message) {
     }
 }
 
-fn clipChars(text: &str, max: usize) -> String {
+pub(super) fn clipChars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_owned(),
@@ -597,32 +629,7 @@ pub(super) async fn stream(
             chatClient: chatClient.clone(),
             bound: bound.clone(),
         });
-        let profileEntry = if isOwner {
-            ProfileEntry::Bot {
-                channel: BotChannel::Page {
-                    device: if isLocal {
-                        Device::Local
-                    } else {
-                        Device::AccountRelay
-                    },
-                    localClient: isLocal,
-                    bridges: PageBridges {
-                        question: true,
-                        canvas: false,
-                        workbench: false,
-                        harness: false,
-                    },
-                },
-                seat: BotSeat::Solo,
-            }
-        } else {
-            ProfileEntry::Work {
-                device: Device::Paired,
-                localClient: false,
-                child: false,
-                bridges: PageBridges::default(),
-            }
-        };
+        let profileEntry = scienceProfileEntry(isOwner, isLocal, true);
         let approval = TurnApproval::new(ApprovalOptions {
             target: RunTarget {
                 sessionId: sessionId.clone(),

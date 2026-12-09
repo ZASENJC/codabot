@@ -56,6 +56,9 @@ pub struct ChatRequest<'a> {
     pub messages: &'a [ChatMessage],
     pub onDelta: ChatStreamCallback,
     pub cancel: &'a CancellationToken,
+    /// 允许宿主在本次请求里让模型只读查阅当前论文工作区（见 `tools::scienceWorkspaceLookupDescriptors`）；
+    /// 圆桌盲答、互评与 `@席位` 续答开启，主持收束与 OCR 校对不开启。
+    pub workspaceLookup: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -301,6 +304,9 @@ pub struct FollowUpRecord {
     #[serde(default)]
     pub thinking: Option<String>,
     pub createdAt: String,
+    /// 圆桌运行中补答或收束后续答没答完的原因（此时 `content` 为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -822,6 +828,7 @@ impl RoundtableCoordinator {
                         messages: &msgs,
                         onDelta: cb,
                         cancel: cancelRef,
+                        workspaceLookup: true,
                     })
                     .await;
                 match res {
@@ -947,6 +954,7 @@ impl RoundtableCoordinator {
                             messages: &msgs,
                             onDelta: cb,
                             cancel: cancelRef,
+                            workspaceLookup: true,
                         })
                         .await;
                     match res {
@@ -1013,8 +1021,8 @@ impl RoundtableCoordinator {
                         &handle.eventTx,
                         cancel,
                     )
-                    .await?;
-                supplements.push(sup);
+                    .await;
+                supplements.push(keepUnfinishedFollowUp(sup, seat, &steerContent, cancel)?);
             }
         }
 
@@ -1064,6 +1072,7 @@ impl RoundtableCoordinator {
                 }],
                 onDelta: synthCb,
                 cancel,
+                workspaceLookup: false,
             })
             .await;
         synthHeartbeatStop.cancel();
@@ -1092,8 +1101,8 @@ impl RoundtableCoordinator {
                         &handle.eventTx,
                         cancel,
                     )
-                    .await?;
-                postFollowUps.push(fu);
+                    .await;
+                postFollowUps.push(keepUnfinishedFollowUp(fu, seat, &steerContent, cancel)?);
             }
         }
 
@@ -1293,6 +1302,7 @@ impl RoundtableCoordinator {
                 }],
                 onDelta: cb,
                 cancel,
+                workspaceLookup: true,
             })
             .await;
         hbStop.cancel();
@@ -1319,6 +1329,7 @@ impl RoundtableCoordinator {
             content: reply.text,
             thinking: reply.thinking,
             createdAt: nowIsoUtc(),
+            error: None,
         })
     }
 
@@ -1368,6 +1379,31 @@ fn makeStreamCallback(
             });
         }
     })
+}
+
+/// 圆桌运行中的 `@席位` 补答与收束后续答没答完时（取消除外）留一条说明，不拖垮已完成的盲答、互评与收束。
+fn keepUnfinishedFollowUp(
+    result: ScienceResult<FollowUpRecord>,
+    seat: &RoundtableSeatConfig,
+    question: &str,
+    cancel: &CancellationToken,
+) -> ScienceResult<FollowUpRecord> {
+    match result {
+        Err(err) if err.code != "CANCELLED" && !cancel.is_cancelled() => Ok(FollowUpRecord {
+            entryId: Uuid::new_v4().to_string(),
+            seatId: seat.seatId.clone(),
+            label: seat.label.clone(),
+            modelId: seat.modelId.clone(),
+            customProviderId: seat.customProviderId.clone(),
+            thinkingLevel: seat.thinkingLevel,
+            userPrompt: question.to_owned(),
+            content: String::new(),
+            thinking: None,
+            createdAt: nowIsoUtc(),
+            error: Some(format!("这次没有答完：{}", err.message)),
+        }),
+        other => other,
+    }
 }
 
 fn composeBlindUserMessage(prompt: &str, pinnedContext: &str, steers: &[String]) -> String {
@@ -1445,7 +1481,10 @@ fn composeSynthesisUserMessage(
     if !supplements.is_empty() {
         let supBlock: Vec<String> = supplements
             .iter()
-            .map(|s| format!("#### 定向补答 · {}（@{}）\n\n追问：{}\n\n{}", s.label, s.seatId, s.userPrompt, s.content))
+            .map(|s| {
+                let body = if s.error.is_some() { "（该席位这次没有答完补答）" } else { s.content.as_str() };
+                format!("#### 定向补答 · {}（@{}）\n\n追问：{}\n\n{body}", s.label, s.seatId, s.userPrompt)
+            })
             .collect();
         parts.push(format!("### 中途定向补答\n\n{}", supBlock.join("\n\n---\n\n")));
     }

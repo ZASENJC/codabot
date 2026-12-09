@@ -631,6 +631,7 @@ async fn runChatCompletion(
         messages: &messages,
         onDelta: Arc::new(|_| {}),
         cancel,
+        workspaceLookup: false,
     };
     let resp = chat.complete(req).await?;
     Ok(resp.text)
