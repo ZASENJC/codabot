@@ -1,4 +1,5 @@
-//! 应用级 `AcpHub`：管理官方 `agy acp` 托管连接、会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
+//! 应用级 `AcpHub`：按工程目录隔离托管官方 `agy acp` 连接（子进程 `cwd` 绑定为各自工程目录），
+//! 管理会话状态、历史回放、权限/提问挂起回执与单条多路复用事件流。
 
 use super::AcpError;
 use super::inject::{InjectOptions, McpInjector};
@@ -26,6 +27,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -92,8 +94,10 @@ struct SessionState {
     activePrompts: usize,
     startedAtMs: Option<i64>,
     replaying: bool,
-    /// 该会话是否已在当前 `agy` 进程中创建或载入并保持活跃；断开或重启 `agy` 时清零。
+    /// 该会话是否已在对应工程的 `agy` 进程中创建或载入并保持活跃；该进程断开或重启时清零。
     loaded: bool,
+    /// 该会话当前绑定的工程专属 `agy acp` 连接；用于精确路由与单工程断线隔离。
+    conn: Option<Arc<AcpConnection>>,
     configOptions: Vec<AcpConfigOption>,
     /// 会话模式来自旧版 ACP `modes`（agy 的 `configOptions` 里没有模式项）：切换走 `session/set_mode`。
     legacyModes: bool,
@@ -124,6 +128,7 @@ impl SessionState {
             startedAtMs: None,
             replaying: false,
             loaded: false,
+            conn: None,
             configOptions: Vec::new(),
             legacyModes: false,
             commands: Vec::new(),
@@ -312,12 +317,78 @@ impl Default for RuntimeMeta {
     }
 }
 
+/// 按规范化工程目录隔离的 `agy acp` 连接池：
+/// - `workspaces`：每个工程目录对应独立 `agy acp` 子进程（启动 `cwd` 即该工程目录），
+///   避免 `agy` 在单进程内跨工程累积 Active Workspaces 或将宿主启动目录混入工作区与规则；
+/// - `control`：仅在尚无活跃工程连接时承接无目录管理请求（`status` / `authenticate` / `listSessions`），
+///   绝不承载具体工程的 `session/new` 或 `session/load`。
+#[derive(Default)]
+struct ConnPool {
+    workspaces: HashMap<String, Arc<AcpConnection>>,
+    control: Option<Arc<AcpConnection>>,
+}
+
+impl ConnPool {
+    fn hasAlive(&self) -> bool {
+        self.workspaces.values().any(|c| !c.isClosed())
+            || self.control.as_ref().is_some_and(|c| !c.isClosed())
+    }
+
+    fn anyAliveWorkspace(&self) -> Option<Arc<AcpConnection>> {
+        self.workspaces.values().find(|c| !c.isClosed()).cloned()
+    }
+
+    fn removeConn(&mut self, target: &Arc<AcpConnection>) -> bool {
+        let mut removed = false;
+        if self.control.as_ref().is_some_and(|c| Arc::ptr_eq(c, target)) {
+            self.control = None;
+            removed = true;
+        }
+        let before = self.workspaces.len();
+        self.workspaces.retain(|_, c| !Arc::ptr_eq(c, target));
+        if self.workspaces.len() != before {
+            removed = true;
+        }
+        removed
+    }
+
+    fn takeAll(&mut self) -> Vec<Arc<AcpConnection>> {
+        let mut list = Vec::with_capacity(self.workspaces.len() + 1);
+        if let Some(ctrl) = self.control.take() {
+            list.push(ctrl);
+        }
+        list.extend(self.workspaces.drain().map(|(_, c)| c));
+        list
+    }
+}
+
+/// 借用 `control` 连接期间的在途计数守卫，避免在途认证/探测时被顺手回收。
+struct ControlGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl ControlGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self {
+            counter: counter.clone(),
+        }
+    }
+}
+
+impl Drop for ControlGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct AcpHub {
     harnessDir: PathBuf,
     clientVersion: String,
     settings: Mutex<AcpSettings>,
     meta: Mutex<RuntimeMeta>,
-    conn: tokio::sync::Mutex<Option<Arc<AcpConnection>>>,
+    conns: tokio::sync::Mutex<ConnPool>,
+    controlUsers: Arc<AtomicUsize>,
     sessions: Mutex<HashMap<String, SessionState>>,
     /// 记录经 Coda Harness 创建/打开的会话归属目录（仅非机密索引）。
     sessionDirs: Mutex<HashMap<String, String>>,
@@ -342,7 +413,8 @@ impl AcpHub {
             clientVersion: clientVersion.into(),
             settings: Mutex::new(settings),
             meta: Mutex::new(meta),
-            conn: tokio::sync::Mutex::new(None),
+            conns: tokio::sync::Mutex::new(ConnPool::default()),
+            controlUsers: Arc::new(AtomicUsize::new(0)),
             sessions: Mutex::new(HashMap::new()),
             sessionDirs: Mutex::new(sessionDirs),
             pendingPermissions: Mutex::new(HashMap::new()),
@@ -465,10 +537,10 @@ impl AcpHub {
     /// `probeConnect = false` 仅做轻量二进制探测（不常驻子进程），供前端决定是否显示切换入口。
     pub async fn status(self: &Arc<Self>, probeConnect: bool) -> AcpStatusResponse {
         if probeConnect {
-            match self.ensureConnected().await {
-                Ok(conn) => {
+            match self.ensureAnyConnected(None).await {
+                Ok((conn, _ctrlGuard)) => {
                     self.refreshAuthState(&conn).await;
-                    let connected = !conn.isClosed();
+                    let connected = !conn.isClosed() || self.conns.lock().await.hasAlive();
                     return self.buildStatus(connected);
                 }
                 Err(err) => {
@@ -507,12 +579,7 @@ impl AcpHub {
                 Err(_) => {}
             }
         }
-        let connected = self
-            .conn
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|c| !c.isClosed());
+        let connected = self.conns.lock().await.hasAlive();
         self.buildStatus(connected)
     }
 
@@ -559,7 +626,7 @@ impl AcpHub {
         }
 
         if restart {
-            self.disconnectCurrent().await;
+            self.disconnectAll().await;
             self.meta.lock().probe = None;
             self.meta.lock().lastError = None;
             self.meta.lock().authState = AcpAuthState::Unknown;
@@ -571,9 +638,9 @@ impl AcpHub {
         Ok(status)
     }
 
-    async fn disconnectCurrent(&self) {
-        let old = self.conn.lock().await.take();
-        if let Some(conn) = old {
+    async fn disconnectAll(&self) {
+        let old = self.conns.lock().await.takeAll();
+        for conn in old {
             conn.shutdown();
         }
         self.cancelAllPending();
@@ -586,6 +653,7 @@ impl AcpHub {
                 state.startedAtMs = None;
                 state.replaying = false;
                 state.loaded = false;
+                state.conn = None;
                 state.clearBackground();
                 if std::mem::take(&mut state.background) {
                     ids.push(id.clone());
@@ -638,14 +706,12 @@ impl AcpHub {
         }
     }
 
-    async fn ensureConnected(self: &Arc<Self>) -> Result<Arc<AcpConnection>, AcpError> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref()
-            && !existing.isClosed()
-        {
-            return Ok(existing.clone());
-        }
-
+    /// 启动一条新的 `agy acp` 受管进程并完成 ACP `initialize` 握手。
+    /// 工程专属连接必须传入 `cwd = Some(工程目录)`，确保 `agy` 仅挂载该工程作为 Active Workspace。
+    async fn spawnConnected(
+        self: &Arc<Self>,
+        cwd: Option<&Path>,
+    ) -> Result<Arc<AcpConnection>, AcpError> {
         let settings = self.settings.lock().clone();
         let configuredPath = settings.agyPath.clone();
         let probe = tokio::task::spawn_blocking(move || {
@@ -656,7 +722,7 @@ impl AcpHub {
         .map_err(|_| AcpError::unavailable("AGY_PROBE_FAILED", "探测 agy 任务被中断"))??;
 
         let launchArgs = buildPublicArgs(&settings);
-        let (conn, inboundRx) = AcpConnection::spawn(&probe.binary, &launchArgs, None).map_err(
+        let (conn, inboundRx) = AcpConnection::spawn(&probe.binary, &launchArgs, cwd).map_err(
             |err| {
                 AcpError::unavailable(
                     "ACP_SPAWN_FAILED",
@@ -701,16 +767,105 @@ impl AcpHub {
             meta.lastError = None;
         }
 
+        Ok(conn)
+    }
+
+    /// 获取或启动指定工程目录的专属 `agy acp` 连接（启动 `cwd` 绑定为该工程目录）。
+    async fn ensureWorkspaceConnected(
+        self: &Arc<Self>,
+        directory: &str,
+    ) -> Result<Arc<AcpConnection>, AcpError> {
+        let key = workspaceKey(directory);
+        let mut pool = self.conns.lock().await;
+        if let Some(existing) = pool.workspaces.get(&key)
+            && !existing.isClosed()
         {
+            return Ok(existing.clone());
+        }
+
+        let conn = self.spawnConnected(Some(Path::new(directory))).await?;
+        pool.workspaces.insert(key.clone(), conn.clone());
+
+        // 仅清理本工程下可能残留的失效会话标记与授权，绝不动其他工程的活跃会话。
+        let staleGrants: Vec<String> = {
             let mut sessions = self.sessions.lock();
+            let mut grants = Vec::new();
             for state in sessions.values_mut() {
-                state.loaded = false;
+                if workspaceKey(&state.directory) == key
+                    && state.conn.as_ref().is_none_or(|c| c.isClosed())
+                {
+                    state.loaded = false;
+                    state.conn = None;
+                    if let Some(g) = state.toolkitGrant.take() {
+                        grants.push(g);
+                    }
+                }
+            }
+            grants
+        };
+        for grant in staleGrants {
+            self.revokeGrant(Some(grant));
+        }
+
+        // 已有工程连接且无在途管理请求借用 `control` 时顺手退休它，避免多挂一个闲置进程。
+        if self.controlUsers.load(Ordering::SeqCst) == 0
+            && let Some(ctrl) = pool.control.take()
+        {
+            ctrl.shutdown();
+        }
+
+        Ok(conn)
+    }
+
+    /// 获取用于无会话全局操作（`status` / `authenticate` / `listSessions`）的连接：
+    /// 优先复用对应工程或任意已有活跃工程连接，仅在没有任何活跃工程连接时使用 `control` 连接。
+    async fn ensureAnyConnected(
+        self: &Arc<Self>,
+        preferredDir: Option<&str>,
+    ) -> Result<(Arc<AcpConnection>, Option<ControlGuard>), AcpError> {
+        let mut pool = self.conns.lock().await;
+        if let Some(dir) = preferredDir {
+            let key = workspaceKey(dir);
+            if let Some(existing) = pool.workspaces.get(&key)
+                && !existing.isClosed()
+            {
+                return Ok((existing.clone(), None));
             }
         }
-        self.revokeAllGrants();
+        if let Some(existing) = pool.anyAliveWorkspace() {
+            return Ok((existing, None));
+        }
+        if let Some(ctrl) = pool.control.as_ref()
+            && !ctrl.isClosed()
+        {
+            let guard = ControlGuard::acquire(&self.controlUsers);
+            return Ok((ctrl.clone(), Some(guard)));
+        }
 
-        *guard = Some(conn.clone());
-        Ok(conn)
+        let conn = self.spawnConnected(None).await?;
+        pool.control = Some(conn.clone());
+        let guard = ControlGuard::acquire(&self.controlUsers);
+        Ok((conn, Some(guard)))
+    }
+
+    /// 按会话查找其已绑定且仍存活的连接（不触发新建进程，用于 `cancel` / `close`）。
+    async fn findLiveSessionConn(
+        &self,
+        boundConn: Option<Arc<AcpConnection>>,
+        directory: Option<&str>,
+    ) -> Option<Arc<AcpConnection>> {
+        if let Some(conn) = boundConn
+            && !conn.isClosed()
+        {
+            return Some(conn);
+        }
+        let dir = directory?;
+        let key = workspaceKey(dir);
+        let pool = self.conns.lock().await;
+        pool.workspaces
+            .get(&key)
+            .filter(|c| !c.isClosed())
+            .cloned()
     }
 
     async fn refreshAuthState(&self, conn: &Arc<AcpConnection>) {
@@ -746,7 +901,7 @@ impl AcpHub {
         if methodId.is_empty() || methodId.len() > 64 {
             return Err(AcpError::bad("ACP_AUTH_METHOD_INVALID", "无效的认证方式"));
         }
-        let conn = self.ensureConnected().await?;
+        let (conn, _ctrlGuard) = self.ensureAnyConnected(None).await?;
         let allowedMethods = self.meta.lock().authMethods.clone();
         if !allowedMethods.is_empty() && !allowedMethods.iter().any(|m| m.id == methodId) {
             return Err(AcpError::bad(
@@ -764,7 +919,8 @@ impl AcpHub {
         .map_err(|err| mapRpcError("ACP_AUTH_FAILED", err))?;
 
         self.refreshAuthState(&conn).await;
-        let status = self.buildStatus(!conn.isClosed());
+        let connected = !conn.isClosed() || self.conns.lock().await.hasAlive();
+        let status = self.buildStatus(connected);
         self.broadcast(AcpStreamEvent::Status {
             status: status.clone(),
         });
@@ -787,7 +943,7 @@ impl AcpHub {
                 sessions: Vec::new(),
             });
         }
-        let conn = self.ensureConnected().await?;
+        let (conn, _ctrlGuard) = self.ensureAnyConnected(Some(&dirStr)).await?;
         let res = conn
             .request("session/list", json!({}), Some(rpcTimeout))
             .await
@@ -831,7 +987,7 @@ impl AcpHub {
     ) -> Result<AcpSessionDetail, AcpError> {
         let dir = validateCodingDirectory(&request.directory).map_err(mapDirError)?;
         let dirStr = dir.to_string_lossy().into_owned();
-        let conn = self.ensureConnected().await?;
+        let conn = self.ensureWorkspaceConnected(&dirStr).await?;
 
         // 只注入 Harness 远程工具包（`A-D11`），不注入其他 Coda 内部工具。
         let (mcpServers, grant) = self.injectFor(&dirStr);
@@ -868,6 +1024,7 @@ impl AcpHub {
 
         let mut state = SessionState::new(sessionId.clone(), dirStr.clone());
         state.loaded = true;
+        state.conn = Some(conn.clone());
         state.configOptions = configOptions;
         state.legacyModes = legacyModes;
         state.tier = tier;
@@ -899,11 +1056,12 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
 
-        let conn = self.ensureConnected().await?;
+        let conn = self.ensureWorkspaceConnected(&dirStr).await?;
 
-        // 同一 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
+        // 同一工程的 agy 进程内已创建或载入的会话直接复用内存态，避免再次发带新令牌的 `session/load`
         // 导致 agy 把旧、新 `coda-remote_*` 并存挂载、挤占 Eager 工具预算并裁掉工具。
         if let Some(existing) = self.sessions.lock().get(&sessionId).cloned()
+            && existing.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn))
             && (existing.running
                 || (existing.loaded
                     && !existing.replaying
@@ -981,6 +1139,7 @@ impl AcpHub {
                 .or_insert_with(|| SessionState::new(sessionId.clone(), dirStr.clone()));
             entry.replaying = false;
             entry.loaded = true;
+            entry.conn = Some(conn.clone());
             // 重新载入后 agy 改用新注入的条目，旧授权吊销。
             let replaced = std::mem::replace(&mut entry.toolkitGrant, grant);
             if !configOptions.is_empty() {
@@ -1007,12 +1166,17 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_SESSION_INVALID", "sessionId 不能为空"));
         }
         self.cancelPendingForSession(sessionId);
-        let grant = self.sessions.lock().remove(sessionId).and_then(|s| s.toolkitGrant);
+        let removed = self.sessions.lock().remove(sessionId);
+        let grant = removed.as_ref().and_then(|s| s.toolkitGrant.clone());
+        let boundConn = removed.as_ref().and_then(|s| s.conn.clone());
+        let sessionDir = removed
+            .map(|s| s.directory)
+            .or_else(|| self.sessionDirs.lock().get(sessionId).cloned());
         self.revokeGrant(grant);
         self.removeSessionDir(sessionId);
-        let conn = self.conn.lock().await.clone();
-        if let Some(conn) = conn
-            && !conn.isClosed()
+        if let Some(conn) = self
+            .findLiveSessionConn(boundConn, sessionDir.as_deref())
+            .await
         {
             let _ = conn
                 .request(
@@ -1030,10 +1194,24 @@ impl AcpHub {
         sessionId: &str,
         request: AcpSetConfigRequest,
     ) -> Result<AcpSetConfigResponse, AcpError> {
-        let conn = self.ensureConnected().await?;
-        let isMode = self.sessions.lock().get(sessionId).is_some_and(|state| {
-            state.configOptions.iter().any(|o| o.id == request.configId && isModeOption(o))
-        });
+        let (boundConn, directory, isMode) = {
+            let guard = self.sessions.lock();
+            let Some(state) = guard.get(sessionId) else {
+                return Err(AcpError::notFound(
+                    "ACP_SESSION_NOT_FOUND",
+                    "未找到已打开的 Antigravity 会话，请先新建或打开会话",
+                ));
+            };
+            let isMode = state
+                .configOptions
+                .iter()
+                .any(|o| o.id == request.configId && isModeOption(o));
+            (state.conn.clone(), state.directory.clone(), isMode)
+        };
+        let conn = match boundConn {
+            Some(c) if !c.isClosed() => c,
+            _ => self.ensureWorkspaceConnected(&directory).await?,
+        };
         let configOptions = self
             .applyConfig(&conn, sessionId, &request.configId, &request.value)
             .await?;
@@ -1151,7 +1329,7 @@ impl AcpHub {
         sessionId: &str,
         request: AcpPromptRequest,
     ) -> Result<AcpPromptResponse, AcpError> {
-        let directory = {
+        let (directory, boundConn) = {
             let guard = self.sessions.lock();
             let Some(state) = guard.get(sessionId) else {
                 return Err(AcpError::notFound(
@@ -1159,7 +1337,7 @@ impl AcpHub {
                     "未找到已打开的 Antigravity 会话，请先新建或打开会话",
                 ));
             };
-            state.directory.clone()
+            (state.directory.clone(), state.conn.clone())
         };
 
         let (promptBlocks, displayAttachments) =
@@ -1168,7 +1346,10 @@ impl AcpHub {
             return Err(AcpError::bad("ACP_EMPTY_PROMPT", "发送内容不能为空"));
         }
 
-        let conn = self.ensureConnected().await?;
+        let conn = match boundConn {
+            Some(c) if !c.isClosed() => c,
+            _ => self.ensureWorkspaceConnected(&directory).await?,
+        };
         let userMessage = AcpMessage {
             id: Uuid::new_v4().to_string(),
             role: "user".to_owned(),
@@ -1189,6 +1370,7 @@ impl AcpHub {
             if !wasRunning {
                 state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
             }
+            state.conn = Some(conn.clone());
             // 回合开始后的输出都归这个回合；还在跑的后台命令照常跟踪，回合结束时再看。
             state.autonomous = false;
             state.background = false;
@@ -1330,9 +1512,16 @@ impl AcpHub {
 
     pub async fn cancelSession(self: &Arc<Self>, sessionId: &str) -> Result<(), AcpError> {
         self.cancelPendingForSession(sessionId);
-        let conn = self.conn.lock().await.clone();
-        if let Some(conn) = conn
-            && !conn.isClosed()
+        let (boundConn, directory) = {
+            let guard = self.sessions.lock();
+            guard
+                .get(sessionId)
+                .map(|s| (s.conn.clone(), Some(s.directory.clone())))
+                .unwrap_or((None, None))
+        };
+        if let Some(conn) = self
+            .findLiveSessionConn(boundConn, directory.as_deref())
+            .await
         {
             conn.notify("session/cancel", json!({ "sessionId": sessionId }))
                 .map_err(|err| mapRpcError("ACP_CANCEL_FAILED", err))?;
@@ -1514,7 +1703,7 @@ impl AcpHub {
     }
 
     pub async fn shutdown(&self) {
-        self.disconnectCurrent().await;
+        self.disconnectAll().await;
         self.streams.lock().clear();
     }
 
@@ -1566,6 +1755,43 @@ impl AcpHub {
         }
 
         AcpPulseSnapshot { running, pending }
+    }
+
+    /// 取消归属指定连接的待决授权与提问卡片，不影响其他工程的连接。
+    fn cancelPendingForConn(&self, conn: &Arc<AcpConnection>) {
+        let permIds: Vec<String> = self
+            .pendingPermissions
+            .lock()
+            .iter()
+            .filter(|(_, p)| Arc::ptr_eq(&p.conn, conn))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in permIds {
+            if let Some(p) = self.pendingPermissions.lock().remove(&id) {
+                self.broadcast(AcpStreamEvent::PermissionResolved {
+                    sessionId: p.request.sessionId,
+                    requestId: p.request.requestId,
+                    optionId: None,
+                    cancelled: true,
+                });
+            }
+        }
+        let elicitIds: Vec<String> = self
+            .pendingElicitations
+            .lock()
+            .iter()
+            .filter(|(_, e)| Arc::ptr_eq(&e.conn, conn))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in elicitIds {
+            if let Some(e) = self.pendingElicitations.lock().remove(&id) {
+                self.broadcast(AcpStreamEvent::ElicitResolved {
+                    sessionId: e.request.sessionId,
+                    requestId: e.request.requestId,
+                    action: "cancel".to_owned(),
+                });
+            }
+        }
     }
 
     fn cancelPendingForSession(&self, sessionId: &str) {
@@ -1685,41 +1911,52 @@ impl AcpHub {
                         let _ = waiter.send(result);
                     }
                     InboundMessage::Closed { stderr } => {
-                        if !stderr.is_empty() {
+                        let (stillTracked, anyConnected) = {
+                            let mut pool = hub.conns.lock().await;
+                            let removed = pool.removeConn(&conn);
+                            (removed, pool.hasAlive())
+                        };
+                        if stillTracked && !stderr.is_empty() {
                             hub.meta.lock().lastError =
                                 Some((Some("ACP_EXITED".to_owned()), stderr));
                         }
-                        hub.cancelAllPending();
-                        let runningIds: Vec<String> = {
+                        hub.cancelPendingForConn(&conn);
+
+                        // 只清理绑定到这条已断开连接的会话与授权，不影响其他工程的活跃进程与会话。
+                        let mut runningIds = Vec::new();
+                        let mut backgroundIds = Vec::new();
+                        let mut revokedGrants = Vec::new();
+                        {
                             let mut sessions = hub.sessions.lock();
-                            let mut ids = Vec::new();
                             for (id, state) in sessions.iter_mut() {
+                                if !state
+                                    .conn
+                                    .as_ref()
+                                    .is_some_and(|c| Arc::ptr_eq(c, &conn))
+                                {
+                                    continue;
+                                }
+                                state.conn = None;
+                                state.loaded = false;
+                                state.replaying = false;
                                 if state.running || state.activePrompts > 0 {
                                     state.running = false;
                                     state.activePrompts = 0;
                                     state.startedAtMs = None;
-                                    ids.push(id.clone());
+                                    runningIds.push(id.clone());
                                 }
-                                state.replaying = false;
-                            }
-                            ids
-                        };
-                        // 只在这条连接仍是当前连接（或已无连接）时吊销并清零已载入态：改设置重启后旧连接迟到的关闭不能动新会话。
-                        let current = hub.conn.lock().await.as_ref().is_none_or(|c| Arc::ptr_eq(c, &conn));
-                        let mut backgroundIds = Vec::new();
-                        if current {
-                            {
-                                let mut sessions = hub.sessions.lock();
-                                for (id, state) in sessions.iter_mut() {
-                                    state.loaded = false;
-                                    // 后台命令随 agy 进程一起结束了。
-                                    state.clearBackground();
-                                    if std::mem::take(&mut state.background) {
-                                        backgroundIds.push(id.clone());
-                                    }
+                                // 后台命令随该工程的 agy 进程一起结束了。
+                                state.clearBackground();
+                                if std::mem::take(&mut state.background) {
+                                    backgroundIds.push(id.clone());
+                                }
+                                if let Some(grant) = state.toolkitGrant.take() {
+                                    revokedGrants.push(grant);
                                 }
                             }
-                            hub.revokeAllGrants();
+                        }
+                        for grant in revokedGrants {
+                            hub.revokeGrant(Some(grant));
                         }
                         for sid in backgroundIds {
                             hub.broadcast(backgroundEvent(sid, false));
@@ -1740,7 +1977,7 @@ impl AcpHub {
                                 background: None,
                             });
                         }
-                        let status = hub.buildStatus(false);
+                        let status = hub.buildStatus(anyConnected);
                         hub.broadcast(AcpStreamEvent::Status { status });
                         break;
                     }
@@ -2007,13 +2244,25 @@ fn nowMs() -> u64 {
         .unwrap_or(0)
 }
 
+fn workspaceKey(dir: &str) -> String {
+    let canonical =
+        coda_core::path::canonicalizePath(Path::new(dir)).unwrap_or_else(|_| PathBuf::from(dir));
+    let text = canonical.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        text.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        text
+    }
+}
+
 fn pathsEqual(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let pa = coda_core::path::canonicalizePath(Path::new(a)).unwrap_or_else(|_| PathBuf::from(a));
-    let pb = coda_core::path::canonicalizePath(Path::new(b)).unwrap_or_else(|_| PathBuf::from(b));
-    pa == pb
+    workspaceKey(a) == workspaceKey(b)
 }
 
 fn mapDirError(err: crate::WorkspaceDirError) -> AcpError {
@@ -2182,4 +2431,165 @@ fn saveSessionDirs(harnessDir: &Path, map: &HashMap<String, String>) -> Result<(
     std::fs::rename(&tmp, &path)
         .map_err(|e| AcpError::unavailable("INDEX_WRITE_FAILED", format!("保存索引失败：{e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspaceKeyNormalizesEquivalentDirs() {
+        let base = std::env::temp_dir().join(format!("coda-acp-key-{}", Uuid::new_v4()));
+        let dirA = base.join("ProjA");
+        let dirB = base.join("ProjB");
+        std::fs::create_dir_all(&dirA).expect("create dirA");
+        std::fs::create_dir_all(&dirB).expect("create dirB");
+
+        let aStr = dirA.to_string_lossy().into_owned();
+        let aWithDot = dirA.join(".").to_string_lossy().into_owned();
+        let bStr = dirB.to_string_lossy().into_owned();
+
+        assert_eq!(workspaceKey(&aStr), workspaceKey(&aWithDot));
+        assert!(pathsEqual(&aStr, &aWithDot));
+        assert_ne!(workspaceKey(&aStr), workspaceKey(&bStr));
+        assert!(!pathsEqual(&aStr, &bStr));
+
+        #[cfg(windows)]
+        {
+            let upper = aStr.to_ascii_uppercase();
+            let lower = aStr.to_ascii_lowercase();
+            assert_eq!(workspaceKey(&upper), workspaceKey(&lower));
+            assert!(pathsEqual(&upper, &lower));
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn controlGuardTracksInFlightCount() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        {
+            let _g1 = ControlGuard::acquire(&counter);
+            assert_eq!(counter.load(Ordering::SeqCst), 1);
+            {
+                let _g2 = ControlGuard::acquire(&counter);
+                assert_eq!(counter.load(Ordering::SeqCst), 2);
+            }
+            assert_eq!(counter.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    /// 实机验收（需本机已安装并登录官方 `agy`）：验证 `AcpHub` 按工程目录隔离 `agy acp` 进程，
+    /// 不会跨工程串台 `Active Workspaces` / `AGENTS.md`，也不会混入宿主进程启动目录，并在建会话后退休控制连接。
+    #[tokio::test]
+    #[ignore]
+    async fn realAgyIsolatesWorkspacesAcrossProjects() {
+        let base = std::env::temp_dir().join(format!("coda-acp-e2e-{}", Uuid::new_v4()));
+        let harnessDir = base.join("harnessData");
+        let dirA = base.join("projA");
+        let dirB = base.join("projB");
+        std::fs::create_dir_all(&harnessDir).expect("create harnessDir");
+        std::fs::create_dir_all(&dirA).expect("create dirA");
+        std::fs::create_dir_all(&dirB).expect("create dirB");
+        std::fs::write(dirA.join("AGENTS.md"), "MARKER_HUB_ONLY_A").expect("write A rules");
+        std::fs::write(dirB.join("AGENTS.md"), "MARKER_HUB_ONLY_B").expect("write B rules");
+
+        let hub = AcpHub::new(harnessDir, "0.0.0-test");
+        let status = hub.status(true).await;
+        assert!(status.available, "本机需安装官方 agy");
+        assert_eq!(status.authState, AcpAuthState::Authenticated, "本机 agy 需已登录");
+
+        let mut stream = hub.openStream();
+        let sessA = hub
+            .createSession(AcpCreateSessionRequest {
+                directory: dirA.to_string_lossy().into_owned(),
+            })
+            .await
+            .expect("create session A");
+        let sessB = hub
+            .createSession(AcpCreateSessionRequest {
+                directory: dirB.to_string_lossy().into_owned(),
+            })
+            .await
+            .expect("create session B");
+
+        {
+            let pool = hub.conns.lock().await;
+            assert_eq!(pool.workspaces.len(), 2, "两个工程应各自拥有独立 agy acp 进程");
+            assert!(pool.control.is_none(), "工程连接就绪后应退休控制连接");
+        }
+
+        hub.promptSession(
+            &sessB.sessionId,
+            AcpPromptRequest {
+                text: "List every path in Active Workspaces and any MARKER_HUB_* strings in your rules. Reply in 1 line, no tool calls.".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("prompt session B");
+
+        let mut reply = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let line = tokio::time::timeout_at(deadline, stream.lines.recv())
+                .await
+                .expect("等待 agy 回复超时")
+                .expect("事件流意外关闭");
+            let event: Value = serde_json::from_slice(&line).expect("解析事件");
+            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+            let sid = event.get("sessionId").and_then(Value::as_str).unwrap_or("");
+            if sid != sessB.sessionId {
+                continue;
+            }
+            match kind {
+                "acp.turn.text" => {
+                    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                        reply.push_str(delta);
+                    }
+                }
+                "acp.turn.done" => break,
+                "acp.turn.error" => {
+                    let message = event
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    panic!("session B 返回错误：{message}");
+                }
+                _ => {}
+            }
+        }
+        eprintln!("session B reply: {reply}");
+
+        assert!(reply.contains("projB"), "应包含当前工程 projB：{reply}");
+        assert!(
+            reply.contains("MARKER_HUB_ONLY_B"),
+            "应包含当前工程规则 MARKER_HUB_ONLY_B：{reply}"
+        );
+        assert!(
+            !reply.contains("projA") && !reply.contains("MARKER_HUB_ONLY_A"),
+            "不得混入其他工程 projA 或其规则：{reply}"
+        );
+        assert!(
+            !reply.to_ascii_lowercase().contains("desktop\\coda")
+                && !reply.to_ascii_lowercase().contains("desktop/coda"),
+            "不得混入宿主启动目录：{reply}"
+        );
+
+        let _ = hub
+            .closeSession(AcpCloseSessionRequest {
+                sessionId: sessA.sessionId,
+            })
+            .await;
+        let _ = hub
+            .closeSession(AcpCloseSessionRequest {
+                sessionId: sessB.sessionId,
+            })
+            .await;
+        hub.shutdown().await;
+        assert!(!hub.conns.lock().await.hasAlive(), "shutdown 后应无残留连接");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

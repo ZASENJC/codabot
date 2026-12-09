@@ -24,7 +24,7 @@ Coda Harness 当前提供基于 `codacli` 进程内内核的三栏编程工作�
 | --- | --- | --- | --- |
 | `A-D1` | 适用范围与产品边界 | 仅限桌面端 **Coda Harness**（同时服务 Coda Bot 内置 Harness 模块与独立 `Coda Harness` App）；不进入 Coda Bot 主对话、Work、Science、Android 与线上 Web；不接入对外 `/mcp` | §2、§3、§5 |
 | `A-D2` | Rust 分层与依赖策略 | 后端落在 `crates/codaHarness/src/acp/`（仅 `harness` Cargo feature 编译），分为「通用 ACP v1 客户端核心 + `agy` 官方供应商适配」两层；复用 workspace 既有 `tokio`、`serde_json` 与 `coda_core::supervisor`，不引入重型第三方 ACP SDK | §3、§4 |
-| `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持 `--process-per-session` 与可选 `--sandbox`），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，空闲超时与 `Control::shutdownHarness()` 停服时确保无残留进程（现状：单个 `agy acp` 进程承载全部会话，尚未接入 `--process-per-session` 与空闲回收，见 §4.1） | §4.1 |
+| `A-D3` | 子进程托管与清理 | 托管本机官方 `agy acp` 子进程（支持可选 `--sandbox` 与按工程目录隔离连接池），统一纳入 `coda_core::supervisor` 跨平台进程组 / Windows Job Object，空闲超时与 `Control::shutdownHarness()` 停服时确保无残留进程（现状：按规范化工程目录隔离托管各自的 `agy acp` 子进程且启动 `cwd` 绑定为对应工程目录，避免单进程累积跨工程 Active Workspaces 或将宿主启动目录混入工作区与规则；无目录探测/认证/列举优先复用已有连接，必要时使用临时控制连接并在建立工程连接后自动退休；尚未接入空闲超时回收，见 §4.1） | §4.1 |
 | `A-D4` | 会话级内核绑定与顶栏切换 | **单会话固定绑定单内核**（`codacli` 或 `acp:agy`）。**中栏顶栏 `stageTopBar` 右侧分支选择旁**常驻同高无边框滑块胶囊 `[ Coda \| Antigravity ]`（不使用弹层）：草稿态点击即时无损切换内核；已有历史会话点击另一侧直接以目标内核开启新对话，不混写两套不互通的会话历史 | §6.1 |
 | `A-D5` | 左栏会话列表合流 | 同一工程下合并展示 `codacli`（C3 v2 JSONL）与 `agy`（ACP `session/list` 按 `cwd` 归类）历史会话，以轻量内核徽章区分、按最后更新时间排序；`agy` 未安装或未登录时仅展示 `codacli` 会话，不影响既有功能 | §6.1 |
 | `A-D6` | 探测与官方登录引导 | 切换至 `Antigravity` 时探测本机 `agy`（支持 `PATH` 自动探测与设置页指定绝对路径）并校验 `agy acp` 可用性；未登录收到 ACP `-32000` 时在会话面板直接展示官方登录引导卡，调用 ACP 官方认证方法（`oauth-personal` / `oauth-business` / `terminal-login`） | §2、§4.2、§6.2 |
@@ -75,7 +75,7 @@ flowchart TB
   end
 
   subgraph hc["crates/codaHarness/src/acp/"]
-    hub["AcpHub: 单连接 · 会话表 · 权限/提问回执"]
+    hub["AcpHub: 按工程隔离连接池 · 会话表 · 权限/提问回执"]
     mapper["EventMapper: ACP session/update 映射为前端事件"]
     client["AcpClient: ACP v1 JSON-RPC 2.0 over stdio"]
     launcher["AgyLauncher: 路径探测 · 版本校验 · 公开参数白名单"]
@@ -137,7 +137,7 @@ flowchart TB
 - `process.rs`：
   - 借助 `coda_core::supervisor::processGroup` 创建受管子进程，纳入跨平台进程组（macOS / Linux）与 Windows Job Object（Windows x64），避免 App 异常退出遗留僵尸 `agy` 进程。
 - `hub.rs`：
-  - `AcpHub` 作为应用级常驻中枢，托管单个 `agy acp` 连接承载全部会话（进程参数变化时重启，意外退出时以 `ACP_EXITED` 结束进行中的回合并吊销注入授权），管理会话状态、活跃回合、待决权限/提问挂起表、以及面向 `GET /api/harness/acp/events` 的广播通道；不做空闲回收。
+  - `AcpHub` 作为应用级常驻中枢，按规范化工程目录隔离托管 `agy acp` 连接池（每工程目录一个受管进程、启动 `cwd` 绑定为该工程目录，避免 `agy` 在单进程内跨工程累积 Active Workspaces 或混入宿主启动目录；`status` / `authenticate` / `listSessions` 优先复用活跃工程连接，仅在无活跃工程连接时使用控制连接，且在工程连接就绪且无在途借用后退休该控制连接）；进程参数变化时全部重启，单条连接意外退出时仅以 `ACP_EXITED` 结束归属该连接的进行中回合、撤下对应待决卡片并吊销其注入授权（不影响其他工程的活跃会话）；管理会话状态、活跃回合、待决权限/提问挂起表、以及面向 `GET /api/harness/acp/events` 的广播通道；不做空闲回收。
 - `mapper.rs`：
   - 将 ACP `session/update` 通知转换为统一前端事件：文本增量、思考增量、工具调用与状态更新、文件 Diff、会话标题更新、可用 Slash Commands、Model / Thinking Level 与会话模式配置选项变化。
   - 对 `agy` 工具调用与原生 Diff 载荷做标准化映射，供前端 `rows/toolMeta.ts` 渲染 Diff 与终端块；未识别工具名走通用参数/输出兜底，对协议新增未知字段宽容忽略。
