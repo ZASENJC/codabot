@@ -67,9 +67,27 @@
         </svg>
       </div>
       <div class="miniDockRow">
-        <span class="miniDockChip active">主助手</span>
-        <span class="miniDockChip">视觉设计</span>
-        <span class="miniDockChip">文件归档</span>
+        <div class="miniDockCard">
+          <span class="cardHead">
+            <span class="cardSwatch" />
+            <span class="cardName">主助手</span>
+          </span>
+          <span class="cardMeta">群聊统筹</span>
+        </div>
+        <div class="miniDockCard">
+          <span class="cardHead">
+            <span class="cardSwatch" />
+            <span class="cardName">视觉设计</span>
+          </span>
+          <span class="cardMeta">海报目录</span>
+        </div>
+        <div class="miniDockCard">
+          <span class="cardHead">
+            <span class="cardSwatch" />
+            <span class="cardName">文件归档</span>
+          </span>
+          <span class="cardMeta">归档记忆</span>
+        </div>
       </div>
     </figure>
 
@@ -408,21 +426,53 @@ defineProps<{
     }
 
     .miniDockRow {
-      display: flex;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: var(--uiSpace8);
       padding-top: var(--uiSpace4);
 
-      .miniDockChip {
-        padding: 3px 8px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillSubtle);
-        color: var(--uiTextSecondary);
-        font-size: 11px;
+      .miniDockCard {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace4);
+        min-width: 0;
+        padding: var(--uiSpace6) var(--uiSpace8);
+        border-radius: 6px;
+        background: var(--uiBgSurface);
+        pointer-events: none;
 
-        &.active {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-weight: 600;
+        .cardHead {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+          min-width: 0;
+
+          .cardSwatch {
+            flex-shrink: 0;
+            width: 6px;
+            height: 6px;
+            border-radius: 2px;
+            background: var(--uiBrand);
+          }
+
+          .cardName {
+            overflow: hidden;
+            color: var(--uiTextPrimary);
+            font-size: 10.5px;
+            font-weight: 600;
+            line-height: 1.3;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        .cardMeta {
+          overflow: hidden;
+          color: var(--uiTextTertiary);
+          font-size: 10px;
+          line-height: 1.3;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
       }
     }

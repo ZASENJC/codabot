@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板。原全局素材库（首页弹窗、画布菜单里的素材面板与节点「添加到素材库」）已于 2026-12-08 移除，由按工程的「库」取代（见下文「库」）。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）与文件面板。原全局素材库（首页弹窗、画布菜单里的素材面板与节点「添加到素材库」）已于 2026-12-08 移除，由按工程的「库」取代（见下文「库」）。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、系统文件拖放、提示框与宿主界面组件，以及 Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、53 条业务 + 6 条工具包管理 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。原暂留本包的编程 Agent 与 DSH 兼容代码已拆出/移除，Coda Harness 已独立为 [`@coda/harness`](../harness/readme.md)；画布工作台不再内嵌 Harness，工作台内的 Agent 入口只有右上角的 Coda Bot 浮窗。
 

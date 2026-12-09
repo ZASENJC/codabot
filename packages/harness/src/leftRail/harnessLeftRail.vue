@@ -363,7 +363,7 @@
             :icon="IconTrash"
             divided
             danger>
-            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
+            {{ menuTarget.session.kernel === "acp:agy" ? "移除会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>
@@ -985,12 +985,22 @@ async function promptRename(item: HarnessAgentHistory, directory: string) {
 }
 
 async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
+  // 远程 Claude Code 会话由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
+  if (item.kernel === "tui:claudeCode") {
+    emit("removeProjectSession", directory, item.file);
+    return;
+  }
+  const isAcp = item.kernel === "acp:agy";
   const confirmed = await confirmDialog
-    .confirm(`确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`, "移除历史对话", {
-      type: "warning",
-      confirmButtonText: "移除",
-      cancelButtonText: "取消",
-    })
+    .confirm(
+      isAcp ? "是否移除会话？" : `确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`,
+      isAcp ? "移除会话" : "移除历史对话",
+      {
+        type: "warning",
+        confirmButtonText: "移除",
+        cancelButtonText: "取消",
+      },
+    )
     .catch(() => null);
   if (confirmed) {
     emit("removeProjectSession", directory, item.file);

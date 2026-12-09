@@ -18,13 +18,13 @@
 - [Coda Harness 会话指令](./harnessSlashCommandsDesign.md)：独立 CLI 与桌面分工，技能和面板动作搜索，ACP 命令来源与键盘交互。
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、459 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、477 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
 - [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体的模块划分、共享运行时、与 Work 模块的切换桥接及权限边界。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：内核、插件接入、Bot 工具调用审查时序与数据边界（桌面 Rust 与 Android 双端对照）。
-- [上下文压缩与记忆系统](./memoryAndContext.md)：三层上下文压缩、长期记忆分层与向量混合检索现状；高低熵分层、周期整理、遗忘机制（M1–M3 已落地）与旁路提取 `SidecarExtractor` 三脑分工（M4 规划中，已按两轮评审修订、待拍板项已拍板）见 [Coda Bot 分层记忆、周期整理与遗忘系统立项设计](./tieredMemoryDesign.md)。
+- [上下文压缩与记忆系统](./memoryAndContext.md)：三层上下文压缩、长期记忆分层与向量混合检索现状；高低熵分层、周期整理、遗忘机制与旁路提取 `SidecarExtractor` 三脑分工（M1–M4b 已合入 `dev`）见 [Coda Bot 分层记忆、周期整理与遗忘系统立项设计](./tieredMemoryDesign.md)。
 - [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)：严格工程清单、本地目录权威、Web 端 Coda Cloud 生成产物 24h 保存与跨端接力规则。
 - [双端模块边界](./moduleBoundaries.md)：共享业务核心与轻量在线版、客户端的组装边界及独立 Harness 模块现状。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的对象存储、任务幂等与会话边界。
@@ -32,11 +32,11 @@
 - [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
-- [Coda for Work 协作空间工具包设计（WT0–WT4）](./workWorkspaceToolkitDesign.md)：2026-12-07 在 `dev` 工作树完成编码与本机静态验证、实机验收待做；52 条协作空间路由逐条归入 35 个原生 Rust 工具或「只给真人」，一份执行器经调用方抽象 `WorkspaceCaller` 服务内嵌 codacli、外部 ACP 内核（`mcpServers` 组合注入）与对外 MCP（作用域授权 `coda_wst_`、远端 Worker 对齐子集），删除 / 覆盖恢复 / 公开分享 / 开放调研 / CSV 导入 / 本机文件上传由执行器强制主人授权卡（外部来源只在 Coda 桌面弹），并以 `validate:inventory` 做防漂移核对。
+- [Coda for Work 协作空间工具包设计（WT0–WT4）](./workWorkspaceToolkitDesign.md)：WT1–WT4 已合入 `dev` 并通过本机静态验证、实机验收待做；53 条协作空间业务路由逐条归入 35 个原生 Rust 工具或「只给真人」，一份执行器经调用方抽象 `WorkspaceCaller` 服务内嵌 codacli、外部 ACP 内核（`mcpServers` 组合注入）与对外 MCP（作用域授权 `coda_wst_`、远端 Worker 对齐子集），删除 / 覆盖恢复 / 公开分享 / 开放调研 / CSV 导入 / 本机文件上传由执行器强制主人授权卡（外部来源只在 Coda 桌面弹），并以 `validate:inventory` 做防漂移核对。
 - [Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计](./harnessRemoteDesign.md)：H0.3 修订定稿（H1a-1、H1a-2、H1b、H2a、H2b 与 H3 已合入 `dev`、远程侧边栏入口已默认开放，部分实机项待复验，M6 独立 App 发布验收待用户同意），涵盖 `russh` + `ring` SSH 与单条多路复用事件流、`PtyHub` 唯一终端应答者、独立 `tmux` 确认式持久化、参照 Magpie 的原生 TUI 操控（不做无头委派）、人机同控（接管与立即收回）、文件拖进拖出与三级自动清理、零驱动工作树镜像（不做 OS 级挂盘；先单向镜像加显式推回、再实时双向单写者）与本地构建闭环、传输调优与前台优先、信任门、外传闸门与单向隔离红线及 H1a–H3 路线。
 - [Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计](./harnessAcpDesign.md)：A1–A3 已合入 `dev`（macOS 后端真机 E2E 与前后端构建通过，已移除预览开关并在正式构建默认开放、按本机 `agy` 探测结果展示，双平台界面实机项待复验；2026-12-07 补齐 `agy` 权限菜单：模式记忆、终端沙盒与主人亲手开启的「完全访问」`A-D12`），涵盖 6 条官方合规防封禁红线（`C-1`～`C-6`）、会话面板顶栏双内核切换（`codacli` / `agy`）与左栏会话合流、纯 Rust ACP v1 客户端托管与单条多路复用事件流、`/api/harness/acp/*` 13 条严格本机路由、`agy` 原生工具与远程工具包注入（`A-D11`）边界及 A1–A3 路线。
 - [Coda Harness 远程工具包开放设计（T0–T4）](./harnessRemoteToolkitDesign.md)：T1–T4 已合入 `dev`（2026-12-06），2026-12-07 首轮 macOS / Windows 实机验收未通过，发现的 7 项缺陷已在 `dev` 修复、待实机复验（详见 §11），把侧边栏 VPS 远程的全部功能补齐为 24 个 `vps*` 工具（一份实现、调用方抽象 `RemoteCaller`），并开放到内嵌 codacli、外部 ACP 内核（`mcpServers` 注入 stdio 桥）与对外 MCP（作用域授权令牌 `coda_hrt_`），涵盖只给真人的操作清单、外部授权收件箱（授权卡只在 Coda 桌面弹）、接管跟随会话、外部来源外传闸门与剩余风险及 T1–T4 路线。
-- [Coda Harness 远程联调设计（L0–L4）](./harnessRemoteLinkDesign.md)：L1–L4 已合入 `dev`（2026-12-07），入口默认开放（已提前去掉预览开关），macOS / Windows 实机验收待做（§15）。主人按同步绑定开启联调后，远端 CLI Agent 经复用的远端助手通道（本机发起，远端只监听 Unix 套接字，不实现 `-R`）读写本机同步工作区（排除 `.git/`、硬排除与密钥类文件）、请求执行本机命令（每条主人卡，只记忆完全相同的命令）、经 `ask` / `tell` 与本机 Harness 主会话双向联动（来信回合从第一步起带污点，回复经外传闸门回传），命令行 `coda-local` 与 stdio MCP 两种入口；§15 记录实施出入、验证结果与待验收项。
+- [Coda Harness 远程联调设计（L0–L4）](./harnessRemoteLinkDesign.md)：L1–L4 与 `L-D13` 已合入 `dev`，入口默认开放，macOS / Windows 实机验收待做（§15–§16）。主人按同步绑定开启联调后，远端 CLI Agent 经复用的远端助手通道（本机发起，远端只监听 Unix 套接字，不实现 `-R`）读写本机同步工作区（排除 `.git/`、硬排除与密钥类文件）、请求执行本机命令（支持「逐条确认 / 智能允许 / 完全访问」三模式，硬性禁止直接拒绝）、经 `ask` / `tell` 与本机 Harness 主会话双向联动（来信回合从第一步起带污点，回复经外传闸门回传），命令行 `coda-local` 与 stdio MCP 两种入口；§15–§16 记录实施出入、验证结果与待验收项。
 - [Coda Harness 远程终端会话视图立项设计（TV0–TV5 已合入，TV6 未开始）](./harnessTermViewDesign.md)：TV0–TV5 已合入 `dev`，待实机验收（Q1–Q5 已拍板）；TV6（Codex）未开始。中栏顶栏内核切换加入 Claude Code（除 Coda 外各内核改为图标标志），选它新建的会话跑在远程终端的原生 TUI 里，中栏以对话形式查看并操作：结构层读 CLI 自己的会话记录、按内容块即时推送，实时层从后端屏幕模型取转圈、运行中工具输出与 CLI 已画出的未完成正文，两者合成并尽可能流式；中栏输入等同真人输入走发送流水线；另含终端观感改进。不用 `claude -p`、只用 TUI；MVP（TV0–TV4）只做 Claude Code 与新建的远程会话，本机 CC 内核（本机 TUI + Coda 代理模型）在 MVP 之后。
 - [Coda Bot 宿主机桌面远程控制立项设计](./remoteDesktopDesign.md)：RD0.2–RD0.3 设计与 RD1a（常驻）、RD1b（Windows 局域网仅查看）随 `v0.2.1` 合入 `dev`，并已在 §10.1 细化 RD1c（Windows 键鼠控制与无人值守 PIN）落地方案，下一阶段推进 RD1c 与 RD2a（跨网查看端 TURN 中转）；基于现有账号接力自研宿主机桌面远控：官方中继只做信令，视频流分本地直连（局域网 + STUN 打洞）与自建服务器（标准 TURN）两种方案；WebRTC 与屏幕内容特化的视频流优化（变化驱动、静止补清晰、光标分离、按视口编码）；扫描码 / 文本键盘模式、跨系统修饰键映射、系统组合键捕获与快捷键面板，剪贴板、文件、多屏与音频等周边功能；双向 DTLS 证书指纹固定与无人值守 PIN 等授权安全、平台矩阵，以及 RD1a–RD1d 与 RD2–RD5 路线。
 - [分叉子代理（Subagent Fork）立项设计](./subagentForkDesign.md)：F1 分叉核心已合入 `dev` 并默认开放（预览开关已按维护者要求移除，待双平台实机验收），F2–F3 待做，为 Work 入口的 `subAgent` 新增 `context:"fork"` 模式：经内核运行中历史取父会话当前分支快照（自 `firstKeptEntryId` 起、引用经映射表改写）、只由顶层 Work 回合发起、继承发起回合的污点与本机内容指纹、不为缓存放开子回合工具，不改 codacli 内核，F1–F3 分期。
@@ -73,7 +73,7 @@
 | [codaHost](../crates/codaHost/readme.md) | C1 插件宿主能力门禁与受控资源分发 |
 | [codaKernel](../crates/codaKernel/readme.md) | `codacli` 进程内嵌入适配、C3 v2 会话树与 `codaKernel/1.1` 媒体引用块 |
 | [codaPluginHost](../crates/codaPluginHost/readme.md) | QuickJS（`rquickjs`）自定义 v2 插件沙箱与 `@coda/bot` 策略 `PolicyWorker` |
-| [codaWork](../crates/codaWork/readme.md) | Coda for Work 专属后端（工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 工具） |
+| [codaWork](../crates/codaWork/readme.md) | Coda for Work 专属后端（工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 35 个协作空间工具） |
 | [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定、远程 VPS 中枢 `remote/`、外部 ACP 内核 `acp/`；远端助手 `agent/` 为独立 crate `coda-harness-agent`） |
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaNews](../crates/codaNews/readme.md) | Coda News 原生本地资讯与伴读引擎（SQLite `<data>/news/news.db`、RSS/Atom/OPML、防 SSRF 抓正文与云端离线镜像） |
