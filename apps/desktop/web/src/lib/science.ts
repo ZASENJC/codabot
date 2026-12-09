@@ -30,6 +30,7 @@ import { isStandaloneApp } from "@/lib/appProduct";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, harnessAvailable, pendingHarnessDirectory, pendingScienceDirectory } from "@/lib/appMode";
+import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { registerScienceLeaveGuard } from "@/lib/modeRoute";
 import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
@@ -123,6 +124,7 @@ function createScienceHost(): ScienceHost {
     narrowScreen,
     appMode,
     useMenuCommand,
+    appShortcutHint: appShortcutHintFor,
     selectDirectory,
     clientId,
     confirmLeaseAfterRejection,

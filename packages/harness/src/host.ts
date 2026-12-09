@@ -1,5 +1,6 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode } from "vue";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { AgentSubAgent, SlashActionItem } from "@coda/contracts/agent/types";
 
 // Coda Harness 对宿主的全部依赖（harnessHostVersion = 6）：宿主（apps/desktop/web）实现并在加载前安装，
@@ -240,7 +241,12 @@ export type HarnessHost = {
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings" | "new" | "toggleSidebar", handler: () => void): void;
+  /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）；页面只在前台时响应。 */
+  useMenuCommand(command: AppShortcutId, handler: () => void): void;
+  /** 提示文字用的当前快捷键（如 ⇧⌘M / Ctrl+Shift+M），未绑定为空串。 */
+  appShortcutHint?(command: AppShortcutId): string;
+  /** 按键是否命中当前生效的应用快捷键：终端据此把它放行给宿主，不发往远端。 */
+  isAppShortcut?(event: KeyboardEvent): boolean;
   agentScopeKey: InjectionKey<HarnessAgentScope>;
   toast: HarnessToast;
   confirmDialog: HarnessConfirmDialog;

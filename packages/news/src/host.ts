@@ -1,5 +1,6 @@
 import type { Component, Ref, VNode } from "vue";
 import type { NewsPulseItem, NewsPulseTarget } from "@coda/contracts/news";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 
 export { newsHostVersion } from "@coda/contracts/desktop";
 
@@ -92,7 +93,10 @@ export type NewsHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<string>>;
   /** 宿主快捷键转来的命令（Ctrl/⌘+B 收放左栏），须在组件 setup 中调用。 */
-  useMenuCommand?: (command: "toggleSidebar", handler: () => void) => void;
+  /** 宿主统一识别的应用快捷键（目录见 @coda/contracts/appShortcuts）。 */
+  useMenuCommand?: (command: AppShortcutId, handler: () => void) => void;
+  /** 提示文字用的当前快捷键，未绑定为空串。 */
+  appShortcutHint?: (command: AppShortcutId) => string;
   locale?: Readonly<Ref<string>>;
   harnessAvailable: Readonly<Ref<boolean>>;
   harnessProjects: Readonly<Ref<readonly NewsHarnessProject[]>>;

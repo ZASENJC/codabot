@@ -652,6 +652,8 @@ function refreshDocuments(force = false) {
 function onWindowFocus() { refreshDocuments(true); }
 function onDocumentKeydown(event: KeyboardEvent) {
   if (!active.value || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+  // 工作台留在后台（所在层 inert）时不接管其他页面的按键，如 Harness 的 Ctrl+Tab 切换会话。
+  if (panelElement.value?.closest("[inert]")) return;
   const target = event.target instanceof Element ? event.target : undefined;
   if (target && target !== document.body && !target.closest(".documentPanel")) return;
   const api = editorApi.value;

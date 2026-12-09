@@ -1249,7 +1249,8 @@ function updateCanvasKeys(event: KeyboardEvent) {
   if (event.type === "keydown") {
     pressedCodes.add(event.code);
   } else pressedCodes.delete(event.code);
-  if (!props.active || props.settingsVisible) return resetCanvasKeys();
+  // 工作台留在后台（所在层 inert）时焦点落在 body 上，不能把其他页面的按键当成画布操作。
+  if (!props.active || props.settingsVisible || canvasElement.value?.closest("[inert]")) return resetCanvasKeys();
   const target = event.target;
   const shortcuts = generalSettings.value.canvasShortcuts;
   const inCanvas =

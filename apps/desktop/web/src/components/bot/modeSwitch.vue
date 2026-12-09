@@ -17,7 +17,7 @@
       <newsMark v-else :size="20" />
       <span class="entryTooltip" aria-hidden="true">
         <span class="entryTooltipLabel">{{ entry.label }}</span>
-        <kbd v-if="toggleTarget === entry.id" class="entryShortcut">{{ shortcutLabel }}</kbd>
+        <kbd v-if="entryHint(entry.id)" class="entryShortcut">{{ entryHint(entry.id) }}</kbd>
       </span>
     </button>
   </nav>
@@ -28,6 +28,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import { appMode, availableProductModules, hasAvailableModules, lastModule, primaryEntries, type AppMode } from "@/lib/appMode";
 import { enterMode, onCoda } from "@/lib/modeRoute";
+import { appShortcutHintFor } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import botAvatar from "./botAvatar.vue";
 import { creatingBot } from "./botState";
@@ -39,8 +40,7 @@ import workMark from "./workMark.vue";
 
 // 固定在视口左侧垂直居中的竖向一级入口胶囊（Coda → Work → Harness → Science → News，规范 §11.2、D56）；没有可用模块时由外层隐藏。
 const navElement = ref<HTMLElement>();
-const mac = /mac|iphone|ipad/i.test(navigator.platform);
-const shortcutLabel = mac ? "⌘⇧B" : "Ctrl+Shift+B";
+const switchEntryCommands = ["switchEntry1", "switchEntry2", "switchEntry3", "switchEntry4", "switchEntry5"] as const;
 
 const activeIndex = computed(() => primaryEntries.value.findIndex(item => item.id === appMode.value));
 const pillStyle = computed(() => ({ "--activeIndex": String(Math.max(activeIndex.value, 0)) }));
@@ -53,9 +53,17 @@ const toggleTarget = computed<AppMode | undefined>(() => {
   return availableProductModules.value[0]?.id;
 });
 
+// 提示里的快捷键：Coda 与最近模块互切的目标优先显示 ⇧⌘B，其余显示各自的 ⌘1…（随「设置 → 通用 → 快捷键」变化）。
+function entryHint(id: AppMode) {
+  const toggleHint = toggleTarget.value === id ? appShortcutHintFor("toggleRecentModule") : "";
+  const index = primaryEntries.value.findIndex(item => item.id === id);
+  return toggleHint || (switchEntryCommands[index] ? appShortcutHintFor(switchEntryCommands[index]) : "");
+}
+
 function entryAriaLabel(id: AppMode, label: string) {
   if (appMode.value === id) return `${label}（当前）`;
-  return toggleTarget.value === id ? `切换到 ${label}（${shortcutLabel}）` : `切换到 ${label}`;
+  const hint = entryHint(id);
+  return hint ? `切换到 ${label}（${hint}）` : `切换到 ${label}`;
 }
 
 async function switchTo(target: AppMode, originElement?: HTMLElement) {
@@ -112,16 +120,15 @@ onMounted(() => {
 });
 watch([hasAvailableModules, primaryEntries], scheduleRailSync, { flush: "post" });
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || !event.shiftKey || event.code !== "KeyB" || !hasAvailableModules.value) return;
-  if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-  event.preventDefault();
-  toggle();
-}
-window.addEventListener("keydown", onKeydown);
+// 快捷键由 lib/appShortcuts.ts 统一识别：⇧⌘B 在 Coda 与最近模块间切换，⌘1… 按入口栏顺序直达。
+useMenuCommand("toggleRecentModule", toggle);
+switchEntryCommands.forEach((command, index) => useMenuCommand(command, () => {
+  const target = primaryEntries.value[index];
+  if (!target) return;
+  void switchTo(target.id, navElement.value?.querySelectorAll<HTMLElement>(".entryButton")[index] ?? navElement.value);
+}));
 onBeforeUnmount(() => {
   unmounted = true;
-  window.removeEventListener("keydown", onKeydown);
   resizeObserver?.disconnect();
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
