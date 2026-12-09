@@ -60,9 +60,10 @@ async function copyLogs() {
 <style lang="scss">
 .mobileStartupError {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--appHeight, 100vh);
+  flex-direction: column;
+  height: var(--appHeight, 100vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: calc(env(safe-area-inset-top) + var(--uiSpace24)) var(--uiSpace20) calc(env(safe-area-inset-bottom) + var(--uiSpace24));
   background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
@@ -74,6 +75,7 @@ async function copyLogs() {
     align-items: center;
     width: 100%;
     max-width: 420px;
+    margin: auto;
     text-align: center;
   }
 

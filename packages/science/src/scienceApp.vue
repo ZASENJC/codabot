@@ -241,7 +241,8 @@ onBeforeUnmount(() => {
 .scienceAppRoot {
   position: relative;
   width: 100%;
-  min-height: var(--appHeight);
+  height: var(--appHeight);
+  overflow: hidden;
   background: var(--uiBgApp);
 }
 </style>

@@ -371,7 +371,11 @@ async function removeProject(project: ScienceProjectSummary) {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  min-height: var(--appHeight);
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding:
     calc(var(--uiSpace24) + var(--windowInsetTop, 0px))
     max(var(--uiSpace24), var(--windowInsetRight, 0px))
@@ -490,7 +494,7 @@ async function removeProject(project: ScienceProjectSummary) {
     gap: var(--uiSpace16);
     width: min(100%, 1160px);
     margin: 0 auto;
-    flex: 1;
+    flex: 1 0 auto;
 
     .sectionBar {
       display: flex;

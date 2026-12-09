@@ -8,7 +8,11 @@ html:root {
 html,
 body,
 #app {
+  width: 100%;
+  height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--uiBgSurface);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
@@ -440,7 +444,9 @@ html {
 
 .startupErrorFallback {
   box-sizing: border-box;
-  min-height: var(--appHeight);
+  height: var(--appHeight);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding-top: var(--windowInsetTop);
 }
 
@@ -517,6 +523,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow: auto;
+    overscroll-behavior: contain;
   }
 
   .modalDialogFooter {
@@ -588,6 +595,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow: auto;
+    overscroll-behavior: contain;
   }
 
   .modalDialogFooter {
@@ -725,6 +733,7 @@ textarea {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .accountPanel {
@@ -845,7 +854,7 @@ textarea {
     }
   }
 
-  .modalDialogPanel.is-fullscreen { height: var(--appHeight); overflow: auto; }
+  .modalDialogPanel.is-fullscreen { height: var(--appHeight); overflow: auto; overscroll-behavior: contain; }
   .settingRowControl { max-width: 100%; }
 }
 
