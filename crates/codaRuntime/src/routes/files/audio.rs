@@ -59,7 +59,10 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
         }
     }
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command.current_dir(std::env::temp_dir());
+    #[cfg(windows)]
+    let (mut child, job) = coda_core::supervisor::processGroup::Group::spawn(&mut command).ok()?;
+    #[cfg(not(windows))]
     let mut child = command.spawn().ok()?;
     let stdin = child.stdin.take();
     let writer = std::thread::spawn(move || stdin.map(|mut pipe| pipe.write_all(&input)));
@@ -77,12 +80,21 @@ fn run(program: &Path, args: &[&str], input: Vec<u8>, timeout: Duration) -> Opti
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
+                #[cfg(windows)]
+                {
+                    let _ = job.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
         }
     };
+    #[cfg(windows)]
+    {
+        let _ = job.terminate();
+        drop(job);
+    }
     let _ = writer.join();
     let output = reader.join().ok()?;
     status?.success().then_some(output)

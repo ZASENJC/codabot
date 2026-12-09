@@ -213,6 +213,10 @@ impl Group {
         // 原生 shell 以挂起状态加入 Job，随后才运行用户命令。
         let mut child = command.creation_flags(CREATE_NO_WINDOW | flags).spawn()?;
         if let Err(error) = group.assignHandle(child.as_raw_handle()) {
+            // 非挂起短命子进程若在 spawn 与 assignHandle 间已退出，Windows 句柄加组可能被拒，避免误判失败。
+            if flags == 0 && matches!(child.try_wait(), Ok(Some(_))) {
+                return Ok((child, group));
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);

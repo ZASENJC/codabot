@@ -114,7 +114,9 @@ async fn runGitWithOptions(
     ];
     let mut cmd = if let Some((distro, linuxPath)) = coda_core::path::parseWslUncPath(dir) {
         let mut wsl = Command::new("wsl.exe");
-        wsl.arg("-d")
+        // Linux 侧工作目录由 `--cd` 指定，隔离 Win32 CWD 避免占住安装目录。
+        wsl.current_dir(std::env::temp_dir())
+            .arg("-d")
             .arg(distro)
             .arg("--cd")
             .arg(linuxPath)
@@ -155,6 +157,9 @@ async fn runGitWithOptions(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    #[cfg(windows)]
+    let job = coda_core::supervisor::processGroup::Group::create()
+        .map_err(|_| GitRunError::Failed)?;
     let mut child = cmd.spawn().map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
             GitRunError::NotFound
@@ -162,8 +167,19 @@ async fn runGitWithOptions(
             GitRunError::Failed
         }
     })?;
+    #[cfg(windows)]
+    if let Some(raw) = child.raw_handle()
+        && job.assignHandle(raw as _).is_err()
+        && !matches!(child.try_wait(), Ok(Some(_)))
+    {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Err(GitRunError::Failed);
+    }
     let stdoutPipe = child.stdout.take().ok_or(GitRunError::Failed)?;
     let stderrPipe = child.stderr.take().ok_or(GitRunError::Failed)?;
+    #[cfg(windows)]
+    let jobRef = &job;
 
     let ioTask = async {
         let ((stdout, truncated), (stderr, _stderrTrunc)) = tokio::try_join!(
@@ -171,6 +187,10 @@ async fn runGitWithOptions(
             readCapped(stderrPipe, maxStderrBytes),
         )?;
         if truncated {
+            #[cfg(windows)]
+            {
+                let _ = jobRef.terminate();
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Ok::<_, io::Error>(GitOutput {
@@ -191,9 +211,22 @@ async fn runGitWithOptions(
 
     match tokio::time::timeout(gitTimeout, ioTask).await {
         Ok(Ok(output)) => Ok(output),
-        Ok(Err(_)) => Err(GitRunError::Failed),
-        Err(_) => {
+        Ok(Err(_)) => {
+            #[cfg(windows)]
+            {
+                let _ = job.terminate();
+            }
             let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(GitRunError::Failed)
+        }
+        Err(_) => {
+            #[cfg(windows)]
+            {
+                let _ = job.terminate();
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
             Err(GitRunError::Timeout)
         }
     }

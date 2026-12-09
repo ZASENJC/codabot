@@ -26,11 +26,11 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const createNoWindow: u32 = 0x0800_0000;
-        cmd.creation_flags(createNoWindow);
-    }
+    let (mut child, job) = {
+        cmd.current_dir(std::env::temp_dir());
+        coda_core::supervisor::processGroup::Group::spawn(&mut cmd).ok()?
+    };
+    #[cfg(not(windows))]
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -45,6 +45,10 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    #[cfg(windows)]
+                    {
+                        let _ = job.terminate();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -52,12 +56,21 @@ fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(_) => {
+                #[cfg(windows)]
+                {
+                    let _ = job.terminate();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
         }
     };
+    #[cfg(windows)]
+    {
+        let _ = job.terminate();
+        drop(job);
+    }
     let output = reader.join().ok()?;
     let st = status?;
     if !st.success() || output.len() > cmdMaxOutputBytes {

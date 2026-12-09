@@ -32,6 +32,7 @@ fn opener(op: Op, path: &Path) -> Command {
     if cfg!(windows) {
         let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
         let mut command = Command::new(Path::new(&windows).join("explorer.exe"));
+        command.current_dir(std::env::temp_dir());
         if reveal {
             command.arg("/select,");
         }
