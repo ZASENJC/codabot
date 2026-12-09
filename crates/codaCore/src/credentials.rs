@@ -24,32 +24,53 @@ const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob w
     feature = "offlineProviders",
     feature = "desktopAccount",
     feature = "lanTls",
-    feature = "harnessSsh"
+    feature = "harnessSsh",
+    all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    )
 ))]
 const maxChunkParts: u8 = 8;
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
     feature = "lanTls",
-    feature = "harnessSsh"
+    feature = "harnessSsh",
+    all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    )
 ))]
 const chunkPayloadLimit: usize = 2048;
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
     feature = "lanTls",
-    feature = "harnessSsh"
+    feature = "harnessSsh",
+    all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    )
 ))]
 const chunkedSecretLimit: usize = 16384; // 8 * 2048 B
 #[cfg(any(
     feature = "offlineProviders",
     feature = "desktopAccount",
     feature = "lanTls",
-    feature = "harnessSsh"
+    feature = "harnessSsh",
+    all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    )
 ))]
 const chunkedManifestMagic: &[u8; 16] = b"\x00CODA_CHUNKED_V1";
 #[cfg(feature = "harnessSsh")]
 const harnessSshBinding: &str = "harnessSsh";
+#[cfg(all(
+    feature = "remoteDesktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const remoteDesktopDtlsBinding: &str = "remoteDesktopDtls";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
 
@@ -365,6 +386,50 @@ impl Vault {
     pub fn removeHarnessSecret(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         self.removeChunked(handle)
     }
+    /// 远程桌面宿主机持久 DTLS 证书私钥专用作用域。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn remoteDesktopDtls(profile: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["remoteDesktopDtls", profile])?,
+        })
+    }
+    /// 将宿主机 DTLS 证书私钥（PKCS#8 DER 的 Base64）写入系统钥匙串，返回不透明句柄。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn bindRemoteDesktopDtlsKey(
+        &self,
+        keyDerBase64: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        self.bindRecordChunked(remoteDesktopDtlsBinding, keyDerBase64)
+    }
+    /// 仅在 Rust 进程内短暂解封宿主机 DTLS 证书私钥，严禁写入日志、磁盘或回传前端。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn loadRemoteDesktopDtlsKey(
+        &self,
+        handle: &CredentialHandle,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.loadChunked(handle, remoteDesktopDtlsBinding)?;
+        let text = std::str::from_utf8(&raw)
+            .map_err(|_| VaultError::Unavailable)?
+            .to_owned();
+        Ok(Zeroizing::new(text))
+    }
+    /// 删除宿主机 DTLS 证书私钥句柄及其分片。
+    #[cfg(all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub fn removeRemoteDesktopDtlsKey(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.removeChunked(handle)
+    }
     fn entry(&self, handle: &CredentialHandle) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
         hash.update(&self.scope);
@@ -640,7 +705,11 @@ impl Vault {
         feature = "offlineProviders",
         feature = "desktopAccount",
         feature = "lanTls",
-        feature = "harnessSsh"
+        feature = "harnessSsh",
+        all(
+            feature = "remoteDesktop",
+            not(any(target_os = "android", target_os = "ios"))
+        )
     ))]
     fn entryPart(&self, handle: &CredentialHandle, index: u8) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
@@ -654,7 +723,11 @@ impl Vault {
         feature = "offlineProviders",
         feature = "desktopAccount",
         feature = "lanTls",
-        feature = "harnessSsh"
+        feature = "harnessSsh",
+        all(
+            feature = "remoteDesktop",
+            not(any(target_os = "android", target_os = "ios"))
+        )
     ))]
     pub(crate) fn bindRecordChunked(
         &self,
@@ -721,7 +794,11 @@ impl Vault {
         feature = "offlineProviders",
         feature = "desktopAccount",
         feature = "lanTls",
-        feature = "harnessSsh"
+        feature = "harnessSsh",
+        all(
+            feature = "remoteDesktop",
+            not(any(target_os = "android", target_os = "ios"))
+        )
     ))]
     pub(crate) fn loadChunked(
         &self,
@@ -785,7 +862,11 @@ impl Vault {
         feature = "offlineProviders",
         feature = "desktopAccount",
         feature = "lanTls",
-        feature = "harnessSsh"
+        feature = "harnessSsh",
+        all(
+            feature = "remoteDesktop",
+            not(any(target_os = "android", target_os = "ios"))
+        )
     ))]
     pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         let mut firstErr: Option<VaultError> = None;
@@ -1203,6 +1284,69 @@ pub enum ReadMethod {
 pub struct FetchResult {
     pub status: u16,
     pub body: Vec<u8>,
+}
+
+/// 远程桌面宿主机自签持久 ECDSA P-256 DTLS 证书与 PKCS#8 私钥。
+#[cfg(all(
+    feature = "remoteDesktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub struct GeneratedDtlsCert {
+    pub certDer: Vec<u8>,
+    pub keyDer: Zeroizing<Vec<u8>>,
+    pub fingerprint: String,
+    pub notAfterMs: i64,
+}
+
+/// 生成用于远程桌面双向指纹固定的自签 ECDSA P-256 DTLS 证书。
+/// 私钥以标准 PKCS#8 DER 包裹在 `Zeroizing` 中返回，不记录日志、不拼入错误信息。
+#[cfg(all(
+    feature = "remoteDesktop",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub fn generateRemoteDesktopDtlsCert() -> Result<GeneratedDtlsCert, VaultError> {
+    let keyPair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|_| VaultError::Unavailable)?;
+    let mut params = rcgen::CertificateParams::new(vec!["coda-remote-desktop.local".to_owned()])
+        .map_err(|_| VaultError::Unavailable)?;
+    let mut dn = rcgen::DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, "coda-remote-desktop.local");
+    dn.push(rcgen::DnType::OrganizationName, "Coda Bot");
+    params.distinguished_name = dn;
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::DigitalSignature,
+        rcgen::KeyUsagePurpose::KeyAgreement,
+    ];
+    let now = time::OffsetDateTime::now_utc();
+    let notAfter = now + time::Duration::days(365);
+    params.not_before = now - time::Duration::minutes(5);
+    params.not_after = notAfter;
+    let notAfterMs = notAfter.unix_timestamp().saturating_mul(1000);
+
+    let cert = params
+        .self_signed(&keyPair)
+        .map_err(|_| VaultError::Unavailable)?;
+    let certDer = cert.der().as_ref().to_vec();
+    let keyDer = Zeroizing::new(keyPair.serialize_der());
+
+    let digestBytes = digest::digest(&SHA256, &certDer);
+    let mut fingerprint = String::with_capacity("sha-256 ".len() + 32 * 3 - 1);
+    fingerprint.push_str("sha-256 ");
+    for (idx, byte) in digestBytes.as_ref().iter().enumerate() {
+        if idx > 0 {
+            fingerprint.push(':');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(&mut fingerprint, "{byte:02X}");
+    }
+
+    Ok(GeneratedDtlsCert {
+        certDer,
+        keyDer,
+        fingerprint,
+        notAfterMs,
+    })
 }
 
 mod pluginStream;

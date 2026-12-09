@@ -3,7 +3,16 @@
     <span v-if="error" class="mediaStatus mediaError" role="alert">{{ error }}</span>
     <span v-else-if="!url && size" class="mediaPlaceholder" :style="boxStyle(size)" role="status" aria-busy="true" aria-label="正在读取" />
     <span v-else-if="!url" class="mediaStatus" role="status" aria-busy="true">正在读取…</span>
-    <chatImage v-else-if="kind === 'image'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :alt="name" @error="error = failedText" />
+    <chatImage
+      v-else-if="kind === 'image'"
+      :class="{ mediaReveal: reveal }"
+      :style="boxStyle(size)"
+      :src="url"
+      :alt="name"
+      :title="name"
+      :directory="resolvedTarget?.directory ?? directory"
+      :sourcePath="resolvedTarget?.path ?? path"
+      @error="error = failedText" />
     <video v-else-if="kind === 'video'" :class="{ mediaReveal: reveal }" :style="boxStyle(size)" :src="url" :aria-label="name" controls playsinline preload="metadata" @error="error = failedText" />
     <audio v-else :src="url" :aria-label="name" controls preload="metadata" @error="error = failedText" />
   </span>

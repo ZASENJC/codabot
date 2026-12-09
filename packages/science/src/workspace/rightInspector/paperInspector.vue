@@ -134,20 +134,14 @@
             </div>
 
             <div class="ocrGroup">
-              <selectBox
+              <modelSelect
                 v-model="visionModelId"
-                size="small"
-                filterable
                 class="visionModelSelect"
+                visionFirst
+                showVisionTag
                 placeholder="选择视觉模型"
                 ariaLabel="选择多模态 OCR 模型"
-                :disabled="ocrRunning || !hasPdf">
-                <selectOption
-                  v-for="m in visionModels"
-                  :key="m.id"
-                  :label="m.supportsVision ? `${m.label}（视觉）` : m.label"
-                  :value="m.id" />
-              </selectBox>
+                :disabled="ocrRunning || !hasPdf" />
               <actionButton
                 v-if="!ocrRunning"
                 :variant="paper.parseStatus === 'ready' ? 'secondary' : 'ink'"
@@ -295,12 +289,13 @@ import {
 } from "../../api";
 import { parsePaperPages } from "../../format";
 import { useScienceHost } from "../../host";
+import modelSelect from "../modelSelect.vue";
 
 const {
   availableModels,
   defaultModelId,
   toast,
-  components: { spinnerIcon, actionButton, messageMarkdown, selectBox, selectOption },
+  components: { spinnerIcon, actionButton, messageMarkdown },
 } = useScienceHost();
 
 const props = defineProps<{

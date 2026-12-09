@@ -71,11 +71,12 @@ import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { playGlowBloom } from "@/components/ui/glowBloom";
-import { harnessEnabled, harnessInstalled, scienceEnabled, scienceInstalled, workbenchEnabled } from "@/lib/appMode";
+import { harnessEnabled, harnessInstalled, newsEnabled, newsInstalled, scienceEnabled, scienceInstalled, workbenchEnabled } from "@/lib/appMode";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { downloadHarness, harnessDisabled, harnessDownloadable, harnessState, refreshHarnessState } from "@/lib/harnessState";
 import type { ModuleBundleState } from "@/lib/moduleBundleState";
-import { removeHarness, removeScience, removeWorkbench, setHarnessEnabled, setScienceEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { removeHarness, removeScience, removeWorkbench, setHarnessEnabled, setNewsEnabled, setScienceEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { deleteNews, downloadNews, newsDisabled, newsDownloadable, newsState, refreshNewsState } from "@/lib/newsState";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { downloadScience, refreshScienceState, scienceDisabled, scienceDownloadable, scienceState } from "@/lib/scienceState";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
@@ -99,8 +100,8 @@ type ModuleEntry = {
 
 const props = defineProps<{ visible: boolean }>();
 
-const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
-const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
+const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false, news: false });
+const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false, news: false });
 const settingsDialogVisible = ref(false);
 const activeSettingsModule = ref<{ id: ManagedModuleId; displayName: string }>();
 
@@ -156,6 +157,23 @@ const moduleActions: Record<ManagedModuleId, {
     },
     errorPrefix: "Science",
   },
+  news: {
+    download: downloadNews,
+    setEnabled: setNewsEnabled,
+    remove: async () => {
+      await deleteNews();
+      return true;
+    },
+    disablePrompt: {
+      title: "关闭 Coda News",
+      message: "关闭后将隐藏 /news 一级入口与全局右侧伴随抽屉（⌘⇧N / Ctrl+Shift+N）；本地订阅源、已读收藏与缓存保留，可随时在这里重新开启。",
+    },
+    removePrompt: {
+      title: "删除 Coda News",
+      message: "删除后将停用 Coda News 模块；本地订阅源、已读收藏与缓存保留。",
+    },
+    errorPrefix: "News",
+  },
 };
 
 function moduleDescription(id: ProductModuleId) {
@@ -176,6 +194,9 @@ function moduleDescription(id: ProductModuleId) {
       ? "面向科研工作者的异构多模型圆桌、本地文献知识库与科研绘图留痕（/science）。关闭后隐藏界面但保留文献推送，删除后停用科研工具组；本地论文目录保留，可随时重新下载。"
       : "面向科研工作者的异构多模型圆桌、本地文献知识库与科研绘图留痕（/science）已随应用提供。关闭后隐藏界面入口，论文工作区与文献推送保留。";
   }
+  if (id === "news") {
+    return "面向开发者的 AI 与科技早晚报、实时快讯与伴读工作台（/news，快捷键 ⌘⇧N / Ctrl+Shift+N）已随应用提供。关闭后隐藏入口与全局右侧抽屉，本地订阅源与收藏保留。";
+  }
   return "";
 }
 
@@ -188,6 +209,7 @@ const moduleStatusReaders: Record<ManagedModuleId, () => {
   work: () => ({ state: workbenchState.value, installed: workbenchInstalled.value, downloadable: workbenchDownloadable, enabled: workbenchEnabled.value }),
   harness: () => ({ state: harnessState.value, installed: harnessInstalled.value, downloadable: harnessDownloadable, enabled: harnessEnabled.value }),
   science: () => ({ state: scienceState.value, installed: scienceInstalled.value, downloadable: scienceDownloadable, enabled: scienceEnabled.value }),
+  news: () => ({ state: newsState.value, installed: newsInstalled.value, downloadable: newsDownloadable, enabled: newsEnabled.value }),
 };
 
 const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
@@ -195,6 +217,7 @@ const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
     if (item.id === "work") return true;
     if (item.id === "harness") return !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent;
     if (item.id === "science") return !isMobile && !isWeb && !scienceDisabled && hostCapabilities.agent;
+    if (item.id === "news") return !isMobile && !isWeb && !newsDisabled && hostCapabilities.agent;
     return false;
   })
   .map(item => {
@@ -298,6 +321,7 @@ watch(() => props.visible, visible => {
   void refreshWorkbenchState().catch(() => {});
   void refreshHarnessState().catch(() => {});
   void refreshScienceState().catch(() => {});
+  void refreshNewsState().catch(() => {});
 }, { immediate: true });
 </script>
 

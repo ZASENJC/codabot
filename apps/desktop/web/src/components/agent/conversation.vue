@@ -401,6 +401,10 @@ defineExpose({
   refresh,
   talkTo,
   sendPrompt,
+  fillPrompt: async (prompt: string, options?: { append?: boolean }): Promise<boolean> => {
+    if (!input.value) return false;
+    return await input.value.fillPrompt(prompt, options);
+  },
   sendLink,
   stop: () => stopMessage("detach"),
   // 输入框里还有未发送的文字、附件或提及：宿主代发消息前据此拒绝，避免覆盖或夹带主人的草稿
@@ -444,7 +448,7 @@ function sendLink(link: { messageId: string; text: string; source: string; kind:
 
 async function sendPrompt(prompt: string) {
   if (locked.value || !input.value) return;
-  await input.value.fillPrompt(prompt);
+  if (!(await input.value.fillPrompt(prompt))) return;
   await submitMessage();
 }
 

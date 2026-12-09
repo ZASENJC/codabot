@@ -3,7 +3,7 @@ import { isNavigationFailure, loadRouteLocation, type RouteLocationNormalized, t
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { appProduct } from "@/lib/appProduct";
-import { harnessAvailable, harnessRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
+import { harnessAvailable, harnessRoute, newsAvailable, newsDrawerOpen, newsRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { generalSettings, saveSettings } from "@/stores/settings";
 import { deleteHarness } from "@/lib/harnessState";
 import { deleteScience } from "@/lib/scienceState";
@@ -16,6 +16,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
 export const onHarness = computed(() => router.currentRoute.value.path === "/harness");
 export const onScience = computed(() => router.currentRoute.value.path === "/science");
+export const onNews = computed(() => router.currentRoute.value.path === "/news");
 const isCollabPath = (path: string) => path === "/workspace" || path.startsWith("/workspace/");
 export const isWorkPath = (path: string) => path === "/work" || path === "/workbench" || isCollabPath(path);
 // 在 Coda 或 Harness 时，Work 最后停在画布工作台（/workbench）则留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
@@ -30,6 +31,7 @@ export const keptWorkPageRoute = computed(() => {
 });
 export const keptHarnessRoute = computed(() => keepable(harnessRoute.value));
 export const keptScienceRoute = computed(() => keepable(scienceRoute.value));
+export const keptNewsRoute = computed(() => keepable(newsRoute.value));
 
 // Work 页面离开到 to 后是否留在后台（不保存、不释放占用、不确认放弃）：画布工作台只在切到 Coda 或 Harness 时保留；
 // 首页与协作空间切到任何其他一级入口都保留。关闭工作台、画布或协作空间显示时照常走离开守卫。
@@ -83,6 +85,7 @@ export function enterMode(mode: AppMode) {
   }
   if (mode === "harness") return router.push(harnessRoute.value?.fullPath ?? "/harness");
   if (mode === "science") return router.push(scienceRoute.value?.fullPath ?? "/science");
+  if (mode === "news") return router.push(newsRoute.value?.fullPath ?? "/news");
   return router.push("/coda");
 }
 
@@ -170,6 +173,15 @@ export async function leaveScience() {
   }
   if (scienceLeaveGuard && !(await scienceLeaveGuard())) return false;
   scienceRoute.value = undefined;
+  return true;
+}
+
+// 关闭 News 前收起伴随抽屉并离开 /news 回到 Coda；导航被取消时返回 false。
+export async function leaveNews() {
+  newsDrawerOpen.value = false;
+  newsRoute.value = undefined;
+  if (router.currentRoute.value.path === "/") return true;
+  if (onNews.value && isNavigationFailure(await router.push("/coda"))) return false;
   return true;
 }
 
@@ -262,6 +274,17 @@ export async function setScienceEnabled(enabled: boolean) {
   return true;
 }
 
+// 设置里的 News 开关。关闭时先收起抽屉并离开 /news 回到 Coda，离开成功后才保存；保存失败原样抛出。
+export async function setNewsEnabled(enabled: boolean) {
+  if (!enabled && !await leaveNews()) return false;
+  await saveSettings(current => {
+    const raw = current.news;
+    const news = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { news: { ...news, enabled } };
+  });
+  return true;
+}
+
 // Work 界面不可用（关闭或删除）后从前台工作台回到 Coda 或 Harness 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
 // Coda 自己在后台打开的工作台不经过这里，照常留在后台。
 router.afterEach((to, from, failure) => {
@@ -289,6 +312,10 @@ watch(harnessAvailable, enabled => {
 
 watch(scienceAvailable, enabled => {
   if (!enabled) void leaveScience().catch(error => toast.error(error instanceof Error ? `Science 未能关闭：${error.message}` : "Science 未能关闭，请重试"));
+});
+
+watch(newsAvailable, enabled => {
+  if (!enabled) void leaveNews().catch(error => toast.error(error instanceof Error ? `News 未能关闭：${error.message}` : "News 未能关闭，请重试"));
 });
 
 // 删除本机下载的工作台：与关闭相同，先离开 Work，离开成功后才删除；删除失败原样抛出。

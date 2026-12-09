@@ -3,12 +3,12 @@
     <actionButton v-if="!hideTrigger" class="skillButton" iconOnly compactTouch :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" aria-hidden="true" /></actionButton>
     <div v-if="visible" class="skillPopup">
       <div class="skillScroll">
-        <div :id="listId" class="skillList" role="listbox" aria-label="技能指令" :aria-busy="loading">
-          <div v-if="loading || loadError || !filteredSkills.length" class="skillStatus" role="status">{{ loading ? "正在加载技能…" : loadError || (skills.length ? "没有匹配的技能" : "暂无可用技能") }}</div>
-          <button v-for="(skill, index) in filteredSkills" v-else :id="`${listId}-${index}`" :key="skill.name" class="skillItem" :class="{ active: index === activeIndex }" type="button" role="option" :aria-selected="index === activeIndex" @mouseenter="activeIndex = index" @focus="activeIndex = index" @mousedown.prevent @click="selectSkill(skill.name)">
-            <span class="skillName"><icon-book :size="15" />/skill:{{ skill.name }}</span>
-            <span class="skillDescription">{{ skill.description }}</span>
+        <div :id="listId" class="skillList" role="listbox" :aria-label="actions?.length ? '会话指令与技能' : '技能指令'">
+          <button v-for="(item, index) in items" :id="`${listId}-${index}`" :key="item.key" class="skillItem" :class="{ active: index === activeIndex }" type="button" role="option" :aria-selected="index === activeIndex" @mouseenter="activeIndex = index" @focus="activeIndex = index" @mousedown.prevent @click="selectItem(item)">
+            <span class="skillName"><icon-book :size="15" />{{ item.label }}<small v-if="item.action" class="skillDescription">桌面操作</small></span>
+            <span class="skillDescription">{{ item.description }}</span>
           </button>
+          <div v-if="loading || loadError || !items.length" class="skillStatus" role="status">{{ loading ? "正在加载技能…" : loadError || (skills.length || actions?.length ? "没有匹配项" : "暂无可用技能") }}</div>
         </div>
       </div>
     </div>
@@ -17,13 +17,14 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
+import type { SlashActionItem } from "@coda/contracts/agent/types";
 import axios from "axios";
 import { IconBook } from "@tabler/icons-vue";
 import { vClickOutside } from "@/lib/clickOutside";
 import actionButton from "@/components/ui/actionButton.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; hideTrigger?: boolean }>();
-const emit = defineEmits<{ select: [name: string]; dismiss: [] }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; hideTrigger?: boolean; actions?: readonly SlashActionItem[] }>();
+const emit = defineEmits<{ select: [name: string]; action: [item: SlashActionItem]; dismiss: [] }>();
 const listId = useId();
 const buttonVisible = ref(false);
 const visible = computed(() => props.active && !props.disabled && (buttonVisible.value || props.query !== undefined));
@@ -31,9 +32,16 @@ const skills = ref<{ name: string; description: string }[]>([]);
 const loading = ref(false);
 const loadError = ref("");
 const activeIndex = ref(0);
-const filteredSkills = computed(() => {
+type MenuItem = { key: string; name: string; label: string; description: string; action?: SlashActionItem };
+const items = computed<MenuItem[]>(() => {
   const query = (props.query ?? "").toLowerCase();
-  return skills.value.filter(skill => `skill:${skill.name} ${skill.description}`.toLowerCase().includes(query));
+  const actions = (props.actions ?? [])
+    .filter(item => `${item.name} ${item.title} ${item.description} ${item.keywords}`.toLowerCase().includes(query))
+    .map(action => ({ key: `action:${action.name}`, name: action.name, label: `/${action.name}`, description: action.title, action }));
+  const matches = skills.value
+    .filter(skill => `skill:${skill.name} ${skill.description}`.toLowerCase().includes(query))
+    .map(skill => ({ key: `skill:${skill.name}`, name: skill.name, label: `/skill:${skill.name}`, description: skill.description }));
+  return [...actions, ...matches];
 });
 
 function openMenu() {
@@ -47,34 +55,36 @@ function closeMenu() {
   emit("dismiss");
 }
 
-function selectSkill(name: string) {
-  emit("select", name);
+function selectItem(item: MenuItem) {
+  if (item.action) emit("action", item.action);
+  else emit("select", item.name);
   closeMenu();
 }
 
 function handleKeydown(event: KeyboardEvent) {
   if (!visible.value || event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Tab" && (event.shiftKey || loading.value || loadError.value || !filteredSkills.value.length)) return closeMenu();
+  if (event.key === "Tab" && (event.shiftKey || !items.value.length)) return closeMenu();
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();
   if (event.key === "Escape") return closeMenu();
-  if (loading.value || loadError.value || !filteredSkills.value.length) return;
+  if (!items.value.length) return;
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-    activeIndex.value = (activeIndex.value + (event.key === "ArrowDown" ? 1 : -1) + filteredSkills.value.length) % filteredSkills.value.length;
-  } else selectSkill(filteredSkills.value[activeIndex.value]!.name);
+    activeIndex.value = (activeIndex.value + (event.key === "ArrowDown" ? 1 : -1) + items.value.length) % items.value.length;
+  } else selectItem(items.value[activeIndex.value]!);
 }
 
-watch(filteredSkills, () => { activeIndex.value = 0; });
-watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
+watch(() => [props.query, props.directory], () => { activeIndex.value = 0; });
+watch(items, list => { activeIndex.value = Math.min(activeIndex.value, Math.max(0, list.length - 1)); });
+watch([visible, activeIndex, items], async () => {
   await nextTick();
   const editor = props.editor?.querySelector('[role="textbox"]');
   if (visible.value) {
     editor?.setAttribute("aria-haspopup", "listbox");
     editor?.setAttribute("aria-expanded", "true");
     editor?.setAttribute("aria-controls", listId);
-    if (!loading.value && !loadError.value && filteredSkills.value.length) {
+    if (items.value.length) {
       const id = `${listId}-${activeIndex.value}`;
       editor?.setAttribute("aria-activedescendant", id);
       document.getElementById(id)?.scrollIntoView({ block: "nearest" });
@@ -85,19 +95,20 @@ watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
   }
 });
 
-watch(visible, async (open, _previous, onCleanup) => {
+watch([visible, () => props.directory], async ([open, directory], _previous, onCleanup) => {
   if (!open) return closeMenu();
   const controller = new AbortController();
   onCleanup(() => controller.abort());
+  skills.value = [];
   loading.value = true;
   loadError.value = "";
   try {
     const { data } = await axios.get("/api/agent/skills", {
-      params: { directory: props.directory }, signal: controller.signal,
+      params: { directory }, signal: controller.signal,
       headers: { "x-coda-workspace": "1" },
     });
     if (data.code !== 200) throw new Error(data.message || "加载技能失败");
-    skills.value = data.data;
+    if (!controller.signal.aborted) skills.value = data.data;
   } catch (error) {
     if (!axios.isCancel(error)) loadError.value = "加载技能失败，请重新打开重试";
   } finally {

@@ -40,6 +40,10 @@ mod harnessAcp;
 mod harnessRemote;
 #[cfg(feature = "science")]
 mod science;
+#[cfg(feature = "news")]
+mod news;
+#[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+mod remoteDesktop;
 mod settings;
 mod workspace;
 mod skills;
@@ -84,8 +88,8 @@ pub use relay::BackendError;
 pub use settings::{SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 pub use shell::{
-    LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
-    WorkbenchSource,
+    AutoStartStatus, LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent,
+    UpdateTarget, WorkbenchSource,
 };
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;
@@ -218,6 +222,7 @@ pub struct Control {
     #[cfg(feature = "work")]
     a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
+    pub(super) startupLock: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     systemOcrBin: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
@@ -247,6 +252,12 @@ pub struct Control {
     scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(feature = "science")]
     botPolicy: parking_lot::Mutex<Option<Arc<crate::policy::BotPolicy>>>,
+    #[cfg(feature = "news")]
+    newsDb: tokio::sync::OnceCell<Arc<coda_news::NewsDb>>,
+    #[cfg(feature = "news")]
+    newsOutbound: std::sync::OnceLock<Arc<coda_news::NewsOutbound>>,
+    #[cfg(feature = "news")]
+    newsRefreshGate: tokio::sync::Mutex<Option<std::time::Instant>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -264,6 +275,9 @@ pub struct Control {
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
+    /// 宿主机桌面远程控制中枢：首次使用时创建，应用退出时由 `shutdownRemoteDesktop` 关闭。
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    remoteDesktop: std::sync::OnceLock<Arc<remoteDesktop::Hub>>,
     turns: std::sync::OnceLock<crate::turn::Turns>,
 }
 impl Control {
@@ -308,6 +322,7 @@ impl Control {
             #[cfg(feature = "work")]
             a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
+            startupLock: tokio::sync::Mutex::new(()),
             lyrics: std::sync::OnceLock::new(),
             systemOcrBin: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
@@ -329,6 +344,12 @@ impl Control {
             scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(feature = "science")]
             botPolicy: parking_lot::Mutex::new(None),
+            #[cfg(feature = "news")]
+            newsDb: tokio::sync::OnceCell::new(),
+            #[cfg(feature = "news")]
+            newsOutbound: std::sync::OnceLock::new(),
+            #[cfg(feature = "news")]
+            newsRefreshGate: tokio::sync::Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -349,6 +370,8 @@ impl Control {
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            remoteDesktop: std::sync::OnceLock::new(),
             turns: std::sync::OnceLock::new(),
         })
     }
@@ -385,6 +408,28 @@ impl Control {
         if let Some(toolkit) = self.workspaceToolkit.get() {
             toolkit.shutdown();
         }
+    }
+
+    /// 优雅关闭远程桌面活跃会话与媒体工作进程；未启用远控或中枢尚未创建时无事可做。
+    pub async fn shutdownRemoteDesktop(&self) {
+        #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+        if let Some(hub) = self.remoteDesktop.get() {
+            hub.shutdown().await;
+        }
+    }
+
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    #[allow(dead_code)]
+    pub(crate) fn remoteDesktopHub(&self) -> Arc<remoteDesktop::Hub> {
+        self.remoteDesktop
+            .get_or_init(|| {
+                remoteDesktop::Hub::new(
+                    self.data.clone(),
+                    self.vaultProfile().to_owned(),
+                    self.shell.clone(),
+                )
+            })
+            .clone()
     }
 
     #[cfg(feature = "harness")]
@@ -500,6 +545,39 @@ impl Control {
             .unwrap_or(created))
     }
 
+    #[cfg(feature = "news")]
+    pub(crate) async fn newsDb(&self) -> Result<Arc<coda_news::NewsDb>, Fail> {
+        self.newsDb
+            .get_or_try_init(|| async {
+                let data = self.data.clone();
+                let db = tokio::task::spawn_blocking(move || coda_news::NewsDb::open(&data))
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|err| Fail {
+                        error: TurnError {
+                            status: StatusCode::from_u16(err.status)
+                                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                            message: err.message,
+                            code: Some(err.code.to_owned()),
+                        },
+                        data: None,
+                    })?;
+                Ok::<_, Fail>(Arc::new(db))
+            })
+            .await
+            .cloned()
+    }
+
+    #[cfg(feature = "news")]
+    pub(crate) fn newsOutbound(&self) -> Result<Arc<coda_news::NewsOutbound>, Fail> {
+        if let Some(existing) = self.newsOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(coda_news::NewsOutbound::new().map_err(|_| unavailable())?);
+        let _ = self.newsOutbound.set(created.clone());
+        Ok(self.newsOutbound.get().cloned().unwrap_or(created))
+    }
+
     #[cfg(feature = "science")]
     pub(crate) fn botPolicy(&self) -> Result<Arc<crate::policy::BotPolicy>, Fail> {
         let mut slot = self.botPolicy.lock();
@@ -529,6 +607,16 @@ impl Control {
 
     pub(crate) fn settings(&self) -> &Arc<SettingsStore> {
         &self.settings
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn dataDir(&self) -> &std::path::Path {
+        &self.data
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn shellHandle(&self) -> &Arc<dyn Shell> {
+        &self.shell
     }
 
     #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
@@ -690,6 +778,9 @@ enum Route {
     /// Coda for Science 科研工作区原生路由（37 条）。
     #[cfg(feature = "science")]
     Science(science::Op),
+    /// Coda News 原生资讯与脉搏路由（17 条）。
+    #[cfg(feature = "news")]
+    News(news::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
@@ -731,6 +822,9 @@ enum Route {
     /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
     #[cfg(feature = "work")]
     A2aServer,
+    /// 宿主机桌面远程控制路由（`/api/remoteDesktop/*`，仅桌面 `remoteDesktop` feature）。
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    RemoteDesktop(remoteDesktop::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -809,6 +903,10 @@ impl Route {
                     if let Some(op) = science::Op::lookup(method, other) {
                         return Some(Self::Science(op));
                     }
+                    #[cfg(feature = "news")]
+                    if let Some(op) = news::Op::lookup(method, other) {
+                        return Some(Self::News(op));
+                    }
                     #[cfg(feature = "bot")]
                     if let Some(op) = bot::Op::lookup(method, other) {
                         return Some(Self::Bot(op));
@@ -861,6 +959,10 @@ impl Route {
                     if teams::a2aServer::matchesPath(method, other) {
                         return Some(Self::A2aServer);
                     }
+                    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+                    if let Some(op) = remoteDesktop::Op::lookup(method, other) {
+                        return Some(Self::RemoteDesktop(op));
+                    }
                     return None;
                 }
             }
@@ -883,6 +985,10 @@ impl Route {
         if matches!(self, Self::Science(_)) {
             return false;
         }
+        #[cfg(feature = "news")]
+        if matches!(self, Self::News(_)) {
+            return false;
+        }
         #[cfg(feature = "work")]
         if matches!(self, Self::Teams(_) | Self::A2aServer | Self::WorkspaceCollab(_)) {
             return false;
@@ -894,6 +1000,10 @@ impl Route {
         // 远程 VPS 与外部 ACP 路由在各自处理函数里使用更严守卫，不走 `run` 的桌面分支。
         #[cfg(feature = "harness")]
         if matches!(self, Self::HarnessRemote(_) | Self::HarnessAcp(_)) {
+            return false;
+        }
+        #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+        if matches!(self, Self::RemoteDesktop(_)) {
             return false;
         }
         !matches!(
@@ -929,6 +1039,8 @@ impl Route {
             Self::WorkspaceCollab(op) => op.noStore(),
             #[cfg(feature = "science")]
             Self::Science(op) => op.noStore(),
+            #[cfg(feature = "news")]
+            Self::News(op) => op.noStore(),
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -953,6 +1065,8 @@ impl Route {
             Self::Connection(_) => true,
             #[cfg(feature = "work")]
             Self::A2aServer => true,
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Self::RemoteDesktop(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_)
@@ -1114,6 +1228,11 @@ impl ControlRoutes {
                 .scienceRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
+            #[cfg(feature = "news")]
+            Route::News(op) => self
+                .newsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(op) => self
                 .ffmpegRoute(op, &parts, body, &caller)
@@ -1161,6 +1280,11 @@ impl ControlRoutes {
             #[cfg(feature = "work")]
             Route::A2aServer => self
                 .a2aServerRoute(&parts, body, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(op) => self
+                .remoteDesktopRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -1308,6 +1432,18 @@ impl ControlRoutes {
         science::handle(op, &self.control, caller, parts, body).await
     }
 
+    #[cfg(feature = "news")]
+    async fn newsRoute(
+        &self,
+        op: news::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
+        news::handle(op, &self.control, caller, parts, body).await
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn ffmpegRoute(
         &self,
@@ -1434,6 +1570,18 @@ impl ControlRoutes {
         teams::a2aServer::handle(&self.control, parts, body, caller).await
     }
 
+    #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+    async fn remoteDesktopRoute(
+        &self,
+        op: remoteDesktop::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
+        remoteDesktop::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -1483,6 +1631,8 @@ impl ControlRoutes {
             Route::HarnessGit(_) => Err(unavailable()),
             #[cfg(feature = "science")]
             Route::Science(_) => Err(unavailable()),
+            #[cfg(feature = "news")]
+            Route::News(_) => Err(unavailable()),
             #[cfg(feature = "bot")]
             Route::Bot(_) => Err(unavailable()),
             #[cfg(feature = "work")]
@@ -1498,6 +1648,8 @@ impl ControlRoutes {
             | Route::Connection(_) => Err(unavailable()),
             #[cfg(feature = "harness")]
             Route::HarnessRemote(_) | Route::HarnessAcp(_) => Err(unavailable()),
+            #[cfg(all(feature = "remoteDesktop", not(any(target_os = "android", target_os = "ios"))))]
+            Route::RemoteDesktop(_) => Err(unavailable()),
         }
     }
 }

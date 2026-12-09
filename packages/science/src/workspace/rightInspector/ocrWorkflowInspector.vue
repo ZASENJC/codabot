@@ -188,22 +188,15 @@
             <div v-if="runMultimodalProofread" class="stepBody">
               <div class="stepRow">
                 <span class="fieldLabel">多模态模型</span>
-                <selectBox
+                <modelSelect
                   v-model="visionModelId"
-                  size="small"
-                  filterable
-                  clearable
                   class="compactSelect"
+                  visionFirst
+                  showVisionTag
+                  emptyOptionLabel="未配置（测试提醒 / 仅保留底本）"
                   placeholder="未配置（将弹出提醒）"
                   ariaLabel="选择多模态审校模型"
-                  :disabled="running">
-                  <selectOption value="" label="未配置（测试提醒 / 仅保留底本）" />
-                  <selectOption
-                    v-for="m in availableModels"
-                    :key="m.id"
-                    :value="m.id"
-                    :label="m.supportsVision ? `${m.label}（视觉）` : m.label" />
-                </selectBox>
+                  :disabled="running" />
               </div>
               <transition name="sciPanelDown">
                 <div v-if="!visionModelId" class="warnBox" role="status">
@@ -240,21 +233,13 @@
               <div class="seatList">
                 <div v-for="(seat, idx) in threePassSeats" :key="seat.seatId" class="seatConfigRow">
                   <span class="seatName">{{ seat.role }}</span>
-                  <selectBox
+                  <modelSelect
                     :modelValue="seat.modelId"
-                    size="small"
-                    filterable
                     class="seatModelSelect"
                     placeholder="选择大模型"
                     :ariaLabel="`选择${seat.role}模型`"
                     :disabled="running"
-                    @update:modelValue="(val: unknown) => updateSeatModel(idx, val)">
-                    <selectOption
-                      v-for="m in availableModels"
-                      :key="m.id"
-                      :value="m.id"
-                      :label="m.label" />
-                  </selectBox>
+                    @update:modelValue="val => updateSeatModel(idx, val)" />
                 </div>
               </div>
             </div>
@@ -536,6 +521,7 @@ import {
   type ThreePassSeatConfig,
 } from "../../api";
 import { useScienceHost } from "../../host";
+import modelSelect from "../modelSelect.vue";
 
 const {
   availableModels,

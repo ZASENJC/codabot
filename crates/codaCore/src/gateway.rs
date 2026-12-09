@@ -88,9 +88,23 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Binds a stable loopback listener with no attached upstream yet (returns 503 until attached).
+    /// Binds a stable loopback listener on an ephemeral port with no attached upstream yet
+    /// (returns 503 until attached).
     pub async fn bindDetached() -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        Self::bindDetachedPreferred(0).await
+    }
+
+    /// Binds a stable loopback listener, trying `preferredPort` first when non-zero and falling
+    /// back seamlessly to an ephemeral loopback port (`0`) if the preferred port cannot be bound.
+    pub async fn bindDetachedPreferred(preferredPort: u16) -> io::Result<Self> {
+        let listener = if preferredPort != 0 {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, preferredPort)).await {
+                Ok(listener) => listener,
+                Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+            }
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?
+        };
         let publicPort = listener.local_addr()?.port();
         let upstream = GatewayUpstream {
             publicPort,

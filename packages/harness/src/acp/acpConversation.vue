@@ -217,16 +217,23 @@
       <!-- 浮岛下方常亮的光云（§9.4 G2），回复中满档外扩 -->
       <component :is="glowField" v-if="glowField" class="inputGlowField" :on="true" :live="busy" />
 
-      <!-- Slash Command 自动补全浮层 -->
-      <div v-if="matchingCommands.length" class="acpFloatingPopup acpSlashPopup" role="listbox" aria-label="Antigravity 斜线命令">
+      <div v-if="matchingCommands.length" :id="slashListId" class="acpFloatingPopup acpSlashPopup" role="listbox" aria-label="会话指令与桌面操作">
         <button
-          v-for="cmd in matchingCommands"
-          :key="cmd.name"
+          v-for="(cmd, index) in matchingCommands"
+          :id="`${slashListId}-${index}`"
+          :key="cmd.key"
           type="button"
+          role="option"
+          tabindex="-1"
           class="acpSlashItem"
-          @mousedown.prevent="applySlashCommand(cmd.name)">
-          <span class="acpSlashName">/{{ cmd.name }}</span>
-          <span v-if="cmd.description" class="acpSlashDesc">{{ cmd.description }}</span>
+          :class="{ active: index === activeSlashIndex }"
+          :aria-selected="index === activeSlashIndex"
+          @mouseenter="activeSlashKey = cmd.key"
+          @mousedown.prevent
+          @click="applySlashCommand(cmd)">
+          <span class="acpSlashName">/{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
+          <span class="acpSlashDesc">{{ cmd.description }}</span>
+          <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : "Antigravity" }}</span>
         </button>
       </div>
 
@@ -267,8 +274,19 @@
         <!-- 附件预览行 -->
         <div v-if="draftAttachments.length" class="acpDraftAttachments">
           <span v-for="(item, idx) in draftAttachments" :key="idx" class="acpDraftChip">
-            <icon-paperclip :size="12" aria-hidden="true" />
-            <span>{{ item.label }}</span>
+            <button
+              v-if="imageEditor && item.payload.type === 'image'"
+              type="button"
+              class="acpChipOpenBtn"
+              title="点击编辑图片附件"
+              @click="openDraftImageEditor(idx)">
+              <icon-photo :size="12" aria-hidden="true" />
+              <span>{{ item.label }}</span>
+            </button>
+            <template v-else>
+              <icon-paperclip :size="12" aria-hidden="true" />
+              <span>{{ item.label }}</span>
+            </template>
             <button type="button" class="acpChipRemove" aria-label="移除附件" @click="draftAttachments.splice(idx, 1)">×</button>
           </span>
         </div>
@@ -279,6 +297,9 @@
               ref="textareaRef"
               v-model="inputText"
               class="acpTextarea"
+              :aria-controls="matchingCommands.length ? slashListId : undefined"
+              :aria-activedescendant="matchingCommands.length ? `${slashListId}-${activeSlashIndex}` : undefined"
+              aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
               :placeholder="session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
@@ -568,7 +589,7 @@
               :variant="busy && !hasDraftContent ? 'brand' : 'ink'"
               iconOnly
               compactTouch
-              :disabled="!busy && store.loadingSession.value"
+              :disabled="slashMenuOrigin === 'empty' || (!busy && store.loadingSession.value)"
               :aria-label="sendButtonLabel"
               :title="sendButtonLabel"
               @click="onSendClusterClick">
@@ -609,11 +630,23 @@
         <actionButton variant="ink" size="small" :disabled="store.loadingStatus.value" @click="applyPathSettings">保存</actionButton>
       </template>
     </modalDialog>
+
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && editingDraftImage"
+      v-model:open="editingDraftImage.open"
+      :src="editingDraftImage.src"
+      :title="editingDraftImage.label"
+      :directory="directory"
+      saveLabel="更新附件"
+      :onSave="saveEditedDraftImage"
+      @close="editingDraftImage = null" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from "vue";
+import type { SlashActionItem } from "@coda/contracts/agent/types";
 import type {
   AcpConfigChoice,
   AcpConfigOption,
@@ -659,6 +692,7 @@ const props = defineProps<{
   directory: string;
   store: AcpSessionStore;
   mirrorPendingCount: number;
+  slashActions: readonly SlashActionItem[];
 }>();
 
 const emit = defineEmits<{
@@ -670,7 +704,7 @@ const {
   useWorkspaceFiles,
   toast,
   confirmDialog,
-  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField },
+  components: { spinnerIcon, actionButton, dropdownMenu, dropdownItem, modalDialog, textInput, popoverPanel, thinkingSlider, modelIcon, glowField, imageEditor },
 } = useHost();
 
 const scrollRef = ref<HTMLElement>();
@@ -697,6 +731,37 @@ let attachmentDragDepth = 0;
 
 type DraftAttachment = { label: string; payload: AcpPromptAttachment };
 const draftAttachments = ref<DraftAttachment[]>([]);
+const editingDraftImage = ref<{ open: boolean; index: number; src: string; label: string } | null>(null);
+
+function openDraftImageEditor(index: number) {
+  const item = draftAttachments.value[index];
+  if (!item || item.payload.type !== "image") return;
+  editingDraftImage.value = {
+    open: true,
+    index,
+    src: `data:${item.payload.mimeType};base64,${item.payload.data}`,
+    label: item.label,
+  };
+}
+
+async function saveEditedDraftImage(payload: { blob: Blob; mimeType: string }) {
+  const current = editingDraftImage.value;
+  if (!current) return;
+  const item = draftAttachments.value[current.index];
+  if (!item || item.payload.type !== "image") return;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error ?? new Error("图片编码失败"));
+    reader.readAsDataURL(payload.blob);
+  });
+  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1]! : dataUrl;
+  item.payload = {
+    ...item.payload,
+    data: base64,
+    mimeType: payload.mimeType || payload.blob.type || "image/png",
+  };
+}
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
@@ -764,13 +829,37 @@ const secondaryAuthMethods = computed(() =>
   primaryAuthMethods.value.filter(m => m.id !== primaryOauthMethod.value?.id),
 );
 
-const matchingCommands = computed(() => {
-  const raw = inputText.value;
-  if (!raw.startsWith("/") || raw.includes("\n") || raw.includes(" ")) return [];
-  const query = raw.slice(1).toLowerCase();
-  const list = session.value?.commands ?? [];
-  return list.filter(cmd => cmd.name.toLowerCase().includes(query)).slice(0, 8);
+type SlashOption = { key: string; name: string; description?: string; hint?: string; action?: SlashActionItem };
+const slashListId = useId();
+const slashDismissed = ref(false);
+// 从空输入框打开时，自动插入的 / 及其筛选词只用于菜单；Esc 回到进入前的空草稿。
+const slashMenuOrigin = ref<"empty" | "draft">();
+const bareSlash = /^\/([^\s/]*)$/;
+const activeSlashKey = ref("");
+function commandRank(name: string, query: string) {
+  const lower = name.toLowerCase();
+  if (lower === query) return 0;
+  return lower.startsWith(query) ? 1 : 2;
+}
+
+const matchingCommands = computed<SlashOption[]>(() => {
+  const match = bareSlash.exec(inputText.value);
+  if ((!match && !slashMenuOrigin.value) || slashDismissed.value || filePickerOpen.value) return [];
+  const query = match?.[1]?.toLowerCase() ?? "";
+  const commands = (session.value?.commands ?? [])
+    .filter(cmd => cmd.name.toLowerCase().includes(query))
+    .map(cmd => ({ ...cmd, key: `acp:${cmd.name}` }));
+  const actions = props.slashActions
+    .filter(item => `${item.name} ${item.title} ${item.description} ${item.keywords}`.toLowerCase().includes(query))
+    .map(action => ({ key: `action:${action.name}`, name: action.name, description: action.title, action }));
+  return [...commands, ...actions].sort((a, b) => commandRank(a.name, query) - commandRank(b.name, query));
 });
+const activeSlashIndex = computed(() => Math.max(0, matchingCommands.value.findIndex(item => item.key === activeSlashKey.value)));
+watch(inputText, value => {
+  if (slashMenuOrigin.value !== "empty" || !bareSlash.test(value)) slashMenuOrigin.value = undefined;
+  slashDismissed.value = false;
+  activeSlashKey.value = "";
+}, { flush: "sync" });
 
 const filteredFiles = computed(() => {
   const q = fileFilter.value.trim().toLowerCase();
@@ -780,7 +869,7 @@ const filteredFiles = computed(() => {
 });
 
 const canSend = computed(() =>
-  Boolean(isReady.value && !props.store.loadingSession.value && (inputText.value.trim() || draftAttachments.value.length)),
+  Boolean(slashMenuOrigin.value !== "empty" && isReady.value && !props.store.loadingSession.value && (inputText.value.trim() || draftAttachments.value.length)),
 );
 
 const hasDraftContent = computed(() => Boolean(inputText.value.trim() || draftAttachments.value.length));
@@ -842,10 +931,13 @@ const draftTarget = computed<AcpDraftTarget>(() => {
 });
 
 function keepInputDraft(target: AcpDraftTarget) {
-  keepAcpDraft(target, { text: inputText.value, attachments: [...draftAttachments.value] });
+  keepAcpDraft(target, { text: slashMenuOrigin.value === "empty" ? "" : inputText.value, attachments: [...draftAttachments.value] });
 }
 
 function restoreInputDraft(target: AcpDraftTarget) {
+  slashMenuOrigin.value = undefined;
+  slashDismissed.value = false;
+  activeSlashKey.value = "";
   const draft = takeAcpDraft(target);
   inputText.value = draft?.text ?? "";
   draftAttachments.value = draft?.attachments ?? [];
@@ -966,7 +1058,14 @@ function onPlusCommand(command: string | number) {
     return;
   }
   if (command === "slash") {
-    if (!inputText.value.startsWith("/")) inputText.value = "/";
+    if (!inputText.value) {
+      inputText.value = "/";
+      slashMenuOrigin.value = "empty";
+    } else if (slashMenuOrigin.value !== "empty") {
+      slashMenuOrigin.value = "draft";
+    }
+    slashDismissed.value = false;
+    activeSlashKey.value = "";
     void nextTick(() => textareaRef.value?.focus());
     return;
   }
@@ -1149,8 +1248,17 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
-function applySlashCommand(name: string) {
-  inputText.value = `/${name} `;
+function applySlashCommand(cmd: SlashOption) {
+  const draft = slashMenuOrigin.value === "draft" ? inputText.value : "";
+  slashMenuOrigin.value = undefined;
+  if (cmd.action) {
+    inputText.value = draft;
+    slashDismissed.value = true;
+    cmd.action.run();
+    return;
+  }
+  const args = bareSlash.test(draft) ? "" : draft;
+  inputText.value = `/${cmd.name} ${args}`;
   textareaRef.value?.focus();
 }
 
@@ -1217,6 +1325,24 @@ async function onChangeConfig(configId: string, value: string) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  const options = matchingCommands.value;
+  const menuKey = options.length > 0 || (event.key === "Escape" && slashMenuOrigin.value !== undefined);
+  if (menuKey && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+    ["ArrowDown", "ArrowUp", "Tab", "Enter", "Escape"].includes(event.key)) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      if (slashMenuOrigin.value === "empty") inputText.value = "";
+      slashMenuOrigin.value = undefined;
+      slashDismissed.value = true;
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const index = (activeSlashIndex.value + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+      activeSlashKey.value = options[index]!.key;
+      document.getElementById(`${slashListId}-${index}`)?.scrollIntoView({ block: "nearest" });
+    } else applySlashCommand(options[activeSlashIndex.value]!);
+    return;
+  }
   if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey) {
     const val = inputText.value;
     const pos = textareaRef.value?.selectionStart ?? val.length;
@@ -1262,7 +1388,16 @@ function focusInput() {
   expandComposer(true);
 }
 
-defineExpose({ focusInput });
+function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
+  if (!isReady.value || props.store.loadingSession.value) return false;
+  inputText.value = options?.append && inputText.value.trim()
+    ? `${inputText.value.trimEnd()}\n\n${prompt}`
+    : prompt;
+  expandComposer(true);
+  return true;
+}
+
+defineExpose({ focusInput, fillPrompt });
 </script>
 
 <style lang="scss" scoped>
@@ -1805,7 +1940,7 @@ defineExpose({ focusInput });
         text-align: left;
         cursor: pointer;
 
-        &:hover { background: var(--uiFillSubtle); }
+        &.active { background: var(--uiFillSubtle); }
       }
 
       .acpSlashName {
@@ -1813,7 +1948,15 @@ defineExpose({ focusInput });
         font-size: 12px;
         font-weight: 600;
         color: var(--uiBrandText);
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+
+      .acpSlashSource {
+        margin-left: auto;
         flex-shrink: 0;
+        font-size: var(--uiFontLabel);
+        color: var(--uiTextSecondary);
       }
 
       .acpSlashDesc {
@@ -1873,6 +2016,28 @@ defineExpose({ focusInput });
 
         &:hover { background: var(--uiFillSubtle); }
       }
+    }
+  }
+
+  .acpChipOpenBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--uiBrandText);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+      border-radius: var(--uiRadiusSm);
     }
   }
 

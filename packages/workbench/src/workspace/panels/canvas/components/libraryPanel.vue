@@ -63,7 +63,7 @@
   <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" @command="runMenuCommand">
     <template #dropdown>
       <el-dropdown-menu v-if="menuItem">
-        <el-dropdown-item command="preview">预览</el-dropdown-item>
+        <el-dropdown-item command="preview">{{ menuItem.kind === "image" && imageEditor ? "预览 / 编辑" : "预览" }}</el-dropdown-item>
         <el-dropdown-item command="rename">重命名</el-dropdown-item>
         <el-dropdown-item v-if="menuItem.renamed" command="resetName">恢复默认名称</el-dropdown-item>
         <el-dropdown-item command="export" divided>{{ menuTargets.length > 1 ? `导出所选 ${menuTargets.length} 项` : "导出到文件夹" }}</el-dropdown-item>
@@ -72,7 +72,19 @@
     </template>
   </el-dropdown>
 
-  <el-image-viewer v-if="preview?.kind === 'image'" :urlList="[preview.url]" teleported @close="closePreview" />
+  <component
+    :is="imageEditor"
+    v-if="imageEditor && preview?.kind === 'image'"
+    :open="true"
+    :src="preview.url"
+    :title="preview.name"
+    :directory="directory"
+    :sourcePath="preview.path"
+    saveLabel="存入库"
+    :onSave="saveEditedLibraryImage"
+    :onGridSplit="splitLibraryImage"
+    @close="closePreview" />
+  <el-image-viewer v-else-if="preview?.kind === 'image'" :urlList="[preview.url]" teleported @close="closePreview" />
 
   <el-dialog :modelValue="preview?.kind === 'video' || preview?.kind === 'audio'" :title="preview?.name" :width="preview?.kind === 'video' ? '640px' : '420px'" alignCenter appendToBody destroyOnClose @update:modelValue="closePreview">
     <template #header="{ titleId, titleClass }">
@@ -104,7 +116,7 @@ type LibraryEntry = WorkbenchLibraryItem & { mimeType: string };
 type KindFilter = "all" | WorkbenchLibraryItem["kind"];
 type SourceFilter = "all" | WorkbenchLibraryItem["source"];
 
-const { components: { mentionThumbnail, workspacePicker }, useWorkspaceFiles, hostCapabilities, confirmDialog, saveFile } = useHost();
+const { components: { mentionThumbnail, workspacePicker, imageEditor }, useWorkspaceFiles, hostCapabilities, confirmDialog, saveFile } = useHost();
 const props = defineProps<{ directory?: string }>();
 const visible = defineModel<boolean>({ default: false });
 
@@ -122,7 +134,7 @@ const menu = ref<DropdownInstance>();
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuItem = shallowRef<LibraryEntry>();
 const menuTargets = shallowRef<LibraryEntry[]>([]);
-const preview = shallowRef<{ name: string; url: string; kind: LibraryEntry["kind"]; prompt?: string; release(): void }>();
+const preview = shallowRef<{ path: string; name: string; url: string; kind: LibraryEntry["kind"]; prompt?: string; release(): void }>();
 const previewError = ref("");
 let anchorPath: string | undefined;
 let loadRequest = 0;
@@ -307,7 +319,7 @@ async function openPreview(item: LibraryEntry) {
   }
   try {
     const url = await handle.url;
-    preview.value = { name: item.name, url, kind: item.kind, prompt: item.prompt, release: handle.release };
+    preview.value = { path: item.path, name: item.name, url, kind: item.kind, prompt: item.prompt, release: handle.release };
   } catch (error) {
     handle.release();
     showError(error, "文件读取失败");
@@ -317,6 +329,26 @@ async function openPreview(item: LibraryEntry) {
 function closePreview() {
   preview.value?.release();
   preview.value = undefined;
+}
+
+async function saveEditedLibraryImage(payload: { blob: Blob; workspacePath?: string }) {
+  if (!props.directory) return;
+  if (!payload.workspacePath) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    await files().mkdir("assets/edited", true);
+    await files().write(`assets/edited/edited-${stamp}-${crypto.randomUUID().slice(0, 6)}.png`, payload.blob, false);
+  }
+  refresh();
+}
+
+async function splitLibraryImage(payload: { tiles: { row: number; column: number; blob: Blob }[] }) {
+  if (!props.directory) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  await files().mkdir("assets/edited", true);
+  for (const tile of payload.tiles) {
+    await files().write(`assets/edited/grid-${stamp}-r${tile.row}c${tile.column}.png`, tile.blob, false);
+  }
+  refresh();
 }
 
 async function renameItem(item: LibraryEntry) {

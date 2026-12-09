@@ -1,4 +1,5 @@
 import { inject, type InjectionKey } from "vue";
+import type { SlashActionItem } from "@coda/contracts/agent/types";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export type GroupMentionMember = { file: string; name: string; storeId: string };
@@ -8,6 +9,7 @@ export type AgentScope = {
   kind: "project" | "bot";
   surface?: "harness" | "work";
   directory(): string | undefined;
+  slashActions?(): readonly SlashActionItem[];
   workspace?(): string | undefined;
   storeId?(): string | undefined;
   group?(): boolean;

@@ -97,6 +97,15 @@
           </div>
           <div class="editorActions">
             <actionButton
+              v-if="imageEditor && activeTab.kind === 'media' && activeTab.mediaKind === 'image' && activeTab.mediaUrl && !isGuidePreview"
+              variant="secondary"
+              size="compact"
+              compactTouch
+              @click="imageEditorOpen = true">
+              <icon-edit :size="13" aria-hidden="true" />
+              <span>编辑图片</span>
+            </actionButton>
+            <actionButton
               v-if="activeTab.kind === 'text' && !isGuidePreview"
               :variant="isTabDirty(activeTab) ? 'ink' : 'secondary'"
               size="compact"
@@ -154,7 +163,14 @@
             v-if="activeTab.mediaKind === 'image'"
             :src="activeTab.mediaUrl"
             :alt="activeTab.path"
-            class="mediaImage" />
+            :role="imageEditor && !isGuidePreview ? 'button' : undefined"
+            :tabindex="imageEditor && !isGuidePreview ? 0 : undefined"
+            :title="imageEditor && !isGuidePreview ? '点击打开图片编辑器' : activeTab.path"
+            class="mediaImage"
+            :class="{ isEditable: Boolean(imageEditor && !isGuidePreview) }"
+            @click="openActiveImageEditor"
+            @keydown.enter.prevent="openActiveImageEditor"
+            @keydown.space.prevent="openActiveImageEditor" />
           <video
             v-else-if="activeTab.mediaKind === 'video'"
             :src="activeTab.mediaUrl"
@@ -265,6 +281,17 @@
         </div>
       </aside>
     </template>
+
+    <component
+      :is="imageEditor"
+      v-if="imageEditor && activeTab?.kind === 'media' && activeTab.mediaKind === 'image' && activeTab.mediaUrl"
+      v-model:open="imageEditorOpen"
+      :src="activeTab.mediaUrl"
+      :title="splitFilePath(activeTab.path).name"
+      :directory="directory"
+      :sourcePath="activeTab.path"
+      :saveLabel="isPngPath(activeTab.path) ? '覆盖保存' : '另存为 PNG'"
+      :onSave="saveEditedInspectorImage" />
   </section>
 </template>
 
@@ -274,6 +301,7 @@ import {
   IconAlertCircle,
   IconChevronDown,
   IconDeviceFloppy,
+  IconEdit,
   IconExternalLink,
   IconFileCode,
   IconFileOff,
@@ -310,7 +338,7 @@ const {
   isMediaFile,
   toast,
   confirmDialog,
-  components: { spinnerIcon, actionButton, popoverPanel },
+  components: { spinnerIcon, actionButton, popoverPanel, imageEditor },
 } = useHost();
 
 const props = defineProps<{
@@ -337,6 +365,7 @@ const popoverDirRef = ref<InstanceType<typeof fileDirList>>();
 
 const openTabs = ref<OpenFileTab[]>([]);
 const activeTabPath = ref<string | null>(null);
+const imageEditorOpen = ref(false);
 const gutterRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 
@@ -370,6 +399,41 @@ const lineCount = computed(() => {
 
 function isMediaPath(path: string): boolean {
   return isMediaFile(path) || mediaKindForPath(path) !== null;
+}
+
+function isPngPath(path: string): boolean {
+  return /\.png$/i.test(path);
+}
+
+function openActiveImageEditor() {
+  if (!imageEditor || props.isGuidePreview) return;
+  const tab = activeTab.value;
+  if (!tab || tab.kind !== "media" || tab.mediaKind !== "image" || !tab.mediaUrl) return;
+  imageEditorOpen.value = true;
+}
+
+async function saveEditedInspectorImage(payload: { blob: Blob }) {
+  const tab = activeTab.value;
+  const dir = props.directory;
+  if (!tab || !dir || tab.kind !== "media" || tab.mediaKind !== "image") return;
+  const files = useWorkspaceFiles(dir);
+  if (isPngPath(tab.path)) {
+    await files.write(tab.path, payload.blob, false);
+    if (dir !== props.directory) return;
+    await loadTabContent(tab, dir);
+    emit("fileSaved", tab.path);
+    return;
+  }
+  const { dir: parentDir, name } = splitFilePath(tab.path);
+  const baseName = name.replace(/\.[^.]+$/, "") || "image";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const nextName = `${baseName}-edited-${stamp}.png`;
+  const targetPath = parentDir ? `${parentDir}/${nextName}` : nextName;
+  await files.write(targetPath, payload.blob, false);
+  if (dir !== props.directory) return;
+  emit("fileSaved", targetPath);
+  await loadDirectory(currentDirPath.value);
+  await openFile(targetPath);
 }
 
 function isTabDirty(tab: OpenFileTab): boolean {
@@ -461,6 +525,7 @@ function openFromFilter() {
 
 function activateTab(path: string) {
   activeTabPath.value = path;
+  imageEditorOpen.value = false;
   dirPopoverOpen.value = false;
 }
 
@@ -735,7 +800,8 @@ async function refreshQuietly() {
   if (!dir || props.isGuidePreview) return;
   await loadDirectory(currentDirPath.value);
   const current = activeTab.value;
-  if (current && !isTabDirty(current) && !current.loading) {
+  // 图片编辑器开着时不重载当前标签：重载会先清空 mediaUrl 卸下编辑器，未保存的版本与进行中的生成随之丢失。
+  if (current && !isTabDirty(current) && !current.loading && !imageEditorOpen.value) {
     await loadTabContent(current, dir);
   }
 }
@@ -1087,6 +1153,15 @@ defineExpose({
         max-height: 100%;
         border-radius: var(--uiRadiusSm);
         box-shadow: none;
+      }
+
+      .mediaImage.isEditable {
+        cursor: zoom-in;
+
+        &:focus-visible {
+          outline: none;
+          opacity: 0.88;
+        }
       }
 
       .mediaAudio {

@@ -1,5 +1,5 @@
 <template>
-  <modalDialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter @open="startPolling" @close="stopPolling">
+  <modalDialog v-model="visible" class="relayDialog" title="接力" width="480px" alignCenter @open="startPolling" @close="stopPolling">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-device-desktop aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">接力</span>
@@ -25,17 +25,38 @@
           <span class="deviceState" :class="{ online: device.enabled }">{{ stateText(device) }}</span>
           <span v-if="device.primaryDirectory" class="deviceDirectory" dir="ltr">主工作区目录：{{ device.primaryDirectory }}</span>
         </span>
-        <tooltipHint :disabled="!device.primary" content="主工作区保持开启接力" placement="top">
-          <span>
-            <toggleSwitch
-              :modelValue="device.enabled"
-              :loading="switching === device.id"
-              :disabled="!device.online || !!switching || Boolean(device.primary)"
-              :aria-label="`接力 ${device.name}`"
-              @change="value => toggle(device, value)" />
-          </span>
-        </tooltipHint>
-        <actionButton variant="ink" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
+        <div class="deviceActions">
+          <tooltipHint :disabled="!device.primary" content="主工作区保持开启接力" placement="top">
+            <span>
+              <toggleSwitch
+                :modelValue="device.enabled"
+                :loading="switching === device.id"
+                :disabled="!device.online || !!switching || Boolean(device.primary)"
+                :aria-label="`接力 ${device.name}`"
+                @change="value => toggle(device, value)" />
+            </span>
+          </tooltipHint>
+          <tooltipHint
+            v-if="!isStandaloneApp && device.online && device.enabled"
+            :disabled="!isWeb"
+            content="进入该电脑接力后可点击右上角「远程桌面」查看"
+            placement="top"
+          >
+            <actionButton
+              variant="secondary"
+              size="medium"
+              compactTouch
+              :disabled="!!switching"
+              :title="isWeb ? '进入该电脑接力后可点击右上角「远程桌面」查看' : undefined"
+              :aria-label="`远程桌面查看 ${device.name}`"
+              @click="openRemoteDesktop(device)"
+            >
+              <icon-screen-share :size="16" aria-hidden="true" />
+              <span>远程桌面</span>
+            </actionButton>
+          </tooltipHint>
+          <actionButton variant="ink" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
+        </div>
       </div>
     </div>
     <inlineAlert v-if="error" :title="error" type="error" />
@@ -46,15 +67,19 @@
 import axios from "axios";
 import { onBeforeUnmount, ref } from "vue";
 import { locale } from "@coda/i18n/vue";
-import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
+import { IconDeviceDesktop, IconRefresh, IconScreenShare } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { appMode, saveMode } from "@/lib/appMode";
+import { isStandaloneApp } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
+import { isLinuxDesktop } from "@/lib/platform";
+import { openRemoteDesktopViewer } from "@/components/remoteDesktop/remoteDesktopState";
 
 type Device = {
   id: string;
@@ -124,6 +149,26 @@ function openDevice(deviceId: string) {
   window.location.href = `/api/cloud/relay/open?${new URLSearchParams({ deviceId, target })}`;
 }
 
+function openRemoteDesktop(device: Device) {
+  if (isStandaloneApp || !device.online || !device.enabled || switching.value) return;
+  const relayUrl = new URL(`/api/cloud/relay/open?${new URLSearchParams({ deviceId: device.id, target: "coda" })}`, window.location.origin).toString();
+  if (isLinuxDesktop) {
+    window.open(relayUrl, "_blank", "noopener,noreferrer");
+    toast.info("已在系统浏览器打开接力入口，进入后点击右上角「远程桌面」即可查看");
+    return;
+  }
+  if (isWeb) {
+    openDevice(device.id);
+    return;
+  }
+  visible.value = false;
+  openRemoteDesktopViewer({
+    hostKey: device.id,
+    hostName: device.name,
+    fallbackBrowserUrl: relayUrl,
+  });
+}
+
 // 打开接力后直接进入这台电脑；关闭后这台电脑不再接受接力请求。
 async function toggle(device: Device, enabled: boolean) {
   if (device.primary && !enabled) return;
@@ -162,8 +207,9 @@ async function toggle(device: Device, enabled: boolean) {
 
   .deviceRow {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--uiSpace12);
+    gap: var(--uiSpace10) var(--uiSpace12);
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillDefault);
@@ -171,7 +217,7 @@ async function toggle(device: Device, enabled: boolean) {
 
     .deviceInfo {
       display: flex;
-      flex: 1;
+      flex: 1 1 180px;
       flex-direction: column;
       gap: var(--uiSpace2);
       min-width: 0;
@@ -229,6 +275,16 @@ async function toggle(device: Device, enabled: boolean) {
       line-height: var(--uiLineLabel);
 
       &.online { color: var(--uiSuccessText); }
+    }
+
+    .deviceActions {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--uiSpace8);
+      margin-left: auto;
     }
   }
 }

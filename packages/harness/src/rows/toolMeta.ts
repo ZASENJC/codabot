@@ -61,6 +61,39 @@ export function isTerminalTool(tool: AcpToolCall): boolean {
   return tool.kind === "execute" || name.includes("command") || name === "bash" || name === "shell";
 }
 
+const imageGenToolNames = new Set([
+  "generateimage",
+  "imagegeneration",
+  "createimage",
+  "texttoimage",
+  "makeimage",
+]);
+
+function normalizedToolSuffix(name: string): string {
+  const leaf = name.split(/__|[:/]/).pop() ?? name;
+  return leaf.replace(/[^a-z0-9]/gi, "").toLowerCase();
+}
+
+export function isImageGenTool(tool: AcpToolCall): boolean {
+  return imageGenToolNames.has(normalizedToolSuffix(tool.name));
+}
+
+export function isActiveImageGenTool(tool: AcpToolCall): boolean {
+  return isImageGenTool(tool) && toolState(tool.status) === "running";
+}
+
+export function imageGenAspectRatio(tool: AcpToolCall): string | undefined {
+  const ratio = readString(tool.args, ["ratio", "aspectRatio", "aspect_ratio", "size"]);
+  return ratio || undefined;
+}
+
+export function imageGenStatus(tool: AcpToolCall): string {
+  const prompt = oneLine(readString(tool.args, ["prompt", "Prompt", "description", "Description"]));
+  if (!prompt) return "正在生成图片";
+  const snippet = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
+  return `正在生成图片 · ${snippet}`;
+}
+
 export function toolIcon(tool: AcpToolCall): Component {
   if (questionItems(tool).length) return IconMessageQuestion;
   if (isTerminalTool(tool)) return IconTerminal2;
@@ -233,6 +266,11 @@ export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: s
 
   parts.forEach((part, index) => {
     if (part.type === "tool") {
+      if (isActiveImageGenTool(part.tool)) {
+        flush();
+        blocks.push({ kind: "tool", key: part.tool.toolCallId, tool: part.tool });
+        return;
+      }
       tools.push(part.tool);
       return;
     }

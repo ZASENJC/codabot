@@ -13,7 +13,8 @@
       <botAvatar v-if="entry.id === 'bot'" neutral :size="20" />
       <workMark v-else-if="entry.id === 'work'" :size="20" />
       <harnessMark v-else-if="entry.id === 'harness'" :size="20" />
-      <scienceMark v-else :size="20" />
+      <scienceMark v-else-if="entry.id === 'science'" :size="20" />
+      <newsMark v-else :size="20" />
       <span class="entryTooltip" aria-hidden="true">
         <span class="entryTooltipLabel">{{ entry.label }}</span>
         <kbd v-if="toggleTarget === entry.id" class="entryShortcut">{{ shortcutLabel }}</kbd>
@@ -32,10 +33,11 @@ import botAvatar from "./botAvatar.vue";
 import { creatingBot } from "./botState";
 import harnessMark from "./harnessMark.vue";
 import { setModeOrigin } from "./modeMotion";
+import newsMark from "./newsMark.vue";
 import scienceMark from "./scienceMark.vue";
 import workMark from "./workMark.vue";
 
-// 固定在视口左侧垂直居中的竖向一级入口胶囊（Coda → Work → Harness → Science，规范 §11.2、D56）；没有可用模块时由外层隐藏。
+// 固定在视口左侧垂直居中的竖向一级入口胶囊（Coda → Work → Harness → Science → News，规范 §11.2、D56）；没有可用模块时由外层隐藏。
 const navElement = ref<HTMLElement>();
 const mac = /mac|iphone|ipad/i.test(navigator.platform);
 const shortcutLabel = mac ? "⌘⇧B" : "Ctrl+Shift+B";
@@ -125,7 +127,7 @@ onBeforeUnmount(() => {
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });
 
-// 仅在 Coda Bot 主页响应新建命令，不在 Work / Harness / Science 等其他页面抢占或跳回 Bot。
+// 仅在 Coda Bot 主页响应新建命令，不在 Work / Harness / Science / News 等其他页面抢占或跳回 Bot。
 useMenuCommand("new", () => {
   if (appMode.value === "bot" && onCoda.value) creatingBot.value = true;
 });

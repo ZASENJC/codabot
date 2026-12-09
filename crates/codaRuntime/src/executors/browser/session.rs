@@ -2,7 +2,7 @@
 use super::super::{failure, internal};
 use super::cdp::{Cdp, Event};
 use super::policy::{Policy, isWebUrl, privateNetworkMessage};
-use super::{BrowserSessionState, Frame, launch, proxy};
+use super::{BrowserSessionState, BrowserTabSummary, Frame, launch, proxy};
 use coda_contracts::HostFailure;
 use serde_json::{Value, json};
 use std::{
@@ -19,7 +19,7 @@ use tokio::{
 };
 
 const errorPage: &str = "chrome-error://chromewebdata/";
-const maxTabs: usize = 32;
+pub(super) const maxTabs: usize = 32;
 const controlAgent: u8 = 0;
 const controlHuman: u8 = 1;
 /// 轮询浏览器主进程是否退出的间隔。
@@ -29,12 +29,24 @@ fn viewport() -> Value {
     json!({"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false})
 }
 
+fn sanitizedUrl(url: &str) -> String {
+    match isWebUrl(url) {
+        true => url.chars().take(2000).collect(),
+        false => "about:blank".into(),
+    }
+}
+
+fn clipTitle(title: &str) -> String {
+    title.chars().take(300).collect()
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Tab {
     /// 同时是 CDP targetId 与主框架 ID。
     pub id: String,
     pub cdp: String,
     pub url: String,
+    pub title: String,
     pub ready: bool,
     pub loads: u64,
     pub navigation: u64,
@@ -217,11 +229,16 @@ impl Session {
                 json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
             )
             .await?;
+        let _ = session
+            .cdp
+            .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
+            .await;
         session
             .waitFor(Duration::from_secs(10), |state| {
                 state.tabs.iter().any(|tab| tab.ready) && !state.current.is_empty()
             })
             .await?;
+        session.syncTabs();
         Ok(session)
     }
 
@@ -265,8 +282,44 @@ impl Session {
     pub fn handbackToAgent(&self) -> BrowserSessionState {
         self.control.store(controlAgent, Ordering::Release);
         self.lock().clearRefs();
-        self.published.send_modify(|state| state.control = "agent");
+        self.published.send_modify(|state| {
+            state.control = "agent";
+            state.attention = None;
+        });
         self.published.borrow().clone()
+    }
+
+    pub(super) fn setAttention(&self, attention: Option<&'static str>) {
+        if self.published.borrow().attention != attention {
+            self.published
+                .send_modify(|state| state.attention = attention);
+        }
+    }
+
+    pub(super) fn tabSummaries(&self) -> Vec<BrowserTabSummary> {
+        let state = self.lock();
+        let current = state.current.as_str();
+        state
+            .tabs
+            .iter()
+            .filter(|tab| tab.ready)
+            .map(|tab| BrowserTabSummary {
+                tabId: tab.id.clone(),
+                url: sanitizedUrl(&tab.url),
+                title: clipTitle(&tab.title),
+                active: tab.id == current,
+            })
+            .collect()
+    }
+
+    pub(super) fn syncTabs(&self) {
+        if self.isClosed() {
+            return;
+        }
+        let tabs = self.tabSummaries();
+        if self.published.borrow().tabs != tabs {
+            self.published.send_modify(|state| state.tabs = tabs);
+        }
     }
 
     fn notify(&self) {
@@ -299,7 +352,11 @@ impl Session {
         if self.isClosed() {
             return None;
         }
-        self.published.send_modify(|state| state.status = "closed");
+        self.published.send_modify(|state| {
+            state.status = "closed";
+            state.attention = None;
+            state.tabs.clear();
+        });
         self.cdp.shutdown();
         self.lock().clearRefs();
         self.frames.send_replace(None);
@@ -366,13 +423,41 @@ impl Session {
             .chars()
             .take(1000)
             .collect();
-        if self.lock().current == tab.id && !self.isClosed() {
+        let tabs = {
+            let mut state = self.lock();
+            if state.current != tab.id || self.isClosed() {
+                None
+            } else {
+                if let Some(currentTab) = state.tab(&tab.id) {
+                    currentTab.title = clipTitle(&title);
+                    if currentTab.url != errorPage {
+                        currentTab.url = url.clone();
+                    }
+                }
+                let current = state.current.as_str();
+                Some(
+                    state
+                        .tabs
+                        .iter()
+                        .filter(|item| item.ready)
+                        .map(|item| BrowserTabSummary {
+                            tabId: item.id.clone(),
+                            url: sanitizedUrl(&item.url),
+                            title: clipTitle(&item.title),
+                            active: item.id == current,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+        };
+        if let Some(tabs) = tabs {
             self.published.send_modify(|state| {
                 state.tabId = tab.id.clone();
                 state.url = url;
                 state.title = title;
                 state.canGoBack = index > 0;
                 state.canGoForward = index + 1 < entries.len();
+                state.tabs = tabs;
             });
         }
         self.published.borrow().clone()
@@ -424,6 +509,7 @@ impl Session {
         // 切换标签页后视口覆盖可能失效，重新下发，画面帧与输入坐标才一致。
         self.send(&tab, "Emulation.setDeviceMetricsOverride", viewport())
             .await?;
+        self.setAttention(None);
         self.refresh().await;
         self.stream().await;
         self.notify();
@@ -502,10 +588,12 @@ impl Session {
                 .await;
             return;
         }
+        let initialTitle = clipTitle(info["title"].as_str().unwrap_or_default());
         self.lock().tabs.push(Tab {
             id: target.clone(),
             cdp: session.clone(),
             url,
+            title: initialTitle,
             ..Tab::default()
         });
         // 按顺序发出，最后才恢复执行；任一拦截装配失败则关闭页面。
@@ -542,6 +630,7 @@ impl Session {
             }
             first || opener == Some(state.current.as_str())
         };
+        self.syncTabs();
         self.notify();
         if activate {
             // 弹窗切换排在当前动作之后。
@@ -624,6 +713,7 @@ impl Session {
                         Some(state.tabs.first().map(|tab| tab.id.clone()))
                     }
                 };
+                self.syncTabs();
                 self.notify();
                 match next {
                     Some(Some(next)) => {
@@ -636,6 +726,26 @@ impl Session {
                         self.close();
                     }
                     None => {}
+                }
+            }
+            "Target.targetInfoChanged" => {
+                let info = &params["targetInfo"];
+                let targetId = info["targetId"].as_str().unwrap_or_default();
+                let Some(title) = info["title"].as_str().map(clipTitle) else {
+                    return;
+                };
+                let mut updated = false;
+                {
+                    let mut state = self.lock();
+                    if let Some(tab) = state.tab(targetId)
+                        && tab.title != title
+                    {
+                        tab.title = title;
+                        updated = true;
+                    }
+                }
+                if updated {
+                    self.syncTabs();
                 }
             }
             "Page.frameNavigated" => {
@@ -656,6 +766,7 @@ impl Session {
                 tab.input += 1;
                 let (id, web) = (tab.id.clone(), isWebUrl(&tab.url) || tab.url == errorPage);
                 drop(state);
+                self.syncTabs();
                 let session = self.clone();
                 tokio::spawn(async move {
                     session.releaseInput(&id).await;

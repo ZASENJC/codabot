@@ -122,7 +122,7 @@ import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { hasInsetTitlebar } from "@/lib/platform";
-import { appMode, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
+import { appMode, pendingBotFile, pendingBotNewsDraft, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/components/relayDialog.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
@@ -285,6 +285,8 @@ async function selectCreated(bot: BotSummary) {
 }
 
 let consumingCfDeployGuide = false;
+let consumingBotJump = false;
+let consumingNewsDraft = false;
 
 async function ensureWorkspaceDeployerBot(): Promise<BotSummary | undefined> {
   const existing = bots.value.find(bot => bot.preset === "workspaceDeployer" && !bot.members);
@@ -322,6 +324,56 @@ watch(() => [appMode.value === "bot", directory.value, pendingCfDeployPrompt.val
     chatRefs.get(targetBot.file)?.queueStarterPrompt(starterPrompt);
   } finally {
     consumingCfDeployGuide = false;
+  }
+}, { immediate: true });
+
+watch(() => [appMode.value === "bot", directory.value, bots.value.length, pendingBotFile.value] as const, async ([isBotMode, dir]) => {
+  if (!isBotMode || !dir || !pendingBotFile.value || consumingBotJump) return;
+  consumingBotJump = true;
+  try {
+    while (appMode.value === "bot" && directory.value && pendingBotFile.value) {
+      const targetFile = pendingBotFile.value;
+      pendingBotFile.value = undefined;
+      let hit = findBot(targetFile);
+      if (!hit) {
+        await loadBots().catch(() => {});
+        if (appMode.value !== "bot" || !directory.value) break;
+        if (pendingBotFile.value) continue;
+        hit = findBot(targetFile);
+      }
+      if (hit) select(hit.file);
+    }
+  } finally {
+    consumingBotJump = false;
+  }
+}, { immediate: true });
+
+watch(() => [appMode.value === "bot", directory.value, pendingBotNewsDraft.value] as const, async ([isBotMode, dir]) => {
+  if (!isBotMode || !dir || !pendingBotNewsDraft.value || consumingNewsDraft) return;
+  consumingNewsDraft = true;
+  try {
+    while (appMode.value === "bot" && directory.value && pendingBotNewsDraft.value) {
+      const pending = pendingBotNewsDraft.value;
+      pendingBotNewsDraft.value = undefined;
+      let targetBot = pending.botFile ? findBot(pending.botFile) : undefined;
+      if (pending.botFile && !targetBot) {
+        await loadBots().catch(() => {});
+        if (appMode.value !== "bot" || !directory.value) break;
+        if (pendingBotNewsDraft.value) continue;
+        targetBot = findBot(pending.botFile);
+      }
+      targetBot ??= (current.value ? findBot(current.value) : undefined)
+        ?? bots.value.find(bot => bot.isDefault)
+        ?? bots.value[0];
+      if (!targetBot) continue;
+      select(targetBot.file);
+      await nextTick();
+      if (appMode.value !== "bot" || !directory.value) break;
+      if (pendingBotNewsDraft.value) continue;
+      chatRefs.get(targetBot.file)?.queueDraftPrompt(pending.prompt);
+    }
+  } finally {
+    consumingNewsDraft = false;
   }
 }, { immediate: true });
 
