@@ -342,7 +342,7 @@ pub(super) async fn handle(
     }
 
     match op {
-        Op::Bootstrap => handleBootstrap(control).await,
+        Op::Bootstrap => handleBootstrap(control, caller).await,
         Op::EditionsLatest => handleEditionsLatest(control, parts).await,
         Op::EditionGet => {
             let id = extractSegmentId(parts.uri.path(), "/api/news/editions/", None)?;
@@ -390,7 +390,7 @@ pub(super) async fn handle(
     }
 }
 
-async fn handleBootstrap(control: &Control) -> Result<Out, Fail> {
+async fn handleBootstrap(control: &Control, caller: &Caller) -> Result<Out, Fail> {
     let settings = readNewsSettings(control).await;
     let db = control.newsDb().await?;
     let hasContent = db.hasCloudContent().await.unwrap_or(false);
@@ -402,7 +402,11 @@ async fn handleBootstrap(control: &Control) -> Result<Out, Fail> {
         let cancel = CancellationToken::new();
         let _ = syncCloud(&db, &outbound, &baseUrl, false, &cancel).await;
     }
-    let boot = db.bootstrap(settings).await.map_err(mapNewsErr)?;
+    let mut boot = db.bootstrap(settings).await.map_err(mapNewsErr)?;
+    // 订阅源地址可能带私有令牌，`/api/news/sources` 对接力与配对设备一律拒绝，这里同样只给本机返回。
+    if !matches!(caller.source, crate::dispatch::RequestSource::Local) {
+        boot.sources.clear();
+    }
     Ok(Out::Data(
         serde_json::to_value(boot).unwrap_or_else(|_| json!({})),
     ))
