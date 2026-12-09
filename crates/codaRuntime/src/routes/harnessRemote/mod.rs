@@ -311,12 +311,13 @@ impl Op {
 /// `RemoteError` 映射为 `{ code, data: { code }, message }` 信封（与 `TurnError.code` 同一渲染）。
 fn remoteFail(error: RemoteError) -> Fail {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    TurnError {
-        status,
-        message: error.message,
-        code: error.code.map(str::to_owned),
+    let code = error.code.map(str::to_owned);
+    // 带出错主机时信封 `data` 为 `{ code, hostId }`（如经跳板连接时指纹变化的那一跳），其余同 `TurnError` 的 `{ code }`。
+    let data = error.hostId.map(|hostId| Box::new(json!({ "code": code, "hostId": hostId })));
+    Fail {
+        error: TurnError { status, message: error.message, code },
+        data,
     }
-    .into()
 }
 
 fn invalidBody() -> Fail {

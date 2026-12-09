@@ -5,8 +5,8 @@
     width="460px"
     :closeOnClickModal="false"
     @update:modelValue="(value: boolean) => { if (!value) emit('close'); }">
-    <p v-if="goalLabel && (flow?.kind === 'trust' || flow?.kind === 'prompt')" class="dialogText">
-      正在经跳板连接 <strong>{{ goalLabel }}</strong>：先确认途经的跳板主机，之后自动继续。
+    <p v-if="goalLabel && flow?.kind !== 'error'" class="dialogText">
+      正在经跳板连接 <strong>{{ goalLabel }}</strong>：下面是途经的跳板主机，处理完后自动继续。
     </p>
     <template v-if="flow?.kind === 'trust'">
       <p class="dialogText">首次连接 <strong>{{ hostLabel }}</strong>，请核对服务器主机公钥指纹后再信任。</p>
@@ -43,7 +43,7 @@
         服务器主机公钥与已记录的指纹不一致，连接已被阻止。这可能是服务器重装，也可能是中间人攻击。
       </p>
       <p class="dialogText">{{ flow.message }}</p>
-      <p v-if="canForget" class="dialogText">只有确认服务器确实重装过，才可忘记旧指纹并重新核对。</p>
+      <p v-if="canForget" class="dialogText">只有确认 <strong>{{ hostLabel }}</strong> 确实重装过，才可忘记它的旧指纹并重新核对。</p>
     </template>
 
     <template v-else-if="flow?.kind === 'error'">
@@ -78,7 +78,7 @@ import type { ConnectFlowState } from "./connectFlow";
 const { components: { modalDialog, actionButton } } = useHost();
 
 // canForget：该主机在 Coda 中有已确认指纹时才可「忘记旧指纹」；本机 known_hosts 不一致需用户自行更新该文件。
-// goalLabel：正在确认或作答的是跳板链上的一跳时，用户要连的主机；直连时为空串。
+// goalLabel：正在确认、作答或指纹已变化的是跳板链上的一跳时，用户要连的主机；直连时为空串。
 const props = defineProps<{ flow: ConnectFlowState | null; busy: boolean; hostLabel: string; goalLabel?: string; canForget: boolean }>();
 const emit = defineEmits<{ close: []; trust: [fingerprint: string]; answer: [answers: string[]]; forget: [] }>();
 

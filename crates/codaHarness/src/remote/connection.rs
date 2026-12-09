@@ -542,7 +542,7 @@ impl ConnectionPool {
         match self.openVia(store, record, false).await {
             Ok(Carrier::Ready(via)) => Ok(via),
             Ok(Carrier::Pending(_)) => Err(Retry::Stop("跳板主机需要确认，请重新连接".to_owned())),
-            Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(Retry::Stop(e.message)),
+            Err(e) if matches!(e.code, Some("JUMP_HOST_INVALID" | "HOST_KEY_CHANGED")) => Err(Retry::Stop(e.message)),
             Err(_) => Err(Retry::Again),
         }
     }
@@ -579,6 +579,11 @@ impl ConnectionPool {
             }
             Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请重新连接", jump.alias))),
             Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(e),
+            // 指纹变化保留错误码与出错的那一跳（`hostId`），前端可就地忘记该跳的旧指纹；更上游的一跳已由它的下游点过名。
+            Err(e) if e.code == Some("HOST_KEY_CHANGED") => {
+                let own = e.hostId.as_deref() == Some(jump.hostId.as_str());
+                Err(if own { RemoteError { message: format!("跳板主机「{}」：{}", jump.alias, e.message), ..e } } else { e })
+            }
             Err(e) => Err(connectFailed(format!("跳板主机「{}」连接失败：{}", jump.alias, e.message))),
         }
     }
@@ -941,6 +946,7 @@ fn knownHostsChanged(record: &HostRecord, p: &Presented) -> RemoteError {
         "HOST_KEY_CHANGED",
         format!("服务器 {}:{} 的公钥与本机 known_hosts 中的记录不一致（现为 {}）。若确认是服务器重装，请先更新本机 known_hosts（Coda 不会改写该文件）后再连接", record.host, record.port, p.fingerprint),
     )
+    .forHost(&record.hostId)
 }
 
 fn keyChanged(record: &HostRecord, p: &Presented) -> RemoteError {
@@ -948,4 +954,5 @@ fn keyChanged(record: &HostRecord, p: &Presented) -> RemoteError {
         "HOST_KEY_CHANGED",
         format!("服务器 {}:{} 的公钥与已确认的指纹不一致（现为 {}）。若确认是服务器重装，请先在主机设置中移除旧指纹再重新确认", record.host, record.port, p.fingerprint),
     )
+    .forHost(&record.hostId)
 }

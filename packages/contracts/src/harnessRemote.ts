@@ -145,7 +145,8 @@ export interface HarnessRemotePrompt {
  * - `prompt`：服务器要求 keyboard-interactive（提示文字来自服务器），携带 `attemptId` + `answers` 续答，答案不落盘。
  * 后两者的 `hostId` 是要确认或作答的主机：经跳板连接时可能是跳板链上尚未确认指纹或需要交互验证的那一跳
  * （最远的先来），确认与作答都发往该 `hostId`，它连上后再重新连接原主机，逐跳推进。
- * 指纹与已确认的不一致时不返回本结果，而是 `409 HOST_KEY_CHANGED` 硬阻断。
+ * 指纹与已确认的不一致时不返回本结果，而是 `409 HOST_KEY_CHANGED` 硬阻断；失败信封的 `data.hostId` 是指纹变化的主机
+ * （经跳板连接时可能是途经的一跳），可对它 `forgetFingerprint` 后重新连接原主机。
  */
 export type HarnessRemoteConnectResult =
   | { state: "connected"; host: HarnessRemoteHostState }

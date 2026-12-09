@@ -1,14 +1,14 @@
 import { computed, ref } from "vue";
 import type { HarnessRemoteConnectRequest, HarnessRemotePrompt } from "@coda/contracts/harnessRemote";
-import { connectHost, errorCode, errorMessage, patchHost } from "./remoteApi";
+import { connectHost, errorCode, errorHostId, errorMessage, patchHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
 import { warnIfSelfHost } from "./selfHostWarning";
 
-// `hostId` 是要确认指纹或作答的主机，`goalId` 是用户要连的主机：经跳板连接时前者可能是跳板链上的某一跳。
+// `hostId` 是要确认指纹、作答或指纹已变化的主机，`goalId` 是用户要连的主机：经跳板连接时前者可能是跳板链上的某一跳。
 export type ConnectFlowState =
   | { kind: "trust"; hostId: string; goalId: string; keyType: string; fingerprint: string; knownHosts: "match" | "absent" }
   | { kind: "prompt"; hostId: string; goalId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] }
-  | { kind: "changed"; hostId: string; message: string }
+  | { kind: "changed"; hostId: string; goalId: string; message: string }
   | { kind: "error"; hostId: string; message: string };
 
 // 连接流程：连接 → 指纹确认 / keyboard-interactive 作答 / 指纹变更阻断 / 错误；答案与指纹只在内存中流转。
@@ -42,7 +42,9 @@ export function useConnectFlow(session: RemoteSession) {
       }
     } catch (error) {
       const message = errorMessage(error, "连接失败");
-      flow.value = errorCode(error) === "HOST_KEY_CHANGED" ? { kind: "changed", hostId: current, message } : { kind: "error", hostId: current, message };
+      flow.value = errorCode(error) === "HOST_KEY_CHANGED"
+        ? { kind: "changed", hostId: errorHostId(error) ?? current, goalId, message }
+        : { kind: "error", hostId: current, message };
     } finally {
       busy.value = false;
       void session.refresh();
@@ -61,9 +63,10 @@ export function useConnectFlow(session: RemoteSession) {
     if (flow.value?.kind === "prompt") return attempt(flow.value.hostId, { attemptId: flow.value.attemptId, answers }, flow.value.goalId);
   }
 
+  // 忘记指纹已变化的那台（可能是途经的跳板）的旧指纹，再重新连接用户要连的主机，届时逐跳重新确认。
   async function forgetFingerprint() {
     if (flow.value?.kind !== "changed") return;
-    const { hostId } = flow.value;
+    const { hostId, goalId } = flow.value;
     busy.value = true;
     try {
       await patchHost(hostId, { forgetFingerprint: true });
@@ -73,7 +76,7 @@ export function useConnectFlow(session: RemoteSession) {
     } finally {
       busy.value = false;
     }
-    await connect(hostId);
+    await connect(goalId);
   }
 
   function close() {

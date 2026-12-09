@@ -92,11 +92,16 @@ pub struct RemoteError {
     pub code: Option<&'static str>,
     /// 面向用户的中文说明（不含凭据）。
     pub message: String,
+    /// 出错的主机，供前端就地处理（目前只有 `HOST_KEY_CHANGED` 填写：经跳板连接时可能是途经的一跳）。
+    pub hostId: Option<String>,
 }
 
 impl RemoteError {
     pub fn new(status: u16, code: Option<&'static str>, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self { status, code, message: message.into(), hostId: None }
+    }
+    pub fn forHost(self, hostId: &str) -> Self {
+        Self { hostId: Some(hostId.to_owned()), ..self }
     }
     pub fn bad(message: impl Into<String>) -> Self {
         Self::new(400, None, message)

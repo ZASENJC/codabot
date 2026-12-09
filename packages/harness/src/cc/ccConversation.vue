@@ -399,7 +399,7 @@
       :busy="connector.busy.value"
       :hostLabel="hostLabel(connector.flow.value?.hostId)"
       :goalLabel="hostLabel(connector.viaGoalId.value)"
-      :canForget="connector.flow.value?.kind === 'changed'"
+      :canForget="connector.flow.value?.kind === 'changed' && Boolean(remote.hosts.value.find(item => item.hostId === connector.flow.value?.hostId)?.fingerprint)"
       @close="connector.close()"
       @trust="connector.trust($event)"
       @answer="connector.answer($event)"

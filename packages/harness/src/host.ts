@@ -131,7 +131,8 @@ export type HarnessAgentScope = {
 };
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
-export type HarnessRemoteRequestError = Error & { status: number; code: string };
+/** `hostId`：出错的主机，取自失败信封的 `data.hostId`（目前只有 `HOST_KEY_CHANGED` 填写，经跳板连接时可能是途经的一跳）。 */
+export type HarnessRemoteRequestError = Error & { status: number; code: string; hostId?: string };
 
 /** 桌面外壳转发的系统拖放事件：`x`、`y` 为窗口内容区的物理像素坐标（用 `devicePixelRatio` 换算为 CSS 像素）。 */
 export type HarnessFileDropEvent = {

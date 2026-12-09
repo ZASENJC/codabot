@@ -112,6 +112,11 @@ export function errorCode(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.code ?? "";
 }
 
+/** 出错的主机（目前只有 `HOST_KEY_CHANGED` 带：经跳板连接时可能是途经的一跳）。 */
+export function errorHostId(error: unknown) {
+  return (error as Partial<HarnessRemoteRequestError> | null)?.hostId;
+}
+
 export function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
