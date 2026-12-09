@@ -1,18 +1,5 @@
 <template>
   <div class="guideModules" role="list" aria-label="Coda 模块装配与开关">
-    <!-- 核心主体：Coda Bot 始终开启 -->
-    <div class="moduleRow coreRow" role="listitem">
-      <span class="moduleMark"><botAvatar neutral :size="24" /></span>
-      <div class="moduleInfo">
-        <div class="moduleTitleLine">
-          <strong>Coda Bot</strong>
-          <span class="statusMeta">核心主体</span>
-        </div>
-        <span class="moduleDesc">对话执行、多模态创作与多卡群聊</span>
-      </div>
-      <span class="coreBadge">始终开启</span>
-    </div>
-
     <!-- 三大可选模块：支持下载 / 删除与开启 / 关闭 -->
     <div
       v-for="entry in moduleEntries"
@@ -82,7 +69,6 @@ import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import botAvatar from "@/components/bot/botAvatar.vue";
 import harnessMark from "@/components/bot/harnessMark.vue";
 import scienceMark from "@/components/bot/scienceMark.vue";
 import workMark from "@/components/bot/workMark.vue";
@@ -344,17 +330,6 @@ onMounted(() => {
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
       }
-    }
-
-    .coreBadge {
-      flex-shrink: 0;
-      padding: var(--uiSpace4) var(--uiSpace10);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      font-weight: 500;
-      line-height: var(--uiLineCaption);
     }
 
     .moduleControls {
