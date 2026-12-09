@@ -382,8 +382,8 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 1. **清洗**：`\r\n`、`\r`、U+2028、U+2029 统一为 `\n`；删除除 `\n`、`\t` 外的 C0、DEL、C1 控制字符与双向控制符（U+061C、U+200E/F、U+202A–U+202E、U+2066–U+2069）。这同时杜绝了在内容中嵌入 `\x1b[201~` 提前结束粘贴、使后续文字被当作按键执行的注入。
 2. **开头防误解**：首个非空白字符为 `/`、`!`、`#`、`&` 时前置换行，使其按普通文字处理；斜杠命令只能经独立的 `command` 动作显式发送。
 3. **前置检查**：适配器须为 `idle`（`working` 时默认拒绝，传 `queue: true` 才排队）；输入框须为空（有真人草稿返回 `PROMPT_NOT_EMPTY`）；须由本回合持有接管，或本次发送已获借用授权（§5.5）。
-4. **分段粘贴**：按 UTF-16 长度、字节与换行数上限切段（优先在换行处、其次在空格处切，不切开组合字符，不切开以图片文件名结尾的行），每段一次 bracketed paste；过长的中段整段粘贴（TUI 折叠显示为 `[Pasted text #n]`）。
-5. **回显确认**：等输入框显示末尾文字或编号更大的 `[Pasted text #n]` 再继续；等待时长随长度增加（基准 10s，每 64 KiB 加 1s），超时返回 `MESSAGE_NOT_SHOWN`。
+4. **分段粘贴**：按 UTF-16 长度、字节与换行数上限切段（优先在换行处、其次在空格处切，不切开组合字符，不切开以图片文件名结尾的行），每段一次 bracketed paste；过长的中段整段粘贴（TUI 折叠显示为 `[Pasted text #n]`）。对于 `claudeCode` 适配器且开启了 bracketed paste、篇幅在常规手输范围内（不超过 80 行且不超过 8000 UTF-16 单元）的多行或超 600 单元消息，改为按行拆成不超 600 UTF-16 单元的短 bracketed paste、行间以 `Ctrl+J`（`0x0a`）换行，既保留 `\t` 又不触发 CC 的 4 行 / 800 字折叠占位与 `<pasted_content>` 外部粘贴标记；超大文本仍走整段 bracketed paste。
+5. **回显确认**：等输入框显示末尾文字（内容变长或输入框进入 `─── ↑ N more ───` 滚动态）或编号更大的 `[Pasted text #n]` 再继续；等待时长随长度增加（基准 10s，每 64 KiB 加 1s），超时返回 `MESSAGE_NOT_SHOWN`。
 6. **提交与核对**：150ms 后回车；会话记录未出现新的用户消息则每 3s 重按，最多 4 次；有会话记录的适配器核对消息完整，不一致返回 `MESSAGE_MANGLED`。`generic` 只回车一次，以屏幕变化为准。
 
 返回发送后的 `frameSeq`、会话记录偏移 `transcriptOffset` 与适配器状态。原始 `text` 动作同样经第 1 步清洗，供 shell 等 `generic` 终端使用；`key` 动作使用内置语义按键表（`Enter`、`Tab`、`Shift+Tab`、`Escape`、`Backspace`、方向键、`Home`/`End`、`PageUp`/`PageDown`、`Ctrl+C`、`Ctrl+D`、`Ctrl+L`、`Ctrl+U`、`Ctrl+Z`），在 Rust 层转译为标准 `xterm` 序列。

@@ -62,6 +62,7 @@ for d in dirs:
 ranked = sorted(cands.items(), key=lambda kv: kv[1][0], reverse=True)[:scan_max]
 
 ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+pasted_re = re.compile(r'(?:^|\n)<pasted_content id="([A-Za-z0-9_-]{1,32})">\r?\n(?:(.*?)\r?\n)?</pasted_content id="\1">(?=\r?\n|$)', re.DOTALL)
 hidden_cmds = {"/model", "/effort", "/fast", "/output-style", "/theme", "/config", "/statusline", "/vim", "/color", "/clear", "/exit", "/quit"}
 hidden_out = ("Set model to ", "Kept model as ", "Set effort level to ", "Effort level ", "Fast mode ", "Set output style to ", "Theme set to ")
 
@@ -99,32 +100,39 @@ def first_line(text):
             return s[:120]
     return ""
 
+def unwrap_pasted(text):
+    if '<pasted_content id="' not in text:
+        return text
+    return pasted_re.sub(lambda m: ("\n" if m.group(0).startswith("\n") else "") + (m.group(2) or ""), text).strip()
+
 def check_user_text(text):
     s = strip_leading_meta(text).strip()
     if not s:
         return False, ""
     if s.startswith("[Request interrupted by user") or s.startswith("<task-notification>"):
         return False, ""
-    cmd = tagged(text, "command-name")
-    if cmd is not None:
-        name = cmd.strip()
-        if name in hidden_cmds:
-            return False, ""
-        args = (tagged(text, "command-args") or "").strip()
-        return True, (name + (" " + args if args else ""))[:120]
-    bash_in = tagged(text, "bash-input")
-    if bash_in is not None:
-        return True, ("! " + bash_in.strip())[:120]
-    outs = [tagged(text, t) for t in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr")]
-    outs = [o for o in outs if o is not None]
-    if outs:
-        joined = ansi_re.sub("", "\n".join(o for o in outs if o.strip())).strip()
-        if not joined or joined.startswith(hidden_out):
-            return False, ""
-        return True, ""
+    if not s.startswith('<pasted_content id="'):
+        cmd = tagged(text, "command-name")
+        if cmd is not None:
+            name = cmd.strip()
+            if name in hidden_cmds:
+                return False, ""
+            args = (tagged(text, "command-args") or "").strip()
+            return True, (name + (" " + args if args else ""))[:120]
+        bash_in = tagged(text, "bash-input")
+        if bash_in is not None:
+            return True, ("! " + bash_in.strip())[:120]
+        outs = [tagged(text, t) for t in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr")]
+        outs = [o for o in outs if o is not None]
+        if outs:
+            joined = ansi_re.sub("", "\n".join(o for o in outs if o.strip())).strip()
+            if not joined or joined.startswith(hidden_out):
+                return False, ""
+            return True, ""
     if s.startswith("<system-reminder>") or s.startswith("<local-command-caveat>"):
         return False, ""
-    return True, first_line(s)
+    cleaned = unwrap_pasted(s)
+    return (bool(cleaned), first_line(cleaned))
 
 def inspect_record(rec, state):
     t = rec.get("type")

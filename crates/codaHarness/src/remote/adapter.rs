@@ -82,6 +82,8 @@ pub(crate) struct PromptBox {
     /// 折叠粘贴占位的最大编号（无编号的 CLI 为个数）。
     pub pastedMax: u32,
     pub imageMax: u32,
+    /// 多行输入框顶部已向上滚动（`─── ↑ N more ───`），说明框内行数已超出可视区高度。
+    pub scrolled: bool,
 }
 
 /// 一次观察的结果。
@@ -149,11 +151,55 @@ pub(crate) struct BoxSpan {
     pub top: usize,
     pub bottom: usize,
     pub footerTop: usize,
+    /// 上分隔线为 `─── ↑ N more ───` 滚动提示（输入框首行与提示符已滚出可视区顶部）。
+    pub scrolledTop: bool,
+}
+
+/// Claude Code 多行输入框滚动时把上/下分隔线画成 `─── ↑ 2 more ─────────` 或 `─── ↓ 2 more ─────────`。
+fn isScrolledSeparator(line: &str, arrow: char) -> bool {
+    let t = line.trim();
+    if !t.starts_with("───") || !t.ends_with("───") || t.chars().count() < 10 {
+        return false;
+    }
+    let Some((_, afterArrow)) = t.split_once(arrow) else { return false };
+    let digits: String = afterArrow.trim_start().chars().take_while(char::is_ascii_digit).collect();
+    !digits.is_empty() && afterArrow.contains("more")
 }
 
 fn isSeparator(line: &str) -> bool {
     let t = line.trim();
-    t.chars().count() >= 10 && t.chars().all(|c| c == '─' || c == '━')
+    if t.chars().count() >= 10 && t.chars().all(|c| c == '─' || c == '━') {
+        return true;
+    }
+    isScrolledSeparator(t, '↑') || isScrolledSeparator(t, '↓')
+}
+
+/// 分隔线下方的页脚是否明显是 CLI 输入框状态栏（而非对话框导航提示）。
+fn isPromptFooter(footer: &[&str], p: &Patterns) -> bool {
+    let joined = footer.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>().join("\n");
+    if joined.contains("enter to select")
+        || joined.contains("enter to confirm")
+        || joined.contains("↑/↓ to navigate")
+        || joined.contains("tab to amend")
+    {
+        return false;
+    }
+    if joined.contains("esc to cancel") && !p.busy.contains(&"esc to cancel") {
+        return false;
+    }
+    p.busy.iter().any(|m| joined.contains(m))
+        || [
+            "shift+tab",
+            "auto mode on",
+            "manual mode on",
+            "accept edits on",
+            "plan mode on",
+            "bypass permissions on",
+            "for shortcuts",
+            "paste again to expand",
+        ]
+        .iter()
+        .any(|m| joined.contains(m))
 }
 
 /// 行首提示符后的文字；不是提示符行返回 `None`。
@@ -170,13 +216,19 @@ fn stripGlyph(line: &str, glyph: char) -> Option<&str> {
 fn validPrompt(rows: &[&str], top: usize, bottom: usize, p: &Patterns, forDock: bool) -> bool {
     let Some(inner) = rows.get(top + 1..bottom) else { return false };
     let Some(first) = inner.first() else { return false };
-    if stripGlyph(first, p.promptGlyph).is_none() {
+    let scrolledTop = isScrolledSeparator(rows[top], '↑');
+    if !scrolledTop && stripGlyph(first, p.promptGlyph).is_none() {
         return false;
     }
-    // 框内是编号菜单（对话框被分隔线夹住）时不是输入框
+    // 框内是编号菜单（对话框被分隔线夹住）时不是输入框；
+    // 仅当首行本身是编号选项（`❯ 1. …`）且页脚不是输入框模式栏时才判为菜单，
+    // 避免把用户在输入框里手写的多行编号清单（如 `请改：\n1. …\n2. …` 或 `1. …\n2. …`）误判成对话框。
     let numbered = inner.iter().filter(|r| parseNumbered(r).is_some()).count();
-    if numbered >= 2 {
-        return false;
+    if numbered >= 2 && !scrolledTop {
+        let footer = rows.get(bottom + 1..).unwrap_or(&[]);
+        if parseNumbered(first).is_some() && !isPromptFooter(footer, p) {
+            return false;
+        }
     }
     if forDock {
         // 排除历史上已完成的对话回合（首行也是 `> `，但随后带有思考 / 探索 / 派发记录行）
@@ -205,7 +257,7 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
     // 分隔线之下只允许少量页脚行
     let below = rows[bottom + 1..].iter().filter(|r| !r.trim().is_empty()).count();
     if below <= 4 && validPrompt(rows, top, bottom, p, false) {
-        return Some(BoxSpan { top, bottom, footerTop: bottom });
+        return Some(BoxSpan { top, bottom, footerTop: bottom, scrolledTop: isScrolledSeparator(rows[top], '↑') });
     }
     // `agy` 有运行中子代理 / 后台任务时，输入框与页脚之间夹着状态槽（第三条分隔线）
     if p.statusDock && n >= 3 {
@@ -215,7 +267,7 @@ fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
             && validPrompt(rows, top, bottom, p, true)
             && isStatusDock(&rows[bottom + 1..footerTop], p)
         {
-            return Some(BoxSpan { top, bottom, footerTop });
+            return Some(BoxSpan { top, bottom, footerTop, scrolledTop: isScrolledSeparator(rows[top], '↑') });
         }
     }
     None
@@ -759,7 +811,7 @@ fn readPromptStyled(
     for (i, r) in (span.top + 1..span.bottom).enumerate() {
         let rowIdx = u16::try_from(r).ok()?;
         let lineBg = rowBackground(screen, rowIdx, cols);
-        let startCol = if i == 0 {
+        let startCol = if i == 0 && !span.scrolledTop {
             let col = promptStartCol(screen, rowIdx, cols, p.promptGlyph)?;
             startCol0 = col;
             col
@@ -791,12 +843,12 @@ fn readPromptStyled(
         .enumerate()
         .find_map(|(ri, cells)| cells.iter().enumerate().find(|(_, c)| !c.blank).map(|(ci, c)| (ri, ci, c)));
     let Some((firstRow, firstIdx, firstCell)) = firstNonBlank else {
-        return Some(PromptBox { text: String::new(), empty: !hasAttachment, suggestion: None, pastedMax, imageMax });
+        return Some(PromptBox { text: String::new(), empty: !hasAttachment && !span.scrolledTop, suggestion: None, pastedMax, imageMax, scrolled: span.scrolledTop });
     };
 
     // Ink / CC 会在空输入框的幽灵建议首字上画反显/色块软件光标，其余字符为暗淡/灰色；
     // 只有当后续紧邻且至少有一个非空单元格、且所有其余非空单元格均为幽灵样式时，才把首字光标视作幽灵建议的一部分。
-    let leadingCursor = firstRow == 0 && firstCell.col == startCol0 && firstCell.cursor;
+    let leadingCursor = !span.scrolledTop && firstRow == 0 && firstCell.col == startCol0 && firstCell.cursor;
     let mut otherNonBlank = 0usize;
     let mut otherAllGhost = true;
     for (ri, cells) in rowCells.iter().enumerate() {
@@ -820,6 +872,7 @@ fn readPromptStyled(
             .find(|c| !c.blank)
             .is_none_or(|next| next.col <= firstCell.col.saturating_add(firstCell.width).saturating_add(1));
     let allGhost = !hasAttachment
+        && !span.scrolledTop
         && ((firstCell.ghost && otherAllGhost) || (leadingCursor && otherNonBlank > 0 && otherAllGhost && cursorFollowsTightly));
 
     if allGhost {
@@ -833,7 +886,7 @@ fn readPromptStyled(
             && ghostText.chars().count() <= suggestionMaxChars
             && !isStaticPlaceholder(&ghostText, p))
             .then_some(ghostText);
-        return Some(PromptBox { text: String::new(), empty: true, suggestion, pastedMax, imageMax });
+        return Some(PromptBox { text: String::new(), empty: true, suggestion, pastedMax, imageMax, scrolled: false });
     }
 
     // 存在真实用户输入时，剥离行尾可能紧随的幽灵内联补全，避免污染回显比对与草稿文本
@@ -855,8 +908,8 @@ fn readPromptStyled(
         .collect();
     let text = lines.join("\n");
     let lower = text.trim().to_lowercase();
-    let empty = !hasAttachment && (text.trim().is_empty() || isPlaceholder(&lower, p));
-    Some(PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax })
+    let empty = !hasAttachment && !span.scrolledTop && (text.trim().is_empty() || isPlaceholder(&lower, p));
+    Some(PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax, scrolled: span.scrolledTop })
 }
 
 /// 输入框上方的媒体附件数量（如 agy 的 `▸ 📎 1 media attached (...)`）。
@@ -874,7 +927,7 @@ fn countMediaAttached(rows: &[&str], top: usize) -> u32 {
 fn readPrompt(adapter: Adapter, rows: &[&str], span: BoxSpan, p: &Patterns, screen: Option<&vt100::Screen>) -> PromptBox {
     let mut lines: Vec<String> = Vec::new();
     for (i, row) in rows[span.top + 1..span.bottom].iter().enumerate() {
-        let body = if i == 0 { stripGlyph(row, p.promptGlyph).unwrap_or("") } else { row.strip_prefix("  ").unwrap_or(row.trim_start()) };
+        let body = if i == 0 && !span.scrolledTop { stripGlyph(row, p.promptGlyph).unwrap_or("") } else { row.strip_prefix("  ").unwrap_or(row.trim_start()) };
         lines.push(body.trim_end().to_owned());
     }
     while lines.last().is_some_and(|l| l.is_empty()) {
@@ -894,8 +947,8 @@ fn readPrompt(adapter: Adapter, rows: &[&str], span: BoxSpan, p: &Patterns, scre
         return styled;
     }
     let lower = text.trim().to_lowercase();
-    let empty = !hasAttachment && (text.trim().is_empty() || isPlaceholder(&lower, p));
-    PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax }
+    let empty = !hasAttachment && !span.scrolledTop && (text.trim().is_empty() || isPlaceholder(&lower, p));
+    PromptBox { text: if empty { String::new() } else { text }, empty, suggestion: None, pastedMax, imageMax, scrolled: span.scrolledTop }
 }
 
 /// 折叠占位：带编号时取最大编号，否则取个数。
@@ -1157,4 +1210,77 @@ fn fingerprintOf(kind: DialogKind, text: &str, options: &[String]) -> String {
         sha.update(option.as_bytes());
     }
     sha.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizesScrolledClaudePrompt() {
+        let screen = [
+            "                                             ctrl+g to edit in VS Code",
+            "─── ↑ 2 more ────────────────────────────────────────────────────────",
+            "  L03",
+            "  L04",
+            "  L15",
+            "─────────────────────────────────────────────────────────────────────",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]
+        .join("\n");
+        let obs = observe(Adapter::ClaudeCode, &screen);
+        assert_eq!(obs.view.state, AgentState::Idle);
+        let prompt = obs.prompt.expect("scrolled prompt recognized");
+        assert!(!prompt.empty);
+        assert!(prompt.scrolled);
+        assert!(prompt.text.contains("L15"));
+    }
+
+    #[test]
+    fn recognizesNumberedListInsidePromptBox() {
+        // 标题行 + 编号清单
+        let withHeader = [
+            "─────────────────────────────────────────────────────────────────────",
+            "❯\u{a0}请改三件事：",
+            "  1. 去掉限制",
+            "  2. 调整粒度",
+            "  3. 长期有效",
+            "─────────────────────────────────────────────────────────────────────",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]
+        .join("\n");
+        let obs = observe(Adapter::ClaudeCode, &withHeader);
+        assert_eq!(obs.view.state, AgentState::Idle);
+        assert!(obs.dialog.is_none());
+        assert!(obs.prompt.as_ref().is_some_and(|p| !p.empty && p.text.contains("3. 长期有效")));
+
+        // 直接以 1. 起头的编号清单（页脚为输入框模式栏，不误判为对话框）
+        let directList = [
+            "─────────────────────────────────────────────────────────────────────",
+            "❯\u{a0}1. 去掉限制",
+            "  2. 调整粒度",
+            "─────────────────────────────────────────────────────────────────────",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]
+        .join("\n");
+        let obs = observe(Adapter::ClaudeCode, &directList);
+        assert_eq!(obs.view.state, AgentState::Idle);
+        assert!(obs.dialog.is_none());
+        assert!(obs.prompt.as_ref().is_some_and(|p| !p.empty && p.text.contains("2. 调整粒度")));
+
+        // 真正夹在分隔线里的编号对话框（页脚为导航提示）仍判为对话框而非输入框
+        let realDialog = [
+            "  Do you want to proceed?",
+            "─────────────────────────────────────────────────────────────────────",
+            "❯ 1. Yes",
+            "  2. No",
+            "─────────────────────────────────────────────────────────────────────",
+            "  ↑/↓ to navigate · Enter to select · Esc to cancel",
+        ]
+        .join("\n");
+        let obs = observe(Adapter::ClaudeCode, &realDialog);
+        assert_eq!(obs.view.state, AgentState::AwaitingHuman);
+        assert!(obs.prompt.is_none());
+        assert!(obs.dialog.is_some());
+    }
 }

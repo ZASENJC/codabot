@@ -114,7 +114,7 @@ flowchart LR
 
 | 条目 | 来源 | 展示 |
 | --- | --- | --- |
-| `user` | `user` 文本与图片块（去掉 `isMeta`） | 用户气泡；图片显示占位，点开再取（§4.4） |
+| `user` | `user` 文本与图片块（去掉 `isMeta`；自动解包 CC 为折叠粘贴写入的成对 `<pasted_content id="…">` 标签及首尾多余空行，同时保留正文内提及的字面量） | 用户气泡；图片显示占位，点开再取（§4.4） |
 | `text` | `assistant` 的 `text` 块 | Markdown 正文 |
 | `thinking` | `assistant` 的 `thinking` 块（为空或被遮蔽时只显示「思考」与时长） | 折叠的思考行 |
 | `tool` | `tool_use` + 配对的 `tool_result` / `toolUseResult` | 工具行（标题、目标、状态、差异统计），结果正文截断，展开再取全文；相邻同类工具合成「Ran N commands」类工具组 |
@@ -199,7 +199,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 - 把 `acpConversation.vue` 里的行（用户气泡、正文、思考、工具、工具组、时间线）与 `acpToolStep.vue`、`acpRow.scss` 抽到公共目录 `src/rows/`，`agy` 与 CC 共用，保证几种内核长相一致。
 - 正文里的远端路径复用终端的路径识别（`terminalPaths.ts`），Ctrl / ⌘ 点击在远程文件查看器里打开。
-- 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。
+- 新路由 `POST /terminals/:terminalId/compose`（严格本机），动作与 `vpsTerminalSend` 相同（`message`、`files`、`command`、`key`、`queue`），走 `sendPipeline.rs`，以真人身份写入；Harness 接管中则先收回再发送，Harness 当前工具调用收到 `CONTROL_RECLAIMED`。发给 Claude Code 的常规多行消息（不超过 80 行且不超过 8000 UTF-16 单元）按行拆成不超 600 单元的短 bracketed paste 并以 `Ctrl+J`（`0x0a`）换行，避免触发 CC 折叠粘贴与 `<pasted_content>` 外部粘贴包裹；同时适配器识别滚动输入框（`─── ↑ N more ───`）与输入框内的多行编号清单，防止回显确认误判。
 - 工作中发送按 CC 的排队行为（回车即排队并写 `queue-operation`）显示「排队中」，进会话后消失；停止按钮发 `Escape`；斜杠命令原样作为 `command` 发送；附件走现有上传（图片核对 `[Image #n]`）。
 - 终端输入框里已有半句时返回 `PROMPT_NOT_EMPTY`：中栏提示并提供「清空终端输入框后发送」或「去终端」，清空用 `Ctrl+U` 加退格循环（工作中也安全；不用 `Esc`，工作中会打断、空输入框连按两次会打开回退菜单），每轮核对输入框已空。后端按 `vt100` 单元格属性（SGR dim、中性灰前景与首字软件光标）把终端里的幽灵自动补全建议 / 占位文字视为空输入框，不误报 `PROMPT_NOT_EMPTY`，也不会在重按回车或回显确认时将其当成已输入正文；空闲时提取 CC 的幽灵补全（去掉 `↵ send` 等尾注并排除静态占位符）经 `term.live` 的 `suggestion` 同步到中栏输入框内以淡色展示，按 `Tab` 填入。
 - 草稿按会话记在本机（同 `acpDrafts.ts`），不含会话内容。

@@ -131,7 +131,7 @@ fn claudeEntries(rec: &Value) -> Vec<TranscriptEntry> {
 
 fn claudeUser(content: &Value) -> Vec<TranscriptEntry> {
     let Value::Array(items) = content else {
-        let text = contentText(content);
+        let text = super::transcriptView::unwrapPastedContent(&contentText(content));
         return if text.trim().is_empty() { Vec::new() } else { vec![entry(TranscriptRole::User, clip(&text, entryTextMax))] };
     };
     let mut out = Vec::new();
@@ -145,7 +145,10 @@ fn claudeUser(content: &Value) -> Vec<TranscriptEntry> {
         }
     }
     if !texts.is_empty() {
-        out.insert(0, entry(TranscriptRole::User, clip(&texts.join("\n"), entryTextMax)));
+        let text = super::transcriptView::unwrapPastedContent(&texts.join("\n"));
+        if !text.trim().is_empty() {
+            out.insert(0, entry(TranscriptRole::User, clip(&text, entryTextMax)));
+        }
     }
     out
 }
@@ -588,6 +591,7 @@ if size <= 0:
     sys.exit(0)
 
 ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+pasted_re = re.compile(r'(?:^|\n)<pasted_content id="([A-Za-z0-9_-]{1,32})">\r?\n(?:(.*?)\r?\n)?</pasted_content id="\1">(?=\r?\n|$)', re.DOTALL)
 hidden_cmds = {"/model", "/effort", "/fast", "/output-style", "/theme", "/config", "/statusline", "/vim", "/color", "/clear", "/exit", "/quit"}
 
 def tagged(text, tag):
@@ -620,26 +624,32 @@ def first_line(text):
             return s[:120]
     return ""
 
+def unwrap_pasted(text):
+    if '<pasted_content id="' not in text:
+        return text
+    return pasted_re.sub(lambda m: ("\n" if m.group(0).startswith("\n") else "") + (m.group(2) or ""), text).strip()
+
 def user_cand(text):
     s = strip_meta(text).strip()
     if not s or s.startswith("[Request interrupted by user") or s.startswith("<task-notification>"):
         return ""
-    cmd = tagged(text, "command-name")
-    if cmd is not None:
-        name = cmd.strip()
-        if name in hidden_cmds:
-            return ""
-        args = (tagged(text, "command-args") or "").strip()
-        return (name + (" " + args if args else ""))[:120]
-    bash_in = tagged(text, "bash-input")
-    if bash_in is not None:
-        return ("! " + bash_in.strip())[:120]
-    for tag in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"):
-        if tagged(text, tag) is not None:
-            return ""
+    if not s.startswith('<pasted_content id="'):
+        cmd = tagged(text, "command-name")
+        if cmd is not None:
+            name = cmd.strip()
+            if name in hidden_cmds:
+                return ""
+            args = (tagged(text, "command-args") or "").strip()
+            return (name + (" " + args if args else ""))[:120]
+        bash_in = tagged(text, "bash-input")
+        if bash_in is not None:
+            return ("! " + bash_in.strip())[:120]
+        for tag in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"):
+            if tagged(text, tag) is not None:
+                return ""
     if s.startswith("<system-reminder>") or s.startswith("<local-command-caveat>"):
         return ""
-    return first_line(ansi_re.sub("", s))
+    return first_line(ansi_re.sub("", unwrap_pasted(s)))
 
 title = ""
 first = ""

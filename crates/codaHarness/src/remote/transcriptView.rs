@@ -361,7 +361,91 @@ fn parseTaskNotifications(text: &str, limits: Limits) -> Option<Vec<ConvBody>> {
     Some(blocks.into_iter().map(|note| parseOneTaskNotification(note, limits)).collect())
 }
 
-/// 用户文字里的特殊标记：打断、后台任务/子代理通知、斜杠命令、本地命令输出、`!` 命令。
+/// 解包 Claude Code 为折叠粘贴写入的 `<pasted_content id="…">\n…\n</pasted_content id="…">` 标签。
+/// 仅匹配独立成行且开闭标签 `id` 一致的块，不误伤用户正文里提及该标签的句子；
+/// 同时去掉 CC 在消息首尾为标签自动补上的纯换行。
+pub(crate) fn unwrapPastedContent(text: &str) -> String {
+    const openPrefix: &str = "<pasted_content id=\"";
+    if !text.contains(openPrefix) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut unwrappedAny = false;
+    while let Some(rel) = text[cursor..].find(openPrefix) {
+        let tagStart = cursor + rel;
+        let atLineStart = tagStart == 0 || text.as_bytes()[tagStart - 1] == b'\n';
+        if !atLineStart {
+            out.push_str(&text[cursor..tagStart + openPrefix.len()]);
+            cursor = tagStart + openPrefix.len();
+            continue;
+        }
+        let idStart = tagStart + openPrefix.len();
+        let Some(idEndRel) = text[idStart..].find("\">") else {
+            break;
+        };
+        let id = &text[idStart..idStart + idEndRel];
+        let validId = !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let afterOpen = idStart + idEndRel + 2;
+        let bodyStart = if text[afterOpen..].starts_with('\n') {
+            afterOpen + 1
+        } else if text[afterOpen..].starts_with("\r\n") {
+            afterOpen + 2
+        } else {
+            out.push_str(&text[cursor..afterOpen]);
+            cursor = afterOpen;
+            continue;
+        };
+        if !validId {
+            out.push_str(&text[cursor..afterOpen]);
+            cursor = afterOpen;
+            continue;
+        }
+        let closeTag = format!("</pasted_content id=\"{id}\">");
+        let mut searchFrom = bodyStart;
+        let mut matched: Option<(usize, usize)> = None;
+        while let Some(cRel) = text[searchFrom..].find(&closeTag) {
+            let closeStart = searchFrom + cRel;
+            let closeEnd = closeStart + closeTag.len();
+            let lineStartOk = closeStart == bodyStart || text.as_bytes()[closeStart - 1] == b'\n';
+            let tail = &text[closeEnd..];
+            let lineEndOk = tail.is_empty() || tail.starts_with('\n') || tail.starts_with("\r\n");
+            if lineStartOk && lineEndOk {
+                let bodyEnd = if closeStart > bodyStart && text.as_bytes()[closeStart - 1] == b'\n' {
+                    if closeStart >= bodyStart + 2 && text.as_bytes()[closeStart - 2] == b'\r' {
+                        closeStart - 2
+                    } else {
+                        closeStart - 1
+                    }
+                } else {
+                    closeStart
+                };
+                matched = Some((bodyEnd, closeEnd));
+                break;
+            }
+            searchFrom = closeEnd;
+        }
+        let Some((bodyEnd, closeEnd)) = matched else {
+            out.push_str(&text[cursor..afterOpen]);
+            cursor = afterOpen;
+            continue;
+        };
+        let prefix = &text[cursor..tagStart];
+        if !(out.is_empty() && prefix.bytes().all(|b| b == b'\n' || b == b'\r')) {
+            out.push_str(prefix);
+        }
+        out.push_str(&text[bodyStart..bodyEnd]);
+        cursor = closeEnd;
+        unwrappedAny = true;
+    }
+    let rest = &text[cursor..];
+    if !(unwrappedAny && rest.bytes().all(|b| b == b'\n' || b == b'\r')) {
+        out.push_str(rest);
+    }
+    out
+}
+
+/// 用户文字里的特殊标记：打断、后台任务/子代理通知、斜杠命令、本地命令输出、`!` 命令与粘贴包裹标签。
 fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
     let trimmed = text.trim();
     if trimmed.starts_with("[Request interrupted by user") {
@@ -370,22 +454,28 @@ fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
     if let Some(tasks) = parseTaskNotifications(text, limits) {
         return tasks;
     }
-    if let Some(name) = tagged(text, "command-name") {
-        let args = tagged(text, "command-args").unwrap_or("").trim().to_owned();
-        return vec![ConvBody::Command { name: name.trim().to_owned(), args }];
-    }
-    if let Some(input) = tagged(text, "bash-input") {
-        return vec![ConvBody::Command { name: "!".to_owned(), args: input.trim().to_owned() }];
-    }
-    let outputs: Vec<&str> = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"].iter().filter_map(|tag| tagged(text, tag)).collect();
-    if !outputs.is_empty() {
-        let joined = stripAnsi(&outputs.into_iter().filter(|o| !o.trim().is_empty()).collect::<Vec<_>>().join("\n"));
-        return if joined.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: clip(joined.trim_end(), limits.result).0 }] };
+    if !trimmed.starts_with("<pasted_content id=\"") {
+        if let Some(name) = tagged(text, "command-name") {
+            let args = tagged(text, "command-args").unwrap_or("").trim().to_owned();
+            return vec![ConvBody::Command { name: name.trim().to_owned(), args }];
+        }
+        if let Some(input) = tagged(text, "bash-input") {
+            return vec![ConvBody::Command { name: "!".to_owned(), args: input.trim().to_owned() }];
+        }
+        let outputs: Vec<&str> = ["local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"].iter().filter_map(|tag| tagged(text, tag)).collect();
+        if !outputs.is_empty() {
+            let joined = stripAnsi(&outputs.into_iter().filter(|o| !o.trim().is_empty()).collect::<Vec<_>>().join("\n"));
+            return if joined.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: clip(joined.trim_end(), limits.result).0 }] };
+        }
     }
     if trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<local-command-caveat>") {
         return Vec::new();
     }
-    vec![ConvBody::User { text: clip(text, limits.text).0, images, queued: false }]
+    let unwrapped = unwrapPastedContent(text);
+    if unwrapped.trim().is_empty() && images == 0 {
+        return Vec::new();
+    }
+    vec![ConvBody::User { text: clip(&unwrapped, limits.text).0, images, queued: false }]
 }
 
 fn blockText(content: &Value) -> String {
@@ -581,7 +671,11 @@ fn attachmentBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
     if trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<local-command-caveat>") {
         return Vec::new();
     }
-    vec![ConvBody::User { text: clip(&text, limits.text).0, images: 0, queued: true }]
+    let unwrapped = unwrapPastedContent(&text);
+    if unwrapped.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![ConvBody::User { text: clip(&unwrapped, limits.text).0, images: 0, queued: true }]
 }
 
 fn queueBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
@@ -590,7 +684,7 @@ fn queueBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
     if let Some(tasks) = parseTaskNotifications(&text, limits) {
         return if op == "enqueue" { tasks } else { Vec::new() };
     }
-    vec![ConvBody::Queue { op: op.to_owned(), text }]
+    vec![ConvBody::Queue { op: op.to_owned(), text: unwrapPastedContent(&text) }]
 }
 
 /// 一段字节里的完整行 → 条目（只到最后一个换行），同时合并元数据；返回（条目，消耗的字节数）。
@@ -1213,5 +1307,39 @@ mod tests {
         assert!(mapLine(&line, 0, Limits::view).is_empty());
         let line = json!({"type":"system","subtype":"warning","level":"warning","content":"Rate limited"}).to_string();
         assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Notice { level, .. } if level == "warning"));
+    }
+
+    #[test]
+    fn unwrapsClaudePastedContentTags() {
+        // 整条消息被 CC 包进 `\n\n<pasted_content id="4174">\n...\n</pasted_content id="4174">\n`
+        let whole = "\n\n<pasted_content id=\"4174\">\n第一点去掉这个限制\n第二行\n</pasted_content id=\"4174\">\n";
+        assert_eq!(unwrapPastedContent(whole), "第一点去掉这个限制\n第二行");
+        let line = json!({"type":"user","message":{"content":whole}}).to_string();
+        assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::User { text, .. } if text == "第一点去掉这个限制\n第二行"));
+
+        // 引用回复被包裹时，解包后仍以 `> ` 开头，前端引用卡片可正常拆出
+        let quoted = "\n\n<pasted_content id=\"7e64\">\n> 原文引用\n\n我的回复\n</pasted_content id=\"7e64\">\n";
+        assert_eq!(unwrapPastedContent(quoted), "> 原文引用\n\n我的回复");
+
+        // 正文前后混排与多段粘贴
+        let mixed = "请看这段：\n<pasted_content id=\"a1\">\nfoo\nbar\n</pasted_content id=\"a1\">\n再看这段：\n<pasted_content id=\"b2\">\nbaz\n</pasted_content id=\"b2\">\n";
+        assert_eq!(unwrapPastedContent(mixed), "请看这段：\nfoo\nbar\n再看这段：\nbaz");
+
+        // 粘贴正文内含 `<command-name>` 不得被误判为斜杠命令
+        let withCmd = "\n\n<pasted_content id=\"99aa\">\n日志里出现了 <command-name>/clear</command-name>\n</pasted_content id=\"99aa\">\n";
+        let cmdLine = json!({"type":"user","message":{"content":withCmd}}).to_string();
+        assert!(matches!(&mapLine(&cmdLine, 0, Limits::view)[0].body, ConvBody::User { text, .. } if text == "日志里出现了 <command-name>/clear</command-name>"));
+
+        // 句子中提及标签与嵌套示例原样保留
+        let mention = "为什么发出去会有 <pasted_content id=\"4174\"> 标签？";
+        assert_eq!(unwrapPastedContent(mention), mention);
+        let nested = "\n\n<pasted_content id=\"4174\">\n示例：\n<pasted_content id=\"0000\">\ninner\n</pasted_content id=\"0000\">\n</pasted_content id=\"4174\">\n";
+        assert_eq!(unwrapPastedContent(nested), "示例：\n<pasted_content id=\"0000\">\ninner\n</pasted_content id=\"0000\">");
+
+        // 排队入队与送达同步解包，保证队列去重文本一致
+        let qLine = json!({"type":"queue-operation","operation":"enqueue","content":whole}).to_string();
+        assert!(matches!(&mapLine(&qLine, 0, Limits::view)[0].body, ConvBody::Queue { op, text } if op == "enqueue" && text == "第一点去掉这个限制\n第二行"));
+        let attLine = json!({"type":"attachment","attachment":{"type":"queued_command","prompt":whole}}).to_string();
+        assert!(matches!(&mapLine(&attLine, 0, Limits::view)[0].body, ConvBody::User { text, queued: true, .. } if text == "第一点去掉这个限制\n第二行"));
     }
 }

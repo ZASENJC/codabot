@@ -7,7 +7,7 @@ use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
 use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort, pickerEffortLevels};
 use super::ptyChannel::claudeEfforts;
-use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
+use super::keys::{encodeClaudeInline, guardLeading, isNavKey, keyBytes, repeatMax, sanitize, shouldUseClaudeInline, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
 use super::tracker::transcriptFor;
 use super::transcript::{TranscriptRef, fileSize, readUsers};
@@ -529,6 +529,17 @@ impl Flow<'_> {
         Ok(())
     }
 
+    /// 向输入框写入消息正文：Claude Code 开启 bracketed paste 且篇幅在常规手输范围内时，
+    /// 按行拆成不超 600 UTF-16 单元的短粘贴并以 `Ctrl+J`（`0x0a`）换行，
+    /// 避免触发 CC 的 4 行 / 800 字折叠占位与 `<pasted_content>` 外部粘贴标记；
+    /// 超大文本与其余适配器维持整段 bracketed paste。
+    async fn pasteMessage(&self, text: &str) -> Result<(), RemoteError> {
+        if self.adapter() == Adapter::ClaudeCode && self.term.bracketedPaste() && shouldUseClaudeInline(text) {
+            return self.write(&encodeClaudeInline(text)).await;
+        }
+        self.paste(text).await
+    }
+
     /// 以 bracketed paste 写入一段文字（远端未开启时：多行文字对非 `generic` 适配器拒绝，避免换行被当作回车）。
     async fn paste(&self, text: &str) -> Result<(), RemoteError> {
         let bracketed = self.term.bracketedPaste();
@@ -794,7 +805,7 @@ impl Flow<'_> {
         let sent = guardLeading(sanitize(text));
         for segment in splitSegments(&sent).into_iter().filter(|s| !s.is_empty()) {
             let base = self.promptBase();
-            self.paste(&segment).await?;
+            self.pasteMessage(&segment).await?;
             let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
             self.confirmEcho(&tailKey(&segment), base, timeout).await?;
         }
@@ -817,7 +828,7 @@ impl Flow<'_> {
         let baseline = self.baseline().await;
         for segment in splitSegments(&sent) {
             let base = self.promptBase();
-            self.paste(&segment).await?;
+            self.pasteMessage(&segment).await?;
             if adapter != Adapter::Generic {
                 let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
                 self.confirmEcho(&tailKey(&segment), base, timeout).await?;
@@ -851,12 +862,17 @@ impl Flow<'_> {
         }
     }
 
-    /// 写入前的输入框基线：（去空白后的字符数，折叠占位编号）。
+    /// 写入前的输入框基线：（去空白后的字符数，折叠占位编号，是否已滚动）。
     fn promptBase(&self) -> Option<PromptBase> {
-        freshObs(self.term).prompt.map(|p| PromptBase { len: if p.empty { 0 } else { squash(&p.text).chars().count() }, pasted: p.pastedMax, imageMax: p.imageMax })
+        freshObs(self.term).prompt.map(|p| PromptBase {
+            len: if p.empty { 0 } else { squash(&p.text).chars().count() },
+            pasted: p.pastedMax,
+            imageMax: p.imageMax,
+            scrolled: p.scrolled,
+        })
     }
 
-    /// 回显确认：输入框里出现末尾文字（且内容变长）或编号更大的 `[Pasted text #n]`；超时 `MESSAGE_NOT_SHOWN`。
+    /// 回显确认：输入框里出现末尾文字（且内容变长或输入框进入滚动态）或编号更大的 `[Pasted text #n]`；超时 `MESSAGE_NOT_SHOWN`。
     async fn confirmEcho(&self, tail: &str, base: Option<PromptBase>, timeout: Duration) -> Result<(), RemoteError> {
         if tail.is_empty() {
             return Ok(());
@@ -870,7 +886,7 @@ impl Flow<'_> {
                     return None;
                 }
                 let flat = squash(&p.text);
-                ((flat.contains(tail) && flat.chars().count() > base.len) || p.pastedMax > base.pasted).then_some(())
+                ((flat.contains(tail) && (flat.chars().count() > base.len || (p.scrolled && !base.scrolled))) || p.pastedMax > base.pasted).then_some(())
             })
             .await?;
         shown.ok_or_else(|| RemoteError::conflict("MESSAGE_NOT_SHOWN", "输入框里没有出现发送的文字，已停止（不会回车）"))
@@ -978,6 +994,7 @@ struct PromptBase {
     len: usize,
     pasted: u32,
     imageMax: u32,
+    scrolled: bool,
 }
 
 /// 提交后核对会话记录的状态。

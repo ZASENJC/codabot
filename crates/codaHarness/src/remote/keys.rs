@@ -4,6 +4,12 @@
 const segUtf16Max: usize = 16_000;
 const segBytesMax: usize = 24 * 1024;
 const segNewlinesMax: usize = 400;
+/// Claude Code 逐行直输（不触发 `[Pasted text #n]` 与 `<pasted_content>`）：
+/// CC 对单次 bracketed paste 超过 3 行或 800 字符会折叠为外部粘贴；拆成单行且不超 600 UTF-16 单元的短粘贴，
+/// 行间以 `Ctrl+J`（`0x0a`）换行，既保留 `\t` 又不触发折叠；超大文本（超 80 行或 8000 UTF-16）仍走整段粘贴。
+const claudeInlineChunkUtf16Max: usize = 600;
+const claudeInlineMaxLines: usize = 80;
+const claudeInlineMaxUtf16: usize = 8_000;
 /// `key` 动作的 `repeat` 上限。
 pub(crate) const repeatMax: u32 = 100;
 /// 图片文件名后缀：以它结尾的行不在其后切段。
@@ -121,6 +127,83 @@ pub(crate) fn splitSegments(text: &str) -> Vec<String> {
     out
 }
 
+/// 将不含换行的单行文本按 UTF-16 上限切分为若干段，优先在空格后切、绝不拆开 UTF-8 字符或组合字符簇。
+fn splitInlineChunks(line: &str, utf16Max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        let mut utf16 = 0usize;
+        let mut end = rest.len();
+        for (i, c) in rest.char_indices() {
+            let next = utf16 + c.len_utf16();
+            if next > utf16Max {
+                end = i;
+                break;
+            }
+            utf16 = next;
+        }
+        if end >= rest.len() {
+            out.push(rest);
+            break;
+        }
+        let window = &rest[..end];
+        let floor = end / 2;
+        let cut = window
+            .rmatch_indices(' ')
+            .map(|(i, _)| i + 1)
+            .find(|&c| c > floor)
+            .unwrap_or_else(|| {
+                let mut c = end;
+                while c > 0 && (!rest.is_char_boundary(c) || splitsCluster(rest, c)) {
+                    c -= 1;
+                }
+                if c > 0 { c } else { rest.chars().next().map_or(rest.len(), char::len_utf8) }
+            });
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    out
+}
+
+/// 文本是否适合在 Claude Code 中走「单行短粘贴 + `Ctrl+J` 换行」模式：
+/// 多行或超过单块 600 UTF-16 单元，且总行数与总长度在常规手输范围内（避免超大日志撑爆终端渲染）。
+pub(crate) fn shouldUseClaudeInline(text: &str) -> bool {
+    let mut lines = 1usize;
+    let mut utf16 = 0usize;
+    for c in text.chars() {
+        if c == '\n' {
+            lines += 1;
+            if lines > claudeInlineMaxLines {
+                return false;
+            }
+        }
+        utf16 += c.len_utf16();
+        if utf16 > claudeInlineMaxUtf16 {
+            return false;
+        }
+    }
+    lines > 1 || utf16 > claudeInlineChunkUtf16Max
+}
+
+/// 编码为 Claude Code 的逐行内联序列：每行切成不超 600 UTF-16 单元的 bracketed paste，行间以 `0x0a`（`Ctrl+J`）换行。
+pub(crate) fn encodeClaudeInline(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 32);
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            bytes.push(b'\n');
+        }
+        if line.is_empty() {
+            continue;
+        }
+        for chunk in splitInlineChunks(line, claudeInlineChunkUtf16Max) {
+            bytes.extend_from_slice(b"\x1b[200~");
+            bytes.extend_from_slice(chunk.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~");
+        }
+    }
+    bytes
+}
+
 /// 回显核对用的末尾片段：去空白后的最后若干个字符。
 pub(crate) fn tailKey(segment: &str) -> String {
     let chars: Vec<char> = segment.chars().filter(|c| !c.is_whitespace()).collect();
@@ -161,4 +244,38 @@ pub(crate) fn keyBytes(name: &str, appCursor: bool) -> Option<&'static [u8]> {
         "Ctrl+Z" => b"\x1a",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claudeInlineThresholds() {
+        assert!(!shouldUseClaudeInline("单行短消息"));
+        assert!(shouldUseClaudeInline("第一行\n第二行"));
+        assert!(shouldUseClaudeInline(&"字".repeat(601)));
+        assert!(!shouldUseClaudeInline(&vec!["x"; 81].join("\n")));
+        assert!(!shouldUseClaudeInline(&"a".repeat(8001)));
+    }
+
+    #[test]
+    fn claudeInlineEncoding() {
+        let encoded = encodeClaudeInline("第一行\n\n\t第二行\n第三行");
+        assert_eq!(encoded, b"\x1b[200~\xe7\xac\xac\xe4\xb8\x80\xe8\xa1\x8c\x1b[201~\n\n\x1b[200~\t\xe7\xac\xac\xe4\xba\x8c\xe8\xa1\x8c\x1b[201~\n\x1b[200~\xe7\xac\xac\xe4\xb8\x89\xe8\xa1\x8c\x1b[201~");
+        // 前导换行（guardLeading）与尾部空行不生成多余的空粘贴包裹
+        assert_eq!(encodeClaudeInline("\n/help\n"), b"\n\x1b[200~/help\x1b[201~\n");
+        // 超 600 UTF-16 的单行切分为多段短粘贴且保留全部字符、不拆组合字符簇
+        let longLine = format!("{}👨‍👩‍👧‍👦{}", "测".repeat(598), "末".repeat(50));
+        let bytes = encodeClaudeInline(&longLine);
+        let decoded = String::from_utf8(bytes).unwrap();
+        let parts: Vec<&str> = decoded
+            .split("\x1b[201~")
+            .filter(|p| !p.is_empty())
+            .map(|p| p.strip_prefix("\x1b[200~").expect("paste prefix"))
+            .collect();
+        assert!(parts.len() >= 2);
+        assert!(parts.iter().all(|p| !p.contains('\n') && p.encode_utf16().count() <= claudeInlineChunkUtf16Max));
+        assert_eq!(parts.concat(), longLine);
+    }
 }
