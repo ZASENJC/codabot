@@ -66,8 +66,6 @@ export type SourceKind =
   | "githubApi"
   | "lobstersJson"
   | "v2exJson"
-  | "redditJson"
-  | "bilibiliJson"
   | "curatedX";
 
 export interface NewsChannelDto {

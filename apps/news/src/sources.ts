@@ -25,35 +25,40 @@ export interface InitialSourceSpec {
 }
 
 export const channelCatalog: readonly ChannelMeta[] = [
-  { id: "ai_frontier", name: "AI 模型与前沿", description: "主流 AI 实验室与研究动态" },
+  { id: "ai_frontier", name: "AI 模型与前沿", description: "主流 AI 实验室、研究动态与每日 AI 简报" },
   { id: "dev_oss", name: "开源与开发", description: "开发者工具、GitHub 与 HN 热帖" },
   { id: "cn_tech", name: "中文科技与开发", description: "中文社区深度与产品观察" },
-  { id: "global_buzz", name: "海外社区热议", description: "Reddit 与海外工程技术讨论" },
+  { id: "global_buzz", name: "海外社区热议", description: "海外 AI 博主与工程技术观点" },
   { id: "x_radar", name: "X 圈 AI 热点", description: "云端合规精选的 X 一线动态" },
   { id: "fun_toys", name: "今日玩具与梗", description: "好玩开源小项目与轻松科技梗" },
 ];
 
+const halfHourMs = 1_800_000;
+const hourMs = 3_600_000;
+
+// 官方信源目录以本表为准，经 seed.ts 的 syncSourceCatalog() 同步到 D1；只收有官方公开订阅地址的源，不绕反爬或风控。
+// 轮询间隔按更新频率给：每轮最多抓 12 个源，30 分钟的源只留更新快的，周更博客放宽到 3 小时。
 export const initialSources: readonly InitialSourceSpec[] = [
-  { id: "src_hf_daily_papers", channelId: "ai_frontier", name: "Hugging Face Daily Papers", url: "https://huggingface.co/api/daily_papers", kind: "hfPapers", pollIntervalMs: 3_600_000 },
-  { id: "src_openai_news", channelId: "ai_frontier", name: "OpenAI News", url: "https://openai.com/news/rss.xml", kind: "rss", pollIntervalMs: 1_800_000 },
-  { id: "src_anthropic_news", channelId: "ai_frontier", name: "Anthropic News", url: "https://www.anthropic.com/rss.xml", kind: "rss", pollIntervalMs: 3_600_000 },
-  { id: "src_deepmind_blog", channelId: "ai_frontier", name: "Google DeepMind Blog", url: "https://deepmind.google/blog/rss.xml", kind: "rss", pollIntervalMs: 3_600_000 },
-  { id: "src_simon_willison", channelId: "ai_frontier", name: "Simon Willison", url: "https://simonwillison.net/atom/everything/", kind: "atom", pollIntervalMs: 1_800_000 },
-  { id: "src_hn_top", channelId: "dev_oss", name: "Hacker News", url: "https://hacker-news.firebaseio.com/v0/topstories.json", kind: "hnApi", pollIntervalMs: 1_800_000 },
-  { id: "src_github_ai_oss", channelId: "dev_oss", name: "GitHub AI & Dev Repos", url: "https://api.github.com/search/repositories?q=topic:ai+stars:%3E100&sort=updated&order=desc&per_page=15", kind: "githubApi", pollIntervalMs: 3_600_000 },
-  { id: "src_lobsters", channelId: "dev_oss", name: "Lobsters", url: "https://lobste.rs/hottest.json", kind: "lobstersJson", pollIntervalMs: 1_800_000 },
-  { id: "src_product_hunt", channelId: "dev_oss", name: "Product Hunt", url: "https://www.producthunt.com/feed", kind: "atom", pollIntervalMs: 3_600_000 },
-  { id: "src_v2ex_hot", channelId: "cn_tech", name: "V2EX Hot", url: "https://www.v2ex.com/api/topics/hot.json", kind: "v2exJson", pollIntervalMs: 1_800_000 },
-  { id: "src_sspai", channelId: "cn_tech", name: "少数派", url: "https://sspai.com/feed", kind: "rss", pollIntervalMs: 3_600_000 },
-  { id: "src_jiqizhixin", channelId: "cn_tech", name: "机器之心", url: "https://www.jiqizhixin.com/rss", kind: "rss", pollIntervalMs: 3_600_000 },
-  { id: "src_36kr", channelId: "cn_tech", name: "36Kr", url: "https://36kr.com/feed", kind: "rss", pollIntervalMs: 3_600_000 },
-  { id: "src_bilibili_tech", channelId: "cn_tech", name: "Bilibili Tech", url: "https://api.bilibili.com/x/web-interface/ranking/v2?rid=188&type=all", kind: "bilibiliJson", pollIntervalMs: 3_600_000 },
-  { id: "src_reddit_localllama", channelId: "global_buzz", name: "r/LocalLLaMA", url: "https://www.reddit.com/r/LocalLLaMA/hot.json?limit=15", kind: "redditJson", pollIntervalMs: 1_800_000 },
-  { id: "src_reddit_ml", channelId: "global_buzz", name: "r/MachineLearning", url: "https://www.reddit.com/r/MachineLearning/hot.json?limit=15", kind: "redditJson", pollIntervalMs: 3_600_000 },
-  { id: "src_latent_space", channelId: "global_buzz", name: "Latent Space", url: "https://www.latent.space/feed", kind: "rss", pollIntervalMs: 3_600_000 },
+  { id: "src_juya_daily", channelId: "ai_frontier", name: "橘鸦 AI 早报", url: "https://daily.juya.uk/rss.xml", kind: "rss", pollIntervalMs: halfHourMs },
+  { id: "src_tldr_ai", channelId: "ai_frontier", name: "TLDR AI", url: "https://tldr.tech/api/rss/ai", kind: "rss", pollIntervalMs: 2 * hourMs },
+  { id: "src_hf_daily_papers", channelId: "ai_frontier", name: "Hugging Face Daily Papers", url: "https://huggingface.co/api/daily_papers", kind: "hfPapers", pollIntervalMs: hourMs },
+  { id: "src_openai_news", channelId: "ai_frontier", name: "OpenAI News", url: "https://openai.com/news/rss.xml", kind: "rss", pollIntervalMs: halfHourMs },
+  { id: "src_hf_blog", channelId: "ai_frontier", name: "Hugging Face Blog", url: "https://huggingface.co/blog/feed.xml", kind: "rss", pollIntervalMs: 3 * hourMs },
+  { id: "src_deepmind_blog", channelId: "ai_frontier", name: "Google DeepMind Blog", url: "https://deepmind.google/blog/rss.xml", kind: "rss", pollIntervalMs: 3 * hourMs },
+  { id: "src_simon_willison", channelId: "ai_frontier", name: "Simon Willison", url: "https://simonwillison.net/atom/everything/", kind: "atom", pollIntervalMs: halfHourMs },
+  { id: "src_hn_top", channelId: "dev_oss", name: "Hacker News", url: "https://hacker-news.firebaseio.com/v0/topstories.json", kind: "hnApi", pollIntervalMs: halfHourMs },
+  { id: "src_github_ai_oss", channelId: "dev_oss", name: "GitHub AI & Dev Repos", url: "https://api.github.com/search/repositories?q=topic:ai+stars:%3E100&sort=updated&order=desc&per_page=15", kind: "githubApi", pollIntervalMs: hourMs },
+  { id: "src_lobsters", channelId: "dev_oss", name: "Lobsters", url: "https://lobste.rs/hottest.json", kind: "lobstersJson", pollIntervalMs: halfHourMs },
+  { id: "src_product_hunt", channelId: "dev_oss", name: "Product Hunt", url: "https://www.producthunt.com/feed", kind: "atom", pollIntervalMs: hourMs },
+  { id: "src_v2ex_hot", channelId: "cn_tech", name: "V2EX Hot", url: "https://www.v2ex.com/api/topics/hot.json", kind: "v2exJson", pollIntervalMs: halfHourMs },
+  { id: "src_sspai", channelId: "cn_tech", name: "少数派", url: "https://sspai.com/feed", kind: "rss", pollIntervalMs: hourMs },
+  { id: "src_qbitai", channelId: "cn_tech", name: "量子位", url: "https://www.qbitai.com/feed", kind: "rss", pollIntervalMs: hourMs },
+  { id: "src_latent_space", channelId: "global_buzz", name: "Latent Space", url: "https://latent.space/feed", kind: "rss", pollIntervalMs: 3 * hourMs },
+  { id: "src_interconnects", channelId: "global_buzz", name: "Interconnects", url: "https://www.interconnects.ai/feed", kind: "rss", pollIntervalMs: 3 * hourMs },
+  { id: "src_one_useful_thing", channelId: "global_buzz", name: "One Useful Thing", url: "https://www.oneusefulthing.org/feed", kind: "rss", pollIntervalMs: 3 * hourMs },
   { id: "src_curated_x", channelId: "x_radar", name: "X 精选雷达", url: "https://news.codabot.app/curated-x", kind: "curatedX", pollIntervalMs: 86_400_000 },
-  { id: "src_hn_show", channelId: "fun_toys", name: "Show HN", url: "https://hacker-news.firebaseio.com/v0/showstories.json", kind: "hnApi", pollIntervalMs: 1_800_000 },
-  { id: "src_github_toys", channelId: "fun_toys", name: "GitHub Fun Toys", url: "https://api.github.com/search/repositories?q=topic:fun+OR+topic:cli+stars:%3E50&sort=updated&order=desc&per_page=12", kind: "githubApi", pollIntervalMs: 3_600_000 },
+  { id: "src_hn_show", channelId: "fun_toys", name: "Show HN", url: "https://hacker-news.firebaseio.com/v0/showstories.json", kind: "hnApi", pollIntervalMs: halfHourMs },
+  { id: "src_github_toys", channelId: "fun_toys", name: "GitHub Fun Toys", url: "https://api.github.com/search/repositories?q=topic:cli+stars:%3E50&sort=updated&order=desc&per_page=12", kind: "githubApi", pollIntervalMs: hourMs },
 ];
 
 const trackingParams = new Set([
@@ -82,6 +87,11 @@ export function beijingDay(nowMs: number): string {
 
 export function beijingHour(nowMs: number): number {
   return new Date(nowMs + beijingOffsetMs).getUTCHours();
+}
+
+export function beijingMinuteOfDay(nowMs: number): number {
+  const date = new Date(nowMs + beijingOffsetMs);
+  return date.getUTCHours() * 60 + date.getUTCMinutes();
 }
 
 export function canonicalizeUrl(rawUrl: string, httpsOnly = false): string | null {

@@ -252,7 +252,7 @@ async function handleEditionTrigger(request: Request, env: Env): Promise<Respons
   let degraded = !env.LLM_API_KEY?.trim() || !env.LLM_BASE_URL?.trim();
 
   if (crawl) {
-    await runCrawlCycle(env.DB, env, now, 6);
+    await runCrawlCycle(env.DB, env, now);
     await clusterAndScoreItems(env.DB, now);
     const prep = await preprocessPendingItems(env.DB, env, now);
     degraded = degraded || prep.degraded;

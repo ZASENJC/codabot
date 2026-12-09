@@ -329,11 +329,11 @@ fn offlineStubEdition(now: i64) -> NewsEdition {
         id: "offline-seed".to_owned(),
         slot: NewsEditionSlot::Am,
         publishedAt: now,
-        title: "Coda News 离线镜像提示".to_owned(),
-        intro: "当前尚未连接到云端聚合服务，可先刷新同步或导入你的本地 RSS / OPML 订阅源。".to_owned(),
+        title: "暂未连接 Coda News 云端".to_owned(),
+        intro: "官方早晚报来自 Coda News 云端，连上后会自动同步；也可以稍后点刷新重试。".to_owned(),
         sections: vec![NewsEditionSection {
             key: NewsEditionSectionKey::Headline,
-            title: "离线镜像就绪".to_owned(),
+            title: "等待云端同步".to_owned(),
             items: Vec::new(),
         }],
         itemCount: 0,
@@ -876,10 +876,7 @@ impl NewsDb {
             let history = editionHistorySync(conn, 14)?;
             let lastSyncedAt = getSyncMetaIntSync(conn, "lastSyncedAt")?;
             let (latestEdition, offlineFallback) = match latestEditionSync(conn, None)? {
-                Some(edition) => {
-                    let degraded = edition.degraded.unwrap_or(false);
-                    (Some(edition), degraded || lastSyncedAt.is_none())
-                }
+                Some(edition) => (Some(edition), lastSyncedAt.is_none()),
                 None => (Some(offlineStubEdition(nowMs())), true),
             };
 
@@ -936,10 +933,8 @@ impl NewsDb {
             let history = editionHistorySync(conn, 14)?;
             let lastSyncedAt = getSyncMetaIntSync(conn, "lastSyncedAt")?;
             match latestEditionSync(conn, slot)? {
-                Some(edition) => {
-                    let offline = edition.degraded.unwrap_or(false) || lastSyncedAt.is_none();
-                    Ok((Some(edition), history, offline))
-                }
+                // offline 只表示从未连上云端；degraded（云端未用模型预处理）的期次内容是真实的，不算离线。
+                Some(edition) => Ok((Some(edition), history, lastSyncedAt.is_none())),
                 None => Ok((Some(offlineStubEdition(nowMs())), history, true)),
             }
         })

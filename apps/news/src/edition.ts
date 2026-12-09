@@ -9,7 +9,7 @@ import type {
   NewsEditionSummaryDto,
   NewsItemDto,
 } from "./bindings";
-import { beijingDay, beijingHour, bumpCacheVersion, getMeta, setMeta, toNewsItemDto } from "./sources";
+import { beijingDay, beijingMinuteOfDay, bumpCacheVersion, getMeta, setMeta, toNewsItemDto } from "./sources";
 
 const sectionTitles: Record<NewsEditionSectionKey, string> = {
   headline: "今日头条",
@@ -239,26 +239,33 @@ export async function composeAndSaveEdition(
   return edition;
 }
 
+// 早报北京时间 10:15（橘鸦 AI 早报约 9:30 发布，赶得上当天早报），晚报 18:15；与 wrangler.jsonc 的 crons 保持一致。
+export const amFreezeCron = "15 2 * * *";
+export const pmFreezeCron = "15 10 * * *";
+const amFreezeMinuteBjt = 10 * 60 + 15;
+const pmFreezeMinuteBjt = 18 * 60 + 15;
+
 export async function maybeFreezeDueEditions(
   db: D1Database,
   cronExpr: string | undefined,
   now: number,
   degradedHint = false,
 ): Promise<void> {
-  if (cronExpr === "15 0 * * *") {
+  if (cronExpr === amFreezeCron) {
     await composeAndSaveEdition(db, "am", now, false, degradedHint);
     return;
   }
-  if (cronExpr === "15 10 * * *") {
+  if (cronExpr === pmFreezeCron) {
     await composeAndSaveEdition(db, "pm", now, false, degradedHint);
     return;
   }
 
-  const hourBjt = beijingHour(now);
-  if (hourBjt >= 8) {
+  // 定时冻结漏跑时由 30 分钟抓取补上，按分钟比较，避免整点抓取抢在 :15 之前冻结。
+  const minuteBjt = beijingMinuteOfDay(now);
+  if (minuteBjt >= amFreezeMinuteBjt) {
     await composeAndSaveEdition(db, "am", now, false, degradedHint);
   }
-  if (hourBjt >= 18) {
+  if (minuteBjt >= pmFreezeMinuteBjt) {
     await composeAndSaveEdition(db, "pm", now, false, degradedHint);
   }
 }
