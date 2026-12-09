@@ -185,7 +185,7 @@ impl BuiltinToolPlugin for PermissionConnectorPlugin {
                             .map(|item| {
                                 item.as_str()
                                     .map(str::trim)
-                                    .filter(|code| validReviewCode(code) && *code != "connector.change")
+                                    .filter(|code| validReviewCode(code) && !crate::permissionConnector::onceOnlyCode(code))
                                     .map(str::to_owned)
                                     .ok_or_else(|| fail(400, "INVALID_INPUT", "风险编码无效"))
                             })

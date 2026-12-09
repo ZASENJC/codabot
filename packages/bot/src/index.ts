@@ -1,6 +1,6 @@
 // Bot 本体的宿主无关逻辑：人设、系统提示词与工具权限。不读写磁盘、不依赖任何宿主或平台；
 // 模型轮次、存储和工具实现由宿主注入（桌面与安卓经 @coda/server/app，云端宿主后补）。
-import { blockedShellCommand, reviewShellCommand, reviewShellDanger, reviewShellDeletion, shellDangerCodes, shellOpaqueCodes, shellRiskCodeLabels } from "./shell.ts";
+import { blockedShellCommand, isSettingsTarget, reviewShellCommand, reviewShellDanger, reviewShellDeletion, shellDangerCodes, shellOpaqueCodes, shellRiskCodeLabels } from "./shell.ts";
 import { replaceCardMacros } from "./characterCard.ts";
 
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger, shellRiskCodeLabels } from "./shell.ts";
@@ -1271,8 +1271,11 @@ function blockedBuiltinPluginMutation(
       for (const rawField of [args.path, args.target]) {
         if (typeof rawField !== "string" || !rawField.trim()) continue;
         const candidate = normalizeLookupPath(rawField, options.workspace, options.home);
-        if (candidate && protectedLower.some(prot => candidate === prot || candidate.startsWith(`${prot}/`))) {
-          return "禁止修改或删除系统内置插件文件";
+        const matched = candidate ? protectedLower.find(prot => candidate === prot || candidate.startsWith(`${prot}/`)) : undefined;
+        if (matched) {
+          return isSettingsTarget(matched)
+            ? "会改动 Coda 的设置或 IM 连接数据，这些只能由主人在设置里改"
+            : "禁止修改或删除系统内置插件文件";
         }
       }
     }

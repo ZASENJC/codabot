@@ -1622,7 +1622,8 @@ impl MemoryStore {
                 }
             }
         }
-        Ok(None)
+        // 链太长时先不下结论（保留授权），下次再对。
+        Err(MemoryError::new(409, "记忆条目的更新链过长"))
     }
 
     pub(crate) fn readDigestRow(db: &Connection, digestKey: &str) -> MemoryResult<Option<SessionDigest>> {

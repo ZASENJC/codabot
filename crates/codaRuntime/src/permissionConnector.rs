@@ -270,6 +270,14 @@ pub struct ClaimCandidate {
     pub ownerKey: String,
 }
 
+/// 不能长期授权、只能逐次允许的风险编码：改 IM 连接，以及藏住路径的间接命令写法（与 `packages/bot` 的
+/// `ungrantableRiskCodes` 一致）。
+pub const onceOnlyCodes: &[&str] = &["connector.change", "shell.opaque"];
+
+pub fn onceOnlyCode(code: &str) -> bool {
+    onceOnlyCodes.contains(&code)
+}
+
 /// 群里发来 6 位数字时的核对结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimOutcome {
@@ -434,8 +442,9 @@ pub fn recordOwnerUnion(data: &Path, connector: &str, currentOwner: &str, unionI
     }
 }
 
-/// 群认领码核对（§4.2）：有进行中的认领时，群里 @ 机器人发来的 6 位数字码对了就记为候选，等主人在设置里确认；
-/// 码不对这次认领立即作废，不给猜码的机会。没有进行中的认领时不写盘。
+/// 群认领码核对（§4.2）：认领进行中（未过期）时，群里 @ 机器人发来的 6 位数字一律不当普通消息处理。
+/// 码对了且已绑定主人就记为候选，等主人在设置里确认；码对了但还没绑定主人只记下提示；码不对累计次数，到上限作废；
+/// 已有候选或已作废时直接吞掉。都不在群里回复（候选除外），免得暴露认领状态。没有进行中的认领时不写盘。
 pub fn tryClaim(
     data: &Path,
     connector: &str,
@@ -452,38 +461,43 @@ pub fn tryClaim(
     if !isEnabled(data) {
         return ClaimOutcome::NotClaim;
     }
-    let waiting = |state: &State| {
-        state.claim.as_ref().is_some_and(|claim| {
-            claim.connector == connector && claim.candidate.is_none() && !claim.voided
-        })
+    let now = nowMs();
+    let active = |state: &State| {
+        state
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.connector == connector && claim.expiresAt > now)
     };
-    if !read(data).is_ok_and(|state| waiting(&state)) {
+    if !read(data).is_ok_and(|state| active(&state)) {
         return ClaimOutcome::NotClaim;
     }
     let key = ownerKey(currentOwner);
     let result = update(data, |state| {
-        if !waiting(state) {
+        if !active(state) {
             return Ok(ClaimOutcome::NotClaim);
         }
         let Some(claim) = state.claim.as_mut() else {
             return Ok(ClaimOutcome::NotClaim);
         };
-        let Some(key) = key else {
-            claim.ownerMissing = true;
+        if claim.candidate.is_some() || claim.voided {
             return Ok(ClaimOutcome::Ignored);
-        };
+        }
         if claim.codeDigest != digest(code.as_bytes()) {
             claim.wrongAttempts = claim.wrongAttempts.saturating_add(1);
             claim.voided = claim.wrongAttempts >= maxWrongClaims;
             return Ok(ClaimOutcome::Ignored);
         }
-        let at = nowMs();
-        claim.expiresAt = claim.expiresAt.max(at + candidateTtlMs);
+        let Some(key) = key else {
+            claim.ownerMissing = true;
+            return Ok(ClaimOutcome::Ignored);
+        };
+        claim.ownerMissing = false;
+        claim.expiresAt = claim.expiresAt.max(now + candidateTtlMs);
         claim.candidate = Some(ClaimCandidate {
             groupId: groupId.to_owned(),
             memberId: memberId.to_owned(),
             senderName: truncateChars(senderName.trim(), 64),
-            at,
+            at: now,
             ownerKey: key,
         });
         Ok(ClaimOutcome::Candidate)
@@ -668,16 +682,39 @@ impl StandingGrants for DesktopStandingGrants {
         }
         let data = self.data.clone();
         let memory = self.host.memory().clone();
-        let hasCards = !self.memoryCards.lock().is_empty();
-        let grants = match blocking(move || {
-            if hasCards {
-                followMemoryCards(&data, &memory)
-            } else {
-                read(&data)
+        let loaded: Vec<String> = self
+            .memoryCards
+            .lock()
+            .iter()
+            .map(|card| card.memoryId.clone())
+            .collect();
+        let followed = blocking(move || {
+            if loaded.is_empty() {
+                return Ok((read(&data)?, Vec::new()));
             }
+            // 本回合载入的卡若已被更新（例如这一轮刚用 memory 工具改过），按最新编号匹配，与迁移后的授权对上。
+            let current: Vec<(String, String)> = loaded
+                .into_iter()
+                .filter_map(|id| match memory.currentEntryId(&id) {
+                    Ok(Some(next)) if next != id => Some((id, next)),
+                    _ => None,
+                })
+                .collect();
+            Ok((followMemoryCards(&data, &memory)?, current))
         })
-        .await
-        {
+        .await;
+        let followed = followed.map(|(state, current)| {
+            if !current.is_empty() {
+                let mut cards = self.memoryCards.lock();
+                for (old, next) in current {
+                    if let Some(card) = cards.iter_mut().find(|card| card.memoryId == old) {
+                        card.memoryId = next;
+                    }
+                }
+            }
+            state
+        });
+        let grants = match followed {
             Ok(state) => state
                 .grants
                 .into_iter()
@@ -1046,8 +1083,8 @@ fn stateView(enabled: bool, titles: &RoutineTitles, state: &State) -> Value {
     })
 }
 
-/// 让记忆卡授权跟上卡片：卡片被更新（换了新编号）时把授权移到最新一条上，卡片已删除时撤掉授权。
-/// 查不了记忆库时原样保留，下次再对。
+/// 让记忆卡授权跟上卡片：卡片被更新（换了新编号）时把授权移到最新一条上，卡片已删除时撤掉授权；移过去后与那张卡上
+/// 同工具、同风险编码的授权重复时只留一条（使用次数合并）。查不了记忆库时原样保留，下次再对。
 fn followMemoryCards(data: &Path, memory: &crate::memory::MemoryStore) -> Result<State> {
     let state = read(data)?;
     let mut moves: Vec<(String, Option<String>)> = Vec::new();
@@ -1065,15 +1102,34 @@ fn followMemoryCards(data: &Path, memory: &crate::memory::MemoryStore) -> Result
     }
     let state = update(data, |state| {
         for (grantId, next) in &moves {
-            match next {
-                Some(current) => {
-                    if let Some(grant) = state.grants.iter_mut().find(|grant| &grant.id == grantId)
-                        && let GrantScope::Memory { memoryId, .. } = &mut grant.scope
-                    {
-                        *memoryId = current.clone();
-                    }
-                }
-                None => state.grants.retain(|grant| &grant.id != grantId),
+            let Some(index) = state.grants.iter().position(|grant| &grant.id == grantId) else {
+                continue;
+            };
+            let Some(current) = next else {
+                state.grants.remove(index);
+                continue;
+            };
+            if let GrantScope::Memory { memoryId, .. } = &mut state.grants[index].scope {
+                *memoryId = current.clone();
+            }
+            let moved = state.grants[index].clone();
+            let sameCodes = |grant: &Grant| {
+                let mut left = grant.codes.clone();
+                let mut right = moved.codes.clone();
+                left.sort();
+                right.sort();
+                left == right
+            };
+            if let Some(twin) = state.grants.iter().position(|grant| {
+                grant.id != moved.id
+                    && grant.tool == moved.tool
+                    && grant.scope.key() == moved.scope.key()
+                    && sameCodes(grant)
+            }) {
+                let keep = &mut state.grants[twin];
+                keep.useCount = keep.useCount.saturating_add(moved.useCount);
+                keep.lastUsedAt = keep.lastUsedAt.max(moved.lastUsedAt);
+                state.grants.retain(|grant| grant.id != moved.id);
             }
         }
         Ok(state.clone())
@@ -1311,11 +1367,8 @@ async fn resolve(
                 "这个请求已经处理过了"
             );
             let item = state.pending[index].clone();
-            let ungrantable = item.codes.is_empty()
-                || item
-                    .codes
-                    .iter()
-                    .any(|code| matches!(code.as_str(), "connector.change" | "shell.opaque"));
+            let ungrantable =
+                item.codes.is_empty() || item.codes.iter().any(|code| onceOnlyCode(code));
             let now = nowMs();
             match decisionOwned.as_str() {
                 "tool" => {

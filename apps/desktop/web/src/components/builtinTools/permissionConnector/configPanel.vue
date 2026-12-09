@@ -53,8 +53,16 @@
           <span class="claimCode" dir="ltr">{{ claimCode }}</span>
           <span class="claimHint">
             {{ claimLeft }} 内，在要认出你的群里 @ 机器人发送这 6 位数字。群里累计发错 5 次就作废；有人发对后还要你在这里确认。
-            <template v-if="state?.claim?.ownerMissing">收到过认领码，但这个平台还没绑定主人，认领不会生效，请先在插件里绑定主人。</template>
-            <template v-else-if="state?.claim?.wrongAttempts">群里已有 {{ state.claim.wrongAttempts }} 次错码。</template>
+            <template v-if="state?.claim?.ownerMissing">收到过正确的认领码，但这个平台还没绑定主人，绑定后请重新发送。</template>
+            <template v-if="state?.claim?.wrongAttempts">群里已有 {{ state.claim.wrongAttempts }} 次错码。</template>
+          </span>
+          <actionButton size="small" variant="secondary" :disabled="disabled" @click="cancelClaim">取消</actionButton>
+        </div>
+        <div v-else-if="claimFor(connector.id)" class="claimBox" role="status" aria-live="polite">
+          <span class="claimHint">
+            认领进行中，还剩 {{ claimLeft }}（认领码只在开始时显示）。
+            <template v-if="state?.claim?.ownerMissing">收到过正确的认领码，但这个平台还没绑定主人，绑定后请重新发送。</template>
+            <template v-if="state?.claim?.wrongAttempts">群里已有 {{ state.claim.wrongAttempts }} 次错码。</template>
           </span>
           <actionButton size="small" variant="secondary" :disabled="disabled" @click="cancelClaim">取消</actionButton>
         </div>

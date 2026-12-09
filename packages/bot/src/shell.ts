@@ -464,7 +464,7 @@ function isBotInternalProtectedTarget(target: string): boolean {
 }
 
 // Coda 设置、IM 连接与权限连接器的数据（docs/imConnectorDesign.md §8）：只能由主人在设置面板里改。
-function isSettingsTarget(target: string): boolean {
+export function isSettingsTarget(target: string): boolean {
   return /\/(?:settings\.json|tooldata\/permissionconnector|tooldata\/qqofficial\/nativeqqmeta\.json|(?:qqofficial|qqonebot|permissionconnector)\.disabled)$/.test(target);
 }
 
@@ -497,7 +497,9 @@ function blockedBuiltinPluginShellTarget(
     if (cleanWs) baseCwds.add(cleanWs);
   }
   const expandedCommand = expandHomeVariables(command, home);
-  for (const match of expandedCommand.matchAll(/(?:\bcd|\bchdir|-C|--work-tree(?:=|\s+))\s*["']?([^\s"';|&<>)]+)/gi)) {
+  // 目录从去掉引号的文本里取，免得 cd ~/.co""da 这类写法只截到半个路径。
+  const unquotedCommand = expandHomeVariables(command.replace(/["']/g, ""), home);
+  for (const match of unquotedCommand.matchAll(/(?:\bcd|\bchdir|\bpushd|-C|--work-tree(?:=|\s+))\s*([^\s;|&<>)]+)/gi)) {
     const rawDir = match[1]?.trim();
     if (!rawDir || rawDir.startsWith("-")) continue;
     const resolvedDir = /^(?:\/|[a-z]:)/i.test(rawDir)
@@ -506,13 +508,20 @@ function blockedBuiltinPluginShellTarget(
     if (resolvedDir) baseCwds.add(resolvedDir);
   }
   const isDestructive = /\b(?:rm|rmdir|unlink|shred|srm|trash|rd|del|erase|remove-item|ri|mv|move)\b/i.test(command);
+  // 复制、解包、下载到目录：目标是设置文件所在的目录（如数据目录本身、-C、-d、cp 到 .）也算改设置。
+  const writesIntoDirectory = /\b(?:cp|install|rsync|tar|bsdtar|unzip|7z|7za|ditto|scp|ln|wget|copy|copy-item|cpi|xcopy|robocopy|expand-archive)\b/i.test(command);
+  const settingsParents = new Set<string>();
+  for (const item of normalizedProtected) {
+    const slash = item.lastIndexOf("/");
+    if (slash > 0 && isSettingsTarget(item)) settingsParents.add(item.slice(0, slash));
+  }
 
   for (const reading of readings(expandedCommand)) {
     const lowerReading = reading.replaceAll("\\", "/").toLowerCase();
     for (const target of normalizedProtected) {
       if (hasBoundedPathSubstring(lowerReading, target)) return protectedTargetReason(target);
     }
-    if (!baseCwds.size) continue;
+    // 没有工作区与 cd 时相对路径无从解析，绝对路径照样核对。
     const rawTokens = reading.split(/[\s;|&<>()]+/).filter(Boolean);
     for (const rawToken of rawTokens) {
       const token = expandHomeVariables(rawToken.replace(/^(?:--\w[\w-]*=|-\w)/, "").replace(/^['"`]+|['"`]+$/g, ""), home);
@@ -525,6 +534,7 @@ function blockedBuiltinPluginShellTarget(
         if (!candidate) continue;
         const matchedProtected = normalizedProtected.find(target => candidate === target || candidate.startsWith(`${target}/`));
         if (matchedProtected) return protectedTargetReason(matchedProtected);
+        if (writesIntoDirectory && settingsParents.has(candidate)) return protectedTargetReason(`${candidate}/settings.json`);
         if (isDestructive && containerParents.has(candidate)) {
           const hasPluginChild = normalizedProtected.some(target =>
             !isBotInternalProtectedTarget(target) && target.startsWith(`${candidate}/`),
@@ -579,31 +589,131 @@ export function shellDangerCodes(command: string, workspace?: string): string[] 
 const shellInterpreters = /^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua(?:jit)?|tclsh|osascript|pwsh|powershell|bash|sh|zsh|dash|ksh|fish|busybox|awk|gawk|mawk|nawk)$/;
 const indirectCommands = new Set(["eval", "source", ".", "exec", "xargs", "ln", "alias"]);
 const findActions = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/;
+// 包装命令：真正运行的是它后面的那个命令。
+const wrapperCommands = new Set(["sudo", "doas", "env", "command", "builtin", "nohup", "nice", "time", "timeout", "stdbuf", "ionice", "chrt", "taskset", "unbuffer"]);
+
+type PipeSegment = { text: string; piped: boolean };
+
+// 按引号外的 ; | & 换行切段，记下每段是不是接在单个 | 后面；引号没闭合返回 undefined。
+// 引号外以空白开头的 # 到行尾是注释，直接去掉。词中间夹引号（如 sett""ings）时 midQuote 为 true。
+function shellSegments(command: string): { segments: PipeSegment[]; midQuote: boolean } | undefined {
+  const segments: PipeSegment[] = [];
+  let current = "";
+  let piped = false;
+  let quote: "'" | "\"" | undefined;
+  let midQuote = false;
+  const separators = ";|&\n";
+  const boundary = (char: string | undefined) => char === undefined || /\s/.test(char) || separators.includes(char) || "=<>".includes(char);
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]!;
+    if (quote) {
+      current += char;
+      if (char === quote) {
+        quote = undefined;
+        const next = command[index + 1];
+        if (!boundary(next) && next !== ")") midQuote = true;
+      }
+      continue;
+    }
+    if (char === "'" || char === "\"") {
+      if (!boundary(command[index - 1]) && command[index - 1] !== "(") midQuote = true;
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "#" && (index === 0 || /\s/.test(command[index - 1]!))) {
+      while (index + 1 < command.length && command[index + 1] !== "\n") index++;
+      continue;
+    }
+    if (separators.includes(char)) {
+      const single = char === "|" && command[index + 1] !== "|" && command[index - 1] !== "|";
+      if (current.trim()) segments.push({ text: current.trim(), piped });
+      current = "";
+      piped = single;
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return undefined;
+  if (current.trim()) segments.push({ text: current.trim(), piped });
+  return { segments, midQuote };
+}
+
+// 去掉包装命令（及其选项、VAR=值），返回真正运行的命令名（不含目录）与其余的词。
+function unwrapCommand(words: string[]): { base: string; rest: string[] } {
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index]!;
+    const base = word.replace(/^.*\//, "");
+    if (/^\w+=/.test(word) || word.startsWith("-") || /^\d+(?:\.\d+)?[smhd]?$/.test(word) || wrapperCommands.has(base)) {
+      index++;
+      continue;
+    }
+    return { base, rest: words.slice(index + 1) };
+  }
+  return { base: "", rest: [] };
+}
+
+type ShellWord = { text: string; glob: boolean; group: boolean };
+
+// 一段命令按引号外的空白与重定向符号切词；通配与花括号只看引号外的字符。
+function segmentWords(text: string): ShellWord[] {
+  const words: ShellWord[] = [];
+  let word: ShellWord | undefined;
+  let quote: "'" | "\"" | undefined;
+  const push = () => { if (word) words.push(word); word = undefined; };
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else word!.text += char;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; word ??= { text: "", glob: false, group: false }; continue; }
+    if (/\s/.test(char) || char === ">" || char === "<") { push(); continue; }
+    word ??= { text: "", glob: false, group: false };
+    if ("*?[".includes(char)) word.glob = true;
+    if ("{}()".includes(char)) word.group = true;
+    word.text += char;
+  }
+  push();
+  // 只是比较或测试的方括号、网址里的 ? 不算通配。
+  for (const item of words) {
+    if (/^(?:\[\[?|\]\]?)$/.test(item.text) || /^[a-z][\w+.-]*:\/\//i.test(item.text)) item.glob = false;
+  }
+  return words;
+}
+
 function opaqueShellCommand(command: string): boolean {
   if (/[$`\\]|<<|<\(|>\(/.test(command)) return true;
-  // 普通重定向的目标当成一个词，其余仍交给 splitCommand 判断。
-  const segments = splitCommand(command.replace(/(^|[\s;|&])\d?>>?(?=\s*\S)/g, "$1 ").replace(/(^|[\s;|&])<(?=\s*\S)/g, "$1 "));
-  if (!segments) return true;
-  let cds = 0;
-  let previous = "";
-  for (const raw of command.split(/(\|\|?|&&?|;|\n)/)) {
-    const piped = previous === "|";
-    previous = raw.trim();
-    const words = raw.trim().split(/\s+/);
-    const name = words.find(word => !/^\w+=/.test(word) && !["sudo", "doas", "env", "command", "builtin", "nohup", "nice", "time", "timeout", "stdbuf"].includes(word)) ?? "";
-    const base = name.replace(/^.*\//, "");
-    if (piped && shellInterpreters.test(base)) return true;
-  }
-  for (const [name, ...args] of segments) {
-    const base = name!.text.replace(/^.*\//, "");
-    if (name!.glob || args.some(arg => arg.glob)) return true;
+  const parsed = shellSegments(command);
+  if (!parsed || parsed.midQuote) return true;
+  let sawCd = false;
+  for (const segment of parsed.segments) {
+    const parts = segmentWords(segment.text);
+    // 子 shell、花括号展开与命令组、引号外的通配都可能把路径藏起来。
+    if (parts.some(part => part.glob || part.group)) return true;
+    const { base, rest } = unwrapCommand(parts.map(part => part.text));
+    if (!base) continue;
     if (indirectCommands.has(base)) return true;
-    if (base === "cd" || base === "pushd" || base === "chdir") cds += 1;
-    if (shellInterpreters.test(base) && args.some(arg => /^-[A-Za-z]*[ceEr]$|^--(?:eval|command|exec|expression)(?:=|$)/.test(arg.text))) return true;
-    if (/^(?:awk|gawk|mawk|nawk)$/.test(base) && args.some(arg => /\bsystem\s*\(|print\s*>|\|\s*"/.test(arg.text))) return true;
-    if (base === "find" && args.some(arg => findActions.test(arg.text))) return true;
+    if (base === "cd" || base === "pushd" || base === "chdir") {
+      const target = rest.find(word => !word.startsWith("-")) ?? "";
+      // 第二次起的相对 cd（.. 除外）按工作区核对会解析错，看不清最终在哪个目录。
+      if (sawCd && target && target !== ".." && target !== "-" && !/^(?:\/|~|[A-Za-z]:)/.test(target)) return true;
+      sawCd = true;
+    }
+    // 管道交给 shell 或解释器、又没给脚本文件：运行的是前面命令输出的代码。
+    if (segment.piped && shellInterpreters.test(base) && !rest.some(word => !word.startsWith("-") && word !== "-")) return true;
+    // shell 的 -c（含 -lc、-ec 等合写）：运行的是后面那串文本。
+    if (/^(?:bash|sh|zsh|dash|ksh|fish|busybox)$/.test(base)) {
+      const firstArg = rest.findIndex(word => !word.startsWith("-"));
+      const options = firstArg < 0 ? rest : rest.slice(0, firstArg);
+      if (options.some(word => /^-[a-z]*c[a-z]*$/i.test(word) || word === "--command")) return true;
+    }
+    if (/^(?:awk|gawk|mawk|nawk)$/.test(base) && rest.some(word => /\bsystem\s*\(|print\s*>|\|\s*"/.test(word))) return true;
+    if (base === "find" && rest.some(word => findActions.test(word))) return true;
   }
-  return cds > 1;
+  // 解释器内联代码：危险清单已能认出（含包装命令、git 别名与 PowerShell），一并不进长期授权。
+  return matchedDangerRules(command).some(([, , code]) => code === "shell.inlineCode");
 }
 
 export function shellOpaqueCodes(command: string): string[] {
