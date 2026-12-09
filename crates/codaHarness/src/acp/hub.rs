@@ -2679,6 +2679,8 @@ fn saveSessionDirs(harnessDir: &Path, map: &HashMap<String, String>) -> Result<(
 }
 
 #[cfg(test)]
+// 测试进度直接打到终端，不走诊断日志。
+#[allow(clippy::disallowed_macros)]
 mod tests {
     use super::*;
 
