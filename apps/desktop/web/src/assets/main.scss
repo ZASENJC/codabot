@@ -400,10 +400,12 @@ html {
   }
 
   // Windows 窗口：顶部 36px 用于拖动窗口，右侧 138px 留给最小化、最大化与关闭按钮。
+  // --windowControlsTop 是页面卡片与抽屉的起排线：按钮带之下再留与其余三边相同的 12px 外边距，
+  // 让各栏右上角的放大、收起等按钮不紧贴在最大化与关闭按钮正下方，避免误触。
   &.winWindowInset {
     --windowInsetTop: 36px;
     --windowInsetRight: 138px;
-    --windowControlsTop: 36px;
+    --windowControlsTop: 48px;
   }
 
   &.macWindowInset,

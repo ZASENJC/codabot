@@ -741,7 +741,7 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   width: 100%;
   height: var(--appHeight, 100vh);
-  padding: max(var(--uiSpace12), var(--windowInsetTop, 0px)) var(--uiSpace12) var(--uiSpace12) max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+  padding: max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) var(--uiSpace12) var(--uiSpace12) max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);
   overflow: hidden;
@@ -755,7 +755,7 @@ onBeforeUnmount(() => {
     top: 0;
     left: 0;
     right: 0;
-    height: var(--windowInsetTop, 0px);
+    height: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px));
     z-index: 2;
   }
 
@@ -1345,7 +1345,7 @@ onBeforeUnmount(() => {
 
   .drawerBackdrop {
     position: fixed;
-    inset: 0;
+    inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
     z-index: var(--uiZModeOverlay);
     display: flex;
     background: var(--uiScrim);

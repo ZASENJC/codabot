@@ -3803,7 +3803,7 @@ onBeforeUnmount(() => {
 
     .drawerBackdrop {
       position: fixed;
-      inset: var(--windowInsetTop, 0px) 0 0;
+      inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
       z-index: var(--uiZModeOverlay);
       display: flex;
       background: var(--uiScrim);
