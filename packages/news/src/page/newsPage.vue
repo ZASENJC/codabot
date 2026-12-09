@@ -86,8 +86,9 @@
 
             <div class="railGroup">
               <div class="groupHead">
-                <span class="groupTitle">我的订阅源</span>
+                <span class="groupTitle">我的订阅源<span class="devTag">开发中</span></span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel">
@@ -95,7 +96,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                自定义 RSS / OPML 订阅正在开发中
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -114,14 +115,15 @@
           </div>
 
           <div class="railFooter">
+            <!-- ACT: 自定义信源暂标「开发中」、入口禁用，已添加的源仍照常显示与刷新；恢复时去掉 disabled 并接回 @click="sourceManagerOpen = true"。 -->
             <component
               :is="actionButton"
               variant="secondary"
               size="small"
               class="manageBtn"
-              @click="sourceManagerOpen = true">
+              disabled>
               <icon-settings :size="15" aria-hidden="true" />
-              <span>管理信源 / 导入 OPML</span>
+              <span>管理信源 / 导入 OPML（开发中）</span>
             </component>
           </div>
         </div>
@@ -428,8 +430,9 @@
             </div>
             <div class="railGroup">
               <div class="groupHead">
-                <span class="groupTitle">我的订阅源</span>
+                <span class="groupTitle">我的订阅源<span class="devTag">开发中</span></span>
                 <button
+                  v-if="store.state.sources.length > 0"
                   type="button"
                   class="groupAction"
                   @click="selectLocalChannel(); narrowNavOpen = false">
@@ -437,7 +440,7 @@
                 </button>
               </div>
               <div v-if="store.state.sources.length === 0" class="emptySourceHint">
-                暂未添加自定义 RSS / OPML
+                自定义 RSS / OPML 订阅正在开发中
               </div>
               <div v-else class="sourceMiniList">
                 <button
@@ -455,9 +458,9 @@
             </div>
           </div>
           <div class="railFooter">
-            <component :is="actionButton" variant="secondary" size="small" class="manageBtn" @click="narrowNavOpen = false; sourceManagerOpen = true">
+            <component :is="actionButton" variant="secondary" size="small" class="manageBtn" disabled>
               <icon-settings :size="15" aria-hidden="true" />
-              <span>管理信源 / 导入 OPML</span>
+              <span>管理信源 / 导入 OPML（开发中）</span>
             </component>
           </div>
         </aside>
@@ -924,6 +927,16 @@ onBeforeUnmount(() => {
 
   .groupHead .groupTitle {
     padding: 0;
+  }
+
+  .devTag {
+    margin-left: var(--uiSpace6);
+    padding: 1px var(--uiSpace6);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
   }
 
   .groupAction {
