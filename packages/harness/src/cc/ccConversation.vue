@@ -1264,7 +1264,8 @@ async function resumeHistory(item: HarnessCcHistory["items"][number]) {
     emit("sessionCreated", openId);
     return;
   }
-  const targetCwd = draftCwd.value.startsWith("/") ? draftCwd.value : item.cwd?.startsWith("/") ? item.cwd : "";
+  // agy 历史按主机列出、可来自其他目录：优先回到会话原目录续接，避免工具改动落到当前目录。
+  const targetCwd = item.cwd?.startsWith("/") ? item.cwd : draftCwd.value.startsWith("/") ? draftCwd.value : "";
   if (!targetCwd) {
     toast.warning("请先填写或浏览选择远端目录再续接");
     return;
