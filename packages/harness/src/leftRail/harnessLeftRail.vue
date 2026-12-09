@@ -206,6 +206,14 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <img
+                            v-else-if="sess.kernel === 'acp:dsh'"
+                            class="kernelLogo"
+                            :src="deepseekLogo"
+                            width="14"
+                            height="14"
+                            alt="DeepSeek Harness"
+                            title="DeepSeek Harness（本机）">
                           <span
                             v-else-if="sess.kernel === 'tui:agy'"
                             class="kernelLogoWrap remote"
@@ -412,6 +420,14 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <img
+                            v-else-if="sess.kernel === 'acp:dsh'"
+                            class="kernelLogo"
+                            :src="deepseekLogo"
+                            width="14"
+                            height="14"
+                            alt="DeepSeek Harness"
+                            title="DeepSeek Harness（本机）">
                           <span
                             v-else-if="sess.kernel === 'tui:agy'"
                             class="kernelLogoWrap remote"
@@ -620,6 +636,7 @@ import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
+import deepseekLogo from "../acp/deepseekLogo.svg";
 import { isAcpFileKey, isAcpKernel } from "../acp/acpSession";
 import { parseTuiFileKey } from "../cc/ccSession";
 import claudeCodeLogo from "../cc/claudeCodeLogo.svg";

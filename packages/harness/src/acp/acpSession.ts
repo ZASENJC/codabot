@@ -59,6 +59,11 @@ export function parseAcpFileKey(file: string | undefined): AcpFileKey | null {
   return null;
 }
 
+/** 内核标识对应的供应商；不是本机外部 ACP 内核时为 null。 */
+export function acpVendorOfKernel(kernel: HarnessKernelId | undefined): AcpVendor | null {
+  return acpVendors.find(vendor => kernel === acpKernelOf(vendor)) ?? null;
+}
+
 /** 是否 ACP 会话的文件键；带 `vendor` 时只认该供应商的键。 */
 export function isAcpFileKey(file: string | undefined, vendor?: AcpVendor): boolean {
   const key = parseAcpFileKey(file);
@@ -217,6 +222,18 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
   const resyncAfterTurn = new Set<string>();
   // 每次切换选中的会话加一：只有最后一次选择决定显示哪个会话、是否显示载入中。
   let selection = 0;
+
+  // 探测到本机有这个供应商（可用，或已找到可执行文件，或主人手填了路径）：顶栏据此决定是否显示它的内核段。
+  const detected = computed(() => Boolean(
+    status.value && (status.value.available || status.value.binaryPath || status.value.configuredPath),
+  ));
+  // 探测到的版本不在支持表内（`dsh`）：后端拒绝启动，界面落到版本引导卡。状态里的版本校验为准；
+  // 状态里没有时，以后端 409 `DSH_VERSION_UNSUPPORTED` 拒绝过为准。
+  const versionRejected = ref(false);
+  const versionBlocked = computed(() => {
+    const check = status.value?.versionCheck;
+    return check ? !check.supported : versionRejected.value;
+  });
 
   const activeSession = computed<AcpSessionDetail | null>(() =>
     activeSessionId.value ? (openSessions[activeSessionId.value] ?? null) : null,
@@ -551,6 +568,14 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     return Object.keys(openSessions).length > 0 || runningIds.value.size > 0 || backgroundIds.value.size > 0;
   }
 
+  // 后端以 409 `DSH_VERSION_UNSUPPORTED` 拒绝启动：记下并重取状态，返回是否属于这种错误（调用方不再另行提示）。
+  async function handleVersionRejected(error: unknown): Promise<boolean> {
+    if ((error as { code?: string } | null)?.code !== "DSH_VERSION_UNSUPPORTED") return false;
+    versionRejected.value = true;
+    await refreshStatus(false);
+    return true;
+  }
+
   async function refreshStatus(connect = true): Promise<AcpStatusResponse | null> {
     loadingStatus.value = true;
     lastError.value = "";
@@ -616,7 +641,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
 
   async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
     if (!directory) return;
-    if (!status.value?.available || status.value.authState !== "authenticated") return;
+    if (!status.value?.available || status.value.authState !== "authenticated" || versionBlocked.value) return;
     const limit = options.expand
       ? acpExpandedHistoryLimit
       : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
@@ -661,8 +686,9 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       hasMoreByDirectory[directory] = Boolean(res.hasMore);
       loadedLimitByDirectory[directory] = limit;
       if (res.sessions.some(item => item.running || item.background)) start();
-    } catch {
-      // agy 未安装或未登录时静默保持空列表，不打扰 codacli 正常体验
+    } catch (error) {
+      // 未安装、未登录或版本不受支持时静默保持空列表，不打扰 codacli 正常体验
+      void handleVersionRejected(error);
       if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
         sessionsByDirectory[directory] = [];
       }
@@ -693,7 +719,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
       const err = error as { code?: string; message?: string };
       if (err?.code === "ACP_AUTH_REQUIRED") {
         await refreshStatus(true);
-      } else {
+      } else if (!(await handleVersionRejected(error))) {
         toast.error(err?.message || `创建 ${label} 会话失败`);
       }
       return null;
@@ -785,7 +811,7 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
         const err = error as { code?: string; message?: string };
         if (err?.code === "ACP_AUTH_REQUIRED") {
           await refreshStatus(true);
-        } else if (!opts.quiet) {
+        } else if (!(await handleVersionRejected(error)) && !opts.quiet) {
           toast.error(err?.message || `打开 ${label} 会话失败`);
         }
         return null;
@@ -1003,6 +1029,8 @@ export function createAcpSessionStore(options: { vendor: AcpVendor; onTurnSettle
     kernel,
     fileKey,
     status,
+    detected,
+    versionBlocked,
     loadingStatus,
     authenticating,
     loadingSession,

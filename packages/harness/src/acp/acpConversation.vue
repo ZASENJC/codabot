@@ -5,8 +5,14 @@
       <!-- 检测中 -->
       <div v-if="store.loadingStatus.value && !status" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在检测本机官方 Antigravity CLI（agy）…</p>
+        <p class="acpCardTitle">{{ isDsh ? "正在检测本机 DeepSeek Harness（dsh）…" : "正在检测本机官方 Antigravity CLI（agy）…" }}</p>
       </div>
+
+      <!-- DeepSeek Harness 引导卡：未安装 / 不可用，或版本不在支持表内 -->
+      <dshGuide
+        v-else-if="isDsh && status && (!status.available || store.versionBlocked.value)"
+        :store="store"
+        @switchToCoda="emit('switchToCoda')" />
 
       <!-- 未安装 / 不可用引导卡 -->
       <div v-else-if="status && !status.available" class="acpCenterCard">
@@ -111,24 +117,36 @@
       <!-- 会话加载中 -->
       <div v-else-if="store.loadingSession.value && (!session || !session.messages.length)" class="acpCenterCard">
         <component :is="spinnerIcon" class="acpSpin" :size="20" />
-        <p class="acpCardTitle">正在载入 Antigravity 会话…</p>
+        <p class="acpCardTitle">正在载入 {{ vendorLabel }} 会话…</p>
       </div>
 
       <!-- 空会话欢迎态 -->
       <div v-else-if="!session || !session.messages.length" class="acpEmptyState">
-        <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
-          <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
-          <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
-        </div>
-        <div class="acpBadgeLine">
-          <span class="acpEnginePill">Antigravity · ACP v1</span>
-          <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
-          <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
-        </div>
-        <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
-        <p class="acpEmptySub">
-          直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
-        </p>
+        <template v-if="isDsh">
+          <div class="acpBadgeLine">
+            <span class="acpEnginePill">DeepSeek Harness · ACP</span>
+            <span v-if="status?.binaryVersion" class="acpMetaPill tabularNums">dsh {{ status.binaryVersion }}</span>
+          </div>
+          <h3 class="acpEmptyTitle">使用 DeepSeek Harness 开始编程</h3>
+          <p class="acpEmptySub">
+            DeepSeek Harness 在本机运行，可以读写本机文件；工具权限按盾牌菜单与授权卡执行。
+          </p>
+        </template>
+        <template v-else>
+          <div class="acpLocationSwitch" role="group" aria-label="Antigravity 运行位置">
+            <button type="button" class="acpLocationBtn active" :aria-pressed="true">本机 (ACP)</button>
+            <button type="button" class="acpLocationBtn" :aria-pressed="false" @click="emit('switchToRemoteAgy')">远程主机 (TUI)</button>
+          </div>
+          <div class="acpBadgeLine">
+            <span class="acpEnginePill">Antigravity · ACP v1</span>
+            <span v-if="status?.agyVersion" class="acpMetaPill tabularNums">agy {{ status.agyVersion }}</span>
+            <span v-if="activeTierName" class="acpMetaPill">{{ activeTierName }}</span>
+          </div>
+          <h3 class="acpEmptyTitle">使用官方 Antigravity 内核开始编程</h3>
+          <p class="acpEmptySub">
+            直接调用本机官方 <code>agy acp</code> 与原生工具链，所有文件修改与命令执行均遵循你的 Antigravity 权限规则。
+          </p>
+        </template>
       </div>
 
       <!-- 消息流 -->
@@ -147,7 +165,7 @@
           class="acpPermissionCard"
           data-quote-skip="1"
           role="region"
-          aria-label="Antigravity 权限确认">
+          :aria-label="`${vendorLabel} 权限确认`">
           <div class="acpPermHead">
             <icon-shield-check class="acpPermIcon" :size="16" aria-hidden="true" />
             <span>需要你确认：<strong>{{ permissionLabel(perm) }}</strong></span>
@@ -257,7 +275,7 @@
           @click="applySlashCommand(cmd)">
           <span class="acpSlashName">/{{ cmd.name }}<template v-if="cmd.hint"> {{ cmd.hint }}</template></span>
           <span class="acpSlashDesc">{{ cmd.description }}</span>
-          <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : "Antigravity" }}</span>
+          <span class="acpSlashSource">{{ cmd.action ? "桌面面板" : vendorLabel }}</span>
         </button>
       </div>
 
@@ -336,7 +354,7 @@
               aria-autocomplete="list"
               rows="1"
               :disabled="store.loadingSession.value"
-              :placeholder="draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? '输入消息以引导当前执行，Enter 发送…' : '向 Antigravity 发送指令…'"
+              :placeholder="draftQuotes.length ? (hasQuoteReply ? '可选：补充整体说明…' : '针对引用内容输入回复，或在上方逐条填写…') : session?.running ? '输入消息以引导当前执行，Enter 发送…' : `向 ${vendorLabel} 发送指令…`"
               @input="adjustTextareaHeight"
               @keydown="onKeydown"
               @paste="onPaste" />
@@ -389,7 +407,7 @@
                         <span class="harnessPlusItemLabel">分叉当前会话</span>
                       </dropdownItem>
                       <dropdownItem command="agyPath" :icon="IconTerminal2">
-                        <span class="harnessPlusItemLabel">设置 agy 路径</span>
+                        <span class="harnessPlusItemLabel">设置 {{ binaryName }} 路径</span>
                       </dropdownItem>
                       <dropdownItem command="remoteToolkit" :icon="IconServer">
                         <span class="harnessPlusItemLabel">远程 VPS 工具包</span>
@@ -625,7 +643,7 @@
                   :offset="10"
                   :width="288"
                   :popperStyle="{ padding: 'var(--uiSpace6)' }"
-                  panelLabel="Antigravity 权限">
+                  :panelLabel="`${vendorLabel} 权限`">
                   <template #reference>
                     <actionButton
                       class="acpActionIconBtn"
@@ -640,7 +658,7 @@
                     </actionButton>
                   </template>
                   <div class="acpOptionMenu acpPermissionMenu">
-                    <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" aria-label="Antigravity 会话模式">
+                    <div v-if="modeOption" class="acpOptionGroup" role="radiogroup" :aria-label="`${vendorLabel} 会话模式`">
                       <button
                         v-for="choice in modeOption.options"
                         :key="choice.value"
@@ -657,8 +675,8 @@
                         <icon-check v-if="choice.value === modeOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
                       </button>
                     </div>
-                    <p v-else class="acpOptionFoot">agy 没有提供会话模式，权限按它本机的规则走。</p>
-                    <div class="acpOptionGroup" aria-label="进程选项">
+                    <p v-else class="acpOptionFoot">{{ binaryName }} 没有提供会话模式，权限按它本机的规则走。</p>
+                    <div v-if="!isDsh" class="acpOptionGroup" aria-label="进程选项">
                       <span class="acpOptionCaption">进程选项 · 切换会重启 agy</span>
                       <button
                         type="button"
@@ -740,19 +758,19 @@
 
     <modalDialog
       v-model="pathDialogOpen"
-      title="设置 agy 可执行路径"
+      :title="`设置 ${binaryName} 可执行路径`"
       width="440px"
       alignCenter>
       <div class="acpPathDialogBody">
         <div class="acpPathCurrent">
           <span class="acpPathLabel">当前生效路径</span>
-          <code class="acpPathVal">{{ status?.agyPath || "自动探测" }}</code>
+          <code class="acpPathVal">{{ (isDsh ? status?.binaryPath : status?.agyPath) || "自动探测" }}</code>
         </div>
         <textInput
           v-model="pathDraft"
           size="small"
-          placeholder="留空自动探测 PATH 中的 agy"
-          aria-label="agy 可执行文件绝对路径"
+          :placeholder="`留空自动探测 PATH 中的 ${binaryName}`"
+          :aria-label="`${binaryName} 可执行文件绝对路径`"
           @keydown.enter.prevent="applyPathSettings" />
       </div>
       <template #footer>
@@ -815,9 +833,10 @@ import {
   IconTerminal2,
 } from "@tabler/icons-vue";
 import { useHost, type HarnessQuoteItem } from "../host";
-import type { AcpSessionStore } from "./acpSession";
+import { acpVendorLabels, type AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
 import acpPlanDock from "./acpPlanDock.vue";
+import dshGuide from "./dshGuide.vue";
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
@@ -909,10 +928,16 @@ async function saveEditedDraftImage(payload: { blob: Blob; mimeType: string }) {
 
 const status = computed(() => props.store.status.value);
 const session = computed(() => props.store.activeSession.value);
+// 供应商（agy / dsh）的界面名与可执行文件名：同一个会话视图按 `store.vendor` 显示对应文案。
+const isDsh = computed(() => props.store.vendor === "dsh");
+const vendorLabel = computed(() => acpVendorLabels[props.store.vendor]);
+const binaryName = computed(() => props.store.vendor);
 // 回合进行中，或回合已结束但 agy 还有后台命令在跑、自己在接着输出。
 const busy = computed(() => Boolean(session.value?.running || session.value?.background));
 const liveTps = computed(() => (busy.value ? props.store.liveTps(session.value?.sessionId) : null));
-const isReady = computed(() => Boolean(status.value?.available && status.value.authState !== "authRequired"));
+const isReady = computed(() => Boolean(
+  status.value?.available && status.value.authState !== "authRequired" && !props.store.versionBlocked.value,
+));
 const turnProgress = computed(() => {
   const current = session.value;
   if (!current || (!busy.value && !current.pendingPermissions.length && !current.pendingElicitations.length)) {
@@ -1460,9 +1485,8 @@ async function onLogout() {
 }
 
 async function applyPathSettings() {
-  await props.store.saveSettings({
-    agyPath: pathDraft.value.trim(),
-  });
+  const path = pathDraft.value.trim();
+  await props.store.saveSettings(isDsh.value ? { path } : { agyPath: path });
   pathDialogOpen.value = false;
   if (props.directory && status.value?.available && status.value.authState === "authenticated") {
     void props.store.loadDirectorySessions(props.directory);
