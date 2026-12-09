@@ -3,11 +3,14 @@
 
 use super::api::Adapter;
 use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
+use super::procTree::runSh;
+use super::remoteShell::shellQuote;
 use super::transcript::{self, Format, TranscriptRef, transcriptUnavailable};
 use super::transcriptTail::{conversationRef, safePath};
-use super::transcriptView::{Limits, mapChunkFor, mapLineFor, mapSubagentLine};
+use super::transcriptView::{Limits, foldMetaFor, mapChunkFor, mapLineFor, mapSubagentRecordFor};
 use super::{RemoteError, RemoteHub};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// 一页条目数的缺省与范围。
 const pageDefault: usize = 60;
@@ -80,6 +83,31 @@ fn validAgentId(agentId: &str) -> bool {
 fn subagentPath(transcript: &str, agentId: &str) -> Option<String> {
     let base = transcript.strip_suffix(".jsonl")?;
     Some(format!("{base}/subagents/agent-{agentId}.jsonl"))
+}
+
+/// `agy` 子代理自己的会话记录：同处 `/.gemini/antigravity-cli/brain/` 下、按子代理 UUID 定位。
+fn agySubagentPath(transcript: &str, agentId: &str) -> Option<String> {
+    if !transcript::validSessionId(agentId) {
+        return None;
+    }
+    let (head, _) = transcript.split_once("/.gemini/antigravity-cli/brain/")?;
+    let path = format!("{head}/.gemini/antigravity-cli/brain/{agentId}/.system_generated/logs/transcript.jsonl");
+    safePath(&path).then_some(path)
+}
+
+/// `agy` 的 `transcript.jsonl` 某行带 `truncated_fields` 时，按相同行号从同级 `transcript_full.jsonl` 取未截断原行并核对 `step_index`。
+async fn readAgyFullLine(hub: &RemoteHub, hostId: &str, compactPath: &str, offset: u64, stepIndex: u64) -> Option<String> {
+    let fullPath = format!("{}transcript_full.jsonl", compactPath.strip_suffix("transcript.jsonl")?);
+    let script = format!(
+        "c={}\nf={}\n[ -f \"$f\" ] || exit 0\nn=$(head -c {offset} \"$c\" 2>/dev/null | wc -l | tr -d '[:space:]')\n[ -n \"$n\" ] || exit 0\nsed -n \"$((n + 1))p\" \"$f\" 2>/dev/null | head -c {itemMax}\nexit 0\n",
+        shellQuote(compactPath),
+        shellQuote(&fullPath),
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(15), itemMax + 64).await.ok()?;
+    let line = out.stdoutText();
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    let rec: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    (rec.get("step_index").and_then(serde_json::Value::as_u64) == Some(stepIndex)).then(|| trimmed.to_owned())
 }
 
 impl ConvMeta {
@@ -250,10 +278,22 @@ impl RemoteHub {
         let mut endOffset: Option<u64> = None;
         let (mut entries, mut meta) = (Vec::new(), ConvMeta::default());
 
-        // 首次拉末页（`before` 缺省）：合并 `wc -c` + `tail` + `gzip -1` 进一次往返，消灭单独的 `fileSize` RTT。
+        // 首次拉末页（`before` 缺省）：合并 `wc -c` + `tail` + `gzip -1` 进一次往返，消灭单独的 `fileSize` RTT；
+        // `agy` 并行查 `conversation_summaries.db` 取真实会话标题（不增加额外往返耗时）。
+        let mut agyDbTitle = transcript::AgyDbTitle::default();
         let mut scan = match before {
             None => {
-                let (size, from, data) = transcript::readTail(self, hostId, &path, backFirst as usize).await?;
+                let (size, from, data) = if format == Format::Agy {
+                    let sid = sessionIdOf(&path);
+                    let (tailRes, dbTitle) = tokio::join!(
+                        transcript::readTail(self, hostId, &path, backFirst as usize),
+                        transcript::readAgyTitle(self, hostId, &sid),
+                    );
+                    agyDbTitle = dbTitle;
+                    tailRes?
+                } else {
+                    transcript::readTail(self, hostId, &path, backFirst as usize).await?
+                };
                 let mut scan = BackScan::new(size);
                 if let Some(skip) = scan.feed(from, &data) {
                     let lineStart = from + skip as u64;
@@ -288,6 +328,23 @@ impl RemoteHub {
             entries = got;
             scan.advance(lineStart);
         }
+        if before.is_none() {
+            match format {
+                Format::Agy => {
+                    if let Some(title) = agyDbTitle.title {
+                        meta.title = Some(title);
+                    } else if meta.title.is_none()
+                        && let Some(preview) = agyDbTitle.preview
+                    {
+                        meta.title = Some(preview);
+                    }
+                }
+                Format::Claude if meta.title.is_none() => {
+                    meta.title = transcript::readClaudeTitle(self, hostId, &path).await;
+                }
+                _ => {}
+            }
+        }
         let end = scan.end;
         let trimmed = entries.len() > limit;
         let entries = keepLast(entries, limit);
@@ -304,7 +361,7 @@ impl RemoteHub {
         })
     }
 
-    /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5），
+    /// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（CC `Task`/`Agent` 或 `agy` `invoke_subagent`）自己的会话记录（TV5），
     /// 只读末尾 4 MiB、至多 400 条（单次往返压缩读取）。
     pub async fn conversationSubagent(self: &Arc<Self>, terminalId: &str, agentId: &str) -> Result<ConvSubagent, RemoteError> {
         if !validAgentId(agentId) {
@@ -312,25 +369,36 @@ impl RemoteHub {
         }
         let term = self.terminals.get(terminalId)?;
         let tr = conversationRef(self, &term).await.ok_or_else(transcriptUnavailable)?;
-        if tr.format != Format::Claude {
-            return Err(transcriptUnavailable());
+        let path = match tr.format {
+            Format::Claude => subagentPath(&tr.path, agentId),
+            Format::Agy => agySubagentPath(&tr.path, agentId),
+            _ => None,
         }
-        let path = subagentPath(&tr.path, agentId).ok_or_else(transcriptUnavailable)?;
+        .ok_or_else(transcriptUnavailable)?;
         let hostId = term.hostId();
         let (_, from, data) = transcript::readTail(self, hostId, &path, subagentMax as usize)
             .await
             .map_err(|_| RemoteError::notFound("SUBAGENT_NOT_FOUND", "没有找到这个子代理的会话记录"))?;
         let skip = if from == 0 { 0 } else { data.iter().position(|b| *b == b'\n').map_or(data.len(), |nl| nl + 1) };
         let mut entries = Vec::new();
+        let mut meta = ConvMeta::default();
         let mut at = from + skip as u64;
         for line in data[skip..].split_inclusive(|b| *b == b'\n') {
-            if line.ends_with(b"\n") {
-                entries.extend(mapSubagentLine(&String::from_utf8_lossy(line), at, Limits::view));
+            if line.ends_with(b"\n")
+                && let Ok(rec) = serde_json::from_slice::<serde_json::Value>(line)
+            {
+                foldMetaFor(tr.format, &rec, &mut meta);
+                entries.extend(mapSubagentRecordFor(tr.format, &rec, at, Limits::view));
             }
             at += line.len() as u64;
         }
         let truncated = from > 0 || entries.len() > subagentEntriesMax;
-        Ok(ConvSubagent { agentId: agentId.to_owned(), entries: keepLast(entries, subagentEntriesMax), truncated })
+        Ok(ConvSubagent {
+            agentId: agentId.to_owned(),
+            entries: keepLast(entries, subagentEntriesMax),
+            truncated,
+            meta: (!meta.isEmpty()).then_some(meta),
+        })
     }
 
     /// `GET /terminals/:terminalId/conversation/item?offset=&index=`：按偏移取当前会话文件里某一行的某条全文（不截断）。
@@ -342,7 +410,18 @@ impl RemoteHub {
             return Err(RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"));
         }
         let end = data.iter().position(|b| *b == b'\n').ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "这一条过长或尚未写完"))?;
-        mapLineFor(tr.format, &String::from_utf8_lossy(&data[..end]), offset, Limits::full)
+        let compact = String::from_utf8_lossy(&data[..end]);
+        let fullLine = if tr.format == Format::Agy
+            && let Ok(rec) = serde_json::from_str::<serde_json::Value>(&compact)
+            && rec.get("truncated_fields").and_then(serde_json::Value::as_array).is_some_and(|a| !a.is_empty())
+            && let Some(step) = rec.get("step_index").and_then(serde_json::Value::as_u64)
+        {
+            readAgyFullLine(self, term.hostId(), &tr.path, offset, step).await
+        } else {
+            None
+        };
+        let line = fullLine.as_deref().unwrap_or(compact.as_ref());
+        mapLineFor(tr.format, line, offset, Limits::full)
             .into_iter()
             .nth(index)
             .ok_or_else(|| RemoteError::notFound("ITEM_NOT_FOUND", "会话记录里没有这一条"))

@@ -544,6 +544,235 @@ fn workDirOf(format: Format, line: &str) -> Option<WorkDir> {
     Some(WorkDir { path: path.to_owned(), branch })
 }
 
+/// `agy` 会话标题查询脚本：只读 `$HOME/.gemini/antigravity-cli/conversation_summaries.db` 中该会话的 `title` 与 `preview`（绝不触碰凭据）。
+const agyTitlePy: &str = r#"import os, sqlite3, sys
+from urllib.parse import quote
+
+cid = sys.argv[1]
+db = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "conversation_summaries.db")
+if not os.path.isfile(db):
+    sys.exit(0)
+uri = "file:" + quote(db, safe="/")
+con = None
+row = None
+for q in ("?mode=ro", "?mode=ro&immutable=1"):
+    try:
+        con = sqlite3.connect(uri + q, uri=True, timeout=2.0)
+        row = con.execute("SELECT title, preview FROM conversation_summaries WHERE conversation_id = ?", (cid,)).fetchone()
+        break
+    except Exception:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+            con = None
+if con is not None:
+    try:
+        con.close()
+    except Exception:
+        pass
+if row:
+    clean = lambda v: (v if isinstance(v, str) else "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    print("{}\t{}".format(clean(row[0]), clean(row[1])))
+"#;
+
+/// Claude Code 会话标题查询脚本：取最新 `custom-title` / `ai-title`，缺省回退首条可读用户消息。
+const claudeTitlePy: &str = r#"import json, os, re, sys
+
+path = sys.argv[1]
+if not os.path.isfile(path):
+    sys.exit(0)
+size = os.path.getsize(path)
+if size <= 0:
+    sys.exit(0)
+
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+hidden_cmds = {"/model", "/effort", "/fast", "/output-style", "/theme", "/config", "/statusline", "/vim", "/color", "/clear", "/exit", "/quit"}
+
+def tagged(text, tag):
+    o, c = "<" + tag + ">", "</" + tag + ">"
+    i = text.find(o)
+    if i < 0:
+        return None
+    j = text.find(c, i + len(o))
+    return text[i + len(o):j] if j >= 0 else None
+
+def strip_meta(text):
+    while True:
+        s = text.lstrip()
+        matched = False
+        for tag in ("system-reminder", "local-command-caveat"):
+            o, c = "<" + tag + ">", "</" + tag + ">"
+            if s.startswith(o):
+                j = s.find(c, len(o))
+                if j >= 0:
+                    text = s[j + len(c):]
+                    matched = True
+                    break
+        if not matched:
+            return s
+
+def first_line(text):
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s:
+            return s[:120]
+    return ""
+
+def user_cand(text):
+    s = strip_meta(text).strip()
+    if not s or s.startswith("[Request interrupted by user") or s.startswith("<task-notification>"):
+        return ""
+    cmd = tagged(text, "command-name")
+    if cmd is not None:
+        name = cmd.strip()
+        if name in hidden_cmds:
+            return ""
+        args = (tagged(text, "command-args") or "").strip()
+        return (name + (" " + args if args else ""))[:120]
+    bash_in = tagged(text, "bash-input")
+    if bash_in is not None:
+        return ("! " + bash_in.strip())[:120]
+    for tag in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"):
+        if tagged(text, tag) is not None:
+            return ""
+    if s.startswith("<system-reminder>") or s.startswith("<local-command-caveat>"):
+        return ""
+    return first_line(ansi_re.sub("", s))
+
+title = ""
+first = ""
+
+def visit(raw):
+    global title, first
+    try:
+        rec = json.loads(raw)
+    except Exception:
+        return
+    if not isinstance(rec, dict):
+        return
+    t = rec.get("type")
+    if t == "custom-title":
+        v = rec.get("customTitle")
+        if isinstance(v, str) and v.strip():
+            title = v.strip()
+        return
+    if t == "ai-title":
+        v = rec.get("aiTitle")
+        if isinstance(v, str) and v.strip():
+            title = v.strip()
+        return
+    if first or rec.get("isSidechain") is True or rec.get("agentId"):
+        return
+    if t == "user":
+        if rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True:
+            return
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str):
+            first = user_cand(content)
+        elif isinstance(content, list):
+            parts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+            if parts:
+                first = user_cand("\n".join(parts))
+
+try:
+    with open(path, "rb") as fh:
+        if size <= 1048576:
+            for raw in fh:
+                visit(raw)
+        else:
+            read_b = 0
+            for raw in fh:
+                read_b += len(raw)
+                visit(raw)
+                if read_b >= 262144:
+                    break
+            fh.seek(max(0, size - 262144))
+            fh.readline()
+            for raw in fh:
+                visit(raw)
+except OSError:
+    sys.exit(0)
+
+out = (title or first).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+if out:
+    print(out)
+"#;
+
+/// `agy` 远端 `conversation_summaries.db` 中单条会话的标题与预览（只读，绝不触碰凭据）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AgyDbTitle {
+    pub title: Option<String>,
+    pub preview: Option<String>,
+}
+
+fn cleanSessionTitle(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// 读远端 `$HOME/.gemini/antigravity-cli/conversation_summaries.db` 中指定会话的 `title` 与 `preview`。
+pub(crate) async fn readAgyTitle(hub: &RemoteHub, hostId: &str, sessionId: &str) -> AgyDbTitle {
+    if !validSessionId(sessionId) {
+        return AgyDbTitle::default();
+    }
+    let script = format!(
+        "if command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c {} {}\n\
+  exit 0\n\
+fi\n\
+db=\"$HOME/.gemini/antigravity-cli/conversation_summaries.db\"\n\
+[ -f \"$db\" ] && command -v sqlite3 >/dev/null 2>&1 || exit 0\n\
+sqlite3 -readonly -separator $'\\t' \"$db\" \"SELECT replace(replace(title,char(10),' '),char(9),' '), replace(replace(preview,char(10),' '),char(9),' ') FROM conversation_summaries WHERE conversation_id = '{sessionId}' LIMIT 1;\" 2>/dev/null\n\
+exit 0\n",
+        shellQuote(agyTitlePy),
+        shellQuote(sessionId),
+    );
+    let Ok(out) = runSh(hub, hostId, &script, Duration::from_secs(8), 4096).await else {
+        return AgyDbTitle::default();
+    };
+    let text = out.stdoutText();
+    let Some(line) = text.lines().next() else {
+        return AgyDbTitle::default();
+    };
+    let mut parts = line.splitn(2, '\t');
+    let title = parts.next().and_then(cleanSessionTitle);
+    let preview = parts.next().and_then(cleanSessionTitle);
+    AgyDbTitle { title, preview }
+}
+
+/// 读远端 Claude Code 会话文件的最新标题（`custom-title` / `ai-title`，缺省回退首条可读用户消息）。
+pub(crate) async fn readClaudeTitle(hub: &RemoteHub, hostId: &str, path: &str) -> Option<String> {
+    let quoted = shellQuote(path);
+    let script = format!(
+        "if command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c {} {quoted}\n\
+  exit 0\n\
+fi\n\
+[ -f {quoted} ] || exit 0\n\
+tail -c 262144 {quoted} 2>/dev/null | awk -F'\"(customTitle|aiTitle)\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{if(s!=\"\") print s}}'\n\
+exit 0\n",
+        shellQuote(claudeTitlePy),
+    );
+    let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
+    out.stdoutText().lines().next().and_then(cleanSessionTitle)
+}
+
+/// 读远端 CLI 会话的显示标题（供终端标签与可接入列表显示）。
+pub(crate) async fn readSessionTitle(hub: &RemoteHub, hostId: &str, tr: &TranscriptRef) -> Option<String> {
+    match tr.format {
+        Format::Agy => {
+            let sid = agySessionIdOf(&tr.path)?;
+            let found = readAgyTitle(hub, hostId, sid).await;
+            found.title.or(found.preview)
+        }
+        Format::Claude => readClaudeTitle(hub, hostId, &tr.path).await,
+        Format::Codex => None,
+    }
+}
+
 /// 会话文件当前大小（字节）；文件不存在返回 `None`。
 pub(crate) async fn fileSize(hub: &RemoteHub, hostId: &str, path: &str) -> Option<u64> {
     let script = format!("wc -c < {} 2>/dev/null\nexit 0\n", shellQuote(path));
@@ -593,7 +822,7 @@ fi\n\
 cwd=$(readlink /proc/{pid}/cwd 2>/dev/null)\n\
 [ -n \"$cwd\" ] || exit 0\n\
 dir=$(printf '%s' \"$cwd\" | LC_ALL=C tr -c 'A-Za-z0-9' '-')\n\
-find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+find \"$H/projects/$dir\" -maxdepth 1 -name '*.jsonl' ! -name 'agent-*.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
 exit 0\n"
     );
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;
@@ -715,7 +944,7 @@ if [ -n \"$lf\" ] && [ -f \"$lf\" ]; then\n\
   fi\n\
   exit 0\n\
 fi\n\
-find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while IFS= read -r f; do echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
+find \"$A/brain\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f -newermt \"@{startedAt}\" 2>/dev/null | head -n 50 | while IFS= read -r f; do head -n 1 \"$f\" 2>/dev/null | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue; echo \"$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null) $f\"; done | sort -rn | head -n 1 | cut -d' ' -f2-\n\
 exit 0\n"
     );
     let out = runSh(hub, hostId, &script, Duration::from_secs(10), 4096).await.ok()?;

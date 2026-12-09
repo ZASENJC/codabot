@@ -2,7 +2,7 @@
 //! 转圈行（动词、耗时、token 数）、正在生成的正文（TV0 实测 CC 会逐行画出，比会话记录早数秒）、运行中工具的输出尾部、
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
-use super::adapter::promptBoxTop;
+use super::adapter::{dockTasks, promptBox};
 use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, Event};
 use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
@@ -179,7 +179,7 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
         return None;
     }
     let rows: Vec<&str> = contents.split('\n').collect();
-    let top = promptBoxTop(adapter, &rows)?;
+    let top = promptBox(adapter, &rows)?.top;
     let region = &rows[..top];
 
     // 自下而上：先收排队中的消息，遇到第一条非排队的用户提示行即当前回合开头
@@ -302,9 +302,9 @@ fn isOptionLine(line: &str) -> bool {
 }
 
 fn footerRows<'a>(adapter: Adapter, rows: &'a [&'a str]) -> &'a [&'a str] {
-    let start = match promptBoxTop(adapter, rows) {
-        // 输入框（上分隔线、输入行、下分隔线）之下才是页脚
-        Some(top) => rows.iter().enumerate().skip(top + 1).find(|(_, row)| isRule(row)).map_or(rows.len(), |(i, _)| i + 1),
+    let start = match promptBox(adapter, rows) {
+        // 输入框与可选状态槽（如 `agy` 子代理面板）之下才是页脚
+        Some(span) => span.footerTop + 1,
         None => rows.len().saturating_sub(3),
     };
     let end = (start + 3).min(rows.len());
@@ -366,7 +366,7 @@ pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static st
             marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
         }
         Adapter::Agy => {
-            promptBoxTop(adapter, &rows)?;
+            promptBox(adapter, &rows)?;
             let (hasLeftHint, parts) = agyFooterSegments(&rows)?;
             if let Some(mode) = parts.first().and_then(|t| agyModeToken(t)) {
                 return Some(mode);
@@ -377,13 +377,13 @@ pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static st
     }
 }
 
-/// `agy` 终端页脚右侧的模型名与思考强度（如 `auto · Gemini 4 Neon · high` → `(Some("Gemini 4 Neon"), Some("high"))`）。
+/// `agy` 终端页脚右侧的模型名与思考强度（如 `auto · Gemini 4 Neon · high · 2 subagent(s)` → `(Some("Gemini 4 Neon"), Some("high"))`）。
 pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<String>, Option<String>) {
     if adapter != Adapter::Agy {
         return (None, None);
     }
     let rows: Vec<&str> = contents.split('\n').collect();
-    if promptBoxTop(adapter, &rows).is_none() {
+    if promptBox(adapter, &rows).is_none() {
         return (None, None);
     }
     let Some((_, parts)) = agyFooterSegments(&rows) else { return (None, None) };
@@ -391,6 +391,11 @@ pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<Str
         Some(_) => &parts[1..],
         None => &parts[..],
     };
+    let modelParts: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|seg| !isBackgroundSegment(Adapter::Agy, seg, false))
+        .collect();
     let cleanModel = |raw: &str| -> Option<String> {
         let trimmed = raw.trim();
         let ok = !trimmed.is_empty()
@@ -401,8 +406,8 @@ pub(crate) fn footerModelEffort(adapter: Adapter, contents: &str) -> (Option<Str
             && !trimmed.to_ascii_lowercase().contains("shortcut");
         ok.then(|| trimmed.to_owned())
     };
-    match rest {
-        [model, effort] => {
+    match modelParts.as_slice() {
+        [model, effort, ..] => {
             let eff = effort.trim().to_ascii_lowercase();
             let validEff = super::ptyChannel::claudeEfforts.contains(&eff.as_str()).then_some(eff);
             (cleanModel(model), validEff)
@@ -417,9 +422,30 @@ fn wordPrefix(text: &str, word: &str) -> bool {
     rest.is_empty() || rest.starts_with([' ', 's', '('])
 }
 
-/// 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`、`1 background task`）。
+fn isBackgroundSegment(adapter: Adapter, segment: &str, hasManage: bool) -> bool {
+    if segment.is_empty() || segment.len() > 40 {
+        return false;
+    }
+    let digits = segment.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || segment[..digits].parse::<u32>().ok().unwrap_or(0) == 0 {
+        return false;
+    }
+    let rest = segment[digits..].trim_start().to_ascii_lowercase();
+    wordPrefix(&rest, "shell")
+        || wordPrefix(&rest, "bash")
+        || rest.starts_with("background ")
+        || wordPrefix(&rest, "local agent")
+        || wordPrefix(&rest, "remote agent")
+        || wordPrefix(&rest, "subagent")
+        || wordPrefix(&rest, "agent")
+        || wordPrefix(&rest, "monitor")
+        || (adapter == Adapter::Agy && (wordPrefix(&rest, "task") || wordPrefix(&rest, "timer") || wordPrefix(&rest, "daemon") || wordPrefix(&rest, "background")))
+        || (hasManage && wordPrefix(&rest, "task"))
+}
+
+/// 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`、`2 subagent(s)`、`1 task(s)`）。
 pub(crate) fn footerBackground(adapter: Adapter, contents: &str) -> Vec<String> {
-    if adapter != Adapter::ClaudeCode {
+    if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
         return Vec::new();
     }
     let rows: Vec<&str> = contents.split('\n').collect();
@@ -432,29 +458,43 @@ pub(crate) fn footerBackground(adapter: Adapter, contents: &str) -> Vec<String> 
     for row in lines {
         for raw in row.split('·') {
             let segment = raw.trim();
-            if segment.is_empty() || segment.len() > 40 {
-                continue;
-            }
-            let digits = segment.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || segment[..digits].parse::<u32>().ok().unwrap_or(0) == 0 {
-                continue;
-            }
-            let rest = segment[digits..].trim_start().to_ascii_lowercase();
-            let matched = wordPrefix(&rest, "shell")
-                || wordPrefix(&rest, "bash")
-                || rest.starts_with("background ")
-                || wordPrefix(&rest, "local agent")
-                || wordPrefix(&rest, "remote agent")
-                || wordPrefix(&rest, "subagent")
-                || wordPrefix(&rest, "agent")
-                || wordPrefix(&rest, "monitor")
-                || (hasManage && wordPrefix(&rest, "task"));
-            if matched {
+            if isBackgroundSegment(adapter, segment, hasManage) {
                 out.push(segment.to_owned());
             }
         }
     }
     out
+}
+
+/// 模型选择器里当前高亮模型支持的思考强度档位：
+/// - `agy`：`Effort  ◂  ●━━◉──○  ▸` 下一行直接列出全部可用档位（如 `low medium high xhigh` 或 `low medium high`）；
+///   在 `Switch Model` 选择器里无 `Effort` 行（如 `Orchestrator`）时返回 `Some(vec![])` 表示明确不支持；
+/// - CC：只显示当前档位，仅在出现 `Effort not supported`（如 `Haiku`）时返回 `Some(vec![])`，其余返回 `None`。
+pub(crate) fn pickerEffortLevels(contents: &str) -> Option<Vec<String>> {
+    let rows: Vec<&str> = contents.split('\n').collect();
+    let mut isAgyPicker = false;
+    for (index, row) in rows.iter().enumerate() {
+        let trimmed = row.trim();
+        let lower = trimmed.to_lowercase();
+        if trimmed.eq_ignore_ascii_case("Switch Model") {
+            isAgyPicker = true;
+        }
+        if lower.contains("effort") && lower.contains("not supported") {
+            return Some(Vec::new());
+        }
+        if lower.starts_with("effort") && (row.contains('◉') || row.contains('●') || row.contains('○')) {
+            let labelsRow = rows[index + 1..].iter().find(|r| !r.trim().is_empty())?;
+            let levels: Vec<String> = labelsRow
+                .split_whitespace()
+                .map(|w| w.trim().to_ascii_lowercase())
+                .filter(|w| super::ptyChannel::claudeEfforts.contains(&w.as_str()))
+                .collect();
+            if !levels.is_empty() {
+                return Some(levels);
+            }
+        }
+    }
+    isAgyPicker.then(Vec::new)
 }
 
 /// 模型选择器里的思考强度：
@@ -519,7 +559,8 @@ pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
         .iter()
         .any(|line| line.eq_ignore_ascii_case("Select model") || line.eq_ignore_ascii_case("Switch Model"))
         .then(|| "model".to_owned());
-    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker })
+    let effortLevels = if picker.is_some() { pickerEffortLevels(&info.text) } else { None };
+    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker, effortLevels })
 }
 
 /// 中栏订阅期间的实时层推送：画面变化后节流读屏，内容变了才发；空闲或不是 CC 时发 `null` 清掉。
@@ -572,6 +613,11 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         if !background.is_empty() {
             live.get_or_insert_with(LiveView::default).background = background;
         }
+        let rows: Vec<&str> = screen.contents.split('\n').collect();
+        let tasks = dockTasks(agent.adapter, &rows);
+        if !tasks.is_empty() {
+            live.get_or_insert_with(LiveView::default).tasks = tasks;
+        }
         if obs.view.state == AgentState::Idle
             && let Some(suggestion) = obs.prompt.and_then(|p| p.suggestion)
         {
@@ -582,7 +628,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         }
         sent = true;
         last = live.clone();
-        let event = Event::TermLive { terminalId: terminalId.to_owned(), seq: seq.fetch_add(1, Ordering::Relaxed) + 1, live };
+        let event = Event::TermLive { terminalId: terminalId.to_owned(), seq: seq.fetch_add(1, Ordering::Relaxed) + 1, live: live.map(Box::new) };
         hub.streams.sendConversation(terminalId, &event);
     }
 }

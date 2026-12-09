@@ -1467,8 +1467,20 @@ export interface HarnessConvLive {
   model?: string;
   /** 终端页脚上显示的当前思考强度（小写，如 `high`）。 */
   effort?: string;
+  /** 终端屏幕状态槽里实时列出的运行中子代理 / 后台任务（如 `agy` 输入框下方的 `● Agent(type: role)  Reading file · 18s`）。 */
+  tasks?: HarnessConvLiveTask[];
   /** 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。 */
   suggestion?: string;
+}
+
+/** 终端屏幕状态槽里实时显示的一条子代理或后台任务。 */
+export interface HarnessConvLiveTask {
+  kind: "subagent" | "background" | string;
+  status: "running" | "waiting" | "completed" | "failed" | "stopped" | string;
+  title: string;
+  subagentType?: string;
+  activity?: string;
+  elapsed?: string;
 }
 
 /** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
@@ -1481,6 +1493,8 @@ export interface HarnessConvLiveDialog {
   fingerprint: string;
   /** `model`：`/model` 打开的模型选择器，作答用 `modelPick`（只改本会话），绝不回车。 */
   picker?: "model" | string;
+  /** 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示未列出全部档位）。 */
+  effortLevels?: HarnessCcEffort[];
 }
 
 /** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */
@@ -1488,6 +1502,8 @@ export interface HarnessConvSubagent {
   agentId: string;
   entries: HarnessConvEntry[];
   truncated: boolean;
+  /** 子代理自身记录中汇总的元数据（模型、思考强度、上下文用量等）。 */
+  meta?: HarnessConvMeta;
 }
 
 /** `POST /terminals/:terminalId/compose`：中栏输入，按真人输入写入终端。 */
@@ -1528,6 +1544,8 @@ export interface HarnessConvComposeOutcome {
   effort?: string;
   /** `switchModel` 时选择器里的模型选项行（原样，名称与说明以两个以上空格分隔）。 */
   models?: string[];
+  /** `switchModel` 时选择器里观测到的所选模型支持的思考强度档位（空数组表示明确不支持）。 */
+  effortLevels?: HarnessCcEffort[];
 }
 
 /** 中栏远程 TUI 会话支持的适配器（与 `HarnessRemoteAdapter` 中接入中栏的子集一致）。 */
@@ -1596,6 +1614,6 @@ export interface HarnessCcHistoryRequest {
 
 /** `POST /hosts/:hostId/cc/history`（正文 `{ cwd, adapter? }`）：远端最近的 Claude Code（按目录）或 Antigravity（按主机）会话。 */
 export interface HarnessCcHistory {
-  items: { sessionId: string; title: string; modifiedAt: number; size: number }[];
+  items: { sessionId: string; title: string; modifiedAt: number; size: number; cwd?: string }[];
 }
 

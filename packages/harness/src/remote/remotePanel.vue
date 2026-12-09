@@ -321,7 +321,7 @@ import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession, type RemotePanelView } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
-import { agentBadge } from "./agentBadge";
+import { agentBadge, agentName } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
@@ -657,9 +657,11 @@ const isCurrentProject = (status: HarnessSyncStatus) => samePath(syncStore.proje
 const linkOf = (status: HarnessSyncStatus | undefined) => (status ? syncStore.linkSessions.value[status.binding.bindingId] : undefined);
 
 function tabTitle(item: HarnessRemoteTerminal) {
+  const cli = item.agent.adapter === "generic" ? "" : agentName(item);
+  const head = cli && item.title !== cli ? `${cli} · ${item.title}` : item.title;
   const tree = terminalTrees.value[item.terminalId];
-  if (!tree) return item.title;
-  const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
+  if (!tree) return head;
+  const lines = [head, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
   if (item.terminalId in awayTerminals.value) lines.push(followText(awayTerminals.value[item.terminalId]!));
   return lines.join("\n");
 }

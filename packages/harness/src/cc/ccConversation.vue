@@ -52,7 +52,7 @@
             <div class="ccResumeHead">这台主机上开着的 {{ brandName }} 终端</div>
             <button v-for="item in attachable" :key="item.terminalId" type="button" class="ccResumeItem" :disabled="busyResume" @click="attachExisting(item.terminalId)">
               <img :src="brandLogo" class="ccResumeLogo" alt="" aria-hidden="true" />
-              <span class="ccResumeName">{{ item.title }}</span>
+              <span class="ccResumeName" :title="item.title">{{ item.title }}</span>
               <span class="ccResumeMeta">{{ item.workDir || item.cwd || "" }}</span>
               <span class="ccResumeAction">接入</span>
             </button>
@@ -65,10 +65,10 @@
             <p v-if="historyState.loading && !historyState.items.length" class="ccResumeNote">正在读取…</p>
             <p v-else-if="historyState.error" class="ccResumeNote error">{{ historyState.error }}</p>
             <p v-else-if="!historyState.items.length" class="ccResumeNote">{{ historyEmptyText }}</p>
-            <button v-for="item in historyState.items.slice(0, historyShown)" :key="item.sessionId" type="button" class="ccResumeItem" :disabled="busyResume" @click="resumeHistory(item.sessionId)">
-              <span class="ccResumeName">{{ item.title || `会话 ${item.sessionId.slice(0, 8)}` }}</span>
-              <span class="ccResumeMeta">{{ formatTime(item.modifiedAt) }}</span>
-              <span class="ccResumeAction">{{ openSessionIds.has(item.sessionId) ? "打开" : "续接" }}</span>
+            <button v-for="item in historyState.items.slice(0, historyShown)" :key="item.sessionId" type="button" class="ccResumeItem" :disabled="busyResume" @click="resumeHistory(item)">
+              <span class="ccResumeName" :title="item.title || item.sessionId">{{ item.title || `会话 ${item.sessionId.slice(0, 8)}` }}</span>
+              <span class="ccResumeMeta" :title="item.cwd || undefined">{{ historyMeta(item) }}</span>
+              <span class="ccResumeAction">{{ openSessionMap.has(item.sessionId) ? "打开" : "续接" }}</span>
             </button>
           </section>
         </div>
@@ -160,10 +160,11 @@
       </div>
     </div>
 
-    <!-- 固定在输入框上方的子代理与后台任务状态条：不把子代理 / 后台任务输出直接塞进中栏会话，点击再展开查看 -->
+    <!-- 固定在输入框上方的子代理与后台任务状态槽：实时同步运行中的子代理动作与耗时，不把通知正文塞进中栏消息流 -->
     <ccTaskBar
-      v-if="session && (view.tasks.length || (!ended && liveBackground.length))"
+      v-if="session && (view.tasks.length || (!ended && (liveTasks.length || liveBackground.length)))"
       :tasks="view.tasks"
+      :liveTasks="liveTasks"
       :liveBackground="liveBackground"
       :ended="ended"
       :store="store"
@@ -307,9 +308,9 @@
                   </div>
                 </div>
 
-                <!-- 右侧：思考强度（Coda 同款滑块）、上下文用量、权限模式 -->
+                <!-- 右侧：思考强度（Coda 同款滑块，仅显示当前模型支持的档位；不支持时隐藏）、上下文用量、权限模式 -->
                 <thinkingSlider
-                  v-if="thinkingSlider"
+                  v-if="thinkingSlider && effortLevels.length"
                   :modelValue="effortValue"
                   :levels="effortLevels"
                   :allowDefault="effortAllowDefault"
@@ -441,7 +442,14 @@ import {
   IconShieldQuestion,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { harnessCcEfforts, type HarnessCcAdapter, type HarnessCcEffort, type HarnessCcHistory, type HarnessConvLive } from "@coda/contracts/harnessRemote";
+import {
+  harnessCcEfforts,
+  type HarnessCcAdapter,
+  type HarnessCcEffort,
+  type HarnessCcHistory,
+  type HarnessConvLive,
+  type HarnessConvLiveTask,
+} from "@coda/contracts/harnessRemote";
 import { useHost } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
@@ -460,7 +468,18 @@ import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
 import { buildCcMessages, normalizeText } from "./ccMessages";
-import { modelChoices, modelLabel, parseModelOption, rememberModels, sessionAdapter, type CcLaunchChoice, type CcSendResult, type CcStore } from "./ccSession";
+import {
+  modelChoices,
+  modelEffortLevels,
+  modelLabel,
+  parseModelOption,
+  rememberModelEfforts,
+  rememberModels,
+  sessionAdapter,
+  type CcLaunchChoice,
+  type CcSendResult,
+  type CcStore,
+} from "./ccSession";
 import claudeCodeLogo from "./claudeCodeLogo.svg";
 
 const props = withDefaults(
@@ -542,6 +561,25 @@ const live = computed(() => (working.value ? conv.value?.live ?? null : null));
 const liveBackground = computed<string[]>(previous => {
   const next = ended.value ? [] : conv.value?.live?.background ?? [];
   if (previous && previous.length === next.length && previous.every((item, index) => item === next[index])) return previous;
+  return next;
+});
+const liveTasks = computed<HarnessConvLiveTask[]>(previous => {
+  const next = ended.value ? [] : conv.value?.live?.tasks ?? [];
+  if (
+    previous &&
+    previous.length === next.length &&
+    previous.every(
+      (item, index) =>
+        item.kind === next[index]!.kind &&
+        item.status === next[index]!.status &&
+        item.title === next[index]!.title &&
+        item.subagentType === next[index]!.subagentType &&
+        item.activity === next[index]!.activity &&
+        item.elapsed === next[index]!.elapsed,
+    )
+  ) {
+    return previous;
+  }
   return next;
 });
 // 将运行中工具与排队消息从 `live` 整体对象拆出并按值稳定引用，避免转圈耗时 60ms 跳动时触发 `rows` 与列表整页重算。
@@ -651,10 +689,15 @@ const dialogCard = computed(() => {
   return dialog && !terminalOnlyDialogs.has(dialog.kind) && dialog.options.length ? dialog : null;
 });
 
-// 终端里打开过的模型选择器：记下这台主机的模型列表，供模型弹层使用
+// 终端里打开过的模型选择器：记下这台主机的模型列表与当前高亮模型支持的思考强度档位
 watch(dialogCard, dialog => {
   const hostId = session.value?.hostId;
-  if (dialog?.picker === "model" && hostId) rememberModels(hostId, dialog.options, effectiveAdapter.value);
+  if (dialog?.picker !== "model" || !hostId) return;
+  rememberModels(hostId, dialog.options, effectiveAdapter.value);
+  if (dialog.effortLevels !== undefined && dialog.selected !== undefined) {
+    const highlighted = parseModelOption(dialog.options[dialog.selected] ?? "").value;
+    rememberModelEfforts(hostId, highlighted, dialog.effortLevels, effectiveAdapter.value);
+  }
 });
 
 const dialogCardLabel = computed(() => {
@@ -818,6 +861,8 @@ async function pickModelChoice(value: string) {
   modelPopOpen.value = false;
   if (!liveSession.value) {
     launch.model = isDefaultModel(value) ? undefined : value;
+    const supported = modelEffortLevels(session.value?.hostId ?? draftHostId.value, launch.model, effectiveAdapter.value);
+    if (launch.effort && !supported.includes(launch.effort)) launch.effort = undefined;
     rememberLaunch();
     return;
   }
@@ -825,15 +870,44 @@ async function pickModelChoice(value: string) {
   await switchTo({ model: value });
 }
 
-const effortLevels = harnessCcEfforts;
-/** 会话中的强度未知（新会话第一条回复之前且页脚未给出）时，滑块先停在「默认」。 */
-const liveEffort = computed(() => harnessCcEfforts.find(e => e === (conv.value?.live?.effort ?? meta.value.effort)?.toLowerCase()));
-const effortValue = computed(() => (liveSession.value ? liveEffort.value ?? "" : launch.effort ?? ""));
+const effortModelRef = computed(() => (liveSession.value ? liveModelRaw.value || session.value?.model : launch.model));
+const baseEffortLevels = computed<HarnessCcEffort[]>(() =>
+  modelEffortLevels(session.value?.hostId ?? draftHostId.value, effortModelRef.value, effectiveAdapter.value),
+);
+/** 会话中的强度未知（新会话第一条回复之前且页脚未给出）时，滑块先停在「默认」；不支持思考的模型不沿用旧值。 */
+const liveEffort = computed(() => {
+  const fromFooter = conv.value?.live?.effort?.toLowerCase();
+  if (conv.value?.live?.model && !fromFooter && !baseEffortLevels.value.length) return undefined;
+  const raw = fromFooter ?? meta.value.effort?.toLowerCase();
+  return harnessCcEfforts.find(e => e === raw);
+});
+const effortLevels = computed<HarnessCcEffort[]>(() => {
+  const base = baseEffortLevels.value;
+  const current = liveSession.value ? liveEffort.value : undefined;
+  if (current && !base.includes(current)) {
+    return harnessCcEfforts.filter(level => base.includes(level) || level === current);
+  }
+  return base;
+});
+const effortValue = computed(() => {
+  if (liveSession.value) return liveEffort.value ?? "";
+  return launch.effort && effortLevels.value.includes(launch.effort) ? launch.effort : "";
+});
 const effortAllowDefault = computed(() => !liveSession.value || !liveEffort.value);
 const effortSwitchable = computed(() => modelSwitchable.value);
 
+watch(
+  () => [liveSession.value, effortLevels.value] as const,
+  ([isLive, supported]) => {
+    if (!isLive && launch.effort && !supported.includes(launch.effort)) {
+      launch.effort = undefined;
+      rememberLaunch();
+    }
+  },
+);
+
 async function onCommitEffort(value: string) {
-  const effort = harnessCcEfforts.find(e => e === value);
+  const effort = effortLevels.value.find(e => e === value);
   if (!liveSession.value) {
     launch.effort = effort;
     rememberLaunch();
@@ -978,7 +1052,15 @@ const busyResume = ref(false);
 const historyShown = 8;
 const historyState = reactive<{ key: string; loading: boolean; error: string; items: HarnessCcHistory["items"] }>({ key: "", loading: false, error: "", items: [] });
 const attachable = computed(() => (draftHostId.value ? props.store.attachableTerminals(draftHostId.value, effectiveAdapter.value) : []));
-const openSessionIds = computed(() => new Set(props.store.sessions.value.filter(item => props.store.isOpen(item)).map(item => item.sessionId)));
+const openSessionMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const item of props.store.sessions.value) {
+    if (!props.store.isOpen(item)) continue;
+    map.set(item.sessionId, item.sessionId);
+    if (item.lastSessionId) map.set(item.lastSessionId, item.sessionId);
+  }
+  return map;
+});
 
 async function loadHistory() {
   const hostId = draftHostId.value;
@@ -1024,33 +1106,46 @@ async function attachExisting(terminalId: string) {
   }
 }
 
-async function resumeHistory(sessionId: string) {
-  if (openSessionIds.value.has(sessionId)) {
-    props.store.select(sessionId);
-    emit("sessionCreated", sessionId);
+async function resumeHistory(item: HarnessCcHistory["items"][number]) {
+  const openId = openSessionMap.value.get(item.sessionId);
+  if (openId) {
+    props.store.select(openId);
+    emit("sessionCreated", openId);
     return;
   }
-  if (!draftCwd.value.startsWith("/")) {
+  const targetCwd = draftCwd.value.startsWith("/") ? draftCwd.value : item.cwd?.startsWith("/") ? item.cwd : "";
+  if (!targetCwd) {
     toast.warning("请先填写或浏览选择远端目录再续接");
     return;
   }
+  if (!draftCwd.value.startsWith("/")) draftCwd.value = targetCwd;
   busyResume.value = true;
   try {
     rememberLocation();
     stickToBottom.value = true;
     const created = await props.store.create({
       hostId: draftHostId.value,
-      cwd: draftCwd.value,
+      cwd: targetCwd,
       adapter: effectiveAdapter.value,
       project: props.directory,
       text: "",
-      resume: sessionId,
+      resume: item.sessionId,
+      title: item.title || undefined,
       launch: { ...launch },
     });
     if (created) emit("sessionCreated", created);
   } finally {
     busyResume.value = false;
   }
+}
+
+function historyMeta(item: HarnessCcHistory["items"][number]) {
+  const time = formatTime(item.modifiedAt);
+  if (isAgy.value && item.cwd) {
+    const folder = item.cwd.split("/").filter(Boolean).at(-1);
+    if (folder) return `${folder} · ${time}`;
+  }
+  return time;
 }
 
 function formatTime(ms: number) {

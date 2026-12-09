@@ -327,6 +327,23 @@ impl Terminal {
         self.broadcastState(view);
     }
 
+    /// 按远端会话标题刷新自动生成的终端标签名（仅对未手工命名的终端生效；切回普通 shell 时仍由 `setAgent` 恢复默认名）。
+    pub(crate) fn setSessionTitle(&self, title: &str) {
+        let cleaned: String = title.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_owned();
+        if cleaned.is_empty() {
+            return;
+        }
+        let view = {
+            let mut st = self.state.lock();
+            if !st.autoTitle || st.status == TerminalStatus::Ended || st.title == cleaned {
+                return;
+            }
+            st.title = cleaned;
+            self.viewOf(&st)
+        };
+        self.broadcastState(view);
+    }
+
     /// 当前控制权。
     pub fn controlView(&self) -> ControlView {
         holderView(&self.state.lock().holder)

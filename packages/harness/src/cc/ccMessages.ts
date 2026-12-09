@@ -1,7 +1,7 @@
 // 远程 Claude Code 会话记录的展示级条目 → 消息列表（设计 harnessTermViewDesign §4.2、§6.4）：用户消息、斜杠命令与分界各成一项，
 // 两条用户消息之间的正文、思考与工具调用合成一条助手消息，工具结果按 `toolUseId` 配回调用，与 `agy` 共用 `rows/messageRows.vue`。
 import type { AcpDiffBlock, AcpToolCall } from "@coda/contracts/harnessAcp";
-import type { HarnessConvEntry } from "@coda/contracts/harnessRemote";
+import type { HarnessConvEntry, HarnessConvLiveTask } from "@coda/contracts/harnessRemote";
 import type { RowMessage } from "../rows/toolMeta";
 
 type Kind = HarnessConvEntry["kind"];
@@ -128,7 +128,7 @@ const dividerText: Record<string, string> = {
 };
 
 export type CcTaskKind = "subagent" | "background";
-export type CcTaskStatus = "running" | "completed" | "failed" | "stopped";
+export type CcTaskStatus = "running" | "waiting" | "completed" | "failed" | "stopped";
 
 export interface CcTaskUsage {
   tokens?: number;
@@ -145,6 +145,7 @@ export interface CcTaskItem {
   summary?: string;
   subagentType?: string;
   model?: string;
+  workspace?: string;
   toolUseId?: string;
   taskId?: string;
   agentId?: string;
@@ -156,6 +157,13 @@ export interface CcTaskItem {
   /** 来源条目在当前会话文件里的偏移与序号（输出被截断时按此补取全文）。 */
   fullEntry?: { offset: number; index: number };
   usage?: CcTaskUsage;
+  /** 实时层从终端状态槽提取的当前动作（如 `Reading file`）与已运行时间（如 `18s`）。 */
+  activity?: string;
+  elapsed?: string;
+  /** 子代理发回结果的次数（多轮协作时标明）。 */
+  replies?: number;
+  /** 仅来自屏幕实时状态槽、当前页会话记录里还没有启动条目的项。 */
+  liveOnly?: boolean;
   startedAt: number;
   updatedAt: number;
   background: boolean;
@@ -202,11 +210,37 @@ function statusFromNotification(status: string | undefined, summary: string): Cc
   const raw = (status ?? "").trim().toLowerCase();
   if (raw === "failed" || raw === "error" || raw === "errored" || raw === "timed_out" || raw === "timeout") return "failed";
   if (raw === "killed" || raw === "stopped" || raw === "cancelled" || raw === "canceled" || raw === "aborted") return "stopped";
+  if (raw === "waiting" || raw === "idle" || raw === "paused") return "waiting";
   if (raw === "running" || raw === "in_progress" || raw === "pending") return "running";
   if (raw === "completed" || raw === "done" || raw === "success") return "completed";
   if (/exit code\s+[1-9]\d*/i.test(summary) || /\b(?:failed|error|timed out)\b/i.test(summary)) return "failed";
   if (/\b(?:killed|stopped|cancelled|canceled)\b/i.test(summary)) return "stopped";
   return "completed";
+}
+
+function parseManageSubagentsList(raw: string): Array<{ conversationId: string; role?: string; type?: string; state?: string; transcript?: string }> {
+  const start = raw.indexOf("[");
+  const end = raw.lastIndexOf("]");
+  if (start < 0 || end <= start) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap(item => {
+      const obj = record(item);
+      const conversationId = text(obj.conversationId);
+      if (!conversationId) return [];
+      const transcript = text(obj.transcript).replace(/^file:\/\//, "") || undefined;
+      return [{
+        conversationId,
+        role: text(obj.role) || undefined,
+        type: text(obj.type) || undefined,
+        state: text(obj.state) || undefined,
+        transcript,
+      }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function mergeUsage(task: CcTaskItem, patch: CcTaskUsage) {
@@ -324,6 +358,27 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
             updatedAt: now,
             background,
           });
+        } else if (entry.name === "invoke_subagent") {
+          const subagentType = text(input.TypeName) || undefined;
+          const title = text(input.Role) || subagentType || "子代理";
+          const rawModel = text(input.Model);
+          const model = rawModel && rawModel !== "inherit" ? rawModel : undefined;
+          const rawWorkspace = text(input.Workspace);
+          const workspace = rawWorkspace && rawWorkspace !== "inherit" ? rawWorkspace : undefined;
+          pushTask({
+            key: `tool:${entry.toolUseId}`,
+            kind: "subagent",
+            status: "running",
+            title,
+            subagentType,
+            model,
+            workspace,
+            toolUseId: entry.toolUseId,
+            prompt: text(input.Prompt) || undefined,
+            startedAt: now,
+            updatedAt: now,
+            background: true,
+          });
         } else if ((entry.name === "Bash" && input.run_in_background === true) || entry.name === "Monitor") {
           const command = text(input.command) || text(input.script);
           const title = text(input.description) || firstLine(command) || "后台命令";
@@ -349,22 +404,39 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         }
         const extra = record(entry.extra);
         const now = at(entry);
-        const agentId = text(extra.agentId) || matchText(/\bagentId:\s*([A-Za-z0-9_-]+)/, entry.text);
-        const bgTaskId = text(extra.backgroundTaskId) || matchText(/running in background with ID:\s*([A-Za-z0-9_-]+)/i, entry.text);
-        const outputFile = text(extra.outputFile) || matchText(/(?:output_file|Output is being written to):\s*(\S+)/i, entry.text);
-        const isAsyncAgent = extra.isAsync === true || extra.status === "async_launched" || /^Async agent launched/i.test(entry.text.trim());
+        const agentId =
+          text(extra.agentId) ||
+          matchText(/\bagentId:\s*([A-Za-z0-9_-]+)/, entry.text) ||
+          matchText(/"conversationId"\s*:\s*"([0-9a-f-]{8,64})"/i, entry.text);
+        const bgTaskId =
+          text(extra.backgroundTaskId) ||
+          matchText(/running in background with ID:\s*([A-Za-z0-9_-]+)/i, entry.text) ||
+          matchText(/background task with task id:\s*([^\s\r\n]+)/i, entry.text);
+        const outputFile =
+          text(extra.outputFile) ||
+          matchText(/(?:output_file|Output is being written to|Task logs are available at):\s*(\S+)/i, entry.text).replace(/^file:\/\//, "");
+        const isAsyncAgent =
+          extra.isAsync === true ||
+          extra.status === "async_launched" ||
+          /^Async agent launched/i.test(entry.text.trim()) ||
+          entry.text.includes("Created the following subagent:");
         const isBgBash = Boolean(bgTaskId) || extra.backgroundedByUser === true;
 
         let task = taskByToolUse.get(entry.toolUseId);
-        // 前台 Bash 在执行中被 Ctrl+B 切入后台：由 toolResult 补登到固定任务条
-        if (!task && tool?.name === "Bash" && isBgBash) {
+        // 前台 Bash / `agy` run_command / schedule 切入后台：由 toolResult 补登到固定任务条
+        if (!task && tool && (tool.name === "Bash" || tool.name === "run_command" || tool.name === "schedule") && isBgBash) {
           const args = record(tool.args);
-          const command = text(args.command);
+          const command =
+            text(args.command) ||
+            text(args.CommandLine) ||
+            text(args.CronExpression) ||
+            (typeof args.DurationSeconds === "number" ? `Timer ${args.DurationSeconds}s` : "");
+          const fallbackTitle = tool.name === "schedule" ? firstLine(text(args.Prompt)) || "定时任务" : firstLine(command) || "后台命令";
           task = pushTask({
             key: `tool:${entry.toolUseId}`,
             kind: "background",
             status: "running",
-            title: text(args.description) || text(extra.description) || firstLine(command) || "后台命令",
+            title: text(args.description) || text(args.toolSummary) || text(extra.description) || fallbackTitle,
             toolUseId: entry.toolUseId,
             taskId: bgTaskId || undefined,
             command: command || undefined,
@@ -382,6 +454,7 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
           }
           if (bgTaskId) task.taskId = bgTaskId;
           if (outputFile) task.outputFile = outputFile;
+          if (text(extra.workspace) && !task.workspace) task.workspace = text(extra.workspace);
           if (text(extra.description) && (task.title === "子代理" || task.title === "后台命令")) task.title = text(extra.description);
           linkTask(task);
 
@@ -414,8 +487,70 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
           }
         } else if (tool && (tool.name === "TaskStop" || tool.name === "KillShell") && !entry.isError) {
           const target = findTask(undefined, taskIdFromToolArgs(tool));
-          if (target && target.status === "running") {
+          if (target && (target.status === "running" || target.status === "waiting")) {
             target.status = "stopped";
+            target.updatedAt = Math.max(target.updatedAt, now);
+          }
+        } else if (tool && tool.name === "manage_subagents" && !entry.isError) {
+          const args = record(tool.args);
+          const action = text(args.Action);
+          if (action === "kill_all") {
+            for (const item of tasks) {
+              if (item.kind === "subagent" && (item.status === "running" || item.status === "waiting")) {
+                item.status = "stopped";
+                item.updatedAt = Math.max(item.updatedAt, now);
+              }
+            }
+          } else if (action === "kill" && Array.isArray(args.ConversationIds)) {
+            for (const rawId of args.ConversationIds) {
+              const target = findTask(undefined, text(rawId));
+              if (target && (target.status === "running" || target.status === "waiting")) {
+                target.status = "stopped";
+                target.updatedAt = Math.max(target.updatedAt, now);
+              }
+            }
+          } else if (action === "list") {
+            for (const listed of parseManageSubagentsList(entry.text)) {
+              const existing = findTask(undefined, listed.conversationId);
+              const mappedStatus = listed.state ? statusFromNotification(listed.state, "") : "running";
+              if (!existing) {
+                pushTask({
+                  key: `task:${listed.conversationId}`,
+                  kind: "subagent",
+                  status: mappedStatus,
+                  title: listed.role || listed.type || "子代理",
+                  subagentType: listed.type,
+                  taskId: listed.conversationId,
+                  agentId: listed.conversationId,
+                  outputFile: listed.transcript,
+                  startedAt: now,
+                  updatedAt: now,
+                  background: true,
+                });
+              } else {
+                if (listed.role && existing.title === "子代理") existing.title = listed.role;
+                if (listed.type && !existing.subagentType) existing.subagentType = listed.type;
+                if (listed.transcript && !existing.outputFile) existing.outputFile = listed.transcript;
+                if (listed.state && (existing.status === "running" || existing.status === "waiting")) {
+                  existing.status = mappedStatus;
+                }
+              }
+            }
+          }
+        } else if (tool && tool.name === "manage_task" && !entry.isError) {
+          const args = record(tool.args);
+          if (text(args.Action) === "kill") {
+            const target = findTask(undefined, text(args.TaskId));
+            if (target && (target.status === "running" || target.status === "waiting")) {
+              target.status = "stopped";
+              target.updatedAt = Math.max(target.updatedAt, now);
+            }
+          }
+        } else if (tool && tool.name === "send_message" && !entry.isError) {
+          const recipient = text(record(tool.args).Recipient);
+          const target = findTask(undefined, recipient);
+          if (target && target.kind === "subagent" && target.status !== "stopped") {
+            target.status = "running";
             target.updatedAt = Math.max(target.updatedAt, now);
           }
         }
@@ -424,6 +559,15 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
       case "taskNotification": {
         // 子代理 / 后台任务完成通知统一归拢到固定任务条，不进入中栏消息流或排队列表
         const now = at(entry);
+        if (entry.taskId === "*" && entry.taskKind === "all") {
+          for (const item of tasks) {
+            if (item.status === "running" || item.status === "waiting") {
+              item.status = "stopped";
+              item.updatedAt = Math.max(item.updatedAt, now);
+            }
+          }
+          break;
+        }
         const nextStatus = statusFromNotification(entry.status, entry.summary);
         const kind: CcTaskKind = entry.taskKind === "subagent" ? "subagent" : "background";
         let task = findTask(entry.toolUseId, entry.taskId);
@@ -444,6 +588,7 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
             result: entry.result,
             truncated: Boolean(entry.truncated),
             fullEntry: entry.result ? { offset: entry.offset, index: entryIndexOf(entry.id) } : undefined,
+            replies: kind === "subagent" && entry.result ? 1 : undefined,
             startedAt: now,
             updatedAt: now,
             background: true,
@@ -467,8 +612,10 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
             task.result = entry.result;
             task.truncated = Boolean(entry.truncated);
             task.fullEntry = { offset: entry.offset, index: entryIndexOf(entry.id) };
+            if (task.kind === "subagent") task.replies = (task.replies ?? 0) + 1;
           }
-          mergeUsage(task, { tokens: entry.tokens, toolUses: entry.toolUses, durationMs: entry.durationMs });
+          const inferredDuration = entry.durationMs ?? (task.startedAt > 0 && now > task.startedAt ? now - task.startedAt : undefined);
+          mergeUsage(task, { tokens: entry.tokens, toolUses: entry.toolUses, durationMs: inferredDuration });
           linkTask(task);
         }
         break;
@@ -514,4 +661,121 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
 /** 比较用的规范化文本：去掉 Markdown 符号与空白（实时块与会话记录对齐，§5.3）。 */
 export function normalizeText(value: string): string {
   return value.replace(/[`*_#>~|[\]()-]/g, "").replace(/\s+/g, "");
+}
+
+function normTaskTitle(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function liveTaskStatus(status: string): CcTaskStatus {
+  const raw = status.trim().toLowerCase();
+  if (raw === "waiting" || raw === "idle" || raw === "paused") return "waiting";
+  if (raw === "completed" || raw === "done") return "completed";
+  if (raw === "failed" || raw === "error") return "failed";
+  if (raw === "stopped" || raw === "killed" || raw === "canceled" || raw === "cancelled") return "stopped";
+  return "running";
+}
+
+function liveTitleMatchScore(task: CcTaskItem, live: HarnessConvLiveTask, liveNorm: string, livePrefix: string): number {
+  const taskNorm = normTaskTitle(task.title);
+  const typeMatch = !live.subagentType || !task.subagentType || live.subagentType.toLowerCase() === task.subagentType.toLowerCase();
+  const active = task.status === "running" || task.status === "waiting";
+  if (taskNorm === liveNorm) {
+    return (active ? 100 : 40) + (typeMatch ? 20 : 0);
+  }
+  if (livePrefix.length >= 4 && taskNorm.startsWith(livePrefix)) {
+    return (active ? 70 : 20) + (typeMatch ? 15 : 0);
+  }
+  return 0;
+}
+
+/**
+ * 将会话记录里的子代理 / 后台任务与终端屏幕状态槽里的实时状态合并（`agy` 的实时动作与耗时）：
+ * - 已在记录里的按角色/标题 1 对 1 补全实时 `activity` / `elapsed` 与状态；
+ * - 记录尚未滑到本页（或刚启动尚未落盘）的实时项直接以 `liveOnly` 展示；
+ * - 运行中与等待中排在前（尽量保持与终端屏幕一致的顺序），其余按最近更新倒序。
+ */
+export function mergeLiveTasks(
+  tasks: readonly CcTaskItem[],
+  liveTasks: readonly HarnessConvLiveTask[],
+  ended: boolean,
+): CcTaskItem[] {
+  const merged = tasks.map((item, order) => ({
+    item: ended && (item.status === "running" || item.status === "waiting")
+      ? { ...item, status: "stopped" as CcTaskStatus }
+      : { ...item },
+    order,
+    liveOrder: Number.MAX_SAFE_INTEGER,
+  }));
+
+  if (!ended && liveTasks.length) {
+    const claimed = new Set<number>();
+    liveTasks.forEach((live, liveIndex) => {
+      const kind: CcTaskKind = live.kind === "subagent" ? "subagent" : "background";
+      const liveNorm = normTaskTitle(live.title);
+      const stripped = live.title.trim().replace(/(?:\.\.\.|…)+$/, "");
+      const livePrefix = stripped !== live.title.trim() ? normTaskTitle(stripped) : "";
+      const nextStatus = liveTaskStatus(live.status);
+
+      let bestIdx = -1;
+      let bestScore = 0;
+      for (let i = merged.length - 1; i >= 0; i -= 1) {
+        if (claimed.has(i)) continue;
+        const candidate = merged[i]!.item;
+        if (candidate.kind !== kind) continue;
+        // 已被显式停止的旧任务不复用为新启动的同名运行中任务
+        if (candidate.status === "stopped" && (nextStatus === "running" || nextStatus === "waiting")) continue;
+        const score = liveTitleMatchScore(candidate, live, liveNorm, livePrefix);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        claimed.add(bestIdx);
+        const entry = merged[bestIdx]!;
+        entry.liveOrder = liveIndex;
+        const target = entry.item;
+        if (live.activity) target.activity = live.activity;
+        if (live.elapsed) target.elapsed = live.elapsed;
+        if (live.subagentType && !target.subagentType) target.subagentType = live.subagentType;
+        if (nextStatus === "running" || nextStatus === "waiting" || nextStatus === "failed" || nextStatus === "stopped") {
+          target.status = nextStatus;
+        } else if (nextStatus === "completed" && (target.status === "running" || target.status === "waiting")) {
+          target.status = "completed";
+        }
+      } else {
+        merged.push({
+          item: {
+            key: `live:${kind}:${live.subagentType ?? ""}:${liveNorm}:${liveIndex}`,
+            kind,
+            status: nextStatus,
+            title: live.title,
+            subagentType: live.subagentType,
+            activity: live.activity,
+            elapsed: live.elapsed,
+            startedAt: 0,
+            updatedAt: 0,
+            background: true,
+            liveOnly: true,
+          },
+          order: merged.length,
+          liveOrder: liveIndex,
+        });
+      }
+    });
+  }
+
+  const rank = (status: CcTaskStatus) => (status === "running" ? 0 : status === "waiting" ? 1 : 2);
+  return merged
+    .sort((a, b) => {
+      const aRank = rank(a.item.status);
+      const bRank = rank(b.item.status);
+      if (aRank !== bRank) return aRank - bRank;
+      if (aRank < 2 && a.liveOrder !== b.liveOrder) return a.liveOrder - b.liveOrder;
+      if (b.item.updatedAt !== a.item.updatedAt) return b.item.updatedAt - a.item.updatedAt;
+      return b.order - a.order;
+    })
+    .map(entry => entry.item);
 }

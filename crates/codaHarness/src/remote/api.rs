@@ -704,7 +704,7 @@ pub enum Event {
     TermLive {
         terminalId: String,
         seq: u64,
-        live: Option<super::convApi::LiveView>,
+        live: Option<Box<super::convApi::LiveView>>,
     },
     #[serde(rename = "term.portHint", rename_all = "camelCase")]
     TermPortHint {

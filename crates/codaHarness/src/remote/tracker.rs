@@ -160,8 +160,15 @@ async fn readWorkDirOnce(hub: &Arc<RemoteHub>, term: &Arc<Terminal>) {
             return;
         }
         let Some(tr) = transcriptFor(hub, term).await else { continue };
-        if let Some(work) = transcript::readWorkDir(hub, term.hostId(), &tr).await {
+        let (work, title) = tokio::join!(
+            transcript::readWorkDir(hub, term.hostId(), &tr),
+            transcript::readSessionTitle(hub, term.hostId(), &tr),
+        );
+        if let Some(work) = work {
             term.setWorkDir(Some((work.path, work.branch)));
+        }
+        if let Some(title) = title {
+            term.setSessionTitle(&title);
         }
         return;
     }

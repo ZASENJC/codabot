@@ -22,7 +22,413 @@ const fileName: &str = "ccSessions.json";
 /// 索引条目上限（超出时丢掉最久未更新的）。
 const sessionsMax: usize = 200;
 const titleMax: usize = 120;
-const historyMax: usize = 24;
+const historyMax: usize = 30;
+/// 远端扫描 Claude Code 顶层主会话历史：跳过 `agent-*.jsonl` 与 `isSidechain` / `agentId` 子代理，取 `custom-title` / `ai-title` 或首条可读用户消息。
+const claudeHistoryPy: &str = r#"import json, os, re, sys
+
+cwd = sys.argv[1]
+limit = int(sys.argv[2])
+scan_max = max(limit * 3, 90)
+base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+def enc(path):
+    return "".join(c if ("0" <= c <= "9" or "A" <= c <= "Z" or "a" <= c <= "z") else "-" for c in path)
+
+dirs = []
+for p in (cwd, os.path.realpath(cwd)):
+    d = os.path.join(base, "projects", enc(p))
+    if os.path.isdir(d) and d not in dirs:
+        dirs.append(d)
+
+cands = {}
+for d in dirs:
+    try:
+        for entry in os.scandir(d):
+            if not entry.name.endswith(".jsonl") or entry.name.startswith("agent-") or not entry.is_file():
+                continue
+            sid = entry.name[:-6]
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if st.st_size <= 0:
+                continue
+            prev = cands.get(sid)
+            if prev is None or st.st_mtime > prev[0]:
+                cands[sid] = (st.st_mtime, st.st_size, entry.path)
+    except OSError:
+        continue
+
+ranked = sorted(cands.items(), key=lambda kv: kv[1][0], reverse=True)[:scan_max]
+
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+hidden_cmds = {"/model", "/effort", "/fast", "/output-style", "/theme", "/config", "/statusline", "/vim", "/color", "/clear", "/exit", "/quit"}
+hidden_out = ("Set model to ", "Kept model as ", "Set effort level to ", "Effort level ", "Fast mode ", "Set output style to ", "Theme set to ")
+
+def tagged(text, tag):
+    o = "<" + tag + ">"
+    c = "</" + tag + ">"
+    i = text.find(o)
+    if i < 0:
+        return None
+    j = text.find(c, i + len(o))
+    if j < 0:
+        return None
+    return text[i + len(o):j]
+
+def strip_leading_meta(text):
+    while True:
+        s = text.lstrip()
+        matched = False
+        for tag in ("system-reminder", "local-command-caveat"):
+            o = "<" + tag + ">"
+            c = "</" + tag + ">"
+            if s.startswith(o):
+                j = s.find(c, len(o))
+                if j >= 0:
+                    text = s[j + len(c):]
+                    matched = True
+                    break
+        if not matched:
+            return s
+
+def first_line(text):
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s:
+            return s[:120]
+    return ""
+
+def check_user_text(text):
+    s = strip_leading_meta(text).strip()
+    if not s:
+        return False, ""
+    if s.startswith("[Request interrupted by user") or s.startswith("<task-notification>"):
+        return False, ""
+    cmd = tagged(text, "command-name")
+    if cmd is not None:
+        name = cmd.strip()
+        if name in hidden_cmds:
+            return False, ""
+        args = (tagged(text, "command-args") or "").strip()
+        return True, (name + (" " + args if args else ""))[:120]
+    bash_in = tagged(text, "bash-input")
+    if bash_in is not None:
+        return True, ("! " + bash_in.strip())[:120]
+    outs = [tagged(text, t) for t in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr")]
+    outs = [o for o in outs if o is not None]
+    if outs:
+        joined = ansi_re.sub("", "\n".join(o for o in outs if o.strip())).strip()
+        if not joined or joined.startswith(hidden_out):
+            return False, ""
+        return True, ""
+    if s.startswith("<system-reminder>") or s.startswith("<local-command-caveat>"):
+        return False, ""
+    return True, first_line(s)
+
+def inspect_record(rec, state):
+    t = rec.get("type")
+    if t == "ai-title":
+        v = rec.get("aiTitle")
+        if isinstance(v, str) and v.strip():
+            state["title"] = v.strip()
+        return
+    if t == "custom-title":
+        v = rec.get("customTitle")
+        if isinstance(v, str) and v.strip():
+            state["title"] = v.strip()
+        return
+    if rec.get("isSidechain") is True or rec.get("agentId"):
+        if not state["seen_turn"] and t in ("user", "assistant", "attachment", "progress"):
+            state["subagent"] = True
+        return
+    if t in ("user", "assistant"):
+        state["seen_turn"] = True
+    if t == "assistant":
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str) and content.strip():
+            state["readable"] = True
+        elif isinstance(content, list):
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt == "tool_use":
+                    state["readable"] = True
+                    break
+                if bt == "text" and isinstance(b.get("text"), str) and b["text"].strip():
+                    state["readable"] = True
+                    break
+                if bt == "thinking" and isinstance(b.get("thinking"), str) and b["thinking"].strip():
+                    state["readable"] = True
+                    break
+    elif t == "user":
+        if rec.get("isMeta") is True or rec.get("isCompactSummary") is True or rec.get("isVisibleInTranscriptOnly") is True:
+            return
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, str):
+            ok, cand = check_user_text(content)
+            if ok:
+                state["readable"] = True
+                if not state["first"] and cand:
+                    state["first"] = cand
+        elif isinstance(content, list):
+            texts = []
+            has_img = False
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt == "image":
+                    has_img = True
+                elif bt == "text" and isinstance(b.get("text"), str):
+                    texts.append(b["text"])
+            if has_img:
+                state["readable"] = True
+            if texts:
+                ok, cand = check_user_text("\n".join(texts))
+                if ok:
+                    state["readable"] = True
+                    if not state["first"] and cand:
+                        state["first"] = cand
+
+out_count = 0
+for sid, (mtime, size, path) in ranked:
+    state = {"readable": False, "title": "", "first": "", "seen_turn": False, "subagent": False}
+    try:
+        with open(path, "rb") as fh:
+            if size <= 262144:
+                for raw in fh:
+                    try:
+                        rec = json.loads(raw)
+                    except Exception:
+                        continue
+                    if isinstance(rec, dict):
+                        inspect_record(rec, state)
+                        if state["subagent"]:
+                            break
+            else:
+                read_bytes = 0
+                for raw in fh:
+                    read_bytes += len(raw)
+                    try:
+                        rec = json.loads(raw)
+                    except Exception:
+                        continue
+                    if isinstance(rec, dict):
+                        inspect_record(rec, state)
+                        if state["subagent"]:
+                            break
+                    if state["readable"] and state["title"]:
+                        break
+                    if read_bytes >= 262144:
+                        break
+                if not state["subagent"]:
+                    fh.seek(max(0, size - 131072))
+                    if size > 131072:
+                        fh.readline()
+                    for raw in fh:
+                        try:
+                            rec = json.loads(raw)
+                        except Exception:
+                            continue
+                        if isinstance(rec, dict):
+                            inspect_record(rec, state)
+    except OSError:
+        continue
+    if state["subagent"] or not state["readable"]:
+        continue
+    title = (state["title"] or state["first"]).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    print("{}\t{}\t{}\t{}".format(sid, size, int(mtime), title))
+    out_count += 1
+    if out_count >= limit:
+        break
+"#;
+/// 远端不按目录筛选时扫描最近 `agy` 顶层主会话（草稿态历史选择器用）：只读非凭据 `conversation_summaries.db` 与 `brain/*/transcript.jsonl`。
+const agyUnfilteredHistoryPy: &str = r#"import json, os, sqlite3, sys
+from urllib.parse import quote, unquote
+
+limit = max(1, min(100, int(sys.argv[1])))
+scan_max = min(max(limit * 4, 40), 240)
+root = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli")
+brain = os.path.join(root, "brain")
+db_path = os.path.join(root, "conversation_summaries.db")
+
+def norm_path(p):
+    if not p:
+        return ""
+    s = p.rstrip("/")
+    return s if s else "/"
+
+def uri_to_path(uri):
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return ""
+    rest = uri[7:]
+    if rest.startswith("localhost/"):
+        rest = rest[9:]
+    return norm_path(unquote(rest)) if rest.startswith("/") else ""
+
+def match_uris(raw):
+    if not raw:
+        return []
+    try:
+        arr = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for u in arr:
+        p = uri_to_path(u)
+        if p:
+            out.append(p)
+    return out
+
+def agy_request_text(raw):
+    if not isinstance(raw, str):
+        return ""
+    i = raw.find("<USER_REQUEST>")
+    if i >= 0:
+        j = raw.find("</USER_REQUEST>", i + 14)
+        if j >= 0:
+            return raw[i + 14:j].strip()
+    return raw.strip()
+
+def first_line(text):
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s:
+            return s[:120]
+    return ""
+
+def check_transcript(path, need_title):
+    has_user = False
+    fallback = ""
+    first_seen = False
+    try:
+        with open(path, "rb") as fh:
+            read_bytes = 0
+            for raw in fh:
+                read_bytes += len(raw)
+                if first_seen and b'"USER_INPUT"' not in raw:
+                    if read_bytes >= 131072:
+                        break
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except Exception:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                t = rec.get("type")
+                if not first_seen:
+                    first_seen = True
+                    if t == "SYSTEM_MESSAGE" or (isinstance(rec.get("sender"), str) and rec.get("sender").strip()):
+                        return False, ""
+                if t == "USER_INPUT":
+                    if rec.get("source") == "SYSTEM":
+                        continue
+                    req = agy_request_text(rec.get("content"))
+                    media = rec.get("media")
+                    if req or (isinstance(media, list) and len(media) > 0):
+                        has_user = True
+                        if need_title and not fallback and req:
+                            fallback = first_line(req)
+                if has_user and (not need_title or fallback or read_bytes >= 32768):
+                    break
+                if read_bytes >= 131072:
+                    break
+    except OSError:
+        return False, ""
+    return has_user, fallback
+
+meta = {}
+subagents = set()
+if os.path.isfile(db_path):
+    db_uri = "file:" + quote(db_path, safe="/")
+    con = None
+    for q in ("?mode=ro", "?mode=ro&immutable=1"):
+        try:
+            con = sqlite3.connect(db_uri + q, uri=True, timeout=2.0)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+            depth_col = "nesting_depth" if "nesting_depth" in cols else "0"
+            agent_col = "agent_name" if "agent_name" in cols else "''"
+            rows = con.execute(
+                "SELECT conversation_id, title, workspace_uris, parent_conversation_id, {}, {} FROM conversation_summaries".format(depth_col, agent_col)
+            ).fetchall()
+            for cid, title, uris, parent, depth, agent_name in rows:
+                if not isinstance(cid, str) or not cid:
+                    continue
+                if (
+                    (isinstance(parent, str) and bool(parent.strip()))
+                    or (isinstance(depth, (int, float)) and depth > 0)
+                    or (isinstance(agent_name, str) and bool(agent_name.strip()))
+                ):
+                    subagents.add(cid)
+                    continue
+                meta[cid] = (title.strip() if isinstance(title, str) else "", match_uris(uris))
+            try:
+                for (cid,) in con.execute("SELECT conversation_id FROM conversation_parents").fetchall():
+                    if isinstance(cid, str) and cid:
+                        subagents.add(cid)
+                        meta.pop(cid, None)
+            except Exception:
+                pass
+            break
+        except Exception:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                con = None
+    if con is not None:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+cands = []
+if os.path.isdir(brain):
+    try:
+        for entry in os.scandir(brain):
+            if not entry.is_dir() or entry.name in subagents:
+                continue
+            tf = os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl")
+            try:
+                st = os.stat(tf)
+            except OSError:
+                continue
+            if st.st_size <= 0:
+                continue
+            info = meta.get(entry.name)
+            title = info[0] if info else ""
+            mcwd = info[1][0] if info and info[1] else ""
+            cands.append((st.st_mtime, st.st_size, entry.name, tf, title, mcwd))
+    except OSError:
+        pass
+
+cands.sort(key=lambda x: x[0], reverse=True)
+out_count = 0
+has_more = False
+for mtime, size, cid, tf, db_title, mcwd in cands[:scan_max]:
+    ok, fallback = check_transcript(tf, not db_title)
+    if not ok:
+        continue
+    if out_count >= limit:
+        has_more = True
+        break
+    title = (db_title or fallback).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    mcwd_clean = mcwd.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    print("{}\t{}\t{}\t{}\t{}".format(cid, size, int(mtime), mcwd_clean, title))
+    out_count += 1
+if not has_more and len(cands) > scan_max and out_count >= limit:
+    has_more = True
+if has_more:
+    print("__MORE__\t1")
+"#;
 /// 新建终端的缺省尺寸（之后由右栏终端视图按实际大小调整）。
 const defaultCols: u16 = 120;
 const defaultRows: u16 = 36;
@@ -85,11 +491,19 @@ impl RemoteHub {
     /// 索引里的会话，各自认领当前接入的终端：已记的终端还在就沿用，否则按 tmux 会话名在本机已打开的终端里找。
     fn claimTerminals(&self, list: &mut [CcSession]) {
         for item in list.iter_mut() {
-            let alive = item.terminalId.as_deref().and_then(|id| self.terminals.find(id)).is_some_and(|t| t.status() != TerminalStatus::Ended);
-            if alive {
-                continue;
+            let existing = item.terminalId.as_deref().and_then(|id| self.terminals.find(id)).filter(|t| t.status() != TerminalStatus::Ended);
+            let term = match existing {
+                Some(t) => Some(t),
+                None => {
+                    item.terminalId = item.tmuxSession.as_deref().and_then(|name| self.terminals.sessionTerminals(&item.hostId).remove(name));
+                    item.terminalId.as_deref().and_then(|id| self.terminals.find(id))
+                }
+            };
+            if let Some(term) = term
+                && !item.title.is_empty()
+            {
+                term.setSessionTitle(&item.title);
             }
-            item.terminalId = item.tmuxSession.as_deref().and_then(|name| self.terminals.sessionTerminals(&item.hostId).remove(name));
         }
     }
 
@@ -124,9 +538,9 @@ impl RemoteHub {
     /// 续接索引里已有的会话（含它 `/clear` 或 `/new` 后的最新 id）时换掉原条目，沿用标题、创建时间与所属工程，左栏仍是同一个会话。
     pub async fn ccCreate(self: &Arc<Self>, request: CcCreate) -> Result<CcSession, RemoteError> {
         let adapter = request.adapter;
-        let (launch, defaultTitle) = match adapter {
-            Adapter::ClaudeCode => (Launch::ClaudeCode, "Claude Code"),
-            Adapter::Agy => (Launch::Agy, "Antigravity"),
+        let launch = match adapter {
+            Adapter::ClaudeCode => Launch::ClaudeCode,
+            Adapter::Agy => Launch::Agy,
             _ => return Err(RemoteError::bad("中栏会话只支持 Claude Code 与 Antigravity")),
         };
         let cwd = request.cwd.trim().to_owned();
@@ -147,7 +561,7 @@ impl RemoteHub {
             cwd: Some(cwd.clone()),
             cols: request.cols.unwrap_or(defaultCols),
             rows: request.rows.unwrap_or(defaultRows),
-            title: Some(defaultTitle.to_owned()),
+            title: None,
             attachSession: None,
             resumeSession: request.resume.clone(),
             model: request.model.clone(),
@@ -191,6 +605,9 @@ impl RemoteHub {
             list.push(session.clone());
             session
         })?;
+        if !session.title.is_empty() {
+            term.setSessionTitle(&session.title);
+        }
         Ok(session)
     }
 
@@ -216,7 +633,8 @@ impl RemoteHub {
 
     /// `PATCH /cc/sessions/:sessionId`：改标题（前端跟随会话记录的 `ai-title` 回写，或用户重命名）。
     pub fn ccPatch(&self, sessionId: &str, patch: CcPatch) -> Result<CcSession, RemoteError> {
-        self.ccIndex
+        let updated = self
+            .ccIndex
             .with(|list| {
                 self.claimTerminals(list);
                 let item = list.iter_mut().find(|s| s.sessionId == sessionId)?;
@@ -232,7 +650,14 @@ impl RemoteHub {
                 }
                 Some(item.clone())
             })?
-            .ok_or_else(notFound)
+            .ok_or_else(notFound)?;
+        if !updated.title.is_empty()
+            && let Some(tid) = updated.terminalId.as_deref()
+            && let Some(term) = self.terminals.find(tid)
+        {
+            term.setSessionTitle(&updated.title);
+        }
+        Ok(updated)
     }
 
     /// `DELETE /cc/sessions/:sessionId[?mode=kill|detach]`：从历史里删掉；`kill` 同时结束远端会话，缺省只断开终端（tmux 会话保留）。
@@ -276,6 +701,11 @@ impl RemoteHub {
         }
         let view = term.view();
         let cwd = view.workDir.or(view.cwd).unwrap_or_default();
+        let seedTitle = match view.title.trim() {
+            "" | "Claude Code" | "Antigravity" | "Codex" | "终端" => String::new(),
+            t if t.starts_with("终端 ") => String::new(),
+            t => cleanTitle(t),
+        };
         let now = nowMs();
         let session = CcSession {
             sessionId,
@@ -284,7 +714,7 @@ impl RemoteHub {
             cwd,
             tmuxSession: term.tmux().map(|b| b.sessionName.clone()),
             terminalId: Some(term.terminalId().to_owned()),
-            title: String::new(),
+            title: seedTitle,
             project: request.project.filter(|p| !p.trim().is_empty()),
             model: None,
             effort: None,
@@ -321,61 +751,120 @@ impl RemoteHub {
         self.hosts.get(hostId).await?;
         let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let script = format!(
-            "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nd=\"$H/projects/\"{}\n[ -d \"$d\" ] || exit 0\ncd \"$d\" || exit 0\nls -t 2>/dev/null | awk '/\\.jsonl$/{{print; if(++n>={historyMax}) exit}}' | while IFS= read -r f; do\n  sm=$(stat -c '%s %Y' \"$f\" 2>/dev/null || stat -f '%z %m' \"$f\" 2>/dev/null) || continue\n  set -- $sm\n  t=$(tail -c 131072 \"$f\" 2>/dev/null | awk -F'\"aiTitle\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{printf \"%s\", s}}')\n  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\ndone\nexit 0\n",
+            "if command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c {} {} {historyMax}\n\
+  exit 0\n\
+fi\n\
+H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\n\
+d=\"$H/projects/\"{}\n\
+[ -d \"$d\" ] || exit 0\n\
+cd \"$d\" || exit 0\n\
+n=0\n\
+ls -t 2>/dev/null | awk '/\\.jsonl$/ && !/^agent-/{{print}}' | while IFS= read -r f; do\n\
+  sm=$(stat -c '%s %Y' \"$f\" 2>/dev/null || stat -f '%z %m' \"$f\" 2>/dev/null) || continue\n\
+  set -- $sm\n\
+  [ \"${{1:-0}}\" -gt 0 ] 2>/dev/null || continue\n\
+  head -c 4096 \"$f\" 2>/dev/null | grep -Eq '\"isSidechain\"[[:space:]]*:[[:space:]]*true|\"agentId\"[[:space:]]*:[[:space:]]*\"' && continue\n\
+  grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"(assistant|user)\"' \"$f\" 2>/dev/null || continue\n\
+  t=$(tail -c 131072 \"$f\" 2>/dev/null | awk -F'\"(customTitle|aiTitle)\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{printf \"%s\", s}}')\n\
+  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\n\
+  n=$((n + 1))\n\
+  [ \"$n\" -ge {historyMax} ] && break\n\
+done\n\
+exit 0\n",
+            shellQuote(claudeHistoryPy),
+            shellQuote(cwd),
             shellQuote(&dir)
         );
         let out = runSh(self, hostId, &script, Duration::from_secs(20), 256 * 1024).await?;
-        let items = out
-            .stdoutText()
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(4, '\t');
-                let sessionId = parts.next()?.to_owned();
-                let size = parts.next()?.trim().parse().ok()?;
-                let modifiedAt = parts.next()?.trim().parse::<u64>().ok()? * 1000;
-                let title = cleanTitle(parts.next().unwrap_or_default());
-                validSessionId(&sessionId).then_some(CcHistoryItem { sessionId, title, modifiedAt, size })
-            })
-            .collect();
-        Ok(CcHistory { items })
-    }
-
-    /// 远端最近的 `agy` 会话（`$HOME/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`，绝不触碰凭据）。
-    /// 取首行 JSON 在本机解出 `<USER_REQUEST>` 第一行作标题。
-    async fn agyHistory(&self, hostId: &str) -> Result<CcHistory, RemoteError> {
-        self.hosts.get(hostId).await?;
-        let script = format!(
-            "A=\"$HOME/.gemini/antigravity-cli/brain\"\n\
-[ -d \"$A\" ] || exit 0\n\
-tab=$(printf '\\t')\n\
-find \"$A\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f 2>/dev/null | while IFS= read -r f; do\n\
-  sm=$(stat -c '%Y %s' \"$f\" 2>/dev/null || stat -f '%m %z' \"$f\" 2>/dev/null) || continue\n\
-  set -- $sm\n\
-  printf '%s\\t%s\\t%s\\n' \"$1\" \"$2\" \"$f\"\n\
-done | sort -rn | head -n {historyMax} | while IFS=\"$tab\" read -r mt sz f; do\n\
-  id=${{f#\"$A/\"}}\n\
-  id=${{id%%/*}}\n\
-  first=$(head -n 1 \"$f\" 2>/dev/null | head -c 4096 | tr '\\r\\n' '  ')\n\
-  printf '%s\\t%s\\t%s\\t%s\\n' \"$id\" \"$sz\" \"$mt\" \"$first\"\n\
-done\n\
-exit 0\n"
-        );
-        let out = runSh(self, hostId, &script, Duration::from_secs(20), 256 * 1024).await?;
+        let cwdOwned = cwd.to_owned();
         let items = out
             .stdoutText()
             .lines()
             .filter_map(|line| {
                 let mut parts = line.splitn(4, '\t');
                 let sessionId = parts.next()?.trim().to_owned();
-                let size = parts.next()?.trim().parse().ok()?;
+                let size = parts.next()?.trim().parse::<u64>().ok()?;
+                if size == 0 {
+                    return None;
+                }
                 let modifiedAt = parts.next()?.trim().parse::<u64>().ok()? * 1000;
-                let rawFirst = parts.next().unwrap_or_default();
-                let title = serde_json::from_str::<serde_json::Value>(rawFirst)
-                    .ok()
-                    .and_then(|v| v.get("content").and_then(serde_json::Value::as_str).and_then(agyTitleFromContent))
-                    .map(|t| cleanTitle(&t))
-                    .unwrap_or_default();
-                validSessionId(&sessionId).then_some(CcHistoryItem { sessionId, title, modifiedAt, size })
+                let title = cleanTitle(parts.next().unwrap_or_default());
+                validSessionId(&sessionId).then_some(CcHistoryItem {
+                    sessionId,
+                    title,
+                    modifiedAt,
+                    size,
+                    cwd: Some(cwdOwned.clone()),
+                })
+            })
+            .collect();
+        Ok(CcHistory { items })
+    }
+
+    /// 远端最近的 `agy` 顶层主会话（只读 `$HOME/.gemini/antigravity-cli/conversation_summaries.db` 与 `brain/<uuid>/.system_generated/logs/transcript.jsonl`，跳过子代理，绝不触碰凭据）。
+    async fn agyHistory(&self, hostId: &str) -> Result<CcHistory, RemoteError> {
+        self.hosts.get(hostId).await?;
+        let script = format!(
+            "if command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c {} {historyMax}\n\
+  exit 0\n\
+fi\n\
+A=\"$HOME/.gemini/antigravity-cli/brain\"\n\
+[ -d \"$A\" ] || exit 0\n\
+tab=$(printf '\\t')\n\
+n=0\n\
+find \"$A\" -maxdepth 4 -path '*/.system_generated/logs/transcript.jsonl' -type f 2>/dev/null | while IFS= read -r f; do\n\
+  sm=$(stat -c '%Y %s' \"$f\" 2>/dev/null || stat -f '%m %z' \"$f\" 2>/dev/null) || continue\n\
+  set -- $sm\n\
+  [ \"${{2:-0}}\" -gt 0 ] 2>/dev/null || continue\n\
+  printf '%s\\t%s\\t%s\\n' \"$1\" \"$2\" \"$f\"\n\
+done | sort -rn | while IFS=\"$tab\" read -r mt sz f; do\n\
+  first=$(head -n 1 \"$f\" 2>/dev/null | head -c 4096 | tr '\\r\\n\\t' '   ')\n\
+  printf '%s' \"$first\" | grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"SYSTEM_MESSAGE\"' && continue\n\
+  grep -Eq '\"type\"[[:space:]]*:[[:space:]]*\"USER_INPUT\"' \"$f\" 2>/dev/null || continue\n\
+  id=${{f#\"$A/\"}}\n\
+  id=${{id%%/*}}\n\
+  printf '%s\\t%s\\t%s\\t\\t%s\\n' \"$id\" \"$sz\" \"$mt\" \"$first\"\n\
+  n=$((n + 1))\n\
+  [ \"$n\" -ge {historyMax} ] && break\n\
+done\n\
+exit 0\n",
+            shellQuote(agyUnfilteredHistoryPy),
+        );
+        let out = runSh(self, hostId, &script, Duration::from_secs(20), 256 * 1024).await?;
+        let items = out
+            .stdoutText()
+            .lines()
+            .filter_map(|line| {
+                if line.starts_with("__MORE__\t") {
+                    return None;
+                }
+                let mut parts = line.splitn(5, '\t');
+                let sessionId = parts.next()?.trim().to_owned();
+                let size = parts.next()?.trim().parse::<u64>().ok()?;
+                if size == 0 {
+                    return None;
+                }
+                let modifiedAt = parts.next()?.trim().parse::<u64>().ok()? * 1000;
+                let matchedCwd = parts.next().map(str::trim).filter(|c| validCwd(c)).map(str::to_owned);
+                let rawTitle = parts.next().unwrap_or_default().trim();
+                let title = if rawTitle.starts_with('{') {
+                    serde_json::from_str::<serde_json::Value>(rawTitle)
+                        .ok()
+                        .and_then(|v| v.get("content").and_then(serde_json::Value::as_str).and_then(agyTitleFromContent))
+                        .map(|t| cleanTitle(&t))
+                        .unwrap_or_default()
+                } else {
+                    cleanTitle(rawTitle)
+                };
+                validSessionId(&sessionId).then_some(CcHistoryItem {
+                    sessionId,
+                    title,
+                    modifiedAt,
+                    size,
+                    cwd: matchedCwd,
+                })
             })
             .collect();
         Ok(CcHistory { items })

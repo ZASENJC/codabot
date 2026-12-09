@@ -4,17 +4,18 @@
 // 终端结束后会话照常留在历史里：只读会话记录，发消息或「继续」即在原目录续接（`--resume` / `--conversation`，§6.2）。
 // 会话内容只在内存里，不落盘；只用远端原版 TUI，不用 `claude -p` / `agy -p`。
 import { computed, reactive, ref, watch } from "vue";
-import type {
-  HarnessCcAdapter,
-  HarnessCcEffort,
-  HarnessCcHistory,
-  HarnessCcSession,
-  HarnessConvCompose,
-  HarnessConvComposeOutcome,
-  HarnessConvEntry,
-  HarnessConvLive,
-  HarnessConvMeta,
-  HarnessRemoteTerminal,
+import {
+  harnessCcEfforts,
+  type HarnessCcAdapter,
+  type HarnessCcEffort,
+  type HarnessCcHistory,
+  type HarnessCcSession,
+  type HarnessConvCompose,
+  type HarnessConvComposeOutcome,
+  type HarnessConvEntry,
+  type HarnessConvLive,
+  type HarnessConvMeta,
+  type HarnessRemoteTerminal,
 } from "@coda/contracts/harnessRemote";
 import type { HarnessAgentHistory } from "../host";
 import * as api from "../remote/remoteApi";
@@ -89,6 +90,7 @@ export interface CcSubagentView {
   error: string;
   entries: HarnessConvEntry[];
   truncated: boolean;
+  meta?: HarnessConvMeta;
 }
 
 export type CcSendResult =
@@ -132,9 +134,86 @@ const agyFallbackModels: CcModelChoice[] = [
 
 const modelsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
   adapter === "agy" ? `coda.harness.agy.models:${hostId}` : `coda.harness.cc.models:${hostId}`;
+const modelEffortsKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") =>
+  adapter === "agy" ? `coda.harness.agy.modelEfforts:${hostId}` : `coda.harness.cc.modelEfforts:${hostId}`;
 const modelsCacheKey = (hostId: string, adapter: HarnessCcAdapter = "claudeCode") => `${adapter}:${hostId}`;
-// 本次运行里见过的选择器选项（按主机与适配器），切换或看到选择器后模型菜单随之更新；重启后从 localStorage 读回。
+// 本次运行里见过的选择器选项与各模型支持的思考强度档位（按主机与适配器），切换或看到选择器后随之更新；重启后从 localStorage 读回。
 const knownModels = reactive<Record<string, readonly string[]>>({});
+const knownModelEfforts = reactive<Record<string, Record<string, readonly HarnessCcEffort[]>>>({});
+
+export function effortModelKey(model: string | undefined, adapter: HarnessCcAdapter = "claudeCode"): string {
+  const raw = model?.trim() ?? "";
+  if (!raw || /^(default|默认)\b/i.test(raw)) return "default";
+  const cleaned = raw.toLowerCase().replace(/-\d{8}$/, "").replace(/-(?:low|medium|high|xhigh|max)$/, "");
+  if (cleaned.includes("orchestrator")) return "orchestrator";
+  const base = adapter === "agy" ? cleaned : cleaned.replace(/^claude-/, "");
+  return base.replace(/[^a-z0-9]/g, "") || "default";
+}
+
+function loadSavedModelEfforts(hostId: string, adapter: HarnessCcAdapter): Record<string, readonly HarnessCcEffort[]> {
+  const cacheKey = modelsCacheKey(hostId, adapter);
+  const existing = knownModelEfforts[cacheKey];
+  if (existing) return existing;
+  const loaded: Record<string, readonly HarnessCcEffort[]> = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(modelEffortsKey(hostId, adapter)) ?? "{}") as unknown;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (Array.isArray(v)) {
+          loaded[k] = v.filter((item): item is HarnessCcEffort => harnessCcEfforts.includes(item as HarnessCcEffort));
+        }
+      }
+    }
+  } catch {
+    // 缓存损坏时退回内置按模型默认档位
+  }
+  knownModelEfforts[cacheKey] = loaded;
+  return loaded;
+}
+
+export function rememberModelEfforts(
+  hostId: string,
+  model: string | undefined,
+  levels: readonly string[] | undefined,
+  adapter: HarnessCcAdapter = "claudeCode",
+) {
+  if (!hostId || !model || levels === undefined) return;
+  const key = effortModelKey(model, adapter);
+  if (key === "default") return;
+  const valid = levels.filter((item): item is HarnessCcEffort => harnessCcEfforts.includes(item as HarnessCcEffort));
+  const map = loadSavedModelEfforts(hostId, adapter);
+  const prev = map[key];
+  if (prev && prev.length === valid.length && prev.every((item, idx) => item === valid[idx])) return;
+  map[key] = valid;
+  try {
+    localStorage.setItem(modelEffortsKey(hostId, adapter), JSON.stringify(map));
+  } catch {
+    // 存储空间受限时保留内存缓存
+  }
+}
+
+/**
+ * 指定模型支持的思考强度档位（空数组表示该模型不支持调节思考强度，应隐藏滑块）：
+ * 优先取这台主机上 `/model` 选择器实测记录到的档位；未观测过时按 CLI 实测默认值匹配（agy 1.5.27 / CC 2.1）。
+ */
+export function modelEffortLevels(
+  hostId: string | undefined,
+  model: string | undefined,
+  adapter: HarnessCcAdapter = "claudeCode",
+): HarnessCcEffort[] {
+  const key = effortModelKey(model, adapter);
+  if (hostId && key !== "default") {
+    const saved = loadSavedModelEfforts(hostId, adapter)[key];
+    if (saved !== undefined) return [...saved];
+  }
+  if (adapter === "agy") {
+    if (key === "orchestrator" || key.includes("haiku")) return [];
+    if (key.includes("carbon") || key.includes("opus") || key.includes("sonnet")) return ["low", "medium", "high"];
+    return ["low", "medium", "high", "xhigh"];
+  }
+  if (key.includes("haiku")) return [];
+  return [...harnessCcEfforts];
+}
 
 /** 选择器选项行 → 名称与说明（两个以上空格分隔，去掉当前项的 `✔` 或 `(current)`）。 */
 export function parseModelOption(line: string): CcModelChoice & { current: boolean } {
@@ -611,7 +690,7 @@ export function createCcStore(remote: RemoteSession) {
     },
   );
 
-  // 标题跟随会话记录的 `ai-title`（只写本机索引里的标题，§6.2）
+  // 标题跟随会话记录与远端标题索引（`ai-title` / `custom-title` / `agy` `conversation_summaries.db`，只写本机索引里的标题，§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.meta.title] as const,
     ([sessionId, metaTitle]) => {
@@ -621,6 +700,7 @@ export function createCcStore(remote: RemoteSession) {
       session.title = next;
       void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
     },
+    { immediate: true },
   );
 
   // —— 发送 ——
@@ -716,8 +796,20 @@ export function createCcStore(remote: RemoteSession) {
       if (result.ok && session) {
         const adapter = sessionAdapter(session);
         rememberModels(session.hostId, result.outcome.models ?? [], adapter);
+        if (result.outcome.effortLevels !== undefined) {
+          rememberModelEfforts(session.hostId, result.outcome.model, result.outcome.effortLevels, adapter);
+        }
         const state = conversations[session.sessionId];
-        if (state) state.meta = mergeMeta(state.meta, { model: result.outcome.model, effort: result.outcome.effort ?? (target.effort ? undefined : state.meta.effort) });
+        if (state) {
+          const unsupported = result.outcome.effortLevels !== undefined && result.outcome.effortLevels.length === 0;
+          const nextEffort = unsupported
+            ? undefined
+            : result.outcome.effort ?? (target.model || target.effort ? undefined : state.meta.effort);
+          state.meta = {
+            ...mergeMeta(state.meta, { model: result.outcome.model }),
+            effort: nextEffort,
+          };
+        }
       }
       return result;
     } finally {
@@ -774,6 +866,7 @@ export function createCcStore(remote: RemoteSession) {
       const result = await api.conversationSubagent(terminal.terminalId, agentId);
       state.entries = result.entries;
       state.truncated = result.truncated;
+      state.meta = result.meta;
     } catch (error) {
       state.error = api.errorMessage(error, "读取子代理记录失败");
     } finally {
@@ -847,6 +940,8 @@ export function createCcStore(remote: RemoteSession) {
     project?: string;
     text: string;
     resume?: string;
+    /** 续接远端历史会话时沿用其既有标题。 */
+    title?: string;
     /** 续接的是索引里的哪个会话（左栏里它被新条目替换）。 */
     replaces?: string;
     launch?: CcLaunchChoice;
@@ -877,6 +972,10 @@ export function createCcStore(remote: RemoteSession) {
       return undefined;
     }
     setStartPhase(openingKey, "");
+    if (!session.title && input.title?.trim()) {
+      session.title = input.title.trim();
+      void api.patchCcSession(session.sessionId, { title: session.title }).catch(() => undefined);
+    }
     const key = session.sessionId;
     if (input.replaces && input.replaces !== session.sessionId) {
       delete conversations[input.replaces];

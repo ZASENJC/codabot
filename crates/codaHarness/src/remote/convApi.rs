@@ -180,9 +180,33 @@ pub struct LiveView {
     /// 终端页脚上显示的当前思考强度（小写，如 `high`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 终端屏幕状态槽里实时列出的运行中子代理 / 后台任务（如 `agy` 输入框下方的 `● Agent(type: role)  Reading file · 18s`）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<LiveTask>,
     /// 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+}
+
+/// 终端屏幕状态槽里实时显示的一条子代理或后台任务。
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTask {
+    /// `subagent` 或 `background`。
+    pub kind: String,
+    /// `running` / `waiting` / `completed` / `failed` / `stopped`。
+    pub status: String,
+    /// 角色名或任务标题（如 `Frontend Modules Researcher`）。
+    pub title: String,
+    /// 子代理类型（如 `research`、`browser`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagentType: Option<String>,
+    /// 屏幕上实时显示的当前动作（如 `Reading file`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// 屏幕上实时显示的已运行时间（如 `18s`、`1m 20s`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed: Option<String>,
 }
 
 /// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。
@@ -200,6 +224,9 @@ pub struct LiveDialog {
     /// 特定选择器：`model`（`/model` 打开的模型选择器，作答用 `modelPick`，绝不回车——回车会改全局默认）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picker: Option<String>,
+    /// 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示选择器未列出全部档位）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effortLevels: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -291,9 +318,12 @@ pub struct ComposeOutcome {
     /// `switchModel` 时选择器里列出的模型（原样的选项行，前端缓存后用作模型菜单）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// `switchModel` 时选择器里观测到的所选模型支持的思考强度档位（空数组表示明确不支持；缺省表示未列出全部档位）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effortLevels: Option<Vec<String>>,
 }
 
-/// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5）。
+/// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（CC `Task`/`Agent` 或 `agy` `invoke_subagent`）自己的会话记录（TV5）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvSubagent {
@@ -301,6 +331,9 @@ pub struct ConvSubagent {
     pub entries: Vec<ConvEntry>,
     /// 文件过大，只读了末尾。
     pub truncated: bool,
+    /// 子代理自身记录中汇总的元数据（模型、思考强度、上下文用量等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ConvMeta>,
 }
 
 fn defaultConvAdapter() -> super::api::Adapter {
@@ -416,6 +449,8 @@ pub struct CcHistoryItem {
     pub title: String,
     pub modifiedAt: u64,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

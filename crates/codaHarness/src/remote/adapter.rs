@@ -4,6 +4,7 @@
 
 use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, AgentView, DialogKind};
+use super::convApi::LiveTask;
 use super::{agyTui, claudeTui, codexTui};
 use sha2::{Digest, Sha256};
 
@@ -66,6 +67,8 @@ pub(crate) struct Patterns {
     pub image: &'static str,
     /// 图片路径粘进输入框后在输入框上方显示 `N media attached` 摘要（`agy`）。
     pub mediaAttached: bool,
+    /// 输入框下分隔线与页脚上分隔线之间是否可能出现子代理 / 后台任务状态槽（`agy`）。
+    pub statusDock: bool,
 }
 
 /// 输入框内容。
@@ -139,11 +142,13 @@ fn observeRows(adapter: Adapter, rows: &[&str], screen: Option<&vt100::Screen>) 
     }
 }
 
-/// 输入框：屏幕最后两条分隔线之间，首行以提示符开头（行号 `top` 与 `bottom` 为分隔线所在行）。
-#[derive(Clone, Copy, Debug)]
-struct BoxSpan {
-    top: usize,
-    bottom: usize,
+/// 输入框：上分隔线 `top`、下分隔线 `bottom`；若输入框下方还夹着状态槽（如 `agy` 子代理面板），
+/// `footerTop` 为状态槽下分隔线，否则等于 `bottom`。页脚始终在 `footerTop + 1..`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BoxSpan {
+    pub top: usize,
+    pub bottom: usize,
+    pub footerTop: usize,
 }
 
 fn isSeparator(line: &str) -> bool {
@@ -162,33 +167,313 @@ fn stripGlyph(line: &str, glyph: char) -> Option<&str> {
     }
 }
 
-fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
-    let seps: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| isSeparator(r)).map(|(i, _)| i).collect();
-    let [.., top, bottom] = seps[..] else { return None };
-    let inner = rows.get(top + 1..bottom)?;
-    let first = inner.first()?;
-    stripGlyph(first, p.promptGlyph)?;
+fn validPrompt(rows: &[&str], top: usize, bottom: usize, p: &Patterns, forDock: bool) -> bool {
+    let Some(inner) = rows.get(top + 1..bottom) else { return false };
+    let Some(first) = inner.first() else { return false };
+    if stripGlyph(first, p.promptGlyph).is_none() {
+        return false;
+    }
     // 框内是编号菜单（对话框被分隔线夹住）时不是输入框
     let numbered = inner.iter().filter(|r| parseNumbered(r).is_some()).count();
     if numbered >= 2 {
-        return None;
+        return false;
     }
-    // 分隔线之下只允许少量页脚行
-    let below = rows[bottom + 1..].iter().filter(|r| !r.trim().is_empty()).count();
-    (below <= 4).then_some(BoxSpan { top, bottom })
+    if forDock {
+        // 排除历史上已完成的对话回合（首行也是 `> `，但随后带有思考 / 探索 / 派发记录行）
+        let looksLikeHistory = inner[1..].iter().any(|r| {
+            let t = r.trim_start();
+            t.starts_with("○ Thought for ")
+                || t.starts_with("O Thought for ")
+                || t.starts_with("Thought for ")
+                || t.starts_with("● Explored ")
+                || t.starts_with("● Spawned ")
+        });
+        if looksLikeHistory {
+            return false;
+        }
+    }
+    true
 }
 
-/// 输入框上分隔线所在行（实时层只读它之上的动态区，见 `liveRegion.rs`）；没有识别出输入框返回 `None`。
-pub(crate) fn promptBoxTop(adapter: Adapter, rows: &[&str]) -> Option<usize> {
-    findBox(rows, patternsOf(adapter)?).map(|span| span.top)
+fn findBox(rows: &[&str], p: &Patterns) -> Option<BoxSpan> {
+    let seps: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| isSeparator(r)).map(|(i, _)| i).collect();
+    if seps.len() < 2 {
+        return None;
+    }
+    let n = seps.len();
+    let (top, bottom) = (seps[n - 2], seps[n - 1]);
+    // 分隔线之下只允许少量页脚行
+    let below = rows[bottom + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+    if below <= 4 && validPrompt(rows, top, bottom, p, false) {
+        return Some(BoxSpan { top, bottom, footerTop: bottom });
+    }
+    // `agy` 有运行中子代理 / 后台任务时，输入框与页脚之间夹着状态槽（第三条分隔线）
+    if p.statusDock && n >= 3 {
+        let (top, bottom, footerTop) = (seps[n - 3], seps[n - 2], seps[n - 1]);
+        let belowFooter = rows[footerTop + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+        if belowFooter <= 4
+            && validPrompt(rows, top, bottom, p, true)
+            && isStatusDock(&rows[bottom + 1..footerTop], p)
+        {
+            return Some(BoxSpan { top, bottom, footerTop });
+        }
+    }
+    None
+}
+
+/// 输入框定位（`top`、`bottom` 与状态槽下沿 `footerTop`），供实时层取动态区、状态槽与页脚。
+pub(crate) fn promptBox(adapter: Adapter, rows: &[&str]) -> Option<BoxSpan> {
+    findBox(rows, patternsOf(adapter)?)
 }
 
 /// 正在运行：输入框紧上方或页脚有忙碌片段，或输入框上方（可隔着待办列表等）有转圈行。
 /// 页脚只靠片段不够：窄终端（侧边栏）里 `⏵⏵ bypass permissions on · esc to interrupt` 会被截成 `… · esc to inter…`。
 fn isBusy(rows: &[&str], span: BoxSpan, p: &Patterns) -> bool {
     let above = &rows[span.top.saturating_sub(4)..span.top];
-    let below = &rows[span.bottom + 1..];
+    let below = &rows[span.footerTop + 1..];
     above.iter().chain(below.iter()).any(|row| hasBusyMarker(row, p)) || rows[span.top.saturating_sub(spinnerSpan)..span.top].iter().any(|row| isSpinnerLine(row, p))
+}
+
+fn isDockBraille(c: char) -> bool {
+    ('\u{2800}'..='\u{28FF}').contains(&c)
+}
+
+/// 匹配时长片段（`18s`、`450ms`、`1m 23s`、`2h 5m`、`3.2s`）。
+fn isElapsedToken(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() || t.len() > 16 || !t.is_ascii() {
+        return false;
+    }
+    let mut parts = t.split_whitespace().peekable();
+    if parts.peek().is_none() {
+        return false;
+    }
+    parts.all(|part| {
+        let rest = part
+            .strip_suffix("ms")
+            .or_else(|| part.strip_suffix(['s', 'm', 'h']));
+        let Some(num) = rest else { return false };
+        !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && num.bytes().any(|b| b.is_ascii_digit())
+            && num.bytes().filter(|b| *b == b'.').count() <= 1
+    })
+}
+
+/// 拆分 `Reading file · 18s` → `(Some("Reading file"), Some("18s"))`。
+fn splitActivityElapsed(tail: &str) -> (Option<String>, Option<String>) {
+    let trimmed = tail.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if isElapsedToken(trimmed) {
+        return (None, Some(trimmed.to_owned()));
+    }
+    if let Some((head, last)) = trimmed.rsplit_once(" · ")
+        && isElapsedToken(last)
+    {
+        let act = head.trim();
+        return ((!act.is_empty()).then(|| act.to_owned()), Some(last.trim().to_owned()));
+    }
+    (Some(trimmed.to_owned()), None)
+}
+
+fn refineDockStatus(base: &'static str, activity: Option<&str>) -> &'static str {
+    if base != "running" {
+        return base;
+    }
+    let Some(act) = activity else { return base };
+    let lower = act.trim().to_ascii_lowercase();
+    if lower.starts_with("waiting") || lower.starts_with("idle") || lower.starts_with("paused") {
+        "waiting"
+    } else if lower.starts_with("completed") || lower.starts_with("done") || lower.starts_with("finished") {
+        "completed"
+    } else if lower.starts_with("failed") || lower.starts_with("error") {
+        "failed"
+    } else if lower.starts_with("stopped") || lower.starts_with("killed") || lower.starts_with("canceled") || lower.starts_with("cancelled") {
+        "stopped"
+    } else {
+        base
+    }
+}
+
+/// 在 `(` 之后寻找配对的 `)`（支持角色名里自带括号）；窄终端被截断时退回按两个以上空格切分。
+fn splitParenSubject(afterOpen: &str) -> (&str, &str) {
+    let mut depth = 1usize;
+    for (idx, ch) in afterOpen.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (&afterOpen[..idx], afterOpen[idx + 1..].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    match afterOpen.find("  ") {
+        Some(at) => (&afterOpen[..at], afterOpen[at..].trim()),
+        None => (afterOpen, ""),
+    }
+}
+
+/// 解析状态槽里的一条任务 / 子代理行，如：
+/// `● Agent(research: Frontend Modules Researcher)  Reading file · 18s`
+pub(crate) fn parseDockTask(row: &str) -> Option<LiveTask> {
+    let trimmed = row.trim();
+    let mut chars = trimmed.chars();
+    let glyph = chars.next()?;
+    let baseStatus = match glyph {
+        '●' => "running",
+        c if isDockBraille(c) => "running",
+        '○' | '◯' | '◌' => "waiting",
+        '✓' | '✔' => "completed",
+        '✗' | '✕' | '✖' => "failed",
+        '■' | '▪' | '◼' => "stopped",
+        _ => return None,
+    };
+    if !chars.next()?.is_whitespace() {
+        return None;
+    }
+    let rest = chars.as_str().trim();
+    if rest.is_empty() {
+        return None;
+    }
+    // 1. 结构化前缀：`Agent(...)` / `Subagent(...)` 或后台任务前缀 `Task(...)` / `Shell(...)` / `Command(...)` / `Timer(...)` 等
+    if let Some(open) = rest.find('(') {
+        let prefix = rest[..open].trim();
+        let lowerPrefix = prefix.to_ascii_lowercase();
+        let afterOpen = &rest[open + 1..];
+        if matches!(lowerPrefix.as_str(), "agent" | "subagent") {
+            let (inside, tail) = splitParenSubject(afterOpen);
+            let inside = inside.trim();
+            if inside.is_empty() {
+                return None;
+            }
+            let (subagentType, title) = match inside.split_once(':') {
+                Some((ty, role))
+                    if !ty.trim().is_empty()
+                        && !role.trim().is_empty()
+                        && ty.trim().len() <= 32
+                        && !ty.trim().contains(char::is_whitespace) =>
+                {
+                    (Some(ty.trim().to_owned()), role.trim().to_owned())
+                }
+                _ => (None, inside.to_owned()),
+            };
+            let (activity, elapsed) = splitActivityElapsed(tail);
+            let status = refineDockStatus(baseStatus, activity.as_deref()).to_owned();
+            return Some(LiveTask { kind: "subagent".to_owned(), status, title, subagentType, activity, elapsed });
+        }
+        if matches!(lowerPrefix.as_str(), "task" | "command" | "shell" | "bash" | "timer" | "cron" | "background" | "daemon" | "workflow") {
+            let (inside, tail) = splitParenSubject(afterOpen);
+            let title = inside.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let (activity, elapsed) = splitActivityElapsed(tail);
+            let status = refineDockStatus(baseStatus, activity.as_deref()).to_owned();
+            return Some(LiveTask { kind: "background".to_owned(), status, title: title.to_owned(), subagentType: None, activity, elapsed });
+        }
+    }
+    // 2. 无括号形态的后台任务行：必须带尾部 ` · <时长>`，且不是主屏对话步骤行
+    let (head, last) = rest.rsplit_once(" · ")?;
+    if !isElapsedToken(last) {
+        return None;
+    }
+    let headLower = head.trim_start().to_ascii_lowercase();
+    if ["explored ", "spawned ", "thought ", "read ", "edited ", "wrote ", "ran ", "searched ", "listed "]
+        .iter()
+        .any(|verb| headLower.starts_with(verb))
+    {
+        return None;
+    }
+    let (title, activity) = match head.rfind("  ") {
+        Some(at) => (head[..at].trim(), Some(head[at..].trim()).filter(|s| !s.is_empty()).map(str::to_owned)),
+        None => (head.trim(), None),
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let status = refineDockStatus(baseStatus, activity.as_deref()).to_owned();
+    Some(LiveTask {
+        kind: "background".to_owned(),
+        status,
+        title: title.to_owned(),
+        subagentType: None,
+        activity,
+        elapsed: Some(last.trim().to_owned()),
+    })
+}
+
+fn isDockAuxLine(line: &str) -> bool {
+    if line.starts_with("  ") {
+        return true;
+    }
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.starts_with('…')
+        || trimmed.starts_with("...")
+        || trimmed.starts_with('+')
+        || trimmed.starts_with(['↑', '↓'])
+        || lower.starts_with("and ")
+        || lower.starts_with("ctrl+")
+        || lower.contains(" more")
+        || lower.contains("to expand")
+        || lower.contains("to manage")
+        || lower.contains("subagent")
+}
+
+/// 输入框下分隔线与页脚上分隔线之间是否是 `agy` 的子代理 / 后台任务状态槽（防止把旧回合或对话框误当状态槽）。
+fn isStatusDock(dock: &[&str], p: &Patterns) -> bool {
+    let nonBlank: Vec<&str> = dock.iter().copied().filter(|r| !r.trim().is_empty()).collect();
+    if nonBlank.is_empty() || nonBlank.len() > 24 {
+        return false;
+    }
+    if nonBlank.iter().any(|r| stripGlyph(r, p.promptGlyph).is_some() || parseNumbered(r).is_some() || parseSelected(r).is_some()) {
+        return false;
+    }
+    let mut parsed = 0usize;
+    for line in &nonBlank {
+        if parseDockTask(line).is_some() {
+            parsed += 1;
+        } else if !isDockAuxLine(line) {
+            return false;
+        }
+    }
+    parsed >= 1
+}
+
+/// 从 `agy` 状态槽提取实时任务 / 子代理列表（窄屏折行到下一行缩进的动作与耗时一并接回上一项）。
+pub(crate) fn dockTasks(adapter: Adapter, rows: &[&str]) -> Vec<LiveTask> {
+    let Some(span) = promptBox(adapter, rows) else { return Vec::new() };
+    if span.footerTop <= span.bottom {
+        return Vec::new();
+    }
+    let mut out: Vec<LiveTask> = Vec::new();
+    for &row in &rows[span.bottom + 1..span.footerTop] {
+        if row.trim().is_empty() {
+            continue;
+        }
+        if let Some(task) = parseDockTask(row) {
+            out.push(task);
+        } else if row.starts_with("  ")
+            && let Some(prev) = out.last_mut()
+            && prev.activity.is_none()
+            && prev.elapsed.is_none()
+        {
+            let (activity, elapsed) = splitActivityElapsed(row.trim());
+            if activity.is_some() || elapsed.is_some() {
+                if prev.status == "running" {
+                    prev.status = refineDockStatus("running", activity.as_deref()).to_owned();
+                }
+                prev.activity = activity;
+                prev.elapsed = elapsed;
+            }
+        }
+    }
+    out
 }
 
 /// 行内含忙碌片段；或行尾以 `…` 截断、截断处正好是某个片段的开头（前面是行首、空白或 `·`）。

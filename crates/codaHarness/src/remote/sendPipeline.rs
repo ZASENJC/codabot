@@ -5,7 +5,7 @@ use super::adapter::Observation;
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
 use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
-use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort};
+use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort, pickerEffortLevels};
 use super::ptyChannel::claudeEfforts;
 use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
@@ -254,6 +254,7 @@ struct ModelSwitched {
     model: String,
     effort: Option<String>,
     models: Vec<String>,
+    effortLevels: Option<Vec<String>>,
 }
 
 /// 选项行的名称部分：`Sonnet 5.5   Most efficient…` → `Sonnet 5.5`（两个以上空格分隔说明，去掉当前项的 `✔`）。
@@ -349,8 +350,8 @@ impl RemoteHub {
             ComposeAct::SwitchModel(target) => switched = Some(flow.switchModel(target, req.clearPrompt).await?),
         }
         let agent = freshObs(&term).view;
-        let (model, effort, models) = switched.map_or((None, None, Vec::new()), |s| (Some(s.model), s.effort, s.models));
-        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models })
+        let (model, effort, models, effortLevels) = switched.map_or((None, None, Vec::new(), None), |s| (Some(s.model), s.effort, s.models, s.effortLevels));
+        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models, effortLevels })
     }
 }
 
@@ -676,10 +677,12 @@ impl Flow<'_> {
         }
         let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
         let model = now.selected.and_then(|i| now.options.get(i)).map(|line| optionLabel(line)).unwrap_or_default();
-        let effort = pickerEffort(&term.screenNow().contents);
+        let screenNow = term.screenNow().contents;
+        let effort = pickerEffort(&screenNow);
+        let effortLevels = pickerEffortLevels(&screenNow);
         self.write(confirmBytes).await?;
         match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
-            Some(()) => Ok(ModelSwitched { model, effort, models }),
+            Some(()) => Ok(ModelSwitched { model, effort, models, effortLevels }),
             None => Err(RemoteError::conflict("PICK_NOT_APPLIED", format!("按 {confirmName} 后模型选择器没有关闭，请在终端里确认"))),
         }
     }
@@ -707,6 +710,11 @@ impl Flow<'_> {
         let term = self.term;
         let unavailable = || RemoteError::conflict("EFFORT_UNAVAILABLE", format!("所选模型不支持「{target}」思考强度"));
         let want = claudeEfforts.iter().position(|e| *e == target).ok_or_else(|| invalid("未知的思考强度"))?;
+        if let Some(supported) = pickerEffortLevels(&term.screenNow().contents)
+            && !supported.iter().any(|e| e == target)
+        {
+            return Err(unavailable());
+        }
         let current = || pickerEffort(&term.screenNow().contents);
         for _ in 0..effortPressMax {
             let now = self.waitFor(pickWait, current).await?.ok_or_else(unavailable)?;

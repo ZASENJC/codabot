@@ -407,7 +407,20 @@ async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
             if lastPath.is_none() && missed && size <= freshMax { 0 } else { size }
         };
         lastPath = Some(tr.path.clone());
-        Follow { hub, term: &term, tr: &tr, offset: start, buf: Vec::new(), pid: None, needRelocate: false }.run(switched, &mut wanted).await;
+        Follow {
+            hub,
+            term: &term,
+            tr: &tr,
+            offset: start,
+            buf: Vec::new(),
+            pid: None,
+            needRelocate: false,
+            agyTitle: None,
+            agyTitleDue: (tr.format == Format::Agy).then(|| Instant::now() + Duration::from_secs(2)),
+            agyTitleTries: 0,
+        }
+        .run(switched, &mut wanted)
+        .await;
     }
 }
 
@@ -420,6 +433,12 @@ struct Follow<'a> {
     pid: Option<u32>,
     /// 在刚读到的记录里看到 `/clear` 或 `/resume` 命令时置位，尽快核对是否已切换会话文件。
     needRelocate: bool,
+    /// `agy` 最近一次从 `conversation_summaries.db` 读到的 AI 生成会话标题（不落 `transcript.jsonl`）。
+    agyTitle: Option<String>,
+    /// 下次轮询 `conversation_summaries.db` 标题的时刻。
+    agyTitleDue: Option<Instant>,
+    /// 连续未查到 `agy` DB 标题时的退避计数。
+    agyTitleTries: u8,
 }
 
 enum Next {
@@ -443,6 +462,7 @@ impl Follow<'_> {
         let mut lastRelocate = Instant::now();
         let mut lastInputSeen = self.term.lastHumanInput();
         let mut inputCheckStage = 0u8;
+        let mut lastAgentState = self.term.agentView().state;
         loop {
             let next = match stream.as_mut() {
                 Some(s) => tokio::select! {
@@ -488,6 +508,18 @@ impl Follow<'_> {
                 }
             }
             if self.term.status() == TerminalStatus::Running {
+                let currentState = self.term.agentView().state;
+                if self.tr.format == Format::Agy {
+                    if lastAgentState == AgentState::Working && currentState == AgentState::Idle && self.agyTitle.is_none() {
+                        self.agyTitleDue = Some(Instant::now() + Duration::from_secs(1));
+                        self.agyTitleTries = 0;
+                    }
+                    if self.agyTitleDue.is_some_and(|at| Instant::now() >= at) {
+                        self.agyTitleDue = None;
+                        self.refreshAgyTitle(liveStream).await;
+                    }
+                }
+                lastAgentState = currentState;
                 let latestInput = self.term.lastHumanInput();
                 if latestInput != lastInputSeen {
                     lastInputSeen = latestInput;
@@ -504,7 +536,7 @@ impl Follow<'_> {
                     }
                     _ => false,
                 };
-                let periodicGap = if self.term.agentView().state == AgentState::Working { relocateWorking } else { relocateIdle };
+                let periodicGap = if currentState == AgentState::Working { relocateWorking } else { relocateIdle };
                 let due = (self.needRelocate && lastRelocate.elapsed() >= relocateSoon) || inputDue || lastRelocate.elapsed() >= periodicGap;
                 if due {
                     self.needRelocate = false;
@@ -512,6 +544,9 @@ impl Follow<'_> {
                     if let Some(found) = self.relocate().await {
                         self.term.ctx().setTranscript(Some(found));
                         return;
+                    }
+                    if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
+                        self.refreshAgyTitle(liveStream).await;
                     }
                 }
             }
@@ -552,6 +587,13 @@ impl Follow<'_> {
             if entries.iter().any(|entry| matches!(&entry.body, ConvBody::Command { name, .. } if isSwitchCommand(name))) {
                 self.needRelocate = true;
             }
+            if let Some(title) = meta.title.as_deref() {
+                self.term.setSessionTitle(title);
+            }
+            if self.tr.format == Format::Agy && self.agyTitle.is_none() && self.agyTitleDue.is_none() {
+                self.agyTitleDue = Some(Instant::now() + Duration::from_secs(2));
+                self.agyTitleTries = 0;
+            }
             let from = self.offset;
             self.buf.drain(..consumed);
             self.offset += consumed as u64;
@@ -561,6 +603,28 @@ impl Follow<'_> {
             self.offset += self.buf.len() as u64;
             self.buf.clear();
             self.emit(from, Vec::new(), None, false, liveStream);
+        }
+    }
+
+    /// 查远端 `conversation_summaries.db` 获取 `agy` 异步生成的真实会话标题；有新标题时以纯元数据增量推送给中栏与终端标签。
+    async fn refreshAgyTitle(&mut self, liveStream: bool) {
+        let Some(sid) = transcript::agySessionIdOf(&self.tr.path) else {
+            return;
+        };
+        let found = transcript::readAgyTitle(self.hub, self.term.hostId(), sid).await;
+        if let Some(title) = found.title {
+            if self.agyTitle.as_deref() != Some(title.as_str()) {
+                self.agyTitle = Some(title.clone());
+                self.term.setSessionTitle(&title);
+                let meta = ConvMeta { title: Some(title), ..ConvMeta::default() };
+                self.emit(self.offset, Vec::new(), Some(meta), false, liveStream);
+            }
+            return;
+        }
+        if self.agyTitle.is_none() && self.agyTitleTries < 3 {
+            let delay = 4u64 << self.agyTitleTries;
+            self.agyTitleTries += 1;
+            self.agyTitleDue = Some(Instant::now() + Duration::from_secs(delay));
         }
     }
 
