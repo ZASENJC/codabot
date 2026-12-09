@@ -237,13 +237,16 @@ import {
   type ScienceQuote,
 } from "../../quote";
 import { createModelLabeler } from "../../format";
-import { useScienceHost } from "../../host";
+import { useScienceHost, type ScienceModelOption } from "../../host";
 import {
+  loadCustomRoundtablePresets,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
+  resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
   roundtablePresets,
   roundtableSeatColorIndex,
+  visibleBuiltInRoundtablePresets,
 } from "../../presets";
 import seatConfigBar from "./seatConfigBar.vue";
 
@@ -293,8 +296,43 @@ const textareaRef = ref<HTMLTextAreaElement>();
 const singleModelId = ref("");
 const singleThinkingLevel = ref<ThinkingLevel>("medium");
 
-const initialPreset = pickDistinctModelsForPreset(
-  roundtablePresets[0]!,
+const customRoundtableLabel = "自定义圆桌";
+
+function resolveDefaultRoundtablePreset(
+  models: readonly ScienceModelOption[],
+  defId?: string,
+  defThinking?: string,
+) {
+  const firstBuiltIn = visibleBuiltInRoundtablePresets()[0];
+  if (firstBuiltIn) {
+    const resolved = pickDistinctModelsForPreset(firstBuiltIn, models, defId, defThinking);
+    return {
+      seats: resolved.seats,
+      moderator: resolved.moderator,
+      enablePeerReview: resolved.enablePeerReview,
+      label: firstBuiltIn.label,
+    };
+  }
+  const firstCustom = loadCustomRoundtablePresets()[0];
+  if (firstCustom) {
+    const resolved = resolveCustomRoundtablePreset(firstCustom, models, defId, defThinking);
+    return {
+      seats: resolved.seats,
+      moderator: resolved.moderator,
+      enablePeerReview: resolved.enablePeerReview,
+      label: firstCustom.label,
+    };
+  }
+  const fallback = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
+  return {
+    seats: fallback.seats,
+    moderator: fallback.moderator,
+    enablePeerReview: fallback.enablePeerReview,
+    label: customRoundtableLabel,
+  };
+}
+
+const initialPreset = resolveDefaultRoundtablePreset(
   availableModels.value,
   defaultModelId.value,
   defaultThinkingLevel.value,
@@ -303,7 +341,7 @@ const roundtableSeats = ref<RoundtableSeatConfig[]>(initialPreset.seats);
 const roundtableModerator = ref<RoundtableModeratorConfig>(initialPreset.moderator);
 const enablePeerReview = ref<boolean>(initialPreset.enablePeerReview);
 const roundtableConfigOpen = ref(true);
-const roundtablePresetLabel = ref(roundtablePresets[0]!.label);
+const roundtablePresetLabel = ref(initialPreset.label);
 const hasDuplicateRoundtableModels = computed(() => {
   const chosen = roundtableSeats.value.map(s => s.modelId).filter(Boolean);
   return chosen.length > 1 && new Set(chosen).size < chosen.length;
@@ -351,9 +389,11 @@ watch(
     singleThinkingLevel.value = resolveActiveThinkingLevel(selectedSingleModel.value, singleThinkingLevel.value, defThinking);
 
     if (models.length && roundtableSeats.value.every(s => !s.modelId || !models.some(m => m.id === s.modelId))) {
-      const nextPreset = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
+      const nextPreset = resolveDefaultRoundtablePreset(models, defId, defThinking);
       roundtableSeats.value = nextPreset.seats;
       roundtableModerator.value = nextPreset.moderator;
+      enablePeerReview.value = nextPreset.enablePeerReview;
+      roundtablePresetLabel.value = nextPreset.label;
     }
   },
   { immediate: true },

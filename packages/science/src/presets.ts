@@ -280,6 +280,85 @@ function readScienceSettings(raw: Record<string, unknown> | undefined): Record<s
     : {};
 }
 
+const builtInRoundtablePresetIds = new Set(roundtablePresets.map(preset => preset.id));
+
+export function parseHiddenBuiltInRoundtablePresets(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || !builtInRoundtablePresetIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function loadHiddenBuiltInRoundtablePresets(): string[] {
+  const host = tryUseScienceHost();
+  return parseHiddenBuiltInRoundtablePresets(
+    readScienceSettings(host?.settings.value).hiddenBuiltInRoundtablePresets,
+  );
+}
+
+export function visibleBuiltInRoundtablePresets(hiddenIds?: readonly string[]): RoundtablePreset[] {
+  const hidden = new Set(
+    hiddenIds === undefined
+      ? loadHiddenBuiltInRoundtablePresets()
+      : parseHiddenBuiltInRoundtablePresets(hiddenIds),
+  );
+  return roundtablePresets.filter(preset => !hidden.has(preset.id));
+}
+
+export async function hideBuiltInRoundtablePreset(presetId: string): Promise<string[]> {
+  const host = useScienceHost();
+  const targetId = presetId.trim();
+  if (!targetId || !builtInRoundtablePresetIds.has(targetId)) {
+    return loadHiddenBuiltInRoundtablePresets();
+  }
+  let savedList: string[] = [];
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const stored = parseHiddenBuiltInRoundtablePresets(science.hiddenBuiltInRoundtablePresets);
+    const alreadyHidden = stored.includes(targetId);
+    savedList = alreadyHidden ? stored : parseHiddenBuiltInRoundtablePresets([...stored, targetId]);
+    if (
+      alreadyHidden &&
+      Array.isArray(science.hiddenBuiltInRoundtablePresets) &&
+      science.hiddenBuiltInRoundtablePresets.length === savedList.length
+    ) {
+      return undefined;
+    }
+    return {
+      science: {
+        ...science,
+        hiddenBuiltInRoundtablePresets: savedList,
+      },
+    };
+  });
+  return savedList;
+}
+
+export async function restoreBuiltInRoundtablePresets(): Promise<string[]> {
+  const host = useScienceHost();
+  await host.saveSettings(current => {
+    const science = readScienceSettings(current);
+    const raw = science.hiddenBuiltInRoundtablePresets;
+    if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) {
+      return undefined;
+    }
+    return {
+      science: {
+        ...science,
+        hiddenBuiltInRoundtablePresets: [],
+      },
+    };
+  });
+  return [];
+}
+
 function readLegacyCustomRoundtablePresets(): { hasKey: boolean; presets: CustomRoundtablePreset[] } {
   if (typeof localStorage === "undefined") return { hasKey: false, presets: [] };
   let raw: string | null;

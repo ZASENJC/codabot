@@ -2,26 +2,40 @@
   <div class="seatConfigBar" role="region" aria-label="圆桌席位配置">
     <header class="configHeader">
       <div class="presetScroll" role="list" aria-label="圆桌预设">
-        <button
-          v-for="preset in roundtablePresets"
+        <div
+          v-for="preset in visibleBuiltInPresets"
           :key="preset.id"
-          type="button"
           class="presetPill"
           :class="{ active: activePresetId === preset.id }"
-          :title="preset.description"
-          :disabled="disabled"
-          @click="applyBuiltInPreset(preset)">
-          {{ preset.label }}
-        </button>
+          role="listitem">
+          <button
+            type="button"
+            class="presetApply"
+            :disabled="disabled"
+            :title="preset.description"
+            @click="applyBuiltInPreset(preset)">
+            {{ preset.label }}
+          </button>
+          <button
+            type="button"
+            class="presetRemove"
+            :disabled="disabled || savingPreset"
+            :aria-label="`删除内置预设 ${preset.label}`"
+            title="删除此预设"
+            @click.stop="removeBuiltInPreset(preset)">
+            <icon-x :size="11" aria-hidden="true" />
+          </button>
+        </div>
 
         <div
           v-for="preset in customPresets"
           :key="preset.id"
-          class="customPresetPill"
-          :class="{ active: activePresetId === preset.id }">
+          class="presetPill"
+          :class="{ active: activePresetId === preset.id }"
+          role="listitem">
           <button
             type="button"
-            class="customPresetApply"
+            class="presetApply"
             :disabled="disabled"
             :title="`套用自定义预设「${preset.label}」`"
             @click="applyCustomPreset(preset)">
@@ -29,7 +43,7 @@
           </button>
           <button
             type="button"
-            class="customPresetRemove"
+            class="presetRemove"
             :disabled="disabled || savingPreset"
             :aria-label="`删除预设 ${preset.label}`"
             title="删除此预设"
@@ -40,6 +54,16 @@
       </div>
 
       <div class="headerActions">
+        <button
+          v-if="hasHiddenBuiltInPresets"
+          type="button"
+          class="headerActionBtn"
+          :disabled="disabled || savingPreset"
+          title="恢复全部默认内置圆桌预设"
+          @click="restoreBuiltInPresets">
+          <icon-rotate-clockwise :size="13" aria-hidden="true" />
+          <span>恢复默认</span>
+        </button>
         <button
           type="button"
           class="headerActionBtn"
@@ -202,23 +226,26 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconX } from "@tabler/icons-vue";
+import { IconAlertTriangle, IconBookmarkPlus, IconChevronUp, IconGavel, IconPlus, IconRotateClockwise, IconX } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { scienceErrorMessage, type RoundtableModeratorConfig, type RoundtableSeatConfig } from "../../api";
 import { useScienceHost } from "../../host";
 import modelSelect from "../modelSelect.vue";
 import {
   deleteCustomRoundtablePreset,
+  hideBuiltInRoundtablePreset,
   loadCustomRoundtablePresets,
+  loadHiddenBuiltInRoundtablePresets,
   maxCustomRoundtablePresets,
   pickDistinctModelsForPreset,
   resolveActiveThinkingLevel,
   resolveCustomRoundtablePreset,
   resolveModelThinkingLevels,
-  roundtablePresets,
+  restoreBuiltInRoundtablePresets,
   roundtableSeatColorIndex,
   saveCustomRoundtablePreset,
   thinkingLevelLabels,
+  visibleBuiltInRoundtablePresets,
   type CustomRoundtablePreset,
   type RoundtablePreset,
 } from "../../presets";
@@ -237,25 +264,22 @@ defineProps<{ disabled?: boolean }>();
 
 const emit = defineEmits<{ collapse: [] }>();
 
+const customRoundtableLabel = "自定义圆桌";
+
 const seats = defineModel<RoundtableSeatConfig[]>("seats", { required: true });
 const moderator = defineModel<RoundtableModeratorConfig>("moderator", { required: true });
 const enablePeerReview = defineModel<boolean>("enablePeerReview", { default: true });
-const presetLabel = defineModel<string>("presetLabel", { default: roundtablePresets[0]!.label });
+const presetLabel = defineModel<string>("presetLabel", { default: "" });
 
-const customPresets = ref<CustomRoundtablePreset[]>([]);
+const customPresets = ref<CustomRoundtablePreset[]>(loadCustomRoundtablePresets());
+const hiddenBuiltInPresetIds = ref<string[]>(loadHiddenBuiltInRoundtablePresets());
+const visibleBuiltInPresets = computed(() => visibleBuiltInRoundtablePresets(hiddenBuiltInPresetIds.value));
+const hasHiddenBuiltInPresets = computed(() => hiddenBuiltInPresetIds.value.length > 0);
 const saveOpen = ref(false);
 const savingPreset = ref(false);
 const saveNameDraft = ref("");
 const saveNameInputRef = ref<HTMLInputElement>();
 const lastCustomPresetName = ref("");
-
-watch(
-  () => (settings.value.science as Record<string, unknown> | undefined)?.roundtablePresets,
-  () => {
-    customPresets.value = loadCustomRoundtablePresets();
-  },
-  { immediate: true, deep: true },
-);
 
 function configSignature(
   seatList: readonly RoundtableSeatConfig[],
@@ -269,19 +293,77 @@ function configSignature(
   });
 }
 
-const appliedPresetId = ref(roundtablePresets[0]!.id);
-const appliedPresetLabel = ref(roundtablePresets[0]!.label);
-const appliedSignature = ref(configSignature(seats.value, moderator.value, enablePeerReview.value));
+function resolveInitialAppliedPreset(): { id: string; label: string } {
+  const currentLabel = presetLabel.value.trim();
+  if (currentLabel === customRoundtableLabel) {
+    return { id: "", label: customRoundtableLabel };
+  }
+  if (currentLabel) {
+    const matchedBuiltIn = visibleBuiltInPresets.value.find(item => item.label === currentLabel);
+    if (matchedBuiltIn) {
+      return { id: matchedBuiltIn.id, label: matchedBuiltIn.label };
+    }
+    const matchedCustom = customPresets.value.find(item => item.label === currentLabel);
+    if (matchedCustom) {
+      return { id: matchedCustom.id, label: matchedCustom.label };
+    }
+  }
+  const firstBuiltIn = visibleBuiltInPresets.value[0];
+  if (firstBuiltIn) {
+    return { id: firstBuiltIn.id, label: firstBuiltIn.label };
+  }
+  return { id: "", label: customRoundtableLabel };
+}
+
+const initialApplied = resolveInitialAppliedPreset();
+const appliedPresetId = ref(initialApplied.id);
+const appliedPresetLabel = ref(initialApplied.label);
+const appliedSignature = ref(
+  initialApplied.id ? configSignature(seats.value, moderator.value, enablePeerReview.value) : "",
+);
 
 const currentSignature = computed(() => configSignature(seats.value, moderator.value, enablePeerReview.value));
 const activePresetId = computed(() =>
   appliedPresetId.value && currentSignature.value === appliedSignature.value ? appliedPresetId.value : "",
 );
 
+function clearAppliedPreset() {
+  appliedPresetId.value = "";
+  appliedPresetLabel.value = "";
+  appliedSignature.value = "";
+  presetLabel.value = customRoundtableLabel;
+}
+
+watch(
+  () => (settings.value.science as Record<string, unknown> | undefined)?.roundtablePresets,
+  () => {
+    customPresets.value = loadCustomRoundtablePresets();
+    if (
+      appliedPresetId.value &&
+      !visibleBuiltInPresets.value.some(item => item.id === appliedPresetId.value) &&
+      !customPresets.value.some(item => item.id === appliedPresetId.value)
+    ) {
+      clearAppliedPreset();
+    }
+  },
+  { deep: true },
+);
+
+watch(
+  () => (settings.value.science as Record<string, unknown> | undefined)?.hiddenBuiltInRoundtablePresets,
+  () => {
+    hiddenBuiltInPresetIds.value = loadHiddenBuiltInRoundtablePresets();
+    if (appliedPresetId.value && hiddenBuiltInPresetIds.value.includes(appliedPresetId.value)) {
+      clearAppliedPreset();
+    }
+  },
+  { deep: true },
+);
+
 watch(
   activePresetId,
   id => {
-    presetLabel.value = id ? appliedPresetLabel.value : "自定义圆桌";
+    presetLabel.value = id ? appliedPresetLabel.value : customRoundtableLabel;
   },
   { immediate: true },
 );
@@ -364,7 +446,7 @@ async function confirmSavePreset() {
   if (savingPreset.value) return;
   const name = saveNameDraft.value.trim();
   if (!name) return;
-  if (roundtablePresets.some(p => p.label.toLowerCase() === name.toLowerCase())) {
+  if (visibleBuiltInPresets.value.some(p => p.label.toLowerCase() === name.toLowerCase())) {
     toast.warning("该名称与内置预设冲突，请换一个自定义名称");
     return;
   }
@@ -422,6 +504,47 @@ async function confirmSavePreset() {
   }
 }
 
+async function removeBuiltInPreset(preset: RoundtablePreset) {
+  if (savingPreset.value) return;
+  const confirmed = await confirmDialog
+    .confirm(`确认删除内置圆桌预设「${preset.label}」？删除后将从预设栏隐藏，可随时点击「恢复默认」找回。`, "删除预设", {
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+      type: "warning",
+    })
+    .then(() => true)
+    .catch(() => false);
+  if (!confirmed || savingPreset.value) return;
+
+  savingPreset.value = true;
+  try {
+    hiddenBuiltInPresetIds.value = await hideBuiltInRoundtablePreset(preset.id);
+    if (appliedPresetId.value === preset.id) {
+      clearAppliedPreset();
+    }
+    toast.success(`已删除预设「${preset.label}」，可随时点击「恢复默认」找回`);
+  } catch (error) {
+    hiddenBuiltInPresetIds.value = loadHiddenBuiltInRoundtablePresets();
+    toast.error(scienceErrorMessage(error, "删除内置圆桌预设失败，请稍后重试"));
+  } finally {
+    savingPreset.value = false;
+  }
+}
+
+async function restoreBuiltInPresets() {
+  if (savingPreset.value) return;
+  savingPreset.value = true;
+  try {
+    hiddenBuiltInPresetIds.value = await restoreBuiltInRoundtablePresets();
+    toast.success("已恢复全部默认圆桌预设");
+  } catch (error) {
+    hiddenBuiltInPresetIds.value = loadHiddenBuiltInRoundtablePresets();
+    toast.error(scienceErrorMessage(error, "恢复默认圆桌预设失败，请稍后重试"));
+  } finally {
+    savingPreset.value = false;
+  }
+}
+
 async function removeCustomPreset(preset: CustomRoundtablePreset) {
   if (savingPreset.value) return;
   const confirmed = await confirmDialog
@@ -439,10 +562,7 @@ async function removeCustomPreset(preset: CustomRoundtablePreset) {
     const nextList = await deleteCustomRoundtablePreset(preset.id);
     customPresets.value = nextList;
     if (appliedPresetId.value === preset.id) {
-      appliedPresetId.value = "";
-      appliedPresetLabel.value = "";
-      appliedSignature.value = "";
-      presetLabel.value = "自定义圆桌";
+      clearAppliedPreset();
     }
     toast.success(`已删除预设「${preset.label}」`);
   } catch (error) {
@@ -504,10 +624,13 @@ function removeSeat(index: number) {
 
       &::-webkit-scrollbar { display: none; }
 
-      .presetPill,
-      .customPresetPill {
+      .presetPill {
         flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
         height: 24px;
+        padding: 0 var(--uiSpace4) 0 var(--uiSpace10);
+        gap: var(--uiSpace2);
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillSubtle);
         color: var(--uiTextSecondary);
@@ -515,26 +638,6 @@ function removeSeat(index: number) {
         font-weight: 500;
         user-select: none;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-      }
-
-      .presetPill {
-        padding: 0 var(--uiSpace10);
-        border: 0;
-        cursor: pointer;
-        white-space: nowrap;
-
-        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:active:not(:disabled) { transform: scale(0.96); }
-        &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-        &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &.active { background: var(--uiFillStrong); color: var(--uiTextPrimary); font-weight: 600; }
-      }
-
-      .customPresetPill {
-        display: inline-flex;
-        align-items: center;
-        padding: 0 var(--uiSpace4) 0 var(--uiSpace10);
-        gap: var(--uiSpace2);
 
         &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &.active {
@@ -543,7 +646,7 @@ function removeSeat(index: number) {
           font-weight: 600;
         }
 
-        .customPresetApply {
+        .presetApply {
           padding: 0;
           border: 0;
           background: transparent;
@@ -556,7 +659,7 @@ function removeSeat(index: number) {
           &:disabled { opacity: 0.4; cursor: not-allowed; }
         }
 
-        .customPresetRemove {
+        .presetRemove {
           display: inline-grid;
           place-items: center;
           width: 16px;
@@ -947,6 +1050,7 @@ function removeSeat(index: number) {
 
 @media (prefers-reduced-motion: reduce) {
   .seatConfigBar .configHeader .presetScroll .presetPill,
+  .seatConfigBar .configHeader .presetScroll .presetPill .presetRemove,
   .seatConfigBar .configHeader .headerActions .headerActionBtn,
   .seatConfigBar .savePresetBar .saveConfirmBtn,
   .seatConfigBar .configFooter .addSeatBtn,
