@@ -1,6 +1,6 @@
 # Coda Bot 群聊架构设计（无主持 / 实时共享房间）
 
-> 状态：设计已确认（规划中，阶段 0 尚未开工）  
+> 状态：V1 阶段 0–3 代码与死代码退役已在分支 `plan/botGroupChat` 落地（已通过 Rust 单元测试、策略与前端类型检查、路由清单校验及改动范围 clippy 清理；多模型实时群聊与桌面/接力实机交互验收待做）  
 > 目标：彻底移除「群聊主持（Host LLM）/ Router」调度层，将 Coda Bot 群聊重构为**去中心化、实时共享上下文、成员自治、流式并发、带消息引用、独立队列、两段式防抖合并与抢占重定向**的原生群聊架构；同时把涉及底层的 5 项能力抽象为全仓通用基础设施，避免群聊私有补丁。
 
 ---
@@ -180,5 +180,6 @@
   - 落地 `packages/bot` 群成员提示词（去自报家门、强措辞职责自决、时效感知、任务前必先应答、`replyInGroup` 与 `interruptGroupMember`）；
   - 前端接入群事件流 + `roomSync`：多成员并发流式气泡、`segmentId` 原地转正、强制引用条与点击定位、`memberAck`/`memberMidReply`/`memberInterrupt`、短超时 `askUser` 与并发授权卡、成员队列与单/全群停止、级联中断具体原因提示、隐藏群模型选择器、成员 >6 人提示、移动端接力适配。
 - **阶段 3（全链路实测与退役清理）**：
-  - 端到端验证 7 条核心原则 + 两段式防抖 + 职责自决 + 时效感知 + C1 中途回话 + `interruptGroupMember` + 180s `askUser` + 级联中断 + 断线重连 + 权限污点；
-  - 清理退役的 `BotSeat::GroupHost`、`GroupBus`、`postToGroup`、`waitGroup`、`directTo` 与私有群线程死代码，实时同步 `docs/botMode.md` 与各 `readme.md`。
+  - 已完成死代码退役清理（移除 `desktop/direct.rs`、`registry/groupBus.rs`、`BotSeat::GroupHost`、`MemberTurn::{Direct, Group}`、`BackgroundRequest::{GroupStatus, GroupPost}`、`postToGroup`、`waitGroup`、`directTo`、`formatGroupPost`、`Steering::groupPost` 与私有 `groups/` 线程创建；保留历史只读展示与删除兼容）并同步 `docs/botMode.md`、`docs/docMap.md`、`docs/readme.md` 及相关 `readme.md`；
+  - 已验证：`coda-runtime` 23 项新增/相关单元测试全通过（`activity::`、`thinkingFilter::`、`snapshotStream::`、`groupRoom::`、`roomMessage::`、`interactions::`）、`coda-plugin-host` 测试通过、`packages/bot` 与 `packages/contracts` `typecheck` 通过、`validate:inventory`（491 条路由）通过、改动范围内 `apps/desktop/web` `vue-tsc` 零报错、改动范围内 Rust clippy 零警告；
+  - 待实机验收：多模型并发流式群聊、两段式 `2s/15s` 防抖手感、未 `@` 强门控职责自决、时效感知、C1 `replyInGroup` 中途回话、`interruptGroupMember` 打断重定向、180s `askUser` 超时与并发授权卡、级联上限中断、断线重连及跨端接力实测。
