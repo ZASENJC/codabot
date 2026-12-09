@@ -6,7 +6,6 @@ import type { CallbackErrorCode } from "@/utils/cloud/identity";
 const querySchema = z.strictObject({
   code: z.string().min(1).max(256).optional(),
   state: z.string().min(1).max(512).optional(),
-  iss: z.string().min(1).max(512).optional(),
   error: z.string().min(1).max(128).optional(),
   error_description: z.string().min(1).max(512).optional(),
 });

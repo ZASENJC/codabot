@@ -84,59 +84,19 @@ async function readBoundedBytes(response: Response, limitBytes: number): Promise
   return bytes;
 }
 
-function parseGatewayError(rawBody: string, responseHeaders: Headers): {
-  code: string;
-  message: string;
-  noCharge: boolean;
-  retryAfterSeconds?: number;
-} {
+function isFallbackEligibleFailure(status: number, rawBody: string, responseHeaders: Headers, viaGateway: boolean): boolean {
   let code = "";
   let message = "";
   let noCharge = responseHeaders.get("x-coda-no-charge") === "true" || responseHeaders.get("x-partner-no-charge") === "true";
-  const rawRetryAfter = responseHeaders.get("retry-after")?.trim();
-  const parsedRetryAfter = rawRetryAfter && /^\d{1,6}$/.test(rawRetryAfter) ? Number(rawRetryAfter) : undefined;
-  const retryAfterSeconds = parsedRetryAfter !== undefined && Number.isSafeInteger(parsedRetryAfter) && parsedRetryAfter > 0
-    ? parsedRetryAfter
-    : undefined;
   try {
-    const parsed = JSON.parse(rawBody) as {
-      code?: unknown;
-      message?: unknown;
-      no_charge?: unknown;
-      error?: {
-        code?: unknown;
-        message?: unknown;
-        no_charge?: unknown;
-        details?: Array<{ reason?: unknown; metadata?: Record<string, unknown> }>;
-      };
-    };
+    const parsed = JSON.parse(rawBody) as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown; no_charge?: unknown } };
     const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
     if (typeof err?.code === "string") code = err.code.trim().toLowerCase();
     else if (typeof parsed?.code === "string") code = parsed.code.trim().toLowerCase();
-    else if (Array.isArray(err?.details)) {
-      const reason = err.details.find(item => typeof item?.reason === "string" && item.reason.trim())?.reason;
-      if (typeof reason === "string") code = reason.trim().toLowerCase();
-    }
     if (typeof err?.message === "string") message = err.message;
     else if (typeof parsed?.message === "string") message = parsed.message;
-    if (err?.no_charge === true || parsed?.no_charge === true) noCharge = true;
-    else if (Array.isArray(err?.details)) {
-      if (err.details.some(item => item?.metadata?.no_charge === true || item?.metadata?.no_charge === "true" || item?.metadata?.no_charge === "1")) {
-        noCharge = true;
-      }
-    }
+    if (err?.no_charge === true) noCharge = true;
   } catch {}
-  const safeMessage = message
-    .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
-    .replace(/\bsk-[A-Za-z0-9_-]+\b/g, "[已隐藏]")
-    .replace(/Bearer\s+\S+/gi, "[已隐藏]")
-    .trim()
-    .slice(0, 200);
-  return { code, message: safeMessage, noCharge, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) };
-}
-
-function isFallbackEligibleFailure(status: number, rawBody: string, responseHeaders: Headers, viaGateway: boolean): boolean {
-  const { code, message, noCharge } = parseGatewayError(rawBody, responseHeaders);
 
   if (viaGateway) {
     if (code === "endpoint_not_supported" && noCharge) return true;
@@ -244,13 +204,9 @@ export async function completeChat({
         writeProbeState(cacheKey, { unsupported: current });
         continue;
       }
-      const detail = parseGatewayError(rawErr, response.headers);
       throw Object.assign(new Error("对话请求未完成，请查询原记录；请勿重复发送"), {
         status: response.status,
-        ...(detail.code ? { code: detail.code } : {}),
-        ...(detail.message ? { upstreamMessage: detail.message } : {}),
-        noCharge: detail.noCharge,
-        ...(detail.retryAfterSeconds ? { retryAfterSeconds: detail.retryAfterSeconds } : {}),
+        noCharge: response.headers.get("x-coda-no-charge") === "true",
       });
     }
     const bytes = await readBoundedBytes(response, 2 * 1024 * 1024);

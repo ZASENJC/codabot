@@ -102,12 +102,12 @@ impl ModelAuthority {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(onlineProtocol)
+            .filter_map(openAiProtocol)
             .collect::<Vec<_>>();
-        let preferred = onlineProtocol(&meta["preferredProtocol"])
+        let preferred = openAiProtocol(&meta["preferredProtocol"])
             .or(official.preferred)
             .unwrap_or(ModelProtocol::OpenAiCompletions);
-        let protocol = chooseOnlineProtocol(&declared, preferred, inputs.observedOpenAi(id));
+        let protocol = chooseOpenAi(&declared, preferred, inputs.observedOpenAi(id));
         let model = ModelDescription {
             modelId: id.clone(),
             protocol,
@@ -332,38 +332,12 @@ pub(crate) fn isEmbedding(id: &str) -> bool {
                         .any(|prefix| id.contains(&format!("{prefix}{p}")))
             }))
 }
-fn onlineProtocol(v: &Value) -> Option<ModelProtocol> {
+fn openAiProtocol(v: &Value) -> Option<ModelProtocol> {
     match v.as_str()? {
         "openai-completions" => Some(ModelProtocol::OpenAiCompletions),
         "openai-responses" => Some(ModelProtocol::OpenAiResponses),
-        "anthropic-messages" => Some(ModelProtocol::AnthropicMessages),
         _ => None,
     }
-}
-fn chooseOnlineProtocol(
-    declared: &[ModelProtocol],
-    preferred: ModelProtocol,
-    observed: Option<ModelProtocol>,
-) -> ModelProtocol {
-    // 网关声明首选为 anthropic-messages 时直接按声明走，不让历史 OpenAI 探测覆盖。
-    if preferred == ModelProtocol::AnthropicMessages
-        && (declared.is_empty() || declared.contains(&ModelProtocol::AnthropicMessages))
-    {
-        return ModelProtocol::AnthropicMessages;
-    }
-    observed
-        .into_iter()
-        .chain([preferred])
-        .find(|p| {
-            matches!(
-                p,
-                ModelProtocol::OpenAiCompletions
-                    | ModelProtocol::OpenAiResponses
-                    | ModelProtocol::AnthropicMessages
-            ) && (declared.is_empty() || declared.contains(p))
-        })
-        .or_else(|| declared.first().copied())
-        .unwrap_or(ModelProtocol::OpenAiCompletions)
 }
 fn chooseOpenAi(
     declared: &[ModelProtocol],

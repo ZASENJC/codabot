@@ -99,8 +99,8 @@
 
 - **外部 HTTP / OIDC 契约**：客户端（`crates/codaCore::desktopAccount`）作为公开原生 OIDC 客户端（授权码 + PKCE `S256`）接入在线身份认证服务（`CODA_DESKTOP_ACCOUNT_ORIGIN`）；`apps/lite/server` 作为 OIDC 机密客户端（BFF）接入（`CODA_SSO_ORIGIN`）；`apps/relay` 直接通过远端 JWKS 公钥与内省接口核验工作台访问令牌。
 - **固定三租户与用户隔离**：只识别 `coda`、`siteA`、`siteB` 三个租户，用户唯一约束为 `tenant + subject`，**严禁合并账号**或跨租户使用会话、令牌与资源；客户端只能传 `tenant_hint` 预选登录页，不能提交站点地址、issuer、用户 ID 或角色。
-- **在线网关与离线供应商隔离**：所有在线模型调用只能携带 `aud="codaGateway"` 的访问令牌请求在线模型网关（`/v1`、`/v1beta`）；桌面、Harness、Work、Science 与线上 Web 均不持有上游站点 Key、不直连上游站点；所有出站与下载禁止重定向并阻断私网/loopback SSRF。桌面端代理原样保留网关按协议封装的错误体、`X-Coda-No-Charge` 与 `Retry-After`（区分 `upstream_error`、`upstream_rate_limited`、`upstream_invalid_request`；`502 upstream_error` 不触发重登或刷新模型列表）；客户端任何生成、展示或注入 Claude Code 连接 Coda 网关的配置须同时设置 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` 并优先使用主分组裸模型 ID。离线自定义供应商只能经桌面/移动本机 `/api/desktop/providers/*` 访问，API Key 密封于系统钥匙串或 Android Keystore；任务恢复严格绑定原 `customProviderId`，在线网关异常时绝不静默切换到同名自定义供应商。
-- **工作台会话与状态码语义**：`webSession.ts` 的 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对继续适用（不一致或写请求缺失返回 409 + `x-coda-identity: mismatch`，`GET /auth/me` 例外）；普通 401 不清除 Cookie，只有显式退出才清除。工作台授权请求须同时申请 `coda.workbench` 与 `coda.gateway` 并显式带 `audience=codaWorkbench`，按同一把会话锁串行轮换刷新令牌并在遇 `400 invalid_target` 时转重新登录；站点账号资料允许无 `email` / `email_verified`。状态码：会话失效 401（按 `missing_api_key` / `invalid_api_key` / `session_revoked` / `site_session_expired` 区分处理）、余额不足 402、权限不足或跨租户操作 403、跨用户资源 404、状态冲突 409、过频或上游限流 429、上游拒收网关请求 502、上游不可达 503。
+- **在线网关与离线供应商隔离**：所有在线模型调用只能携带 `aud="codaGateway"` 的访问令牌请求在线模型网关（`/v1`、`/v1beta`）；桌面、Harness、Work、Science 与线上 Web 均不持有上游站点 Key、不直连上游站点；所有出站与下载禁止重定向并阻断私网/loopback SSRF。离线自定义供应商只能经桌面/移动本机 `/api/desktop/providers/*` 访问，API Key 密封于系统钥匙串或 Android Keystore；任务恢复严格绑定原 `customProviderId`，在线网关异常时绝不静默切换到同名自定义供应商。
+- **工作台会话与状态码语义**：`webSession.ts` 的 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对继续适用（不一致或写请求缺失返回 409 + `x-coda-identity: mismatch`，`GET /auth/me` 例外）；普通 401 不清除 Cookie，只有显式退出才清除。状态码：会话失效 401、余额不足 402、权限不足或跨租户操作 403、跨用户资源 404、状态冲突 409、过频 429、上游响应无效 502、上游不可达 503。
 - **兼容层适配器登记**：视频渠道适配器在 `packages/providers/src/compat/videoChannels/` 的唯一登记点 `registrations` 按精确模型 ID 登记（Rust 侧 `crates/codaRuntime/src/media/videoChannels.rs` 同步镜像）；音乐能力档案在 `packages/music/src/catalog.ts`（及 `crates/codaRuntime/src/media/musicCatalog.rs`）按精确模型 ID 登记。旧 ID 只增不删，不按模型名前缀猜测。
 
 ## 前端工作区文件
@@ -117,7 +117,7 @@
 - **新建与导入**：新建工程或首次导入旧目录时，分配新的本地 UUID 和 `origin:"desktop"`，不继承已有绑定；本地生成不绑定账号，支持切换账号或离线使用自定义供应商。已知工程缺少清单时报错；目录移动前后的 `projectId` 必须一致。下线前接手到本地的 `origin:"cloud"` 工程照常作为本地工程打开，清单不改写，联网生产仍核对清单绑定；换站或换用户只给提示，不静默改绑或新建。
 - **跨端接力是核心能力，不得下线**：
   - 工程文件夹始终留在桌面本机，不上传、不在云端保存副本；不得恢复云端工程副本、R2 工作区或另建云端工程存储。
-  - 接力由独立中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web（Web 可随时独立下线）。Tauri 桌面登录后由 `coda_core::desktopAccount::RelayAgent` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），在内存中直接交本机路由转发。中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO `/api/auth/me` 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继；中继地址取自 SSO 公开 `GET /api/meta` 的 `relay`（`mode` 与 `workerOrigin`）。
+  - 接力由独立中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web（Web 可随时独立下线）。Tauri 桌面登录后由 `coda_core::desktopAccount::RelayAgent` 带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），在内存中直接交本机路由转发。中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继；中继地址取自 SSO `/api/sso/account/relay` 的 `workerOrigin`。
   - 浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。
   - 接力默认关闭。开启后线上 Web 与手机的页面与接口都交给桌面执行；同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作除外（以 `routes/guard.rs` 的 `relayLocalOnly` 为准：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`、Harness 远程与 ACP、Science 的 Zotero 本机桥接与绘图重跑、Work 协作空间的本地空间增删切换、Cloudflare 部署、代理令牌签发吊销与归档）。离线自定义模型经接力不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。
   - 同一项目同一时刻只在一个客户端编辑（占用记录在 `coda_core::lease::Leases`，他端接管须用户确认）。

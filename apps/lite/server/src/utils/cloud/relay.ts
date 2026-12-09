@@ -11,7 +11,7 @@ import type { CloudIdentity } from "@/utils/cloud/identity";
 const ticketMs = 5 * 60_000;
 const enterMs = 60_000;
 const renewWindowMs = 12 * 60 * 60_000;
-const originCacheMs = 60_000;
+const originCacheMs = 10 * 60_000;
 // 刚开启接力时电脑回报需要几秒；进入前最多等 8 秒。
 const waitMs = 8_000;
 const maxRelayResponseBytes = 1024 * 1024;
@@ -29,22 +29,7 @@ const deviceSchema = z.object({
   lastSeenAt: z.number(),
 });
 const listSchema = z.object({ devices: z.array(deviceSchema).max(32) });
-const metaSchema = z.object({
-  relay: z.object({
-    mode: z.enum(["server", "worker"]),
-    workerOrigin: z.string().max(2048).default(""),
-  }).optional(),
-});
-
-function isAllowedRelayOrigin(value: string): boolean {
-  let url: URL;
-  try { url = new URL(value); } catch { return false; }
-  const isLoopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.origin !== value || url.username || url.password || url.search || url.hash || url.pathname !== "/") return false;
-  return isLoopback
-    ? process.env.NODE_ENV !== "production" && (url.protocol === "https:" || url.protocol === "http:")
-    : url.protocol === "https:";
-}
+const routeSchema = z.object({ code: z.literal(200), data: z.object({ workerOrigin: z.string().max(2048) }) });
 
 export type RelayDevice = z.infer<typeof deviceSchema>;
 type Ticket = { r: "enter" | "client"; u: string; d: string; s?: string; n?: string; e: number };
@@ -83,17 +68,16 @@ export function createCloudRelay(identity: CloudIdentity, ticketSecret = "") {
     } catch { return null; }
   }
 
-  // 中继服务地址由 SSO 公开元数据 `/api/meta` 下发，60 秒缓存；读取失败时沿用上次结果。
-  async function origin() {
+  // 中继服务地址由 SSO 后台配置，只对登录用户可读；读取失败时沿用上次结果。
+  async function origin(accessToken: string) {
     if (originCache && Date.now() - originCache.at < originCacheMs) return originCache.value;
     try {
-      const response = await identity.fetchRequest(`${identity.ssoOrigin}/api/meta`, {
-        headers: { Accept: "application/json" }, redirect: "error",
+      const response = await identity.fetchRequest(`${identity.ssoOrigin}/api/sso/account/relay`, {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" }, redirect: "error",
       });
-      const parsed = metaSchema.safeParse(await response.json());
-      const relay = parsed.success ? parsed.data.relay : undefined;
-      const value = relay?.mode === "worker" ? relay.workerOrigin.trim() : "";
-      if (!response.ok || !isAllowedRelayOrigin(value)) throw new Error("读取接力服务地址失败");
+      const parsed = routeSchema.safeParse(await response.json());
+      const value = parsed.success ? parsed.data.data.workerOrigin : "";
+      if (!response.ok || !/^https:\/\/[^/?#@]+$/.test(value)) throw new Error("读取接力服务地址失败");
       originCache = { value, at: Date.now() };
       return value;
     } catch {
@@ -103,7 +87,7 @@ export function createCloudRelay(identity: CloudIdentity, ticketSecret = "") {
   }
 
   async function call(accessToken: string, path: string, body?: unknown): Promise<unknown> {
-    const target = await origin();
+    const target = await origin(accessToken);
     let fetcher = fetchers.get(target);
     if (!fetcher) fetchers.set(target, fetcher = createSafeOutboundFetch([target], maxRelayResponseBytes, { timeoutMs: 20000 }));
     let response: Response;

@@ -18,5 +18,5 @@ export default Router().get("/", validateFields(schema.shape, "query"), async (r
     throw Object.assign(new Error("这台电脑当前没有开启接力，请在“接力”里打开后再试"), { status: 503 });
   }
   const params = new URLSearchParams({ t: runtime.relay.issueEnter(session.userId, deviceId, session.id), ...(target ? { target } : {}) });
-  res.set("Cache-Control", "no-store").redirect(302, `${await runtime.relay.origin()}/__relay/enter?${params}`);
+  res.set("Cache-Control", "no-store").redirect(302, `${await runtime.relay.origin(accessToken)}/__relay/enter?${params}`);
 });

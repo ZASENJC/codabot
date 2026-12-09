@@ -32,7 +32,7 @@ pub(crate) fn openPluginKv(
 }
 
 /// 从桌面账号权威解析当前已登录账号的隔离范围（`<tenant>:<userId>`）；未登录返回 `None`。
-/// 走本机 `currentAccount()` 而非 `status()`，避免为了读当前账号范围发起额外的 `/api/meta` 网络请求。
+/// 走本机 `currentAccount()` 而非 `status()`，避免为了读当前账号范围发起额外的 `/api/sso/sites` 网络请求。
 pub(crate) async fn currentAccountScope(
     account: Option<&DesktopAccountAuthority>,
 ) -> Option<String> {
