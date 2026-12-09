@@ -58,6 +58,9 @@ pub struct ConnectorTurn {
     /// 触发这一回合的入站消息 ID（被动回复与批准后续跑用）。
     #[serde(default)]
     pub messageId: String,
+    /// 发送者的统一 ID（平台提供时），批准后续跑时重新确认主人身份用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub senderUnion: Option<String>,
 }
 impl ConnectorTurn {
     /// 群聊会话的群 ID；私聊、频道不算群聊。

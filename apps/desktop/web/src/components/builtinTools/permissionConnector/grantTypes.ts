@@ -53,7 +53,11 @@ export type ConnectorState = {
   unionOwners: string[];
   grants: GrantView[];
   pending: PendingView[];
-  claim?: { connector: string; expiresAt: number } | null;
+  claim?: {
+    connector: string;
+    expiresAt: number;
+    candidate?: { groupId: string; member: string; senderName: string; at: number } | null;
+  } | null;
 };
 
 export type ResolveChoice = { decision: "tool" | "task" | "once" | "deny"; scope?: string; label: string };

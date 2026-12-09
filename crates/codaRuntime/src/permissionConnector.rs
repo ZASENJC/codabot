@@ -106,12 +106,18 @@ pub struct ConnectorOwners {
     /// 主人跨场景一致的统一 ID（平台提供时，从主人私聊里记下）。
     #[serde(default)]
     pub union: Option<String>,
+    /// 记下统一 ID 时绑定的主人账号摘要；主人换绑后不再认。
+    #[serde(default)]
+    pub unionOwnerKey: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnerRecord {
     pub memberId: String,
     pub claimedAt: i64,
+    /// 认领时绑定的主人账号摘要；主人换绑后这条认领不再认。
+    #[serde(default)]
+    pub ownerKey: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +163,9 @@ pub enum PendingSource {
         messageId: String,
         /// 主人原话（截断），续跑时群聊原话检查仍按它判断。
         text: String,
+        /// 发送者的统一 ID（平台提供时），续跑时重新确认主人身份用。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        senderUnion: Option<String>,
     },
     Routine {
         routineId: String,
@@ -233,6 +242,30 @@ pub struct Claim {
     pub connector: String,
     pub codeDigest: String,
     pub expiresAt: i64,
+    /// 在群里发对认领码的人：等主人在设置里确认后才记为该群主人。
+    #[serde(default)]
+    pub candidate: Option<ClaimCandidate>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClaimCandidate {
+    pub groupId: String,
+    pub memberId: String,
+    #[serde(default)]
+    pub senderName: String,
+    pub at: i64,
+    pub ownerKey: String,
+}
+
+/// 群里发来 6 位数字时的核对结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    /// 没有进行中的认领，或不是认领码的样子：当普通消息处理。
+    NotClaim,
+    /// 码对了，等主人在设置里确认。
+    Candidate,
+    /// 码不对，这次认领作废（防止群里有人猜码）。
+    Voided,
 }
 
 // ---------------------------------------------------------------------------
@@ -294,12 +327,17 @@ fn read(data: &Path) -> Result<State> {
     Ok(state)
 }
 
+/// 读改写；内容没变（含过期清理）时不写盘。
 fn update<T>(data: &Path, change: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
     let _guard = stateLock.lock();
-    let mut state = load(data)?;
+    let loaded = load(data)?;
+    let before = serde_json::to_vec(&loaded)?;
+    let mut state = loaded;
     prune(&mut state, nowMs());
     let out = change(&mut state)?;
-    save(data, &state)?;
+    if serde_json::to_vec(&state)? != before {
+        save(data, &state)?;
+    }
     Ok(out)
 }
 
@@ -313,14 +351,25 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 's
 // 群聊认出主人（§4.2）
 // ---------------------------------------------------------------------------
 
-/// 群里这位发送者是不是主人：平台给的统一 ID 与主人一致，或该群里认领过。插件停用时一律否。
+/// 当前绑定的主人账号摘要（IM 插件里绑定的主人 ID）。主人换绑后，旧的群认领与统一 ID 不再认。
+fn ownerKey(currentOwner: &str) -> Option<String> {
+    let owner = currentOwner.trim();
+    (!owner.is_empty()).then(|| digest(format!("owner:{owner}").as_bytes())[..32].to_owned())
+}
+
+/// 群里这位发送者是不是主人：平台给的统一 ID 与主人一致，或该群里认领过；两者都只在主人没换绑时有效。
+/// 插件停用或没有绑定主人时一律否。
 pub fn isGroupOwner(
     data: &Path,
     connector: &str,
+    currentOwner: &str,
     groupId: &str,
     memberId: &str,
     unionId: Option<&str>,
 ) -> bool {
+    let Some(key) = ownerKey(currentOwner) else {
+        return false;
+    };
     if memberId.is_empty() || !isEnabled(data) {
         return false;
     }
@@ -333,31 +382,36 @@ pub fn isGroupOwner(
     if let (Some(known), Some(union)) = (owners.union.as_deref(), unionId)
         && !known.is_empty()
         && known == union
+        && owners.unionOwnerKey == key
     {
         return true;
     }
     owners
         .groups
         .get(groupId)
-        .is_some_and(|record| record.memberId == memberId)
+        .is_some_and(|record| record.memberId == memberId && record.ownerKey == key)
 }
 
 /// 主人私聊时平台给出统一 ID 就记下（只在变化时写盘）。
-pub fn recordOwnerUnion(data: &Path, connector: &str, unionId: &str) {
+pub fn recordOwnerUnion(data: &Path, connector: &str, currentOwner: &str, unionId: &str) {
     let unionId = unionId.trim();
+    let Some(key) = ownerKey(currentOwner) else {
+        return;
+    };
     if unionId.is_empty() || unionId.len() > 256 || !isEnabled(data) {
         return;
     }
     if read(data).is_ok_and(|state| {
-        state
-            .owners
-            .get(connector)
-            .is_some_and(|owners| owners.union.as_deref() == Some(unionId))
+        state.owners.get(connector).is_some_and(|owners| {
+            owners.union.as_deref() == Some(unionId) && owners.unionOwnerKey == key
+        })
     }) {
         return;
     }
     let result = update(data, |state| {
-        state.owners.entry(connector.to_owned()).or_default().union = Some(unionId.to_owned());
+        let owners = state.owners.entry(connector.to_owned()).or_default();
+        owners.union = Some(unionId.to_owned());
+        owners.unionOwnerKey = key;
         Ok(())
     });
     if let Err(err) = result {
@@ -367,46 +421,66 @@ pub fn recordOwnerUnion(data: &Path, connector: &str, unionId: &str) {
     }
 }
 
-/// 群认领码核对：码正确且未过期时把这位发送者记为该群主人，码随即作废。不是 6 位数字直接返回 false。
-pub fn tryClaim(data: &Path, connector: &str, groupId: &str, memberId: &str, text: &str) -> bool {
+/// 群认领码核对（§4.2）：有进行中的认领时，群里 @ 机器人发来的 6 位数字码对了就记为候选，等主人在设置里确认；
+/// 码不对这次认领立即作废，不给猜码的机会。没有进行中的认领时不写盘。
+pub fn tryClaim(
+    data: &Path,
+    connector: &str,
+    currentOwner: &str,
+    groupId: &str,
+    memberId: &str,
+    senderName: &str,
+    text: &str,
+) -> ClaimOutcome {
     let code = text.trim();
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) || memberId.is_empty() {
-        return false;
+        return ClaimOutcome::NotClaim;
     }
+    let Some(key) = ownerKey(currentOwner) else {
+        return ClaimOutcome::NotClaim;
+    };
     if !isEnabled(data) {
-        return false;
+        return ClaimOutcome::NotClaim;
+    }
+    let waiting = |state: &State| {
+        state
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.connector == connector && claim.candidate.is_none())
+    };
+    if !read(data).is_ok_and(|state| waiting(&state)) {
+        return ClaimOutcome::NotClaim;
     }
     let result = update(data, |state| {
-        let Some(claim) = state.claim.as_ref() else {
-            return Ok(false);
+        if !waiting(state) {
+            return Ok(ClaimOutcome::NotClaim);
+        }
+        let Some(claim) = state.claim.as_mut() else {
+            return Ok(ClaimOutcome::NotClaim);
         };
-        if claim.connector != connector || claim.codeDigest != digest(code.as_bytes()) {
-            return Ok(false);
+        if claim.codeDigest != digest(code.as_bytes()) {
+            state.claim = None;
+            return Ok(ClaimOutcome::Voided);
         }
-        state.claim = None;
-        let owners = state.owners.entry(connector.to_owned()).or_default();
-        if owners.groups.len() >= maxOwnerGroups && !owners.groups.contains_key(groupId) {
-            bail!("已认领的群过多，请先在权限连接器设置里移除不用的群");
-        }
-        owners.groups.insert(
-            groupId.to_owned(),
-            OwnerRecord {
-                memberId: memberId.to_owned(),
-                claimedAt: nowMs(),
-            },
-        );
-        Ok(true)
+        claim.candidate = Some(ClaimCandidate {
+            groupId: groupId.to_owned(),
+            memberId: memberId.to_owned(),
+            senderName: truncateChars(senderName.trim(), 64),
+            at: nowMs(),
+            ownerKey: key,
+        });
+        Ok(ClaimOutcome::Candidate)
     });
     match result {
-        Ok(claimed) => {
-            if claimed {
-                tracing::info!(connector, "权限连接器认领群主人身份");
+        Ok(outcome) => {
+            if outcome != ClaimOutcome::NotClaim {
+                tracing::info!(connector, ?outcome, "权限连接器群认领码核对");
             }
-            claimed
+            outcome
         }
         Err(err) => {
             tracing::warn!("权限连接器群认领失败：{err:#}");
-            false
+            ClaimOutcome::NotClaim
         }
     }
 }
@@ -426,6 +500,7 @@ pub enum GrantSource {
         senderName: String,
         messageId: String,
         text: String,
+        senderUnion: Option<String>,
     },
     Routine {
         routineId: String,
@@ -476,6 +551,7 @@ impl DesktopStandingGrants {
                 senderName,
                 messageId,
                 text,
+                senderUnion,
             } => PendingSource::Connector {
                 connector: connector.clone(),
                 chatType: chatType.clone(),
@@ -484,6 +560,7 @@ impl DesktopStandingGrants {
                 senderName: senderName.clone(),
                 messageId: messageId.clone(),
                 text: truncateChars(text, 500),
+                senderUnion: senderUnion.clone(),
             },
             GrantSource::Routine { routineId, title } => PendingSource::Routine {
                 routineId: routineId.clone(),
@@ -539,15 +616,18 @@ fn preview(tool: &str, params: &Value) -> String {
 #[async_trait]
 impl StandingGrants for DesktopStandingGrants {
     async fn lookup(&self, call: &GrantCall<'_>, cancel: &CancellationToken) -> bool {
-        if !isEnabled(&self.data) || cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             return false;
         }
         let sourceKey = self.pendingSource().key(&self.coda);
         let tool = call.tool.to_owned();
         let digestValue = argsDigest(call.params);
-        // 一次性许可：同来源、同工具、参数完全一致，用过即作废。
+        // 一次性许可：同来源、同工具、参数完全一致，用过即作废（没有命中时不写盘）。
         let data = self.data.clone();
         let permit = blocking(move || {
+            if !isEnabled(&data) {
+                bail!("权限连接器已停用");
+            }
             update(&data, |state| {
                 let found = state.permits.iter().position(|permit| {
                     permit.sourceKey == sourceKey
@@ -565,7 +645,7 @@ impl StandingGrants for DesktopStandingGrants {
             }
             Ok(None) => {}
             Err(err) => {
-                tracing::warn!("权限连接器读取一次性许可失败：{err:#}");
+                tracing::debug!("权限连接器没有查一次性许可：{err:#}");
                 return false;
             }
         }
@@ -627,11 +707,11 @@ impl StandingGrants for DesktopStandingGrants {
         true
     }
 
-    /// 记下本轮载入的流程类记忆卡（去重，最多 20 张）。记忆库按 Coda 分，卡片归属当前 Coda。
+    /// 记下本轮载入的流程类记忆卡（去重，本轮最多 10 张）。记忆库按 Coda 分，卡片归属当前 Coda。
     fn noteMemoryCards(&self, cards: Vec<LoadedMemoryCard>) {
         let mut known = self.memoryCards.lock();
         for card in cards {
-            if known.len() >= 20 {
+            if known.len() >= 10 {
                 break;
             }
             if !known.iter().any(|item| item.memoryId == card.memoryId) {
@@ -813,7 +893,10 @@ pub trait Continuation: Send + Sync {
     async fn continueRoutine(&self, pending: &Pending, note: &str) -> Result<String>;
 }
 
-fn routineTitles(host: &DesktopHost) -> BTreeMap<String, (String, String)> {
+/// `<coda>:<例行任务 ID>` → （标题、所属会话文件）。
+type RoutineTitles = BTreeMap<String, (String, String)>;
+
+fn routineTitles(host: &DesktopHost) -> RoutineTitles {
     let mut titles = BTreeMap::new();
     if let Ok(registry) = host.botRegistry().read() {
         for (file, meta) in &registry.bots {
@@ -829,7 +912,7 @@ fn routineTitles(host: &DesktopHost) -> BTreeMap<String, (String, String)> {
     titles
 }
 
-fn grantView(grant: &Grant, titles: &BTreeMap<String, (String, String)>) -> Value {
+fn grantView(grant: &Grant, titles: &RoutineTitles) -> Value {
     let (scopeKind, title, file) = match &grant.scope {
         GrantScope::Connector { connector } => (
             "connector",
@@ -872,6 +955,7 @@ fn pendingView(pending: &Pending) -> Value {
         object.insert("sourceTitle".into(), json!(sourceTitle(&pending.source)));
         if let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) {
             source.remove("senderId");
+            source.remove("senderUnion");
         }
     }
     view
@@ -886,8 +970,7 @@ fn maskId(id: &str) -> String {
     }
 }
 
-fn stateView(data: &Path, host: &DesktopHost, state: &State) -> Value {
-    let titles = routineTitles(host);
+fn stateView(enabled: bool, titles: &RoutineTitles, state: &State) -> Value {
     let owners: Vec<Value> = state
         .owners
         .iter()
@@ -910,15 +993,56 @@ fn stateView(data: &Path, host: &DesktopHost, state: &State) -> Value {
         .collect();
     let mut pending: Vec<&Pending> = state.pending.iter().collect();
     pending.sort_by_key(|item| std::cmp::Reverse(item.createdAt));
+    let claim = state.claim.as_ref().map(|claim| {
+        json!({
+            "connector": claim.connector,
+            "expiresAt": claim.expiresAt,
+            "candidate": claim.candidate.as_ref().map(|c| json!({
+                "groupId": c.groupId,
+                "member": maskId(&c.memberId),
+                "senderName": c.senderName,
+                "at": c.at,
+            })),
+        })
+    });
     json!({
-        "enabled": isEnabled(data),
+        "enabled": enabled,
         "connectors": connectors.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
         "owners": owners,
         "unionOwners": unions,
-        "grants": state.grants.iter().map(|grant| grantView(grant, &titles)).collect::<Vec<_>>(),
+        "grants": state.grants.iter().map(|grant| grantView(grant, titles)).collect::<Vec<_>>(),
         "pending": pending.into_iter().map(pendingView).collect::<Vec<_>>(),
-        "claim": state.claim.as_ref().map(|claim| json!({"connector": claim.connector, "expiresAt": claim.expiresAt})),
+        "claim": claim,
     })
+}
+
+/// 读状态并清掉已删除记忆卡上的授权（记忆条目编号不复用，删掉的卡不会再被载入，这里只是让列表跟上）。
+fn readForView(data: &Path, host: &DesktopHost) -> Result<(bool, RoutineTitles, State)> {
+    let enabled = isEnabled(data);
+    let titles = routineTitles(host);
+    let memory = host.memory().clone();
+    let state = read(data)?;
+    let stale: Vec<String> = state
+        .grants
+        .iter()
+        .filter_map(|grant| match &grant.scope {
+            GrantScope::Memory { memoryId, .. }
+                if matches!(memory.entryScope(memoryId), Ok(None)) =>
+            {
+                Some(grant.id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    if stale.is_empty() {
+        return Ok((enabled, titles, state));
+    }
+    let state = update(data, |state| {
+        state.grants.retain(|grant| !stale.contains(&grant.id));
+        Ok(state.clone())
+    })?;
+    tracing::info!(count = stale.len(), "权限连接器清理已删除记忆卡上的授权");
+    Ok((enabled, titles, state))
 }
 
 fn strField<'a>(input: &'a Map<String, Value>, key: &str, max: usize) -> Result<&'a str> {
@@ -965,18 +1089,21 @@ pub async fn manage(
     let dataOwned = data.to_path_buf();
     match action {
         "state" => {
-            let state = blocking(move || read(&dataOwned)).await?;
-            Ok(stateView(data, host, &state))
+            let hostOwned = host.clone();
+            let (enabled, titles, state) =
+                blocking(move || readForView(&dataOwned, &hostOwned)).await?;
+            Ok(stateView(enabled, &titles, &state))
         }
         "pending" => {
             let id = strField(input, "id", 64)?.to_owned();
-            let state = blocking(move || read(&dataOwned)).await?;
+            let (enabled, state) =
+                blocking(move || Ok((isEnabled(&dataOwned), read(&dataOwned)?))).await?;
             let pending = state
                 .pending
                 .iter()
                 .find(|item| item.id == id)
                 .map(pendingView);
-            Ok(json!({ "pending": pending, "enabled": isEnabled(data) }))
+            Ok(json!({ "pending": pending, "enabled": enabled }))
         }
         "revoke" => {
             let id = strField(input, "id", 64)?.to_owned();
@@ -1022,24 +1149,61 @@ pub async fn manage(
             Ok(json!({ "removed": true }))
         }
         "startClaim" => {
-            ensure!(isEnabled(data), "权限连接器已停用");
             let connector = strField(input, "connector", 64)?.to_owned();
             knownConnector(&connector)?;
             let code = claimCode()?;
             let codeDigest = digest(code.as_bytes());
             let expiresAt = nowMs() + claimTtlMs;
             blocking(move || {
+                ensure!(isEnabled(&dataOwned), "权限连接器已停用");
                 update(&dataOwned, |state| {
                     state.claim = Some(Claim {
                         connector,
                         codeDigest,
                         expiresAt,
+                        candidate: None,
                     });
                     Ok(())
                 })
             })
             .await?;
             Ok(json!({ "code": code, "expiresAt": expiresAt }))
+        }
+        "confirmClaim" => {
+            let accept = input.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let claimed = blocking(move || {
+                update(&dataOwned, |state| {
+                    let candidate = state
+                        .claim
+                        .take()
+                        .and_then(|claim| claim.candidate.map(|c| (claim.connector, c)))
+                        .context("没有等待确认的认领，可能已过期，请重新开始")?;
+                    if !accept {
+                        return Ok(None);
+                    }
+                    let (connector, candidate) = candidate;
+                    let owners = state.owners.entry(connector).or_default();
+                    if owners.groups.len() >= maxOwnerGroups
+                        && !owners.groups.contains_key(&candidate.groupId)
+                    {
+                        bail!("已认领的群过多，请先移除不用的群");
+                    }
+                    owners.groups.insert(
+                        candidate.groupId.clone(),
+                        OwnerRecord {
+                            memberId: candidate.memberId,
+                            claimedAt: nowMs(),
+                            ownerKey: candidate.ownerKey,
+                        },
+                    );
+                    Ok(Some(candidate.groupId))
+                })
+            })
+            .await?;
+            if claimed.is_some() {
+                tracing::info!("权限连接器确认群主人身份");
+            }
+            Ok(json!({ "claimed": claimed.is_some(), "groupId": claimed }))
         }
         "cancelClaim" => {
             blocking(move || {
@@ -1067,7 +1231,6 @@ async fn resolve(
     continuation: Option<Arc<dyn Continuation>>,
     input: &Map<String, Value>,
 ) -> Result<Value> {
-    ensure!(isEnabled(data), "权限连接器已停用");
     let id = strField(input, "id", 64)?.to_owned();
     let decision = strField(input, "decision", 16)?.to_owned();
     ensure!(
@@ -1080,9 +1243,11 @@ async fn resolve(
         .map(str::to_owned);
     let dataOwned = data.to_path_buf();
     let decisionOwned = decision.clone();
-    let titles = routineTitles(host);
+    let hostOwned = host.clone();
     let canContinue = continuation.is_some();
     let pending = blocking(move || {
+        ensure!(isEnabled(&dataOwned), "权限连接器已停用");
+        let titles = routineTitles(&hostOwned);
         update(&dataOwned, |state| {
             let index = state
                 .pending
@@ -1185,7 +1350,7 @@ fn approvalNote(pending: &Pending, decision: &str) -> String {
 fn taskScope(
     item: &Pending,
     scopeKey: Option<&str>,
-    titles: &BTreeMap<String, (String, String)>,
+    titles: &RoutineTitles,
 ) -> Result<(GrantScope, String)> {
     let mut options: Vec<(GrantScope, String)> = Vec::new();
     if let PendingSource::Routine { routineId, title } = &item.source {
@@ -1272,7 +1437,6 @@ pub async fn grantFromConversation(
     tool: &str,
     codes: Vec<String>,
 ) -> Result<Value> {
-    ensure!(isEnabled(data), "权限连接器已停用");
     ensure!(
         !tool.is_empty()
             && tool.len() <= 128
@@ -1282,7 +1446,12 @@ pub async fn grantFromConversation(
         "工具名无效"
     );
     ensure!(tool != pluginId, "不能给权限连接器自己授权");
-    let titles = routineTitles(host);
+    let (enabled, titles) = {
+        let data = data.to_path_buf();
+        let host = host.clone();
+        blocking(move || Ok((isEnabled(&data), routineTitles(&host)))).await?
+    };
+    ensure!(enabled, "权限连接器已停用");
     let title = match &scope {
         GrantScope::Routine { coda, routineId } => titles
             .get(&format!("{coda}:{routineId}"))

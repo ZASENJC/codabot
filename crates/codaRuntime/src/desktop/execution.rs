@@ -588,6 +588,7 @@ impl Execution {
                     senderName: sender.name.clone(),
                     messageId: chat.messageId.clone(),
                     text: bg.intent.clone().unwrap_or_default(),
+                    senderUnion: chat.senderUnion.clone(),
                 }
             }
             (None, Some(routineId)) if bg.relay.kind == RelayKind::Timer => GrantSource::Routine {

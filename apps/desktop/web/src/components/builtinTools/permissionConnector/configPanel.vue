@@ -38,9 +38,16 @@
             在群里认出我
           </actionButton>
         </div>
-        <div v-if="claimFor(connector.id) && claimCode" class="claimBox" role="status" aria-live="polite">
+        <div v-if="claimFor(connector.id) && candidate" class="claimBox" role="status" aria-live="polite">
+          <span class="claimHint">
+            群 <span dir="ltr" :title="candidate.groupId">{{ shortId(candidate.groupId) }}</span> 里的「{{ candidate.senderName || "QQ 用户" }}」发来了认领码。是你本人吗？确认后才会在这个群里按主人对待。
+          </span>
+          <actionButton size="small" :disabled="disabled" @click="confirmClaim(true)">是我</actionButton>
+          <actionButton size="small" variant="secondary" :disabled="disabled" @click="confirmClaim(false)">不是我</actionButton>
+        </div>
+        <div v-else-if="claimFor(connector.id) && claimCode" class="claimBox" role="status" aria-live="polite">
           <span class="claimCode" dir="ltr">{{ claimCode }}</span>
-          <span class="claimHint">{{ claimLeft }} 内，在要认出你的群里 @ 机器人发送这 6 位数字。只能用一次，不要发给别人。</span>
+          <span class="claimHint">{{ claimLeft }} 内，在要认出你的群里 @ 机器人发送这 6 位数字。发错一次就作废；群里有人发对后还要你在这里确认。</span>
           <actionButton size="small" variant="secondary" :disabled="disabled" @click="cancelClaim">取消</actionButton>
         </div>
         <div v-if="groupsOf(connector.id).length" class="chipList" role="list" :aria-label="`${connector.name} 已认领的群`">
@@ -141,6 +148,7 @@ function groupsOf(connector: string): OwnerGroupView[] {
 function claimFor(connector: string) {
   return state.value?.claim?.connector === connector;
 }
+const candidate = computed(() => state.value?.claim?.candidate ?? null);
 function shortId(id: string) {
   return id.length > 10 ? `${id.slice(0, 8)}…` : id;
 }
@@ -204,6 +212,11 @@ async function startClaim(connector: string) {
 async function cancelClaim() {
   claimCode.value = "";
   await run(() => props.callAction("cancelClaim"), "取消认领失败");
+}
+
+async function confirmClaim(accept: boolean) {
+  claimCode.value = "";
+  await run(() => props.callAction("confirmClaim", { accept }), "确认认领失败");
 }
 
 async function removeOwner(group: OwnerGroupView) {

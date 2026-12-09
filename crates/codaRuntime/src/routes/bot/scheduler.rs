@@ -519,6 +519,9 @@ pub(crate) async fn continueRoutine(
     if timer.restricted.unwrap_or(!timer.localClient) {
         return Err("受限设备保存的例行任务不能用长期授权".into());
     }
+    if !timer.enabled {
+        return Err("这条例行任务已停用，没有补跑".into());
+    }
     for _ in 0..30 {
         let resume = GrantResume { pendingId, note };
         match runTimerBackground(host, dispatch, account, file, id, &timer, "", Some(resume)).await {

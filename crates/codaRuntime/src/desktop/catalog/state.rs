@@ -255,7 +255,14 @@ pub(crate) fn collectProtectedPaths(
             let v2Dir = dataRoot.join("toolsV2");
             paths.insert(v2Dir.join("grants.json"));
             // 权限连接器的授权、主人身份与待批（docs/imConnectorDesign.md §4.3）：只经宿主写入。
+            // IM 连接的设置（主人账号、接收 Coda）与连接器、权限连接器的停用标记也只能经设置面板改，
+            // 否则长期授权下的 bash 或写文件就能绕过「改 IM 连接永不长期授权」。
             paths.insert(dataRoot.join("toolData").join("permissionConnector"));
+            paths.insert(dataRoot.join("settings.json"));
+            for name in ["qqOfficial", "qqOnebot", "permissionConnector"] {
+                paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
+                paths.insert(v2Dir.join(format!("{name}.disabled")));
+            }
             paths.insert(v2Dir.join("bundled.json"));
             paths.insert(v2Dir.join(".staging"));
             for name in &entries {
@@ -330,6 +337,7 @@ fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
             "mailbox",
             "qqOfficial",
             "qqOnebot",
+            "permissionConnector",
             // 2026-12-08 随全局素材库移除的内置工具，保留名称，避免自定义插件接手旧的绑定、停用标记与 toolData 配置。
             "assetOperator",
         ],
