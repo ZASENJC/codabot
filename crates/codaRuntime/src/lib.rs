@@ -50,6 +50,8 @@ pub mod remoteDesktop;
 pub mod executors;
 #[cfg(feature = "harness")]
 pub(crate) mod harnessToolkit;
+#[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) mod browserToolkit;
 
 /// 安装进程级缺省 `rustls`（`ring`）密码提供方（线程安全、幂等）。
 /// 工作区内的 `reqwest 0.13` 开启了 `rustls-no-provider`，提前注册可避免 Tauri、`rmcp` 等依赖构建默认客户端时 panic。

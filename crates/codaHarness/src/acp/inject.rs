@@ -1,6 +1,7 @@
 //! 工具包注入（设计 harnessRemoteToolkitDesign §6、workWorkspaceToolkitDesign §6、harnessAcpDesign `A-D11`）：`AcpHub` 在
 //! `session/new` / `session/load` / `session/resume` 的 `mcpServers` 里注入 stdio MCP 条目（Coda 自身可执行文件的 stdio 桥，
-//! 凭本会话授权令牌连回本机 `/mcp`）：远程工具包 `coda-remote` 与协作空间工具包 `coda-workspace` 各一条，按各自开关签发。
+//! 凭本会话授权令牌连回本机 `/mcp`）：远程工具包 `coda-remote`、协作空间工具包 `coda-workspace` 与受控浏览器工具包
+//! `coda-browser` 各一条，按各自开关签发。
 //! 实现由 `crates/codaRuntime` 提供，本 crate 不反向依赖它。
 //! `mcpServers` 是 ACP v1 公开字段：不改 `agy` 启动参数、不读其凭据，`C-1`～`C-6` 不受影响。
 
@@ -13,11 +14,12 @@ pub struct InjectedServer {
     pub entries: Vec<Value>,
 }
 
-/// 本次注入哪些工具包（ACP 设置里的两个开关）。
+/// 本次注入哪些工具包（ACP 设置里的开关）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InjectOptions {
     pub remoteToolkit: bool,
     pub workspaceToolkit: bool,
+    pub browserToolkit: bool,
 }
 
 pub trait McpInjector: Send + Sync {

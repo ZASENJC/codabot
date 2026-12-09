@@ -7,6 +7,7 @@ use super::remoteExec::ExecOptions;
 use super::remoteShell::{shellQuote, tmuxBase};
 use super::tmux::{parseVersion, shWrap, validSessionName, versionUsable};
 use super::RemoteError;
+use std::collections::HashMap;
 
 /// 探针里的一个受管会话（时间为毫秒）。
 pub(crate) struct RawSession {
@@ -17,6 +18,8 @@ pub(crate) struct RawSession {
     pub command: Option<String>,
     /// 活动窗格的当前目录。
     pub cwd: Option<String>,
+    /// 活动窗格中 CLI Agent 经终端标题上报的会话标题（清洗掉前缀符号与主机名等非标题内容）。
+    pub title: Option<String>,
 }
 
 /// 探针的原始结果。
@@ -55,6 +58,7 @@ if command -v loginctl >/dev/null 2>&1; then
   echo "linger=$(loginctl show-user "$u" -p Linger --value 2>/dev/null)"
 fi
 {tmuxBase} -u list-sessions -F "S|#{{session_created}}|#{{session_activity}}|#{{session_attached}}|#{{pane_current_command}}|#{{pane_current_path}}|#{{session_name}}" 2>/dev/null
+{tmuxBase} -u list-sessions -F "T|#{{session_name}}|#{{pane_title}}" 2>/dev/null
 exit 0"#
     )
 }
@@ -81,9 +85,18 @@ fn parse(text: &str) -> ProbeData {
         sessions: Vec::new(),
     };
     let (mut kill, mut linger, mut uid, mut osId, mut osLike) = (String::new(), String::new(), String::new(), String::new(), String::new());
+    let mut paneTitles: HashMap<String, String> = HashMap::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("S|") {
             data.sessions.extend(parseSession(rest));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("T|") {
+            if let Some((name, rawTitle)) = rest.split_once('|')
+                && validSessionName(name)
+            {
+                paneTitles.insert(name.to_owned(), rawTitle.to_owned());
+            }
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
@@ -108,7 +121,61 @@ fn parse(text: &str) -> ProbeData {
     // 登录会话退出会杀掉用户进程，且该用户没有开启 linger：tmux 也无法保活（root 默认在排除名单内）。
     data.killsUserProcesses = kill == "yes" && linger == "no" && uid != "0";
     data.osIds = std::iter::once(osId.as_str()).chain(osLike.split_whitespace()).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect();
+    for session in &mut data.sessions {
+        if let Some(raw) = paneTitles.get(&session.name) {
+            session.title = cleanCliPaneTitle(session.command.as_deref(), raw);
+        }
+    }
     data
+}
+
+/// 进程名是否像 CLI Agent（`claude`、`agy`、`codex`、`node`/`bun`，或 Claude Code 原生二进制的版本号进程名如 `2.1.339`）。
+fn isCliCommand(command: Option<&str>) -> bool {
+    let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = cmd.to_ascii_lowercase();
+    if matches!(lower.as_str(), "claude" | "claude-code" | "agy" | "codex" | "node" | "bun") {
+        return true;
+    }
+    // Claude Code 2.1.x 原生二进制在 Linux 上 `/proc/<pid>/comm` 常显示为版本号（如 `2.1.339`）
+    cmd.contains('.') && cmd.chars().next().is_some_and(|c| c.is_ascii_digit()) && cmd.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
+/// 从 tmux `#{pane_title}` 清洗 Claude Code / CLI Agent 上报的会话标题（去掉 `✳ ` 与盲文转圈前缀，过滤通用程序名与主机名）。
+fn cleanCliPaneTitle(command: Option<&str>, raw: &str) -> Option<String> {
+    if !isCliCommand(command) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Claude Code 在终端标题前附加 `✳ `（空闲）或盲文转圈字符（工作中）
+    let mut chars = trimmed.chars();
+    let stripped = match chars.next() {
+        Some(c) if matches!(c, '✳' | '✻' | '✽' | '✶' | '✢' | '·' | '*') || ('\u{2800}'..='\u{28FF}').contains(&c) => {
+            if chars.next().is_some_and(char::is_whitespace) {
+                chars.as_str().trim()
+            } else {
+                trimmed
+            }
+        }
+        _ => trimmed,
+    };
+    let cleaned: String = stripped.chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_owned();
+    if cleaned.is_empty() || cleaned.starts_with('/') || cleaned.starts_with('~') {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if matches!(lower.as_str(), "claude" | "claude code" | "agy" | "antigravity" | "codex") {
+        return None;
+    }
+    // 排除 shell 默认的 `user@host:path` 形式标题
+    if cleaned.contains('@') && cleaned.contains(':') && !cleaned.contains(' ') {
+        return None;
+    }
+    Some(cleaned)
 }
 
 /// 只保留受管会话名（`coda-` 前缀且字符集安全）：同一 socket 上用户自建的会话不列出，也无法接入。
@@ -124,7 +191,7 @@ fn parseSession(rest: &str) -> Option<RawSession> {
     let nonEmpty = |text: &str| (!text.is_empty()).then(|| text.to_owned());
     let command = nonEmpty(fields.next()?.trim());
     let cwd = nonEmpty(fields.next()?);
-    Some(RawSession { name: name.to_owned(), createdAt: created * 1000, lastActivity: activity * 1000, attachedClients: attached, command, cwd })
+    Some(RawSession { name: name.to_owned(), createdAt: created * 1000, lastActivity: activity * 1000, attachedClients: attached, command, cwd, title: None })
 }
 
 /// 按发行版给出安装 tmux 的明文命令（由用户确认后在可见终端里执行）。

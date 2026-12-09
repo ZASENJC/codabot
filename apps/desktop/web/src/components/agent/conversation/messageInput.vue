@@ -140,9 +140,9 @@
                   </template>
                 </dropdownMenu>
                 <div
+                  ref="harnessModelSlotRef"
                   class="harnessModelSlot"
-                  :class="{ isCompact: harnessCompactModel }"
-                  :style="harnessCompactModel ? { '--harnessModelPillW': `${harnessCompactModelPillWidth}px` } : undefined">
+                  :class="{ isCompact: harnessCompactModel }">
                   <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" :compact="harnessCompactModel" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
                 </div>
               </div>
@@ -270,7 +270,7 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
-import { isMobile } from "@/lib/platform";
+import { isMacWindow, isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
@@ -314,6 +314,7 @@ let pendingDraft: DraftSnapshot | undefined;
 let restorePromise: Promise<void> | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
+const harnessModelSlotRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
 const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
@@ -558,16 +559,31 @@ function onHarnessSendClick() {
   trySubmit();
 }
 
+watch(
+  [harnessModelSlotRef, harnessCompactModel, harnessCompactModelPillWidth],
+  ([slot, isCompact, pillW]) => {
+    if (!slot) return;
+    if (isCompact) slot.style.setProperty("--harnessModelPillW", `${pillW}px`);
+    else slot.style.removeProperty("--harnessModelPillW");
+  },
+  { immediate: true },
+);
+
 watch(messageInputRef, (el, _previous, onCleanup) => {
   if (!harnessSurface || !el) return;
   const host = el.parentElement ?? el;
-  const syncWidth = () => {
-    const width = Math.round(host.getBoundingClientRect().width);
-    if (width > 0) harnessContainerWidth.value = width;
+  const syncWidth = (rawWidth?: number) => {
+    const width = Math.round(rawWidth ?? host.getBoundingClientRect().width);
+    if (width <= 0) return;
+    // 超过 708px（660 + 48）时 harnessExpandedWidth 恒为 660，夹紧上限避免宽屏拖拽每帧触发响应式更新。
+    const capped = Math.min(708, width);
+    if (harnessContainerWidth.value !== capped) harnessContainerWidth.value = capped;
   };
   syncWidth();
   if (typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(syncWidth);
+  const observer = new ResizeObserver(entries => {
+    syncWidth(entries[0]?.contentRect.width);
+  });
   observer.observe(host);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
@@ -760,6 +776,29 @@ function updateMentionQuery() {
 }
 
 function handleSenderKeydown(event: KeyboardEvent) {
+  // x-sender 的 text-jump 拦截所有 Tab（含 Ctrl+Tab / Ctrl+Shift+Tab），且其 contenteditable 会让宿主把 ⌘/Ctrl+B 误判为富文本加粗；
+  // 捕获阶段直接转发给 window 快捷键总线，避免拦截或误触发富文本加粗，与 agy / CC 原生 textarea 保持一致。
+  if (!event.isComposing && event.keyCode !== 229) {
+    const isModTab = (event.ctrlKey || event.metaKey || event.altKey) && (event.key === "Tab" || event.code === "Tab");
+    const primaryMod = isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const isPrimaryB = primaryMod && !event.altKey && !event.shiftKey && event.code === "KeyB";
+    if (isModTab || isPrimaryB) {
+      event.stopPropagation();
+      const forwarded = new KeyboardEvent("keydown", {
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (!window.dispatchEvent(forwarded) || isPrimaryB) event.preventDefault();
+      return;
+    }
+  }
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
   if (id && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
@@ -1223,8 +1262,8 @@ watch(senderElement, (element, _previous, onCleanup) => {
     chatStyle: harnessSurface
       ? { minHeight: harnessExpanded.value ? "36px" : "42px", maxHeight: "164px", fontSize: "14px", lineHeight: "22px" }
       : { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
-    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
+    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   const stopCompositionGuard = guardXSenderComposition(instance);
@@ -1445,6 +1484,7 @@ async function clearDraft() {
 }
 
 defineExpose({
+  harnessExpanded,
   getDraft,
   snapshotDraft,
   hasUserDraft,

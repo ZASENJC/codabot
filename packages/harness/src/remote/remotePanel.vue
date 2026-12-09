@@ -2,7 +2,9 @@
   <section class="remotePanel" :aria-label="view === 'files' ? '远端文件' : '远程终端'">
     <!-- 远程面板自己的顶栏，不与检视栏（文件 / 变更 / 记忆）共用：左侧终端 / 文件切换；
          右侧是主机（状态点在选择框里、编辑在下拉选项里）、延迟、端口转发与「⋯」（添加、导入、外部 Agent 授权、终端字号、断开）；最右是所在面板的动作。 -->
-    <header class="panelHeader" :class="{ 'electrobun-webkit-app-region-drag': dragRegion }">
+    <header
+      class="panelHeader"
+      :class="{ 'electrobun-webkit-app-region-drag': dragRegion, reserveLeft, reserveRight }">
       <slot name="lead" />
       <div class="viewTabs" role="tablist" aria-label="远程视图">
         <button
@@ -336,7 +338,12 @@ import grantDialog from "./toolkit/grantDialog.vue";
 
 // 远程面板分「终端」与「文件」两个视图，由所在面板（检视栏的远程面 / 首页侧边栏）持有当前视图；
 // 停靠在窗口里时顶栏空白处兼作窗口拖动区（窄屏弹窗里不用）。
-const props = withDefaults(defineProps<{ view?: RemotePanelView; dragRegion?: boolean }>(), { view: "terminal", dragRegion: false });
+const props = withDefaults(defineProps<{ view?: RemotePanelView; dragRegion?: boolean; reserveLeft?: boolean; reserveRight?: boolean }>(), {
+  view: "terminal",
+  dragRegion: false,
+  reserveLeft: false,
+  reserveRight: false,
+});
 const emit = defineEmits<{ "update:view": [view: RemotePanelView] }>();
 
 const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, popoverPanel, selectBox, selectOption } } = useHost();
@@ -798,14 +805,15 @@ watch(
   { immediate: true },
 );
 
-// 标签名用「前台程序 · 目录名」，读不到时退回会话名。
+// 标签名优先用已知的会话标题，缺省退回「前台程序 · 目录名」，再读不到退回会话名。
 function sessionLabel(item: HarnessRemoteTmuxSession) {
-  return [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
+  return item.title?.trim() || [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
 }
 
 function sessionTitle(item: HarnessRemoteTmuxSession) {
+  const proc = [item.command, item.cwd].filter(Boolean).join(" · ");
   const meta = `${item.local ? "本机" : "其他电脑"} · ${item.attachedClients} 个接入 · ${formatActivity(item.lastActivity)}`;
-  return [item.name, item.cwd, meta, "点击接入"].filter(Boolean).join("\n");
+  return [item.title, proc, item.name, meta, "点击接入"].filter(Boolean).join("\n");
 }
 const hostForwards = computed(() => session.forwards.value[hostId.value] ?? []);
 
@@ -969,6 +977,21 @@ onBeforeUnmount(() => {
     container-type: inline-size;
     -webkit-user-select: none;
     user-select: none;
+    transition:
+      padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace6));
+    }
+
+    &.reserveRight {
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
 
     // 栏窄时延迟让位（悬停状态点仍可看到），终端 / 文件只留图标
     @container (max-width: 400px) {
@@ -1267,13 +1290,13 @@ onBeforeUnmount(() => {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
-    max-width: 160px;
+    max-width: 210px;
     border-radius: var(--uiRadiusSm);
     color: var(--uiTextSecondary);
 
     // 带分支的标签放宽一些；挤不下时先缩标题，分支至少留几个字
     &.withTree {
-      max-width: 224px;
+      max-width: 264px;
     }
     -webkit-user-select: none;
     user-select: none;

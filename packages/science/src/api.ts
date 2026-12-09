@@ -1050,6 +1050,10 @@ export const scienceApi = {
     scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>("/api/science/sessions/history", { directory, sessionId }, signal),
   archiveSession: (payload: { directory: string; sessionId: string; archived: boolean }, signal?: AbortSignal) =>
     sciencePost<ScienceSessionSummary>("/api/science/sessions/archive", payload, signal),
+  renameSession: (payload: { directory: string; sessionId: string; title: string }, signal?: AbortSignal) =>
+    sciencePost<ScienceSessionSummary>("/api/science/sessions/rename", payload, signal),
+  deleteSession: (payload: { directory: string; sessionId: string }, signal?: AbortSignal) =>
+    sciencePost<{ deleted: boolean; sessionId: string }>("/api/science/sessions/delete", payload, signal),
   streamChat: (
     payload: {
       directory: string;

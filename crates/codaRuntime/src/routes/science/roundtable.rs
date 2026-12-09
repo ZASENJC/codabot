@@ -986,7 +986,12 @@ pub(super) async fn start(
         let partial = forwardTask.await.ok();
 
         let mut stored = existingStored;
-        if stored.session.title == "新圆桌研讨" || stored.session.title == "科研研讨" {
+        if stored.messages.is_empty()
+            && matches!(
+                stored.session.title.as_str(),
+                "新科研研讨" | "新圆桌研讨" | "科研研讨"
+            )
+        {
             stored.session.title = deriveSessionTitle(&prompt, &attachedQuotes);
         }
         stored.messages.push(json!({

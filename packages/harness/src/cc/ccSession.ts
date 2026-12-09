@@ -430,10 +430,9 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   const activeSession = computed(() => sessionById(activeSessionId.value));
-  const activeTerminal = computed<HarnessRemoteTerminal | undefined>(() => {
-    const id = activeSession.value?.terminalId;
-    return id ? terminalsById.value.get(id) : undefined;
-  });
+  const activeTerminal = computed<HarnessRemoteTerminal | undefined>(() =>
+    activeSession.value ? terminalOf(activeSession.value) : undefined,
+  );
   const activeConversation = computed(() => (activeSessionId.value ? conversations[activeSessionId.value] : undefined));
 
   function hideHistoryEntries(keys: readonly string[]) {
@@ -502,7 +501,15 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   function terminalOf(session: HarnessCcSession): HarnessRemoteTerminal | undefined {
-    return session.terminalId ? terminalsById.value.get(session.terminalId) : undefined;
+    const direct = session.terminalId ? terminalsById.value.get(session.terminalId) : undefined;
+    if (direct && direct.status !== "ended") return direct;
+    if (session.tmuxSession) {
+      const live = remote.terminals.value.find(
+        item => item.hostId === session.hostId && item.sessionName === session.tmuxSession && item.status !== "ended",
+      );
+      if (live) return live;
+    }
+    return direct;
   }
 
   /** 终端仍开着（运行中或重连中）的会话才在左栏列出（§6.2）。 */
@@ -517,9 +524,26 @@ export function createCcStore(remote: RemoteSession) {
     return terminalOf(session)?.status === "running";
   }
 
+  /** 左栏展示「进行中」转圈的远程 TUI 会话键（含启动/发送阶段与终端正在工作中的会话，跨工程有效）。 */
+  const runningFileKeys = computed<string[]>(() =>
+    sessions.value
+      .filter(item => {
+        const phase = startPhases[item.sessionId];
+        if (phase && phase !== "blocked") return true;
+        if (sendingKeys.has(item.sessionId)) return true;
+        if (pendingFirst.value?.sessionId === item.sessionId && phase !== "blocked") return true;
+        return isOpen(item) && terminalOf(item)?.agent.state === "working";
+      })
+      .map(item => tuiFileKey(sessionAdapter(item), item.sessionId)),
+  );
+
+  let loadSeq = 0;
   async function load() {
+    const seq = ++loadSeq;
     try {
-      sessions.value = (await api.listCcSessions()).sessions;
+      const next = (await api.listCcSessions()).sessions;
+      if (seq !== loadSeq) return;
+      sessions.value = next;
     } catch {
       // 索引读不到时左栏只是暂时不列 CC 会话
     } finally {
@@ -571,8 +595,17 @@ export function createCcStore(remote: RemoteSession) {
     return sessions.value.filter(item => item.project === project);
   }
 
+  const placeholderTitleRe = /^(?:Claude Code|Antigravity|Codex|终端)(?:\s+[0-9a-f]{4})?$/i;
+
+  function isPlaceholderTitle(value: string | undefined): boolean {
+    const trimmed = value?.trim() ?? "";
+    return !trimmed || placeholderTitleRe.test(trimmed);
+  }
+
   function title(session: HarnessCcSession): string {
-    if (session.title) return session.title;
+    if (session.title && !isPlaceholderTitle(session.title)) return session.title;
+    const liveTitle = terminalOf(session)?.title?.trim();
+    if (liveTitle && !isPlaceholderTitle(liveTitle)) return liveTitle;
     const name = session.cwd.split("/").filter(Boolean).at(-1) ?? session.cwd;
     const time = new Date(session.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return `${name} · ${time}`;
@@ -614,7 +647,7 @@ export function createCcStore(remote: RemoteSession) {
               existing.hasHistory = true;
               void api.patchCcSession(existing.sessionId, { hasHistory: true }).catch(() => undefined);
             }
-            if (!existing.title && item.title) {
+            if (item.title && (!existing.title || isPlaceholderTitle(existing.title))) {
               existing.title = item.title;
               void api.patchCcSession(existing.sessionId, { title: item.title }).catch(() => undefined);
             }
@@ -1154,7 +1187,8 @@ export function createCcStore(remote: RemoteSession) {
   /** 当前会话的终端还开着时的终端号（结束了的终端不算）。 */
   const liveTerminalId = computed(() => {
     const session = activeSession.value;
-    return session && isOpen(session) ? session.terminalId ?? "" : "";
+    const terminal = session ? terminalOf(session) : undefined;
+    return terminal && (terminal.status === "running" || terminal.status === "reconnecting") ? terminal.terminalId : "";
   });
   const activeHostConnected = computed(() => {
     const hostId = activeSession.value?.hostId;
@@ -1192,10 +1226,25 @@ export function createCcStore(remote: RemoteSession) {
     ([sessionId, metaTitle]) => {
       const session = sessionById(sessionId);
       const next = metaTitle?.trim();
-      if (!session || !next || next === session.title) return;
+      if (!session || !next || isPlaceholderTitle(next) || next === session.title) return;
       session.title = next;
       if (isIndexed(session.sessionId)) {
         void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      }
+    },
+    { immediate: true },
+  );
+
+  // 终端跟踪器在后台同步到真实会话标题（屏幕顶分隔线或 JSONL）时，及时回写本机索引，使中栏顶栏、左栏与终端栏保持一致
+  watch(
+    () => sessions.value.map(item => `${item.sessionId}:${terminalOf(item)?.title ?? ""}`).join("\n"),
+    () => {
+      for (const item of sessions.value) {
+        const next = terminalOf(item)?.title?.trim();
+        if (!next || isPlaceholderTitle(next) || next === item.title) continue;
+        if (item.title && !isPlaceholderTitle(item.title) && (next.endsWith("…") || next.endsWith("..."))) continue;
+        item.title = next;
+        void api.patchCcSession(item.sessionId, { title: next }).catch(() => undefined);
       }
     },
     { immediate: true },
@@ -1397,6 +1446,7 @@ export function createCcStore(remote: RemoteSession) {
   async function attachTerminal(terminalId: string, project?: string): Promise<string | undefined> {
     try {
       const session = await api.attachCcSession({ terminalId, project });
+      loadSeq += 1;
       sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId)];
       activeSessionId.value = session.sessionId;
       return session.sessionId;
@@ -1496,6 +1546,7 @@ export function createCcStore(remote: RemoteSession) {
       delete conversations[input.replaces];
       replacements.set(input.replaces, session.sessionId);
     }
+    loadSeq += 1;
     sessions.value = [session, ...sessions.value.filter(item => item.sessionId !== session.sessionId && item.sessionId !== input.replaces)];
     activeSessionId.value = session.sessionId;
     void remote.refresh();
@@ -1564,6 +1615,7 @@ export function createCcStore(remote: RemoteSession) {
     const indexed = isIndexed(sessionId);
     if (indexed) {
       await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
+      loadSeq += 1;
       sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
     }
     if (target) {
@@ -1580,7 +1632,7 @@ export function createCcStore(remote: RemoteSession) {
 
   return {
     sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
-    startPhase, sendingKeys, drafts, replacements, pendingFirst,
+    startPhase, sendingKeys, drafts, replacements, pendingFirst, runningFileKeys,
     load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
     select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, markCheckingUsage, isCheckingUsage, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,

@@ -4,16 +4,23 @@ import type { Component } from "vue";
 import {
   IconArrowsExchange,
   IconAtom,
+  IconBrowser,
+  IconClock,
+  IconCompass,
   IconFileDiff,
   IconFileText,
+  IconGitBranch,
+  IconListCheck,
+  IconMessageForward,
   IconMessageQuestion,
   IconSearch,
   IconTerminal2,
   IconTool,
   IconTrash,
+  IconUsersGroup,
   IconWorld,
 } from "@tabler/icons-vue";
-import type { AcpDiffBlock, AcpMessage, AcpToolCall } from "@coda/contracts/harnessAcp";
+import type { AcpDiffBlock, AcpMediaBlock, AcpMessage, AcpPlanEntry, AcpResourceLink, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { collapseDiff, diffLines, type DiffRow } from "../remote/sync/lineDiff";
 
 /** 消息列表的一项：ACP 消息，加上 CC 会话记录才有的分界 / 提示 / 打断（`note`）、排队送达、图片数与斜杠命令标记。 */
@@ -94,16 +101,184 @@ export function imageGenStatus(tool: AcpToolCall): string {
   return `正在生成图片 · ${snippet}`;
 }
 
+const exactToolLabels: Record<string, string> = {
+  update_steps: "任务清单",
+  TodoWrite: "任务清单",
+  todo_write: "任务清单",
+  update_plan: "任务清单",
+  update_focus: "当前状态",
+  invoke_subagent: "子代理",
+  define_subagent: "定义子代理",
+  manage_subagents: "管理子代理",
+  send_message: "发送消息",
+  manage_task: "后台任务",
+  schedule: "定时任务",
+  run_workflow: "工作流",
+  swarm: "协作群",
+  read_file: "读取文件",
+  write_file: "写入文件",
+  edit_file: "编辑文件",
+  run_command: "运行命令",
+  search_web: "搜索网页",
+  search_marketplace: "搜索插件",
+  list_resources: "列出资源",
+  read_resource: "读取资源",
+  call_mcp_tool: "MCP 工具",
+  browser: "浏览器",
+};
+
+function canonicalToolLeaf(raw: string): string {
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(/^run\s+/i, "").trim();
+  const afterDunder = stripped.includes("__") ? stripped.slice(stripped.lastIndexOf("__") + 2) : stripped;
+  const parts = afterDunder.split(/[:/.]/);
+  return parts[parts.length - 1] ?? afterDunder;
+}
+
+function toolLeaf(name: string): string {
+  return canonicalToolLeaf(name);
+}
+
+function parseToolArgsObject(args: unknown): Record<string, unknown> | null {
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    return args as Record<string, unknown>;
+  }
+  if (typeof args === "string") {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch { /* 非 JSON 字符串参数忽略 */ }
+  }
+  return null;
+}
+
+export function isPlanTool(tool: AcpToolCall): boolean {
+  for (const raw of [tool.name, tool.title]) {
+    if (!raw) continue;
+    const leaf = canonicalToolLeaf(raw);
+    if (leaf === "update_steps" || leaf === "TodoWrite" || leaf === "todo_write" || leaf === "update_plan") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isBrowserToolCall(tool: AcpToolCall): boolean {
+  for (const raw of [tool.name, tool.title]) {
+    if (!raw) continue;
+    const stripped = raw.trim().replace(/^run\s+/i, "").trim();
+    const leaf = canonicalToolLeaf(stripped);
+    if (leaf === "browser" || /(?:^|[_:/.-])browser$/i.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isCodaBrowserToolCall(tool: AcpToolCall): boolean {
+  if (!isBrowserToolCall(tool)) return false;
+  const names = `${tool.name} ${tool.title}`.toLowerCase();
+  if (names.includes("coda-browser") || names.includes("coda_browser")) return true;
+  if (tool.output && tool.output.includes("browserSessionId")) return true;
+  const args = parseToolArgsObject(tool.args);
+  if (typeof args?.browserSessionId === "string" && args.browserSessionId.trim()) return true;
+  const action = typeof args?.action === "string" ? args.action : "";
+  return [
+    "open", "navigate", "snapshot", "read", "click", "hover", "type", "pressKey",
+    "scroll", "screenshot", "tabs", "newTab", "selectTab", "closeTab", "close",
+  ].includes(action);
+}
+
+function normalizeStepStatus(raw: unknown): AcpPlanEntry["status"] {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (value === "done" || value === "completed" || value === "complete" || value === "finished" || value === "success") return "done";
+  if (value === "in_progress" || value === "inprogress" || value === "in-progress" || value === "running" || value === "active") return "in_progress";
+  if (value === "skipped" || value === "cancelled" || value === "canceled") return "skipped";
+  if (value === "failed" || value === "error" || value === "blocked") return "failed";
+  return "pending";
+}
+
+/** 提取 `update_steps` / `TodoWrite` 工具参数里的结构化步骤清单。 */
+export function planEntriesFromTool(tool: AcpToolCall): AcpPlanEntry[] {
+  if (!isPlanTool(tool)) return [];
+  const rec = parseToolArgsObject(tool.args);
+  if (!rec) return [];
+  const rawList = rec.steps ?? rec.todos ?? rec.entries ?? rec.items;
+  if (!Array.isArray(rawList)) return [];
+  return rawList.flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const entry = item as Record<string, unknown>;
+    const title = readString(entry, ["title", "content", "text"]);
+    if (!title) return [];
+    const priority = readString(entry, ["priority"]).toLowerCase();
+    return [{
+      title,
+      status: normalizeStepStatus(entry.status),
+      priority: priority === "high" || priority === "medium" || priority === "low" ? priority : undefined,
+    }];
+  });
+}
+
+/** 提取 `update_focus` 工具参数里的活动焦点短语。 */
+export function focusFromTool(tool: AcpToolCall): string {
+  const isFocus = [tool.name, tool.title].some(raw => raw && canonicalToolLeaf(raw) === "update_focus");
+  if (!isFocus) return "";
+  const rec = parseToolArgsObject(tool.args);
+  return readString(rec, ["focus"]);
+}
+
+export type AcpSubagentInfo = {
+  role: string;
+  typeName: string;
+  model?: string;
+  workspace?: string;
+  prompt?: string;
+};
+
+/** 提取 `invoke_subagent` 的结构化委派信息。 */
+export function subagentInfoFromTool(tool: AcpToolCall): AcpSubagentInfo | null {
+  const leaf = toolLeaf(tool.name);
+  if (leaf !== "invoke_subagent" && leaf !== "Task" && leaf !== "Agent") return null;
+  const role = readString(tool.args, ["Role", "role", "description", "name"]);
+  const typeName = readString(tool.args, ["TypeName", "subagent_type", "type"]);
+  const model = readString(tool.args, ["Model", "model"]) || undefined;
+  const workspace = readString(tool.args, ["Workspace", "workspace"]) || undefined;
+  const prompt = readString(tool.args, ["Prompt", "prompt"]) || undefined;
+  if (!role && !typeName && !prompt) return null;
+  return {
+    role: role || typeName || "子代理",
+    typeName: typeName || "agent",
+    model,
+    workspace,
+    prompt,
+  };
+}
+
 export function toolIcon(tool: AcpToolCall): Component {
+  const leaf = toolLeaf(tool.name);
   if (questionItems(tool).length) return IconMessageQuestion;
+  if (isPlanTool(tool)) return IconListCheck;
+  if (leaf === "update_focus") return IconCompass;
+  if (leaf === "invoke_subagent" || leaf === "define_subagent" || leaf === "manage_subagents" || leaf === "swarm") return IconUsersGroup;
+  if (leaf === "send_message") return IconMessageForward;
+  if (leaf === "schedule") return IconClock;
+  if (leaf === "run_workflow") return IconGitBranch;
+  if (isBrowserToolCall(tool)) return IconBrowser;
+  if (leaf === "search_web") return IconWorld;
+  if (leaf === "search_marketplace") return IconSearch;
   if (isTerminalTool(tool)) return IconTerminal2;
   if (tool.diffs?.length) return IconFileDiff;
   return kindIcons[tool.kind] ?? IconTool;
 }
 
-/** 行首名称：有独立工具名就用它（如 `run_command`），否则用工具类型的中文名。 */
+/** 行首名称：识别 `agy` 原生工具为简洁中文名，其余有独立工具名就用它，否则用工具类型的中文名。 */
 export function toolLabel(tool: AcpToolCall): string {
   if (questionItems(tool).length) return "提问";
+  if (isBrowserToolCall(tool)) return "浏览器";
+  const leaf = toolLeaf(tool.name);
+  if (exactToolLabels[leaf]) return exactToolLabels[leaf]!;
   if (tool.name && tool.name !== tool.title) return tool.name;
   return kindLabels[tool.kind] ?? "工具调用";
 }
@@ -155,16 +330,67 @@ export function shortPath(path: string, directory?: string): string {
 
 /** 行内的目标摘要：标题（与名称不同时）、命令、文件路径，取第一个有的；完整内容放悬停提示。 */
 export function toolTarget(tool: AcpToolCall, directory?: string): string {
+  const leaf = toolLeaf(tool.name);
   const questions = questionItems(tool);
   if (questions.length) return oneLine(questions[0]!.question) + (questions.length > 1 ? ` 等 ${questions.length} 个问题` : "");
-  if (tool.title && tool.title !== tool.name) return oneLine(tool.title);
+  const planSteps = planEntriesFromTool(tool);
+  if (planSteps.length) {
+    const done = planSteps.filter(step => step.status === "done").length;
+    const active = planSteps.find(step => step.status === "in_progress");
+    return active ? `${done}/${planSteps.length} · ${oneLine(active.title)}` : `已完成 ${done}/${planSteps.length}`;
+  }
+  if (leaf === "update_focus") {
+    const focus = readString(tool.args, ["focus"]);
+    if (focus) return oneLine(focus);
+  }
+  const sub = subagentInfoFromTool(tool);
+  if (sub) {
+    return sub.typeName && sub.typeName !== sub.role ? `${sub.role} (${sub.typeName})` : sub.role;
+  }
+  if (leaf === "run_command") {
+    const summary = readString(tool.args, ["toolSummary"]);
+    if (summary) return oneLine(summary);
+  }
+  if (leaf === "read_file") {
+    const filePath = readString(tool.args, ["Path", "path", "file_path"]);
+    if (filePath) {
+      const start = tool.args && typeof tool.args === "object" ? (tool.args as Record<string, unknown>).StartLine : undefined;
+      const end = tool.args && typeof tool.args === "object" ? (tool.args as Record<string, unknown>).EndLine : undefined;
+      const range = typeof start === "number" ? (typeof end === "number" ? `:${start}-${end}` : `:${start}`) : "";
+      return `${shortPath(filePath, directory)}${range}`;
+    }
+  }
+  if (leaf === "schedule") {
+    const cron = readString(tool.args, ["CronExpression"]);
+    if (cron) return cron;
+    const secs = tool.args && typeof tool.args === "object" ? (tool.args as Record<string, unknown>).DurationSeconds : undefined;
+    if (typeof secs === "number") return `${secs}s 定时器`;
+  }
+  if (leaf === "run_workflow") {
+    const desc = readString(tool.args, ["Description"]);
+    if (desc) return oneLine(desc);
+  }
+  if (leaf === "call_mcp_tool") {
+    const toolName = readString(tool.args, ["ToolName"]);
+    if (toolName) return toolName;
+  }
+  if (leaf === "search_marketplace" && tool.args && typeof tool.args === "object") {
+    const queries = (tool.args as Record<string, unknown>).queries;
+    if (Array.isArray(queries)) {
+      const first = queries.filter((q): q is string => typeof q === "string" && Boolean(q.trim())).join(", ");
+      if (first) return oneLine(first);
+    }
+  }
+  if (tool.title && tool.title !== tool.name && tool.title !== `Run ${tool.name}`) return oneLine(tool.title);
   if (isTerminalTool(tool)) {
     const command = terminalCommand(tool);
     if (command) return oneLine(command);
   }
+  const loc = tool.locationDetails?.[0];
+  if (loc) return `${shortPath(loc.path, directory)}${loc.line ? `:${loc.line}` : ""}`;
   const path = tool.locations?.[0] ?? tool.diffs?.[0]?.path ?? readString(tool.args, ["path", "Path", "file_path", "filePath", "AbsolutePath", "TargetFile"]);
   if (path) return shortPath(path, directory);
-  return oneLine(readString(tool.args, ["query", "pattern", "url", "Query", "Url"]));
+  return oneLine(readString(tool.args, ["query", "pattern", "url", "Query", "Url", "Action", "action"]));
 }
 
 export function hasArgs(args: unknown): boolean {
@@ -253,6 +479,8 @@ export function formatSeconds(ms: number): string {
 export type AcpBlock =
   | { kind: "thinking"; key: string; text: string; live: boolean; duration: string }
   | { kind: "text"; key: string; text: string; live: boolean }
+  | { kind: "media"; key: string; media: AcpMediaBlock }
+  | { kind: "resourceLink"; key: string; link: AcpResourceLink }
   | { kind: "tool"; key: string; tool: AcpToolCall }
   | {
     kind: "timeline";
@@ -267,7 +495,12 @@ export type AcpBlock =
  * 把一条助手消息拆成显示块。`live`：这条消息仍在生成（会话运行中的最后一条），它的最后一段思考算作「正在思考」，
  * 最后一段正文按流式渲染（未闭合的 Markdown 语法先不展开）。
  */
-export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: string): AcpBlock[] {
+export function buildAcpBlocks(
+  message: AcpMessage,
+  live: boolean,
+  directory?: string,
+  hiddenToolIds?: ReadonlySet<string>,
+): AcpBlock[] {
   const parts = message.parts?.length ? message.parts : message.text ? [{ type: "text" as const, text: message.text }] : [];
   const blocks: AcpBlock[] = [];
   let tools: AcpToolCall[] = [];
@@ -293,6 +526,7 @@ export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: s
 
   parts.forEach((part, index) => {
     if (part.type === "tool") {
+      if (hiddenToolIds?.has(part.tool.toolCallId)) return;
       if (isActiveImageGenTool(part.tool)) {
         flush();
         blocks.push({ kind: "tool", key: part.tool.toolCallId, tool: part.tool });
@@ -307,6 +541,10 @@ export function buildAcpBlocks(message: AcpMessage, live: boolean, directory?: s
       const isLive = live && index === parts.length - 1 && !part.endedAt;
       const duration = part.startedAt && part.endedAt ? formatSeconds(part.endedAt - part.startedAt) : "";
       blocks.push({ kind: "thinking", key: `${message.id}:${index}`, text: part.text, live: isLive, duration });
+    } else if (part.type === "media") {
+      blocks.push({ kind: "media", key: `${message.id}:media:${index}`, media: part.media });
+    } else if (part.type === "resourceLink") {
+      blocks.push({ kind: "resourceLink", key: `${message.id}:link:${index}`, link: part.link });
     } else if (part.text) {
       blocks.push({ kind: "text", key: `${message.id}:${index}`, text: part.text, live: live && index === parts.length - 1 });
     }

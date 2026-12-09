@@ -349,12 +349,14 @@ import {
   activeBrowserSessionId,
   browserModalOpen,
   browserSessions,
+  browserSidebarVisible,
   closeBrowserModal,
   closeRemoteBrowserSession,
   formatBrowserHost,
   openBrowserModal,
   priorityBrowserSession,
   refreshBrowserSessions,
+  requestBrowserSidebar,
   resolveBrowserSourceLabel,
   startBrowserPolling,
   stopBrowserPolling,
@@ -420,6 +422,7 @@ const {
 
 const pillVisible = computed(() => (
   !browserModalOpen.value
+  && !browserSidebarVisible.value
   && browserSessions.value.length > 0
   && !setupGuidePending.value
 ));
@@ -564,7 +567,12 @@ function formatTabLabel(tab: BrowserTabSummary): string {
 }
 
 function openPrioritySession() {
-  openBrowserModal(priorityBrowserSession.value?.browserSessionId);
+  const targetId = priorityBrowserSession.value?.browserSessionId;
+  if (route.path === "/harness") {
+    requestBrowserSidebar(targetId);
+    return;
+  }
+  openBrowserModal(targetId);
 }
 
 function switchSession(sessionId: string) {

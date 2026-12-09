@@ -353,7 +353,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | — |
 | ffmpeg | ffmpeg、ffprobe、transcribeAudio | — |
 | webSearch / webFetch | web_search / web_fetch | `webSearch/configPanel.vue` |
-| browser | browser | `browser/browserPanel.vue`、`browser/browserStatusDock.vue`、`browser/browserClient.ts` |
+| browser | browser | `browser/browserPanel.vue`、`browser/browserSidebarPane.vue`、`browser/browserStatusDock.vue`、`browser/browserClient.ts` |
 | skillOperator / pluginBuilder | 同名 | — |
 | biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
 | qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |

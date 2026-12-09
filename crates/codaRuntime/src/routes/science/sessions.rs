@@ -1,4 +1,4 @@
-//! Science 工作区研讨会话列表、创建与混合历史读取（统一持久化单模型研讨与圆桌轮次）。
+//! Science 工作区研讨会话列表、创建、重命名、归档、已归档删除与混合历史读取（统一持久化单模型研讨与圆桌轮次）。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -15,8 +15,8 @@ use coda_science::{
     error::ScienceResult,
     roundtable::{RoundtableSession, VoteStance, loadRoundtableSession},
     workspace::{
-        ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, validateSlug,
-        writeWorkspaceText,
+        ensureWorkspaceDirs, maxJsonReadBytes, nowIsoUtc, readWorkspaceText, removeWorkspaceFile,
+        validateSlug, writeWorkspaceText,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -58,8 +58,42 @@ pub(super) fn validateSessionId(raw: &str) -> Result<String, Fail> {
     Ok(trimmed.to_owned())
 }
 
+const maxSessionTitleUtf16: usize = 80;
+
 pub(super) fn sessionRelPath(sessionId: &str) -> String {
     format!(".coda/sessions/sci-{sessionId}.json")
+}
+
+fn roundtableSessionRelPath(sessionId: &str) -> String {
+    format!(".coda/sessions/rt-{sessionId}.json")
+}
+
+fn normalizeSessionTitle(raw: &str) -> Option<String> {
+    let trimmedOuter = raw.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    if trimmedOuter.is_empty() {
+        return None;
+    }
+    let mut normalized = String::with_capacity(trimmedOuter.len());
+    let mut prevSpace = false;
+    for ch in trimmedOuter.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            if !prevSpace {
+                normalized.push(' ');
+                prevSpace = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            return None;
+        }
+        prevSpace = ch == ' ';
+        normalized.push(ch);
+    }
+    let finalTitle = normalized.trim();
+    if finalTitle.is_empty() || finalTitle.encode_utf16().count() > maxSessionTitleUtf16 {
+        return None;
+    }
+    Some(finalTitle.to_owned())
 }
 
 pub(super) fn loadStoredSession(
@@ -337,19 +371,26 @@ pub(super) async fn create(
         Some("roundtable") => "roundtable".to_owned(),
         Some(_) => return Err(invalidField("mode")),
     };
-    let title = input
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
+    let title = match input.get("title") {
+        None | Some(Value::Null) => {
             if mode == "roundtable" {
                 "新圆桌研讨".to_owned()
             } else {
                 "新科研研讨".to_owned()
             }
-        });
+        }
+        Some(Value::String(raw)) if raw.trim().is_empty() => {
+            if mode == "roundtable" {
+                "新圆桌研讨".to_owned()
+            } else {
+                "新科研研讨".to_owned()
+            }
+        }
+        Some(Value::String(raw)) => {
+            normalizeSessionTitle(raw).ok_or_else(|| invalidField("title"))?
+        }
+        Some(_) => return Err(invalidField("title")),
+    };
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         let sessionId = Uuid::new_v4().to_string();
@@ -421,6 +462,80 @@ pub(super) async fn archive(
         stored.session.messageCount = stored.messages.len();
         writeStoredSession(&dir, leaseOwned.as_deref(), &stored).map_err(mapScienceError)?;
         Ok(serde_json::to_value(stored.session).unwrap_or_else(|_| json!({})))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub(super) async fn rename(
+    control: &Control,
+    caller: &Caller,
+    lease: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
+    let sessionId = validateSessionId(sessionIdRaw)?;
+    let rawTitle = input
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalidField("title"))?;
+    let title = normalizeSessionTitle(rawTitle).ok_or_else(|| invalidField("title"))?;
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
+    if control.scienceRuns.isSessionActive(&dir, &sessionId) {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "当前研讨会话正在生成中，请等待结束后再重命名",
+        )
+        .into());
+    }
+
+    tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
+        let mut stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        stored.session.title = title;
+        stored.session.messageCount = stored.messages.len();
+        writeStoredSession(&dir, leaseOwned.as_deref(), &stored).map_err(mapScienceError)?;
+        Ok(serde_json::to_value(stored.session).unwrap_or_else(|_| json!({})))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub(super) async fn delete(
+    control: &Control,
+    caller: &Caller,
+    lease: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
+    let sessionId = validateSessionId(sessionIdRaw)?;
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
+    if control.scienceRuns.isSessionActive(&dir, &sessionId) {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "当前研讨会话正在生成中，无法删除",
+        )
+        .into());
+    }
+
+    tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
+        let stored = loadStoredSession(&dir, &sessionId).map_err(mapScienceError)?;
+        if !stored.session.archived {
+            return Err(TurnError::new(
+                StatusCode::CONFLICT,
+                "仅允许删除已归档的研讨会话，请先归档后再删除",
+            )
+            .into());
+        }
+        // 先清理遗留/伴生圆桌文件再删统一会话文件，避免部分失败时会话以未归档态重新浮现。
+        let rtRel = roundtableSessionRelPath(&sessionId);
+        let sciRel = sessionRelPath(&sessionId);
+        removeWorkspaceFile(&dir, leaseOwned.as_deref(), &rtRel).map_err(mapScienceError)?;
+        removeWorkspaceFile(&dir, leaseOwned.as_deref(), &sciRel).map_err(mapScienceError)?;
+        Ok(json!({ "deleted": true, "sessionId": sessionId }))
     })
     .await
     .map_err(|_| unavailable())?

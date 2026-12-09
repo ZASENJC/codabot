@@ -15,16 +15,36 @@
         chatDrawerOpen: !effectiveNarrow && inspectorMaximized && maximizedChatOpen,
         isResizing: resizingSide !== null,
       }">
+      <!-- 左右侧边栏缩放展开按钮：始终固定在工作区最左侧 / 最右侧，不随侧栏收放或中右互换位移 -->
+      <button
+        type="button"
+        class="workspaceSidebarToggle left electrobun-webkit-app-region-no-drag"
+        :aria-expanded="leftSidebarOpen"
+        :aria-label="leftSidebarOpen ? '收起左栏' : '展开左栏'"
+        :title="leftToggleTitle"
+        @click="toggleLeftSidebar">
+        <icon-layout-sidebar :size="16" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="workspaceSidebarToggle right electrobun-webkit-app-region-no-drag"
+        :aria-expanded="rightSidebarOpen"
+        :aria-label="rightSidebarOpen ? '收起右栏' : '展开右栏'"
+        :title="rightToggleTitle"
+        @click="toggleRightSidebar">
+        <icon-layout-sidebar-right :size="16" aria-hidden="true" />
+      </button>
+
       <!-- 桌面停靠左栏 / 窄屏左侧抽屉 -->
       <template v-if="!effectiveNarrow">
         <div
           ref="leftDockRef"
           class="leftDockWrap"
           :class="{ isCollapsed: leftDockHidden }"
-          :style="{ '--dockWidth': `${effectiveColumnWidths.left}px` }"
+          :style="leftDockStyle"
           :inert="leftDockHidden || undefined"
           :aria-hidden="leftDockHidden || undefined">
-          <div class="dockInner">
+          <div class="dockInner" :style="leftDockInnerStyle">
             <harnessLeftRail
               :isGuidePreview="isGuidePreview && !currentDirectory"
               :currentDirectory="displayDirectory"
@@ -47,8 +67,7 @@
               :runningFiles="displayRunningFiles"
               :loadingSessions="agentState.loading || agentState.historyLoading"
               :initialized="agentState.initialized"
-              @exitPage="exitPage"
-              @collapse="leftCollapsed = true"
+              reserveLeft
               @openSearch="openSearchModal"
               @openSettings="settingsVisible = true"
               @pickDirectory="pickProjectDirectory"
@@ -65,6 +84,7 @@
               @selectProjectSession="onSelectProjectSession"
               @expandProjectMore="onExpandProjectMore"
               @renameProjectSession="onRenameProjectSession"
+              @archiveProjectSession="onArchiveProjectSession"
               @removeProjectSession="onRemoveProjectSession" />
           </div>
         </div>
@@ -113,12 +133,12 @@
                 :history="displayHistory"
                 :activeSessionFile="displaySessionFile"
                 :activeSessionName="displaySessionName"
-                :parentFile="agentState.parentFile"
-                :subAgents="agentState.subAgents"
+                :parentFile="activeKernel === 'codacli' ? agentState.parentFile : undefined"
+                :subAgents="activeKernel === 'codacli' ? agentState.subAgents : []"
                 :runningFiles="displayRunningFiles"
                 :loadingSessions="agentState.loading || agentState.historyLoading"
                 :initialized="agentState.initialized"
-                @exitPage="exitPage"
+                showCollapseButton
                 @collapse="leftDrawerOpen = false"
                 @openSearch="() => { leftDrawerOpen = false; openSearchModal(); }"
                 @openSettings="() => { leftDrawerOpen = false; settingsVisible = true; }"
@@ -136,6 +156,7 @@
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
                 @expandProjectMore="onExpandProjectMore"
                 @renameProjectSession="onRenameProjectSession"
+                @archiveProjectSession="onArchiveProjectSession"
                 @removeProjectSession="onRemoveProjectSession" />
             </div>
           </div>
@@ -153,17 +174,10 @@
           :inert="centerDockHidden || undefined"
           :aria-hidden="centerDockHidden || undefined">
         <div class="centerDockInner">
-          <header class="stageTopBar electrobun-webkit-app-region-drag">
+          <header
+            class="stageTopBar electrobun-webkit-app-region-drag"
+            :class="{ reserveLeft: stageReserveLeft, reserveRight: stageReserveRight }">
             <div class="barLeft">
-              <button
-                v-if="showStageExpandLeft"
-                type="button"
-                class="barIconBtn"
-                aria-label="展开工程与会话栏"
-                title="展开左栏"
-                @click="expandLeft">
-                <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-              </button>
               <button
                 v-if="agentState.parentFile"
                 type="button"
@@ -174,7 +188,7 @@
                 <icon-arrow-left :size="16" aria-hidden="true" />
               </button>
               <span
-                v-if="effectiveLeftCollapsed && displayProjectName"
+                v-if="!leftSidebarOpen && displayProjectName"
                 class="stageProjectPill"
                 :title="displayDirectory">
                 <icon-folder :size="13" aria-hidden="true" />
@@ -190,6 +204,42 @@
                 <icon-cloud :size="13" aria-hidden="true" />
                 <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
+              <!-- 本机 Antigravity（acp:agy）且镜像存在待审改动时，在顶栏收为紧凑提示胶囊，点击看说明并直达审阅（A-D9） -->
+              <popoverPanel
+                v-if="!isGuidePreview && currentDirectory && activeKernel === 'acp:agy' && mirrorPendingCount > 0"
+                v-model:visible="mirrorReviewPopoverOpen"
+                class="mirrorReviewTrigger electrobun-webkit-app-region-no-drag"
+                trigger="click"
+                placement="bottom-start"
+                :offset="6"
+                :width="320"
+                panelLabel="待审远端改动提醒">
+                <template #reference>
+                  <button
+                    type="button"
+                    class="mirrorReviewPill electrobun-webkit-app-region-no-drag"
+                    :aria-label="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截`"
+                    :title="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截，点击查看或前往审阅`">
+                    <icon-alert-triangle :size="12" aria-hidden="true" />
+                    <span class="mirrorReviewLabel">待审</span>
+                    <span class="tabularNums">{{ mirrorPendingCount }}</span>
+                  </button>
+                </template>
+                <div class="mirrorReviewPopover">
+                  <div class="mirrorReviewHead">
+                    <icon-alert-triangle class="mirrorReviewIcon" :size="15" aria-hidden="true" />
+                    <span>待审远端改动</span>
+                    <span class="mirrorReviewCount tabularNums">{{ mirrorPendingCount }} 项</span>
+                  </div>
+                  <p class="mirrorReviewDesc">
+                    远端改动命中了可执行配置或 Agent 指令文件清单。Antigravity（agy）在独立子进程中执行本地命令并读取工作区指令，不受 Coda 信任门拦截；建议先审阅确认{{ acpStore.status.value?.sandbox ? "" : "，或为 agy 开启终端沙盒" }}。
+                  </p>
+                  <div class="mirrorReviewActions">
+                    <actionButton variant="ink" size="small" @click="openMirrorReview">前往审阅</actionButton>
+                    <actionButton variant="ghost" size="small" @click="mirrorReviewPopoverOpen = false">知道了</actionButton>
+                  </div>
+                </div>
+              </popoverPanel>
               <sessionServices
                 v-if="activeKernel === 'codacli' && !isGuidePreview && currentDirectory"
                 :directory="currentDirectory"
@@ -353,32 +403,20 @@
                 @switched="onBranchSwitched"
                 @openDiff="openGitInspector" />
 
-              <!-- 右栏的两个面各有一个开关：远程（终端 / 远端文件）与检视（文件 / 变更 / 记忆，贴最右，对着右栏）；点亮着的那个收起右栏 -->
-              <div class="panelToggles" role="group" aria-label="右栏">
-                <button
-                  v-if="!isGuidePreview"
-                  type="button"
-                  class="barIconBtn remoteToggle"
-                  :class="{ active: remoteFaceOpen }"
-                  :aria-label="`远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
-                  :aria-pressed="remoteFaceOpen"
-                  :title="remoteFaceOpen ? '收起远程面板' : '远程终端（VPS）'"
-                  @click="toggleRemoteInspector">
-                  <icon-server :size="16" aria-hidden="true" />
-                  <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
-                  <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="barIconBtn"
-                  :class="{ active: inspectorFaceOpen }"
-                  :aria-pressed="inspectorFaceOpen"
-                  aria-label="检视栏：文件、变更与记忆"
-                  :title="inspectorFaceOpen ? '收起检视栏' : '检视栏：文件、变更与记忆'"
-                  @click="toggleInspectorFace">
-                  <icon-layout-sidebar-right :size="16" aria-hidden="true" />
-                </button>
-              </div>
+              <!-- 远程面快捷切换：未在远程面时一键打开远程面，已在远程面时再点切回本地检视面；右栏收放统一交由最右侧固定按钮 -->
+              <button
+                v-if="!isGuidePreview"
+                type="button"
+                class="barIconBtn remoteToggle"
+                :class="{ active: remoteFaceOpen }"
+                :aria-label="remoteFaceOpen ? '切回本地检视（文件、变更与记忆）' : `远程终端（VPS），已连接 ${remoteSession.connectedCount.value} 台`"
+                :aria-pressed="remoteFaceOpen"
+                :title="remoteFaceOpen ? '切回本地检视（文件、变更与记忆）' : '远程终端（VPS）'"
+                @click="toggleRemoteInspector">
+                <icon-server :size="16" aria-hidden="true" />
+                <span v-if="remoteSession.connectedCount.value" class="remoteCount" aria-hidden="true">{{ remoteSession.connectedCount.value }}</span>
+                <span v-if="overallTone" class="mirrorDot overall" :data-tone="overallTone" aria-hidden="true" />
+              </button>
             </div>
           </header>
 
@@ -397,7 +435,7 @@
                 :directory="currentDirectory"
                 :store="acpStore"
                 :slashActions="sessionSlashActions"
-                :mirrorPendingCount="mirrorPendingCount"
+                @openFile="onOpenFileFromAcp"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
@@ -489,24 +527,31 @@
             :style="rightDockStyle"
             :inert="rightDockHidden || undefined"
             :aria-hidden="rightDockHidden || undefined">
-            <div class="dockInner rightSplitPlate">
+            <div class="dockInner rightSplitPlate" :style="rightDockInnerStyle">
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
+                v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
+                :browserTabOpen="browserTabOpen"
+                :browserActive="appMode === 'harness' && !rightDockHidden"
+                :browserAttention="browserAttention"
+                :browserControl="browserControl"
+                :browserRunning="browserRunning"
                 :canSwap="!effectiveNarrow"
                 :swapped="centerRightSwapped"
                 :canMaximize="!effectiveNarrow"
                 :maximized="!effectiveNarrow && inspectorMaximized"
                 :chatDrawerOpen="maximizedChatOpen"
                 :streaming="isAnySessionRunning"
-                :showExpandLeft="centerRightSwapped && leftCollapsed"
+                :reserveLeft="inspectorReserveLeft"
+                :reserveRight="inspectorReserveRight"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 windowDrag
+                @closeBrowserTab="closeBrowserTab"
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
-                @expandLeft="expandLeft"
                 @gitSummary="onGitSummary" />
             </div>
           </div>
@@ -525,10 +570,17 @@
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
+                v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
+                :browserTabOpen="browserTabOpen"
+                :browserActive="appMode === 'harness' && rightDrawerOpen"
+                :browserAttention="browserAttention"
+                :browserControl="browserControl"
+                :browserRunning="browserRunning"
                 :streaming="isAnySessionRunning"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 closable
+                @closeBrowserTab="closeBrowserTab"
                 @collapse="rightDrawerOpen = false"
                 @gitSummary="onGitSummary" />
             </div>
@@ -700,8 +752,8 @@
       :activeSessionFile="displaySessionFile"
       :isGuidePreview="isGuidePreview && !currentDirectory"
       :actions="availableActions"
-      :leftCollapsed="effectiveLeftCollapsed"
-      :rightCollapsed="effectiveRightCollapsed"
+      :leftCollapsed="!leftSidebarOpen"
+      :rightCollapsed="!rightSidebarOpen"
       :inspectorMaximized="!effectiveNarrow && inspectorMaximized"
       :centerRightSwapped="centerRightSwapped"
       :effectiveNarrow="effectiveNarrow"
@@ -718,13 +770,14 @@ import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, pro
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconCheck,
   IconCloud,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
-  IconLayoutSidebarLeftExpand,
+  IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconPlugConnected,
   IconServer,
@@ -780,6 +833,8 @@ import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 
 const {
+  remote,
+  browser: browserBridge,
   workspace: workspaceStore,
   pendingDirectory,
   pendingPulseTarget,
@@ -791,6 +846,7 @@ const {
   narrowScreen,
   appMode,
   useMenuCommand,
+  appShortcutHint,
   agentScopeKey,
   toast,
   confirmDialog,
@@ -818,6 +874,7 @@ const previewHistory: HarnessAgentHistory[] = [
 const projectOrderStorageKey = "coda.harness.projectOrder";
 const pinnedProjectsStorageKey = "coda.harness.pinnedProjects";
 const pinnedSessionsStorageKey = "coda.harness.pinnedSessions";
+const archivedSessionsStorageKey = "coda.harness.archivedSessions";
 
 function loadSavedStringArray(key: string): string[] {
   if (typeof localStorage === "undefined") return [];
@@ -838,10 +895,10 @@ function saveStringArray(key: string, values: readonly string[]) {
   } catch { /* 忽略存储异常 */ }
 }
 
-function loadSavedPinnedSessions(): Record<string, string[]> {
+function loadSavedStringMap(key: string): Record<string, string[]> {
   if (typeof localStorage === "undefined") return {};
   try {
-    const raw = localStorage.getItem(pinnedSessionsStorageKey);
+    const raw = localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -858,17 +915,19 @@ function loadSavedPinnedSessions(): Record<string, string[]> {
   }
 }
 
-function savePinnedSessions(map: Record<string, string[]>) {
+function saveStringMap(key: string, map: Record<string, string[]>) {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(pinnedSessionsStorageKey, JSON.stringify(map));
+    localStorage.setItem(key, JSON.stringify(map));
   } catch { /* 忽略存储异常 */ }
 }
 
 const projectList = toRef(workspaceStore, "projectList");
 const stableProjectOrder = ref<string[]>(loadSavedStringArray(projectOrderStorageKey));
 const pinnedProjects = ref<string[]>(loadSavedStringArray(pinnedProjectsStorageKey));
-const pinnedSessions = ref<Record<string, string[]>>(loadSavedPinnedSessions());
+const pinnedSessions = ref<Record<string, string[]>>(loadSavedStringMap(pinnedSessionsStorageKey));
+const archivedExternalSessions = ref<Record<string, string[]>>(loadSavedStringMap(archivedSessionsStorageKey));
+const archiveToasts = new Map<string, { close(): void }>();
 const sessionsByDirectory = reactive<Record<string, HarnessAgentHistory[]>>({});
 const loadingDirectories = reactive<Record<string, boolean>>({});
 const sessionLoadSeq = new Map<string, number>();
@@ -1049,9 +1108,14 @@ watch(kernelSwitchRef, (el, prev) => {
 });
 
 const acpStore = createAcpSessionStore({
-  onTurnSettled: () => {
-    rightInspectorRef.value?.refreshAfterTurn();
-    if (currentDirectory.value) void acpStore.loadDirectorySessions(currentDirectory.value);
+  onTurnSettled: sessionId => {
+    const dir = acpStore.openSessions[sessionId]?.directory
+      || Object.entries(acpStore.sessionsByDirectory).find(([, list]) => list.some(item => item.sessionId === sessionId))?.[0]
+      || currentDirectory.value;
+    if (!dir || dir === currentDirectory.value) {
+      rightInspectorRef.value?.refreshAfterTurn();
+    }
+    if (dir) void acpStore.loadDirectorySessions(dir);
   },
 });
 
@@ -1114,8 +1178,13 @@ function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessA
   const filteredCodacli = codacliList.filter(
     item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
   );
-  const acpList = acpStore.historyItemsForDirectory(directory);
-  const ccList = ccStore.historyItemsForProject(directory);
+  const archivedExternal = new Set(archivedExternalSessions.value[directory] ?? []);
+  const acpList = acpStore.historyItemsForDirectory(directory).map(item =>
+    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
+  );
+  const ccList = ccStore.historyItemsForProject(directory).map(item =>
+    archivedExternal.has(item.file) ? { ...item, archived: true } : item,
+  );
   if (!acpList.length && !ccList.length) return filteredCodacli;
   return [...filteredCodacli, ...acpList, ...ccList].sort((a, b) => {
     const ta = a.modified ? Date.parse(a.modified) : 0;
@@ -1227,9 +1296,7 @@ const displaySessionName = computed(() => {
 const displayRunningFiles = computed<readonly string[]>(() => [
   ...agentState.runningFiles,
   ...acpStore.runningFileKeys.value,
-  ...ccStore.sessions.value
-    .filter(item => ccStore.terminalOf(item)?.agent.state === "working")
-    .map(item => tuiFileKey(item.adapter, item.sessionId)),
+  ...ccStore.runningFileKeys.value,
 ]);
 const isAnySessionRunning = computed(() => displayRunningFiles.value.length > 0);
 const isCurrentSessionDraft = computed(() => {
@@ -1262,6 +1329,7 @@ type ActiveResizeState = {
   pointerId: number;
   target: HTMLElement;
   dockEl: HTMLElement | null;
+  styleProp: "width" | "flexBasis";
   startX: number;
   startWidth: number;
   minWidth: number;
@@ -1356,34 +1424,68 @@ const ccStore = createCcStore(remoteSession);
 const emptyRemoteOpen = ref(false);
 const emptyRemoteTab = ref<RemotePanelView>("terminal");
 
-// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处。
+// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处（动态「浏览器」栏不持久化也不覆盖本地默认标签）。
 const isRemoteTab = (tab: HarnessInspectorTab) => tab === "remote" || tab === "remoteFiles";
-const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) ? "git" : inspectorTab.value);
+const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) || inspectorTab.value === "browser" ? "git" : inspectorTab.value);
 const lastRemoteTab = ref<HarnessInspectorTab>(inspectorTab.value === "remoteFiles" ? "remoteFiles" : "remote");
 
+const browserTabOpen = ref(false);
+const browserTabSessionId = ref<string | undefined>(undefined);
+const activeBrowserSummary = computed(() => {
+  const list = browserBridge?.sessions.value ?? [];
+  if (!list.length) return undefined;
+  if (browserTabSessionId.value) {
+    const matched = list.find(item => item.browserSessionId === browserTabSessionId.value);
+    if (matched) return matched;
+  }
+  return list.find(item => item.attention === "sensitiveInput")
+    ?? list.find(item => item.control === "human")
+    ?? list[0];
+});
+const browserRunning = computed(() => activeBrowserSummary.value?.status === "running");
+const browserAttention = computed(() => activeBrowserSummary.value?.attention === "sensitiveInput");
+const browserControl = computed<"agent" | "human" | undefined>(() => activeBrowserSummary.value?.control);
+
 watch(inspectorTab, next => {
-  if (!isGuidePreview.value) saveTab(next);
+  if (!isGuidePreview.value && next !== "browser") saveTab(next);
   if (isRemoteTab(next)) lastRemoteTab.value = next;
-  else lastLocalTab.value = next;
+  else if (next !== "browser") lastLocalTab.value = next;
   if (isRemoteTab(next) && !isGuidePreview.value) {
     remoteSession.start();
   }
 });
 
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
-const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
-const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
 const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
 const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
 const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
 const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
-const showStageExpandLeft = computed(() =>
-  effectiveLeftCollapsed.value && !(centerRightSwapped.value && !effectiveNarrow.value && !rightCollapsed.value),
+const leftSidebarOpen = computed(() => (effectiveNarrow.value ? leftDrawerOpen.value : !leftDockHidden.value));
+const rightSidebarOpen = computed(() => (effectiveNarrow.value ? rightDrawerOpen.value : !rightDockHidden.value));
+const stageReserveLeft = computed(() =>
+  effectiveNarrow.value || (leftDockHidden.value && !inspectorMaximized.value && !(centerRightSwapped.value && !rightCollapsed.value)),
 );
-// 中栏顶栏的两个面板开关：右栏展开着、且正停在对应的面上时亮起。
-const rightFaceShown = computed(() => !effectiveRightCollapsed.value);
-const remoteFaceOpen = computed(() => rightFaceShown.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
-const inspectorFaceOpen = computed(() => rightFaceShown.value && !remoteFaceOpen.value);
+const stageReserveRight = computed(() =>
+  effectiveNarrow.value || rightCollapsed.value || centerRightSwapped.value || inspectorMaximized.value,
+);
+const inspectorReserveLeft = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value || (centerRightSwapped.value && leftCollapsed.value)),
+);
+const inspectorReserveRight = computed(() =>
+  !effectiveNarrow.value && (inspectorMaximized.value ? !maximizedChatOpen.value : !centerRightSwapped.value),
+);
+const leftToggleTitle = computed(() => {
+  const label = leftSidebarOpen.value ? "收起左栏" : "展开左栏";
+  const hint = appShortcutHint?.("toggleSidebar");
+  return hint ? `${label} (${hint})` : label;
+});
+const rightToggleTitle = computed(() => {
+  const label = rightSidebarOpen.value ? "收起右栏" : "展开右栏";
+  const hint = appShortcutHint?.("harness.toggleRight");
+  return hint ? `${label} (${hint})` : label;
+});
+// 中栏顶栏的远程面开关：右栏展开着、且正停在远程面时亮起。
+const remoteFaceOpen = computed(() => rightSidebarOpen.value && !isGuidePreview.value && isRemoteTab(inspectorTab.value));
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
@@ -1425,17 +1527,38 @@ const effectiveColumnWidths = computed(() => {
   return { left: Math.round(left), right: Math.round(right) };
 });
 
+// 直接写入非继承属性 width / flexBasis（不用继承的自定义属性），避免拖拽每帧触发整棵子树的样式失效。
+const leftDockStyle = computed<Record<string, string>>(() => ({
+  width: leftDockHidden.value ? "0px" : `${effectiveColumnWidths.value.left}px`,
+}));
+
+const leftDockInnerStyle = computed<Record<string, string>>(() => ({
+  width: `${effectiveColumnWidths.value.left}px`,
+}));
+
 const centerDockStyle = computed<Record<string, string> | undefined>(() =>
   !effectiveNarrow.value && centerRightSwapped.value && !inspectorMaximized.value
-    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
+    ? { flexBasis: `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
 
 const rightDockStyle = computed<Record<string, string> | undefined>(() =>
-  !effectiveNarrow.value
-    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
+  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
+    ? { width: rightDockHidden.value ? "0px" : `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
+
+const rightDockInnerStyle = computed<Record<string, string> | undefined>(() =>
+  !effectiveNarrow.value && !centerRightSwapped.value && !inspectorMaximized.value
+    ? { width: `calc(${effectiveColumnWidths.value.right}px - var(--harnessRightPlateInset))` }
+    : undefined,
+);
+
+function setPanelResizingClass(active: boolean) {
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("panelResizing", active);
+  }
+}
 
 let narrowQuery: MediaQueryList | undefined;
 let workspaceObserver: ResizeObserver | undefined;
@@ -1468,9 +1591,8 @@ function flushResizeFrame() {
   if (!activeResize) return;
   const width = activeResize.currentWidth;
   if (activeResize.dockEl) {
-    activeResize.dockEl.style.setProperty("--dockWidth", `${width}px`);
+    activeResize.dockEl.style[activeResize.styleProp] = `${width}px`;
   }
-  activeResize.target.setAttribute("aria-valuenow", String(width));
 }
 
 function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
@@ -1483,20 +1605,23 @@ function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
   const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
   const minWidth = side === "left" ? minLeftWidth : minRightSlotWidth.value;
   const maxWidth = maxAllowedWidth(side);
+  const useFlexBasis = side === "right" && centerRightSwapped.value;
   const dockEl = side === "left"
     ? (leftDockRef.value ?? null)
-    : (centerRightSwapped.value ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
+    : (useFlexBasis ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
   activeResize = {
     side,
     pointerId: event.pointerId,
     target,
     dockEl,
+    styleProp: useFlexBasis ? "flexBasis" : "width",
     startX: event.clientX,
     startWidth,
     minWidth,
     maxWidth,
     currentWidth: startWidth,
   };
+  setPanelResizingClass(true);
   resizingSide.value = side;
 }
 
@@ -1512,7 +1637,7 @@ function onResizerPointerMove(event: PointerEvent) {
   }
 }
 
-function finishResize(event?: PointerEvent) {
+function finishResize(event?: PointerEvent, layoutChanged = false) {
   if (!activeResize) return;
   if (event && event.pointerId !== activeResize.pointerId) return;
   if (resizeRafId !== null) {
@@ -1526,14 +1651,15 @@ function finishResize(event?: PointerEvent) {
       finished.target.releasePointerCapture(finished.pointerId);
     }
   } catch { /* 忽略已释放指针 */ }
-  if (finished.dockEl) {
-    finished.dockEl.style.setProperty("--dockWidth", `${finished.currentWidth}px`);
+  if (finished.dockEl && !layoutChanged) {
+    finished.dockEl.style[finished.styleProp] = `${finished.currentWidth}px`;
   }
   if (finished.side === "left") {
     leftWidth.value = finished.currentWidth;
   } else {
     rightWidth.value = finished.currentWidth;
   }
+  setPanelResizingClass(false);
   resizingSide.value = null;
   saveColumnWidths(leftWidth.value, rightWidth.value);
 }
@@ -1581,13 +1707,23 @@ function toggleInspectorMaximize() {
   }
 }
 
-function expandLeft() {
+function toggleLeftSidebar() {
   if (effectiveNarrow.value) {
-    leftDrawerOpen.value = true;
-    rightDrawerOpen.value = false;
-  } else {
-    leftCollapsed.value = false;
+    if (leftDrawerOpen.value) {
+      leftDrawerOpen.value = false;
+    } else {
+      rightDrawerOpen.value = false;
+      leftDrawerOpen.value = true;
+    }
+    return;
   }
+  if (!leftDockHidden.value) {
+    leftCollapsed.value = true;
+    return;
+  }
+  inspectorMaximized.value = false;
+  maximizedChatOpen.value = false;
+  leftCollapsed.value = false;
 }
 
 function expandRight() {
@@ -1596,6 +1732,14 @@ function expandRight() {
     leftDrawerOpen.value = false;
   } else {
     rightCollapsed.value = false;
+  }
+}
+
+function toggleRightSidebar() {
+  if (rightSidebarOpen.value) {
+    collapseRight();
+  } else {
+    expandRight();
   }
 }
 
@@ -1616,6 +1760,49 @@ function onOpenFileFromSearch(path: string) {
     void rightInspectorRef.value?.openFile(path);
   });
 }
+
+function onOpenFileFromAcp(rawPath: string) {
+  const clean = rawPath.replace(/#L\d+(?:-L?\d+)?$/i, "").trim();
+  if (!clean) return;
+  const normalized = clean.replace(/\\/g, "/");
+  const root = currentDirectory.value.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (root && normalized.startsWith(`${root}/`)) {
+    onOpenFileFromSearch(normalized.slice(root.length + 1));
+    return;
+  }
+  if (!normalized.startsWith("/") && !/^[a-zA-Z]:\//.test(normalized)) {
+    onOpenFileFromSearch(normalized);
+    return;
+  }
+  void remote.revealInFileManager(clean).catch(() => {
+    toast.info(`文件路径：${clean}`);
+  });
+}
+
+function openBrowserInSidebar(sessionId?: string): boolean {
+  if (isGuidePreview.value) return false;
+  browserTabOpen.value = true;
+  if (sessionId) browserTabSessionId.value = sessionId;
+  inspectorTab.value = "browser";
+  expandRight();
+  return true;
+}
+
+function closeBrowserTab() {
+  browserTabOpen.value = false;
+  browserBridge?.setSidebarState(false, undefined);
+  if (inspectorTab.value === "browser") {
+    inspectorTab.value = lastLocalTab.value;
+  }
+}
+
+watch(
+  () => browserBridge?.sidebarRequest.value,
+  request => {
+    if (!request || isGuidePreview.value) return;
+    openBrowserInSidebar(request.sessionId);
+  },
+);
 
 function onSearchCommand(command: HarnessCommandId) {
   switch (command) {
@@ -1657,12 +1844,10 @@ function onSearchCommand(command: HarnessCommandId) {
       }
       break;
     case "toggleLeft":
-      if (effectiveNarrow.value) leftDrawerOpen.value = !leftDrawerOpen.value;
-      else leftCollapsed.value = !leftCollapsed.value;
+      toggleLeftSidebar();
       break;
     case "toggleRight":
-      if (effectiveNarrow.value) rightDrawerOpen.value = !rightDrawerOpen.value;
-      else rightCollapsed.value = !rightCollapsed.value;
+      toggleRightSidebar();
       break;
     case "toggleSwap":
       if (!effectiveNarrow.value && !inspectorMaximized.value) toggleCenterRightSwap();
@@ -1717,13 +1902,38 @@ provide(agentScopeKey, {
   surface: "harness",
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
+  openBrowserInSidebar,
 });
 
 // ---- 镜像工程与远程 VPS 侧边栏状态联动 ----
 // 工程的镜像状态：工程目录本身的同步优先，其次落在工程子目录里的
 const mirrorOf = (directory: string) => syncStore.forProject(directory)[0];
 const currentMirror = computed(() => (currentDirectory.value ? mirrorOf(currentDirectory.value) : undefined));
-const mirrorPendingCount = computed(() => currentMirror.value?.counts.pendingReview ?? 0);
+const pendingReviewMirrors = computed(() => (
+  currentDirectory.value
+    ? syncStore.forProject(currentDirectory.value).filter(item => item.counts.pendingReview > 0)
+    : []
+));
+const mirrorPendingCount = computed(() =>
+  pendingReviewMirrors.value.reduce((sum, item) => sum + item.counts.pendingReview, 0),
+);
+const mirrorReviewPopoverOpen = ref(false);
+
+watch([activeKernel, currentDirectory, mirrorPendingCount], ([kernel, , count]) => {
+  if (kernel !== "acp:agy" || count <= 0) mirrorReviewPopoverOpen.value = false;
+});
+
+function openMirrorReview() {
+  const target = pendingReviewMirrors.value[0];
+  if (!target) return;
+  mirrorReviewPopoverOpen.value = false;
+  syncStore.openDetail(target.binding.bindingId, "review");
+  if (effectiveNarrow.value) {
+    inspectorTab.value = "remote";
+    rightDrawerOpen.value = true;
+    leftDrawerOpen.value = false;
+  }
+}
 const toneOf = (directory: string): SyncTone => {
   const mirror = mirrorOf(directory);
   if (!mirror) return "offline";
@@ -1840,19 +2050,10 @@ function collapseRight() {
   rightCollapsed.value = true;
 }
 
-function toggleInspectorFace() {
-  if (inspectorFaceOpen.value) {
-    collapseRight();
-    return;
-  }
-  if (isRemoteTab(inspectorTab.value)) inspectorTab.value = lastLocalTab.value;
-  expandRight();
-}
-
 function toggleRemoteInspector() {
   if (isGuidePreview.value) return;
   if (remoteFaceOpen.value) {
-    collapseRight();
+    inspectorTab.value = lastLocalTab.value;
     return;
   }
   inspectorTab.value = lastRemoteTab.value;
@@ -1883,7 +2084,7 @@ async function onWorktreeArchived(result: { localDirectory: string }, parentDire
   const archived = displayProjects.value.find(item => samePath(item.directory, result.localDirectory))?.directory ?? result.localDirectory;
   const parent = displayProjects.value.find(item => samePath(item.directory, parentDirectory))?.directory ?? parentDirectory;
   if (currentDirectory.value === archived) await activateDirectory(parent);
-  if (currentDirectory.value !== archived) onRemoveProject(archived);
+  if (currentDirectory.value !== archived) removeProjectRecord(archived);
   refreshAllProjectSessions();
 }
 
@@ -2365,7 +2566,166 @@ function prunePinnedSession(directory: string, file: string) {
   if (nextList.length) nextMap[directory] = nextList;
   else delete nextMap[directory];
   pinnedSessions.value = nextMap;
-  savePinnedSessions(nextMap);
+  saveStringMap(pinnedSessionsStorageKey, nextMap);
+}
+
+function setArchivedExternalSession(directory: string, file: string, archived: boolean) {
+  const current = archivedExternalSessions.value[directory] ?? [];
+  const exists = current.includes(file);
+  if (exists === archived) return;
+  const nextList = archived ? [file, ...current] : current.filter(item => item !== file);
+  const nextMap = { ...archivedExternalSessions.value };
+  if (nextList.length) nextMap[directory] = nextList;
+  else delete nextMap[directory];
+  archivedExternalSessions.value = nextMap;
+  saveStringMap(archivedSessionsStorageKey, nextMap);
+}
+
+function pruneArchivedExternalSession(directory: string, file: string) {
+  setArchivedExternalSession(directory, file, false);
+}
+
+function archiveToastKey(directory: string, file: string): string {
+  return `${directory}\0${file}`;
+}
+
+function dismissArchiveToast(directory?: string, file?: string) {
+  if (directory && file) {
+    const key = archiveToastKey(directory, file);
+    const handle = archiveToasts.get(key);
+    if (handle) {
+      archiveToasts.delete(key);
+      handle.close();
+    }
+    return;
+  }
+  if (directory) {
+    const prefix = `${directory}\0`;
+    for (const [key, handle] of archiveToasts.entries()) {
+      if (key.startsWith(prefix)) {
+        archiveToasts.delete(key);
+        handle.close();
+      }
+    }
+    return;
+  }
+  for (const handle of archiveToasts.values()) {
+    handle.close();
+  }
+  archiveToasts.clear();
+}
+
+function showArchiveUndoToast(directory: string, file: string, onUndo: () => Promise<void> | void) {
+  const key = archiveToastKey(directory, file);
+  dismissArchiveToast(directory, file);
+  if (!toast.archive) {
+    toast.success("已归档对话");
+    return;
+  }
+  const handle = toast.archive({
+    onUndo: async () => {
+      archiveToasts.delete(key);
+      await onUndo();
+    },
+    onComplete: () => {
+      archiveToasts.delete(key);
+    },
+  });
+  archiveToasts.set(key, handle);
+}
+
+function updateCachedCodacliArchive(directory: string, file: string, archived: boolean) {
+  const list = sessionsByDirectory[directory];
+  if (!list || !list.some(item => item.file === file)) return;
+  sessionsByDirectory[directory] = list.map(item => (item.file === file ? { ...item, archived } : item));
+}
+
+async function patchCodacliArchive(directory: string, file: string, archived: boolean) {
+  const headers: Record<string, string> = { "x-coda-workspace": "1" };
+  const lease = leaseClientId?.();
+  if (lease) headers["x-coda-lease"] = lease;
+  const { data } = await axios.patch<{ code: number; data?: { file: string; archived: boolean }; message?: string }>(
+    "/api/agent/archive",
+    { directory, sessionFile: file, archived },
+    { headers },
+  );
+  if (data.code !== 200) throw new Error(data.message || (archived ? "归档对话失败" : "取消归档失败"));
+  return { file: data.data?.file ?? file, archived: data.data?.archived ?? archived };
+}
+
+async function onArchiveProjectSession(directory: string, file: string, archived: boolean) {
+  if (!directory || !file || (isGuidePreview.value && !currentDirectory.value)) return;
+  const isExternal = Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
+  const running = displayRunningFiles.value.includes(file)
+    && (directory === currentDirectory.value || isExternal);
+  if (archived && running) {
+    toast.warning("对话正在进行中，请等待结束后再归档");
+    return;
+  }
+
+  if (isExternal) {
+    const wasCurrent = directory === currentDirectory.value && file === displaySessionFile.value;
+    setArchivedExternalSession(directory, file, archived);
+    dismissArchiveToast(directory, file);
+    if (archived) {
+      if (wasCurrent) {
+        if (parseAcpFileKey(file)) acpStore.clearActiveDraft();
+        else ccStore.clearActive();
+      }
+      showArchiveUndoToast(directory, file, () => {
+        setArchivedExternalSession(directory, file, false);
+        if (wasCurrent && currentDirectory.value === directory && isCurrentSessionDraft.value) {
+          onSelectSession(file);
+        }
+      });
+    } else {
+      toast.success("已恢复对话");
+    }
+    return;
+  }
+
+  const knownToAgent = directory === currentDirectory.value
+    && (agentState.history.some(item => item.file === file)
+      || agentState.sessionFile === file
+      || agentState.parentFile === file);
+  if (knownToAgent && agentView.value?.archiveConversation) {
+    dismissArchiveToast(directory, file);
+    const ok = await agentView.value.archiveConversation(file, archived);
+    if (ok !== false) updateCachedCodacliArchive(directory, file, archived);
+    return;
+  }
+
+  if (!/^[\w-]+\.jsonl$/.test(file)) {
+    toast.error("对话文件名无效");
+    return;
+  }
+  try {
+    const result = await patchCodacliArchive(directory, file, archived);
+    updateCachedCodacliArchive(directory, file, result.archived);
+    dismissArchiveToast(directory, file);
+    if (result.archived) {
+      showArchiveUndoToast(directory, file, async () => {
+        try {
+          const restored = await patchCodacliArchive(directory, file, false);
+          updateCachedCodacliArchive(directory, file, restored.archived);
+          if (directory === currentDirectory.value) {
+            void agentView.value?.loadHistory?.(false);
+          }
+        } catch (error) {
+          toast.error(axios.isAxiosError(error)
+            ? error.response?.data?.message || "取消归档失败"
+            : error instanceof Error ? error.message : "取消归档失败");
+          throw error;
+        }
+      });
+    } else {
+      toast.success("已恢复对话");
+    }
+  } catch (error) {
+    toast.error(axios.isAxiosError(error)
+      ? error.response?.data?.message || (archived ? "归档对话失败" : "取消归档失败")
+      : error instanceof Error ? error.message : (archived ? "归档对话失败" : "取消归档失败"));
+  }
 }
 
 function onTogglePinProject(directory: string) {
@@ -2389,7 +2749,7 @@ function onTogglePinSession(directory: string, file: string) {
   if (nextList.length) nextMap[directory] = nextList;
   else delete nextMap[directory];
   pinnedSessions.value = nextMap;
-  savePinnedSessions(nextMap);
+  saveStringMap(pinnedSessionsStorageKey, nextMap);
 }
 
 function onReorderProject(dragDirectory: string, targetDirectory: string, position: "before" | "after") {
@@ -2406,12 +2766,16 @@ function onReorderProject(dragDirectory: string, targetDirectory: string, positi
   saveStringArray(projectOrderStorageKey, filtered);
 }
 
-// 删除失败或被拒绝时由删除方提示原因，置顶记录只在删掉后清理。
+// 删除失败或被拒绝时由删除方提示原因，置顶与归档记录只在删掉后清理。
 async function onRemoveSession(file: string) {
   const directory = currentDirectory.value;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId) && directory) prunePinnedSession(directory, file);
+    if (await closeCcSession(tui.sessionId) && directory) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   const acpId = parseAcpFileKey(file);
@@ -2429,19 +2793,31 @@ async function onRemoveSession(file: string) {
     const list = directory ? sessionsByDirectory[directory] : undefined;
     if (removed !== false && directory && list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
   }
-  if (removed !== false && directory) prunePinnedSession(directory, file);
+  if (removed !== false && directory) {
+    dismissArchiveToast(directory, file);
+    prunePinnedSession(directory, file);
+    pruneArchivedExternalSession(directory, file);
+  }
 }
 
 async function onRemoveProjectSession(directory: string, file: string) {
   if (!directory || !file) return;
   const tui = parseTuiFileKey(file);
   if (tui) {
-    if (await closeCcSession(tui.sessionId)) prunePinnedSession(directory, file);
+    if (await closeCcSession(tui.sessionId)) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   const acpId = parseAcpFileKey(file);
   if (acpId) {
-    if (await acpStore.closeSession(acpId)) prunePinnedSession(directory, file);
+    if (await acpStore.closeSession(acpId)) {
+      dismissArchiveToast(directory, file);
+      prunePinnedSession(directory, file);
+      pruneArchivedExternalSession(directory, file);
+    }
     return;
   }
   if (directory === currentDirectory.value) {
@@ -2456,6 +2832,7 @@ async function onRemoveProjectSession(directory: string, file: string) {
     await useWorkspaceFiles(directory).remove(`.agent/sessions/${file}`);
     const list = sessionsByDirectory[directory];
     if (list) sessionsByDirectory[directory] = list.filter(item => item.file !== file);
+    dismissArchiveToast(directory, file);
     prunePinnedSession(directory, file);
   } catch (error) {
     toast.error(axios.isAxiosError(error)
@@ -2573,12 +2950,12 @@ function onSelectProjectFromDrawer(value: string) {
   selectProjectDirectory(value);
 }
 
-function onRemoveProject(directory: string) {
-  if (directory === currentDirectory.value) return;
+function removeProjectRecord(directory: string) {
   workspaceStore.removeProject?.(directory);
   delete sessionsByDirectory[directory];
   delete loadingDirectories[directory];
   sessionLoadSeq.delete(directory);
+  clearActiveRecent(directory);
   if (pinnedProjects.value.includes(directory)) {
     pinnedProjects.value = pinnedProjects.value.filter(item => item !== directory);
     saveStringArray(pinnedProjectsStorageKey, pinnedProjects.value);
@@ -2587,8 +2964,77 @@ function onRemoveProject(directory: string) {
     const nextMap = { ...pinnedSessions.value };
     delete nextMap[directory];
     pinnedSessions.value = nextMap;
-    savePinnedSessions(nextMap);
+    saveStringMap(pinnedSessionsStorageKey, nextMap);
   }
+  if (directory in archivedExternalSessions.value) {
+    const nextMap = { ...archivedExternalSessions.value };
+    delete nextMap[directory];
+    archivedExternalSessions.value = nextMap;
+    saveStringMap(archivedSessionsStorageKey, nextMap);
+  }
+  dismissArchiveToast(directory);
+}
+
+let pendingRemoveProject: Promise<void> | null = null;
+// 仅从 Coda Harness 工程列表移除记录，绝不删除本机磁盘上的任何项目文件。
+async function onRemoveProject(directory: string) {
+  if (!directory || !workspaceStore.removeProject || switchingDirectory.value || pendingRemoveProject) return;
+  const job = (async () => {
+    const name = displayProjects.value.find(item => item.directory === directory)?.name || projectBaseName(directory);
+    const isCurrent = directory === currentDirectory.value;
+    const dirty = isCurrent && Boolean(rightInspectorRef.value?.isDirty());
+    const busy = isCurrent && Boolean(agentView.value?.isBusy());
+    const warnings: string[] = [];
+    if (dirty && busy) {
+      warnings.push("当前工程的右侧文件编辑器有未保存修改，且有对话或会话目标正在推进中，移除将放弃未保存修改并立即暂停当前运行。");
+    } else if (dirty) {
+      warnings.push("当前工程的右侧文件编辑器有未保存修改，移除将放弃这些修改。");
+    } else if (busy) {
+      warnings.push("当前工程仍有对话或会话目标正在推进中，移除将立即暂停当前运行。");
+    }
+    const message = [
+      `确定将项目「${name}」从 Coda 移除吗？仅移除其在 Coda 中的项目记录，不会删除电脑上的本地文件。`,
+      ...warnings,
+    ].join("\n\n");
+    const confirmed = await confirmDialog
+      .confirm(message, "移除项目", {
+        type: "warning",
+        confirmButtonText: "移除项目",
+        cancelButtonText: "取消",
+      })
+      .catch(() => null);
+    if (!confirmed) return;
+
+    if (directory !== currentDirectory.value) {
+      removeProjectRecord(directory);
+      return;
+    }
+
+    pendingProjectAction.value = null;
+    const nextProject = displayProjects.value.find(item => item.directory !== directory);
+    if (nextProject) {
+      if (activeKernel.value === "acp:agy") acpStore.clearActiveDraft();
+      else if (isRemoteTuiKernel(activeKernel.value)) ccStore.clearActive();
+      await activateDirectory(nextProject.directory, true);
+      if (currentDirectory.value === directory) {
+        if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+        currentDirectory.value = "";
+      }
+      removeProjectRecord(directory);
+      return;
+    }
+
+    if (agentView.value?.isBusy()) agentView.value.stopAll?.();
+    acpStore.clearActiveDraft();
+    ccStore.clearActive();
+    currentDirectory.value = "";
+    leftDrawerOpen.value = false;
+    removeProjectRecord(directory);
+  })();
+  pendingRemoveProject = job.finally(() => {
+    if (pendingRemoveProject === job) pendingRemoveProject = null;
+  });
+  await pendingRemoveProject;
 }
 
 async function pickProjectDirectory() {
@@ -2944,8 +3390,8 @@ watch(appMode, (mode, prev) => {
   }
 });
 
-watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped], () => {
-  if (activeResize) finishResize();
+watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped, inspectorMaximized], () => {
+  if (activeResize) finishResize(undefined, true);
 });
 
 watch(() => [agentState.sessionFile, agentState.parentFile], () => {
@@ -3059,7 +3505,8 @@ function stepSession(offset: 1 | -1) {
   const directory = currentDirectory.value;
   if (!directory) return;
   const pinned = pinnedSessions.value[directory] ?? [];
-  const list = [...(displaySessionsByDirectory.value[directory] ?? displayHistory.value)]
+  const list = (displaySessionsByDirectory.value[directory] ?? displayHistory.value)
+    .filter(item => !item.archived)
     .sort((a, b) => (pinned.includes(a.file) ? pinned.indexOf(a.file) : pinned.length) - (pinned.includes(b.file) ? pinned.indexOf(b.file) : pinned.length));
   if (!list.length) return;
   const activeFile = (activeKernel.value === "codacli" ? agentState.parentFile : undefined) || displaySessionFile.value;
@@ -3074,7 +3521,7 @@ useHarnessShortcut("harness.prevSession", () => stepSession(-1));
 useHarnessShortcut("harness.toggleDiff", () => rightShowing("git") ? collapseRight() : openGitInspector());
 useHarnessShortcut("harness.toggleTerminal", () => rightShowing("remote") ? collapseRight() : onSearchCommand("tabRemote"));
 // 收起时连放大态一并还原（collapseRight），免得右栏收起后仍铺满。
-useHarnessShortcut("harness.toggleRight", () => (effectiveNarrow.value ? rightDrawerOpen.value : !rightCollapsed.value) ? collapseRight() : expandRight());
+useHarnessShortcut("harness.toggleRight", toggleRightSidebar);
 useHarnessShortcut("harness.toggleMaximize", () => onSearchCommand("toggleMaximize"));
 useHarnessShortcut("harness.tabFiles", () => onSearchCommand("tabFiles"));
 useHarnessShortcut("harness.tabMemory", () => onSearchCommand("tabMemory"));
@@ -3125,6 +3572,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  dismissArchiveToast();
   if (remoteHistoryTimer) {
     clearTimeout(remoteHistoryTimer);
     remoteHistoryTimer = undefined;
@@ -3146,6 +3594,7 @@ onBeforeUnmount(() => {
     resizeRafId = null;
   }
   activeResize = null;
+  setPanelResizingClass(false);
   resizingSide.value = null;
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
   disposeScrollReveal?.();
@@ -3247,30 +3696,88 @@ onBeforeUnmount(() => {
     // 中栏与右栏共用一个底板（bgSurface），右栏内嵌圆角分割底板并带轻微明度区隔（--uiBgSplitPlate，含 10-bit / macGlass 适配）。
     --harnessRightPlateBg: var(--uiBgSplitPlate);
     --harnessRightPlateInset: var(--uiSpace6);
+    --workspacePadTop: var(--harnessTopGutter);
+    --workspacePadRight: var(--uiSpace12);
+    --workspacePadBottom: max(var(--uiSpace12), env(safe-area-inset-bottom));
+    --workspacePadLeft: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+    --workspaceToggleInset: var(--uiSpace10);
 
+    position: relative;
     display: flex;
     box-sizing: border-box;
     width: 100%;
     height: 100%;
     padding:
-      var(--harnessTopGutter)
-      var(--uiSpace12)
-      max(var(--uiSpace12), env(safe-area-inset-bottom))
-      max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
+      var(--workspacePadTop)
+      var(--workspacePadRight)
+      var(--workspacePadBottom)
+      var(--workspacePadLeft);
     overflow: hidden;
 
     &.standalone {
-      padding-left: var(--uiSpace12);
+      --workspacePadLeft: var(--uiSpace12);
     }
 
     &.narrow {
-      padding-right: var(--uiSpace8);
-      padding-bottom: max(var(--uiSpace8), env(safe-area-inset-bottom));
+      --workspacePadRight: var(--uiSpace8);
+      --workspacePadBottom: max(var(--uiSpace8), env(safe-area-inset-bottom));
+    }
+
+    .workspaceSidebarToggle {
+      position: absolute;
+      top: calc(var(--workspacePadTop) + var(--workspaceToggleInset));
+      z-index: 6;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+      -webkit-user-select: none;
+      user-select: none;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &.left {
+        left: calc(var(--workspacePadLeft) + var(--workspaceToggleInset));
+      }
+
+      &.right {
+        right: calc(var(--workspacePadRight) + var(--workspaceToggleInset));
+      }
+
+      &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active:not(:disabled) { transform: scale(0.94); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
 
     &.isResizing {
       cursor: col-resize;
       user-select: none;
+
+      // 拖拽期间只改外层 dockWrap 宽度，内层按 100% 同步填满，且禁用面板命中测试避免逐帧 HitTest 与悬停重绘。
+      .leftDockWrap,
+      .centerDockWrap,
+      .rightDockWrap {
+        pointer-events: none;
+      }
+
+      .leftDockWrap > .dockInner {
+        width: 100% !important;
+      }
+
+      &:not(.swapped) .rightDockWrap > .dockInner {
+        width: 100% !important;
+      }
 
       .workspacePlate,
       .leftDockWrap,
@@ -3278,8 +3785,44 @@ onBeforeUnmount(() => {
       .centerDockWrap,
       .columnResizer,
       .dockInner,
-      .centerDockInner {
+      .centerDockInner,
+      .stageTopBar,
+      .stageTopBar .kernelSwitcher .kernelSwitchThumb,
+      :deep(.inspectorTabs),
+      :deep(.panelHeader),
+      :deep(.brandTitle),
+      :deep(.sessionFold),
+      :deep(.messageInput.harnessSurface),
+      :deep(.botProgressDock),
+      :deep(.harnessProgressDock),
+      :deep(.acpPlanDock),
+      :deep(.ccTaskDock) {
         transition: none !important;
+      }
+
+      // 拖拽列宽期间暂停高开销离屏模糊、装饰光云/扫光动画与多遍排版（对齐 macLiveResizing 原则）。
+      :deep(.harnessCardShell),
+      :deep([data-stream-markdown="table-controls"]) {
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+      }
+
+      :deep(.glowField),
+      :deep(.glowField *),
+      :deep(.progressText),
+      :deep(.shimmer),
+      :deep(.rowPulse::before),
+      :deep(.acpTaskPulse),
+      :deep(.timelinePulseDot),
+      :deep(.timelinePulseDot::after) {
+        animation-play-state: paused !important;
+      }
+
+      :deep(p),
+      :deep(h1),
+      :deep(h2),
+      :deep(h3) {
+        text-wrap: wrap !important;
       }
     }
 
@@ -3289,7 +3832,6 @@ onBeforeUnmount(() => {
       display: flex;
       flex: 0 0 auto;
       justify-content: flex-end;
-      width: var(--dockWidth);
       min-width: 0;
       height: 100%;
       min-height: 0;
@@ -3297,7 +3839,7 @@ onBeforeUnmount(() => {
       border-radius: 0;
       background: transparent;
       box-shadow: none;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
       --railPadX: var(--uiSpace4);
       --railBottomPad: var(--uiSpace2);
@@ -3307,7 +3849,6 @@ onBeforeUnmount(() => {
 
       > .dockInner {
         flex: 0 0 auto;
-        width: var(--dockWidth);
         height: 100%;
         min-height: 0;
         transform: translateX(0);
@@ -3340,7 +3881,7 @@ onBeforeUnmount(() => {
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgSurface);
       box-shadow: none;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
     }
 
@@ -3350,13 +3891,12 @@ onBeforeUnmount(() => {
       flex: 0 0 auto;
       justify-content: flex-start;
       box-sizing: border-box;
-      width: var(--dockWidth);
       min-width: 0;
       height: 100%;
       min-height: 0;
       padding: var(--harnessRightPlateInset) var(--harnessRightPlateInset) var(--harnessRightPlateInset) 0;
       opacity: 1;
-      contain: layout style;
+      contain: layout style paint;
       overflow: hidden;
       --harnessPanelHeaderHeight: var(--uiControlMd);
       transition:
@@ -3366,7 +3906,6 @@ onBeforeUnmount(() => {
 
       > .dockInner {
         flex: 0 0 auto;
-        width: calc(var(--dockWidth) - var(--harnessRightPlateInset));
         height: 100%;
         min-height: 0;
         border-radius: var(--uiRadiusControl);
@@ -3464,7 +4003,7 @@ onBeforeUnmount(() => {
       height: 100%;
       min-height: 0;
       background: transparent;
-      contain: layout style;
+      contain: layout style paint;
 
       > .centerDockInner {
         display: flex;
@@ -3482,11 +4021,23 @@ onBeforeUnmount(() => {
         justify-content: space-between;
         gap: var(--uiSpace8);
         flex-shrink: 0;
+        box-sizing: border-box;
         height: 44px;
-        padding: 0 var(--uiSpace12);
+        padding: var(--uiSpace4) var(--uiSpace12) 0 var(--uiSpace12);
         -webkit-user-select: none;
         user-select: none;
         container-type: inline-size;
+        transition:
+          padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+          padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+        &.reserveLeft {
+          padding-left: calc(var(--workspaceToggleInset) + 28px + var(--uiSpace6));
+        }
+
+        &.reserveRight {
+          padding-right: calc(var(--workspaceToggleInset) + 28px + var(--uiSpace6));
+        }
 
         .barLeft,
         .barRight {
@@ -3505,14 +4056,6 @@ onBeforeUnmount(() => {
         }
 
         .barRight { flex-shrink: 0; }
-
-        // 右栏两个面的开关：与左侧的上下文控件（内核、分支）隔开一点，成组贴在顶栏最右。
-        .panelToggles {
-          display: inline-flex;
-          align-items: center;
-          gap: var(--uiSpace2);
-          margin-left: var(--uiSpace2);
-        }
 
         .stageProjectPill {
           display: inline-flex;
@@ -3766,11 +4309,11 @@ onBeforeUnmount(() => {
 
         .centerDockWrap {
           order: 3;
-          flex: 1 1 var(--dockWidth);
+          flex: 1 1 auto;
           transition: flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo);
 
           &.dockedRight {
-            flex: 0 0 var(--dockWidth);
+            flex: 0 0 auto;
             transition: flex-grow var(--uiDurationFold) var(--uiEaseOutExpo);
           }
         }
@@ -4237,6 +4780,56 @@ onBeforeUnmount(() => {
     }
   }
 
+  :deep(.mirrorReviewTrigger) {
+    flex-shrink: 0;
+  }
+
+  .mirrorReviewPill {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace4);
+    height: 22px;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font: inherit;
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiWarningIcon);
+    }
+
+    &:hover {
+      background: color-mix(in srgb, var(--uiWarningIcon) 22%, var(--uiWarningTint));
+    }
+
+    &:active {
+      transform: scale(0.96);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+      color: var(--uiTextPrimary);
+    }
+
+    // 顶栏很窄时只留警示图标与个数（同 sessionServices.vue）
+    @container (max-width: 480px) {
+      .mirrorReviewLabel { display: none; }
+    }
+  }
+
   .writerTag {
     padding: 0 var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
@@ -4304,6 +4897,53 @@ onBeforeUnmount(() => {
 .harnessRemoteDialogBody {
   max-height: min(68vh, 560px);
   overflow: hidden;
+}
+
+.mirrorReviewPopover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+
+  .mirrorReviewHead {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 600;
+
+    .mirrorReviewIcon {
+      flex-shrink: 0;
+      color: var(--uiWarningIcon);
+    }
+
+    .mirrorReviewCount {
+      margin-left: auto;
+      padding: 0 var(--uiSpace6);
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+    }
+  }
+
+  .mirrorReviewDesc {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: 1.6;
+  }
+
+  .mirrorReviewActions {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding-top: var(--uiSpace2);
+  }
 }
 
 .subAgentPopover {
@@ -4459,7 +5099,10 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
   .centerDockWrap,
   .columnResizer,
   .dockInner,
-  .centerDockInner {
+  .centerDockInner,
+  .stageTopBar,
+  :deep(.inspectorTabs),
+  :deep(.panelHeader) {
     transition: none !important;
   }
 }
@@ -4473,6 +5116,7 @@ html.macLiveResizing .harnessPage .harnessWorkspace {
     .columnResizer,
     .dockInner,
     .centerDockInner,
+    .stageTopBar,
     .columnResizer::after,
     .stageTopBar .kernelSwitcher .kernelSwitchThumb {
       transition: none;

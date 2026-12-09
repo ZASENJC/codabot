@@ -513,6 +513,9 @@ pub struct TmuxSession {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 已知的远端会话标题（来自中栏索引或受管 tmux 窗格的 CLI 标题），后台会话标签优先展示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -35,6 +35,7 @@ pub(super) enum Op {
     Usage,
     SettingsUpdate,
     Auth,
+    Logout,
     SessionsList,
     SessionsCreate,
     SessionsOpen,
@@ -44,6 +45,7 @@ pub(super) enum Op {
     SessionCancel,
     SessionPermission,
     SessionElicit,
+    SessionFork,
     Events,
 }
 
@@ -77,6 +79,7 @@ impl Op {
             ("GET", ["usage"]) => Self::Usage,
             ("PATCH", ["settings"]) => Self::SettingsUpdate,
             ("POST", ["auth"]) => Self::Auth,
+            ("POST", ["logout"]) => Self::Logout,
             ("POST", ["sessions", "list"]) => Self::SessionsList,
             ("POST", ["sessions", "create"]) => Self::SessionsCreate,
             ("POST", ["sessions", "open"]) => Self::SessionsOpen,
@@ -88,6 +91,7 @@ impl Op {
                 Self::SessionPermission
             }
             ("POST", ["sessions", id, "elicit"]) if validSessionId(id) => Self::SessionElicit,
+            ("POST", ["sessions", id, "fork"]) if validSessionId(id) => Self::SessionFork,
             ("GET", ["events"]) => Self::Events,
             _ => return None,
         })
@@ -218,6 +222,9 @@ pub(super) async fn handle(
             let req: AcpAuthRequest = required(op, parts, body).await?;
             data(&hub.authenticate(req).await.map_err(acpFail)?)
         }
+        Op::Logout => {
+            data(&hub.logout().await.map_err(acpFail)?)
+        }
         Op::SessionsList => {
             let req: AcpListSessionsRequest = required(op, parts, body).await?;
             data(&hub.listSessions(req).await.map_err(acpFail)?)
@@ -261,6 +268,10 @@ pub(super) async fn handle(
             let req: AcpElicitReplyRequest = required(op, parts, body).await?;
             hub.replyElicit(&sid, req).map_err(acpFail)?;
             ok()
+        }
+        Op::SessionFork => {
+            let sid = sessionIdFromParts(parts)?;
+            data(&hub.forkSession(&sid).await.map_err(acpFail)?)
         }
         Op::Events => {
             let stream = hub.openStream();

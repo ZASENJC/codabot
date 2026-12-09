@@ -48,7 +48,8 @@ function leftToFocus(binding: string, target: EventTarget | null) {
   const parts = binding.split("+");
   if (!(target instanceof Element) || parts.length !== 2) return false;
   if (target.closest(".xterm")) return parts[0] === "Ctrl" && terminalControlKey.test(parts[1]!);
-  const editable = (target instanceof HTMLElement && target.isContentEditable) || Boolean(target.closest(".cm-editor"));
+  // 聊天输入框（x-sender .chat-area-wrap）虽是 contenteditable，但不做富文本加粗/斜体/下划线，不拦 ⌘/Ctrl+B 等应用快捷键。
+  const editable = (target instanceof HTMLElement && target.isContentEditable && !target.closest(".chat-area-wrap")) || Boolean(target.closest(".cm-editor"));
   return editable && (parts[0] === "Ctrl" || parts[0] === "Meta") && /^Key[BIU]$/.test(parts[1]!);
 }
 

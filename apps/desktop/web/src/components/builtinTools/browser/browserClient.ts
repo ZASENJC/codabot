@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from "vue";
-import { syncBrowserSessionSnapshot } from "./browserState";
+import { recordBrowserFrame, syncBrowserSessionSnapshot } from "./browserState";
 import type { BrowserControl, BrowserInput, BrowserSessionState, BrowserStreamEvent } from "./browserTypes";
 
 export function isBrowserTool(tool: { name: string }) {
@@ -168,7 +168,9 @@ export function createBrowserViewer(options: {
       if (event.sessionId !== sessionId || event.tabId !== liveSession.value?.tabId) return true;
       if (event.mimeType !== "image/jpeg" || typeof event.data !== "string" || !event.data) throw new Error("浏览器画面无效");
       frameViewport.value = { width: event.width, height: event.height };
-      frame.value = `data:image/jpeg;base64,${event.data}`;
+      const dataUrl = `data:image/jpeg;base64,${event.data}`;
+      frame.value = dataUrl;
+      recordBrowserFrame(sessionId, dataUrl);
       connectionMessage.value = "";
       status.value = "live";
     }

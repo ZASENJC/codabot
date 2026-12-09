@@ -76,7 +76,7 @@ pub use workspace::{
     WorkspaceItemEntry, createScienceProject, ensureWorkspaceDirs, listMarkdownEntries,
     listPaperMetas, listScienceProjects, openScienceProject, parseStrictProjectManifest,
     readPaperMeta, readProjectManifest, readWorkspaceBytes, readWorkspaceText,
-    removeScienceProject, removeWorkspaceDir, requireValidProjectManifest,
+    removeScienceProject, removeWorkspaceDir, removeWorkspaceFile, requireValidProjectManifest,
     resolveExistingDirectory, resolveSafeWorkspacePath, sanitizeSlug, sha256Hex,
     splitFrontmatter, validateRelativeSegments, validateSlug, writePaperMeta,
     writeWorkspaceBytes, writeWorkspaceText,
