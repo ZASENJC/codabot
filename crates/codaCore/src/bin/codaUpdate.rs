@@ -1,5 +1,7 @@
 //! 已安裝外殼的私有更新助手。從自己的位置推導安裝根，頁面不能指定路徑或信任金鑰。
 #![allow(non_snake_case)]
+// stdout / stderr 是与外壳之间的 JSON 协议；运行日志另写 update.log（diagnostics::appendUpdateLog）。
+#![allow(clippy::disallowed_macros)]
 use coda_core::update::{
     AppTarget, Feed, Layout as ArchiveLayout, checkTree, compareVersions,
     deserializeOptionalLayout, verifyReleaseForApp,
@@ -491,6 +493,7 @@ fn launch(app: &Path, tx: Option<&str>) -> Result<std::process::Child> {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .env_remove("CODA_UPDATE_TRANSACTION")
+    .env_remove(coda_core::diagnostics::updateLogEnv)
     .env_remove("CODA_STARTUP_PID")
     .env_remove("ELECTROBUN_LAUNCHER_PID");
     if let Some(id) = tx {
@@ -739,7 +742,25 @@ fn execute() -> Result<()> {
 }
 
 fn main() {
-    if let Err(err) = execute() {
+    use coda_core::diagnostics::{Level, appendUpdateLog};
+    let args: Vec<_> = env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or_default();
+    // 只记会改动安装的操作；版本号或就绪结果之外的参数（更新源地址等）不写进日志。
+    let detail = match command {
+        "download" | "verify" | "arm" | "launch" | "confirm" => args.get(2).map(String::as_str),
+        _ => None,
+    }
+    .map(|value| format!(" {value}"))
+    .unwrap_or_default();
+    let result = execute();
+    match &result {
+        Ok(()) if matches!(command, "download" | "verify" | "arm" | "launch" | "run" | "confirm") => {
+            appendUpdateLog(Level::Info, &format!("{command}{detail} 完成"));
+        }
+        Err(err) => appendUpdateLog(Level::Error, &format!("{command}{detail} 失败：{err}")),
+        _ => {}
+    }
+    if let Err(err) = result {
         use coda_core::update::Error;
         let (status, local) = match err.downcast_ref::<Error>() {
             Some(Error::Unavailable(_)) => (503, false),

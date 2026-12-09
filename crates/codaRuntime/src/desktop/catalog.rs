@@ -50,6 +50,8 @@ use std::{
 type Executors = BTreeMap<String, Arc<dyn ApprovedExecutor>>;
 type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
 pub(crate) struct CatalogInput {
+    /// 权限连接器（IM 主人回合与例行任务运行），其余回合为 None。
+    pub standing: Option<Arc<dyn crate::approval::StandingGrants>>,
     pub data: PathBuf,
     pub bots: PathBuf,
     pub file: Option<String>,
@@ -102,7 +104,8 @@ pub fn protectedPaths(
     bundleTools: Option<&std::path::Path>,
     protectedRoots: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
-    let snapshot = state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true)?;
+    let snapshot =
+        state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true, false)?;
     Ok(snapshot.paths.into_iter().map(PathBuf::from).collect())
 }
 
@@ -121,7 +124,7 @@ pub(crate) fn reviewContext(
         bundle: bundleTools.map(std::path::Path::to_path_buf),
         protected: protectedRoots.to_vec(),
     };
-    roots.review(home, cwd, false)
+    roots.review(home, cwd, false, false)
 }
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
@@ -233,7 +236,8 @@ async fn assemble(
     };
     let files = Arc::new(WorkspaceFiles::open(grant).map_err(anyhow::Error::msg)?);
     let cwd = files.cwd();
-    let _ = roots.review(&home, &cwd, store.is_some())?;
+    let settingsEditable = input.profile.editsSettings();
+    let _ = roots.review(&home, &cwd, store.is_some(), settingsEditable)?;
     let claims = roots.claims(input.file.as_deref())?;
     if let Some(file) = input.file.as_deref() {
         let canonWorkspace = coda_core::path::canonicalizePath(&workspace)?;
@@ -307,7 +311,7 @@ async fn assemble(
                 workspaceAvailable,
                 "此对话未提供工作目录，无法使用文件或媒体操作"
             );
-            let r = roots.review(&home, &cwd, bot)?;
+            let r = roots.review(&home, &cwd, bot, settingsEditable)?;
             Ok(DriverFilePolicy {
                 mode: roots.mode(&roots.conf()?)?,
                 protectedPaths: r
@@ -499,7 +503,7 @@ async fn assemble(
                 &mut metadata,
             )?;
         } else {
-            eprintln!(
+            tracing::error!(
                 "原生应用操作工具未装配：缺少 operationRouter 或 pageControl（host={}, router={}, pageControl={}）",
                 input.host.is_some(),
                 input
@@ -809,6 +813,11 @@ async fn assemble(
             .or_else(|| conf.pointer("/settings/personalization/memoryEnabled"))
             != Some(&Value::Bool(false))
     {
+        // 记忆卡授权只按主记忆库记与核对：QQ 会话库的卡不交给权限连接器，否则核对时在主库查不到会被当作已删除撤掉。
+        let standing = input
+            .standing
+            .clone()
+            .filter(|_| input.host.as_ref().is_none_or(|host| Arc::ptr_eq(host.memory(), &store)));
         native(
             &mut discovered.catalog,
             Source::Host,
@@ -817,6 +826,7 @@ async fn assemble(
                 embedder: input.model.embedding(&store).await?,
                 store,
                 context,
+                standing,
             }),
             &mut executors,
             &mut metadata,
@@ -986,6 +996,7 @@ async fn assemble(
         metadata,
         input.checkWorkbench,
         input.checkScience,
+        settingsEditable,
     ));
     let (tools, active) = live.bind(&snapshot).await?;
     *live.active.write() = Some(active);
@@ -994,6 +1005,7 @@ async fn assemble(
         host: live.clone(),
         policy: input.policy,
         question: asker,
+        standing: input.standing.clone(),
         ownerWords: input.ownerWords,
         profile: input.profile,
         initialGuard: input.initialGuard,

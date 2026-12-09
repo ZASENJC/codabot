@@ -137,6 +137,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from "vue";
 import {
+  IconArchive,
   IconArrowsExchange,
   IconArrowsMaximize,
   IconArrowsMinimize,
@@ -159,7 +160,7 @@ import {
 import { formatShortPath, formatShortTime, mediaKindForPath, projectBaseName, splitFilePath } from "./format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "./host";
 
-import type { availableSlashActions, HarnessCommandId } from "./slashActions";
+import { harnessCommandShortcuts, type availableSlashActions, type HarnessCommandId } from "./slashActions";
 
 export type SearchCategory = "commands" | "files" | "conversations" | "projects";
 
@@ -206,6 +207,7 @@ const previewFiles = [
 const {
   useWorkspaceFiles,
   isMediaFile,
+  appShortcutHint,
   components: { spinnerIcon, modalDialog, dropdownMenu, dropdownItem },
 } = useHost();
 
@@ -282,7 +284,7 @@ function matchesTokens(haystack: string, needle: string): boolean {
 }
 
 const commandItems = computed<PaletteResultItem[]>(() => {
-  const list: { id: HarnessCommandId; title: string; subtitle: string; keywords: string; icon: Component; shortcut?: string; hidden?: boolean }[] = [
+  const list: { id: HarnessCommandId; title: string; subtitle: string; keywords: string; icon: Component; hidden?: boolean }[] = [
     ...props.actions.map(action => ({ ...action, subtitle: action.description })),
     { id: "pickDirectory", title: "打开项目文件夹…", subtitle: "添加或切换本地代码目录", keywords: "open folder project add", icon: IconFolderPlus },
     { id: "refreshSessions", title: "刷新工程与会话列表", subtitle: "重新读取所有工程的历史对话", keywords: "refresh reload sync", icon: IconRefresh },
@@ -315,7 +317,6 @@ const commandItems = computed<PaletteResultItem[]>(() => {
       subtitle: "专注审阅 Diff 与代码编辑",
       keywords: "maximize focus fullscreen",
       icon: props.inspectorMaximized ? IconArrowsMinimize : IconArrowsMaximize,
-      shortcut: "⌘⇧M",
       hidden: Boolean(props.effectiveNarrow),
     },
   ];
@@ -323,15 +324,18 @@ const commandItems = computed<PaletteResultItem[]>(() => {
   const q = normalizedQuery.value;
   return list
     .filter(item => !item.hidden && matchesTokens(`${item.title} ${item.subtitle} ${item.keywords}`, q))
-    .map(item => ({
-      key: `cmd:${item.id}`,
-      icon: item.icon,
-      title: item.title,
-      subtitle: item.subtitle,
-      meta: item.shortcut,
-      metaBadge: Boolean(item.shortcut),
-      run: () => emit("runCommand", item.id),
-    }));
+    .map(item => {
+      const shortcut = appShortcutHint?.(harnessCommandShortcuts[item.id]) || undefined;
+      return {
+        key: `cmd:${item.id}`,
+        icon: item.icon,
+        title: item.title,
+        subtitle: item.subtitle,
+        meta: shortcut,
+        metaBadge: Boolean(shortcut),
+        run: () => emit("runCommand", item.id),
+      };
+    });
 });
 
 const conversationItems = computed<PaletteResultItem[]>(() => {
@@ -355,19 +359,26 @@ const conversationItems = computed<PaletteResultItem[]>(() => {
     }
   }
   rows.sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const archivedA = Boolean(a.sess.archived);
+    const archivedB = Boolean(b.sess.archived);
+    if (archivedA !== archivedB) return archivedA ? 1 : -1;
+    if (!archivedA && a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return b.ts - a.ts;
   });
-  return rows.map(row => ({
-    key: `conv:${row.dir}::${row.sess.file}`,
-    icon: IconMessageCircle,
-    iconTone: row.dir === props.currentDirectory && row.sess.file === props.activeSessionFile ? "current" : undefined,
-    title: row.sess.name || "未命名对话",
-    projectTag: row.projectName,
-    pinned: row.pinned,
-    meta: formatShortTime(row.sess.modified),
-    run: () => emit("selectSession", row.dir, row.sess.file),
-  }));
+  return rows.map(row => {
+    const time = formatShortTime(row.sess.modified);
+    const archived = Boolean(row.sess.archived);
+    return {
+      key: `conv:${row.dir}::${row.sess.file}`,
+      icon: archived ? IconArchive : IconMessageCircle,
+      iconTone: row.dir === props.currentDirectory && row.sess.file === props.activeSessionFile ? "current" : undefined,
+      title: row.sess.name || "未命名对话",
+      projectTag: row.projectName,
+      pinned: !archived && row.pinned,
+      meta: archived ? (time ? `已归档 · ${time}` : "已归档") : time,
+      run: () => emit("selectSession", row.dir, row.sess.file),
+    };
+  });
 });
 
 const projectItems = computed<PaletteResultItem[]>(() => {
@@ -375,7 +386,7 @@ const projectItems = computed<PaletteResultItem[]>(() => {
   return props.projects
     .filter(project => matchesTokens(`${project.name} ${project.directory}`, q))
     .map(project => {
-      const count = props.sessionsByDirectory[project.directory]?.length ?? 0;
+      const count = props.sessionsByDirectory[project.directory]?.filter(item => !item.archived).length ?? 0;
       const isCurrent = project.directory === props.currentDirectory;
       return {
         key: `proj:${project.directory}`,

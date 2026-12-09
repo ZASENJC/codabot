@@ -28,6 +28,7 @@
 | `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |
 | `@coda/contracts/canvas` | [src/canvas.ts](./src/canvas.ts) | 工作台画布上下文、节点工具接口与画布操作 Zod Schema（`canvasSchemas`、`canvasOperations`） |
 | `@coda/contracts/canvasShortcuts` | [src/canvasShortcuts.ts](./src/canvasShortcuts.ts) | 画布快捷键默认值、字段清单、规范化与按键匹配纯函数 |
+| `@coda/contracts/appShortcuts` | [src/appShortcuts.ts](./src/appShortcuts.ts) | 应用快捷键目录（通用与各模块命令、对齐 Claude Desktop 的默认键位）、系统保留键、绑定校验、冲突判断与按键识别纯函数；应用级快捷键的唯一清单（Work 画布内的键位另见 `canvasShortcuts`） |
 | `@coda/contracts/workspace` | [src/workspace.ts](./src/workspace.ts) | Coda for Work 协作空间前后端、Worker 与工作台共享类型契约 |
 | `@coda/contracts/pluginManifest` | [src/pluginManifest.ts](./src/pluginManifest.ts) | 四类插件共用的清单字段规则、长度上限、严格 SemVer 比较与文件头解析 |
 | `@coda/contracts/settingsSave` | [src/settingsSave.ts](./src/settingsSave.ts) | `PUT /api/settings/save` 的请求结构（Zod）；`exportContracts` 另导出 input JSON Schema [`settingsSaveInput.json`](./settingsSaveInput.json) 供桌面 Rust 宿主先行校验，不可导出的检查见 [`scripts/settingsSchema.ts`](./scripts/settingsSchema.ts) |
@@ -48,7 +49,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
-| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（2026-12-09 共 459 条前端登记路由）。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性（共 492 条前端登记路由）。 |
 
 ## 相关规范
 

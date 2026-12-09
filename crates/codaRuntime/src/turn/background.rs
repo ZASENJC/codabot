@@ -3,13 +3,18 @@ use crate::delegation::background::{BackgroundRequest, BackgroundTurn, RelayKind
 
 fn threadMatches(turn: &BackgroundTurn) -> bool {
     if turn.restricted {
-        return turn.thread == format!("devices/{}", turn.file) && !turn.externalConnector;
+        return turn.thread == format!("devices/{}", turn.file) && turn.connector.is_none();
     }
-    if turn.externalConnector {
+    if let Some(connector) = &turn.connector {
         let Some(stem) = turn.file.strip_suffix(".jsonl") else {
             return false;
         };
-        let prefix = format!("qq/{stem}/qqOfficial-");
+        if connector.plugin.is_empty()
+            || !connector.plugin.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+        let prefix = format!("qq/{stem}/{}-", connector.plugin);
         return !turn.localClient
             && turn.sender.is_some()
             && turn
@@ -103,7 +108,7 @@ impl Turns {
             }
             context.source = RequestSource::Relay(format!("{}:{}", relay.tenant, relay.userId));
         }
-        context.localOwner = turn.localClient && !turn.restricted && !turn.externalConnector;
+        context.localOwner = turn.localClient && !turn.restricted && turn.connector.is_none();
         let mut body = json!({"sessionFile":turn.file,"prompt":turn.prompt,"modelId":turn.modelId,"clientRequestId":turn.requestId,"maxOutputTokens":turn.maxOutputTokens,"contextWindow":turn.contextWindow,"thinkingLevel":turn.thinkingLevel});
         body.as_object_mut()
             .expect("object")

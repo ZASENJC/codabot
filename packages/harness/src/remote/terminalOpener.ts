@@ -34,13 +34,19 @@ export function useTerminalOpener(session: RemoteSession) {
     return terminal;
   }
 
+  function warnOpenFailure(error: unknown, fallback: string) {
+    const message = errorMessage(error, fallback);
+    if (errorCode(error) === "SESSION_LIMIT") toast.warning({ message, duration: 6000, showClose: true });
+    else toast.warning(message);
+  }
+
   async function guarded(task: () => Promise<unknown>, fallback: string) {
     if (opening.value) return;
     opening.value = true;
     try {
       await task();
     } catch (error) {
-      toast.error(errorMessage(error, fallback));
+      warnOpenFailure(error, fallback);
     } finally {
       opening.value = false;
     }

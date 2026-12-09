@@ -17,6 +17,7 @@ const builtinToolComponents: Record<string, ComponentLoader> = {
   selectNodes: loadNodeFocusCard,
   arrangeCanvas: loadNodeFocusCard,
   fitCanvas: loadNodeFocusCard,
+  codaGrantRequest: () => import("./permissionConnector/grantCard.vue"),
   fishPet: () => import("./fishPet/fishPetCard.vue"),
   qqOfficial: () => import("./qqOfficial/officialCard.vue"),
   workspaceCfPreflight: () => import("./workspace/cfDeployCard.vue"),
@@ -27,6 +28,7 @@ const builtinToolComponents: Record<string, ComponentLoader> = {
 const builtinToolConfigComponents: Record<string, ComponentLoader> = {
   biliEyes: () => import("./biliEyes/loginPanel.vue"),
   mailbox: () => import("./mailbox/mailboxPanel.vue"),
+  permissionConnector: () => import("./permissionConnector/configPanel.vue"),
   qqOfficial: () => import("./qqOfficial/connectionPanel.vue"),
   webSearch: () => import("./webSearch/configPanel.vue"),
 };

@@ -140,6 +140,7 @@ declare module 'vue' {
     Providers: typeof import('./../components/settings/panels/providers.vue')['default']
     QrCode: typeof import('./../components/qrCode.vue')['default']
     QuestionCard: typeof import('./../components/builtinTools/askUser/questionCard.vue')['default']
+    QuoteTray: typeof import('./../components/agent/conversation/quoteTray.vue')['default']
     RangeSlider: typeof import('./../components/ui/rangeSlider.vue')['default']
     RelayDialog: typeof import('./../components/relayDialog.vue')['default']
     RemoteDesktopStats: typeof import('./../components/remoteDesktop/remoteDesktopStats.vue')['default']

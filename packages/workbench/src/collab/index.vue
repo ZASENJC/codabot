@@ -851,6 +851,12 @@ function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && mobileNavOpen.value) mobileNavOpen.value = false;
 }
 
+useMenuCommand("toggleSidebar", () => {
+  if (appMode.value !== "work" || !isOnCollabRoute()) return;
+  if (effectiveNarrow.value) mobileNavOpen.value = !mobileNavOpen.value;
+  else sidebarCollapsed.value = !sidebarCollapsed.value;
+});
+
 useMenuCommand("new", () => {
   if (appMode.value !== "work" || !isOnCollabRoute()) return;
   if (!activeWorkspace.value || offlineReadOnly.value || activeWorkspace.value.role === "viewer") return;
@@ -1044,7 +1050,7 @@ function reloadCurrentWorkspace() {
   width: 100%;
   height: var(--appHeight);
   padding:
-    max(var(--uiSpace12), var(--windowInsetTop, 0px))
+    max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px))
     calc(var(--uiSpace12) + var(--agentWidth, 0px))
     var(--uiSpace12)
     max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
@@ -1323,7 +1329,7 @@ function reloadCurrentWorkspace() {
 
 .drawerBackdrop {
   position: fixed;
-  inset: var(--windowInsetTop, 0px) 0 0;
+  inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
   z-index: var(--uiZModeOverlay);
   display: flex;
   background: var(--uiScrim);

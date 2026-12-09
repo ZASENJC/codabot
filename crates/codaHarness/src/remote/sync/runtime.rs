@@ -258,13 +258,13 @@ impl Runtime {
 
     pub(crate) fn snapshot(&self) -> SyncStatus {
         let binding = self.binding();
-        let st = self.st.lock();
         let counts = SyncCounts {
             tracked: self.db.count("WHERE remoteMtime IS NOT NULL"),
             pendingPush: self.db.count("WHERE pushState<>'none'"),
             pendingReview: self.db.count("WHERE reviewState='pending'"),
             conflicts: self.db.count("WHERE conflictState<>'none'"),
         };
+        let st = self.st.lock();
         let transfer = st.transfer.as_ref().map(|t| {
             let done = t.progress.doneBytes.load(Ordering::Relaxed).min(t.bytes.max(1));
             let secs = t.started.elapsed().as_secs_f64().max(0.001);

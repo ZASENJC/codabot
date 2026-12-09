@@ -131,9 +131,12 @@ import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import { isMobile } from "@/lib/platform";
 import {
+  backendFeedbackLogs,
   buildFeedbackReport,
   closeFeedback,
   formatFeedbackPreview,
+  loadBackendFeedbackLogs,
+  markFeedbackDialogVisible,
   maxFeedbackImages,
   openFeedbackIssueUrl,
   prepareFeedbackImage,
@@ -145,7 +148,7 @@ import {
 import { foldIntoCard } from "./sendMotion";
 
 // 反馈弹窗：从报错通知进入时附带那次错误，从用户菜单进入时不带。提交时弹窗缩成卡片，发送成功后滑出屏幕底部再关闭。
-const { error } = defineProps<{ error?: FeedbackError }>();
+const props = defineProps<{ sessionId: number; error?: FeedbackError }>();
 const maxLength = 4000;
 
 const visible = ref(true);
@@ -161,18 +164,23 @@ const failure = ref("");
 const face = useTemplateRef<HTMLElement>("face");
 const imageInput = useTemplateRef<HTMLInputElement>("imageInput");
 let dragDepth = 0;
+let mounted = false;
 let unmounted = false;
 let pendingImageOps = 0;
 let imageAppendQueue: Promise<void> = Promise.resolve();
+let activeMotion: ReturnType<typeof foldIntoCard> = null;
 
 const previewUrls = computed(() => images.value.map(item => item.previewUrl));
 const build = () => buildFeedbackReport({
   description: description.value,
   steps: steps.value,
   includeLogs: includeLogs.value,
-  error,
+  error: props.error,
   images: images.value,
+  backendLogs: backendFeedbackLogs.value,
 });
+// 打开时取一次后端最近的 error / warn，随「附带日志」一起提交。
+void loadBackendFeedbackLogs();
 // 展开预览时取一份快照，提交时发送的就是这份；之后新产生的日志不会悄悄混进去。表单改动时快照跟着刷新。
 const preview = shallowRef<FeedbackReport>();
 
@@ -180,9 +188,14 @@ function togglePreview(event: Event) {
   preview.value = (event.target as HTMLDetailsElement).open ? build() : undefined;
 }
 
-watch([description, steps, includeLogs, images], () => {
+watch([description, steps, includeLogs, images, backendFeedbackLogs, () => props.error], () => {
   if (preview.value) preview.value = build();
 }, { deep: true });
+
+watch(visible, next => {
+  if (!mounted || unmounted) return;
+  markFeedbackDialogVisible(props.sessionId, next);
+}, { flush: "sync" });
 
 function revokeAllImages() {
   for (const item of images.value) {
@@ -333,18 +346,25 @@ function onDropImages(event: DragEvent) {
 }
 
 function handleDialogClosed() {
+  markFeedbackDialogVisible(props.sessionId, false);
   revokeAllImages();
-  closeFeedback();
+  closeFeedback(props.sessionId);
 }
 
 onMounted(() => {
+  mounted = true;
+  markFeedbackDialogVisible(props.sessionId, visible.value);
   window.addEventListener("paste", onWindowPaste, true);
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
+  activeMotion?.restore();
+  activeMotion = null;
   window.removeEventListener("paste", onWindowPaste, true);
   revokeAllImages();
+  markFeedbackDialogVisible(props.sessionId, false);
+  closeFeedback(props.sessionId);
 });
 
 async function jumpToIssue(url: string) {
@@ -359,17 +379,30 @@ async function submit() {
   failure.value = "";
   const report = preview.value ?? build();
   const motion = foldIntoCard(face.value?.closest<HTMLElement>(".modalDialogPanel"), face.value);
+  activeMotion = motion;
   try {
     const [result] = await Promise.allSettled([submitFeedback(report), motion?.folded]);
+    if (unmounted) return;
     if (result.status === "rejected") {
-      await motion?.unfold();
-      failure.value = result.reason instanceof Error ? result.reason.message : "反馈没有发出，请稍后重试";
+      try {
+        await motion?.unfold();
+      } catch {
+        motion?.restore();
+      }
+      if (activeMotion === motion) activeMotion = null;
+      if (!unmounted) {
+        failure.value = result.reason instanceof Error ? result.reason.message : "反馈没有发出，请稍后重试";
+      }
       return;
     }
     const { issueNumber, issueUrl } = result.value;
     sent.value = true;
-    await motion?.slideOut();
-    visible.value = false;
+    try {
+      await motion?.slideOut();
+    } catch {
+      motion?.restore();
+    }
+    if (!unmounted) visible.value = false;
     if (issueUrl) {
       let handle: ToastHandle | undefined;
       const suffix = issueNumber ? ` #${issueNumber}` : "";

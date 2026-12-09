@@ -59,9 +59,9 @@
         <rangeSlider
           v-model="fontScale"
           class="compactSlider"
-          :min="85"
-          :max="125"
-          :step="5"
+          :min="fontScaleRange.min"
+          :max="fontScaleRange.max"
+          :step="fontScaleRange.step"
           aria-labelledby="fontTitle"
           @change="value => updateUiSettings({ fontScale: value })" />
       </div>
@@ -123,6 +123,7 @@ import {
 import {
   changeTheme,
   defaultUiSettings,
+  fontScaleRange,
   resolveUiFontStack,
   uiFontPresets,
   uiSettings,

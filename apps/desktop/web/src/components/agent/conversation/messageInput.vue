@@ -51,6 +51,14 @@
         @lostpointercapture="stopSenderResize"
         @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
         @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
+      <quoteTray
+        v-if="harnessSurface && draftQuotes.length"
+        :quotes="draftQuotes"
+        :disabled="inputDisabled || voiceActive"
+        @remove="removeDraftQuote"
+        @clear="draftQuotes = []"
+        @updateReply="updateDraftQuoteReply"
+        @submit="onQuoteTraySubmit" />
       <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
       <div class="senderBody" :style="mobileChat ? { '--voiceLevel': voiceLevel.toFixed(3) } : undefined">
         <!-- 手机辉光浮岛（docs/mobileCodaDesign.md M-D4、M-D5）：光云常驻在浮岛实体层下方；长按语音时浮岛缩成胶囊，光随音量起伏。 -->
@@ -139,9 +147,9 @@
                   </template>
                 </dropdownMenu>
                 <div
+                  ref="harnessModelSlotRef"
                   class="harnessModelSlot"
-                  :class="{ isCompact: harnessCompactModel }"
-                  :style="harnessCompactModel ? { '--harnessModelPillW': `${harnessCompactModelPillWidth}px` } : undefined">
+                  :class="{ isCompact: harnessCompactModel }">
                   <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" :compact="harnessCompactModel" limits hideEffortBadge :active="active" :disabled="disabled || voiceActive" />
                 </div>
               </div>
@@ -260,6 +268,8 @@ import attachmentList from "../attachmentList.vue";
 import { createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
 import type { DraftSnapshot } from "./draftMemory";
+import quoteTray from "./quoteTray.vue";
+import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey, splitLeadingQuotes, type QuoteReplyItem } from "./quoteReply";
 import { useAgentScope, type GroupMentionMember } from "../scope";
 import contextUsagePopover from "./contextUsage.vue";
 import permissionMode from "@/components/bot/permissionMode.vue";
@@ -267,7 +277,7 @@ import groupMentionMenu from "@/components/bot/groupMentionMenu.vue";
 import { botLastModel, type BotModelPick } from "@/components/bot/botState";
 import useVoiceInput from "./useVoiceInput";
 import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
-import { isMobile } from "@/lib/platform";
+import { isMacWindow, isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
@@ -297,6 +307,8 @@ const showThinkingSlider = computed(() =>
   Boolean(selectedModelChoice.value && supportsThinkingAdjustment(thinkingLevelsForModel.value)),
 );
 const draftAttachments = ref<AgentAttachment[]>([]);
+const draftQuotes = ref<QuoteReplyItem[]>([]);
+const hasQuoteReply = computed(() => draftQuotes.value.some(item => Boolean(item.reply?.trim())));
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
@@ -304,12 +316,13 @@ const attachmentAccept = `image/*,video/*,audio/*,${readableFileAccept}`;
 const draftMentions = ref<AgentMention[]>([]);
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
 const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
-let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; attachments: AgentAttachment[] } | undefined;
+let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; attachments: AgentAttachment[]; quotes: QuoteReplyItem[] } | undefined;
 // 编辑器还没建好时要填回的草稿（对话视图刚挂载就恢复），建好后填入。
 let pendingDraft: DraftSnapshot | undefined;
 let restorePromise: Promise<void> | undefined;
 let sender: xSender | undefined;
 const messageInputRef = ref<HTMLElement>();
+const harnessModelSlotRef = ref<HTMLElement>();
 const senderElement = ref<HTMLElement>();
 const harnessEngaged = ref(false);
 const harnessOverflowVisible = ref(false);
@@ -321,7 +334,7 @@ let harnessIntroDelayTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessOverflowTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessBlurRaf: number | undefined;
 const composerOverlaySelector =
-  ".codaModelSelectPopper, .codaModelDetailPopover, .botPermissionPopper, .thinkingSliderPopper, .mentionOverlay, .skillPopup, .popoverSurface, .selectPopper, .dropdownMenuSurface";
+  ".codaModelSelectPopper, .codaModelDetailPopover, .botPermissionPopper, .thinkingSliderPopper, .mentionOverlay, .skillPopup, .popoverSurface, .selectPopper, .dropdownMenuSurface, [data-coda-floating-surface]";
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
@@ -419,6 +432,7 @@ const harnessHasContent = computed(() =>
   hasDraft.value
   || draftAttachments.value.length > 0
   || draftMentions.value.length > 0
+  || draftQuotes.value.length > 0
   || Boolean(editingId.value)
   || goalMode.value
   || voiceActive.value
@@ -491,7 +505,7 @@ function onHarnessPointerDown(event: PointerEvent) {
   }
   if (!harnessEngaged.value) {
     harnessEngaged.value = true;
-    if (!locked.value && !target?.closest(".senderEditor, button, input, [role='button']")) {
+    if (!locked.value && !target?.closest(".senderEditor, button, input, textarea, [role='button']")) {
       requestAnimationFrame(() => {
         if (harnessEngaged.value && !locked.value) sender?.focus("last");
       });
@@ -553,16 +567,31 @@ function onHarnessSendClick() {
   trySubmit();
 }
 
+watch(
+  [harnessModelSlotRef, harnessCompactModel, harnessCompactModelPillWidth],
+  ([slot, isCompact, pillW]) => {
+    if (!slot) return;
+    if (isCompact) slot.style.setProperty("--harnessModelPillW", `${pillW}px`);
+    else slot.style.removeProperty("--harnessModelPillW");
+  },
+  { immediate: true },
+);
+
 watch(messageInputRef, (el, _previous, onCleanup) => {
   if (!harnessSurface || !el) return;
   const host = el.parentElement ?? el;
-  const syncWidth = () => {
-    const width = Math.round(host.getBoundingClientRect().width);
-    if (width > 0) harnessContainerWidth.value = width;
+  const syncWidth = (rawWidth?: number) => {
+    const width = Math.round(rawWidth ?? host.getBoundingClientRect().width);
+    if (width <= 0) return;
+    // 超过 708px（660 + 48）时 harnessExpandedWidth 恒为 660，夹紧上限避免宽屏拖拽每帧触发响应式更新。
+    const capped = Math.min(708, width);
+    if (harnessContainerWidth.value !== capped) harnessContainerWidth.value = capped;
   };
   syncWidth();
   if (typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(syncWidth);
+  const observer = new ResizeObserver(entries => {
+    syncWidth(entries[0]?.contentRect.width);
+  });
   observer.observe(host);
   onCleanup(() => observer.disconnect());
 }, { immediate: true });
@@ -655,11 +684,19 @@ onBeforeUnmount(() => {
 function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
-  if (harnessSurface) return translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
+  if (harnessSurface) {
+    if (draftQuotes.value.length) {
+      return hasQuoteReply.value
+        ? translate("可选：补充整体说明…")
+        : translate("针对引用内容输入回复，或在上方逐条填写…");
+    }
+    return translate("描述开发需求，@ 引用上下文，/ 选择操作或技能…");
+  }
   return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出…" : "输入消息，@ 提及节点输出…");
 }
 watch(voiceActive, value => { recording.value = value; }, { flush: "sync" });
 watch(() => props.placeholder, () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
+watch([() => draftQuotes.value.length > 0, hasQuoteReply], () => sender?.updateConfig({ placeholder: inputPlaceholder() }));
 watch(locale, () => {
   if (!sender) return;
   sender.updateConfig({ placeholder: inputPlaceholder() });
@@ -711,12 +748,25 @@ watch(keyboardOpen, open => {
   if (open && props.active && senderElement.value?.contains(document.activeElement)) emit("openKeyboard");
 });
 
+// x-sender 1.4.6 在 input 后经 requestAnimationFrame 才把 DOM 文字同步到 Write.text；
+// 输入或上屏后紧跟按回车发送时，Write.text 可能还是上一帧的旧值（空框时为空串导致首次回车静默不发送），直接回读已挂载节点的实时文字。
+function readDraftModel(instance: xSender): AnyTagProps[][] {
+  return instance.getModel().map((line, lineIndex) => line.map((tag, tagIndex) => {
+    if (tag.type !== "Write") return tag;
+    const live = instance.chatEditor.NODES[lineIndex]?.children[tagIndex];
+    return live?.type === "Write" && live.$el.isConnected
+      ? { ...tag, text: (live.$el.textContent ?? "").replaceAll("\ufeff", "") }
+      : tag;
+  }));
+}
+
 function getDraftContent() {
-  return sender?.getModel().map((line, lineIndex) => line.map((tag, tagIndex) => {
+  if (!sender) return "";
+  return readDraftModel(sender).map((line, lineIndex) => line.map((tag, tagIndex) => {
     if (tag.type === "Mention") return `{{mention:${tag.id}}}`;
     if (tag.type === "Write") return tag.text;
     return sender?.chatEditor.NODES[lineIndex]?.children[tagIndex]?.$el.textContent ?? "";
-  }).join("")).join("\n").replace(/[\ufeff\u200b]/g, "") ?? "";
+  }).join("")).join("\n").replace(/[\ufeff\u200b]/g, "");
 }
 
 function captureMentionPosition() {
@@ -739,6 +789,29 @@ function updateMentionQuery() {
 }
 
 function handleSenderKeydown(event: KeyboardEvent) {
+  // x-sender 的 text-jump 拦截所有 Tab（含 Ctrl+Tab / Ctrl+Shift+Tab），且其 contenteditable 会让宿主把 ⌘/Ctrl+B 误判为富文本加粗；
+  // 捕获阶段直接转发给 window 快捷键总线，避免拦截或误触发富文本加粗，与 agy / CC 原生 textarea 保持一致。
+  if (!event.isComposing && event.keyCode !== 229) {
+    const isModTab = (event.ctrlKey || event.metaKey || event.altKey) && (event.key === "Tab" || event.code === "Tab");
+    const primaryMod = isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const isPrimaryB = primaryMod && !event.altKey && !event.shiftKey && event.code === "KeyB";
+    if (isModTab || isPrimaryB) {
+      event.stopPropagation();
+      const forwarded = new KeyboardEvent("keydown", {
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (!window.dispatchEvent(forwarded) || isPrimaryB) event.preventDefault();
+      return;
+    }
+  }
   const id = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-agent-mention]")?.dataset.agentMention : undefined;
   if (id && ["Enter", " "].includes(event.key)) {
     event.preventDefault();
@@ -854,7 +927,7 @@ async function removeDraftMention(id: string) {
 async function runSlashAction(action: SlashActionItem) {
   const instance = sender;
   if (!instance || locked.value) return;
-  if (/^\/[^\s/]*$/.test(instance.getText())) {
+  if (/^\/[^\s/]*$/.test(getDraftContent())) {
     skillQuery.value = undefined;
     await resetWithoutMentionTrigger(instance, { clearHistory: false }, () => { hasDraft.value = false; });
   }
@@ -864,7 +937,7 @@ async function runSlashAction(action: SlashActionItem) {
 async function selectSkill(name: string) {
   const instance = sender;
   if (!instance || locked.value) return;
-  const model = instance.getModel();
+  const model = readDraftModel(instance);
   const first = model[0]?.[0];
   if (first?.type === "Write") first.text = `/skill:${name} ${first.text.replace(skillQuery.value !== undefined ? /^\/\S*/ : /^\s*\/skill:\S+(?:\s+|$)/, "")}`;
   if (!model.length) model.push([]);
@@ -908,19 +981,21 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
       : [...options.attachments];
   } else if (!append) {
     draftMentions.value = [];
+    draftQuotes.value = [];
   }
   if (!instance) {
     pendingDraft = {
       model: mergePromptLines(pendingDraft?.model, promptLines),
       mentions: pendingDraft?.mentions ?? [...draftMentions.value],
       attachments: pendingDraft?.attachments ?? [...draftAttachments.value],
+      quotes: append ? (pendingDraft?.quotes ?? [...draftQuotes.value]) : [],
     };
     hasDraft.value = Boolean(modelHasContent(pendingDraft.model));
     if (harnessSurface) harnessEngaged.value = true;
     return true;
   }
   const nextModel = append && hasUserDraft()
-    ? mergePromptLines(instance.getModel(), promptLines)
+    ? mergePromptLines(readDraftModel(instance), promptLines)
     : promptLines;
   if (harnessSurface) harnessEngaged.value = true;
   await resetWithoutMentionTrigger(instance, { clearHistory: false, chatNode: nextModel }, () => {
@@ -933,17 +1008,105 @@ async function fillPrompt(prompt: string, optionsOrAttachments?: FillPromptOptio
   return true;
 }
 
+function removeDraftQuote(id: string) {
+  if (inputDisabled.value || voiceActive.value) return;
+  draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
+  if (!sender && pendingDraft) {
+    pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+  }
+}
+
+function updateDraftQuoteReply(id: string, reply: string) {
+  if (inputDisabled.value || voiceActive.value) return;
+  const target = draftQuotes.value.find(item => item.id === id);
+  if (!target) return;
+  target.reply = reply;
+  if (!sender && pendingDraft) {
+    pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+  }
+}
+
+function onQuoteTraySubmit() {
+  if (!locked.value) trySubmit();
+}
+
+async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
+  if (restorePromise) await restorePromise;
+  if (props.disabled) return false;
+  if (editingId.value !== undefined) {
+    toast.warning("请先完成或取消当前消息编辑");
+    return false;
+  }
+  const key = quoteDedupKey(quote);
+  const incomingReply = quote.reply?.trim() || "";
+  const exactExisting = draftQuotes.value.find(
+    item => quoteDedupKey(item) === key && (item.reply?.trim() || "") === incomingReply,
+  );
+  if (exactExisting) {
+    toast.info("该片段已在引用列表中");
+    return true;
+  }
+  const emptyExisting = incomingReply
+    ? draftQuotes.value.find(item => quoteDedupKey(item) === key && !item.reply?.trim())
+    : undefined;
+  if (emptyExisting) {
+    emptyExisting.reply = incomingReply;
+    if (!sender && pendingDraft) {
+      pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+    }
+    toast.info("已更新该引用的回复");
+    return true;
+  }
+  if (draftQuotes.value.length >= maxAttachedQuotes) {
+    toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
+    return false;
+  }
+  const item: QuoteReplyItem = {
+    ...quote,
+    id: quote.id || `hq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ...(incomingReply ? { reply: incomingReply } : {}),
+  };
+  draftQuotes.value = [...draftQuotes.value, item];
+  if (!sender && pendingDraft) {
+    pendingDraft = { ...pendingDraft, quotes: draftQuotes.value.map(entry => ({ ...entry })) };
+  }
+  if (running.value) {
+    toast.info("当前回复仍在生成，已将引用放入输入框");
+  }
+  return true;
+}
+
 async function editMessage(item: AgentMessage) {
   const instance = sender;
   if (!instance || locked.value || props.remoteRunning || item.role !== "user") return;
   historyIndex = -1;
-  if (!editingId.value) editDraft = { model: instance.getModel(), mentions: [...draftMentions.value], attachments: [...draftAttachments.value] };
+  if (!editingId.value) {
+    editDraft = {
+      model: readDraftModel(instance),
+      mentions: [...draftMentions.value],
+      attachments: [...draftAttachments.value],
+      quotes: draftQuotes.value.map(entry => ({ ...entry })),
+    };
+  }
   editingId.value = item.id;
   draftMentions.value = [...item.mentions ?? []];
   draftAttachments.value = [...item.attachments ?? []];
+  const parsedQuotes = harnessSurface ? splitLeadingQuotes(item.content, Boolean(item.attachments?.length)) : null;
+  const canExtractQuotes = Boolean(
+    parsedQuotes
+    && parsedQuotes.quotes.every(quote => !quote.text.includes("{{mention:") && !quote.reply?.includes("{{mention:")),
+  );
+  draftQuotes.value = canExtractQuotes
+    ? parsedQuotes!.quotes.map((quote, index) => ({
+        id: `edit-${item.id}-${index}`,
+        text: quote.text,
+        ...(quote.reply ? { reply: quote.reply } : {}),
+      }))
+    : [];
+  const editableContent = canExtractQuotes ? parsedQuotes!.body : item.content;
   mentionMenuRef.value?.closeMenu();
   groupMentionMenuRef.value?.closeMenu();
-  const model: AnyTagProps[][] = item.content.split("\n").map(line => mentionParts(line, item.mentions).map(part => part.mention
+  const model: AnyTagProps[][] = editableContent.split("\n").map(line => mentionParts(line, item.mentions).map(part => part.mention
     ? { type: "Mention", id: part.mention.id, name: mentionName(part.mention) } : { type: "Write", text: part.text }));
   await resetWithoutMentionTrigger(instance, { chatNode: model }, () => {
     if (sender === instance) instance.focus("last");
@@ -956,6 +1119,7 @@ async function restoreEditingDraft() {
   editingId.value = undefined;
   draftMentions.value = draft?.mentions ?? [];
   draftAttachments.value = draft?.attachments ?? [];
+  draftQuotes.value = draft?.quotes ?? [];
   if (sender) await resetWithoutMentionTrigger(sender, { chatNode: draft?.model });
 }
 
@@ -1022,7 +1186,13 @@ function looksLikeCloudflareToken(text: string): boolean {
 }
 
 function trySubmit() {
-  if (looksLikeCloudflareToken(getDraftContent())) {
+  const rawPrompt = getDraftContent();
+  if (draftQuotes.value.length && !rawPrompt.trim() && !draftAttachments.value.length && !hasQuoteReply.value) {
+    toast.info("请输入针对引用内容的回复");
+    if (!locked.value && sender) sender.focus("last");
+    return;
+  }
+  if (looksLikeCloudflareToken(rawPrompt) || draftQuotes.value.some(item => item.reply && looksLikeCloudflareToken(item.reply))) {
     toast.warning("检测到疑似 Cloudflare API Token 或密钥：为防泄露已拦截发送，请等待预检卡片弹出后在密码框内提交");
     return;
   }
@@ -1133,8 +1303,8 @@ watch(senderElement, (element, _previous, onCleanup) => {
     chatStyle: harnessSurface
       ? { minHeight: harnessExpanded.value ? "36px" : "42px", maxHeight: "164px", fontSize: "14px", lineHeight: "22px" }
       : { minHeight: compact ? "40px" : "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
-    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
-    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
+    keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing && (!touchInput.value || event.ctrlKey || event.metaKey),
+    keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || event.altKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
   const stopCompositionGuard = guardXSenderComposition(instance);
@@ -1240,44 +1410,72 @@ watch(senderElement, (element, _previous, onCleanup) => {
 
 
 function getDraft() {
-  return { prompt: getDraftContent(), attachments: draftAttachments.value, mentions: draftMentions.value, mentionedIds: sender?.getTagData().mention.map(mention => mention.id) ?? [] };
+  const rawPrompt = getDraftContent();
+  const prompt = draftQuotes.value.length ? formatQuotedPrompt(rawPrompt, draftQuotes.value) : rawPrompt;
+  return {
+    prompt,
+    rawPrompt,
+    quotes: draftQuotes.value,
+    attachments: draftAttachments.value,
+    mentions: draftMentions.value,
+    mentionedIds: sender?.getTagData().mention.map(mention => mention.id) ?? [],
+  };
 }
 
 function snapshotDraft(): DraftSnapshot {
   return {
-    model: sender?.getModel(),
+    model: sender ? readDraftModel(sender) : undefined,
     mentions: draftMentions.value.map(item => ({ ...item })),
     attachments: draftAttachments.value.map(item => ({ ...item })),
+    quotes: draftQuotes.value.map(item => ({ ...item })),
   };
 }
 
 function hasUserDraft(): boolean {
   const liveText = sender?.chatElement.richText.textContent?.replace(/[\ufeff\u200b]/g, "").trim();
-  return Boolean(getDraftContent().trim() || liveText || draftAttachments.value.length || draftMentions.value.length);
+  return Boolean(getDraftContent().trim() || liveText || draftAttachments.value.length || draftMentions.value.length || draftQuotes.value.length);
+}
+
+function mergeDraftQuotes(base?: readonly QuoteReplyItem[], extra?: readonly QuoteReplyItem[]): QuoteReplyItem[] {
+  const merged: QuoteReplyItem[] = [];
+  const seen = new Set<string>();
+  for (const item of [...(base ?? []), ...(extra ?? [])]) {
+    const key = `${quoteDedupKey(item)}\0${item.reply?.trim() ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({ ...item });
+    if (merged.length >= maxAttachedQuotes) break;
+  }
+  return merged;
 }
 
 async function restoreDraft(draft: DraftSnapshot, options: { focus?: boolean } = {}) {
   historyIndex = -1;
   const queued = pendingDraft;
+  const restoredQuotes = draft.quotes?.map(item => ({ ...item })) ?? [];
   if (!sender) {
     if (queued) {
       draftMentions.value = [...draft.mentions.map(item => ({ ...item })), ...queued.mentions];
       draftAttachments.value = [...draft.attachments.map(item => ({ ...item })), ...queued.attachments];
+      draftQuotes.value = mergeDraftQuotes(restoredQuotes, queued.quotes);
       pendingDraft = {
         model: mergePromptLines(draft.model, queued.model ?? []),
         mentions: [...draftMentions.value],
         attachments: [...draftAttachments.value],
+        quotes: draftQuotes.value.map(item => ({ ...item })),
       };
       hasDraft.value = Boolean(modelHasContent(pendingDraft.model));
     } else {
       draftMentions.value = draft.mentions.map(item => ({ ...item }));
       draftAttachments.value = draft.attachments.map(item => ({ ...item }));
-      pendingDraft = draft;
+      draftQuotes.value = restoredQuotes;
+      pendingDraft = { ...draft, quotes: restoredQuotes.map(item => ({ ...item })) };
     }
     return;
   }
   draftMentions.value = draft.mentions.map(item => ({ ...item }));
   draftAttachments.value = draft.attachments.map(item => ({ ...item }));
+  draftQuotes.value = restoredQuotes;
   const instance = sender;
   const task = resetWithoutMentionTrigger(instance, { chatNode: draft.model }, () => {
     hasDraft.value = Boolean(getDraftContent().trim());
@@ -1297,11 +1495,21 @@ function modelHasContent(model: AnyTagProps[][] | undefined) {
 
 // 对话视图卸载前要留下的草稿：编辑器还没建好时是待填入的那份，正在编辑历史消息时是进入编辑前的草稿，否则是输入框当前内容；没有内容时为空。
 function draftToKeep(): DraftSnapshot | undefined {
-  if (!sender) return pendingDraft;
+  if (!sender) {
+    if (pendingDraft) return pendingDraft;
+    return draftQuotes.value.length
+      ? { model: undefined, mentions: [], attachments: [], quotes: draftQuotes.value.map(item => ({ ...item })) }
+      : undefined;
+  }
   if (editingId.value !== undefined) {
     const draft = editDraft;
-    if (!draft || !(draft.attachments.length || draft.mentions.length || modelHasContent(draft.model))) return undefined;
-    return { model: draft.model, mentions: draft.mentions.map(item => ({ ...item })), attachments: draft.attachments.map(item => ({ ...item })) };
+    if (!draft || !(draft.attachments.length || draft.mentions.length || draft.quotes.length || modelHasContent(draft.model))) return undefined;
+    return {
+      model: draft.model,
+      mentions: draft.mentions.map(item => ({ ...item })),
+      attachments: draft.attachments.map(item => ({ ...item })),
+      quotes: draft.quotes.map(item => ({ ...item })),
+    };
   }
   return hasUserDraft() ? snapshotDraft() : undefined;
 }
@@ -1310,12 +1518,14 @@ async function clearDraft() {
   historyIndex = -1;
   draftAttachments.value = [];
   draftMentions.value = [];
+  draftQuotes.value = [];
   if (sender) await resetWithoutMentionTrigger(sender);
   hasDraft.value = false;
   if (harnessSurface) harnessEngaged.value = false;
 }
 
 defineExpose({
+  harnessExpanded,
   getDraft,
   snapshotDraft,
   hasUserDraft,
@@ -1323,6 +1533,7 @@ defineExpose({
   draftToKeep,
   clearDraft,
   fillPrompt,
+  addQuote,
   editMessage,
   cancelEdit,
   restoreEditingDraft,
@@ -1412,12 +1623,12 @@ defineExpose({
         z-index: 1;
       }
 
-      // 独立卡片实体层位于光云之上，免去 mask 裁切与逐帧位图重绘。光云常亮，由光托起，不再加 Float 阴影。
+      // 独立卡片实体层位于光云之上，免去 mask 裁切与逐帧位图重绘。中栏已承接 bgSurface 底板，用不透明叠加的 fillSubtle 与中栏拉开一层明度，光云常亮由光托起。
       > .harnessCardShell {
         position: relative;
         z-index: 2;
         border-radius: inherit;
-        background: var(--uiBgSurface);
+        background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
         box-shadow: none;
         transition:
           background-color var(--uiDurationFast) var(--uiEaseStandard),
@@ -1483,8 +1694,13 @@ defineExpose({
 
         &::-webkit-scrollbar-thumb {
           border-radius: var(--uiRadiusFull);
-          background: var(--uiFillStrong);
+          background: var(--harnessScrollbarThumb, transparent);
           box-shadow: none;
+
+          &:hover,
+          &:active {
+            background: var(--harnessScrollbarThumbHover, transparent);
+          }
         }
       }
 

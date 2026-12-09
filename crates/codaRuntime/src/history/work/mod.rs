@@ -248,6 +248,48 @@ impl WorkHistory {
             .collect())
     }
 
+    /// 读取指定分支上最后生效的模型标识与思考强度（未设置或重置为 null 时思考强度为 `None`）。
+    pub fn lastSelection(&self, leaf: Option<&str>) -> Result<(Option<String>, Option<String>)> {
+        let branch = self.branch(leaf)?;
+        let modelId = branch
+            .iter()
+            .rev()
+            .find(|r| r["type"] == "model_change")
+            .and_then(|r| r["modelId"].as_str())
+            .or_else(|| {
+                branch
+                    .iter()
+                    .rev()
+                    .find(|r| isMessage(r, "assistant"))
+                    .and_then(|r| r["message"]["model"].as_str())
+            })
+            .or_else(|| {
+                branch
+                    .iter()
+                    .rev()
+                    .find(|r| r["type"] == "usage")
+                    .and_then(|r| r["model"].as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let thinkingLevel = branch
+            .iter()
+            .rev()
+            .find(|r| isCustom(r, "codaReasoning") || r["type"] == "thinking_level_change")
+            .and_then(|r| {
+                if isCustom(r, "codaReasoning") {
+                    r["data"]["thinkingLevel"].as_str()
+                } else {
+                    r["thinkingLevel"].as_str()
+                }
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Ok((modelId, thinkingLevel))
+    }
+
     /// 返回重发目标的父节点及最后一次已保存的有效提及；重发方负责切叶、写选择和失败恢复。
     pub fn resendAnchor(
         &self,

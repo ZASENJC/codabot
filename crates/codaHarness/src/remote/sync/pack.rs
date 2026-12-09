@@ -231,10 +231,21 @@ async fn packSegment(env: &PullEnv<'_>, comp: Compression, items: Vec<PullItem>)
 pub(crate) async fn pullItems(env: &PullEnv<'_>, items: Vec<PullItem>) -> HashMap<String, Outcome> {
     let mut results = HashMap::new();
     let (links, files): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.entry.kind == EntryKind::Link);
-    for item in links {
-        let target = item.entry.linkTarget.clone().unwrap_or_default();
-        let outcome = env.ctx.landLink(&item.rel, item.row.as_ref(), &target, item.force);
-        results.insert(item.rel, outcome);
+    if !links.is_empty() {
+        let ctx = env.ctx.clone();
+        let landed = tokio::task::spawn_blocking(move || {
+            links
+                .into_iter()
+                .map(|item| {
+                    let target = item.entry.linkTarget.clone().unwrap_or_default();
+                    let outcome = ctx.landLink(&item.rel, item.row.as_ref(), &target, item.force);
+                    (item.rel, outcome)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        results.extend(landed);
     }
     // 可选远端助手：大文件按分块差分只拉变化的块（未授权或不适用时原样放行）
     let (files, deltaDone) = super::super::helper::tryPulls(env, files).await;
@@ -305,23 +316,69 @@ pub(crate) async fn readRemoteFile(link: &SftpLink, path: &str, limit: u64) -> R
     Ok(data)
 }
 
-/// 把远端文件完整复制到本机 `dest`（先写同目录临时文件再改名，不整块读入内存）。
+/// 把远端文件完整复制到本机 `dest`（经阻塞线程先写同目录临时文件再改名，不整块读入内存，也不在 Tokio 异步线程上做同步落盘）。
 pub(crate) async fn copyRemoteFile(link: &SftpLink, path: &str, dest: &std::path::Path) -> Result<(), RemoteError> {
     let failed = || RemoteError::new(500, None, "写入本机文件失败");
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| failed())?;
-    }
-    let temp = dest.with_file_name(format!("{}{}", super::rules::tempPrefix, uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::File::create(&temp).map_err(|_| failed())?;
-    let copied = readChunks(link, path, u64::MAX, |chunk| file.write_all(chunk)).await;
-    drop(file);
-    match copied.and_then(|_| std::fs::rename(&temp, dest).map_err(|_| failed())) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&temp);
-            Err(e)
+    let sftpErr = |e: SftpError| RemoteError::new(502, None, format!("读取远端文件失败：{}", super::super::sftp::describe(&e)));
+    let handle = link.raw.open(path.to_owned(), OpenFlags::READ, FileAttributes::empty()).await.map_err(sftpErr)?.handle;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<Bytes>>(8);
+    let dest = dest.to_path_buf();
+    let writer = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        let temp = dest.with_file_name(format!("{}{}", super::rules::tempPrefix, uuid::Uuid::new_v4().simple()));
+        let mut file = std::fs::File::create(&temp)?;
+        let mut complete = false;
+        let writeRes = (|| -> std::io::Result<()> {
+            while let Some(msg) = rx.blocking_recv() {
+                match msg {
+                    Some(chunk) => file.write_all(&chunk)?,
+                    None => {
+                        complete = true;
+                        break;
+                    }
+                }
+            }
+            if complete {
+                file.flush()?;
+            }
+            Ok(())
+        })();
+        drop(file);
+        if complete && writeRes.is_ok() {
+            if let Err(err) = std::fs::rename(&temp, &dest) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err);
+            }
+            Ok(())
+        } else {
+            let _ = std::fs::remove_file(&temp);
+            writeRes.and(Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "远端文件读取中断")))
+        }
+    });
+    let mut got = 0u64;
+    let readRes = loop {
+        match link.raw.read(handle.clone(), got, 64 * 1024).await {
+            Ok(chunk) if chunk.data.is_empty() => break Ok(()),
+            Ok(chunk) => {
+                got += chunk.data.len() as u64;
+                if tx.send(Some(Bytes::from(chunk.data))).await.is_err() {
+                    break Err(failed());
+                }
+            }
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break Ok(()),
+            Err(e) => break Err(sftpErr(e)),
+        }
+    };
+    let _ = link.raw.close(handle).await;
+    if readRes.is_ok() {
+        let _ = tx.send(None).await;
     }
+    drop(tx);
+    let writeRes = writer.await.map_err(|_| failed())?;
+    readRes?;
+    writeRes.map_err(|_| failed())
 }
 
 /// 阻塞线程里读取异步收到的数据块；未读满预期大小就结束视为传输中断（报错，不落盘半截文件）。

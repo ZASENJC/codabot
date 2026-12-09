@@ -27,18 +27,58 @@
       </div>
     </div>
 
-    <!-- 阶段一：并发独立盲答（默认折叠为精简卡片，点击通过弹窗查看完整回复） -->
-    <section class="stageSection" aria-label="阶段一：并发独立盲答">
+    <!-- 多轮迭代切换条（当配置或实际运行超过 1 轮时展示） -->
+    <div v-if="showIterationBar" class="iterationBar" role="region" aria-label="圆桌迭代轮次切换">
+      <div class="iterationTabs" role="tablist" aria-label="选择查看的迭代轮次">
+        <button
+          v-for="iter in iterationsList"
+          :key="iter.iteration"
+          type="button"
+          class="iterationTabBtn tabularNums"
+          role="tab"
+          :aria-selected="displayIterationNum === iter.iteration"
+          @click="selectIteration(iter.iteration)">
+          <span>第 {{ iter.iteration }} 轮</span>
+          <span v-if="iter.consensusReached" class="iterConsensusTag">
+            <icon-check :size="11" aria-hidden="true" />
+            <span>共识</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="iterationStatusBadges tabularNums">
+        <span v-if="turn.converged" class="roundMetaBadge success">
+          <icon-check :size="12" aria-hidden="true" />
+          <span>已达成共识</span>
+        </span>
+        <span v-else-if="reachedIterationLimit" class="roundMetaBadge neutral">
+          <span>达上限（{{ completedIterationsCount }}/{{ maxIter }} 轮）</span>
+        </span>
+        <span v-else-if="isRunning" class="roundMetaBadge info">
+          <span>最多 {{ maxIter }} 轮</span>
+        </span>
+      </div>
+    </div>
+
+    <!-- 阶段一：首轮发言 / 修订迭代（默认折叠为精简卡片，点击通过弹窗查看完整回复） -->
+    <section class="stageSection" :aria-label="`${stage1IndexLabel}：${stage1Title}`">
       <header class="stageHeader">
-        <span class="stageIndex">阶段 1</span>
-        <h4 class="stageTitle">并发独立盲答</h4>
-        <span class="stageSub">{{ turn.seats.length }} 个席位 · 点击卡片弹窗查看全文</span>
+        <span class="stageIndex tabularNums">{{ stage1IndexLabel }}</span>
+        <h4 class="stageTitle">{{ stage1Title }}</h4>
+        <span class="stageSub">{{ stage1Sub }}</span>
+        <span
+          v-if="turn.workflowInstructions"
+          class="workflowRuleBadge"
+          :title="turn.workflowInstructions">
+          <icon-list-details :size="11" aria-hidden="true" />
+          <span>自定义流程规则</span>
+        </span>
       </header>
 
       <div class="seatsGrid">
         <div
-          v-for="(seat, idx) in turn.seats"
-          :key="seat.seatId"
+          v-for="(seat, idx) in displaySeats"
+          :key="`${displayIterationNum}:${seat.seatId}`"
           class="seatAnswerCard clickableCard"
           :data-status="seat.status"
           role="button"
@@ -87,7 +127,7 @@
           <p v-if="seat.content" class="cardPreviewText">{{ plainSnippet(seat.content, 160) }}</p>
           <div v-else-if="seat.status === 'pending' || seat.status === 'thinking'" class="thinkingPulse" role="status">
             <component :is="thinkingOrb" />
-            <span class="pulseLabel">{{ seat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
+            <span class="pulseLabel">{{ seatWaitingText(seat.status) }}</span>
           </div>
           <div v-if="seat.error" class="seatError" role="alert">{{ seat.error }}</div>
 
@@ -104,7 +144,7 @@
               @click.stop="emit('saveCard', {
                 title: `${seat.roleName}观点沉淀`,
                 content: seat.content,
-                entryId: turn.entryId,
+                entryId: turn.entryId || undefined,
                 seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
               })">
               <icon-bookmark-plus :size="12" aria-hidden="true" />
@@ -119,9 +159,13 @@
     <transition name="sciPanel">
       <section v-if="turn.enablePeerReview && hasReviewPhase" class="stageSection" aria-label="阶段二：匿名交叉评议与表决">
       <header class="stageHeader">
-        <span class="stageIndex">阶段 2</span>
+        <span class="stageIndex tabularNums">{{ stage2IndexLabel }}</span>
         <h4 class="stageTitle">匿名交叉评议与表决</h4>
         <span class="stageSub">隐去模型名盲评表决 · 点击行弹窗查看评议详情</span>
+        <span v-if="!showIterationBar && turn.converged" class="roundMetaBadge success">
+          <icon-check :size="11" aria-hidden="true" />
+          <span>已达成共识</span>
+        </span>
       </header>
 
       <div class="reviewSummaryCard">
@@ -155,7 +199,7 @@
               <span>反对 {{ voteCounts.reject }}</span>
             </span>
             <span class="legendTotal">
-              {{ totalVotes > 0 ? `共 ${totalVotes} / ${turn.seats.length} 票` : "匿名盲评进行中" }}
+              {{ totalVotes > 0 ? `共 ${totalVotes} / ${displaySeats.length} 票` : "匿名盲评进行中" }}
             </span>
           </div>
         </div>
@@ -163,7 +207,7 @@
         <div v-if="reviewSeats.length" class="reviewRowsList" role="list" aria-label="匿名评审意见列表">
           <div
             v-for="seat in reviewSeats"
-            :key="`${seat.seatId}:review`"
+            :key="`${displayIterationNum}:${seat.seatId}:review`"
             class="reviewRow"
             role="listitem">
             <div class="reviewRowHead">
@@ -195,7 +239,7 @@
           </div>
         </div>
 
-        <div v-else-if="turn.status === 'review'" class="thinkingPulse" role="status">
+        <div v-else-if="turn.status === 'review' && isViewingLatestIteration" class="thinkingPulse" role="status">
           <component :is="thinkingOrb" />
           <span class="pulseLabel">各席位正在交叉盲评与表决…</span>
         </div>
@@ -235,10 +279,26 @@
       </div>
     </div>
 
-    <!-- 阶段三：主持结构化收束卡片（默认折叠为摘要卡，点击弹窗查看完整收束） -->
+    <!-- 阶段三：主持结构化收束卡片（或按配置跳过时的极简收尾条） -->
     <transition name="sciPanel">
+      <div v-if="isSynthesisSkipped && turn.status === 'done'" class="synthesisSkippedBar" role="status">
+        <div class="skippedMeta">
+          <icon-gavel :size="13" class="skippedIcon" aria-hidden="true" />
+          <span>已按配置跳过主持综合</span>
+        </div>
+        <actionButton
+          v-if="hasAnyFinalSeatContent"
+          variant="secondary"
+          size="compact"
+          compactTouch
+          @click="saveSynthesisCard">
+          <icon-bookmark-plus :size="13" aria-hidden="true" />
+          <span>沉淀为知识卡</span>
+        </actionButton>
+      </div>
+
       <section
-        v-if="hasSynthesisPhase"
+        v-else-if="hasSynthesisPhase"
         class="synthesisCard clickableCard"
         role="button"
         tabindex="0"
@@ -249,7 +309,7 @@
       <header class="synthesisHeader">
         <div class="synthesisTitleCol">
           <div class="modIdentity">
-            <span class="stageIndex brand">阶段 3 · 主持收束</span>
+            <span class="stageIndex brand">{{ stage3IndexLabel }}</span>
             <modelIcon :model="turn.moderator.modelId" :size="14" />
             <span class="modName" :title="modelLabelFor(turn.moderator.modelId)">{{ modelNameFor(turn.moderator.modelId, turn.moderator.modelLabel) }}</span>
             <span v-if="modelGroupFor(turn.moderator.modelId)" class="modelGroup" :title="modelGroupFor(turn.moderator.modelId)">{{ modelGroupFor(turn.moderator.modelId) }}</span>
@@ -334,7 +394,7 @@
             @click.stop="emit('saveCard', {
               title: `${fu.targetSeatName}定向续答沉淀`,
               content: fu.content,
-              entryId: turn.entryId,
+              entryId: turn.entryId || undefined,
               seats: [{ seatId: fu.targetSeatId, roleName: fu.targetSeatName, modelId: fu.modelId, thinkingLevel: fu.thinkingLevel }],
             })">
             <icon-bookmark-plus :size="13" aria-hidden="true" />
@@ -387,10 +447,29 @@
       </template>
 
       <div class="rtModalContainer">
+        <!-- 弹窗内多轮迭代切换条 -->
+        <div
+          v-if="iterationsList.length > 1 && (modalTarget?.kind === 'seat' || modalTarget?.kind === 'review')"
+          class="rtModalIterTabs"
+          role="tablist"
+          aria-label="切换查看轮次">
+          <button
+            v-for="iter in iterationsList"
+            :key="`modal-iter-${iter.iteration}`"
+            type="button"
+            class="rtModalIterBtn tabularNums"
+            role="tab"
+            :aria-selected="displayIterationNum === iter.iteration"
+            @click="selectIteration(iter.iteration)">
+            <span>第 {{ iter.iteration }} 轮</span>
+            <icon-check v-if="iter.consensusReached" :size="11" class="iterCheckIcon" aria-hidden="true" />
+          </button>
+        </div>
+
         <!-- 弹窗内快速切换条 -->
         <div class="rtModalTabs" role="tablist" aria-label="切换圆桌回复">
           <button
-            v-for="(seat, idx) in turn.seats"
+            v-for="(seat, idx) in displaySeats"
             :key="`tab-seat-${seat.seatId}`"
             type="button"
             class="rtModalTabBtn"
@@ -461,7 +540,7 @@
             </div>
             <div v-else-if="isSeatActive(activeModalSeat.status)" class="thinkingPulse" role="status">
               <component :is="thinkingOrb" />
-              <span class="pulseLabel">{{ activeModalSeat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
+              <span class="pulseLabel">{{ seatWaitingText(activeModalSeat.status) }}</span>
             </div>
             <div v-if="activeModalSeat.error" class="seatError" role="alert">{{ activeModalSeat.error }}</div>
           </template>
@@ -481,8 +560,12 @@
             <div v-if="activeModalSeat.reviewContent" class="modalMarkdownBody">
               <messageMarkdown
                 :content="activeModalSeat.reviewContent"
-                :streaming="turn.status === 'review'"
+                :streaming="turn.status === 'review' && isViewingLatestIteration"
                 :directory="directory" />
+            </div>
+            <div v-else-if="!activeModalSeat.voteReason" class="thinkingPulse" role="status">
+              <component :is="thinkingOrb" v-if="turn.status === 'review' && isViewingLatestIteration" />
+              <span class="pulseLabel">{{ turn.status === "review" && isViewingLatestIteration ? "正在交叉盲评与表决…" : "本轮暂无该席评议记录" }}</span>
             </div>
           </template>
 
@@ -620,7 +703,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -633,13 +716,22 @@ import {
   IconChevronRight,
   IconCopy,
   IconCornerDownRight,
+  IconGavel,
   IconGitCompare,
   IconLink,
+  IconListDetails,
   IconMessageForward,
   IconX,
 } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
-import type { RoundtableSeatMeta, RoundtableSeatState, RoundtableTurnData, RoundtableVote } from "../../api";
+import type {
+  RoundtableIterationTurn,
+  RoundtableOpeningMode,
+  RoundtableSeatMeta,
+  RoundtableSeatState,
+  RoundtableTurnData,
+  RoundtableVote,
+} from "../../api";
 import { createModelLabeler } from "../../format";
 import { useScienceHost } from "../../host";
 import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
@@ -706,10 +798,125 @@ function openModal(target: ModalTarget) {
   modalOpen.value = true;
 }
 
+const iterationsList = computed<RoundtableIterationTurn[]>(() => {
+  if (props.turn.iterations?.length) {
+    return props.turn.iterations;
+  }
+  return [
+    {
+      iteration: 1,
+      consensusReached: Boolean(props.turn.converged),
+      seats: props.turn.seats,
+    },
+  ];
+});
+
+const maxIter = computed(() => Math.max(1, props.turn.maxIterations ?? iterationsList.value.length));
+const showIterationBar = computed(() => iterationsList.value.length > 1 || maxIter.value > 1);
+const openingMode = computed<RoundtableOpeningMode>(() => props.turn.openingMode ?? "parallel");
+const isRunning = computed(
+  () =>
+    props.turn.status === "blind"
+    || props.turn.status === "revise"
+    || props.turn.status === "review"
+    || props.turn.status === "synthesis",
+);
+
+const selectedIterationNum = ref<number>(iterationsList.value[iterationsList.value.length - 1]?.iteration ?? 1);
+const userPinnedIteration = ref(false);
+
+watch(
+  () => props.turn.roundId,
+  () => {
+    userPinnedIteration.value = false;
+    selectedIterationNum.value = iterationsList.value[iterationsList.value.length - 1]?.iteration ?? 1;
+  },
+);
+
+watch(
+  () => [iterationsList.value.length, props.turn.currentIteration] as const,
+  () => {
+    const latestIter = iterationsList.value[iterationsList.value.length - 1]?.iteration ?? 1;
+    if (!userPinnedIteration.value || !iterationsList.value.some(it => it.iteration === selectedIterationNum.value)) {
+      selectedIterationNum.value = latestIter;
+    }
+  },
+);
+
+function selectIteration(iterationNum: number) {
+  selectedIterationNum.value = iterationNum;
+  const latestIter = iterationsList.value[iterationsList.value.length - 1]?.iteration ?? 1;
+  userPinnedIteration.value = isRunning.value && iterationNum !== latestIter;
+}
+
+const activeIteration = computed<RoundtableIterationTurn>(() =>
+  iterationsList.value.find(it => it.iteration === selectedIterationNum.value)
+  ?? iterationsList.value[iterationsList.value.length - 1]
+  ?? { iteration: 1, consensusReached: false, seats: props.turn.seats },
+);
+
+const displaySeats = computed(() => activeIteration.value.seats);
+const displayIterationNum = computed(() => activeIteration.value.iteration);
+const isViewingLatestIteration = computed(
+  () => displayIterationNum.value === (iterationsList.value[iterationsList.value.length - 1]?.iteration ?? 1),
+);
+
+const completedIterationsCount = computed(() =>
+  Math.max(props.turn.completedIterations ?? 0, iterationsList.value.length),
+);
+
+const reachedIterationLimit = computed(() =>
+  props.turn.status === "done"
+  && maxIter.value > 1
+  && props.turn.enablePeerReview !== false
+  && !props.turn.converged
+  && (props.turn.stopOnConsensus ?? true)
+  && completedIterationsCount.value >= maxIter.value,
+);
+
+const stage1IndexLabel = computed(() =>
+  showIterationBar.value ? `第 ${displayIterationNum.value} 轮 · 阶段 1` : "阶段 1",
+);
+
+const stage1Title = computed(() => {
+  if (displayIterationNum.value > 1) return "修订迭代";
+  return openingMode.value === "sequential" ? "顺序接力" : "并发独立盲答";
+});
+
+const stage1Sub = computed(() => {
+  const countPart = `${displaySeats.value.length} 个席位`;
+  if (displayIterationNum.value > 1) {
+    return `${countPart} · 基于上轮观点修订 · 点击卡片弹窗查看全文`;
+  }
+  if (openingMode.value === "sequential") {
+    return `${countPart} · 依次参考前席发言 · 点击卡片弹窗查看全文`;
+  }
+  return `${countPart} · 点击卡片弹窗查看全文`;
+});
+
+const stage2IndexLabel = computed(() =>
+  showIterationBar.value ? `第 ${displayIterationNum.value} 轮 · 阶段 2` : "阶段 2",
+);
+
+const stage3IndexLabel = computed(() => {
+  if (showIterationBar.value) return "终局 · 主持收束";
+  return props.turn.enablePeerReview ? "阶段 3 · 主持收束" : "阶段 2 · 主持收束";
+});
+
+function seatWaitingText(status: RoundtableSeatState["status"]): string {
+  if (status === "thinking") {
+    if (displayIterationNum.value > 1) return "结合上轮修订推演中…";
+    return openingMode.value === "sequential" ? "承接前席推演中…" : "独立思考推演中…";
+  }
+  return openingMode.value === "sequential" && displayIterationNum.value === 1
+    ? "等待前席发言完成…"
+    : "等待开始推演…";
+}
+
 const activeModalSeat = computed(() => {
   if (!modalTarget.value || (modalTarget.value.kind !== "seat" && modalTarget.value.kind !== "review")) return null;
   const targetId = modalTarget.value.seatId;
-  return props.turn.seats.find(s => s.seatId === targetId) ?? null;
+  return displaySeats.value.find(s => s.seatId === targetId) ?? null;
 });
 
 const activeModalFollowUp = computed(() => {
@@ -720,8 +927,18 @@ const activeModalFollowUp = computed(() => {
 
 const modalTitle = computed(() => {
   if (!modalTarget.value) return "圆桌回复详情";
-  if (modalTarget.value.kind === "seat" && activeModalSeat.value) return `@${activeModalSeat.value.roleName} · 独立盲答`;
-  if (modalTarget.value.kind === "review" && activeModalSeat.value) return `@${activeModalSeat.value.roleName} · 匿名交叉评议`;
+  const iterSuffix = showIterationBar.value ? `（第 ${displayIterationNum.value} 轮）` : "";
+  if (modalTarget.value.kind === "seat" && activeModalSeat.value) {
+    const phaseLabel = displayIterationNum.value > 1
+      ? "修订迭代"
+      : openingMode.value === "sequential"
+      ? "顺序接力"
+      : "独立盲答";
+    return `@${activeModalSeat.value.roleName} · ${phaseLabel}${iterSuffix}`;
+  }
+  if (modalTarget.value.kind === "review" && activeModalSeat.value) {
+    return `@${activeModalSeat.value.roleName} · 匿名交叉评议${iterSuffix}`;
+  }
   if (modalTarget.value.kind === "synthesis") return "主持结构化收束";
   if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value) return `@${activeModalFollowUp.value.targetSeatName} · 定向续答`;
   return "圆桌回复详情";
@@ -791,7 +1008,7 @@ function saveFromModal() {
     emit("saveCard", {
       title: `${seat.roleName}观点沉淀`,
       content: seat.content,
-      entryId: props.turn.entryId,
+      entryId: props.turn.entryId || undefined,
       seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
     });
     return;
@@ -807,7 +1024,7 @@ function saveFromModal() {
     emit("saveCard", {
       title: `${fu.targetSeatName}定向续答沉淀`,
       content: fu.content,
-      entryId: props.turn.entryId,
+      entryId: props.turn.entryId || undefined,
       seats: [{ seatId: fu.targetSeatId, roleName: fu.targetSeatName, modelId: fu.modelId, thinkingLevel: fu.thinkingLevel }],
     });
   }
@@ -838,16 +1055,19 @@ const synthesisPreviewText = computed(() => {
 });
 
 const reviewSeats = computed(() =>
-  props.turn.seats.filter(seat => seat.reviewContent || seat.vote || seat.voteReason),
+  displaySeats.value.filter(seat => seat.reviewContent || seat.vote || seat.voteReason),
 );
 
-const hasReviewPhase = computed(
-  () => props.turn.status === "review" || props.turn.status === "synthesis" || props.turn.status === "done" || reviewSeats.value.length > 0,
-);
+const hasReviewPhase = computed(() => {
+  if (!props.turn.enablePeerReview) return false;
+  if (reviewSeats.value.length > 0) return true;
+  if (!isViewingLatestIteration.value) return false;
+  return props.turn.status === "review" || props.turn.status === "synthesis" || props.turn.status === "done";
+});
 
 const voteCounts = computed(() => {
   const counts = { approve: 0, reserve: 0, reject: 0 };
-  for (const seat of props.turn.seats) {
+  for (const seat of displaySeats.value) {
     if (seat.vote) counts[seat.vote] += 1;
   }
   return counts;
@@ -859,11 +1079,22 @@ const voteBarAriaLabel = computed(() =>
   `赞成 ${voteCounts.value.approve} 票，保留 ${voteCounts.value.reserve} 票，反对 ${voteCounts.value.reject} 票`,
 );
 
+const isSynthesisSkipped = computed(
+  () => props.turn.enableSynthesis === false || props.turn.moderator.status === "skipped",
+);
+
+const hasAnyFinalSeatContent = computed(() =>
+  props.turn.seats.some(seat => seat.content.trim().length > 0),
+);
+
 const hasSynthesisPhase = computed(
   () =>
-    props.turn.status === "synthesis"
-    || props.turn.status === "done"
-    || Boolean(props.turn.moderator.content || props.turn.moderator.thinking || props.turn.moderator.consensus?.length),
+    !isSynthesisSkipped.value
+    && (
+      props.turn.status === "synthesis"
+      || props.turn.status === "done"
+      || Boolean(props.turn.moderator.content || props.turn.moderator.thinking || props.turn.moderator.consensus?.length)
+    ),
 );
 
 const hasStructuredSynthesis = computed(() =>
@@ -887,8 +1118,10 @@ function seatBadgeStyleByIndex(idx: number) {
 }
 
 function seatBadgeStyleById(seatId: string) {
-  const idx = props.turn.seats.findIndex(seat => seat.seatId === seatId);
-  return seatBadgeStyleByIndex(idx >= 0 ? idx : 0);
+  const idx = displaySeats.value.findIndex(seat => seat.seatId === seatId);
+  if (idx >= 0) return seatBadgeStyleByIndex(idx);
+  const fallbackIdx = props.turn.seats.findIndex(seat => seat.seatId === seatId);
+  return seatBadgeStyleByIndex(fallbackIdx >= 0 ? fallbackIdx : 0);
 }
 
 function reviewSnippet(seat: RoundtableSeatState): string {
@@ -942,21 +1175,36 @@ function emitConvertToSuggestions() {
   modalOpen.value = false;
   emit("convertToSuggestions", {
     synthesisContent,
-    entryId: props.turn.entryId,
+    entryId: props.turn.entryId || undefined,
   });
 }
 
+function buildRoundtableCardMarkdown(): string {
+  const synthesisMd = buildSynthesisMarkdown().trim();
+  if (synthesisMd) return synthesisMd;
+  return props.turn.seats
+    .filter(seat => seat.content.trim().length > 0)
+    .map(seat => `## @${seat.roleName}\n\n${seat.content.trim()}`)
+    .join("\n\n");
+}
+
 function saveSynthesisCard() {
-  const counts = voteCounts.value;
+  const content = buildRoundtableCardMarkdown();
+  if (!content) return;
+  const finalSeats = props.turn.seats;
+  const finalCounts = { approve: 0, reserve: 0, reject: 0 };
+  for (const seat of finalSeats) {
+    if (seat.vote) finalCounts[seat.vote] += 1;
+  }
   const voteSummary = props.turn.enablePeerReview
-    ? `赞成 ${counts.approve} / 保留 ${counts.reserve} / 反对 ${counts.reject}`
+    ? `赞成 ${finalCounts.approve} / 保留 ${finalCounts.reserve} / 反对 ${finalCounts.reject}`
     : "无互评表决";
 
   emit("saveCard", {
-    title: "圆桌收束结论卡",
-    content: buildSynthesisMarkdown(),
-    entryId: props.turn.entryId,
-    seats: props.turn.seats.map(s => ({
+    title: isSynthesisSkipped.value ? "圆桌研讨观点汇总卡" : "圆桌收束结论卡",
+    content,
+    entryId: props.turn.entryId || undefined,
+    seats: finalSeats.map(s => ({
       seatId: s.seatId,
       roleName: s.roleName,
       modelId: s.modelId,
@@ -1100,6 +1348,143 @@ function saveSynthesisCard() {
     }
   }
 
+  .iterationBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace6) var(--uiSpace10);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    .iterationTabs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      .iterationTabBtn {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        height: 24px;
+        padding: 0 var(--uiSpace10);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        user-select: none;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &[aria-selected="true"] {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+          font-weight: 600;
+        }
+
+        .iterConsensusTag {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+          color: var(--uiSuccessText);
+          font-weight: 600;
+        }
+      }
+    }
+
+    .iterationStatusBadges {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      margin-left: auto;
+    }
+  }
+
+  .roundMetaBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+    height: 20px;
+    padding: 0 var(--uiSpace8);
+    border-radius: var(--uiRadiusFull);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    font-weight: 600;
+    white-space: nowrap;
+
+    &.success {
+      background: var(--uiSuccessTint);
+      color: var(--uiSuccessText);
+    }
+
+    &.info {
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
+    }
+
+    &.neutral {
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .workflowRuleBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+    height: 20px;
+    padding: 0 var(--uiSpace8);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .synthesisSkippedBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    .skippedMeta {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+
+      .skippedIcon {
+        color: var(--uiTextTertiary);
+      }
+    }
+  }
+
   .stageSection {
     display: flex;
     flex-direction: column;
@@ -1158,7 +1543,7 @@ function saveSynthesisCard() {
     gap: var(--uiSpace10);
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiBgNode);
+    background: var(--uiFillSubtle);
     box-shadow: none;
   }
 
@@ -1169,7 +1554,7 @@ function saveSynthesisCard() {
       transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
     &:hover {
-      background: var(--uiBgElevated);
+      background: var(--uiFillDefault);
       transform: translateY(-2px);
     }
 
@@ -1180,7 +1565,7 @@ function saveSynthesisCard() {
 
     &:focus-visible {
       outline: none;
-      background: var(--uiFillSubtle);
+      background: var(--uiFocusPlate);
     }
   }
 
@@ -1862,6 +2247,41 @@ function saveSynthesisCard() {
   gap: var(--uiSpace12);
   min-width: 0;
 
+  .rtModalIterTabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace4);
+
+    .rtModalIterBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 24px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
+      &[aria-selected="true"] {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
+      }
+
+      .iterCheckIcon {
+        color: var(--uiSuccessText);
+      }
+    }
+  }
+
   .rtModalTabs {
     display: flex;
     flex-wrap: wrap;
@@ -2111,7 +2531,9 @@ function saveSynthesisCard() {
   .seatMentionBtn,
   .boundQuoteCard,
   .fuBoundPill,
-  .steerQuoteChip {
+  .steerQuoteChip,
+  .iterationTabBtn,
+  .rtModalIterBtn {
     transition: none;
   }
 

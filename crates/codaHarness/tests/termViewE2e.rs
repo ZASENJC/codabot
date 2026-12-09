@@ -7,6 +7,8 @@
 //! 默认忽略。运行前把脚本装进测试机（`~/.local/bin/claude` 以 `exec -a claude` 调用它），再：
 //! `CODA_HARNESS_E2E_SSH=127.0.0.1:22922 CODA_HARNESS_E2E_USER=coda CODA_HARNESS_E2E_KEY=<私钥路径> cargo test -p coda-harness --test termViewE2e -- --ignored --nocapture`
 #![allow(non_snake_case)]
+// 端到端验证直接把进度打到终端。
+#![allow(clippy::disallowed_macros)]
 
 use coda_harness::remote::api::{ConnectResult, Subscribe, TerminalInput};
 use coda_harness::remote::agentApi::ExecRequest;

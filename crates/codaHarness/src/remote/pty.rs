@@ -25,7 +25,7 @@ pub enum PtyProgram {
 pub struct PtySpec {
     pub cols: u16,
     pub rows: u16,
-    /// `shell`：登录 shell；`claudeCode` / `codex`：在登录 shell 中运行对应 CLI，程序退出即通道结束。
+    /// `shell`：登录 shell；`claudeCode` / `codex` / `agy`：在登录 shell 中运行对应 CLI，程序退出即通道结束。
     pub launch: Launch,
     /// 远端起始目录（缺省为登录目录；`Command` 程序已自带，忽略此项）。
     pub cwd: Option<String>,

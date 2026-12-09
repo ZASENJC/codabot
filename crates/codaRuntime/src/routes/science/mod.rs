@@ -90,6 +90,8 @@ pub(super) enum Op {
     SessionsCreate,
     SessionsHistory,
     SessionsArchive,
+    SessionsRename,
+    SessionsDelete,
     ChatStream,
     ChatAnswer,
     ChatStop,
@@ -148,6 +150,8 @@ impl Op {
             "/api/science/sessions/create" if post => Self::SessionsCreate,
             "/api/science/sessions/history" if get => Self::SessionsHistory,
             "/api/science/sessions/archive" if post => Self::SessionsArchive,
+            "/api/science/sessions/rename" if post => Self::SessionsRename,
+            "/api/science/sessions/delete" if post => Self::SessionsDelete,
             "/api/science/chat/stream" if post => Self::ChatStream,
             "/api/science/chat/answer" if post => Self::ChatAnswer,
             "/api/science/chat/stop" if post => Self::ChatStop,
@@ -302,6 +306,12 @@ pub(super) async fn handle(
             .await
             .map(Out::Data),
         Op::SessionsArchive => sessions::archive(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
+        Op::SessionsRename => sessions::rename(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
+        Op::SessionsDelete => sessions::delete(control, caller, lease.as_deref(), &input)
             .await
             .map(Out::Data),
 

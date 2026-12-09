@@ -1,5 +1,7 @@
 //! 在构建机上用纯 Rust `coda-bundler`（`oxc`）打包随宿主发布的策略；目标平台运行时只读取内嵌字节。
 #![allow(non_snake_case)]
+// 构建脚本经 stdout 向 Cargo 输出指令。
+#![allow(clippy::disallowed_macros)]
 
 use std::{env, fs, path::PathBuf};
 

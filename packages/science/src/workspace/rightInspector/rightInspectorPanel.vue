@@ -1,18 +1,7 @@
 <template>
   <aside class="rightInspector" aria-label="上下文检视与图表留痕抽屉">
-    <header class="inspectorTabs">
+    <header class="inspectorTabs" :class="{ reserveLeft, reserveRight }">
       <div class="tabRow">
-        <transition name="sciCheckPop">
-          <button
-            v-if="showExpandLeft"
-            type="button"
-            class="inspectorIconBtn"
-            aria-label="展开文献与知识栏"
-            title="展开左栏"
-            @click="emit('expandLeft')">
-            <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-          </button>
-        </transition>
         <div class="tabButtons" role="tablist" aria-label="检视器切换">
           <button
             v-for="tab in tabs"
@@ -50,7 +39,7 @@
           :class="{ active: maximized }"
           :aria-pressed="Boolean(maximized)"
           :aria-label="maximized ? '还原三栏视图' : '一键放大文稿/检视区'"
-          :title="maximized ? '还原三栏视图 (Cmd/Ctrl+Shift+M)' : '一键放大 (Cmd/Ctrl+Shift+M)'"
+          :title="`${maximized ? '还原三栏视图' : '一键放大'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
           @click="emit('toggleMaximize')">
           <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
           <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
@@ -67,13 +56,13 @@
           <icon-arrows-exchange :size="16" aria-hidden="true" />
         </button>
         <button
-          v-if="!maximized"
+          v-if="closable"
           type="button"
           class="inspectorIconBtn"
-          :aria-label="swapped ? '收起功能区' : '收起右栏'"
-          :title="swapped ? '收起功能区' : '收起右栏'"
+          aria-label="收起右栏"
+          title="收起右栏"
           @click="emit('collapse')">
-          <icon-layout-sidebar-right-collapse :size="16" aria-hidden="true" />
+          <icon-layout-sidebar-right :size="16" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -129,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   IconArrowsExchange,
   IconArrowsMaximize,
@@ -137,8 +126,7 @@ import {
   IconBook,
   IconBrain,
   IconChartLine,
-  IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightCollapse,
+  IconLayoutSidebarRight,
   IconMessageCircle,
   IconNotes,
   IconScan,
@@ -174,7 +162,9 @@ const props = defineProps<{
   maximized?: boolean;
   chatDrawerOpen?: boolean;
   streaming?: boolean;
-  showExpandLeft?: boolean;
+  reserveLeft?: boolean;
+  reserveRight?: boolean;
+  closable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -183,7 +173,6 @@ const emit = defineEmits<{
   toggleSwap: [];
   toggleMaximize: [];
   toggleChatDrawer: [];
-  expandLeft: [];
   togglePin: [refItem: PinnedReference];
   openPaper: [slug: string, page?: number];
   openOcrFromPaper: [slug: string];
@@ -191,11 +180,12 @@ const emit = defineEmits<{
   switchMarkdown: [item: ScienceMarkdownItem];
   requestRewrite: [payload: { path: string; selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
   requestRoundtableCritique: [payload: { path: string; selectedText: string }];
-  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string }];
+  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string; comment?: string }];
   treeRefresh: [];
 }>();
 
-const { components: { memoryPanel } } = useScienceHost();
+const { appShortcutHint, components: { memoryPanel } } = useScienceHost();
+const maximizeHint = computed(() => appShortcutHint?.("science.toggleMaximize") ?? "");
 const paperRef = ref<InstanceType<typeof paperInspector>>();
 const markdownRef = ref<InstanceType<typeof markdownInspector>>();
 const ocrWorkflowRef = ref<InstanceType<typeof ocrWorkflowInspector>>();
@@ -250,8 +240,19 @@ defineExpose({
     justify-content: space-between;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    height: 42px;
-    padding: var(--uiSpace4) var(--uiSpace8) 0;
+    height: var(--sciencePanelHeaderHeight, 42px);
+    padding: 0 var(--uiSpace8);
+    transition:
+      padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--scienceRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace6));
+    }
+
+    &.reserveRight {
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--scienceRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+    }
 
     .tabRow {
       display: flex;
@@ -432,6 +433,7 @@ defineExpose({
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .rightInspector .inspectorTabs,
   .rightInspector .inspectorTabs .tabButtons .inspectorTabBtn::after {
     transition: none;
   }

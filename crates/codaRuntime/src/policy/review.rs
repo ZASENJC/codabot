@@ -57,11 +57,23 @@ pub(super) struct ReviewRequest<'a> {
     pub context: &'a TrustedReviewContext,
 }
 
+const maxReviewCodes: usize = 32;
+
+/// 风险编码只含字母、数字与 `._:-`，最长 120 字符（与 `packages/bot` 的 `riskCode()` 一致）。
+pub fn validReviewCode(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 120
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "Value", into = "Value")]
 pub enum ReviewDecision {
     Allow,
-    Ask { reason: String },
+    /// codes 是稳定的风险编码（docs/imConnectorDesign.md §5.3），供权限连接器匹配长期授权。
+    Ask { reason: String, codes: Vec<String> },
     RequireConfirmation { reason: String },
     Blocked { reason: String },
 }
@@ -84,11 +96,30 @@ impl TryFrom<Value> for ReviewDecision {
                 }
                 let blocked = fields.remove("blocked");
                 let confirm = fields.remove("requireConfirmation");
+                let codes = match fields.remove("codes") {
+                    None => None,
+                    Some(Value::Array(items)) if items.len() <= maxReviewCodes => Some(
+                        items
+                            .into_iter()
+                            .map(|item| match item {
+                                Value::String(code) if validReviewCode(&code) => Ok(code),
+                                _ => Err("审查结果的风险编码无效"),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    Some(_) => return Err("审查结果的风险编码无效"),
+                };
                 if !fields.is_empty() {
                     return Err("审查结果含未知字段");
                 }
+                if codes.is_some() && (blocked.is_some() || confirm.is_some()) {
+                    return Err("只有需要授权的审查结果带风险编码");
+                }
                 match (blocked, confirm) {
-                    (None, None) => Ok(Self::Ask { reason }),
+                    (None, None) => Ok(Self::Ask {
+                        reason,
+                        codes: codes.unwrap_or_default(),
+                    }),
                     (Some(Value::Bool(true)), None) => Ok(Self::Blocked { reason }),
                     (None, Some(Value::Bool(true))) => Ok(Self::RequireConfirmation { reason }),
                     _ => Err("审查结果的拦截与授权标志无效"),
@@ -103,7 +134,12 @@ impl From<ReviewDecision> for Value {
     fn from(value: ReviewDecision) -> Self {
         match value {
             ReviewDecision::Allow => json!({"allow": true}),
-            ReviewDecision::Ask { reason } => json!({"allow": false, "reason": reason}),
+            ReviewDecision::Ask { reason, codes } if codes.is_empty() => {
+                json!({"allow": false, "reason": reason})
+            }
+            ReviewDecision::Ask { reason, codes } => {
+                json!({"allow": false, "reason": reason, "codes": codes})
+            }
             ReviewDecision::RequireConfirmation { reason } => {
                 json!({"allow": false, "reason": reason, "requireConfirmation": true})
             }

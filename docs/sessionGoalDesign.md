@@ -361,8 +361,8 @@ Work / Harness / Science 主线程本来就不能插话（`turn/mod.rs:785-787`�
 
 1. **`ownerWords`**：Round 0 沿用现有逻辑（主人原话）；续跑轮传空列表，续跑提示永远不作为「主人原话复核」依据；续跑中主人的实时插话按现有 `pushOwnerWords` 记入当轮。
 2. **不跨轮复用许可**：每轮 `catalog::open()` 新建 `TurnApproval`，「本轮都允许」与一次性许可不带入下一轮。
-3. **段内污点继承**：某轮结束时 `TurnApproval` 带污点，则本段后续各轮以带污点状态开始；一段续跑结束即清零，下次 `resume` 由主人显式触发，重新开始。初始污点入口复用 `subagentFork` F1 在 `CatalogInput` → `ApprovalOptions` 提供的统一入口（注入 `TurnApproval` 的 `State` 初值），G1 只在其上传入上一轮的污点，不另写一份；F1 未合入前 G1 不开工（§8）。
-4. **建目标不依赖污点**：现行污点只由 `vps*` 工具置位，网页与外部 MCP 结果不置位，因此不能靠污点拦截提示注入。本设计改为模型根本无法建目标（`G-D2`），提示注入最多诱导模型提前调用 `updateGoal` 结束目标，不会扩大权限或成本。
+3. **段内污点继承**：某轮结束时 `TurnApproval` 带污点，则本段后续各轮以带污点状态开始；一段续跑结束即清零，下次 `resume` 由主人显式触发，重新开始。初始污点入口复用 `subagentFork` F1 在 `CatalogInput` → `ApprovalOptions` 提供的统一入口（注入 `TurnApproval` 的 `State` 初值），G1 直接在其上传入上一轮的污点，不另写一份。
+4. **建目标不依赖污点**：尽管污点来源已覆盖 `vps*`、`browser` 与协作空间不可信工具（`approval/guard.rs`），外部 MCP 等通道仍不依赖污点拦截提示注入。本设计改为模型根本无法建目标（`G-D2`），提示注入最多诱导模型提前调用 `updateGoal` 结束目标，不会扩大权限或成本。
 
 ### 5.3 登记清单
 
@@ -387,7 +387,7 @@ Work / Harness / Science 主线程本来就不能插话（`turn/mod.rs:785-787`�
 | **同账号接力（`Device::AccountRelay`）** | 随 G1 / G2 | 只能用账号模型；每轮 `bindModel()` 沿用现有接力规则 |
 | **Coda Harness / Work / Science 顶层会话** | G2 | `Entry::Work { child: false }`；断页即暂停；每轮 `drive()` 重新打开工作区租约 |
 | **群聊主持与成员** | 不支持 | 多成员并发与部分失败语义复杂，不纳入本立项 |
-| **子代理（`WorkChild`、`subAgent`、规划中的 `subagentFork`）** | 不支持 | 子代理只向父代理汇报 |
+| **子代理（`WorkChild`、`subAgent`、`subagentFork`）** | 不支持 | 子代理只向父代理汇报 |
 | **例行任务、转达、外部连接器** | 不支持 | 非主人页面通道 |
 | **本地配对设备（`Device::Paired`）** | 不支持 | `/api/agent/goal` 列入 `pairedLocalOnly`，`goal` 字段返回 403 |
 | **Android 本机（`Platform::Phone`）与线上 Web** | 不支持 | 连接电脑接力时复用桌面宿主 |
@@ -401,13 +401,13 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 - **`todoPlan`**：`sessionGoal` 管「整段任务何时算完」，`todoPlan` 管「当前步骤清单」，互不替代；续跑轮可以照常维护 `todoPlan`。
 - **`routine`**：续跑期间同会话例行任务得到 `EBUSY`/409，按现有规则推迟 60 秒重试，不改调度器。
 - **记忆**：续跑轮的正文是宿主模板，续跑轮不挂记忆提取（`OutputHost.extraction` 置空）；Round 0 与主人插话所在的回合照常提取。
-- **与 `memorySidecarExtractor` M4b 旁路提取**：M4b 按游标读取 JSONL 当前分支切片（用户原话 + 助手最终正文，≤ 2500 字）。续跑提示在 JSONL 里是普通 `user` 消息，M4b 拼切片时须按 `codaGoalRound` 行的 `messageId` 跳过这些宿主续跑提示，不当作用户原话、不占切片预算；续跑轮的助手正文按 M4b 自身规则处理。谁后合入谁负责补这道过滤与对应验收（按 §8 落地顺序，通常由 M4b 补）。
+- **与 `memorySidecarExtractor` M4b 旁路提取**：M4b 按游标读取 JSONL 当前分支切片（用户原话 + 助手最终正文，≤ 2500 字）。续跑提示在 JSONL 里是普通 `user` 消息，M4b 拼切片时已按 `codaGoalRound` 行的 `messageId` 跳过这些宿主续跑提示及续跑轮助手正文（`crates/codaRuntime/src/memory/slice.rs`）。
 
 ### 6.4 对外 MCP
 
 `updateGoal` 是只在续跑回合内有意义的会话控制工具，与现行 `todoPlan` 一样不经对外 `/mcp` 暴露；外部 MCP 客户端也不能建立或继续目标。原草案中的 `getSessionGoal` / `manageSessionGoal` 已删除。
 
-已拍板（维护者 2026-12-07）：本设计合入 `dev` 时，若 `dev` 的 `AGENTS.md`「工具化与 MCP」一节尚无下列条文，则随该设计提交一并补入（`sessionGoal`、`subagentFork` 与 `remoteDesktop` 三个立项共用同一条，先合入者负责添加，后合入者只核对）：
+`AGENTS.md`「工具化与 MCP」一节已正式登记下列例外条文（与 `subagentFork`、`remoteDesktop` 共用）：
 
 > 例外两类：① Harness 远程 VPS 工具组 `harnessRemote`（保持现有文字）；② **会话内控制与编排原语**：由宿主注入、离开当前对话回合即无语义的工具（如 `todoPlan`、`subAgent` / `report`、`updateGoal`）只在 Coda 对话与内置 Agent 回合内开放，不经对外 MCP 暴露，但仍须在 `reviewToolCall()` 登记风险类别。纯人机或系统设施（远程桌面、设备接力、账号与设置管理等）不是模型工具，不适用本节；若后续把这类设施做成 Agent 可调用工具（如远程桌面 RD5），须像 `harnessRemote` 一样在本节单独登记例外。
 
@@ -463,13 +463,11 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
 
 遵循 [`CONTRIBUTING.md`](../CONTRIBUTING.md)「立项分支」：每段同步最新 `dev`、由维护者在自有环境验证后以 merge commit（标题 `merge(sessionGoal): …`）合入 `dev`，立项分支不推进版本号。§10.2 各项已由维护者拍板（采纳本文的有限续跑循环，不先做对照方案）；设计提交合入 `dev` 时按 §6.4 核对并在缺失时补入 `AGENTS.md` 统一条文。
 
-### 8.0 与其他立项的落地顺序
+### 8.0 与其他立项的落地状态
 
-- **第一批**（互不冲突）：`memorySidecarExtractor` 的 M4a 与 `remoteDesktop` 的 RD1a。
-- **第二批**：`subagentFork` F1 → 本立项 G1。两者共用 `CatalogInput` → `ApprovalOptions` 的初始污点入口，**G1 排在 F1 合入之后**，直接复用 F1 的入口；两者都改 `crates/codaRuntime/src/approval/mod.rs`，须与 `plan/codabotAndCliHardening` 中改该文件的 PR（如 `PR-CB-14`、`PR-CB-16`、`PR-CB-17`）**串行合入**，不并行改同一文件。
-- **第三批**：`memorySidecarExtractor` 的 M4b（须按 §6.3 过滤 `codaGoalRound` 续跑提示）与 `remoteDesktop` 的 RD1b。
+- 原规划的三批前置（第一批 M4a + RD1a、第二批 `subagentFork` F1 → 本立项 G1、第三批 M4b + RD1b）均已合入 `dev`。
 
-### 阶段 G1：Coda Bot 单聊
+### 阶段 G1：Coda Bot 单聊（已合入 `dev`）
 
 - **前置条件**：`subagentFork` F1 已合入 `dev`（提供初始污点入口）；与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 不同时在途。
 - **范围**：`crates/codaRuntime/src/goal/`；`history/work/{mod.rs, messages.rs, delete.rs}` 的归约、投影与删除关联；`desktop/execution.rs` 续跑循环、非末轮 `done` 拦截、轮界清空 `tracker`、轮间登记、运行时上下文目标段与段内污点；`desktop/execution/output.rs` 写 `codaGoalRound` 并给续跑轮 `userMessage` 附 `goalRound`；`turn/input.rs` 的 `goal` 字段；`updateGoal` 全套登记（§5.3）与只读白名单 `readOnlyTools`（`packages/bot` 导出、`policyAdapter.js` 经 `botToolPolicy` 返回、`tools.rs` 的 `BotToolPolicy` 增字段）；两条 `/api/agent/goal` 路由（`management/`、`routes/guard.rs`、`frontendApi.json`）；前端「设为目标」、目标条与分隔条。同步更新 `docs/botMode.md`、`crates/codaRuntime/readme.md`、`docs/docMap.md`。
@@ -479,7 +477,7 @@ Work / Science / Harness 离开守卫、切工程确认、租约失效回调与�
   3. **流与刷新**：多轮续跑全程前端只收到一个 `done`（出错时只收到一个 `error`），后端无「回合结束后收到事件」报错；续跑提示显示为分隔条而非主人气泡；续跑中途任意时刻刷新页面，已落盘内容不重复、不出现上一轮内容被标为运行中；
   4. **旧路径不变**：未带 `goal` 的 Bot 单轮回合、插话、重发与例行任务的帧序列、终态帧与刷新行为与改动前一致。
 
-### 阶段 G2：Work / Harness / Science 顶层会话
+### 阶段 G2：Work / Harness / Science 顶层会话（已合入 `dev`）
 
 - **范围**：`goal` 与显式 `stop: true` 字段以及 `updateGoal` 开放给 `Entry::Work { child: false }`（严格排除 `WorkChild`、群聊与 `Device::Paired`）；统一门禁与预检抽离至 `desktop/goal.rs`，多轮续跑编排抽离至 `desktop/execution/goal.rs`；新增独立 `detached` / `leaseLost` 取消令牌与 `Turns::detachWorkspace` / `Turns::revokeWorkspace` 租约协同，`readOnlyTools` 补齐 `bashOutput` 与只读 `workspaceTools.*`（不含 `bash` / `bashStop`）；新建 Work/Harness 会话首轮续跑先发幂等 `session` 帧再发 `goalEvent`；前端将目标状态与弹窗解耦至 `components/agent/conversation/useSessionGoal.ts` 与 `components/bot/{goalDisplay.ts, goalStatusBar.vue, goalStartDialog.vue, goalDetailDialog.vue}`，并在 `conversation.vue`、`index.vue`、`messageInput.vue`、`packages/harness`、`packages/workbench` 与 `modeRoute.ts` 接入显式停止/离页区分及切工程/离开守卫停流顺序。
 - **验收要点**：切工程、他端抢占租约、切出页面均暂停且零孤儿写入；手动停止写 `userStopped`、离页写 `pageDetached`；`WorkChild` 拿不到 `updateGoal` 且控制面返回 403；配对设备 403；同账号接力只用账号模型。

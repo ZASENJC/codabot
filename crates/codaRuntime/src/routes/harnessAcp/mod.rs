@@ -32,8 +32,10 @@ const maxSessionIdLen: usize = 128;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     Status,
+    Usage,
     SettingsUpdate,
     Auth,
+    Logout,
     SessionsList,
     SessionsCreate,
     SessionsOpen,
@@ -43,6 +45,7 @@ pub(super) enum Op {
     SessionCancel,
     SessionPermission,
     SessionElicit,
+    SessionFork,
     Events,
 }
 
@@ -73,8 +76,10 @@ impl Op {
         let refs: Vec<&str> = lowerParts.iter().map(String::as_str).collect();
         Some(match (method.as_str(), refs.as_slice()) {
             ("GET", ["status"]) => Self::Status,
+            ("GET", ["usage"]) => Self::Usage,
             ("PATCH", ["settings"]) => Self::SettingsUpdate,
             ("POST", ["auth"]) => Self::Auth,
+            ("POST", ["logout"]) => Self::Logout,
             ("POST", ["sessions", "list"]) => Self::SessionsList,
             ("POST", ["sessions", "create"]) => Self::SessionsCreate,
             ("POST", ["sessions", "open"]) => Self::SessionsOpen,
@@ -86,6 +91,7 @@ impl Op {
                 Self::SessionPermission
             }
             ("POST", ["sessions", id, "elicit"]) if validSessionId(id) => Self::SessionElicit,
+            ("POST", ["sessions", id, "fork"]) if validSessionId(id) => Self::SessionFork,
             ("GET", ["events"]) => Self::Events,
             _ => return None,
         })
@@ -204,6 +210,10 @@ pub(super) async fn handle(
             let probeConnect = queryFlag(parts, "connect") != Some("0");
             data(&hub.status(probeConnect).await)
         }
+        Op::Usage => {
+            let force = queryFlag(parts, "force") == Some("1");
+            data(&hub.usage(force).await.map_err(acpFail)?)
+        }
         Op::SettingsUpdate => {
             let patch: AcpSettingsUpdateRequest = required(op, parts, body).await?;
             data(&hub.updateSettings(patch).await.map_err(acpFail)?)
@@ -211,6 +221,9 @@ pub(super) async fn handle(
         Op::Auth => {
             let req: AcpAuthRequest = required(op, parts, body).await?;
             data(&hub.authenticate(req).await.map_err(acpFail)?)
+        }
+        Op::Logout => {
+            data(&hub.logout().await.map_err(acpFail)?)
         }
         Op::SessionsList => {
             let req: AcpListSessionsRequest = required(op, parts, body).await?;
@@ -255,6 +268,10 @@ pub(super) async fn handle(
             let req: AcpElicitReplyRequest = required(op, parts, body).await?;
             hub.replyElicit(&sid, req).map_err(acpFail)?;
             ok()
+        }
+        Op::SessionFork => {
+            let sid = sessionIdFromParts(parts)?;
+            data(&hub.forkSession(&sid).await.map_err(acpFail)?)
         }
         Op::Events => {
             let stream = hub.openStream();

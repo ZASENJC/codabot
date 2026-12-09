@@ -1,6 +1,7 @@
 import type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
+  HarnessBrowserBridge,
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
@@ -8,11 +9,18 @@ import type {
   HarnessSessionService,
   HarnessSessionServiceOutput,
 } from "@coda/harness";
+import {
+  browserSessions,
+  browserSidebarRequest,
+  requestBrowserSidebar,
+  setBrowserSidebarState,
+} from "@/components/builtinTools/browser/browserState";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
 import router from "@/router";
 import harnessMark from "@/components/bot/harnessMark.vue";
+import pixelStatusIcon from "@/components/bot/pixelStatusIcon.vue";
 import thinkingSlider from "@/components/thinkingSlider.vue";
 import { modelIcon } from "@coda/model-icons";
 import settingsPanel from "@/components/settings/index.vue";
@@ -45,6 +53,7 @@ import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
+import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -55,8 +64,8 @@ import { defineAsyncComponent } from "vue";
 // Coda Harness（@coda/harness）只经这里接入：宿主在加载前注入 HarnessHost，路由只经 loadHarness() 取用其公开入口。
 const remoteHeaders = () => ({ "x-coda-desktop": "1", "x-coda-workspace": "1", "Accept-Language": locale.value });
 
-function remoteError(status: number, code: string, message: string): HarnessRemoteRequestError {
-  return Object.assign(new Error(message), { status, code });
+function remoteError(status: number, code: string, message: string, hostId?: string): HarnessRemoteRequestError {
+  return Object.assign(new Error(message), { status, code }, hostId ? { hostId } : {});
 }
 
 // 运行时失败信封为 `{ code: HTTP 状态, data: { code: 错误码 }, message }`：路由错误码在 `data.code`，顶层 `code` 是数字。
@@ -64,6 +73,12 @@ function envelopeCode(result: unknown) {
   const envelope = result as { code?: unknown; data?: { code?: unknown } | null } | null;
   const code = envelope?.data?.code ?? envelope?.code;
   return typeof code === "string" ? code : "";
+}
+
+// 出错的主机（如经跳板连接时指纹变化的那一跳）在 `data.hostId`。
+function envelopeHostId(result: unknown) {
+  const hostId = (result as { data?: { hostId?: unknown } | null } | null)?.data?.hostId;
+  return typeof hostId === "string" ? hostId : undefined;
 }
 
 async function remoteRequest<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -79,7 +94,7 @@ async function remoteRequest<T>(method: string, path: string, body?: unknown, si
   const result = await response.json().catch(() => null) as { code?: unknown; data?: T; message?: unknown } | null;
   if (!response.ok) {
     const message = typeof result?.message === "string" && result.message ? result.message : `远程请求失败（${response.status}）`;
-    throw remoteError(response.status, envelopeCode(result), message);
+    throw remoteError(response.status, envelopeCode(result), message, envelopeHostId(result));
   }
   return result?.data as T;
 }
@@ -199,11 +214,19 @@ const services: HarnessServicesBridge = {
   },
 };
 
+const browser: HarnessBrowserBridge = {
+  sessions: browserSessions,
+  sidebarRequest: browserSidebarRequest,
+  openInSidebar: requestBrowserSidebar,
+  setSidebarState: setBrowserSidebarState,
+};
+
 function createHarnessHost(): HarnessHost {
   return {
     remote,
     acp,
     services,
+    browser,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
     pendingPulseTarget: pendingHarnessPulseTarget,
@@ -217,6 +240,8 @@ function createHarnessHost(): HarnessHost {
     narrowScreen,
     appMode,
     useMenuCommand,
+    appShortcutHint: appShortcutHintFor,
+    isAppShortcut: event => Boolean(matchAppShortcut(event)),
     agentScopeKey,
     toast,
     confirmDialog,
@@ -245,8 +270,11 @@ function createHarnessHost(): HarnessHost {
       imageGenCard,
       imageEditor,
       spinnerIcon,
+      pixelStatusIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
       messageMarkdown,
+      browserPane: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserSidebarPane.vue")),
+      browserPreview: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue")),
     },
   };
 }

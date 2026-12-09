@@ -1,13 +1,17 @@
 <template>
-  <div class="botProgress" :class="{ active: Boolean(status) }" role="status">
-    <pixelStatusIcon :kind="displayKind" :active="Boolean(status)" />
-    <!-- 每换一句，旧的上移淡出、新的从下方弹入。文字上有循环动画，指明只等过渡，否则 Vue 会按循环动画的时长才移除。 -->
-    <span class="progressTextSlot">
-      <transition name="progressSwap" type="transition">
-        <span v-if="status" :key="status.text" class="progressText">{{ status.text }}</span>
-      </transition>
-    </span>
-    <span v-if="status && meta" class="progressMeta">{{ meta }}</span>
+  <div class="botProgressDock" :class="{ harness, active: Boolean(status), isWide: Boolean(expanded) }">
+    <div class="botProgressInner">
+      <div class="botProgress" :class="{ active: Boolean(status) }" role="status">
+        <pixelStatusIcon :kind="displayKind" :active="Boolean(status)" />
+        <!-- 每换一句，旧的上移淡出、新的从下方弹入。文字上有循环动画，指明只等过渡，否则 Vue 会按循环动画的时长才移除。 -->
+        <span class="progressTextSlot">
+          <transition name="progressSwap" type="transition">
+            <span v-if="status" :key="status.text" class="progressText">{{ status.text }}</span>
+          </transition>
+        </span>
+        <span v-if="status && meta" class="progressMeta">{{ meta }}</span>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -26,13 +30,23 @@ import {
 } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
+import { formatTps } from "@/components/agent/conversation/liveTps";
 import { formatElapsed, toolActionFromArgs, toolLabel } from "./botToolLabels";
 import pixelStatusIcon, { type PixelStatusKind } from "./pixelStatusIcon.vue";
 
 type ProgressStatus = { kind: PixelStatusKind; text: string };
 
-// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时。
-const { messages, running, compacting, retryAttempt } = defineProps<{ retryAttempt?: number; messages: AgentMessage[]; running: boolean; compacting: boolean }>();
+// 输入框上方的一行状态进度：按当前阶段展示对应 5×5 像素状态动画与简洁状态文案，不显示思考链内容；长任务达阈值后右侧附带步数与已耗时，harness 模式下右侧同步显示实时 TPS 速度。
+// harness 模式下与 Harness 输入浮岛（440px ↔ 660px）同宽同缓动，空闲时平滑收起不占空隙。
+const { messages, running, compacting, retryAttempt, harness, expanded, tps } = defineProps<{
+  retryAttempt?: number;
+  messages: AgentMessage[];
+  running: boolean;
+  compacting: boolean;
+  harness?: boolean;
+  expanded?: boolean;
+  tps?: number | null;
+}>();
 const startedAt = ref(0);
 const now = ref(0);
 const lastKind = ref<PixelStatusKind>("thinking");
@@ -98,6 +112,9 @@ const searchingTools = new Set<string>([
   "biliEyes",
   "read",
   "ls",
+  "grep",
+  "find",
+  "glob",
   "getDocument",
   "openDocument",
   "ffprobe",
@@ -156,6 +173,8 @@ const writingTools = new Set<string>([
 
 const runningTools = new Set<string>([
   hostTools.bash,
+  "bashOutput",
+  "bashStop",
   hostTools.appOperation,
   harnessTools.workbench,
   workspaceTools.cfPreflight,
@@ -269,11 +288,62 @@ const meta = computed(() => {
     const time = formatElapsed(Math.max(1, elapsedSeconds.value));
     segments.push(toolCount.value > 0 ? `第 ${toolCount.value} 步 · ${time}` : time);
   }
+  if (harness) {
+    const speed = formatTps(tps);
+    if (speed) segments.push(speed);
+  }
   return segments.join(" · ");
 });
 </script>
 
 <style scoped lang="scss">
+.botProgressDock:not(.harness),
+.botProgressDock:not(.harness) > .botProgressInner {
+  display: contents;
+}
+
+// Harness 模式下与下方输入浮岛（messageInput.harnessSurface）同步宽度（440px ↔ 660px）与缓动，空闲平滑收起。
+.botProgressDock.harness {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-rows: 0fr;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: calc(100% - 48px);
+  max-width: 440px;
+  margin: 0 auto;
+  pointer-events: none;
+  transition:
+    max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.isWide {
+    max-width: 660px;
+    transition:
+      max-width 250ms cubic-bezier(0.22, 1, 0.36, 1),
+      grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      margin 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &.active {
+    grid-template-rows: 1fr;
+    margin: var(--uiSpace4) auto -8px;
+  }
+
+  > .botProgressInner {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .botProgress {
+    margin: 0;
+    padding-inline: 14px;
+    user-select: none;
+  }
+}
+
 // 高度常驻，进度出现或消失时消息区和输入框都不跳动；左右与输入框行内最靠边的控件对齐（12px 外边距 + 8px 输入框水平内边距）。
 .botProgress {
   position: relative;
@@ -348,12 +418,25 @@ const meta = computed(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .botProgressDock.harness {
+    transition: none;
+
+    &.isWide {
+      transition: none;
+    }
+  }
+
   .botProgress {
     .progressText {
       background: none;
       color: var(--uiTextSecondary);
       animation: none;
     }
+  }
+
+  .progressSwap-enter-active,
+  .progressSwap-leave-active {
+    transition: none;
   }
 }
 </style>

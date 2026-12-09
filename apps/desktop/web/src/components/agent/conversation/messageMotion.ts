@@ -76,6 +76,32 @@ export function useMessageMotion(options: {
     return true;
   }
 
+  function syncViewportHeight() {
+    const element = options.list.value;
+    if (!element || !options.active()) return false;
+    const nextHeight = element.clientHeight;
+    if (nextHeight <= 0) {
+      lastHeight = 0;
+      return false;
+    }
+    const prevHeight = lastHeight;
+    lastHeight = nextHeight;
+    if (prevHeight <= 0 || Math.abs(nextHeight - prevHeight) < 0.5) return false;
+    if (atLatestMessage.value) {
+      return syncBottom(nextHeight);
+    }
+    const instance = options.virtualizer.value;
+    const totalSize = instance.getTotalSize();
+    const space = options.track.value?.parentElement;
+    if (space) space.style.height = `${totalSize}px`;
+    const maxTop = Math.max(Math.max(element.scrollHeight, totalSize) - nextHeight, 0);
+    const target = Math.max(0, Math.min(maxTop, lastTop + (prevHeight - nextHeight)));
+    if (Math.abs(element.scrollTop - target) > 0.5) element.scrollTop = target;
+    instance.scrollOffset = element.scrollTop;
+    lastTop = element.scrollTop;
+    return true;
+  }
+
   function restoreOffset(offset: number) {
     const element = options.list.value;
     if (!element) return;
@@ -94,20 +120,25 @@ export function useMessageMotion(options: {
     syncBottom();
   }
 
-  // 贴底只在往上滚时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开；软键盘压缩视口时保持贴底。
+  watch(options.active, active => {
+    if (!active) lastHeight = 0;
+  }, { flush: "sync" });
+
+  // 贴底只在往上滚时解除：跳到底部途中虚拟列表先按估算高度滚动、还没到底，这时向下的滚动不算离开；
+  // 输入框长文增高或软键盘压缩视口时，同步保持底缘紧贴输入区顶部上移（回落时同步回退），贴底态直接对齐最底。
   // 往上滚哪怕一点也解除（在底部 48px 以内也算），否则触控板慢慢上滑时会被流式增长一次次拽回底部；
   // 内容变矮时贴底逻辑先同步高度再定位，回弹停在最底部，不算往上滚。往下滚回底部附近恢复贴底。
   watch(options.list, (element, _previous, onCleanup) => {
-    if (!element) return;
+    if (!element) {
+      lastHeight = 0;
+      return;
+    }
     lastTop = element.scrollTop;
     lastHeight = element.clientHeight;
     const onScroll = () => {
       if (!options.active() || !element.clientHeight) return;
-      if (element.clientHeight < lastHeight && atLatestMessage.value) {
-        syncBottom();
-        return;
-      }
-      lastHeight = element.clientHeight;
+      if (syncViewportHeight()) return;
+      if (Math.abs(element.scrollTop - lastTop) < 0.5) return;
       const gap = element.scrollHeight - element.clientHeight - element.scrollTop;
       if (element.scrollTop < lastTop - 0.5 && gap > 1) {
         atLatestMessage.value = false;
@@ -120,11 +151,22 @@ export function useMessageMotion(options: {
       }
     };
     const onViewportResize = () => {
-      if (options.active() && atLatestMessage.value) syncBottom();
+      if (!options.active()) return;
+      if (!syncViewportHeight() && atLatestMessage.value) syncBottom();
     };
+    const resizeObserver = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(entries => {
+          const entry = entries[0];
+          const nextHeight = entry?.contentBoxSize?.[0]?.blockSize ?? entry?.contentRect.height;
+          if (nextHeight !== undefined && lastHeight > 0 && Math.abs(nextHeight - lastHeight) < 0.5) return;
+          syncViewportHeight();
+        })
+      : undefined;
+    resizeObserver?.observe(element);
     element.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("coda:viewport-resize", onViewportResize);
     onCleanup(() => {
+      resizeObserver?.disconnect();
       element.removeEventListener("scroll", onScroll);
       window.removeEventListener("coda:viewport-resize", onViewportResize);
     });
@@ -195,8 +237,10 @@ export function useMessageMotion(options: {
     const space = options.track.value?.parentElement;
     if (space) space.style.height = `${size}px`;
     if (!atLatestMessage.value) {
-      lastTop = element.scrollTop;
-      lastHeight = element.clientHeight;
+      if (!syncViewportHeight()) {
+        lastTop = element.scrollTop;
+        lastHeight = element.clientHeight;
+      }
       return;
     }
     const previousTop = lastTop;
@@ -237,5 +281,5 @@ export function useMessageMotion(options: {
     requestAnimationFrame(() => flyFromInput(sent.id));
   });
 
-  return { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle: () => { enteringIds.value = new Set(); } };
+  return { enteringIds, flyingIds, adaptBubble, syncBottom, syncViewportHeight, restoreOffset, scrollToBottom, settle: () => { enteringIds.value = new Set(); } };
 }

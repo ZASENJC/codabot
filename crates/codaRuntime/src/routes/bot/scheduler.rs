@@ -200,7 +200,7 @@ async fn runTick(
     {
         Ok(Ok(items)) => items,
         Ok(Err(err)) => {
-            eprintln!("例行任务读取登记失败：{}", err.message);
+            tracing::warn!("例行任务读取登记失败：{}", err.message);
             return;
         }
         Err(_) => return,
@@ -262,6 +262,13 @@ struct FireFailure {
     message: String,
 }
 
+/// 权限连接器批准后的补跑（docs/imConnectorDesign.md §6.3）：待批编号决定请求编号，批准说明附在任务内容后。
+struct GrantResume<'a> {
+    pendingId: &'a str,
+    note: &'a str,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn runTimerBackground(
     host: &Arc<DesktopHost>,
     dispatch: &Arc<NativeDispatch>,
@@ -270,6 +277,7 @@ async fn runTimerBackground(
     id: &str,
     timer: &BotTimer,
     lastRunAt: &str,
+    resume: Option<GrantResume<'_>>,
 ) -> Result<(), FireFailure> {
     if let Some(ref relay) = timer.cloudRelay {
         let Some(acc) = account else {
@@ -332,7 +340,16 @@ async fn runTimerBackground(
         file.to_owned()
     };
 
-    let requestId = deterministicRequestId(&["timer", file, id, lastRunAt]);
+    let (requestId, prompt) = match &resume {
+        Some(resume) => (
+            deterministicRequestId(&["timerGrant", file, id, resume.pendingId]),
+            format!(
+                "{prompt}\n\n{}。这是批准后的补跑：从上次被拒的步骤继续完成这项任务，已经完成的步骤不要重复。",
+                resume.note
+            ),
+        ),
+        None => (deterministicRequestId(&["timer", file, id, lastRunAt]), prompt),
+    };
     let bgTurn = BackgroundTurn {
         requestId,
         file: file.to_owned(),
@@ -352,16 +369,16 @@ async fn runTimerBackground(
         maxOutputTokens: None,
         localClient: timer.localClient,
         restricted,
-        externalConnector: false,
+        connector: None,
         sender: None,
         cloudRelay: timer.cloudRelay.as_ref().map(|c| CloudRelay {
             userId: c.userId.clone(),
             tenant: c.tenant.clone(),
         }),
-        qqGroup: None,
         depth: None,
         intent: Some(timer.prompt.clone()),
         queryText: None,
+        routineId: Some(id.to_owned()),
     };
 
     let response = dispatch.background(BackgroundRequest::Run(Box::new(bgTurn))).await;
@@ -461,8 +478,11 @@ async fn fireTimer(
         return;
     }
     let (timer, lastRunAt) = claimed;
-    if let Err(err) = runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt).await
+    tracing::info!(timer = id, "例行任务触发");
+    if let Err(err) =
+        runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt, None).await
     {
+        tracing::warn!(timer = id, busy = err.busy, "例行任务未能执行：{}", err.message);
         let storePatch = store.clone();
         let filePatch = file.to_owned();
         let _ = tokio::task::spawn_blocking(move || {
@@ -476,6 +496,41 @@ async fn fireTimer(
         })
         .await;
     }
+}
+
+/// 权限连接器批准后立即补跑一次这条例行任务，不改变下一次的定时；会话正忙时每 10 秒重试，最多 5 分钟。
+pub(crate) async fn continueRoutine(
+    host: &Arc<DesktopHost>,
+    dispatch: &Arc<NativeDispatch>,
+    account: Option<&DesktopAccountAuthority>,
+    file: &str,
+    id: &str,
+    pendingId: &str,
+    note: &str,
+) -> Result<String, String> {
+    let timer = host
+        .botRegistry()
+        .read()
+        .map_err(|e| e.message)?
+        .bots
+        .get(file)
+        .and_then(|meta| meta.timers.iter().find(|t| t.id == id).cloned())
+        .ok_or_else(|| "这条例行任务已删除".to_owned())?;
+    if timer.restricted.unwrap_or(!timer.localClient) {
+        return Err("受限设备保存的例行任务不能用长期授权".into());
+    }
+    if !timer.enabled {
+        return Err("这条例行任务已停用，没有补跑".into());
+    }
+    for _ in 0..30 {
+        let resume = GrantResume { pendingId, note };
+        match runTimerBackground(host, dispatch, account, file, id, &timer, "", Some(resume)).await {
+            Ok(()) => return Ok("已补跑这条例行任务，结果见例行任务报告".into()),
+            Err(err) if err.busy => tokio::time::sleep(Duration::from_secs(10)).await,
+            Err(err) => return Err(err.message),
+        }
+    }
+    Err("Coda 一直在忙，没能补跑；可以在例行任务里手动运行".into())
 }
 
 fn isSymlinkMeta(meta: &fs::Metadata) -> bool {

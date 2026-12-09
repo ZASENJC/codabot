@@ -598,6 +598,8 @@ fn assertNotDowngrade(local: &LocalUpdateInfo, version: &str) -> Result<(), Upda
 
 fn faultToFail(fault: UpdateFault) -> Fail {
     let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    // 页面只看到概括提示，原因写进诊断日志。
+    tracing::warn!(status = fault.status, "更新失败：{}", fault.message);
     let message = if status.is_server_error() {
         "服务暂时不可用，请稍后再试".into()
     } else {
@@ -607,6 +609,9 @@ fn faultToFail(fault: UpdateFault) -> Fail {
 }
 
 fn aggregateFailures(failures: &[(String, UpdateFault)]) -> Fail {
+    for (message, fault) in failures {
+        tracing::warn!(status = fault.status, "更新源不可用：{message}");
+    }
     let statuses: Vec<u16> = failures.iter().map(|(_, f)| f.status).collect();
     let status = if !statuses.is_empty() && statuses.iter().all(|&s| s == 400) {
         400
@@ -752,30 +757,55 @@ async fn handleCheck(control: &Control, parts: &Parts, language: &str) -> Result
         st.checkingUpdate = true;
         if !silent {
             st.updateError.clear();
+            st.applyError.clear();
         }
-        st.checkedSource = None;
-        st.target = None;
-        st.release = None;
-        st.applyError.clear();
         st.lastSource = Some(source.key.clone());
     }
     let _busy = BusyGuard::new(control.update.clone(), BusyKind::Checking);
 
-    let finishError = |message: String| {
+    let finishError = |message: String, clearTarget: bool| {
         let mut st = control.update.state.lock();
+        let sameSource = st.checkedSource.as_deref() == Some(source.key.as_str());
+        let keepTarget = !clearTarget
+            && sameSource
+            && st.target.as_ref().is_some_and(|t| t.updateReady || silent);
+        if !keepTarget {
+            st.checkedSource = None;
+            st.target = None;
+            st.release = None;
+        }
         if !silent {
             st.updateError = message;
         }
         st.checkingUpdate = false;
     };
 
+    let errorSnapshot = |mut out: Value, message: &str| {
+        // 静默检查失败不写入后台状态（避免后续 GET 误报），但本次响应带出 error 供前端退避与转前台时展示。
+        if silent
+            && let Some(obj) = out.as_object_mut()
+            && obj.get("installFailure").is_none()
+        {
+            obj.insert("error".into(), Value::String(message.to_owned()));
+        }
+        out
+    };
+
     if local.unavailable || local.channel == "dev" {
-        finishError("此驗證版未啟用更新".into());
-        return Ok(Out::Data(snapshot(control, language).await));
+        let message = "此驗證版未啟用更新".to_owned();
+        finishError(message.clone(), true);
+        return Ok(Out::Data(errorSnapshot(
+            snapshot(control, language).await,
+            &message,
+        )));
     }
     if source.urls.is_empty() {
-        finishError("此客户端未配置所选更新源，请切换更新源或下载完整安装包。".into());
-        return Ok(Out::Data(snapshot(control, language).await));
+        let message = "此客户端未配置所选更新源，请切换更新源或下载完整安装包。".to_owned();
+        finishError(message.clone(), true);
+        return Ok(Out::Data(errorSnapshot(
+            snapshot(control, language).await,
+            &message,
+        )));
     }
 
     let mut errors = Vec::new();
@@ -784,34 +814,33 @@ async fn handleCheck(control: &Control, parts: &Parts, language: &str) -> Result
         match control.shell.updateCheck(url.clone()).await {
             Ok(target) => match assertNotDowngrade(&local, &target.version) {
                 Ok(()) => {
-                    let notesVersion = control
-                        .update
-                        .state
-                        .lock()
-                        .notes
-                        .as_ref()
-                        .map(|(version, _)| version.clone());
-                    if target.updateAvailable
-                        && notesVersion.as_deref() != Some(target.version.as_str())
-                        && let Some(link) = notesUrl(url, &local, &target.version)
-                        && let Some(text) = fetchReleaseNotes(link).await
-                    {
-                        control.update.state.lock().notes = Some((target.version.clone(), text));
-                    }
+                    let targetVersion = target.version.clone();
+                    let needNotes = target.updateAvailable;
                     let release = target.updateAvailable.then(|| VerifiedTarget {
                         baseUrl: url.clone(),
                         version: target.version.clone(),
                         hash: target.hash.clone(),
                         tarSha256: target.tarSha256.clone(),
                     });
-                    {
+                    // 外壳 Updater.selected 已切换为本次检查结果：在拉取更新说明（可能耗时或断连）前先提交状态，
+                    // 避免请求中途取消时运行时保留旧 updateReady 与外壳 selected 脱节。
+                    let notesVersion = {
                         let mut st = control.update.state.lock();
                         st.target = Some(target);
                         st.release = release;
                         st.checkedSource = Some(source.key.clone());
                         st.updateError.clear();
-                        st.checkingUpdate = false;
+                        st.applyError.clear();
+                        st.notes.as_ref().map(|(version, _)| version.clone())
+                    };
+                    if needNotes
+                        && notesVersion.as_deref() != Some(targetVersion.as_str())
+                        && let Some(link) = notesUrl(url, &local, &targetVersion)
+                        && let Some(text) = fetchReleaseNotes(link).await
+                    {
+                        control.update.state.lock().notes = Some((targetVersion, text));
                     }
+                    control.update.state.lock().checkingUpdate = false;
                     return Ok(Out::Data(snapshot(control, language).await));
                 }
                 Err(fault) => {
@@ -831,8 +860,12 @@ async fn handleCheck(control: &Control, parts: &Parts, language: &str) -> Result
             }
         }
     }
-    finishError(errors.join("；"));
-    Ok(Out::Data(snapshot(control, language).await))
+    let message = errors.join("；");
+    finishError(message.clone(), false);
+    Ok(Out::Data(errorSnapshot(
+        snapshot(control, language).await,
+        &message,
+    )))
 }
 
 async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> {
@@ -1208,10 +1241,12 @@ pub(super) async fn handle(
         }
         Op::Download => {
             guard::desktopPost(caller)?;
+            tracing::info!("开始下载更新");
             handleDownload(control, &caller.language).await
         }
         Op::Apply => {
             guard::desktopPost(caller)?;
+            tracing::info!("开始安装更新");
             handleApply(control, &caller.language).await
         }
     }

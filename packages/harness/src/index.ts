@@ -9,6 +9,7 @@ export type {
   HarnessProject,
   HarnessPulseTarget,
   HarnessNewsDraft,
+  HarnessQuoteItem,
   HarnessAgentScope,
   HarnessAgentState,
   HarnessAgentHistory,
@@ -22,6 +23,9 @@ export type {
   HarnessServicesBridge,
   HarnessSessionService,
   HarnessSessionServiceOutput,
+  HarnessBrowserBridge,
+  HarnessBrowserSessionSummary,
+  HarnessBrowserSidebarRequest,
   AgentHandle,
   WorkspacePickerHandle,
 } from "./host";

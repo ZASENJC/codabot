@@ -1,14 +1,16 @@
 <template>
   <aside class="leftRail" :class="{ isDraggingProject: Boolean(draggingDirectory) }" aria-label="工程与会话导航">
-    <header class="railHeader electrobun-webkit-app-region-drag">
+    <header
+      class="railHeader electrobun-webkit-app-region-drag"
+      :class="{ reserveLeft: reserveLeft && !showCollapseButton }">
       <button
-        v-if="!isStandaloneApp"
+        v-if="showCollapseButton"
         type="button"
         class="railIconBtn"
-        aria-label="退出 Coda Harness"
-        title="退出 Coda Harness"
-        @click="emit('exitPage')">
-        <icon-arrow-left :size="16" aria-hidden="true" />
+        aria-label="收起左栏"
+        :title="withShortcut('收起左栏', 'toggleSidebar')"
+        @click="emit('collapse')">
+        <icon-layout-sidebar :size="16" aria-hidden="true" />
       </button>
       <div ref="brandRef" class="railBrand" title="Coda Harness">
         <component :is="harnessMark" v-if="harnessMark" :size="18" />
@@ -31,7 +33,7 @@
           type="button"
           class="railIconBtn"
           aria-label="全局快速搜索"
-          title="搜索会话、文件、工程与命令 (Cmd/Ctrl+K)"
+          :title="withShortcut('搜索会话、文件、工程与命令', 'harness.search')"
           @click="emit('openSearch')">
           <icon-search :size="15" aria-hidden="true" />
         </button>
@@ -43,14 +45,6 @@
           title="刷新会话列表"
           @click="emit('refreshSessions')">
           <icon-refresh :size="15" :class="{ spin: loadingSessions }" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="railIconBtn"
-          aria-label="收起左栏"
-          title="收起左栏"
-          @click="emit('collapse')">
-          <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -117,55 +111,57 @@
                 @click="onClickProject(project.directory)">
                 <icon-git-branch
                   v-if="worktreeProjects?.[project.directory]"
-                  :size="15"
+                  :size="16"
+                  stroke="1.7"
                   class="projectIcon"
                   :class="{ current: project.directory === currentDirectory }"
                   aria-label="工作树工程" />
                 <icon-folder-open
                   v-else-if="isProjectExpanded(project.directory)"
-                  :size="15"
+                  :size="16"
+                  stroke="1.7"
                   class="projectIcon"
                   :class="{ current: project.directory === currentDirectory }"
                   aria-hidden="true" />
                 <icon-folder
                   v-else
-                  :size="15"
+                  :size="16"
+                  stroke="1.7"
                   class="projectIcon"
                   :class="{ current: project.directory === currentDirectory }"
                   aria-hidden="true" />
                 <span class="projectName">{{ project.name }}</span>
               </button>
               <div class="projectTrailing" @click.stop>
-                <span v-if="isProjectPinned(project.directory)" class="projectPinWrap">
+                <span v-if="isProjectPinned(project.directory)" class="projectPinWrap" title="已置顶">
                   <icon-pinned :size="12" class="projectPinMark" aria-label="已置顶" />
                 </span>
-                <div class="rowTrailingActions">
-                  <button
-                    type="button"
-                    class="miniIconBtn"
-                    :aria-label="`在 ${project.name} 新建对话`"
-                    title="新建对话"
-                    @click="onNewChatInProject(project.directory)">
-                    <icon-plus :size="13" aria-hidden="true" />
-                  </button>
-                  <button
-                    v-if="!isGuidePreview"
-                    type="button"
-                    class="miniIconBtn projectMenuBtn"
-                    aria-haspopup="menu"
-                    :aria-expanded="openMenuKey === projectMenuKey(project.directory) ? 'true' : 'false'"
-                    :aria-label="`更多操作 ${project.name}`"
-                    title="更多操作"
-                    @click="openProjectButtonMenu(project, $event)">
-                    <icon-dots :size="14" aria-hidden="true" />
-                  </button>
-                </div>
+                <button
+                  v-if="!isGuidePreview"
+                  type="button"
+                  class="projectMenuBtn"
+                  aria-haspopup="menu"
+                  :aria-expanded="openMenuKey === projectMenuKey(project.directory) ? 'true' : 'false'"
+                  :aria-label="`更多操作 ${project.name}`"
+                  title="更多操作"
+                  @click="openProjectButtonMenu(project, $event)">
+                  <icon-dots-vertical :size="15" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="projectNewChatBtn"
+                  :disabled="switchingDirectory"
+                  :aria-label="`在 ${project.name} 新建对话`"
+                  title="新建对话"
+                  @click="onNewChatInProject(project.directory)">
+                  <icon-plus :size="14" stroke="1.9" aria-hidden="true" />
+                </button>
               </div>
             </div>
 
             <!-- 每个工程下均可独立折叠展开会话；若当前激活会话在此工程中，折叠时固定保留当前会话 -->
             <div class="projectSessions">
-              <ul v-if="showProjectDraft(project.directory) || sessionsForProject(project.directory).length" class="sessionList">
+              <ul v-if="showProjectDraft(project.directory) || activeSessionsForProject(project.directory).length" class="sessionList">
                 <li v-if="showProjectDraft(project.directory)" class="sessionDraftSlot">
                   <div class="sessionItem active">
                     <div class="sessionMain">
@@ -181,7 +177,7 @@
                   </div>
                 </li>
                 <li
-                  v-for="sess in sessionsForProject(project.directory)"
+                  v-for="sess in visibleSessionsForProject(project.directory)"
                   :key="`${project.directory}::${sess.file}`"
                   class="sessionFold"
                   :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
@@ -210,6 +206,30 @@
                             height="14"
                             alt="Antigravity"
                             title="Antigravity (ACP)">
+                          <span
+                            v-else-if="sess.kernel === 'tui:agy'"
+                            class="kernelLogoWrap remote"
+                            :class="{ connected: sess.remoteConnected }"
+                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <img
+                              class="kernelLogo"
+                              :src="antigravityLogo"
+                              width="14"
+                              height="14"
+                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <svg
+                              class="remoteCloudBadge"
+                              viewBox="-1 2 26 19"
+                              fill="none"
+                              aria-hidden="true">
+                              <path
+                                class="remoteCloudPath"
+                                d="M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round" />
+                            </svg>
+                          </span>
                           <img
                             v-else-if="sess.kernel === 'tui:claudeCode'"
                             class="kernelLogo"
@@ -245,7 +265,16 @@
                               {{ formatShortTime(sess.modified) }}
                             </span>
                           </span>
-                          <span v-if="!isGuidePreview" class="sessionMenuWrap">
+                          <span v-if="!isGuidePreview" class="sessionActions">
+                            <button
+                              type="button"
+                              class="miniIconBtn sessionArchiveBtn"
+                              :disabled="isProjectSessionRunning(project.directory, sess.file)"
+                              :aria-label="`归档对话 ${sess.name || '未命名对话'}`"
+                              :title="isProjectSessionRunning(project.directory, sess.file) ? '对话正在进行中，无法归档' : '归档对话'"
+                              @click="emit('archiveProjectSession', project.directory, sess.file, true)">
+                              <icon-archive :size="14" aria-hidden="true" />
+                            </button>
                             <button
                               type="button"
                               class="miniIconBtn sessionMenuBtn"
@@ -281,9 +310,41 @@
                     </div>
                   </div>
                 </li>
+                <li
+                  v-if="hasFoldedMore(project.directory) || loadingMoreDirectories?.[project.directory] || canCollapseMore(project.directory)"
+                  class="sessionFold sessionMoreRow"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                  <div class="sessionFoldInner">
+                    <button
+                      v-if="loadingMoreDirectories?.[project.directory]"
+                      type="button"
+                      class="sessionMoreBtn loading"
+                      disabled>
+                      <component :is="spinnerIcon" :size="11" />
+                      <span>正在读取更多会话…</span>
+                    </button>
+                    <button
+                      v-else-if="hasFoldedMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onExpandProjectMore(project.directory)">
+                      <icon-chevron-down :size="12" aria-hidden="true" />
+                      <span>{{ moreButtonLabel(project.directory) }}</span>
+                    </button>
+                    <button
+                      v-else-if="canCollapseMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onCollapseProjectMore(project.directory)">
+                      <icon-chevron-up :size="12" aria-hidden="true" />
+                      <span>收起更早会话</span>
+                    </button>
+                  </div>
+                </li>
               </ul>
               <div
-                v-else
+                v-else-if="isProjectLoading(project.directory) || !archivedSessionsForProject(project.directory).length"
                 class="sessionFold"
                 :class="{ collapsed: !isProjectExpanded(project.directory) }"
                 :aria-hidden="!isProjectExpanded(project.directory) || undefined">
@@ -301,6 +362,145 @@
                   </button>
                 </div>
               </div>
+
+              <!-- 已归档会话：按工程收起在列表底部，仅在存在归档项时显示 -->
+              <ul v-if="archivedSessionsForProject(project.directory).length" class="sessionList archivedSessionList">
+                <li
+                  class="sessionFold sessionMoreRow"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                  <div class="sessionFoldInner">
+                    <button
+                      type="button"
+                      class="sessionMoreBtn archivedToggleBtn"
+                      :aria-expanded="isArchivedExpanded(project.directory)"
+                      @click="toggleArchivedSection(project.directory)">
+                      <component :is="isArchivedExpanded(project.directory) ? IconChevronDown : IconChevronRight" :size="12" aria-hidden="true" />
+                      <icon-archive :size="12" aria-hidden="true" />
+                      <span>已归档</span>
+                      <span class="archivedCount tabularNums">{{ archivedSessionsForProject(project.directory).length }}</span>
+                    </button>
+                  </div>
+                </li>
+                <li
+                  v-for="sess in archivedSessionsForProject(project.directory)"
+                  :key="`${project.directory}::archived::${sess.file}`"
+                  class="sessionFold"
+                  :class="{ collapsed: !(isProjectExpanded(project.directory) && isArchivedExpanded(project.directory)) && !isCollapsedSessionKept(project.directory, sess.file) }"
+                  :aria-hidden="(!(isProjectExpanded(project.directory) && isArchivedExpanded(project.directory)) && !isCollapsedSessionKept(project.directory, sess.file)) || undefined">
+                  <div class="sessionFoldInner">
+                    <div class="sessionBlock">
+                      <div
+                        class="sessionItem isArchived"
+                        :class="{
+                          active: isProjectSessionActive(project.directory, sess.file),
+                          hasMenu: !isGuidePreview,
+                          menuOpen: openMenuKey === sessionMenuKey(project.directory, sess.file),
+                        }"
+                        @contextmenu="openSessionContextMenu(project.directory, sess, $event)">
+                        <button
+                          type="button"
+                          class="sessionMain"
+                          :aria-current="isProjectSessionActive(project.directory, sess.file) ? 'true' : undefined"
+                          :title="`${sess.name || '未命名对话'}（已归档）`"
+                          @click="emit('selectProjectSession', project.directory, sess.file)">
+                          <img
+                            v-if="sess.kernel === 'acp:agy'"
+                            class="kernelLogo"
+                            :src="antigravityLogo"
+                            width="14"
+                            height="14"
+                            alt="Antigravity"
+                            title="Antigravity (ACP)">
+                          <span
+                            v-else-if="sess.kernel === 'tui:agy'"
+                            class="kernelLogoWrap remote"
+                            :class="{ connected: sess.remoteConnected }"
+                            :title="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <img
+                              class="kernelLogo"
+                              :src="antigravityLogo"
+                              width="14"
+                              height="14"
+                              :alt="sess.remoteConnected ? '远程 Antigravity（在线已连接）' : '远程 Antigravity（未连接）'">
+                            <svg
+                              class="remoteCloudBadge"
+                              viewBox="-1 2 26 19"
+                              fill="none"
+                              aria-hidden="true">
+                              <path
+                                class="remoteCloudPath"
+                                d="M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round" />
+                            </svg>
+                          </span>
+                          <img
+                            v-else-if="sess.kernel === 'tui:claudeCode'"
+                            class="kernelLogo"
+                            :src="claudeCodeLogo"
+                            width="14"
+                            height="14"
+                            alt="Claude Code"
+                            title="远程 Claude Code">
+                          <icon-archive
+                            v-else
+                            :size="13"
+                            class="archivedRowIcon"
+                            aria-hidden="true" />
+                          <span class="sessionTitle">{{ sess.name || "未命名对话" }}</span>
+                        </button>
+                        <div class="sessionTrailing" @click.stop>
+                          <span class="sessionMeta">
+                            <span v-if="formatShortTime(sess.modified)" class="sessionTime tabularNums">
+                              {{ formatShortTime(sess.modified) }}
+                            </span>
+                          </span>
+                          <span v-if="!isGuidePreview" class="sessionActions">
+                            <button
+                              type="button"
+                              class="miniIconBtn sessionArchiveBtn"
+                              :aria-label="`取消归档 ${sess.name || '未命名对话'}`"
+                              title="取消归档"
+                              @click="emit('archiveProjectSession', project.directory, sess.file, false)">
+                              <icon-archive-off :size="14" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="miniIconBtn sessionMenuBtn"
+                              aria-haspopup="menu"
+                              :aria-expanded="openMenuKey === sessionMenuKey(project.directory, sess.file) ? 'true' : 'false'"
+                              :aria-label="`更多操作 ${sess.name || '未命名对话'}`"
+                              title="更多操作"
+                              @click="openSessionButtonMenu(project.directory, sess, $event)">
+                              <icon-dots :size="14" aria-hidden="true" />
+                            </button>
+                          </span>
+                        </div>
+                      </div>
+
+                      <ul
+                        v-if="project.directory === currentDirectory && subAgents.length && (sess.file === activeSessionFile || sess.file === parentFile)"
+                        class="subAgentList"
+                        aria-label="子 Agent 列表">
+                        <li v-for="sub in subAgents" :key="sub.file">
+                          <button
+                            type="button"
+                            class="subAgentBtn"
+                            :class="{ active: sub.file === activeSessionFile }"
+                            :title="subAgentTitle(sub)"
+                            @click="emit('selectSession', sub.file)">
+                            <span class="subStatusDot" :data-status="sub.status" aria-hidden="true" />
+                            <span class="subAgentName">{{ sub.name }}</span>
+                            <span v-if="sub.context === 'fork'" class="subForkTag">分叉</span>
+                          </button>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </li>
+              </ul>
             </div>
           </li>
         </ul>
@@ -337,25 +537,32 @@
             归档工作树…
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.project.directory !== currentDirectory && canRemoveProject"
+            v-if="canRemoveProject"
             command="removeProject"
             :icon="IconTrash"
             divided
             danger>
-            从列表移除
+            移除项目
           </dropdownItem>
         </template>
         <template v-else-if="menuTarget?.kind === 'session'">
           <dropdownItem
+            v-if="!menuTarget.session.archived"
             command="togglePin"
             :icon="isSessionPinned(menuTarget.directory, menuTarget.session.file) ? IconPinnedOff : IconPinned">
             {{ isSessionPinned(menuTarget.directory, menuTarget.session.file) ? "取消置顶" : "置顶对话" }}
           </dropdownItem>
           <dropdownItem
-            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode'"
+            v-if="menuTarget.session.kernel !== 'acp:agy' && menuTarget.session.kernel !== 'tui:claudeCode' && menuTarget.session.kernel !== 'tui:agy'"
             command="rename"
             :icon="IconPencil">
             重命名
+          </dropdownItem>
+          <dropdownItem
+            :command="menuTarget.session.archived ? 'unarchive' : 'archive'"
+            :icon="menuTarget.session.archived ? IconArchiveOff : IconArchive"
+            :disabled="!menuTarget.session.archived && isProjectSessionRunning(menuTarget.directory, menuTarget.session.file)">
+            {{ menuTarget.session.archived ? "取消归档" : "归档对话" }}
           </dropdownItem>
           <dropdownItem
             v-if="canRemoveMenuSession"
@@ -363,7 +570,7 @@
             :icon="IconTrash"
             divided
             danger>
-            {{ menuTarget.session.kernel === "acp:agy" ? "关闭会话" : "删除" }}
+            {{ menuTarget.session.kernel === "acp:agy" ? "移除会话" : "删除" }}
           </dropdownItem>
         </template>
       </template>
@@ -387,13 +594,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconArchive,
-  IconArrowLeft,
+  IconArchiveOff,
+  IconChevronDown,
+  IconChevronRight,
+  IconChevronUp,
   IconDots,
+  IconDotsVertical,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
   IconGitBranch,
-  IconLayoutSidebarLeftCollapse,
+  IconLayoutSidebar,
   IconMessagePlus,
   IconPencil,
   IconPinned,
@@ -405,18 +616,26 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
+import { parseAcpFileKey } from "../acp/acpSession";
+import { parseTuiFileKey } from "../cc/ccSession";
 import claudeCodeLogo from "../cc/claudeCodeLogo.svg";
 import terminalLiveIcon from "./terminalLiveIcon.vue";
 
 const {
-  isStandaloneApp = false,
   confirmDialog,
   services,
+  appShortcutHint,
   components: { dropdownMenu, dropdownItem, harnessMark, spinnerIcon },
 } = useHost();
+
+function withShortcut(text: string, command: AppShortcutId) {
+  const hint = appShortcutHint?.(command);
+  return hint ? `${text} (${hint})` : text;
+}
 
 const props = defineProps<{
   isGuidePreview?: boolean;
@@ -426,6 +645,8 @@ const props = defineProps<{
   pinnedSessions?: Readonly<Record<string, readonly string[]>>;
   sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
   loadingDirectories?: Readonly<Record<string, boolean>>;
+  hasMoreDirectories?: Readonly<Record<string, boolean>>;
+  loadingMoreDirectories?: Readonly<Record<string, boolean>>;
   canRemoveProject?: boolean;
   /** 工作树工程（设计 §3.4）：分支名、主工程名，`nested` 时缩进在主工程之下。 */
   worktreeProjects?: Readonly<Record<string, { label: string; parentName: string; nested: boolean }>>;
@@ -439,10 +660,11 @@ const props = defineProps<{
   runningFiles: readonly string[];
   loadingSessions?: boolean;
   initialized?: boolean;
+  reserveLeft?: boolean;
+  showCollapseButton?: boolean;
 }>();
 
 const emit = defineEmits<{
-  exitPage: [];
   collapse: [];
   openSearch: [];
   openSettings: [];
@@ -458,7 +680,9 @@ const emit = defineEmits<{
   refreshSessions: [];
   selectSession: [file: string];
   selectProjectSession: [directory: string, file: string];
+  expandProjectMore: [directory: string];
   renameProjectSession: [directory: string, file: string, name: string];
+  archiveProjectSession: [directory: string, file: string, archived: boolean];
   removeProjectSession: [directory: string, file: string];
 }>();
 
@@ -483,7 +707,10 @@ type PendingProjectDrag = {
   active: boolean;
 };
 
+const defaultVisibleSessions = 10;
 const collapsedProjects = ref<Set<string>>(new Set());
+const expandedMoreProjects = ref<Set<string>>(new Set());
+const expandedArchivedProjects = ref<Set<string>>(new Set());
 const openMenuKey = ref<string | null>(null);
 const itemMenuRef = ref<DropdownMenuHandle>();
 const menuTarget = ref<ItemMenuTarget | null>(null);
@@ -499,30 +726,60 @@ const draggingDirectory = ref<string | null>(null);
 const dropIndicator = ref<ProjectDropIndicator | null>(null);
 
 let brandObserver: ResizeObserver | undefined;
+let cachedBrandWidth = 0;
+let cachedTitleWidth = 0;
 let lastClosedKey: string | null = null;
 let lastClosedAt = 0;
 let pendingDrag: PendingProjectDrag | null = null;
 let suppressClickUntil = 0;
 let prevBodyCursor = "";
 
-function updateTitleCollapsed() {
+function syncTitleCollapsed() {
   if (!brandRef.value || !titleRef.value) {
     titleCollapsed.value = false;
     return;
   }
-  const available = brandRef.value.clientWidth - 26;
-  const needed = titleRef.value.offsetWidth;
-  titleCollapsed.value = needed > available;
+  const available = cachedBrandWidth - 26;
+  const collapsed = cachedTitleWidth > available;
+  if (titleCollapsed.value !== collapsed) titleCollapsed.value = collapsed;
+}
+
+function measureTitleCollapsed() {
+  if (!brandRef.value || !titleRef.value) {
+    titleCollapsed.value = false;
+    return;
+  }
+  cachedBrandWidth = brandRef.value.clientWidth;
+  cachedTitleWidth = titleRef.value.offsetWidth;
+  syncTitleCollapsed();
 }
 
 onMounted(() => {
-  updateTitleCollapsed();
+  measureTitleCollapsed();
   if (typeof ResizeObserver !== "undefined" && brandRef.value) {
-    brandObserver = new ResizeObserver(updateTitleCollapsed);
+    brandObserver = new ResizeObserver(entries => {
+      let changed = false;
+      for (const entry of entries) {
+        if (entry.target === brandRef.value) {
+          const width = entry.contentRect.width;
+          if (Math.abs(width - cachedBrandWidth) >= 0.5) {
+            cachedBrandWidth = width;
+            changed = true;
+          }
+        } else if (entry.target === titleRef.value) {
+          const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+          if (Math.abs(width - cachedTitleWidth) >= 0.5) {
+            cachedTitleWidth = width;
+            changed = true;
+          }
+        }
+      }
+      if (changed) syncTitleCollapsed();
+    });
     brandObserver.observe(brandRef.value);
     if (titleRef.value) brandObserver.observe(titleRef.value);
   }
-  void document.fonts?.ready.then(updateTitleCollapsed);
+  void document.fonts?.ready.then(measureTitleCollapsed);
 });
 
 onBeforeUnmount(() => {
@@ -579,8 +836,88 @@ function rawSessionsForProject(directory: string): readonly HarnessAgentHistory[
   return directory === props.currentDirectory ? props.history : [];
 }
 
-function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
-  return sortSessionsByPinned(directory, rawSessionsForProject(directory));
+function activeSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  return sortSessionsByPinned(
+    directory,
+    rawSessionsForProject(directory).filter(item => !item.archived),
+  );
+}
+
+function archivedSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  return rawSessionsForProject(directory).filter(item => Boolean(item.archived));
+}
+
+function isArchivedExpanded(directory: string): boolean {
+  return expandedArchivedProjects.value.has(directory);
+}
+
+function toggleArchivedSection(directory: string) {
+  const next = new Set(expandedArchivedProjects.value);
+  if (next.has(directory)) next.delete(directory);
+  else next.add(directory);
+  expandedArchivedProjects.value = next;
+}
+
+function expandArchivedSection(directory: string) {
+  if (expandedArchivedProjects.value.has(directory)) return;
+  const next = new Set(expandedArchivedProjects.value);
+  next.add(directory);
+  expandedArchivedProjects.value = next;
+}
+
+function isMoreExpanded(directory: string): boolean {
+  return expandedMoreProjects.value.has(directory);
+}
+
+function visibleSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  const all = activeSessionsForProject(directory);
+  if (isMoreExpanded(directory) || all.length <= defaultVisibleSessions) return all;
+  const head = all.slice(0, defaultVisibleSessions);
+  const seen = new Set(head.map(item => item.file));
+  const activeKey = directory === props.currentDirectory ? (props.parentFile || props.activeSessionFile) : undefined;
+  const extras = all.filter(item =>
+    !seen.has(item.file)
+    && (item.file === activeKey || isProjectSessionRunning(directory, item.file) || hasSessionServices(directory, item.file)),
+  );
+  return extras.length ? [...head, ...extras] : head;
+}
+
+function hiddenSessionsCount(directory: string): number {
+  if (isMoreExpanded(directory)) return 0;
+  return Math.max(0, activeSessionsForProject(directory).length - visibleSessionsForProject(directory).length);
+}
+
+function hasFoldedMore(directory: string): boolean {
+  if (isMoreExpanded(directory)) return false;
+  return hiddenSessionsCount(directory) > 0 || Boolean(props.hasMoreDirectories?.[directory]);
+}
+
+function canCollapseMore(directory: string): boolean {
+  return isMoreExpanded(directory) && activeSessionsForProject(directory).length > defaultVisibleSessions;
+}
+
+function moreButtonLabel(directory: string): string {
+  const hidden = hiddenSessionsCount(directory);
+  const hasRemoteMore = Boolean(props.hasMoreDirectories?.[directory]);
+  if (hidden > 0 && hasRemoteMore) return `展开更多（另有 ${hidden}+ 条）`;
+  if (hidden > 0) return `展开其余 ${hidden} 条会话`;
+  return "展开更多会话";
+}
+
+function onExpandProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) {
+    const next = new Set(expandedMoreProjects.value);
+    next.add(directory);
+    expandedMoreProjects.value = next;
+  }
+  emit("expandProjectMore", directory);
+}
+
+function onCollapseProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) return;
+  const next = new Set(expandedMoreProjects.value);
+  next.delete(directory);
+  expandedMoreProjects.value = next;
 }
 
 const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
@@ -616,7 +953,10 @@ function isSessionRunning(file: string): boolean {
 }
 
 function isProjectSessionRunning(directory: string, file: string): boolean {
-  return directory === props.currentDirectory && isSessionRunning(file);
+  if (!isSessionRunning(file)) return false;
+  // codacli 会话文件名相对当前工程存放且仅在当前工程运行；本机 ACP 与远程 TUI 带全局唯一键且切走工程后仍在后台推进。
+  if (directory === props.currentDirectory) return true;
+  return Boolean(parseAcpFileKey(file) || parseTuiFileKey(file));
 }
 
 // 挂着运行中后台进程的会话：按工程轮询，回合进行中（服务多在回合里启动）3 秒一次，否则 10 秒；回合开始或结束时立即重取。
@@ -713,6 +1053,34 @@ watch(
     openMenuKey.value = null;
     if (dir) expandProject(dir);
   },
+);
+
+watch(
+  () => props.projects.map(project => `${project.directory}:${archivedSessionsForProject(project.directory).length}`).join("\n"),
+  () => {
+    if (!expandedArchivedProjects.value.size) return;
+    let changed = false;
+    const next = new Set(expandedArchivedProjects.value);
+    for (const dir of next) {
+      if (archivedSessionsForProject(dir).length === 0) {
+        next.delete(dir);
+        changed = true;
+      }
+    }
+    if (changed) expandedArchivedProjects.value = next;
+  },
+);
+
+watch(
+  [() => props.currentDirectory, () => props.activeSessionFile, () => props.parentFile],
+  ([dir, activeFile, parentFile]) => {
+    const key = parentFile || activeFile;
+    if (!dir || !key) return;
+    if (archivedSessionsForProject(dir).some(item => item.file === key)) {
+      expandArchivedSection(dir);
+    }
+  },
+  { immediate: true },
 );
 
 const menuLabel = computed(() => {
@@ -839,6 +1207,10 @@ function onItemMenuCommand(command: unknown) {
     emit("togglePinSession", target.directory, target.session.file);
   } else if (command === "rename") {
     void promptRename(target.session, target.directory);
+  } else if (command === "archive") {
+    emit("archiveProjectSession", target.directory, target.session.file, true);
+  } else if (command === "unarchive") {
+    emit("archiveProjectSession", target.directory, target.session.file, false);
   } else if (command === "remove") {
     void confirmRemoveSession(target.session, target.directory);
   }
@@ -985,12 +1357,22 @@ async function promptRename(item: HarnessAgentHistory, directory: string) {
 }
 
 async function confirmRemoveSession(item: HarnessAgentHistory, directory: string) {
+  // 远程 TUI 会话（Claude Code / Antigravity）由 harnessPage.vue 的 closeCcSession 统一弹带终端状态的确认框，避免双确认。
+  if (item.kernel === "tui:claudeCode" || item.kernel === "tui:agy") {
+    emit("removeProjectSession", directory, item.file);
+    return;
+  }
+  const isAcp = item.kernel === "acp:agy";
   const confirmed = await confirmDialog
-    .confirm(`确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`, "移除历史对话", {
-      type: "warning",
-      confirmButtonText: "移除",
-      cancelButtonText: "取消",
-    })
+    .confirm(
+      isAcp ? "是否移除会话？" : `确定要移除历史对话「${item.name || "未命名对话"}」吗？此操作不可撤销。`,
+      isAcp ? "移除会话" : "移除历史对话",
+      {
+        type: "warning",
+        confirmButtonText: "移除",
+        cancelButtonText: "取消",
+      },
+    )
     .catch(() => null);
   if (confirmed) {
     emit("removeProjectSession", directory, item.file);
@@ -1011,14 +1393,19 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   -webkit-user-select: none;
   user-select: none;
 
-  // 顶栏 44：与中栏、右栏顶栏同高同线（无上内边距）。
+  // 顶栏 44：顶内边距 4px 使 28px 按钮中线与中栏、右栏内嵌 36px 面板头齐平（y = 10px）。
   .railHeader {
     display: flex;
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
+    box-sizing: border-box;
     height: 44px;
-    padding: 0 var(--uiSpace8);
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) 0 var(--railPadX, var(--uiSpace8));
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) + 28px + var(--uiSpace6));
+    }
 
     .railBrand {
       position: relative;
@@ -1056,10 +1443,8 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           top: 50%;
           left: 24px;
           opacity: 1;
-          filter: blur(0px);
           transform: translate(0, -50%) scale(1);
           transform-origin: left center;
-          will-change: opacity, filter, transform;
           transition:
             opacity var(--uiDurationBase) var(--uiEaseOutExpo),
             filter var(--uiDurationBase) var(--uiEaseOutExpo),
@@ -1117,7 +1502,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     align-items: center;
     gap: var(--uiSpace4);
     flex-shrink: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace8);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace8);
 
     .newChatRow {
       display: flex;
@@ -1180,7 +1565,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     flex-direction: column;
     gap: var(--uiSpace16);
     min-height: 0;
-    padding: 0 var(--uiSpace8) var(--uiSpace12);
+    padding: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace12);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -1188,7 +1573,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
   // 底部设置：不加分隔线（§5 无分隔细线），与列表之间靠留白区分。
   .railFooter {
     flex-shrink: 0;
-    padding: var(--uiSpace4) var(--uiSpace8) var(--uiSpace8);
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) var(--railBottomPad, var(--uiSpace8));
 
     .railFooterBtn {
       display: flex;
@@ -1244,6 +1629,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       position: relative;
       display: flex;
       flex-direction: column;
+      contain: layout style;
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
       &.pinnedBoundary {
@@ -1286,24 +1672,13 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         &:hover,
         &.menuOpen {
           background: var(--uiFillSubtle);
-        }
 
-        &:hover,
-        &.menuOpen,
-        &:has(:focus-visible) {
-          .projectTrailing {
-            .projectPinWrap {
-              opacity: 0;
-            }
-
-            .rowTrailingActions {
-              opacity: 1;
-              pointer-events: auto;
-            }
+          .projectTrailing .projectMenuBtn {
+            color: var(--uiTextSecondary);
           }
         }
 
-        &.menuOpen .projectMenuBtn {
+        &.menuOpen .projectTrailing .projectMenuBtn {
           background: var(--uiFillStrong);
           color: var(--uiTextPrimary);
         }
@@ -1323,10 +1698,10 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           display: flex;
           flex: 1;
           align-items: center;
-          gap: var(--uiSpace6);
+          gap: var(--uiSpace8);
           min-width: 0;
-          height: 30px;
-          padding: 0 var(--uiSpace6);
+          height: 34px;
+          padding: 0 var(--uiSpace4) 0 var(--uiSpace6);
           border: 0;
           border-radius: inherit;
           background: transparent;
@@ -1336,7 +1711,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
 
           &:focus-visible {
             outline: none;
-            background: var(--uiFillDefault);
+            background: var(--uiFocusPlate);
           }
 
           &:disabled {
@@ -1356,8 +1731,8 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
             min-width: 0;
             overflow: hidden;
             color: var(--uiTextSecondary);
-            font-size: var(--uiFontBodySm);
-            line-height: 18px;
+            font-size: var(--uiFontControl);
+            line-height: var(--uiLineControl);
             font-weight: 500;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -1365,27 +1740,75 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         }
 
         .projectTrailing {
-          display: grid;
+          display: inline-flex;
           align-items: center;
-          justify-items: end;
+          gap: var(--uiSpace4);
           flex-shrink: 0;
           padding-right: var(--uiSpace4);
-
-          > .projectPinWrap,
-          > .rowTrailingActions {
-            grid-area: 1 / 1;
-            transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-          }
 
           .projectPinWrap {
             display: inline-flex;
             align-items: center;
-            padding-right: var(--uiSpace2);
             color: var(--uiTextTertiary);
             pointer-events: none;
 
             .projectPinMark {
               display: block;
+            }
+          }
+
+          .projectMenuBtn,
+          .projectNewChatBtn {
+            display: grid;
+            place-items: center;
+            flex-shrink: 0;
+            width: 24px;
+            height: 24px;
+            padding: 0;
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            cursor: pointer;
+            transition:
+              background-color var(--uiDurationFast) var(--uiEaseStandard),
+              color var(--uiDurationFast) var(--uiEaseStandard),
+              transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+            &:focus-visible {
+              outline: none;
+              background: var(--uiFocusPlate);
+              color: var(--uiTextPrimary);
+            }
+
+            &:active:not(:disabled) {
+              transform: scale(0.94);
+            }
+
+            &:disabled {
+              opacity: 0.4;
+              cursor: not-allowed;
+            }
+          }
+
+          .projectMenuBtn {
+            background: transparent;
+            color: var(--uiTextTertiary);
+
+            &:hover:not(:disabled) {
+              background: var(--uiFillDefault);
+              color: var(--uiTextPrimary);
+            }
+          }
+
+          .projectNewChatBtn {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+
+            &:hover:not(:disabled) {
+              background: color-mix(in srgb, var(--uiFillStrong) 92%, var(--uiTextPrimary));
+            }
+
+            &:active:not(:disabled) {
+              background: color-mix(in srgb, var(--uiFillStrong) 88%, var(--uiTextPrimary));
             }
           }
         }
@@ -1445,8 +1868,12 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     list-style: none;
 
     .sessionDraftSlot {
-      // 选中胶囊从文件夹图标右侧起始，配合 sessionMain 6px 左内边距与项目名精确对齐
-      padding: 0 0 var(--uiSpace2) calc(var(--uiSpace6) + 15px);
+      // 选中胶囊从文件夹图标右侧起始，配合 sessionMain 6px 左内边距与项目名精确对齐（6 + 16 + 8 = 30px）
+      padding: 0 0 var(--uiSpace2) calc(var(--uiSpace6) + 16px + var(--uiSpace2));
+    }
+
+    &.archivedSessionList {
+      padding-top: var(--uiSpace2);
     }
 
     .sessionBlock {
@@ -1457,6 +1884,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     }
 
     .sessionItem {
+      position: relative;
       display: flex;
       align-items: center;
       gap: var(--uiSpace4);
@@ -1473,10 +1901,17 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       &.hasMenu:has(:focus-visible) {
         .sessionTrailing {
           .sessionMeta {
+            position: absolute;
+            right: var(--uiSpace4);
+            top: 50%;
+            transform: translateY(-50%);
             opacity: 0;
+            pointer-events: none;
           }
 
-          .sessionMenuWrap {
+          .sessionActions {
+            position: static;
+            transform: none;
             opacity: 1;
             pointer-events: auto;
           }
@@ -1497,6 +1932,12 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         }
       }
 
+      &.isArchived:not(.active):not(:hover) {
+        .sessionMain .sessionTitle {
+          color: var(--uiTextTertiary);
+        }
+      }
+
       .sessionMain {
         position: relative;
         display: flex;
@@ -1504,7 +1945,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
         align-items: center;
         min-width: 0;
         height: 30px;
-        // 与项目名称文字严格左对齐：projectSessions padding-left (21px) + 此处 6px = 27px
+        // 与项目名称文字严格左对齐：sessionFoldInner padding-left (24px) + 此处 6px = 30px
         padding: 0 var(--uiSpace2) 0 var(--uiSpace6);
         border: 0;
         border-radius: inherit;
@@ -1515,7 +1956,13 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
 
         &:focus-visible {
           outline: none;
-          background: var(--uiFillStrong);
+          background: var(--uiFocusPlate);
+        }
+
+        .archivedRowIcon {
+          flex-shrink: 0;
+          margin-right: var(--uiSpace6);
+          color: var(--uiTextTertiary);
         }
 
         .kernelLogo {
@@ -1523,6 +1970,58 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           width: 14px;
           height: 14px;
           margin-right: var(--uiSpace6);
+        }
+
+        .kernelLogoWrap {
+          $remoteCloudMask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='19' viewBox='-1 2 26 19'><path d='M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878z' fill='black' stroke='black' stroke-width='5.2' stroke-linejoin='round'/></svg>");
+
+          position: relative;
+          display: inline-flex;
+          flex-shrink: 0;
+          width: 14px;
+          height: 14px;
+          margin-right: var(--uiSpace6);
+
+          > .kernelLogo {
+            margin-right: 0;
+          }
+
+          &.remote {
+            // 透明镂空右下角小云区域，确保浅深底色、悬停选中态与 macGlass 玻璃材质下均无实色补丁
+            > .kernelLogo {
+              -webkit-mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              -webkit-mask-position: 0 0, 6px 8px;
+              -webkit-mask-size: 100% 100%, 11px 8px;
+              -webkit-mask-repeat: no-repeat, no-repeat;
+              -webkit-mask-composite: xor;
+              mask-image: linear-gradient(#000 0 0), $remoteCloudMask;
+              mask-position: 0 0, 6px 8px;
+              mask-size: 100% 100%, 11px 8px;
+              mask-repeat: no-repeat, no-repeat;
+              mask-composite: exclude;
+            }
+
+            .remoteCloudBadge {
+              position: absolute;
+              right: -3px;
+              bottom: -2px;
+              width: 11px;
+              height: 8px;
+              overflow: visible;
+              pointer-events: none;
+
+              .remoteCloudPath {
+                stroke: var(--uiTextTertiary);
+                stroke-dasharray: 3.5 4.8;
+                transition: stroke var(--uiDurationFast) var(--uiEaseStandard);
+              }
+            }
+
+            &.connected .remoteCloudBadge .remoteCloudPath {
+              stroke: var(--uiBrand);
+              stroke-dasharray: none;
+            }
+          }
         }
 
         .sessionTitle {
@@ -1539,17 +2038,11 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       }
 
       .sessionTrailing {
-        display: grid;
+        display: inline-flex;
         align-items: center;
-        justify-items: end;
+        justify-content: flex-end;
         flex-shrink: 0;
         padding-right: var(--uiSpace4);
-
-        > .sessionMeta,
-        > .sessionMenuWrap {
-          grid-area: 1 / 1;
-          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
-        }
 
         .sessionMeta {
           display: inline-flex;
@@ -1558,6 +2051,7 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           padding-right: var(--uiSpace2);
           color: var(--uiTextTertiary);
           pointer-events: none;
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
           .sessionPinMark {
             flex-shrink: 0;
@@ -1579,11 +2073,17 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
           }
         }
 
-        .sessionMenuWrap {
+        .sessionActions {
+          position: absolute;
+          right: var(--uiSpace4);
+          top: 50%;
+          transform: translateY(-50%);
           display: inline-flex;
           align-items: center;
+          gap: var(--uiSpace2);
           opacity: 0;
           pointer-events: none;
+          transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
         }
       }
     }
@@ -1680,8 +2180,54 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     .sessionFoldInner {
       min-height: 0;
       overflow: hidden;
-      // 水平左内边距在 padding-box 内，保证运行中圆点（left: -10.5px）不被裁切，同时收起时纵向高度归零
-      padding-left: calc(var(--uiSpace6) + 15px);
+      // 水平左内边距在 padding-box 内，配合 sessionMain 6px 与项目名精确左对齐（24 + 6 = 30px）
+      padding-left: calc(var(--uiSpace6) + 16px + var(--uiSpace2));
+    }
+
+    &.sessionMoreRow {
+      .sessionMoreBtn {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        width: 100%;
+        height: 26px;
+        margin-bottom: var(--uiSpace2);
+        padding: 0 var(--uiSpace6);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        line-height: 1;
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &.loading {
+          cursor: default;
+          opacity: 0.85;
+        }
+
+        .archivedCount {
+          margin-left: auto;
+          padding-right: var(--uiSpace2);
+          color: var(--uiTextTertiary);
+        }
+      }
     }
   }
 
@@ -1689,11 +2235,10 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     .projectList .projectGroup .projectRow {
       &:hover {
         background: transparent;
+      }
 
-        .projectTrailing {
-          .projectPinWrap { opacity: 1; }
-          .rowTrailingActions { opacity: 0; pointer-events: none; }
-        }
+      .projectTrailing {
+        pointer-events: none;
       }
 
       .projectMainBtn {
@@ -1704,16 +2249,6 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     .sessionList .sessionItem:hover {
       background: transparent;
     }
-  }
-
-  .rowTrailingActions {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--uiSpace2);
-    flex-shrink: 0;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
   }
 
   .miniIconBtn {
@@ -1729,44 +2264,25 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
     cursor: pointer;
     transition:
       background-color var(--uiDurationFast) var(--uiEaseStandard),
-      color var(--uiDurationFast) var(--uiEaseStandard);
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+    &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+    &:active:not(:disabled) { transform: scale(0.94); }
     &:focus-visible { outline: none; background: var(--uiFocusPlate); color: var(--uiTextPrimary); }
-    &.danger:hover { background: var(--uiDangerTint); color: var(--uiDangerText); }
+    &:disabled { opacity: 0.35; cursor: not-allowed; }
+    &.danger:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerText); }
   }
 
   @media (pointer: coarse) {
-    .projectList .projectGroup .projectRow .projectTrailing {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-
-      > .projectPinWrap,
-      > .rowTrailingActions {
-        grid-area: auto;
-      }
-
-      .projectPinWrap { opacity: 1; }
-      .rowTrailingActions { opacity: 1; pointer-events: auto; }
-    }
-
     .sessionList .sessionItem.hasMenu .sessionTrailing,
     .sessionList .sessionItem .sessionTrailing {
-      display: inline-flex;
-      align-items: center;
       gap: var(--uiSpace4);
 
-      > .sessionMeta,
-      > .sessionMenuWrap {
-        grid-area: auto;
-      }
-
-      .sessionMeta {
-        opacity: 1;
-      }
-
-      .sessionMenuWrap {
+      .sessionMeta,
+      .sessionActions {
+        position: static;
+        transform: none;
         opacity: 1;
         pointer-events: auto;
       }

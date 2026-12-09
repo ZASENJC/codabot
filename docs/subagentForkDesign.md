@@ -1,7 +1,7 @@
 # 分叉子代理（Subagent Fork）立项设计
 
 > 状态（2026-12-08）：**F1 已合入 `dev` 并默认开放，待双平台实机验收；F2–F3 待做**。原前端本机预览开关 `localStorage.codaSubagentForkPreview` 已于 2026-12-08 按维护者要求移除，顶层 Work 回合默认可用 `context:"fork"`；F2（前缀缓存共享）与 F3（实机验收）待做。两轮对照源码的评审处理记录见 §8，维护者拍板结论见 §7 并已落进对应决策。§1.1 行号以 `origin/dev`（2026-12-07）为准。
-> 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C3 会话契约与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，对话回合与权限审查服从 [`docs/botMode.md`](./botMode.md)，上下文压缩服从 [`docs/memoryAndContext.md`](./memoryAndContext.md)。与 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)（持久化会话目标，规划中，设计已合入 `dev`）共用「以初始污点创建 `TurnApproval`」的入口，落地顺序见 §5、§6。
+> 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C3 会话契约与工具登记服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，对话回合与权限审查服从 [`docs/botMode.md`](./botMode.md)，上下文压缩服从 [`docs/memoryAndContext.md`](./memoryAndContext.md)。与 [`docs/sessionGoalDesign.md`](./sessionGoalDesign.md)（持久化会话目标，G1–G2 已合入 `dev`）共用「以初始污点创建 `TurnApproval`」的入口，落地状态见 §5、§6。
 
 ---
 
@@ -128,7 +128,7 @@ sequenceDiagram
 - **体积**：快照不超过父会话当前模型可见内容；写入受会话文件 128 MiB 上限约束，超限时该任务返回 `error`，不截断。
 - **记忆**：分叉子回合 `memory` 工具的可见性与现有 Work 子回合一致（`tools.rs:277`，`profile.ownerMemory()`）。子回合沿用父 `Resources`，压缩时会对含复制内容的摘要做记忆提取，造成同一内容重复提取；分叉子回合因此不装配 `OutputHost.extraction`。
 - **会话目标**：分叉子回合不得创建会话目标（`plan/sessionGoal` 的 `G-D11` 已把子代理排除在启用范围外）。
-- **对外 MCP**：`subAgent` 现状只对 Work 入口可见，不经 Coda 对话与对外 `/mcp` 暴露（`tools.rs:278`）；分叉依赖父对话上下文，同样不暴露，本立项不扩大暴露面。本设计合入 `dev` 时，若 `dev` 的 `AGENTS.md`「工具化与 MCP」一节尚无下列条文，则随该设计提交一并补入（三个立项共用同一条，先合入者负责添加，后合入者只核对）：
+- **对外 MCP**：`subAgent` 现状只对 Work 入口可见，不经 Coda 对话与对外 `/mcp` 暴露（`tools.rs:278`）；分叉依赖父对话上下文，同样不暴露，本立项不扩大暴露面。`AGENTS.md`「工具化与 MCP」一节已正式登记下列「会话内控制与编排原语」例外条文：
 
   > 例外两类：① Harness 远程 VPS 工具组 `harnessRemote`（保持现有文字）；② **会话内控制与编排原语**：由宿主注入、离开当前对话回合即无语义的工具（如 `todoPlan`、`subAgent` / `report`、`updateGoal`）只在 Coda 对话与内置 Agent 回合内开放，不经对外 MCP 暴露，但仍须在 `reviewToolCall()` 登记风险类别。纯人机或系统设施（远程桌面、设备接力、账号与设置管理等）不是模型工具，不适用本节；若后续把这类设施做成 Agent 可调用工具（如远程桌面 RD5），须像 `harnessRemote` 一样在本节单独登记例外。
 
@@ -142,7 +142,7 @@ sequenceDiagram
 | **F2：缓存共享** | 传输层缓存键映射：先只做离线 Responses（`prompt_cache_key` 用父会话 `id`）；在线网关新增缓存头就绪后再接在线路径；先实测父回合无 `harnessRemote` 时子回合工具列表与顺序是否与父回合一致，不一致则调整子回合目录排序（不增删工具） | 离线 Responses 下分叉子回合首个请求出现缓存命中；在线路径接入后同样命中；计费与会话审计仍按子会话归属（`x-coda-session-id`、`x-session-id` 均为子会话 `id`） |
 | **F3：验收** | Windows / macOS 实机验收，同步文档（预览开关已于 2026-12-08 提前移除） | 维护者在自有环境验证通过 |
 
-**跨立项落地顺序**：F1 属第二批，须先于 `sessionGoal` 的 G1 合入（两者共用 `TurnApproval` 初始污点入口），且与 `plan/codabotAndCliHardening` 改 `approval/mod.rs` 的 PR 串行；第一批（`memorySidecarExtractor` 的 M4a、`remoteDesktop` 的 RD1a）与本立项互不冲突，可先行；F2、F3 不受批次约束，但不早于 F1。
+**跨立项落地状态**：原规划的三批前置（M4a / RD1a、F1 → G1、M4b / RD1b）均已合入 `dev`；F2、F3 后续按需推进。
 
 ---
 

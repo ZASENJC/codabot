@@ -2,7 +2,9 @@
   <section class="remotePanel" :aria-label="view === 'files' ? '远端文件' : '远程终端'">
     <!-- 远程面板自己的顶栏，不与检视栏（文件 / 变更 / 记忆）共用：左侧终端 / 文件切换；
          右侧是主机（状态点在选择框里、编辑在下拉选项里）、延迟、端口转发与「⋯」（添加、导入、外部 Agent 授权、终端字号、断开）；最右是所在面板的动作。 -->
-    <header class="panelHeader" :class="{ 'electrobun-webkit-app-region-drag': dragRegion }">
+    <header
+      class="panelHeader"
+      :class="{ 'electrobun-webkit-app-region-drag': dragRegion, reserveLeft, reserveRight }">
       <slot name="lead" />
       <div class="viewTabs" role="tablist" aria-label="远程视图">
         <button
@@ -290,6 +292,7 @@
       :flow="connector.flow.value"
       :busy="connector.busy.value"
       :hostLabel="flowHostLabel"
+      :goalLabel="flowGoalLabel"
       :canForget="flowCanForget"
       @close="connector.close"
       @trust="connector.trust"
@@ -321,7 +324,7 @@ import { closeTerminal, disconnectHost, errorMessage } from "./remoteApi";
 import { useRemoteSession, type RemotePanelView } from "./remoteSession";
 import { outcomeText, useSshImport } from "./sshImport";
 import { useTerminalOpener } from "./terminalOpener";
-import { agentBadge } from "./agentBadge";
+import { agentBadge, agentName } from "./agentBadge";
 import syncLayer from "./sync/syncLayer.vue";
 import syncStatusBar from "./sync/syncStatusBar.vue";
 import { useSyncStore } from "./sync/syncStore";
@@ -335,7 +338,12 @@ import grantDialog from "./toolkit/grantDialog.vue";
 
 // 远程面板分「终端」与「文件」两个视图，由所在面板（检视栏的远程面 / 首页侧边栏）持有当前视图；
 // 停靠在窗口里时顶栏空白处兼作窗口拖动区（窄屏弹窗里不用）。
-const props = withDefaults(defineProps<{ view?: RemotePanelView; dragRegion?: boolean }>(), { view: "terminal", dragRegion: false });
+const props = withDefaults(defineProps<{ view?: RemotePanelView; dragRegion?: boolean; reserveLeft?: boolean; reserveRight?: boolean }>(), {
+  view: "terminal",
+  dragRegion: false,
+  reserveLeft: false,
+  reserveRight: false,
+});
 const emit = defineEmits<{ "update:view": [view: RemotePanelView] }>();
 
 const { toast, remote, components: { actionButton, dropdownMenu, dropdownItem, popoverPanel, selectBox, selectOption } } = useHost();
@@ -377,6 +385,7 @@ const launchOptions: { launch: HarnessRemoteLaunch; label: string }[] = [
   { launch: "shell", label: "Shell" },
   { launch: "claudeCode", label: "Claude Code" },
   { launch: "codex", label: "Codex" },
+  { launch: "agy", label: "Antigravity" },
 ];
 // 当前主机的跳板路径，显示在连接状态的提示里。
 const selectedJumpPath = computed(() => jumpPathText(session.hosts.value, session.selectedHostId.value));
@@ -399,6 +408,7 @@ const rttText = computed(() => {
 const statusTitle = computed(() => [statusTexts[status.value], rttText.value].filter(Boolean).join(" · "));
 const flowHost = computed(() => session.hosts.value.find(item => item.hostId === connector.flow.value?.hostId));
 const flowHostLabel = computed(() => (flowHost.value ? `${flowHost.value.alias}（${flowHost.value.host}）` : "该主机"));
+const flowGoalLabel = computed(() => session.hosts.value.find(item => item.hostId === connector.viaGoalId.value)?.alias ?? "");
 const flowCanForget = computed(() => Boolean(flowHost.value?.fingerprint));
 
 function openAdd() {
@@ -656,9 +666,11 @@ const isCurrentProject = (status: HarnessSyncStatus) => samePath(syncStore.proje
 const linkOf = (status: HarnessSyncStatus | undefined) => (status ? syncStore.linkSessions.value[status.binding.bindingId] : undefined);
 
 function tabTitle(item: HarnessRemoteTerminal) {
+  const cli = item.agent.adapter === "generic" ? "" : agentName(item);
+  const head = cli && item.title !== cli ? `${cli} · ${item.title}` : item.title;
   const tree = terminalTrees.value[item.terminalId];
-  if (!tree) return item.title;
-  const lines = [item.title, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
+  if (!tree) return head;
+  const lines = [head, `${tree.worktree ? `工作树 ${tree.label}` : "目录"} · ${tree.dir}`];
   if (item.terminalId in awayTerminals.value) lines.push(followText(awayTerminals.value[item.terminalId]!));
   return lines.join("\n");
 }
@@ -793,14 +805,15 @@ watch(
   { immediate: true },
 );
 
-// 标签名用「前台程序 · 目录名」，读不到时退回会话名。
+// 标签名优先用已知的会话标题，缺省退回「前台程序 · 目录名」，再读不到退回会话名。
 function sessionLabel(item: HarnessRemoteTmuxSession) {
-  return [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
+  return item.title?.trim() || [item.command, item.cwd && baseName(item.cwd)].filter(Boolean).join(" · ") || item.name;
 }
 
 function sessionTitle(item: HarnessRemoteTmuxSession) {
+  const proc = [item.command, item.cwd].filter(Boolean).join(" · ");
   const meta = `${item.local ? "本机" : "其他电脑"} · ${item.attachedClients} 个接入 · ${formatActivity(item.lastActivity)}`;
-  return [item.name, item.cwd, meta, "点击接入"].filter(Boolean).join("\n");
+  return [item.title, proc, item.name, meta, "点击接入"].filter(Boolean).join("\n");
 }
 const hostForwards = computed(() => session.forwards.value[hostId.value] ?? []);
 
@@ -958,12 +971,27 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     align-items: center;
     gap: var(--uiSpace6);
-    height: 44px;
+    height: var(--harnessPanelHeaderHeight, 44px);
     padding: 0 var(--uiSpace8);
     min-width: 0;
     container-type: inline-size;
     -webkit-user-select: none;
     user-select: none;
+    transition:
+      padding-left var(--uiDurationFold) var(--uiEaseOutExpo),
+      padding-right var(--uiDurationFold) var(--uiEaseOutExpo);
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace6));
+    }
+
+    &.reserveRight {
+      padding-right: calc(var(--workspaceToggleInset, var(--uiSpace10)) - var(--harnessRightPlateInset, var(--uiSpace6)) + 28px + var(--uiSpace2));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
 
     // 栏窄时延迟让位（悬停状态点仍可看到），终端 / 文件只留图标
     @container (max-width: 400px) {
@@ -1262,13 +1290,13 @@ onBeforeUnmount(() => {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
-    max-width: 160px;
+    max-width: 210px;
     border-radius: var(--uiRadiusSm);
     color: var(--uiTextSecondary);
 
     // 带分支的标签放宽一些；挤不下时先缩标题，分支至少留几个字
     &.withTree {
-      max-width: 224px;
+      max-width: 264px;
     }
     -webkit-user-select: none;
     user-select: none;

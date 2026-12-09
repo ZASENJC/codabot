@@ -129,6 +129,9 @@ pub fn command(path: &Path) -> Command {
     let mut cmd = Command::new(path);
     cmd.env_remove("CODA_UPDATE_TRANSACTION")
         .stdin(Stdio::null());
+    if let Some(log) = coda_core::diagnostics::updateLogPath() {
+        cmd.env(coda_core::diagnostics::updateLogEnv, log);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -140,6 +143,12 @@ fn output(path: &Path, args: &[&str]) -> Result<Vec<u8>, Fault> {
     let out = command(path).args(args).output()?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
+        tracing::warn!(
+            command = args.first().copied().unwrap_or_default(),
+            status = ?out.status.code(),
+            "更新助手執行失敗：{}",
+            text.lines().last().unwrap_or_default()
+        );
         return Err(serde_json::from_str(text.lines().last().unwrap_or(""))
             .unwrap_or_else(|_| Fault::local("無法執行內建更新助手")));
     }
@@ -177,7 +186,7 @@ impl Updater {
             )
             .is_err()
             {
-                eprintln!("啟動交易確認失敗，交由更新助手復原");
+                tracing::warn!("啟動交易確認失敗，交由更新助手復原");
             } else if ok {
                 self.unconfirmed.store(false, Ordering::SeqCst);
             }
@@ -203,7 +212,7 @@ impl Updater {
     fn cancel(&self, app: &AppHandle, handoff: &mut Handoff) -> bool {
         if let Err(error) = handoff.cancel() {
             self.reserved.store(true, Ordering::SeqCst);
-            eprintln!("更新助手收尾失敗：{error}");
+            tracing::warn!("更新助手收尾失敗：{error}");
             app.dialog()
                 .message("無法確認更新助手已結束，已保留目前的安裝及視窗。")
                 .title(crate::native::currentAppName())
@@ -227,7 +236,7 @@ impl Updater {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(error) => {
-                    eprintln!("保留目前安裝：{error}");
+                    tracing::warn!("保留目前安裝：{error}");
                     app.dialog()
                         .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
                         .title(crate::native::currentAppName())
@@ -319,7 +328,7 @@ impl Updater {
         if let Err(error) = handoff.commit() {
             if let Err(cancel) = handoff.cancel() {
                 // 無法確認助手已結束時不再啟動第二套服務；助手若已收到 commit，會在本進程退出後完成換裝。
-                eprintln!("更新助手收尾失敗：{cancel}");
+                tracing::warn!("更新助手收尾失敗：{cancel}");
                 let app_name = crate::native::currentAppName();
                 app.dialog()
                     .message(format!("無法確認更新助手已結束，請重新開啟 {app_name}。"))
@@ -432,7 +441,6 @@ impl Updater {
             return Err(Fault::local("已交接更新，請等待重新啟動"));
         }
         if matches!(op, Op::Check) {
-            *selected = None;
             let target: Target = serde_json::from_slice(&output(&self.helper, &["check", base])?)?;
             let result = json!(target);
             *selected = Some((base.to_owned(), target));
@@ -551,7 +559,7 @@ impl Updater {
                     return;
                 }
                 let failed = active.take().and_then(|item| item.on_failed);
-                eprintln!("取消更新：{error}");
+                tracing::warn!("取消更新：{error}");
                 drop(active);
                 if let Some(cb) = failed {
                     cb();

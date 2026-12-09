@@ -87,6 +87,9 @@ export function createRemoteSession() {
   // 中栏 CC 会话订阅（设计 harnessTermViewDesign §4.3）：与终端画面订阅分开，中栏看会话不必挂终端视图。
   const conversations = new Map<string, ConversationFeed>();
   let streamId = "";
+  let lastSubKey = "";
+  let hasConnected = false;
+  let refreshing: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let pushTimer: ReturnType<typeof setTimeout> | undefined;
   let backoff = 500;
@@ -129,17 +132,22 @@ export function createRemoteSession() {
     return terminal;
   }
 
-  async function refresh() {
-    try {
-      const [hostList, terminalList] = await Promise.all([api.listHosts(), api.listTerminals()]);
-      applyHostList(hostList);
-      applyTerminals(terminalList.terminals);
-      loadError.value = "";
-    } catch (error) {
-      loadError.value = api.errorMessage(error, "读取远程主机失败");
-    } finally {
-      loaded.value = true;
-    }
+  function refresh() {
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      try {
+        const [hostList, terminalList] = await Promise.all([api.listHosts(), api.listTerminals()]);
+        applyHostList(hostList);
+        applyTerminals(terminalList.terminals);
+        loadError.value = "";
+      } catch (error) {
+        loadError.value = api.errorMessage(error, "读取远程主机失败");
+      } finally {
+        loaded.value = true;
+        refreshing = undefined;
+      }
+    })();
+    return refreshing;
   }
 
   function setHostState(state: HarnessRemoteHostState) {
@@ -179,12 +187,19 @@ export function createRemoteSession() {
   function handleEvent(raw: unknown) {
     const event = raw as HarnessRemoteEvent;
     if (event.type === "hello") {
+      const reconnected = hasConnected;
+      hasConnected = true;
       streamId = event.streamId;
+      lastSubKey = "";
       backoff = 500;
       streamOnline.value = true;
       toolkitStore.reset();
-      for (const feed of conversations.values()) feed({ type: "resync" });
-      void refresh();
+      if (reconnected) {
+        for (const feed of conversations.values()) feed({ type: "resync" });
+        void refresh();
+      } else if (!loaded.value && !refreshing) {
+        void refresh();
+      }
       void syncStore.load();
       void linkStore.load();
       pushSubscription();
@@ -366,6 +381,7 @@ export function createRemoteSession() {
         // 断线统一走下面的退避重连。
       }
       streamId = "";
+      lastSubKey = "";
       streamOnline.value = false;
       if (signal.aborted) return;
       await sleep(backoff, signal);
@@ -390,21 +406,34 @@ export function createRemoteSession() {
     if (pushTimer) clearTimeout(pushTimer);
     if (verifyTimer) clearTimeout(verifyTimer);
     streamId = "";
+    lastSubKey = "";
+    hasConnected = false;
     streamOnline.value = false;
   }
 
-  // 合并同一时刻的多次订阅变化，并全量下发当前可见终端集合；`sync` 令服务端重发快照。
-  function pushSubscription() {
+  // 合并同一时刻的多次订阅变化，按同流去重后下发当前终端与中栏订阅集合。
+  function pushSubscription(force = false) {
+    if (force) lastSubKey = "";
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = setTimeout(async () => {
       pushTimer = undefined;
       if (!streamId) return;
+      const terminalIds = [...wanted];
+      const conversationIds = [...conversations.keys()];
+      const key = `${streamId}|${terminalIds.join(",")}|${conversationIds.join(",")}`;
+      if (key === lastSubKey) return;
+      lastSubKey = key;
       try {
-        await api.subscribeEvents(streamId, { terminals: [...wanted], conversation: [...conversations.keys()], sync: true });
+        await api.subscribeEvents(streamId, { terminals: terminalIds, conversation: conversationIds, sync: true });
       } catch {
-        // 流已失效时会随断线重连重新订阅，这里无需提示。
+        // 发送失败时清掉缓存键，下次变化或重连后会重新下发。
+        if (lastSubKey === key) lastSubKey = "";
       }
     }, 0);
+  }
+
+  function resubscribe() {
+    pushSubscription(true);
   }
 
   // 终端视图挂载时登记；返回的函数在卸载时取消登记。
@@ -436,7 +465,7 @@ export function createRemoteSession() {
     uploads, portHints, forwards, fileProgress, dropTargetId, pendingCommands, histories,
     dismissUpload, forgetFileProgress, dismissPortHint, loadForwards, upsertForward, forwardPort, stopForward,
     selectedHost, selectedState, connectedCount, hostTerminals, activeTerminal,
-    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe: pushSubscription,
+    refresh, reclaimTerminal, setHostState, selectHost, upsertTerminal, start, stop, attachTerminal, attachConversation, resubscribe,
   };
 }
 

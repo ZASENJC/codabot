@@ -70,8 +70,33 @@ pub enum ConvBody {
     TurnEnd { durationMs: u64 },
     /// 分界线：`compact`（上下文压缩）或 `clear`（`/clear` 后换了会话文件）。
     Divider { reason: String },
-    /// 后台任务通知、接口错误等提示。
+    /// 后台接口错误、警告等提示。
     Notice { text: String, level: String },
+    /// 子代理或后台任务通知（`<task-notification>`，来自 `user`、`attachment.queued_command` 或 `queue-operation`）：
+    /// 不直接进中栏消息流或排队列表，由前端收进输入框上方的固定状态条，点击后再打开查看。
+    TaskNotification {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        taskId: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolUseId: Option<String>,
+        /// `subagent`（子代理）或 `background`（后台命令 / 任务）。
+        taskKind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        summary: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outputFile: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolUses: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        durationMs: Option<u64>,
+    },
     /// 排队操作：`enqueue` / `remove` / `dequeue` / `popAll`。
     Queue { op: String, text: String },
 }
@@ -146,6 +171,42 @@ pub struct LiveView {
     /// 会话记录只在下次提交时才写，状态条以这里为准（§6.6）。空闲时实时层只带这一项。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// 终端页脚上的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`），供固定任务条在启动记录已翻出本页时仍提示。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<String>,
+    /// 终端页脚上显示的当前模型名称（如 `agy` 页脚的 `Gemini 4 Neon`），供新会话首条回复之前与切模型后即时反映。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 终端页脚上显示的当前思考强度（小写，如 `high`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 终端屏幕状态槽里实时列出的运行中子代理 / 后台任务（如 `agy` 输入框下方的 `● Agent(type: role)  Reading file · 18s`）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<LiveTask>,
+    /// 终端空输入框里由 CLI 生成的幽灵自动补全建议（仅 Claude Code，已去掉 `↵ send` 等尾注与静态占位符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+}
+
+/// 终端屏幕状态槽里实时显示的一条子代理或后台任务。
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTask {
+    /// `subagent` 或 `background`。
+    pub kind: String,
+    /// `running` / `waiting` / `completed` / `failed` / `stopped`。
+    pub status: String,
+    /// 角色名或任务标题（如 `Frontend Modules Researcher`）。
+    pub title: String,
+    /// 子代理类型（如 `research`、`browser`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagentType: Option<String>,
+    /// 屏幕上实时显示的当前动作（如 `Reading file`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// 屏幕上实时显示的已运行时间（如 `18s`、`1m 20s`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed: Option<String>,
 }
 
 /// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。
@@ -163,6 +224,12 @@ pub struct LiveDialog {
     /// 特定选择器：`model`（`/model` 打开的模型选择器，作答用 `modelPick`，绝不回车——回车会改全局默认）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picker: Option<String>,
+    /// 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示选择器未列出全部档位）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effortLevels: Option<Vec<String>>,
+    /// 快捷键作答动作（如 `agy` 的 `ctrl+k approve · alt+j manage`）；非空时中栏按快捷键按钮展示。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<super::agentApi::DialogAction>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -254,9 +321,12 @@ pub struct ComposeOutcome {
     /// `switchModel` 时选择器里列出的模型（原样的选项行，前端缓存后用作模型菜单）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// `switchModel` 时选择器里观测到的所选模型支持的思考强度档位（空数组表示明确不支持；缺省表示未列出全部档位）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effortLevels: Option<Vec<String>>,
 }
 
-/// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（`Task` / `Agent` 工具）自己的会话记录（TV5）。
+/// `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理（CC `Task`/`Agent` 或 `agy` `invoke_subagent`）自己的会话记录（TV5）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvSubagent {
@@ -264,14 +334,24 @@ pub struct ConvSubagent {
     pub entries: Vec<ConvEntry>,
     /// 文件过大，只读了末尾。
     pub truncated: bool,
+    /// 子代理自身记录中汇总的元数据（模型、思考强度、上下文用量等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ConvMeta>,
 }
 
-/// 中栏 CC 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。
+fn defaultConvAdapter() -> super::api::Adapter {
+    super::api::Adapter::ClaudeCode
+}
+
+/// 中栏远程 TUI 会话索引的一项（本机 `<data>/harness/ccSessions.json`，只存元数据，§6.2）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CcSession {
-    /// 中栏会话 id（即 CC 的 `--session-id`）。
+    /// 中栏会话 id（CC 为 `--session-id`，`agy` 新建时为本机索引 id、首条消息后由 `lastSessionId` 指向真实 conversation UUID）。
     pub sessionId: String,
+    /// 所属 CLI 适配器（缺省为 `claudeCode`，兼容已有索引文件）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
     pub hostId: String,
     /// 远端工作目录。
     pub cwd: String,
@@ -294,6 +374,9 @@ pub struct CcSession {
     /// 会话里 `/clear` 换过文件后最新的 CC 会话 id（续接与读历史用它；缺省即 `sessionId`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lastSessionId: Option<String>,
+    /// 是否已确认存在可读对话历史（新建尚未发消息时为 `Some(false)`，旧索引缺省为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hasHistory: Option<bool>,
     pub createdAt: u64,
     pub updatedAt: u64,
 }
@@ -305,12 +388,15 @@ pub struct CcSessionList {
     pub sessions: Vec<CcSession>,
 }
 
-/// `POST /cc/sessions`：在远端新建一个 CC 会话（新开受管 tmux 终端，`launch: claudeCode`）。
+/// `POST /cc/sessions`：在远端新建一个中栏 TUI 会话（受管 tmux 终端，`claudeCode` 或 `agy`）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcCreate {
     pub hostId: String,
     pub cwd: String,
+    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -340,6 +426,9 @@ pub struct CcPatch {
     /// 受管 tmux 会话已不在远端（接回时 `SESSION_NOT_FOUND`）：清掉会话名，之后不再尝试接回，会话照常留在历史里。
     #[serde(default)]
     pub ended: bool,
+    /// 更新是否已确认存在可读对话历史（左栏据此过滤无历史信息的空会话）。
+    #[serde(default)]
+    pub hasHistory: Option<bool>,
 }
 
 /// `POST /cc/attach`：把已打开的终端（手动启动的 CC）认作中栏会话（TV5）。
@@ -356,9 +445,18 @@ pub struct CcAttach {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CcHistoryRequest {
     pub cwd: String,
+    /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
+    #[serde(default = "defaultConvAdapter")]
+    pub adapter: super::api::Adapter,
+    /// 是否严格按 `cwd` 过滤（左栏按工程聚合时为 `true`，`agy` 只返回匹配该工作区的可读会话）。
+    #[serde(default)]
+    pub filterByCwd: bool,
+    /// 最多返回的主会话条数（缺省 30，范围 `1..=100`）。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
-/// `POST /hosts/:hostId/cc/history`：远端某目录下的 CC 会话（续接用，TV5）。
+/// `POST /hosts/:hostId/cc/history`：远端某目录下有可读历史的 CC / Antigravity 主会话（左栏历史与续接用，TV5）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CcHistoryItem {
@@ -366,10 +464,50 @@ pub struct CcHistoryItem {
     pub title: String,
     pub modifiedAt: u64,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CcHistory {
     pub items: Vec<CcHistoryItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hasMore: bool,
+}
+
+/// `POST /hosts/:hostId/cc/history/batch`：按工作区批量扫描远端可读主会话。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CcHistoryBatchRequest {
+    pub workspaces: Vec<String>,
+    #[serde(default)]
+    pub adapters: Vec<super::api::Adapter>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcHistoryBatchGroup {
+    pub cwd: String,
+    pub adapter: super::api::Adapter,
+    pub items: Vec<CcHistoryItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hasMore: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcHistoryBatch {
+    pub groups: Vec<CcHistoryBatchGroup>,
+    pub durationMs: u64,
+}
+
+/// 读未入本机索引的远端历史会话记录时由路由传入的定位线索（主机、适配器与可选远端目录）。
+#[derive(Clone, Debug)]
+pub struct HistoryLookup {
+    pub hostId: String,
+    pub adapter: super::api::Adapter,
+    pub cwd: Option<String>,
 }

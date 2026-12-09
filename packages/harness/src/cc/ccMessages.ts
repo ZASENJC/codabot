@@ -1,17 +1,20 @@
 // 远程 Claude Code 会话记录的展示级条目 → 消息列表（设计 harnessTermViewDesign §4.2、§6.4）：用户消息、斜杠命令与分界各成一项，
 // 两条用户消息之间的正文、思考与工具调用合成一条助手消息，工具结果按 `toolUseId` 配回调用，与 `agy` 共用 `rows/messageRows.vue`。
 import type { AcpDiffBlock, AcpToolCall } from "@coda/contracts/harnessAcp";
-import type { HarnessConvEntry } from "@coda/contracts/harnessRemote";
+import type { HarnessConvEntry, HarnessConvLiveTask } from "@coda/contracts/harnessRemote";
 import type { RowMessage } from "../rows/toolMeta";
 
 type Kind = HarnessConvEntry["kind"];
 type EntryOf<K extends Kind> = Extract<HarnessConvEntry, { kind: K }>;
 
-// CC 工具名 → ACP 的 ToolKind（决定图标与默认展开）。
+// 远程 TUI（Claude Code / Antigravity）工具名 → ACP 的 ToolKind（决定图标与展示形式）。
 const toolKinds: Record<string, string> = {
   Bash: "execute",
   BashOutput: "execute",
   KillShell: "execute",
+  TaskOutput: "execute",
+  TaskStop: "execute",
+  Monitor: "execute",
   Read: "read",
   NotebookRead: "read",
   Edit: "edit",
@@ -25,6 +28,21 @@ const toolKinds: Record<string, string> = {
   WebSearch: "fetch",
   Task: "think",
   Agent: "think",
+  run_command: "execute",
+  manage_task: "execute",
+  schedule: "execute",
+  read_file: "read",
+  read_resource: "read",
+  list_resources: "read",
+  edit_file: "edit",
+  write_file: "edit",
+  search_web: "fetch",
+  search_marketplace: "search",
+  invoke_subagent: "think",
+  define_subagent: "think",
+  manage_subagents: "think",
+  send_message: "think",
+  call_mcp_tool: "fetch",
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -36,13 +54,20 @@ function text(value: unknown): string {
 }
 
 function toolDiffs(name: string, input: Record<string, unknown>): AcpDiffBlock[] | undefined {
-  const path = text(input.file_path) || text(input.notebook_path);
+  const path = text(input.file_path) || text(input.notebook_path) || text(input.Path);
   if (!path) return undefined;
   if (name === "Edit") return [{ path, oldText: text(input.old_string), newText: text(input.new_string) }];
   if (name === "Write") return [{ path, newText: text(input.content) }];
   if (name === "MultiEdit" && Array.isArray(input.edits)) {
     return input.edits.map(edit => ({ path, oldText: text(record(edit).old_string), newText: text(record(edit).new_string) }));
   }
+  if (name === "edit_file") {
+    if (Array.isArray(input.Edits)) {
+      return input.Edits.map(edit => ({ path, oldText: text(record(edit).Target), newText: text(record(edit).Replacement) }));
+    }
+    return [{ path, oldText: text(input.Target), newText: text(input.Replacement) }];
+  }
+  if (name === "write_file") return [{ path, newText: text(input.Content) }];
   return undefined;
 }
 
@@ -61,7 +86,10 @@ function questionArgs(input: Record<string, unknown>): unknown {
 function toolTitle(name: string, input: Record<string, unknown>): string {
   if (name === "Bash") return text(input.description) || name;
   if (name === "Task" || name === "Agent") return text(input.description) || name;
-  return name;
+  if (name === "run_command") return text(input.toolSummary) || name;
+  if (name === "invoke_subagent") return text(input.Role) || name;
+  if (name === "call_mcp_tool") return text(input.ToolName) || name;
+  return text(input.toolSummary) || name;
 }
 
 export function toolCallOf(entry: EntryOf<"toolUse">): AcpToolCall {
@@ -71,7 +99,7 @@ export function toolCallOf(entry: EntryOf<"toolUse">): AcpToolCall {
     toolCallId: entry.toolUseId,
     name: entry.name,
     title: toolTitle(entry.name, input),
-    kind: toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") ? "fetch" : "other"),
+    kind: toolKinds[entry.name] ?? (entry.name.startsWith("mcp__") || entry.name.startsWith("mcp_") ? "fetch" : "other"),
     status: "in_progress",
     args: isQuestion ? questionArgs(input) : entry.input,
     diffs: toolDiffs(entry.name, input),
@@ -99,23 +127,160 @@ const dividerText: Record<string, string> = {
   clear: "已清空，开始新的会话记录",
 };
 
+export type CcTaskKind = "subagent" | "background";
+export type CcTaskStatus = "running" | "waiting" | "completed" | "failed" | "stopped";
+
+export interface CcTaskUsage {
+  tokens?: number;
+  toolUses?: number;
+  durationMs?: number;
+}
+
+/** 固定显示在输入框上方的子代理或后台任务项（点击后展开查看输出与子代理会话记录）。 */
+export interface CcTaskItem {
+  key: string;
+  kind: CcTaskKind;
+  status: CcTaskStatus;
+  title: string;
+  summary?: string;
+  subagentType?: string;
+  model?: string;
+  workspace?: string;
+  toolUseId?: string;
+  taskId?: string;
+  agentId?: string;
+  prompt?: string;
+  command?: string;
+  outputFile?: string;
+  result?: string;
+  truncated?: boolean;
+  /** 来源条目在当前会话文件里的偏移与序号（输出被截断时按此补取全文）。 */
+  fullEntry?: { offset: number; index: number };
+  usage?: CcTaskUsage;
+  /** 实时层从终端状态槽提取的当前动作（如 `Reading file`）与已运行时间（如 `18s`）。 */
+  activity?: string;
+  elapsed?: string;
+  /** 子代理发回结果的次数（多轮协作时标明）。 */
+  replies?: number;
+  /** 仅来自屏幕实时状态槽、当前页会话记录里还没有启动条目的项。 */
+  liveOnly?: boolean;
+  startedAt: number;
+  updatedAt: number;
+  background: boolean;
+}
+
 export interface CcConversationView {
   messages: RowMessage[];
-  /** 已排队、还没送达的消息（`queue-operation enqueue` 之后、对应的 `queued` 用户消息之前）。 */
+  /** 已排队、还没送达的用户消息（不含 `<task-notification>`）。 */
   pending: string[];
+  /** 当前会话里的子代理与后台任务（按出现顺序；不直接把通知正文塞进消息流）。 */
+  tasks: CcTaskItem[];
   /** 最后一条之后会话还在跑（最后一个回合没有 `turnEnd`、也没被打断）。 */
   open: boolean;
 }
 
-/** 把条目（按偏移升序）转成消息列表。纯函数：同样的条目得到同样的结果，增量到达时整体重算。 */
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function firstLine(value: string): string {
+  const line = value.split(/\r?\n/).find(part => part.trim())?.trim() ?? "";
+  return line.length > 88 ? `${line.slice(0, 88)}…` : line;
+}
+
+function entryIndexOf(id: string): number {
+  const colon = id.lastIndexOf(":");
+  const parsed = colon >= 0 ? Number.parseInt(id.slice(colon + 1), 10) : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function matchText(pattern: RegExp, raw: string): string {
+  return pattern.exec(raw)?.[1]?.trim() ?? "";
+}
+
+function titleFromSummary(summary: string, kind: CcTaskKind): string {
+  const trimmed = summary.trim();
+  const quoted = /"([^"\n]+)"/.exec(trimmed)?.[1]?.trim();
+  if (quoted) return quoted;
+  const cleaned = trimmed.replace(/\s+(?:completed|failed|stopped|killed)(?:\s*\([^)]*\))?\s*$/i, "").trim();
+  return cleaned || (kind === "subagent" ? "子代理" : "后台任务");
+}
+
+function statusFromNotification(status: string | undefined, summary: string): CcTaskStatus {
+  const raw = (status ?? "").trim().toLowerCase();
+  if (raw === "failed" || raw === "error" || raw === "errored" || raw === "timed_out" || raw === "timeout") return "failed";
+  if (raw === "killed" || raw === "stopped" || raw === "cancelled" || raw === "canceled" || raw === "aborted") return "stopped";
+  if (raw === "waiting" || raw === "idle" || raw === "paused") return "waiting";
+  if (raw === "running" || raw === "in_progress" || raw === "pending") return "running";
+  if (raw === "completed" || raw === "done" || raw === "success") return "completed";
+  if (/exit code\s+[1-9]\d*/i.test(summary) || /\b(?:failed|error|timed out)\b/i.test(summary)) return "failed";
+  if (/\b(?:killed|stopped|cancelled|canceled)\b/i.test(summary)) return "stopped";
+  return "completed";
+}
+
+function parseManageSubagentsList(raw: string): Array<{ conversationId: string; role?: string; type?: string; state?: string; transcript?: string }> {
+  const start = raw.indexOf("[");
+  const end = raw.lastIndexOf("]");
+  if (start < 0 || end <= start) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap(item => {
+      const obj = record(item);
+      const conversationId = text(obj.conversationId);
+      if (!conversationId) return [];
+      const transcript = text(obj.transcript).replace(/^file:\/\//, "") || undefined;
+      return [{
+        conversationId,
+        role: text(obj.role) || undefined,
+        type: text(obj.type) || undefined,
+        state: text(obj.state) || undefined,
+        transcript,
+      }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function mergeUsage(task: CcTaskItem, patch: CcTaskUsage) {
+  if (patch.tokens === undefined && patch.toolUses === undefined && patch.durationMs === undefined) return;
+  const next: CcTaskUsage = { ...task.usage };
+  if (patch.tokens !== undefined) next.tokens = patch.tokens;
+  if (patch.toolUses !== undefined) next.toolUses = patch.toolUses;
+  if (patch.durationMs !== undefined) next.durationMs = patch.durationMs;
+  task.usage = next;
+}
+
+function taskIdFromToolArgs(tool: AcpToolCall): string {
+  const args = record(tool.args);
+  return text(args.task_id) || text(args.bash_id) || text(args.shell_id);
+}
+
+/** 把条目（按偏移升序）转成消息列表与子代理 / 后台任务列表。纯函数：同样的条目得到同样的结果，增量到达时整体重算。 */
 export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConversationView {
   const messages: RowMessage[] = [];
   const tools = new Map<string, AcpToolCall>();
+  let tasks: CcTaskItem[] = [];
+  let taskByToolUse = new Map<string, CcTaskItem>();
+  let taskById = new Map<string, CcTaskItem>();
   let pending: string[] = [];
   let assistant: RowMessage | undefined;
   let open = false;
 
   const at = (entry: HarnessConvEntry) => (entry.at ? Date.parse(entry.at) : 0) || 0;
+  const linkTask = (item: CcTaskItem) => {
+    if (item.toolUseId) taskByToolUse.set(item.toolUseId, item);
+    if (item.taskId) taskById.set(item.taskId, item);
+    if (item.agentId) taskById.set(item.agentId, item);
+  };
+  const findTask = (toolUseId?: string, taskId?: string) =>
+    (toolUseId ? taskByToolUse.get(toolUseId) : undefined) ?? (taskId ? taskById.get(taskId) : undefined);
+  const pushTask = (item: CcTaskItem) => {
+    tasks.push(item);
+    linkTask(item);
+    return item;
+  };
   const assistantFor = (entry: HarnessConvEntry): RowMessage => {
     if (!assistant) {
       assistant = { id: `a:${entry.id}`, role: "assistant", text: "", parts: [], createdAt: at(entry) };
@@ -129,6 +294,10 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
   };
   const settle = (status: "completed" | "failed") => {
     for (const tool of tools.values()) if (tool.status === "in_progress") tool.status = status;
+    // 前台子代理随回合结束 / 打断收口；后台子代理与后台命令跨回合持续运行，只由通知或停止工具收口
+    for (const item of tasks) {
+      if (!item.background && item.status === "running") item.status = status === "failed" ? "stopped" : "completed";
+    }
   };
   // 上一条是被隐藏的设置命令：紧跟的命令输出一并隐藏
   let hidingOutput = false;
@@ -141,10 +310,8 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
       case "user": {
         assistant = undefined;
         open = true;
-        if (entry.queued) {
-          const index = pending.indexOf(entry.text);
-          if (index >= 0) pending.splice(index, 1);
-        }
+        const index = pending.indexOf(entry.text);
+        if (index >= 0) pending.splice(index, 1);
         messages.push({ id: entry.id, role: "user", text: entry.text, createdAt: at(entry), queued: entry.queued, images: entry.images });
         break;
       }
@@ -173,6 +340,60 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         const tool = toolCallOf(entry);
         tools.set(tool.toolCallId, tool);
         assistantFor(entry).parts!.push({ type: "tool", tool });
+        const input = record(entry.input);
+        const now = at(entry);
+        if (entry.name === "Agent" || entry.name === "Task") {
+          const background = input.run_in_background === true;
+          const title = text(input.description) || text(input.name) || text(input.subagent_type) || "子代理";
+          pushTask({
+            key: `tool:${entry.toolUseId}`,
+            kind: "subagent",
+            status: "running",
+            title,
+            subagentType: text(input.subagent_type) || undefined,
+            model: text(input.model) || undefined,
+            toolUseId: entry.toolUseId,
+            prompt: text(input.prompt) || undefined,
+            startedAt: now,
+            updatedAt: now,
+            background,
+          });
+        } else if (entry.name === "invoke_subagent") {
+          const subagentType = text(input.TypeName) || undefined;
+          const title = text(input.Role) || subagentType || "子代理";
+          const rawModel = text(input.Model);
+          const model = rawModel && rawModel !== "inherit" ? rawModel : undefined;
+          const rawWorkspace = text(input.Workspace);
+          const workspace = rawWorkspace && rawWorkspace !== "inherit" ? rawWorkspace : undefined;
+          pushTask({
+            key: `tool:${entry.toolUseId}`,
+            kind: "subagent",
+            status: "running",
+            title,
+            subagentType,
+            model,
+            workspace,
+            toolUseId: entry.toolUseId,
+            prompt: text(input.Prompt) || undefined,
+            startedAt: now,
+            updatedAt: now,
+            background: true,
+          });
+        } else if ((entry.name === "Bash" && input.run_in_background === true) || entry.name === "Monitor") {
+          const command = text(input.command) || text(input.script);
+          const title = text(input.description) || firstLine(command) || "后台命令";
+          pushTask({
+            key: `tool:${entry.toolUseId}`,
+            kind: "background",
+            status: "running",
+            title,
+            toolUseId: entry.toolUseId,
+            command: command || undefined,
+            startedAt: now,
+            updatedAt: now,
+            background: true,
+          });
+        }
         break;
       }
       case "toolResult": {
@@ -180,6 +401,222 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         if (tool) {
           tool.status = entry.isError ? "failed" : "completed";
           tool.output = resultOutput(entry);
+        }
+        const extra = record(entry.extra);
+        const now = at(entry);
+        const agentId =
+          text(extra.agentId) ||
+          matchText(/\bagentId:\s*([A-Za-z0-9_-]+)/, entry.text) ||
+          matchText(/"conversationId"\s*:\s*"([0-9a-f-]{8,64})"/i, entry.text);
+        const bgTaskId =
+          text(extra.backgroundTaskId) ||
+          matchText(/running in background with ID:\s*([A-Za-z0-9_-]+)/i, entry.text) ||
+          matchText(/background task with task id:\s*([^\s\r\n]+)/i, entry.text);
+        const outputFile =
+          text(extra.outputFile) ||
+          matchText(/(?:output_file|Output is being written to|Task logs are available at):\s*(\S+)/i, entry.text).replace(/^file:\/\//, "");
+        const isAsyncAgent =
+          extra.isAsync === true ||
+          extra.status === "async_launched" ||
+          /^Async agent launched/i.test(entry.text.trim()) ||
+          entry.text.includes("Created the following subagent:");
+        const isBgBash = Boolean(bgTaskId) || extra.backgroundedByUser === true;
+
+        let task = taskByToolUse.get(entry.toolUseId);
+        // 前台 Bash / `agy` run_command / schedule 切入后台：由 toolResult 补登到固定任务条
+        if (!task && tool && (tool.name === "Bash" || tool.name === "run_command" || tool.name === "schedule") && isBgBash) {
+          const args = record(tool.args);
+          const command =
+            text(args.command) ||
+            text(args.CommandLine) ||
+            text(args.CronExpression) ||
+            (typeof args.DurationSeconds === "number" ? `Timer ${args.DurationSeconds}s` : "");
+          const fallbackTitle = tool.name === "schedule" ? firstLine(text(args.Prompt)) || "定时任务" : firstLine(command) || "后台命令";
+          task = pushTask({
+            key: `tool:${entry.toolUseId}`,
+            kind: "background",
+            status: "running",
+            title: text(args.description) || text(args.toolSummary) || text(extra.description) || fallbackTitle,
+            toolUseId: entry.toolUseId,
+            taskId: bgTaskId || undefined,
+            command: command || undefined,
+            outputFile: outputFile || undefined,
+            startedAt: now,
+            updatedAt: now,
+            background: true,
+          });
+        }
+        if (task) {
+          task.updatedAt = Math.max(task.updatedAt, now);
+          if (agentId) {
+            task.agentId = agentId;
+            if (!task.taskId) task.taskId = agentId;
+          }
+          if (bgTaskId) task.taskId = bgTaskId;
+          if (outputFile) task.outputFile = outputFile;
+          if (text(extra.workspace) && !task.workspace) task.workspace = text(extra.workspace);
+          if (text(extra.description) && (task.title === "子代理" || task.title === "后台命令")) task.title = text(extra.description);
+          linkTask(task);
+
+          const stillRunningAsync =
+            !entry.isError &&
+            ((task.kind === "subagent" && (isAsyncAgent || (task.background && extra.status !== "completed" && !extra.totalDurationMs))) ||
+              (task.kind === "background" && (isBgBash || task.background)));
+          if (stillRunningAsync) {
+            task.background = true;
+          } else {
+            task.status = entry.isError ? "failed" : extra.interrupted === true ? "stopped" : "completed";
+            if (entry.text.trim()) {
+              task.result = entry.text;
+              task.truncated = Boolean(entry.truncated);
+              task.fullEntry = { offset: entry.offset, index: entryIndexOf(entry.id) };
+            }
+            mergeUsage(task, {
+              tokens: num(extra.totalTokens),
+              toolUses: num(extra.totalToolUseCount),
+              durationMs: num(extra.totalDurationMs),
+            });
+          }
+        } else if (tool && (tool.name === "TaskOutput" || tool.name === "BashOutput")) {
+          const target = findTask(undefined, taskIdFromToolArgs(tool));
+          if (target && !target.result && entry.text.trim()) {
+            target.result = entry.text;
+            target.truncated = Boolean(entry.truncated);
+            target.fullEntry = { offset: entry.offset, index: entryIndexOf(entry.id) };
+            target.updatedAt = Math.max(target.updatedAt, now);
+          }
+        } else if (tool && (tool.name === "TaskStop" || tool.name === "KillShell") && !entry.isError) {
+          const target = findTask(undefined, taskIdFromToolArgs(tool));
+          if (target && (target.status === "running" || target.status === "waiting")) {
+            target.status = "stopped";
+            target.updatedAt = Math.max(target.updatedAt, now);
+          }
+        } else if (tool && tool.name === "manage_subagents" && !entry.isError) {
+          const args = record(tool.args);
+          const action = text(args.Action);
+          if (action === "kill_all") {
+            for (const item of tasks) {
+              if (item.kind === "subagent" && (item.status === "running" || item.status === "waiting")) {
+                item.status = "stopped";
+                item.updatedAt = Math.max(item.updatedAt, now);
+              }
+            }
+          } else if (action === "kill" && Array.isArray(args.ConversationIds)) {
+            for (const rawId of args.ConversationIds) {
+              const target = findTask(undefined, text(rawId));
+              if (target && (target.status === "running" || target.status === "waiting")) {
+                target.status = "stopped";
+                target.updatedAt = Math.max(target.updatedAt, now);
+              }
+            }
+          } else if (action === "list") {
+            for (const listed of parseManageSubagentsList(entry.text)) {
+              const existing = findTask(undefined, listed.conversationId);
+              const mappedStatus = listed.state ? statusFromNotification(listed.state, "") : "running";
+              if (!existing) {
+                pushTask({
+                  key: `task:${listed.conversationId}`,
+                  kind: "subagent",
+                  status: mappedStatus,
+                  title: listed.role || listed.type || "子代理",
+                  subagentType: listed.type,
+                  taskId: listed.conversationId,
+                  agentId: listed.conversationId,
+                  outputFile: listed.transcript,
+                  startedAt: now,
+                  updatedAt: now,
+                  background: true,
+                });
+              } else {
+                if (listed.role && existing.title === "子代理") existing.title = listed.role;
+                if (listed.type && !existing.subagentType) existing.subagentType = listed.type;
+                if (listed.transcript && !existing.outputFile) existing.outputFile = listed.transcript;
+                if (listed.state && (existing.status === "running" || existing.status === "waiting")) {
+                  existing.status = mappedStatus;
+                }
+              }
+            }
+          }
+        } else if (tool && tool.name === "manage_task" && !entry.isError) {
+          const args = record(tool.args);
+          if (text(args.Action) === "kill") {
+            const target = findTask(undefined, text(args.TaskId));
+            if (target && (target.status === "running" || target.status === "waiting")) {
+              target.status = "stopped";
+              target.updatedAt = Math.max(target.updatedAt, now);
+            }
+          }
+        } else if (tool && tool.name === "send_message" && !entry.isError) {
+          const recipient = text(record(tool.args).Recipient);
+          const target = findTask(undefined, recipient);
+          if (target && target.kind === "subagent" && target.status !== "stopped") {
+            target.status = "running";
+            target.updatedAt = Math.max(target.updatedAt, now);
+          }
+        }
+        break;
+      }
+      case "taskNotification": {
+        // 子代理 / 后台任务完成通知统一归拢到固定任务条，不进入中栏消息流或排队列表
+        const now = at(entry);
+        if (entry.taskId === "*" && entry.taskKind === "all") {
+          for (const item of tasks) {
+            if (item.status === "running" || item.status === "waiting") {
+              item.status = "stopped";
+              item.updatedAt = Math.max(item.updatedAt, now);
+            }
+          }
+          break;
+        }
+        const nextStatus = statusFromNotification(entry.status, entry.summary);
+        const kind: CcTaskKind = entry.taskKind === "subagent" ? "subagent" : "background";
+        let task = findTask(entry.toolUseId, entry.taskId);
+        if (!task && !entry.toolUseId && !entry.taskId) {
+          task = tasks.find(item => !item.toolUseId && !item.taskId && item.summary === entry.summary);
+        }
+        if (!task) {
+          task = pushTask({
+            key: entry.toolUseId ? `tool:${entry.toolUseId}` : entry.taskId ? `task:${entry.taskId}` : `note:${entry.id}`,
+            kind,
+            status: nextStatus,
+            title: titleFromSummary(entry.summary, kind),
+            summary: entry.summary,
+            toolUseId: entry.toolUseId,
+            taskId: entry.taskId,
+            agentId: kind === "subagent" ? entry.taskId : undefined,
+            outputFile: entry.outputFile,
+            result: entry.result,
+            truncated: Boolean(entry.truncated),
+            fullEntry: entry.result ? { offset: entry.offset, index: entryIndexOf(entry.id) } : undefined,
+            replies: kind === "subagent" && entry.result ? 1 : undefined,
+            startedAt: now,
+            updatedAt: now,
+            background: true,
+          });
+          mergeUsage(task, { tokens: entry.tokens, toolUses: entry.toolUses, durationMs: entry.durationMs });
+        } else {
+          if (kind === "subagent") task.kind = "subagent";
+          task.status = nextStatus;
+          task.updatedAt = Math.max(task.updatedAt, now);
+          if (entry.summary) {
+            task.summary = entry.summary;
+            if (!task.title || task.title === "子代理" || task.title === "后台命令" || task.title === "后台任务") {
+              task.title = titleFromSummary(entry.summary, task.kind);
+            }
+          }
+          if (entry.toolUseId && !task.toolUseId) task.toolUseId = entry.toolUseId;
+          if (entry.taskId && !task.taskId) task.taskId = entry.taskId;
+          if (task.kind === "subagent" && entry.taskId && !task.agentId) task.agentId = entry.taskId;
+          if (entry.outputFile) task.outputFile = entry.outputFile;
+          if (entry.result) {
+            task.result = entry.result;
+            task.truncated = Boolean(entry.truncated);
+            task.fullEntry = { offset: entry.offset, index: entryIndexOf(entry.id) };
+            if (task.kind === "subagent") task.replies = (task.replies ?? 0) + 1;
+          }
+          const inferredDuration = entry.durationMs ?? (task.startedAt > 0 && now > task.startedAt ? now - task.startedAt : undefined);
+          mergeUsage(task, { tokens: entry.tokens, toolUses: entry.toolUses, durationMs: inferredDuration });
+          linkTask(task);
         }
         break;
       }
@@ -197,15 +634,20 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
         settle("completed");
         open = false;
         pending = [];
+        if (entry.reason === "clear") {
+          tasks = [];
+          taskByToolUse = new Map();
+          taskById = new Map();
+        }
         note(entry, "divider", dividerText[entry.reason] ?? "分界");
         break;
       case "notice":
         note(entry, "notice", entry.text, entry.level);
         break;
       case "queue":
-        if (entry.op === "enqueue") pending.push(entry.text);
+        if (entry.op === "enqueue" && entry.text) pending.push(entry.text);
         else if (entry.op === "popAll") pending = [];
-        else if (entry.op === "remove" || entry.op === "dequeue") {
+        else if ((entry.op === "remove" || entry.op === "dequeue") && entry.text) {
           const index = pending.indexOf(entry.text);
           if (index >= 0) pending.splice(index, 1);
         }
@@ -213,10 +655,127 @@ export function buildCcMessages(entries: readonly HarnessConvEntry[]): CcConvers
     }
   }
   // 助手消息只剩空壳（比如只有被跳过的空思考）时不显示
-  return { messages: messages.filter(item => item.role === "user" || item.note || item.parts?.length), pending, open };
+  return { messages: messages.filter(item => item.role === "user" || item.note || item.parts?.length), pending, tasks, open };
 }
 
 /** 比较用的规范化文本：去掉 Markdown 符号与空白（实时块与会话记录对齐，§5.3）。 */
 export function normalizeText(value: string): string {
   return value.replace(/[`*_#>~|[\]()-]/g, "").replace(/\s+/g, "");
+}
+
+function normTaskTitle(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function liveTaskStatus(status: string): CcTaskStatus {
+  const raw = status.trim().toLowerCase();
+  if (raw === "waiting" || raw === "idle" || raw === "paused") return "waiting";
+  if (raw === "completed" || raw === "done") return "completed";
+  if (raw === "failed" || raw === "error") return "failed";
+  if (raw === "stopped" || raw === "killed" || raw === "canceled" || raw === "cancelled") return "stopped";
+  return "running";
+}
+
+function liveTitleMatchScore(task: CcTaskItem, live: HarnessConvLiveTask, liveNorm: string, livePrefix: string): number {
+  const taskNorm = normTaskTitle(task.title);
+  const typeMatch = !live.subagentType || !task.subagentType || live.subagentType.toLowerCase() === task.subagentType.toLowerCase();
+  const active = task.status === "running" || task.status === "waiting";
+  if (taskNorm === liveNorm) {
+    return (active ? 100 : 40) + (typeMatch ? 20 : 0);
+  }
+  if (livePrefix.length >= 4 && taskNorm.startsWith(livePrefix)) {
+    return (active ? 70 : 20) + (typeMatch ? 15 : 0);
+  }
+  return 0;
+}
+
+/**
+ * 将会话记录里的子代理 / 后台任务与终端屏幕状态槽里的实时状态合并（`agy` 的实时动作与耗时）：
+ * - 已在记录里的按角色/标题 1 对 1 补全实时 `activity` / `elapsed` 与状态；
+ * - 记录尚未滑到本页（或刚启动尚未落盘）的实时项直接以 `liveOnly` 展示；
+ * - 运行中与等待中排在前（尽量保持与终端屏幕一致的顺序），其余按最近更新倒序。
+ */
+export function mergeLiveTasks(
+  tasks: readonly CcTaskItem[],
+  liveTasks: readonly HarnessConvLiveTask[],
+  ended: boolean,
+): CcTaskItem[] {
+  const merged = tasks.map((item, order) => ({
+    item: ended && (item.status === "running" || item.status === "waiting")
+      ? { ...item, status: "stopped" as CcTaskStatus }
+      : { ...item },
+    order,
+    liveOrder: Number.MAX_SAFE_INTEGER,
+  }));
+
+  if (!ended && liveTasks.length) {
+    const claimed = new Set<number>();
+    liveTasks.forEach((live, liveIndex) => {
+      const kind: CcTaskKind = live.kind === "subagent" ? "subagent" : "background";
+      const liveNorm = normTaskTitle(live.title);
+      const stripped = live.title.trim().replace(/(?:\.\.\.|…)+$/, "");
+      const livePrefix = stripped !== live.title.trim() ? normTaskTitle(stripped) : "";
+      const nextStatus = liveTaskStatus(live.status);
+
+      let bestIdx = -1;
+      let bestScore = 0;
+      for (let i = merged.length - 1; i >= 0; i -= 1) {
+        if (claimed.has(i)) continue;
+        const candidate = merged[i]!.item;
+        if (candidate.kind !== kind) continue;
+        // 已被显式停止的旧任务不复用为新启动的同名运行中任务
+        if (candidate.status === "stopped" && (nextStatus === "running" || nextStatus === "waiting")) continue;
+        const score = liveTitleMatchScore(candidate, live, liveNorm, livePrefix);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        claimed.add(bestIdx);
+        const entry = merged[bestIdx]!;
+        entry.liveOrder = liveIndex;
+        const target = entry.item;
+        if (live.activity) target.activity = live.activity;
+        if (live.elapsed) target.elapsed = live.elapsed;
+        if (live.subagentType && !target.subagentType) target.subagentType = live.subagentType;
+        if (nextStatus === "running" || nextStatus === "waiting" || nextStatus === "failed" || nextStatus === "stopped") {
+          target.status = nextStatus;
+        } else if (nextStatus === "completed" && (target.status === "running" || target.status === "waiting")) {
+          target.status = "completed";
+        }
+      } else {
+        merged.push({
+          item: {
+            key: `live:${kind}:${live.subagentType ?? ""}:${liveNorm}:${liveIndex}`,
+            kind,
+            status: nextStatus,
+            title: live.title,
+            subagentType: live.subagentType,
+            activity: live.activity,
+            elapsed: live.elapsed,
+            startedAt: 0,
+            updatedAt: 0,
+            background: true,
+            liveOnly: true,
+          },
+          order: merged.length,
+          liveOrder: liveIndex,
+        });
+      }
+    });
+  }
+
+  const rank = (status: CcTaskStatus) => (status === "running" ? 0 : status === "waiting" ? 1 : 2);
+  return merged
+    .sort((a, b) => {
+      const aRank = rank(a.item.status);
+      const bRank = rank(b.item.status);
+      if (aRank !== bRank) return aRank - bRank;
+      if (aRank < 2 && a.liveOrder !== b.liveOrder) return a.liveOrder - b.liveOrder;
+      if (b.item.updatedAt !== a.item.updatedAt) return b.item.updatedAt - a.item.updatedAt;
+      return b.order - a.order;
+    })
+    .map(entry => entry.item);
 }

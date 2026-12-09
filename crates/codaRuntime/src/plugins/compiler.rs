@@ -334,7 +334,7 @@ async fn runWorkerSubprocess(
     cancel: &CancellationToken,
 ) -> Result<Option<String>, CompilerError> {
     use coda_core::supervisor::processGroup;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     if cancel.is_cancelled() {
@@ -351,6 +351,9 @@ async fn runWorkerSubprocess(
         std::io::pipe().map_err(|_| CompilerError::bad("无法创建插件编译输入管道"))?;
     let (mut stdoutReader, stdoutWriter) =
         std::io::pipe().map_err(|_| CompilerError::bad("无法创建插件编译输出管道"))?;
+    let (stderrReader, stderrWriter) =
+        std::io::pipe().map_err(|_| CompilerError::bad("无法创建插件编译输出管道"))?;
+    coda_core::diagnostics::forwardStderr("pluginCompiler", stderrReader);
 
     let mut command = Command::new(exe);
     command
@@ -358,7 +361,7 @@ async fn runWorkerSubprocess(
         .env_clear()
         .stdin(stdinReader)
         .stdout(stdoutWriter)
-        .stderr(Stdio::null());
+        .stderr(stderrWriter);
     #[cfg(windows)]
     for key in ["SYSTEMROOT", "SystemRoot", "WINDIR"] {
         if let Some(val) = std::env::var_os(key) {
@@ -472,6 +475,7 @@ async fn runWorkerSubprocess(
         .map_err(|_| CompilerError::bad("插件源码嵌套过深或无法解析"))?;
 
     if !status.success() {
+        tracing::warn!(exitCode = ?status.code(), "插件编译进程异常退出");
         return Err(CompilerError::bad("插件源码嵌套过深或无法解析"));
     }
 

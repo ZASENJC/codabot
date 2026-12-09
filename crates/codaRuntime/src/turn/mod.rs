@@ -71,14 +71,22 @@ impl TurnError {
         }
     }
     pub(crate) fn response(self) -> Response {
-        let data = self.code.map(|code| json!({"code":code}));
-        (
+        let data = self.code.as_ref().map(|code| json!({"code":code}));
+        let mut response = (
             self.status,
             Json(json!({"code":self.status.as_u16(), "data":data, "message":self.message})),
         )
-            .into_response()
+            .into_response();
+        if let Some(code) = self.code {
+            response.extensions_mut().insert(ErrorCode(code));
+        }
+        response
     }
 }
+
+/// 随响应扩展带出业务错误码，供路由入口写诊断日志。
+#[derive(Clone)]
+pub(crate) struct ErrorCode(pub(crate) String);
 
 pub struct TurnRequest {
     pub background: Option<crate::delegation::background::BackgroundTurn>,

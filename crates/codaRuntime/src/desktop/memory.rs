@@ -29,15 +29,17 @@ pub fn afterCompaction(
     policy: Arc<BotPolicy>,
     summary: &str,
 ) -> Result<()> {
+    // QQ 非主人会话等只允许降级提取（不产生 S 级）。
+    let floor = if context.restrictedExtraction() {
+        ExtractionMode::Restricted
+    } else {
+        ExtractionMode::Current
+    };
     let Some((extractorModelId, snapshot)) =
         store.prepareCompactionExtraction(&context, summary, |configured| match configured {
-            None => (None, ExtractionMode::Current),
-            Some(id) if id.starts_with("custom:") && !model.isLocalOwner() => {
-                (None, ExtractionMode::Current)
-            }
-            Some(id) if !id.starts_with("custom:") && model.isCustom() => {
-                (None, ExtractionMode::Current)
-            }
+            None => (None, floor),
+            Some(id) if id.starts_with("custom:") && !model.isLocalOwner() => (None, floor),
+            Some(id) if !id.starts_with("custom:") && model.isCustom() => (None, floor),
             Some(id) => (Some(id.to_owned()), ExtractionMode::Restricted),
         })?
     else {
@@ -61,10 +63,10 @@ pub fn afterCompaction(
         .await
         {
             Ok(Ok(())) => (),
-            Ok(Err(error)) => eprintln!("压缩时整理记忆失败：{error}"),
+            Ok(Err(error)) => tracing::warn!("压缩时整理记忆失败：{error}"),
             Err(_) => {
                 cancel.cancel();
-                eprintln!("压缩时整理记忆超时");
+                tracing::warn!("压缩时整理记忆超时");
             }
         }
     });
@@ -102,6 +104,19 @@ async fn extract(
     };
     // 向量调用始终锚定原会话句柄，避免提取模型切到 custom: 时丢失原账号快照。
     let embedder = model.embedding(&store).await?;
+    completeAndApply(store, snapshot, &activeModel, embedder, prompt, &policy, cancel).await
+}
+
+/// 用给定提示词调一次模型，解析出记忆操作并写入快照对应的记忆库（压缩提取与 QQ 群聊记录提炼共用）。
+pub(crate) async fn completeAndApply(
+    store: Arc<MemoryStore>,
+    snapshot: MemoryExtraction,
+    activeModel: &Arc<BoundModel>,
+    embedder: Option<Arc<dyn crate::memory::MemoryEmbedder>>,
+    prompt: crate::policy::PromptPair,
+    policy: &BotPolicy,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let request = ModelRequest {
         purpose: RequestPurpose::Generation,
         session_id: Uuid::new_v4().to_string(),
@@ -152,7 +167,7 @@ async fn extract(
     };
     match store.applyExtraction(snapshot, &serde_json::to_value(ops)?, embedder)? {
         ExtractionOutcome::Applied(_) => (),
-        ExtractionOutcome::Skipped(reason) => eprintln!("压缩时整理记忆已跳过：{reason}"),
+        ExtractionOutcome::Skipped(reason) => tracing::warn!("压缩时整理记忆已跳过：{reason}"),
     }
     Ok(())
 }

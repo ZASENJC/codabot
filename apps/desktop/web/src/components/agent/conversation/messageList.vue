@@ -1,6 +1,6 @@
 <template>
   <div class="messageViewport" :class="{ hasLocator: showLocator, locatorAside: showLocator && Boolean(locatorHost) }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
-    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" tabindex="0">
+    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" :data-harness-quote-root="scope.surface === 'harness' ? '1' : undefined" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
@@ -20,7 +20,7 @@
             <actionButton compactTouch @click="emit('retryIntro')">重试</actionButton>
           </p>
         </section>
-        <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话">
+        <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话" data-quote-skip="1">
           <span class="harnessWelcomeIcon" aria-hidden="true">
             <icon-terminal-2 :size="24" />
           </span>
@@ -62,6 +62,7 @@
               v-if="item.goalRound"
               class="goalRoundDivider"
               role="separator"
+              data-quote-skip="1"
               :aria-label="`自动续跑，第 ${item.goalRound.roundIndex}/${item.goalRound.maxGoalRounds} 轮`"
               @vue:updated="measureMessage($event.el?.parentElement ?? null)"
               @animationend.self="settle">
@@ -72,20 +73,20 @@
               </span>
               <span class="goalRoundLine" aria-hidden="true" />
             </div>
-            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" :data-quote-message-id="item.id" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
-                <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
+                <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考" data-quote-skip="1">
                   <thinkingOrb />
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
-                  <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
-                  <div v-if="item.relay" class="relayHeader">
+                  <div v-if="item.report" class="reportHeader" data-quote-skip="1"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
+                  <div v-if="item.relay" class="relayHeader" data-quote-skip="1">
                     <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
                     <span>{{ relayLabel(item.relay) }}</span>
                   </div>
-                  <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
-                  <div v-if="item.link" class="relayHeader">
+                  <div v-if="item.directTo" class="reportHeader" data-quote-skip="1"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
+                  <div v-if="item.link" class="relayHeader" data-quote-skip="1">
                     <icon-plug-connected :size="14" aria-hidden="true" />
                     <span>来自远端 · {{ item.link.source }}{{ item.link.kind === "ask" ? " · 等回复" : "" }}</span>
                   </div>
@@ -136,6 +137,7 @@
                         <button
                           type="button"
                           class="harnessTimelineToggle"
+                          data-quote-skip="1"
                           :aria-expanded="isTimelineExpanded(block.key)"
                           @click="toggleTimeline(block.key, $event)">
                           <span class="timelineLeading">
@@ -163,6 +165,7 @@
                             <button
                               type="button"
                               class="timelineStepToggle"
+                              data-quote-skip="1"
                               :aria-expanded="!(step.part.collapsed ?? true)"
                               @click="toggleTimelineStep(step.part, $event)">
                               <span v-if="step.part.tool.status === 'running'" class="stepPulse" role="img" aria-label="执行中" />
@@ -204,11 +207,21 @@
                         :data-streaming-bubble="block.streaming ? '1' : undefined"
                         :style="block.enterDelayMs ? { '--bubbleIndex': Math.min(block.bubbleIndex, 8), '--bubbleDelay': `${block.enterDelayMs}ms` } : { '--bubbleIndex': Math.min(block.bubbleIndex, 8) }"
                         @animationend.self="onBubbleAnimationEnd(item.id, block.key, $event)" />
-                      <template v-else>
+                      <browserPanel
+                        v-else-if="block.kind === 'browserPreview' && browserMessages.tools.has(item.id)"
+                        class="browserPreview"
+                        data-quote-skip="1"
+                        :tools="browserMessages.tools.get(item.id)!"
+                        :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
+                        :directory="directory"
+                        :active="active"
+                        :live="item.id === browserMessages.liveMessageId" />
+                      <template v-else-if="block.kind === 'single'">
                         <div v-if="block.part.type === 'thinking' && block.part.content && scope.kind !== 'bot'" class="messageReasoning thinkingBlock" :class="{ live: isThinkingLive(item, block.part.id) }">
                           <button
                             type="button"
                             class="reasoningToggle"
+                            data-quote-skip="1"
                             :aria-expanded="!(block.part.collapsed ?? true)"
                             @click="block.part.collapsed = !(block.part.collapsed ?? true)">
                             <icon-chevron-right class="expandIcon" :class="{ open: !(block.part.collapsed ?? true) }" :size="14" aria-hidden="true" />
@@ -228,14 +241,53 @@
                       </template>
                     </template>
                   </template>
-                  <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
-                  <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
+                  <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
+                  <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
+                    <template v-if="userQuoteParts(item)">
+                      <div class="userQuoteList" aria-label="引用回复">
+                        <div
+                          v-for="(quoteItem, qIndex) in userQuoteParts(item)!.quotes"
+                          :key="qIndex"
+                          class="userQuoteCard">
+                          <div class="userQuoteSource">
+                            <span v-if="userQuoteParts(item)!.quotes.length > 1" class="userQuoteIndex tabularNums">#{{ qIndex + 1 }}</span>
+                            <div class="userQuoteBody">
+                              <p
+                                class="userQuoteText"
+                                :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
+                                {{ quoteItem.text }}
+                              </p>
+                              <button
+                                v-if="isLongQuoteText(quoteItem.text)"
+                                type="button"
+                                class="userQuoteToggle"
+                                data-quote-skip="1"
+                                :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
+                                @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
+                                {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
+                              </button>
+                            </div>
+                          </div>
+                          <div v-if="quoteItem.reply" class="userQuoteReply">
+                            <icon-corner-down-right :size="13" class="userQuoteReplyIcon" aria-hidden="true" />
+                            <span class="userQuoteReplyText">{{ quoteItem.reply }}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <mentionContent
+                        v-if="userQuoteParts(item)!.body"
+                        :content="userQuoteParts(item)!.body"
+                        :mentions="item.mentions"
+                        :directory="directory" />
+                    </template>
+                    <mentionContent v-else :content="item.content" :mentions="item.mentions" :directory="directory" />
+                  </div>
                   <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
-                  <div v-else-if="item.cancelled" class="messageStatus" role="status">已停止生成</div>
+                  <div v-else-if="item.cancelled" class="messageStatus" role="status" data-quote-skip="1">已停止生成</div>
                 </div>
               </div>
             </div>
-            <div v-if="!item.streaming && !item.goalRound" class="messageActions">
+            <div v-if="!item.streaming && !item.goalRound" class="messageActions" data-quote-skip="1">
               <template v-if="editingId === item.id">
                 <actionButton :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" aria-hidden="true" />取消</actionButton>
                 <span class="editingHint">正在下方编辑</span>
@@ -249,7 +301,6 @@
                 <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
-            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
           </div>
         </div>
       </div>
@@ -281,10 +332,9 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconCornerDownRight, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconPlugConnected, IconRefresh, IconRepeat, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
-import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
-import { ensureElementPlus } from "@/lib/elementPlus";
+import { isBrowserTool, parseBrowserToolSession } from "@/components/builtinTools/browser/browserClient";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -306,26 +356,18 @@ import { splitBotReplyBubbles } from "@/components/bot/botReplyBubbles";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
+import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
-const browserPanel = defineAsyncComponent(async () => {
-  await ensureElementPlus();
-  return import("@/components/builtinTools/browser/browserPanel.vue");
-});
+const browserPanel = defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue"));
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; resend: [message: AgentMessage]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
 const scope = useAgentScope();
 function readBrowserSessionHint(tool: AgentToolCall): { id?: string; closed?: boolean } {
-  try {
-    const firstLine = (tool.result ?? "").trimStart().split("\n", 1)[0];
-    if (firstLine?.startsWith("{")) {
-      const parsed: unknown = JSON.parse(firstLine);
-      if (parsed && typeof parsed === "object" && "browserSessionId" in parsed && typeof parsed.browserSessionId === "string" && parsed.browserSessionId.trim()) {
-        const status = "status" in parsed ? parsed.status : undefined;
-        return { id: parsed.browserSessionId.trim(), closed: status === "closed" };
-      }
-    }
-  } catch { /* 工具失败可能返回纯文本。 */ }
+  const parsed = parseBrowserToolSession(tool.result);
+  if (parsed?.browserSessionId) {
+    return { id: parsed.browserSessionId, closed: parsed.status === "closed" };
+  }
   const argId = tool.args?.browserSessionId;
   return typeof argId === "string" && argId.trim() ? { id: argId.trim() } : {};
 }
@@ -443,7 +485,8 @@ type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
   | { kind: "textBubble"; key: string; partId: string; content: string; streaming: boolean; bubbleIndex: number; enterDelayMs: number; livePop: boolean }
   | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
-  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary };
+  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary }
+  | { kind: "browserPreview"; key: string };
 
 type BubblePopState = { delay: number; done: boolean };
 const bubblePopSchedule = new Map<string, { lastAt: number; entries: Map<string, BubblePopState> }>();
@@ -490,6 +533,23 @@ function settleAllPoppingBubbles() {
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
 const expandedTimelines = reactive(new Set<string>());
+const expandedUserQuotes = reactive(new Set<string>());
+
+function userQuoteParts(message: AgentMessage) {
+  if (scope.surface !== "harness" || message.role !== "user" || message.relay || message.link) return null;
+  const parsed = splitLeadingQuotes(message.content, Boolean(message.attachments?.length));
+  if (!parsed || parsed.quotes.some(quote => quote.text.includes("{{mention:") || Boolean(quote.reply?.includes("{{mention:")))) return null;
+  return parsed;
+}
+
+function toggleUserQuote(key: string, event: MouseEvent) {
+  if (expandedUserQuotes.has(key)) expandedUserQuotes.delete(key);
+  else expandedUserQuotes.add(key);
+  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+  void nextTick(() => {
+    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+  });
+}
 
 onMounted(() => {
   if (scope.kind !== "bot" || isMobile) return;
@@ -598,7 +658,31 @@ function isHarnessTimelinePart(part: ToolPart): boolean {
   return true;
 }
 
+const visibleBlocksCache = new WeakMap<AgentMessage, { tools: ReadonlySet<string>; blocks: VisibleMessageBlock[] }>();
+
+function canCacheVisibleBlocks(message: AgentMessage): boolean {
+  if (message.streaming) return false;
+  if (scope.kind === "bot") {
+    const group = bubblePopSchedule.get(message.id);
+    if (group) {
+      for (const state of group.entries.values()) {
+        if (!state.done) return false;
+      }
+    }
+  }
+  const parts = message.parts;
+  if (!parts?.length) return true;
+  return !parts.some(part =>
+    part.type === "tool" && (part.tool.status === "running" || (part.tool.question && !part.tool.question.answered)),
+  );
+}
+
 function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
+  const cacheable = canCacheVisibleBlocks(message);
+  if (cacheable) {
+    const cached = visibleBlocksCache.get(message);
+    if (cached && cached.tools === customCardTools.value) return cached.blocks;
+  }
   const parts = message.parts ?? [];
   const blocks: VisibleMessageBlock[] = [];
   let noticeBuffer: ToolPart[] = [];
@@ -608,6 +692,8 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   let seenTextSlots = 0;
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
+  const hasBrowserPreview = browserMessages.value.tools.has(message.id);
+  let browserEmitted = false;
 
   const flushNotices = () => {
     if (!noticeBuffer.length) return;
@@ -694,7 +780,15 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     if (part.type === "tool") {
       seenTools += 1;
       if (isHiddenGroupMessageTool(part.tool)) continue;
-      if (isBrowserTool(part.tool) && !part.tool.question?.permission) continue;
+      if (isBrowserTool(part.tool)) {
+        if (hasBrowserPreview && !browserEmitted) {
+          flushNotices();
+          flushTimeline();
+          blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+          browserEmitted = true;
+        }
+        if (!part.tool.question?.permission) continue;
+      }
       if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
         if (part.id === todoState.anchorPartId) {
           flushNotices();
@@ -718,6 +812,12 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   }
   flushNotices();
   flushTimeline();
+  if (hasBrowserPreview && !browserEmitted) {
+    blocks.push({ kind: "browserPreview", key: `${message.id}:browser` });
+  }
+  if (cacheable) {
+    visibleBlocksCache.set(message, { tools: customCardTools.value, blocks });
+  }
   return blocks;
 }
 
@@ -882,6 +982,7 @@ let messageScrollOffset = 0;
 // 定位条高亮需要响应滚动，单独保留一份响应式偏移。
 const locatorOffset = ref(0);
 let syncBottomScroll: ((rectHeight?: number) => boolean) | undefined;
+let syncViewportHeightScroll: (() => boolean) | undefined;
 const messageKeys = computed(() => displayedMessages.value.map(item => item.id));
 // ACT: 只常驻当前轮的实时画面，历史浏览器消息仍按需挂载，避免长对话累积连接和 DOM。
 const retainedMessages = computed(() => displayedMessages.value.flatMap((item, index) => item.streaming || item.id === props.editingId || item.id === browserMessages.value.liveMessageId ? [index] : []));
@@ -903,17 +1004,27 @@ const messageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(comput
     useCachedMeasurements: !props.active,
     // ACT: 实时行读取当前高度，避免延后执行的观察记录覆盖本轮同步测量；历史行仍使用缓存。
     measureElement: (element, entry, instance) => props.active && element.dataset.liveMessage ? element.offsetHeight : measureElement(element, entry, instance),
-    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；视口被软键盘压缩时同步贴底。
-    observeElementRect: (instance, onChange) => observeElementRect(instance, rect => {
-      if (!rect.height) return;
-      if (!messageListInitialized.value && atLatestMessage.value) {
-        instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-        instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
-      } else if (props.active && atLatestMessage.value) {
-        syncBottomScroll?.(rect.height);
-      }
-      onChange(rect);
-    }),
+    // ACT: v-show 隐藏时保留视口与行高，避免零尺寸清空正在输入的工具表单；首次打开在计算可见范围前直接定位到底部，避免先渲染顶部消息闪屏；
+    // 纵向虚拟列表不依赖视口宽度，纯水平缩放（高度不变）时跳过强制贴底测量与虚拟列表刷新，避免拖拽分栏逐帧回流。
+    observeElementRect: (instance, onChange) => {
+      let lastObservedHeight = 0;
+      return observeElementRect(instance, rect => {
+        if (!rect.height) return;
+        const heightChanged = rect.height !== lastObservedHeight;
+        lastObservedHeight = rect.height;
+        if (!messageListInitialized.value && atLatestMessage.value) {
+          instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+          instance.scrollOffset = Math.max(instance.getTotalSize() - rect.height, 0);
+        } else if (messageListInitialized.value && !heightChanged) {
+          return;
+        } else if (props.active) {
+          if (!syncViewportHeightScroll?.() && atLatestMessage.value) {
+            syncBottomScroll?.(rect.height);
+          }
+        }
+        onChange(rect);
+      });
+    },
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...retained])].sort((left, right) => left - right),
     onChange(instance) {
       if (!messageListInitialized.value) {
@@ -947,14 +1058,27 @@ const messageTrack = ref<HTMLDivElement>();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let motionReady = false;
 let motionFrame = 0;
-onBeforeUnmount(() => { if (motionFrame) cancelAnimationFrame(motionFrame); });
+let bottomFrame = 0;
+onBeforeUnmount(() => {
+  if (motionFrame) cancelAnimationFrame(motionFrame);
+  if (bottomFrame) cancelAnimationFrame(bottomFrame);
+});
 // 本页发出的消息两种对话都滚到底；动效只在 bot 对话就绪后播放，避免首次打开历史消息时触发推移动画。
-const { enteringIds, flyingIds, adaptBubble, syncBottom, restoreOffset, scrollToBottom, settle } = useMessageMotion({
+const { enteringIds, flyingIds, adaptBubble, syncBottom, syncViewportHeight, restoreOffset, scrollToBottom, settle } = useMessageMotion({
   list: messageList, track: messageTrack, virtualizer: messageVirtualizer, messages: displayedMessages, atLatestMessage,
   active: () => props.active, animated: () => motionReady && scope.kind === "bot" && !reducedMotion.matches,
 });
 syncBottomScroll = syncBottom;
-defineExpose({ scrollToBottom });
+syncViewportHeightScroll = syncViewportHeight;
+function scrollToLatest() {
+  scrollToBottom();
+  if (bottomFrame) cancelAnimationFrame(bottomFrame);
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0;
+    if (props.active && atLatestMessage.value) syncBottom();
+  });
+}
+defineExpose({ scrollToBottom: scrollToLatest });
 
 // bot 对话里用户本人发出超过三条时，右缘显示定位条；窄屏与触屏没有悬停，不显示。
 // 每条用户消息一条刻度；预览气泡的正文取它之后、下一条用户消息之前 Coda 第一段最终回复（去掉 Markdown 标记）。
@@ -1016,7 +1140,9 @@ function measureMessage(element: Element | ComponentPublicInstance | null) {
   // 实时行与首次挂载、还没量过的行都在本次 DOM 提交内量真实高度：滚动中库会跳过同步测量，留给下一帧的 ResizeObserver，
   // 快速滚动时新行先按估算高度排一帧再跳到真实位置（行间重叠或空出一截），看起来是闪烁；实时行则会随换行先下移再被拉回。
   if (!live && instance.itemSizeCache.has(key)) {
-    instance.measureElement(element);
+    if (instance.elementsCache.get(key) !== element) {
+      instance.measureElement(element);
+    }
     return;
   }
   const height = element.offsetHeight;
@@ -1044,6 +1170,10 @@ watch([() => props.active, messageList], async ([active, element], _previous, on
     motionFrame = 0;
   }
   if (!active || !element) {
+    if (bottomFrame) {
+      cancelAnimationFrame(bottomFrame);
+      bottomFrame = 0;
+    }
     motionReady = false;
     settleAllPoppingBubbles();
     return;
@@ -1140,6 +1270,10 @@ const welcomeSuggestions = [
 
 <style lang="scss">
 .agentConversation {
+  &.harnessSurface .messageViewport .messageList {
+    scrollbar-gutter: auto;
+  }
+
   .messageViewport {
     position: relative;
     display: flex;
@@ -1220,6 +1354,7 @@ const welcomeSuggestions = [
       align-items: center;
       justify-content: center;
       gap: var(--uiSpace12);
+      box-sizing: border-box;
       width: min(100%, 480px);
       margin: 0 auto;
       padding: var(--uiSpace24) var(--uiSpace16);
@@ -1491,7 +1626,7 @@ const welcomeSuggestions = [
         margin-top: 4px;
       }
 
-      .browserPreview { margin-top: 6px; }
+      .browserPreview { align-self: flex-start; margin: var(--uiSpace4) 0; }
 
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {
@@ -1733,6 +1868,124 @@ const welcomeSuggestions = [
         white-space: pre-wrap;
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
+
+        .userQuoteList {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace6);
+          margin-bottom: var(--uiSpace6);
+
+          &:last-child {
+            margin-bottom: 0;
+          }
+        }
+
+        .userQuoteCard {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace6) var(--uiSpace8);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+        }
+
+        .userQuoteSource {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          min-width: 0;
+          padding-left: var(--uiSpace8);
+          border-left: 2px solid var(--uiBorderControl);
+        }
+
+        .userQuoteIndex {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          min-width: 20px;
+          height: 18px;
+          padding: 0 var(--uiSpace4);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
+          font-weight: 600;
+        }
+
+        .userQuoteBody {
+          display: flex;
+          flex: 1;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: var(--uiSpace2);
+          min-width: 0;
+        }
+
+        .userQuoteText {
+          display: -webkit-box;
+          margin: 0;
+          overflow: hidden;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 3;
+
+          &.expanded {
+            display: block;
+            -webkit-line-clamp: unset;
+          }
+        }
+
+        .userQuoteToggle {
+          padding: 0 var(--uiSpace4);
+          border: 0;
+          border-radius: var(--uiRadiusSm);
+          background: transparent;
+          color: var(--uiTextTertiary);
+          font: inherit;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          cursor: pointer;
+          user-select: none;
+
+          &:hover {
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFocusPlate);
+            color: var(--uiTextPrimary);
+          }
+        }
+
+        .userQuoteReply {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--uiSpace6);
+          padding-top: var(--uiSpace4);
+          border-top: 1px solid var(--uiBorderSubtle);
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+        }
+
+        .userQuoteReplyIcon {
+          flex-shrink: 0;
+          margin-top: 3px;
+          color: var(--uiBrandText);
+        }
+
+        .userQuoteReplyText {
+          flex: 1;
+          min-width: 0;
+          white-space: pre-wrap;
+          word-break: break-word;
+        }
       }
 
       .messageStatus {
@@ -2112,10 +2365,20 @@ const welcomeSuggestions = [
 
   &.harnessSurface {
     .messageViewport {
+      // 保持 .messageList 满宽承接左右留空滚轮热区与右缘滚动条，同时把 .messageSpace 居中限宽为阅读列：
+      // 宽屏拖拽左右分栏时行宽不变，避免虚拟列表对每条 .messageRow 逐帧触发 ResizeObserver 与 rAF 测量。
+      .messageSpace {
+        width: min(100%, calc(880px + var(--uiSpace24) * 2));
+        margin-inline: auto;
+      }
+
+      .messageRow {
+        padding-inline: var(--uiSpace24);
+      }
+
       .messageRow > .chatEntry,
       .messageRow > .goalRoundDivider,
       .messageRow > .messageActions,
-      .messageRow > .browserPreview,
       .messageRow > .messageTime {
         width: min(100%, 880px);
         margin-inline: auto;

@@ -252,7 +252,7 @@ pub(super) fn botPluginsDescriptor() -> Value {
     json!({
         "name": "botPlugins",
         "label": "插件绑定",
-        "description": "View or set the tool plugins (tools) and skills (skills) bound to you. A regular Coda can use all enabled plugins by default; with preset or custom bindings only bound plugins are used. Changes take effect next turn.",
+        "description": "View or set the tool plugins (tools) and skills (skills) bound to you. A regular Coda can use all enabled plugins by default; with preset or custom bindings only bound plugins are used. Core tools and connector plugins (connectorTools in list, such as qqOfficial) are always available to every Coda and cannot be bound or unbound. Changes take effect next turn.",
         "executionMode": "sequential",
         "parameters": {
             "type": "object",

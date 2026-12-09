@@ -1,6 +1,6 @@
 # Coda Harness 远程 VPS 侧边栏、真实 TUI 操控与本地双向镜像立项设计
 
-> 状态（2026-12-07）：**H0.3 修订定稿，H1a-1 至 H3 已合入 `dev`，前端预览开关已移除并默认开放**（H0 立项后经源码对照评审（H0.1）、愿景对齐讨论（H0.2）与传输性能核对（H0.3）修订，实施中追加工作树跟随、工作树工程与按 git 对齐，决策 `H-D1`～`H-D23` 已拍板；H1a-1、H1a-2、H1b、H2a、H2b 与 H3 均已实现并合入；其后合入的远程工具包 T1–T4（`vps*` 工具补齐到 24 个并经作用域授权开放，见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)）、D70 三栏排版、终端路径与网址点开、`BROWSER` 转交与滚轮修正仍待实机复验；原 `localStorage.codaHarnessRemotePreview` 预览开关已移除，正式构建默认显示远程入口；M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真机，详见第 10 节各阶段「进度」与 §10.3 已知限制）。
+> 状态（2026-12-09）：**H0.3 修订定稿，H1a-1 至 H3、远程工具包 T1–T4、远程联调 L1–L4（含 `L-D13`）与远程终端会话视图 TV0–TV5（含 `TV-D14`～`TV-D17`）均已合入 `dev`，前端预览开关已移除并默认开放**（H0 立项后经源码对照评审（H0.1）、愿景对齐讨论（H0.2）与传输性能核对（H0.3）修订，实施中追加工作树跟随、工作树工程与按 git 对齐，决策 `H-D1`～`H-D23` 已拍板；远程工具包详见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md)，远程联调详见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)，远程终端会话视图详见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)；部分双平台实机项仍待复验；M6 独立 `Coda Harness` App 发布验收尚未开始，须待用户同意与真机，详见第 10 节各阶段「进度」与 §10.3 已知限制）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)（其「工具化与 MCP」已登记本能力的例外：全局 MCP 令牌看不到，对外只经作用域授权开放），客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，客户端构建链去 Bun 与原生内置工具规范服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda Harness 远程 VPS 工作区、真实 SSH TUI 侧边栏、原生 TUI 操控、本地工作树镜像同步与单向隔离架构** 的唯一立项与架构设计文档。
 
 ---
@@ -31,7 +31,7 @@
 | `H-D7` | 三层解耦配置与跨 App 绑定锁 | 「VPS 主机档案」「同步映射与基准索引」「本地工作区目录」三层拆开：前两者存本机 `<data>/harness/`（私钥、密码、口令只进 `codaCore` 系统钥匙串），绝不向项目目录写同步配置；同一本地目录同一时刻只允许一个同步绑定生效，由扩展 `coda_core::lease` 的跨 App 绑定锁保证 | §3.1 |
 | `H-D8` | 落点与防覆写 | 同步按工程配置：本机端限定在左侧当前已打开的工程之内（工程根目录或其子目录，子目录可在工程目录树中选择或新建），不再新建工程之外的独立本地目录（早期方式 A 建立的绑定照常运行）；上下级目录不能各自绑定（禁止嵌套）；双边非空且有差异时强制三选一初始化方向，绝不静默覆盖；双边均为 git 仓库时先比 `HEAD` 与工作区改动，只比对差异集合 | §3.2 |
 | `H-D9` | 工作区切换与连接保活 | 镜像目录统一纳入左上角现有工程下拉框（带 `☁ <hostAlias>`、写者端与同步态指示）；右侧 SSH 连接池应用级常驻，切换左侧工作区或暂离 Harness 均不断线；首页空态提供 `[连接远程 VPS]`，同步栏提供 `[在左侧 Harness 打开]` | §3.3、§7.1 |
-| `H-D10` | 单向隔离与信任门 | 协议、终端、凭据三层硬隔离：不实现 `-A`/`-R`/X11 且显式拒绝服务端发起的此类通道；OSC 52 读永久禁用、写默认禁用；凭据不出 Rust。同步内容一律视为不可信输入：远端改动命中可执行配置或 Agent 指令文件时进入「待审」，本地构建、执行类工具与指令加载前必须经主人确认；回合污点护栏默认开启；外传闸门阻止本地 Agent 被诱导把镜像目录以外的本机内容发往远端。**例外**：主人按同步绑定开启的远程联调（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)），远端可经本机发起的助手通道读写该绑定的本机工作区、请求本机命令（逐条弹卡）并与联调会话往来；协议层约束不变 | §4.5、§6.8、§9 |
+| `H-D10` | 单向隔离与信任门 | 协议、终端、凭据三层硬隔离：不实现 `-A`/`-R`/X11 且显式拒绝服务端发起的此类通道；OSC 52 读永久禁用、写默认禁用；凭据不出 Rust。同步内容一律视为不可信输入：远端改动命中可执行配置或 Agent 指令文件时进入「待审」，本地构建、执行类工具与指令加载前必须经主人确认；回合污点护栏默认开启；外传闸门阻止本地 Agent 被诱导把镜像目录以外的本机内容发往远端。**例外**：主人按同步绑定开启的远程联调（[`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)），远端可经本机发起的助手通道读写该绑定的本机工作区、请求本机命令（默认逐条弹卡，可按绑定切换「智能允许 / 完全访问」，见 `L-D13`）并与联调会话往来；协议层约束不变 | §4.5、§6.8、§9 |
 | `H-D11` | 回环流式通道 | 保持 `crates/codaCore/src/gateway/guard.rs` 拒绝 HTTP Upgrade 的边界：每个页面只开**一条多路复用流**（`GET /api/harness/remote/events`），按订阅推送全部终端与同步事件，规避回环网关 HTTP/1.1 下 WebView 同主机 6 连接上限；输入走 `POST .../input`，前端单飞队列合并按键并附 `inputSeq`，服务端按序去重 | §4.2 |
 | `H-D12` | 工具暴露与路由守卫 | 原生工具（H0.2 定 10 个，远程工具包 T1 补齐到 24 个，§8.2）由 `crates/codaHarness` 实现、经 `crates/codaRuntime` 注册进 `ToolCatalog`，以 `botToolGroups` 折叠组 `"harnessRemote"` 按需展开；只对本机桌面主人的 Harness 与 Coda 对话回合开放（接力、配对设备、例行任务、群聊协作与连接器回合不展开），全局 MCP 令牌看不到；2026-12-06 起另经作用域授权开放给 agy 会话与主人签发的对外 MCP 客户端（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) `T-D7`）；`/api/harness/remote` 登记进 `relayLocalOnly` 与 `pairedLocalOnly`，全部路由（含 GET 与事件流）要求本机来源的严格守卫 | §2.3、§8 |
 | `H-D13` | 原生 TUI 操控 | 本地 Harness 只经远端 CLI Agent 的**原生交互 TUI** 操控它，不使用 `claude -p`、`codex exec --json` 等无头结构化委派；参照 Magpie（`yetone/magpie`）`internal/tuidrive` 与 `internal/claudetui` 的做法，以 Rust 原生重写 CLI 适配器（就绪/忙碌/空闲/对话框判定、清洗后分段粘贴、回显确认、回车重试至会话记录出现、从会话记录读回答）；信任、登录、权限类对话框只由真人或主人授权卡作答 | §5.1–§5.4、§5.6 |
@@ -41,7 +41,7 @@
 | `H-D17` | 端口转发与自动提议 | 仅本机回环 `-L` 正向转发；识别终端输出中的 `localhost:<port>`（开发服务、远端 CLI 登录回调）时提议一键转发并打开；主机栏「端口转发」弹层主动发现远端监听端口并可手动添加，转发按工程记住、重连或重启 Coda 后自动恢复；打开本机浏览器只由用户点击 | §4.1、§7.1 |
 | `H-D18` | 人机同控 | 每个终端有明确控制权：默认「我控制」，本地 Harness 只能读，单次发送须逐次弹授权卡（借用）；在对话中经授权卡交给 Harness 接管后可连续操作，经授权卡可开新会话；真人在终端按任意键或点「收回」立即收回控制权，触发收回的按键不发往远端，远端正在运行的任务继续运行；接管随发起回合结束自动交还（远程联调开启「联调期间可接管」时例外，接管持续到联调结束） | §5.5 |
 | `H-D19` | 本地构建闭环 | 每个镜像绑定可保存本地构建命令；状态条「同步并在本地构建」先执行同步屏障，再交由左侧 Harness 在本机执行并在对话中展示结果；Harness 可把失败日志发回远端 CLI 修复并循环 | §6.11 |
-| `H-D20` | 传输性能与前台优先 | 终端与传输共用一条 SSH 连接（不另开数据连接）；开启 `nodelay`；按 OpenSSH 默认 `MaxSessions 10` 管理会话通道配额，终端优先；上传把 SFTP 并发用满服务端每通道 2 MiB 窗口，下载与大文件按剩余配额多通道并行；增量改动超过阈值改走 `tar` + `zstd` 打包流；终端有输入或交互延迟上升时批量传输自动降档，每台主机可设速率上限 | §4.1、§6.12 |
+| `H-D20` | 传输性能与前台优先 | 终端与传输共用一条 SSH 连接（不另开数据连接）；开启 `nodelay`；客户端不对终端数设硬上限（以服务器 `MaxSessions` 为准，仅在遇拒时记录观测上限作后台并发退让），短命令、SFTP 与流式后台通道各设并发上限并在通道临时紧张时退避重试；上传把 SFTP 并发用满服务端每通道 2 MiB 窗口，下载与大文件按剩余配额多通道并行；增量改动超过阈值改走 `tar` + `zstd` 打包流；终端有输入或交互延迟上升时批量传输自动降档，每台主机可设速率上限 | §4.1、§6.12 |
 | `H-D21` | 工作树跟随 | 同步绑定记下仓库主工作树与当前同步的工作树；状态条「工作树」下拉列出远端仓库的全部工作树，远端新建工作树时提示「开成新工程 / 让当前工程改为同步它 / 忽略」；切换前确认本机没有未推回改动、冲突与待审（实时双向先推到旧工作树），再以新工作树为准对齐——内容相同的按远端摘要跳过传输，被覆盖与删除的本机文件进回收目录，被忽略的构建缓存保留；本机 git 只移动 `HEAD`、分支引用与暂存区跟到同一提交；本机始终是同一个工程文件夹，新建终端默认进入当前工作树；嵌套在当前工作树里的其他工作树与仓库两端都不同步 | §6.1、§7.1 |
 | `H-D22` | 工作树工程与工作区文件夹规范 | 一个工作树对应一个本机文件夹、一个 Harness 工程与一条同步绑定，会话随工程归属，同一工程里的会话不分绑不同工作树；两端一致的同级布局 `<仓库目录名>.worktrees/<名称>/`，名称取分支名；本机工作树一律取自本机主克隆（`git worktree add`）；`.agent/` 等本机专属目录硬排除；新建、左栏分组、归档（只归档本机 / 两端归档，分支保留、会话并入主工程）与对话内开工作树（`vpsWorktreeOpen`） | §3.4 |
 | `H-D23` | 按 git 对齐与信任门的本机 git 例外 | 删除绑定时留存同步记录（每个文件最后一次两端一致的摘要，30 天），重建同一对目录时先按记录判断本机是否改过；冲突页标出两端修改时间、远端提交与较新的一端，并给出本机版本最接近的远端提交（§6.6、§6.13）。远端同步目录是 git 工作树的根目录（本机不是 git 仓库，或与远端同源）时，开启同步不再三选一，**按 git 对齐**：两端内容不同的文件用 git 判断哪一端较新——本机是远端历史里的旧版本就更新（远端已删除的删本机），只有本机改了的留在「待推回」，两端相对本机 `HEAD` 都改了的先三方合并、合并不了才进冲突；首次对齐不改动远端，本机落后时 git 再跟到远端提交（§6.13）。信任门对远端写入的受控文件，内容与本机 git 可信引用（本机从 origin 等取到的 `refs/remotes/*`、对齐前本机检出的提交）里同一路径的版本相同时不再待审；待审列表按「远端已提交 / 未提交」分组确认（§6.8）。新绑定默认单向镜像，界面标明推荐 | §3.2、§6.2、§6.6、§6.8、§6.13 |
@@ -85,7 +85,7 @@ flowchart TB
   subgraph harnessCrate["crates/codaHarness（纯 Rust 远端引擎）"]
     sshPool["SshSessionPool（russh + ring，应用级常驻）"]
     ptyHub["PtyHub（唯一终端应答者 + vt100 网格 + 快照/增量）"]
-    adapters["TuiAdapters（claudeCode / codex / generic）<br/>就绪·对话框·粘贴回显·会话记录"]
+    adapters["TuiAdapters（claudeCode / codex / agy / generic）<br/>就绪·对话框·粘贴回显·会话记录"]
     syncEngine["SyncEngine（工作树镜像 + state.db + 回收目录）"]
     hostStore["HostStore / KnownHosts / SyncBindingStore"]
   end
@@ -97,7 +97,7 @@ flowchart TB
   end
 
   subgraph vps["远端 VPS（隔离执行域，无法反向访问本机）"]
-    tmux["tmux -L coda-harness -f /dev/null<br/>claude / codex / shell 原生 TUI"]
+    tmux["tmux -L coda-harness -f /dev/null<br/>claude / codex / agy / shell 原生 TUI"]
     remoteDir["远端项目工作树（.git 独立）"]
     cache["~/.cache/coda-harness/<br/>uploads · trash · 可选助手"]
   end
@@ -173,9 +173,9 @@ flowchart TB
   - `password`：登录密码入钥匙串。
   - 服务器要求 keyboard-interactive（如 TOTP）时运行期弹窗作答，提示文字标明「来自服务器」，答案不落盘。
 - **凭据密封（白皮书 §2.3）**：前端表单只把凭据提交给本机受控路由写入钥匙串，不回传明文，不入 `settings.json`、会话 JSONL 与日志；钥匙串不可用时直接返回 `503`/`403`，绝不降级为磁盘明文。
-- **复用 `~/.ssh` 生态**：可从 `~/.ssh/config` 导入非机密字段（`Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump`），按 OpenSSH 规则求值：同一指令先出现者生效，第一个 `Host` 之前的全局指令对所有主机生效，`Host` 块内的 `Include` 只在该块命中时生效且其后的指令仍属该块，`Match all` 视同全局，其余 `Match` 块逐条列出、不支持的指令按名字汇总列出（导入列表里默认收起；Harness 已有等效内置行为的保活、`IdentitiesOnly`、连接复用、日志与 `known_hosts` 维护类指令不列）；配置未写 `User` 时用本机登录名（`USER` / `USERNAME`），读不到则该条目标为「缺少用户名」不可导入，不猜测 `root`。导入只是复制，不回写该文件，之后改动配置不会自动生效：导入对话框把已存在的同名主机与配置当前的导入结果逐项比对（地址、端口、用户名、ssh-agent / 本机私钥文件认证、可映射的跳板链；钥匙串私钥与密码认证不比对），列为「可更新」并展示差异，由用户勾选后按差异更新（已连接的主机会断开，下次按新设置连接；跳板链补不齐时只跳过跳板一项并说明原因），默认不勾选，不自动同步。首次连接时只读参考 `~/.ssh/known_hosts`（含哈希主机名）：指纹一致时确认弹窗标明「与本机 known_hosts 一致」，不一致时按指纹变更红色阻断；Coda 永不写入该文件。
+- **复用 `~/.ssh` 生态**：可从 `~/.ssh/config` 导入非机密字段（`Host`、`HostName`、`User`、`Port`、`IdentityFile`、`ProxyJump`），按 OpenSSH 规则求值：同一指令先出现者生效，第一个 `Host` 之前的全局指令对所有主机生效，`Host` 块内的 `Include` 只在该块命中时生效且其后的指令仍属该块，`Match all` 视同全局，其余 `Match` 块逐条列出、不支持的指令按名字汇总列出（导入列表里默认收起；Harness 已有等效内置行为的保活、`IdentitiesOnly`、连接复用、日志与 `known_hosts` 维护类指令不列）；配置未写 `User` 时用本机登录名（`USER` / `USERNAME`），读不到则该条目标为「缺少用户名」不可导入，不猜测 `root`。导入只是复制，不回写该文件，之后改动配置不会自动生效：导入对话框把已存在的同名主机与配置当前的导入结果逐项比对（地址、端口、用户名、ssh-agent / 本机私钥文件认证、可映射的跳板链（含 `user@host:port` 写法的跳板）；钥匙串私钥与密码认证不比对），列为「可更新」并展示差异，由用户勾选后按差异更新（已连接的主机会断开，下次按新设置连接；跳板链补不齐时只跳过跳板一项并说明原因），默认不勾选，不自动同步。首次连接时只读参考 `~/.ssh/known_hosts`（含哈希主机名）：指纹一致时确认弹窗标明「与本机 known_hosts 一致」，不一致时按指纹变更红色阻断；Coda 永不写入该文件。
 - **指纹变更恢复**：指纹变更硬阻断连接；主人可在主机设置显式「移除旧指纹并重新确认」（如 VPS 重装）。
-- **跨 App 绑定锁**：`coda_core::lease` 扩展同步绑定锁，以本地目录的 `DirectoryId` 为键，放在各产品数据目录之外的用户级共享锁位置 `coda-shared/syncBindingLocks/`（Linux 在 `$XDG_STATE_HOME`，缺省 `~/.local/state`；macOS 在 `~/Library/Application Support`；Windows 在 `%LOCALAPPDATA%`，由 `coda_core::lease::syncBindingLockRoot` 给出，`acquireSyncBindingLock` / `probeSyncBindingLock` 获取与探测，进程退出即释放）；锁不写入项目目录。绑定生效期间持锁，暂停或删除绑定时释放。
+- **跨 App 绑定锁**：`coda_core::lease` 扩展同步绑定锁，以本地目录的 `DirectoryId` 为键，放在各产品数据目录之外的用户级共享锁位置 `coda-shared/syncBindingLocks/`（Linux 在 `$XDG_STATE_HOME`，缺省 `~/.local/state`；macOS 在 `~/Library/Application Support`；Windows 在 `%LOCALAPPDATA%`，由 `coda_core::lease::syncBindingLockRoot` 给出，`acquireSyncBindingLock` / `probeSyncBindingLock` 获取与探测，进程退出即释放）；锁不写入项目目录。绑定生效期间持锁，暂停或删除绑定时释放；本机目录缺失或锁不可用时返回 `409`（`LOCAL_MISSING` / `BINDING_LOCK_UNAVAILABLE`）并在同步卡片上停为暂停态说明原因，不再报 500。
 
 ### 3.2 开启同步到本地的落点与首次初始化护栏（`H-D8`）
 
@@ -259,9 +259,9 @@ flowchart TB
 
 **连接参数**：开启 `nodelay`（`russh` 默认关闭，Nagle 算法会把按键攒包后再发，回显多等几十到上百毫秒）；接收窗口保持默认 2 MiB，不为提速调大（窗口越大，批量数据越会挤在终端输出前面），提速与降档见 §6.12。
 
-**会话通道配额**：OpenSSH 服务端默认 `MaxSessions 10`，即每条连接的终端、`exec` 与 SFTP 会话合计最多 10 个（端口转发不计）。分配以终端优先：常驻 SFTP 1 个、远端改动监听 1 个（同一主机的多个镜像绑定共用）、短命令排队复用且同时最多 2 个，其余给终端 Tab；批量并行通道只用剩余配额。服务端拒绝开通道时按实际上限自动收紧，新建终端遇到上限时提示「已达远端会话上限」并建议关闭 Tab 或在服务器调大 `MaxSessions`，不直接报错。
+**会话通道配额**：OpenSSH 服务端默认 `MaxSessions 10`，每条连接的终端、`exec`、流式通道与 SFTP 会话共享服务端配额（端口转发不计）。**客户端不对终端数设硬上限**，以服务器 `sshd_config` 的实际 `MaxSessions` 为准；后台通道各自保留并发上限（辅助通道 2 个、改动监听与批量传输各 2 条、会话跟读流 4 条、短命令 4 条）。打开 PTY 终端与执行短命令在远端通道临时紧张时均会短暂退避重试，避免后台短命令或刚关闭的通道造成误拒；若重试后仍被服务端拒绝，仅记录观测到的会话上限供后台并发退让（重连或后续成功突破该数量后自动清除，绝不据此锁死或拦截新建终端），并以明确文案返回 `SESSION_LIMIT`，前端右栏与中栏发起远程终端失败时统一经顶部 `toast.warning` 警告提醒展示，说明服务器 SSH 会话通道已满且与文件、后台任务共用配额，建议关闭闲置终端或在服务器 `sshd_config` 调大 `MaxSessions` 后重连。
 
-**服务端发起通道一律拒绝**：客户端 `Handler` 对服务端发起的 `forwarded-tcpip`、`x11`、`auth-agent@openssh.com` 及未知类型通道全部**显式覆写为拒绝**（不依赖默认实现），H1a-1 验收实测。**`ProxyJump`**（H1a-2 单跳，H3 扩展为多跳）经跳板连接的 `direct-tcpip` 通道承载下一段 SSH；每台主机以 `jumpHostId` 指向直接前驱，沿它上溯得到跳板链，最多 4 跳（共 5 段连接），成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝；每一跳的主机公钥都按直连同等规则校验，重连时任一上游跳板在重连则等待、被用户断开则停止，`~/.ssh/config` 的 `ProxyJump a,b` 映射为目标→b→a。
+**服务端发起通道一律拒绝**：客户端 `Handler` 对服务端发起的 `forwarded-tcpip`、`x11`、`auth-agent@openssh.com` 及未知类型通道全部**显式覆写为拒绝**（不依赖默认实现），H1a-1 验收实测。**`ProxyJump`**（H1a-2 单跳，H3 扩展为多跳）经跳板连接的 `direct-tcpip` 通道承载下一段 SSH；每台主机以 `jumpHostId` 指向直接前驱，沿它上溯得到跳板链，最多 4 跳（共 5 段连接），成环、缺失或超限以 `JUMP_HOST_INVALID` 拒绝；每一跳的主机公钥都按直连同等规则校验。用户连接目标时自动连上整条链，不必先单独连接跳板：最远的未连接跳板先连，某一跳要确认指纹或 keyboard-interactive 作答时，连接结果带回该跳的 `hostId`，前端就地弹出（注明是途经的跳板主机），确认或作答后自动接着连目标，直到目标连上；途经的某一跳指纹变化同样以 `409 HOST_KEY_CHANGED` 硬阻断，失败信封的 `data.hostId` 指向该跳，确认框可就地忘记该跳的旧指纹后重新连接目标（届时重新核对该跳的新指纹）；自动重连不打扰用户，只自动连接指纹已确认且无需交互的跳板，否则停下并点名该跳，等用户重新连接。重连时任一上游跳板在重连则等待、被用户断开则停止。`~/.ssh/config` 的 `ProxyJump a,b` 映射为目标→b→a，每一跳可写成 `Host` 别名或 `[ssh://][user@]host[:port]`（IPv6 写成 `[addr]`）；不是别名的跳板以原文为别名，按 OpenSSH 规则套用配置（通配块、全局指令），写明的用户名与端口优先，导入目标时一并建档。
 
 ### 4.2 回环流式通道：单条多路复用事件流（`H-D11`）
 
@@ -370,10 +370,11 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | --- | --- | --- | --- |
 | `claudeCode` | 侧边栏「新建 Claude Code 终端」以 `claude --session-id <uuid>` 启动，其余沿用用户默认（不加 `--dangerously-skip-permissions`） | 空闲：输入框（屏幕最后两条 `─` 分隔线之间）可见且底栏无「esc to interrupt」；忙碌：输入框上方 4 行或下方出现「esc to interrupt」（窄终端里底栏被截成 `esc to inter…` 时按 ≥5 字的前缀认），或输入框上方 12 行内有 spinner 行（行首 `·✢✳✶✻✽*` 之一 + 空格 + 不含括号与 `·` 的动词 + `…`，如 `✶ Spelunking… (3s · thinking)`；完成后的 `✻ Crunched for 12s` 没有 `…` 不算）；对话框按底部选项行匹配 | `~/.claude/projects/*/<sid>.jsonl`，经 `exec` 通道从偏移量增量读取 |
 | `codex` | 侧边栏「新建 Codex 终端」启动 `codex` | 同类屏幕特征，模式串单独维护 | `~/.codex/sessions/**/rollout-*.jsonl`，取启动时间之后创建、开头记录的 `cwd` 与终端工作目录一致的最新文件 |
+| `agy` | 侧边栏「新建 Antigravity 终端」启动 `agy` | 输入框提示符 `>`（含各模式占位符及窄终端 `...` 截断）；忙碌：页脚出现「esc to cancel」；对话框按底部选项行匹配（信任工作区、登录方式、命令权限菜单、`/resume` 会话列表），另识别带左侧竖线与 `ctrl+k approve · alt+j manage` 快捷键条的内联权限横幅（输入框上方、状态槽内或占屏均兼容） | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（优先按该进程 `log/cli-*.log` 定位最新会话 UUID，绝不读取认证凭据文件；不带 `cwd`，工作树回退 tmux 窗格/起始目录） |
 | `generic` | 任意 shell 或程序 | 仅 `change` / `text` | 无 |
 
-- **手动启动识别**：用户在 shell 里自己启动 `claude` / `codex` 时，按前台进程（`tmux display -p '#{pane_current_command}'` 或 `ps`）识别适配器，会话记录按工作目录与启动时间匹配最新文件（Claude Code 先读进程自己登记的 `sessions/<pid>.json`），匹配不到降级为纯读屏。
-- **终端标题**：未指定标题的终端用「<适配器名> <终端 id 前 4 位>」（`终端` / `Claude Code` / `Codex`），并随识别出的适配器变化（tmux 会话重新接入时先以 shell 打开，认出 Claude Code 后标题跟着变，退出后变回「终端」）；用户或工具指定的标题不变。
+- **手动启动识别**：用户在 shell 里自己启动 `claude` / `codex` / 交互式 `agy`（排除 `acp`、`mcp`、`-p`/`--print` 等非交互子命令与参数）时，按前台进程（`tmux display -p '#{pane_current_command}'` 或 `ps`）识别适配器，会话记录按工作目录与启动时间匹配最新文件（Claude Code 先读进程自己登记的 `sessions/<pid>.json`，`agy` 先读进程对应的 `cli-*.log` 会话 UUID），匹配不到降级为纯读屏。
+- **终端标题**：未指定标题的终端用「<适配器名> <终端 id 前 4 位>」（`终端` / `Claude Code` / `Codex` / `Antigravity`），并随识别出的适配器变化（tmux 会话重新接入时先以 shell 打开，认出 Claude Code 后标题跟着变，退出后变回「终端」）；用户或工具指定的标题不变。
 - **版本维护**：模式串集中维护在各适配器内，并注明最后实测的 CLI 版本；匹配失败返回 `unknown` 并附屏幕尾部，交由本地 Harness 或真人判断。
 
 ### 5.4 消息发送流水线（`vpsTerminalSend` 的 `message` 动作）
@@ -381,11 +382,11 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 1. **清洗**：`\r\n`、`\r`、U+2028、U+2029 统一为 `\n`；删除除 `\n`、`\t` 外的 C0、DEL、C1 控制字符与双向控制符（U+061C、U+200E/F、U+202A–U+202E、U+2066–U+2069）。这同时杜绝了在内容中嵌入 `\x1b[201~` 提前结束粘贴、使后续文字被当作按键执行的注入。
 2. **开头防误解**：首个非空白字符为 `/`、`!`、`#`、`&` 时前置换行，使其按普通文字处理；斜杠命令只能经独立的 `command` 动作显式发送。
 3. **前置检查**：适配器须为 `idle`（`working` 时默认拒绝，传 `queue: true` 才排队）；输入框须为空（有真人草稿返回 `PROMPT_NOT_EMPTY`）；须由本回合持有接管，或本次发送已获借用授权（§5.5）。
-4. **分段粘贴**：按 UTF-16 长度、字节与换行数上限切段（优先在换行处、其次在空格处切，不切开组合字符，不切开以图片文件名结尾的行），每段一次 bracketed paste；过长的中段整段粘贴（TUI 折叠显示为 `[Pasted text #n]`）。
-5. **回显确认**：等输入框显示末尾文字或编号更大的 `[Pasted text #n]` 再继续；等待时长随长度增加（基准 10s，每 64 KiB 加 1s），超时返回 `MESSAGE_NOT_SHOWN`。
+4. **分段粘贴**：按 UTF-16 长度、字节与换行数上限切段（优先在换行处、其次在空格处切，不切开组合字符，不切开以图片文件名结尾的行），每段一次 bracketed paste；过长的中段整段粘贴（TUI 折叠显示为 `[Pasted text #n]`）。对于 `claudeCode` 适配器且开启了 bracketed paste、篇幅在常规手输范围内（不超过 80 行且不超过 8000 UTF-16 单元）的多行或超 600 单元消息，改为按行拆成不超 600 UTF-16 单元的短 bracketed paste、行间以 `Ctrl+J`（`0x0a`）换行，既保留 `\t` 又不触发 CC 的 4 行 / 800 字折叠占位与 `<pasted_content>` 外部粘贴标记；超大文本仍走整段 bracketed paste。
+5. **回显确认**：等输入框显示末尾文字（内容变长或输入框进入 `─── ↑ N more ───` 滚动态）或编号更大的 `[Pasted text #n]` 再继续；等待时长随长度增加（基准 10s，每 64 KiB 加 1s），超时返回 `MESSAGE_NOT_SHOWN`。
 6. **提交与核对**：150ms 后回车；会话记录未出现新的用户消息则每 3s 重按，最多 4 次；有会话记录的适配器核对消息完整，不一致返回 `MESSAGE_MANGLED`。`generic` 只回车一次，以屏幕变化为准。
 
-返回发送后的 `frameSeq`、会话记录偏移 `transcriptOffset` 与适配器状态。原始 `text` 动作同样经第 1 步清洗，供 shell 等 `generic` 终端使用；`key` 动作使用内置语义按键表（`Enter`、`Tab`、`Shift+Tab`、`Escape`、`Backspace`、方向键、`Home`/`End`、`PageUp`/`PageDown`、`Ctrl+C`、`Ctrl+D`、`Ctrl+L`、`Ctrl+U`、`Ctrl+Z`），在 Rust 层转译为标准 `xterm` 序列。
+返回发送后的 `frameSeq`、会话记录偏移 `transcriptOffset` 与适配器状态。原始 `text` 动作同样经第 1 步清洗，供 shell 等 `generic` 终端使用；`key` 动作使用内置语义按键表（`Enter`、`Tab`、`Shift+Tab`、`Escape`、`Backspace`、方向键、`Home`/`End`、`PageUp`/`PageDown`、`Ctrl+C`、`Ctrl+D`、`Ctrl+K`、`Ctrl+L`、`Ctrl+U`、`Ctrl+Z`、`Alt+J`），在 Rust 层转译为标准 `xterm` 序列。
 
 ### 5.5 人机同控：控制权、借用、接管与收回（`H-D18`）
 
@@ -397,7 +398,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | **Harness 接管中** | 本地 Harness（真人可随时收回） | 连续发送消息与按键，不再逐次弹卡；远端 `trust` / `signIn` / `permission` 对话框上的确认类按键仍须主人授权卡（§5.6） |
 
 - **交给 Harness**：在对话中讨论后，Harness 调用 `vpsTerminalTakeover` 申请接管，弹授权卡（展示主机、终端与本次接管目标）；主人允许后进入「Harness 接管中」，侧边栏该 Tab 加醒目边框，顶部显示「Harness 接管中 · <目标> · [收回]」。
-- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
+- **开新会话**：Harness 调用 `vpsTerminalOpen`（主机、`claudeCode` / `codex` / `agy` / `generic`、目录、是否 tmux 持久），弹授权卡；允许后新 Tab 不抢焦点，标记「由 Harness 打开」（标签上的 H 常驻；终端上方的提示条点「知道了」后本次运行内不再出现，切换标签或离开 Harness 页面再回来都不会重现），并在本回合内处于「Harness 接管中」。Harness 不能结束远端会话（`kill` 只由真人操作）。
 - **立即收回**：接管期间真人在该终端按下任意键（纯修饰键与复制快捷键除外）或点「收回」，控制权立即回到「我控制」：
   - 触发收回的那一下按键**只用于收回，不发往远端**，之后的按键照常送达；远端正在运行的任务（如 Claude Code 正在执行的回合）继续运行，不发送 `Esc`、`Ctrl+C` 等任何中断；
   - Harness 尚未执行的动作全部取消；正在进行的粘贴立即停止，已进入输入框的文字保留且不再按回车，由真人决定；
@@ -422,7 +423,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **入口**：把文件拖到终端区域，或在终端内粘贴图片；本地 Harness 经 `vpsTerminalSend` 的 `files`（本地工作区相对路径）发送。拖放经宿主转发的系统拖放事件取得本机路径（§7.2）。
 - **上传**：经 SFTP 直传——拖入的文件从本机路径流式读取，粘贴的图片从内存上传，本机不生成临时副本。默认放到远端 `~/.cache/coda-harness/uploads/<terminalId>/<sha256 前 8 位>-<原文件名>`（文件名清洗后使用；目录 `0700`、文件 `0600`），单个文件上限 200 MiB、单终端配额 1 GiB（可调，超出按最久未用淘汰）；大文件上传按 §6.12 调优并发并受前台优先约束。上传目录在项目目录之外，不会被同步或提交。
 - **放进当前目录**：按住 Option / Alt 拖入时改为上传到终端当前所在目录（tmux 取 `#{pane_current_path}`），作为正式文件长期保留、不参与自动清理，重名时弹窗确认。
-- **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，未确认则保留文字路径并提示。
+- **插入**：以 bracketed paste 把远端绝对路径粘贴进输入框（含空格时加引号）；图片在 `claudeCode` 适配器下等待输入框出现编号更大的 `[Image #n]` 确认，在 `agy` 适配器下等待输入框上方出现更大的 `N media attached` 确认，未确认则保留文字路径并提示。
 - **自动清理**（仅上传目录，无需用户操作）：
   1. **已读入会话即删**：适配器能确认 CLI 已把内容读入会话时立即删除。`claudeCode` 的图片以「含该图片的消息出现在会话记录」为准（Magpie 以此为前提删除，实施时按 CLI 版本实测确认）；非图片文件由 CLI 按路径按需读取，无法确认，转入第 2 级。
   2. **会话结束即删**：终端「彻底结束」、普通终端退出或 tmux 会话结束时删除整个 `uploads/<terminalId>/`。tmux 模式由受管 server 的 `session-closed` 钩子在远端执行清扫，不依赖本机在线或 Coda 进程存活；普通终端以包装 shell 的 `EXIT` / `HUP` trap 删除，本机在通道关闭时再补发一次删除。
@@ -471,11 +472,11 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 ### 6.5 同步引擎运行机制
 
 1. **首次镜像加速**：远端具备 `tar` 与 `zstd` / `gzip` 时经 `exec` 通道按规则集流式打包；本机**逐条目校验后**经 `WriteQueue` 落盘（拒绝绝对路径、`..`、越界符号链接、硬链接、设备文件与非法文件名），不整包解压。远端不具备时回退 SFTP 并发拉取；增量传输的选路与降档见 §6.12。
-2. **本机侧检测**：`notify` 事件经 250ms 合批，先比大小与时间、变化时再算 `sha256`；Windows 事件缓冲溢出或 macOS FSEvents 要求重扫时立即做一次目录对账，另每 10 分钟全量对账。
+2. **本机侧检测**：macOS 与 Windows 对同步根注册单条原生递归监听（FSEvents / ReadDirectoryChangesW）并在事件层过滤 `.git` 内部、`.codaSync-*` 临时文件与规则集，避免逐目录注册耗尽文件描述符；Linux 保持非递归目录树监听。`notify` 事件经 250ms 合批，先比大小与时间、变化时再算 `sha256`；Windows 事件缓冲溢出或 macOS FSEvents 要求重扫时立即做一次目录对账，另每 10 分钟全量对账。
 3. **远端侧检测**（无助手时按可用性依次选用，不向 VPS 安装常驻进程）：`inotifywait -m -r`（先检查 `fs.inotify.max_user_watches`）→ 仓库内 `git status --porcelain=v2 -z --untracked-files=all`（利用索引缓存）→ `find -newer <标记文件> -printf` 单次流式输出；**不用 SFTP 逐目录扫描**（每个目录一次网络往返）。空闲时退避，每次 `vpsTerminalWait` / `vpsExec` 结束及适配器 `working → idle` 时立即检查一次。
 4. **三方基准**：`state.db` 记录上次一致时的 `baseSha256`、大小与 mode；单边改动或删除直接同步，双边改动按 §6.6 处理。
 5. **不跨端传播 mtime**：落盘使用本机当前时间，`state.db` 各记各端看到的时间，避免 `cargo`、`make` 因源文件时间早于产物而漏编。
-6. **与本地 Agent 的竞态**：本机写入一律经 `coda_core::storage::WriteQueue`。本地 Harness 回合进行中，对该回合读过的文件的远端改动延迟到回合结束、30 分钟安全上限或写者切换屏障时落盘（`sync/deferral.rs`，回合结束后立即补查一次；只认 `read` 登记，见 §10.3）。
+6. **与本地 Agent 的竞态**：本机写入一律经 `coda_core::storage::WriteQueue`（仅在单文件落盘替换的临界区按目标文件持锁，不在网络传输期占用锁）。本地 Harness 回合进行中，对该回合读过的文件的远端改动延迟到回合结束、30 分钟安全上限或写者切换屏障时落盘（`sync/deferral.rs`，回合结束后立即补查一次；只认 `read` 登记，见 §10.3）。
 7. **占用**：绑定生效期间持有 §3.1 跨 App 绑定锁；目录同时被其他 Coda 进程以工程租约占用时遵循 `Leases` 冲突提示。
 
 ### 6.6 可恢复性与冲突处理（`H-D15`）
@@ -583,7 +584,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 4. **弹窗引导流**：
    - **新增/编辑主机**：别名、地址、端口、用户名、认证方式（ssh-agent / 本机密钥路径 / 导入私钥 / 密码）、可选跳板机与默认目录（主机已连接时可点「浏览…」从远端目录树选择），以及「从 `~/.ssh/config` 导入」；凭据直交本机 Rust 写入钥匙串，再次打开只显示「已保存在系统钥匙串（点击替换）」。
    - **从 `~/.ssh/config` 导入与更新**：还没有任何主机时（首次打开），远程面板的空态直接内嵌本机配置的主机列表（配置里没有主机时退回「添加主机」空态，首页「连接远程 VPS」也随之改为先展示该列表）；之后经面板顶栏「⋯」里的导入打开同一列表的对话框。列表带「全选 / 取消全选」，新主机默认勾选，「可更新」的已有主机逐项展示差异、默认不勾，未成功的条目逐条展示原因，暂不支持的配置汇总在默认收起的提示里，不挤占主机列表。
-   - **首次连接指纹确认**：展示公钥算法与 SHA-256 指纹（与本机 `known_hosts` 一致时标明）；指纹变更红色告警并阻断。
+   - **首次连接指纹确认**：展示公钥算法与 SHA-256 指纹（与本机 `known_hosts` 一致时标明）；指纹变更红色告警并阻断。经跳板连接时，途经的各跳与目标在同一次连接里依次弹出确认（跳板的确认框写明「正在经跳板连接 <目标>」），全部确认后自动连上目标。
    - **tmux 持久会话确认**：按 §4.4 展示受管参数或安装命令。
    - **开启同步**：本机目录（限当前工程内：工程名前缀 + 工程内相对路径，或「浏览…」工程目录树选择 / 新建；未打开工程时提示先打开；与已有绑定互相包含时提示并禁止）、远端目录（手输或「浏览…」远端目录树，可新建文件夹）、过滤模式、初始化方向与交付段（H2a 单向镜像 / H2b 双向）。
    - **借用 / 接管 / 开新会话授权卡**（在左侧对话中）、**待审 diff 卡**、**熔断提醒卡**、**冲突处理面板**、**远端助手确认**（H2b）。
@@ -660,8 +661,10 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **远端 Git 审阅**：`POST .../hosts/:hostId/git/{status,diff}`（只读，H3）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`GET/PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 - **远程工具包**：`GET .../toolkit/approvals`、`POST .../toolkit/approvals/:approvalId`（外部授权收件箱）、`GET/POST .../toolkit/grants`、`DELETE .../toolkit/grants/:grantId`（对外 MCP 授权管理），见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §4、§5
+- **远程联调与自检（12 条，已登记 `frontendApi.json`）**：`POST .../selfCheck` 及 11 条 `/link*` 路由（含 `L-D13` 的 `GET/POST .../link/config`），见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)
+- **远程终端会话视图（11 条，已实现）**：`GET .../terminals/:id/conversation{,/item,/subagent}`、`POST .../terminals/:id/compose`、`GET/POST .../cc/sessions`、`PATCH/DELETE .../cc/sessions/:id`、`GET .../cc/sessions/:id/conversation`、`POST .../cc/attach`、`POST .../hosts/:id/cc/history`，见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)
 
-合计 68 条，与 `packages/contracts/frontendApi.json` 一致。
+合计 91 条已实现路由（其中 80 条已登记 `packages/contracts/frontendApi.json`，上述 11 条远程终端会话视图路由待补登清单）。
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）
 
@@ -785,7 +788,7 @@ H1a-1 至 H3、远程工具包及移除远程预览开关后的文档同步（`A
 - **三方自动合并**：仅限不超过 1 MiB 的 UTF-8 普通文本且基准内容在库；两侧改动范围重叠或相邻一律进冲突；每个两端都改动的文件要经 SFTP 读一次远端内容；最近合并记录只在内存、重启后清空；待审差异对合并文件展示旧本机版本与合并结果的对比，暂无基准对比视图。
 - **「交回远端」提示**：依赖远端 `/proc` 与 tmux 面板进程取终端目录，只用模拟 CLI 验证过；本机 `git checkout` 时文件事件可能先于 `.git/HEAD` 变化到达，HEAD 核对与本机熔断只能缩小这一窗口。
 - **远端助手**：aarch64 只验证过构建；远端缺少 `sha256sum` / `shasum` 时不使用助手；完整性依赖启动前的哈希核对；监听数不足的降级路径未实测；发布构建机须经 rustup 安装 Rust（`packHarnessAgent.ts` 构建前自动补装两个 musl 目标）。
-- **多跳**：各跳恢复按跳依次进行，链越长恢复越慢（4 段约 15 秒）；中间跳指纹变化以「跳板主机连接失败」报告，未单列错误码；跨不同真实服务器与交互认证跳板需实机验收。
+- **多跳**：各跳恢复按跳依次进行，链越长恢复越慢（4 段约 15 秒）；跨不同真实服务器与交互认证跳板需实机验收。
 - **Git 审阅视图**：只读，不提供暂存、提交或丢弃；工作区 `.gitattributes` 的 clean / smudge 过滤器在查看脏文件时仍可能在远端运行；未跟踪文件不统计行数；非 UTF-8 文件名按有损解码展示。
 - **工作树跟随**：新工作树最迟在下一次 `HEAD` 检查（约 5 秒）出现；当前工作树被删除时切换不拦未推回改动（无处可推），被新工作树覆盖的本机文件照常进回收目录；嵌套仓库在本机只在跟随 `.gitignore` 模式下识别，远端只认 `git worktree list` 列出的工作树（远端不是 git 仓库根、改用 `find` 列出时，子模块与另行克隆的嵌套仓库仍会同步）；本机 git 跟随只在本机工程本身是 git 仓库时进行，取入提交失败或同名分支分叉时如实提示而不改本机分支。
 - **文件栏与拖出**：每台主机同一时刻只跑一批传输；同名冲突确认后重传整个含冲突的顶层目录；桌面外壳的原生拖出已在 macOS / Windows 构建，尚未实测。

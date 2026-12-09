@@ -1,14 +1,27 @@
 <template>
   <aside class="leftRail" aria-label="文献与知识脉络">
-    <header class="railHeader">
-      <button
-        type="button"
-        class="railIconBtn"
-        aria-label="返回论文工作区入口"
-        title="返回工作区入口"
-        @click="emit('exitWorkspace')">
-        <icon-arrow-left :size="16" aria-hidden="true" />
-      </button>
+    <header
+      class="railHeader"
+      :class="{ reserveLeft: reserveLeft && !showCollapseButton }">
+      <div class="headerLeading">
+        <button
+          v-if="showCollapseButton"
+          type="button"
+          class="railIconBtn"
+          aria-label="收起左栏"
+          :title="collapseTitle"
+          @click="emit('collapse')">
+          <icon-layout-sidebar :size="16" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="railIconBtn"
+          aria-label="返回论文工作区入口"
+          title="返回工作区入口"
+          @click="emit('exitWorkspace')">
+          <icon-arrow-left :size="16" aria-hidden="true" />
+        </button>
+      </div>
       <div class="workspaceTitleBox" :title="`${tree?.title || fallbackTitle}\n${directory}`">
         <span class="workspaceTitle">{{ tree?.title || fallbackTitle }}</span>
       </div>
@@ -21,14 +34,6 @@
           title="刷新工作区"
           @click="emit('refresh')">
           <icon-refresh :size="15" :class="{ spin: loading }" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="railIconBtn"
-          aria-label="收起左栏"
-          title="收起左栏"
-          @click="emit('collapse')">
-          <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -275,7 +280,7 @@ import {
   IconCheck,
   IconFileText,
   IconFileUpload,
-  IconLayoutSidebarLeftCollapse,
+  IconLayoutSidebar,
   IconNotes,
   IconPin,
   IconPlus,
@@ -300,7 +305,12 @@ import { useScienceHost } from "../../host";
 import importPaperModal from "./importPaperModal.vue";
 import topicRadarModal from "./topicRadarModal.vue";
 
-const { confirmDialog, toast, components: { spinnerIcon } } = useScienceHost();
+const { appShortcutHint, confirmDialog, toast, components: { spinnerIcon } } = useScienceHost();
+
+const collapseTitle = computed(() => {
+  const hint = appShortcutHint?.("toggleSidebar");
+  return hint ? `收起左栏 (${hint})` : "收起左栏";
+});
 
 const props = defineProps<{
   directory: string;
@@ -309,6 +319,8 @@ const props = defineProps<{
   pinnedRefs: readonly PinnedReference[];
   activeKind?: "paper" | "markdown" | "figure" | null;
   activeId?: string | null;
+  reserveLeft?: boolean;
+  showCollapseButton?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -496,8 +508,20 @@ async function onImportManuscriptFiles(event: Event) {
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
+    box-sizing: border-box;
     height: 44px;
-    padding: var(--uiSpace6) var(--uiSpace8) 0;
+    padding: var(--uiSpace4) var(--railPadX, var(--uiSpace8)) 0 var(--railPadX, var(--uiSpace8));
+
+    &.reserveLeft {
+      padding-left: calc(var(--workspaceToggleInset, var(--uiSpace10)) + 28px + var(--uiSpace2));
+    }
+
+    .headerLeading {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace2);
+      flex-shrink: 0;
+    }
 
     .workspaceTitleBox {
       display: flex;
@@ -552,7 +576,7 @@ async function onImportManuscriptFiles(event: Event) {
     flex-direction: column;
     gap: var(--uiSpace6);
     flex-shrink: 0;
-    margin: 0 var(--uiSpace8) var(--uiSpace4);
+    margin: 0 var(--railPadX, var(--uiSpace8)) var(--uiSpace4);
     padding: var(--uiSpace8) var(--uiSpace10);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
@@ -647,7 +671,7 @@ async function onImportManuscriptFiles(event: Event) {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace16);
+    padding: var(--uiSpace8) var(--railPadX, var(--uiSpace8)) var(--uiSpace16);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace20);

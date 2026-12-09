@@ -149,6 +149,27 @@ impl ArchiveTarget {
         }
     }
 
+    /// QQ 会话独立记忆库的档案：`<会话目录>/.memory/MEMORY.md`，技能沉淀在 `<会话目录>/skill/`（关掉「技能沉淀」时不设）。
+    pub fn qqChat(chatDir: &Path, displayName: &str, skills: bool) -> Self {
+        Self {
+            scope: super::context::qqChatScope.to_owned(),
+            digestKey: super::context::qqChatDigestKey.to_owned(),
+            displayName: displayName.to_owned(),
+            rootDir: chatDir.to_path_buf(),
+            archiveRelPath: ".memory/MEMORY.md".to_owned(),
+            skillDirRelPath: skills.then(|| "skill".to_owned()),
+            sourceTag: Some(super::context::qqChatDigestKey.to_owned()),
+            autoGitExclude: false,
+            isScience: false,
+            leaseClient: None,
+        }
+    }
+
+    /// 档案自带独立记忆库（论文工作区、QQ 会话），整理状态与周期按库各自记录。
+    pub fn ownsStore(&self) -> bool {
+        self.isScience || self.digestKey == super::context::qqChatDigestKey
+    }
+
     pub fn withLease(mut self, leaseClient: Option<String>) -> Self {
         self.leaseClient = leaseClient
             .map(|s| s.trim().to_owned())
@@ -477,6 +498,8 @@ fn renderArchiveMarkdown(
         "全局共享高熵记忆档案"
     } else if target.isScience {
         "论文工作区记忆档案"
+    } else if target.digestKey == super::context::qqChatDigestKey {
+        "QQ 会话记忆档案"
     } else if target.digestKey.starts_with("workspace:") {
         "工程工作区记忆档案"
     } else {
@@ -1590,6 +1613,40 @@ impl MemoryStore {
             )
             .optional()?;
         Ok(ephScope)
+    }
+
+    /// 顺着「更新」留下的后继编号找到条目当前有效的编号：仍有效返回自身，被更新过返回最新一条，已删除或已失效返回 None。
+    pub fn currentEntryId(&self, id: &str) -> MemoryResult<Option<String>> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        let mut current = id.to_owned();
+        for _ in 0..32 {
+            let row: Option<(bool, Option<String>)> = db
+                .query_row(
+                    "select invalidAt is null, supersededBy from memories where id = ?",
+                    [&current],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((true, _)) => return Ok(Some(current)),
+                Some((false, Some(next))) if !next.is_empty() && next != current => current = next,
+                Some(_) => return Ok(None),
+                None => {
+                    let ephemeral = state
+                        .ephDb()?
+                        .query_row(
+                            "select 1 from ephemeralMemories where id = ?",
+                            [&current],
+                            |_| Ok(()),
+                        )
+                        .optional()?;
+                    return Ok(ephemeral.map(|()| current));
+                }
+            }
+        }
+        // 链太长时先不下结论（保留授权），下次再对。
+        Err(MemoryError::new(409, "记忆条目的更新链过长"))
     }
 
     pub(crate) fn readDigestRow(db: &Connection, digestKey: &str) -> MemoryResult<Option<SessionDigest>> {

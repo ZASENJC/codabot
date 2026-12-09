@@ -27,7 +27,7 @@
     position: relative;
     z-index: 2;
     border-radius: inherit;
-    background: var(--uiBgSurface);
+    background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
     box-shadow: none;
     transition:
       background-color var(--uiDurationFast) var(--uiEaseStandard),
@@ -161,7 +161,9 @@
 
     &::-webkit-scrollbar { width: 5px; }
     &::-webkit-scrollbar-track { background: transparent; }
-    &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
+    &::-webkit-scrollbar-thumb { border-radius: var(--uiRadiusFull); background: var(--harnessScrollbarThumb, transparent); }
+    &::-webkit-scrollbar-thumb:hover,
+    &::-webkit-scrollbar-thumb:active { background: var(--harnessScrollbarThumbHover, transparent); }
   }
 
   .harnessActionsDrawer {

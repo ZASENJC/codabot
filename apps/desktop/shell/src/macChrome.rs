@@ -22,7 +22,7 @@ use objc2_foundation::{
     MainThreadMarker, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
     NSObjectProtocol, NSOperationQueue, NSString, NSUserDefaults, ns_string,
 };
-use objc2_quartz_core::CATransaction;
+use objc2_quartz_core::{CATransaction, kCAContentsFormatRGBA16Float};
 use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKUserContentController};
 use std::{
     cell::{Cell, RefCell},
@@ -160,6 +160,7 @@ fn report_live_resize(window: &WebviewWindow, active: bool) {
 }
 
 // 原生底層半透明色膜（位於液態玻璃／毛玻璃之上、WKWebView 之下），隨視窗縮放同步更新，避免拉窗時露出無色膜深底縫隙，並省去頁面整窗半透明疊色重繪。
+// 色值與 --uiBgCanvas（OKLCH 264°）的 Display P3 浮點座標一致，並配合 RGBA16Float 圖層在 10-bit 螢幕保留高色深精度。
 fn update_backing_tint(tint_view: &NSView, appearance: i32) {
     let dark = if appearance < 0 {
         system_is_dark()
@@ -169,17 +170,17 @@ fn update_backing_tint(tint_view: &NSView, appearance: i32) {
     let reduce_transparency =
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
     let color = if dark {
-        NSColor::colorWithSRGBRed_green_blue_alpha(
-            13.0 / 255.0,
-            14.0 / 255.0,
-            17.0 / 255.0,
+        NSColor::colorWithDisplayP3Red_green_blue_alpha(
+            0.05077,
+            0.05520,
+            0.06545,
             if reduce_transparency { 1.0 } else { 0.76 },
         )
     } else {
-        NSColor::colorWithSRGBRed_green_blue_alpha(
-            244.0 / 255.0,
-            246.0 / 255.0,
-            248.0 / 255.0,
+        NSColor::colorWithDisplayP3Red_green_blue_alpha(
+            0.95916,
+            0.96313,
+            0.97214,
             if reduce_transparency { 1.0 } else { 0.72 },
         )
     };
@@ -187,6 +188,7 @@ fn update_backing_tint(tint_view: &NSView, appearance: i32) {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         if let Some(layer) = tint_view.layer() {
+            layer.setContentsFormat(unsafe { kCAContentsFormatRGBA16Float });
             let cg_color = color.CGColor();
             layer.setBackgroundColor(Some(&cg_color));
         }
@@ -397,7 +399,7 @@ define_class!(
                             }))
                             .is_err()
                         {
-                            eprintln!("macOS 視窗拖動例外");
+                            tracing::warn!("macOS 視窗拖動例外");
                         }
                     }
                     "titlebarDoubleClick" => {

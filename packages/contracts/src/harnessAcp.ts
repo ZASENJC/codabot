@@ -3,8 +3,8 @@
 
 export const harnessAcpApiBase = "/api/harness/acp";
 
-/** 中栏内核：内置 Coda、外部 ACP（`agy`）、远程 Claude Code 原版 TUI（`tui:claudeCode`，设计 harnessTermViewDesign §6.1）。 */
-export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode";
+/** 中栏内核：内置 Coda、本机外部 ACP（`agy`）、远程 Claude Code / Antigravity 原版 TUI（`tui:claudeCode` / `tui:agy`，设计 harnessTermViewDesign §6.1）。 */
+export type HarnessKernelId = "codacli" | "acp:agy" | "tui:claudeCode" | "tui:agy";
 
 export type AcpAuthState = "unknown" | "authenticated" | "authRequired";
 
@@ -41,7 +41,49 @@ export type AcpTierInfo = {
 
 export type AcpPromptCapabilities = {
   image: boolean;
+  audio?: boolean;
   embeddedContext: boolean;
+};
+
+export type AcpAgentCapabilities = {
+  fork: boolean;
+  additionalDirectories: boolean;
+  logout: boolean;
+  autoReview: boolean;
+};
+
+export type AcpPlanStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+export type AcpPlanEntry = {
+  title: string;
+  status: AcpPlanStatus | string;
+  priority?: "high" | "medium" | "low" | string;
+};
+
+export type AcpContextUsage = {
+  used: number;
+  size: number;
+  costAmount?: number;
+  costCurrency?: string;
+};
+
+export type AcpLocation = {
+  path: string;
+  line?: number;
+};
+
+export type AcpMediaBlock = {
+  kind: "image" | "audio" | string;
+  mimeType: string;
+  data: string;
+};
+
+export type AcpResourceLink = {
+  uri: string;
+  name: string;
+  title?: string;
+  mimeType?: string;
+  description?: string;
 };
 
 export type AcpStatusResponse = {
@@ -62,10 +104,13 @@ export type AcpStatusResponse = {
   remoteToolkit: boolean;
   /** 新建与载入的会话是否注入 Coda for Work 协作空间工具包（workWorkspaceToolkitDesign §6，默认开启）。 */
   workspaceToolkit: boolean;
+  /** 新建与载入的会话是否注入 Coda 受控浏览器工具包（`coda-browser`，默认开启）。 */
+  browserToolkit?: boolean;
   /** 完全访问：agy 以 `--dangerously-skip-permissions` 运行（`A-D12`，默认关闭，主人确认后才开）。 */
   fullAccess: boolean;
   configuredPath: string;
   promptCapabilities: AcpPromptCapabilities;
+  capabilities?: AcpAgentCapabilities;
 };
 
 export type AcpSettingsUpdateRequest = {
@@ -73,6 +118,7 @@ export type AcpSettingsUpdateRequest = {
   sandbox?: boolean;
   remoteToolkit?: boolean;
   workspaceToolkit?: boolean;
+  browserToolkit?: boolean;
   fullAccess?: boolean;
 };
 
@@ -91,8 +137,16 @@ export type AcpSessionSummary = {
   background: boolean;
 };
 
+export type AcpListSessionsRequest = {
+  directory: string;
+  /** 可选返回条数上限（左栏首屏默认传 10，点击展开后再拉取更多）。 */
+  limit?: number;
+};
+
 export type AcpListSessionsResponse = {
   sessions: AcpSessionSummary[];
+  /** 当前目录下是否仍有更多未展开的可读（或待探测）会话。 */
+  hasMore?: boolean;
 };
 
 export type AcpPermissionOption = {
@@ -117,6 +171,10 @@ export type AcpToolCall = {
   output?: string;
   diffs?: AcpDiffBlock[];
   locations?: string[];
+  locationDetails?: AcpLocation[];
+  media?: AcpMediaBlock[];
+  resourceLinks?: AcpResourceLink[];
+  terminalIds?: string[];
 };
 
 export type AcpPermissionRequest = {
@@ -152,6 +210,44 @@ export type AcpUsage = {
   totalTokens: number;
 };
 
+/** 单个外部账号额度时间窗（与 `crates/codaHarness/src/quota.rs` 逐字段对应）。 */
+export type HarnessQuotaBucket = {
+  id: string;
+  name: string;
+  /** `"5h"` | `"weekly"` | `"extra"` | `"other"` */
+  window: "5h" | "weekly" | "extra" | "other" | string;
+  /** 剩余比例 `0..1`（停用时缺省）。 */
+  remainingFraction?: number;
+  /** 已用百分比 `0..100`（停用时缺省）。 */
+  usedPercent?: number;
+  /** ISO 8601 重置时间（`agy usage --json` 提供）。 */
+  resetTime?: string;
+  /** 人类可读的重置时间说明（Claude Code `/usage` 面板提供）。 */
+  resetText?: string;
+  description?: string;
+  disabled?: boolean;
+};
+
+/** 一组共享额度池的模型分组。 */
+export type HarnessQuotaGroup = {
+  name: string;
+  description?: string;
+  buckets: HarnessQuotaBucket[];
+};
+
+/** 外部账号额度快照（本地 ACP `acp:agy`、远程 `tui:agy` 与远程 `tui:claudeCode` 共用，仅驻留内存不落盘）。 */
+export type HarnessAccountQuota = {
+  source: "acp:agy" | "tui:agy" | "tui:claudeCode" | string;
+  tier?: string;
+  authMethod?: string;
+  description?: string;
+  notice?: string;
+  groups: HarnessQuotaGroup[];
+  rawLines?: string[];
+  fetchedAt: number;
+  cached?: boolean;
+};
+
 export type AcpMessageAttachment = {
   kind: string;
   name: string;
@@ -163,7 +259,9 @@ export type AcpMessagePart =
   | { type: "text"; text: string }
   /** `startedAt` / `endedAt` 只在前端实时收流时记下（毫秒），用来显示思考用时；回放的历史没有。 */
   | { type: "thinking"; text: string; startedAt?: number; endedAt?: number }
-  | { type: "tool"; tool: AcpToolCall };
+  | { type: "tool"; tool: AcpToolCall }
+  | { type: "media"; media: AcpMediaBlock }
+  | { type: "resourceLink"; link: AcpResourceLink };
 
 export type AcpMessage = {
   id: string;
@@ -188,10 +286,15 @@ export type AcpSessionDetail = {
   pendingPermissions: AcpPermissionRequest[];
   pendingElicitations: AcpElicitRequest[];
   usage?: AcpUsage;
+  contextUsage?: AcpContextUsage;
+  plan?: AcpPlanEntry[];
+  focus?: string;
+  stopReason?: string;
 };
 
 export type AcpPromptAttachment =
   | { type: "image"; data: string; mimeType: string; name?: string }
+  | { type: "audio"; data: string; mimeType: string; name?: string }
   | { type: "file"; path: string };
 
 export type AcpPromptResponse = {
@@ -214,11 +317,15 @@ export type AcpStreamEvent =
       commands?: AcpSlashCommand[];
       running?: boolean;
       usage?: AcpUsage;
+      contextUsage?: AcpContextUsage;
+      plan?: AcpPlanEntry[];
+      focus?: string;
       background?: boolean;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
+  | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }
   | { type: "acp.turn.tool"; sessionId: string; tool: AcpToolCall }
   | { type: "acp.turn.done"; sessionId: string; stopReason: string; usage?: AcpUsage }
   | { type: "acp.turn.error"; sessionId: string; message: string; code?: string }

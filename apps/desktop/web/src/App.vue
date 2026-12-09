@@ -18,6 +18,17 @@
       <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
     <modeSwitch v-if="!isStandaloneApp && modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
+    <transition name="modeLoadingFade">
+      <div
+        v-if="visibleLoadingMode"
+        class="modeLoadingPill"
+        role="status"
+        aria-live="polite"
+        aria-busy="true">
+        <spinnerIcon :size="16" />
+        <span>正在加载 {{ modeLabel(visibleLoadingMode) }}…</span>
+      </div>
+    </transition>
     <newsDrawerHost v-if="!isStandaloneApp && modeReady && newsAvailable" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
@@ -80,7 +91,7 @@
   <remoteDesktopViewer v-if="!isStandaloneApp && remoteDesktopViewerOpen" />
   <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
   <feedbackNotice />
-  <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
+  <feedbackDialog v-if="activeFeedback" :key="activeFeedback.id" :sessionId="activeFeedback.id" :error="activeFeedback.error" />
 </template>
 
 <script setup lang="ts">
@@ -94,20 +105,24 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isCloudRelay, isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
-import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
+import { darkTheme, resolveUiFontStack, saveSettings, settings, stepFontScale, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
-import { hasAvailableModules, newsAvailable, workRoute } from "@/lib/appMode";
+import { hasAvailableModules, newsAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { workbenchInstalled } from "@/lib/workbenchState";
-import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, loadingMode, modeLabel, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
-import { dispatchMenuCommand } from "@/lib/menuCommand";
+import { installAppShortcuts } from "@/lib/appShortcuts";
+import { dispatchMenuCommand, useMenuCommand } from "@/lib/menuCommand";
+import { requestSettingsReveal, revealInOpenSettings } from "@/lib/settingsReveal";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import spinnerIcon from "@/components/ui/spinnerIcon.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
-import { toast } from "@/components/ui/toast";
+import { toast, type ToastHandle } from "@/components/ui/toast";
+import feedbackDialog from "@/components/feedback/feedbackDialog.vue";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import {
@@ -139,7 +154,6 @@ const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
 const desktopUpdateDialog = defineAsyncComponent(() => import("@/components/desktopUpdateDialog.vue"));
 const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"));
-const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 const hostActiveBanner = defineAsyncComponent(() => import("@/components/remoteDesktop/hostActiveBanner.vue"));
 const hostConfirmModal = defineAsyncComponent(() => import("@/components/remoteDesktop/hostConfirmModal.vue"));
 const remoteDesktopViewer = defineAsyncComponent(() => import("@/components/remoteDesktop/remoteDesktopViewer.vue"));
@@ -154,6 +168,33 @@ const route = useRoute();
 const router = useRouter();
 // 首次导航完成前路由停在 "/"，此时不显示一级入口栏。
 const modeReady = computed(() => route.path !== "/");
+// 跨模式加载超过 120ms 再显示居中玻璃加载胶囊，避免缓存命中或轻量入口切换时闪烁。
+const modeLoadingDelayMs = 120;
+const visibleLoadingMode = ref<AppMode>();
+let modeLoadingTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearModeLoadingTimer() {
+  if (modeLoadingTimer !== undefined) {
+    clearTimeout(modeLoadingTimer);
+    modeLoadingTimer = undefined;
+  }
+}
+
+watch(loadingMode, next => {
+  clearModeLoadingTimer();
+  if (!next) {
+    visibleLoadingMode.value = undefined;
+    return;
+  }
+  if (visibleLoadingMode.value) {
+    visibleLoadingMode.value = next;
+    return;
+  }
+  modeLoadingTimer = setTimeout(() => {
+    modeLoadingTimer = undefined;
+    if (loadingMode.value === next) visibleLoadingMode.value = next;
+  }, modeLoadingDelayMs);
+});
 const botMounted = ref(false);
 // 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留上一个非 Coda 页面，动画完成后再切回后台或卸载。
 const lastNonCodaRoute = shallowRef<RouteLocationNormalizedLoaded>();
@@ -303,29 +344,29 @@ function preventPageZoom(event: WheelEvent) {
 function preventGestureZoom(event: Event) {
   event.preventDefault();
 }
-function preventPageZoomShortcut(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "=", "-", "0"].includes(event.key)) {
-    event.preventDefault();
-    return;
-  }
-  // 非 macOS 桌面端没有原生菜单拦截 CmdOrCtrl+N / CmdOrCtrl+,，统一经菜单命令总线交给当前前台页面处理。
-  if (isDesktop && !isMacWindow && !event.defaultPrevented && !event.isComposing && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    const key = event.key.toLowerCase();
-    if (key === "n") {
-      event.preventDefault();
-      dispatchMenuCommand("new");
-    } else if (key === ",") {
-      event.preventDefault();
-      dispatchMenuCommand("settings");
-    }
-  }
+let fontScaleToast: ToastHandle | undefined;
+function adjustFontScale(direction: "in" | "out" | "reset") {
+  const before = uiSettings.value.fontScale;
+  const next = stepFontScale(direction);
+  const edge = next === before && direction !== "reset" ? (direction === "in" ? "，已是最大" : "，已是最小") : "";
+  fontScaleToast?.close();
+  fontScaleToast = toast.info({ message: `字体大小 ${next}%${edge}`, duration: 1500 });
 }
 // 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。
 window.addEventListener("wheel", preventPageZoom, { capture: true, passive: false });
 window.addEventListener("gesturestart", preventGestureZoom, { passive: false });
 window.addEventListener("gesturechange", preventGestureZoom, { passive: false });
-// 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
-window.addEventListener("keydown", preventPageZoomShortcut);
+// 应用快捷键统一在冒泡阶段识别：工作台、终端字号等页面在此之前已处理的按键优先。
+const uninstallAppShortcuts = installAppShortcuts();
+useMenuCommand("zoomIn", () => adjustFontScale("in"));
+useMenuCommand("zoomOut", () => adjustFontScale("out"));
+useMenuCommand("zoomReset", () => adjustFontScale("reset"));
+// 「查看快捷键」：已有设置弹窗开着就在其中切到快捷键子栏，否则让前台页面照「打开设置」打开自己的设置并切过去。
+useMenuCommand("showShortcuts", () => {
+  if (revealInOpenSettings("shortcuts")) return;
+  requestSettingsReveal("shortcuts");
+  dispatchMenuCommand("settings");
+});
 
 function isRemoteDesktopQueryEnabled(value: unknown): boolean {
   return value === "1" || (Array.isArray(value) && value.includes("1"));
@@ -385,12 +426,13 @@ if (!isStandaloneApp) {
 }
 
 onBeforeUnmount(() => {
+  clearModeLoadingTimer();
   cancelModeWipe();
   stopDesktopUpdateObservation();
   window.removeEventListener("wheel", preventPageZoom, true);
   window.removeEventListener("gesturestart", preventGestureZoom);
   window.removeEventListener("gesturechange", preventGestureZoom);
-  window.removeEventListener("keydown", preventPageZoomShortcut);
+  uninstallAppShortcuts();
   window.removeEventListener("hashchange", checkRemoteDesktopLaunchTrigger);
   window.removeEventListener("coda:open-remote-desktop", handleOpenRemoteDesktopEvent);
   document.removeEventListener("visibilitychange", syncPageVisible);
@@ -435,17 +477,19 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-// 在模块页时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
+// 模块页面层保持常规流块级满幅容器（不建层叠上下文，避免 display: contents ↔ block 切换在 WebKit 中重建渲染树，导致 Harness / Science 内 content-visibility: auto 节点与内联 SVG 失绘）；
+// 切到后台时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
 // 左侧一级入口胶囊（modeSwitch）与左下角用户按钮直接悬浮在全幅页面之上，不另占整条左轨。
 // Vue Flow 给已初始化节点写内联 visibility: visible，会盖过继承的 hidden；macOS 玻璃窗口下 Coda 底色半透明，须再加 opacity: 0 才不透出画布。
 .harnessLayer {
-  display: contents;
+  display: block;
+  width: 100%;
+  height: 100%;
 
   &.background {
     position: fixed;
     inset: 0;
     z-index: -1;
-    display: block;
     overflow: hidden;
     opacity: 0;
     visibility: hidden;
@@ -465,6 +509,55 @@ watchEffect(() => {
 .routeFade-enter-from,
 .routeFade-leave-to {
   opacity: 0;
+}
+
+.modeLoadingPill {
+  position: fixed;
+  top: 50%;
+  left: calc(50% + var(--modeSwitchRailOffset, 0px) / 2);
+  transform: translate(-50%, -50%);
+  z-index: var(--uiZModeSwitch);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  height: var(--uiControlMd);
+  padding: 0 var(--uiSpace16);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiMaterialGlass);
+  box-shadow: var(--uiShadowFloat);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontSans);
+  font-size: var(--uiFontControl);
+  font-weight: 500;
+  line-height: var(--uiLineControl);
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    background: var(--uiBgElevated);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.modeLoadingFade-enter-active,
+.modeLoadingFade-leave-active {
+  transition:
+    opacity var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+}
+
+.modeLoadingFade-enter-from,
+.modeLoadingFade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.96);
 }
 
 .installFailureContent {
@@ -543,7 +636,9 @@ watchEffect(() => {
 @media (prefers-reduced-motion: reduce) {
   .chooserFade-leave-active,
   .routeFade-enter-active,
-  .routeFade-leave-active {
+  .routeFade-leave-active,
+  .modeLoadingFade-enter-active,
+  .modeLoadingFade-leave-active {
     transition: none;
   }
 

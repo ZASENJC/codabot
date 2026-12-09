@@ -1,18 +1,19 @@
 //! `vpsTerminalSend`（设计 §5.4–§5.6）：发送前检查 `planSend` 与消息流水线 `agentSend`。
 //! 所有写入经 [`Terminal::writeAsHarness`]：每一步校验控制权凭据，真人收回时立即停下，不再回车，已进入输入框的文字保留。
 
-use super::adapter::{Observation, observe};
+use super::adapter::Observation;
 use super::agentApi::{SendAction, SendGrant, SendOutcome, SendPlan, semanticKeys};
 use super::convApi::{ComposeOutcome, ComposeRequest, ModelSwitch};
 use super::api::{Adapter, AgentState, ControlView, UploadRequest};
-use super::liveRegion::{dialogView, footerMode, pickerEffort};
+use super::liveRegion::{dialogViewFrom, footerMode, pickerEffort, pickerEffortLevels};
 use super::ptyChannel::claudeEfforts;
-use super::keys::{guardLeading, isNavKey, keyBytes, repeatMax, sanitize, splitSegments, squash, tailKey};
+use super::keys::{encodeClaudeInline, guardLeading, isNavKey, keyBytes, repeatMax, sanitize, shouldUseClaudeInline, splitSegments, squash, tailKey};
 use super::terminal::{ControlLease, Terminal, reclaimedError};
 use super::tracker::transcriptFor;
 use super::transcript::{TranscriptRef, fileSize, readUsers};
 use super::uploads::pasteWord;
 use super::{RemoteError, RemoteHub};
+use crate::quota::{ClaudeUsageScreenState, inspectClaudeUsageScreen};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -108,7 +109,7 @@ fn isConfirm(act: &Act) -> bool {
 }
 
 fn freshObs(term: &Terminal) -> Observation {
-    observe(term.agentView().adapter, &term.screenNow().contents)
+    term.observe(term.agentView().adapter)
 }
 
 fn endedError() -> RemoteError {
@@ -178,6 +179,10 @@ const pickWait: Duration = Duration::from_millis(1000);
 const pickCloseWait: Duration = Duration::from_secs(3);
 /// 直接切换模型：发 `/model` 后等选择器出现的上限。
 const pickerOpenWait: Duration = Duration::from_secs(6);
+/// 查询 Claude Code 额度：发 `/usage` 后等面板打开、加载与关闭的上限。
+const usageOpenWait: Duration = Duration::from_secs(6);
+const usageLoadWait: Duration = Duration::from_secs(12);
+const usageCloseWait: Duration = Duration::from_secs(3);
 /// 调思考强度时 `←` / `→` 至多按几次。
 const effortPressMax: usize = 8;
 
@@ -254,6 +259,7 @@ struct ModelSwitched {
     model: String,
     effort: Option<String>,
     models: Vec<String>,
+    effortLevels: Option<Vec<String>>,
 }
 
 /// 选项行的名称部分：`Sonnet 5.5   Most efficient…` → `Sonnet 5.5`（两个以上空格分隔说明，去掉当前项的 `✔`）。
@@ -268,17 +274,36 @@ fn modelKey(text: &str) -> String {
 }
 
 /// 在选择器的选项里找目标模型：名称完全一致优先，其次按名称开头匹配（别名 `opus` 对 `Opus 5.5`、`default` 对 `Default (recommended)`），
-/// 最后按名称里含有它。
-/// 模型全名（`claude-opus-5-5`）先去掉 `claude-` 前缀与日期后缀再比。
+/// 最后按名称里含有它。同时兼容 `claude-opus-5-5-20261001` 与 `agy` 的 `gemini-4-neon-high` / `gemini-pro-orchestrator-neon`。
 fn matchModel(options: &[String], target: &str) -> Option<usize> {
-    let trimmed = target.trim().trim_start_matches("claude-");
+    let trimmed = target.trim();
     let trimmed = trimmed.rsplit_once('-').filter(|(_, tail)| tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit())).map_or(trimmed, |(head, _)| head);
-    let want = modelKey(trimmed);
-    if want.is_empty() {
-        return None;
+    let noEffort = trimmed.rsplit_once('-').filter(|(_, tail)| claudeEfforts.contains(tail)).map_or(trimmed, |(head, _)| head);
+    let mut candidates = vec![modelKey(noEffort)];
+    if let Some(rest) = noEffort.strip_prefix("claude-") {
+        candidates.push(modelKey(rest));
     }
+    if noEffort.to_ascii_lowercase().contains("orchestrator") {
+        candidates.push("orchestrator".to_owned());
+    }
+    candidates.retain(|c| !c.is_empty());
     let labels: Vec<String> = options.iter().map(|o| modelKey(&optionLabel(o))).collect();
-    labels.iter().position(|l| *l == want).or_else(|| labels.iter().position(|l| l.starts_with(&want))).or_else(|| labels.iter().position(|l| l.contains(&want)))
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l == want) {
+            return Some(i);
+        }
+    }
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l.starts_with(want)) {
+            return Some(i);
+        }
+    }
+    for want in &candidates {
+        if let Some(i) = labels.iter().position(|l| l.contains(want)) {
+            return Some(i);
+        }
+    }
+    None
 }
 
 impl RemoteHub {
@@ -330,8 +355,131 @@ impl RemoteHub {
             ComposeAct::SwitchModel(target) => switched = Some(flow.switchModel(target, req.clearPrompt).await?),
         }
         let agent = freshObs(&term).view;
-        let (model, effort, models) = switched.map_or((None, None, Vec::new()), |s| (Some(s.model), s.effort, s.models));
-        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models })
+        let (model, effort, models, effortLevels) = switched.map_or((None, None, Vec::new(), None), |s| (Some(s.model), s.effort, s.models, s.effortLevels));
+        Ok(ComposeOutcome { tookControl, queued, transcriptOffset: flow.offset, agent, mode, model, effort, models, effortLevels })
+    }
+
+    /// 在空闲的远端 Claude Code 终端里按需执行 `/usage`、等待面板加载并抓取屏幕文字，随后发送 `Esc` 关闭面板。
+    /// 绝不抢占 Harness 接管中的终端，也不清空真人在输入框里的草稿。
+    pub(super) async fn queryClaudeUsage(self: &Arc<Self>, terminalId: &str) -> Result<String, RemoteError> {
+        let term = self.terminals.get(terminalId)?;
+        if term.status() == super::api::TerminalStatus::Ended {
+            return Err(endedError());
+        }
+        if term.agentView().adapter != Adapter::ClaudeCode {
+            return Err(RemoteError::conflict("USAGE_UNSUPPORTED", "该终端不是 Claude Code 会话"));
+        }
+        if !matches!(term.controlView(), ControlView::Human) {
+            return Err(RemoteError::conflict("AGENT_BUSY", "该终端正由 Harness 接管中，暂不能读取 /usage"));
+        }
+        let (lease, _) = term.humanLease();
+        let grant = SendGrant { borrowed: false, dialogApproved: None };
+        let flow = Flow { hub: self, term: &term, lease: &lease, grant: &grant, offset: None, applied: 0, human: true };
+        term.leaveScrollbackAsHarness(&lease).await?;
+
+        let known = || Some(freshObs(&term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
+        match flow.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(&term).view.state) {
+            AgentState::Idle => {}
+            AgentState::AwaitingHuman => {
+                return Err(RemoteError::conflict("AWAITING_HUMAN", "远端终端正等待对话框确认，处理后再刷新额度"));
+            }
+            _ => {
+                return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在执行中，待回合空闲后再刷新额度"));
+            }
+        }
+        flow.requireEmptyPrompt()?;
+
+        let humanBefore = term.lastHumanInput();
+        flow.command("/usage").await?;
+
+        let mut openState = flow
+            .waitFor(Duration::from_secs(2), || {
+                let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                (st != ClaudeUsageScreenState::Closed).then_some(st)
+            })
+            .await?;
+
+        // 部分版本首次回车仅选中斜杠命令补全项；若 `/usage` 仍留在输入框且面板未打开，再补发一次回车。
+        if openState.is_none()
+            && term.lastHumanInput() == humanBefore
+            && freshObs(&term)
+                .prompt
+                .is_some_and(|p| p.text.trim().eq_ignore_ascii_case("/usage"))
+        {
+            let _ = flow.write(b"\r").await;
+            openState = flow
+                .waitFor(usageOpenWait, || {
+                    let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                    (st != ClaudeUsageScreenState::Closed).then_some(st)
+                })
+                .await?;
+        } else if openState.is_none() {
+            openState = flow
+                .waitFor(usageOpenWait.saturating_sub(Duration::from_secs(2)), || {
+                    let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                    (st != ClaudeUsageScreenState::Closed).then_some(st)
+                })
+                .await?;
+        }
+
+        let result = match openState {
+            None => {
+                if term.lastHumanInput() == humanBefore
+                    && freshObs(&term)
+                        .prompt
+                        .is_some_and(|p| p.text.trim().eq_ignore_ascii_case("/usage"))
+                {
+                    let _ = flow.clearPrompt().await;
+                }
+                Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看"))
+            }
+            Some(ClaudeUsageScreenState::Ready) => {
+                let _ = flow.pause(Duration::from_millis(350)).await;
+                Ok(term.screenNow().contents)
+            }
+            Some(ClaudeUsageScreenState::Loading) => {
+                let ready = flow
+                    .waitFor(usageLoadWait, || {
+                        let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                        (st == ClaudeUsageScreenState::Ready).then_some(())
+                    })
+                    .await?;
+                if ready.is_some() {
+                    let _ = flow.pause(Duration::from_millis(350)).await;
+                }
+                Ok(term.screenNow().contents)
+            }
+            Some(ClaudeUsageScreenState::Closed) => {
+                Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看"))
+            }
+        };
+
+        // 只要真人在期间没有自己操作该终端，就发送 Esc 关掉 /usage 浮窗，保持终端干净。
+        if term.lastHumanInput() == humanBefore
+            && lease.valid()
+            && term.status() != super::api::TerminalStatus::Ended
+            && inspectClaudeUsageScreen(&term.screenNow().contents) != ClaudeUsageScreenState::Closed
+        {
+            let _ = flow.write(b"\x1b").await;
+            let closed = flow
+                .waitFor(usageCloseWait, || {
+                    (inspectClaudeUsageScreen(&term.screenNow().contents) == ClaudeUsageScreenState::Closed).then_some(())
+                })
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if !closed && term.lastHumanInput() == humanBefore {
+                let _ = flow.write(b"\x1b").await;
+                let _ = flow
+                    .waitFor(Duration::from_secs(1), || {
+                        (inspectClaudeUsageScreen(&term.screenNow().contents) == ClaudeUsageScreenState::Closed).then_some(())
+                    })
+                    .await;
+            }
+        }
+
+        result
     }
 }
 
@@ -500,13 +648,24 @@ impl Flow<'_> {
         let base = self.promptBase();
         self.paste(&words.join(" ")).await?;
         let imageSent = uploaded.files.iter().any(|f| imageExts.iter().any(|e| f.remotePath.to_lowercase().ends_with(e)));
-        if imageSent && self.adapter() == Adapter::ClaudeCode {
-            // 图片路径被识别为附件后输入框出现编号更大的 `[Image #n]`；未确认时保留文字路径
+        if imageSent && matches!(self.adapter(), Adapter::ClaudeCode | Adapter::Agy) {
+            // 图片路径被识别为附件后出现编号更大的 `[Image #n]`（CC）或输入框上方 `N media attached`（agy）；未确认时保留文字路径
             let before = base.map_or(0, |b| b.imageMax);
             let term = self.term;
             let _ = self.waitFor(imageWait, || freshObs(term).prompt.filter(|p| p.imageMax > before)).await?;
         }
         Ok(())
+    }
+
+    /// 向输入框写入消息正文：Claude Code 开启 bracketed paste 且篇幅在常规手输范围内时，
+    /// 按行拆成不超 600 UTF-16 单元的短粘贴并以 `Ctrl+J`（`0x0a`）换行，
+    /// 避免触发 CC 的 4 行 / 800 字折叠占位与 `<pasted_content>` 外部粘贴标记；
+    /// 超大文本与其余适配器维持整段 bracketed paste。
+    async fn pasteMessage(&self, text: &str) -> Result<(), RemoteError> {
+        if self.adapter() == Adapter::ClaudeCode && self.term.bracketedPaste() && shouldUseClaudeInline(text) {
+            return self.write(&encodeClaudeInline(text)).await;
+        }
+        self.paste(text).await
     }
 
     /// 以 bracketed paste 写入一段文字（远端未开启时：多行文字对非 `generic` 适配器拒绝，避免换行被当作回车）。
@@ -532,8 +691,8 @@ impl Flow<'_> {
     /// `MODE_UNAVAILABLE`。屏幕上有对话框时不按（`Shift+Tab` 在权限菜单里另有含义）。
     async fn switchMode(&self, target: &str) -> Result<String, RemoteError> {
         let adapter = self.adapter();
-        if adapter != Adapter::ClaudeCode {
-            return Err(RemoteError::conflict("MODE_UNKNOWN", "只有 Claude Code 终端能切权限模式"));
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::conflict("MODE_UNKNOWN", "只有 Claude Code 与 Antigravity 终端能切权限模式"));
         }
         let original = footerMode(adapter, &self.term.screenNow().contents).ok_or_else(|| RemoteError::conflict("MODE_UNKNOWN", "终端页脚上没认出权限模式"))?;
         if self.cycleMode(target).await? {
@@ -572,12 +731,14 @@ impl Flow<'_> {
         }
     }
 
-    /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后按 `s`（只改本会话）。
-    /// 绝不按回车：回车会把所选模型存成新会话的默认值。
+    /// 在 `/model` 打开的选择器里选第 `index` 项：指纹须与卡片上的一致，方向键把高亮移过去、核对后确认
+    /// （CC 按 `s` 只改本会话、绝不回车；`agy` 选择器只有 `Enter` 确认）。
     async fn pickModel(&self, index: usize, fingerprint: &str) -> Result<(), RemoteError> {
         let term = self.term;
         let adapter = self.adapter();
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model"));
+        let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
+        let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model"));
         let changed = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         // 重画中途的半帧可能认不出选择器：等一小会儿指纹一致的那一帧，等不到才算画面变了
         let same = || picker().filter(|d| d.fingerprint == fingerprint && d.selected.is_some());
@@ -590,10 +751,10 @@ impl Flow<'_> {
             let now = self.waitFor(pickWait, same).await?.ok_or_else(changed)?;
             let selected = now.selected.ok_or_else(changed)?;
             if selected == index {
-                self.write(b"s").await?;
+                self.write(confirmBytes).await?;
                 return match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
                     Some(()) => Ok(()),
-                    None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+                    None => Err(RemoteError::conflict("PICK_NOT_APPLIED", format!("按 {confirmName} 后模型选择器没有关闭，请在终端里确认"))),
                 };
             }
             let key = if selected < index { "Down" } else { "Up" };
@@ -605,24 +766,27 @@ impl Flow<'_> {
     }
 
     /// 直接切换模型与思考强度（§6.6）：空闲时发 `/model`，等选择器出现；按名称找到目标、方向键移过去，再按 `←` / `→`
-    /// 把思考强度调到目标，核对后按 `s`（只改本会话，绝不回车——回车会存成新会话的默认值）。中途出错按 `Esc` 关掉选择器。
+    /// 把思考强度调到目标，核对后确认（CC 按 `s` 只改本会话、绝不回车；`agy` 按回车确认）。中途出错按 `Esc` 关掉选择器。
     async fn switchModel(&self, target: &ModelSwitch, clear: bool) -> Result<ModelSwitched, RemoteError> {
-        if self.adapter() != Adapter::ClaudeCode {
-            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 终端能切换模型"));
+        let adapter = self.adapter();
+        if !matches!(adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::conflict("MODEL_SWITCH_UNSUPPORTED", "只有 Claude Code 与 Antigravity 终端能切换模型"));
         }
         let term = self.term;
         let known = || Some(freshObs(term).view.state).filter(|s| matches!(s, AgentState::Idle | AgentState::Working | AgentState::AwaitingHuman));
         match self.waitFor(stateSettleWait, known).await?.unwrap_or(freshObs(term).view.state) {
             AgentState::Idle => {}
             AgentState::AwaitingHuman => return Err(RemoteError::conflict("AWAITING_HUMAN", "终端上有对话框，先作答再切换模型")),
-            _ => return Err(RemoteError::conflict("AGENT_BUSY", "Claude Code 正在工作，回合结束后再切换模型")),
+            _ => {
+                let name = if adapter == Adapter::Agy { "Antigravity" } else { "Claude Code" };
+                return Err(RemoteError::conflict("AGENT_BUSY", format!("{name} 正在工作，回合结束后再切换模型")));
+            }
         }
         if clear {
             self.clearPrompt().await?;
         }
         self.command("/model").await?;
-        let adapter = self.adapter();
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let Some(opened) = self.waitFor(pickerOpenWait, picker).await? else {
             return Err(RemoteError::conflict("PICKER_NOT_SHOWN", "发出 /model 后没有等到模型选择器，请在终端里查看"));
         };
@@ -638,7 +802,9 @@ impl Flow<'_> {
     async fn adjustPicker(&self, models: Vec<String>, target: &ModelSwitch) -> Result<ModelSwitched, RemoteError> {
         let term = self.term;
         let adapter = self.adapter();
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let confirmBytes: &[u8] = if adapter == Adapter::Agy { b"\r" } else { b"s" };
+        let confirmName = if adapter == Adapter::Agy { "回车" } else { "s" };
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         self.settleDialog().await?;
         if let Some(name) = target.model.as_deref() {
@@ -650,19 +816,20 @@ impl Flow<'_> {
         }
         let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
         let model = now.selected.and_then(|i| now.options.get(i)).map(|line| optionLabel(line)).unwrap_or_default();
-        let effort = pickerEffort(&term.screenNow().contents);
-        self.write(b"s").await?;
+        let screenNow = term.screenNow().contents;
+        let effort = pickerEffort(&screenNow);
+        let effortLevels = pickerEffortLevels(&screenNow);
+        self.write(confirmBytes).await?;
         match self.waitFor(pickCloseWait, || picker().is_none().then_some(())).await? {
-            Some(()) => Ok(ModelSwitched { model, effort, models }),
-            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", "按 s 后模型选择器没有关闭，请在终端里确认")),
+            Some(()) => Ok(ModelSwitched { model, effort, models, effortLevels }),
+            None => Err(RemoteError::conflict("PICK_NOT_APPLIED", format!("按 {confirmName} 后模型选择器没有关闭，请在终端里确认"))),
         }
     }
 
     /// 把选择器的高亮移到第 `index` 项（每按一次方向键等高亮变化）。
     async fn movePicker(&self, index: usize) -> Result<(), RemoteError> {
         let term = self.term;
-        let adapter = self.adapter();
-        let picker = || dialogView(adapter, &term.screenNow().contents).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
+        let picker = || freshObs(term).dialog.and_then(dialogViewFrom).filter(|d| d.picker.as_deref() == Some("model") && d.selected.is_some());
         let gone = || RemoteError::conflict("DIALOG_CHANGED", "模型选择器已关闭或画面变了，未切换");
         for _ in 0..pickMovesMax {
             let now = self.waitFor(pickWait, picker).await?.ok_or_else(gone)?;
@@ -682,6 +849,11 @@ impl Flow<'_> {
         let term = self.term;
         let unavailable = || RemoteError::conflict("EFFORT_UNAVAILABLE", format!("所选模型不支持「{target}」思考强度"));
         let want = claudeEfforts.iter().position(|e| *e == target).ok_or_else(|| invalid("未知的思考强度"))?;
+        if let Some(supported) = pickerEffortLevels(&term.screenNow().contents)
+            && !supported.iter().any(|e| e == target)
+        {
+            return Err(unavailable());
+        }
         let current = || pickerEffort(&term.screenNow().contents);
         for _ in 0..effortPressMax {
             let now = self.waitFor(pickWait, current).await?.ok_or_else(unavailable)?;
@@ -703,8 +875,7 @@ impl Flow<'_> {
     /// 出错后关掉自己打开的模型选择器（`Esc` 保留原模型）；关不掉也不再报错，终端里照常可见。
     async fn closePicker(&self) {
         let term = self.term;
-        let adapter = self.adapter();
-        let open = || dialogView(adapter, &term.screenNow().contents).is_some_and(|d| d.picker.as_deref() == Some("model"));
+        let open = || freshObs(term).dialog.and_then(dialogViewFrom).is_some_and(|d| d.picker.as_deref() == Some("model"));
         if !open() || !self.lease.valid() {
             return;
         }
@@ -762,7 +933,7 @@ impl Flow<'_> {
         let sent = guardLeading(sanitize(text));
         for segment in splitSegments(&sent).into_iter().filter(|s| !s.is_empty()) {
             let base = self.promptBase();
-            self.paste(&segment).await?;
+            self.pasteMessage(&segment).await?;
             let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
             self.confirmEcho(&tailKey(&segment), base, timeout).await?;
         }
@@ -785,7 +956,7 @@ impl Flow<'_> {
         let baseline = self.baseline().await;
         for segment in splitSegments(&sent) {
             let base = self.promptBase();
-            self.paste(&segment).await?;
+            self.pasteMessage(&segment).await?;
             if adapter != Adapter::Generic {
                 let timeout = echoBase + Duration::from_secs(segment.len() as u64 / 65_536);
                 self.confirmEcho(&tailKey(&segment), base, timeout).await?;
@@ -819,12 +990,17 @@ impl Flow<'_> {
         }
     }
 
-    /// 写入前的输入框基线：（去空白后的字符数，折叠占位编号）。
+    /// 写入前的输入框基线：（去空白后的字符数，折叠占位编号，是否已滚动）。
     fn promptBase(&self) -> Option<PromptBase> {
-        freshObs(self.term).prompt.map(|p| PromptBase { len: if p.empty { 0 } else { squash(&p.text).chars().count() }, pasted: p.pastedMax, imageMax: p.imageMax })
+        freshObs(self.term).prompt.map(|p| PromptBase {
+            len: if p.empty { 0 } else { squash(&p.text).chars().count() },
+            pasted: p.pastedMax,
+            imageMax: p.imageMax,
+            scrolled: p.scrolled,
+        })
     }
 
-    /// 回显确认：输入框里出现末尾文字（且内容变长）或编号更大的 `[Pasted text #n]`；超时 `MESSAGE_NOT_SHOWN`。
+    /// 回显确认：输入框里出现末尾文字（且内容变长或输入框进入滚动态）或编号更大的 `[Pasted text #n]`；超时 `MESSAGE_NOT_SHOWN`。
     async fn confirmEcho(&self, tail: &str, base: Option<PromptBase>, timeout: Duration) -> Result<(), RemoteError> {
         if tail.is_empty() {
             return Ok(());
@@ -834,8 +1010,11 @@ impl Flow<'_> {
         let shown = self
             .waitFor(timeout, || {
                 let p = freshObs(term).prompt?;
+                if p.empty {
+                    return None;
+                }
                 let flat = squash(&p.text);
-                ((flat.contains(tail) && flat.chars().count() > base.len) || p.pastedMax > base.pasted).then_some(())
+                ((flat.contains(tail) && (flat.chars().count() > base.len || (p.scrolled && !base.scrolled))) || p.pastedMax > base.pasted).then_some(())
             })
             .await?;
         shown.ok_or_else(|| RemoteError::conflict("MESSAGE_NOT_SHOWN", "输入框里没有出现发送的文字，已停止（不会回车）"))
@@ -943,6 +1122,7 @@ struct PromptBase {
     len: usize,
     pasted: u32,
     imageMax: u32,
+    scrolled: bool,
 }
 
 /// 提交后核对会话记录的状态。

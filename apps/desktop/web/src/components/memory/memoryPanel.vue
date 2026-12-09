@@ -155,7 +155,7 @@
                 <span class="skillDesc">{{ skill.description || skill.relativePath }}</span>
               </button>
               <actionButton
-                v-if="target.kind !== 'science'"
+                v-if="target.kind !== 'science' && target.kind !== 'qqChat'"
                 variant="secondary"
                 size="small"
                 compactTouch
@@ -313,7 +313,9 @@ import { clientId } from "@/lib/projectLease";
 export type MemoryPanelTarget =
   | { kind: "bot"; file: string; refreshKey?: string }
   | { kind: "workspace"; directory: string; refreshKey?: string }
-  | { kind: "science"; directory: string; refreshKey?: string };
+  | { kind: "science"; directory: string; refreshKey?: string }
+  // QQ 会话独立记忆（docs/imConnectorDesign.md §7）：directory 为 QQ记忆/ 下的会话目录名。
+  | { kind: "qqChat"; directory: string; refreshKey?: string };
 
 type SessionMemoryEntry = {
   id: string;
@@ -363,7 +365,9 @@ const targetLabel = computed(() =>
     ? "本论文工作区"
     : props.target.kind === "workspace"
       ? "本工程工作区"
-      : "本会话",
+      : props.target.kind === "qqChat"
+        ? "这个 QQ 会话"
+        : "本会话",
 );
 const emptyHint = computed(() => `${targetLabel.value}还没有沉淀高熵记忆。`);
 const starLockHint = computed(() =>
@@ -376,14 +380,18 @@ const editorTitle = computed(() =>
     ? "编辑论文工作区记忆档案（.coda/science/memories/MEMORY.md）"
     : props.target.kind === "workspace"
       ? "编辑工程记忆档案（.memory/MEMORY.md）"
-      : "编辑会话记忆档案（MEMORY.md）",
+      : props.target.kind === "qqChat"
+        ? "编辑 QQ 会话记忆档案（.memory/MEMORY.md）"
+        : "编辑会话记忆档案（MEMORY.md）",
 );
 const archiveHint = computed(() =>
   props.target.kind === "science"
     ? "保存在论文工作区 .coda/science/memories/MEMORY.md，仅垂直保留在本论文工作区，不跨工作区或个人记忆库共享。"
     : props.target.kind === "workspace"
       ? "保存在工作区 .memory/MEMORY.md（Git 仓库默认加入 info/exclude 不追踪），保存后与本地向量记忆库同步。"
-      : "可直接增删列表项或调整 L0 摘要，保存后自动与本地向量记忆库同步。",
+      : props.target.kind === "qqChat"
+        ? "保存在主 Coda 的 QQ记忆/ 下这个会话的 .memory/MEMORY.md，只在这个 QQ 会话里用；群聊记忆群里所有人可见。"
+        : "可直接增删列表项或调整 L0 摘要，保存后自动与本地向量记忆库同步。",
 );
 
 const loading = ref(false);

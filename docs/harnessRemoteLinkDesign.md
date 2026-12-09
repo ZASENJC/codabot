@@ -13,7 +13,7 @@
 ### 1.2 目标
 
 - **读写本机工作区**：远端 Agent 能直接读本机同步工作区里的文件（含被同步过滤掉的测试日志与构建产物），能写同步范围外的文件。
-- **请求本机命令**：远端 Agent 能请求执行本机命令，每条由主人批准，输出实时回传。
+- **请求本机命令**：远端 Agent 能请求执行本机命令，默认逐条由主人批准（可按绑定切换「智能允许 / 完全访问」，见 `L-D13`），输出实时回传。
 - **与主会话双向联动**：远端能向本机主会话提问或通知并拿到回复；主会话照旧经原生 TUI 操控远端终端。
 - **不降安全**：远端仍然不能主动打开通往本机的通道；它能做什么完全由本机按规则决定；默认关闭，由主人按同步绑定开启。
 
@@ -145,7 +145,7 @@
 | `coda-local read <路径> [--offset N --limit N]` | `localRead` | 读文件，文本按上限分段 | 自动放行，过密钥扫描 |
 | `coda-local tail <路径> [-n 行数] [-f]` | `localTail` | 读末尾，`-f` 持续跟随 | 自动放行，过密钥扫描 |
 | `coda-local write <路径> [--base <摘要>]`（内容从标准输入读） | `localWrite` | 写同步范围外的文件 | 自动放行，落盘经信任门 |
-| `coda-local run [--timeout 秒] -- <命令>` | `localRun` | 在本机执行命令，流式回传输出与退出码 | **每条弹卡** |
+| `coda-local run [--timeout 秒] -- <命令>` | `localRun` | 在本机执行命令，流式回传输出与退出码 | **默认逐条弹卡（可按 `L-D13` 切换智能允许 / 完全访问）** |
 | `coda-local ask "<消息>" [--wait 秒]` | `askMain` | 向联调会话提问并等待回复 | 自动投递（回合带污点） |
 | `coda-local tell "<消息>"` | `tellMain` | 通知联调会话，不等回复 | 自动投递（回合带污点） |
 | `coda-local wait <编号> [--wait 秒]` | `waitReply` | 继续等待 `ask` 的回复 | — |
@@ -170,7 +170,7 @@
   通道自身的错误都在标准错误打一行以 `coda-local:` 开头的说明，与命令自己的输出区分开。
 - **MCP**：
   - `coda-local mcp` 是一个 stdio MCP 服务，工具与上表一一对应，等待中的进度走 MCP 进度通知。
-  - 联调开启时，Coda 启动的 `claudeCode` / `codex` 终端经命令行参数临时挂上这个服务（Claude Code 用 `--mcp-config`，Codex 用 `-c mcp_servers.…` 覆盖；具体写法实施时按当时版本核对），不改远端用户配置。
+  - 联调开启时，Coda 启动的 `claudeCode` / `codex` 终端经命令行参数临时挂上这个服务（Claude Code 用 `--mcp-config`，Codex 用 `-c mcp_servers.…` 覆盖；具体写法实施时按当时版本核对），不改远端用户配置；`agy`（1.5 无会话级 MCP 命令行覆盖参数）经 `coda-launch` 补齐 `PATH` 后使用 `coda-local` 命令行入口，不修改用户的 `mcp_config.json`。
   - 联调开启前就在跑的会话，只能用命令行入口，或重开终端。真人自己启动的 CLI 可以手动注册。
 - **分工说明**：工具说明与 `coda-local --help` 写明，看日志、读文件、跑测试这类明确动作直接调用 `read` / `tail` / `run`，只有需要主会话的判断或它掌握的本机上下文时才用 `ask`（`L-D9`）。
 
@@ -275,7 +275,7 @@
   2. 经远程事件流推送 `link.message`。
   3. 联调会话所在的 Harness 页面带上 `linkMessageId` 发起回合（Work 回合，`harness: true`）。
   4. 宿主按编号取出原文：不信任页面传来的正文，一个编号只能消费一次。
-  5. 宿主以 `InitialTurnGuard::fromTainted(true)` 开回合。
+  5. 宿主以 `InitialTurnGuard::remoteOrigin()` 开回合。
 
   多个页面同时挂载时，只有一个能消费成功。
 - **排队**：联调会话正在跑回合时，来信排队，回合结束后按到达顺序投递。页面上显示「排队中的远端来信」，主人可以逐条删除。
@@ -376,7 +376,7 @@
 | `crates/codaHarness/src/remote/toolkit.rs` | 外部授权收件箱接收联调来源的卡片（来源标签「远端联调 · <主机> · <终端>」） | L2 |
 | `crates/codaHarness/src/remote/{hosts,hubHosts}.rs` | 本机主机警告（`L-D11`） | L1 |
 | `crates/codaHarness/src/remote/api.rs`（`Event`） | `link.state`、`link.audit`、`link.message`（排队位置并入 `link.message`，不另设 `link.queue`） | L1 / L3 |
-| `crates/codaRuntime/src/`（`LinkHost` 实现） | 本机命令（复用 §8.5 执行与进程组）、来信回合（`InitialTurnGuard::fromTainted(true)`、`codaLinkMessage`、回复与执行记录取回、外传闸门）、同主机限制与连续轮数暂停 | L2 / L3 |
+| `crates/codaRuntime/src/`（`LinkHost` 实现） | 本机命令（复用 §8.5 执行与进程组）、来信回合（`InitialTurnGuard::remoteOrigin()`、`codaLinkMessage`、回复与执行记录取回、外传闸门）、同主机限制与连续轮数暂停 | L2 / L3 |
 | `crates/codaRuntime/src/builtinTools/harnessRemote*.rs` | 远端来信回合的主机范围限制；联调接管（不随回合交还）；`vpsTerminalSend` 送不进时转收件箱 | L3 |
 | `crates/codaRuntime/src/routes/harnessRemote/` 与 `packages/contracts/frontendApi.json` | 联调开关、设置与审计路由；来信认领路由（`linkMessageId`）；均挂在 `/api/harness/remote` 下，沿用严格本机守卫 | L1 / L3 |
 | `packages/contracts/src/{harnessRemote,sessionFile}.ts` | 联调类型与事件；`codaLinkMessage` 条目 | L1 / L3 |
@@ -441,7 +441,7 @@
 - **来信回合的主机范围**：按主机、终端或绑定定位的 `vps*` 工具都核对来信所在主机（含两者都缺省时落到的默认绑定）；主会话消息送不进而放进收件箱时同样先过外传闸门；`[来自本机主会话]` 前缀只加给已识别的 Agent CLI，普通 shell 不加；只有 `ask` 的终端算「在等回复」（v0.1.9 发版审查补）。
 - **联调会话**：只能是 Coda 内核（`codacli`）的顶层会话，agy 会话与子任务不能当联调会话。联调会话被删除或归档时宿主不主动判定：来信留在队列，状态条显示「来信待投递」，主人在联调设置里改选会话后自动投递；联调面板里也可以一键切到联调会话。
 - **`PATH` 被重置**：Debian 等发行版的 `/etc/profile` 会在登录 shell 里重置 `PATH`，环境前导加上的 `bin/` 可能失效。因此：
-  - 开终端时该主机已开启联调，Coda 启动的 `claudeCode` / `codex` 才经 `bin/coda-launch` 包装，读完 rc 文件后再把 `bin/` 加回 `PATH` 并挂上 MCP。包装由 `/bin/sh` 按 `PATH` 找程序，用户 rc 里同名的别名或函数（如 `alias claude=…` 及其中的参数）此时不生效；联调关闭时照旧由用户 shell 直接运行（v0.1.9 发版审查改，原先一律包装）；
+  - 开终端时该主机已开启联调，Coda 启动的 `claudeCode` / `codex` / `agy` 才经 `bin/coda-launch` 包装，读完 rc 文件后再把 `bin/` 加回 `PATH`（其中 `claudeCode` / `codex` 同时挂上 MCP，`agy` 经命令行使用 `coda-local`）。包装由 `/bin/sh` 按 `PATH` 找程序，用户 rc 里同名的别名或函数（如 `alias claude=…` 及其中的参数）此时不生效；联调关闭时照旧由用户 shell 直接运行（v0.1.9 发版审查改，原先一律包装）；
   - 普通交互 shell 里 `coda-local` 不一定在 `PATH` 上，请用 `"$CODA_LOCAL"`（绝对路径）。
 - **MCP 挂载写法**（§5 要求实施时核对）：Claude Code 追加 `--mcp-config '<JSON>'`，放在参数最后，因为它接受多个值；Codex 前置 `-c mcp_servers.codaLocal.command=…` 与 `-c mcp_servers.codaLocal.args=[…]`。路径里有引号或反斜杠时不挂载，只能用命令行入口。
 - **tmux 终端**：受管 tmux 会话里的终端标识是 `tmux:<会话名>`，本机按会话名换算成当前的终端编号。

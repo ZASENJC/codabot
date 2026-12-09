@@ -3,7 +3,7 @@
 use super::super::syncApi::*;
 use super::super::{RemoteError, RemoteHub};
 use super::cycle::{CycleOptions, runCycle, toolsFor};
-use super::localWatch::{LocalEvent, LocalWatch};
+use super::localWatch::{LocalEvent, LocalWatch, recursiveNative};
 use super::super::helper::{HelperEvent, watchViaHelper};
 use super::remoteWatch::{WatchMode, WatchMsg, chooseMode, findNewer, gitDirtyPaths, startInotify};
 use super::rules::{RuleSet, watchExcludeRegex};
@@ -91,18 +91,37 @@ async fn localLoop(rt: Arc<Runtime>) {
                 while let Ok(Some(more)) = tokio::time::timeout_at(deadline, watch.rx.recv()).await {
                     rescan |= absorb(more, &mut paths);
                 }
-                if let Some(rules) = rt.rules.lock().local.clone() {
-                    for p in &paths {
-                        if root.join(p).is_dir() {
-                            watch.addTree(p, &rules);
-                        }
+                let headChanged = paths.remove(".git/HEAD");
+                let rules = rt.rules.lock().local.clone();
+                if let Some(rules) = rules {
+                    paths.retain(|p| RuleSet::isRuleFile(p) || rules.allowed(p, false));
+                    // 仅非原生递归监听平台（Linux inotify）需要为新建目录补注册监听，且放进阻塞线程避免卡住异步 worker。
+                    if !recursiveNative && !paths.is_empty() {
+                        let checkRoot = root.clone();
+                        let checkPaths: Vec<String> = paths.iter().cloned().collect();
+                        let checkRules = rules.clone();
+                        let Ok(returned) = tokio::task::spawn_blocking(move || {
+                            for p in &checkPaths {
+                                if checkRoot.join(p).is_dir() {
+                                    watch.addTree(p, &checkRules);
+                                }
+                            }
+                            watch
+                        })
+                        .await else { return };
+                        watch = returned;
                     }
                 }
-                if paths.remove(".git/HEAD") {
+                if headChanged {
                     rt.dirty.lock().headCheck = true;
                 }
-                if rescan { rt.requestFull() } else { rt.markDirtyLocal(paths) }
-                rt.wake.notify_one();
+                if rescan {
+                    rt.requestFull();
+                } else if !paths.is_empty() {
+                    rt.markDirtyLocal(paths);
+                } else if headChanged {
+                    rt.wake.notify_one();
+                }
             }
             _ = full.tick() => rt.requestFull(),
         }

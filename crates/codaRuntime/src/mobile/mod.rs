@@ -276,6 +276,19 @@ impl MobileHost {
         crate::ensureCryptoProvider();
         fs::create_dir_all(&config.dataDir)?;
         fs::create_dir_all(&config.botHome)?;
+        // 同一进程里宿主可能多次启动，日志只初始化一次；Android 进程常被系统回收，不记运行中标记。
+        if coda_core::diagnostics::init(coda_core::diagnostics::Options {
+            dir: config.dataDir.join("logs"),
+            home: None,
+            totalBytes: coda_core::diagnostics::mobileTotalBytes,
+            development: cfg!(debug_assertions),
+            trackExit: false,
+            version: config.appVersion.clone(),
+        })
+        .is_ok()
+        {
+            tracing::info!(version = %config.appVersion, os = std::env::consts::OS, "Coda 本机宿主启动");
+        }
 
         let ssoOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_ACCOUNT_ORIGIN",

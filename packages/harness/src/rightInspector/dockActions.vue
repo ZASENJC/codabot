@@ -20,7 +20,7 @@
       :class="{ active: maximized }"
       :aria-pressed="Boolean(maximized)"
       :aria-label="maximized ? '还原三栏视图' : '放大右栏'"
-      :title="maximized ? '还原三栏视图 (Cmd/Ctrl+Shift+M)' : '放大右栏 (Cmd/Ctrl+Shift+M)'"
+      :title="`${maximized ? '还原三栏视图' : '放大右栏'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
       @click="emit('toggleMaximize')">
       <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
       <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
@@ -41,15 +41,20 @@
       type="button"
       class="dockIconBtn"
       aria-label="收起右栏"
-      title="收起"
+      title="收起右栏"
       @click="emit('close')">
-      <icon-x :size="16" aria-hidden="true" />
+      <icon-layout-sidebar-right :size="16" aria-hidden="true" />
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconMessageCircle, IconX } from "@tabler/icons-vue";
+import { computed } from "vue";
+import { IconArrowsExchange, IconArrowsMaximize, IconArrowsMinimize, IconLayoutSidebarRight, IconMessageCircle } from "@tabler/icons-vue";
+import { useHost } from "../host";
+
+const { appShortcutHint } = useHost();
+const maximizeHint = computed(() => appShortcutHint?.("harness.toggleMaximize") ?? "");
 
 defineProps<{
   maximized?: boolean;

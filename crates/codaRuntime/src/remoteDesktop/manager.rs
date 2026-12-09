@@ -1551,7 +1551,7 @@ impl RemoteDesktopManager {
                 }
                 Ok(Err(err)) => {
                     let warnMsg = format!("已允许本次连接，但保存已信任设备失败：{err}");
-                    eprintln!("[remoteDesktop] {warnMsg}");
+                    tracing::warn!("[remoteDesktop] {warnMsg}");
                     self.broadcastHostEvent(&json!({
                         "type": "warning",
                         "code": "trust_save_failed",
@@ -1562,7 +1562,7 @@ impl RemoteDesktopManager {
                 }
                 Err(_) => {
                     let warnMsg = "已允许本次连接，但保存已信任设备任务异常".to_owned();
-                    eprintln!("[remoteDesktop] {warnMsg}");
+                    tracing::warn!("[remoteDesktop] {warnMsg}");
                     self.broadcastHostEvent(&json!({
                         "type": "warning",
                         "code": "trust_save_failed",

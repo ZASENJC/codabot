@@ -1,6 +1,6 @@
 # 上下文压缩与记忆系统
 
-本文是 Coda 与 Work 当前已落地的上下文管理和长期记忆说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面与 Android（进程内单 Rust 宿主）以及连接电脑的设备互联与 Web 接力统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载。各阶段的落地状态见文末；高低熵分层、会话记忆档案、周期整理与独立临时库遗忘机制（M1–M3 已落地）的完整设计，以及 M4 旁路提取（规划中，未在 `dev` 实施）见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)。
+本文是 Coda 与 Work 当前已落地的上下文管理和长期记忆说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面与 Android（进程内单 Rust 宿主）以及连接电脑的设备互联与 Web 接力统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载。各阶段的落地状态见文末；高低熵分层、会话记忆档案、周期整理、独立临时库遗忘机制与 M4 旁路提取（M1–M4b 均已合入 `dev`）的完整设计见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)。
 
 ## 设计依据
 
@@ -25,7 +25,7 @@
 
 - **系统提示词稳定**：Work 用 `packages/bot/data/workPrompt.json` 的英文提示词（`workPrompt.ts`，经 `crates/codaRuntime/build.rs` 内嵌；合并原 pi 规则与 Coda 规则），bot 用 `packages/bot` 的 `buildBotSystemPrompt()`；两者都不含工具列表、日期、工作目录等可变内容，会话内保持不变。宿主 `crates/codaRuntime/src/context/` 维护上下文与压缩提示词；codacli 会话每轮开始时读取宿主拼好的整段提示词作为本轮系统提示词，回合内提示词变化时停止下一次模型请求。主人保存过的自定义提示词沿用，旧模板的 `{{tools}}`、`{{environment}}` 等占位符只替换成固定说明。
 - **工具规则进工具定义**：各工具的 `promptGuidelines` 由 `withToolRules()` 写进工具描述末尾的 `Rules:`，插件清单的 `prompt` 只挂在该插件的第一个工具上；系统提示词不再重复列出工具。
-- **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 群记忆（`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
+- **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 会话记忆（白名单里的群聊、私聊各一份，`crates/codaRuntime/src/qqChatMemory.rs`；`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
 - **按需取时间**：日期、时区与平台不再写进提示词，由 `runtimeInfo` 工具按需返回。
 - **请求头**：客户端 codacli 传输层（`crates/codaKernel/src/transport.rs`）的模型请求同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。云端 `@coda/server-kit/ai` 的模型请求另统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识）。
 - **压缩提示词**：第 2 层压缩把 Coda 的英文压缩提示词（检查点格式参照 DSH）作为指令交给 codacli 的压缩请求；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
@@ -39,7 +39,7 @@
 | 主人记忆 | `owner` | 主人在场的对话 | 按需检索 |
 | Coda 自己 | `agent:<会话文件>` | 只有它自己 | 置顶与 S 级锁定条目进它的提示词，其余按需检索（可跨会话/跨工作区检索） |
 | Harness 工程工作区 | `workspace:<wsId>` | 该工程内的对话 | L0 摘要与 S 级锁定条目注入 `<workspace_memory>`，档案存 `<工程>/.memory/MEMORY.md`（Git 仓库自动写入公共 `$GIT_COMMON_DIR/info/exclude` 不追踪），可与 Coda Bot 双向跨工作区/跨会话检索 |
-| Science 论文工作区 | `science:workspace`（独立库 `<论文工作区>/.coda/science/memories/`） | 仅该论文工作区自身 | L0 摘要与 S 级结论注入单聊与圆桌 `<science_workspace_memory>`，档案与技能隔离存 `<论文工作区>/.coda/science/memories/{MEMORY.md,skill/}`；**与 Harness `.memory/`、个人记忆库及其他论文工作区物理隔离** |
+| Science 论文工作区 | `science:workspace`（独立库 `<论文工作区>/.coda/science/memories/`） | 仅该论文工作区自身 | L0 摘要与 S 级结论注入单聊与圆桌 `<science_workspace_memory>`，档案与技能隔离存 `<论文工作区>/.coda/science/memories/{MEMORY.md,skill/}`；本机磁盘用 WAL，位于 Windows 网络共享 / WSL 时两库经 `coda_core::storage::UncSqliteShare` 换用对应 VFS + `DELETE` 日志并由 `MemoryStore::lock()` 串行；打不开时将原因写入提示而非静默移除 `memory` 工具；**与 Harness `.memory/`、个人记忆库及其他论文工作区物理隔离** |
 | 群聊 | `room:<群聊会话文件>` | 群里的主持与成员 | 群内按需检索；成员单聊时也能查自己所在的群 |
 | 人设 | `persona.md` + 名字 | 主人在设置里改 | 所有会话，只读 |
 
@@ -56,7 +56,7 @@
 
 ## 工具按组展开
 
-- 常用工具常驻；媒体生成、音乐、FFmpeg、浏览器、素材、技能、工作台等按组折叠，模型用 `loadTools` 展开。展开记在会话里，本会话之后一直保留，保证缓存稳定。
+- 常用工具常驻；媒体生成、音乐、FFmpeg、浏览器、科研（`science`）、协作空间（`workspace`）、远程 VPS（`harnessRemote`）这 7 组按组折叠，模型用 `loadTools` 展开（原「素材」组已随全局素材库移除）。展开记在会话里，本会话之后一直保留，保证缓存稳定。
 - 系统提示词与工具集合无关；展开只改变请求里的工具定义，但工具定义位于请求开头，变化一次仍会让那次请求的缓存失效，所以每组只展开一次、不收起。
 
 ## 自动整理记忆
@@ -98,8 +98,8 @@
 | 5 | 压缩时自动整理记忆 | 已实现（支持 S/A/B 四档分流） |
 | 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现（主库、会话 L0 摘要、沉淀技能与临时库四类目标统一向量化；`BoundModel::embedding` 本机离线自定义向量供应商与网关模型链路均已打通；在线账号模型取决于当前目录是否开放向量模型） |
 | 7 | 高低熵双库分层、`.memory/MEMORY.md` 双向同步、周期整理器与单弹窗删会话遗产归并 | 已实现（见 [`docs/tieredMemoryDesign.md`](./tieredMemoryDesign.md)） |
-| 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已在立项分支实现（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
-| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已在立项分支实现（`extractionCursors`、`memory/{secret.rs,slice.rs,sidecar/}`、`desktop/execution/sidecar.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 过滤已按设计约定实现，待 G1 合入后联调实测） |
+| 8 | 日常提取模型配置、压缩提取分流与降级（M4a） | 已合入 `dev`（`extractorModelId`、`ExtractionMode::{Current, Restricted}`、`ExtractionOutcome`、`BoundModel::rebind` 与接力 `403` 守卫） |
+| 9 | 旁路提取调度器 `SidecarExtractor`（M4b） | 已合入 `dev`（`extractionCursors`、`memory/{secret.rs,slice.rs,sidecar/}`、`desktop/execution/sidecar.rs`、`ExtractionMode::Sidecar`、回合登记与设置页失败/跳过原因展示；`codaGoalRound` 与污点/远程联调过滤均已落地） |
 
 ### 实现位置
 

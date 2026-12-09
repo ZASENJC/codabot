@@ -159,7 +159,8 @@ while true; do
     elif [ "$dialog" = picker ]; then
       case "$c" in s) closePicker session;; $'\r') closePicker save;; esac
     elif [ $paste = 1 ]; then [ "$c" = $'\r' ] && c=$'\n'; input+="$c"
-    elif [ "$c" = $'\r' ] || [ "$c" = $'\n' ]; then submit "$input"
+    elif [ "$c" = $'\r' ]; then submit "$input"
+    elif [ "$c" = $'\n' ]; then input+=$'\n'
     elif [ "$c" = $'\x15' ]; then input=""
     elif [ "$c" = $'\x7f' ] || [ "$c" = $'\b' ]; then input="${input%?}"
     elif [ "$c" = $'\x03' ]; then exit 0

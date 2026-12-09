@@ -41,11 +41,13 @@ impl RemoteHub {
         self.connections.disconnect(hostId).await;
         self.hosts.delete(hostId).await?;
         self.connections.forget(hostId);
+        self.clearHostUsageCache(hostId);
         Ok(())
     }
 
     /// `aliases` 与 `updates` 都缺省时只返回预览；否则先按配置更新所选的已有主机，再导入所选的新主机
-    /// （`ProxyJump a,b` 映射为目标→b→a 的跳板链，链上未导入的别名按连接顺序先导入）。未成功的条目逐条列入 `failures`。
+    /// （`ProxyJump a,b` 映射为目标→b→a 的跳板链，链上未导入的跳板按连接顺序先导入，含 `user@host:port` 这类
+    /// 不是 `Host` 别名的写法）。未成功的条目逐条列入 `failures`。
     pub async fn importHosts(&self, request: ImportRequest) -> Result<ImportPreview, RemoteError> {
         let mut failures = Vec::new();
         if request.aliases.is_some() || request.updates.is_some() {
@@ -141,7 +143,7 @@ impl RemoteHub {
     /// 记入 `failures`（末尾附 `fallback` 说明目标如何处理）并返回 `None`。
     async fn ensureJumpChain(&self, preview: &ImportPreview, alias: &str, raw: &str, hops: Option<&[String]>, run: &mut ImportRun, fallback: &str) -> Result<Option<String>, RemoteError> {
         let Some(hops) = hops else {
-            run.failures.push(format!("别名 {alias} 的 ProxyJump {raw} 未能映射为跳板链（须全部是 SSH 配置里的别名，且不超过 {} 跳），{fallback}", super::hosts::maxJumpHops));
+            run.failures.push(format!("别名 {alias} 的 ProxyJump {raw} 未能映射为跳板链（每跳须写成别名或 [user@]host[:port]，且不超过 {} 跳），{fallback}", super::hosts::maxJumpHops));
             return Ok(None);
         };
         let mut prev: Option<String> = None;
@@ -214,6 +216,7 @@ impl RemoteHub {
                 terminalId: attached.get(&s.name).cloned(),
                 command: s.command.clone(),
                 cwd: s.cwd.clone(),
+                title: self.ccTitleByTmux(hostId, &s.name).or_else(|| s.title.clone()),
             })
             .collect();
         let usable = data.tmuxUsable();

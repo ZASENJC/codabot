@@ -112,7 +112,7 @@
 
     <span class="progressTextSlot" role="status" aria-live="polite" aria-atomic="true">
       <transition name="progressSwap" type="transition" mode="out-in">
-        <span :key="state.label" class="progressText">{{ state.label }}</span>
+        <span :key="state.label" class="progressText" :title="state.label">{{ state.label }}</span>
       </transition>
     </span>
 
@@ -442,39 +442,76 @@ const state = computed<ResolvedProgressState | null>(() => {
       roleName: s.roleName,
     }));
 
+    const maxIter = Math.max(1, activeTurn.maxIterations ?? 1);
+    const currentIter = Math.max(
+      1,
+      activeTurn.currentIteration
+        ?? activeTurn.iterations?.[activeTurn.iterations.length - 1]?.iteration
+        ?? 1,
+    );
+    const iterPrefix = maxIter > 1 ? `第 ${currentIter}/${maxIter} 轮 · ` : "";
+    const activeSeats = activeTurn.iterations?.find(it => it.iteration === currentIter)?.seats ?? activeTurn.seats;
+
     if (
-      activeTurn.status === "synthesis" ||
-      activeTurn.moderator.status === "thinking" ||
-      activeTurn.moderator.status === "streaming"
+      activeTurn.enableSynthesis !== false && (
+        activeTurn.status === "synthesis" ||
+        activeTurn.moderator.status === "thinking" ||
+        activeTurn.moderator.status === "streaming"
+      )
     ) {
       const hasSynthesisText = activeTurn.moderator.content.trim().length > 0;
       return {
         kind: hasSynthesisText ? "streamText" : "dotRain",
-        label: hasSynthesisText ? "圆桌主持正在流式输出收束结论…" : "圆桌主持正在综合各方观点推演…",
+        label: hasSynthesisText ? "主持综合 · 正在输出收束结论…" : "主持综合 · 正在综合各方观点推演…",
         stepCount: 0,
         mentionSeats,
       };
     }
 
     if (activeTurn.status === "review") {
-      const votedCount = activeTurn.seats.filter(s => Boolean(s.vote)).length;
+      const votedCount = activeSeats.filter(s => Boolean(s.vote)).length;
       return {
         kind: "globeSpin",
         label:
           votedCount > 0
-            ? `圆桌席位正在匿名交叉互评与表决（已表决 ${votedCount}/${activeTurn.seats.length}）…`
-            : "圆桌席位正在匿名交叉互评与表决…",
+            ? `${iterPrefix}交叉互评（已表决 ${votedCount}/${activeSeats.length}）…`
+            : `${iterPrefix}交叉互评与表决…`,
         stepCount: 0,
         mentionSeats,
       };
     }
 
-    const doneSeats = activeTurn.seats.filter(s => s.status === "done").length;
-    const streamingSeats = activeTurn.seats.filter(s => s.status === "streaming" && s.content.trim().length > 0).length;
+    const doneSeats = activeSeats.filter(s => s.status === "done").length;
+    const streamingSeats = activeSeats.filter(s => s.status === "streaming" && s.content.trim().length > 0).length;
+
+    if (activeTurn.status === "revise" || currentIter > 1) {
+      return {
+        kind: streamingSeats > 0 || doneSeats > 0 ? "globeSpin" : "dotRain",
+        label:
+          streamingSeats > 0 || doneSeats > 0
+            ? `${iterPrefix}修订观点（已完成 ${doneSeats}/${activeSeats.length} 席）…`
+            : `${iterPrefix}各席位正在基于上轮观点修订…`,
+        stepCount: 0,
+        mentionSeats,
+      };
+    }
+
+    if (activeTurn.openingMode === "sequential") {
+      const speakingSeat = activeSeats.find(s => s.status === "thinking" || s.status === "streaming");
+      return {
+        kind: speakingSeat?.status === "streaming" ? "streamText" : "dotRain",
+        label: speakingSeat
+          ? `${iterPrefix}顺序接力 · @${speakingSeat.roleName} 正在发言…`
+          : `${iterPrefix}顺序接力（已完成 ${doneSeats}/${activeSeats.length} 席）…`,
+        stepCount: 0,
+        mentionSeats,
+      };
+    }
+
     if (streamingSeats > 0 || doneSeats > 0) {
       return {
         kind: "globeSpin",
-        label: `圆桌并发盲答（已完成 ${doneSeats}/${activeTurn.seats.length} 席）…`,
+        label: `${iterPrefix}圆桌并发盲答（已完成 ${doneSeats}/${activeSeats.length} 席）…`,
         stepCount: 0,
         mentionSeats,
       };
@@ -482,7 +519,7 @@ const state = computed<ResolvedProgressState | null>(() => {
 
     return {
       kind: "dotRain",
-      label: `圆桌 ${activeTurn.seats.length} 席位正在独立思考推演…`,
+      label: `${iterPrefix}圆桌 ${activeSeats.length} 席位正在独立思考推演…`,
       stepCount: 0,
       mentionSeats,
     };
@@ -832,7 +869,7 @@ const rainDots = computed(() => {
   gap: var(--uiSpace8) var(--uiSpace10);
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
   box-shadow: none;
   color: var(--uiTextSecondary);
   font-size: var(--uiFontBodySm);

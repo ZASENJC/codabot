@@ -1,4 +1,6 @@
 #![allow(non_snake_case)]
+// 构建脚本经 stdout 向 Cargo 输出指令。
+#![allow(clippy::disallowed_macros)]
 fn main() {
     // 远控媒体工作进程与主程序同一个 exe：`windows` crate 以 raw-dylib 静态导入 mfplat.dll，
     // 缺 Media Foundation 的系统（N / KN 版未装媒体功能包等）会在进入 main 前就加载失败。

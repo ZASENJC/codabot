@@ -9,6 +9,7 @@
   --uiBgAppNested: var(--uiBgApp);
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
+  --uiBgSplitPlate: rgba(20, 23, 29, 0.04);
   --uiBgElevated: #FFFFFF;
   --uiBgElevatedHigh: #FFFFFF;
   --uiInputFocusBg: rgba(20, 23, 29, 0.03);
@@ -307,6 +308,7 @@
   --uiBgCanvas: #0D0E11;
   --uiBgSurface: #17181C;
   --uiBgNode: #17181C;
+  --uiBgSplitPlate: rgba(231, 233, 238, 0.035);
   --uiBgElevated: #1F2125;
   --uiBgElevatedHigh: #282A2F;
   --uiInputFocusBg: #303338;
@@ -445,6 +447,42 @@
   --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23AFB3BB' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
+/* 2.1.1 10-bit / 广色域浮点底板（OKLCH 264°，与 8-bit 回退同阶无量化偏移，D72） */
+@supports (color: oklch(0.5 0 0)) {
+  @media (min-color: 10), (color-gamut: p3), (dynamic-range: high) {
+    :root {
+      --uiBgCanvas: oklch(0.9718 0.0036 264);
+      --uiBgSurface: oklch(1 0 264);
+      --uiBgNode: oklch(1 0 264);
+      --uiBgSplitPlate: oklch(0.2042 0.0129 264 / 0.04);
+      --uiBgElevated: oklch(1 0 264);
+      --uiBgElevatedHigh: oklch(1 0 264);
+      --uiInputFocusBg: oklch(0.2042 0.0129 264 / 0.03);
+      --uiFillSubtle: oklch(0.2042 0.0129 264 / 0.04);
+      --uiFillDefault: oklch(0.2042 0.0129 264 / 0.065);
+      --uiFillStrong: oklch(0.2042 0.0129 264 / 0.1);
+      --uiSegIndicator: oklch(1 0 264);
+      --uiMaterialGlass: oklch(1 0 264 / 0.78);
+    }
+
+    :root.dark,
+    :root[data-theme="dark"] {
+      --uiBgCanvas: oklch(0.1640 0.0064 264);
+      --uiBgSurface: oklch(0.2105 0.0076 264);
+      --uiBgNode: oklch(0.2105 0.0076 264);
+      --uiBgSplitPlate: oklch(0.9339 0.0071 264 / 0.035);
+      --uiBgElevated: oklch(0.2473 0.0081 264);
+      --uiBgElevatedHigh: oklch(0.2850 0.0094 264);
+      --uiInputFocusBg: oklch(0.3202 0.0096 264);
+      --uiFillSubtle: oklch(0.9339 0.0071 264 / 0.05);
+      --uiFillDefault: oklch(0.9339 0.0071 264 / 0.08);
+      --uiFillStrong: oklch(0.9339 0.0071 264 / 0.12);
+      --uiSegIndicator: oklch(0.3520 0.0102 264);
+      --uiMaterialGlass: oklch(0.2473 0.0081 264 / 0.74);
+    }
+  }
+}
+
 /* 2.5 固定白纸（D38）：小票等实物纸张恒定浅色白纸黑字，不随主题变化。 */
 .uiPaperSurface {
   color-scheme: light;
@@ -453,6 +491,7 @@
   --uiBgAppNested: #F4F6F8;
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
+  --uiBgSplitPlate: rgba(20, 23, 29, 0.04);
   --uiBgElevated: var(--uiBgFixedWhite);
   --uiFillSubtle: rgba(20, 23, 29, 0.04);
   --uiFillDefault: rgba(20, 23, 29, 0.065);

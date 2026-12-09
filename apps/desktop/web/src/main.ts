@@ -271,8 +271,7 @@ function mountMobileStartupError(error: unknown) {
       class: "startupErrorFallback",
       style: {
         display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
+        flexDirection: "column",
         padding: "calc(var(--windowInsetTop, 0px) + var(--uiSpace24)) var(--uiSpace24) var(--uiSpace24)",
         background: "var(--uiBgApp)",
         color: "var(--uiTextPrimary)",
@@ -287,6 +286,7 @@ function mountMobileStartupError(error: unknown) {
           alignItems: "center",
           width: "100%",
           maxWidth: "460px",
+          margin: "auto",
           textAlign: "center",
         },
       }, [

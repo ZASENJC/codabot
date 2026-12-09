@@ -1,4 +1,6 @@
 #![allow(non_snake_case, non_upper_case_globals)]
+// 构建脚本经 stdout 向 Cargo 输出指令。
+#![allow(clippy::disallowed_macros)]
 use std::{env, fs, path::{Path, PathBuf}};
 
 const fallbackWorkerMjs: &str = r#"export default {

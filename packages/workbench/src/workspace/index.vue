@@ -546,6 +546,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   position: relative;
   width: 100%;
   height: var(--appHeight);
+  overflow: hidden;
   background-color: var(--uiBgApp, var(--uiBgCanvas));
 
   .canvasPanel {

@@ -8,6 +8,7 @@ mod agentCtx;
 pub mod agentApi;
 pub mod api;
 mod agentRead;
+mod agyTui;
 mod auth;
 mod ccSessions;
 mod claudeTui;
@@ -65,6 +66,7 @@ mod transcriptTail;
 mod transcriptView;
 mod transport;
 mod uploads;
+mod usage;
 
 pub use helper::{protocolVersion as helperProtocol, storeDir as helperStoreDir};
 pub use link::{LinkCommandReview, LinkFuture, LinkHost, LinkJudgement, LinkReviewRequest, LinkRunOutcome, LinkRunRequest, LinkTurnOutcome, LinkTurnStart};
@@ -91,11 +93,16 @@ pub struct RemoteError {
     pub code: Option<&'static str>,
     /// 面向用户的中文说明（不含凭据）。
     pub message: String,
+    /// 出错的主机，供前端就地处理（目前只有 `HOST_KEY_CHANGED` 填写：经跳板连接时可能是途经的一跳）。
+    pub hostId: Option<String>,
 }
 
 impl RemoteError {
     pub fn new(status: u16, code: Option<&'static str>, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self { status, code, message: message.into(), hostId: None }
+    }
+    pub fn forHost(self, hostId: &str) -> Self {
+        Self { hostId: Some(hostId.to_owned()), ..self }
     }
     pub fn bad(message: impl Into<String>) -> Self {
         Self::new(400, None, message)
@@ -140,6 +147,12 @@ pub struct RemoteHub {
     pub(crate) ccIndex: ccSessions::CcIndex,
     /// 接入已有受管 tmux 会话时串行：先查本机是否已有终端接着它，避免并发接入出两个相同的标签。
     pub(crate) attachLock: tokio::sync::Mutex<()>,
+    /// `(hostId, sessionId) -> (epoch, 远端会话文件路径)` 内存路径缓存（按连接代次失效，不落盘）。
+    pub(crate) transcriptPaths: parking_lot::Mutex<std::collections::HashMap<(String, String), (u64, String)>>,
+    /// `(hostId, adapter) -> 账号额度` 内存缓存（仅驻留内存，不落盘）。
+    pub(crate) usageCache: parking_lot::Mutex<std::collections::HashMap<(String, api::Adapter), crate::quota::AccountQuota>>,
+    /// 串行化远程额度查询，避免并发重复执行远端命令或争抢同一终端。
+    pub(crate) usageLock: tokio::sync::Mutex<()>,
 }
 
 impl RemoteHub {
@@ -169,6 +182,9 @@ impl RemoteHub {
             convTails: transcriptTail::ConvTails::default(),
             ccIndex,
             attachLock: tokio::sync::Mutex::new(()),
+            transcriptPaths: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            usageCache: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            usageLock: tokio::sync::Mutex::new(()),
         });
         hub.startSync();
         housekeeping::start(&hub);
@@ -186,6 +202,29 @@ impl RemoteHub {
         self.shutdownSync();
         self.terminals.shutdown().await;
         self.connections.shutdown().await;
+    }
+
+    /// 读取内存里缓存的远端会话文件路径（仅当主机连接代次未变时有效）。
+    pub(crate) fn cachedTranscriptPath(&self, hostId: &str, sessionId: &str) -> Option<String> {
+        let epoch = self.connections.epoch(hostId)?;
+        let cache = self.transcriptPaths.lock();
+        cache.get(&(hostId.to_owned(), sessionId.to_owned())).filter(|(e, _)| *e == epoch).map(|(_, p)| p.clone())
+    }
+
+    pub(crate) fn rememberTranscriptPath(&self, hostId: &str, sessionId: &str, path: &str) {
+        let Some(epoch) = self.connections.epoch(hostId) else { return };
+        let mut cache = self.transcriptPaths.lock();
+        if cache.len() >= 512 {
+            cache.retain(|_, (e, _)| *e == epoch);
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+        }
+        cache.insert((hostId.to_owned(), sessionId.to_owned()), (epoch, path.to_owned()));
+    }
+
+    pub(crate) fn forgetTranscriptPath(&self, hostId: &str, sessionId: &str) {
+        self.transcriptPaths.lock().remove(&(hostId.to_owned(), sessionId.to_owned()));
     }
 
     /// 按需读取主机别名映射，仅在存在活跃终端时供脉冲摘要使用。

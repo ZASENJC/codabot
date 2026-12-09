@@ -2,6 +2,7 @@ import type { Component, MaybeRefOrGetter, Ref, VNode, WatchSource } from "vue";
 import type { RouteLocationNormalized } from "vue-router";
 import type { ProjectManifest, ProjectOrigin, TenantId } from "@coda/contracts/projectManifest";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import type { NodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { NodeAiHost } from "@coda/nodes-scaffold/nodeAi";
 import type { NodeToolInfo } from "@coda/tools-scaffold/runtime";
@@ -191,7 +192,8 @@ export type WorkbenchHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings" | "new", handler: () => void): void;
+  /** 宿主统一识别的应用快捷键与原生菜单命令（目录见 @coda/contracts/appShortcuts）。 */
+  useMenuCommand(command: AppShortcutId, handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 登录状态
   requireLogin(): boolean;

@@ -191,6 +191,28 @@ fn scopeId(parts: &[&str]) -> Result<[u8; 32], VaultError> {
     Ok(hash.finish().as_ref().try_into().expect("SHA256"))
 }
 
+#[cfg(any(
+    feature = "offlineProviders",
+    feature = "desktopAccount",
+    feature = "lanTls",
+    feature = "harnessSsh",
+    all(
+        feature = "remoteDesktop",
+        not(any(target_os = "android", target_os = "ios"))
+    )
+))]
+fn chunkedManifestPartCount(data: &[u8]) -> Option<u8> {
+    if data.len() == 32 + 19
+        && &data[32..48] == chunkedManifestMagic
+        && data[48] > 0
+        && data[48] <= maxChunkParts
+    {
+        Some(data[48])
+    } else {
+        None
+    }
+}
+
 impl Vault {
     #[cfg(feature = "model")]
     pub(crate) fn model(scope: &[&str]) -> Result<Self, VaultError> {
@@ -872,15 +894,11 @@ impl Vault {
         let mut firstErr: Option<VaultError> = None;
         let mainEntry = self.entry(handle)?;
         let partsToClean = match mainEntry.get_secret() {
-            Ok(data)
-                if data.len() == 32 + 19
-                    && &data[32..48] == chunkedManifestMagic
-                    && data[48] > 0
-                    && data[48] <= maxChunkParts =>
-            {
-                data[48]
+            Ok(data) => {
+                let data = Zeroizing::new(data);
+                chunkedManifestPartCount(&data).unwrap_or(0)
             }
-            _ => maxChunkParts,
+            Err(_) => maxChunkParts,
         };
         match mainEntry.delete_credential().map_err(VaultError::from) {
             Ok(()) | Err(VaultError::Missing) => {}
@@ -907,6 +925,64 @@ impl Vault {
             return Err(err);
         }
         Ok(())
+    }
+    /// 非分片密钥（`<= secretLimit`）在存在旧句柄时原地覆写，避免每次刷新轮换触发系统钥匙串
+    /// 新建与删除带来的整库重写；无旧句柄或超出单条上限时回退为新建分片句柄，保证旧分片不被写坏。
+    #[cfg(feature = "desktopAccount")]
+    pub(crate) fn replaceRecordChunked(
+        &self,
+        existing: Option<&CredentialHandle>,
+        origin: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        if secret.is_empty() || secret.as_bytes().contains(&0) {
+            return Err(VaultError::Invalid);
+        }
+        if secret.len() > chunkedSecretLimit {
+            return Err(VaultError::TooLarge);
+        }
+        if let Some(handle) = existing
+            && secret.len() <= secretLimit
+        {
+            let mainEntry = self.entry(handle)?;
+            let oldParts = match mainEntry.get_secret() {
+                Ok(data) => {
+                    let data = Zeroizing::new(data);
+                    chunkedManifestPartCount(&data).unwrap_or(0)
+                }
+                Err(err) => match VaultError::from(err) {
+                    VaultError::Missing => 0,
+                    other => return Err(other),
+                },
+            };
+            let mut data = Zeroizing::new(Vec::with_capacity(32 + secret.len()));
+            data.extend_from_slice(digest::digest(&SHA256, origin.as_bytes()).as_ref());
+            data.extend_from_slice(secret.as_bytes());
+            mainEntry.set_secret(&data)?;
+            for idx in 0..oldParts {
+                if let Ok(entry) = self.entryPart(handle, idx) {
+                    let _ = entry.delete_credential();
+                }
+            }
+            return Ok(handle.clone());
+        }
+        self.bindRecordChunked(origin, secret)
+    }
+    #[cfg(feature = "desktopAccount")]
+    pub(crate) async fn replaceRecordChunkedAsync(
+        &self,
+        existing: Option<&CredentialHandle>,
+        origin: &str,
+        secret: Zeroizing<String>,
+    ) -> Result<CredentialHandle, VaultError> {
+        let slot = lookups.try_acquire().map_err(|_| VaultError::Busy)?;
+        let (vault, h, o) = (self.clone(), existing.cloned(), origin.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            vault.replaceRecordChunked(h.as_ref(), &o, &secret)
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)?
     }
     #[cfg(any(
         feature = "offlineProviders",
@@ -1353,3 +1429,46 @@ mod pluginStream;
 pub use pluginStream::{
     PluginFetchResult, PluginHttpMethod, SocketAuthExchange, SocketAuthFrame, VaultStream,
 };
+
+#[cfg(all(
+    test,
+    any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls",
+        feature = "harnessSsh",
+        all(
+            feature = "remoteDesktop",
+            not(any(target_os = "android", target_os = "ios"))
+        )
+    )
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunkedManifestPartCountIgnoresNormalSecrets() {
+        let mut normal = vec![0x11u8; 32];
+        normal.extend_from_slice(b"normal-refresh-token-payload");
+        assert_eq!(chunkedManifestPartCount(&normal), None);
+    }
+
+    #[test]
+    fn chunkedManifestPartCountParsesValidManifestAndRejectsInvalid() {
+        let mut manifest = vec![0x22u8; 32];
+        manifest.extend_from_slice(chunkedManifestMagic);
+        manifest.push(3);
+        manifest.extend_from_slice(&4096u16.to_be_bytes());
+        assert_eq!(chunkedManifestPartCount(&manifest), Some(3));
+
+        manifest[48] = 0;
+        assert_eq!(chunkedManifestPartCount(&manifest), None);
+
+        manifest[48] = maxChunkParts + 1;
+        assert_eq!(chunkedManifestPartCount(&manifest), None);
+
+        manifest[48] = 2;
+        manifest.push(0);
+        assert_eq!(chunkedManifestPartCount(&manifest), None);
+    }
+}

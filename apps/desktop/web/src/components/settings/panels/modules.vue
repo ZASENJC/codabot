@@ -166,7 +166,7 @@ const moduleActions: Record<ManagedModuleId, {
     },
     disablePrompt: {
       title: "关闭 Coda News",
-      message: "关闭后将隐藏 /news 一级入口与全局右侧伴随抽屉（⌘⇧N / Ctrl+Shift+N）；本地订阅源、已读收藏与缓存保留，可随时在这里重新开启。",
+      message: "关闭后将隐藏 /news 一级入口与全局右侧伴随抽屉；本地订阅源、已读收藏与缓存保留，可随时在这里重新开启。",
     },
     removePrompt: {
       title: "删除 Coda News",
@@ -195,7 +195,7 @@ function moduleDescription(id: ProductModuleId) {
       : "面向科研工作者的异构多模型圆桌、本地文献知识库与科研绘图留痕（/science）已随应用提供。关闭后隐藏界面入口，论文工作区与文献推送保留。";
   }
   if (id === "news") {
-    return "面向开发者的 AI 与科技早晚报、实时快讯与伴读工作台（/news，快捷键 ⌘⇧N / Ctrl+Shift+N）已随应用提供。关闭后隐藏入口与全局右侧抽屉，本地订阅源与收藏保留。";
+    return "面向开发者的 AI 与科技早晚报、实时快讯与伴读工作台（/news，另有可在任意页面呼出的伴随抽屉，快捷键见「通用 → 快捷键」）已随应用提供。关闭后隐藏入口与全局右侧抽屉，本地订阅源与收藏保留。";
   }
   return "";
 }

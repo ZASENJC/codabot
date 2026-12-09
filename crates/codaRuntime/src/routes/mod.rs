@@ -14,6 +14,7 @@ pub mod bot;
 mod compat;
 mod connection;
 mod desktop;
+mod diagnostics;
 mod fetchModels;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod ffmpeg;
@@ -241,6 +242,9 @@ pub struct Control {
     /// 远程工具包对外开放（授权登记、`/mcp` 授权令牌与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "harness")]
     harnessToolkit: std::sync::OnceLock<Arc<crate::harnessToolkit::Toolkit>>,
+    /// 受控浏览器工具包（`coda_brt_` 随会话签发、`/mcp` 授权与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    browserToolkit: std::sync::OnceLock<Arc<crate::browserToolkit::BrowserToolkit>>,
     /// 协作空间工具包对外开放（`coda_wst_` 授权登记、`/mcp` 授权会话与 ACP 注入）：首次使用或装配 `/mcp` 时创建。
     #[cfg(feature = "work")]
     workspaceToolkit: std::sync::OnceLock<Arc<crate::workspaceToolkit::WorkspaceToolkit>>,
@@ -362,6 +366,8 @@ impl Control {
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(feature = "harness")]
             harnessToolkit: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+            browserToolkit: std::sync::OnceLock::new(),
             #[cfg(feature = "work")]
             workspaceToolkit: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -404,6 +410,10 @@ impl Control {
         if let Some(toolkit) = self.harnessToolkit.get() {
             toolkit.shutdown();
         }
+        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+        if let Some(toolkit) = self.browserToolkit.get() {
+            toolkit.shutdown();
+        }
         #[cfg(feature = "work")]
         if let Some(toolkit) = self.workspaceToolkit.get() {
             toolkit.shutdown();
@@ -440,11 +450,14 @@ impl Control {
                     self.data.join("harness"),
                     env!("CARGO_PKG_VERSION"),
                 );
-                // 远程工具包与协作空间工具包经 `mcpServers` 注入 agy 会话（`A-D11`、workWorkspaceToolkitDesign §6）。
-                #[cfg(feature = "work")]
-                hub.setMcpInjector(crate::workspaceToolkit::CombinedInjector::new(self.harnessToolkit(), self.workspaceToolkit()));
-                #[cfg(not(feature = "work"))]
-                hub.setMcpInjector(self.harnessToolkit());
+                // 远程工具包、协作空间工具包与受控浏览器工具包经 `mcpServers` 注入 agy 会话（`A-D11`、workWorkspaceToolkitDesign §6）。
+                hub.setMcpInjector(crate::harnessToolkit::CombinedInjector::new(
+                    self.harnessToolkit(),
+                    #[cfg(feature = "work")]
+                    self.workspaceToolkit(),
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    self.browserToolkit(),
+                ));
                 hub
             })
             .clone()
@@ -454,6 +467,13 @@ impl Control {
     pub(crate) fn harnessToolkit(&self) -> Arc<crate::harnessToolkit::Toolkit> {
         self.harnessToolkit
             .get_or_init(|| crate::harnessToolkit::Toolkit::new(self.data.clone(), self.desktopHost.clone()))
+            .clone()
+    }
+
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn browserToolkit(&self) -> Arc<crate::browserToolkit::BrowserToolkit> {
+        self.browserToolkit
+            .get_or_init(|| crate::browserToolkit::BrowserToolkit::new(self.data.clone(), self.desktopHost.clone()))
             .clone()
     }
 
@@ -645,6 +665,11 @@ impl Control {
         let _ = self.browser.set(browser);
     }
 
+    #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+    pub(crate) fn browserBridge(&self) -> Option<Arc<crate::executors::browser::NativeBrowserBridge>> {
+        self.browser.get().cloned()
+    }
+
     /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
     #[cfg(feature = "bot")]
     pub fn setBackgroundPlugins(&self, bg: Arc<crate::plugins::BackgroundPlugins>) {
@@ -668,9 +693,11 @@ impl Control {
                     Some(pageControl.clone()),
                 ))
             });
-        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）与协作空间工具包（workWorkspaceToolkitDesign §5）。
+        // `/mcp` 认作用域授权令牌：远程工具包（harnessRemoteToolkitDesign §5.3）、受控浏览器工具包与协作空间工具包（workWorkspaceToolkitDesign §5）。
         #[cfg(feature = "harness")]
         access.addGrantAuthority(crate::harnessToolkit::tokenPrefix, self.harnessToolkit());
+        #[cfg(all(feature = "harness", any(target_os = "linux", target_os = "macos", windows)))]
+        access.addGrantAuthority(crate::browserToolkit::tokenPrefix, self.browserToolkit());
         #[cfg(feature = "work")]
         access.addGrantAuthority(crate::workspaceToolkit::grants::tokenPrefix, self.workspaceToolkit());
         let _ = self.pageControl.set(pageControl);
@@ -766,6 +793,8 @@ enum Route {
     Desktop(desktop::Op),
     /// N4-C：桌面更新。
     Update(update::Op),
+    /// 诊断日志（8 条，仅本机应用页面）。
+    Diagnostics(diagnostics::Op),
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
@@ -922,6 +951,9 @@ impl Route {
                     if let Some(op) = ocr::Op::lookup(method, other) {
                         return Some(Self::Ocr(op));
                     }
+                    if let Some(op) = diagnostics::Op::lookup(method, other) {
+                        return Some(Self::Diagnostics(op));
+                    }
                     if let Some(op) = music::Op::lookup(method, other) {
                         return Some(Self::Music(op));
                     }
@@ -1031,6 +1063,7 @@ impl Route {
             Self::Music(op) => op.noStore(),
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
+            Self::Diagnostics(_) => true,
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
             #[cfg(feature = "harness")]
@@ -1142,10 +1175,16 @@ impl ControlRoutes {
         source: RequestSource,
         appPage: bool,
     ) -> Response {
-        match self.lookup(request.method(), request.uri().path()) {
+        let (method, path, started) = (
+            request.method().clone(),
+            request.uri().path().to_owned(),
+            std::time::Instant::now(),
+        );
+        let response = match self.lookup(request.method(), request.uri().path()) {
             Some(route) => self.serve(route, request, source, appPage).await,
             None => self.dispatch.handleVerified(request, source, appPage).await,
-        }
+        };
+        observe(&method, &path, started, response)
     }
 
     async fn serve(
@@ -1208,6 +1247,10 @@ impl ControlRoutes {
                 .await
                 .map(renderOut),
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
+            Route::Diagnostics(op) => self
+                .diagnosticsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
@@ -1329,15 +1372,21 @@ impl ControlRoutes {
         let Fail { mut error, data } = fail;
         error.message = self.locale.translate(language, &error.message);
         match data {
-            Some(payload) => (
-                error.status,
-                Json(json!({
-                    "code": error.status.as_u16(),
-                    "data": payload,
-                    "message": error.message,
-                })),
-            )
-                .into_response(),
+            Some(payload) => {
+                let mut response = (
+                    error.status,
+                    Json(json!({
+                        "code": error.status.as_u16(),
+                        "data": payload,
+                        "message": error.message,
+                    })),
+                )
+                    .into_response();
+                if let Some(code) = error.code {
+                    response.extensions_mut().insert(crate::turn::ErrorCode(code));
+                }
+                response
+            }
             None => error.response(),
         }
     }
@@ -1373,6 +1422,18 @@ impl ControlRoutes {
     ) -> Result<Out, Fail> {
         devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
         desktop::handle(op, &self.control, caller, parts, body).await
+    }
+
+    async fn diagnosticsRoute(
+        &self,
+        op: diagnostics::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(&caller.source, &parts.method, parts.uri.path())?;
+        let input = input(parts, body).await?;
+        diagnostics::handle(op, caller, &input).await
     }
 
     async fn updateRoute(
@@ -1641,6 +1702,7 @@ impl ControlRoutes {
             | Route::Music(_)
             | Route::Desktop(_)
             | Route::Update(_)
+            | Route::Diagnostics(_)
             | Route::Ai(_)
             | Route::Browser(_)
             | Route::Plugins(_)
@@ -1718,6 +1780,43 @@ async fn input(parts: &axum::http::request::Parts, body: Body) -> Result<Map<Str
     }
 }
 
+const slowRequest: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 原生路由总入口：5xx 与慢请求写诊断日志，5xx 响应带请求编号供反馈对照（`docs/diagnosticLogDesign.md` §8.1）。
+/// 只记方法、路径（不含查询串）、状态码、耗时与错误码，不记请求与响应正文。
+fn observe(
+    method: &Method,
+    path: &str,
+    started: std::time::Instant,
+    mut response: Response,
+) -> Response {
+    let status = response.status();
+    let elapsedMs = started.elapsed().as_millis() as u64;
+    if status.is_server_error() {
+        let requestId = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
+        let code = response
+            .extensions()
+            .get::<crate::turn::ErrorCode>()
+            .map(|code| code.0.clone());
+        tracing::error!(
+            %method,
+            path,
+            status = status.as_u16(),
+            elapsedMs,
+            code = code.as_deref().unwrap_or("-"),
+            requestId = %requestId,
+            "接口返回 {}",
+            status.as_u16()
+        );
+        if let Ok(value) = HeaderValue::from_str(&requestId) {
+            response.headers_mut().insert("x-coda-request-id", value);
+        }
+    } else if started.elapsed() >= slowRequest {
+        tracing::info!(%method, path, status = status.as_u16(), elapsedMs, "慢请求");
+    }
+    response
+}
+
 impl NativeRoutes for ControlRoutes {
     fn switching(&self, acceptLanguage: Option<&str>) -> Response {
         self.inner.switching(acceptLanguage)
@@ -1730,12 +1829,19 @@ impl NativeRoutes for ControlRoutes {
         request: Request,
         origin: PageOrigin,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
-        match self.lookup(request.method(), request.uri().path()) {
-            Some(route) => {
-                Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
-            }
-            None => self.inner.handle(request, origin),
-        }
+        let (method, path, started) = (
+            request.method().clone(),
+            request.uri().path().to_owned(),
+            std::time::Instant::now(),
+        );
+        let response: Pin<Box<dyn Future<Output = Response> + Send + '_>> =
+            match self.lookup(request.method(), request.uri().path()) {
+                Some(route) => {
+                    Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
+                }
+                None => self.inner.handle(request, origin),
+            };
+        Box::pin(async move { observe(&method, &path, started, response.await) })
     }
     fn handleRemote(
         &self,
