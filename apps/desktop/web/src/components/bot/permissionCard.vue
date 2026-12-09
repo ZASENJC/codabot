@@ -63,7 +63,13 @@ async function answer(choice: string) {
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {
-    toast.error(errorMessage(error, "提交授权失败，请重试"));
+    // 竞态提交（卡片已超时、被取消或已被同伴打断）返回 404 时静默吸收并关闭卡片（botGroupChatDesign §3.1）。
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (status === 404) {
+      if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: null });
+    } else {
+      toast.error(errorMessage(error, "提交授权失败，请重试"));
+    }
   } finally {
     submitting.value = undefined;
   }

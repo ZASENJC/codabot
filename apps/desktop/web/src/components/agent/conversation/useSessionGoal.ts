@@ -43,7 +43,6 @@ export interface SessionGoalDeps {
   remoteRunning: Ref<boolean>;
   locked: ComputedRef<boolean>;
   editingId: Ref<string | undefined>;
-  hasDirectTarget: ComputedRef<boolean>;
   hasSelectedModel: ComputedRef<boolean>;
   readDraftPrompt: () => string | undefined;
   onStartOrResume: (goalRequest: GoalTurnRequest) => void;
@@ -164,7 +163,7 @@ export default function useSessionGoal(deps: SessionGoalDeps) {
   }
 
   watch(
-    () => hasActiveGoal.value || !sessionGoalEligible.value || deps.editingId.value !== undefined || deps.hasDirectTarget.value,
+    () => hasActiveGoal.value || !sessionGoalEligible.value || deps.editingId.value !== undefined,
     unavailable => {
       if (!unavailable) return;
       goalMode.value = false;
@@ -179,7 +178,7 @@ export default function useSessionGoal(deps: SessionGoalDeps) {
       toast.warning("当前会话已有未终结的目标，请先继续或终止");
       return;
     }
-    if (deps.editingId.value !== undefined || deps.hasDirectTarget.value) {
+    if (deps.editingId.value !== undefined) {
       goalMode.value = false;
       return;
     }

@@ -1,8 +1,14 @@
 <template>
   <section ref="root" class="botChat" :aria-label="`与 ${bot.name} 对话`">
     <div class="chatBody" @click="openMember" @contextmenu="onChatContextMenu">
+      <groupRoomChat
+        v-if="bot.members"
+        ref="groupView"
+        :bot="bot"
+        :active="active"
+        :initialSession="session ?? null" />
       <conversation
-        v-if="session"
+        v-else-if="session"
         ref="view"
         :active="active"
         :initialSession="session"
@@ -44,6 +50,7 @@
     <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
         <template v-if="menuFile">
+          <dropdownItem command="copyName" :icon="IconCopy">复制文件名</dropdownItem>
           <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
           <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
         </template>
@@ -103,11 +110,12 @@ import { hostCapabilities } from "@/lib/host";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { isSpeechSupported } from "@/lib/speechInput";
 import { mobileConnection } from "@/lib/mobile";
-import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
+import { copyDialogFileName, copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import groupRoomChat from "./groupRoomChat.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";
@@ -151,6 +159,7 @@ const knownFiles = computed(() =>
 );
 const error = ref("");
 const view = ref<InstanceType<typeof conversation>>();
+const groupView = ref<InstanceType<typeof groupRoomChat>>();
 const introState = ref<AgentIntro>({});
 const introDirty = ref(false);
 // 本页正在生成或刚生成的开场（含改名后重新生成）优先，其次是已保存的；后台改名待重生成时不回退旧开场。
@@ -405,7 +414,7 @@ async function onChatContextMenu(event: MouseEvent) {
 function runMemberCommand(command: unknown) {
   const member = menuMember.value;
   if (!member) return;
-  if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
+  if (command === "mention") groupView.value?.insertMention(member);
   else if (command === "detail") emit("detail", member.file);
 }
 
@@ -413,7 +422,8 @@ async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {
-    if (command === "copyPath") await copyDialogFilePath(target);
+    if (command === "copyName") await copyDialogFileName(target);
+    else if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {
     toast.error(errorMessage(err, "文件操作失败"));
@@ -460,6 +470,7 @@ watch(() => active, isActive => {
 
 // 仅无后台运行、无待回答卡片、无待重生成开场且输入框无未发送草稿/附件/编辑态/失败气泡时才允许由外层按最近使用回收实例。
 function canEvict(): boolean {
+  if (bot.members) return !active && (groupView.value?.canEvict() ?? true);
   if (active || introDirty.value || isBotRunning(bot) || view.value?.hasPendingState() || session.value?.running) return false;
   if (session.value?.messages.some(msg => msg.parts?.some(part =>
     part.type === "tool" && part.tool.status === "running" && Boolean(part.tool.question && !part.tool.question.answered)

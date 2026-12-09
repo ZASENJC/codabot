@@ -163,6 +163,12 @@ async function submitAnswer(skip: boolean) {
     submittedAnswer.value = response.data.data.answer;
     submittedSkipped.value = response.data.data.skipped === true;
   } catch (error) {
+    // 竞态提交（卡片已超时或已被打断）返回 404 时静默吸收（botGroupChatDesign §3.1）。
+    if (axios.isAxiosError(error) && error.response?.status === 404) {
+      submittedSkipped.value = true;
+      if (props.tool.question) (props.tool.question as { answered?: boolean }).answered = true;
+      return;
+    }
     const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
     ElMessage.error(message || (error instanceof Error ? error.message : "提交回答失败"));
   } finally {

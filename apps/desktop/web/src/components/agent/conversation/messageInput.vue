@@ -30,8 +30,7 @@
         <small>图片、视频、文档或代码文件</small>
       </div>
       <div v-if="editingId" class="editingBanner"><span>编辑消息</span><actionButton compactTouch :disabled="busy || voiceActive" @click="cancelEdit">取消</actionButton></div>
-      <div v-if="directName" class="editingBanner"><span>只对 @{{ directName }} 说，其他成员不回应</span><actionButton compactTouch :disabled="busy || voiceActive" @click="emit('clearDirect')">取消</actionButton></div>
-      <div v-if="showGoalToggle && goalMode && !editingId && !directName" class="editingBanner"><span>下条消息将设为会话目标，发送前确认自动续跑上限</span><actionButton compactTouch :disabled="busy || voiceActive" @click="goalMode = false">取消</actionButton></div>
+      <div v-if="showGoalToggle && goalMode && !editingId" class="editingBanner"><span>下条消息将设为会话目标，发送前确认自动续跑上限</span><actionButton compactTouch :disabled="busy || voiceActive" @click="goalMode = false">取消</actionButton></div>
       <div
         v-if="!compact && !harnessSurface"
         class="senderResizeHandle"
@@ -275,8 +274,8 @@ import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
-const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
-const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
+const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; inputHistory?: string[]; showGoalToggle?: boolean; goalToggleDisabled?: boolean }>();
+const emit = defineEmits<{ submit: []; stop: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
 const contextLimit = defineModel<number | undefined>("contextLimit");
@@ -414,7 +413,7 @@ if (mobileChat) {
   watch(voiceActive, active => document.documentElement.classList.toggle("codaVoiceCapsule", active));
   onBeforeUnmount(() => { if (voiceActive.value) document.documentElement.classList.remove("codaVoiceCapsule"); });
 }
-const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined || props.directName));
+const goalToggleLocked = computed(() => Boolean(props.goalToggleDisabled || inputDisabled.value || voiceActive.value || running.value || editingId.value !== undefined));
 watch(goalToggleLocked, disabled => {
   if (disabled && goalMode.value) goalMode.value = false;
 });
