@@ -300,6 +300,8 @@ async function openEntry(entry: HarnessRemoteFileEntry) {
 }
 
 function onKey(event: KeyboardEvent) {
+  // 新建、重命名等输入框里的按键（退格删字、Ctrl+A 全选文字）留给输入框，不当作列表操作。
+  if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) return;
   if (event.key === "Enter" && selectedEntries.value.length === 1) void openEntry(selectedEntries.value[0]!);
   else if (event.key === "Backspace" && parent.value) void load(parent.value);
   else if ((event.key === "Delete") && selection.value.length) askDelete();
