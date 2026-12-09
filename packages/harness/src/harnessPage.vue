@@ -33,6 +33,8 @@
               :pinnedSessions="pinnedSessions"
               :sessionsByDirectory="displaySessionsByDirectory"
               :loadingDirectories="loadingDirectories"
+              :hasMoreDirectories="hasMoreSessionsByDirectory"
+              :loadingMoreDirectories="loadingMoreSessionsByDirectory"
               :canRemoveProject="Boolean(workspaceStore.removeProject)"
               :worktreeProjects="worktreeRail"
               :switchingDirectory="switchingDirectory"
@@ -61,6 +63,7 @@
               @refreshSessions="onRefreshSessions"
               @selectSession="onSelectSession"
               @selectProjectSession="onSelectProjectSession"
+              @expandProjectMore="onExpandProjectMore"
               @renameProjectSession="onRenameProjectSession"
               @removeProjectSession="onRemoveProjectSession" />
           </div>
@@ -101,6 +104,8 @@
                 :pinnedSessions="pinnedSessions"
                 :sessionsByDirectory="displaySessionsByDirectory"
                 :loadingDirectories="loadingDirectories"
+                :hasMoreDirectories="hasMoreSessionsByDirectory"
+                :loadingMoreDirectories="loadingMoreSessionsByDirectory"
                 :canRemoveProject="Boolean(workspaceStore.removeProject)"
                 :worktreeProjects="worktreeRail"
                 :switchingDirectory="switchingDirectory"
@@ -129,6 +134,7 @@
                 @refreshSessions="onRefreshSessions"
                 @selectSession="onSelectSessionFromDrawer"
                 @selectProjectSession="onSelectProjectSessionFromDrawer"
+                @expandProjectMore="onExpandProjectMore"
                 @renameProjectSession="onRenameProjectSession"
                 @removeProjectSession="onRemoveProjectSession" />
             </div>
@@ -727,7 +733,14 @@ import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
 import ccConversation from "./cc/ccConversation.vue";
-import { createCcStore, parseTuiFileKey, sessionAdapter, tuiFileKey } from "./cc/ccSession";
+import {
+  createCcStore,
+  parseTuiFileKey,
+  sessionAdapter,
+  tuiFileKey,
+  type BoundWorkspaceEntry,
+  type RemoteHistoryTarget,
+} from "./cc/ccSession";
 import claudeCodeLogo from "./cc/claudeCodeLogo.svg";
 import harnessLeftRail from "./leftRail/harnessLeftRail.vue";
 import harnessSearchModal from "./harnessSearchModal.vue";
@@ -1042,10 +1055,14 @@ watch(
 );
 
 function mergeDirectoryHistory(directory: string, codacliList: readonly HarnessAgentHistory[]): HarnessAgentHistory[] {
+  const activeRunning = directory === currentDirectory.value ? agentState.runningFiles : [];
+  const filteredCodacli = codacliList.filter(
+    item => (item.messageCount ?? 0) > 0 || activeRunning.includes(item.file),
+  );
   const acpList = acpStore.historyItemsForDirectory(directory);
   const ccList = ccStore.historyItemsForProject(directory);
-  if (!acpList.length && !ccList.length) return [...codacliList];
-  return [...codacliList, ...acpList, ...ccList].sort((a, b) => {
+  if (!acpList.length && !ccList.length) return filteredCodacli;
+  return [...filteredCodacli, ...acpList, ...ccList].sort((a, b) => {
     const ta = a.modified ? Date.parse(a.modified) : 0;
     const tb = b.modified ? Date.parse(b.modified) : 0;
     return tb - ta;
@@ -1061,6 +1078,7 @@ const displaySessionsByDirectory = computed<Readonly<Record<string, readonly Har
     ...Object.keys(sessionsByDirectory),
     ...Object.keys(acpStore.sessionsByDirectory),
     ...ccStore.sessions.value.flatMap(item => (item.project ? [item.project] : [])),
+    ...Object.keys(ccStore.remoteHistoryByProject),
   ]);
   for (const dir of dirs) {
     merged[dir] = mergeDirectoryHistory(dir, sessionsByDirectory[dir] ?? []);
@@ -1723,7 +1741,7 @@ function openRemoteForCc() {
 // 从左栏删除中栏远程 TUI 会话（Claude Code / Antigravity，§6.2）：终端还开着时一并结束远端 CLI。
 // 终端自己结束不走这里，会话照常留在左栏；远端的会话记录文件始终保留，删掉后仍可在新建时从远端历史续接。
 async function closeCcSession(sessionId: string): Promise<boolean> {
-  const item = ccStore.sessions.value.find(session => session.sessionId === sessionId);
+  const item = ccStore.sessionById(sessionId);
   const isAgy = sessionAdapter(item) === "agy";
   const cliName = isAgy ? "Antigravity" : "Claude Code";
   const historyHint = isAgy ? "这台主机最近的 Antigravity 会话" : "此目录的历史会话";
@@ -1893,6 +1911,121 @@ watch(hasWorkspace, (opened, prev) => {
     emptyRemoteOpen.value = false;
   }
 });
+
+/** 已绑定工作区条目（仅同步绑定）：连上远程主机后默认只按工作区批量读取前 10 条主会话。 */
+function boundRemoteWorkspaceEntries(): BoundWorkspaceEntry[] {
+  const entries: BoundWorkspaceEntry[] = [];
+  const dirs = new Set<string>(displayProjects.value.map(item => item.directory));
+  if (currentDirectory.value) dirs.add(currentDirectory.value);
+  for (const directory of dirs) {
+    for (const item of syncStore.forProject(directory)) {
+      const cwd = item.binding.remotePath?.trim();
+      if (item.binding.hostId && cwd?.startsWith("/")) {
+        entries.push({ project: directory, hostId: item.binding.hostId, cwd });
+      }
+    }
+  }
+  return entries;
+}
+
+/** 点击某工程「展开更多」时纳入的全部远端目录（绑定工作区 + 已保存执行位置 + 索引记录）。 */
+function expandedRemoteTargetsFor(directory: string): RemoteHistoryTarget[] {
+  if (!directory) return [];
+  const targets: RemoteHistoryTarget[] = [];
+  for (const item of syncStore.forProject(directory)) {
+    const cwd = item.binding.remotePath?.trim();
+    if (item.binding.hostId && cwd?.startsWith("/")) {
+      targets.push({ hostId: item.binding.hostId, cwd });
+    }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(`coda.harness.cc.location:${directory}`) ?? "{}") as { hostId?: string; cwd?: string };
+    if (saved.hostId && typeof saved.cwd === "string" && saved.cwd.trim().startsWith("/")) {
+      targets.push({ hostId: saved.hostId, cwd: saved.cwd.trim() });
+    }
+  } catch {
+    // 忽略损坏的本地执行位置缓存
+  }
+  for (const session of ccStore.sessionsForProject(directory)) {
+    if (session.hostId && session.cwd.startsWith("/")) {
+      targets.push({ hostId: session.hostId, cwd: session.cwd });
+    }
+  }
+  return targets;
+}
+
+function syncAllBoundRemoteHistory(force = false) {
+  if (isGuidePreview.value && !currentDirectory.value) return;
+  ccStore.syncBoundHistories(boundRemoteWorkspaceEntries(), {
+    activeProject: currentDirectory.value,
+    force,
+  });
+}
+
+function onExpandProjectMore(directory: string) {
+  if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
+  void acpStore.loadDirectorySessions(directory, { expand: true });
+  void ccStore.expandProjectHistory(directory, expandedRemoteTargetsFor(directory));
+}
+
+const hasMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>>>(() => {
+  if (!currentDirectory.value && isGuidePreview.value) return {};
+  const map: Record<string, boolean> = {};
+  for (const project of displayProjects.value) {
+    const dir = project.directory;
+    if (acpStore.hasMoreForDirectory(dir) || ccStore.hasMoreForProject(dir)) {
+      map[dir] = true;
+    }
+  }
+  return map;
+});
+
+const loadingMoreSessionsByDirectory = computed<Readonly<Record<string, boolean>>>(() => {
+  const map: Record<string, boolean> = {};
+  for (const project of displayProjects.value) {
+    const dir = project.directory;
+    if (acpStore.loadingMoreByDirectory[dir] || ccStore.loadingMoreByProject[dir]) {
+      map[dir] = true;
+    }
+  }
+  return map;
+});
+
+const remoteHistoryWatchKey = computed(() => {
+  if (isGuidePreview.value && !currentDirectory.value) return "";
+  const connected = Object.entries(remoteSession.hostStates.value)
+    .filter(([, state]) => state.status === "connected")
+    .map(([id]) => id)
+    .sort()
+    .join(",");
+  const bindings = boundRemoteWorkspaceEntries()
+    .map(entry => `${entry.project}|${entry.hostId}:${entry.cwd.replace(/\/+$/, "") || "/"}`)
+    .sort()
+    .join(";");
+  return `${connected}#${currentDirectory.value}#${bindings}`;
+});
+
+let remoteHistoryTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  remoteHistoryWatchKey,
+  () => {
+    if (remoteHistoryTimer) clearTimeout(remoteHistoryTimer);
+    remoteHistoryTimer = setTimeout(() => {
+      syncAllBoundRemoteHistory(false);
+    }, 120);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => acpStore.status.value?.available && acpStore.status.value.authState === "authenticated",
+  authenticated => {
+    if (!authenticated || (isGuidePreview.value && !currentDirectory.value)) return;
+    for (const project of displayProjects.value) {
+      void acpStore.loadDirectorySessions(project.directory);
+    }
+  },
+);
 
 async function loadProjectSessions(directory: string) {
   if (!directory || (isGuidePreview.value && !currentDirectory.value)) return;
@@ -2079,10 +2212,12 @@ function onNewChatInProjectFromDrawer(directory: string) {
 
 function onRefreshSessions() {
   void agentView.value?.loadHistory?.(false);
-  if (currentDirectory.value) {
+  void ccStore.load();
+  refreshAllProjectSessions();
+  syncAllBoundRemoteHistory(true);
+  if (currentDirectory.value && !displayProjects.value.some(item => item.directory === currentDirectory.value)) {
     void acpStore.loadDirectorySessions(currentDirectory.value);
   }
-  refreshAllProjectSessions();
 }
 
 function onSelectSession(file: string) {
@@ -2877,13 +3012,7 @@ onMounted(() => {
     void listToolkitGrants().then(list => {
       if (list.length) remoteSession.start();
     }, () => undefined);
-    void acpStore.refreshStatus(true).then(res => {
-      if (res?.available && res.authState === "authenticated") {
-        for (const project of displayProjects.value) {
-          void acpStore.loadDirectorySessions(project.directory);
-        }
-      }
-    });
+    void acpStore.refreshStatus(true);
   }
   const initialPulse = pendingPulseTarget?.value;
   const initialPulseHasOtherLocalDir = Boolean(
@@ -2902,13 +3031,13 @@ onMounted(() => {
     void activateDirectory(currentDirectory.value, true);
   }
   mountedReady.value = true;
-  // 启动轻量本机探测：仅当本机已安装官方 agy 时在顶栏显示双内核切换滑块，不提前拉起常驻子进程。
-  if (!isGuidePreview.value) {
-    void acpStore.refreshStatus(false);
-  }
 });
 
 onBeforeUnmount(() => {
+  if (remoteHistoryTimer) {
+    clearTimeout(remoteHistoryTimer);
+    remoteHistoryTimer = undefined;
+  }
   if (pendingNewsDraft?.value) {
     pendingNewsDraft.value = undefined;
   }
@@ -2919,6 +3048,7 @@ onBeforeUnmount(() => {
   if (syncStore.hooks.send === sendHook) syncStore.hooks.send = undefined;
   unregisterLinkHooks();
   remoteSession.stop();
+  ccStore.dispose();
   acpStore.stop();
   if (resizeRafId !== null) {
     cancelAnimationFrame(resizeRafId);

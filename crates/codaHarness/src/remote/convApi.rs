@@ -374,6 +374,9 @@ pub struct CcSession {
     /// 会话里 `/clear` 换过文件后最新的 CC 会话 id（续接与读历史用它；缺省即 `sessionId`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lastSessionId: Option<String>,
+    /// 是否已确认存在可读对话历史（新建尚未发消息时为 `Some(false)`，旧索引缺省为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hasHistory: Option<bool>,
     pub createdAt: u64,
     pub updatedAt: u64,
 }
@@ -423,6 +426,9 @@ pub struct CcPatch {
     /// 受管 tmux 会话已不在远端（接回时 `SESSION_NOT_FOUND`）：清掉会话名，之后不再尝试接回，会话照常留在历史里。
     #[serde(default)]
     pub ended: bool,
+    /// 更新是否已确认存在可读对话历史（左栏据此过滤无历史信息的空会话）。
+    #[serde(default)]
+    pub hasHistory: Option<bool>,
 }
 
 /// `POST /cc/attach`：把已打开的终端（手动启动的 CC）认作中栏会话（TV5）。
@@ -442,9 +448,15 @@ pub struct CcHistoryRequest {
     /// 目标 CLI 适配器（`claudeCode` 或 `agy`，缺省 `claudeCode`）。
     #[serde(default = "defaultConvAdapter")]
     pub adapter: super::api::Adapter,
+    /// 是否严格按 `cwd` 过滤（左栏按工程聚合时为 `true`，`agy` 只返回匹配该工作区的可读会话）。
+    #[serde(default)]
+    pub filterByCwd: bool,
+    /// 最多返回的主会话条数（缺省 30，范围 `1..=100`）。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
-/// `POST /hosts/:hostId/cc/history`：远端某目录下的 CC 会话（续接用，TV5）。
+/// `POST /hosts/:hostId/cc/history`：远端某目录下有可读历史的 CC / Antigravity 主会话（左栏历史与续接用，TV5）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CcHistoryItem {
@@ -460,4 +472,42 @@ pub struct CcHistoryItem {
 #[serde(rename_all = "camelCase")]
 pub struct CcHistory {
     pub items: Vec<CcHistoryItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hasMore: bool,
+}
+
+/// `POST /hosts/:hostId/cc/history/batch`：按工作区批量扫描远端可读主会话。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CcHistoryBatchRequest {
+    pub workspaces: Vec<String>,
+    #[serde(default)]
+    pub adapters: Vec<super::api::Adapter>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcHistoryBatchGroup {
+    pub cwd: String,
+    pub adapter: super::api::Adapter,
+    pub items: Vec<CcHistoryItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hasMore: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CcHistoryBatch {
+    pub groups: Vec<CcHistoryBatchGroup>,
+    pub durationMs: u64,
+}
+
+/// 读未入本机索引的远端历史会话记录时由路由传入的定位线索（主机、适配器与可选远端目录）。
+#[derive(Clone, Debug)]
+pub struct HistoryLookup {
+    pub hostId: String,
+    pub adapter: super::api::Adapter,
+    pub cwd: Option<String>,
 }

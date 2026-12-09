@@ -20,6 +20,8 @@ import {
 import type { HarnessAgentHistory, HarnessQuoteItem } from "../host";
 import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
+import { buildCcMessages } from "./ccMessages";
+import { createRemoteHistoryScheduler } from "./remoteHistoryScheduler";
 
 export const ccSessionPrefix = "tui:claudeCode:";
 export const agyTuiSessionPrefix = "tui:agy:";
@@ -289,6 +291,61 @@ export function modelLabel(model: string | undefined, adapter: HarnessCcAdapter 
 const initialPageLimit = 60;
 const olderPageLimit = 150;
 const startWaitMs = 90_000;
+/** 连上远程主机后默认每个绑定工作区只验证前 10 条主会话；用户点展开后再按需读取更多。 */
+export const remoteDefaultHistoryLimit = 10;
+export const remoteExpandedHistoryLimit = 100;
+const hiddenHistoryStorageKey = "coda.harness.cc.hiddenHistory";
+const maxHiddenHistory = 500;
+
+export interface RemoteHistoryTarget {
+  hostId: string;
+  cwd: string;
+}
+
+export interface BoundWorkspaceEntry {
+  project: string;
+  hostId: string;
+  cwd: string;
+}
+
+function normalizeRemoteCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || "/";
+}
+
+function targetKey(hostId: string, cwd: string): string {
+  return `${hostId}|${normalizeRemoteCwd(cwd)}`;
+}
+
+function scanKey(hostId: string, adapter: HarnessCcAdapter, cwd: string): string {
+  return `${hostId}|${adapter}|${normalizeRemoteCwd(cwd)}`;
+}
+
+function hiddenHistoryKey(hostId: string, adapter: HarnessCcAdapter, sessionId: string): string {
+  return `${hostId}:${adapter}:${sessionId}`;
+}
+
+function loadHiddenHistory(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(hiddenHistoryStorageKey) ?? "[]") as unknown;
+    if (Array.isArray(raw)) {
+      return raw.filter((item): item is string => typeof item === "string" && item.length > 0).slice(-maxHiddenHistory);
+    }
+  } catch {
+    // 存储损坏时退回空列表
+  }
+  return [];
+}
+
+function saveHiddenHistory(list: readonly string[]) {
+  try {
+    localStorage.setItem(hiddenHistoryStorageKey, JSON.stringify(list.slice(-maxHiddenHistory)));
+  } catch {
+    // 存储空间受限时保留内存状态
+  }
+}
 
 function emptyConversation(terminalId: string): CcConversation {
   return {
@@ -328,14 +385,123 @@ export function createCcStore(remote: RemoteSession) {
   const replacements = new Map<string, string>();
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。
   const pendingFirst = ref<{ sessionId: string; text: string } | null>(null);
+  // 从已连接远程主机自动发现的未入索引可读主会话（按本机工程目录分桶，仅存内存）。
+  const remoteHistoryByProject = reactive<Record<string, HarnessCcSession[]>>({});
+  // 工程是否仍有更多未展开的远端主会话（后端精确返回 `hasMore`）。
+  const remoteHasMoreByProject = reactive<Record<string, boolean>>({});
+  // 工程点击「展开更多」后远端批量拉取中的加载态。
+  const loadingMoreByProject = reactive<Record<string, boolean>>({});
+  // 已经由用户点击展开过的工程（后续刷新沿用展开条数，未展开工程始终只验证前 10 条）。
+  const expandedProjects = reactive(new Set<string>());
+  // 按 `(hostId, adapter, cwd)` 缓存最近一次远端扫描出的主会话与 `hasMore`，供多绑定工程无损合流与断线精准清理。
+  const remoteGroupsByScan = new Map<
+    string,
+    { hostId: string; cwd: string; adapter: HarnessCcAdapter; items: HarnessCcHistory["items"]; hasMore: boolean }
+  >();
+  // 记录每个工程关联的远端工作区目标，便于任意主机单批完成后增量重算对应工程。
+  const projectTargetList = new Map<string, RemoteHistoryTarget[]>();
+  // 记录每个 `(hostId, cwd)` 在当前连接代次已扫描到或正在扫描的条数上限，避免多主机陆续连上时重复发 SSH。
+  const fetchedLimitByTarget = new Map<string, { limit: number; epoch: number }>();
+  const inflightLimitByTarget = new Map<string, { limit: number; epoch: number }>();
+  const hostConnectEpoch = new Map<string, number>();
+  const prevHostStatus = new Map<string, string>();
+  // 远端扫描确认含可读历史的会话 ID 集合（用于核验旧索引条目是否仍存在可读历史）。
+  const remoteReadableIds = reactive<Record<string, { ids: Set<string>; truncated: boolean }>>({});
+  // 本次运行中已确认无可读历史的会话 ID（含空记录或远端记录已不存在的已结束会话）。
+  const emptyCheckedIds = reactive(new Set<string>());
+  // 用户主动从左栏移除的远端历史会话（持久化键列表，避免下次刷新重新出现；显式续接时自动取消隐藏）。
+  const hiddenHistoryList = ref<string[]>(loadHiddenHistory());
+  const hiddenHistorySet = computed(() => new Set(hiddenHistoryList.value));
 
   const terminalsById = computed(() => new Map(remote.terminals.value.map(item => [item.terminalId, item])));
-  const activeSession = computed(() => sessions.value.find(item => item.sessionId === activeSessionId.value));
+  const indexedIds = computed(() => new Set(sessions.value.map(item => item.sessionId)));
+
+  function isIndexed(sessionId: string): boolean {
+    return indexedIds.value.has(sessionId);
+  }
+
+  function sessionById(sessionId: string): HarnessCcSession | undefined {
+    if (!sessionId) return undefined;
+    const indexed = sessions.value.find(item => item.sessionId === sessionId);
+    if (indexed) return indexed;
+    for (const list of Object.values(remoteHistoryByProject)) {
+      const found = list.find(item => item.sessionId === sessionId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  const activeSession = computed(() => sessionById(activeSessionId.value));
   const activeTerminal = computed<HarnessRemoteTerminal | undefined>(() => {
     const id = activeSession.value?.terminalId;
     return id ? terminalsById.value.get(id) : undefined;
   });
   const activeConversation = computed(() => (activeSessionId.value ? conversations[activeSessionId.value] : undefined));
+
+  function hideHistoryEntries(keys: readonly string[]) {
+    const next = [...hiddenHistoryList.value];
+    let changed = false;
+    for (const key of keys) {
+      if (!key || hiddenHistorySet.value.has(key)) continue;
+      next.push(key);
+      changed = true;
+    }
+    if (!changed) return;
+    hiddenHistoryList.value = next.slice(-maxHiddenHistory);
+    saveHiddenHistory(hiddenHistoryList.value);
+  }
+
+  function unhideHistoryEntries(keys: readonly string[]) {
+    const removeSet = new Set(keys.filter(Boolean));
+    if (!removeSet.size) return;
+    const next = hiddenHistoryList.value.filter(key => !removeSet.has(key));
+    if (next.length === hiddenHistoryList.value.length) return;
+    hiddenHistoryList.value = next;
+    saveHiddenHistory(next);
+  }
+
+  function removeDiscovered(sessionId: string) {
+    for (const group of remoteGroupsByScan.values()) {
+      if (group.items.some(item => item.sessionId === sessionId)) {
+        group.items = group.items.filter(item => item.sessionId !== sessionId);
+      }
+    }
+    for (const [project, list] of Object.entries(remoteHistoryByProject)) {
+      if (list.some(item => item.sessionId === sessionId)) {
+        remoteHistoryByProject[project] = list.filter(item => item.sessionId !== sessionId);
+      }
+    }
+  }
+
+  function markEmptyHistory(sessionId: string) {
+    emptyCheckedIds.add(sessionId);
+    const indexed = sessions.value.find(item => item.sessionId === sessionId);
+    if (indexed) {
+      if (indexed.hasHistory !== false) {
+        indexed.hasHistory = false;
+        void api.patchCcSession(indexed.sessionId, { hasHistory: false }).catch(() => undefined);
+      }
+    } else {
+      removeDiscovered(sessionId);
+    }
+  }
+
+  function inspectConversationEntries(sessionId: string, state: CcConversation, finalEmpty: boolean) {
+    const session = sessionById(sessionId);
+    if (!session) return;
+    const hasMessages = buildCcMessages(state.entries).messages.length > 0;
+    if (hasMessages) {
+      emptyCheckedIds.delete(sessionId);
+      if (isIndexed(sessionId) && session.hasHistory !== true) {
+        session.hasHistory = true;
+        void api.patchCcSession(session.sessionId, { hasHistory: true }).catch(() => undefined);
+      }
+      return;
+    }
+    if (finalEmpty && state.ended && !state.hasMore) {
+      markEmptyHistory(sessionId);
+    }
+  }
 
   function terminalOf(session: HarnessCcSession): HarnessRemoteTerminal | undefined {
     return session.terminalId ? terminalsById.value.get(session.terminalId) : undefined;
@@ -414,9 +580,330 @@ export function createCcStore(remote: RemoteSession) {
     return `${name} · ${time}`;
   }
 
-  /** 左栏历史列表项（与 Coda / 本机 agy 会话合流）。 */
+  const historyAdapters: readonly HarnessCcAdapter[] = ["claudeCode", "agy"];
+
+  function rebuildProjectRemoteHistory(project: string) {
+    const targets = projectTargetList.get(project) ?? [];
+    if (!targets.length) {
+      remoteHistoryByProject[project] = [];
+      remoteHasMoreByProject[project] = false;
+      return;
+    }
+    const assignedIndexedIds = new Set<string>();
+    const indexedByEffectiveId = new Map<string, HarnessCcSession>();
+    for (const item of sessions.value) {
+      if (item.project) {
+        assignedIndexedIds.add(item.sessionId);
+        if (item.lastSessionId) assignedIndexedIds.add(item.lastSessionId);
+      }
+      indexedByEffectiveId.set(item.sessionId, item);
+      if (item.lastSessionId) indexedByEffectiveId.set(item.lastSessionId, item);
+    }
+
+    const discovered = new Map<string, HarnessCcSession>();
+    let hasMore = false;
+    for (const target of targets) {
+      if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+      for (const adapter of historyAdapters) {
+        const group = remoteGroupsByScan.get(scanKey(target.hostId, adapter, target.cwd));
+        if (!group) continue;
+        if (group.hasMore) hasMore = true;
+        for (const item of group.items) {
+          const existing = indexedByEffectiveId.get(item.sessionId);
+          if (existing && existing.hostId === group.hostId && sessionAdapter(existing) === group.adapter) {
+            emptyCheckedIds.delete(existing.sessionId);
+            if (existing.hasHistory !== true) {
+              existing.hasHistory = true;
+              void api.patchCcSession(existing.sessionId, { hasHistory: true }).catch(() => undefined);
+            }
+            if (!existing.title && item.title) {
+              existing.title = item.title;
+              void api.patchCcSession(existing.sessionId, { title: item.title }).catch(() => undefined);
+            }
+          }
+          if (assignedIndexedIds.has(item.sessionId)) continue;
+          if (hiddenHistorySet.value.has(hiddenHistoryKey(group.hostId, group.adapter, item.sessionId))) continue;
+          if (emptyCheckedIds.has(item.sessionId)) continue;
+          const dedupKey = `${group.adapter}:${item.sessionId}`;
+          const prev = discovered.get(dedupKey);
+          if (prev && prev.updatedAt >= item.modifiedAt) continue;
+          discovered.set(dedupKey, {
+            sessionId: item.sessionId,
+            adapter: group.adapter,
+            hostId: group.hostId,
+            cwd: item.cwd || group.cwd,
+            title: item.title || "",
+            project,
+            hasHistory: true,
+            createdAt: item.modifiedAt,
+            updatedAt: item.modifiedAt,
+          });
+        }
+      }
+    }
+    remoteHistoryByProject[project] = Array.from(discovered.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    remoteHasMoreByProject[project] = hasMore;
+  }
+
+  const scheduler = createRemoteHistoryScheduler({
+    getHostState: hostId => remote.hostStates.value[hostId],
+    onBatchResult: (hostId, limit, epoch, batch, cwdProjects) => {
+      const currentEpoch = hostConnectEpoch.get(hostId) ?? 0;
+      if (epoch < currentEpoch) return;
+      const affectedProjects = new Set<string>();
+      for (const group of batch.groups) {
+        const cwd = normalizeRemoteCwd(group.cwd);
+        const sKey = scanKey(hostId, group.adapter, cwd);
+        remoteGroupsByScan.set(sKey, {
+          hostId,
+          cwd,
+          adapter: group.adapter,
+          items: group.items,
+          hasMore: Boolean(group.hasMore),
+        });
+        remoteReadableIds[sKey] = {
+          ids: new Set(group.items.map(item => item.sessionId)),
+          truncated: Boolean(group.hasMore),
+        };
+        const tKey = targetKey(hostId, cwd);
+        const prev = fetchedLimitByTarget.get(tKey);
+        if (!prev || prev.epoch !== epoch || prev.limit < limit) {
+          fetchedLimitByTarget.set(tKey, { limit, epoch });
+        }
+        for (const project of cwdProjects.get(cwd) ?? []) {
+          affectedProjects.add(project);
+        }
+      }
+      for (const project of affectedProjects) {
+        rebuildProjectRemoteHistory(project);
+      }
+    },
+  });
+
+  // 监听主机连接状态切换：新连上递增连接代次，断开时取消排队并清理该主机缓存。
+  watch(
+    () =>
+      Object.entries(remote.hostStates.value)
+        .map(([id, st]) => `${id}:${st.status}`)
+        .sort()
+        .join(","),
+    () => {
+      const currentHosts = new Set(Object.keys(remote.hostStates.value));
+      for (const hostId of new Set([...prevHostStatus.keys(), ...currentHosts])) {
+        const nextStatus = remote.hostStates.value[hostId]?.status ?? "disconnected";
+        const prevStatus = prevHostStatus.get(hostId);
+        if (nextStatus === prevStatus) continue;
+        prevHostStatus.set(hostId, nextStatus);
+        if (nextStatus === "connected") {
+          hostConnectEpoch.set(hostId, (hostConnectEpoch.get(hostId) ?? 0) + 1);
+        } else {
+          scheduler.cancelHost(hostId);
+          for (const key of Array.from(fetchedLimitByTarget.keys())) {
+            if (key.startsWith(`${hostId}|`)) fetchedLimitByTarget.delete(key);
+          }
+          for (const key of Array.from(inflightLimitByTarget.keys())) {
+            if (key.startsWith(`${hostId}|`)) inflightLimitByTarget.delete(key);
+          }
+          for (const key of Array.from(remoteGroupsByScan.keys())) {
+            if (key.startsWith(`${hostId}|`)) remoteGroupsByScan.delete(key);
+          }
+          for (const key of Object.keys(remoteReadableIds)) {
+            if (key.startsWith(`${hostId}|`)) delete remoteReadableIds[key];
+          }
+          for (const [project, targets] of projectTargetList) {
+            if (targets.some(item => item.hostId === hostId)) {
+              rebuildProjectRemoteHistory(project);
+            }
+          }
+        }
+      }
+    },
+    { immediate: true },
+  );
+
+  /**
+   * 按已绑定工作区同步远端可读主会话：连上远程主机后默认每个绑定工作区只验证前 10 条主会话（已由用户展开的工程沿用展开条数），
+   * 按主机与工作区分组批量验证，当前激活工程优先调度，其余按主机实时连接状况自适应并发。
+   */
+  function syncBoundHistories(
+    entries: readonly BoundWorkspaceEntry[],
+    options: { activeProject?: string; force?: boolean } = {},
+  ) {
+    const nextByProject = new Map<string, RemoteHistoryTarget[]>();
+    for (const entry of entries) {
+      const cwd = normalizeRemoteCwd(entry.cwd);
+      if (!entry.project || !entry.hostId || !cwd.startsWith("/")) continue;
+      let list = nextByProject.get(entry.project);
+      if (!list) {
+        list = [];
+        nextByProject.set(entry.project, list);
+      }
+      if (!list.some(item => item.hostId === entry.hostId && item.cwd === cwd)) {
+        list.push({ hostId: entry.hostId, cwd });
+      }
+    }
+
+    // 清理已不再有任何绑定工作区的工程缓存（已手动展开过的工程保留其目标直至显式清除或主机断开）。
+    for (const project of Array.from(projectTargetList.keys())) {
+      if (!nextByProject.has(project) && !expandedProjects.has(project)) {
+        projectTargetList.delete(project);
+        remoteHistoryByProject[project] = [];
+        remoteHasMoreByProject[project] = false;
+      }
+    }
+
+    for (const [project, targets] of nextByProject) {
+      // 保留用户展开工程时额外纳入的目录目标，同时并入最新绑定工作区。
+      if (expandedProjects.has(project)) {
+        const merged = [...targets];
+        for (const old of projectTargetList.get(project) ?? []) {
+          if (!merged.some(item => item.hostId === old.hostId && item.cwd === old.cwd)) {
+            merged.push(old);
+          }
+        }
+        projectTargetList.set(project, merged);
+      } else {
+        projectTargetList.set(project, targets);
+      }
+      rebuildProjectRemoteHistory(project);
+    }
+
+    if (options.force) {
+      fetchedLimitByTarget.clear();
+      inflightLimitByTarget.clear();
+    }
+
+    for (const [project, targets] of projectTargetList) {
+      const limit = expandedProjects.has(project) ? remoteExpandedHistoryLimit : remoteDefaultHistoryLimit;
+      const priority: 0 | 1 = project === options.activeProject ? 0 : 1;
+      for (const target of targets) {
+        if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+        const epoch = hostConnectEpoch.get(target.hostId) ?? 1;
+        const tKey = targetKey(target.hostId, target.cwd);
+        const done = fetchedLimitByTarget.get(tKey);
+        if (!options.force && done && done.epoch === epoch && done.limit >= limit) continue;
+        const running = inflightLimitByTarget.get(tKey);
+        if (!options.force && running && running.epoch === epoch && running.limit >= limit) continue;
+        inflightLimitByTarget.set(tKey, { limit, epoch });
+        scheduler.enqueue({
+          hostId: target.hostId,
+          cwd: target.cwd,
+          project,
+          limit,
+          priority,
+          epoch,
+          onSettled: () => {
+            const cur = inflightLimitByTarget.get(tKey);
+            if (cur && cur.epoch === epoch && cur.limit <= limit) {
+              inflightLimitByTarget.delete(tKey);
+            }
+          },
+        });
+      }
+    }
+  }
+
+  /** 用户在左栏点击某工程的「展开更多」：高优先级按需读取该工程的其余远端主会话。 */
+  async function expandProjectHistory(project: string, targets: readonly RemoteHistoryTarget[]) {
+    if (!project) return;
+    expandedProjects.add(project);
+    const merged: RemoteHistoryTarget[] = [...(projectTargetList.get(project) ?? [])];
+    for (const target of targets) {
+      const cwd = normalizeRemoteCwd(target.cwd);
+      if (!target.hostId || !cwd.startsWith("/")) continue;
+      if (!merged.some(item => item.hostId === target.hostId && item.cwd === cwd)) {
+        merged.push({ hostId: target.hostId, cwd });
+      }
+    }
+    projectTargetList.set(project, merged);
+
+    const pending: Promise<void>[] = [];
+    for (const target of merged) {
+      if (remote.hostStates.value[target.hostId]?.status !== "connected") continue;
+      const epoch = hostConnectEpoch.get(target.hostId) ?? 1;
+      const prev = fetchedLimitByTarget.get(targetKey(target.hostId, target.cwd));
+      if (prev && prev.epoch === epoch && prev.limit >= remoteExpandedHistoryLimit) continue;
+      pending.push(
+        new Promise<void>(resolve => {
+          scheduler.enqueue({
+            hostId: target.hostId,
+            cwd: target.cwd,
+            project,
+            limit: remoteExpandedHistoryLimit,
+            priority: 0,
+            epoch,
+            onSettled: resolve,
+          });
+        }),
+      );
+    }
+
+    if (!pending.length) {
+      rebuildProjectRemoteHistory(project);
+      return;
+    }
+    loadingMoreByProject[project] = true;
+    try {
+      await Promise.all(pending);
+    } finally {
+      loadingMoreByProject[project] = false;
+    }
+  }
+
+  function hasMoreForProject(project: string): boolean {
+    return Boolean(remoteHasMoreByProject[project]);
+  }
+
+  function dispose() {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = undefined;
+    }
+    scheduler.dispose();
+  }
+
+  /** 判断一条索引会话是否应出现在左栏：只保留确认可读（或正在发送/运行中）的会话，过滤无历史信息的空对话。 */
+  function isSessionReadableForRail(session: HarnessCcSession): boolean {
+    const adapter = sessionAdapter(session);
+    const open = isOpen(session);
+    const activeRun =
+      Boolean(startPhases[session.sessionId]) ||
+      pendingFirst.value?.sessionId === session.sessionId ||
+      sendingKeys.has(session.sessionId) ||
+      (open && (terminalOf(session)?.agent.state === "working" || terminalOf(session)?.agent.state === "awaitingHuman"));
+    if (activeRun) return true;
+    if (emptyCheckedIds.has(session.sessionId)) return false;
+    if (session.hasHistory === false) return false;
+    const scan = remoteReadableIds[scanKey(session.hostId, adapter, session.cwd)];
+    if (scan) {
+      const effectiveId = session.lastSessionId ?? session.sessionId;
+      if (scan.ids.has(effectiveId)) return true;
+      // 远端未截断扫描结果里查无此会话，说明远端记录为空或已不存在，左栏不再列出
+      if (!scan.truncated && !open) return false;
+    }
+    return true;
+  }
+
+  /** 左栏历史列表项（合并已索引且可读的会话与从已连接远程主机发现的可读历史会话）。 */
   function historyItemsForProject(project: string): HarnessAgentHistory[] {
-    return sessionsForProject(project).map(item => {
+    const merged: HarnessCcSession[] = [];
+    const seen = new Set<string>();
+    for (const item of sessionsForProject(project)) {
+      if (!isSessionReadableForRail(item)) continue;
+      merged.push(item);
+      seen.add(item.sessionId);
+      if (item.lastSessionId) seen.add(item.lastSessionId);
+    }
+    for (const item of remoteHistoryByProject[project] ?? []) {
+      const adapter = sessionAdapter(item);
+      if (seen.has(item.sessionId)) continue;
+      if (hiddenHistorySet.value.has(hiddenHistoryKey(item.hostId, adapter, item.sessionId))) continue;
+      if (emptyCheckedIds.has(item.sessionId)) continue;
+      if (remote.hostStates.value[item.hostId]?.status !== "connected") continue;
+      merged.push(item);
+      seen.add(item.sessionId);
+    }
+    return merged.map(item => {
       const adapter = sessionAdapter(item);
       return {
         file: tuiFileKey(adapter, item.sessionId),
@@ -436,11 +923,15 @@ export function createCcStore(remote: RemoteSession) {
   // 同一 `(sessionId, terminalId)` 正在拉取末页时合并并发请求，避免重复发 SSH 短命令。
   const loadingPages = new Map<string, Promise<void>>();
 
-  /** 一页会话记录：终端开着读终端的，已结束的按索引读。 */
+  /** 一页会话记录：终端开着读终端的，已结束的按索引读；未入索引的远端历史带上主机、适配器与目录线索直读。 */
   function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit, after?: number) {
-    return state.ended
-      ? api.ccConversationPage(sessionId, before, limit, after)
-      : api.conversationPage(state.terminalId, before, limit, after);
+    if (!state.ended) return api.conversationPage(state.terminalId, before, limit, after);
+    if (isIndexed(sessionId)) return api.ccConversationPage(sessionId, before, limit, after);
+    const session = sessionById(sessionId);
+    const lookup = session
+      ? { hostId: session.hostId, adapter: sessionAdapter(session), cwd: session.cwd || undefined }
+      : undefined;
+    return api.ccConversationPage(sessionId, before, limit, after, lookup);
   }
 
   /** 增量追平已有缓存：保留当前画面不闪加载态，仅拉取 `endOffset` 之后的新条目（后端命中内存热缓存时 0 次 SSH）。 */
@@ -472,6 +963,7 @@ export function createCcStore(remote: RemoteSession) {
             error: "",
             generation,
           });
+          inspectConversationEntries(sessionId, state, false);
           return;
         }
         if (page.startOffset !== after && page.startOffset > state.endOffset) {
@@ -484,6 +976,7 @@ export function createCcStore(remote: RemoteSession) {
             meta: mergeMeta(state.meta, page.meta),
             error: "",
           });
+          inspectConversationEntries(sessionId, state, false);
           return;
         }
         const fresh = page.entries.filter(entry => entry.offset >= state.endOffset);
@@ -491,6 +984,7 @@ export function createCcStore(remote: RemoteSession) {
         state.endOffset = Math.max(state.endOffset, page.endOffset);
         state.meta = mergeMeta(state.meta, page.meta);
         state.error = "";
+        inspectConversationEntries(sessionId, state, false);
       } catch {
         // 增量追平失败不影响已有缓存展示；后续推送若出现缺口会自动再追平
       } finally {
@@ -525,9 +1019,12 @@ export function createCcStore(remote: RemoteSession) {
           error: "",
           generation,
         });
+        inspectConversationEntries(sessionId, state, true);
       } catch (error) {
-        // 新会话在首条消息之前没有会话记录：保持空列表，等推送
-        if (!state.entries.length) state.error = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE" ? "" : api.errorMessage(error, "读取会话记录失败");
+        // 新会话在首条消息之前没有会话记录：保持空列表，等推送；已结束会话确认无记录时标记为空并从左栏剔除
+        const unavailable = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE";
+        if (unavailable && state.ended && !state.entries.length) markEmptyHistory(sessionId);
+        if (!state.entries.length) state.error = unavailable ? "" : api.errorMessage(error, "读取会话记录失败");
       } finally {
         state.loading = false;
         if (loadingPages.get(key) === job) loadingPages.delete(key);
@@ -607,6 +1104,7 @@ export function createCcStore(remote: RemoteSession) {
     if (fresh.length) state.entries = [...state.entries, ...tagged(fresh, state.generation)];
     state.endOffset = Math.max(state.endOffset, event.nextOffset);
     state.meta = mergeMeta(state.meta, event.meta);
+    if (fresh.length) inspectConversationEntries(sessionId, state, false);
   }
 
   function attach(sessionId: string, terminalId: string) {
@@ -690,15 +1188,17 @@ export function createCcStore(remote: RemoteSession) {
     },
   );
 
-  // 标题跟随会话记录与远端标题索引（`ai-title` / `custom-title` / `agy` `conversation_summaries.db`，只写本机索引里的标题，§6.2）
+  // 标题跟随会话记录与远端标题索引（`ai-title` / `custom-title` / `agy` `conversation_summaries.db`，只回写本机索引，§6.2）
   watch(
     () => [activeSessionId.value, activeConversation.value?.meta.title] as const,
     ([sessionId, metaTitle]) => {
-      const session = sessions.value.find(item => item.sessionId === sessionId);
+      const session = sessionById(sessionId);
       const next = metaTitle?.trim();
       if (!session || !next || next === session.title) return;
       session.title = next;
-      void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      if (isIndexed(session.sessionId)) {
+        void api.patchCcSession(session.sessionId, { title: next }).catch(() => undefined);
+      }
     },
     { immediate: true },
   );
@@ -897,9 +1397,9 @@ export function createCcStore(remote: RemoteSession) {
     }
   }
 
-  /** 远端最近的 CC（按目录）或 Antigravity（按主机）会话（续接用）。 */
-  function history(hostId: string, cwd: string, adapter: HarnessCcAdapter = "claudeCode"): Promise<HarnessCcHistory> {
-    return api.ccHistory(hostId, cwd, adapter);
+  /** 远端最近的 CC（按目录）或 Antigravity（按主机或按目录）可读历史会话（续接用）。 */
+  function history(hostId: string, cwd: string, adapter: HarnessCcAdapter = "claudeCode", filterByCwd?: boolean): Promise<HarnessCcHistory> {
+    return api.ccHistory(hostId, cwd, adapter, filterByCwd);
   }
 
   // —— 新建 ——
@@ -940,9 +1440,9 @@ export function createCcStore(remote: RemoteSession) {
     project?: string;
     text: string;
     resume?: string;
-    /** 续接远端历史会话时沿用其既有标题。 */
+    /** 续接远端发现的历史会话时沿用其既有标题。 */
     title?: string;
-    /** 续接的是索引里的哪个会话（左栏里它被新条目替换）。 */
+    /** 续接的是索引或发现列表里的哪个会话（左栏里它被新条目替换）。 */
     replaces?: string;
     launch?: CcLaunchChoice;
     /** 终端开好后上传附件，返回远端路径。 */
@@ -972,10 +1472,17 @@ export function createCcStore(remote: RemoteSession) {
       return undefined;
     }
     setStartPhase(openingKey, "");
+    if (input.resume) {
+      unhideHistoryEntries([hiddenHistoryKey(input.hostId, adapter, input.resume), hiddenHistoryKey(input.hostId, adapter, session.sessionId)]);
+      emptyCheckedIds.delete(input.resume);
+      emptyCheckedIds.delete(session.sessionId);
+    }
     if (!session.title && input.title?.trim()) {
       session.title = input.title.trim();
       void api.patchCcSession(session.sessionId, { title: session.title }).catch(() => undefined);
     }
+    removeDiscovered(session.sessionId);
+    if (input.replaces) removeDiscovered(input.replaces);
     const key = session.sessionId;
     if (input.replaces && input.replaces !== session.sessionId) {
       delete conversations[input.replaces];
@@ -1017,9 +1524,9 @@ export function createCcStore(remote: RemoteSession) {
     return key;
   }
 
-  /** 续接已结束的会话：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
+  /** 续接已结束的会话（含从远端历史发现的只读会话）：在原主机与目录以 `--resume` / `--conversation`（换文件后取最新的 id）开新终端，可带消息与新的模型、思考强度。 */
   function resume(sessionId: string, input: { text?: string; launch?: CcLaunchChoice; upload?: (terminalId: string) => Promise<string[]>; onUnsent?: (sessionId: string) => void } = {}) {
-    const session = sessions.value.find(item => item.sessionId === sessionId);
+    const session = sessionById(sessionId);
     if (!session) return Promise.resolve(undefined);
     return create({
       hostId: session.hostId,
@@ -1028,6 +1535,7 @@ export function createCcStore(remote: RemoteSession) {
       project: session.project,
       text: input.text ?? "",
       resume: session.lastSessionId ?? session.sessionId,
+      title: session.title || undefined,
       replaces: session.sessionId,
       launch: input.launch,
       upload: input.upload,
@@ -1045,8 +1553,19 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   async function remove(sessionId: string, kill: boolean) {
-    await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
-    sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
+    const target = sessionById(sessionId);
+    const indexed = isIndexed(sessionId);
+    if (indexed) {
+      await api.deleteCcSession(sessionId, kill ? "kill" : "detach");
+      sessions.value = sessions.value.filter(item => item.sessionId !== sessionId);
+    }
+    if (target) {
+      const adapter = sessionAdapter(target);
+      const keys = [hiddenHistoryKey(target.hostId, adapter, target.sessionId)];
+      if (target.lastSessionId) keys.push(hiddenHistoryKey(target.hostId, adapter, target.lastSessionId));
+      hideHistoryEntries(keys);
+    }
+    removeDiscovered(sessionId);
     delete conversations[sessionId];
     setStartError(sessionId, "");
     drafts.delete(sessionId);
@@ -1054,11 +1573,12 @@ export function createCcStore(remote: RemoteSession) {
   }
 
   return {
-    sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
+    sessions, remoteHistoryByProject, remoteHasMoreByProject, loadingMoreByProject, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
-    load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
+    load, syncBoundHistories, expandProjectHistory, hasMoreForProject, dispose,
+    select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
     agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
-    terminalOf, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
+    terminalOf, sessionById, isIndexed, isOpen, isConnected, title, sessionsForProject, historyItemsForProject,
   };
 }
 

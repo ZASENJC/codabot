@@ -156,11 +156,11 @@
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
         </div>
 
-        <!-- 终端已结束：会话留在历史里，记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
+        <!-- 终端已结束或远端发现的历史会话：记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
         <div v-if="ended && !startPhaseText" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
-          <span v-if="hostConnected(session.hostId)">终端已结束。发消息即在原目录续接这个会话。</span>
-          <span v-else>终端已结束，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
+          <span v-if="hostConnected(session.hostId)">{{ store.isIndexed(session.sessionId) ? "终端已结束。发消息即在原目录续接这个会话。" : "远端历史会话（只读）。发消息即在原目录续接这个会话。" }}</span>
+          <span v-else>{{ store.isIndexed(session.sessionId) ? "终端已结束" : "远端历史会话" }}，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
           <span class="ccSpacer" />
           <button v-if="hostConnected(session.hostId)" type="button" class="ccLinkBtn" :disabled="sending" @click="resumeNow()">继续会话</button>
           <button v-else type="button" class="ccLinkBtn" :disabled="connector.busy.value" @click="connector.connect(session.hostId)">

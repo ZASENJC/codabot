@@ -13,6 +13,9 @@ import { useHost, type HarnessAgentHistory } from "../host";
 import * as api from "./acpApi";
 
 export const acpSessionPrefix = "acp:agy:";
+/** 左栏默认只读取最近 10 条可读 ACP 会话；点击展开后再按需读取其余会话。 */
+export const acpDefaultHistoryLimit = 10;
+export const acpExpandedHistoryLimit = 100;
 
 export function acpFileKey(sessionId: string): string {
   return `${acpSessionPrefix}${sessionId}`;
@@ -100,6 +103,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   const lastError = ref("");
 
   const sessionsByDirectory = reactive<Record<string, AcpSessionSummary[]>>({});
+  const hasMoreByDirectory = reactive<Record<string, boolean>>({});
+  const loadedLimitByDirectory = reactive<Record<string, number>>({});
+  const loadingMoreByDirectory = reactive<Record<string, boolean>>({});
+  const directoryLoadSeq = new Map<string, number>();
   const openSessions = reactive<Record<string, AcpSessionDetail>>({});
   const runningIds = ref<Set<string>>(new Set());
   // 回合已结束，但 agy 还有后台命令在跑或自己在接着输出的会话。
@@ -423,17 +430,37 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
-  async function loadDirectorySessions(directory: string) {
+  async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
     if (!directory) return;
-    if (status.value && (!status.value.available || status.value.authState === "authRequired")) return;
+    if (!status.value?.available || status.value.authState !== "authenticated") return;
+    const limit = options.expand
+      ? acpExpandedHistoryLimit
+      : (options.limit ?? loadedLimitByDirectory[directory] ?? acpDefaultHistoryLimit);
+    if (options.expand && !options.force && (loadedLimitByDirectory[directory] ?? 0) >= limit) return;
+    const seq = (directoryLoadSeq.get(directory) ?? 0) + 1;
+    directoryLoadSeq.set(directory, seq);
+    if (options.expand) loadingMoreByDirectory[directory] = true;
     try {
-      const res = await api.listAcpSessions(directory);
+      const res = await api.listAcpSessions(directory, limit);
+      if (directoryLoadSeq.get(directory) !== seq) return;
       sessionsByDirectory[directory] = res.sessions;
+      hasMoreByDirectory[directory] = Boolean(res.hasMore);
+      loadedLimitByDirectory[directory] = limit;
       if (res.sessions.some(item => item.running || item.background)) start();
     } catch {
       // agy 未安装或未登录时静默保持空列表，不打扰 codacli 正常体验
-      if (!(directory in sessionsByDirectory)) sessionsByDirectory[directory] = [];
+      if (directoryLoadSeq.get(directory) === seq && !(directory in sessionsByDirectory)) {
+        sessionsByDirectory[directory] = [];
+      }
+    } finally {
+      if (options.expand && directoryLoadSeq.get(directory) === seq) {
+        loadingMoreByDirectory[directory] = false;
+      }
     }
+  }
+
+  function hasMoreForDirectory(directory: string): boolean {
+    return Boolean(hasMoreByDirectory[directory]);
   }
 
   async function createSession(directory: string): Promise<AcpSessionDetail | null> {
@@ -501,6 +528,14 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
     markRunning(sessionId, running);
     markBackground(sessionId, Boolean(detail.background));
+    // 已载入完毕且无任何可读消息的非运行态非草稿会话，立即从左栏列表剔除。
+    if (!running && !detail.background && detail.messages.length === 0 && !isDraft(sessionId)) {
+      for (const [dir, list] of Object.entries(sessionsByDirectory)) {
+        if (list.some(item => item.sessionId === sessionId)) {
+          sessionsByDirectory[dir] = list.filter(item => item.sessionId !== sessionId);
+        }
+      }
+    }
     return { detail, resync };
   }
 
@@ -667,10 +702,15 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
   }
 
   function historyItemsForDirectory(directory: string): HarnessAgentHistory[] {
-    // 本页新建、还没发过消息的草稿会话不进左栏：agy 的会话列表若带上它，也不显示成一条空占位。
-    const list = (sessionsByDirectory[directory] ?? []).filter(
-      item => !(isDraft(item.sessionId) && !openSessions[item.sessionId]?.messages.length),
-    );
+    // 本页新建、还没发过消息的草稿会话，以及已载入但无可读历史且未运行的空会话，不进左栏。
+    const list = (sessionsByDirectory[directory] ?? []).filter(item => {
+      const detail = openSessions[item.sessionId];
+      if (isDraft(item.sessionId) && !detail?.messages.length) return false;
+      if (detail && !detail.running && !detail.background && !item.running && !item.background && detail.messages.length === 0) {
+        return false;
+      }
+      return true;
+    });
     return list.map(item => ({
       file: acpFileKey(item.sessionId),
       name: item.title || "Antigravity 对话",
@@ -710,6 +750,8 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     activeSession,
     lastError,
     sessionsByDirectory,
+    hasMoreByDirectory,
+    loadingMoreByDirectory,
     openSessions,
     runningIds,
     busyIds,
@@ -720,6 +762,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     saveSettings,
     authenticate,
     loadDirectorySessions,
+    hasMoreForDirectory,
     createSession,
     openSession,
     prefetchSession,

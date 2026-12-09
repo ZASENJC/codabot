@@ -22,10 +22,11 @@ use axum::{
 use coda_harness::remote::{
     RemoteError, RemoteHub,
     api::{
-        CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest, HostInput,
-        HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput, UploadRequest,
+        Adapter, CloseMode, ConnectRequest, ForwardRequest, HelperConsent, HelperConsentRequest,
+        HostInput, HostPatch, ImportRequest, OpenTerminal, Resize, Subscribe, TerminalInput,
+        UploadRequest,
     },
-    convApi::{CcAttach, CcCreate, CcHistoryRequest, CcPatch, ComposeRequest},
+    convApi::{CcAttach, CcCreate, CcHistoryBatchRequest, CcHistoryRequest, CcPatch, ComposeRequest, HistoryLookup},
     gitApi::{GitDiffRequest, GitStatusRequest},
     syncApi::{
         FileDeleteRequest, FileDownloadRequest, FileListRequest, FileMkdirRequest,
@@ -88,6 +89,7 @@ pub(super) enum Op {
     CcDelete,
     CcAttach,
     CcHistory,
+    CcHistoryBatch,
     CcConversation,
     FileList,
     FilePreview,
@@ -192,6 +194,9 @@ impl Op {
             ("DELETE", ["cc", "sessions", id]) if validId(id) => Self::CcDelete,
             ("POST", ["cc", "attach"]) => Self::CcAttach,
             ("POST", ["hosts", id, "cc", "history"]) if validId(id) => Self::CcHistory,
+            ("POST", ["hosts", id, "cc", "history", "batch"]) if validId(id) => {
+                Self::CcHistoryBatch
+            }
             ("GET", ["cc", "sessions", id, "conversation"]) if validId(id) => Self::CcConversation,
             ("GET", ["hosts", id, "probe"]) if validId(id) => Self::HostProbe,
             ("DELETE", ["hosts", id, "sessions", name]) if validId(id) && validId(name) => Self::SessionKill,
@@ -428,6 +433,48 @@ fn closeMode(parts: &Parts) -> Result<Option<CloseMode>, Fail> {
     }
 }
 
+/// 严格按 `%XX` 解码 UTF-8 查询值（不把 `+` 当空格，保留路径中的 `+`）。
+fn percentDecode(raw: &str) -> Result<String, Fail> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(invalidBody());
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| invalidBody())?;
+            let val = u8::from_str_radix(hex, 16).map_err(|_| invalidBody())?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| invalidBody())
+}
+
+fn historyLookup(parts: &Parts) -> Result<Option<HistoryLookup>, Fail> {
+    let hostId = queryParam(parts, "hostId").filter(|v| !v.is_empty());
+    let adapter = queryParam(parts, "adapter").filter(|v| !v.is_empty());
+    let cwd = queryParam(parts, "cwd").filter(|v| !v.is_empty());
+    if hostId.is_none() && adapter.is_none() && cwd.is_none() {
+        return Ok(None);
+    }
+    let hostId = hostId.filter(|id| validId(id)).ok_or_else(invalidBody)?;
+    let adapter = match adapter {
+        None | Some("claudeCode") => Adapter::ClaudeCode,
+        Some("agy") => Adapter::Agy,
+        Some(_) => return Err(invalidBody()),
+    };
+    let cwd = match cwd {
+        Some(raw) => Some(percentDecode(raw)?),
+        None => None,
+    };
+    Ok(Some(HistoryLookup { hostId: hostId.to_owned(), adapter, cwd }))
+}
+
 pub(super) async fn handle(
     op: Op,
     control: &Control,
@@ -539,15 +586,40 @@ pub(super) async fn handle(
         }
         Op::CcHistory => {
             let request: CcHistoryRequest = required(op, parts, body).await?;
-            data(&hub.ccHistoryFor(&idAt(parts, 1)?, &request.cwd, request.adapter).await.map_err(remoteFail)?)
+            data(
+                &hub.ccHistoryFor(
+                    &idAt(parts, 1)?,
+                    &request.cwd,
+                    request.adapter,
+                    request.filterByCwd,
+                    request.limit,
+                )
+                .await
+                .map_err(remoteFail)?,
+            )
+        }
+        Op::CcHistoryBatch => {
+            let request: CcHistoryBatchRequest = required(op, parts, body).await?;
+            data(
+                &hub.ccHistoryBatch(&idAt(parts, 1)?, request)
+                    .await
+                    .map_err(remoteFail)?,
+            )
         }
         Op::CcConversation => {
             let before = numParam(parts, "before")?;
             let after = numParam(parts, "after")?;
             let limit = numParam(parts, "limit")?.map(|n| n.min(10_000) as usize);
+            let lookup = historyLookup(parts)?;
             let page = match after {
-                Some(offset) if before.is_none() => hub.ccConversationAfter(&idAt(parts, 2)?, offset, limit).await.map_err(remoteFail)?,
-                _ => hub.ccConversationPage(&idAt(parts, 2)?, before, limit).await.map_err(remoteFail)?,
+                Some(offset) if before.is_none() => hub
+                    .ccConversationAfterWithLookup(&idAt(parts, 2)?, offset, limit, lookup)
+                    .await
+                    .map_err(remoteFail)?,
+                _ => hub
+                    .ccConversationPageWithLookup(&idAt(parts, 2)?, before, limit, lookup)
+                    .await
+                    .map_err(remoteFail)?,
             };
             data(&page)
         }

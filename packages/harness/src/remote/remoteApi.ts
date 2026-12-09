@@ -3,6 +3,8 @@ import type {
   HarnessCcAttach,
   HarnessCcCreate,
   HarnessCcHistory,
+  HarnessCcHistoryBatch,
+  HarnessCcHistoryBatchRequest,
   HarnessCcHistoryRequest,
   HarnessCcPatch,
   HarnessCcSession,
@@ -94,19 +96,47 @@ export const composeInput = (terminalId: string, body: HarnessConvCompose) => br
 export const listCcSessions = () => bridge().request<HarnessCcSessionList>("GET", "/cc/sessions");
 export const createCcSession = (body: HarnessCcCreate) => bridge().request<HarnessCcSession>("POST", "/cc/sessions", body);
 export const patchCcSession = (sessionId: string, patch: HarnessCcPatch) => bridge().request<HarnessCcSession>("PATCH", `/cc/sessions/${sessionId}`, patch);
-// 终端已结束的会话：按索引在远端定位会话记录，只读（主机须已连接）。
-export const ccConversationPage = (sessionId: string, before?: number, limit?: number, after?: number) => {
+// 终端已结束或未入本机索引的远端历史会话：按索引或传入的定位线索在远端读取会话记录，只读（主机须已连接）。
+export interface CcConversationLookup {
+  hostId: string;
+  adapter: HarnessCcAdapter;
+  cwd?: string;
+}
+
+export const ccConversationPage = (
+  sessionId: string,
+  before?: number,
+  limit?: number,
+  after?: number,
+  lookup?: CcConversationLookup,
+) => {
   const query = [
     before === undefined ? "" : `before=${before}`,
     after === undefined ? "" : `after=${after}`,
     limit === undefined ? "" : `limit=${limit}`,
+    lookup?.hostId ? `hostId=${encodeURIComponent(lookup.hostId)}` : "",
+    lookup?.adapter ? `adapter=${encodeURIComponent(lookup.adapter)}` : "",
+    lookup?.cwd ? `cwd=${encodeURIComponent(lookup.cwd)}` : "",
   ].filter(Boolean).join("&");
   return bridge().request<HarnessConvPage>("GET", `/cc/sessions/${sessionId}/conversation${query ? `?${query}` : ""}`);
 };
 export const deleteCcSession = (sessionId: string, mode?: HarnessRemoteCloseMode) => bridge().request<unknown>("DELETE", `/cc/sessions/${sessionId}${mode ? `?mode=${mode}` : ""}`);
 export const attachCcSession = (body: HarnessCcAttach) => bridge().request<HarnessCcSession>("POST", "/cc/attach", body);
-export const ccHistory = (hostId: string, cwd: string, adapter?: HarnessCcAdapter) =>
-  bridge().request<HarnessCcHistory>("POST", `/hosts/${hostId}/cc/history`, (adapter ? { cwd, adapter } : { cwd }) satisfies HarnessCcHistoryRequest);
+export const ccHistory = (
+  hostId: string,
+  cwd: string,
+  adapter?: HarnessCcAdapter,
+  filterByCwd?: boolean,
+  limit?: number,
+) => {
+  const body: HarnessCcHistoryRequest = { cwd };
+  if (adapter) body.adapter = adapter;
+  if (filterByCwd !== undefined) body.filterByCwd = filterByCwd;
+  if (limit !== undefined) body.limit = limit;
+  return bridge().request<HarnessCcHistory>("POST", `/hosts/${hostId}/cc/history`, body);
+};
+export const ccHistoryBatch = (hostId: string, body: HarnessCcHistoryBatchRequest) =>
+  bridge().request<HarnessCcHistoryBatch>("POST", `/hosts/${hostId}/cc/history/batch`, body);
 
 export function errorCode(error: unknown) {
   return (error as Partial<HarnessRemoteRequestError> | null)?.code ?? "";

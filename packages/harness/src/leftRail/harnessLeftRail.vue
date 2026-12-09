@@ -181,7 +181,7 @@
                   </div>
                 </li>
                 <li
-                  v-for="sess in sessionsForProject(project.directory)"
+                  v-for="sess in visibleSessionsForProject(project.directory)"
                   :key="`${project.directory}::${sess.file}`"
                   class="sessionFold"
                   :class="{ collapsed: !isProjectExpanded(project.directory) && !isCollapsedSessionKept(project.directory, sess.file) }"
@@ -305,6 +305,38 @@
                     </div>
                   </div>
                 </li>
+                <li
+                  v-if="hasFoldedMore(project.directory) || loadingMoreDirectories?.[project.directory] || canCollapseMore(project.directory)"
+                  class="sessionFold sessionMoreRow"
+                  :class="{ collapsed: !isProjectExpanded(project.directory) }"
+                  :aria-hidden="!isProjectExpanded(project.directory) || undefined">
+                  <div class="sessionFoldInner">
+                    <button
+                      v-if="loadingMoreDirectories?.[project.directory]"
+                      type="button"
+                      class="sessionMoreBtn loading"
+                      disabled>
+                      <component :is="spinnerIcon" :size="11" />
+                      <span>正在读取更多会话…</span>
+                    </button>
+                    <button
+                      v-else-if="hasFoldedMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onExpandProjectMore(project.directory)">
+                      <icon-chevron-down :size="12" aria-hidden="true" />
+                      <span>{{ moreButtonLabel(project.directory) }}</span>
+                    </button>
+                    <button
+                      v-else-if="canCollapseMore(project.directory)"
+                      type="button"
+                      class="sessionMoreBtn"
+                      @click="onCollapseProjectMore(project.directory)">
+                      <icon-chevron-up :size="12" aria-hidden="true" />
+                      <span>收起更早会话</span>
+                    </button>
+                  </div>
+                </li>
               </ul>
               <div
                 v-else
@@ -412,6 +444,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   IconArchive,
   IconArrowLeft,
+  IconChevronDown,
+  IconChevronUp,
   IconDots,
   IconFolder,
   IconFolderOpen,
@@ -450,6 +484,8 @@ const props = defineProps<{
   pinnedSessions?: Readonly<Record<string, readonly string[]>>;
   sessionsByDirectory?: Readonly<Record<string, readonly HarnessAgentHistory[]>>;
   loadingDirectories?: Readonly<Record<string, boolean>>;
+  hasMoreDirectories?: Readonly<Record<string, boolean>>;
+  loadingMoreDirectories?: Readonly<Record<string, boolean>>;
   canRemoveProject?: boolean;
   /** 工作树工程（设计 §3.4）：分支名、主工程名，`nested` 时缩进在主工程之下。 */
   worktreeProjects?: Readonly<Record<string, { label: string; parentName: string; nested: boolean }>>;
@@ -482,6 +518,7 @@ const emit = defineEmits<{
   refreshSessions: [];
   selectSession: [file: string];
   selectProjectSession: [directory: string, file: string];
+  expandProjectMore: [directory: string];
   renameProjectSession: [directory: string, file: string, name: string];
   removeProjectSession: [directory: string, file: string];
 }>();
@@ -507,7 +544,9 @@ type PendingProjectDrag = {
   active: boolean;
 };
 
+const defaultVisibleSessions = 10;
 const collapsedProjects = ref<Set<string>>(new Set());
+const expandedMoreProjects = ref<Set<string>>(new Set());
 const openMenuKey = ref<string | null>(null);
 const itemMenuRef = ref<DropdownMenuHandle>();
 const menuTarget = ref<ItemMenuTarget | null>(null);
@@ -605,6 +644,60 @@ function rawSessionsForProject(directory: string): readonly HarnessAgentHistory[
 
 function sessionsForProject(directory: string): readonly HarnessAgentHistory[] {
   return sortSessionsByPinned(directory, rawSessionsForProject(directory));
+}
+
+function isMoreExpanded(directory: string): boolean {
+  return expandedMoreProjects.value.has(directory);
+}
+
+function visibleSessionsForProject(directory: string): readonly HarnessAgentHistory[] {
+  const all = sessionsForProject(directory);
+  if (isMoreExpanded(directory) || all.length <= defaultVisibleSessions) return all;
+  const head = all.slice(0, defaultVisibleSessions);
+  const activeKey = directory === props.currentDirectory ? (props.parentFile || props.activeSessionFile) : undefined;
+  if (activeKey && !head.some(item => item.file === activeKey)) {
+    const active = all.find(item => item.file === activeKey);
+    if (active) return [...head, active];
+  }
+  return head;
+}
+
+function hiddenSessionsCount(directory: string): number {
+  if (isMoreExpanded(directory)) return 0;
+  return Math.max(0, sessionsForProject(directory).length - visibleSessionsForProject(directory).length);
+}
+
+function hasFoldedMore(directory: string): boolean {
+  if (isMoreExpanded(directory)) return false;
+  return hiddenSessionsCount(directory) > 0 || Boolean(props.hasMoreDirectories?.[directory]);
+}
+
+function canCollapseMore(directory: string): boolean {
+  return isMoreExpanded(directory) && sessionsForProject(directory).length > defaultVisibleSessions;
+}
+
+function moreButtonLabel(directory: string): string {
+  const hidden = hiddenSessionsCount(directory);
+  const hasRemoteMore = Boolean(props.hasMoreDirectories?.[directory]);
+  if (hidden > 0 && hasRemoteMore) return `展开更多（另有 ${hidden}+ 条）`;
+  if (hidden > 0) return `展开其余 ${hidden} 条会话`;
+  return "展开更多会话";
+}
+
+function onExpandProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) {
+    const next = new Set(expandedMoreProjects.value);
+    next.add(directory);
+    expandedMoreProjects.value = next;
+  }
+  emit("expandProjectMore", directory);
+}
+
+function onCollapseProjectMore(directory: string) {
+  if (!expandedMoreProjects.value.has(directory)) return;
+  const next = new Set(expandedMoreProjects.value);
+  next.delete(directory);
+  expandedMoreProjects.value = next;
 }
 
 const isDraftRunning = computed(() => props.runningFiles.includes("__draft__"));
@@ -1768,6 +1861,46 @@ async function confirmRemoveSession(item: HarnessAgentHistory, directory: string
       overflow: hidden;
       // 水平左内边距在 padding-box 内，保证运行中圆点（left: -10.5px）不被裁切，同时收起时纵向高度归零
       padding-left: calc(var(--uiSpace6) + 15px);
+    }
+
+    &.sessionMoreRow {
+      .sessionMoreBtn {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        width: 100%;
+        height: 26px;
+        margin-bottom: var(--uiSpace2);
+        padding: 0 var(--uiSpace6);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        font-family: inherit;
+        font-size: var(--uiFontCaption);
+        line-height: 1;
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFocusPlate);
+          color: var(--uiTextPrimary);
+        }
+
+        &.loading {
+          cursor: default;
+          opacity: 0.85;
+        }
+      }
     }
   }
 

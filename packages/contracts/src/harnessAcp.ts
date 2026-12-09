@@ -91,8 +91,16 @@ export type AcpSessionSummary = {
   background: boolean;
 };
 
+export type AcpListSessionsRequest = {
+  directory: string;
+  /** 可选返回条数上限（左栏首屏默认传 10，点击展开后再拉取更多）。 */
+  limit?: number;
+};
+
 export type AcpListSessionsResponse = {
   sessions: AcpSessionSummary[];
+  /** 当前目录下是否仍有更多未展开的可读（或待探测）会话。 */
+  hasMore?: boolean;
 };
 
 export type AcpPermissionOption = {

@@ -23,8 +23,13 @@ export const updateAcpSettings = (patch: AcpSettingsUpdateRequest) =>
 export const triggerAcpAuth = (methodId: string) =>
   req<AcpAuthResponse>("POST", "/auth", { methodId });
 
-export const listAcpSessions = (directory: string, signal?: AbortSignal) =>
-  req<AcpListSessionsResponse>("POST", "/sessions/list", { directory }, signal);
+export const listAcpSessions = (directory: string, limit?: number, signal?: AbortSignal) =>
+  req<AcpListSessionsResponse>(
+    "POST",
+    "/sessions/list",
+    limit === undefined ? { directory } : { directory, limit },
+    signal,
+  );
 
 export const createAcpSession = (directory: string) =>
   req<AcpSessionDetail>("POST", "/sessions/create", { directory });

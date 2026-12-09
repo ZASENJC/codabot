@@ -1575,6 +1575,8 @@ export interface HarnessCcSession {
   effort?: string;
   /** `/clear` 换文件后最新的 CC 会话 id（续接与读历史用它）。 */
   lastSessionId?: string;
+  /** 是否已确认存在可读对话历史（新建尚未发消息时为 `false`，旧索引缺省）。 */
+  hasHistory?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -1606,6 +1608,8 @@ export interface HarnessCcPatch {
   lastSessionId?: string;
   /** 受管 tmux 会话已不在远端：清掉会话名，之后不再自动接回（会话仍留在历史里）。 */
   ended?: boolean;
+  /** 更新该会话是否已有可读对话历史（左栏据此隐藏无历史信息的空会话）。 */
+  hasHistory?: boolean;
 }
 
 /** `POST /cc/attach`：把已打开的终端认作中栏会话。 */
@@ -1618,10 +1622,47 @@ export interface HarnessCcAttach {
 export interface HarnessCcHistoryRequest {
   cwd: string;
   adapter?: HarnessCcAdapter;
+  /** 是否严格按 `cwd` 过滤（左栏按工程聚合时为 `true`，`agy` 只返回匹配该工作区的可读会话；缺省 `false`）。 */
+  filterByCwd?: boolean;
+  /** 最多返回的主会话条数（缺省 30，左栏首屏默认传 10，展开后按需放大）。 */
+  limit?: number;
 }
 
-/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd, adapter? }`）：远端最近的 Claude Code（按目录）或 Antigravity（按主机）会话。 */
+export interface HarnessCcHistoryItem {
+  sessionId: string;
+  title: string;
+  modifiedAt: number;
+  size: number;
+  cwd?: string;
+}
+
+/** `POST /hosts/:hostId/cc/history`（正文 `{ cwd, adapter?, filterByCwd?, limit? }`）：远端最近有可读历史的 Claude Code（按目录）或 Antigravity 主会话。 */
 export interface HarnessCcHistory {
-  items: { sessionId: string; title: string; modifiedAt: number; size: number; cwd?: string }[];
+  items: HarnessCcHistoryItem[];
+  /** 是否仍有更多未返回的可读主会话。 */
+  hasMore?: boolean;
+}
+
+/** `POST /hosts/:hostId/cc/history/batch`：按工作区批量验证远端可读主会话（单次 SSH 合并扫描多工作区与多内核，按连接状况自适应分批并发）。 */
+export interface HarnessCcHistoryBatchRequest {
+  /** 远端工作区绝对路径列表（单次最多 32 个）。 */
+  workspaces: string[];
+  /** 需要扫描的适配器列表（缺省为 `["claudeCode", "agy"]`）。 */
+  adapters?: HarnessCcAdapter[];
+  /** 每个工作区、每个适配器最多返回的主会话条数（缺省 10，上限 100）。 */
+  limit?: number;
+}
+
+export interface HarnessCcHistoryBatchGroup {
+  cwd: string;
+  adapter: HarnessCcAdapter;
+  items: HarnessCcHistoryItem[];
+  hasMore?: boolean;
+}
+
+export interface HarnessCcHistoryBatch {
+  groups: HarnessCcHistoryBatchGroup[];
+  /** 本次远端扫描耗时（毫秒），供前端自适应并发调度参考。 */
+  durationMs: number;
 }
 

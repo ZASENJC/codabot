@@ -2,7 +2,7 @@
 //! 增量推送见 [`super::transcriptTail`]。会话内容只在内存里经过，不写本机磁盘（§8）。
 
 use super::api::Adapter;
-use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent};
+use super::convApi::{ConvEntry, ConvMeta, ConvPage, ConvSubagent, HistoryLookup};
 use super::procTree::runSh;
 use super::remoteShell::shellQuote;
 use super::transcript::{self, Format, TranscriptRef, transcriptUnavailable};
@@ -195,26 +195,63 @@ impl RemoteHub {
         }
     }
 
+    async fn resolveTranscriptTarget(
+        &self,
+        sessionId: &str,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<(String, Adapter, String, Option<String>), RemoteError> {
+        if let Ok(session) = self.ccSession(sessionId) {
+            let id = session.lastSessionId.unwrap_or(session.sessionId);
+            return Ok((session.hostId, session.adapter, id, Some(session.cwd)));
+        }
+        let Some(lookup) = lookup else {
+            return Err(RemoteError::notFound("CC_SESSION_NOT_FOUND", "中栏会话不存在"));
+        };
+        if !transcript::validSessionId(sessionId) {
+            return Err(RemoteError::bad("会话标识无效"));
+        }
+        if !matches!(lookup.adapter, Adapter::ClaudeCode | Adapter::Agy) {
+            return Err(RemoteError::bad("中栏历史会话只支持 Claude Code 与 Antigravity"));
+        }
+        let cwd = match lookup.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            Some(c) if super::ccSessions::validCwd(c) => Some(c.to_owned()),
+            Some(_) => return Err(RemoteError::bad("远端目录须是绝对路径")),
+            None => None,
+        };
+        self.hosts.get(&lookup.hostId).await?;
+        Ok((lookup.hostId, lookup.adapter, sessionId.to_owned(), cwd))
+    }
+
     /// `GET /cc/sessions/:sessionId/conversation[?before=&limit=]`：终端已结束的中栏会话按索引里的主机与会话 id
     /// （`/clear` 后取最新的）在远端定位会话记录，读法同 [`Self::conversationPage`]；只读，不开终端。
     pub async fn ccConversationPage(self: &Arc<Self>, sessionId: &str, before: Option<u64>, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
-        let session = self.ccSession(sessionId)?;
-        let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
-        let cwd = Some(session.cwd.as_str());
-        let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
+        self.ccConversationPageWithLookup(sessionId, before, limit, None).await
+    }
+
+    /// 支持未入本机索引的远端历史会话（由 `lookup` 指定主机、适配器与可选目录）直接只读翻页。
+    pub async fn ccConversationPageWithLookup(
+        self: &Arc<Self>,
+        sessionId: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<ConvPage, RemoteError> {
+        let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        let cwdRef = cwd.as_deref();
+        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
         let tr = self
-            .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
+            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
             .await
             .ok_or_else(transcriptUnavailable)?;
-        match self.pageAt(&session.hostId, tr.format, tr.path, before, limit).await {
+        match self.pageAt(&hostId, tr.format, tr.path, before, limit).await {
             Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
                 // 缓存路径失效（远端移动或删除）：清缓存并重新定位一次
-                self.forgetTranscriptPath(&session.hostId, id);
+                self.forgetTranscriptPath(&hostId, &id);
                 let fresh = self
-                    .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
+                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
                     .await
                     .ok_or_else(transcriptUnavailable)?;
-                self.pageAt(&session.hostId, fresh.format, fresh.path, before, limit).await
+                self.pageAt(&hostId, fresh.format, fresh.path, before, limit).await
             }
             other => other,
         }
@@ -222,22 +259,32 @@ impl RemoteHub {
 
     /// `GET /cc/sessions/:sessionId/conversation?after=<offset>[&limit=]`：已结束会话的增量追平。
     pub async fn ccConversationAfter(self: &Arc<Self>, sessionId: &str, after: u64, limit: Option<usize>) -> Result<ConvPage, RemoteError> {
-        let session = self.ccSession(sessionId)?;
-        let id = session.lastSessionId.as_deref().unwrap_or(&session.sessionId);
-        let cwd = Some(session.cwd.as_str());
-        let hadCache = self.cachedTranscriptPath(&session.hostId, id).is_some();
+        self.ccConversationAfterWithLookup(sessionId, after, limit, None).await
+    }
+
+    /// 支持未入本机索引的远端历史会话增量追平。
+    pub async fn ccConversationAfterWithLookup(
+        self: &Arc<Self>,
+        sessionId: &str,
+        after: u64,
+        limit: Option<usize>,
+        lookup: Option<HistoryLookup>,
+    ) -> Result<ConvPage, RemoteError> {
+        let (hostId, adapter, id, cwd) = self.resolveTranscriptTarget(sessionId, lookup).await?;
+        let cwdRef = cwd.as_deref();
+        let hadCache = self.cachedTranscriptPath(&hostId, &id).is_some();
         let tr = self
-            .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
+            .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
             .await
             .ok_or_else(transcriptUnavailable)?;
-        match self.deltaAt(&session.hostId, tr.format, tr.path, after, limit).await {
+        match self.deltaAt(&hostId, tr.format, tr.path, after, limit).await {
             Err(err) if hadCache && err.code == Some("TRANSCRIPT_UNAVAILABLE") => {
-                self.forgetTranscriptPath(&session.hostId, id);
+                self.forgetTranscriptPath(&hostId, &id);
                 let fresh = self
-                    .locateIndexedTranscript(session.adapter, &session.hostId, id, cwd)
+                    .locateIndexedTranscript(adapter, &hostId, &id, cwdRef)
                     .await
                     .ok_or_else(transcriptUnavailable)?;
-                self.deltaAt(&session.hostId, fresh.format, fresh.path, after, limit).await
+                self.deltaAt(&hostId, fresh.format, fresh.path, after, limit).await
             }
             other => other,
         }

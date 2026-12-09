@@ -800,6 +800,29 @@ impl ConnectionPool {
         (d.status == ConnectionStatus::Connected).then_some(d.epoch)
     }
 
+    /// 根据主机当前 RTT、剩余会话通道与短命令并发槽位，动态给出远端历史批量验证的 `(并发度, 单批工作区数)`，
+    /// 始终为交互终端与前台命令保留至少 1 个短命令通道。
+    pub(crate) fn adaptiveHistoryBudget(&self, hostId: &str) -> (usize, usize) {
+        let Some(conn) = self.existing(hostId) else {
+            return (1, 4);
+        };
+        let (rttMs, headroom) = {
+            let d = conn.data.lock();
+            if d.status != ConnectionStatus::Connected {
+                return (1, 4);
+            }
+            (d.rttMs, d.limit.saturating_sub(d.used.saturating_add(d.aux)))
+        };
+        let freeExec = conn.shortCommands.available_permits();
+        if headroom <= 2 || freeExec <= 1 || rttMs.is_some_and(|ms| ms >= 350) {
+            (1, 4)
+        } else if headroom <= 4 || freeExec <= 2 || rttMs.is_some_and(|ms| ms >= 120) {
+            (2, 6)
+        } else {
+            (3, 8)
+        }
+    }
+
     fn liveHandle(conn: &HostConn) -> Result<(Arc<SshHandle>, u64), RemoteError> {
         let d = conn.data.lock();
         match (&d.handle, d.status) {
