@@ -370,7 +370,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 | --- | --- | --- | --- |
 | `claudeCode` | 侧边栏「新建 Claude Code 终端」以 `claude --session-id <uuid>` 启动，其余沿用用户默认（不加 `--dangerously-skip-permissions`） | 空闲：输入框（屏幕最后两条 `─` 分隔线之间）可见且底栏无「esc to interrupt」；忙碌：输入框上方 4 行或下方出现「esc to interrupt」（窄终端里底栏被截成 `esc to inter…` 时按 ≥5 字的前缀认），或输入框上方 12 行内有 spinner 行（行首 `·✢✳✶✻✽*` 之一 + 空格 + 不含括号与 `·` 的动词 + `…`，如 `✶ Spelunking… (3s · thinking)`；完成后的 `✻ Crunched for 12s` 没有 `…` 不算）；对话框按底部选项行匹配 | `~/.claude/projects/*/<sid>.jsonl`，经 `exec` 通道从偏移量增量读取 |
 | `codex` | 侧边栏「新建 Codex 终端」启动 `codex` | 同类屏幕特征，模式串单独维护 | `~/.codex/sessions/**/rollout-*.jsonl`，取启动时间之后创建、开头记录的 `cwd` 与终端工作目录一致的最新文件 |
-| `agy` | 侧边栏「新建 Antigravity 终端」启动 `agy` | 输入框提示符 `>`（含各模式占位符及窄终端 `...` 截断）；忙碌：页脚出现「esc to cancel」；对话框按底部选项行匹配（信任工作区、登录方式、命令权限菜单、`/resume` 会话列表） | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（优先按该进程 `log/cli-*.log` 定位最新会话 UUID，绝不读取认证凭据文件；不带 `cwd`，工作树回退 tmux 窗格/起始目录） |
+| `agy` | 侧边栏「新建 Antigravity 终端」启动 `agy` | 输入框提示符 `>`（含各模式占位符及窄终端 `...` 截断）；忙碌：页脚出现「esc to cancel」；对话框按底部选项行匹配（信任工作区、登录方式、命令权限菜单、`/resume` 会话列表），另识别带左侧竖线与 `ctrl+k approve · alt+j manage` 快捷键条的内联权限横幅（输入框上方、状态槽内或占屏均兼容） | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`（优先按该进程 `log/cli-*.log` 定位最新会话 UUID，绝不读取认证凭据文件；不带 `cwd`，工作树回退 tmux 窗格/起始目录） |
 | `generic` | 任意 shell 或程序 | 仅 `change` / `text` | 无 |
 
 - **手动启动识别**：用户在 shell 里自己启动 `claude` / `codex` / 交互式 `agy`（排除 `acp`、`mcp`、`-p`/`--print` 等非交互子命令与参数）时，按前台进程（`tmux display -p '#{pane_current_command}'` 或 `ps`）识别适配器，会话记录按工作目录与启动时间匹配最新文件（Claude Code 先读进程自己登记的 `sessions/<pid>.json`，`agy` 先读进程对应的 `cli-*.log` 会话 UUID），匹配不到降级为纯读屏。
@@ -386,7 +386,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 5. **回显确认**：等输入框显示末尾文字（内容变长或输入框进入 `─── ↑ N more ───` 滚动态）或编号更大的 `[Pasted text #n]` 再继续；等待时长随长度增加（基准 10s，每 64 KiB 加 1s），超时返回 `MESSAGE_NOT_SHOWN`。
 6. **提交与核对**：150ms 后回车；会话记录未出现新的用户消息则每 3s 重按，最多 4 次；有会话记录的适配器核对消息完整，不一致返回 `MESSAGE_MANGLED`。`generic` 只回车一次，以屏幕变化为准。
 
-返回发送后的 `frameSeq`、会话记录偏移 `transcriptOffset` 与适配器状态。原始 `text` 动作同样经第 1 步清洗，供 shell 等 `generic` 终端使用；`key` 动作使用内置语义按键表（`Enter`、`Tab`、`Shift+Tab`、`Escape`、`Backspace`、方向键、`Home`/`End`、`PageUp`/`PageDown`、`Ctrl+C`、`Ctrl+D`、`Ctrl+L`、`Ctrl+U`、`Ctrl+Z`），在 Rust 层转译为标准 `xterm` 序列。
+返回发送后的 `frameSeq`、会话记录偏移 `transcriptOffset` 与适配器状态。原始 `text` 动作同样经第 1 步清洗，供 shell 等 `generic` 终端使用；`key` 动作使用内置语义按键表（`Enter`、`Tab`、`Shift+Tab`、`Escape`、`Backspace`、方向键、`Home`/`End`、`PageUp`/`PageDown`、`Ctrl+C`、`Ctrl+D`、`Ctrl+K`、`Ctrl+L`、`Ctrl+U`、`Ctrl+Z`、`Alt+J`），在 Rust 层转译为标准 `xterm` 序列。
 
 ### 5.5 人机同控：控制权、借用、接管与收回（`H-D18`）
 

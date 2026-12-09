@@ -2,7 +2,7 @@
 //! 各 CLI 的模式串集中放在 `claudeTui.rs` / `codexTui.rs` / `agyTui.rs`，这里只放与具体 CLI 无关的版面算法。
 //! 不识别的屏幕一律返回 `unknown`，不猜测。
 
-use super::agentApi::DialogInfo;
+use super::agentApi::{DialogAction, DialogInfo};
 use super::api::{Adapter, AgentState, AgentView, DialogKind};
 use super::convApi::LiveTask;
 use super::{agyTui, claudeTui, codexTui};
@@ -69,6 +69,8 @@ pub(crate) struct Patterns {
     pub mediaAttached: bool,
     /// 输入框下分隔线与页脚上分隔线之间是否可能出现子代理 / 后台任务状态槽（`agy`）。
     pub statusDock: bool,
+    /// 是否可能出现带快捷键提示条的内联权限横幅（如 `agy` 的 `self needs approval for Bash` + `ctrl+k approve · alt+j manage`）。
+    pub approvalBanner: bool,
 }
 
 /// 输入框内容。
@@ -336,7 +338,13 @@ fn refineDockStatus(base: &'static str, activity: Option<&str>) -> &'static str 
     }
     let Some(act) = activity else { return base };
     let lower = act.trim().to_ascii_lowercase();
-    if lower.starts_with("waiting") || lower.starts_with("idle") || lower.starts_with("paused") {
+    if lower.starts_with("waiting")
+        || lower.starts_with("idle")
+        || lower.starts_with("paused")
+        || lower.starts_with("needs approval")
+        || lower.starts_with("need approval")
+        || lower.starts_with("approval")
+    {
         "waiting"
     } else if lower.starts_with("completed") || lower.starts_with("done") || lower.starts_with("finished") {
         "completed"
@@ -1098,6 +1106,9 @@ fn detectDialog(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<D
     if let Some(info) = detectOptions(trimmed, p, boxed) {
         return Some(info);
     }
+    if let Some(info) = detectApprovalBanner(trimmed, p, boxed) {
+        return Some(info);
+    }
     detectTextOnly(trimmed, p)
 }
 
@@ -1131,7 +1142,266 @@ fn detectOptions(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<
     let text = clipText(&region);
     let kind = classify(&text, p);
     // 摘要只含标题、页脚与选项文字：光标箭头的位置不入摘要，导航键不改变它
-    Some(DialogInfo { kind, fingerprint: fingerprintOf(kind, &around, &block.options), text, options: block.options, selected: Some(block.selected) })
+    Some(DialogInfo {
+        kind,
+        fingerprint: fingerprintOf(kind, &around, &block.options),
+        text,
+        options: block.options,
+        selected: Some(block.selected),
+        actions: Vec::new(),
+    })
+}
+
+/// 权限横幅左侧竖线边框字符（Ink / TUI 常见边框与块元素）。
+fn isBannerBorder(c: char) -> bool {
+    matches!(c, '│' | '┃' | '▎' | '▍' | '▌' | '▏' | '║' | '|')
+}
+
+/// 剥离行首可选的竖线边框，返回 `(边框字符, 保留内部缩进的正文)`。
+fn stripBannerBorder(row: &str) -> (Option<char>, &str) {
+    let trimmed = row.trim_start();
+    let mut chars = trimmed.chars();
+    if let Some(ch) = chars.next()
+        && isBannerBorder(ch)
+    {
+        let rest = chars.as_str();
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            return (Some(ch), rest);
+        }
+    }
+    (None, row)
+}
+
+fn isBannerRule(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 10 && t.chars().all(|c| matches!(c, '─' | '━' | '╌' | '┄' | '-' | '═'))
+}
+
+fn hasApprovalHeaderText(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.contains("needs approval") || lower.contains("need approval")
+}
+
+fn canonicalShortcutKey(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ctrl+k" | "^k" => Some("Ctrl+K"),
+        "alt+j" | "option+j" | "opt+j" | "meta+j" | "⌥j" | "⌥+j" => Some("Alt+J"),
+        "ctrl+d" | "^d" => Some("Ctrl+D"),
+        "ctrl+c" | "^c" => Some("Ctrl+C"),
+        "esc" | "escape" => Some("Escape"),
+        "enter" | "return" | "↵" => Some("Enter"),
+        "tab" => Some("Tab"),
+        _ => None,
+    }
+}
+
+/// 快捷键行末尾可能附带的计数片段（如 `+1 more`、`(+2 more)`、`1/3`、`2 pending`）。
+fn isShortcutMetaSegment(segment: &str) -> bool {
+    let t = segment.trim().trim_matches(|c| c == '(' || c == ')').trim().to_ascii_lowercase();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    if t.starts_with('+') && t.contains("more") {
+        return true;
+    }
+    if t.ends_with("pending") || t.ends_with("more") {
+        return t.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '+');
+    }
+    if let Some((a, b)) = t.split_once('/') {
+        return !a.is_empty() && !b.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+/// 解析权限横幅底部的快捷键提示行（如 `ctrl+k approve · alt+j manage`）。
+/// 整行须由 `·` / `•` 分隔的「语义按键 + 简短动作说明」或尾部计数片段构成，且至少含批准类快捷键，避免误把对话正文当横幅。
+fn parseApprovalShortcuts(line: &str) -> Option<Vec<DialogAction>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 {
+        return None;
+    }
+    let mut actions = Vec::new();
+    for raw in trimmed.split(['·', '•']) {
+        let seg = raw.trim();
+        if seg.is_empty() || isShortcutMetaSegment(seg) {
+            continue;
+        }
+        let mut parts = seg.splitn(2, char::is_whitespace);
+        let rawKey = parts.next()?.trim();
+        let rawLabel = parts.next()?.trim();
+        let key = canonicalShortcutKey(rawKey)?;
+        if rawLabel.is_empty() || rawLabel.chars().count() > 32 || rawLabel.split_whitespace().count() > 4 {
+            return None;
+        }
+        if rawLabel.ends_with(['.', '?', '!', '。', '？', '！']) {
+            return None;
+        }
+        if !actions.iter().any(|a: &DialogAction| a.key == key) {
+            actions.push(DialogAction { key: key.to_owned(), label: rawLabel.to_owned() });
+        }
+    }
+    let hasApprove = actions.iter().any(|a| {
+        let l = a.label.to_ascii_lowercase();
+        a.key == "Ctrl+K" && (l.starts_with("approv") || l.starts_with("allow"))
+    });
+    (hasApprove && !actions.is_empty()).then_some(actions)
+}
+
+/// 判断一行（或窄屏折行拼回的两行）是否为权限横幅底部的快捷键提示行，供实时层构造中栏卡片时剥离。
+pub(crate) fn isApprovalShortcutFooter(line: &str) -> bool {
+    parseApprovalShortcuts(line).is_some()
+}
+
+/// 去掉横幅竖线边框后，按所有非空行的最小前导空格统一回退，保留 Bash 命令内部的缩进结构。
+fn dedentBannerLines(lines: &[&str]) -> Vec<String> {
+    let minIndent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\u{a0}').count())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                let dropBytes = l.char_indices().nth(minIndent).map_or(l.len(), |(i, _)| i);
+                l[dropBytes..].trim_end().to_owned()
+            }
+        })
+        .collect()
+}
+
+/// 检测快捷键作答式权限横幅（如 `agy` 子代理申请权限时带左侧竖线的 `self needs approval for Bash` + `ctrl+k approve · alt+j manage`）。
+/// 该横幅可出现在输入框上方、状态槽内或替代输入框；只在底部附近或输入框紧上方匹配，不误把对话历史当成待批横幅。
+fn detectApprovalBanner(rows: &[&str], p: &Patterns, boxed: Option<BoxSpan>) -> Option<DialogInfo> {
+    if !p.approvalBanner || rows.is_empty() {
+        return None;
+    }
+    let mut windows: Vec<(usize, usize, usize)> = Vec::new();
+    match boxed {
+        Some(span) => {
+            if span.footerTop > span.bottom + 1 {
+                windows.push((span.bottom + 1, span.footerTop, 3));
+            }
+            windows.push((0, span.top, 3));
+        }
+        None => {
+            windows.push((0, rows.len(), belowOptionsMax));
+        }
+    }
+
+    for (winStart, winEnd, maxBelow) in windows {
+        let mut nonBlankBelow = 0usize;
+        let mut idx = winEnd;
+        while idx > winStart {
+            idx -= 1;
+            let row = rows[idx];
+            if row.trim().is_empty() {
+                continue;
+            }
+            let (border, stripped) = stripBannerBorder(row);
+            let matched = parseApprovalShortcuts(stripped)
+                .map(|actions| (idx, actions))
+                .or_else(|| {
+                    let b = border?;
+                    if idx <= winStart {
+                        return None;
+                    }
+                    let (prevBorder, prevStripped) = stripBannerBorder(rows[idx - 1]);
+                    if prevBorder != Some(b) {
+                        return None;
+                    }
+                    let joined = format!("{} {}", prevStripped.trim(), stripped.trim());
+                    parseApprovalShortcuts(&joined).map(|actions| (idx - 1, actions))
+                });
+            let Some((footerStart, actions)) = matched else {
+                nonBlankBelow += 1;
+                if nonBlankBelow > maxBelow {
+                    break;
+                }
+                continue;
+            };
+
+            let (blockStart, rawLines): (usize, Vec<&str>) = if let Some(b) = border {
+                let mut top = footerStart;
+                while top > winStart {
+                    let (prevBorder, _) = stripBannerBorder(rows[top - 1]);
+                    if prevBorder == Some(b) {
+                        top -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                let collected = rows[top..=idx].iter().map(|r| stripBannerBorder(r).1).collect();
+                (top, collected)
+            } else {
+                let limit = footerStart.saturating_sub(40).max(winStart);
+                let mut headerAt = None;
+                let mut sepSeen = 0usize;
+                let mut k = footerStart;
+                while k > limit {
+                    k -= 1;
+                    if stripGlyph(rows[k], p.promptGlyph).is_some() {
+                        break;
+                    }
+                    if isSeparator(rows[k]) {
+                        sepSeen += 1;
+                        if sepSeen > 1 {
+                            break;
+                        }
+                        continue;
+                    }
+                    if hasApprovalHeaderText(rows[k]) {
+                        headerAt = Some(k);
+                        break;
+                    }
+                }
+                let Some(top) = headerAt else {
+                    nonBlankBelow += 1;
+                    if nonBlankBelow > maxBelow {
+                        break;
+                    }
+                    continue;
+                };
+                (top, rows[top..=idx].to_vec())
+            };
+
+            let dedented = dedentBannerLines(&rawLines);
+            let footerCount = idx - footerStart + 1;
+            let bodySlice = &dedented[..dedented.len().saturating_sub(footerCount)];
+            let hasHeader = bodySlice.iter().any(|l| hasApprovalHeaderText(l));
+            let hasRule = bodySlice.iter().any(|l| isBannerRule(l));
+            let bodyNonEmpty = bodySlice.iter().filter(|l| !l.trim().is_empty() && !isBannerRule(l)).count();
+            if !hasHeader && !(border.is_some() && bodyNonEmpty >= 1 && (hasRule || blockStart == winStart)) {
+                nonBlankBelow += 1;
+                if nonBlankBelow > maxBelow {
+                    break;
+                }
+                continue;
+            }
+
+            let text = clipText(&dedented.iter().map(String::as_str).collect::<Vec<_>>());
+            let fpText = bodySlice
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !l.trim().is_empty() && !isBannerRule(l))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let fpActions: Vec<String> = actions.iter().map(|a| format!("{}:{}", a.key, a.label)).collect();
+            let fingerprint = fingerprintOf(DialogKind::Permission, &fpText, &fpActions);
+            return Some(DialogInfo {
+                kind: DialogKind::Permission,
+                text,
+                options: Vec::new(),
+                selected: None,
+                fingerprint,
+                actions,
+            });
+        }
+    }
+    None
 }
 
 /// 模型选择器的思考强度行（CC：`◉ xHigh effort ←/→ to adjust`、`Effort not supported for …`；
@@ -1182,7 +1452,7 @@ fn detectTextOnly(rows: &[&str], p: &Patterns) -> Option<DialogInfo> {
     let joined = tail.join("\n").to_lowercase();
     let (kind, _) = p.textOnly.iter().find(|(_, needle)| joined.contains(needle))?;
     let text = clipText(tail);
-    Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None })
+    Some(DialogInfo { kind: *kind, fingerprint: fingerprintOf(*kind, &text, &[]), text, options: Vec::new(), selected: None, actions: Vec::new() })
 }
 
 fn clipText(rows: &[&str]) -> String {

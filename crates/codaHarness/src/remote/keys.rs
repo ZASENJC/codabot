@@ -239,9 +239,11 @@ pub(crate) fn keyBytes(name: &str, appCursor: bool) -> Option<&'static [u8]> {
         "PageDown" => b"\x1b[6~",
         "Ctrl+C" => b"\x03",
         "Ctrl+D" => b"\x04",
+        "Ctrl+K" => b"\x0b",
         "Ctrl+L" => b"\x0c",
         "Ctrl+U" => b"\x15",
         "Ctrl+Z" => b"\x1a",
+        "Alt+J" => b"\x1bj",
         _ => return None,
     })
 }

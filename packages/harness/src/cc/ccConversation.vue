@@ -108,16 +108,28 @@
           <span class="ccSpinnerText">{{ spinnerText }}</span>
         </div>
 
-        <!-- 等待主人：编号菜单在中栏作答（权限菜单、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
+        <!-- 等待主人：编号菜单与快捷键权限横幅在中栏作答（权限菜单、子代理权限横幅、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
         <div v-if="dialogCard" class="ccDialog" data-quote-skip="1" role="group" :aria-label="dialogCardLabel">
           <div class="ccDialogHead">
-            <component :is="dialogCardIcon" :size="15" aria-hidden="true" />
+            <component :is="dialogCardIcon" :size="15" :class="{ ccDialogWarnIcon: dialogCard.kind === 'permission' }" aria-hidden="true" />
             <span class="ccDialogKind">{{ dialogCardLabel }}</span>
             <span class="ccSpacer" />
             <button type="button" class="ccLinkBtn muted" @click="openTerminal">去终端</button>
           </div>
-          <pre v-if="dialogCard.title" class="ccDialogTitle">{{ dialogCard.title }}</pre>
-          <div class="ccDialogOptions" role="list">
+          <pre v-if="dialogBodyText" class="ccDialogTitle">{{ dialogBodyText }}</pre>
+          <div v-if="isShortcutDialog" class="ccDialogActions" role="group" aria-label="权限操作">
+            <actionButton
+              v-for="(action, index) in dialogCard.actions"
+              :key="action.key"
+              :variant="isPrimaryShortcut(action, index) ? 'ink' : 'secondary'"
+              size="small"
+              :disabled="answering"
+              @click="chooseShortcut(action)">
+              <span>{{ shortcutActionLabel(action) }}</span>
+              <kbd class="ccActionKey">{{ action.key }}</kbd>
+            </actionButton>
+          </div>
+          <div v-else class="ccDialogOptions" role="list">
             <button
               v-for="(option, index) in dialogCard.options"
               :key="index"
@@ -133,9 +145,9 @@
             </button>
           </div>
           <div class="ccDialogFoot">
-            <span>{{ dialogCard.picker === "model" ? (isAgy ? "在远端 agy 终端中按回车切换模型" : "只改本会话，不改新会话的默认模型") : "与在终端里按对应数字等效；画面变了会提示重选" }}</span>
+            <span>{{ dialogFootHint }}</span>
             <span class="ccSpacer" />
-            <button type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
+            <button v-if="!isShortcutDialog" type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
           </div>
         </div>
         <div v-else-if="awaiting && !store.switchingModel.value" class="ccAwait" data-quote-skip="1" role="alert">
@@ -452,6 +464,7 @@ import {
   type HarnessCcEffort,
   type HarnessCcHistory,
   type HarnessConvLive,
+  type HarnessConvLiveDialogAction,
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
 import { useHost, type HarnessQuoteItem } from "../host";
@@ -703,8 +716,10 @@ const dialogCard = computed(() => {
   const dialog = conv.value?.live?.dialog;
   // 自己在直接切换模型时，选择器是后端开的、马上会关，不弹卡片
   if (dialog?.picker === "model" && props.store.switchingModel.value) return null;
-  return dialog && !terminalOnlyDialogs.has(dialog.kind) && dialog.options.length ? dialog : null;
+  const hasInteractive = Boolean(dialog?.options.length || dialog?.actions?.length);
+  return dialog && !terminalOnlyDialogs.has(dialog.kind) && hasInteractive ? dialog : null;
 });
+const isShortcutDialog = computed(() => Boolean(dialogCard.value?.actions?.length && !dialogCard.value?.options.length));
 
 // 终端里打开过的模型选择器：记下这台主机的模型列表与当前高亮模型支持的思考强度档位
 watch(dialogCard, dialog => {
@@ -717,13 +732,49 @@ watch(dialogCard, dialog => {
   }
 });
 
+/** 拆解 `agy` 快捷键权限横幅首行（如 `self needs approval for Bash`），让标题栏与命令正文分工清晰。 */
+const parsedApproval = computed(() => {
+  const dialog = dialogCard.value;
+  if (!dialog || !isShortcutDialog.value || !dialog.title) return null;
+  const lines = dialog.title.split("\n");
+  const firstIdx = lines.findIndex(line => line.trim().length > 0);
+  if (firstIdx < 0) return null;
+  const head = lines[firstIdx]!.trim();
+  const match = /^(.+?)\s+needs?\s+approval(?:\s+for\s+(.+))?$/i.exec(head);
+  if (!match) return null;
+  const subject = match[1]?.trim() ?? "";
+  const tool = match[2]?.trim() ?? "";
+  const body = lines.slice(firstIdx + 1).join("\n").trim();
+  return { subject, tool, body };
+});
+
 const dialogCardLabel = computed(() => {
   const dialog = dialogCard.value;
   if (!dialog) return "";
   if (dialog.picker === "model") return "切换模型";
+  if (parsedApproval.value) {
+    const { subject, tool } = parsedApproval.value;
+    if (subject && tool) return `权限确认 · ${subject} 请求 ${tool}`;
+    if (subject) return `权限确认 · ${subject}`;
+  }
   if (dialog.kind === "permission") return "权限确认";
   if (/^Ask\b/.test(dialog.title)) return `${brandName.value} 的提问`;
   return dialogLabels[dialog.kind] ?? "需要你选择";
+});
+
+const dialogBodyText = computed(() => {
+  const dialog = dialogCard.value;
+  if (!dialog) return "";
+  if (parsedApproval.value?.body) return parsedApproval.value.body;
+  return dialog.title;
+});
+
+const dialogFootHint = computed(() => {
+  const dialog = dialogCard.value;
+  if (!dialog) return "";
+  if (isShortcutDialog.value) return "与在终端里按对应快捷键等效；拒绝或查看更多可点「在终端管理」";
+  if (dialog.picker === "model") return isAgy.value ? "在远端 agy 终端中按回车切换模型" : "只改本会话，不改新会话的默认模型";
+  return "与在终端里按对应数字等效；画面变了会提示重选";
 });
 
 const dialogCardIcon = computed(() => {
@@ -731,6 +782,39 @@ const dialogCardIcon = computed(() => {
   if (dialog?.picker === "model") return IconCpu;
   return dialog?.kind === "permission" ? IconShieldCheck : IconMessageQuestion;
 });
+
+function isPrimaryShortcut(action: HarnessConvLiveDialogAction, index: number): boolean {
+  const actions = dialogCard.value?.actions ?? [];
+  const approveIdx = actions.findIndex(item => /^(?:approv|allow)/i.test(item.label.trim()));
+  return approveIdx >= 0 ? index === approveIdx : index === 0;
+}
+
+function shortcutActionLabel(action: HarnessConvLiveDialogAction): string {
+  const lower = action.label.trim().toLowerCase();
+  if (lower === "approve all") return "全部批准";
+  if (lower.startsWith("approv") || lower.startsWith("allow")) return "批准";
+  if (lower.startsWith("manag") || lower.startsWith("man…")) return "在终端管理";
+  if (lower.startsWith("deny") || lower.startsWith("reject")) return "拒绝";
+  if (lower.startsWith("cancel")) return "取消";
+  return action.label;
+}
+
+async function chooseShortcut(action: HarnessConvLiveDialogAction) {
+  const dialog = dialogCard.value;
+  if (!dialog || answering.value) return;
+  const opensTerminal = /^man(?:ag|…)/i.test(action.label.trim());
+  answering.value = true;
+  try {
+    const result = await props.store.answer(action.key, dialog.fingerprint);
+    if (!result.ok) {
+      dialogFailed(result);
+      return;
+    }
+    if (opensTerminal) openTerminal();
+  } finally {
+    answering.value = false;
+  }
+}
 
 /** 选项文字：模型选择器一行是「名称  说明」（两个以上空格分隔，当前模型带 `✔` 或 `(current)`），其余整行就是选项。 */
 function optionParts(option: string): { label: string; desc: string; current: boolean } {
@@ -1323,7 +1407,11 @@ function handleResult(sessionKey: string, result: CcSendResult, original: CcOutg
     return;
   }
   if (result.code === "AWAITING_HUMAN") {
-    toast.warning(`${brandName.value} 正在等待在终端作答（${dialogLabel.value}），请先去终端处理`);
+    toast.warning(
+      dialogCard.value
+        ? `${brandName.value} 正在等待确认（${dialogLabel.value}），请先处理后再发送`
+        : `${brandName.value} 正在等待在终端作答（${dialogLabel.value}），请先去终端处理`,
+    );
   } else {
     toast.error(result.message);
   }
@@ -1519,7 +1607,7 @@ watch(
 );
 
 watch(
-  () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, liveTool.value?.lines.length],
+  () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, dialogCard.value?.fingerprint ?? "", props.store.startPhase.value, liveText.value.length, liveTool.value?.lines.length],
   () => {
     if (stickToBottom.value) scrollToEnd();
   },
@@ -1919,6 +2007,33 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 .ccDialogKind {
   color: var(--uiTextPrimary);
   font-weight: 600;
+}
+
+.ccDialogWarnIcon {
+  flex-shrink: 0;
+  color: var(--uiWarningIcon);
+}
+
+.ccDialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.ccActionKey {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--uiSpace6);
+  padding: 1px 5px;
+  border-radius: var(--uiRadiusXs, 4px);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+  font-family: var(--uiFontMono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  opacity: 0.85;
 }
 
 .ccDialogTitle {

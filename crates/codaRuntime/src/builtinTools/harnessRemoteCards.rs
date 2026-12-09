@@ -146,9 +146,7 @@ pub(super) async fn dialogCard(
     actions: &[SendAction],
     toolArgs: Value,
 ) -> Result<bool, HostFailure> {
-    let options = if dialog.options.is_empty() {
-        "（未识别出选项）".to_owned()
-    } else {
+    let options = if !dialog.options.is_empty() {
         dialog
             .options
             .iter()
@@ -156,6 +154,15 @@ pub(super) async fn dialogCard(
             .map(|(i, o)| format!("{}. {o}", i + 1))
             .collect::<Vec<_>>()
             .join("\n")
+    } else if !dialog.actions.is_empty() {
+        dialog
+            .actions
+            .iter()
+            .map(|a| format!("{} · {}", a.key, a.label))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        "（未识别出选项）".to_owned()
     };
     let question = format!(
         "远端正在等待真人在授权类对话框中作答，本地 Harness 想代为按键。\n目标：{}\n对话框原文：\n{}\n选项：\n{}\n将按下：\n{}\n允许吗？",

@@ -1483,7 +1483,13 @@ export interface HarnessConvLiveTask {
   elapsed?: string;
 }
 
-/** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
+/** 快捷键作答动作（如 `agy` 远程终端权限横幅的 `ctrl+k approve · alt+j manage`）。 */
+export interface HarnessConvLiveDialogAction {
+  key: string;
+  label: string;
+}
+
+/** 屏幕上的编号菜单或快捷键权限横幅（权限菜单、提问菜单、模型选择器、子代理权限横幅）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */
 export interface HarnessConvLiveDialog {
   kind: HarnessRemoteDialogKind;
   /** 选项之上的说明（已去掉框线）。 */
@@ -1495,6 +1501,8 @@ export interface HarnessConvLiveDialog {
   picker?: "model" | string;
   /** 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示未列出全部档位）。 */
   effortLevels?: HarnessCcEffort[];
+  /** 快捷键作答动作（如 `agy` 的 `Ctrl+K` / `Alt+J`）；非空时按对应快捷键按钮作答而非数字键。 */
+  actions?: HarnessConvLiveDialogAction[];
 }
 
 /** `GET /terminals/:terminalId/conversation/subagent?agentId=`：子代理自己的会话记录（只读末尾）。 */

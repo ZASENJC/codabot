@@ -2,7 +2,7 @@
 //! 转圈行（动词、耗时、token 数）、正在生成的正文（TV0 实测 CC 会逐行画出，比会话记录早数秒）、运行中工具的输出尾部、
 //! 排队中的消息。按画面变化节流约 60 ms、只在内容变化时推送 `term.live`；只作临时显示，会话记录到达后由前端替换。
 
-use super::adapter::{dockTasks, promptBox};
+use super::adapter::{dockTasks, isApprovalShortcutFooter, promptBox};
 use super::agentApi::DialogInfo;
 use super::api::{Adapter, AgentState, Event};
 use super::convApi::{LiveDialog, LiveSpinner, LiveTool, LiveView};
@@ -540,6 +540,43 @@ pub(crate) fn dialogView(adapter: Adapter, contents: &str) -> Option<LiveDialog>
 
 /// 由已有适配器对话框结果构造中栏卡片视图（与 `observeScreen` 共用同一份屏幕观察，避免指纹漂移）。
 pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
+    if !info.actions.is_empty() {
+        let mut lines: Vec<&str> = info.text.lines().collect();
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        if lines.last().is_some_and(|l| isApprovalShortcutFooter(l)) {
+            lines.pop();
+        } else if lines.len() >= 2 {
+            let joined = format!("{} {}", lines[lines.len() - 2].trim(), lines[lines.len() - 1].trim());
+            if isApprovalShortcutFooter(&joined) {
+                lines.truncate(lines.len() - 2);
+            }
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        let mut body: Vec<&str> = Vec::with_capacity(lines.len());
+        for line in lines {
+            if isRule(line) {
+                continue;
+            }
+            if line.trim().is_empty() && (body.is_empty() || body.last().is_some_and(|prev| prev.trim().is_empty())) {
+                continue;
+            }
+            body.push(line.trim_end());
+        }
+        return Some(LiveDialog {
+            kind: info.kind,
+            title: body.join("\n"),
+            options: Vec::new(),
+            selected: None,
+            fingerprint: info.fingerprint,
+            picker: None,
+            effortLevels: None,
+            actions: info.actions,
+        });
+    }
     if info.options.len() < 2 {
         return None;
     }
@@ -560,19 +597,31 @@ pub(crate) fn dialogViewFrom(info: DialogInfo) -> Option<LiveDialog> {
         .any(|line| line.eq_ignore_ascii_case("Select model") || line.eq_ignore_ascii_case("Switch Model"))
         .then(|| "model".to_owned());
     let effortLevels = if picker.is_some() { pickerEffortLevels(&info.text) } else { None };
-    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker, effortLevels })
+    Some(LiveDialog { kind: info.kind, title: title.join("\n"), options: info.options, selected: info.selected, fingerprint: info.fingerprint, picker, effortLevels, actions: Vec::new() })
 }
 
 /// 中栏订阅期间的实时层推送：画面变化后节流读屏，内容变了才发；空闲或不是 CC 时发 `null` 清掉。
 pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
     let Some(term) = hub.terminals.find(terminalId) else { return };
     let mut frames = term.frameWatch();
+    let mut agentTicks = term.ctx().watch();
     let mut last: Option<LiveView> = None;
     let mut sent = false;
+    let mut first = true;
     let mut unwantedSince: Option<Instant> = None;
     loop {
-        let _ = tokio::time::timeout(idleCheck, frames.changed()).await;
-        tokio::time::sleep(throttle).await;
+        if first {
+            first = false;
+        } else {
+            let _ = tokio::time::timeout(idleCheck, async {
+                tokio::select! {
+                    _ = frames.changed() => {}
+                    _ = agentTicks.changed() => {}
+                }
+            })
+            .await;
+            tokio::time::sleep(throttle).await;
+        }
         if hub.terminals.find(terminalId).is_none() {
             return;
         }
@@ -596,7 +645,7 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         let (screen, obs) = term.observeScreen(agent.adapter);
         // 不看 `alternateScreen`：受管 tmux 客户端本身就画在备用屏上
         let mut live = match agent.state {
-            AgentState::Working => extract(agent.adapter, &screen.contents, screen.cols),
+            AgentState::Working if obs.dialog.is_none() => extract(agent.adapter, &screen.contents, screen.cols),
             AgentState::AwaitingHuman => obs.dialog.and_then(dialogViewFrom).map(|dialog| LiveView { dialog: Some(dialog), ..LiveView::default() }),
             _ => None,
         };

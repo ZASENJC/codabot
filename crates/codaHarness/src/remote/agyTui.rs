@@ -1,6 +1,7 @@
 //! Antigravity CLI（`agy`）的屏幕模式串（设计 §5.3）。最后实测的 CLI 版本：Antigravity CLI 1.5.27
 //! （未登录选择方式、信任工作区对话框、默认 / accept-edits / auto / plan 空闲输入框及 44 列窄终端截断占位符、
-//! 「esc to cancel」运行中页脚、命令执行权限菜单、`/resume` 会话列表、`[Pasted text #1 +N lines]` 折叠粘贴与
+//! 「esc to cancel」运行中页脚、命令执行权限菜单、子代理/工具权限横幅 `<agent> needs approval for <Tool>` +
+//! `ctrl+k approve · alt+j manage`、`/resume` 会话列表、`[Pasted text #1 +N lines]` 折叠粘贴与
 //! 输入框上方 `▸ 📎 N media attached` 媒体附件提示均已在该版本实机截取）。
 
 use super::adapter::Patterns;
@@ -23,6 +24,8 @@ pub(crate) const patterns: Patterns = Patterns {
             DialogKind::Permission,
             &[
                 "requesting permission",
+                "needs approval",
+                "need approval",
                 "run this command?",
                 "yes, run command",
                 "allow in this conversation",
@@ -48,4 +51,5 @@ pub(crate) const patterns: Patterns = Patterns {
     image: "[image #",
     mediaAttached: true,
     statusDock: true,
+    approvalBanner: true,
 };

@@ -227,6 +227,9 @@ pub struct LiveDialog {
     /// 模型选择器里当前高亮模型支持的思考强度档位（空数组表示明确不支持；缺省表示选择器未列出全部档位）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effortLevels: Option<Vec<String>>,
+    /// 快捷键作答动作（如 `agy` 的 `ctrl+k approve · alt+j manage`）；非空时中栏按快捷键按钮展示。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<super::agentApi::DialogAction>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
