@@ -280,37 +280,48 @@ export function createCcStore(remote: RemoteSession) {
 
   let detach: (() => void) | undefined;
   let attachedTerminal = "";
+  // 同一 `(sessionId, terminalId)` 正在拉取末页时合并并发请求，避免重复发 SSH 短命令。
+  const loadingPages = new Map<string, Promise<void>>();
 
   /** 一页会话记录：终端开着读终端的，已结束的按索引读。 */
   function fetchPage(sessionId: string, state: CcConversation, before?: number, limit = initialPageLimit) {
     return state.ended ? api.ccConversationPage(sessionId, before, limit) : api.conversationPage(state.terminalId, before, limit);
   }
 
-  async function loadPage(sessionId: string) {
+  function loadPage(sessionId: string) {
     const state = conversations[sessionId];
-    if (!state) return;
+    if (!state) return Promise.resolve();
     const terminalId = state.terminalId;
+    const key = `${sessionId}|${terminalId}|${state.ended ? "ended" : "live"}`;
+    const inflight = loadingPages.get(key);
+    if (inflight) return inflight;
     state.loading = true;
-    try {
-      const page = await fetchPage(sessionId, state);
-      if (conversations[sessionId] !== state || state.terminalId !== terminalId) return;
-      const generation = state.path && state.path !== page.path ? state.generation + 1 : state.generation;
-      Object.assign(state, {
-        path: page.path,
-        entries: tagged(page.entries, generation),
-        startOffset: page.startOffset,
-        endOffset: page.endOffset,
-        hasMore: page.hasMore,
-        meta: mergeMeta(state.meta, page.meta),
-        error: "",
-        generation,
-      });
-    } catch (error) {
-      // 新会话在首条消息之前没有会话记录：保持空列表，等推送
-      if (!state.entries.length) state.error = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE" ? "" : api.errorMessage(error, "读取会话记录失败");
-    } finally {
-      state.loading = false;
-    }
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        const page = await fetchPage(sessionId, state);
+        if (conversations[sessionId] !== state || state.terminalId !== terminalId) return;
+        const generation = state.path && state.path !== page.path ? state.generation + 1 : state.generation;
+        Object.assign(state, {
+          path: page.path,
+          entries: tagged(page.entries, generation),
+          startOffset: page.startOffset,
+          endOffset: page.endOffset,
+          hasMore: page.hasMore,
+          meta: mergeMeta(state.meta, page.meta),
+          error: "",
+          generation,
+        });
+      } catch (error) {
+        // 新会话在首条消息之前没有会话记录：保持空列表，等推送
+        if (!state.entries.length) state.error = api.errorCode(error) === "TRANSCRIPT_UNAVAILABLE" ? "" : api.errorMessage(error, "读取会话记录失败");
+      } finally {
+        state.loading = false;
+        if (loadingPages.get(key) === job) loadingPages.delete(key);
+      }
+    })();
+    loadingPages.set(key, job);
+    return job;
   }
 
   async function loadOlder() {

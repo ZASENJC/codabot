@@ -20,7 +20,7 @@ const fileName: &str = "ccSessions.json";
 /// 索引条目上限（超出时丢掉最久未更新的）。
 const sessionsMax: usize = 200;
 const titleMax: usize = 120;
-const historyMax: usize = 40;
+const historyMax: usize = 24;
 /// 新建终端的缺省尺寸（之后由右栏终端视图按实际大小调整）。
 const defaultCols: u16 = 120;
 const defaultRows: u16 = 36;
@@ -290,7 +290,7 @@ impl RemoteHub {
         self.hosts.get(hostId).await?;
         let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let script = format!(
-            "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nd=\"$H/projects/\"{}\n[ -d \"$d\" ] || exit 0\nls -t \"$d\" 2>/dev/null | grep '\\.jsonl$' | head -n {historyMax} | while read -r f; do\n  p=\"$d/$f\"; s=$(wc -c < \"$p\" 2>/dev/null); m=$(stat -c %Y \"$p\" 2>/dev/null || stat -f %m \"$p\" 2>/dev/null)\n  t=$(tail -c 262144 \"$p\" 2>/dev/null | grep -o '\"aiTitle\":\"[^\"]*\"' | tail -n 1 | cut -c12- | sed 's/\"$//')\n  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$s\" \"$m\" \"$t\"\ndone\nexit 0\n",
+            "H=\"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}\"\nd=\"$H/projects/\"{}\n[ -d \"$d\" ] || exit 0\ncd \"$d\" || exit 0\nls -t 2>/dev/null | awk '/\\.jsonl$/{{print; if(++n>={historyMax}) exit}}' | while IFS= read -r f; do\n  sm=$(stat -c '%s %Y' \"$f\" 2>/dev/null || stat -f '%z %m' \"$f\" 2>/dev/null) || continue\n  set -- $sm\n  t=$(tail -c 131072 \"$f\" 2>/dev/null | awk -F'\"aiTitle\":\"' 'NF>1{{s=$NF;sub(/\".*/,\"\",s)}} END{{printf \"%s\", s}}')\n  printf '%s\\t%s\\t%s\\t%s\\n' \"${{f%.jsonl}}\" \"$1\" \"$2\" \"$t\"\ndone\nexit 0\n",
             shellQuote(&dir)
         );
         let out = runSh(self, hostId, &script, Duration::from_secs(20), 256 * 1024).await?;

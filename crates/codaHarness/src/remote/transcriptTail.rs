@@ -4,7 +4,7 @@
 //! `/clear`、`/resume` 之后 CLI 换文件：按进程登记的会话（`sessions/<pid>.json`）重新定位，从新文件开头读起并带 `reset`。
 
 use super::api::{Adapter, AgentState, Event, TerminalStatus};
-use super::convApi::ConvMeta;
+use super::convApi::{ConvBody, ConvMeta};
 use super::execStream::{ExecStream, StreamClass, StreamItem};
 use super::procTree;
 use super::remoteShell::shellQuote;
@@ -23,8 +23,13 @@ const unwantedGrace: Duration = Duration::from_secs(5);
 const tick: Duration = Duration::from_millis(250);
 const pollWorking: Duration = Duration::from_millis(500);
 const pollIdle: Duration = Duration::from_secs(2);
-/// 按进程登记核对会话文件是否换了的间隔。
-const relocateGap: Duration = Duration::from_secs(3);
+/// 按进程登记核对会话文件是否换了的间隔：空闲与稳态拉长，降低后台短命令抢占；
+/// 看到真人输入或 `/clear`、`/resume` 记录时短延迟主动核对，保证换文件检测不延迟。
+const relocateWorking: Duration = Duration::from_secs(10);
+const relocateIdle: Duration = Duration::from_secs(20);
+const relocateSoon: Duration = Duration::from_millis(800);
+const relocateInputFirst: Duration = Duration::from_millis(1500);
+const relocateInputSecond: Duration = Duration::from_secs(4);
 /// 轮询一次读取的上限。
 const pollChunk: usize = 1024 * 1024;
 /// 没有换行的单行积压上限：超过就跳过这一行（只可能是巨大的工具输出）。
@@ -106,11 +111,14 @@ async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         // 换了文件就从新文件开头读，并让前端插入分界线；首次跟读从当前末尾接上（之前的由分页读取），
         // 订阅后才出现的小文件从开头读（前端按偏移去重）
         let switched = lastPath.as_deref().is_some_and(|p| p != tr.path);
-        let size = transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0);
-        let fresh = lastPath.is_none() && missed && size <= freshMax;
-        let start = if switched || fresh { 0 } else { size };
+        let start = if switched {
+            0
+        } else {
+            let size = transcript::fileSize(hub, term.hostId(), &tr.path).await.unwrap_or(0);
+            if lastPath.is_none() && missed && size <= freshMax { 0 } else { size }
+        };
         lastPath = Some(tr.path.clone());
-        Follow { hub, term: &term, tr: &tr, offset: start, buf: Vec::new(), pid: None }.run(switched, &mut wanted).await;
+        Follow { hub, term: &term, tr: &tr, offset: start, buf: Vec::new(), pid: None, needRelocate: false }.run(switched, &mut wanted).await;
     }
 }
 
@@ -121,6 +129,8 @@ struct Follow<'a> {
     offset: u64,
     buf: Vec<u8>,
     pid: Option<u32>,
+    /// 在刚读到的记录里看到 `/clear` 或 `/resume` 命令时置位，尽快核对是否已切换会话文件。
+    needRelocate: bool,
 }
 
 enum Next {
@@ -137,6 +147,8 @@ impl Follow<'_> {
         let mut stream = self.openTail().await;
         let mut lastPoll = Instant::now() - pollIdle;
         let mut lastRelocate = Instant::now();
+        let mut lastInputSeen = self.term.lastHumanInput();
+        let mut inputCheckStage = 0u8;
         loop {
             let next = match stream.as_mut() {
                 Some(s) => tokio::select! {
@@ -177,11 +189,32 @@ impl Follow<'_> {
                     }
                 }
             }
-            if lastRelocate.elapsed() >= relocateGap && self.term.status() == TerminalStatus::Running {
-                lastRelocate = Instant::now();
-                if let Some(found) = self.relocate().await {
-                    self.term.ctx().setTranscript(Some(found));
-                    return;
+            if self.term.status() == TerminalStatus::Running {
+                let latestInput = self.term.lastHumanInput();
+                if latestInput != lastInputSeen {
+                    lastInputSeen = latestInput;
+                    inputCheckStage = 1;
+                }
+                let inputDue = match (inputCheckStage, lastInputSeen) {
+                    (1, Some(at)) if at.elapsed() >= relocateInputFirst => {
+                        inputCheckStage = 2;
+                        true
+                    }
+                    (2, Some(at)) if at.elapsed() >= relocateInputSecond => {
+                        inputCheckStage = 0;
+                        true
+                    }
+                    _ => false,
+                };
+                let periodicGap = if self.term.agentView().state == AgentState::Working { relocateWorking } else { relocateIdle };
+                let due = (self.needRelocate && lastRelocate.elapsed() >= relocateSoon) || inputDue || lastRelocate.elapsed() >= periodicGap;
+                if due {
+                    self.needRelocate = false;
+                    lastRelocate = Instant::now();
+                    if let Some(found) = self.relocate().await {
+                        self.term.ctx().setTranscript(Some(found));
+                        return;
+                    }
                 }
             }
         }
@@ -218,6 +251,9 @@ impl Follow<'_> {
         let mut meta = ConvMeta::default();
         let (entries, consumed) = mapChunk(&self.buf, self.offset, Limits::view, &mut meta);
         if consumed > 0 {
+            if entries.iter().any(|entry| matches!(&entry.body, ConvBody::Command { name, .. } if isSwitchCommand(name))) {
+                self.needRelocate = true;
+            }
             let from = self.offset;
             self.buf.drain(..consumed);
             self.offset += consumed as u64;
@@ -265,6 +301,13 @@ impl Follow<'_> {
         if self.tr.path.ends_with(&format!("/{sid}.jsonl")) {
             return None;
         }
-        transcript::locateClaudeBySession(self.hub, hostId, &sid).await.filter(|found| safePath(&found.path))
+        let view = self.term.view();
+        let cwd = view.workDir.as_deref().or(view.cwd.as_deref());
+        transcript::locateClaudeBySessionHint(self.hub, hostId, &sid, cwd).await.filter(|found| safePath(&found.path))
     }
+}
+
+fn isSwitchCommand(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "/clear" || lower.starts_with("/clear ") || lower == "/resume" || lower.starts_with("/resume ")
 }

@@ -468,11 +468,6 @@ pub(crate) async fn locateClaudeBySessionHint(hub: &RemoteHub, hostId: &str, sid
     Some(TranscriptRef { path, format: Format::Claude })
 }
 
-/// Claude Code 会话文件：`<配置目录>/projects/*/<sessionId>.jsonl`。
-pub(crate) async fn locateClaudeBySession(hub: &RemoteHub, hostId: &str, sid: &str) -> Option<TranscriptRef> {
-    locateClaudeBySessionHint(hub, hostId, sid, None).await
-}
-
 /// 手动启动的 Claude Code：单次往返内合并读 `<配置目录>/sessions/<pid>.json`、定位 `.jsonl` 与按 `/proc/<pid>/cwd` 回退查找。
 pub(crate) async fn locateClaudeByProcess(hub: &RemoteHub, hostId: &str, pid: u32, startedAt: u64) -> Option<TranscriptRef> {
     let script = format!(

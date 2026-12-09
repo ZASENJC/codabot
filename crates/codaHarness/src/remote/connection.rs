@@ -34,8 +34,11 @@ const reconnectMax: Duration = Duration::from_secs(60);
 const rttInterval: Duration = Duration::from_secs(30);
 /// `verify` 探活的等待上限：睡眠唤醒或切换网络后，半死连接须在此时间内被识别并重连。
 const verifyTimeout: Duration = Duration::from_secs(3);
-/// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用且同时最多 2 个）。
-const shortCommandsMax: usize = 2;
+/// 同一主机同时在途的短命令数（设计 §4.1：短命令排队复用，并发上限 4，通道紧张时退让重试）。
+const shortCommandsMax: usize = 4;
+/// 远端 `MaxSessions` 临时紧张且同时有其他短命令在途时，等待通道释放的重试次数与退避间隔。
+const execChannelRetryMax: usize = 5;
+const execChannelRetryDelay: Duration = Duration::from_millis(120);
 /// 长驻辅助通道（常驻 SFTP 与改动监听各 1 个）的上限。
 const auxMax: u32 = 2;
 /// 同步引擎的流式通道：改动监听最多 2 条（多绑定时多余的退回轮询）、批量传输最多 2 条（设计 §6.12）。
@@ -794,17 +797,32 @@ impl ConnectionPool {
         }
     }
 
-    /// 执行一条远端短命令（同一主机同时最多 2 条，其余排队；排队时间计入 `options.timeout`）。
+    /// 执行一条远端短命令（同一主机同时最多 4 条，其余排队；排队时间计入 `options.timeout`）。
+    /// 远端 `MaxSessions` 临时紧张且同时有其他短命令在途时短暂退避重试，避免并发短命令互挤报 `SESSION_LIMIT`。
     pub(crate) async fn exec(&self, hostId: &str, command: &str, options: ExecOptions) -> Result<ExecOutput, RemoteError> {
         let conn = self.existing(hostId).ok_or_else(notConnected)?;
         let started = Instant::now();
         let permit = tokio::time::timeout(options.timeout, conn.shortCommands.clone().acquire_owned()).await.map_err(|_| execTimeout())?;
         let _permit = permit.map_err(|_| notConnected())?;
-        let (handle, _) = Self::liveHandle(&conn)?;
-        let channel = handle.channel_open_session().await.map_err(|e| match e {
-            russh::Error::ChannelOpenFailure(_) => RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"),
-            _ => connectFailed("打开远端会话通道失败"),
-        })?;
+        let mut retries = 0usize;
+        let channel = loop {
+            let (handle, _) = Self::liveHandle(&conn)?;
+            match handle.channel_open_session().await {
+                Ok(ch) => break ch,
+                Err(russh::Error::ChannelOpenFailure(_))
+                    if retries < execChannelRetryMax
+                        && conn.shortCommands.available_permits() + 1 < shortCommandsMax
+                        && started.elapsed() + execChannelRetryDelay < options.timeout =>
+                {
+                    retries += 1;
+                    tokio::time::sleep(execChannelRetryDelay).await;
+                }
+                Err(russh::Error::ChannelOpenFailure(_)) => {
+                    return Err(RemoteError::conflict("SESSION_LIMIT", "远端会话通道已用尽，请关闭不用的终端后重试"));
+                }
+                Err(_) => return Err(connectFailed("打开远端会话通道失败")),
+            }
+        };
         let remaining = options.timeout.saturating_sub(started.elapsed());
         remoteExec::run(channel, command, &options, remaining).await
     }
