@@ -279,10 +279,7 @@ TV0 实测（§13）：CC 会把正在生成的正文逐行画到屏幕上，比
 
 ## 12. MVP 之后：本机 CC 内核
 
-维护者已定方向，不在本 MVP 内实施，届时另补设计：
-
-- 像 `agy` 一样在顶栏切换 CC 内核时可选「本机」执行位置，在本机跑原版 CC TUI（仍不用 `claude -p`），需要本机 PTY（Unix 伪终端 / Windows ConPTY），实现 `remote/pty.rs` 的 `PtyIo` 接口以复用适配器、发送流水线与中栏视图。
-- 用 Coda 里配置的代理模型对话，具体接法与合规边界另行设计。模型流本就经过 Coda，届时有条件做到逐字流式，不受 §5.4 的屏幕上限约束。
+已另行立项，见 [`harnessLocalCcDesign.md`](./harnessLocalCcDesign.md)（LC0–LC4，规划中）：中栏 CC 内核新增「本机」执行位置，在本机跑原版 CC TUI（仍不用 `claude -p`），本机 PTY 实现 `remote/pty.rs` 的 `PtyIo` 接口以复用适配器、发送流水线与中栏视图；模型请求经 Coda 模型桥接到 Coda 账号模型或自定义模型。模型桥逐字直推中栏不在该立项内（其 Q5）。
 
 ## 13. TV0 实测结果（2026-12-08）
 
