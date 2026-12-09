@@ -118,7 +118,7 @@ flowchart LR
 | `text` | `assistant` 的 `text` 块 | Markdown 正文 |
 | `thinking` | `assistant` 的 `thinking` 块（为空或被遮蔽时只显示「思考」与时长） | 折叠的思考行 |
 | `tool` | `tool_use` + 配对的 `tool_result` / `toolUseResult` | 工具行（标题、目标、状态、差异统计），结果正文截断，展开再取全文；相邻同类工具合成「Ran N commands」类工具组 |
-| `subagent` | `Task` 类工具及其结果 | 子代理行；子代理自己的记录 TV5 再展开 |
+| `subagent` / `taskNotification` | `Task` / `Agent` 工具、后台 `Bash` 与 `<task-notification>`（`user`、`attachment.queued_command` 与 `queue-operation`） | 不直接把通知正文塞进消息流或排队列表；统一收进输入框上方的固定任务状态条，点击展开列表或打开详情弹窗（含返回结果、按偏移补取全文与子代理会话记录） |
 | `divider` | `compact_boundary`、`/clear` 或 `/resume` 换文件 | 分界线 |
 | `turnEnd` | `turn_duration` | 回合耗时 |
 | `meta` | `permission-mode`、`effort`、`message.model`、最后一条 `usage`、`ai-title`，以及 `/model`、`/effort` 输出里的新模型与强度 | 不入列表，汇总成输入框状态条与会话标题（§6.6） |
@@ -156,7 +156,7 @@ flowchart LR
 - 实时区 = 「最近一次会话记录追加之后发生变化的行」∩「输入框与转圈行之上的动态区」。变化行由 `agentCtx.rs` 的行跟踪给出，输入框与转圈行由适配器的屏幕特征定位；全屏模式下同样按此取，tmux 回滚模式中暂停（沿用 `tracker.rs`）。
 - 提取为纯文本行：去掉 TUI 装饰（`⏺`、`⎿`、缩进、框线），把 CLI 自己折行的段落按宽度启发式接回。不保证与最终正文逐字一致，只作临时显示。
 - 适配器 `Patterns` 增加实时区所需的屏幕特征（新文件 `liveRegion.rs` 负责提取，适配器只提供模式串）。
-- 实现（TV4）：不依赖变化行跟踪，按屏幕结构取——输入框上分隔线以上，自下而上先收排队块（`❯ 文字` + `⎿  Queued`），第一条非排队的 `❯` 用户行之后为当前回合；回合里只取最后一个进行中的块（`●` 起头的正文，或 `⎿` 行及其上一行说明构成的工具），遇到回合结束行（`✻ … done`）即无进行中块；回合开头已滚出屏幕时整屏续行按正文。正文按「上一行写满即软折行」接回（CJK 不加空格）。受管 tmux 客户端本身画在备用屏上，所以不以 `alternateScreen` 排除；tmux 回滚模式中保持上一次结果。转圈行之下到输入框之间是转圈行自己的附注（`⎿  Tip: …` 提示等），一概不取（`TV-D15`）。
+- 实现（TV4）：不依赖变化行跟踪，按屏幕结构取——输入框上分隔线以上，自下而上先收排队块（`❯ 文字` + `⎿  Queued`），第一条非排队的 `❯` 用户行之后为当前回合；回合里只取最后一个进行中的块（`●` 起头的正文，或 `⎿` 行及其上一行说明构成的工具；`● Background command …`、`● Agent "…" completed` 等后台任务提示行不作为正文），遇到回合结束行（`✻ … done`）即无进行中块；回合开头已滚出屏幕时整屏续行按正文。正文按「上一行写满即软折行」接回（CJK 不加空格）。受管 tmux 客户端本身画在备用屏上，所以不以 `alternateScreen` 排除；tmux 回滚模式中保持上一次结果。转圈行之下到输入框之间是转圈行自己的附注（`⎿  Tip: …` 提示等），一概不取（`TV-D15`）。终端页脚上的运行中后台任务计数片段（如 `1 shell`、`2 local agents`）随实时层带到 `live.background`，供输入框上方的固定任务条在启动记录已翻出本页时仍提示。
 
 ### 5.3 推送与合成
 

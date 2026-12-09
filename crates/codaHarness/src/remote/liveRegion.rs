@@ -56,6 +56,16 @@ fn spinnerOf(row: &str) -> Option<LiveSpinner> {
     Some(LiveSpinner { verb: verb.to_owned(), detail })
 }
 
+/// CC 在主屏打印的子代理 / 后台任务完成提示行（`● Background command "…" completed`、`● Agent "…" completed`），
+/// 不作为助手正文推到中栏实时块里，由固定任务条承载。
+fn isTaskBullet(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("Background command ")
+        || t.starts_with("Background task ")
+        || t.starts_with("Local agent ")
+        || (t.starts_with("Agent \"") && (t.contains(" completed") || t.contains(" failed") || t.contains(" stopped") || t.contains(" killed")))
+}
+
 fn textStart(row: &str) -> Option<&str> {
     let first = row.chars().next()?;
     if !textBullets.contains(&first) {
@@ -207,8 +217,8 @@ pub(crate) fn extract(adapter: Adapter, contents: &str, cols: u16) -> Option<Liv
     }
     let mut last: Option<Block> = None;
     for (index, (_, line)) in body.iter().enumerate() {
-        if textStart(line).is_some() {
-            last = Some(Block::Text(index));
+        if let Some(started) = textStart(line) {
+            last = if isTaskBullet(started) { None } else { Some(Block::Text(index)) };
         } else if hookOf(line).is_some() {
             let header = index.checked_sub(1).filter(|h| !body[*h].1.trim().is_empty() && hookOf(body[*h].1).is_none());
             match (&last, header) {
@@ -271,6 +281,16 @@ fn isOptionLine(line: &str) -> bool {
     digits > 0 && digits <= 2 && t[digits..].starts_with(['.', ')'])
 }
 
+fn footerRows<'a>(adapter: Adapter, rows: &'a [&'a str]) -> &'a [&'a str] {
+    let start = match promptBoxTop(adapter, rows) {
+        // 输入框（上分隔线、输入行、下分隔线）之下才是页脚
+        Some(top) => rows.iter().enumerate().skip(top + 1).find(|(_, row)| isRule(row)).map_or(rows.len(), |(i, _)| i + 1),
+        None => rows.len().saturating_sub(3),
+    };
+    let end = (start + 3).min(rows.len());
+    &rows[start..end]
+}
+
 /// 终端页脚上的权限模式（输入框之下几行；CC 2.1 实测：`⏵⏵ auto mode on`、`⏸ manual mode on`、`⏵⏵ accept edits on`、
 /// `⏸ plan mode on`，旧版默认模式只显示 `? for shortcuts`）。认不出返回 `None`。
 pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static str> {
@@ -278,14 +298,54 @@ pub(crate) fn footerMode(adapter: Adapter, contents: &str) -> Option<&'static st
         return None;
     }
     let rows: Vec<&str> = contents.split('\n').collect();
-    let start = match promptBoxTop(adapter, &rows) {
-        // 输入框（上分隔线、输入行、下分隔线）之下才是页脚
-        Some(top) => rows.iter().enumerate().skip(top + 1).find(|(_, row)| isRule(row)).map_or(rows.len(), |(i, _)| i + 1),
-        None => rows.len().saturating_sub(3),
-    };
-    let footer = rows[start..].iter().take(3).map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
+    let footer = footerRows(adapter, &rows).iter().map(|row| row.to_lowercase()).collect::<Vec<_>>().join("\n");
     let marks = [("accept edits on", "acceptEdits"), ("plan mode on", "plan"), ("auto mode on", "auto"), ("manual mode on", "default"), ("bypass permissions on", "bypassPermissions")];
     marks.iter().find(|(mark, _)| footer.contains(mark)).map(|(_, mode)| *mode).or_else(|| footer.contains("for shortcuts").then_some("default"))
+}
+
+fn wordPrefix(text: &str, word: &str) -> bool {
+    let Some(rest) = text.strip_prefix(word) else { return false };
+    rest.is_empty() || rest.starts_with([' ', 's', '('])
+}
+
+/// 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`、`1 background task`）。
+pub(crate) fn footerBackground(adapter: Adapter, contents: &str) -> Vec<String> {
+    if adapter != Adapter::ClaudeCode {
+        return Vec::new();
+    }
+    let rows: Vec<&str> = contents.split('\n').collect();
+    let lines = footerRows(adapter, &rows);
+    let hasManage = lines.iter().any(|row| {
+        let lower = row.to_ascii_lowercase();
+        lower.contains("to manage") || lower.contains("background")
+    });
+    let mut out = Vec::new();
+    for row in lines {
+        for raw in row.split('·') {
+            let segment = raw.trim();
+            if segment.is_empty() || segment.len() > 40 {
+                continue;
+            }
+            let digits = segment.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 || segment[..digits].parse::<u32>().ok().unwrap_or(0) == 0 {
+                continue;
+            }
+            let rest = segment[digits..].trim_start().to_ascii_lowercase();
+            let matched = wordPrefix(&rest, "shell")
+                || wordPrefix(&rest, "bash")
+                || rest.starts_with("background ")
+                || wordPrefix(&rest, "local agent")
+                || wordPrefix(&rest, "remote agent")
+                || wordPrefix(&rest, "subagent")
+                || wordPrefix(&rest, "agent")
+                || wordPrefix(&rest, "monitor")
+                || (hasManage && wordPrefix(&rest, "task"));
+            if matched {
+                out.push(segment.to_owned());
+            }
+        }
+    }
+    out
 }
 
 /// 模型选择器里的思考强度（`◉ xHigh effort ←/→ to adjust` → `xhigh`）；没有这一行（模型不支持调节）返回 `None`。
@@ -344,6 +404,10 @@ pub(crate) async fn run(hub: &Arc<RemoteHub>, terminalId: &str) {
         };
         if let Some(mode) = footerMode(agent.adapter, &screen.contents) {
             live.get_or_insert_with(LiveView::default).mode = Some(mode.to_owned());
+        }
+        let background = footerBackground(agent.adapter, &screen.contents);
+        if !background.is_empty() {
+            live.get_or_insert_with(LiveView::default).background = background;
         }
         if sent && live == last {
             continue;
@@ -437,6 +501,9 @@ mod tests {
         assert_eq!(footerMode(Adapter::ClaudeCode, &screen("queued")), Some("default"));
         assert_eq!(footerMode(Adapter::ClaudeCode, &screen("modelPicker")), None);
         assert_eq!(footerMode(Adapter::Generic, &screen("idle")), None);
+        let withShell = "❯ hello\n\n● Background command \"check\" completed (exit code 0)\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ▸▸ bypass permissions on · PR #69 · 1 shell · esc to interrupt · ↓ to manage";
+        assert_eq!(footerBackground(Adapter::ClaudeCode, withShell), vec!["1 shell"]);
+        assert!(extract(Adapter::ClaudeCode, withShell, 110).is_none());
     }
 
     #[test]

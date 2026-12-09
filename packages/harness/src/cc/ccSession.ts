@@ -563,12 +563,22 @@ export function createCcStore(remote: RemoteSession) {
   const agentIds = computed(() => {
     const map = new Map<string, string>();
     for (const entry of activeConversation.value?.entries ?? []) {
-      if (entry.kind !== "toolResult") continue;
-      const agentId = entry.extra?.agentId;
-      if (typeof agentId === "string" && agentId) map.set(entry.toolUseId, agentId);
+      if (entry.kind === "toolResult") {
+        const agentId = entry.extra?.agentId;
+        if (typeof agentId === "string" && agentId) map.set(entry.toolUseId, agentId);
+      } else if (entry.kind === "taskNotification" && entry.taskKind === "subagent" && entry.toolUseId && entry.taskId) {
+        map.set(entry.toolUseId, entry.taskId);
+      }
     }
     return map;
   });
+
+  /** 按偏移取当前会话文件里某一行的完整条目（不截断，供查看完整子代理 / 后台任务输出）。 */
+  async function loadConversationItem(offset: number, index: number): Promise<HarnessConvEntry | null> {
+    const terminal = liveTerminalId.value ? activeTerminal.value : undefined;
+    if (!terminal) return null;
+    return api.conversationItem(terminal.terminalId, offset, index);
+  }
 
   const subagents = reactive<Record<string, CcSubagentView>>({});
 
@@ -775,7 +785,7 @@ export function createCcStore(remote: RemoteSession) {
     sessions, loaded, activeSessionId, activeSession, activeTerminal, activeConversation, conversations,
     startPhase, startError, clearStartError, sendingKeys, drafts, replacements, pendingFirst,
     load, select, clearActive, remove, create, resume, send, stop, answer, setMode, openModelPicker, pickModel, switchModel, switchingModel, loadOlder,
-    agentIds, subagentOf, loadSubagent, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
+    agentIds, subagentOf, loadSubagent, loadConversationItem, attachableTerminals, attachTerminal, history, liveTerminalId, activeHostConnected,
     terminalOf, isOpen, title, sessionsForProject, historyItemsForProject,
   };
 }

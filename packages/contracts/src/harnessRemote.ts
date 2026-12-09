@@ -1410,6 +1410,20 @@ export type HarnessConvBody =
   | { kind: "turnEnd"; durationMs: number }
   | { kind: "divider"; reason: "compact" | "clear" | string }
   | { kind: "notice"; text: string; level: "info" | "warning" | "error" | string }
+  | {
+    kind: "taskNotification";
+    taskId?: string;
+    toolUseId?: string;
+    taskKind: "subagent" | "background" | string;
+    status?: string;
+    summary: string;
+    result?: string;
+    truncated?: boolean;
+    outputFile?: string;
+    tokens?: number;
+    toolUses?: number;
+    durationMs?: number;
+  }
   | { kind: "queue"; op: "enqueue" | "remove" | "dequeue" | "popAll" | string; text: string };
 
 /** 一条条目：`id` 为 `<offset>:<index>`，`offset` 为来源行的起始字节偏移。 */
@@ -1447,6 +1461,8 @@ export interface HarnessConvLive {
   dialog?: HarnessConvLiveDialog;
   /** `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`；会话记录只在下次提交时才写，状态条以这里为准。 */
   mode?: string;
+  /** 终端页脚上显示的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`）。 */
+  background?: string[];
 }
 
 /** 屏幕上的编号菜单（权限菜单、提问菜单、模型选择器，TV5）。作答时带 `fingerprint`，画面变了后端返回 `DIALOG_CHANGED`。 */

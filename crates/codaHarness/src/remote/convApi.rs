@@ -70,8 +70,33 @@ pub enum ConvBody {
     TurnEnd { durationMs: u64 },
     /// 分界线：`compact`（上下文压缩）或 `clear`（`/clear` 后换了会话文件）。
     Divider { reason: String },
-    /// 后台任务通知、接口错误等提示。
+    /// 后台接口错误、警告等提示。
     Notice { text: String, level: String },
+    /// 子代理或后台任务通知（`<task-notification>`，来自 `user`、`attachment.queued_command` 或 `queue-operation`）：
+    /// 不直接进中栏消息流或排队列表，由前端收进输入框上方的固定状态条，点击后再打开查看。
+    TaskNotification {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        taskId: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolUseId: Option<String>,
+        /// `subagent`（子代理）或 `background`（后台命令 / 任务）。
+        taskKind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        summary: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outputFile: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolUses: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        durationMs: Option<u64>,
+    },
     /// 排队操作：`enqueue` / `remove` / `dequeue` / `popAll`。
     Queue { op: String, text: String },
 }
@@ -146,6 +171,9 @@ pub struct LiveView {
     /// 会话记录只在下次提交时才写，状态条以这里为准（§6.6）。空闲时实时层只带这一项。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// 终端页脚上的运行中后台任务 / 子代理计数片段（如 `1 shell`、`2 local agents`），供固定任务条在启动记录已翻出本页时仍提示。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<String>,
 }
 
 /// 屏幕上的编号菜单对话框。信任目录、登录、引导类只在终端作答，中栏只提示。

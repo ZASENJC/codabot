@@ -179,8 +179,8 @@ fn mapAny(rec: &Value, offset: u64, limits: Limits) -> Vec<ConvEntry> {
         Some("user") if !flag(rec, "isMeta") && !flag(rec, "isCompactSummary") && !flag(rec, "isVisibleInTranscriptOnly") => userBodies(rec, limits),
         Some("assistant") => assistantBodies(rec, limits),
         Some("system") => systemBodies(rec),
-        Some("attachment") => attachmentBodies(rec),
-        Some("queue-operation") => queueBodies(rec),
+        Some("attachment") => attachmentBodies(rec, limits),
+        Some("queue-operation") => queueBodies(rec, limits),
         _ => Vec::new(),
     };
     bodies
@@ -200,7 +200,15 @@ fn userBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
         Value::Array(blocks) => {
             for block in blocks {
                 match str(block, "type") {
-                    Some("text") => texts.extend(str(block, "text").map(str::to_owned)),
+                    Some("text") => {
+                        if let Some(t) = str(block, "text") {
+                            if let Some(tasks) = parseTaskNotifications(t, limits) {
+                                out.extend(tasks);
+                            } else {
+                                texts.push(t.to_owned());
+                            }
+                        }
+                    }
                     Some("image") => images += 1,
                     Some("tool_result") => out.push(toolResult(block, rec.get("toolUseResult"), limits)),
                     _ => {}
@@ -216,11 +224,138 @@ fn userBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
     out
 }
 
-/// 用户文字里的特殊标记：斜杠命令、本地命令输出、`!` 命令、后台任务通知、打断。
+/// 去掉开头可能附带的 `<system-reminder>` / `<local-command-caveat>` 块。
+fn stripLeadingMetaTags(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start();
+        let next = ["system-reminder", "local-command-caveat"].iter().find_map(|tag| {
+            let open = format!("<{tag}>");
+            let close = format!("</{tag}>");
+            let inner = trimmed.strip_prefix(&open)?;
+            let end = inner.find(&close)?;
+            Some(&inner[end + close.len()..])
+        });
+        match next {
+            Some(rest) => text = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+/// 切分一个或多个顶层 `<task-notification>…</task-notification>` 块：
+/// 只有后面紧跟下一个 `<task-notification>` 或处于最后一个关闭标签时才断开，防止 `<result>` 中引用标签字面量导致提前截断。
+fn taskNotificationBlocks(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let openTag = "<task-notification>";
+    let closeTag = "</task-notification>";
+    let mut rest = text.trim();
+    while let Some(open) = rest.strip_prefix(openTag) {
+        let mut searchFrom = 0;
+        let mut splitAt = None;
+        let mut lastClose = None;
+        while let Some(rel) = open[searchFrom..].find(closeTag) {
+            let pos = searchFrom + rel;
+            lastClose = Some(pos);
+            let after = open[pos + closeTag.len()..].trim_start();
+            if after.starts_with(openTag) {
+                splitAt = Some(pos);
+                break;
+            }
+            searchFrom = pos + closeTag.len();
+        }
+        if let Some(pos) = splitAt {
+            out.push(&open[..pos]);
+            rest = open[pos + closeTag.len()..].trim_start();
+        } else if let Some(pos) = lastClose {
+            out.push(&open[..pos]);
+            break;
+        } else {
+            out.push(open);
+            break;
+        }
+    }
+    out
+}
+
+fn parseOneTaskNotification(note: &str, limits: Limits) -> ConvBody {
+    let resultRange = note.find("<result>").map(|start| {
+        let bodyStart = start + "<result>".len();
+        match note[bodyStart..].rfind("</result>") {
+            Some(rel) => (start, bodyStart, bodyStart + rel, bodyStart + rel + "</result>".len()),
+            None => {
+                let end = note[bodyStart..].rfind("<usage>").map_or(note.len(), |rel| bodyStart + rel);
+                (start, bodyStart, end, end)
+            }
+        }
+    });
+    let head = resultRange.map_or(note, |(start, _, _, _)| &note[..start]);
+    let tail = resultRange.map_or(note, |(_, _, _, end)| &note[end..]);
+    let meta = |tag: &str| {
+        tagged(head, tag)
+            .or_else(|| resultRange.and_then(|_| tagged(tail, tag)))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let taskId = meta("task-id");
+    let toolUseId = meta("tool-use-id");
+    let outputFile = meta("output-file");
+    let status = meta("status");
+    let rawSummary = meta("summary").or_else(|| status.clone()).unwrap_or_else(|| "后台任务更新".to_owned());
+    let summary = clip(&stripAnsi(&rawSummary), 500).0;
+
+    let (result, truncated) = match resultRange {
+        Some((_, bodyStart, end, _)) => {
+            let cleaned = stripAnsi(note[bodyStart..end].trim());
+            if cleaned.is_empty() {
+                (None, false)
+            } else {
+                let (clipped, cut) = clip(&cleaned, limits.result);
+                (Some(clipped), cut)
+            }
+        }
+        None => (None, false),
+    };
+
+    let usageXml = tagged(tail, "usage").or_else(|| tagged(head, "usage"));
+    let num = |xml: &str, tag: &str| tagged(xml, tag).and_then(|v| v.trim().parse::<u64>().ok());
+    let tokens = usageXml.and_then(|u| num(u, "subagent_tokens").or_else(|| num(u, "total_tokens")));
+    let toolUses = usageXml.and_then(|u| num(u, "tool_uses"));
+    let durationMs = usageXml.and_then(|u| num(u, "duration_ms"));
+
+    let lower = summary.to_ascii_lowercase();
+    let isSubagent = tokens.is_some()
+        || toolUses.is_some()
+        || lower.starts_with("agent ")
+        || lower.starts_with("local agent ")
+        || lower.starts_with("subagent ")
+        || lower.starts_with("teammate ");
+    let taskKind = if isSubagent { "subagent" } else { "background" }.to_owned();
+
+    ConvBody::TaskNotification { taskId, toolUseId, taskKind, status, summary, result, truncated, outputFile, tokens, toolUses, durationMs }
+}
+
+/// 识别以 `<task-notification>` 开头的系统任务通知（避免误伤真人对话中提及该标签的句子）。
+fn parseTaskNotifications(text: &str, limits: Limits) -> Option<Vec<ConvBody>> {
+    let rest = stripLeadingMetaTags(text);
+    if !rest.starts_with("<task-notification>") {
+        return None;
+    }
+    let blocks = taskNotificationBlocks(rest);
+    if blocks.is_empty() {
+        return None;
+    }
+    Some(blocks.into_iter().map(|note| parseOneTaskNotification(note, limits)).collect())
+}
+
+/// 用户文字里的特殊标记：打断、后台任务/子代理通知、斜杠命令、本地命令输出、`!` 命令。
 fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
     let trimmed = text.trim();
     if trimmed.starts_with("[Request interrupted by user") {
         return vec![ConvBody::Interrupted {}];
+    }
+    if let Some(tasks) = parseTaskNotifications(text, limits) {
+        return tasks;
     }
     if let Some(name) = tagged(text, "command-name") {
         let args = tagged(text, "command-args").unwrap_or("").trim().to_owned();
@@ -233,10 +368,6 @@ fn userText(text: &str, images: u32, limits: Limits) -> Vec<ConvBody> {
     if !outputs.is_empty() {
         let joined = stripAnsi(&outputs.into_iter().filter(|o| !o.trim().is_empty()).collect::<Vec<_>>().join("\n"));
         return if joined.trim().is_empty() { Vec::new() } else { vec![ConvBody::CommandOutput { text: clip(joined.trim_end(), limits.result).0 }] };
-    }
-    if let Some(note) = tagged(text, "task-notification") {
-        let summary = tagged(note, "summary").or_else(|| tagged(note, "status")).unwrap_or(note);
-        return vec![ConvBody::Notice { text: clip(summary.trim(), 2000).0, level: "info".to_owned() }];
     }
     if trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<local-command-caveat>") {
         return Vec::new();
@@ -272,11 +403,27 @@ fn toolResult(block: &Value, structured: Option<&Value>, limits: Limits) -> Conv
     }
 }
 
-/// `toolUseResult` 里展示需要的少数字段：提问的答案、子代理 id 与用量、编辑的增删行数、被打断。
+/// `toolUseResult` 里展示需要的少数字段：提问的答案、子代理 id / 异步状态与用量、后台命令 id、编辑的增删行数、被打断。
 fn resultExtra(structured: &Value) -> Option<Value> {
     let Value::Object(obj) = structured else { return None };
     let mut out = Map::new();
-    for key in ["answers", "agentId", "totalDurationMs", "totalTokens", "totalToolUseCount", "interrupted", "filePath", "numFiles", "numLines"] {
+    for key in [
+        "answers",
+        "agentId",
+        "totalDurationMs",
+        "totalTokens",
+        "totalToolUseCount",
+        "interrupted",
+        "filePath",
+        "numFiles",
+        "numLines",
+        "isAsync",
+        "status",
+        "backgroundTaskId",
+        "backgroundedByUser",
+        "outputFile",
+        "description",
+    ] {
         if let Some(value) = obj.get(key).filter(|v| !v.is_null() && *v != &Value::Bool(false)) {
             out.insert(key.to_owned(), value.clone());
         }
@@ -389,7 +536,7 @@ fn systemBodies(rec: &Value) -> Vec<ConvBody> {
     }
 }
 
-fn attachmentBodies(rec: &Value) -> Vec<ConvBody> {
+fn attachmentBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
     let Some(att) = rec.get("attachment") else { return Vec::new() };
     if str(att, "type") != Some("queued_command") {
         return Vec::new();
@@ -398,12 +545,38 @@ fn attachmentBodies(rec: &Value) -> Vec<ConvBody> {
     if text.trim().is_empty() {
         return Vec::new();
     }
-    vec![ConvBody::User { text, images: 0, queued: true }]
+    if let Some(tasks) = parseTaskNotifications(&text, limits) {
+        return tasks;
+    }
+    if str(att, "commandMode") == Some("task-notification") {
+        let (result, truncated) = clip(&stripAnsi(text.trim()), limits.result);
+        return vec![ConvBody::TaskNotification {
+            taskId: None,
+            toolUseId: None,
+            taskKind: "background".to_owned(),
+            status: None,
+            summary: "后台任务更新".to_owned(),
+            result: Some(result),
+            truncated,
+            outputFile: None,
+            tokens: None,
+            toolUses: None,
+            durationMs: None,
+        }];
+    }
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<local-command-caveat>") {
+        return Vec::new();
+    }
+    vec![ConvBody::User { text: clip(&text, limits.text).0, images: 0, queued: true }]
 }
 
-fn queueBodies(rec: &Value) -> Vec<ConvBody> {
+fn queueBodies(rec: &Value, limits: Limits) -> Vec<ConvBody> {
     let Some(op) = str(rec, "operation") else { return Vec::new() };
     let text = rec.get("content").map(blockText).unwrap_or_default();
+    if let Some(tasks) = parseTaskNotifications(&text, limits) {
+        return if op == "enqueue" { tasks } else { Vec::new() };
+    }
     vec![ConvBody::Queue { op: op.to_owned(), text }]
 }
 
@@ -543,7 +716,33 @@ mod tests {
         let line = json!({"type":"user","message":{"content":"<bash-input>ls</bash-input>"}}).to_string();
         assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Command { name, args } if name == "!" && args == "ls"));
         let line = json!({"type":"user","message":{"content":"<task-notification><summary>Build done</summary></task-notification>"}}).to_string();
-        assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Notice { text, .. } if text == "Build done"));
+        assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::TaskNotification { summary, taskKind, .. } if summary == "Build done" && taskKind == "background"));
+        // 子代理 `<task-notification>` 即使经 `queue-operation` / `attachment` 送入或 `<result>` 内引用标签，也解析为 `TaskNotification` 而非 `Queue` / `User` / `Command`
+        let subagentXml = "<task-notification>\n<task-id>a94fc</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/out.log</output-file>\n<status>completed</status>\n<summary>Agent \"PR review\" completed</summary>\n<result>quoted <command-name>/model</command-name> and </task-notification> inside result</result>\n<usage><subagent_tokens>248114</subagent_tokens>\n<tool_uses>61</tool_uses><duration_ms>243912</duration_ms>\n</usage>\n</task-notification>";
+        let queueLine = json!({"type":"queue-operation","operation":"enqueue","content":subagentXml}).to_string();
+        assert!(matches!(
+            &mapLine(&queueLine, 0, Limits::view)[0].body,
+            ConvBody::TaskNotification { taskId, toolUseId, taskKind, status, summary, result, outputFile, tokens, toolUses, durationMs, .. }
+            if taskId.as_deref() == Some("a94fc")
+                && toolUseId.as_deref() == Some("toolu_1")
+                && taskKind == "subagent"
+                && status.as_deref() == Some("completed")
+                && summary == "Agent \"PR review\" completed"
+                && result.as_deref() == Some("quoted <command-name>/model</command-name> and </task-notification> inside result")
+                && outputFile.as_deref() == Some("/tmp/out.log")
+                && *tokens == Some(248114)
+                && *toolUses == Some(61)
+                && *durationMs == Some(243912)
+        ));
+        let removeLine = json!({"type":"queue-operation","operation":"remove","content":subagentXml}).to_string();
+        assert!(mapLine(&removeLine, 0, Limits::view).is_empty());
+        let attLine = json!({"type":"attachment","attachment":{"type":"queued_command","prompt":subagentXml,"commandMode":"task-notification"}}).to_string();
+        assert!(matches!(&mapLine(&attLine, 0, Limits::view)[0].body, ConvBody::TaskNotification { taskKind, .. } if taskKind == "subagent"));
+        // 连续多个 `<task-notification>` 与真人句子里提及标签的区分
+        let multi = json!({"type":"user","message":{"content":"<task-notification><task-id>1</task-id><summary>A</summary></task-notification>\n<task-notification><task-id>2</task-id><summary>B</summary></task-notification>"}}).to_string();
+        assert_eq!(mapLine(&multi, 0, Limits::view).len(), 2);
+        let humanMention = json!({"type":"user","message":{"content":"为什么会出现 <task-notification> 输出？"}}).to_string();
+        assert!(matches!(&mapLine(&humanMention, 0, Limits::view)[0].body, ConvBody::User { text, .. } if text.contains("<task-notification>")));
         let line = json!({"type":"system","subtype":"compact_boundary"}).to_string();
         assert!(matches!(&mapLine(&line, 0, Limits::view)[0].body, ConvBody::Divider { reason } if reason == "compact"));
         let line = json!({"type":"system","subtype":"informational","content":"Auto mode lets Claude handle permission prompts"}).to_string();

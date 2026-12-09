@@ -99,7 +99,7 @@ import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconPaper
 import type { AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
-import { buildAcpBlocks, isTerminalTool, type RowMessage } from "./toolMeta";
+import { buildAcpBlocks, isBackgroundTool, isTerminalTool, type RowMessage } from "./toolMeta";
 
 const props = defineProps<{
   messages: RowMessage[];
@@ -126,8 +126,9 @@ function toggleBlock(key: string, fallback: boolean) {
   openBlocks[key] = !isBlockOpen(key, fallback);
 }
 
-// 单独出现的改文件与运行命令默认展开（与内置内核的 Diff、终端块一致），其余默认收起。
+// 单独出现的改文件与普通命令默认展开（与内置内核的 Diff、终端块一致），后台任务与其余工具默认收起。
 function defaultToolOpen(tool: AcpToolCall): boolean {
+  if (isBackgroundTool(tool)) return false;
   return Boolean(tool.diffs?.length) || isTerminalTool(tool);
 }
 </script>

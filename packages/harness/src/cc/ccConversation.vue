@@ -146,6 +146,16 @@
       </div>
     </div>
 
+    <!-- 固定在输入框上方的子代理与后台任务状态条：不把子代理 / 后台任务输出直接塞进中栏会话，点击再展开查看 -->
+    <ccTaskBar
+      v-if="session && (view.tasks.length || (!ended && liveBackground.length))"
+      :tasks="view.tasks"
+      :liveBackground="liveBackground"
+      :ended="ended"
+      :store="store"
+      :directory="session.cwd"
+      @openTerminal="openTerminal" />
+
     <!-- 终端输入框里已有半句（PROMPT_NOT_EMPTY） -->
     <div v-if="conflict" class="ccConflict" role="alertdialog" aria-label="终端输入框里有未发送的文字">
       <span>终端输入框里已有未发送的文字。</span>
@@ -428,6 +438,7 @@ import { useComposerExpand } from "../rows/composerExpand";
 import messageRows from "../rows/messageRows.vue";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
+import ccTaskBar from "./ccTaskBar.vue";
 import type { AcpMessagePart, AcpToolCall } from "@coda/contracts/harnessAcp";
 import type { RowMessage } from "../rows/toolMeta";
 import { buildCcMessages, normalizeText } from "./ccMessages";
@@ -492,6 +503,7 @@ const ended = computed(() => Boolean(session.value) && (!terminal.value || termi
 // —— 实时层（§5.3）：屏幕上会话记录里还没有的进行中内容，合进消息列表末尾；会话记录到达后按规范化文本去掉 ——
 
 const live = computed(() => (working.value ? conv.value?.live ?? null : null));
+const liveBackground = computed(() => (ended.value ? [] : conv.value?.live?.background ?? []));
 
 /** 当前回合（最后一条用户消息之后）会话记录里的正文，规范化后用于比对。 */
 const turnTexts = computed(() => {
@@ -537,7 +549,7 @@ const rows = computed<RowMessage[]>(() => {
   return [...out, { id: "live", role: "assistant", text: "", parts: extra, createdAt: Date.now() }];
 });
 
-const pendingQueue = computed(() => (view.value.pending.length ? view.value.pending : live.value?.queued ?? []));
+const pendingQueue = computed(() => (working.value ? (view.value.pending.length ? view.value.pending : live.value?.queued ?? []) : []));
 
 const spinnerText = computed(() => {
   const spinner = live.value?.spinner;
@@ -1240,7 +1252,7 @@ function onScroll() {
 }
 
 watch(
-  () => [conv.value?.entries.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
+  () => [conv.value?.entries.length, view.value.tasks.length, liveBackground.value.length, pendingQueue.value.length, working.value, awaiting.value, Boolean(dialogCard.value), props.store.startPhase.value, liveText.value.length, live.value?.tool?.lines.length],
   () => {
     if (!stickToBottom.value) return;
     void nextTick(() => {

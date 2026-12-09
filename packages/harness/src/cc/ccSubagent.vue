@@ -19,7 +19,7 @@
 <script setup lang="ts">
 // 子代理（`Task` / `Agent` 工具）自己的会话记录（设计 harnessTermViewDesign TV5）：展开工具行时才读，读主会话记录旁边的
 // `subagents/agent-<id>.jsonl`，与主会话同一套行组件显示。
-import { computed, onMounted } from "vue";
+import { computed, watch } from "vue";
 import { useHost } from "../host";
 import messageRows from "../rows/messageRows.vue";
 import { buildCcMessages } from "./ccMessages";
@@ -31,7 +31,9 @@ const { components: { spinnerIcon } } = useHost();
 const state = computed(() => props.store.subagentOf(props.agentId));
 const messages = computed(() => buildCcMessages(state.value?.entries ?? []).messages);
 
-onMounted(() => void props.store.loadSubagent(props.agentId));
+watch(() => props.agentId, id => {
+  if (id) void props.store.loadSubagent(id);
+}, { immediate: true });
 </script>
 
 <style lang="scss" scoped>
