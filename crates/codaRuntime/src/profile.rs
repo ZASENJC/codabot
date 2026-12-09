@@ -360,6 +360,19 @@ impl Profile {
             && !self.chatOnly()
     }
 
+    /// App 里主人的对话（Coda 页面，工作台与 Harness 里的 Coda，含其子任务）可以用 bash 或写文件改 `settings.json`。
+    /// QQ 等外部连接器、例行任务、转达、配对设备与受限回合、只聊天回合和对外 MCP 都不行（docs/imConnectorDesign.md §13）。
+    pub fn editsSettings(&self) -> bool {
+        matches!(
+            &self.entry,
+            Entry::Bot {
+                channel: BotChannel::Page { .. },
+                ..
+            } | Entry::Work { .. }
+        ) && self.ownerContext()
+            && !self.chatOnly()
+    }
+
     pub fn hasWorkspace(&self) -> bool {
         !self.chatOnly() && !matches!(self.entry, Entry::SingleAgent { workspace: false })
     }

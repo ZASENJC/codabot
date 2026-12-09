@@ -97,7 +97,15 @@ impl Roots {
     pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
         crate::plugins::installedTool(&self.data, self.bundle.as_deref(), id)
     }
-    pub fn review(&self, home: &Path, cwd: &Path, bot: bool) -> Result<TrustedReviewContext> {
+    /// `settingsEditable`：App 里主人的对话可以改 `settings.json`（见 `Profile::editsSettings`），
+    /// 其余回合把它当受保护路径。
+    pub fn review(
+        &self,
+        home: &Path,
+        cwd: &Path,
+        bot: bool,
+        settingsEditable: bool,
+    ) -> Result<TrustedReviewContext> {
         let conf = self.conf()?;
         let mode = conf
             .pointer("/settings/botPermissionMode")
@@ -110,6 +118,7 @@ impl Roots {
             self.bundle.as_deref(),
             &self.protected,
             bot,
+            settingsEditable,
         )?;
         let readonlyOperations = crate::registry::operations::appOperations()
             .iter()
@@ -141,6 +150,7 @@ pub(crate) fn collectProtectedPaths(
     bundle: Option<&Path>,
     extraProtected: &[PathBuf],
     bot: bool,
+    settingsEditable: bool,
 ) -> Result<ProtectedSnapshot> {
     let data = ScopedFiles::openUnleased(dataRoot)?;
     let mut paths = BTreeSet::new();
@@ -257,9 +267,12 @@ pub(crate) fn collectProtectedPaths(
             // 权限连接器的授权、主人身份与待批（docs/imConnectorDesign.md §4.3）：只经宿主写入。
             // IM 连接的设置（主人账号、接收 Coda）与连接器、权限连接器的停用标记也只能经设置面板改，
             // 否则长期授权下的 bash 或写文件就能绕过「改 IM 连接永不长期授权」。
+            // App 里主人的对话可以改 settings.json，QQ、例行任务等其余回合不行。
             paths.insert(dataRoot.join("toolData").join("permissionConnector"));
             paths.insert(dataRoot.join("toolData").join("qqOfficial").join("nativeQqMeta.json"));
-            paths.insert(dataRoot.join("settings.json"));
+            if !settingsEditable {
+                paths.insert(dataRoot.join("settings.json"));
+            }
             for name in ["qqOfficial", "qqOnebot", "permissionConnector"] {
                 paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
                 paths.insert(v2Dir.join(format!("{name}.disabled")));

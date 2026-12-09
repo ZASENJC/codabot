@@ -104,7 +104,8 @@ pub fn protectedPaths(
     bundleTools: Option<&std::path::Path>,
     protectedRoots: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
-    let snapshot = state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true)?;
+    let snapshot =
+        state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true, false)?;
     Ok(snapshot.paths.into_iter().map(PathBuf::from).collect())
 }
 
@@ -123,7 +124,7 @@ pub(crate) fn reviewContext(
         bundle: bundleTools.map(std::path::Path::to_path_buf),
         protected: protectedRoots.to_vec(),
     };
-    roots.review(home, cwd, false)
+    roots.review(home, cwd, false, false)
 }
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
@@ -235,7 +236,8 @@ async fn assemble(
     };
     let files = Arc::new(WorkspaceFiles::open(grant).map_err(anyhow::Error::msg)?);
     let cwd = files.cwd();
-    let _ = roots.review(&home, &cwd, store.is_some())?;
+    let settingsEditable = input.profile.editsSettings();
+    let _ = roots.review(&home, &cwd, store.is_some(), settingsEditable)?;
     let claims = roots.claims(input.file.as_deref())?;
     if let Some(file) = input.file.as_deref() {
         let canonWorkspace = coda_core::path::canonicalizePath(&workspace)?;
@@ -309,7 +311,7 @@ async fn assemble(
                 workspaceAvailable,
                 "此对话未提供工作目录，无法使用文件或媒体操作"
             );
-            let r = roots.review(&home, &cwd, bot)?;
+            let r = roots.review(&home, &cwd, bot, settingsEditable)?;
             Ok(DriverFilePolicy {
                 mode: roots.mode(&roots.conf()?)?,
                 protectedPaths: r
@@ -989,6 +991,7 @@ async fn assemble(
         metadata,
         input.checkWorkbench,
         input.checkScience,
+        settingsEditable,
     ));
     let (tools, active) = live.bind(&snapshot).await?;
     *live.active.write() = Some(active);
