@@ -363,7 +363,7 @@
           </header>
 
           <div class="stageMain">
-            <div v-if="currentDirectory" class="piStage">
+            <div v-if="currentDirectory" ref="piStageRef" class="piStage">
               <agent
                 ref="agentView"
                 v-show="activeKernel === 'codacli'"
@@ -390,6 +390,11 @@
                 @openTerminal="openCcTerminal"
                 @openRemote="openRemoteForCc"
                 @switchToLocalAgy="selectKernel('acp:agy', true)" />
+              <selectionQuoteMenu
+                :root="piStageRef"
+                :active="appMode === 'harness' && !centerDockHidden && !leftDrawerOpen && !rightDrawerOpen && !searchModalVisible && !settingsVisible && Boolean(currentDirectory)"
+                :contextKey="quoteContextKey"
+                @quote="onQuoteReply" />
             </div>
 
             <!-- 无工程且处于新手引导预览时的中栏只读示例 -->
@@ -713,6 +718,7 @@ import {
   type HarnessAgentState,
   type HarnessProject,
   type HarnessPulseTarget,
+  type HarnessQuoteItem,
   type WorkspacePickerHandle,
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
@@ -738,6 +744,8 @@ import { useWorktreeGroups } from "./remote/sync/worktreeGroups";
 import { useSyncStore } from "./remote/sync/syncStore";
 import { useLinkStore } from "./remote/link/linkStore";
 import harnessInspectorPanel, { type HarnessInspectorTab } from "./rightInspector/harnessInspectorPanel.vue";
+import selectionQuoteMenu from "./rows/selectionQuoteMenu.vue";
+import { formatQuoteBlock } from "./rows/quoteReply";
 import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 
@@ -929,11 +937,48 @@ const displayProjects = computed<readonly HarnessProject[]>(() => {
 // 工作树工程（设计 §3.4）：左栏把工作树工程缩进排在主工程之后，并标出分支。
 const worktreeRail = computed(() => worktreeGroups.railMarks(displayProjects.value));
 
+const piStageRef = ref<HTMLElement>();
 const activeKernel = ref<HarnessKernelId>("codacli");
 const preferredAgyKernel = ref<"acp:agy" | "tui:agy" | null>(null);
 const isRemoteTuiKernel = (kernel: HarnessKernelId) => kernel === "tui:claudeCode" || kernel === "tui:agy";
-const acpViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean; scrollToBottom?: () => void }>();
-const ccViewRef = ref<{ focusInput?: () => void; fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean; scrollToBottom?: () => void }>();
+const acpViewRef = ref<{
+  focusInput?: () => void;
+  fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean;
+  addQuote?: (quote: HarnessQuoteItem) => boolean;
+  scrollToBottom?: () => void;
+}>();
+const ccViewRef = ref<{
+  focusInput?: () => void;
+  fillPrompt?: (prompt: string, options?: { append?: boolean }) => boolean;
+  addQuote?: (quote: HarnessQuoteItem) => boolean;
+  scrollToBottom?: () => void;
+}>();
+const quoteContextKey = computed(() => `${currentDirectory.value}\0${activeKernel.value}\0${displaySessionFile.value}`);
+
+async function onQuoteReply(quote: HarnessQuoteItem) {
+  if (activeKernel.value === "acp:agy") {
+    if (acpViewRef.value?.addQuote) acpViewRef.value.addQuote(quote);
+    else toast.warning("当前 Antigravity 会话尚未就绪，请稍后再试");
+    return;
+  }
+  if (isRemoteTuiKernel(activeKernel.value)) {
+    if (ccViewRef.value?.addQuote) ccViewRef.value.addQuote(quote);
+    else toast.warning("当前远程会话正在启动中，请稍后再试");
+    return;
+  }
+  if (agentView.value?.addQuote) {
+    const added = await agentView.value.addQuote(quote);
+    if (!added && (agentState.loading || agentState.historyLoading || !agentState.initialized)) {
+      toast.warning("当前会话尚未就绪，请稍后再试");
+    }
+    return;
+  }
+  // 兼容旧版宿主：尚无 addQuote 时退回预填 Markdown 引用块。
+  const fallback = `${formatQuoteBlock(quote.text)}\n\n`;
+  if (!(await agentView.value?.fillPrompt?.(fallback, { append: true }))) {
+    toast.warning("当前会话暂不可引用回复，请稍后再试");
+  }
+}
 const kernelSwitchRef = ref<HTMLElement>();
 const codaSwitchBtnRef = ref<HTMLButtonElement>();
 const agySwitchBtnRef = ref<HTMLButtonElement>();

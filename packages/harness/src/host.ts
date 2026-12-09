@@ -104,6 +104,13 @@ export type HarnessAgentState = {
   initialized: boolean;
 };
 
+export type HarnessQuoteItem = {
+  id: string;
+  text: string;
+  source?: string;
+  truncated?: boolean;
+};
+
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = {
   isBusy(): boolean;
@@ -113,6 +120,8 @@ export type AgentHandle = {
   send?(text: string): boolean;
   /** 仅将外部参考草稿预填进输入框，不自动发送；不可用时返回 `false`。 */
   fillPrompt?: (prompt: string, options?: { append?: boolean }) => Promise<boolean> | boolean;
+  /** 将会话中选中的片段挂入输入框引用托盘，供用户补充回复后一并发送；不可用时返回 `false`。 */
+  addQuote?: (quote: HarnessQuoteItem) => Promise<boolean> | boolean;
   /** 远程联调：把远端来信投到已打开的会话 `sessionFile`（可不在前台），带 `linkMessageId` 发起回合；会话没打开或正忙时返回 `false`。旧宿主没有。 */
   sendLink?(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }): boolean;
   newConversation?: () => Promise<void> | void;

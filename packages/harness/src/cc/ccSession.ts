@@ -17,7 +17,7 @@ import {
   type HarnessConvMeta,
   type HarnessRemoteTerminal,
 } from "@coda/contracts/harnessRemote";
-import type { HarnessAgentHistory } from "../host";
+import type { HarnessAgentHistory, HarnessQuoteItem } from "../host";
 import * as api from "../remote/remoteApi";
 import type { ConversationFeedEvent, RemoteSession } from "../remote/remoteSession";
 
@@ -323,7 +323,7 @@ export function createCcStore(remote: RemoteSession) {
   // 正在发出（上传附件、等启动）的会话：只挡住这些会话的重复发送，别的会话照常可发
   const sendingKeys = reactive(new Set<string>());
   // 输入框草稿按会话存（§6.4）：放在 store 里，切内核卸掉中栏组件后也不丢；只在内存里
-  const drafts = new Map<string, { text: string; files: File[] }>();
+  const drafts = new Map<string, { text: string; files: File[]; quotes?: HarnessQuoteItem[] }>();
   // 续接换掉的原条目 → 新会话 id（`/clear` 后续接的 id 与原 id 不同）：中栏据此把输入框内容带到新会话
   const replacements = new Map<string, string>();
   // 新建会话发出的第一条消息：等 CC 启动到空闲后自动发出（遇到信任目录等对话框时先去终端完成）。

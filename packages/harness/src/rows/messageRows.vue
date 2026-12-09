@@ -3,22 +3,48 @@
     v-for="msg in messages"
     :key="msg.id"
     class="convMsg"
-    :class="msg.role">
+    :class="msg.role"
+    :data-quote-role="msg.note ? undefined : msg.role"
+    :data-quote-skip="msg.note ? '1' : undefined">
     <!-- 分界、提示、打断（CC 会话记录） -->
     <div v-if="msg.note" class="convNote" :class="[msg.note.kind, msg.note.level]" role="note">
       <span class="convNoteText">{{ msg.note.text }}</span>
     </div>
     <template v-else-if="msg.role === 'user'">
       <div class="convUserBubble" :class="{ command: msg.command }">
-        <div v-if="msg.attachments?.length" class="convAttachTags">
+        <div v-if="msg.attachments?.length" class="convAttachTags" data-quote-skip="1">
           <span v-for="(att, idx) in msg.attachments" :key="idx" class="convAttachChip">
             <icon-paperclip :size="12" aria-hidden="true" />
             <span>{{ att.path || att.name }}</span>
           </span>
         </div>
-        <p v-if="msg.text" class="convUserText">{{ msg.text }}</p>
-        <span v-if="msg.images" class="convUserMeta">{{ msg.images }} 张图片</span>
-        <span v-if="msg.queued" class="convUserMeta">工作中发送，已排队送达</span>
+        <template v-if="msg.text && userQuoteParts(msg)">
+          <div class="convUserQuotes" aria-label="引用内容">
+            <div
+              v-for="(quoteText, qIndex) in userQuoteParts(msg)!.quotes"
+              :key="qIndex"
+              class="convUserQuoteCard">
+              <p
+                class="convUserQuoteText"
+                :class="{ expanded: expandedQuotes.has(`${msg.id}:${qIndex}`) }">
+                {{ quoteText }}
+              </p>
+              <button
+                v-if="isLongQuoteText(quoteText)"
+                type="button"
+                class="convUserQuoteToggle"
+                data-quote-skip="1"
+                :aria-expanded="expandedQuotes.has(`${msg.id}:${qIndex}`)"
+                @click="toggleQuote(`${msg.id}:${qIndex}`)">
+                {{ expandedQuotes.has(`${msg.id}:${qIndex}`) ? "收起" : "展开" }}
+              </button>
+            </div>
+          </div>
+          <p v-if="userQuoteParts(msg)!.body" class="convUserText">{{ userQuoteParts(msg)!.body }}</p>
+        </template>
+        <p v-else-if="msg.text" class="convUserText">{{ msg.text }}</p>
+        <span v-if="msg.images" class="convUserMeta" data-quote-skip="1">{{ msg.images }} 张图片</span>
+        <span v-if="msg.queued" class="convUserMeta" data-quote-skip="1">工作中发送，已排队送达</span>
       </div>
     </template>
     <template v-else>
@@ -26,7 +52,7 @@
         <template v-for="block in assistantBlocks(msg)" :key="block.key">
           <!-- 思考：一行摘要，点开看全文（与内置内核 Harness 视图一致） -->
           <div v-if="block.kind === 'thinking'" class="convThinking">
-            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
+            <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.live" class="rowPulse" aria-hidden="true" />
               <icon-atom v-else class="rowIcon" :size="14" aria-hidden="true" />
               <span class="rowTitle" :class="{ shimmer: block.live }">{{ block.live ? "正在思考" : "思考" }}</span>
@@ -58,7 +84,7 @@
 
           <!-- 连续的工具调用收成执行时间线（§11.11） -->
           <div v-else class="convTimeline">
-            <button type="button" class="convRow" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
+            <button type="button" class="convRow" data-quote-skip="1" :aria-expanded="isBlockOpen(block.key)" @click="toggleBlock(block.key)">
               <span v-if="block.state === 'running'" class="rowPulse" aria-hidden="true" />
               <icon-alert-circle v-else-if="block.state === 'failed'" class="rowIcon error" :size="14" aria-hidden="true" />
               <icon-circle-check v-else class="rowIcon" :size="14" aria-hidden="true" />
@@ -99,6 +125,7 @@ import { IconAlertCircle, IconAtom, IconChevronRight, IconCircleCheck, IconPaper
 import { useHost } from "../host";
 import toolStep from "./toolStep.vue";
 import { buildAcpBlocks, type RowMessage } from "./toolMeta";
+import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const props = defineProps<{
   messages: RowMessage[];
@@ -110,6 +137,17 @@ const props = defineProps<{
 const { components: { messageMarkdown } } = useHost();
 // 思考、工具与执行时间线的展开状态（按块的 key）；默认全部折叠，点击后再展开。
 const openBlocks = reactive<Record<string, boolean>>({});
+const expandedQuotes = reactive(new Set<string>());
+
+function userQuoteParts(msg: RowMessage) {
+  if (msg.role !== "user" || msg.command || !msg.text) return null;
+  return splitLeadingQuotes(msg.text, Boolean(msg.attachments?.length || msg.images));
+}
+
+function toggleQuote(key: string) {
+  if (expandedQuotes.has(key)) expandedQuotes.delete(key);
+  else expandedQuotes.add(key);
+}
 
 // 这条消息仍在生成（会话运行中或后台仍在执行时的最后一条），它末尾的思考显示为「正在思考」。
 function assistantBlocks(msg: RowMessage) {
@@ -154,6 +192,69 @@ function toggleBlock(key: string) {
   word-break: break-word;
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
+}
+
+.convUserQuotes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+  margin-bottom: var(--uiSpace6);
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.convUserQuoteCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border-left: 2px solid var(--uiBorderControl);
+  border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
+  background: var(--uiFillSubtle);
+}
+
+.convUserQuoteText {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+
+  &.expanded {
+    display: block;
+    -webkit-line-clamp: unset;
+  }
+}
+
+.convUserQuoteToggle {
+  padding: 0 var(--uiSpace4);
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextTertiary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  cursor: pointer;
+  user-select: none;
+
+  &:hover {
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .convAttachTags {

@@ -51,6 +51,7 @@ import type { AgentConversation, AgentHistory } from "./types";
 import type { AgentEvent, AgentSubAgent } from "@coda/contracts/agent/types";
 import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
+import type { QuoteReplyItem } from "./conversation/quoteReply";
 import { useAgentScope } from "./scope";
 
 const props = defineProps<{ hideMenu?: boolean }>();
@@ -530,6 +531,11 @@ async function fillPrompt(prompt: string, options?: { append?: boolean }): Promi
   if (!view || loading.value || historyLoading.value || !initialized.value) return false;
   return Boolean(await view.fillPrompt?.(prompt, options));
 }
+async function addQuote(quote: QuoteReplyItem): Promise<boolean> {
+  const view = conversationRefs.get(conversationKey.value);
+  if (!view || loading.value || historyLoading.value || !initialized.value) return false;
+  return Boolean(await view.addQuote?.(quote));
+}
 // 宿主扩展点（Harness 远程联调）：把远端来信投到已打开的那个会话（可以不在前台，回复照常在后台接收）；
 // 会话没打开、加载中或正忙时返回 false，由 Harness 页面稍后再投。
 function sendLink(link: { sessionFile: string; messageId: string; text: string; source: string; kind: "ask" | "tell"; hostId?: string }) {
@@ -544,6 +550,7 @@ defineExpose({
   stopAll,
   send,
   fillPrompt,
+  addQuote,
   sendLink,
   newConversation,
   selectConversation,

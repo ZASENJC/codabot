@@ -1,11 +1,13 @@
 import type { AnyTagProps } from "x-sender";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import type { AgentAttachment } from "../types";
+import type { QuoteReplyItem } from "./quoteReply";
 
 export type DraftSnapshot = {
   model: AnyTagProps[][] | undefined;
   mentions: AgentMention[];
   attachments: AgentAttachment[];
+  quotes?: QuoteReplyItem[];
 };
 
 // Harness 输入框里没发出的草稿，按「工程 + 对话文件」记在模块里：对话视图卸载（切换工程、离开 Harness 页面）时存入，

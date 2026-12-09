@@ -9,6 +9,7 @@ export type {
   HarnessProject,
   HarnessPulseTarget,
   HarnessNewsDraft,
+  HarnessQuoteItem,
   HarnessAgentScope,
   HarnessAgentState,
   HarnessAgentHistory,

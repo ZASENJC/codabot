@@ -5,7 +5,7 @@
   <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
   <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name) && !activeImageGen">
     <div v-if="harnessDiff" class="harnessDiffCard" :data-status="tool.status">
-      <div class="diffHeader">
+      <div class="diffHeader" data-quote-skip="1">
         <button
           type="button"
           class="diffHeaderToggle"
@@ -32,12 +32,12 @@
           <span class="diffPrefix" aria-hidden="true">{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }}</span>
           <span class="diffCode"><template v-for="(seg, segIndex) in line.segments" :key="segIndex"><mark v-if="seg.strong" :class="line.kind === 'add' ? 'diffMarkAdd' : 'diffMarkDel'">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="!line.segments.length || (line.segments.length === 1 && line.segments[0]!.text === '')">&#8203;</template></span>
         </div>
-        <div v-if="harnessDiff.truncated" class="diffTruncated">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
+        <div v-if="harnessDiff.truncated" class="diffTruncated" data-quote-skip="1">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
       </div>
       <div v-if="!diffCollapsed && tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
     </div>
     <div v-else-if="harnessTerminal" class="harnessTerminalCard" :data-status="tool.status">
-      <div class="terminalHeader">
+      <div class="terminalHeader" data-quote-skip="1">
         <button
           type="button"
           class="terminalHeaderToggle"
@@ -74,7 +74,7 @@
       <div class="toolDetails">
         <template v-for="(data, index) in [args, result]" :key="index">
           <template v-if="data">
-            <span class="toolLabel">
+            <span class="toolLabel" data-quote-skip="1">
               {{ index === 0 ? "参数" : "结果" }}
               <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
                 <icon-copy :size="14" aria-hidden="true" />
@@ -90,6 +90,7 @@
       <button
         type="button"
         class="reasoningToggle"
+        data-quote-skip="1"
         :aria-expanded="!collapsed"
         @click="collapsed = !collapsed">
         <icon-chevron-right class="expandIcon" :class="{ open: !collapsed }" :size="14" aria-hidden="true" />
@@ -106,7 +107,7 @@
       <div v-if="!collapsed" class="toolDetails">
         <template v-for="(data, index) in [args, result]" :key="index">
           <template v-if="data">
-            <span class="toolLabel">
+            <span class="toolLabel" data-quote-skip="1">
               {{ index === 0 ? "参数" : "结果" }}
               <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
                 <icon-copy :size="14" aria-hidden="true" />

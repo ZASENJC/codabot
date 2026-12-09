@@ -1,6 +1,6 @@
 <template>
   <div class="messageViewport" :class="{ hasLocator: showLocator, locatorAside: showLocator && Boolean(locatorHost) }" :style="{ marginBottom: `${-(bottomInset ?? 0)}px`, '--bottomInset': `${bottomInset ?? 0}px` }">
-    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" tabindex="0">
+    <div ref="messageList" class="messageList" role="region" aria-label="对话消息" :aria-busy="!messageListInitialized" :data-harness-quote-root="scope.surface === 'harness' ? '1' : undefined" tabindex="0">
       <div v-if="!messages.length && !disabled" class="chatEntry assistant">
         <section v-if="scope.kind === 'bot'" class="botIntro" aria-label="开始对话" :aria-busy="intro?.loading || undefined">
           <template v-if="intro?.greeting">
@@ -20,7 +20,7 @@
             <actionButton compactTouch @click="emit('retryIntro')">重试</actionButton>
           </p>
         </section>
-        <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话">
+        <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话" data-quote-skip="1">
           <span class="harnessWelcomeIcon" aria-hidden="true">
             <icon-terminal-2 :size="24" />
           </span>
@@ -62,6 +62,7 @@
               v-if="item.goalRound"
               class="goalRoundDivider"
               role="separator"
+              data-quote-skip="1"
               :aria-label="`自动续跑，第 ${item.goalRound.roundIndex}/${item.goalRound.maxGoalRounds} 轮`"
               @vue:updated="measureMessage($event.el?.parentElement ?? null)"
               @animationend.self="settle">
@@ -72,20 +73,20 @@
               </span>
               <span class="goalRoundLine" aria-hidden="true" />
             </div>
-            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
+            <div v-else class="chatEntry" :class="item.relay || item.link ? 'relay' : item.role" :data-quote-role="item.role === 'user' && !item.relay && !item.link ? 'user' : 'assistant'" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
-                <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
+                <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考" data-quote-skip="1">
                   <thinkingOrb />
                   <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
-                  <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
-                  <div v-if="item.relay" class="relayHeader">
+                  <div v-if="item.report" class="reportHeader" data-quote-skip="1"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
+                  <div v-if="item.relay" class="relayHeader" data-quote-skip="1">
                     <component :is="item.relay.kind === 'timer' ? IconClock : IconMessageForward" :size="14" aria-hidden="true" />
                     <span>{{ relayLabel(item.relay) }}</span>
                   </div>
-                  <div v-if="item.directTo" class="reportHeader"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
-                  <div v-if="item.link" class="relayHeader">
+                  <div v-if="item.directTo" class="reportHeader" data-quote-skip="1"><icon-at :size="14" aria-hidden="true" />只对 {{ item.directTo.name }} 说</div>
+                  <div v-if="item.link" class="relayHeader" data-quote-skip="1">
                     <icon-plug-connected :size="14" aria-hidden="true" />
                     <span>来自远端 · {{ item.link.source }}{{ item.link.kind === "ask" ? " · 等回复" : "" }}</span>
                   </div>
@@ -136,6 +137,7 @@
                         <button
                           type="button"
                           class="harnessTimelineToggle"
+                          data-quote-skip="1"
                           :aria-expanded="isTimelineExpanded(block.key)"
                           @click="toggleTimeline(block.key, $event)">
                           <span class="timelineLeading">
@@ -163,6 +165,7 @@
                             <button
                               type="button"
                               class="timelineStepToggle"
+                              data-quote-skip="1"
                               :aria-expanded="!(step.part.collapsed ?? true)"
                               @click="toggleTimelineStep(step.part, $event)">
                               <span v-if="step.part.tool.status === 'running'" class="stepPulse" role="img" aria-label="执行中" />
@@ -209,6 +212,7 @@
                           <button
                             type="button"
                             class="reasoningToggle"
+                            data-quote-skip="1"
                             :aria-expanded="!(block.part.collapsed ?? true)"
                             @click="block.part.collapsed = !(block.part.collapsed ?? true)">
                             <icon-chevron-right class="expandIcon" :class="{ open: !(block.part.collapsed ?? true) }" :size="14" aria-hidden="true" />
@@ -228,14 +232,44 @@
                       </template>
                     </template>
                   </template>
-                  <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
-                  <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
+                  <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
+                  <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
+                    <template v-if="userQuoteParts(item)">
+                      <div class="userQuoteList" aria-label="引用内容">
+                        <div
+                          v-for="(quoteText, qIndex) in userQuoteParts(item)!.quotes"
+                          :key="qIndex"
+                          class="userQuoteCard">
+                          <p
+                            class="userQuoteText"
+                            :class="{ expanded: expandedUserQuotes.has(`${item.id}:${qIndex}`) }">
+                            {{ quoteText }}
+                          </p>
+                          <button
+                            v-if="isLongQuoteText(quoteText)"
+                            type="button"
+                            class="userQuoteToggle"
+                            data-quote-skip="1"
+                            :aria-expanded="expandedUserQuotes.has(`${item.id}:${qIndex}`)"
+                            @click="toggleUserQuote(`${item.id}:${qIndex}`, $event)">
+                            {{ expandedUserQuotes.has(`${item.id}:${qIndex}`) ? "收起" : "展开" }}
+                          </button>
+                        </div>
+                      </div>
+                      <mentionContent
+                        v-if="userQuoteParts(item)!.body"
+                        :content="userQuoteParts(item)!.body"
+                        :mentions="item.mentions"
+                        :directory="directory" />
+                    </template>
+                    <mentionContent v-else :content="item.content" :mentions="item.mentions" :directory="directory" />
+                  </div>
                   <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
-                  <div v-else-if="item.cancelled" class="messageStatus" role="status">已停止生成</div>
+                  <div v-else-if="item.cancelled" class="messageStatus" role="status" data-quote-skip="1">已停止生成</div>
                 </div>
               </div>
             </div>
-            <div v-if="!item.streaming && !item.goalRound" class="messageActions">
+            <div v-if="!item.streaming && !item.goalRound" class="messageActions" data-quote-skip="1">
               <template v-if="editingId === item.id">
                 <actionButton :disabled="busy || deletingId !== undefined || voiceActive" @click="emit('cancelEdit')"><icon-x :size="14" aria-hidden="true" />取消</actionButton>
                 <span class="editingHint">正在下方编辑</span>
@@ -306,6 +340,7 @@ import { splitBotReplyBubbles } from "@/components/bot/botReplyBubbles";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
+import { isLongQuoteText, splitLeadingQuotes } from "./quoteReply";
 
 const browserPanel = defineAsyncComponent(async () => {
   await ensureElementPlus();
@@ -490,6 +525,23 @@ function settleAllPoppingBubbles() {
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
 const expandedTimelines = reactive(new Set<string>());
+const expandedUserQuotes = reactive(new Set<string>());
+
+function userQuoteParts(message: AgentMessage) {
+  if (scope.surface !== "harness" || message.role !== "user" || message.relay || message.link) return null;
+  const parsed = splitLeadingQuotes(message.content, Boolean(message.attachments?.length));
+  if (!parsed || parsed.quotes.some(quote => quote.includes("{{mention:"))) return null;
+  return parsed;
+}
+
+function toggleUserQuote(key: string, event: MouseEvent) {
+  if (expandedUserQuotes.has(key)) expandedUserQuotes.delete(key);
+  else expandedUserQuotes.add(key);
+  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+  void nextTick(() => {
+    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+  });
+}
 
 onMounted(() => {
   if (scope.kind !== "bot" || isMobile) return;
@@ -1753,6 +1805,69 @@ const welcomeSuggestions = [
         white-space: pre-wrap;
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
+
+        .userQuoteList {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          margin-bottom: var(--uiSpace6);
+
+          &:last-child {
+            margin-bottom: 0;
+          }
+        }
+
+        .userQuoteCard {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: var(--uiSpace2);
+          padding: var(--uiSpace4) var(--uiSpace8);
+          border-left: 2px solid var(--uiBorderControl);
+          border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
+          background: var(--uiFillSubtle);
+        }
+
+        .userQuoteText {
+          display: -webkit-box;
+          margin: 0;
+          overflow: hidden;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 3;
+
+          &.expanded {
+            display: block;
+            -webkit-line-clamp: unset;
+          }
+        }
+
+        .userQuoteToggle {
+          padding: 0 var(--uiSpace4);
+          border: 0;
+          border-radius: var(--uiRadiusSm);
+          background: transparent;
+          color: var(--uiTextTertiary);
+          font: inherit;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          cursor: pointer;
+          user-select: none;
+
+          &:hover {
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiFocusPlate);
+            color: var(--uiTextPrimary);
+          }
+        }
       }
 
       .messageStatus {

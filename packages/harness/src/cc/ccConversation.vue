@@ -75,41 +75,41 @@
         <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
       </div>
 
-      <div v-else ref="messageListRef" class="ccMessageList">
-        <button v-if="conv?.hasMore" type="button" class="ccOlder" :disabled="conv.loadingOlder" @click="store.loadOlder()">
+      <div v-else ref="messageListRef" class="ccMessageList" data-harness-quote-root="1">
+        <button v-if="conv?.hasMore" type="button" class="ccOlder" data-quote-skip="1" :disabled="conv.loadingOlder" @click="store.loadOlder()">
           {{ conv.loadingOlder ? "正在载入…" : "载入更早的消息" }}
         </button>
-        <div v-if="conv?.loading && !conv.entries.length" class="ccCenter">
+        <div v-if="conv?.loading && !conv.entries.length" class="ccCenter" data-quote-skip="1">
           <component :is="spinnerIcon" :size="14" />
           <span>正在读取会话记录…</span>
         </div>
-        <p v-else-if="conv?.error" class="ccCenter">{{ conv.error }}</p>
-        <p v-else-if="!view.messages.length && !startPhaseText && !ended" class="ccCenter">
+        <p v-else-if="conv?.error" class="ccCenter" data-quote-skip="1">{{ conv.error }}</p>
+        <p v-else-if="!view.messages.length && !startPhaseText && !ended" class="ccCenter" data-quote-skip="1">
           {{ `${session.cwd} · 发出第一条消息后，会话会出现在这里。` }}
         </p>
 
         <messageRows :messages="rows" :busy="working" :directory="session.cwd" />
 
         <!-- 排队中：工作中发出的消息，CC 回合结束后自动送达（§6.4）；会话记录还没写排队时用屏幕上的 -->
-        <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued">
+        <div v-for="(text, index) in pendingQueue" :key="`q${index}`" class="ccQueued" data-quote-skip="1">
           <span class="ccQueuedTag">排队中</span>
           <span class="ccQueuedText">{{ text }}</span>
         </div>
 
         <!-- 新建过程：启动、等待空闲、遇到对话框 -->
-        <div v-if="startPhaseText" class="ccStatusRow" role="status">
+        <div v-if="startPhaseText" class="ccStatusRow" data-quote-skip="1" role="status">
           <component :is="spinnerIcon" v-if="store.startPhase.value !== 'blocked'" :size="14" />
           <span>{{ startPhaseText }}</span>
         </div>
 
         <!-- 运行中指示：实时层的转圈行（动词、耗时与 token 数，§5） -->
-        <div v-else-if="working" class="ccStatusRow" role="status">
+        <div v-else-if="working" class="ccStatusRow" data-quote-skip="1" role="status">
           <span class="ccPulse" aria-hidden="true" />
           <span class="ccSpinnerText">{{ spinnerText }}</span>
         </div>
 
         <!-- 等待主人：编号菜单在中栏作答（权限菜单、提问菜单、模型选择器，TV5），信任、登录、引导类只去终端（§6.5） -->
-        <div v-if="dialogCard" class="ccDialog" role="group" :aria-label="dialogCardLabel">
+        <div v-if="dialogCard" class="ccDialog" data-quote-skip="1" role="group" :aria-label="dialogCardLabel">
           <div class="ccDialogHead">
             <component :is="dialogCardIcon" :size="15" aria-hidden="true" />
             <span class="ccDialogKind">{{ dialogCardLabel }}</span>
@@ -138,14 +138,14 @@
             <button type="button" class="ccLinkBtn muted" :disabled="answering" @click="cancelDialog">取消（Esc）</button>
           </div>
         </div>
-        <div v-else-if="awaiting && !store.switchingModel.value" class="ccAwait" role="alert">
+        <div v-else-if="awaiting && !store.switchingModel.value" class="ccAwait" data-quote-skip="1" role="alert">
           <icon-alert-triangle :size="15" aria-hidden="true" />
           <span>需要在终端作答：{{ dialogLabel }}</span>
           <button type="button" class="ccLinkBtn" @click="openTerminal">去终端</button>
         </div>
 
         <!-- 终端已结束：会话留在历史里，记录只读；发消息或「继续会话」即在原目录续接（§6.2） -->
-        <div v-if="ended && !startPhaseText" class="ccEnded" role="status">
+        <div v-if="ended && !startPhaseText" class="ccEnded" data-quote-skip="1" role="status">
           <icon-history :size="15" aria-hidden="true" />
           <span v-if="hostConnected(session.hostId)">终端已结束。发消息即在原目录续接这个会话。</span>
           <span v-else>终端已结束，{{ hostLabel(session.hostId) || "主机" }} 未连接；连上后可查看记录并续接。</span>
@@ -156,7 +156,7 @@
           </button>
         </div>
 
-        <p v-if="store.startError.value" class="ccError" role="alert">{{ store.startError.value }}</p>
+        <p v-if="store.startError.value" class="ccError" data-quote-skip="1" role="alert">{{ store.startError.value }}</p>
       </div>
     </div>
 
@@ -204,6 +204,8 @@
           <span>松开添加图片</span>
           <small>支持常见图片格式</small>
         </div>
+
+        <quoteTray v-if="draftQuotes.length" :quotes="draftQuotes" :disabled="inputDisabled || sending" @remove="removeDraftQuote" @clear="draftQuotes = []" />
 
         <div v-if="attachments.length" class="ccDraftAttachments">
           <span v-for="(file, index) in attachments" :key="index" class="ccDraftChip">
@@ -369,7 +371,7 @@
           <!-- 右下角发送 / 停止按钮簇（与 Coda Harness harnessSendCluster 一致）：工作中回车即排队 -->
           <div class="harnessSendCluster">
             <actionButton
-              v-if="working && hasDraftContent"
+              v-if="working && hasSendableDraft"
               class="sendButton stopButton"
               variant="brand"
               iconOnly
@@ -381,14 +383,14 @@
             </actionButton>
             <actionButton
               class="sendButton"
-              :variant="working && !hasDraftContent ? 'brand' : 'ink'"
+              :variant="working && !hasSendableDraft ? 'brand' : 'ink'"
               iconOnly
               compactTouch
               :disabled="sending"
               :aria-label="sendLabel"
               :title="sendLabel"
               @click="onSendClusterClick">
-              <icon-player-stop-filled v-if="working && !hasDraftContent" :size="14" aria-hidden="true" />
+              <icon-player-stop-filled v-if="working && !hasSendableDraft" :size="14" aria-hidden="true" />
               <icon-arrow-up v-else :size="16" aria-hidden="true" />
             </actionButton>
           </div>
@@ -450,7 +452,7 @@ import {
   type HarnessConvLive,
   type HarnessConvLiveTask,
 } from "@coda/contracts/harnessRemote";
-import { useHost } from "../host";
+import { useHost, type HarnessQuoteItem } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
 import connectDialog from "../remote/connectDialog.vue";
 import { useConnectFlow } from "../remote/connectFlow";
@@ -463,6 +465,8 @@ import { blobUploadLimitBytes } from "../remote/terminalUpload";
 import { useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
 import messageRows from "../rows/messageRows.vue";
+import quoteTray from "../rows/quoteTray.vue";
+import { formatQuotedPrompt, maxAttachedQuotes, quoteDedupKey } from "../rows/quoteReply";
 import { subagentSlotKey } from "../rows/subagentSlot";
 import ccSubagent from "./ccSubagent.vue";
 import ccTaskBar from "./ccTaskBar.vue";
@@ -523,6 +527,7 @@ const text = ref("");
 const composing = ref(false);
 const dismissedSuggestion = ref("");
 const attachments = ref<File[]>([]);
+const draftQuotes = ref<HarnessQuoteItem[]>([]);
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 const modelPopOpen = ref(false);
@@ -533,6 +538,8 @@ const pickerOpen = ref(false);
 /** 一次中栏发送：`terminalId` 在发起时定下，`uploaded` 是已传到远端的附件（冲突后重发不再上传）。 */
 interface CcOutgoing {
   text: string;
+  rawText?: string;
+  quotes?: HarnessQuoteItem[];
   files: File[];
   terminalId?: string;
   uploaded?: string[];
@@ -609,7 +616,7 @@ const liveSuggestion = computed(() => (idle.value && !isAgy.value && !awaiting.v
 const activeSuggestion = computed(() => (liveSuggestion.value && liveSuggestion.value !== dismissedSuggestion.value ? liveSuggestion.value : ""));
 const ghostDisplay = computed(() => {
   const suggestion = activeSuggestion.value;
-  if (!suggestion || inputDisabled.value || composing.value) return null;
+  if (!suggestion || inputDisabled.value || composing.value || draftQuotes.value.length) return null;
   const draft = text.value;
   if (!draft) return { prefix: "", suffix: suggestion, full: suggestion };
   if (draft.includes("\n") || draft.length >= suggestion.length) return null;
@@ -982,22 +989,28 @@ const startPhaseText = computed(() => {
 });
 
 const inputDisabled = computed(() => Boolean(session.value) && Boolean(props.store.startPhase.value));
-const hasDraftContent = computed(() => Boolean(text.value.trim() || attachments.value.length));
+const hasSendableDraft = computed(() => Boolean(text.value.trim() || attachments.value.length));
+const hasDraftContent = computed(() => Boolean(hasSendableDraft.value || draftQuotes.value.length));
 /** 能发出：新建要选好执行位置，续接要主机连着。 */
 const sendReady = computed(() => {
   const current = session.value;
   if (!current) return draftReady.value;
   return ended.value ? hostConnected(current.hostId) : true;
 });
-const canSend = computed(() => !sending.value && !inputDisabled.value && hasDraftContent.value && sendReady.value);
+const canSend = computed(() => !sending.value && !inputDisabled.value && hasSendableDraft.value && sendReady.value);
 const placeholder = computed(() => {
+  if (draftQuotes.value.length) {
+    if (session.value && ended.value && !hostConnected(session.value.hostId)) return "终端已结束，连接主机后可续接";
+    if (working.value) return "针对引用内容输入回复，回车排队发送…";
+    return "针对引用内容输入回复…";
+  }
   if (!session.value) return `在所选主机与目录启动 ${brandName.value} 并发送…`;
   if (ended.value) return hostConnected(session.value.hostId) ? "发消息即续接这个会话…" : "终端已结束，连接主机后可续接";
   if (working.value) return isAgy.value ? "回车排队发送…" : "回车排队，CC 本回合结束后送达…";
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
-  if (working.value && !hasDraftContent.value) return "停止";
+  if (working.value && !hasSendableDraft.value) return "停止";
   if (working.value) return "排队发送";
   return session.value && ended.value ? "续接并发送" : "发送";
 });
@@ -1181,19 +1194,27 @@ function readBase64(file: File) {
 }
 
 async function submit(clearPrompt = false, pending?: CcOutgoing) {
-  const message = pending?.text ?? text.value;
+  const rawText = pending ? (pending.rawText ?? pending.text) : text.value;
+  const quotes = pending ? (pending.quotes ?? []) : draftQuotes.value.map(item => ({ ...item }));
+  const message = pending?.text ?? formatQuotedPrompt(rawText, quotes);
   const files = pending?.files ?? [...attachments.value];
-  if (!message.trim() && !files.length) return;
+  if (!rawText.trim() && !files.length) {
+    if (!pending && quotes.length) {
+      toast.info("请输入针对引用内容的回复");
+      textareaRef.value?.focus();
+    }
+    return;
+  }
   const sendingKey = props.store.activeSessionId.value;
   props.store.sendingKeys.add(sendingKey);
   props.store.clearStartError();
   try {
     if (!session.value) {
-      await createAndSend(message, files);
+      await createAndSend(message, rawText, quotes, files);
       return;
     }
     if (ended.value) {
-      await resumeNow(message, files);
+      await resumeNow(message, rawText, quotes, files);
       return;
     }
     // 发送目标在发起时定下：上传附件期间左栏切到别的会话，仍发给这个会话的终端
@@ -1203,6 +1224,7 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
     if (!pending) {
       text.value = "";
       attachments.value = [];
+      draftQuotes.value = [];
     }
     let uploaded = pending?.uploaded;
     if (!uploaded) {
@@ -1210,41 +1232,46 @@ async function submit(clearPrompt = false, pending?: CcOutgoing) {
         uploaded = await uploadAll(terminalId, files);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "上传附件失败");
-        restoreDraft(sessionKey, { text: message, files });
+        restoreDraft(sessionKey, { text: rawText, files, quotes });
         return;
       }
     }
     stickToBottom.value = true;
-    const outgoing: CcOutgoing = { text: message, files, terminalId, uploaded };
+    const outgoing: CcOutgoing = { text: message, rawText, quotes, files, terminalId, uploaded };
     handleResult(sessionKey, await props.store.send(message, { terminalId, uploaded, clearPrompt }), outgoing);
   } finally {
     props.store.sendingKeys.delete(sendingKey);
   }
 }
 
-// 草稿按会话分开（§6.4）：切会话时存下输入框里的文字与附件，切回来还原；新建草稿的键为空串。存在 store 里，切内核卸掉本组件也不丢
+// 草稿按会话分开（§6.4）：切会话时存下输入框里的文字、附件与引用，切回来还原；新建草稿的键为空串。存在 store 里，切内核卸掉本组件也不丢
 const drafts = props.store.drafts;
 
 // 组件已卸掉（左栏选了 Coda 或 agy 会话，CC 的当前会话不变）：之后到达的失败回调只能存进 store 里的草稿
 let unmounted = false;
 
 /** 发送失败时把内容放回发起它的会话：仍停在那个会话就回到输入框（输入框已有新内容时不覆盖），否则存为它的草稿。 */
-function restoreDraft(sessionKey: string, draft: { text: string; files: File[] }) {
+function restoreDraft(sessionKey: string, draft: { text: string; files: File[]; quotes?: HarnessQuoteItem[] }) {
+  const nextQuotes = draft.quotes?.map(item => ({ ...item })) ?? [];
   if (unmounted || draftSlotKey.value !== sessionKey) {
     const saved = drafts.get(sessionKey);
-    if (!saved?.text && !saved?.files.length) drafts.set(sessionKey, { text: draft.text, files: [...draft.files] });
+    if (!saved?.text && !saved?.files.length && !saved?.quotes?.length) {
+      drafts.set(sessionKey, { text: draft.text, files: [...draft.files], quotes: nextQuotes });
+    }
     return;
   }
   if (!text.value) text.value = draft.text;
   if (!attachments.value.length) attachments.value = [...draft.files];
+  if (!draftQuotes.value.length && nextQuotes.length) draftQuotes.value = nextQuotes;
 }
 
-async function createAndSend(message: string, files: File[]) {
+async function createAndSend(message: string, rawText: string, quotes: HarnessQuoteItem[], files: File[]) {
   if (!draftReady.value) return;
   const sessionKey = draftSlotKey.value;
   rememberLocation();
   text.value = "";
   attachments.value = [];
+  draftQuotes.value = [];
   stickToBottom.value = true;
   const sessionId = await props.store.create({
     hostId: draftHostId.value,
@@ -1254,30 +1281,31 @@ async function createAndSend(message: string, files: File[]) {
     text: message,
     launch: { ...launch },
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
-    onUnsent: created => restoreDraft(created, { text: message, files }),
+    onUnsent: created => restoreDraft(created, { text: rawText, files, quotes }),
   });
   if (sessionId) emit("sessionCreated", sessionId);
-  else restoreDraft(sessionKey, { text: message, files });
+  else restoreDraft(sessionKey, { text: rawText, files, quotes });
 }
 
 /** 续接已结束的会话（§6.2）：在原主机与目录续接，带上当前选的模型与思考强度；有消息就在就绪后发出。 */
-async function resumeNow(message = "", files: File[] = []) {
+async function resumeNow(message = "", rawText = message, quotes: HarnessQuoteItem[] = [], files: File[] = []) {
   const current = session.value;
   if (!current || !hostConnected(current.hostId)) return;
   const sessionKey = draftSlotKey.value;
   if (message || files.length) {
     text.value = "";
     attachments.value = [];
+    draftQuotes.value = [];
   }
   stickToBottom.value = true;
   const sessionId = await props.store.resume(current.sessionId, {
     text: message,
     launch: { ...launch },
     upload: files.length ? terminalId => uploadAll(terminalId, files) : undefined,
-    onUnsent: message || files.length ? created => restoreDraft(created, { text: message, files }) : undefined,
+    onUnsent: message || files.length ? created => restoreDraft(created, { text: rawText, files, quotes }) : undefined,
   });
   if (sessionId) emit("sessionCreated", sessionId);
-  else if (message || files.length) restoreDraft(sessionKey, { text: message, files });
+  else if (message || files.length) restoreDraft(sessionKey, { text: rawText, files, quotes });
 }
 
 function handleResult(sessionKey: string, result: CcSendResult, original: CcOutgoing) {
@@ -1297,7 +1325,7 @@ function handleResult(sessionKey: string, result: CcSendResult, original: CcOutg
   } else {
     toast.error(result.message);
   }
-  restoreDraft(sessionKey, original);
+  restoreDraft(sessionKey, { text: original.rawText ?? original.text, files: original.files, quotes: original.quotes });
 }
 
 function resolveConflict(action: "clear" | "terminal" | "cancel") {
@@ -1306,7 +1334,7 @@ function resolveConflict(action: "clear" | "terminal" | "cancel") {
   if (!pending) return;
   if (action === "clear") void submit(true, pending);
   else {
-    restoreDraft(draftSlotKey.value, pending);
+    restoreDraft(draftSlotKey.value, { text: pending.rawText ?? pending.text, files: pending.files, quotes: pending.quotes });
     if (action === "terminal") openTerminal();
   }
 }
@@ -1338,6 +1366,9 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     if (canSend.value) void submit();
+    else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
+      toast.info("请输入针对引用内容的回复");
+    }
   } else if (event.key === "Escape" && !text.value) {
     if (working.value) {
       event.preventDefault();
@@ -1405,7 +1436,7 @@ function onPlusCommand(command: string | number) {
 }
 
 function onSendClusterClick() {
-  if (working.value && !hasDraftContent.value) {
+  if (working.value && !hasSendableDraft.value) {
     void onStop();
     return;
   }
@@ -1414,7 +1445,10 @@ function onSendClusterClick() {
     return;
   }
   if (canSend.value) void submit();
-  else textareaRef.value?.focus();
+  else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
+    toast.info("请输入针对引用内容的回复");
+    textareaRef.value?.focus();
+  } else textareaRef.value?.focus();
 }
 
 const {
@@ -1508,19 +1542,51 @@ watch(draftSlotKey, (next, previous) => {
   dismissedSuggestion.value = "";
   // 续接换掉了原条目（`/clear` 后续接的新 id 与原 id 不同）：同一个会话，输入框里的内容原样带过去
   if (previous && props.store.replacements.get(previous) === next) return;
-  const leaving = { text: text.value, files: [...attachments.value] };
+  const leaving = { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) };
   // 离开时冲突未处理：那条消息存回原会话的草稿，不丢
-  if (pending && !leaving.text && !leaving.files.length) Object.assign(leaving, { text: pending.text, files: [...pending.files] });
+  if (pending && !leaving.text && !leaving.files.length && !leaving.quotes.length) {
+    Object.assign(leaving, {
+      text: pending.rawText ?? pending.text,
+      files: [...pending.files],
+      quotes: pending.quotes?.map(item => ({ ...item })) ?? [],
+    });
+  }
   // 离开的会话已被删除：它的草稿不再保留
   const isDraftSlot = !previous || previous.startsWith("draft:");
   const gone = !isDraftSlot && !props.store.sessions.value.some(item => item.sessionId === previous);
-  if ((leaving.text || leaving.files.length) && !gone) drafts.set(previous ?? "", leaving);
+  if ((leaving.text || leaving.files.length || leaving.quotes.length) && !gone) drafts.set(previous ?? "", leaving);
   else drafts.delete(previous ?? "");
   const saved = drafts.get(next ?? "");
   drafts.delete(next ?? "");
   text.value = saved?.text ?? "";
   attachments.value = saved?.files ?? [];
+  draftQuotes.value = saved?.quotes?.map(item => ({ ...item })) ?? [];
 });
+
+function removeDraftQuote(id: string) {
+  if (inputDisabled.value || sending.value) return;
+  draftQuotes.value = draftQuotes.value.filter(item => item.id !== id);
+}
+
+function addQuote(quote: HarnessQuoteItem): boolean {
+  if (inputDisabled.value) {
+    toast.warning("当前远程会话正在启动中，请稍后再试");
+    return false;
+  }
+  const key = quoteDedupKey(quote);
+  if (draftQuotes.value.some(item => quoteDedupKey(item) === key)) {
+    toast.info("该片段已在引用列表中");
+    expandComposer(true);
+    return true;
+  }
+  if (draftQuotes.value.length >= maxAttachedQuotes) {
+    toast.info(`单次最多附带 ${maxAttachedQuotes} 条引用`);
+    return false;
+  }
+  draftQuotes.value = [...draftQuotes.value, { ...quote }];
+  expandComposer(true);
+  return true;
+}
 
 function focusInput() {
   expandComposer(true);
@@ -1528,6 +1594,7 @@ function focusInput() {
 
 function fillPrompt(prompt: string, options?: { append?: boolean }): boolean {
   if (inputDisabled.value) return false;
+  if (!options?.append) draftQuotes.value = [];
   text.value = options?.append && text.value.trim()
     ? `${text.value.trimEnd()}\n\n${prompt}`
     : prompt;
@@ -1543,6 +1610,7 @@ onMounted(() => {
     drafts.delete(key);
     text.value = saved.text;
     attachments.value = [...saved.files];
+    draftQuotes.value = saved.quotes?.map(item => ({ ...item })) ?? [];
   }
   autoGrow();
 });
@@ -1551,11 +1619,15 @@ onBeforeUnmount(() => {
   unmounted = true;
   // 输入框为空而冲突卡还开着：那条没发出去的消息存为草稿
   const pending = conflict.value;
-  const leaving = text.value || attachments.value.length ? { text: text.value, files: [...attachments.value] } : pending ? { text: pending.text, files: [...pending.files] } : null;
+  const leaving = text.value || attachments.value.length || draftQuotes.value.length
+    ? { text: text.value, files: [...attachments.value], quotes: draftQuotes.value.map(item => ({ ...item })) }
+    : pending
+      ? { text: pending.rawText ?? pending.text, files: [...pending.files], quotes: pending.quotes?.map(item => ({ ...item })) ?? [] }
+      : null;
   if (leaving) drafts.set(draftSlotKey.value, leaving);
 });
 
-defineExpose({ focusInput, fillPrompt, scrollToBottom: pinToBottom });
+defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
 </script>
 
 <style lang="scss" scoped>
