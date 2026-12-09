@@ -1,6 +1,6 @@
 // Bot 本体的宿主无关逻辑：人设、系统提示词与工具权限。不读写磁盘、不依赖任何宿主或平台；
 // 模型轮次、存储和工具实现由宿主注入（桌面与安卓经 @coda/server/app，云端宿主后补）。
-import { blockedShellCommand, reviewShellCommand, reviewShellDanger, reviewShellDeletion, shellDangerCodes, shellRiskCodeLabels } from "./shell.ts";
+import { blockedShellCommand, reviewShellCommand, reviewShellDanger, reviewShellDeletion, shellDangerCodes, shellOpaqueCodes, shellRiskCodeLabels } from "./shell.ts";
 import { replaceCardMacros } from "./characterCard.ts";
 
 export { blockedShellCommand, reviewShellCommand, reviewShellDanger, shellRiskCodeLabels } from "./shell.ts";
@@ -1760,7 +1760,8 @@ function reviewTaintedTurn(name: string, args: ToolArgs & Record<string, unknown
 // - 外部 MCP 按工具名、appOperation 按操作名、其余带 action 的工具按「工具.动作」。
 // - 改 IM 连接器自身的连接、凭据或主人账号（含经 appOperation 改这些插件的配置与启停）记为 connector.change，
 //   永不进入长期授权（只能「只允许这一次」）。
-export const ungrantableRiskCodes: ReadonlySet<string> = new Set(["connector.change"]);
+// connector.change：改 IM 连接；shell.opaque：受保护路径核对不到的间接写法（只能逐次批准）。
+export const ungrantableRiskCodes: ReadonlySet<string> = new Set(["connector.change", "shell.opaque"]);
 const maxRiskCodeLength = 120;
 function riskCode(text: string) {
   return text.replace(/[^\w.:-]/g, "_").slice(0, maxRiskCodeLength);
@@ -1769,7 +1770,10 @@ function riskCode(text: string) {
 export function reviewCodes(name: string, params: unknown, options?: Pick<ReviewToolOptions, "workspace">): string[] {
   const args = (params && typeof params === "object" ? params : {}) as ToolArgs & Record<string, unknown>;
   const action = typeof args.action === "string" && args.action.trim() ? args.action.trim() : undefined;
-  if (name === hostTools.bash) return ["shell.run", ...shellDangerCodes(String(args.command ?? ""), options?.workspace)];
+  if (name === hostTools.bash) {
+    const command = String(args.command ?? "");
+    return ["shell.run", ...shellDangerCodes(command, options?.workspace), ...shellOpaqueCodes(command)];
+  }
   if (name === vpsTools.exec) return ["vps.exec", ...shellDangerCodes(String(args.command ?? ""))];
   if (Object.hasOwn(qqConnectionFields, name) && changesQqConnection(name, args)) return ["connector.change"];
   if (name.startsWith("mcp_")) return [riskCode(`mcp.${name.slice(4)}`)];

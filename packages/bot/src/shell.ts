@@ -460,7 +460,17 @@ function hasBoundedPathSubstring(haystack: string, target: string): boolean {
 }
 
 function isBotInternalProtectedTarget(target: string): boolean {
-  return /\/(?:\.agent|\.memory|bots\.json|\.coda\.json)$/.test(target) || target.includes("/.memory/");
+  return /\/(?:\.agent|\.memory|bots\.json|\.coda\.json)$/.test(target) || target.includes("/.memory/") || isSettingsTarget(target);
+}
+
+// Coda 设置、IM 连接与权限连接器的数据（docs/imConnectorDesign.md §8）：只能由主人在设置面板里改。
+function isSettingsTarget(target: string): boolean {
+  return /\/(?:settings\.json|tooldata\/permissionconnector|tooldata\/qqofficial\/nativeqqmeta\.json|(?:qqofficial|qqonebot|permissionconnector)\.disabled)$/.test(target);
+}
+
+function protectedTargetReason(target: string): string {
+  if (isSettingsTarget(target)) return "会改动 Coda 的设置或 IM 连接数据，这些只能由主人在设置里改";
+  return isBotInternalProtectedTarget(target) ? "会改动或删除 Coda 内部受保护文件或目录" : "会改动或删除系统内置插件文件";
 }
 
 function blockedBuiltinPluginShellTarget(
@@ -500,11 +510,7 @@ function blockedBuiltinPluginShellTarget(
   for (const reading of readings(expandedCommand)) {
     const lowerReading = reading.replaceAll("\\", "/").toLowerCase();
     for (const target of normalizedProtected) {
-      if (hasBoundedPathSubstring(lowerReading, target)) {
-        return isBotInternalProtectedTarget(target)
-          ? "会改动或删除 Coda 内部受保护文件或目录"
-          : "会改动或删除系统内置插件文件";
-      }
+      if (hasBoundedPathSubstring(lowerReading, target)) return protectedTargetReason(target);
     }
     if (!baseCwds.size) continue;
     const rawTokens = reading.split(/[\s;|&<>()]+/).filter(Boolean);
@@ -518,11 +524,7 @@ function blockedBuiltinPluginShellTarget(
         const candidate = rawCand.replace(/\/(?:\*|\*\.\*|\.[*?])?$/, "").toLowerCase();
         if (!candidate) continue;
         const matchedProtected = normalizedProtected.find(target => candidate === target || candidate.startsWith(`${target}/`));
-        if (matchedProtected) {
-          return isBotInternalProtectedTarget(matchedProtected)
-            ? "会改动或删除 Coda 内部受保护文件或目录"
-            : "会改动或删除系统内置插件文件";
-        }
+        if (matchedProtected) return protectedTargetReason(matchedProtected);
         if (isDestructive && containerParents.has(candidate)) {
           const hasPluginChild = normalizedProtected.some(target =>
             !isBotInternalProtectedTarget(target) && target.startsWith(`${candidate}/`),
@@ -571,9 +573,50 @@ export function shellDangerCodes(command: string, workspace?: string): string[] 
   return [...new Set(matchedDangerRules(command, workspace).map(([, , code]) => code))];
 }
 
+// 长期授权不覆盖的间接写法（docs/imConnectorDesign.md §8）：受保护路径只按命令原文核对，变量、命令替换、转义、
+// heredoc、通配、多次 cd、建链接、eval/source、解释器内联代码与管道交给 shell 都能把路径藏起来。这类命令记为
+// shell.opaque，只能逐次批准。用文件里的脚本或构建工具执行任意代码仍然不在此列，见设计文档的已知限制。
+const shellInterpreters = /^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|perl|ruby|php|lua(?:jit)?|tclsh|osascript|pwsh|powershell|bash|sh|zsh|dash|ksh|fish|busybox|awk|gawk|mawk|nawk)$/;
+const indirectCommands = new Set(["eval", "source", ".", "exec", "xargs", "ln", "alias"]);
+const findActions = /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/;
+function opaqueShellCommand(command: string): boolean {
+  if (/[$`\\]|<<|<\(|>\(/.test(command)) return true;
+  // 普通重定向的目标当成一个词，其余仍交给 splitCommand 判断。
+  const segments = splitCommand(command.replace(/(^|[\s;|&])\d?>>?(?=\s*\S)/g, "$1 ").replace(/(^|[\s;|&])<(?=\s*\S)/g, "$1 "));
+  if (!segments) return true;
+  let cds = 0;
+  let previous = "";
+  for (const raw of command.split(/(\|\|?|&&?|;|\n)/)) {
+    const piped = previous === "|";
+    previous = raw.trim();
+    const words = raw.trim().split(/\s+/);
+    const name = words.find(word => !/^\w+=/.test(word) && !["sudo", "doas", "env", "command", "builtin", "nohup", "nice", "time", "timeout", "stdbuf"].includes(word)) ?? "";
+    const base = name.replace(/^.*\//, "");
+    if (piped && shellInterpreters.test(base)) return true;
+  }
+  for (const [name, ...args] of segments) {
+    const base = name!.text.replace(/^.*\//, "");
+    if (name!.glob || args.some(arg => arg.glob)) return true;
+    if (indirectCommands.has(base)) return true;
+    if (base === "cd" || base === "pushd" || base === "chdir") cds += 1;
+    if (shellInterpreters.test(base) && args.some(arg => /^-[A-Za-z]*[ceEr]$|^--(?:eval|command|exec|expression)(?:=|$)/.test(arg.text))) return true;
+    if (/^(?:awk|gawk|mawk|nawk)$/.test(base) && args.some(arg => /\bsystem\s*\(|print\s*>|\|\s*"/.test(arg.text))) return true;
+    if (base === "find" && args.some(arg => findActions.test(arg.text))) return true;
+  }
+  return cds > 1;
+}
+
+export function shellOpaqueCodes(command: string): string[] {
+  return opaqueShellCommand(command) ? ["shell.opaque"] : [];
+}
+
 // 风险编码的中文名，供授权卡与权限连接器设置显示。
 export const shellRiskCodeLabels: Readonly<Record<string, string>> = Object.fromEntries(
-  [...dangerous.map(([, reason, code]) => [code, reason.replace(/^会/, "")]), ["shell.run", "运行命令"]],
+  [
+    ...dangerous.map(([, reason, code]) => [code, reason.replace(/^会/, "")]),
+    ["shell.run", "运行命令"],
+    ["shell.opaque", "用变量、解释器内联代码等间接写法"],
+  ],
 );
 
 // 自动模式：没有命中危险清单就直接执行，包括在工作区里运行脚本和程序。

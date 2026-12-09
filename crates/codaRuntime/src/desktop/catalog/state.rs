@@ -258,6 +258,7 @@ pub(crate) fn collectProtectedPaths(
             // IM 连接的设置（主人账号、接收 Coda）与连接器、权限连接器的停用标记也只能经设置面板改，
             // 否则长期授权下的 bash 或写文件就能绕过「改 IM 连接永不长期授权」。
             paths.insert(dataRoot.join("toolData").join("permissionConnector"));
+            paths.insert(dataRoot.join("toolData").join("qqOfficial").join("nativeQqMeta.json"));
             paths.insert(dataRoot.join("settings.json"));
             for name in ["qqOfficial", "qqOnebot", "permissionConnector"] {
                 paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));

@@ -1592,6 +1592,39 @@ impl MemoryStore {
         Ok(ephScope)
     }
 
+    /// 顺着「更新」留下的后继编号找到条目当前有效的编号：仍有效返回自身，被更新过返回最新一条，已删除或已失效返回 None。
+    pub fn currentEntryId(&self, id: &str) -> MemoryResult<Option<String>> {
+        let state = self.lock()?;
+        let db = state.db()?;
+        let mut current = id.to_owned();
+        for _ in 0..32 {
+            let row: Option<(bool, Option<String>)> = db
+                .query_row(
+                    "select invalidAt is null, supersededBy from memories where id = ?",
+                    [&current],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((true, _)) => return Ok(Some(current)),
+                Some((false, Some(next))) if !next.is_empty() && next != current => current = next,
+                Some(_) => return Ok(None),
+                None => {
+                    let ephemeral = state
+                        .ephDb()?
+                        .query_row(
+                            "select 1 from ephemeralMemories where id = ?",
+                            [&current],
+                            |_| Ok(()),
+                        )
+                        .optional()?;
+                    return Ok(ephemeral.map(|()| current));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn readDigestRow(db: &Connection, digestKey: &str) -> MemoryResult<Option<SessionDigest>> {
         db.query_row(
             "select botFile, botName, l0Abstract, fileSha256, dirtySince, consolidatedAt from sessionDigests where botFile = ?",

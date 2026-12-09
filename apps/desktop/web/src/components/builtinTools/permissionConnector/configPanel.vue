@@ -40,14 +40,22 @@
         </div>
         <div v-if="claimFor(connector.id) && candidate" class="claimBox" role="status" aria-live="polite">
           <span class="claimHint">
-            群 <span dir="ltr" :title="candidate.groupId">{{ shortId(candidate.groupId) }}</span> 里的「{{ candidate.senderName || "QQ 用户" }}」发来了认领码。是你本人吗？确认后才会在这个群里按主人对待。
+            {{ formatTime(candidate.at) }}，群 <span dir="ltr" :title="candidate.groupId">{{ shortId(candidate.groupId) }}</span> 里的「{{ candidate.senderName || "QQ 用户" }}」发来了认领码。是你本人吗？确认后才会在这个群里按主人对待。如果你没在群里发过这个码，请选「不是我」。还剩 {{ claimLeft }}。
           </span>
           <actionButton size="small" :disabled="disabled" @click="confirmClaim(true)">是我</actionButton>
           <actionButton size="small" variant="secondary" :disabled="disabled" @click="confirmClaim(false)">不是我</actionButton>
         </div>
+        <div v-else-if="claimFor(connector.id) && state?.claim?.voided" class="claimBox" role="status" aria-live="polite">
+          <span class="claimHint">群里发来的错码太多，这次认领已作废。需要的话请重新开始。</span>
+          <actionButton size="small" variant="secondary" :disabled="disabled" @click="cancelClaim">知道了</actionButton>
+        </div>
         <div v-else-if="claimFor(connector.id) && claimCode" class="claimBox" role="status" aria-live="polite">
           <span class="claimCode" dir="ltr">{{ claimCode }}</span>
-          <span class="claimHint">{{ claimLeft }} 内，在要认出你的群里 @ 机器人发送这 6 位数字。发错一次就作废；群里有人发对后还要你在这里确认。</span>
+          <span class="claimHint">
+            {{ claimLeft }} 内，在要认出你的群里 @ 机器人发送这 6 位数字。群里累计发错 5 次就作废；有人发对后还要你在这里确认。
+            <template v-if="state?.claim?.ownerMissing">收到过认领码，但这个平台还没绑定主人，认领不会生效，请先在插件里绑定主人。</template>
+            <template v-else-if="state?.claim?.wrongAttempts">群里已有 {{ state.claim.wrongAttempts }} 次错码。</template>
+          </span>
           <actionButton size="small" variant="secondary" :disabled="disabled" @click="cancelClaim">取消</actionButton>
         </div>
         <div v-if="groupsOf(connector.id).length" class="chipList" role="list" :aria-label="`${connector.name} 已认领的群`">
@@ -171,6 +179,9 @@ async function refresh() {
     if (!next.claim) {
       if (hadClaim && claimCode.value) error.value = "";
       claimCode.value = "";
+    } else {
+      // 群里有人发对码后，服务端会把有效期延到足够确认的时间。
+      claimExpiresAt.value = next.claim.expiresAt;
     }
   } catch (cause) {
     error.value = message(cause, "读取权限连接器失败");

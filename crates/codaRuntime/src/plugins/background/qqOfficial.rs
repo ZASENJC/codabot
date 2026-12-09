@@ -4520,7 +4520,7 @@ impl QqOfficialBackground {
                 .await;
             }
             // 权限连接器群认领（docs/imConnectorDesign.md §4.2）：在群里 @ 机器人发出设置里显示的 6 位认领码，
-            // 码对了只记为候选，主人在 App 里确认后才生效；码不对这次认领作废。
+            // 码对了只记为候选，主人在 App 里确认后才生效；错码累计 5 次作废，错码不在群里回复。
             if chatType == "group"
                 && classification == MentionClassification::Mention
                 && !isSelf
@@ -4552,22 +4552,19 @@ impl QqOfficialBackground {
                 })
                 .await
                 .unwrap_or(ClaimOutcome::NotClaim);
-                let reply = match outcome {
-                    ClaimOutcome::NotClaim => None,
-                    ClaimOutcome::Candidate => Some(
-                        "收到认领码。请在 Coda App 的权限连接器设置里确认是你本人，确认后才会在这个群里按主人对待。",
-                    ),
-                    ClaimOutcome::Voided => Some(
-                        "认领码不对，这次认领已作废。需要的话请在 Coda App 里重新开始认领。",
-                    ),
-                };
-                if let Some(reply) = reply {
-                    if !cfg.readOnly {
-                        let _ = self
-                            .sendQqReply(accountScope, chatType, targetId, messageId, reply, false)
-                            .await;
+                match outcome {
+                    ClaimOutcome::NotClaim => {}
+                    ClaimOutcome::Candidate => {
+                        if !cfg.readOnly {
+                            let reply = "收到认领码。请在 Coda App 的权限连接器设置里确认是你本人，确认后才会在这个群里按主人对待。";
+                            let _ = self
+                                .sendQqReply(accountScope, chatType, targetId, messageId, reply, false)
+                                .await;
+                        }
+                        return;
                     }
-                    return;
+                    // 错码或还没绑定主人：不在群里回复，只在设置面板说明，避免暴露认领状态。
+                    ClaimOutcome::Ignored => return,
                 }
             }
             let Some(trigger) = chosenTrigger else {
@@ -4707,7 +4704,8 @@ impl QqOfficialBackground {
         };
         let chatKey = format!("{chatType}:{targetId}");
         let (_, replyLock) = self.chatLockPair(&chatKey);
-        for attempt in 0..30 {
+        // 每轮内部还会先等会话空闲约 10 秒，15 轮合计约 5 分钟。
+        for attempt in 0..15 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }

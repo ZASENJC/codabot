@@ -56,6 +56,9 @@ export type ConnectorState = {
   claim?: {
     connector: string;
     expiresAt: number;
+    wrongAttempts?: number;
+    voided?: boolean;
+    ownerMissing?: boolean;
     candidate?: { groupId: string; member: string; senderName: string; at: number } | null;
   } | null;
 };
@@ -84,9 +87,12 @@ function scopeKey(scope: GrantScope) {
   }
 }
 
-/** 一条待批请求可选的处理方式：工具授权只给 IM 来源；改连接一类只能允许这一次。 */
+/** 不能长期授权、只能逐次允许的编码：改 IM 连接，以及藏住路径的间接命令写法。 */
+const onceOnlyCodes = new Set(["connector.change", "shell.opaque"]);
+
+/** 一条待批请求可选的处理方式：工具授权只给 IM 来源；改连接、间接命令写法只能允许这一次。 */
 export function resolveChoices(item: PendingView): ResolveChoice[] {
-  const grantable = item.codes.length > 0 && !item.codes.includes("connector.change");
+  const grantable = item.codes.length > 0 && !item.codes.some(code => onceOnlyCodes.has(code));
   const choices: ResolveChoice[] = [{ decision: "once", label: "允许这一次" }];
   if (grantable && item.source.kind === "connector") {
     choices.push({ decision: "tool", label: `以后在 ${connectorName(item.source.connector)} 上都允许` });

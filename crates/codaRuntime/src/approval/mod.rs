@@ -671,6 +671,8 @@ impl TurnApproval {
         if let ReviewDecision::Blocked { reason } = &decision {
             let guidance = if reason.contains("内置") || reason.contains("核心基础工具") {
                 "不要换别的写法或工具绕过；如需定制或扩展能力，请使用新的小驼峰名称创建独立插件或技能。"
+            } else if reason.contains("只能由主人在设置里改") {
+                "不要换别的写法或工具绕过；需要改时告诉主人到 Coda 设置里改。"
             } else {
                 "不要换别的写法或工具绕过，告诉主人需要自己在终端里执行。"
             };

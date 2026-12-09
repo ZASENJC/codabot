@@ -41,6 +41,10 @@ const pendingTtlMs: i64 = 7 * 24 * 3600 * 1000;
 const resolvedKeepMs: i64 = 3 * 24 * 3600 * 1000;
 const permitTtlMs: i64 = 3600 * 1000;
 const claimTtlMs: i64 = 5 * 60 * 1000;
+/// 群里有人发对码后，留给主人到设置里确认的时间（从发码时起算）。
+const candidateTtlMs: i64 = 10 * 60 * 1000;
+/// 错码累计这么多次才作废，单个群友乱发不能随手打断认领。
+const maxWrongClaims: u32 = 5;
 const maxPreviewChars: usize = 2000;
 const maxStateBytes: u64 = 8 * 1024 * 1024;
 
@@ -245,6 +249,15 @@ pub struct Claim {
     /// 在群里发对认领码的人：等主人在设置里确认后才记为该群主人。
     #[serde(default)]
     pub candidate: Option<ClaimCandidate>,
+    /// 群里发来的错码次数，到 `maxWrongClaims` 作废。
+    #[serde(default)]
+    pub wrongAttempts: u32,
+    /// 错码太多已作废（留到过期，让设置面板说明原因）。
+    #[serde(default)]
+    pub voided: bool,
+    /// 收到过认领码但这个 IM 平台还没绑定主人，认领不会生效。
+    #[serde(default)]
+    pub ownerMissing: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -264,8 +277,8 @@ pub enum ClaimOutcome {
     NotClaim,
     /// 码对了，等主人在设置里确认。
     Candidate,
-    /// 码不对，这次认领作废（防止群里有人猜码）。
-    Voided,
+    /// 码不对（累计到上限即作废）或还没绑定主人：不回群里，只在设置面板显示，避免暴露认领状态。
+    Ignored,
 }
 
 // ---------------------------------------------------------------------------
@@ -436,21 +449,18 @@ pub fn tryClaim(
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) || memberId.is_empty() {
         return ClaimOutcome::NotClaim;
     }
-    let Some(key) = ownerKey(currentOwner) else {
-        return ClaimOutcome::NotClaim;
-    };
     if !isEnabled(data) {
         return ClaimOutcome::NotClaim;
     }
     let waiting = |state: &State| {
-        state
-            .claim
-            .as_ref()
-            .is_some_and(|claim| claim.connector == connector && claim.candidate.is_none())
+        state.claim.as_ref().is_some_and(|claim| {
+            claim.connector == connector && claim.candidate.is_none() && !claim.voided
+        })
     };
     if !read(data).is_ok_and(|state| waiting(&state)) {
         return ClaimOutcome::NotClaim;
     }
+    let key = ownerKey(currentOwner);
     let result = update(data, |state| {
         if !waiting(state) {
             return Ok(ClaimOutcome::NotClaim);
@@ -458,15 +468,22 @@ pub fn tryClaim(
         let Some(claim) = state.claim.as_mut() else {
             return Ok(ClaimOutcome::NotClaim);
         };
+        let Some(key) = key else {
+            claim.ownerMissing = true;
+            return Ok(ClaimOutcome::Ignored);
+        };
         if claim.codeDigest != digest(code.as_bytes()) {
-            state.claim = None;
-            return Ok(ClaimOutcome::Voided);
+            claim.wrongAttempts = claim.wrongAttempts.saturating_add(1);
+            claim.voided = claim.wrongAttempts >= maxWrongClaims;
+            return Ok(ClaimOutcome::Ignored);
         }
+        let at = nowMs();
+        claim.expiresAt = claim.expiresAt.max(at + candidateTtlMs);
         claim.candidate = Some(ClaimCandidate {
             groupId: groupId.to_owned(),
             memberId: memberId.to_owned(),
             senderName: truncateChars(senderName.trim(), 64),
-            at: nowMs(),
+            at,
             ownerKey: key,
         });
         Ok(ClaimOutcome::Candidate)
@@ -650,7 +667,17 @@ impl StandingGrants for DesktopStandingGrants {
             }
         }
         let data = self.data.clone();
-        let grants = match blocking(move || read(&data)).await {
+        let memory = self.host.memory().clone();
+        let hasCards = !self.memoryCards.lock().is_empty();
+        let grants = match blocking(move || {
+            if hasCards {
+                followMemoryCards(&data, &memory)
+            } else {
+                read(&data)
+            }
+        })
+        .await
+        {
             Ok(state) => state
                 .grants
                 .into_iter()
@@ -997,6 +1024,9 @@ fn stateView(enabled: bool, titles: &RoutineTitles, state: &State) -> Value {
         json!({
             "connector": claim.connector,
             "expiresAt": claim.expiresAt,
+            "wrongAttempts": claim.wrongAttempts,
+            "voided": claim.voided,
+            "ownerMissing": claim.ownerMissing,
             "candidate": claim.candidate.as_ref().map(|c| json!({
                 "groupId": c.groupId,
                 "member": maskId(&c.memberId),
@@ -1016,32 +1046,51 @@ fn stateView(enabled: bool, titles: &RoutineTitles, state: &State) -> Value {
     })
 }
 
-/// 读状态并清掉已删除记忆卡上的授权（记忆条目编号不复用，删掉的卡不会再被载入，这里只是让列表跟上）。
+/// 让记忆卡授权跟上卡片：卡片被更新（换了新编号）时把授权移到最新一条上，卡片已删除时撤掉授权。
+/// 查不了记忆库时原样保留，下次再对。
+fn followMemoryCards(data: &Path, memory: &crate::memory::MemoryStore) -> Result<State> {
+    let state = read(data)?;
+    let mut moves: Vec<(String, Option<String>)> = Vec::new();
+    for grant in &state.grants {
+        if let GrantScope::Memory { memoryId, .. } = &grant.scope {
+            match memory.currentEntryId(memoryId) {
+                Ok(Some(current)) if &current == memoryId => {}
+                Ok(next) => moves.push((grant.id.clone(), next)),
+                Err(_) => {}
+            }
+        }
+    }
+    if moves.is_empty() {
+        return Ok(state);
+    }
+    let state = update(data, |state| {
+        for (grantId, next) in &moves {
+            match next {
+                Some(current) => {
+                    if let Some(grant) = state.grants.iter_mut().find(|grant| &grant.id == grantId)
+                        && let GrantScope::Memory { memoryId, .. } = &mut grant.scope
+                    {
+                        *memoryId = current.clone();
+                    }
+                }
+                None => state.grants.retain(|grant| &grant.id != grantId),
+            }
+        }
+        Ok(state.clone())
+    })?;
+    let removed = moves.iter().filter(|(_, next)| next.is_none()).count();
+    tracing::info!(
+        moved = moves.len() - removed,
+        removed,
+        "权限连接器记忆卡授权已跟上卡片变化"
+    );
+    Ok(state)
+}
+
 fn readForView(data: &Path, host: &DesktopHost) -> Result<(bool, RoutineTitles, State)> {
     let enabled = isEnabled(data);
     let titles = routineTitles(host);
-    let memory = host.memory().clone();
-    let state = read(data)?;
-    let stale: Vec<String> = state
-        .grants
-        .iter()
-        .filter_map(|grant| match &grant.scope {
-            GrantScope::Memory { memoryId, .. }
-                if matches!(memory.entryScope(memoryId), Ok(None)) =>
-            {
-                Some(grant.id.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    if stale.is_empty() {
-        return Ok((enabled, titles, state));
-    }
-    let state = update(data, |state| {
-        state.grants.retain(|grant| !stale.contains(&grant.id));
-        Ok(state.clone())
-    })?;
-    tracing::info!(count = stale.len(), "权限连接器清理已删除记忆卡上的授权");
+    let state = followMemoryCards(data, host.memory())?;
     Ok((enabled, titles, state))
 }
 
@@ -1162,6 +1211,9 @@ pub async fn manage(
                         codeDigest,
                         expiresAt,
                         candidate: None,
+                        wrongAttempts: 0,
+                        voided: false,
+                        ownerMissing: false,
                     });
                     Ok(())
                 })
@@ -1260,7 +1312,10 @@ async fn resolve(
             );
             let item = state.pending[index].clone();
             let ungrantable = item.codes.is_empty()
-                || item.codes.iter().any(|code| code == "connector.change");
+                || item
+                    .codes
+                    .iter()
+                    .any(|code| matches!(code.as_str(), "connector.change" | "shell.opaque"));
             let now = nowMs();
             match decisionOwned.as_str() {
                 "tool" => {
