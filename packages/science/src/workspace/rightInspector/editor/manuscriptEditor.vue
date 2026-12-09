@@ -828,7 +828,8 @@ function buildEditor() {
         "aria-label": "论文文稿富文本编辑器",
       },
       handleKeyDown: (_view, event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        // 只认 ⌘S / Ctrl+S：⇧⌘S / Ctrl+Shift+S 是 TipTap 的删除线，不能被保存截走。
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
           event.preventDefault();
           emit("save");
           return true;

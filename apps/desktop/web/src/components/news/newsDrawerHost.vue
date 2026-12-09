@@ -5,8 +5,8 @@
       v-show="!onNews && !newsDrawerOpen"
       type="button"
       class="edgeTrigger"
-      :aria-label="`展开 Coda News 伴随抽屉（${shortcutLabel}）`"
-      :title="`Coda News（${shortcutLabel}）`"
+      :aria-label="shortcutLabel ? `展开 Coda News 伴随抽屉（${shortcutLabel}）` : '展开 Coda News 伴随抽屉'"
+      :title="shortcutLabel ? `Coda News（${shortcutLabel}）` : 'Coda News'"
       @click="newsDrawerOpen = true">
       <icon-news :size="16" aria-hidden="true" />
       <span v-if="newsHasUnread" class="unreadDot" aria-hidden="true" />
@@ -48,6 +48,8 @@ import { IconNews } from "@tabler/icons-vue";
 import { newsDrawerOpen } from "@/lib/appMode";
 import { onNews } from "@/lib/modeRoute";
 import { newsHasUnread } from "@/lib/newsState";
+import { appShortcutHintFor } from "@/lib/appShortcuts";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { isRemoteConnection } from "@/lib/platform";
 import { setupGuidePending } from "@/lib/setupGuide";
 
@@ -84,8 +86,7 @@ const drawerMounted = ref(false);
 const drawerWidth = ref(readDrawerWidth());
 const dockedPref = ref(readDockedPref());
 const viewportWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
-const mac = /mac|iphone|ipad/i.test(navigator.platform);
-const shortcutLabel = mac ? "⌘⇧N" : "Ctrl+Shift+N";
+const shortcutLabel = computed(() => appShortcutHintFor("news.toggleDrawer"));
 
 const canDock = computed(() => viewportWidth.value >= dockThreshold);
 const isDocked = computed(() => canDock.value && dockedPref.value);
@@ -149,14 +150,13 @@ function onViewportResize() {
   viewportWidth.value = window.innerWidth;
 }
 
+// 开关快捷键（默认 ⇧⌘N）由 lib/appShortcuts.ts 统一识别；在 /news 页本身不响应。
+useMenuCommand("news.toggleDrawer", () => {
+  if (!onNews.value) newsDrawerOpen.value = !newsDrawerOpen.value;
+});
+
 function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || setupGuidePending.value) return;
-  const modMatch = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
-  if (modMatch && event.shiftKey && !event.altKey && event.code === "KeyN" && !onNews.value) {
-    event.preventDefault();
-    newsDrawerOpen.value = !newsDrawerOpen.value;
-    return;
-  }
   if (event.key === "Escape" && newsDrawerOpen.value && !onNews.value) {
     newsDrawerOpen.value = false;
   }

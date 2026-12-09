@@ -10,7 +10,8 @@ const MENU_NEW: &str = "menu:new";
 const MENU_RELOAD: &str = "menu:reload";
 const MENU_QUIT: &str = "menu:quit";
 
-// macOS 原生選單列與系統快速鍵：編輯與視窗類由系統原生角色提供，設定（⌘,）、新建（⌘N，由當前所在頁面各自響應）、重新載入（⌘R）與退出（⌘Q）由宿主接管。
+// macOS 原生選單列與系統快速鍵：編輯與視窗類由系統原生角色提供，重新載入（⌘R）與退出（⌘Q）由宿主接管。
+// 設定與新建只留選單項、不設快速鍵：⌘, 與 ⌘N 由網頁統一識別（可在「設定 → 通用 → 快捷鍵」改鍵），選單點擊同樣轉成頁面命令。
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let pkg = app.package_info();
     let appName = crate::native::currentAppName();
@@ -27,7 +28,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         &[
             &PredefinedMenuItem::about(app, Some(&format!("关于 {appName}")), Some(about))?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_SETTINGS, "设置…", true, Some("CmdOrCtrl+,"))?,
+            &MenuItem::with_id(app, MENU_SETTINGS, "设置…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::services(app, Some("服务"))?,
             &PredefinedMenuItem::separator(app)?,
@@ -46,7 +47,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let close_window = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
-    let new_item = MenuItem::with_id(app, MENU_NEW, "新建", true, Some("CmdOrCtrl+N"))?;
+    let new_item = MenuItem::with_id(app, MENU_NEW, "新建", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let file_menu = Submenu::with_items(app, "文件", true, &[&new_item, &sep, &close_window])?;
 

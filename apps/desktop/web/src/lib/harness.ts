@@ -46,6 +46,7 @@ import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { appMode, pendingHarnessDirectory, pendingHarnessNewsDraft, pendingHarnessPulseTarget } from "@/lib/appMode";
+import { appShortcutHintFor, matchAppShortcut } from "@/lib/appShortcuts";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { keptHarnessRoute, registerHarnessLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -224,6 +225,8 @@ function createHarnessHost(): HarnessHost {
     narrowScreen,
     appMode,
     useMenuCommand,
+    appShortcutHint: appShortcutHintFor,
+    isAppShortcut: event => Boolean(matchAppShortcut(event)),
     agentScopeKey,
     toast,
     confirmDialog,

@@ -31,7 +31,7 @@
           type="button"
           class="railIconBtn"
           aria-label="全局快速搜索"
-          title="搜索会话、文件、工程与命令 (Cmd/Ctrl+K)"
+          :title="withShortcut('搜索会话、文件、工程与命令', 'harness.search')"
           @click="emit('openSearch')">
           <icon-search :size="15" aria-hidden="true" />
         </button>
@@ -463,6 +463,7 @@ import {
   IconTrash,
 } from "@tabler/icons-vue";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import { formatShortTime } from "../format";
 import { useHost, type HarnessAgentHistory, type HarnessProject } from "../host";
 import antigravityLogo from "../acp/antigravityLogo.svg";
@@ -475,8 +476,14 @@ const {
   isStandaloneApp = false,
   confirmDialog,
   services,
+  appShortcutHint,
   components: { dropdownMenu, dropdownItem, harnessMark, spinnerIcon },
 } = useHost();
+
+function withShortcut(text: string, command: AppShortcutId) {
+  const hint = appShortcutHint?.(command);
+  return hint ? `${text} (${hint})` : text;
+}
 
 const props = defineProps<{
   isGuidePreview?: boolean;

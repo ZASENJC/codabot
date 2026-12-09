@@ -346,8 +346,8 @@
               variant="ghost"
               size="compact"
               iconOnly
-              :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区 (⌘⇧M)'"
-              :title="rightMaximized ? '恢复三栏视图 (⌘⇧M)' : '放大阅读区 (⌘⇧M)'"
+              :aria-label="rightMaximized ? '恢复三栏视图' : '放大阅读区'"
+              :title="`${rightMaximized ? '恢复三栏视图' : '放大阅读区'}${maximizeHint ? ` (${maximizeHint})` : ''}`"
               @click="rightMaximized = !rightMaximized">
               <icon-minimize v-if="rightMaximized" :size="15" aria-hidden="true" />
               <icon-maximize v-else :size="15" aria-hidden="true" />
@@ -702,15 +702,10 @@ function syncViewport() {
   viewportWidth.value = window.innerWidth;
 }
 
-const isMac = /mac|iphone|ipad/i.test(navigator.platform);
 function onGlobalKeydown(event: KeyboardEvent) {
   if (host.appMode.value !== "news") return;
   if (event.defaultPrevented || event.isComposing || event.altKey) return;
-  const modMatch = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
-  if (modMatch && event.shiftKey && event.code === "KeyM" && !isNarrow.value) {
-    event.preventDefault();
-    rightMaximized.value = !rightMaximized.value;
-  } else if (event.key === "Escape" && isNarrow.value) {
+  if (event.key === "Escape" && isNarrow.value) {
     if (narrowReaderOpen.value) {
       narrowReaderOpen.value = false;
     } else if (narrowNavOpen.value) {
@@ -724,6 +719,12 @@ host.useMenuCommand?.("toggleSidebar", () => {
   if (host.appMode.value !== "news") return;
   if (isNarrow.value) narrowNavOpen.value = !narrowNavOpen.value;
   else leftCollapsed.value = !leftCollapsed.value;
+});
+
+// 默认 ⇧⌘M：放大阅读区 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
+const maximizeHint = computed(() => host.appShortcutHint?.("news.toggleMaximize") ?? "");
+host.useMenuCommand?.("news.toggleMaximize", () => {
+  if (host.appMode.value === "news" && !isNarrow.value) rightMaximized.value = !rightMaximized.value;
 });
 
 onMounted(() => {

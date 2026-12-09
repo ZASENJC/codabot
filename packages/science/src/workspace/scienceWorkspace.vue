@@ -688,11 +688,6 @@ function syncNarrowMedia() {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (workspaceRef.value?.closest("[inert]")) return;
-  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && !effectiveNarrow.value) {
-    event.preventDefault();
-    toggleInspectorMaximize();
-    return;
-  }
   if (event.key !== "Escape") return;
   if (inspectorMaximized.value && maximizedChatOpen.value) {
     maximizedChatOpen.value = false;
@@ -964,13 +959,23 @@ function expandRight() {
   }
 }
 
-// Ctrl/⌘+B：收放左栏（窄屏为左侧抽屉）；页面留在后台或被遮挡时不响应。
-host.useMenuCommand?.("toggleSidebar", () => {
+// 页面留在后台或被遮挡时不响应宿主转来的快捷键。
+function isFrontmost() {
   const el = workspaceRef.value;
-  if (!el || el.closest("[inert]") || !el.getClientRects().length || (host.appMode && host.appMode.value !== "science")) return;
+  return Boolean(el && !el.closest("[inert]") && el.getClientRects().length && (!host.appMode || host.appMode.value === "science"));
+}
+
+// Ctrl/⌘+B：收放左栏（窄屏为左侧抽屉）。
+host.useMenuCommand?.("toggleSidebar", () => {
+  if (!isFrontmost()) return;
   if (!effectiveNarrow.value) leftCollapsed.value = !leftCollapsed.value;
   else if (leftDrawerOpen.value) leftDrawerOpen.value = false;
   else expandLeft();
+});
+
+// 默认 ⇧⌘M：放大右栏 / 还原三栏（键位可在「设置 → 通用 → 快捷键」改）；窄屏无三栏，不响应。
+host.useMenuCommand?.("science.toggleMaximize", () => {
+  if (isFrontmost() && !effectiveNarrow.value) toggleInspectorMaximize();
 });
 
 async function ensureMarkdownFlushed(): Promise<boolean> {

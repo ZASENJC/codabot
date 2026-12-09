@@ -1125,7 +1125,8 @@ function formatRelative(ts: number): string {
 const viewRef = ref<HTMLElement>();
 function onEditorKeydown(event: KeyboardEvent) {
   if (viewRef.value?.closest("[inert]")) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && isEditing.value) {
+  // 只认 ⌘S / Ctrl+S：⇧⌘S / Ctrl+Shift+S 是 TipTap 的删除线，不能同时触发保存。
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s" && isEditing.value) {
     event.preventDefault();
     void saveCurrent();
   }

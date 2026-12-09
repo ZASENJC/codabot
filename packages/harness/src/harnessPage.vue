@@ -780,6 +780,7 @@ import {
 } from "./host";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import type { HarnessKernelId } from "@coda/contracts/harnessAcp";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 import acpConversation from "./acp/acpConversation.vue";
 import { acpFileKey, createAcpSessionStore, parseAcpFileKey } from "./acp/acpSession";
 import antigravityLogo from "./acp/antigravityLogo.svg";
@@ -2719,16 +2720,6 @@ function shouldIgnoreSpaceActivation(event: KeyboardEvent): boolean {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (!hasWorkspace.value || !isPageActive()) return;
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    searchModalVisible.value = !searchModalVisible.value;
-    return;
-  }
-  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && !effectiveNarrow.value) {
-    event.preventDefault();
-    toggleInspectorMaximize();
-    return;
-  }
   if (
     (event.key === " " || event.code === "Space")
     && !event.defaultPrevented
@@ -3138,6 +3129,48 @@ useMenuCommand("new", () => {
 useMenuCommand("toggleSidebar", () => {
   if (hasWorkspace.value && isPageActive()) onSearchCommand("toggleLeft");
 });
+
+// 应用快捷键（宿主统一识别，键位在「设置 → 通用 → 快捷键 → Coda Harness」可改）：只在 Harness 前台且已有工程或示例页时响应。
+function useHarnessShortcut(command: AppShortcutId, handler: () => void) {
+  useMenuCommand(command, () => {
+    if (hasWorkspace.value && isPageActive()) handler();
+  });
+}
+
+// 右栏当前是否展开在某一页：再按同一面板的快捷键就收起（对齐 Claude Desktop 的面板开关）。
+function rightShowing(tab: HarnessInspectorTab) {
+  return inspectorTab.value === tab && (effectiveNarrow.value ? rightDrawerOpen.value : !rightCollapsed.value);
+}
+
+// 按左栏顺序（置顶在前）在当前工程的会话间切换；新对话草稿时下一个从第一条开始。
+function stepSession(offset: 1 | -1) {
+  const directory = currentDirectory.value;
+  if (!directory) return;
+  const pinned = pinnedSessions.value[directory] ?? [];
+  const list = [...(displaySessionsByDirectory.value[directory] ?? displayHistory.value)]
+    .sort((a, b) => (pinned.includes(a.file) ? pinned.indexOf(a.file) : pinned.length) - (pinned.includes(b.file) ? pinned.indexOf(b.file) : pinned.length));
+  if (!list.length) return;
+  const activeFile = (activeKernel.value === "codacli" ? agentState.parentFile : undefined) || displaySessionFile.value;
+  const index = list.findIndex(item => item.file === activeFile);
+  const next = list[index < 0 ? (offset > 0 ? 0 : list.length - 1) : (index + offset + list.length) % list.length];
+  if (next && next.file !== activeFile) onSelectSession(next.file);
+}
+
+useHarnessShortcut("harness.search", () => { searchModalVisible.value = !searchModalVisible.value; });
+useHarnessShortcut("harness.nextSession", () => stepSession(1));
+useHarnessShortcut("harness.prevSession", () => stepSession(-1));
+useHarnessShortcut("harness.toggleDiff", () => rightShowing("git") ? collapseRight() : openGitInspector());
+useHarnessShortcut("harness.toggleTerminal", () => rightShowing("remote") ? collapseRight() : onSearchCommand("tabRemote"));
+// 收起时连放大态一并还原（collapseRight），免得右栏收起后仍铺满。
+useHarnessShortcut("harness.toggleRight", () => (effectiveNarrow.value ? rightDrawerOpen.value : !rightCollapsed.value) ? collapseRight() : expandRight());
+useHarnessShortcut("harness.toggleMaximize", () => onSearchCommand("toggleMaximize"));
+useHarnessShortcut("harness.tabFiles", () => onSearchCommand("tabFiles"));
+useHarnessShortcut("harness.tabMemory", () => onSearchCommand("tabMemory"));
+useHarnessShortcut("harness.tabRemoteFiles", () => onSearchCommand("tabRemoteFiles"));
+useHarnessShortcut("harness.toggleSwap", () => onSearchCommand("toggleSwap"));
+useHarnessShortcut("harness.resumeChat", () => onSearchCommand("resumeChat"));
+useHarnessShortcut("harness.refreshSessions", () => onSearchCommand("refreshSessions"));
+useHarnessShortcut("harness.pickDirectory", () => onSearchCommand("pickDirectory"));
 
 onMounted(() => {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {

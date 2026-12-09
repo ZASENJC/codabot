@@ -34,7 +34,7 @@ type ModuleSettingsEntry = {
 // 各模块弹窗配置注册表：仅挂入已实现设置面板的模块在「设置 → 模块」展示「设置」按钮，后续新增面板只需在此补全。
 const moduleSettingsRegistry: Partial<Record<ManagedModuleId, ModuleSettingsEntry>> = {
   work: {
-    subtitle: "管理功能视图、画布与连线、节点菜单与快捷键。",
+    subtitle: "管理功能视图、画布与连线、节点菜单（画布快捷键在「设置 → 通用 → 快捷键」）。",
     component: defineAsyncComponent(() => import("./general/index.vue")),
   },
   harness: {

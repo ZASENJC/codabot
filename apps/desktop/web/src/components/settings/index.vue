@@ -107,6 +107,8 @@ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { appProduct } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
+import { isMobile } from "@/lib/platform";
+import { takeSettingsReveal } from "@/lib/settingsReveal";
 import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import {
@@ -153,6 +155,7 @@ const settingsTabs: SettingsTab[] = ([
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
+      ...(isMobile ? [] : [part("shortcuts", "快捷键", () => import("./panels/shortcuts.vue"))]),
       ...(showWorkInGeneral ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),
     ],
@@ -308,6 +311,9 @@ watch(visible, value => {
   if (!value) return;
   preloadParts();
   if (initialPanel) reveal(initialPanel);
+  // 「查看快捷键」等经 settings 命令打开时要切到的分类，见 lib/settingsReveal.ts。
+  const requested = takeSettingsReveal();
+  if (requested) reveal(requested);
 }, { immediate: true });
 
 watch(() => initialPanel, id => { reveal(id); }, { immediate: true });
@@ -319,13 +325,21 @@ function showPanel(id: string) {
 }
 function onAccountLogin() { showPanel("account"); }
 function onOpenProviders() { showPanel("providers"); }
+// 已打开的设置弹窗就地切换（如「查看快捷键」），见 lib/settingsReveal.ts。
+function onReveal(event: WindowEventMap["coda:settings-reveal"]) {
+  if (!visible.value || !findTab(event.detail)) return;
+  event.preventDefault();
+  reveal(event.detail);
+}
 onMounted(() => {
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:open-providers", onOpenProviders);
+  window.addEventListener("coda:settings-reveal", onReveal);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:open-providers", onOpenProviders);
+  window.removeEventListener("coda:settings-reveal", onReveal);
 });
 </script>
 

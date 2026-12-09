@@ -1124,7 +1124,7 @@ const placeholder = computed(() => {
   return `发给 ${brandName.value}（/ 开头为斜杠命令）`;
 });
 const sendLabel = computed(() => {
-  if (working.value && !hasSendableDraft.value) return "停止";
+  if (working.value && !hasSendableDraft.value) return "停止（Esc）";
   if (working.value) return "排队发送";
   return session.value && ended.value ? "续接并发送" : "发送";
 });
@@ -1491,11 +1491,12 @@ function onKeydown(event: KeyboardEvent) {
     else if (!sending.value && !inputDisabled.value && sendReady.value && draftQuotes.value.length && !hasSendableDraft.value) {
       toast.info("请输入针对引用内容的回复");
     }
-  } else if (event.key === "Escape" && !text.value) {
+  } else if (event.key === "Escape") {
+    // 工作中按 Esc 停止，与终端里的 Claude Code / agy 一致；输入框里已写的草稿保留，停下后可直接发送。
     if (working.value) {
       event.preventDefault();
       void onStop();
-    } else if (activeSuggestion.value) {
+    } else if (!text.value && activeSuggestion.value) {
       event.preventDefault();
       dismissedSuggestion.value = activeSuggestion.value;
     } else if (collapseComposerIfIdle()) {

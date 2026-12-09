@@ -102,7 +102,9 @@ import { workbenchInstalled } from "@/lib/workbenchState";
 import { canAutoUpdateLeave, keptHarnessRoute, keptNewsRoute, keptScienceRoute, keptWorkPageRoute, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
-import { dispatchMenuCommand } from "@/lib/menuCommand";
+import { installAppShortcuts } from "@/lib/appShortcuts";
+import { dispatchMenuCommand, useMenuCommand } from "@/lib/menuCommand";
+import { requestSettingsReveal, revealInOpenSettings } from "@/lib/settingsReveal";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -303,20 +305,6 @@ function preventPageZoom(event: WheelEvent) {
 function preventGestureZoom(event: Event) {
   event.preventDefault();
 }
-function fontScaleDirection(key: string) {
-  if (key === "=" || key === "+") return "in";
-  if (key === "-") return "out";
-  if (key === "0") return "reset";
-  return undefined;
-}
-// 只按平台主修饰键（macOS ⌘，其他 Ctrl），不与另一个混按。
-function primaryModifierOnly(event: KeyboardEvent) {
-  return isMacWindow ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-}
-// 终端（tmux 前缀 Ctrl+B）与富文本、代码编辑区（加粗）里的 Ctrl/⌘+B 留给它们自己。
-function keepsOwnShortcut(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest(".xterm")));
-}
 let fontScaleToast: ToastHandle | undefined;
 function adjustFontScale(direction: "in" | "out" | "reset") {
   const before = uiSettings.value.fontScale;
@@ -325,38 +313,21 @@ function adjustFontScale(direction: "in" | "out" | "reset") {
   fontScaleToast?.close();
   fontScaleToast = toast.info({ message: `字体大小 ${next}%${edge}`, duration: 1500 });
 }
-function preventPageZoomShortcut(event: KeyboardEvent) {
-  const direction = (event.ctrlKey || event.metaKey) && !event.altKey ? fontScaleDirection(event.key) : undefined;
-  if (direction) {
-    // 画布缩放、终端字号等页面已处理的按键只取消浏览器缩放；其余在桌面端调整「设置 → 界面 → 字体大小」。
-    if (isDesktop && !event.defaultPrevented && !event.isComposing && primaryModifierOnly(event)) adjustFontScale(direction);
-    event.preventDefault();
-    return;
-  }
-  if (!isDesktop || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !primaryModifierOnly(event)) return;
-  if (event.code === "KeyB") {
-    if (event.repeat || keepsOwnShortcut(event.target)) return;
-    event.preventDefault();
-    dispatchMenuCommand("toggleSidebar");
-    return;
-  }
-  // 非 macOS 桌面端没有原生菜单拦截 CmdOrCtrl+N / CmdOrCtrl+,，统一经菜单命令总线交给当前前台页面处理。
-  if (isMacWindow) return;
-  const key = event.key.toLowerCase();
-  if (key === "n") {
-    event.preventDefault();
-    dispatchMenuCommand("new");
-  } else if (key === ",") {
-    event.preventDefault();
-    dispatchMenuCommand("settings");
-  }
-}
 // 仅取消浏览器默认缩放，继续传递事件供 Vue Flow 缩放工作台。
 window.addEventListener("wheel", preventPageZoom, { capture: true, passive: false });
 window.addEventListener("gesturestart", preventGestureZoom, { passive: false });
 window.addEventListener("gesturechange", preventGestureZoom, { passive: false });
-// 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
-window.addEventListener("keydown", preventPageZoomShortcut);
+// 应用快捷键统一在冒泡阶段识别：工作台、终端字号等页面在此之前已处理的按键优先。
+const uninstallAppShortcuts = installAppShortcuts();
+useMenuCommand("zoomIn", () => adjustFontScale("in"));
+useMenuCommand("zoomOut", () => adjustFontScale("out"));
+useMenuCommand("zoomReset", () => adjustFontScale("reset"));
+// 「查看快捷键」：已有设置弹窗开着就在其中切到快捷键子栏，否则让前台页面照「打开设置」打开自己的设置并切过去。
+useMenuCommand("showShortcuts", () => {
+  if (revealInOpenSettings("shortcuts")) return;
+  requestSettingsReveal("shortcuts");
+  dispatchMenuCommand("settings");
+});
 
 function isRemoteDesktopQueryEnabled(value: unknown): boolean {
   return value === "1" || (Array.isArray(value) && value.includes("1"));
@@ -421,7 +392,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("wheel", preventPageZoom, true);
   window.removeEventListener("gesturestart", preventGestureZoom);
   window.removeEventListener("gesturechange", preventGestureZoom);
-  window.removeEventListener("keydown", preventPageZoomShortcut);
+  uninstallAppShortcuts();
   window.removeEventListener("hashchange", checkRemoteDesktopLaunchTrigger);
   window.removeEventListener("coda:open-remote-desktop", handleOpenRemoteDesktopEvent);
   document.removeEventListener("visibilitychange", syncPageVisible);

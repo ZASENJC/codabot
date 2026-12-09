@@ -1,4 +1,5 @@
 import { IconBrain, IconFileCode, IconGitCompare, IconMessageCircle, IconMessagePlus, IconServer, IconSettings } from "@tabler/icons-vue";
+import type { AppShortcutId } from "@coda/contracts/appShortcuts";
 
 export type HarnessCommandId =
   | "resumeChat"
@@ -15,6 +16,24 @@ export type HarnessCommandId =
   | "toggleSwap"
   | "toggleMaximize"
   | "openSettings";
+
+// 命令对应的应用快捷键（宿主统一识别，主人可在设置里改键）：搜索面板按它显示当前键位。
+export const harnessCommandShortcuts: Record<HarnessCommandId, AppShortcutId> = {
+  resumeChat: "harness.resumeChat",
+  newChat: "new",
+  pickDirectory: "harness.pickDirectory",
+  refreshSessions: "harness.refreshSessions",
+  tabGit: "harness.toggleDiff",
+  tabFiles: "harness.tabFiles",
+  tabMemory: "harness.tabMemory",
+  tabRemote: "harness.toggleTerminal",
+  tabRemoteFiles: "harness.tabRemoteFiles",
+  toggleLeft: "toggleSidebar",
+  toggleRight: "harness.toggleRight",
+  toggleSwap: "harness.toggleSwap",
+  toggleMaximize: "harness.toggleMaximize",
+  openSettings: "settings",
+};
 
 // 同一份动作元数据用于全局搜索、内置会话和 ACP 会话。
 export const slashActions = [
