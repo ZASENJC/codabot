@@ -1561,6 +1561,7 @@ async fn makeMcpApprovedCall(
         target,
         host: Arc::new(McpApprovalHost { review }),
         policy,
+        standing: None,
         question: None,
         ownerWords: vec![],
         profile: Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false)

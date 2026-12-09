@@ -68,8 +68,9 @@ pub(crate) fn isBuiltinBotAvatarId(value: &str) -> bool {
         .any(|id| id == value)
 }
 
-pub(crate) fn isExclusiveToolPlugin(name: &str) -> bool {
-    cards["exclusiveToolPlugins"]
+/// 连接器插件对所有 Coda 开放，不进 Coda 的插件绑定；旧绑定里的这些名字写入时去掉。
+pub(crate) fn isConnectorToolPlugin(name: &str) -> bool {
+    cards["connectorToolPlugins"]
         .as_array()
         .into_iter()
         .flatten()
@@ -569,31 +570,6 @@ pub(crate) fn forgetBot(registry: &mut BotRegistry, file: &str) {
         .retain(|entry| entry != file && (!entry.starts_with("folder:") || validFolders.contains(entry)));
 }
 
-pub(crate) fn releaseExclusivePluginsFromOthers(
-    registry: &mut BotRegistry,
-    ownerFile: &str,
-    tools: &[String],
-) {
-    let claimed: Vec<&str> = tools
-        .iter()
-        .map(String::as_str)
-        .filter(|name| isExclusiveToolPlugin(name))
-        .collect();
-    if claimed.is_empty() {
-        return;
-    }
-    for (otherFile, otherMeta) in &mut registry.bots {
-        if otherFile == ownerFile {
-            continue;
-        }
-        if let Some(plugins) = &mut otherMeta.plugins
-            && !plugins.tools.is_empty()
-        {
-            plugins.tools.retain(|name| !claimed.contains(&name.as_str()));
-        }
-    }
-}
-
 /// 进程内 `bots.json` 的唯一写者。
 pub struct BotRegistryStore {
     bots: PathBuf,
@@ -1084,7 +1060,10 @@ impl BotRegistryStore {
                 let mut out = Vec::new();
                 for item in items {
                     let trimmed = item.trim().to_owned();
-                    if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                    if !trimmed.is_empty()
+                        && !isConnectorToolPlugin(&trimmed)
+                        && seen.insert(trimmed.clone())
+                    {
                         out.push(trimmed);
                     }
                 }
@@ -1099,7 +1078,6 @@ impl BotRegistryStore {
                     "请在「设置 → 扩展 → 插件 → 邮箱」中管理绑定",
                 ));
             }
-            releaseExclusivePluginsFromOthers(registry, file, &saved.tools);
             let meta = registry.bots.entry(file.to_owned()).or_default();
             meta.plugins = Some(saved.clone());
             Ok(Some(saved))

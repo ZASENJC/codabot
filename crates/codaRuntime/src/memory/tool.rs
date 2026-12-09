@@ -141,7 +141,12 @@ impl MemoryContext {
         let mut desc: Value =
             serde_json::from_str(&include_str!("toolDescriptor.json").replace("{canWrite}", &writable))
                 .expect("内置的记忆工具声明必须是有效 JSON");
-        if self.isolated {
+        if self.isolated && self.archiveTarget.as_ref().is_some_and(|t| !t.isScience) {
+            desc["description"] = Value::String(
+                "读写这个 QQ 会话专属的分层记忆（只在本群或本私聊，不与主记忆库或其他 QQ 会话共享；群聊记忆群里所有人都会读到，不要写主人的私事或本机内容）。用 search/add/update/invalidate 维护本会话的长期事实、约定与流程（durable/explicit）与近期情况（ephemeral）；read/save 读写本会话 .memory/MEMORY.md 档案。"
+                    .to_owned(),
+            );
+        } else if self.isolated {
             desc["description"] = Value::String(
                 "读写本论文工作区专属的分层记忆（仅垂直存在于当前论文工作区，不与个人记忆库或其他论文工作区共享）。优先用 search/add/update/invalidate 维护课题假设、研究规范、核心结论（durable/explicit）与阶段进展（ephemeral）；read/save 读写本工作区 .coda/science/memories/MEMORY.md 档案。"
                     .to_owned(),
@@ -344,6 +349,12 @@ impl MemoryStore {
                 return Err(bad("主人的置顶记忆在 memory.md 里，用 read 与 save 维护"));
             }
             if args.tier == Some(TierArg::Ephemeral) {
+                if context.noEphemeral {
+                    return Err(MemoryError::new(
+                        403,
+                        "这个会话关闭了临时记忆，请改存为长期记忆（durable）或不记",
+                    ));
+                }
                 if pinned {
                     return Err(bad("临时低熵记忆不能设为常驻置顶"));
                 }

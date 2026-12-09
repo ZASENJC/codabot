@@ -59,6 +59,8 @@ pub struct BackgroundPlugins {
     account: Option<Arc<DesktopAccountAuthority>>,
     mailbox: Arc<mailbox::MailboxBackground>,
     qqOfficial: Arc<qqOfficial::QqOfficialBackground>,
+    /// 权限连接器批准后补跑例行任务用。
+    dispatch: Arc<NativeDispatch>,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: CancellationToken,
 }
@@ -101,7 +103,7 @@ impl BackgroundPlugins {
             profile,
             runtime.clone(),
             desktopHost.clone(),
-            dispatch,
+            dispatch.clone(),
             settings.clone(),
             account.clone(),
             isLocal.clone(),
@@ -113,6 +115,7 @@ impl BackgroundPlugins {
             account,
             mailbox: mailboxBg,
             qqOfficial: qqBg,
+            dispatch,
             isLocal,
             cancel: CancellationToken::new(),
         });
@@ -334,6 +337,19 @@ impl BackgroundPlugins {
         if pluginId == "qqOfficial" && matches!(action, "bindSecret" | "listModels") {
             return self.qqOfficial.manage(action, &input).await;
         }
+        if pluginId == crate::permissionConnector::pluginId {
+            // 停用时只读动作照常返回（面板显示已停用），其余动作由模块自己拒绝。
+            let continuation: Arc<dyn crate::permissionConnector::Continuation> = self.clone();
+            return crate::permissionConnector::manage(
+                &self.runtime.config().dataRoot,
+                &self.desktopHost,
+                Some(continuation),
+                action,
+                &input,
+            )
+            .await
+            .map_err(|err| fail(400, "INVALID_INPUT", format!("{err:#}")));
+        }
         if !self.runtime.isPluginEnabled(pluginId) {
             if pluginId == "fishPet" && action == "status" {
                 return Ok(json!({ "running": false, "enabled": false }));
@@ -491,5 +507,53 @@ impl BackgroundPlugins {
         self.cancel.cancel();
         self.mailbox.stop().await;
         self.qqOfficial.stop().await;
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::permissionConnector::Continuation for BackgroundPlugins {
+    async fn continueConnector(
+        &self,
+        pending: &crate::permissionConnector::Pending,
+        note: &str,
+    ) -> anyhow::Result<String> {
+        let crate::permissionConnector::PendingSource::Connector { connector, .. } = &pending.source
+        else {
+            anyhow::bail!("不是 IM 来的请求");
+        };
+        match connector.as_str() {
+            "qqOfficial" => {
+                if !self.runtime.isPluginEnabled("qqOfficial") {
+                    anyhow::bail!("QQ 官方机器人已停用");
+                }
+                self.qqOfficial
+                    .continueAfterGrant(pending, note)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            }
+            _ => anyhow::bail!("这个 IM 平台不支持自动继续"),
+        }
+    }
+
+    async fn continueRoutine(
+        &self,
+        pending: &crate::permissionConnector::Pending,
+        note: &str,
+    ) -> anyhow::Result<String> {
+        let crate::permissionConnector::PendingSource::Routine { routineId, .. } = &pending.source
+        else {
+            anyhow::bail!("不是例行任务的请求");
+        };
+        crate::routes::bot::scheduler::continueRoutine(
+            &self.desktopHost,
+            &self.dispatch,
+            self.account.as_deref(),
+            &pending.file,
+            routineId,
+            &pending.id,
+            note,
+        )
+        .await
+        .map_err(anyhow::Error::msg)
     }
 }

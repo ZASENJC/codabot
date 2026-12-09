@@ -66,15 +66,17 @@ pub enum BotChannel {
         localClient: bool,
         bridges: PageBridges,
     },
-    /// sender 已由连接器对照绑定账号判定，群 ID 取自已验证的入站事件。
+    /// sender 已由连接器对照绑定账号判定，会话取自已验证的入站事件。
     Connector {
         sender: Sender,
-        groupId: Option<String>,
+        chat: crate::delegation::background::ConnectorTurn,
     },
     /// 旧记录缺少 restricted 时，沿用调度器按 localClient 推导的保守边界。
     Routine {
         localClient: bool,
         restricted: Option<bool>,
+        /// 例行任务 ID；旧调用方没有时为 None，权限连接器不匹配任务卡授权。
+        routineId: Option<String>,
     },
     /// 转达、主持派发或 directTo。来源权限来自父回合，不能由被委派者指定。
     Relay {
@@ -125,6 +127,8 @@ pub enum SkillAccess {
 pub enum QqMemory<'a> {
     None,
     CurrentGroup(&'a str),
+    /// QQ 私聊：带本私聊的记忆；主人私聊另可按问话带上别的会话（跨会话查询）。
+    CurrentChat(&'a str),
     MatchQuery,
 }
 
@@ -199,6 +203,7 @@ impl Profile {
             Some(BotChannel::Routine {
                 restricted,
                 localClient,
+                ..
             }) => restricted.unwrap_or(!localClient),
             Some(BotChannel::Relay { restricted, .. }) => *restricted,
             _ => self.device() == Some(Device::Paired),
@@ -242,7 +247,7 @@ impl Profile {
     }
 
     pub fn ownerWordsOnly(&self) -> bool {
-        matches!(self.channel(), Some(BotChannel::Connector { sender, groupId: Some(_) }) if sender.owner)
+        matches!(self.channel(), Some(BotChannel::Connector { sender, chat }) if sender.owner && chat.groupId().is_some())
     }
 
     pub fn chatOnly(&self) -> bool {
@@ -276,10 +281,15 @@ impl Profile {
             return QqMemory::None;
         }
         match self.channel() {
-            Some(BotChannel::Connector {
-                groupId: Some(id),
-                sender,
-            }) if !sender.owner || self.platform == Platform::Desktop => QqMemory::CurrentGroup(id),
+            Some(BotChannel::Connector { chat, sender })
+                if chat.groupId().is_some()
+                    && (!sender.owner || self.platform == Platform::Desktop) =>
+            {
+                QqMemory::CurrentGroup(&chat.targetId)
+            }
+            Some(BotChannel::Connector { chat, .. }) if chat.chatType == "c2c" => {
+                QqMemory::CurrentChat(&chat.targetId)
+            }
             Some(_) if self.platform == Platform::Desktop && self.sender().owner => {
                 QqMemory::MatchQuery
             }
@@ -336,6 +346,18 @@ impl Profile {
                 channel: BotChannel::Page { device: Device::Local, localClient: true, bridges },
                 seat: BotSeat::Default
             } if bridges.question)
+    }
+
+    /// 权限连接器的会话内授予（docs/imConnectorDesign.md §6.4）：App 页面上主人的单聊回合，
+    /// 有提问通道、不受限；QQ、例行任务、转达、群聊主持、Work 与对外 MCP 都没有。
+    pub fn grantControl(&self) -> bool {
+        matches!(&self.entry, Entry::Bot {
+            channel: BotChannel::Page { bridges, .. },
+            seat: BotSeat::Default | BotSeat::Solo,
+        } if bridges.question)
+            && self.ownerContext()
+            && !self.restricted()
+            && !self.chatOnly()
     }
 
     pub fn hasWorkspace(&self) -> bool {

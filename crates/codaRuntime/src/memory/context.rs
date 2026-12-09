@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// QQ 会话独立记忆库里唯一的作用域键（每个会话一个库，键可以相同）。
+pub const qqChatScope: &str = "qq:chat";
+/// QQ 会话记忆档案的元数据标识与整理目标键。
+pub const qqChatDigestKey: &str = "__qqchat__";
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryScope {
@@ -46,6 +51,8 @@ pub struct MemoryContext {
     read: Vec<(MemoryScope, Vec<String>)>,
     pub(super) write: Vec<(MemoryScope, String)>,
     labels: Vec<(String, String)>,
+    pub(super) noEphemeral: bool,
+    restrictExtraction: bool,
 }
 
 impl MemoryContext {
@@ -61,6 +68,8 @@ impl MemoryContext {
             read: vec![(MemoryScope::Owner, vec!["owner".into()])],
             write: vec![(MemoryScope::Owner, "owner".into())],
             labels: vec![("owner".into(), "主人".into())],
+            noEphemeral: false,
+            restrictExtraction: false,
         }
     }
 
@@ -97,6 +106,8 @@ impl MemoryContext {
                 ("owner".into(), "主人".into()),
                 (wsScope, format!("自己（工程「{cleanName}」）")),
             ],
+            noEphemeral: false,
+            restrictExtraction: false,
         }
     }
 
@@ -121,7 +132,66 @@ impl MemoryContext {
                 "science:workspace".into(),
                 format!("本论文工作区「{cleanName}」"),
             )],
+            noEphemeral: false,
+            restrictExtraction: false,
         }
+    }
+
+    /// QQ 会话垂直隔离上下文（docs/imConnectorDesign.md §7）：绑定该群聊或私聊独立的记忆库，不读写主记忆库与其他 QQ 会话。
+    /// `writable` 只在主人回合且开了「记忆工具」时为真；群友回合只能读，记忆靠后台提炼。
+    pub fn forQqChat(
+        chatDir: &Path,
+        displayName: &str,
+        isGroup: bool,
+        speaker: &str,
+        writable: bool,
+        allowPinned: bool,
+        skills: bool,
+    ) -> Self {
+        let cleanName = if displayName.is_empty() {
+            if isGroup { "QQ 群" } else { "QQ 私聊" }
+        } else {
+            displayName
+        };
+        let label = if isGroup {
+            format!("本群「{cleanName}」")
+        } else {
+            format!("本私聊「{cleanName}」")
+        };
+        Self {
+            writer: label.clone(),
+            speaker: speaker.to_owned(),
+            source: Some(qqChatScope.to_owned()),
+            allowPinned: writable && allowPinned,
+            isolated: true,
+            archiveTarget: Some(ArchiveTarget::qqChat(chatDir, cleanName, skills)),
+            sharedArchiveTarget: None,
+            read: vec![(MemoryScope::Agent, vec![qqChatScope.into()])],
+            write: if writable {
+                vec![(MemoryScope::Agent, qqChatScope.into())]
+            } else {
+                vec![]
+            },
+            labels: vec![(qqChatScope.into(), label)],
+            noEphemeral: false,
+            restrictExtraction: false,
+        }
+    }
+
+    /// 关掉「临时记忆」的 QQ 会话：工具与自动提取都不写低熵临时记忆。
+    pub fn withoutEphemeral(mut self, off: bool) -> Self {
+        self.noEphemeral = off;
+        self
+    }
+
+    /// 只允许降级提取（不产生 S 级），用于 QQ 非主人会话与群聊记录。
+    pub fn withRestrictedExtraction(mut self, on: bool) -> Self {
+        self.restrictExtraction = on;
+        self
+    }
+
+    pub fn restrictedExtraction(&self) -> bool {
+        self.restrictExtraction
     }
 
     /// 仅接受受信宿主传来的身份和 QJS 返回的作用域分类；工具参数不能传入存储键。
@@ -170,6 +240,8 @@ impl MemoryContext {
                 })
                 .collect(),
             labels,
+            noEphemeral: false,
+            restrictExtraction: false,
         }
     }
 
@@ -197,7 +269,8 @@ impl MemoryContext {
 
     pub(super) fn readable(&self, scope: Option<MemoryScope>) -> Vec<String> {
         if self.isolated {
-            return vec!["science:workspace".to_owned()];
+            // 垂直隔离库（论文工作区、QQ 会话）只有一个作用域，与工具参数无关。
+            return self.read.first().map(|(_, keys)| keys.clone()).unwrap_or_default();
         }
         self.read
             .iter()
@@ -221,7 +294,9 @@ impl MemoryContext {
 
     pub(super) fn key(&self, scope: Option<MemoryScope>) -> MemoryResult<&str> {
         if self.isolated {
-            return Ok("science:workspace");
+            return self.write.first().map(|(_, key)| key.as_str()).ok_or_else(|| {
+                MemoryError::new(403, "这一轮不能写本会话记忆")
+            });
         }
         let targetScope = scope.or_else(|| {
             if self.write.iter().any(|(s, _)| *s == MemoryScope::Agent) {
