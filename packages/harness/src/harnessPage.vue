@@ -190,6 +190,42 @@
                 <icon-cloud :size="13" aria-hidden="true" />
                 <span class="mirrorDot" :data-tone="toneOf(currentDirectory)" aria-hidden="true" />
               </span>
+              <!-- 本机 Antigravity（acp:agy）且镜像存在待审改动时，在顶栏收为紧凑提示胶囊，点击看说明并直达审阅（A-D9） -->
+              <popoverPanel
+                v-if="!isGuidePreview && currentDirectory && activeKernel === 'acp:agy' && mirrorPendingCount > 0"
+                v-model:visible="mirrorReviewPopoverOpen"
+                class="mirrorReviewTrigger electrobun-webkit-app-region-no-drag"
+                trigger="click"
+                placement="bottom-start"
+                :offset="6"
+                :width="320"
+                panelLabel="待审远端改动提醒">
+                <template #reference>
+                  <button
+                    type="button"
+                    class="mirrorReviewPill electrobun-webkit-app-region-no-drag"
+                    :aria-label="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截`"
+                    :title="`当前镜像工作区有 ${mirrorPendingCount} 项待审远端改动；Antigravity 不受 Coda 信任门拦截，点击查看或前往审阅`">
+                    <icon-alert-triangle :size="12" aria-hidden="true" />
+                    <span class="mirrorReviewLabel">待审</span>
+                    <span class="tabularNums">{{ mirrorPendingCount }}</span>
+                  </button>
+                </template>
+                <div class="mirrorReviewPopover">
+                  <div class="mirrorReviewHead">
+                    <icon-alert-triangle class="mirrorReviewIcon" :size="15" aria-hidden="true" />
+                    <span>待审远端改动</span>
+                    <span class="mirrorReviewCount tabularNums">{{ mirrorPendingCount }} 项</span>
+                  </div>
+                  <p class="mirrorReviewDesc">
+                    远端改动命中了可执行配置或 Agent 指令文件清单。Antigravity（agy）在独立子进程中执行本地命令并读取工作区指令，不受 Coda 信任门拦截；建议先审阅确认{{ acpStore.status.value?.sandbox ? "" : "，或为 agy 开启终端沙盒" }}。
+                  </p>
+                  <div class="mirrorReviewActions">
+                    <actionButton variant="ink" size="small" @click="openMirrorReview">前往审阅</actionButton>
+                    <actionButton variant="ghost" size="small" @click="mirrorReviewPopoverOpen = false">知道了</actionButton>
+                  </div>
+                </div>
+              </popoverPanel>
               <sessionServices
                 v-if="activeKernel === 'codacli' && !isGuidePreview && currentDirectory"
                 :directory="currentDirectory"
@@ -397,7 +433,6 @@
                 :directory="currentDirectory"
                 :store="acpStore"
                 :slashActions="sessionSlashActions"
-                :mirrorPendingCount="mirrorPendingCount"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
@@ -718,6 +753,7 @@ import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, pro
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconCheck,
   IconCloud,
@@ -1725,7 +1761,31 @@ provide(agentScopeKey, {
 // 工程的镜像状态：工程目录本身的同步优先，其次落在工程子目录里的
 const mirrorOf = (directory: string) => syncStore.forProject(directory)[0];
 const currentMirror = computed(() => (currentDirectory.value ? mirrorOf(currentDirectory.value) : undefined));
-const mirrorPendingCount = computed(() => currentMirror.value?.counts.pendingReview ?? 0);
+const pendingReviewMirrors = computed(() => (
+  currentDirectory.value
+    ? syncStore.forProject(currentDirectory.value).filter(item => item.counts.pendingReview > 0)
+    : []
+));
+const mirrorPendingCount = computed(() =>
+  pendingReviewMirrors.value.reduce((sum, item) => sum + item.counts.pendingReview, 0),
+);
+const mirrorReviewPopoverOpen = ref(false);
+
+watch([activeKernel, currentDirectory, mirrorPendingCount], ([kernel, , count]) => {
+  if (kernel !== "acp:agy" || count <= 0) mirrorReviewPopoverOpen.value = false;
+});
+
+function openMirrorReview() {
+  const target = pendingReviewMirrors.value[0];
+  if (!target) return;
+  mirrorReviewPopoverOpen.value = false;
+  syncStore.openDetail(target.binding.bindingId, "review");
+  if (effectiveNarrow.value) {
+    inspectorTab.value = "remote";
+    rightDrawerOpen.value = true;
+    leftDrawerOpen.value = false;
+  }
+}
 const toneOf = (directory: string): SyncTone => {
   const mirror = mirrorOf(directory);
   if (!mirror) return "offline";
@@ -4207,6 +4267,56 @@ onBeforeUnmount(() => {
     }
   }
 
+  :deep(.mirrorReviewTrigger) {
+    flex-shrink: 0;
+  }
+
+  .mirrorReviewPill {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--uiSpace4);
+    height: 22px;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font: inherit;
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiWarningIcon);
+    }
+
+    &:hover {
+      background: color-mix(in srgb, var(--uiWarningIcon) 22%, var(--uiWarningTint));
+    }
+
+    &:active {
+      transform: scale(0.96);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFocusPlate);
+      color: var(--uiTextPrimary);
+    }
+
+    // 顶栏很窄时只留警示图标与个数（同 sessionServices.vue）
+    @container (max-width: 480px) {
+      .mirrorReviewLabel { display: none; }
+    }
+  }
+
   .writerTag {
     padding: 0 var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
@@ -4274,6 +4384,53 @@ onBeforeUnmount(() => {
 .harnessRemoteDialogBody {
   max-height: min(68vh, 560px);
   overflow: hidden;
+}
+
+.mirrorReviewPopover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+
+  .mirrorReviewHead {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 600;
+
+    .mirrorReviewIcon {
+      flex-shrink: 0;
+      color: var(--uiWarningIcon);
+    }
+
+    .mirrorReviewCount {
+      margin-left: auto;
+      padding: 0 var(--uiSpace6);
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+    }
+  }
+
+  .mirrorReviewDesc {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: 1.6;
+  }
+
+  .mirrorReviewActions {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding-top: var(--uiSpace2);
+  }
 }
 
 .subAgentPopover {

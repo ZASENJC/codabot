@@ -1,13 +1,5 @@
 <template>
   <div class="acpConversation">
-    <!-- 远端镜像工作区待审提醒（A-D9） -->
-    <div v-if="mirrorPendingCount > 0" class="acpMirrorWarn" role="alert">
-      <icon-alert-triangle :size="15" aria-hidden="true" />
-      <span>
-        当前镜像工作区存在 {{ mirrorPendingCount }} 项待审远端改动；Antigravity（agy）在独立子进程中执行本地命令，不受 Coda 信任门拦截，建议先在同步面板完成审阅。
-      </span>
-    </div>
-
     <!-- 主内容区域：引导卡 / 消息流 -->
     <div ref="scrollRef" class="acpScroll" @scroll.passive="onScroll">
       <!-- 检测中 -->
@@ -716,7 +708,6 @@ import { diffView, formatJson, hasArgs, shortPath, toolLabel } from "../rows/too
 const props = defineProps<{
   directory: string;
   store: AcpSessionStore;
-  mirrorPendingCount: number;
   slashActions: readonly SlashActionItem[];
 }>();
 
@@ -1513,33 +1504,6 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   min-height: 0;
   height: 100%;
   overflow: hidden;
-
-  .acpMirrorWarn {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--uiSpace8);
-    box-sizing: border-box;
-    width: min(calc(100% - var(--uiSpace48)), 880px);
-    margin: var(--uiSpace6) auto 0;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    border: 1px solid var(--uiWarningIcon);
-    background: var(--uiWarningTint);
-    color: var(--uiWarningText);
-    font-size: 12px;
-    line-height: 1.5;
-
-    svg {
-      flex-shrink: 0;
-      margin-top: 2px;
-      color: var(--uiWarningIcon);
-    }
-
-    code {
-      font-family: var(--uiFontMono);
-      font-size: 11px;
-    }
-  }
 
   .acpScroll {
     flex: 1;
