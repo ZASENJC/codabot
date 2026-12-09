@@ -1,37 +1,48 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { HarnessRemoteConnectRequest, HarnessRemotePrompt } from "@coda/contracts/harnessRemote";
 import { connectHost, errorCode, errorMessage, patchHost } from "./remoteApi";
 import type { RemoteSession } from "./remoteSession";
 import { warnIfSelfHost } from "./selfHostWarning";
 
+// `hostId` 是要确认指纹或作答的主机，`goalId` 是用户要连的主机：经跳板连接时前者可能是跳板链上的某一跳。
 export type ConnectFlowState =
-  | { kind: "trust"; hostId: string; keyType: string; fingerprint: string; knownHosts: "match" | "absent" }
-  | { kind: "prompt"; hostId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] }
+  | { kind: "trust"; hostId: string; goalId: string; keyType: string; fingerprint: string; knownHosts: "match" | "absent" }
+  | { kind: "prompt"; hostId: string; goalId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] }
   | { kind: "changed"; hostId: string; message: string }
   | { kind: "error"; hostId: string; message: string };
 
 // 连接流程：连接 → 指纹确认 / keyboard-interactive 作答 / 指纹变更阻断 / 错误；答案与指纹只在内存中流转。
+// 经跳板连接时，跳板链上尚未确认指纹或需要交互验证的一跳由服务端逐个带出；该跳连上后自动接着连目标，不必先单独连接跳板。
 export function useConnectFlow(session: RemoteSession) {
   const flow = ref<ConnectFlowState | null>(null);
   const busy = ref(false);
+  // 正在确认或作答的是跳板链上的一跳时为用户要连的主机，否则为空串（对话框据此写明「途经的跳板主机」）。
+  const viaGoalId = computed(() => (flow.value && "goalId" in flow.value && flow.value.goalId !== flow.value.hostId ? flow.value.goalId : ""));
 
-  async function attempt(hostId: string, body: HarnessRemoteConnectRequest = {}) {
+  async function attempt(hostId: string, body: HarnessRemoteConnectRequest, goalId: string) {
     busy.value = true;
+    let current = hostId;
     try {
-      const result = await connectHost(hostId, body);
+      let result = await connectHost(current, body);
+      while (result.state === "connected" && current !== goalId) {
+        session.setHostState(result.host);
+        current = goalId;
+        result = await connectHost(current, {});
+      }
       if (result.state === "connected") {
         session.setHostState(result.host);
         flow.value = null;
-        void warnIfSelfHost(hostId);
+        void warnIfSelfHost(goalId);
       } else if (result.state === "hostKeyUntrusted") {
-        flow.value = { kind: "trust", hostId, keyType: result.keyType, fingerprint: result.fingerprint, knownHosts: result.knownHosts };
+        const { hostId: target, keyType, fingerprint, knownHosts } = result;
+        flow.value = { kind: "trust", hostId: target, goalId, keyType, fingerprint, knownHosts };
       } else {
-        const { attemptId, name, instructions, prompts } = result;
-        flow.value = { kind: "prompt", hostId, attemptId, name, instructions, prompts };
+        const { hostId: target, attemptId, name, instructions, prompts } = result;
+        flow.value = { kind: "prompt", hostId: target, goalId, attemptId, name, instructions, prompts };
       }
     } catch (error) {
       const message = errorMessage(error, "连接失败");
-      flow.value = errorCode(error) === "HOST_KEY_CHANGED" ? { kind: "changed", hostId, message } : { kind: "error", hostId, message };
+      flow.value = errorCode(error) === "HOST_KEY_CHANGED" ? { kind: "changed", hostId: current, message } : { kind: "error", hostId: current, message };
     } finally {
       busy.value = false;
       void session.refresh();
@@ -39,15 +50,15 @@ export function useConnectFlow(session: RemoteSession) {
   }
 
   function connect(hostId: string) {
-    return attempt(hostId);
+    return attempt(hostId, {}, hostId);
   }
 
   function trust(fingerprint: string) {
-    if (flow.value?.kind === "trust") return attempt(flow.value.hostId, { trustFingerprint: fingerprint });
+    if (flow.value?.kind === "trust") return attempt(flow.value.hostId, { trustFingerprint: fingerprint }, flow.value.goalId);
   }
 
   function answer(answers: string[]) {
-    if (flow.value?.kind === "prompt") return attempt(flow.value.hostId, { attemptId: flow.value.attemptId, answers });
+    if (flow.value?.kind === "prompt") return attempt(flow.value.hostId, { attemptId: flow.value.attemptId, answers }, flow.value.goalId);
   }
 
   async function forgetFingerprint() {
@@ -62,12 +73,12 @@ export function useConnectFlow(session: RemoteSession) {
     } finally {
       busy.value = false;
     }
-    await attempt(hostId);
+    await connect(hostId);
   }
 
   function close() {
     flow.value = null;
   }
 
-  return { flow, busy, connect, trust, answer, forgetFingerprint, close };
+  return { flow, busy, viaGoalId, connect, trust, answer, forgetFingerprint, close };
 }

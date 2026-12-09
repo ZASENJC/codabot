@@ -159,6 +159,12 @@ struct Attempt {
     timer: JoinHandle<()>,
 }
 
+/// 第一段承载：可以拨号，或跳板链上某一跳在等用户确认指纹 / 作答（该跳的结果原样交给前端）。
+enum Carrier {
+    Ready(Via),
+    Pending(ConnectResult),
+}
+
 /// 开始连接前的判定。
 enum Begin {
     AlreadyConnected(HostState),
@@ -281,7 +287,11 @@ impl ConnectionPool {
         };
         let result = self.runConnect(&conn, store, &record, request.trustFingerprint, epoch).await;
         match &result {
+            // 等用户确认指纹（本主机或跳板链上的某一跳），或等某一跳作答：本主机回到未连接，确认 / 作答后由前端重新发起。
             Ok(ConnectResult::HostKeyUntrusted { .. }) => {
+                self.setStatus(&conn, Some(epoch), ConnectionStatus::Disconnected, None);
+            }
+            Ok(ConnectResult::Prompt { hostId, .. }) if *hostId != record.hostId => {
                 self.setStatus(&conn, Some(epoch), ConnectionStatus::Disconnected, None);
             }
             Err(e) => {
@@ -323,7 +333,10 @@ impl ConnectionPool {
 
     async fn runConnect(&self, conn: &Arc<HostConn>, store: &HostStore, record: &HostRecord, trust: Option<String>, epoch: u64) -> Result<ConnectResult, RemoteError> {
         let confirmed = store.knownGet(&record.host, record.port).await?.map(|k| k.fingerprint);
-        let via = self.openVia(store, record).await?;
+        let via = match self.openVia(store, record, true).await? {
+            Carrier::Ready(via) => via,
+            Carrier::Pending(result) => return Ok(result),
+        };
         let dialed = match transport::dial(&record.host, record.port, confirmed.clone(), trust, via).await {
             Ok(d) => d,
             Err(DialError::Untrusted(p)) => return untrusted(record, *p).await,
@@ -363,7 +376,7 @@ impl ConnectionPool {
         let timer = self.expiryTimer(attemptId.clone());
         let attempt = Attempt { hostId: hostId.to_owned(), handle, closed, promptCount: p.prompts.len(), epoch, timer };
         self.inner.attempts.lock().insert(attemptId.clone(), attempt);
-        ConnectResult::Prompt { attemptId, name: p.name, instructions: p.instructions, prompts: p.prompts }
+        ConnectResult::Prompt { hostId: hostId.to_owned(), attemptId, name: p.name, instructions: p.instructions, prompts: p.prompts }
     }
 
     fn expiryTimer(&self, attemptId: String) -> JoinHandle<()> {
@@ -501,14 +514,17 @@ impl ConnectionPool {
     }
 
     /// 第一段承载：无跳板直连；有跳板则先确保整条跳板链已连接，再经最近一跳的 `direct-tcpip` 通道到达目标。
-    async fn openVia(&self, store: &HostStore, record: &HostRecord) -> Result<Via, RemoteError> {
+    /// `interactive`（用户发起的连接）时，跳板链上某一跳要确认指纹或作答则返回该跳的结果，见 [`Self::ensureJump`]。
+    async fn openVia(&self, store: &HostStore, record: &HostRecord, interactive: bool) -> Result<Carrier, RemoteError> {
         if record.jumpHostId.is_none() {
-            return Ok(Via::Direct);
+            return Ok(Carrier::Ready(Via::Direct));
         }
         let chain = store.jumpChain(record).await?;
-        self.ensureJump(store, &chain).await?;
+        if let Some(pending) = self.ensureJump(store, &chain, interactive).await? {
+            return Ok(Carrier::Pending(pending));
+        }
         let channel = self.openDirectTcpip(&chain[0].hostId, &record.host, record.port, 0).await.map_err(|e| connectFailed(format!("经跳板主机连接 {}:{} 失败（{}）", record.host, record.port, e.message)))?;
-        Ok(Via::Jump(channel))
+        Ok(Carrier::Ready(Via::Jump(channel)))
     }
 
     /// 重连路径同样经跳板链：任一上游跳板在重连则稍后再试；用户已断开任一上游跳板则停止；其余按需无交互地连接。
@@ -523,34 +539,45 @@ impl ConnectionPool {
                 }
             }
         }
-        self.openVia(store, record).await.map_err(|e| if e.code == Some("JUMP_HOST_INVALID") { Retry::Stop(e.message) } else { Retry::Again })
+        match self.openVia(store, record, false).await {
+            Ok(Carrier::Ready(via)) => Ok(via),
+            Ok(Carrier::Pending(_)) => Err(Retry::Stop("跳板主机需要确认，请重新连接".to_owned())),
+            Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(Retry::Stop(e.message)),
+            Err(_) => Err(Retry::Again),
+        }
     }
 
-    /// 确保最近一跳（`chain[0]`）已连接；其自身的上游跳板由它的连接流程递归处理。
-    /// 未连接的跳板仅当指纹已确认且认证无需交互才自动连接，否则点名请用户先单独连接一次。
-    async fn ensureJump(&self, store: &HostStore, chain: &[HostRecord]) -> Result<(), RemoteError> {
+    /// 确保最近一跳（`chain[0]`）已连接；其自身的上游跳板由它的连接流程递归处理，所以最先连的是最远的未连接跳板。
+    /// 用户发起的连接（`interactive`）里，某一跳要确认指纹或交互作答时原样返回该跳的结果（`hostId` 即该跳），
+    /// 由前端请用户确认或作答，该跳连上后再重新连接目标，逐跳推进，不必先单独连接跳板。
+    /// 自动重连不打扰用户：只自动连接指纹已确认且无需交互的跳板，否则停下，等用户重新连接。
+    async fn ensureJump(&self, store: &HostStore, chain: &[HostRecord], interactive: bool) -> Result<Option<ConnectResult>, RemoteError> {
         let invalid = |message: String| RemoteError::conflict("JUMP_HOST_INVALID", message);
         let jump = &chain[0];
         if self.status(&jump.hostId) == Some(ConnectionStatus::Connected) {
-            return Ok(());
+            return Ok(None);
         }
-        // 已连接的一跳之外的更上游无需再连；其余按由远及近检查，优先点名最该先单独连接的那一跳。
-        let pending = chain.iter().position(|hop| self.status(&hop.hostId) == Some(ConnectionStatus::Connected)).unwrap_or(chain.len());
-        for hop in chain[..pending].iter().rev() {
-            if store.knownGet(&hop.host, hop.port).await?.is_none() {
-                return Err(invalid(format!("请先单独连接一次跳板主机「{}」并确认其指纹，再连接经它跳转的主机", hop.alias)));
+        if !interactive {
+            // 已连接的一跳之外的更上游无需再连；其余按由远及近检查，优先点名最远的那一跳。
+            let pending = chain.iter().position(|hop| self.status(&hop.hostId) == Some(ConnectionStatus::Connected)).unwrap_or(chain.len());
+            for hop in chain[..pending].iter().rev() {
+                if store.knownGet(&hop.host, hop.port).await?.is_none() {
+                    return Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请重新连接", hop.alias)));
+                }
             }
         }
         match Box::pin(self.connect(store, jump.clone(), ConnectRequest::default())).await {
-            Ok(ConnectResult::Connected { .. }) => Ok(()),
-            Ok(ConnectResult::Prompt { .. }) => {
-                self.dropAttempts(&jump.hostId);
-                if let Some(conn) = self.existing(&jump.hostId) {
+            Ok(ConnectResult::Connected { .. }) => Ok(None),
+            Ok(pending) if interactive => Ok(Some(pending)),
+            Ok(ConnectResult::Prompt { hostId, .. }) => {
+                self.dropAttempts(&hostId);
+                if let Some(conn) = self.existing(&hostId) {
                     self.setStatus(&conn, None, ConnectionStatus::Disconnected, None);
                 }
-                Err(invalid(format!("跳板主机「{}」需要交互验证，请先单独连接它", jump.alias)))
+                let alias = chain.iter().find(|hop| hop.hostId == hostId).map_or(&jump.alias, |hop| &hop.alias);
+                Err(invalid(format!("跳板主机「{alias}」需要交互验证，请重新连接")))
             }
-            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请先单独连接它", jump.alias))),
+            Ok(ConnectResult::HostKeyUntrusted { .. }) => Err(invalid(format!("跳板主机「{}」的指纹尚未确认，请重新连接", jump.alias))),
             Err(e) if e.code == Some("JUMP_HOST_INVALID") => Err(e),
             Err(e) => Err(connectFailed(format!("跳板主机「{}」连接失败：{}", jump.alias, e.message))),
         }
@@ -906,7 +933,7 @@ async fn untrusted(record: &HostRecord, p: Presented) -> Result<ConnectResult, R
         UserKnownHosts::Match => KnownHostsMatch::Match,
         UserKnownHosts::Absent => KnownHostsMatch::Absent,
     };
-    Ok(ConnectResult::HostKeyUntrusted { keyType: p.keyType, fingerprint: p.fingerprint, knownHosts })
+    Ok(ConnectResult::HostKeyUntrusted { hostId: record.hostId.clone(), keyType: p.keyType, fingerprint: p.fingerprint, knownHosts })
 }
 
 fn knownHostsChanged(record: &HostRecord, p: &Presented) -> RemoteError {

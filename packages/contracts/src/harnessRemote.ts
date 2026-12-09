@@ -26,7 +26,7 @@ export interface HarnessRemoteHost {
   defaultRemoteDir?: string;
   /** 已确认的主机公钥，如 `SHA256:...`；未确认时缺省。 */
   fingerprint?: string;
-  /** 单跳 `ProxyJump`：经另一台已保存主机（其自身不得再有跳板）连接。 */
+  /** `ProxyJump`：经另一台已保存主机连接（指向直接前驱，沿链上溯最多 4 跳）。 */
   jumpHostId?: string;
   persistencePreference: HarnessRemotePersistencePreference;
 }
@@ -143,18 +143,21 @@ export interface HarnessRemotePrompt {
  * - `connected`：已建立；
  * - `hostKeyUntrusted`：首次连接，需用户确认指纹后携带 `trustFingerprint` 重新请求；
  * - `prompt`：服务器要求 keyboard-interactive（提示文字来自服务器），携带 `attemptId` + `answers` 续答，答案不落盘。
+ * 后两者的 `hostId` 是要确认或作答的主机：经跳板连接时可能是跳板链上尚未确认指纹或需要交互验证的那一跳
+ * （最远的先来），确认与作答都发往该 `hostId`，它连上后再重新连接原主机，逐跳推进。
  * 指纹与已确认的不一致时不返回本结果，而是 `409 HOST_KEY_CHANGED` 硬阻断。
  */
 export type HarnessRemoteConnectResult =
   | { state: "connected"; host: HarnessRemoteHostState }
   | {
       state: "hostKeyUntrusted";
+      hostId: string;
       keyType: string;
       fingerprint: string;
       /** 与本机 `~/.ssh/known_hosts`（只读参考）的比对结果；记录不一致时同样以 `409 HOST_KEY_CHANGED` 硬阻断。 */
       knownHosts: "match" | "absent";
     }
-  | { state: "prompt"; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
+  | { state: "prompt"; hostId: string; attemptId: string; name: string; instructions: string; prompts: HarnessRemotePrompt[] };
 
 /** 终端启动内容：登录 shell，或在登录 shell 中直接运行远端 CLI（程序退出即终端结束）。 */
 export type HarnessRemoteLaunch = "shell" | "claudeCode" | "codex" | "agy";

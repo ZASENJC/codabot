@@ -398,6 +398,7 @@
       :flow="connector.flow.value"
       :busy="connector.busy.value"
       :hostLabel="hostLabel(connector.flow.value?.hostId)"
+      :goalLabel="hostLabel(connector.viaGoalId.value)"
       :canForget="connector.flow.value?.kind === 'changed'"
       @close="connector.close()"
       @trust="connector.trust($event)"

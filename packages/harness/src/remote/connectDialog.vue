@@ -5,6 +5,9 @@
     width="460px"
     :closeOnClickModal="false"
     @update:modelValue="(value: boolean) => { if (!value) emit('close'); }">
+    <p v-if="goalLabel && (flow?.kind === 'trust' || flow?.kind === 'prompt')" class="dialogText">
+      正在经跳板连接 <strong>{{ goalLabel }}</strong>：先确认途经的跳板主机，之后自动继续。
+    </p>
     <template v-if="flow?.kind === 'trust'">
       <p class="dialogText">首次连接 <strong>{{ hostLabel }}</strong>，请核对服务器主机公钥指纹后再信任。</p>
       <dl class="keyFacts">
@@ -18,7 +21,7 @@
     </template>
 
     <template v-else-if="flow?.kind === 'prompt'">
-      <p class="dialogText">服务器要求补充认证信息。以下文字由服务器提供，请只在确认是登录该服务器时填写；答案只用于本次登录，不会保存。</p>
+      <p class="dialogText">服务器 <strong>{{ hostLabel }}</strong> 要求补充认证信息。以下文字由服务器提供，请只在确认是登录该服务器时填写；答案只用于本次登录，不会保存。</p>
       <p v-if="flow.name" class="serverText">{{ flow.name }}</p>
       <p v-if="flow.instructions" class="serverText">{{ flow.instructions }}</p>
       <form id="remotePromptForm" class="promptForm" @submit.prevent="submitAnswers">
@@ -50,7 +53,7 @@
     <template #footer>
       <actionButton variant="ghost" size="small" @click="emit('close')">{{ flow?.kind === "error" ? "关闭" : "取消" }}</actionButton>
       <actionButton v-if="flow?.kind === 'trust'" variant="ink" size="small" :loading="busy" @click="emit('trust', flow.fingerprint)">
-        信任并连接
+        {{ goalLabel ? "信任并继续" : "信任并连接" }}
       </actionButton>
       <actionButton
         v-else-if="flow?.kind === 'prompt'"
@@ -75,7 +78,8 @@ import type { ConnectFlowState } from "./connectFlow";
 const { components: { modalDialog, actionButton } } = useHost();
 
 // canForget：该主机在 Coda 中有已确认指纹时才可「忘记旧指纹」；本机 known_hosts 不一致需用户自行更新该文件。
-const props = defineProps<{ flow: ConnectFlowState | null; busy: boolean; hostLabel: string; canForget: boolean }>();
+// goalLabel：正在确认或作答的是跳板链上的一跳时，用户要连的主机；直连时为空串。
+const props = defineProps<{ flow: ConnectFlowState | null; busy: boolean; hostLabel: string; goalLabel?: string; canForget: boolean }>();
 const emit = defineEmits<{ close: []; trust: [fingerprint: string]; answer: [answers: string[]]; forget: [] }>();
 
 const answers = ref<string[]>([]);

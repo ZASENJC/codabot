@@ -290,6 +290,7 @@
       :flow="connector.flow.value"
       :busy="connector.busy.value"
       :hostLabel="flowHostLabel"
+      :goalLabel="flowGoalLabel"
       :canForget="flowCanForget"
       @close="connector.close"
       @trust="connector.trust"
@@ -400,6 +401,7 @@ const rttText = computed(() => {
 const statusTitle = computed(() => [statusTexts[status.value], rttText.value].filter(Boolean).join(" · "));
 const flowHost = computed(() => session.hosts.value.find(item => item.hostId === connector.flow.value?.hostId));
 const flowHostLabel = computed(() => (flowHost.value ? `${flowHost.value.alias}（${flowHost.value.host}）` : "该主机"));
+const flowGoalLabel = computed(() => session.hosts.value.find(item => item.hostId === connector.viaGoalId.value)?.alias ?? "");
 const flowCanForget = computed(() => Boolean(flowHost.value?.fingerprint));
 
 function openAdd() {
