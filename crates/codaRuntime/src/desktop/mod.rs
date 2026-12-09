@@ -645,6 +645,24 @@ impl DesktopHost {
                     || key.starts_with(&qqPrefix))
         })
     }
+    #[cfg_attr(not(feature = "bot"), allow(dead_code))]
+    pub(crate) fn readSessionLastModelSync(
+        &self,
+        home: &Path,
+        file: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        if let Some(exec) = self.active(home, file)
+            && let Ok(Some((work, leaf, _))) = exec.activeSnapshot()
+        {
+            let targetLeaf = leaf.as_deref().or_else(|| work.lastLeaf());
+            if let Ok(sel) = work.lastSelection(targetLeaf) {
+                return Some(sel);
+            }
+        }
+        let dir = self.openSessionsDirectorySync(home).ok()?;
+        let view = dir.read(file).ok()?;
+        view.work.lastSelection(view.work.lastLeaf()).ok()
+    }
     pub(crate) fn openSessionsDirectorySync(
         &self,
         home: &Path,

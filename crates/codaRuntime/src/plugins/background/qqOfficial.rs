@@ -680,12 +680,32 @@ fn extractAttachmentNotes(d: &Value) -> Vec<String> {
     notes
 }
 
+fn parseSessionModelField(model: &Value) -> Option<String> {
+    if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(id.to_owned());
+    }
+    let id = model["modelId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let key = match model["customProviderId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(provider) => format!("custom:{provider}:{id}"),
+        None => id.to_owned(),
+    };
+    Some(key)
+}
+
 fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<String>) {
     let path = home.join(".agent").join("sessions").join(botFile);
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return (None, None);
     };
     let mut modelId: Option<String> = None;
+    let mut fallbackModelId: Option<String> = None;
     let mut thinkingLevel: Option<String> = None;
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -696,6 +716,11 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
             continue;
         };
         match row["type"].as_str() {
+            Some("model") => {
+                if let Some(id) = parseSessionModelField(&row["model"]) {
+                    modelId = Some(id);
+                }
+            }
             Some("model_change") => {
                 if let Some(id) = row["modelId"]
                     .as_str()
@@ -705,16 +730,27 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
                     modelId = Some(id.to_owned());
                 }
             }
+            Some("usage") => {
+                if let Some(id) = parseSessionModelField(&row["model"]) {
+                    fallbackModelId = Some(id);
+                }
+            }
             Some("message") => {
-                if modelId.is_none()
-                    && row["message"]["role"].as_str() == Some("assistant")
+                if row["message"]["role"].as_str() == Some("assistant")
                     && let Some(id) = row["message"]["model"]
                         .as_str()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                 {
-                    modelId = Some(id.to_owned());
+                    fallbackModelId = Some(id.to_owned());
                 }
+            }
+            Some("custom") if row["name"].as_str() == Some("codaReasoning") => {
+                thinkingLevel = row["data"]["value"]["thinkingLevel"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
             }
             Some("custom") if row["customType"].as_str() == Some("codaReasoning") => {
                 thinkingLevel = row["data"]["thinkingLevel"]
@@ -722,6 +758,15 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+            }
+            Some("thinkingLevel") => {
+                if let Some(level) = row["level"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thinkingLevel = Some(level.to_owned());
+                }
             }
             Some("thinking_level_change") => {
                 if let Some(level) = row["thinkingLevel"]
@@ -735,7 +780,7 @@ fn readSessionLastModel(home: &Path, botFile: &str) -> (Option<String>, Option<S
             _ => {}
         }
     }
-    (modelId, thinkingLevel)
+    (modelId.or(fallbackModelId), thinkingLevel)
 }
 
 fn isKnownNativeReasoningModel(modelId: &str) -> bool {
@@ -788,15 +833,27 @@ fn resolvePreferredQqThinking(
 }
 
 fn isThinkingFallbackError(code: &str, message: &str) -> bool {
-    if code == "UNSUPPORTED_REASONING_EFFORT" {
+    if matches!(
+        code,
+        "UNSUPPORTED_REASONING_EFFORT" | "MODEL_THINKING_BUDGET"
+    ) || message.contains("不支持所选思考强度")
+        || message.contains("不支持这一档思考强度")
+    {
         return true;
     }
     let lower = message.to_ascii_lowercase();
-    (lower.contains("400") || lower.contains("422") || lower.contains("http 4"))
-        && (lower.contains("thinking")
-            || lower.contains("reasoning")
-            || lower.contains("budget_tokens")
-            || lower.contains("effort"))
+    let mentionsThinking = lower.contains("thinking")
+        || lower.contains("reasoning")
+        || lower.contains("budget_tokens")
+        || lower.contains("effort");
+    mentionsThinking
+        && (code == "upstream_invalid_request"
+            || lower.contains("400")
+            || lower.contains("422")
+            || lower.contains("http 4")
+            || lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("invalid"))
 }
 
 fn redactOutbound(text: &str) -> String {
@@ -3808,6 +3865,17 @@ impl QqOfficialBackground {
                                     meta.selfNickname = selfNickname.clone();
                                     metaChanged = true;
                                 }
+                                if meta.selfId.is_none() || meta.selfNickname.is_none() {
+                                    metaChanged |= self
+                                        .ensureSelfProfile(
+                                            &vault,
+                                            apiOrigin,
+                                            &mut accessHandle,
+                                            meta,
+                                            accountScope,
+                                        )
+                                        .await;
+                                }
                                 if metaChanged {
                                     let _ = self.saveMetaForScope(meta);
                                 }
@@ -3832,18 +3900,31 @@ impl QqOfficialBackground {
                             } else if eventType == "RESUMED" {
                                 receivedReady = true;
                                 awaitingHeartbeatAck = false;
+                                if (meta.selfId.is_none() || meta.selfNickname.is_none())
+                                    && self
+                                        .ensureSelfProfile(
+                                            &vault,
+                                            apiOrigin,
+                                            &mut accessHandle,
+                                            meta,
+                                            accountScope,
+                                        )
+                                        .await
+                                {
+                                    let _ = self.saveMetaForScope(meta);
+                                }
                                 {
                                     let mut st = self.status.lock();
                                     st.accountScope = accountScope.map(str::to_owned);
                                     st.connected = true;
                                     st.phase = "ready".into();
-                                    if st.selfId.is_none() {
+                                    if meta.selfId.is_some() {
                                         st.selfId = meta.selfId.clone();
                                     }
-                                    if st.selfUnionOpenid.is_none() {
+                                    if meta.selfUnionOpenid.is_some() {
                                         st.selfUnionOpenid = meta.selfUnionOpenid.clone();
                                     }
-                                    if st.selfNickname.is_none() {
+                                    if meta.selfNickname.is_some() {
                                         st.selfNickname = meta.selfNickname.clone();
                                     }
                                     st.lastError = None;
@@ -3872,6 +3953,98 @@ impl QqOfficialBackground {
                 }
             }
         }
+    }
+
+    async fn ensureSelfProfile(
+        &self,
+        vault: &Vault,
+        apiOrigin: &str,
+        accessHandle: &mut CredentialHandle,
+        meta: &mut QqMeta,
+        accountScope: Option<&str>,
+    ) -> bool {
+        if meta.selfId.is_some() && meta.selfNickname.is_some() {
+            return false;
+        }
+        let url = format!("{apiOrigin}/users/@me");
+        let mut headers = HashMap::new();
+        headers.insert("accept".to_owned(), "application/json".to_owned());
+        let fetched = tokio::time::timeout(botStateTimeout, async {
+            match vault
+                .fetchPlugin(
+                    accessHandle,
+                    apiOrigin,
+                    &url,
+                    PluginHttpMethod::Get,
+                    &headers,
+                    None,
+                    64 * 1024,
+                )
+                .await
+            {
+                Ok(resp) if resp.status != 401 => Ok(resp),
+                Ok(_) | Err(VaultError::Missing) => {
+                    let staleWire = accessHandle.toWire();
+                    let (fresh, _) = self
+                        .ensureAccessToken(meta, accountScope, true, Some(&staleWire))
+                        .await
+                        .map_err(|_| ())?;
+                    *accessHandle = fresh;
+                    vault
+                        .fetchPlugin(
+                            accessHandle,
+                            apiOrigin,
+                            &url,
+                            PluginHttpMethod::Get,
+                            &headers,
+                            None,
+                            64 * 1024,
+                        )
+                        .await
+                        .map_err(|_| ())
+                }
+                Err(_) => Err(()),
+            }
+        })
+        .await;
+        let Ok(Ok(resp)) = fetched else {
+            return false;
+        };
+        if !(200..300).contains(&resp.status) {
+            return false;
+        }
+        let Ok(body) = serde_json::from_slice::<Value>(&resp.body) else {
+            return false;
+        };
+        let fetchedId = body["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let fetchedUnionOpenid = body["union_openid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let fetchedNickname = body["username"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut changed = false;
+        if fetchedId.is_some() && meta.selfId != fetchedId {
+            meta.selfId = fetchedId;
+            changed = true;
+        }
+        if fetchedUnionOpenid.is_some() && meta.selfUnionOpenid != fetchedUnionOpenid {
+            meta.selfUnionOpenid = fetchedUnionOpenid;
+            changed = true;
+        }
+        if fetchedNickname.is_some() && meta.selfNickname != fetchedNickname {
+            meta.selfNickname = fetchedNickname;
+            changed = true;
+        }
+        changed
     }
 
     fn chatLockPair(&self, chatKey: &str) -> ChatLockPair {
@@ -4383,6 +4556,9 @@ impl QqOfficialBackground {
         let prompt = promptSections.join("\n");
 
         let requestId = deterministicUuid(&["connector", &botFile, &threadFile, messageId]);
+        let fallbackRequestId =
+            deterministicUuid(&["connector", &botFile, &threadFile, messageId, "noThinking"]);
+        let mut activeRequestId = requestId;
         let turnStartMs = nowMs();
         let mut activeThinkingLevel = resolvedModel.thinkingLevel;
         let mut canFallbackThinking =
@@ -4392,7 +4568,7 @@ impl QqOfficialBackground {
 
         for attempt in 0..6 {
             let bgTurn = BackgroundTurn {
-                requestId,
+                requestId: activeRequestId,
                 file: botFile.clone(),
                 thread: threadFile.clone(),
                 relay: Relay {
@@ -4450,6 +4626,7 @@ impl QqOfficialBackground {
                 if canFallbackThinking && isThinkingFallbackError(errCode, errMsg) {
                     canFallbackThinking = false;
                     activeThinkingLevel = None;
+                    activeRequestId = fallbackRequestId;
                     continue;
                 }
                 eprintln!(
@@ -4467,6 +4644,7 @@ impl QqOfficialBackground {
             let mut blockOrder: Vec<String> = Vec::new();
             let mut finalBlocks: Vec<String> = Vec::new();
             let mut finalBlockSet: HashSet<String> = HashSet::new();
+            let mut preToolBlocks: HashSet<String> = HashSet::new();
             let mut seenTools: HashSet<String> = HashSet::new();
             let mut statusTexts: HashSet<String> = HashSet::new();
             let mut stepPrefixes: Vec<String> = Vec::new();
@@ -4497,13 +4675,15 @@ impl QqOfficialBackground {
                         } else if let Some(delta) = ev["delta"].as_str() {
                             entry.push_str(delta);
                         }
-                        if finalBlockSet.insert(blockId.clone()) {
+                        if !preToolBlocks.contains(&blockId) && finalBlockSet.insert(blockId.clone())
+                        {
                             finalBlocks.push(blockId);
                         }
                     }
                     Some("tool") => {
                         let blockId = ev["blockId"].as_str().unwrap_or_default();
                         if !blockId.is_empty() && seenTools.insert(blockId.to_owned()) {
+                            preToolBlocks.extend(blocks.keys().cloned());
                             finalBlocks.clear();
                             finalBlockSet.clear();
                         }
@@ -4596,6 +4776,7 @@ impl QqOfficialBackground {
                 if canFallbackThinking && isThinkingFallbackError(&errCode, &errMsg) {
                     canFallbackThinking = false;
                     activeThinkingLevel = None;
+                    activeRequestId = fallbackRequestId;
                     continue;
                 }
                 eprintln!(
@@ -4666,49 +4847,6 @@ impl QqOfficialBackground {
         cfg: &QqRuntimeConfig,
         requireToolCalls: bool,
     ) -> Option<ResolvedInboundModel> {
-        let homeOwned = home.to_path_buf();
-        let botFileOwned = botFile.to_owned();
-        let fallbacksOwned = fallbackFiles.to_vec();
-        let settings = self.settings.clone();
-        let (recordedModelId, recordedThinking) = tokio::task::spawn_blocking(move || {
-            let mut modelId: Option<String> = None;
-            let mut thinking: Option<String> = None;
-            for file in std::iter::once(botFileOwned.as_str())
-                .chain(fallbacksOwned.iter().map(String::as_str))
-            {
-                let (m, t) = readSessionLastModel(&homeOwned, file);
-                if let Some(id) = m {
-                    modelId = Some(id);
-                    thinking = t;
-                    break;
-                }
-            }
-            if modelId.is_none()
-                && let Ok(root) = settings.read()
-            {
-                let pick = root
-                    .get("settings")
-                    .and_then(|s| s.get("botLastModel"))
-                    .or_else(|| root.get("botLastModel"));
-                if let Some(pickObj) = pick {
-                    modelId = pickObj["modelId"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    thinking = pickObj["thinkingLevel"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                }
-            }
-            (modelId, thinking)
-        })
-        .await
-        .ok()
-        .unwrap_or((None, None));
-
         let catalog: Vec<Value> = match self.desktopHost.model() {
             Some(authority) => authority
                 .listTextCatalog(true, None, false)
@@ -4748,8 +4886,8 @@ impl QqOfficialBackground {
             }
         }
 
-        if !catalog.is_empty() {
-            let eligible: Vec<&Value> = if requireToolCalls {
+        let eligible: Vec<&Value> = if !catalog.is_empty() {
+            if requireToolCalls {
                 let withTools: Vec<&Value> = catalog
                     .iter()
                     .filter(|item| item["toolCalls"].as_bool() != Some(false))
@@ -4761,17 +4899,89 @@ impl QqOfficialBackground {
                 }
             } else {
                 catalog.iter().collect()
+            }
+        } else {
+            Vec::new()
+        };
+        let eligibleIds: HashSet<String> = eligible
+            .iter()
+            .filter_map(|item| item["modelId"].as_str().map(str::to_owned))
+            .collect();
+
+        let host = self.desktopHost.clone();
+        let homeOwned = home.to_path_buf();
+        let botFileOwned = botFile.to_owned();
+        let fallbacksOwned = fallbackFiles.to_vec();
+        let settings = self.settings.clone();
+        let (matchedCandidate, firstRecorded) = tokio::task::spawn_blocking(move || {
+            let readSession = |file: &str| {
+                host.readSessionLastModelSync(&homeOwned, file)
+                    .unwrap_or_else(|| readSessionLastModel(&homeOwned, file))
             };
-            if let Some(recId) = recordedModelId.as_deref()
+            let readBotLastModel = || -> (Option<String>, Option<String>) {
+                let Ok(root) = settings.read() else {
+                    return (None, None);
+                };
+                let Some(pickObj) = root
+                    .get("settings")
+                    .and_then(|s| s.get("botLastModel"))
+                    .or_else(|| root.get("botLastModel"))
+                else {
+                    return (None, None);
+                };
+                let id = pickObj["modelId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let thinking = pickObj["thinkingLevel"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                (id, thinking)
+            };
+
+            let mut first: Option<(String, Option<String>)> = None;
+            let mut consider = |(m, t): (Option<String>, Option<String>)| -> Option<(String, Option<String>)> {
+                let id = m?;
+                if first.is_none() {
+                    first = Some((id.clone(), t.clone()));
+                }
+                if eligibleIds.is_empty() || eligibleIds.contains(&id) {
+                    return Some((id, t));
+                }
+                None
+            };
+
+            if let Some(hit) = consider(readSession(&botFileOwned)) {
+                return (Some(hit), first);
+            }
+            if let Some(hit) = consider(readBotLastModel()) {
+                return (Some(hit), first);
+            }
+            for file in &fallbacksOwned {
+                if let Some(hit) = consider(readSession(file)) {
+                    return (Some(hit), first);
+                }
+            }
+            (None, first)
+        })
+        .await
+        .ok()
+        .unwrap_or((None, None));
+
+        if !catalog.is_empty() {
+            if let Some((recId, recThinking)) = &matchedCandidate
                 && let Some(entry) = eligible
                     .iter()
                     .copied()
-                    .find(|item| item["modelId"].as_str() == Some(recId))
+                    .find(|item| item["modelId"].as_str() == Some(recId.as_str()))
             {
                 let (thinkingLevel, autoNegotiatedThinking) =
-                    resolvePreferredQqThinking(entry, recordedThinking.as_deref());
+                    resolvePreferredQqThinking(entry, recThinking.as_deref());
                 return Some(ResolvedInboundModel {
-                    modelId: recId.to_owned(),
+                    modelId: recId.clone(),
                     thinkingLevel,
                     autoNegotiatedThinking,
                 });
@@ -4792,11 +5002,13 @@ impl QqOfficialBackground {
             }
         }
 
-        recordedModelId.map(|modelId| ResolvedInboundModel {
-            modelId,
-            thinkingLevel: recordedThinking,
-            autoNegotiatedThinking: false,
-        })
+        matchedCandidate
+            .or(firstRecorded)
+            .map(|(modelId, thinkingLevel)| ResolvedInboundModel {
+                modelId,
+                thinkingLevel,
+                autoNegotiatedThinking: false,
+            })
     }
 
     async fn prepareInboundTarget(
