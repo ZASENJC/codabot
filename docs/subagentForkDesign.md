@@ -127,7 +127,7 @@ sequenceDiagram
 - **运行时上下文**：快照里最近一条 `codaRuntimeContext` 随之复制；子回合按自己的正文比较，相同则不追加，不同时追加一条声明替代旧版本的说明，不会出现两份并存的有效上下文（`desktop/execution.rs:606-627`）。
 - **体积**：快照不超过父会话当前模型可见内容；写入受会话文件 128 MiB 上限约束，超限时该任务返回 `error`，不截断。
 - **记忆**：分叉子回合 `memory` 工具的可见性与现有 Work 子回合一致（`tools.rs:277`，`profile.ownerMemory()`）。子回合沿用父 `Resources`，压缩时会对含复制内容的摘要做记忆提取，造成同一内容重复提取；分叉子回合因此不装配 `OutputHost.extraction`。
-- **会话目标**：分叉子回合不得创建会话目标（`plan/sessionGoal` 的 `G-D11` 已把子代理排除在启用范围外）。
+- **会话目标**：分叉子回合不得创建会话目标（[`sessionGoalDesign.md`](./sessionGoalDesign.md) 的 `G-D11` 已把子代理排除在启用范围外）。
 - **对外 MCP**：`subAgent` 现状只对 Work 入口可见，不经 Coda 对话与对外 `/mcp` 暴露（`tools.rs:278`）；分叉依赖父对话上下文，同样不暴露，本立项不扩大暴露面。`AGENTS.md`「工具化与 MCP」一节已正式登记下列「会话内控制与编排原语」例外条文：
 
   > 例外两类：① Harness 远程 VPS 工具组 `harnessRemote`（保持现有文字）；② **会话内控制与编排原语**：由宿主注入、离开当前对话回合即无语义的工具（如 `todoPlan`、`subAgent` / `report`、`updateGoal`）只在 Coda 对话与内置 Agent 回合内开放，不经对外 MCP 暴露，但仍须在 `reviewToolCall()` 登记风险类别。纯人机或系统设施（远程桌面、设备接力、账号与设置管理等）不是模型工具，不适用本节；若后续把这类设施做成 Agent 可调用工具（如远程桌面 RD5），须像 `harnessRemote` 一样在本节单独登记例外。
@@ -150,8 +150,8 @@ sequenceDiagram
 
 | 立项 | 交叉点 | 约定 |
 | --- | --- | --- |
-| `plan/sessionGoal` | 都需要「以初始污点创建 `TurnApproval`」（该立项为 `CatalogInput` 增加初始污点布尔） | F1 先于 G1 落地：由 F1 在 `CatalogInput` / `ApprovalOptions` 提供统一的初始污点与本机内容指纹入口，G1 直接复用，不各写一份；`AGENTS.md` 统一条文由先合入者补入 |
-| `plan/memorySidecarExtractor` | 分叉子会话里有复制来的快照行 | 该立项 `M-D14` 首期只对桌面 Coda Bot 与 Harness 的主人交互回合启用旁路提取，子回合不在范围内；本立项另让分叉子回合跳过压缩提取（§4「记忆」），旁路无需额外处理。M4a 在第一批、M4b 在第三批，与 F1 无顺序依赖 |
+| [`sessionGoalDesign.md`](./sessionGoalDesign.md)（G1–G2 已合入 `dev`） | 都需要「以初始污点创建 `TurnApproval`」（该立项为 `CatalogInput` 增加初始污点布尔） | F1 先于 G1 落地：由 F1 在 `CatalogInput` / `ApprovalOptions` 提供统一的初始污点与本机内容指纹入口，G1 直接复用，不各写一份；`AGENTS.md` 统一条文由先合入者补入 |
+| [`tieredMemoryDesign.md`](./tieredMemoryDesign.md) M4 旁路提取（已合入 `dev`） | 分叉子会话里有复制来的快照行 | 该立项 `M-D14` 首期只对桌面 Coda Bot 与 Harness 的主人交互回合启用旁路提取，子回合不在范围内；本立项另让分叉子回合跳过压缩提取（§4「记忆」），旁路无需额外处理。M4a 在第一批、M4b 在第三批，与 F1 无顺序依赖 |
 | `plan/codabotAndCliHardening` | `PR-CB-14`、`PR-CB-15`、`PR-CB-17` 改 `approval/mod.rs`（`PR-CB-17` 另改 `driver/tools.rs`） | 与 F1 串行合入，先合者负责后者的同步 |
 
 跨立项批次（各立项文档一致）：

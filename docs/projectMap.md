@@ -186,7 +186,7 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 477 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 492 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |

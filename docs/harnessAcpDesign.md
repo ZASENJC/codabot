@@ -1,6 +1,6 @@
 # Coda Harness 外部 ACP 内核接入（首期 Antigravity / `agy`）立项设计
 
-> 状态（2026-12-09）：**A1–A3、`A-D11`～`A-D13` 及按工程目录隔离 `ConnPool` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D13` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；Windows 实机已验证双工程进程隔离与无残留停服；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单、`A-D13` 协作空间工具包注入与表单提问卡/正文 Markdown 渲染均已合入 `dev`，待双平台完整实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果在顶栏切换条展示 Antigravity 图标入口（TV3 起已与 Coda、常驻远程 Claude Code 并列为三段切换）。
+> 状态（2026-12-09）：**A1–A3、`A-D11`～`A-D13` 及按工程目录隔离 `ConnPool` 均已合入 `dev`，前端预览开关已移除并默认开放**（决策 `A-D1`～`A-D13` 已实现；macOS arm64 编译、clippy、前端构建与本机真实 `agy 1.5.0` 端到端 HTTP/ACP 闭环已验证；Windows 实机已验证双工程进程隔离与无残留停服（按工程目录隔离的 `ConnPool` 在 macOS / Linux 待复验）；远程工具包首轮实机验收（[`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §11）已在 macOS arm64 上实测 `agy` 注入与污点权限卡，并在 Windows x64 构建运行了桌面）。`A-D12` 权限菜单、`A-D13` 协作空间工具包注入与表单提问卡/正文 Markdown 渲染均已合入 `dev`，待双平台完整实机复验。原 `localStorage.codaHarnessAcpPreview` 预览开关已移除，正式构建默认按本机 `agy` 探测结果在顶栏切换条展示 Antigravity 图标入口（TV3 起已与 Coda、常驻远程 Claude Code 并列为三段切换）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、凭据隔离、锁语义与跨语言契约服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列归属与双安装形态规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)，远程 VPS 与工作树镜像边界参考 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md)。本文档是 **Coda Harness 会话面板接入外部 ACP（Agent Client Protocol）内核（首期支持官方 Antigravity CLI `agy acp`）** 的唯一立项与架构设计文档。
 
 ---
@@ -290,10 +290,10 @@ sequenceDiagram
 | 阶段 | 交付范围 | 必做检查与实机验证边界 |
 | --- | --- | --- |
 | **A0：立项定稿** | 本设计文档 `docs/harnessAcpDesign.md` 及 `AGENTS.md`、`docs/docMap.md`、`docs/readme.md`、`docs/productFamily.md` 同步更新，经 Draft PR 优先合入 `dev` | **已完成**（`plan/harnessAcp` 设计提交在前） |
-| **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记、`frontendApi.json`（13 条路由）与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | **已合入 `dev` 并完成 macOS 实测**：`coda-harness` clippy `-D warnings` 零警告、`coda-runtime` 无 `harness` 特性编译通过、桌面 workspace 编译与 API 清单校验通过；隔离启动 `coda-desktop` 实测真实 `agy 1.5.0` 通过 `strictLocal` 403、`/status`、`/events`、会话创建/配置、实时写文件授权放行与 Diff 回传、`session/load` 历史回放、`session/list` 与停服零残留 |
+| **A1：Rust ACP 引擎与合规后端** | 实现 `crates/codaHarness/src/acp/*`、`crates/codaRuntime/src/routes/harnessAcp/*`、`guard.rs` 守卫登记、`frontendApi.json`（A1 时 13 条路由，之后新增账号额度 `GET /usage`、登出 `POST /logout` 与会话分叉 `POST /sessions/:id/fork`，现共 16 条）与停服清理；`--no-default-features`（不含 `harness`）与全特性均可编译 | **已合入 `dev` 并完成 macOS 实测**：`coda-harness` clippy `-D warnings` 零警告、`coda-runtime` 无 `harness` 特性编译通过、桌面 workspace 编译与 API 清单校验通过；隔离启动 `coda-desktop` 实测真实 `agy 1.5.0` 通过 `strictLocal` 403、`/status`、`/events`、会话创建/配置、实时写文件授权放行与 Diff 回传、`session/load` 历史回放、`session/list` 与停服零残留 |
 | **A2：会话面板双内核切换 UI** | 新增 `packages/contracts/src/harnessAcp.ts`、`HarnessHost` v6、顶栏右侧分支选择旁 `[ Coda \| Antigravity ]` 常驻滑块胶囊、未安装/未登录引导卡、模型与思考档位联动、授权卡/提问答复卡、左栏双内核会话合流（含历史会话接入提示）、Diff/终端卡片映射、右栏 Git Diff 自动刷新 | **已合入 `dev` 并默认开放**：`contracts` / `harness` / `web` 类型检查与构建通过；界面实机点测待补充 |
 | **A3：交互补齐与双平台开放** | 已随 A2 同步补齐回合中 Steering（`activePrompts` 计数）、图片与工作区 `@` 文件上下文、Slash Commands、镜像目录待审提醒（后优化为顶栏紧凑胶囊 + 弹层直达审阅）、`--sandbox` 与透明运行参数面板；前端预览开关已移除，正式构建默认开放 | **已合入 `dev` 并默认开放**；macOS 界面点测与 Windows x64 专项（路径探测与 Job Object 清理）待实机复验 |
-| **`A-D11`～`A-D13` 与进程隔离追加** | 远程工具包注入与污点标注（T2）；权限菜单、模式记忆与会话显示统一（`259b24db`）；协作空间工具包注入 `workspaceToolkit`（`A-D13`）；按工程目录隔离 `ConnPool`（`3ce68eff`） | **已合入 `dev`**：远程工具包注入与污点卡、Windows 双工程进程隔离已实测通过；`A-D12` / `A-D13` 待双平台完整实机复验 |
+| **`A-D11`～`A-D13` 与进程隔离追加** | 远程工具包注入与污点标注（T2）；权限菜单、模式记忆与会话显示统一（`259b24db`）；协作空间工具包注入 `workspaceToolkit`（`A-D13`）；按工程目录隔离 `ConnPool`（`3ce68eff`） | **已合入 `dev`**：远程工具包注入与污点卡、Windows 双工程进程隔离已实测通过；按工程目录隔离的 `ConnPool` 在 macOS / Linux 待复验；`A-D12` / `A-D13` 待双平台完整实机复验 |
 
 ---
 

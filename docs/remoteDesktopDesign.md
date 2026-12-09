@@ -391,7 +391,7 @@ coda-turn://<共享密钥>@<主机>[:<端口>][?tls=<TLS 主机>:<TLS 端口>][&
 ### 5.7 查看端播放
 
 - **解码与缓冲**：用 `<video>` 播放 WebRTC 轨道，走硬件解码。Chromium 系（WebView2、Android WebView、Chrome / Edge）设置 `RTCRtpReceiver.jitterBufferTarget`，把抖动缓冲压到最小；Safari / WKWebView 目前没有该属性，按默认策略实测，延迟不纳入 RD1 门槛。
-- **统计**：用 `requestVideoFrameCallback` 统计实际上屏帧率，交给统计浮层。端到端延迟估算依赖 RTP 头扩展 abs-capture-time；宿主机所选 WebRTC 栈（`str0m`）是否支持待 RD1b 核实，不支持时浮层只显示 RTT 与解码耗时，不给端到端估算。
+- **统计**：用 `requestVideoFrameCallback` 统计实际上屏帧率，交给统计浮层。端到端延迟估算依赖 RTP 头扩展 abs-capture-time：RD1b 已在宿主机 `str0m` 上协商该扩展（`crates/codaRemoteDesktop/src/webrtc.rs`，`ready` 消息带 `absCaptureTime` 标记），查看端浏览器经 `getSynchronizationSources()` 也拿得到捕获时间时，浮层给出端到端参考估算；任一端不支持时只显示 RTT 与解码耗时，不给端到端估算。
 - **窗口**：桌面查看端以独立窗口打开，支持全屏、窗口自适应与 1:1 原始像素模式。
 - **Linux 查看端（已拍板，§11 A6）**：Tauri 在 Linux 上用 WebKitGTK，各发行版构建的 WebRTC 支持不一，不再实测内嵌方案；Linux 桌面查看端直接「在系统浏览器中打开」，走现有的浏览器接力入口。
 

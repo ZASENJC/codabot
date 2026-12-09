@@ -1,6 +1,6 @@
 # 受控浏览器（Browser Use）安全与能力加固立项设计
 
-> 状态（2026-12-09）：**B1 + B2 已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启（B3 按 §8 第 8 项推迟）；当前 `plan/browserUse` 推进 B4（常驻远程状态与接管面板，`B-D12`）**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，按 `docs/remoteDesktopDesign.md` §10「第四批」排期先在本分支落地 B4（经现有账号接力即可跨网使用，不依赖 WebRTC 与 TURN）。**macOS 编译检查、macOS 与 Linux 实机验证、桌面与接力 UI 交互实测待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），跨平台实机核实在 `dev` / 本轮一并补做。
+> 状态（2026-12-09）：**B1 + B2 已于 2026-12-08 随 `6b63d369` 合入 `dev`、默认开启；B4（常驻远程状态与接管面板，`B-D12`）已于 2026-12-09 随 `32b51794` 合入 `dev`，待实机验收；B3 按 §8 第 8 项推迟**。设计已于 2026-12-07 合入 `dev`（`c117fe3c`），§8 全部 9 项决定均采用推荐项。已完成 Windows x64 桌面编译检查（`coda-core` / `coda-plugin-host` / `coda-runtime` / `coda-desktop` 及 `coda-runtime --no-default-features --features work`）、前端构建、契约校验与 Windows x64 实机验证（Edge 与 Chrome 均验证 `--remote-debugging-pipe` 零监听调试端口、Job 进程树回收、本机过滤代理、回环始终阻断、页内 `fetch`/WebSocket/Worker 回环阻断、`SENSITIVE_INPUT` 含跨源 OOPIF、`CONTROL_RECLAIMED` 与交还 `STALE_REF`、内嵌策略核验）。合入后的修复（网址外传闸门子串比对、Linux GNOME / KDE 系统代理检测与检测超时退让、按浏览器主进程退出结束会话）已通过 Linux x64 `coda-runtime` 编译检查，B4 按 `docs/remoteDesktopDesign.md` §10「第四批」排期落地（经现有账号接力即可跨网使用，不依赖 WebRTC 与 TURN；状态同步暂为轻量轮询）。**macOS 编译检查、macOS 与 Linux 实机验证、桌面与接力 UI 交互实测，以及 §5 的 B4 关键验收待完成**：原计划三平台实机核实后再合入，实际在 macOS / Linux 实机验证前已合入（§8 第 4 项要求的 Windows 管道原型核实已完成），跨平台实机核实在 `dev` / 本轮一并补做。
 > 权威边界：全仓通用红线与立项分支流程服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主与原生内置工具服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 与 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，回合污点与外传闸门的现行实现沿用 [`docs/harnessRemoteDesign.md`](./harnessRemoteDesign.md) §8.2、§9，人机控制权语义沿用其 §5.5（`H-D18`），前端视觉服从 [`docs/designSystem.md`](./designSystem.md)。外部同类产品只作参考，本文只写本仓库自己的设计决策。
 
 ---
@@ -104,7 +104,7 @@
 | **B1：护栏对齐** | `B-D1`、`B-D3`、`B-D6`、`B-D7` | 读过网页的回合里 `bash` 逐次确认，浏览器自身动作不额外弹卡；把本机文件内容 `type` 进网页或拼进网址时弹卡，网址里的普通 UUID 不误报；密码框经 `type` 与 `pressKey` 均拒绝代填；人工输入立即挡住 Agent、Agent 不能自行恢复、交还后旧 `ref` 失效；配对设备不能接管或交还 |
 | **B2：连接面收紧** | `B-D4`、`B-D5` | 浏览器存活期间没有 CDP 调试端口；重绑定到回环的域名、`localhost`、WebSocket、Worker 与 WebRTC 均不能连到私网；系统代理环境下按 §8 第 5 项的选择行为正确；三平台启动正常 |
 | **B3：上传与下载**（已推迟，有明确需求时再立项） | `B-D8`、`B-D9` | 工作区外路径上传被拒；完全访问模式下 `upload` 仍弹卡；MCP 调用 `upload` 被拒；下载超限被拒；读取下载目录文件后回合带污点 |
-| **B4：常驻远程状态与接管面板** | `B-D12` | 空闲零干扰；打开受控浏览器后跨页面/接力自动浮现常驻胶囊；命中 `SENSITIVE_INPUT` 时高亮「需你输入」；点开弹窗可按需拉流、查看并切换/新建/关闭标签页、人工接管输入并清除提醒、二次确认交还与一键关闭浏览器进程；收起立即断流不耗尽 HTTP/1.1 连接池；配对设备访问 `/api/browser/{sessions,close}` 一律 403 |
+| **B4：常驻远程状态与接管面板**（已合入 `dev`，待实机验收） | `B-D12` | 空闲零干扰；打开受控浏览器后跨页面/接力自动浮现常驻胶囊；命中 `SENSITIVE_INPUT` 时高亮「需你输入」；点开弹窗可按需拉流、查看并切换/新建/关闭标签页、人工接管输入并清除提醒、二次确认交还与一键关闭浏览器进程；收起立即断流不耗尽 HTTP/1.1 连接池；配对设备访问 `/api/browser/{sessions,close}` 一律 403 |
 
 - B1、B2 的护栏属于安全行为，合入 `dev` 即默认开启，与 `harnessRemote` 污点护栏「默认开启」一致；预览开关不能控制 Rust 宿主与 `packages/bot` 的判定，MCP、接力与后台任务也读不到页面的 `localStorage`。新增界面入口（控制权标识与「交还」按钮、下载列表）同样默认显示（原 `localStorage.codaBrowserHardeningPreview` 预览开关已于 2026-12-08 按维护者要求移除）。
 - B1 后自动模式下读过网页的回合里，本机高风险操作会多弹授权卡；没有提问通道的后台与例行任务回合里，这些操作直接拒绝。合入说明须写明这一体验变化。
@@ -114,7 +114,7 @@
 | 立项 | 交叉点 | 约定 |
 | --- | --- | --- |
 | `plan/codabotAndCliHardening` | `PR-CB-15` 把**高精度凭据子集**外传闸门扩到 `web_fetch`、`browser`、`mcp_*` 与外发 `bash` | 与 `B-D3` 有重叠但不完全相同：`B-D3` 的网址比对直接用 `PR-CB-15` 的高精度子集，`type` 文本另用整行与片段指纹。高精度子集只实现一份，由先实施者落地，另一方改为引用 |
-| `plan/sessionGoal`（`G-D9`）、`plan/subagentFork`（`F-D8`） | 污点跨轮与分叉继承 | 浏览器带来的污点作为普通回合污点，同样适用段内续跑与分叉的继承规则，不另设规则。普通相邻回合之间污点不继承，上一回合读过的网页留在历史中而本回合不带污点，与 `vps*` 现状相同，列为已知限制 |
+| [`sessionGoalDesign.md`](./sessionGoalDesign.md)（`G-D9`）、[`subagentForkDesign.md`](./subagentForkDesign.md)（`F-D8`） | 污点跨轮与分叉继承 | 浏览器带来的污点作为普通回合污点，同样适用段内续跑与分叉的继承规则，不另设规则。普通相邻回合之间污点不继承，上一回合读过的网页留在历史中而本回合不带污点，与 `vps*` 现状相同，列为已知限制 |
 | `plan/remoteDesktop`（`RD-D14`） | 人机控制权 | 共用「人类输入即刻抢占、Agent 不能自行恢复、交还后先复检再操作」的语义（`B-D7`）。差异只在缺省持有者：浏览器缺省 `agent`，远端终端缺省「我控制」，`RD-D14` 的桌面工具逐次授权；差异原因在 `B-D7` 写明 |
 
 ## 7. 已知限制

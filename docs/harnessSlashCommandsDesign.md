@@ -1,6 +1,6 @@
 # Coda Harness 会话指令
 
-立项分支为 `plan/harnessSlashCommands`。桌面端的目标是让用户在输入框搜索工程技能、工作台操作和当前外部内核提供的命令。
+立项分支 `plan/harnessSlashCommands` 已于 2026-12-09 合入 `dev`（`8fea5cfb`）并删除；目前只在 Windows Chromium 加隔离宿主与模拟 ACP 下验证过，真实 `agy`、macOS 与桌面外壳实机待验。桌面端的目标是让用户在输入框搜索工程技能、工作台操作和当前外部内核提供的命令。
 
 ## 分工
 

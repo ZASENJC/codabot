@@ -651,7 +651,7 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 
 - **主机与凭据**：
   - `GET/POST /api/harness/remote/hosts`、`PATCH/DELETE /api/harness/remote/hosts/:hostId`、`POST /api/harness/remote/hosts/import`（`~/.ssh/config` 导入预览与确认）
-  - `POST .../hosts/:hostId/connect`（首次返回 `HOST_KEY_UNTRUSTED`，确认后携带指纹重连）、`POST .../hosts/:hostId/disconnect`、`GET .../hosts/:hostId/probe`、`DELETE .../hosts/:hostId/sessions/:name`（结束受管会话：本机已接入时按该终端 `kill` 关闭，否则直接在远端结束，会话已不存在视为成功）
+  - `POST .../hosts/:hostId/connect`（首次返回 `HOST_KEY_UNTRUSTED`，确认后携带指纹重连）、`POST .../hosts/:hostId/disconnect`、`GET .../hosts/:hostId/probe`、`GET .../hosts/:hostId/usage`（中栏顶栏查看远程终端账号额度）、`DELETE .../hosts/:hostId/sessions/:name`（结束受管会话：本机已接入时按该终端 `kill` 关闭，否则直接在远端结束，会话已不存在视为成功）
   - `GET/DELETE .../hosts/:hostId/footprint`（远端痕迹占用与清理）、`GET/POST .../hosts/:hostId/helper`（远端助手的主机级同意，§6.10）
 - **事件流**：`GET /api/harness/remote/events`、`POST /api/harness/remote/events/:streamId/subscribe`
 - **终端**：
@@ -661,10 +661,10 @@ Magpie（`yetone/magpie`，Go 实现）的 `internal/tuidrive` 与 `internal/cla
 - **远端 Git 审阅**：`POST .../hosts/:hostId/git/{status,diff}`（只读，H3）
 - **镜像同步**：`GET/POST .../sync/bindings`、`POST .../sync/preflight`、`GET/PATCH/DELETE .../sync/bindings/:bindingId`、`POST .../sync/bindings/:bindingId/{pause,resume,handoff,resolvePause,resolveConflict,approveReview,restore,diff,conflictOrigins}`、`GET .../sync/bindings/:bindingId/{conflicts,trash,pending}`、`POST .../sync/bindings/:bindingId/historyPull`（`git bundle` 回流）、`GET .../sync/bindings/:bindingId/worktrees` 与 `POST .../sync/bindings/:bindingId/{switchWorktree,dismissWorktrees}`（工作树跟随，§6.1）、`POST .../sync/bindings/:bindingId/{worktreeProject,archive}`（工作树工程的新建与归档，§3.4）
 - **远程工具包**：`GET .../toolkit/approvals`、`POST .../toolkit/approvals/:approvalId`（外部授权收件箱）、`GET/POST .../toolkit/grants`、`DELETE .../toolkit/grants/:grantId`（对外 MCP 授权管理），见 [`harnessRemoteToolkitDesign.md`](./harnessRemoteToolkitDesign.md) §4、§5
-- **远程联调与自检（12 条，已登记 `frontendApi.json`）**：`POST .../selfCheck` 及 11 条 `/link*` 路由（含 `L-D13` 的 `GET/POST .../link/config`），见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)
-- **远程终端会话视图（11 条，已实现）**：`GET .../terminals/:id/conversation{,/item,/subagent}`、`POST .../terminals/:id/compose`、`GET/POST .../cc/sessions`、`PATCH/DELETE .../cc/sessions/:id`、`GET .../cc/sessions/:id/conversation`、`POST .../cc/attach`、`POST .../hosts/:id/cc/history`，见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)
+- **远程联调与自检（12 条，已登记 `frontendApi.json`）**：`GET .../hosts/:hostId/selfCheck` 及 11 条 `/link*` 路由（含 `L-D13` 的 `GET/POST .../link/config`），见 [`harnessRemoteLinkDesign.md`](./harnessRemoteLinkDesign.md)
+- **远程终端会话视图（11 条，已实现）**：`GET .../terminals/:id/conversation{,/item,/subagent}`、`POST .../terminals/:id/compose`、`GET/POST .../cc/sessions`、`PATCH/DELETE .../cc/sessions/:id`、`GET .../cc/sessions/:id/conversation`、`POST .../cc/attach`、`POST .../hosts/:id/cc/history`，见 [`harnessTermViewDesign.md`](./harnessTermViewDesign.md)；另有按工作区批量扫描历史的 `POST .../hosts/:id/cc/history/batch`（已登记清单）
 
-合计 91 条已实现路由（其中 80 条已登记 `packages/contracts/frontendApi.json`，上述 11 条远程终端会话视图路由待补登清单）。
+合计 93 条已实现路由（其中 82 条已登记 `packages/contracts/frontendApi.json`，上述 11 条远程终端会话视图路由待补登清单；2026-12-09 按 `routes/harnessRemote/mod.rs` 的 `Op::lookup` 核对）。
 
 ### 8.4 实施阶段宿主登记清单（对齐白皮书 §2.5、§3.4、§6.1）
 

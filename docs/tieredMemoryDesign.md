@@ -97,6 +97,7 @@ flowchart TB
 | **会话沉淀技能** | `~/.coda/cd-<uuid>/skill/<slug>/SKILL.md` | 仅存放周期整理提炼出的**可复用多步工作流 SOP**，遵循现有 `SKILL.md` frontmatter 规范 | 复用现有 `SkillService`，默认仅本会话工作区可见，可一键或删会话时迁入 `<data>/skills/` |
 | **高熵主索引库** | `<data>/memories/memory.db` | 存储 S/A 级结构化条目、各会话 L0 摘要块、文件同步哈希与归一化 `Float32` 向量 | `rusqlite` WAL + FTS5 |
 | **低熵临时库** | `<data>/memories/ephemeral.db` | 独立单文件存储全部 B 级短期/低熵记忆、命中计数、衰减参数与临时向量 | 独立连接与锁；月度清理大批量向量 blob 后直接执行增量/全量 `VACUUM`，零阻塞主库 |
+| **QQ 会话记忆**（IM 连接 IC4） | `<botHome>/<主 Coda 的 cd-<uuid>>/QQ记忆/<会话目录>/.memory/`（信息文件 `chat.json` 与独立的 `memory.db`、`ephemeral.db`） | 白名单里的每个 QQ 群聊、私聊各一套独立库，作用域固定为 `qq:chat`；群聊只从群里公开发言与主人明确让记的内容提炼 | 与主记忆库、其他 QQ 会话互不可见；拒绝符号链接；只经 `crates/codaRuntime/src/qqChatMemory.rs` 读写，详见 [`imConnectorDesign.md`](./imConnectorDesign.md) §7 |
 
 ---
 
@@ -215,6 +216,7 @@ R(t) = S_0 \cdot \exp\!\left(-\frac{\Delta t}{\tau \cdot (1 + 0.5 \ln(1 + \text{
        - `☑ 保留 N 条核心记忆并入全局共享记忆`（可展开查看每条内容并单独取消勾选）
        - `☑ 保留 M 个会话沉淀技能至全局技能库`（同名冲突时自动加会话前缀或提示跳过）
      - 用户点击「删除」后，`DELETE /api/bot/remove` 在同一把会话锁内先将勾选的 S 级记忆去重归并写入 `owner` 作用域及 `~/.coda/shared/.memory/MEMORY.md`、迁移勾选的 `SKILL.md`，随后干净删除 `cd-<uuid>` 目录、`sessionDigests` 行、`memory.db` 与 `ephemeral.db` 中剩余的 `agent:<botFile>` 记录。
+4. **QQ 会话记忆（白名单制，一会话一独立库）**：QQ 插件设置里加入白名单的群聊、私聊，各自由 `MemoryStore::openQqChat()` 打开独立库、经 `MemoryContext::forQqChat()` 隔离（`isolated`，只读写本会话的 `qq:chat` 作用域，群友回合只读），不读写主记忆库与其他 QQ 会话；主人回合可按问话最多带 3 个会话的记忆做跨会话查询。定期整理在主记忆库之后逐个处理开了「定期整理」的会话；旁路提取器不处理 QQ 会话。白名单、各项开关、群聊攒批提炼与旧版 `.agent/qqMemories/` 迁移见 [`imConnectorDesign.md`](./imConnectorDesign.md) §7。
 
 ---
 
@@ -467,7 +469,7 @@ M4 不改 M1–M3 的任何已有语义，只补一条旁路：会话空闲或�
 
 | # | 评审结论 | 复核依据 | 处理 | 正文落点 |
 | --- | --- | --- | --- | --- |
-| 1 | 不得复用 `approval/guard.rs` 的 `secretLike` 作独立拦截器 | 属实：`tokenChar` 含 `_ - + / .`，`secretLike` 只判长度 ≥ 20、含字母与数字、不同字符 ≥ 10 种；外传闸门只用它为已读内容提取指纹，命中须同时出现在外传请求中 | 改为 M4b 在 `memory` 模块单独实现：已知前缀 + 不含 `/` `.` 的高熵长 token，排除 UUID、日期、纯十六进制哈希，阈值由实现定、单测覆盖误杀样例；命中只丢弃该条 | `M-D14`、§4.4.3 第 7 道、M4b |
+| 1 | 不得复用 `approval/guard.rs` 的 `secretLike` 作独立拦截器 | 属实：`tokenChar` 含 `_ - + / .`，`secretLike` 只判长度 ≥ 20、含字母与数字、不同字符 ≥ 10 种；外传闸门只用它为已读内容提取指纹，命中须同时出现在外传请求中 | 改为 M4b 在 `memory` 模块单独实现：已知前缀 + 不含 `/` `.` 的高熵长 token，排除 UUID、日期、纯十六进制哈希，阈值由实现定（落在 `memory/secret.rs`；按 `AGENTS.md` 不新增测试模块，误杀样例未写单测）；命中只丢弃该条 | `M-D14`、§4.4.3 第 7 道、M4b |
 | 2 | 租约失效或 `generation` 变化会误推进游标 | 属实：`applyExtraction` 在存储实例不符、记忆关闭、`generation` 变化、写租约失效、库未打开时均返回 `Ok(0)`，与成功无变更不可区分；唯一调用方 `desktop/memory.rs` 忽略返回值 | 返回值改为 `ExtractionOutcome::{Applied(usize), Skipped(reason)}`，随 M4a 改签名，压缩提取调用方只记录；只有 `Applied` 推进游标 | `M-D12`、§4.4.1、§4.4.2 第 4 条、§4.4.3、M4a、M4b |
 | 3 | Harness 无删除会话路由 | 属实：`management/mod.rs` 的 `/api/agent/*` 只有 `list / get / create / rename / archive / message / answer / canvasResult`，`archive` 只是标记；Bot 删除经 `store.rs` 的 `removeBotScopesOnly` 在同一事务内删 `sessionDigests` | 删去「删除 Harness 会话时删游标」；Bot 保留同事务删除；孤儿行由 `MemoryConsolidator` 每次运行时清理。另更正「删消息使游标失效」：`history/work/delete.rs` 只把消息改写为占位，游标不受影响，占位行不进切片 | §3.3、§4.4.2 第 4 条、M4b |
 | 4 | 与 `sessionGoal` 交叉 | 属实：`sessionGoal` 立项设计规定续跑轮由宿主模板文本启动、经 `codaGoalRound` 标注、不装配 `OutputHost.extraction` | 切片过滤续跑提示与标注行，不占 2500 字预算；续跑轮助手正文一并不进切片（续跑轮由工具驱动、旁路不登记、拿不到其污点状态） | `M-D14`、§4.4.2 第 2、5 条、§7.1 |
