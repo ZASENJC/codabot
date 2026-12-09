@@ -27,6 +27,9 @@ export const updateAcpSettings = (patch: AcpSettingsUpdateRequest) =>
 export const triggerAcpAuth = (methodId: string) =>
   req<AcpAuthResponse>("POST", "/auth", { methodId });
 
+export const logoutAcp = () =>
+  req<AcpStatusResponse>("POST", "/logout", {});
+
 export const listAcpSessions = (directory: string, limit?: number, signal?: AbortSignal) =>
   req<AcpListSessionsResponse>(
     "POST",
@@ -58,6 +61,9 @@ export const replyAcpPermission = (sessionId: string, requestId: string, optionI
 
 export const replyAcpElicit = (sessionId: string, requestId: string, action: "accept" | "decline" | "cancel", content?: unknown) =>
   req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(sessionId)}/elicit`, { requestId, action, content });
+
+export const forkAcpSession = (sessionId: string) =>
+  req<AcpSessionDetail>("POST", `/sessions/${encodeURIComponent(sessionId)}/fork`, {});
 
 export const streamAcpEvents = (onEvent: (event: unknown) => void, signal: AbortSignal) =>
   useHost().acp.stream("/events", onEvent, signal);

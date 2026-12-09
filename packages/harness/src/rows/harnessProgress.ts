@@ -104,9 +104,13 @@ const exactToolStatus: Record<string, HarnessProgressStatus> = {
   define_subagent: { kind: "thinking", text: "正在配置子代理…" },
   manage_subagents: { kind: "thinking", text: "正在协作处理…" },
   send_message: { kind: "thinking", text: "正在协作处理…" },
-  update_steps: { kind: "thinking", text: "正在更新计划…" },
+  run_workflow: { kind: "running", text: "正在运行工作流…" },
+  swarm: { kind: "thinking", text: "正在调度协作团队…" },
+  update_steps: { kind: "thinking", text: "正在更新任务清单…" },
+  update_focus: { kind: "thinking", text: "正在更新状态…" },
   TodoWrite: { kind: "thinking", text: "正在更新计划…" },
   todoPlan: { kind: "thinking", text: "正在更新计划…" },
+  browser: { kind: "searching", text: "正在操作浏览器…" },
   sequentialthinking: { kind: "thinking", text: "正在思考…" },
 };
 

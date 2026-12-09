@@ -18,6 +18,8 @@ export type AgentScope = {
   command?(prompt: string): boolean;
   // Coda 页对话定位条的挂载点（满宽的对话页根节点），让定位条贴近窗口右缘。
   locatorHost?(): HTMLElement | undefined;
+  // Harness 等带右侧检视栏的宿主：把指定受控浏览器会话在侧边栏展开显示；返回 true 表示宿主已接管。
+  openBrowserInSidebar?(sessionId?: string): boolean;
 };
 
 export const agentScopeKey: InjectionKey<AgentScope> = Symbol("agentScope");

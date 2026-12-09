@@ -41,7 +41,49 @@ export type AcpTierInfo = {
 
 export type AcpPromptCapabilities = {
   image: boolean;
+  audio?: boolean;
   embeddedContext: boolean;
+};
+
+export type AcpAgentCapabilities = {
+  fork: boolean;
+  additionalDirectories: boolean;
+  logout: boolean;
+  autoReview: boolean;
+};
+
+export type AcpPlanStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+export type AcpPlanEntry = {
+  title: string;
+  status: AcpPlanStatus | string;
+  priority?: "high" | "medium" | "low" | string;
+};
+
+export type AcpContextUsage = {
+  used: number;
+  size: number;
+  costAmount?: number;
+  costCurrency?: string;
+};
+
+export type AcpLocation = {
+  path: string;
+  line?: number;
+};
+
+export type AcpMediaBlock = {
+  kind: "image" | "audio" | string;
+  mimeType: string;
+  data: string;
+};
+
+export type AcpResourceLink = {
+  uri: string;
+  name: string;
+  title?: string;
+  mimeType?: string;
+  description?: string;
 };
 
 export type AcpStatusResponse = {
@@ -66,6 +108,7 @@ export type AcpStatusResponse = {
   fullAccess: boolean;
   configuredPath: string;
   promptCapabilities: AcpPromptCapabilities;
+  capabilities?: AcpAgentCapabilities;
 };
 
 export type AcpSettingsUpdateRequest = {
@@ -125,6 +168,10 @@ export type AcpToolCall = {
   output?: string;
   diffs?: AcpDiffBlock[];
   locations?: string[];
+  locationDetails?: AcpLocation[];
+  media?: AcpMediaBlock[];
+  resourceLinks?: AcpResourceLink[];
+  terminalIds?: string[];
 };
 
 export type AcpPermissionRequest = {
@@ -209,7 +256,9 @@ export type AcpMessagePart =
   | { type: "text"; text: string }
   /** `startedAt` / `endedAt` 只在前端实时收流时记下（毫秒），用来显示思考用时；回放的历史没有。 */
   | { type: "thinking"; text: string; startedAt?: number; endedAt?: number }
-  | { type: "tool"; tool: AcpToolCall };
+  | { type: "tool"; tool: AcpToolCall }
+  | { type: "media"; media: AcpMediaBlock }
+  | { type: "resourceLink"; link: AcpResourceLink };
 
 export type AcpMessage = {
   id: string;
@@ -234,10 +283,15 @@ export type AcpSessionDetail = {
   pendingPermissions: AcpPermissionRequest[];
   pendingElicitations: AcpElicitRequest[];
   usage?: AcpUsage;
+  contextUsage?: AcpContextUsage;
+  plan?: AcpPlanEntry[];
+  focus?: string;
+  stopReason?: string;
 };
 
 export type AcpPromptAttachment =
   | { type: "image"; data: string; mimeType: string; name?: string }
+  | { type: "audio"; data: string; mimeType: string; name?: string }
   | { type: "file"; path: string };
 
 export type AcpPromptResponse = {
@@ -260,11 +314,15 @@ export type AcpStreamEvent =
       commands?: AcpSlashCommand[];
       running?: boolean;
       usage?: AcpUsage;
+      contextUsage?: AcpContextUsage;
+      plan?: AcpPlanEntry[];
+      focus?: string;
       background?: boolean;
     }
   | { type: "acp.turn.start"; sessionId: string; userMessage?: AcpMessage }
   | { type: "acp.turn.text"; sessionId: string; delta: string }
   | { type: "acp.turn.thinking"; sessionId: string; delta: string }
+  | { type: "acp.turn.part"; sessionId: string; part: AcpMessagePart }
   | { type: "acp.turn.tool"; sessionId: string; tool: AcpToolCall }
   | { type: "acp.turn.done"; sessionId: string; stopReason: string; usage?: AcpUsage }
   | { type: "acp.turn.error"; sessionId: string; message: string; code?: string }

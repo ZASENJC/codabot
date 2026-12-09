@@ -1,18 +1,23 @@
 //! ACP v1 协议载荷解析与标准化映射（对齐实测 `agy 1.5.0` ACP 线格式，对未知字段宽容忽略）。
 
 use super::api::{
-    AcpAuthMethod, AcpConfigChoice, AcpConfigOption, AcpDiffBlock, AcpElicitRequest,
-    AcpPermissionOption, AcpPermissionRequest, AcpPromptCapabilities, AcpSessionSummary,
-    AcpSlashCommand, AcpTierInfo, AcpToolCall, AcpUsage,
+    AcpAgentCapabilities, AcpAuthMethod, AcpConfigChoice, AcpConfigOption, AcpContextUsage,
+    AcpDiffBlock, AcpElicitRequest, AcpLocation, AcpMediaBlock, AcpMessagePart,
+    AcpPermissionOption, AcpPermissionRequest, AcpPlanEntry, AcpPromptCapabilities,
+    AcpResourceLink, AcpSessionSummary, AcpSlashCommand, AcpTierInfo, AcpToolCall, AcpUsage,
 };
 use super::protocol::JsonRpcError;
 use serde_json::{Value, json};
+
+/// 单条媒体块（图片/音频 base64）最大保留长度，避免极端大载荷撑爆内存与事件流。
+const maxInlineMediaBase64Bytes: usize = 10 * 1024 * 1024;
 
 pub struct ParsedInitialize {
     pub agentName: Option<String>,
     pub agentVersion: Option<String>,
     pub authMethods: Vec<AcpAuthMethod>,
     pub promptCapabilities: AcpPromptCapabilities,
+    pub capabilities: AcpAgentCapabilities,
 }
 
 pub fn isAuthRequiredError(err: &JsonRpcError) -> bool {
@@ -62,8 +67,8 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
         })
         .unwrap_or_default();
 
-    let promptCaps = result
-        .get("agentCapabilities")
+    let agentCaps = result.get("agentCapabilities").and_then(Value::as_object);
+    let promptCaps = agentCaps
         .and_then(|c| c.get("promptCapabilities"))
         .and_then(Value::as_object);
     let promptCapabilities = AcpPromptCapabilities {
@@ -71,8 +76,31 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
             .and_then(|p| p.get("image"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        audio: promptCaps
+            .and_then(|p| p.get("audio"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         embeddedContext: promptCaps
             .and_then(|p| p.get("embeddedContext"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let sessionCaps = agentCaps
+        .and_then(|c| c.get("sessionCapabilities").or_else(|| c.get("session_capabilities")))
+        .and_then(Value::as_object);
+    let capabilities = AcpAgentCapabilities {
+        fork: sessionCaps.and_then(|s| s.get("fork")).is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
+        additionalDirectories: sessionCaps
+            .and_then(|s| s.get("additionalDirectories"))
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
+        logout: agentCaps
+            .and_then(|c| c.get("auth"))
+            .and_then(|a| a.get("logout"))
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
+        autoReview: agentCaps
+            .and_then(|c| c.get("_meta"))
+            .and_then(|m| m.get("antigravity"))
+            .and_then(|a| a.get("autoReview"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
@@ -82,6 +110,7 @@ pub fn parseInitializeResult(result: &Value) -> ParsedInitialize {
         agentVersion,
         authMethods,
         promptCapabilities,
+        capabilities,
     }
 }
 
@@ -261,6 +290,101 @@ pub fn parseUsage(value: &Value) -> Option<AcpUsage> {
     })
 }
 
+/// 解析 ACP `usage_update` 通知中的实时上下文窗口占用与可选费用。
+pub fn parseContextUsage(update: &serde_json::Map<String, Value>) -> Option<AcpContextUsage> {
+    let used = update.get("used").and_then(Value::as_u64)?;
+    let size = update.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let cost = update.get("cost").and_then(Value::as_object);
+    let costAmount = cost.and_then(|c| c.get("amount")).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0);
+    let costCurrency = cost
+        .and_then(|c| c.get("currency"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(AcpContextUsage {
+        used,
+        size,
+        costAmount,
+        costCurrency,
+    })
+}
+
+fn normalizePlanStatus(raw: Option<&str>) -> String {
+    match raw.unwrap_or("pending").trim().to_ascii_lowercase().as_str() {
+        "done" | "completed" | "complete" | "finished" | "success" => "done".to_owned(),
+        "in_progress" | "inprogress" | "in-progress" | "running" | "active" => "in_progress".to_owned(),
+        "skipped" | "cancelled" | "canceled" => "skipped".to_owned(),
+        "failed" | "error" | "blocked" => "failed".to_owned(),
+        _ => "pending".to_owned(),
+    }
+}
+
+fn parsePlanEntriesArray(arr: &[Value]) -> Vec<AcpPlanEntry> {
+    arr.iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let title = obj
+                .get("title")
+                .or_else(|| obj.get("content"))
+                .or_else(|| obj.get("text"))
+                .and_then(Value::as_str)?
+                .trim();
+            if title.is_empty() {
+                return None;
+            }
+            let status = normalizePlanStatus(obj.get("status").and_then(Value::as_str));
+            let priority = obj
+                .get("priority")
+                .and_then(Value::as_str)
+                .map(|p| p.trim().to_ascii_lowercase())
+                .filter(|p| matches!(p.as_str(), "high" | "medium" | "low"));
+            Some(AcpPlanEntry {
+                title: title.to_owned(),
+                status,
+                priority,
+            })
+        })
+        .collect()
+}
+
+/// 解析 ACP 标准 `plan` / `plan_update` 通知中的步骤清单。
+pub fn parsePlanUpdate(update: &serde_json::Map<String, Value>) -> Option<Vec<AcpPlanEntry>> {
+    let entriesVal = update
+        .get("entries")
+        .or_else(|| update.get("steps"))
+        .or_else(|| update.get("plan").and_then(|p| p.get("entries")))
+        .or_else(|| update.get("plan").and_then(|p| p.get("steps")));
+    let arr = entriesVal.and_then(Value::as_array)?;
+    Some(parsePlanEntriesArray(arr))
+}
+
+/// 从 `agy` 原生 `update_steps`（以及同类 `TodoWrite` / `update_plan`）工具调用入参提取任务清单。
+pub fn extractStepsFromTool(tool: &AcpToolCall) -> Option<Vec<AcpPlanEntry>> {
+    let leaf = tool.name.rsplit("__").next().unwrap_or(&tool.name);
+    if !matches!(leaf, "update_steps" | "TodoWrite" | "todo_write" | "update_plan") {
+        return None;
+    }
+    let obj = tool.args.as_object()?;
+    let arr = obj
+        .get("steps")
+        .or_else(|| obj.get("todos"))
+        .or_else(|| obj.get("entries"))
+        .or_else(|| obj.get("items"))
+        .and_then(Value::as_array)?;
+    Some(parsePlanEntriesArray(arr))
+}
+
+/// 从 `agy` 原生 `update_focus` 工具调用入参提取当前活动焦点短语。
+pub fn extractFocusFromTool(tool: &AcpToolCall) -> Option<String> {
+    let leaf = tool.name.rsplit("__").next().unwrap_or(&tool.name);
+    if leaf != "update_focus" {
+        return None;
+    }
+    let focus = tool.args.get("focus").and_then(Value::as_str)?.trim();
+    (!focus.is_empty()).then(|| focus.to_owned())
+}
+
 pub fn parseSessionList(result: &Value) -> Vec<AcpSessionSummary> {
     let Some(arr) = result.get("sessions").and_then(Value::as_array) else {
         return Vec::new();
@@ -301,12 +425,140 @@ pub fn extractContentText(content: &Value) -> Option<String> {
         return Some(s.to_owned());
     }
     if let Some(obj) = content.as_object() {
+        let blockType = obj.get("type").and_then(Value::as_str);
+        if matches!(blockType, Some("image" | "audio" | "resource_link")) {
+            return None;
+        }
+        if blockType == Some("resource") {
+            return obj
+                .get("resource")
+                .and_then(|r| r.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
         if let Some(text) = obj.get("text").and_then(Value::as_str) {
             return Some(text.to_owned());
         }
         if let Some(inner) = obj.get("content") {
             return extractContentText(inner);
         }
+    }
+    None
+}
+
+fn parseMediaBlock(obj: &serde_json::Map<String, Value>) -> Option<AcpMediaBlock> {
+    let kind = obj.get("type").and_then(Value::as_str)?;
+    if !matches!(kind, "image" | "audio") {
+        return None;
+    }
+    let data = obj.get("data").and_then(Value::as_str)?;
+    if data.is_empty() || data.len() > maxInlineMediaBase64Bytes {
+        return None;
+    }
+    let mimeType = obj
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if kind == "image" { "image/png" } else { "audio/mpeg" })
+        .to_owned();
+    Some(AcpMediaBlock {
+        kind: kind.to_owned(),
+        mimeType,
+        data: data.to_owned(),
+    })
+}
+
+fn parseResourceLinkBlock(obj: &serde_json::Map<String, Value>) -> Option<AcpResourceLink> {
+    if obj.get("type").and_then(Value::as_str) != Some("resource_link") {
+        return None;
+    }
+    let uri = obj.get("uri").and_then(Value::as_str)?.trim();
+    if uri.is_empty() {
+        return None;
+    }
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(uri)
+        .to_owned();
+    let title = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mimeType = obj
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(AcpResourceLink {
+        uri: uri.to_owned(),
+        name,
+        title,
+        mimeType,
+        description,
+    })
+}
+
+fn parseEmbeddedResourceAsPart(obj: &serde_json::Map<String, Value>) -> Option<AcpMessagePart> {
+    if obj.get("type").and_then(Value::as_str) != Some("resource") {
+        return None;
+    }
+    let res = obj.get("resource").and_then(Value::as_object)?;
+    let mime = res.get("mimeType").and_then(Value::as_str).unwrap_or("");
+    if let Some(blob) = res.get("blob").and_then(Value::as_str)
+        && !blob.is_empty()
+        && blob.len() <= maxInlineMediaBase64Bytes
+        && (mime.starts_with("image/") || mime.starts_with("audio/"))
+    {
+        return Some(AcpMessagePart::Media {
+            media: AcpMediaBlock {
+                kind: if mime.starts_with("image/") { "image" } else { "audio" }.to_owned(),
+                mimeType: mime.to_owned(),
+                data: blob.to_owned(),
+            },
+        });
+    }
+    if let Some(uri) = res.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        let name = uri.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(uri).to_owned();
+        return Some(AcpMessagePart::ResourceLink {
+            link: AcpResourceLink {
+                uri: uri.to_owned(),
+                name,
+                title: None,
+                mimeType: (!mime.is_empty()).then(|| mime.to_owned()),
+                description: None,
+            },
+        });
+    }
+    None
+}
+
+/// 从 `agent_message_chunk` 的 `content` 提取非文本富媒体/资源块（图片、音频、资源链接）。
+pub fn extractRichContentPart(content: &Value) -> Option<AcpMessagePart> {
+    let obj = content.as_object()?;
+    if let Some(media) = parseMediaBlock(obj) {
+        return Some(AcpMessagePart::Media { media });
+    }
+    if let Some(link) = parseResourceLinkBlock(obj) {
+        return Some(AcpMessagePart::ResourceLink { link });
+    }
+    if let Some(part) = parseEmbeddedResourceAsPart(obj) {
+        return Some(part);
+    }
+    if let Some(inner) = obj.get("content") {
+        return extractRichContentPart(inner);
     }
     None
 }
@@ -339,18 +591,32 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let locations = obj
+    let locationDetails: Vec<AcpLocation> = obj
         .get("locations")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| item.get("path").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|item| {
+                    let path = item.get("path").and_then(Value::as_str)?.trim();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let line = item.get("line").and_then(Value::as_u64);
+                    Some(AcpLocation {
+                        path: path.to_owned(),
+                        line,
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let locations: Vec<String> = locationDetails.iter().map(|loc| loc.path.clone()).collect();
 
     let mut diffs = Vec::new();
     let mut textChunks = Vec::new();
+    let mut media = Vec::new();
+    let mut resourceLinks = Vec::new();
+    let mut terminalIds = Vec::new();
 
     if let Some(arr) = obj.get("content").and_then(Value::as_array) {
         for item in arr {
@@ -379,7 +645,33 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
                         newText,
                     });
                 }
+                Some("terminal") => {
+                    if let Some(tid) = itemObj.get("terminalId").and_then(Value::as_str).filter(|s| !s.is_empty())
+                        && !terminalIds.iter().any(|x| x == tid)
+                    {
+                        terminalIds.push(tid.to_owned());
+                    }
+                }
                 _ => {
+                    let innerObj = itemObj
+                        .get("content")
+                        .and_then(Value::as_object)
+                        .unwrap_or(itemObj);
+                    if let Some(block) = parseMediaBlock(innerObj) {
+                        media.push(block);
+                        continue;
+                    }
+                    if let Some(link) = parseResourceLinkBlock(innerObj) {
+                        resourceLinks.push(link);
+                        continue;
+                    }
+                    if let Some(part) = parseEmbeddedResourceAsPart(innerObj) {
+                        match part {
+                            AcpMessagePart::Media { media: block } => media.push(block),
+                            AcpMessagePart::ResourceLink { link } => resourceLinks.push(link),
+                            _ => {}
+                        }
+                    }
                     if let Some(text) = extractContentText(item)
                         && !text.is_empty()
                     {
@@ -425,6 +717,10 @@ pub fn parseToolCall(obj: &serde_json::Map<String, Value>) -> Option<AcpToolCall
         output,
         diffs,
         locations,
+        locationDetails,
+        media,
+        resourceLinks,
+        terminalIds,
     })
 }
 

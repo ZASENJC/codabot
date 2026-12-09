@@ -6,22 +6,24 @@ use super::inject::{InjectOptions, McpInjector};
 use super::agy::{AgyProbe, buildPublicArgs, clientName, fetchAgyUsage, probeAgy, resolveAgyBinary};
 use crate::quota::AccountQuota;
 use super::api::{
-    AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState, AcpCloseSessionRequest,
-    AcpConfigOption, AcpCreateSessionRequest, AcpElicitReplyRequest, AcpElicitRequest,
-    AcpListSessionsRequest, AcpListSessionsResponse, AcpMessage, AcpMessageAttachment,
-    AcpMessagePart, AcpOpenSessionRequest, AcpPermissionReplyRequest, AcpPermissionRequest,
-    AcpPromptAttachment, AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse,
-    AcpSessionDetail, AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings,
-    AcpSettingsUpdateRequest, AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo,
-    AcpToolCall, AcpUsage,
+    AcpAgentCapabilities, AcpAuthMethod, AcpAuthRequest, AcpAuthResponse, AcpAuthState,
+    AcpCloseSessionRequest, AcpConfigOption, AcpContextUsage, AcpCreateSessionRequest,
+    AcpElicitReplyRequest, AcpElicitRequest, AcpListSessionsRequest, AcpListSessionsResponse,
+    AcpMessage, AcpMessageAttachment, AcpMessagePart, AcpOpenSessionRequest,
+    AcpPermissionReplyRequest, AcpPermissionRequest, AcpPlanEntry, AcpPromptAttachment,
+    AcpPromptCapabilities, AcpPromptRequest, AcpPromptResponse, AcpSessionDetail,
+    AcpSetConfigRequest, AcpSetConfigResponse, AcpSettings, AcpSettingsUpdateRequest,
+    AcpSlashCommand, AcpStatusResponse, AcpStreamEvent, AcpTierInfo, AcpToolCall, AcpUsage,
 };
 use super::mapper::{
-    extractContentText, isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions,
-    parseElicitRequest, parseInitializeResult, parsePermissionRequest, parseSessionList,
-    parseSessionOptions, parseTierInfo, parseToolCall, parseUsage,
+    extractContentText, extractFocusFromTool, extractRichContentPart, extractStepsFromTool,
+    isAuthRequiredError, isModeOption, parseCommands, parseConfigOptions, parseContextUsage,
+    parseElicitRequest, parseInitializeResult, parsePermissionRequest, parsePlanUpdate,
+    parseSessionList, parseSessionOptions, parseTierInfo, parseToolCall, parseUsage,
 };
 use super::protocol::{AcpConnection, InboundMessage, JsonRpcError};
 use crate::validateCodingDirectory;
+use base64::Engine as _;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -36,7 +38,9 @@ const initTimeout: Duration = Duration::from_secs(20);
 const rpcTimeout: Duration = Duration::from_secs(30);
 const authTimeout: Duration = Duration::from_secs(300);
 const maxFileAttachmentBytes: u64 = 512 * 1024;
+const maxBinaryFileAttachmentBytes: u64 = 10 * 1024 * 1024;
 const maxImageAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
+const maxAudioAttachmentBase64Bytes: usize = 22 * 1024 * 1024;
 // 每条事件流最多排队的行数：流式输出时增量很密，页面忙（切换工程、渲染长对话）的一两秒里容易积压上百条。
 const streamChannelCapacity: usize = 4096;
 // ACT: 较早的 agy（1.5.14 及以前）在后台命令还在跑时就结束回合，命令跑完后自己醒来接着输出，这段输出没有开始与结束信号，
@@ -105,6 +109,10 @@ struct SessionState {
     tier: Option<AcpTierInfo>,
     messages: Vec<AcpMessage>,
     usage: Option<AcpUsage>,
+    contextUsage: Option<AcpContextUsage>,
+    plan: Vec<AcpPlanEntry>,
+    focus: Option<String>,
+    stopReason: Option<String>,
     /// 本会话注入的远程工具包授权（`A-D11`）；会话关闭、重新载入或 agy 断开时吊销。
     toolkitGrant: Option<String>,
     /// 实时收到、还没跑完的非守护命令（`execute` 类工具调用）；回合结束时它们还在跑就是后台任务。
@@ -135,6 +143,10 @@ impl SessionState {
             tier: None,
             messages: Vec::new(),
             usage: None,
+            contextUsage: None,
+            plan: Vec::new(),
+            focus: None,
+            stopReason: None,
             toolkitGrant: None,
             openCommands: HashSet::new(),
             autonomous: false,
@@ -245,6 +257,11 @@ impl SessionState {
         }
     }
 
+    fn pushAssistantPart(&mut self, part: AcpMessagePart) {
+        let msg = self.ensureAssistantMessage();
+        msg.parts.push(part);
+    }
+
     fn upsertToolCall(&mut self, incoming: AcpToolCall) -> AcpToolCall {
         // 后台命令可能在主人发了新消息之后才跑完：按 id 在全部消息里找，找不到才挂到最后一条助手消息。
         let existing = self
@@ -253,7 +270,7 @@ impl SessionState {
             .rev()
             .flat_map(|msg| msg.parts.iter_mut().rev())
             .find_map(|part| match part {
-                AcpMessagePart::Tool { tool } if tool.toolCallId == incoming.toolCallId => Some(tool),
+                AcpMessagePart::Tool { tool } if tool.toolCallId == incoming.toolCallId => Some(tool.as_mut()),
                 _ => None,
             });
         if let Some(tool) = existing {
@@ -279,11 +296,23 @@ impl SessionState {
             if !incoming.locations.is_empty() {
                 tool.locations = incoming.locations;
             }
+            if !incoming.locationDetails.is_empty() {
+                tool.locationDetails = incoming.locationDetails;
+            }
+            if !incoming.media.is_empty() {
+                tool.media = incoming.media;
+            }
+            if !incoming.resourceLinks.is_empty() {
+                tool.resourceLinks = incoming.resourceLinks;
+            }
+            if !incoming.terminalIds.is_empty() {
+                tool.terminalIds = incoming.terminalIds;
+            }
             return tool.clone();
         }
         let msg = self.ensureAssistantMessage();
         msg.parts.push(AcpMessagePart::Tool {
-            tool: incoming.clone(),
+            tool: Box::new(incoming.clone()),
         });
         incoming
     }
@@ -297,6 +326,7 @@ struct RuntimeMeta {
     authMethods: Vec<AcpAuthMethod>,
     tier: Option<AcpTierInfo>,
     promptCapabilities: AcpPromptCapabilities,
+    capabilities: AcpAgentCapabilities,
     launchArgs: Vec<String>,
     lastError: Option<(Option<String>, String)>,
 }
@@ -311,6 +341,7 @@ impl Default for RuntimeMeta {
             authMethods: Vec::new(),
             tier: None,
             promptCapabilities: AcpPromptCapabilities::default(),
+            capabilities: AcpAgentCapabilities::default(),
             launchArgs: vec!["acp".to_owned()],
             lastError: None,
         }
@@ -680,6 +711,7 @@ impl AcpHub {
             fullAccess: settings.fullAccess,
             configuredPath: settings.agyPath,
             promptCapabilities: meta.promptCapabilities.clone(),
+            capabilities: meta.capabilities.clone(),
         }
     }
 
@@ -920,6 +952,7 @@ impl AcpHub {
             meta.agentVersion = parsed.agentVersion;
             meta.authMethods = parsed.authMethods;
             meta.promptCapabilities = parsed.promptCapabilities;
+            meta.capabilities = parsed.capabilities;
             meta.launchArgs = launchArgs;
             meta.lastError = None;
         }
@@ -1385,6 +1418,24 @@ impl AcpHub {
         })
     }
 
+    /// 触发官方 ACP `auth/logout` 流程（凭据零接触，由 `agy` 本身完成登出，`C-3`）。
+    pub async fn logout(self: &Arc<Self>) -> Result<AcpStatusResponse, AcpError> {
+        let (conn, _ctrlGuard) = self.ensureAnyConnected(None).await?;
+        conn.request("auth/logout", json!({}), Some(rpcTimeout))
+            .await
+            .map_err(|err| mapRpcError("ACP_LOGOUT_FAILED", err))?;
+
+        *self.usageCache.lock() = None;
+        self.meta.lock().authState = AcpAuthState::AuthRequired;
+        self.meta.lock().tier = None;
+        let connected = !conn.isClosed() || self.conns.lock().hasAlive();
+        let status = self.buildStatus(connected);
+        self.broadcast(AcpStreamEvent::Status {
+            status: status.clone(),
+        });
+        Ok(status)
+    }
+
     /// 读取本机官方 `agy` 账号的配额余量（调用公开 `agy usage --json`，不接触凭据；30 秒内默认复用内存缓存）。
     pub async fn usage(&self, force: bool) -> Result<AccountQuota, AcpError> {
         if !force
@@ -1690,6 +1741,10 @@ impl AcpHub {
             entry.background = false;
             if !useResume {
                 entry.messages.clear();
+                entry.plan.clear();
+                entry.focus = None;
+                entry.contextUsage = None;
+                entry.stopReason = None;
                 entry.replaying = true;
             }
         }
@@ -1905,9 +1960,103 @@ impl AcpHub {
             commands: None,
             running: None,
             usage: None,
+            contextUsage: None,
+            plan: None,
+            focus: None,
             background: None,
         });
         Ok(options)
+    }
+
+    /// 分叉当前 ACP 会话（官方 ACP `session/fork`）：在同工程目录派生出继承上下文的新会话。
+    pub async fn forkSession(
+        self: &Arc<Self>,
+        sessionId: &str,
+    ) -> Result<AcpSessionDetail, AcpError> {
+        let (directory, sourceTitle, sourceMessages, sourcePlan, sourceContextUsage) = {
+            let guard = self.sessions.lock();
+            let Some(state) = guard.get(sessionId) else {
+                return Err(AcpError::notFound(
+                    "ACP_SESSION_NOT_FOUND",
+                    "未找到可分叉的 Antigravity 会话",
+                ));
+            };
+            (
+                state.directory.clone(),
+                state.title.clone(),
+                state.messages.clone(),
+                state.plan.clone(),
+                state.contextUsage.clone(),
+            )
+        };
+        let conn = self.ensureSessionReady(sessionId).await?;
+        let (mcpServers, grant) = self.injectFor(&directory);
+        let res = conn
+            .request(
+                "session/fork",
+                json!({
+                    "sessionId": sessionId,
+                    "cwd": directory,
+                    "mcpServers": mcpServers,
+                }),
+                Some(rpcTimeout),
+            )
+            .await
+            .inspect_err(|_| self.revokeGrant(grant.clone()))
+            .map_err(|err| {
+                if isAuthRequiredError(&err) {
+                    self.meta.lock().authState = AcpAuthState::AuthRequired;
+                    AcpError::authRequired("请先登录官方 Antigravity 账号")
+                } else {
+                    mapRpcError("ACP_FORK_FAILED", err)
+                }
+            })?;
+
+        let Some(newSessionId) = res.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
+            self.revokeGrant(grant);
+            return Err(AcpError::badGateway("ACP_BAD_RESPONSE", "agy session/fork 未返回 sessionId"));
+        };
+        let (configOptions, legacyModes) = parseSessionOptions(&res);
+        let tier = parseTierInfo(&res);
+        if tier.is_some() {
+            self.meta.lock().tier = tier.clone();
+        }
+
+        let mut state = SessionState::new(newSessionId.clone(), directory.clone());
+        state.loaded = true;
+        state.conn = Some(conn.clone());
+        state.title = if sourceTitle.is_empty() {
+            String::new()
+        } else {
+            format!("{sourceTitle}（分叉）")
+        };
+        state.messages = sourceMessages;
+        state.plan = sourcePlan;
+        state.contextUsage = sourceContextUsage;
+        state.configOptions = configOptions;
+        state.legacyModes = legacyModes;
+        state.tier = tier;
+        state.toolkitGrant = grant;
+        let replaced = {
+            let mut guard = self.sessions.lock();
+            let replaced = guard.get_mut(&newSessionId).and_then(|existing| {
+                if state.commands.is_empty() {
+                    state.commands = existing.commands.clone();
+                }
+                if state.contextUsage.is_none() {
+                    state.contextUsage = existing.contextUsage.clone();
+                }
+                existing.toolkitGrant.take()
+            });
+            guard.insert(newSessionId.clone(), state.clone());
+            replaced
+        };
+        self.revokeGrant(replaced);
+        self.unhideSession(&newSessionId);
+        self.recordSessionDir(&newSessionId, &directory);
+        self.applyRememberedMode(&conn, &newSessionId).await;
+        let snapshot = self.sessions.lock().get(&newSessionId).cloned().unwrap_or(state);
+        Ok(self.buildSessionDetail(&snapshot))
     }
 
     /// 记下主人选定的模式，之后新建与载入的会话都切到它（`A-D12`）。名字像「跳过审批」一类的模式不记，
@@ -1988,6 +2137,8 @@ impl AcpHub {
             let wasRunning = state.activePrompts > 0 || state.running;
             state.activePrompts += 1;
             state.running = true;
+            state.stopReason = None;
+            state.focus = None;
             if !wasRunning {
                 state.startedAtMs = Some(i64::try_from(nowMs()).unwrap_or(i64::MAX));
             }
@@ -2015,6 +2166,9 @@ impl AcpHub {
                 commands: None,
                 running: Some(true),
                 usage: None,
+                contextUsage: None,
+                plan: None,
+                focus: Some(String::new()),
                 background: Some(false),
             });
         }
@@ -2053,6 +2207,8 @@ impl AcpHub {
                             if wasActive && state.activePrompts == 0 {
                                 state.running = false;
                                 state.startedAtMs = None;
+                                state.focus = None;
+                                state.stopReason = Some(stopReason.clone());
                                 // 取消会让 agy 结束它的命令；正常结束时还没跑完的非守护命令转入后台运行态。
                                 if stopReason == "cancelled" {
                                     state.clearBackground();
@@ -2081,6 +2237,9 @@ impl AcpHub {
                             commands: None,
                             running: Some(false),
                             usage,
+                            contextUsage: None,
+                            plan: None,
+                            focus: Some(String::new()),
                             background: Some(background),
                         });
                     }
@@ -2129,6 +2288,9 @@ impl AcpHub {
                             commands: None,
                             running: Some(false),
                             usage: None,
+                            contextUsage: None,
+                            plan: None,
+                            focus: Some(String::new()),
                             background: Some(false),
                         });
                     }
@@ -2493,6 +2655,10 @@ impl AcpHub {
             pendingPermissions,
             pendingElicitations,
             usage: state.usage.clone(),
+            contextUsage: state.contextUsage.clone(),
+            plan: state.plan.clone(),
+            focus: state.focus.clone(),
+            stopReason: state.stopReason.clone(),
         }
     }
 
@@ -2643,6 +2809,9 @@ impl AcpHub {
                                 commands: None,
                                 running: Some(false),
                                 usage: None,
+                                contextUsage: None,
+                                plan: None,
+                                focus: Some(String::new()),
                                 background: None,
                             });
                         }
@@ -2773,15 +2942,25 @@ impl AcpHub {
                     }
                 }
                 "agent_message_chunk" => {
-                    if let Some(text) = update.get("content").and_then(extractContentText)
-                        && !text.is_empty()
-                    {
-                        state.pushAssistantText(&text);
-                        if !replaying {
-                            broadcastEvents.push(AcpStreamEvent::TurnText {
-                                sessionId: sessionId.to_owned(),
-                                delta: text,
-                            });
+                    if let Some(content) = update.get("content") {
+                        if let Some(text) = extractContentText(content)
+                            && !text.is_empty()
+                        {
+                            state.pushAssistantText(&text);
+                            if !replaying {
+                                broadcastEvents.push(AcpStreamEvent::TurnText {
+                                    sessionId: sessionId.to_owned(),
+                                    delta: text,
+                                });
+                            }
+                        } else if let Some(part) = extractRichContentPart(content) {
+                            state.pushAssistantPart(part.clone());
+                            if !replaying {
+                                broadcastEvents.push(AcpStreamEvent::TurnPart {
+                                    sessionId: sessionId.to_owned(),
+                                    part,
+                                });
+                            }
                         }
                     }
                 }
@@ -2802,6 +2981,15 @@ impl AcpHub {
                     if let Some(tool) = parseToolCall(update) {
                         let wasOpen = state.openCommands.contains(&tool.toolCallId);
                         let merged = state.upsertToolCall(tool);
+                        // 同步提取 `agy` 原生任务清单（`update_steps`）与活动焦点（`update_focus`），历史回放时同样重建最新清单。
+                        let updatedPlan = extractStepsFromTool(&merged);
+                        let updatedFocus = extractFocusFromTool(&merged);
+                        if let Some(ref plan) = updatedPlan {
+                            state.plan = plan.clone();
+                        }
+                        if let Some(ref focus) = updatedFocus {
+                            state.focus = Some(focus.clone());
+                        }
                         if !replaying {
                             // 进行中的工具调用，或正在跟踪的后台命令跑完（agy 随后会醒来汇报）才算回合外的活动；
                             // 停止后 agy 收尾已取消的命令发来的结束更新不算，免得刚停下又亮起后台运行态。
@@ -2812,6 +3000,75 @@ impl AcpHub {
                             broadcastEvents.push(AcpStreamEvent::TurnTool {
                                 sessionId: sessionId.to_owned(),
                                 tool: merged,
+                            });
+                            if updatedPlan.is_some() || updatedFocus.is_some() {
+                                broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                                    sessionId: sessionId.to_owned(),
+                                    title: None,
+                                    configOptions: None,
+                                    commands: None,
+                                    running: None,
+                                    usage: None,
+                                    contextUsage: None,
+                                    plan: updatedPlan,
+                                    focus: updatedFocus,
+                                    background: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                "plan" | "plan_update" => {
+                    if let Some(plan) = parsePlanUpdate(update) {
+                        state.plan = plan.clone();
+                        if !replaying {
+                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                                sessionId: sessionId.to_owned(),
+                                title: None,
+                                configOptions: None,
+                                commands: None,
+                                running: None,
+                                usage: None,
+                                contextUsage: None,
+                                plan: Some(plan),
+                                focus: None,
+                                background: None,
+                            });
+                        }
+                    }
+                }
+                "plan_removed" => {
+                    state.plan.clear();
+                    if !replaying {
+                        broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                            sessionId: sessionId.to_owned(),
+                            title: None,
+                            configOptions: None,
+                            commands: None,
+                            running: None,
+                            usage: None,
+                            contextUsage: None,
+                            plan: Some(Vec::new()),
+                            focus: None,
+                            background: None,
+                        });
+                    }
+                }
+                "usage_update" => {
+                    if let Some(ctxUsage) = parseContextUsage(update) {
+                        state.contextUsage = Some(ctxUsage.clone());
+                        if !replaying {
+                            broadcastEvents.push(AcpStreamEvent::SessionUpdated {
+                                sessionId: sessionId.to_owned(),
+                                title: None,
+                                configOptions: None,
+                                commands: None,
+                                running: None,
+                                usage: None,
+                                contextUsage: Some(ctxUsage),
+                                plan: None,
+                                focus: None,
+                                background: None,
                             });
                         }
                     }
@@ -2827,6 +3084,9 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                contextUsage: None,
+                                plan: None,
+                                focus: None,
                                 background: None,
                             });
                         }
@@ -2843,6 +3103,9 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                contextUsage: None,
+                                plan: None,
+                                focus: None,
                                 background: None,
                             });
                         }
@@ -2862,6 +3125,9 @@ impl AcpHub {
                                 commands: None,
                                 running: None,
                                 usage: None,
+                                contextUsage: None,
+                                plan: None,
+                                focus: None,
                                 background: None,
                             });
                         }
@@ -2879,6 +3145,9 @@ impl AcpHub {
                                 commands: Some(cmds),
                                 running: None,
                                 usage: None,
+                                contextUsage: None,
+                                plan: None,
+                                focus: None,
                                 background: None,
                             });
                         }
@@ -2909,6 +3178,9 @@ fn backgroundEvent(sessionId: String, active: bool) -> AcpStreamEvent {
         commands: None,
         running: None,
         usage: None,
+        contextUsage: None,
+        plan: None,
+        focus: None,
         background: Some(active),
     }
 }
@@ -3011,6 +3283,30 @@ fn buildPromptBlocks(
                     mimeType: Some(mime.to_owned()),
                 });
             }
+            AcpPromptAttachment::Audio {
+                data,
+                mimeType,
+                name,
+            } => {
+                let mime = mimeType.trim();
+                if !mime.starts_with("audio/") || data.is_empty() {
+                    return Err(AcpError::bad("ATTACHMENT_INVALID", "音频附件格式无效"));
+                }
+                if data.len() > maxAudioAttachmentBase64Bytes {
+                    return Err(AcpError::bad("ATTACHMENT_TOO_LARGE", "音频附件超过大小上限"));
+                }
+                blocks.push(json!({
+                    "type": "audio",
+                    "data": data,
+                    "mimeType": mime,
+                }));
+                display.push(AcpMessageAttachment {
+                    kind: "audio".to_owned(),
+                    name: name.clone().unwrap_or_else(|| "audio".to_owned()),
+                    path: None,
+                    mimeType: Some(mime.to_owned()),
+                });
+            }
             AcpPromptAttachment::File { path } => {
                 let rel = path.trim();
                 if rel.is_empty() {
@@ -3032,38 +3328,66 @@ fn buildPromptBlocks(
                 }
                 let meta = std::fs::metadata(&canonical)
                     .map_err(|_| AcpError::bad("FILE_READ_FAILED", format!("无法读取文件：{rel}")))?;
-                if meta.len() > maxFileAttachmentBytes {
-                    return Err(AcpError::bad(
-                        "ATTACHMENT_TOO_LARGE",
-                        format!("文件 {rel} 超过 512 KiB 引用上限"),
-                    ));
-                }
-                let content = std::fs::read_to_string(&canonical).map_err(|_| {
-                    AcpError::bad("FILE_READ_FAILED", format!("文件 {rel} 不是有效的 UTF-8 文本"))
-                })?;
                 let uri = format!("file://{}", canonical.to_string_lossy());
-                blocks.push(json!({
-                    "type": "resource",
-                    "resource": {
-                        "uri": uri,
-                        "text": content,
-                        "mimeType": "text/plain",
-                    }
-                }));
                 let displayRel = canonical
                     .strip_prefix(&root)
                     .unwrap_or(&canonical)
                     .to_string_lossy()
                     .into_owned();
-                display.push(AcpMessageAttachment {
-                    kind: "file".to_owned(),
-                    name: canonical
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| displayRel.clone()),
-                    path: Some(displayRel),
-                    mimeType: Some("text/plain".to_owned()),
-                });
+                let fileName = canonical
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| displayRel.clone());
+                if let Some(binaryMime) = binaryMimeForPath(&canonical) {
+                    if meta.len() > maxBinaryFileAttachmentBytes {
+                        return Err(AcpError::bad(
+                            "ATTACHMENT_TOO_LARGE",
+                            format!("文件 {rel} 超过 10 MiB 引用上限"),
+                        ));
+                    }
+                    let rawBytes = std::fs::read(&canonical).map_err(|_| {
+                        AcpError::bad("FILE_READ_FAILED", format!("无法读取文件：{rel}"))
+                    })?;
+                    let blob = base64::engine::general_purpose::STANDARD.encode(rawBytes);
+                    blocks.push(json!({
+                        "type": "resource",
+                        "resource": {
+                            "uri": uri,
+                            "blob": blob,
+                            "mimeType": binaryMime,
+                        }
+                    }));
+                    display.push(AcpMessageAttachment {
+                        kind: "file".to_owned(),
+                        name: fileName,
+                        path: Some(displayRel),
+                        mimeType: Some(binaryMime.to_owned()),
+                    });
+                } else {
+                    if meta.len() > maxFileAttachmentBytes {
+                        return Err(AcpError::bad(
+                            "ATTACHMENT_TOO_LARGE",
+                            format!("文件 {rel} 超过 512 KiB 引用上限"),
+                        ));
+                    }
+                    let content = std::fs::read_to_string(&canonical).map_err(|_| {
+                        AcpError::bad("FILE_READ_FAILED", format!("文件 {rel} 不是有效的 UTF-8 文本"))
+                    })?;
+                    blocks.push(json!({
+                        "type": "resource",
+                        "resource": {
+                            "uri": uri,
+                            "text": content,
+                            "mimeType": "text/plain",
+                        }
+                    }));
+                    display.push(AcpMessageAttachment {
+                        kind: "file".to_owned(),
+                        name: fileName,
+                        path: Some(displayRel),
+                        mimeType: Some("text/plain".to_owned()),
+                    });
+                }
             }
         }
     }
@@ -3093,13 +3417,36 @@ fn saveSettings(harnessDir: &Path, settings: &AcpSettings) -> Result<(), AcpErro
     Ok(())
 }
 
+fn binaryMimeForPath(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" => Some("application/pdf"),
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
 fn isReadableHistoryUpdate(kind: &str, update: &serde_json::Map<String, Value>) -> bool {
     match kind {
         "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" => update
             .get("content")
-            .and_then(extractContentText)
-            .is_some_and(|text| !text.trim().is_empty()),
+            .is_some_and(|c| {
+                extractContentText(c).is_some_and(|text| !text.trim().is_empty())
+                    || extractRichContentPart(c).is_some()
+            }),
         "tool_call" | "tool_call_update" => parseToolCall(update).is_some(),
+        "plan" | "plan_update" => parsePlanUpdate(update).is_some_and(|items| !items.is_empty()),
         _ => false,
     }
 }

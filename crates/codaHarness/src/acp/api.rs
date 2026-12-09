@@ -96,7 +96,73 @@ pub struct AcpTierInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AcpPromptCapabilities {
     pub image: bool,
+    #[serde(default)]
+    pub audio: bool,
     pub embeddedContext: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAgentCapabilities {
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub additionalDirectories: bool,
+    #[serde(default)]
+    pub logout: bool,
+    #[serde(default)]
+    pub autoReview: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPlanEntry {
+    pub title: String,
+    /// 规范化状态：`"pending"` | `"in_progress"` | `"done"` | `"skipped"` | `"failed"`。
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpContextUsage {
+    pub used: u64,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costAmount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costCurrency: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLocation {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpMediaBlock {
+    /// `"image"` | `"audio"`
+    pub kind: String,
+    pub mimeType: String,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpResourceLink {
+    pub uri: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimeType: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,6 +196,8 @@ pub struct AcpStatusResponse {
     pub fullAccess: bool,
     pub configuredPath: String,
     pub promptCapabilities: AcpPromptCapabilities,
+    #[serde(default)]
+    pub capabilities: AcpAgentCapabilities,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -234,6 +302,12 @@ pub enum AcpPromptAttachment {
         #[serde(default)]
         name: Option<String>,
     },
+    Audio {
+        data: String,
+        mimeType: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
     File {
         path: String,
     },
@@ -287,6 +361,14 @@ pub struct AcpToolCall {
     pub diffs: Vec<AcpDiffBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locationDetails: Vec<AcpLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<AcpMediaBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resourceLinks: Vec<AcpResourceLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminalIds: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -366,7 +448,9 @@ pub struct AcpMessageAttachment {
 pub enum AcpMessagePart {
     Text { text: String },
     Thinking { text: String },
-    Tool { tool: AcpToolCall },
+    Tool { tool: Box<AcpToolCall> },
+    Media { media: AcpMediaBlock },
+    ResourceLink { link: AcpResourceLink },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -400,6 +484,14 @@ pub struct AcpSessionDetail {
     pub pendingElicitations: Vec<AcpElicitRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<AcpUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contextUsage: Option<AcpContextUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<AcpPlanEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopReason: Option<String>,
 }
 
 /// 单条多路复用 NDJSON 事件流帧（`GET /api/harness/acp/events`）。
@@ -424,6 +516,12 @@ pub enum AcpStreamEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<AcpUsage>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        contextUsage: Option<AcpContextUsage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<Vec<AcpPlanEntry>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         background: Option<bool>,
     },
     #[serde(rename = "acp.turn.start", rename_all = "camelCase")]
@@ -436,6 +534,11 @@ pub enum AcpStreamEvent {
     TurnText { sessionId: String, delta: String },
     #[serde(rename = "acp.turn.thinking", rename_all = "camelCase")]
     TurnThinking { sessionId: String, delta: String },
+    #[serde(rename = "acp.turn.part", rename_all = "camelCase")]
+    TurnPart {
+        sessionId: String,
+        part: AcpMessagePart,
+    },
     #[serde(rename = "acp.turn.tool", rename_all = "camelCase")]
     TurnTool {
         sessionId: String,

@@ -1,6 +1,7 @@
 import type {
   HarnessAcpBridge,
   HarnessAcpRequestError,
+  HarnessBrowserBridge,
   HarnessHost,
   HarnessRemoteBridge,
   HarnessRemoteRequestError,
@@ -8,6 +9,12 @@ import type {
   HarnessSessionService,
   HarnessSessionServiceOutput,
 } from "@coda/harness";
+import {
+  browserSessions,
+  browserSidebarRequest,
+  requestBrowserSidebar,
+  setBrowserSidebarState,
+} from "@/components/builtinTools/browser/browserState";
 import { harnessAcpApiBase } from "@coda/contracts/harnessAcp";
 import { onFileDrop } from "@/lib/fileDrop";
 import { harnessRemoteApiBase } from "@coda/contracts/harnessRemote";
@@ -207,11 +214,19 @@ const services: HarnessServicesBridge = {
   },
 };
 
+const browser: HarnessBrowserBridge = {
+  sessions: browserSessions,
+  sidebarRequest: browserSidebarRequest,
+  openInSidebar: requestBrowserSidebar,
+  setSidebarState: setBrowserSidebarState,
+};
+
 function createHarnessHost(): HarnessHost {
   return {
     remote,
     acp,
     services,
+    browser,
     workspace: useHarnessWorkspaceStore(),
     pendingDirectory: pendingHarnessDirectory,
     pendingPulseTarget: pendingHarnessPulseTarget,
@@ -258,6 +273,8 @@ function createHarnessHost(): HarnessHost {
       pixelStatusIcon,
       markdownView: defineAsyncComponent(() => import("@/components/harnessMarkdown.vue")),
       messageMarkdown,
+      browserPane: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserSidebarPane.vue")),
+      browserPreview: defineAsyncComponent(() => import("@/components/builtinTools/browser/browserPanel.vue")),
     },
   };
 }

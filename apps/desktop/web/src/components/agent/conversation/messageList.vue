@@ -233,6 +233,15 @@
                     </template>
                   </template>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" data-quote-skip="1" />
+                  <browserPanel
+                    v-if="browserMessages.tools.has(item.id)"
+                    class="browserPreview"
+                    data-quote-skip="1"
+                    :tools="browserMessages.tools.get(item.id)!"
+                    :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)"
+                    :directory="directory"
+                    :active="active"
+                    :live="item.id === browserMessages.liveMessageId" />
                   <div v-if="item.role === 'user'" class="messageText" :class="{ relayPrompt: item.relay?.kind === 'timer' }">
                     <template v-if="userQuoteParts(item)">
                       <div class="userQuoteList" aria-label="引用内容">
@@ -283,7 +292,6 @@
                 <actionButton v-if="!item.report && !isNoticeMessage(item)" iconOnly :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash :size="14" aria-hidden="true" /></actionButton>
               </template>
             </div>
-            <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :fallbackSessionId="browserMessages.fallbackSessionIds.get(item.id)" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
           </div>
         </div>
       </div>
@@ -1605,7 +1613,7 @@ const welcomeSuggestions = [
         margin-top: 4px;
       }
 
-      .browserPreview { margin-top: 6px; }
+      .browserPreview { align-self: flex-start; margin-top: 2px; }
 
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {
@@ -2303,7 +2311,6 @@ const welcomeSuggestions = [
       .messageRow > .chatEntry,
       .messageRow > .goalRoundDivider,
       .messageRow > .messageActions,
-      .messageRow > .browserPreview,
       .messageRow > .messageTime {
         width: min(100%, 880px);
         margin-inline: auto;

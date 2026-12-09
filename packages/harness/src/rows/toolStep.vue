@@ -24,6 +24,20 @@
       </button>
 
       <div v-if="open" class="stepBody" :class="{ railed: !inTimeline }">
+        <!-- 涉及文件位置（可点击打开右栏文件检视） -->
+        <div v-if="locations.length" class="locationChips" data-quote-skip="1">
+          <button
+            v-for="(loc, idx) in locations"
+            :key="`${loc.path}:${loc.line ?? ''}:${idx}`"
+            type="button"
+            class="locationChip"
+            :title="loc.line ? `${loc.path}:${loc.line}` : loc.path"
+            @click="emit('openFile', loc.path)">
+            <icon-file-text :size="12" aria-hidden="true" />
+            <span>{{ shortPath(loc.path, directory) }}<template v-if="loc.line">:{{ loc.line }}</template></span>
+          </button>
+        </div>
+
         <!-- 终端：命令 + 输出，底板 --uiTerminalBg（§11.11 终端输出块） -->
         <div v-if="terminal" class="terminalBlock">
           <div v-if="command" class="terminalCommand"><span class="terminalPrompt" data-quote-skip="1" aria-hidden="true">$</span>{{ command }}</div>
@@ -51,6 +65,32 @@
           </div>
         </div>
 
+        <!-- 任务清单更新（agy update_steps / TodoWrite） -->
+        <ul v-if="planSteps.length" class="stepPlanList">
+          <li v-for="(step, idx) in planSteps" :key="idx" class="stepPlanItem" :data-status="step.status">
+            <icon-circle-check-filled v-if="step.status === 'done' || step.status === 'completed'" class="stepPlanIcon done" :size="14" aria-hidden="true" />
+            <icon-circle-dot v-else-if="step.status === 'in_progress'" class="stepPlanIcon active" :size="14" aria-hidden="true" />
+            <icon-alert-circle v-else-if="step.status === 'failed'" class="stepPlanIcon failed" :size="14" aria-hidden="true" />
+            <icon-circle-minus v-else-if="step.status === 'skipped'" class="stepPlanIcon skipped" :size="14" aria-hidden="true" />
+            <icon-circle v-else class="stepPlanIcon pending" :size="14" aria-hidden="true" />
+            <span class="stepPlanText">{{ step.title }}</span>
+          </li>
+        </ul>
+
+        <!-- 子代理委派（agy invoke_subagent / Task / Agent） -->
+        <div v-if="subagentInfo" class="subagentSummary">
+          <div class="subagentMetaChips" data-quote-skip="1">
+            <span class="subagentChip">{{ subagentInfo.role }}</span>
+            <span v-if="subagentInfo.typeName && subagentInfo.typeName !== subagentInfo.role" class="subagentChip muted">{{ subagentInfo.typeName }}</span>
+            <span v-if="subagentInfo.model && subagentInfo.model !== 'inherit'" class="subagentChip muted">{{ subagentInfo.model }}</span>
+            <span v-if="subagentInfo.workspace && subagentInfo.workspace !== 'inherit'" class="subagentChip muted">{{ subagentInfo.workspace }}</span>
+          </div>
+          <div v-if="subagentInfo.prompt" class="dataBlock">
+            <span class="dataLabel" data-quote-skip="1">委派指令</span>
+            <pre class="dataPre" tabindex="0">{{ subagentInfo.prompt }}</pre>
+          </div>
+        </div>
+
         <!-- 提问（agy 的 ask_question）：问题与选项，回答在输出里 -->
         <ol v-if="questions.length" class="questionList">
           <li v-for="(item, index) in questions" :key="index" class="questionItem">
@@ -59,18 +99,50 @@
           </li>
         </ol>
 
+        <!-- 工具附带的媒体（图片 / 音频）与资源链接 -->
+        <div v-if="tool.media?.length" class="mediaList">
+          <template v-for="(item, idx) in tool.media" :key="idx">
+            <button
+              v-if="item.kind === 'image'"
+              type="button"
+              class="mediaImageBtn"
+              title="点击查看大图"
+              @click="emit('openImage', { src: `data:${item.mimeType};base64,${item.data}`, title: label })">
+              <img class="mediaImage" :src="`data:${item.mimeType};base64,${item.data}`" :alt="`${label}输出图片`" />
+            </button>
+            <audio v-else-if="item.kind === 'audio'" class="mediaAudio" controls :src="`data:${item.mimeType};base64,${item.data}`" />
+          </template>
+        </div>
+
+        <div v-if="tool.resourceLinks?.length" class="resourceLinks" data-quote-skip="1">
+          <button
+            v-for="(link, idx) in tool.resourceLinks"
+            :key="`${link.uri}:${idx}`"
+            type="button"
+            class="resourceChip"
+            :title="link.description || link.uri"
+            @click="openResourceLink(link)">
+            <icon-external-link :size="12" aria-hidden="true" />
+            <span>{{ link.title || link.name }}</span>
+          </button>
+        </div>
+
+        <div v-if="tool.terminalIds?.length" class="terminalRefs" data-quote-skip="1">
+          <span v-for="tid in tool.terminalIds" :key="tid" class="terminalRefChip">终端 · {{ tid }}</span>
+        </div>
+
         <!-- 其余工具：参数与输出 -->
         <template v-if="!terminal">
-          <div v-if="!diffs.length && !questions.length && hasArgs(tool.args)" class="dataBlock">
+          <div v-if="!diffs.length && !questions.length && !planSteps.length && !subagentInfo && hasArgs(tool.args)" class="dataBlock">
             <span class="dataLabel" data-quote-skip="1">参数</span>
             <pre class="dataPre" tabindex="0" aria-label="工具参数">{{ formatJson(tool.args) }}</pre>
           </div>
-          <div v-if="tool.output" class="dataBlock">
-            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : "输出" }}</span>
+          <div v-if="tool.output && !planSteps.length" class="dataBlock">
+            <span class="dataLabel" data-quote-skip="1">{{ questions.length ? "回答" : subagentInfo ? "返回结果" : "输出" }}</span>
             <pre class="dataPre" :class="{ error: state === 'failed' }" tabindex="0" aria-label="工具输出">{{ tool.output }}</pre>
           </div>
         </template>
-        <div v-if="!terminal && !diffs.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
+        <div v-if="!terminal && !diffs.length && !planSteps.length && !subagentInfo && !tool.media?.length && !tool.resourceLinks?.length && !hasArgs(tool.args) && !tool.output" class="dataEmpty" data-quote-skip="1">
           {{ state === 'running' ? '正在执行…' : '没有可显示的参数或输出' }}
         </div>
 
@@ -83,8 +155,18 @@
 
 <script setup lang="ts">
 import { computed, inject } from "vue";
-import { IconChevronRight, IconFileDiff } from "@tabler/icons-vue";
-import type { AcpToolCall } from "@coda/contracts/harnessAcp";
+import {
+  IconAlertCircle,
+  IconChevronRight,
+  IconCircle,
+  IconCircleCheckFilled,
+  IconCircleDot,
+  IconCircleMinus,
+  IconExternalLink,
+  IconFileDiff,
+  IconFileText,
+} from "@tabler/icons-vue";
+import type { AcpLocation, AcpResourceLink, AcpToolCall } from "@coda/contracts/harnessAcp";
 import { useHost } from "../host";
 import {
   diffTotals,
@@ -95,8 +177,10 @@ import {
   imageGenStatus,
   isActiveImageGenTool,
   isTerminalTool,
+  planEntriesFromTool,
   questionItems,
   shortPath,
+  subagentInfoFromTool,
   terminalCommand,
   toolIcon,
   toolLabel,
@@ -113,8 +197,12 @@ const props = defineProps<{
   directory?: string;
   inTimeline?: boolean;
 }>();
-const emit = defineEmits<{ toggle: [] }>();
-const { components: { imageGenCard } } = useHost();
+const emit = defineEmits<{
+  toggle: [];
+  openFile: [path: string];
+  openImage: [payload: { src: string; title: string }];
+}>();
+const { remote, components: { imageGenCard } } = useHost();
 
 const state = computed(() => toolState(props.tool.status));
 const activeImageGen = computed(() => isActiveImageGenTool(props.tool));
@@ -128,8 +216,24 @@ const command = computed(() => terminalCommand(props.tool) || (props.tool.title 
 const diffs = computed(() => (props.tool.diffs ?? []).map(diffView));
 const totals = computed(() => diffTotals([props.tool]));
 const questions = computed(() => questionItems(props.tool));
+const planSteps = computed(() => planEntriesFromTool(props.tool));
+const subagentInfo = computed(() => subagentInfoFromTool(props.tool));
+const locations = computed<AcpLocation[]>(() => {
+  if (props.tool.locationDetails?.length) return props.tool.locationDetails;
+  return (props.tool.locations ?? []).map(path => ({ path }));
+});
 const subagentSlot = inject(subagentSlotKey, null);
 const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
+
+function openResourceLink(link: AcpResourceLink) {
+  if (link.uri.startsWith("file://")) {
+    emit("openFile", decodeURIComponent(link.uri.slice("file://".length)));
+    return;
+  }
+  if (/^https?:\/\//i.test(link.uri)) {
+    void remote.openExternal(link.uri);
+  }
+}
 </script>
 
 <style lang="scss" scoped>
@@ -390,5 +494,155 @@ const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
   color: var(--uiTextTertiary);
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
+}
+
+.locationChips,
+.resourceLinks,
+.terminalRefs,
+.subagentMetaChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace4);
+}
+
+.locationChip,
+.resourceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFocusPlate);
+  }
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.terminalRefChip,
+.subagentChip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontCaption);
+  font-weight: 500;
+
+  &.muted {
+    color: var(--uiTextSecondary);
+    font-weight: 400;
+  }
+}
+
+.subagentSummary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+}
+
+.stepPlanList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+  margin: 0;
+  padding: var(--uiSpace8) var(--uiSpace10);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  list-style: none;
+
+  .stepPlanItem {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--uiSpace6);
+    font-size: var(--uiFontLabel);
+    line-height: 1.45;
+
+    .stepPlanIcon {
+      flex-shrink: 0;
+      margin-top: 2px;
+
+      &.done { color: var(--uiSuccessIcon); }
+      &.active { color: var(--uiBrand); }
+      &.pending { color: var(--uiTextTertiary); }
+      &.skipped { color: var(--uiTextDisabled); }
+      &.failed { color: var(--uiDangerIcon); }
+    }
+
+    .stepPlanText {
+      flex: 1;
+      min-width: 0;
+      color: var(--uiTextSecondary);
+      overflow-wrap: anywhere;
+    }
+
+    &[data-status="in_progress"] .stepPlanText {
+      color: var(--uiTextPrimary);
+      font-weight: 500;
+    }
+
+    &[data-status="skipped"] .stepPlanText {
+      color: var(--uiTextTertiary);
+      text-decoration: line-through;
+    }
+
+    &[data-status="failed"] .stepPlanText {
+      color: var(--uiDangerText);
+    }
+  }
+}
+
+.mediaList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+  align-items: flex-start;
+
+  .mediaImageBtn {
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    overflow: hidden;
+    background: var(--uiFillSubtle);
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--uiBrand);
+    }
+  }
+
+  .mediaImage {
+    display: block;
+    max-width: min(100%, 360px);
+    max-height: 240px;
+    object-fit: contain;
+  }
+
+  .mediaAudio {
+    max-width: 100%;
+    height: 36px;
+  }
 }
 </style>

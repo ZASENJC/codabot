@@ -140,6 +140,7 @@ export type HarnessAgentScope = {
   surface?: "harness" | "work";
   directory(): string | undefined;
   slashActions?(): readonly SlashActionItem[];
+  openBrowserInSidebar?(sessionId?: string): boolean;
 };
 
 /** 远程请求失败：携带 HTTP 状态与路由错误码（`HarnessRemoteErrorCode`，网络类失败时为空）。 */
@@ -222,11 +223,36 @@ export type HarnessNewsDraft = {
   requestId?: string;
 };
 
+/** 宿主提供的受控浏览器状态桥：用于右侧检视栏动态「浏览器」标签页与会话内嵌小窗协同（零重复流）。 */
+export type HarnessBrowserSessionSummary = {
+  browserSessionId: string;
+  status: "running" | "closed";
+  control?: "agent" | "human";
+  attention?: "sensitiveInput";
+  title: string;
+  url: string;
+};
+
+export type HarnessBrowserSidebarRequest = {
+  sessionId?: string;
+  directory?: string;
+  seq: number;
+};
+
+export type HarnessBrowserBridge = {
+  sessions: Readonly<Ref<readonly HarnessBrowserSessionSummary[]>>;
+  sidebarRequest: Readonly<Ref<HarnessBrowserSidebarRequest | undefined>>;
+  openInSidebar(sessionId?: string, directory?: string): void;
+  setSidebarState(visible: boolean, sessionId?: string): void;
+};
+
 export type HarnessHost = {
   remote: HarnessRemoteBridge;
   acp: HarnessAcpBridge;
   /** 会话后台服务；不提供时顶栏不显示服务。 */
   services?: HarnessServicesBridge;
+  /** 受控浏览器状态桥；提供时支持点击会话内浏览器小窗在右侧边栏打开「浏览器」栏。 */
+  browser?: HarnessBrowserBridge;
   workspace: HarnessWorkspace;
   pendingDirectory?: Ref<string | undefined>;
   pendingPulseTarget?: Ref<HarnessPulseTarget | undefined>;
@@ -288,6 +314,10 @@ export type HarnessHost = {
     // 对话正文与思考的 Markdown 渲染，与内置内核同一实现（表格、有序列表、代码高亮、工作区文件链接）：props `content`、
     // `streaming`（流式时未闭合的语法先不展开）与 `directory`（解析工作区文件链接）。宿主不提供时 ACP 会话只显示原文。
     messageMarkdown?: Component;
+    // 右侧边栏「浏览器」栏承载的受控浏览器交互视图（props `active`、`sessionId`、`directory`）。
+    browserPane?: Component;
+    // 会话内嵌的受控浏览器实时小窗（供外部 ACP 会话调用 Coda `browser` 工具时复用）。
+    browserPreview?: Component;
   };
 };
 

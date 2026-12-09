@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import type {
   AcpMessage,
+  AcpMessagePart,
   AcpPromptAttachment,
   AcpSessionDetail,
   AcpSessionSummary,
@@ -90,6 +91,17 @@ function appendAssistantPart(session: AcpSessionDetail, kind: "text" | "thinking
     endThinking(msg);
     msg.parts.push({ type: "text", text: delta });
   }
+}
+
+function appendAssistantRichPart(session: AcpSessionDetail, part: AcpMessagePart) {
+  let msg = session.messages[session.messages.length - 1];
+  if (!msg || msg.role !== "assistant") {
+    msg = { id: crypto.randomUUID(), role: "assistant", text: "", parts: [], createdAt: Date.now() };
+    session.messages.push(msg);
+  }
+  if (!msg.parts) msg.parts = [];
+  endThinking(msg);
+  msg.parts.push(part);
 }
 
 export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: string) => void } = {}) {
@@ -207,7 +219,7 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     if (!watch) return;
     if (event.type === "acp.turn.start") watch.started = true;
     else if (event.type === "acp.turn.done" || event.type === "acp.turn.error") watch.settled = true;
-    else if (event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool") watch.content = true;
+    else if (event.type === "acp.turn.text" || event.type === "acp.turn.thinking" || event.type === "acp.turn.tool" || event.type === "acp.turn.part") watch.content = true;
   }
 
   function afterTurn(sessionId: string) {
@@ -258,6 +270,9 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
           if (event.configOptions !== undefined) detail.configOptions = event.configOptions;
           if (event.commands !== undefined) detail.commands = event.commands;
           if (event.usage !== undefined) detail.usage = event.usage;
+          if (event.contextUsage !== undefined) detail.contextUsage = event.contextUsage;
+          if (event.plan !== undefined) detail.plan = event.plan;
+          if (event.focus !== undefined) detail.focus = event.focus || undefined;
         }
         if (event.title !== undefined) {
           for (const list of Object.values(sessionsByDirectory)) {
@@ -279,6 +294,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       case "acp.turn.start": {
         markDraft(event.sessionId, false);
         const detail = openSessions[event.sessionId];
+        if (detail) {
+          detail.stopReason = undefined;
+          detail.focus = undefined;
+        }
         if (detail && event.userMessage) {
           const exists = detail.messages.some(m => m.id === event.userMessage!.id);
           if (!exists) detail.messages.push(event.userMessage);
@@ -312,6 +331,11 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
         if (detail) appendAssistantPart(detail, "thinking", event.delta);
         return;
       }
+      case "acp.turn.part": {
+        const detail = openSessions[event.sessionId];
+        if (detail) appendAssistantRichPart(detail, event.part);
+        return;
+      }
       case "acp.turn.tool": {
         const detail = openSessions[event.sessionId];
         if (detail) upsertMessageTool(detail, event.tool);
@@ -320,7 +344,11 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       case "acp.turn.done": {
         const detail = openSessions[event.sessionId];
         if (detail && event.usage) detail.usage = event.usage;
-        if (detail) endThinking(detail.messages.at(-1));
+        if (detail) {
+          detail.stopReason = event.stopReason;
+          detail.focus = undefined;
+          endThinking(detail.messages.at(-1));
+        }
         markRunning(event.sessionId, false);
         options.onTurnSettled?.(event.sessionId);
         afterTurn(event.sessionId);
@@ -457,6 +485,21 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  async function logout() {
+    authenticating.value = true;
+    try {
+      const next = await api.logoutAcp();
+      status.value = next;
+      toast.success("已退出 Antigravity 官方账号");
+      return true;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "退出 Antigravity 账号失败");
+      return false;
+    } finally {
+      authenticating.value = false;
+    }
+  }
+
   async function loadDirectorySessions(directory: string, options: { limit?: number; expand?: boolean; force?: boolean } = {}) {
     if (!directory) return;
     if (!status.value?.available || status.value.authState !== "authenticated") return;
@@ -566,6 +609,10 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
       if (detail.commands.length) cached.commands = detail.commands;
       if (detail.tier) cached.tier = detail.tier;
       if (detail.usage && !cached.usage) cached.usage = detail.usage;
+      if (detail.contextUsage && !cached.contextUsage) cached.contextUsage = detail.contextUsage;
+      if (detail.plan?.length && !cached.plan?.length) cached.plan = detail.plan;
+      if (detail.focus && !cached.focus) cached.focus = detail.focus;
+      if (detail.stopReason && !cached.stopReason) cached.stopReason = detail.stopReason;
       if (!cached.title && detail.title) cached.title = detail.title;
       return { detail: cached, resync: false };
     }
@@ -758,6 +805,42 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     }
   }
 
+  async function forkSession(sessionId: string): Promise<AcpSessionDetail | null> {
+    start();
+    const mine = ++selection;
+    loadingSession.value = true;
+    try {
+      const detail = await api.forkAcpSession(sessionId);
+      openSessions[detail.sessionId] = detail;
+      if (streamOnline.value) syncedEpoch.set(detail.sessionId, streamEpoch);
+      markDraft(detail.sessionId, false);
+      if (detail.directory) {
+        const list = sessionsByDirectory[detail.directory] ?? [];
+        if (!list.some(item => item.sessionId === detail.sessionId)) {
+          sessionsByDirectory[detail.directory] = [
+            {
+              sessionId: detail.sessionId,
+              cwd: detail.directory,
+              title: detail.title || "Antigravity 对话（分叉）",
+              updatedAt: new Date().toISOString(),
+              running: false,
+              background: false,
+            },
+            ...list,
+          ];
+        }
+      }
+      if (mine === selection) activeSessionId.value = detail.sessionId;
+      toast.success("已分叉出新会话");
+      return detail;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "分叉 Antigravity 会话失败");
+      return null;
+    } finally {
+      if (mine === selection) loadingSession.value = false;
+    }
+  }
+
   function historyItemsForDirectory(directory: string): HarnessAgentHistory[] {
     // 本页新建、还没发过消息的草稿会话，以及已载入但无可读历史且未运行的空会话，不进左栏。
     const list = (sessionsByDirectory[directory] ?? []).filter(item => {
@@ -818,9 +901,11 @@ export function createAcpSessionStore(options: { onTurnSettled?: (sessionId: str
     refreshStatus,
     saveSettings,
     authenticate,
+    logout,
     loadDirectorySessions,
     hasMoreForDirectory,
     createSession,
+    forkSession,
     openSession,
     prefetchSession,
     selectSession,

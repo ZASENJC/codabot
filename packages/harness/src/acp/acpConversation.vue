@@ -133,7 +133,12 @@
 
       <!-- 消息流 -->
       <div v-else ref="messageListRef" class="acpMessageList" data-harness-quote-root="1">
-        <messageRows :messages="session.messages" :busy="busy" :directory="directory" />
+        <messageRows :messages="session.messages" :busy="busy" :directory="directory" @openFile="emit('openFile', $event)" />
+
+        <!-- 非正常结束原因提示（max_tokens / max_turn_requests / refusal / cancelled） -->
+        <div v-if="!busy && stopReasonNotice" class="acpStopNote" :class="stopReasonNotice.tone" role="status" data-quote-skip="1">
+          {{ stopReasonNotice.text }}
+        </div>
 
         <!-- 待审批权限卡（C-6） -->
         <div
@@ -194,6 +199,15 @@
           :reply="(action, content) => store.replyElicit(session!.sessionId, elicit.requestId, action, content)" />
       </div>
     </div>
+
+    <!-- 原生任务清单（update_steps / ACP plan）与活跃子代理 / 后台任务停靠栏 -->
+    <acpPlanDock
+      v-if="isReady && session"
+      :plan="session.plan ?? []"
+      :messages="session.messages"
+      :busy="busy"
+      :expanded="composerExpanded"
+      :directory="directory" />
 
     <!-- 对话框上方像素风格状态进度行（自适应跟随输入浮岛宽度与高度） -->
     <harnessProgress
@@ -349,6 +363,9 @@
                       <dropdownItem v-if="status?.promptCapabilities?.image" command="image" :icon="IconPhoto">
                         <span class="harnessPlusItemLabel">添加图片</span>
                       </dropdownItem>
+                      <dropdownItem v-if="status?.promptCapabilities?.audio" command="audio" :icon="IconMusic">
+                        <span class="harnessPlusItemLabel">添加音频</span>
+                      </dropdownItem>
                       <dropdownItem command="file" :icon="IconAt">
                         <span class="harnessPlusItemLabel">引用工作区文件</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">@</kbd>
@@ -356,6 +373,12 @@
                       <dropdownItem command="slash" :icon="IconBook">
                         <span class="harnessPlusItemLabel">调用斜线命令</span>
                         <kbd class="harnessPlusShortcut" aria-hidden="true">/</kbd>
+                      </dropdownItem>
+                      <dropdownItem
+                        v-if="status?.capabilities?.fork && session?.messages.length && !busy"
+                        command="fork"
+                        :icon="IconGitFork">
+                        <span class="harnessPlusItemLabel">分叉当前会话</span>
                       </dropdownItem>
                       <dropdownItem command="agyPath" :icon="IconTerminal2">
                         <span class="harnessPlusItemLabel">设置 agy 路径</span>
@@ -367,6 +390,12 @@
                       <dropdownItem command="workspaceToolkit" :icon="IconUsersGroup">
                         <span class="harnessPlusItemLabel">协作空间工具包</span>
                         <span class="harnessPlusShortcut acpToolkitState">{{ status?.workspaceToolkit ? "开" : "关" }}</span>
+                      </dropdownItem>
+                      <dropdownItem
+                        v-if="status?.capabilities?.logout && status?.authState === 'authenticated'"
+                        command="logout"
+                        :icon="IconLogout">
+                        <span class="harnessPlusItemLabel">退出 Antigravity 账号</span>
                       </dropdownItem>
                     </template>
                   </dropdownMenu>
@@ -387,9 +416,9 @@
                           class="acpModelTrigger"
                           :class="{ isOpen: modelPopOpen }"
                           :disabled="store.loadingSession.value"
-                          title="依 Antigravity 官方 ACP 规范，显示账号可用的 Gemini 系列模型"
+                          title="依 Antigravity 官方 ACP 规范，显示当前账号可用模型"
                           :aria-label="`当前模型：${currentOptionLabel(modelOption)}`">
-                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpModelIcon" />
+                          <modelIcon v-if="modelIcon" :model="modelOption.currentValue" :size="15" class="acpModelIcon" />
                           <icon-sparkles v-else :size="15" class="acpModelIcon" aria-hidden="true" />
                           <span class="acpModelName">{{ currentOptionLabel(modelOption) }}</span>
                           <icon-chevron-down :size="13" class="acpModelChevron" aria-hidden="true" />
@@ -404,14 +433,14 @@
                           class="acpOptionRow"
                           :aria-checked="choice.value === modelOption.currentValue"
                           @click="pickConfigOption(modelOption.id, choice.value, 'model')">
-                          <modelIcon v-if="modelIcon" model="gemini" :size="15" class="acpOptionLeadIcon" />
+                          <modelIcon v-if="modelIcon" :model="choice.value" :size="15" class="acpOptionLeadIcon" />
                           <span class="acpOptionText">
                             <strong>{{ choice.name }}</strong>
                             <span v-if="choice.description">{{ choice.description }}</span>
                           </span>
                           <icon-check v-if="choice.value === modelOption.currentValue" class="acpOptionCheck" :size="15" aria-hidden="true" />
                         </button>
-                        <p class="acpOptionFoot">官方 ACP 提供当前账号可用的 Gemini 系列模型</p>
+                        <p class="acpOptionFoot">官方 ACP 提供当前账号可用的模型</p>
                       </div>
                     </popoverPanel>
                   </div>
@@ -501,9 +530,80 @@
                   </div>
                 </popoverPanel>
 
-                <span v-if="session?.usage?.totalTokens" class="acpUsageChip tabularNums" title="本会话累计 Token">
-                  {{ formatTokens(session.usage.totalTokens) }}
-                </span>
+                <!-- 上下文窗口实时占用环 + 回合 Token 明细弹层（对齐 Coda contextUsage.vue，来自 ACP usage_update） -->
+                <popoverPanel
+                  v-if="hasUsageInfo"
+                  v-model:visible="usagePopOpen"
+                  trigger="hover"
+                  placement="top-end"
+                  :offset="10"
+                  :width="276"
+                  panelLabel="上下文与 Token 用量">
+                  <template #reference>
+                    <actionButton
+                      class="acpActionIconBtn acpContextBtn"
+                      iconOnly
+                      compactTouch
+                      :aria-label="contextUsageAriaLabel"
+                      :title="contextUsageAriaLabel"
+                      @click="usagePopOpen = !usagePopOpen">
+                      <svg class="acpContextRing" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
+                        <circle class="ringTrack" cx="9" cy="9" r="7" fill="none" stroke-width="1.8" />
+                        <circle
+                          class="ringFill"
+                          cx="9"
+                          cy="9"
+                          r="7"
+                          fill="none"
+                          stroke-width="1.8"
+                          stroke-linecap="round"
+                          :stroke="contextRingColor"
+                          :stroke-dasharray="ringCircumference"
+                          :stroke-dashoffset="contextRingOffset" />
+                      </svg>
+                    </actionButton>
+                  </template>
+                  <div class="acpUsagePopover">
+                    <template v-if="session?.contextUsage && session.contextUsage.size > 0">
+                      <div class="acpUsageHead">
+                        <span>上下文窗口</span>
+                        <span class="acpUsagePct tabularNums">{{ contextPercent.toFixed(1) }}%</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>{{ session.contextUsage.used.toLocaleString() }} / {{ session.contextUsage.size.toLocaleString() }} tok</span>
+                      </div>
+                      <div class="acpUsageTrack">
+                        <div class="acpUsageBar" :style="{ width: `${Math.min(100, contextPercent)}%`, background: contextRingColor }" />
+                      </div>
+                    </template>
+                    <template v-if="session?.usage?.totalTokens">
+                      <div class="acpUsageHead">
+                        <span>最近回合用量</span>
+                        <span class="tabularNums">{{ formatTokens(session.usage.totalTokens) }}</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>输入</span>
+                        <span>{{ session.usage.inputTokens.toLocaleString() }} tok</span>
+                      </div>
+                      <div class="acpUsageRow tabularNums">
+                        <span>输出</span>
+                        <span>{{ session.usage.outputTokens.toLocaleString() }} tok</span>
+                      </div>
+                      <div v-if="session.usage.cachedReadTokens > 0" class="acpUsageRow tabularNums">
+                        <span>缓存读取</span>
+                        <span>{{ session.usage.cachedReadTokens.toLocaleString() }} tok{{ cacheHitSuffix }}</span>
+                      </div>
+                      <div v-if="session.usage.thoughtTokens > 0" class="acpUsageRow tabularNums">
+                        <span>思考</span>
+                        <span>{{ session.usage.thoughtTokens.toLocaleString() }} tok</span>
+                      </div>
+                    </template>
+                    <div v-if="session?.contextUsage?.costAmount !== undefined" class="acpUsageRow tabularNums">
+                      <span>预估费用</span>
+                      <span>{{ session.contextUsage.costAmount.toFixed(4) }} {{ session.contextUsage.costCurrency || "USD" }}</span>
+                    </div>
+                  </div>
+                </popoverPanel>
 
                 <!-- 权限：agy 会话模式 + 进程级的终端沙盒与完全访问（视觉对齐 Coda permissionMode 图标按钮，A-D12） -->
                 <popoverPanel
@@ -617,6 +717,12 @@
           accept="image/*"
           class="acpHiddenInput"
           @change="onImageSelected" />
+        <input
+          ref="audioInputRef"
+          type="file"
+          accept="audio/*"
+          class="acpHiddenInput"
+          @change="onAudioSelected" />
       </div>
     </div>
 
@@ -678,7 +784,10 @@ import {
   IconBox,
   IconCheck,
   IconChevronDown,
+  IconGitFork,
   IconListCheck,
+  IconLogout,
+  IconMusic,
   IconPaperclip,
   IconPhoto,
   IconPlayerStopFilled,
@@ -695,6 +804,7 @@ import {
 import { useHost, type HarnessQuoteItem } from "../host";
 import type { AcpSessionStore } from "./acpSession";
 import { keepAcpDraft, keepAcpDraftIfEmpty, sameDraftSession, takeAcpDraft, type AcpDraftTarget } from "./acpDrafts";
+import acpPlanDock from "./acpPlanDock.vue";
 import acpQuestionCard from "./acpQuestionCard.vue";
 import { useAutoGrowTextarea, useComposerExpand } from "../rows/composerExpand";
 import { useBottomFollow } from "../rows/useBottomFollow";
@@ -715,6 +825,7 @@ const emit = defineEmits<{
   switchToCoda: [];
   switchToRemoteAgy: [];
   sessionCreated: [sessionId: string];
+  openFile: [path: string];
 }>();
 
 const {
@@ -729,6 +840,7 @@ const messageListRef = ref<HTMLElement>();
 const composerRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const imageInputRef = ref<HTMLInputElement>();
+const audioInputRef = ref<HTMLInputElement>();
 const fileFilterInputRef = ref<{ focus?: () => void }>();
 
 const inputText = ref("");
@@ -739,6 +851,7 @@ const pathDialogOpen = ref(false);
 const modelPopOpen = ref(false);
 const thinkingPopOpen = ref(false);
 const modePopOpen = ref(false);
+const usagePopOpen = ref(false);
 const extraPopOpen = reactive<Record<string, boolean>>({});
 const fileFilter = ref("");
 const rootFiles = ref<{ path: string; type: string }[]>([]);
@@ -799,11 +912,52 @@ const progressStatus = computed<HarnessProgressStatus | null>(() => {
   if (current.pendingPermissions.length) return { kind: "asking", text: "等你授权…" };
   if (current.pendingElicitations.length) return { kind: "asking", text: "等你回答…" };
   if (!busy.value) return null;
+  if (current.focus) return { kind: "thinking", text: current.focus };
   const { runningTool, lastPart } = turnProgress.value;
   if (runningTool) return classifyToolStatus(runningTool);
   if (!current.running && current.background) return { kind: "running", text: "正在后台执行…" };
   if (lastPart?.type === "text" && lastPart.text) return { kind: "writing", text: "正在回复…" };
   return { kind: "thinking", text: "正在思考…" };
+});
+
+const stopReasonNotice = computed<{ text: string; tone: "warning" | "muted" } | null>(() => {
+  const reason = session.value?.stopReason;
+  if (!reason || reason === "end_turn") return null;
+  if (reason === "max_tokens") return { text: "已达到单轮输出长度上限，可继续发送消息续写。", tone: "warning" };
+  if (reason === "max_turn_requests") return { text: "已达到单轮最大步骤次数上限，可发送消息继续。", tone: "warning" };
+  if (reason === "refusal") return { text: "模型拒绝了本次请求。", tone: "warning" };
+  if (reason === "cancelled") return { text: "已停止生成", tone: "muted" };
+  return null;
+});
+
+const ringCircumference = 2 * Math.PI * 7;
+const hasUsageInfo = computed(() => Boolean(
+  (session.value?.contextUsage && session.value.contextUsage.size > 0)
+  || session.value?.usage?.totalTokens,
+));
+const contextPercent = computed(() => {
+  const ctx = session.value?.contextUsage;
+  if (!ctx || ctx.size <= 0) return 0;
+  return Math.min(100, Math.max(0, (ctx.used / ctx.size) * 100));
+});
+const contextRingColor = computed(() =>
+  contextPercent.value >= 90 ? "var(--uiDangerIcon)" : contextPercent.value >= 75 ? "var(--uiWarningIcon)" : "var(--uiBrand)",
+);
+const contextRingOffset = computed(() =>
+  ringCircumference * (1 - Math.min(100, contextPercent.value) / 100),
+);
+const contextUsageAriaLabel = computed(() => {
+  const ctx = session.value?.contextUsage;
+  if (ctx && ctx.size > 0) return `上下文用量 ${contextPercent.value.toFixed(1)}%（${ctx.used.toLocaleString()} / ${ctx.size.toLocaleString()} tok）`;
+  const total = session.value?.usage?.totalTokens;
+  return total ? `本会话累计 ${formatTokens(total)} tok` : "查看上下文用量";
+});
+const cacheHitSuffix = computed(() => {
+  const usage = session.value?.usage;
+  if (!usage || !usage.cachedReadTokens) return "";
+  const totalIn = usage.inputTokens + usage.cachedReadTokens;
+  if (totalIn <= 0) return "";
+  return `（命中 ${((usage.cachedReadTokens / totalIn) * 100).toFixed(0)}%）`;
 });
 const activeTierName = computed(() => session.value?.tier?.name || status.value?.tier?.name || "");
 
@@ -917,6 +1071,7 @@ const hasAnyOpenPopover = computed(() =>
   || modelPopOpen.value
   || thinkingPopOpen.value
   || modePopOpen.value
+  || usagePopOpen.value
   || Object.values(extraPopOpen).some(Boolean),
 );
 const {
@@ -1084,6 +1239,18 @@ function onPlusCommand(command: string | number) {
   expandComposer(false);
   if (command === "image") {
     imageInputRef.value?.click();
+    return;
+  }
+  if (command === "audio") {
+    audioInputRef.value?.click();
+    return;
+  }
+  if (command === "fork") {
+    if (session.value) void props.store.forkSession(session.value.sessionId);
+    return;
+  }
+  if (command === "logout") {
+    void onLogout();
     return;
   }
   if (command === "file") {
@@ -1257,6 +1424,18 @@ async function onAuthenticate(methodId: string) {
   }
 }
 
+async function onLogout() {
+  const confirmed = await confirmDialog
+    .confirm("退出后需要重新完成官方登录才能继续使用本机 Antigravity 内核。", "退出 Antigravity 账号", {
+      type: "warning",
+      confirmButtonText: "退出登录",
+      cancelButtonText: "取消",
+    })
+    .catch(() => null);
+  if (!confirmed) return;
+  await props.store.logout();
+}
+
 async function applyPathSettings() {
   await props.store.saveSettings({
     agyPath: pathDraft.value.trim(),
@@ -1342,6 +1521,33 @@ function onImageSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (file) readImageFile(file);
+  input.value = "";
+}
+
+function readAudioFile(file: File) {
+  if (!file.type.startsWith("audio/")) return;
+  if (file.size > 12 * 1024 * 1024) {
+    toast.error("音频超过 12 MiB 上限");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = typeof reader.result === "string" ? reader.result : "";
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) return;
+    const base64 = dataUrl.slice(comma + 1);
+    draftAttachments.value.push({
+      label: file.name || "音频",
+      payload: { type: "audio", data: base64, mimeType: file.type, name: file.name || "audio" },
+    });
+  };
+  reader.readAsDataURL(file);
+}
+
+function onAudioSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) readAudioFile(file);
   input.value = "";
 }
 
@@ -2144,6 +2350,77 @@ defineExpose({ focusInput, fillPrompt, addQuote, scrollToBottom: pinToBottom });
   .acpSpin {
     animation: acpSpinAnim 1s linear infinite;
   }
+
+  .acpStopNote {
+    align-self: flex-start;
+    padding: var(--uiSpace4) var(--uiSpace10);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+
+    &.warning {
+      background: var(--uiWarningTint);
+      color: var(--uiWarningText);
+    }
+  }
+
+  .acpContextRing {
+    transform: rotate(-90deg);
+
+    .ringTrack {
+      stroke: var(--uiFillStrong);
+    }
+
+    .ringFill {
+      transition: stroke-dashoffset var(--uiDurationBase) var(--uiEaseStandard);
+    }
+  }
+}
+
+:global(.acpUsagePopover) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4);
+  font-size: var(--uiFontLabel);
+  color: var(--uiTextPrimary);
+}
+
+:global(.acpUsagePopover .acpUsageHead) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  font-weight: 500;
+}
+
+:global(.acpUsagePopover .acpUsagePct) {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+:global(.acpUsagePopover .acpUsageRow) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+:global(.acpUsagePopover .acpUsageTrack) {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+}
+
+:global(.acpUsagePopover .acpUsageBar) {
+  height: 100%;
+  border-radius: var(--uiRadiusFull);
+  transition: width var(--uiDurationBase) var(--uiEaseStandard);
 }
 
 @include composer.optionMenu("acp");

@@ -433,6 +433,7 @@
                 :directory="currentDirectory"
                 :store="acpStore"
                 :slashActions="sessionSlashActions"
+                @openFile="onOpenFileFromAcp"
                 @switchToCoda="selectKernel('codacli')"
                 @switchToRemoteAgy="selectKernel('tui:agy', true)" />
               <ccConversation
@@ -528,7 +529,13 @@
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
+                v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
+                :browserTabOpen="browserTabOpen"
+                :browserActive="appMode === 'harness' && !rightDockHidden"
+                :browserAttention="browserAttention"
+                :browserControl="browserControl"
+                :browserRunning="browserRunning"
                 :canSwap="!effectiveNarrow"
                 :swapped="centerRightSwapped"
                 :canMaximize="!effectiveNarrow"
@@ -538,6 +545,7 @@
                 :showExpandLeft="centerRightSwapped && leftCollapsed"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 windowDrag
+                @closeBrowserTab="closeBrowserTab"
                 @toggleSwap="toggleCenterRightSwap"
                 @toggleMaximize="toggleInspectorMaximize"
                 @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
@@ -560,10 +568,17 @@
               <harnessInspectorPanel
                 ref="rightInspectorRef"
                 v-model:activeTab="inspectorTab"
+                v-model:browserSessionId="browserTabSessionId"
                 :directory="displayDirectory"
+                :browserTabOpen="browserTabOpen"
+                :browserActive="appMode === 'harness' && rightDrawerOpen"
+                :browserAttention="browserAttention"
+                :browserControl="browserControl"
+                :browserRunning="browserRunning"
                 :streaming="isAnySessionRunning"
                 :isGuidePreview="isGuidePreview && !currentDirectory"
                 closable
+                @closeBrowserTab="closeBrowserTab"
                 @collapse="rightDrawerOpen = false"
                 @gitSummary="onGitSummary" />
             </div>
@@ -816,6 +831,8 @@ import gitBranchPicker from "./rightInspector/gitBranchPicker.vue";
 import type { GitSummary } from "./rightInspector/gitDiffInspector.vue";
 
 const {
+  remote,
+  browser: browserBridge,
   workspace: workspaceStore,
   pendingDirectory,
   pendingPulseTarget,
@@ -1396,15 +1413,32 @@ const ccStore = createCcStore(remoteSession);
 const emptyRemoteOpen = ref(false);
 const emptyRemoteTab = ref<RemotePanelView>("terminal");
 
-// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处。
+// 右栏两个面各记住上次停在哪个标签，面板开关切回来时回到原处（动态「浏览器」栏不持久化也不覆盖本地默认标签）。
 const isRemoteTab = (tab: HarnessInspectorTab) => tab === "remote" || tab === "remoteFiles";
-const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) ? "git" : inspectorTab.value);
+const lastLocalTab = ref<HarnessInspectorTab>(isRemoteTab(inspectorTab.value) || inspectorTab.value === "browser" ? "git" : inspectorTab.value);
 const lastRemoteTab = ref<HarnessInspectorTab>(inspectorTab.value === "remoteFiles" ? "remoteFiles" : "remote");
 
+const browserTabOpen = ref(false);
+const browserTabSessionId = ref<string | undefined>(undefined);
+const activeBrowserSummary = computed(() => {
+  const list = browserBridge?.sessions.value ?? [];
+  if (!list.length) return undefined;
+  if (browserTabSessionId.value) {
+    const matched = list.find(item => item.browserSessionId === browserTabSessionId.value);
+    if (matched) return matched;
+  }
+  return list.find(item => item.attention === "sensitiveInput")
+    ?? list.find(item => item.control === "human")
+    ?? list[0];
+});
+const browserRunning = computed(() => activeBrowserSummary.value?.status === "running");
+const browserAttention = computed(() => activeBrowserSummary.value?.attention === "sensitiveInput");
+const browserControl = computed<"agent" | "human" | undefined>(() => activeBrowserSummary.value?.control);
+
 watch(inspectorTab, next => {
-  if (!isGuidePreview.value) saveTab(next);
+  if (!isGuidePreview.value && next !== "browser") saveTab(next);
   if (isRemoteTab(next)) lastRemoteTab.value = next;
-  else lastLocalTab.value = next;
+  else if (next !== "browser") lastLocalTab.value = next;
   if (isRemoteTab(next) && !isGuidePreview.value) {
     remoteSession.start();
   }
@@ -1681,6 +1715,49 @@ function onOpenFileFromSearch(path: string) {
   });
 }
 
+function onOpenFileFromAcp(rawPath: string) {
+  const clean = rawPath.replace(/#L\d+(?:-L?\d+)?$/i, "").trim();
+  if (!clean) return;
+  const normalized = clean.replace(/\\/g, "/");
+  const root = currentDirectory.value.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (root && normalized.startsWith(`${root}/`)) {
+    onOpenFileFromSearch(normalized.slice(root.length + 1));
+    return;
+  }
+  if (!normalized.startsWith("/") && !/^[a-zA-Z]:\//.test(normalized)) {
+    onOpenFileFromSearch(normalized);
+    return;
+  }
+  void remote.revealInFileManager(clean).catch(() => {
+    toast.info(`文件路径：${clean}`);
+  });
+}
+
+function openBrowserInSidebar(sessionId?: string): boolean {
+  if (isGuidePreview.value) return false;
+  browserTabOpen.value = true;
+  if (sessionId) browserTabSessionId.value = sessionId;
+  inspectorTab.value = "browser";
+  expandRight();
+  return true;
+}
+
+function closeBrowserTab() {
+  browserTabOpen.value = false;
+  browserBridge?.setSidebarState(false, undefined);
+  if (inspectorTab.value === "browser") {
+    inspectorTab.value = lastLocalTab.value;
+  }
+}
+
+watch(
+  () => browserBridge?.sidebarRequest.value,
+  request => {
+    if (!request || isGuidePreview.value) return;
+    openBrowserInSidebar(request.sessionId);
+  },
+);
+
 function onSearchCommand(command: HarnessCommandId) {
   switch (command) {
     case "newChat":
@@ -1781,6 +1858,7 @@ provide(agentScopeKey, {
   surface: "harness",
   slashActions: () => sessionSlashActions.value,
   directory: () => currentDirectory.value || undefined,
+  openBrowserInSidebar,
 });
 
 // ---- 镜像工程与远程 VPS 侧边栏状态联动 ----

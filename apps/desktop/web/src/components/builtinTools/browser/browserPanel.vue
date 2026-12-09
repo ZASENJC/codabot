@@ -1,24 +1,65 @@
 <template>
-  <section v-if="tools.length" class="browserPanel" aria-label="浏览器画面">
+  <section
+    v-if="tools.length"
+    class="browserPanel"
+    :class="{ nestedSidebarCard: hasSidebarHost, syncedInSidebar: inSidebar }"
+    aria-label="浏览器画面">
     <header class="browserHeader">
       <icon-browser :size="14" aria-hidden="true" />
       <span class="browserTitle" :title="session?.url || session?.title">{{ browserAddress || session?.title || "网页浏览器" }}</span>
-      <el-button v-if="session?.browserSessionId && status !== 'ended' && live !== false" text size="small" aria-label="在常驻面板打开" title="在常驻面板打开" @click="openDockPanel"><icon-layout-navbar-expand :size="12" aria-hidden="true" /><span>面板</span></el-button>
-      <el-button text size="small" :disabled="!frame" @click="expanded = true"><icon-maximize :size="12" aria-hidden="true" /><span>放大</span></el-button>
+      <button
+        v-if="canOpenInSidebar"
+        type="button"
+        class="browserSidebarBtn"
+        :class="{ active: inSidebar }"
+        :aria-label="inSidebar ? '已在右侧边栏显示，点击定位' : '在右侧边栏打开浏览器'"
+        :title="inSidebar ? '已在右侧边栏显示，点击定位' : '在右侧边栏打开浏览器'"
+        @click="openInSidebar">
+        <icon-layout-sidebar-right-expand :size="12" aria-hidden="true" />
+        <span>{{ inSidebar ? "侧栏中" : "侧边栏" }}</span>
+      </button>
+      <template v-else-if="!hasSidebarHost">
+        <el-button v-if="session?.browserSessionId && effectiveStatus !== 'ended' && live !== false" text size="small" aria-label="在常驻面板打开" title="在常驻面板打开" @click="openDockPanel"><icon-layout-navbar-expand :size="12" aria-hidden="true" /><span>面板</span></el-button>
+        <el-button text size="small" :disabled="!displayFrame" @click="expanded = true"><icon-maximize :size="12" aria-hidden="true" /><span>放大</span></el-button>
+      </template>
     </header>
     <teleport :to="dialogScreenTarget || 'body'" :disabled="!expanded || !dialogScreenTarget">
-      <div class="browserPanelScreen" :class="{ expandedScreen: expanded }" :aria-busy="status === 'connecting' || status === 'waiting'" @pointerdown="capturePointer" @mousedown.prevent="downScreen" @pointermove="moveScreen" @pointerup="upScreen" @mouseup="upScreen" @pointercancel="resetInput" @lostpointercapture="lostPointer" @pointerleave="leaveScreen" @click.prevent @auxclick.prevent @contextmenu.prevent @wheel.prevent="wheelScreen">
-        <img v-if="frame" ref="frameImage" class="browserFrame" :src="frame" :alt="session?.title ? `${session.title}的浏览器画面` : '浏览器实时画面'" draggable="false" @error="frameError" />
-        <div v-if="status !== 'live' && !(status === 'paused' && frame)" class="browserNotice" role="status" aria-live="polite">
-          <spinnerIcon v-if="status === 'connecting' || status === 'waiting'" class="is-loading" :size="22" />
-          <icon-alert-circle v-else-if="status === 'error'" :size="22" aria-hidden="true" />
-          <icon-browser v-else :size="22" aria-hidden="true" />
+      <div
+        class="browserPanelScreen"
+        :class="{ expandedScreen: expanded, clickablePreview: canOpenInSidebar && !expanded }"
+        :role="canOpenInSidebar && !expanded ? 'button' : undefined"
+        :tabindex="canOpenInSidebar && !expanded ? 0 : undefined"
+        :aria-label="canOpenInSidebar && !expanded ? (inSidebar ? '定位侧边栏中的浏览器' : '点击在侧边栏中打开浏览器') : undefined"
+        :aria-busy="effectiveStatus === 'connecting' || effectiveStatus === 'waiting'"
+        @pointerdown="capturePointer"
+        @mousedown="onScreenMousedown"
+        @pointermove="moveScreen"
+        @pointerup="upScreen"
+        @mouseup="upScreen"
+        @pointercancel="resetInput"
+        @lostpointercapture="lostPointer"
+        @pointerleave="leaveScreen"
+        @click.prevent="onScreenClick"
+        @keydown.enter.prevent="onScreenKeyActivate"
+        @keydown.space.prevent="onScreenKeyActivate"
+        @auxclick.prevent
+        @contextmenu.prevent
+        @wheel="onScreenWheel">
+        <img v-if="displayFrame" ref="frameImage" class="browserFrame" :src="displayFrame" :alt="session?.title ? `${session.title}的浏览器画面` : '浏览器实时画面'" draggable="false" @error="frameError" />
+        <div v-if="effectiveStatus !== 'live' && !(effectiveStatus === 'paused' && displayFrame)" class="browserNotice" role="status" aria-live="polite">
+          <spinnerIcon v-if="effectiveStatus === 'connecting' || effectiveStatus === 'waiting'" class="is-loading" :size="20" />
+          <icon-alert-circle v-else-if="effectiveStatus === 'error'" :size="20" aria-hidden="true" />
+          <icon-browser v-else :size="20" aria-hidden="true" />
           <span>{{ connectionMessage || statusLabel }}</span>
         </div>
+        <span v-if="canOpenInSidebar && !expanded" class="sidebarOpenHint" aria-hidden="true">
+          <icon-layout-sidebar-right-expand :size="13" />
+          <span>{{ inSidebar ? "已在侧边栏显示" : "点击在侧边栏展开" }}</span>
+        </span>
         <textarea ref="keyboardInput" class="browserKeyboardInput" aria-label="输入到网页" autocomplete="off" autocapitalize="off" spellcheck="false" :disabled="!canInteract" @keydown="keyScreen" @keyup="keyScreen" @blur="resetInput" @input="textScreen" @compositionstart="composing = true" @compositionend="commitComposition" />
       </div>
     </teleport>
-    <div v-if="showControlBar" class="browserControlBar">
+    <div v-if="showControlBar && !hasSidebarHost" class="browserControlBar">
       <span class="browserControlBadge" :class="{ humanControl: isHumanControl }" role="status">
         <icon-hand-stop v-if="isHumanControl" :size="12" aria-hidden="true" />
         <icon-robot v-else :size="12" aria-hidden="true" />
@@ -29,7 +70,7 @@
         <span>交还</span>
       </button>
     </div>
-    <div v-if="showControlBar && handbackConfirming && canHandback" class="browserHandbackConfirm" role="region" aria-label="确认交还控制权">
+    <div v-if="showControlBar && !hasSidebarHost && handbackConfirming && canHandback" class="browserHandbackConfirm" role="region" aria-label="确认交还控制权">
       <p class="handbackConfirmText">交还后，若你在此会话中登录过账号，Agent 将以该身份继续操作；会话关闭时临时资料会一并删除。确认交还即视为授权。</p>
       <div class="handbackConfirmActions">
         <button type="button" class="handbackCancelButton" :disabled="handbackPending" @click="cancelHandbackConfirm">取消</button>
@@ -39,13 +80,19 @@
         </button>
       </div>
     </div>
-    <p v-if="showControlBar && controlHint && !inputError" class="browserControlHint" role="status" aria-live="polite">{{ controlHint }}</p>
+    <p v-if="showControlBar && !hasSidebarHost && controlHint && !inputError" class="browserControlHint" role="status" aria-live="polite">{{ controlHint }}</p>
     <div v-if="showSensitivePrompt" class="browserSensitiveNotice" role="status" aria-live="polite">
       <div class="sensitiveBody">
         <icon-lock class="sensitiveIcon" :size="14" aria-hidden="true" />
         <p class="sensitiveText">检测到密码、支付卡或验证码输入框，已交由你亲自输入。若当前通过跨端接力访问，在画面中输入的密码会经过中继连接，建议在电脑本机输入。</p>
       </div>
-      <div v-if="!expanded && frame" class="sensitiveActions">
+      <div v-if="hasSidebarHost" class="sensitiveActions">
+        <button type="button" class="sensitiveExpandButton" @click="openInSidebar">
+          <icon-layout-sidebar-right-expand :size="12" aria-hidden="true" />
+          <span>在侧边栏输入</span>
+        </button>
+      </div>
+      <div v-else-if="!expanded && displayFrame" class="sensitiveActions">
         <button type="button" class="sensitiveExpandButton" @click="expanded = true">
           <icon-maximize :size="12" aria-hidden="true" />
           <span>放大输入</span>
@@ -54,7 +101,7 @@
     </div>
     <footer class="browserFooter">
       <span class="browserOperation" role="status">{{ showSensitivePrompt ? "需你亲自输入" : toolError ? "操作未完成" : operationLabel || "网页浏览器" }}</span>
-      <span class="browserStatus" :class="{ liveStatus: status === 'live' }" role="status"><span class="statusDot" aria-hidden="true" />{{ statusLabel }}</span>
+      <span class="browserStatus" :class="{ liveStatus: effectiveStatus === 'live', humanStatus: isHumanControl && showControlBar }" role="status"><span class="statusDot" aria-hidden="true" />{{ footerStatusLabel }}</span>
     </footer>
     <p v-if="displayError" class="browserToolError" role="alert">{{ displayError }}</p>
     <el-dialog v-model="expanded" class="browserPanelDialog wideDialog" title="浏览器画面" width="80%" alignCenter appendToBody destroyOnClose :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" @closed="keyboardInput?.blur()">
@@ -107,17 +154,20 @@
 
 <script setup lang="ts">
 import spinnerIcon from "@/components/ui/spinnerIcon.vue";
+import { useAgentScope } from "@/components/agent/scope";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElInput } from "element-plus";
-import { IconAlertCircle, IconArrowBackUp, IconArrowLeft, IconArrowRight, IconBrowser, IconHandStop, IconLayoutNavbarExpand, IconLock, IconMaximize, IconRefresh, IconRobot, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowBackUp, IconArrowLeft, IconArrowRight, IconBrowser, IconHandStop, IconLayoutNavbarExpand, IconLayoutSidebarRightExpand, IconLock, IconMaximize, IconRefresh, IconRobot, IconX } from "@tabler/icons-vue";
 import type { ToolCall } from "@coda/contracts/agent/toolCalls";
-import { createBrowserViewer, parseBrowserControl } from "./browserClient";
-import { notifyBrowserActivity, openBrowserModal } from "./browserState";
+import { createBrowserViewer, parseBrowserControl, type BrowserViewerStatus } from "./browserClient";
+import { browserLatestFrames, browserSessions, browserSidebarSessionId, browserSidebarVisible, notifyBrowserActivity, openBrowserModal, requestBrowserSidebar } from "./browserState";
 import type { BrowserInput, BrowserSessionState } from "./browserTypes";
 
 type PanelSession = Pick<BrowserSessionState, "browserSessionId"> & Partial<Omit<BrowserSessionState, "browserSessionId">>;
 const props = withDefaults(defineProps<{ tools: ToolCall[]; fallbackSessionId?: string; directory?: string; toolSessionId?: string; active: boolean; live?: boolean; interactive?: boolean }>(), { interactive: true });
 type BrowserScope = { directory: string } | { toolSessionId: string };
+const agentScope = useAgentScope();
+const hasSidebarHost = computed(() => Boolean(agentScope.openBrowserInSidebar));
 const browserScope = computed<BrowserScope | undefined>(() => props.toolSessionId ? { toolSessionId: props.toolSessionId } : props.directory ? { directory: props.directory } : undefined);
 const latestTool = computed(() => props.tools.at(-1));
 const toolSession = shallowRef<PanelSession>();
@@ -126,11 +176,24 @@ const dialogScreenTarget = ref<HTMLElement>();
 const addressDraft = ref("");
 const addressInput = ref<InstanceType<typeof ElInput>>();
 
+const sharedSession = computed(() => {
+  const id = toolSession.value?.browserSessionId;
+  return id ? browserSessions.value.find(item => item.browserSessionId === id) : undefined;
+});
+
+const inSidebar = computed(() => Boolean(
+  hasSidebarHost.value
+  && props.live !== false
+  && browserSidebarVisible.value
+  && toolSession.value?.browserSessionId
+  && browserSidebarSessionId.value === toolSession.value.browserSessionId,
+));
+
 const viewer = createBrowserViewer({
   getSessionId: () => toolSession.value?.browserSessionId,
   getScope: () => browserScope.value,
-  isActive: () => props.active && props.live !== false,
-  isInteractive: () => props.interactive,
+  isActive: () => props.active && props.live !== false && !inSidebar.value,
+  isInteractive: () => props.interactive && (!hasSidebarHost.value || expanded.value),
 });
 
 const {
@@ -148,10 +211,8 @@ const {
   status,
   connectionMessage,
   canInteract,
-  isHumanControl,
   canHandback,
   resetInput,
-  endSession,
   openHandbackConfirm,
   cancelHandbackConfirm,
   confirmHandback,
@@ -168,11 +229,32 @@ const {
   commitComposition,
 } = viewer;
 
-const session = computed<PanelSession | undefined>(() => (
-  liveSession.value ? { ...toolSession.value, ...liveSession.value } : toolSession.value
+const session = computed<PanelSession | undefined>(() => {
+  const base = toolSession.value;
+  const merged = sharedSession.value ? { ...(base ?? {}), ...sharedSession.value } : base;
+  if (liveSession.value) return { ...(merged ?? {}), ...liveSession.value };
+  return merged;
+});
+const isHumanControl = computed(() => session.value?.control === "human");
+const displayFrame = computed(() => {
+  const id = session.value?.browserSessionId;
+  if (props.live === false) return frame.value;
+  if (inSidebar.value && id && browserLatestFrames[id]) return browserLatestFrames[id];
+  return frame.value || (id ? browserLatestFrames[id] : "") || "";
+});
+const effectiveStatus = computed<BrowserViewerStatus>(() => {
+  if (inSidebar.value && session.value?.status !== "closed") return displayFrame.value ? "live" : "connecting";
+  if (props.live !== false && sharedSession.value?.status === "closed") return "ended";
+  return status.value;
+});
+const canOpenInSidebar = computed(() => Boolean(
+  hasSidebarHost.value
+  && session.value?.browserSessionId
+  && effectiveStatus.value !== "ended"
+  && (props.live !== false || sharedSession.value?.status === "running"),
 ));
 const canNavigate = computed(() => viewer.canNavigate.value && Boolean(browserScope.value));
-const showControlBar = computed(() => props.live !== false && session.value?.status === "running" && status.value !== "ended");
+const showControlBar = computed(() => props.live !== false && session.value?.status === "running" && effectiveStatus.value !== "ended");
 const browserAddress = computed(() => {
   const url = session.value?.url || "";
   try { return new URL(url).host || url; } catch { return url; }
@@ -180,7 +262,14 @@ const browserAddress = computed(() => {
 const statusLabel = computed(() => ({
   waiting: session.value ? "等待画面…" : latestTool.value?.status === "running" ? "正在启动浏览器…" : "暂无浏览器画面",
   connecting: "正在连接…", live: "实时画面", paused: "已暂停观看", ended: "会话已结束", error: "画面连接失败",
-})[status.value]);
+})[effectiveStatus.value]);
+const footerStatusLabel = computed(() => {
+  if (inSidebar.value && effectiveStatus.value === "live") {
+    return isHumanControl.value ? "我控制中" : "侧栏同步";
+  }
+  if (hasSidebarHost.value && showControlBar.value && isHumanControl.value) return "我控制中";
+  return statusLabel.value;
+});
 const toolError = computed(() => {
   const tool = latestTool.value;
   if (tool?.status === "interrupted") return "浏览器操作已中断";
@@ -209,13 +298,14 @@ const sensitiveInputBlocked = computed(() => {
 });
 const liveClearedAttention = computed(() => (
   props.live !== false
-  && status.value !== "ended"
-  && streamSynced.value
-  && liveSession.value?.status === "running"
-  && liveSession.value.attention === undefined
+  && effectiveStatus.value !== "ended"
+  && (
+    (streamSynced.value && liveSession.value?.status === "running" && liveSession.value.attention === undefined)
+    || (inSidebar.value && sharedSession.value?.status === "running" && sharedSession.value.attention === undefined)
+  )
 ));
 const showSensitivePrompt = computed(() => (
-  liveSession.value?.attention === "sensitiveInput"
+  session.value?.attention === "sensitiveInput"
   || (sensitiveInputBlocked.value && !liveClearedAttention.value)
 ));
 const displayError = computed(() => inputError.value || (showSensitivePrompt.value ? "" : toolError.value));
@@ -310,6 +400,33 @@ function openDockPanel() {
   openBrowserModal(session.value?.browserSessionId);
 }
 
+function openInSidebar() {
+  expanded.value = false;
+  const id = session.value?.browserSessionId;
+  if (agentScope.openBrowserInSidebar?.(id)) return;
+  requestBrowserSidebar(id, props.directory);
+}
+
+function onScreenMousedown(event: MouseEvent) {
+  if (hasSidebarHost.value && !expanded.value) return;
+  event.preventDefault();
+  downScreen(event);
+}
+
+function onScreenWheel(event: WheelEvent) {
+  if (hasSidebarHost.value && !expanded.value) return;
+  event.preventDefault();
+  wheelScreen(event);
+}
+
+function onScreenClick() {
+  if (canOpenInSidebar.value && !expanded.value) openInSidebar();
+}
+
+function onScreenKeyActivate() {
+  if (canOpenInSidebar.value && !expanded.value) openInSidebar();
+}
+
 watch(expanded, () => {
   resetInput();
   handbackConfirming.value = false;
@@ -324,8 +441,13 @@ watch(() => [session.value?.browserSessionId, session.value?.status, session.val
   }
 });
 
-watch([() => props.active, browserScope, () => toolSession.value?.browserSessionId, () => toolSession.value?.status === "closed", () => props.live] as const, ([active, scope, sessionId, closed, live]) => {
+watch([() => props.active, browserScope, () => toolSession.value?.browserSessionId, () => toolSession.value?.status === "closed", () => props.live, inSidebar] as const, ([active, scope, sessionId, closed, live, mirrored]) => {
   if (!active || live === false) expanded.value = false;
+  if (mirrored) {
+    // 侧边栏已持有该会话的实时流：暂停内嵌小窗独立连接，共享最新帧零重复连接。
+    viewer.syncStream(false, sessionId, scope, closed, true);
+    return;
+  }
   if (!scope) {
     viewer.syncStream(false, sessionId, undefined, closed, false);
     if (active && live !== false) status.value = "waiting";
@@ -569,16 +691,73 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(100%, 240px);
+  width: min(100%, 280px);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
   border: 0;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgSurface);
+  background: var(--uiFillSubtle);
   box-shadow: none;
-  .browserHeader { flex-shrink: 0; height: 30px; padding: 0 var(--uiSpace6) 0 var(--uiSpace8); }
+
+  &.nestedSidebarCard {
+    width: min(100%, 340px);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover {
+      background: var(--uiFillDefault);
+    }
+
+    &.syncedInSidebar {
+      background: var(--uiFillDefault);
+    }
+
+    .browserPanelScreen {
+      max-height: 204px;
+    }
+  }
+
+  .browserHeader {
+    flex-shrink: 0;
+    height: 30px;
+    padding: 0 var(--uiSpace6) 0 var(--uiSpace8);
+
+    .browserSidebarBtn {
+      display: inline-flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 22px;
+      padding: 0 var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      line-height: var(--uiLineCaption);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFocusPlate);
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
+    }
+  }
   .browserControlBar {
     display: flex;
     flex-shrink: 0;
@@ -611,6 +790,7 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
       gap: var(--uiSpace4);
       .statusDot { width: 5px; height: 5px; border-radius: var(--uiRadiusFull); background: var(--uiTextDisabled); }
       &.liveStatus .statusDot { background: var(--uiSuccessIcon); }
+      &.humanStatus .statusDot { background: var(--uiBrandText); }
     }
   }
   .browserToolError {
@@ -636,11 +816,48 @@ onBeforeUnmount(() => viewer.disposeLifecycle());
   width: 100%;
   min-height: 0;
   aspect-ratio: 1280 / 800;
-  max-height: 140px;
+  max-height: 168px;
   overflow: hidden;
   user-select: none;
   touch-action: none;
-  background: var(--uiFillSubtle);
+  background: var(--uiBgSurface);
+
+  &.clickablePreview {
+    cursor: pointer;
+
+    .sidebarOpenHint {
+      position: absolute;
+      right: var(--uiSpace8);
+      bottom: var(--uiSpace8);
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 24px;
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: color-mix(in oklch, var(--uiBgElevated) 88%, transparent);
+      backdrop-filter: blur(10px);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      box-shadow: var(--uiShadowCard);
+      opacity: 0;
+      transform: translateY(3px);
+      pointer-events: none;
+      transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    &:hover .sidebarOpenHint,
+    &:focus-visible .sidebarOpenHint {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    &:focus-visible {
+      outline: none;
+    }
+  }
+
   &.expandedScreen { aspect-ratio: auto; height: min(72vh, calc(100dvh - 130px)); max-height: none; border-radius: var(--uiRadiusSm); }
   .browserFrame { display: block; width: 100%; height: 100%; object-fit: contain; }
   .browserKeyboardInput { position: absolute; bottom: 8px; left: 8px; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
