@@ -1,118 +1,104 @@
 # Windows 退出后残留进程排查与修复立项设计（#76，WQ0–WQ3）
 
-> 状态（2026-12-09）：**规划中，待维护者确认**。立项分支 `plan/windowsQuitLingering`，WQ0（排查）未开始。本文结论全部来自源码阅读，**未经 Windows 实机验证**；第 3 节是待排查的假设，不是已确认的原因。WQ1–WQ3 按 WQ0 的结论择项实施，修复落地后按 `AGENTS.md`「规则唯一、清理过期」删除第 3、4 节的一次性排查内容。
+> 状态（2026-12-10）：**WQ1–WQ3 已实现，待合入 `dev`**（立项分支 `plan/windowsQuitLingering`）。已完成 Windows x64 隔离实机排查（WQ0），并按维护者拍板结论（Q1–Q3）分期落地 WQ1–WQ3 修复；原一次性排查假设表与命令行排查清单已按 `AGENTS.md`「规则唯一、清理过期」清理删除，实机结论、实现要点、验证结果与未覆盖边界沉淀于下文。
 
 ## 1. 背景与目标
 
 ### 1.1 背景
 
-Issue #76（应用内反馈，0.2.0，Windows）：退出 Coda 后后台仍有一个进程，在任务管理器里关不掉，影响更新。反馈附带的截图与运行日志只在反馈后台留存，Issue 里看不到进程名。
-
-同一环境（0.2.0、Windows、Edge 158）还反馈了 #67、#71、#72，这三项已随 v0.2.2 修复；#76 不解决，该用户装不上新版，也就拿不到这些修复。
+Issue #76（应用内反馈，0.2.0，Windows）：用户反馈退出 Coda 后后台仍残留进程，任务管理器里关不掉，导致更新或重装受阻。同一环境还反馈了 #67、#71、#72（已随 v0.2.2 修复），#76 不解决则无法顺利升级到新版。
 
 ### 1.2 目标
 
-- 查清残留的是哪个进程、为什么留下、为什么「关不掉」。
-- 修复后：托盘「退出」在有限时间内一定结束主进程；安装器不会被 Coda 自己的进程挡住而不给出处理办法。
+- 在 Windows 实机隔离环境定位导致“退出后仍有残留”或“安装器拦截”的真实根因；
+- 按维护者拍板方案落地修复：普通托盘退出在有限时间内保证结束主进程；外部客户端拉起的 `--coda-mcp-stdio` 在本机宿主退出时自动结束，并由安装器精确识别外部未关闭桥接进程；补齐桌面运行时遗漏子进程的 Windows Job Object 托管与工作目录隔离。
 
 ### 1.3 不做的事
 
-- 不改更新换包链路（`Updater::responded`）里 `Backend::stop()` 的语义：换包前必须确认排空，这条保持不变。
-- 不在维护者拍板前改「关闭窗口隐藏到托盘」的默认行为（§6 Q1）。
-- 不新增测试文件；验证按 `AGENTS.md`「测试与检查边界」执行。
+- 不改更新换包链路（`Updater::responded`）里 `Backend::stop()` 的严格排空语义：换包前必须确认排空。
+- 不改变「点击窗口关闭按钮（X）隐藏到托盘」的默认行为（见 Q1）。
+- 不增加脱离源码的长期一次性排查脚本。
 
-## 2. 现状（源码阅读）
+## 2. WQ0 Windows x64 实机排查结论
 
-- **关窗**：`apps/desktop/shell/src/window.rs` 主窗口 `WindowEvent::CloseRequested` 时 `prevent_close()` 并隐藏窗口，进程与托盘保留。0.2.0 起即如此。
-- **退出链路**：托盘「退出」→ `app.exit(0)` → `RunEvent::ExitRequested` → `Updater::guard_new_exit`（`apps/desktop/shell/src/update.rs`）另起线程执行 `stop_before_exit` → `Backend::stop()`（`apps/desktop/shell/src/child.rs`）。退出进行中（`reserved` 已置位）时，再次点「退出」会被直接吞掉。
-- **排空无总时限**：`Backend::stop()` 依次停网关、调度器、A2A、Harness、远程桌面，再执行 `NativeDispatch::shutdown()`（先 `Shutdown::drain()` 等所有进行中请求与脱离连接继续工作的任务交还守卫，再收尾历史修复与单聊会话），然后停 MCP、浏览器、后台插件、QuickJS 插件池、远端客户端与移动接力，最后释放租约。每一步都是同步等待；`drain()` 会一直等到最后一个守卫释放。Harness 远程与 ACP、远程桌面、插件池的关闭函数里没有看到超时；外部 MCP stdio 关闭自带 500 ms 宽限。
-- **排空出错时不退出**：`stop_before_exit` 遇到 `Backend::stop()` 返回错误（目前只来自 `NativeDispatch::shutdown()`），会弹出「無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。」后直接返回，不调用 `app.exit`。此时网关和原生资源已经释放，窗口仍隐藏，进程保留。这段文案原本是为更新失败场景写的。
-- **同一可执行文件的隐藏工作模式**（`apps/desktop/shell/src/main.rs`）：插件编译、文档解析、对外 MCP stdio（`--coda-mcp-stdio`，由外部 MCP 客户端拉起），0.2.1 起另有远程桌面媒体 worker。它们在任务管理器里与主程序同名，只能靠命令行区分。
-- **安装器**：NSIS 按当前用户安装（`RequestExecutionLevel user`，默认装在 `%LOCALAPPDATA%\Programs\CodaBot`），所以基本可以排除「进程以管理员权限运行、普通权限杀不掉」。安装前 `checkRunning.exe`（`apps/desktop/shell/installer/checkRunning.cs`）检查安装目录下的 exe 是否在运行，有则弹出「重试 / 取消」，并列出 `进程名 (PID n)`。
-- **租约**：`crates/codaCore/src/lease.rs` 用文件锁（WSL 路径改用具名互斥量）加持有者 PID 存活检查。进程被强制结束后，锁由系统释放，残留的持有者记录也会因 PID 失效而视为过期，不会因此永久占住工程。
-- **日志**：Windows 正式版的 stderr 直接丢掉，现有 `eprintln!` 在用户机器上看不到（见 [`diagnosticLogDesign.md`](./diagnosticLogDesign.md)）。
+在 Windows x64 隔离运行环境下对原版本基线做实机复现，结论如下：
 
-## 3. 假设与判别
+1. **外部 MCP 客户端 `--coda-mcp-stdio --runtime` 残留（H4，实机 100% 复现，核心主因）**
+   - 外部客户端拉起同名隐藏工作进程 `launcher.exe --coda-mcp-stdio --runtime <file>` 并保持 `stdin` 打开（完成 `initialize` 握手）后，将 Coda 主进程正常退出：
+     - 主进程在 `225 ms` 内结束；
+     - `--coda-mcp-stdio` 桥接进程继续驻留后台（`HasExited=False`）；
+     - 安装器运行前检查 `checkRunning.exe` 不区分命令行，直接返回 `1`（输出 `launcher (PID ...)`），表现为“主程序已关但安装包仍提示正在运行”，且若外部客户端具备自动重启策略，强制结束后还会拉出新 PID。
+2. **点击窗口 X 隐藏到托盘（H1，实机确认设计如此）**
+   - 向主窗口发送 `WM_CLOSE` 后，可见窗口数从 `1` 降为 `0`，主进程与托盘图标保留；这属于既定设计，非残留故障。
+3. **`--start-hidden` 与空闲正常退出（实机基线正常）**
+   - 无更新事务下 `--start-hidden` 可正常无窗常驻，可见窗口 `0`、WebView 子进程 `0`；空闲状态下经 `rollback` 触发正常退出可在 `49 ms` 内结束，`running.json` 正常清理、`checkRunning` 返回 `0`。
+4. **普通退出排空无超时与报错不退出（H2 / H3，源码核实）**
+   - `Updater::stop_before_exit`（`apps/desktop/shell/src/update.rs`）原先同步阻塞等待 `Backend::stop()`，未设排空总时限；若遇到 `Backend::stop()` 返回错误，则会弹出更新专用错误弹窗并直接返回而不调用 `app.exit`，留下半停服主进程。
+5. **遗漏子进程未入 Job 与工作目录占用（H5，源码核实）**
+   - `crates/codaRuntime/src/routes/files/audio.rs`（`ffmpeg`/`ffprobe`）、`crates/codaRuntime/src/routes/mobileLink/identity.rs`（`reg.exe`/`ipconfig.exe`）与 `crates/codaRuntime/src/routes/harnessGit.rs`（`git`/`wsl.exe`）此前直接 `Command::new` 启动子进程，未纳入 Windows `KILL_ON_JOB_CLOSE` Job Object；`harnessGit` 的 `wsl.exe` 分支与 `crates/codaRuntime/src/routes/files/openFile.rs` 的 `explorer.exe` 也未将 Win32 工作目录切离安装目录。
+   - **WSL 环境限制**：验证机 `wsl --list --quiet` 仅含 `docker-data` 与 `docker-desktop`，未具备常规 Linux 发行版，未实测 `\\wsl$\` 工程目录。
 
-| # | 假设 | 现场特征 | 相关代码 |
-| --- | --- | --- | --- |
-| H1 | 点 X 只是隐藏到托盘（设计如此） | 主程序在，托盘图标在，点托盘能恢复窗口，任务管理器能结束 | `window.rs` `CloseRequested` |
-| H2 | 退出时排空出错，代码放弃退出 | 退出时弹过 §2 那段提示；之后托盘还在、窗口打不开；按代码推断再点一次「退出」应能退出 | `update.rs` `stop_before_exit` 错误分支 |
-| H3 | 退出时排空卡死 | 没有弹框；托盘「退出」再点无反应；线程停在 `Backend::stop()` 的某一步 | `child.rs` `Backend::stop`；`crates/codaRuntime/src/turn/shutdown.rs` `drain` |
-| H4 | 外部 MCP 客户端拉起的 `--coda-mcp-stdio` 进程 | 命令行带 `--coda-mcp-stdio`，父进程是外部客户端；结束后很快出现新 PID，表现为「关不掉」 | `crates/codaRuntime/src/mcpServer/stdio.rs` |
-| H5 | 子进程漏出 Job，或卡在内核 I/O | 进程名不是主程序（如 ffmpeg、OCR）；或 `taskkill /F` 后仍在。报告人在 #71 提到工程放在 WSL 目录 | 直接 `Command::new` 起、未进 Job 的子进程；WSL 路径 I/O |
+## 3. 维护者拍板结论（Q1–Q3）
 
-「关不掉」最符合 H4、H5：正常卡住的主进程，任务管理器通常能结束。
+- **Q1（关窗行为）**：保持现行「点击窗口关闭按钮隐藏到托盘」，不新增提示弹窗或退出开关设置项。
+- **Q2（WQ1 普通退出排空时限）**：普通退出链路 `Updater::stop_before_exit` 设 **12 秒**排空总时限，并附加 **3 秒**保底强制退出宽限（`FORCE_EXIT_GRACE`）；排空报错、超时或工作线程断开均以 `tracing::warn!` 记入诊断日志，移除阻塞错误弹窗并在超时/断开时释放工程租约后照常退出。更新换包链路 `Updater::responded` 保持严格排空确认不变。
+- **Q3（WQ2 `--coda-mcp-stdio` 处理位置）**：双管齐下：
+  - `--coda-mcp-stdio --runtime <file>` 主动监听本机宿主进程存活，宿主退出时自动结束；
+  - 安装器 `checkRunning.cs` 通过 `NtQueryInformationProcess` 区分命令行首参为 `--coda-mcp-stdio` 的桥接进程与普通运行实例：非 stdio 进程仍优先返回 **`1`**；仅余 `--coda-mcp-stdio` 时附带父进程名输出并统一返回 **`3`**，`installer.nsi` 针对返回码 `3` 给出关闭外部 MCP 客户端的提示。
 
-## 4. WQ0 排查步骤
+## 4. WQ1–WQ3 实现摘要
 
-### 4.1 零成本证据
+### 4.1 WQ1：普通退出排空限时与保底退出
 
-1. 查看反馈后台中 #76 对应反馈的截图与日志，确认进程名。
-2. 请报告人确认：① 点的是 X 还是托盘「退出」；② 任务管理器「详细信息」里残留进程的名称与「命令行」列截图；③「关不掉」的具体表现（无反应、拒绝访问、结束后又出现）；④ 是否有其他软件把 Coda 当作 MCP 服务器使用、工程是否在 WSL 目录。
-3. 请报告人直接运行 v0.2.2 安装包，截下「正在运行」提示的文字（含进程名与 PID）。
+- **停止步骤可观测与日志（`apps/desktop/shell/src/child.rs`、`apps/desktop/shell/readme.md`）**：
+  - `Backend` 增加无锁原子字段 `stopStep` 与 `currentStopStep()`，`stop()` 在各子系统停服节点前更新步骤号并在首尾通过 `tracing` 记录耗时；
+  - 不改 `Backend::stop()` 返回契约，保证 `Updater::responded` 更新换包链路严格语义不受影响。
+- **12 秒排空 + 3 秒保底退出（`apps/desktop/shell/src/update.rs`）**：
+  - `Updater::guard_new_exit` 改读 `exit_ready.load(Ordering::SeqCst)`，防止退出放行后被后续 `ExitRequested` 事件重复拦截。
+  - `Updater::stop_before_exit` 在工作线程执行 `Backend::stop()` 并限时 `EXIT_DRAIN_TIMEOUT`（12 秒）：
+    - 正常排空或返回错误：记入 `tracing`（不再弹更新专用错误框），照常退出；
+    - 超时或通道断开：记录 `Backend::currentStopStep()`，先启动 `FORCE_EXIT_GRACE`（3 秒）看门狗线程（到期执行 `coda_core::diagnostics::markCleanExit()` + `std::process::exit(code)`，防止 `Leases::releaseAll()` 在失联共享或 WSL 路径上阻塞退出），随后调用 `coda_core::lease::Leases::releaseAll()` 并执行 `app.exit(code)`。
 
-### 4.2 现场识别
+### 4.2 WQ2：`--coda-mcp-stdio` 宿主退出自动结束与安装器识别
 
-```powershell
-# Coda 安装目录下仍在运行的进程：PID、父进程、命令行
-# 默认安装目录为 %LOCALAPPDATA%\Programs\CodaBot（独立 App 为 CodaHarness 等）；改过安装目录时替换路径
-Get-CimInstance Win32_Process |
-  Where-Object { $_.ExecutablePath -like "$env:LOCALAPPDATA\Programs\Coda*" } |
-  Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List
+- **宿主伴随退出（`crates/codaRuntime/src/mcpServer/stdio.rs`、`crates/codaRuntime/readme.md`）**：
+  - `--runtime <file>` 在 `resolveTarget` 构造 `OwnerWatch`：Windows 优先通过 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, ...)` 持有 `OwnedHandle`，在独立线程以 `WaitForSingleObject(..., 250)` 监听内核进程对象，消除句柄持有期 PID 复用误判；打开句柄失败及 Unix 平台每 500 ms 回退轮询 `ensureProcessAlive` 与运行信息文件 PID 变更。
+  - `runBridge` 入口创建 `CancelOnDrop` 守卫 `shutdownCt`，用 `tokio::select!` 包裹 `serve_client_with_ct`、`serve_server_with_ct` 与 `running.waiting()`，确保外部客户端保持 `stdin` 打开时仍能响应宿主退出立即结束；且当 `ownerExited` 置位时跳过 `upstream.close_with_timeout`，避免向已退出宿主等待 HTTP `DELETE` 超时。
+- **安装器进程区分与提示（`apps/desktop/shell/installer/checkRunning.cs`、`apps/desktop/shell/installer/installer.nsi`）**：
+  - `checkRunning.cs` 严格遵循 C# 5.0 / .NET Framework 4.0（`csc.exe`）语法：通过 `NtQueryInformationProcess`（`ProcessCommandLineInformation = 60`）+ `CommandLineToArgvW` 仅在 `argv[1] == "--coda-mcp-stdio"`（与 `stdio.rs` 入口判别完全对齐；查询失败则按 fail-safe 归为普通运行进程返回 `1`）时识别为 stdio 桥接进程，并通过 `ProcessBasicInformation = 0` + `GetExitCodeProcess`（`STILL_ACTIVE = 259`）+ `GetProcessTimes`（校验父创建不晚于子创建防父 PID 复用）附加 `, parent: <父进程名>`；非 stdio 进程始终优先返回 `1`，仅存 stdio 进程时逐行输出并统一返回 **`3`**。
+  - `installer.nsi` 在 `!macro ensureAppStopped` 新增 `${ElseIf} $0 == 3` 分支，提示先关闭对应的外部 MCP 客户端或结束所列桥接进程后重试。
 
-# 父进程是谁（外部 MCP 客户端 → H4）
-Get-Process -Id <ParentProcessId>
+### 4.3 WQ3：遗漏子进程 Job 托管与工作目录隔离
 
-# 强制结束并观察：很快出现新 PID → H4；拒绝访问或结束不掉 → H5
-taskkill /PID <pid> /T /F
-```
+- **`Group::spawnInJob` 短命进程容错（`crates/codaCore/src/supervisor/processGroup.rs`）**：
+  - 当 `flags == 0` 且子进程在 `spawn` 与 `assignHandle` 之间已退出（`matches!(child.try_wait(), Ok(Some(_)))`）时直接返回 `Ok((child, group))`，避免 Windows 对已退出进程句柄拒绝加组导致 `Group::spawn` 误报失败（`ShellChild::spawn` 使用 `CREATE_SUSPENDED` 不受影响）。
+- **音视频校验与设备指纹子进程（`crates/codaRuntime/src/routes/files/audio.rs`、`crates/codaRuntime/src/routes/mobileLink/identity.rs`）**：
+  - 严格保留 `#[cfg(windows)]` 条件编译隔离，不改变 Android 及 Unix 构建依赖（`codaRuntime` 仅桌面目标启用 `coda-core/supervisor`）；
+  - Windows 下工作目录切至 `std::env::temp_dir()` 并经 `Group::spawn` 启动，无论正常退出还是超时/出错分支，均在 `join()` 管道读写线程前先 `job.terminate()` 并 `drop(job)`，防止继承管道的后代进程阻塞读写线程。
+- **Git / WSL 与文件打开（`crates/codaRuntime/src/routes/harnessGit.rs`、`crates/codaRuntime/src/routes/files/openFile.rs`）**：
+  - `harnessGit::runGitWithOptions` 为 `wsl.exe` 分支设置 `current_dir(std::env::temp_dir())`（Linux 侧目录已由 `--cd` 指定），并在 Windows 下预先 `Group::create()`、为已启动的 `git`/`wsl.exe` 关联 `child.raw_handle()`（带短命退出保护），在输出截断、I/O 失败与超时分支先 `job.terminate()` 再 `child.kill().await` / `child.wait().await`。
+  - `openFile::opener` 在 Windows 下为 `explorer.exe` 设置 `current_dir(std::env::temp_dir())` 以免占用安装目录句柄，但刻意不将其加入 `KILL_ON_JOB_CLOSE` Job Object，以免退出 Coda 时误关用户资源管理器窗口。
 
-H5 中结束不掉的情况，用 Sysinternals `handle.exe -p <pid>` 查看占用的文件，重点看 `\\wsl$\` 路径。
+## 5. 验证结果与未覆盖边界
 
-### 4.3 复现矩阵（Windows 实机，0.2.0 与 0.2.2 各一遍）
+### 5.1 静态检查与编译（Windows x64）
 
-每项执行退出后跑一次 §4.2，再运行安装包，看是否被挡：
+- `cargo check --workspace --exclude coda-harness-agent --locked`：通过（退出码 `0`；WQ1–WQ3 修改涉及的所有文件均 0 警告；`coda-harness-agent` 为 Linux 专用故按仓库规则排除）。
+- `cargo clippy --locked -p coda-core -p coda-desktop --no-deps -- -D warnings`：通过（零警告）。
+- `cargo clippy --locked -p coda-runtime --no-deps`：确认 WQ2/WQ3 修改的 `stdio.rs`、`audio.rs`、`identity.rs`、`harnessGit.rs`、`openFile.rs` 均 0 clippy 警告/错误（注：`coda-runtime` 全包 `-D warnings` 受 `dev` 基线无关文件的既有 lint 限制）。
+- `csc.exe`（.NET Framework 4.0 x64）编译 `checkRunning.cs` 通过；`makensis.exe` 使用最小占位参数编译 `installer.nsi` 通过（退出码 `0`）。
 
-1. 点 X 关窗（H1 基线）。
-2. 空闲时托盘「退出」。
-3. Coda 回合运行中退出；有待确认授权卡时退出。
-4. Harness 连着远程主机，断网后退出。
-5. 连着外部 stdio MCP 服务器、开着受控浏览器时退出。
-6. 工程在 `\\wsl$\` 目录下时退出。
-7. 外部客户端以 `--coda-mcp-stdio` 接入 Coda 后，退出 Coda 主程序。
-8. 开机自启（隐藏启动）后退出。
+### 5.2 隔离实机复测（Windows x64，调试构建）
 
-### 4.4 只在判定为 H2 / H3 时深挖
+- **WQ1 正常退出**：空闲退出 `49 ms` 内结束（退出码 `0`），`checkRunning.exe` 返回 `0`，`running.json` 已清理，日志完整记录 `桌面宿主排空完成`、`桌面退出排空完成` 与 `正常退出`。
+- **WQ2 `--coda-mcp-stdio` 与安装器**：
+  - 主进程与 `--coda-mcp-stdio --runtime` 共存时，`checkRunning.exe` 返回 `1`；
+  - 主进程退出后在外部 `stdin` 保持打开的前提下，`--coda-mcp-stdio --runtime` 于 `203 ms` 内自动退出（退出码 `0`），随后 `checkRunning.exe` 返回 `0`；
+  - 独立 `--url` 桥接进程存活期间，`checkRunning.exe` 返回 `3` 并准确输出 `launcher --coda-mcp-stdio (PID ..., parent: ...)`。
+- **WQ3 安装目录句柄占用检查**：正常退出（`69 ms`，退出码 `0`）且 `checkRunning.exe` 返回 `0` 后，立即重命名隔离安装目录 `app` → `app_renamed` → `app` 一次成功，确认无残留子进程或工作目录句柄锁定。
 
-- 在 Windows 上用 `bun run dev` 启动，终端可见后端 stderr；H2 会出现「保留目前安裝：…」。
-- 在 `Backend::stop()` 各步前后临时加带时间戳的输出（只用于本地排查，不提交），看最后停在哪一步。
-- 或用 `procdump -ma <pid>` 抓转储，在 WinDbg 中执行 `~*k` 查看线程栈；需要带符号的本地构建。
+### 5.3 已知限制与未覆盖项
 
-## 5. 修复方向（按 WQ0 结论择项实施）
-
-| 阶段 | 对应 | 方向 |
-| --- | --- | --- |
-| WQ1 | H2 / H3 | 只改普通退出链路 `stop_before_exit`：在独立线程执行 `Backend::stop()` 并限时等待（时长见 §6 Q2）；排空出错或超时都记录原因后照常 `app.exit`，不再弹更新专用文案。依据 §2「租约」，强制退出不会留下工程锁。更新换包链路不变 |
-| WQ2 | H4 | 安装器检测到 `--coda-mcp-stdio` 进程时，提示先关闭对应的外部客户端；或让该工作模式在发现安装 / 更新时自行退出（二选一，见 §6 Q3） |
-| WQ3 | H5 | 把遗漏的子进程纳入已有 Job Object 机制（`crates/codaCore/src/supervisor/processGroup.rs`）；内核 I/O 卡死另行评估 |
-| — | H1 | 产品决策，见 §6 Q1 |
-
-各阶段都应在 #76 及诊断日志立项（LG1 后端日志落盘）中留下可追溯的退出原因。
-
-## 6. 待拍板
-
-- **Q1 关窗行为**：保持隐藏到托盘 / 首次关窗提示「仍在后台运行」/ 设置项「关闭窗口时退出」。
-- **Q2 退出总时限**：建议 10–15 秒；需大于各子系统已有的宽限（如 MCP stdio 500 ms）。
-- **Q3 H4 的处理位置**：安装器提示，还是工作模式自行退出。
-
-## 7. 分期与验证
-
-- WQ0 → 按结论实施 WQ1–WQ3 中的必要项，每项单独提交、单独送审。
-- 每段合入前同步最新 `dev`，执行 `cargo check --workspace --locked` 与受影响 crate 的 `cargo clippy --locked`，并由维护者在 Windows 实机按 §4.3 对应场景验证。编译通过不等于功能验证通过。
-
-## 8. 风险与限制
-
-- 第 3 节全部来自源码阅读；如果 WQ0 证据指向以上之外的原因，以证据为准修订本文。
-- WQ1 的强制退出会中断仍未结束的后台任务；这些任务的结果本就无法在退出后送达，但需要在验证中确认没有半写文件。
-- 报告人环境是 0.2.0，与当前 `dev` 的差异（如 0.2.1 加入的远程桌面 worker）需在复现时分开记录。
+- **WSL `\\wsl$\` 工程目录未实机覆盖**：验证机 WSL 仅安装 `docker-data` 与 `docker-desktop`，尚未在常规 Linux 发行版下对 `\\wsl$\` 工程路径执行 Git/租约/退出实机演练。
+- **12 秒排空超时强制分支未实机触发**：WQ1 的 12 秒超时与 3 秒看门狗强退路径已由静态检查与两轮代码审查核实，未在人工构造强阻塞子系统的场景下实机触发；该分支因未复位 `Backend::running`，`RunEvent::Exit` 会多记录一条「桌面宿主在退出确认前结束」警告日志，属已知非阻塞现象。
+- **`--url` 独立桥接模式**：按设计不绑定本机宿主进程生命周期；若外部客户端未关闭该模式进程，安装器将通过退出码 `3` 引导用户关闭对应外部客户端。
