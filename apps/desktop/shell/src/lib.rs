@@ -55,15 +55,16 @@ impl LaunchOptions {
 
 #[cfg(desktop)]
 pub fn runDesktop(options: LaunchOptions) {
+    coda_runtime::ensureCryptoProvider();
     desktop::run(options);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(not(target_os = "ios"))]
-    coda_runtime::ensureCryptoProvider();
     #[cfg(desktop)]
-    desktop::run(LaunchOptions::fromCurrentArgs());
+    runDesktop(LaunchOptions::fromCurrentArgs());
+    #[cfg(all(mobile, not(target_os = "ios")))]
+    coda_runtime::ensureCryptoProvider();
     #[cfg(mobile)]
     mobile::run();
 }
