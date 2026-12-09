@@ -152,7 +152,8 @@ html {
       }
     }
 
-    .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell {
+    .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell,
+    .harnessPage .harnessSurface:not(.voiceActive) > .harnessCardShell {
       background: var(--uiMaterialGlass);
       box-shadow: inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -160,9 +161,11 @@ html {
     }
 
     .agentConversation .messageInput.harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
-    .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
+    .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell,
+    .harnessPage .harnessSurface:not(.voiceActive):focus-within > .harnessCardShell,
+    .harnessPage .harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
       background: var(--uiGlassMenu);
-      box-shadow: none;
+      box-shadow: inset 0 0 0 0.5px var(--uiBorderSubtle);
     }
 
     .botCard:where(:not(.add):not(.open)) .surface {
@@ -269,7 +272,9 @@ html {
       .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface),
       .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):not(.harnessSurface):focus-within,
       .agentConversation .messageInput.harnessSurface:not(.voiceActive) > .harnessCardShell,
-      .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
+      .agentConversation .messageInput.harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell,
+      .harnessPage .harnessSurface:not(.voiceActive) > .harnessCardShell,
+      .harnessPage .harnessSurface.harnessExpanded:not(.voiceActive) > .harnessCardShell {
         background: var(--uiFillDefault);
         box-shadow: none;
         -webkit-backdrop-filter: none;
@@ -310,6 +315,7 @@ html {
     .floatButton,
     .agentConversation .messageInput,
     .agentConversation .messageInput > .harnessCardShell,
+    .harnessPage .harnessSurface > .harnessCardShell,
     .botCard .surface,
     .popoverSurface,
     .dropdownMenuSurface,

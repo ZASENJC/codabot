@@ -27,7 +27,7 @@
     position: relative;
     z-index: 2;
     border-radius: inherit;
-    background: var(--uiBgSurface);
+    background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgSurface);
     box-shadow: none;
     transition:
       background-color var(--uiDurationFast) var(--uiEaseStandard),

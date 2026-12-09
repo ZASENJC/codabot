@@ -284,7 +284,7 @@ function formatToolData(value: unknown) {
   min-width: 0;
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
   box-shadow: none;
 
   .diffHeader {

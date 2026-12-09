@@ -210,7 +210,7 @@ const agentId = computed(() => subagentSlot?.agentOf(props.tool.toolCallId));
   min-width: 0;
   overflow: hidden;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiFillSubtle);
 
   .diffHead {
     display: flex;
