@@ -3297,6 +3297,10 @@ useMenuCommand("new", () => {
   }
 });
 
+useMenuCommand("toggleSidebar", () => {
+  if (hasWorkspace.value && isPageActive()) onSearchCommand("toggleLeft");
+});
+
 onMounted(() => {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     narrowQuery = window.matchMedia("(max-width: 1100px)");
@@ -4065,7 +4069,7 @@ onBeforeUnmount(() => {
 
     .drawerBackdrop {
       position: fixed;
-      inset: var(--windowInsetTop, 0px) 0 0;
+      inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
       z-index: var(--uiZModeOverlay);
       display: flex;
       background: var(--uiScrim);

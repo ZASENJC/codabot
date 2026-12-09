@@ -964,6 +964,15 @@ function expandRight() {
   }
 }
 
+// Ctrl/⌘+B：收放左栏（窄屏为左侧抽屉）；页面留在后台或被遮挡时不响应。
+host.useMenuCommand?.("toggleSidebar", () => {
+  const el = workspaceRef.value;
+  if (!el || el.closest("[inert]") || !el.getClientRects().length || (host.appMode && host.appMode.value !== "science")) return;
+  if (!effectiveNarrow.value) leftCollapsed.value = !leftCollapsed.value;
+  else if (leftDrawerOpen.value) leftDrawerOpen.value = false;
+  else expandLeft();
+});
+
 async function ensureMarkdownFlushed(): Promise<boolean> {
   if (!rightInspectorRef.value?.isMarkdownDirty()) return true;
   await rightInspectorRef.value.flushMarkdownSave();
@@ -1256,7 +1265,7 @@ defineExpose({
   width: 100%;
   height: var(--appHeight);
   padding:
-    max(var(--uiSpace12), var(--windowInsetTop, 0px))
+    max(var(--uiSpace12), var(--windowInsetTop, 0px), var(--windowControlsTop, 0px))
     var(--uiSpace12)
     var(--uiSpace12)
     max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
@@ -1712,7 +1721,7 @@ defineExpose({
 
   .drawerBackdrop {
     position: fixed;
-    inset: var(--windowInsetTop, 0px) 0 0;
+    inset: max(var(--windowInsetTop, 0px), var(--windowControlsTop, 0px)) 0 0;
     z-index: var(--uiZModeOverlay);
     display: flex;
     background: var(--uiScrim);

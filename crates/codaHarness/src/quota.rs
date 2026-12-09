@@ -414,12 +414,17 @@ fn isUsageFooterLine(line: &str) -> bool {
 }
 
 fn isLoadingLine(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
+    let trimmed = line
+        .trim()
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let lower = trimmed.to_ascii_lowercase();
     lower.contains("loading usage")
         || lower.contains("fetching usage")
         || lower.contains("loading rate limit")
-        || lower.trim() == "loading..."
-        || lower.trim() == "loading…"
+        || lower == "loading..."
+        || lower == "loading…"
+        || lower == "fetching..."
+        || lower == "fetching…"
 }
 
 fn isNoticeLine(line: &str) -> bool {
@@ -440,6 +445,8 @@ fn isNoticeLine(line: &str) -> bool {
         || lower.contains("usage is not available")
         || lower.contains("usage data unavailable")
         || lower.contains("not available on")
+        || lower.contains("not available for")
+        || lower.contains("subscription required")
         || lower.contains("sign in to view")
 }
 
@@ -550,27 +557,23 @@ fn extractUsageBody(contents: &str) -> Option<Vec<&str>> {
 }
 
 /// 判断当前屏幕上的 Claude Code `/usage` 面板是否已打开、加载中或已稳定。
+/// 先裁掉底部的本地单会话费用区（`Session / Estimated cost`），避免额度接口还在加载时被费用区误判为已就绪。
 pub fn inspectClaudeUsageScreen(contents: &str) -> ClaudeUsageScreenState {
     let Some(body) = extractUsageBody(contents) else {
         return ClaudeUsageScreenState::Closed;
     };
-    let hasContent = body.iter().any(|line| {
-        parsePercentLine(line).is_some()
-            || isNoticeLine(line)
-            || line.to_ascii_lowercase().contains("extra usage")
-    });
-    if hasContent {
+    let quotaEnd = (0..body.len())
+        .find(|&idx| isSessionStatsHeader(&body, idx))
+        .unwrap_or(body.len());
+    let slice = &body[..quotaEnd];
+
+    if slice
+        .iter()
+        .any(|line| parsePercentLine(line).is_some() || isNoticeLine(line))
+    {
         return ClaudeUsageScreenState::Ready;
     }
-    if body.iter().any(|line| isLoadingLine(line)) {
-        return ClaudeUsageScreenState::Loading;
-    }
-    let hasNonEmpty = body.iter().any(|line| !line.trim().is_empty() && !isDividerLine(line));
-    if hasNonEmpty {
-        ClaudeUsageScreenState::Ready
-    } else {
-        ClaudeUsageScreenState::Loading
-    }
+    ClaudeUsageScreenState::Loading
 }
 
 /// 从已打开并加载完成的 Claude Code `/usage` 屏幕提取结构化账号额度。

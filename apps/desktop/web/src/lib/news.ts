@@ -25,6 +25,7 @@ import { confirmDialog } from "@/components/ui/confirmDialog";
 import { ensureAiModelsLoaded, modelChoices, saveSettings, settings } from "@/stores/settings";
 import { useHarnessWorkspaceStore } from "@/stores/harnessWorkspace";
 import { isStandaloneApp } from "@/lib/appProduct";
+import { useMenuCommand } from "@/lib/menuCommand";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import {
@@ -246,6 +247,7 @@ function createNewsHost(): NewsHost {
     isStandaloneApp,
     narrowScreen,
     appMode,
+    useMenuCommand,
     locale,
     harnessAvailable,
     harnessProjects,

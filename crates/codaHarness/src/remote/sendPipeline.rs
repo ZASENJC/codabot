@@ -392,17 +392,49 @@ impl RemoteHub {
         let humanBefore = term.lastHumanInput();
         flow.command("/usage").await?;
 
-        let openState = flow
-            .waitFor(usageOpenWait, || {
+        let mut openState = flow
+            .waitFor(Duration::from_secs(2), || {
                 let st = inspectClaudeUsageScreen(&term.screenNow().contents);
                 (st != ClaudeUsageScreenState::Closed).then_some(st)
             })
             .await?;
 
+        // 部分版本首次回车仅选中斜杠命令补全项；若 `/usage` 仍留在输入框且面板未打开，再补发一次回车。
+        if openState.is_none()
+            && term.lastHumanInput() == humanBefore
+            && freshObs(&term)
+                .prompt
+                .is_some_and(|p| p.text.trim().eq_ignore_ascii_case("/usage"))
+        {
+            let _ = flow.write(b"\r").await;
+            openState = flow
+                .waitFor(usageOpenWait, || {
+                    let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                    (st != ClaudeUsageScreenState::Closed).then_some(st)
+                })
+                .await?;
+        } else if openState.is_none() {
+            openState = flow
+                .waitFor(usageOpenWait.saturating_sub(Duration::from_secs(2)), || {
+                    let st = inspectClaudeUsageScreen(&term.screenNow().contents);
+                    (st != ClaudeUsageScreenState::Closed).then_some(st)
+                })
+                .await?;
+        }
+
         let result = match openState {
-            None => Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看")),
+            None => {
+                if term.lastHumanInput() == humanBefore
+                    && freshObs(&term)
+                        .prompt
+                        .is_some_and(|p| p.text.trim().eq_ignore_ascii_case("/usage"))
+                {
+                    let _ = flow.clearPrompt().await;
+                }
+                Err(RemoteError::conflict("USAGE_PANEL_NOT_SHOWN", "发出 /usage 后未等到额度面板，请在终端里查看"))
+            }
             Some(ClaudeUsageScreenState::Ready) => {
-                let _ = flow.pause(Duration::from_millis(180)).await;
+                let _ = flow.pause(Duration::from_millis(350)).await;
                 Ok(term.screenNow().contents)
             }
             Some(ClaudeUsageScreenState::Loading) => {
@@ -413,7 +445,7 @@ impl RemoteHub {
                     })
                     .await?;
                 if ready.is_some() {
-                    let _ = flow.pause(Duration::from_millis(180)).await;
+                    let _ = flow.pause(Duration::from_millis(350)).await;
                 }
                 Ok(term.screenNow().contents)
             }

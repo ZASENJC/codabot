@@ -91,6 +91,8 @@ export type NewsHost = {
   isStandaloneApp?: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<string>>;
+  /** 宿主快捷键转来的命令（Ctrl/⌘+B 收放左栏），须在组件 setup 中调用。 */
+  useMenuCommand?: (command: "toggleSidebar", handler: () => void) => void;
   locale?: Readonly<Ref<string>>;
   harnessAvailable: Readonly<Ref<boolean>>;
   harnessProjects: Readonly<Ref<readonly NewsHarnessProject[]>>;

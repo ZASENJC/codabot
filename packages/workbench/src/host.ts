@@ -191,7 +191,7 @@ export type WorkbenchHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  useMenuCommand(command: "settings" | "new", handler: () => void): void;
+  useMenuCommand(command: "settings" | "new" | "toggleSidebar", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 登录状态
   requireLogin(): boolean;

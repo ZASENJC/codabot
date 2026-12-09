@@ -7,8 +7,7 @@
       :offset="6"
       :width="320"
       :popperStyle="{ padding: '10px' }"
-      panelLabel="账号额度详情"
-      @afterEnter="onPopoverOpened">
+      panelLabel="账号额度详情">
       <template #reference>
         <button
           type="button"
@@ -168,12 +167,10 @@ interface QuotaSlot {
 const slots = reactive<Record<string, QuotaSlot>>({});
 
 function ensureSlot(key: string): QuotaSlot {
-  let slot = slots[key];
-  if (!slot) {
-    slot = { quota: null, loading: false, error: "", seq: 0 };
-    slots[key] = slot;
+  if (!slots[key]) {
+    slots[key] = { quota: null, loading: false, error: "", seq: 0 };
   }
-  return slot;
+  return slots[key]!;
 }
 
 const targetKey = computed(() => {
@@ -319,15 +316,25 @@ function onPopoverOpened() {
   }
 }
 
-// 切换内核或远程主机时收起弹层，避免错看上一账号的详情
-watch(targetKey, () => {
-  popoverOpen.value = false;
+// 弹层打开时立即按需触发查询（不等进入动画结束，避免闪现空状态或被 reduced-motion 跳过）
+watch(popoverOpen, visible => {
+  if (visible) onPopoverOpened();
 });
 
-// 登录成功或远程主机重新连接后清掉旧错误提示，方便立即重查
+// 切换内核或远程主机时收起弹层，避免错看上一账号的详情；若是从空主机补齐为具体主机，则直接触发查询
+watch(targetKey, (_next, prev) => {
+  if (prev && !prev.endsWith(":")) {
+    popoverOpen.value = false;
+  } else if (popoverOpen.value && canFetch.value) {
+    onPopoverOpened();
+  }
+});
+
+// 登录成功或远程主机重新连接后清掉旧错误提示，弹层开着时自动重查
 watch(canFetch, ready => {
   const slot = slots[targetKey.value];
   if (ready && slot?.error) slot.error = "";
+  if (ready && popoverOpen.value) onPopoverOpened();
 });
 </script>
 
