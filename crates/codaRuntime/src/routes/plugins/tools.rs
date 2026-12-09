@@ -653,6 +653,18 @@ pub(super) async fn handleAction(
     // 通用的停用检查与 fishPet 自动启用之前：后台实例自己处理这两项，且不能落到无账号作用域的 `runtime.manage`。
     #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &name) {
+        // QQ 会话记忆的列表与删除只给设置面板（docs/imConnectorDesign.md §7.5），Coda 代为操作一律拒绝。
+        if name == "qqOfficial" && action.starts_with("chatMemory") && caller.agentOperation {
+            return Err(forbidden("QQ 会话记忆只能由主人在 QQ 插件设置里管理"));
+        }
+        let mut actionInput = actionInput;
+        if name == "qqOfficial"
+            && caller.agentOperation
+            && let Some(Value::Object(config)) = actionInput.get_mut("config")
+        {
+            // 连接动作（扫码等）会整体保存配置：Coda 代为操作时不能顺带改记忆白名单与开关。
+            config.remove("chatMemory");
+        }
         let result = bg.manage(&name, action, actionInput).await.map_err(hostFail)?;
         return Ok(actionOut(result, forceNoStore));
     }
@@ -1046,6 +1058,46 @@ pub(super) async fn handleInstall(
 
 const qqConnectionKeys: &[&str] = &["authMode", "appId", "appSecret", "sandbox"];
 
+/// QQ 会话记忆的白名单与开关只能在设置面板里改（docs/imConnectorDesign.md §7.3）：保存 QQ 配置时没带
+/// `chatMemory` 就沿用原值（免得被缺省值清空）；Coda 代为保存时带了且与原值不同即拒绝。
+#[cfg(feature = "bot")]
+fn guardQqChatMemory(
+    control: &Control,
+    caller: &Caller,
+    name: &str,
+    rawConfig: &Map<String, Value>,
+) -> Result<Map<String, Value>, Fail> {
+    let mut config = rawConfig.clone();
+    if name != "qqOfficial" || (!caller.agentOperation && config.contains_key("chatMemory")) {
+        return Ok(config);
+    }
+    let settings = control
+        .settings
+        .read()
+        .map_err(|e| fail(StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), e.message))?;
+    let previous = settings
+        .get("toolConfigs")
+        .and_then(|c| c.get("qqOfficial"))
+        .and_then(|c| c.get("chatMemory"))
+        .cloned();
+    let normalized = |value: Option<&Value>| crate::qqChatMemory::validateConfig(value).ok();
+    match config.get("chatMemory") {
+        None => {
+            if let Some(previous) = previous {
+                config.insert("chatMemory".into(), previous);
+            }
+        }
+        Some(next) if normalized(Some(next)) == normalized(previous.as_ref()) => {}
+        Some(_) => {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "QQ 会话记忆的白名单与开关只能由主人在 QQ 插件设置里改",
+            ));
+        }
+    }
+    Ok(config)
+}
+
 pub(super) async fn handleSave(
     control: &Control,
     caller: &Caller,
@@ -1057,6 +1109,10 @@ pub(super) async fn handleSave(
         return Err(invalidField("config"));
     };
     requireLocal(caller, "请在桌面端或服务器本机管理工具")?;
+    #[cfg(feature = "bot")]
+    let guarded = guardQqChatMemory(control, caller, &name, rawConfig)?;
+    #[cfg(feature = "bot")]
+    let rawConfig = &guarded;
 
     if containsRedactedPlaceholder(&Value::Object(rawConfig.clone())) {
         return Err(badRequest("配置不能包含 [REDACTED] 占位符，请填写真实值"));

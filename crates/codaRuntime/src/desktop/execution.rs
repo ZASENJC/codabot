@@ -820,10 +820,13 @@ impl Execution {
                 profile: resource.profile.clone(),
                 target: target.clone(),
                 fileGrant: resource.fileGrant,
-                memory: resource
-                    .memory
-                    .clone()
-                    .map(|m| (self.host.memory.clone(), m)),
+                memory: resource.memory.clone().map(|m| {
+                    let store = match &resource.qqChat {
+                        Some(qq) if qq.tool => qq.store.clone(),
+                        _ => self.host.memory.clone(),
+                    };
+                    (store, m)
+                }),
                 model: model.clone(),
                 policy: policy.clone(),
                 pages,
@@ -868,6 +871,7 @@ impl Execution {
                 &resource.profile,
                 resource.identity,
                 resource.pinned,
+                resource.qqSection,
                 &policy,
                 !catalog.descriptors.is_empty(),
             )
@@ -923,6 +927,8 @@ impl Execution {
         host.route = Some(delegated);
         host.extraction = if isForkChild || opts.skipExtraction {
             None
+        } else if let Some(qq) = resource.qqChat {
+            qq.extraction.map(|m| (qq.store, m, model.clone()))
         } else {
             resource
                 .memory

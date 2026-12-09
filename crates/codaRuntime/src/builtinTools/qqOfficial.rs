@@ -26,7 +26,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fs,
     net::IpAddr,
     sync::{Arc, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -617,6 +616,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                     | "redactSecrets"
                     | "readOnly"
                     | "stickerReplyRules"
+                    | "chatMemory"
             ) {
                 return Err("QQ 官方机器人配置包含未知字段".into());
             }
@@ -693,6 +693,8 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
             }
         }
 
+        let chatMemory = crate::qqChatMemory::validateConfig(merged.get("chatMemory"))?;
+
         let stickerReplyRules = match merged.get("stickerReplyRules") {
             None => Vec::new(),
             Some(Value::Array(arr)) if arr.len() <= 100 => arr.clone(),
@@ -716,6 +718,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
         out.insert("redactSecrets".into(), Value::Bool(redactSecrets));
         out.insert("readOnly".into(), Value::Bool(readOnly));
         out.insert("stickerReplyRules".into(), Value::Array(stickerReplyRules));
+        out.insert("chatMemory".into(), chatMemory);
         Ok(out)
     }
 
@@ -779,7 +782,7 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                 "groupQuery": {
                     "type": "string",
                     "maxLength": 200,
-                    "description": "readGroupMemory only: group name keyword or group_openid."
+                    "description": "readGroupMemory only: note/name keyword or chat ID. Reads the memory of whitelisted QQ chats (groups and private chats); group rules there apply only inside that group."
                 },
                 "limit": {
                     "type": "integer",
@@ -1364,73 +1367,18 @@ impl BuiltinToolPlugin for QqOfficialPlugin {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .unwrap_or_default()
-                        .to_lowercase();
-                    let kv = ctx.openKv()?;
-                    let memoryMap = kv
-                        .getValue("qqOfficial.groupMemory")
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_object().cloned())
-                        .unwrap_or_default();
-
-                    let mut diskMatches = Vec::new();
-                    if let Some(bg) = background::forDataRoot(ctx.dataRoot)
-                        && let Some(botHome) = bg.qqOfficial().botHome()
-                    {
-                        let memDir = botHome.join(".agent").join("qqMemories");
-                        if let Ok(entries) = fs::read_dir(&memDir) {
-                            for entry in entries.flatten() {
-                                let path = entry.path();
-                                if !path.is_file() {
-                                    continue;
-                                }
-                                let fileName = entry.file_name().to_string_lossy().into_owned();
-                                let Ok(content) = fs::read_to_string(&path) else {
-                                    continue;
-                                };
-                                let lowerName = fileName.to_lowercase();
-                                let lowerBody = content.to_lowercase();
-                                let matchesTarget = targetId.is_empty()
-                                    || lowerName.contains(&targetId.to_lowercase())
-                                    || lowerBody.contains(&targetId.to_lowercase());
-                                let matchesQuery = groupQuery.is_empty()
-                                    || lowerName.contains(&groupQuery)
-                                    || lowerBody.contains(&groupQuery);
-                                if matchesTarget && matchesQuery {
-                                    diskMatches.push(json!({
-                                        "file": fileName,
-                                        "content": content,
-                                    }));
-                                }
-                            }
-                        }
-                    }
-
-                    if !targetId.is_empty() {
-                        json!({
-                            "targetId": targetId,
-                            "memory": memoryMap.get(&targetId).cloned().unwrap_or(Value::Null),
-                            "matched": diskMatches,
-                        })
-                    } else if !groupQuery.is_empty() {
-                        let filteredKv: Map<String, Value> = memoryMap
-                            .into_iter()
-                            .filter(|(k, v)| {
-                                k.to_lowercase().contains(&groupQuery)
-                                    || v.to_string().to_lowercase().contains(&groupQuery)
-                            })
-                            .collect();
-                        json!({
-                            "kvMemory": filteredKv,
-                            "matched": diskMatches,
-                        })
-                    } else {
-                        json!({
-                            "kvMemory": memoryMap,
-                            "matched": diskMatches,
-                        })
-                    }
+                        .to_owned();
+                    let Some(bg) = background::forDataRoot(ctx.dataRoot) else {
+                        return Err(fail(503, "UNAVAILABLE", "QQ 官方机器人后台还没就绪"));
+                    };
+                    let host = bg.qqOfficial().desktopHost().clone();
+                    // QQ 会话记忆只读白名单里的会话（docs/imConnectorDesign.md §7.1、§7.3）。
+                    tokio::task::spawn_blocking(move || {
+                        crate::qqChatMemory::readForTool(&host, &targetId, &groupQuery)
+                    })
+                    .await
+                    .map_err(|_| fail(503, "UNAVAILABLE", "读取 QQ 会话记忆失败"))?
+                    .map_err(|err| fail(500, "MEMORY_UNAVAILABLE", format!("{err:#}")))?
                 }
                 "setReplyPolicy" => {
                     if ctx.trusted.restricted || !ctx.trusted.isOwner {

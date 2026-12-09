@@ -149,6 +149,27 @@ impl ArchiveTarget {
         }
     }
 
+    /// QQ 会话独立记忆库的档案：`<会话目录>/.memory/MEMORY.md`，技能沉淀在 `<会话目录>/skill/`（关掉「技能沉淀」时不设）。
+    pub fn qqChat(chatDir: &Path, displayName: &str, skills: bool) -> Self {
+        Self {
+            scope: super::context::qqChatScope.to_owned(),
+            digestKey: super::context::qqChatDigestKey.to_owned(),
+            displayName: displayName.to_owned(),
+            rootDir: chatDir.to_path_buf(),
+            archiveRelPath: ".memory/MEMORY.md".to_owned(),
+            skillDirRelPath: skills.then(|| "skill".to_owned()),
+            sourceTag: Some(super::context::qqChatDigestKey.to_owned()),
+            autoGitExclude: false,
+            isScience: false,
+            leaseClient: None,
+        }
+    }
+
+    /// 档案自带独立记忆库（论文工作区、QQ 会话），整理状态与周期按库各自记录。
+    pub fn ownsStore(&self) -> bool {
+        self.isScience || self.digestKey == super::context::qqChatDigestKey
+    }
+
     pub fn withLease(mut self, leaseClient: Option<String>) -> Self {
         self.leaseClient = leaseClient
             .map(|s| s.trim().to_owned())
@@ -477,6 +498,8 @@ fn renderArchiveMarkdown(
         "全局共享高熵记忆档案"
     } else if target.isScience {
         "论文工作区记忆档案"
+    } else if target.digestKey == super::context::qqChatDigestKey {
+        "QQ 会话记忆档案"
     } else if target.digestKey.starts_with("workspace:") {
         "工程工作区记忆档案"
     } else {

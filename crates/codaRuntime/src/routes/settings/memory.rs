@@ -132,6 +132,24 @@ fn resolveTargetAndStore(
                 ArchiveTarget::scienceWorkspace(&dir, &displayName).withLease(leaseOwned),
             ))
         }
+        // QQ 会话独立记忆库（docs/imConnectorDesign.md §7.5）：`directory` 为 `QQ记忆/` 下的会话目录名。
+        #[cfg(feature = "bot")]
+        "qqChat" => {
+            let name = input
+                .get("directory")
+                .and_then(Value::as_str)
+                .map(trimJs)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalidField("directory"))?;
+            let (dir, displayName, features) =
+                crate::qqChatMemory::resolvePanelTarget(&control.desktopHost, name)
+                    .map_err(|e| TurnError::bad(&format!("{e:#}")))?;
+            let store = control
+                .desktopHost
+                .qqChatMemoryStore(&dir, features.vector)
+                .map_err(|e| TurnError::bad(&e.to_string()))?;
+            Ok((store, ArchiveTarget::qqChat(&dir, &displayName, features.skills)))
+        }
         _ => Err(invalidField("kind")),
     }
 }
@@ -363,6 +381,9 @@ pub(super) async fn skillCopy(
     if target.isScience {
         return Err(TurnError::forbidden("论文工作区记忆严格垂直隔离，不支持跨出本工作区共享").into());
     }
+    if target.ownsStore() {
+        return Err(TurnError::forbidden("QQ 会话沉淀的技能只在本会话用，不复制到全局").into());
+    }
     let dataDir = control.data.clone();
     let copied = tokio::task::spawn_blocking(move || {
         let mut slugs = HashSet::new();
@@ -391,7 +412,7 @@ pub(super) async fn consolidate(
         .map(trimJs)
         .filter(|s| !s.is_empty());
 
-    if matches!(kindOpt, Some("workspace" | "science")) {
+    if matches!(kindOpt, Some("workspace" | "science" | "qqChat")) {
         let (store, target) = resolveTargetAndStore(control, caller, lease, input)?;
         let out = crate::memory::runTargetConsolidation(
             control.desktopHost.clone(),
@@ -537,7 +558,9 @@ pub(super) async fn promote(
     };
 
     let explicitTarget = match input.get("kind").and_then(Value::as_str).map(trimJs) {
-        Some("science" | "workspace") => Some(resolveTargetAndStore(control, caller, lease, input)?),
+        Some("science" | "workspace" | "qqChat") => {
+            Some(resolveTargetAndStore(control, caller, lease, input)?)
+        }
         Some("bot" | "") | None => None,
         Some(_) => return Err(invalidField("kind")),
     };

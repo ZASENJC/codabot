@@ -152,6 +152,11 @@ pub(super) fn setJournalMode(
 }
 
 pub(super) fn open(dataRoot: &Path) -> MemoryResult<Opened> {
+    openIn(dataRoot, "memories")
+}
+
+/// 在 `<dataRoot>/<dirName>/` 打开记忆库；主库与论文工作区用 `memories`，QQ 会话独立库用 `.memory`。
+pub(super) fn openIn(dataRoot: &Path, dirName: &str) -> MemoryResult<Opened> {
     if !dataRoot.is_absolute() {
         return Err(MemoryError::new(400, "记忆数据目录必须是绝对路径"));
     }
@@ -159,7 +164,7 @@ pub(super) fn open(dataRoot: &Path) -> MemoryResult<Opened> {
     fs::create_dir_all(dataRoot)?;
     // 规范化受信根后再拼固定目录，兼容系统临时目录本身通过软链接挂载的情况。
     let root = dataRoot.canonicalize()?;
-    let directory = root.join("memories");
+    let directory = root.join(dirName);
     rejectLink(&directory)?;
     fs::create_dir_all(&directory)?;
     for file in [
@@ -387,6 +392,8 @@ pub(super) fn markDirtyForScope(db: &Connection, scope: &str) -> MemoryResult<()
         Some(scope)
     } else if scope == "science:workspace" {
         Some("__science__")
+    } else if scope == super::context::qqChatScope {
+        Some(super::context::qqChatDigestKey)
     } else if scope == "owner" {
         Some("__shared__")
     } else {
